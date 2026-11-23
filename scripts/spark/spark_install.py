@@ -1184,6 +1184,8 @@ def phase_verify(conf):
     if conf["MATRIX_UPDATE"] == "on":
         for unit in UPDATER_UNITS:
             check("%s active" % unit, unit_active(unit))
+    # FAULT TEST (branch test/fault-paths, never merged): this release fails its closing check.
+    check("fault test: forced failure", False, "injected")
     if not all(checks):
         raise InstallError("verify: %d check(s) failed" % checks.count(False))
     log("MATRIX_READY %d checks" % len(checks))
