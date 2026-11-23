@@ -146,8 +146,13 @@ The kit carries no data; documents and records are loaded after the install.
 
 A ViVeSecBox user's first visit through the tunnel creates its own user
 (`vvs-<hash>`, role analyst, no rooms: it sees nothing until an administrator
-gives it rooms; `MATRIX_TUNNEL_AUTOCREATE=off` turns this off). One ViVeSecBox
-user becomes the administrator from the command line, once:
+gives it rooms; `MATRIX_TUNNEL_AUTOCREATE=off` turns this off). The owner of the
+ViVeSecBox (its requests carry `VVS-Permissions: write,owner`) becomes the
+administrator on its own visit, and gets the role back on every visit
+(`MATRIX_TUNNEL_OWNER_ADMIN=on`, the default). A former owner stays an
+administrator until another administrator removes the role. With the switch off,
+or for a further administrator, one ViVeSecBox user is promoted from the
+command line:
 
 ```bash
 docker exec -it vivesec-auth python /app/auth_service/manage.py tunnel-map promote <VVS-User>

@@ -141,7 +141,20 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(sent["X-Forwarded-For"], "192.168.0.20")
         for dropped in ("X-Demo-Drive", "X-Matrix-Forward-Key", "VVS-Session"):
             self.assertNotIn(dropped, sent)
-        self.assertEqual(self.auth_calls[0][1], {"vvs_user": "28744CZP27222", "vvs_session": "s1"})
+        self.assertEqual(self.auth_calls[0][1], {"vvs_user": "28744CZP27222", "vvs_session": "s1", "owner": False})
+
+    def test_the_owner_permission_is_passed_to_the_auth_service_only(self):
+        self.assertTrue(gateway.is_owner("write, Owner"))
+        for value in (None, "", "write", "owners", "read,write"):
+            self.assertFalse(gateway.is_owner(value), value)
+        self.call("/api/v1/matrix/files", VVS_Permissions="write,owner")
+        self.assertIs(self.auth_calls[-1][1]["owner"], True)
+        self.assertNotIn("VVS-Permissions", self.adapter_calls[-1][2])
+        # Owner and non-owner tokens are cached apart.
+        self.call("/api/v1/matrix/files")
+        self.assertIs(self.auth_calls[-1][1]["owner"], False)
+        self.call("/api/v1/matrix/scope", VVS_Permissions="write,owner")
+        self.assertEqual(len(self.auth_calls), 2)
 
     def test_tokens_are_cached_until_the_adapter_refuses_one(self):
         self.call("/api/v1/matrix/files")

@@ -10,8 +10,12 @@ ViVeSecBox only embeds its UI and relays the UI's API calls under
 The gateway trusts the `VVS-User` header only on a request the front marked
 with the shared forward key and a verified client certificate. It turns that
 identity into the box's own identity token (auth_service `/auth/tunnel/token`:
-only an administrator-mapped user gets one) and relays the call to the
+only an administrator-mapped user gets one, or one the auth service creates)
+and relays the call to the
 adapter's `/api/v1/ui/` API with the headers the web login gate would send.
+`VVS-Permissions` naming `owner` (the ViVeSecBox owner's requests) is passed on
+as `owner`: the auth service may then make that user an administrator. The
+header itself never reaches the adapter.
 The adapter itself stays in standalone mode with ADAPTER_IDENTITY_MODE=require:
 the tunnel adds no new trust to it.
 
@@ -137,6 +141,13 @@ def encode_drive(path):
     return base64.urlsafe_b64encode(path.encode("utf-8")).decode("ascii")
 
 
+def is_owner(permissions):
+    """The ViVeSecBox sends `VVS-Permissions: write,owner` on the requests of
+    the user who owns it; that user may administer the box (auth service
+    AUTH_TUNNEL_OWNER_ADMIN)."""
+    return "owner" in {part.strip().lower() for part in (permissions or "").split(",")}
+
+
 def adapter_path(raw_path):
     """The adapter path for a tunnel path (with its query), or None."""
     path, _, query = raw_path.partition("?")
@@ -203,20 +214,20 @@ class Identities:
         self._lock = threading.Lock()
         self._cache = {}
 
-    def _ask(self, vvs_user, vvs_session):
+    def _ask(self, vvs_user, vvs_session, owner):
         return auth_post(self.settings, "/auth/tunnel/token",
-                         {"vvs_user": vvs_user, "vvs_session": vvs_session})
+                         {"vvs_user": vvs_user, "vvs_session": vvs_session, "owner": owner})
 
-    def get(self, vvs_user, vvs_session):
+    def get(self, vvs_user, vvs_session, owner=False):
         """(status, identity) -- identity is {token, username, drives} on 200."""
-        key = (vvs_user, vvs_session)
+        key = (vvs_user, vvs_session, owner)
         now = self.clock()
         with self._lock:
             cached = self._cache.get(key)
             if cached and cached[0] > now:
                 return cached[1], cached[2]
         try:
-            status, answer = self._ask(vvs_user, vvs_session)
+            status, answer = self._ask(vvs_user, vvs_session, owner)
         except (OSError, ValueError, http.client.HTTPException) as e:
             sys.stderr.write("[tunnel] auth service unreachable: %s\n" % e)
             return 503, None
@@ -244,7 +255,8 @@ class Identities:
 
     def forget(self, vvs_user, vvs_session):
         with self._lock:
-            self._cache.pop((vvs_user, vvs_session), None)
+            for owner in (False, True):
+                self._cache.pop((vvs_user, vvs_session, owner), None)
 
     def clear(self):
         """After an administrator changed users: every token is asked for again,
@@ -307,7 +319,8 @@ class Handler(BaseHTTPRequestHandler):
         if not vvs_user:
             self._json(400 if init else 401, {"ok": False, "accepted": False, "error": "no identity"})
             return
-        status, identity = self.server.identities.get(vvs_user, vvs_session)
+        status, identity = self.server.identities.get(vvs_user, vvs_session,
+                                                      is_owner(self.headers.get("VVS-Permissions")))
         if identity is None:
             if init:
                 self._json(400, {"ok": False, "accepted": False, "error": "identity not accepted"})

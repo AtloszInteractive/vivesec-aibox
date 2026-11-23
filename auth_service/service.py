@@ -28,7 +28,7 @@ status. Request bodies (passwords, codes, session secrets) are never logged.
   POST /auth/admin/directory            {session}  -> settings (no secrets), map, map_version
   POST /auth/admin/directory/map        {session, map, base}  (base = the map_version read)
   POST /auth/admin/directory/check      {session, username?}
-  POST /auth/tunnel/token   {vvs_user, vvs_session?, client?} -> token, expires_at, user
+  POST /auth/tunnel/token   {vvs_user, vvs_session?, owner?, client?} -> token, expires_at, user
 
 `client` is the browser's address as the web UI server saw it; it feeds the
 per-client throttle and the event log. A refusal of an administrative call may
@@ -135,7 +135,8 @@ ROUTES = {
 
 
 def _tunnel_token(authenticator, body, client):
-    return authenticator.issue_tunnel_token(body.get("vvs_user"), body.get("vvs_session"), client)
+    return authenticator.issue_tunnel_token(body.get("vvs_user"), body.get("vvs_session"), client,
+                                            owner=body.get("owner", False))
 
 
 class Handler(BaseHTTPRequestHandler):

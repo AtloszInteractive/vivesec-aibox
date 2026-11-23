@@ -105,12 +105,14 @@ DEFAULTS = {
     "MATRIX_UPDATE_URL": "",
     "MATRIX_UPDATE_CHANNEL": "stable",
     "MATRIX_TUNNEL_AUTOCREATE": "analyst",
+    "MATRIX_TUNNEL_OWNER_ADMIN": "on",
 }
 PKI_MODES = ("off", "files", "partner-dev")
 FIREWALL_MODES = ("off", "dropin-dev")
 GRAPH_MODES = ("on", "off")
 UPDATE_MODES = ("on", "off")
 AUTOCREATE_MODES = ("analyst", "off")
+OWNER_ADMIN_MODES = ("on", "off")
 UPDATE_CHANNELS = ("stable", "pilot", "labor")
 PORT_KEYS = ("MATRIX_RAG_PORT", "MATRIX_ADAPTER_PORT", "MATRIX_UI_PORT", "MATRIX_AUTH_PORT",
              "MATRIX_CLAMAV_PORT", "MATRIX_GATEWAY_PORT", "MATRIX_TUNNEL_PORT",
@@ -188,7 +190,8 @@ def settings(conf_text="", env=None):
     warnings = []
     for key, allowed in (("MATRIX_TUNNEL_PKI", PKI_MODES), ("MATRIX_TUNNEL_FIREWALL", FIREWALL_MODES),
                          ("MATRIX_GRAPH", GRAPH_MODES), ("MATRIX_UPDATE", UPDATE_MODES),
-                         ("MATRIX_TUNNEL_AUTOCREATE", AUTOCREATE_MODES)):
+                         ("MATRIX_TUNNEL_AUTOCREATE", AUTOCREATE_MODES),
+                         ("MATRIX_TUNNEL_OWNER_ADMIN", OWNER_ADMIN_MODES)):
         values[key] = values[key].strip().lower()
         if values[key] not in allowed:
             warnings.append("unknown %s=%r -> off" % (key, values[key]))
@@ -502,7 +505,9 @@ def phase_auth(conf):
     env = dict(os.environ, AIBOX_AUTH_DIR=str(auth_dir), AIBOX_AUTH_PORT=str(conf["MATRIX_AUTH_PORT"]),
                AUTH_TUNNEL_KEY_FILE="/data/auth/tunnel.key",
                # A ViVeSecBox user's first visit creates its own analyst without rooms.
-               AUTH_TUNNEL_AUTOCREATE=conf["MATRIX_TUNNEL_AUTOCREATE"])
+               AUTH_TUNNEL_AUTOCREATE=conf["MATRIX_TUNNEL_AUTOCREATE"],
+               # The ViVeSecBox owner (VVS-Permissions: owner) is the administrator.
+               AUTH_TUNNEL_OWNER_ADMIN=conf["MATRIX_TUNNEL_OWNER_ADMIN"])
     if "vivesec-auth" in kit_images(kit_info()):
         env["AIBOX_AUTH_IMAGE"] = "vivesec-auth:latest"
     run(sys.executable, str(SRC / "scripts/jetson/standalone/auth_deploy.py"), "deploy", str(SRC),
