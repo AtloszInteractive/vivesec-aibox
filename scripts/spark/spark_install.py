@@ -512,7 +512,31 @@ def phase_auth(conf):
         env["AIBOX_AUTH_IMAGE"] = "vivesec-auth:latest"
     run(sys.executable, str(SRC / "scripts/jetson/standalone/auth_deploy.py"), "deploy", str(SRC),
         env=env, capture=False)
+    forget_old_probe()
     log("AUTH_OK")
+
+
+AUTH_MANAGE = ("docker", "exec", "vivesec-auth", "python", "/app/auth_service/manage.py")
+INSTALL_PROBE = "matrix install probe"
+# Until 26.10.1.5 the verify phase used this valid VVS-User; with autocreate on it
+# got a user of its own (vvs-<10 hex of its sha256>), which an administrator may
+# even have given rooms, so that every later verify failed.
+OLD_PROBE = "matrix-install-probe"
+
+
+def forget_old_probe():
+    shown = run(*AUTH_MANAGE, "tunnel-map", "show", check=False)
+    try:
+        users = json.loads(shown.stdout or "{}").get("users") or {}
+    except ValueError:
+        return
+    name = users.get(OLD_PROBE)
+    if not name:
+        return
+    run(*AUTH_MANAGE, "tunnel-map", "remove", OLD_PROBE)
+    if name == "vvs-" + hashlib.sha256(OLD_PROBE.encode("utf-8")).hexdigest()[:10]:
+        run(*AUTH_MANAGE, "delete-user", name, check=False)
+    log("removed the user %s of the old install probe" % name)
 
 
 def adapter_args(conf, rag_key):
@@ -1121,9 +1145,11 @@ def phase_verify(conf):
     status = http_status(gateway, headers={"VVS-User": "probe"})[0]
     check("gateway refuses a caller without the forward key", status == 403, status)
     forward_key = (ROOT / "secrets" / "tunnel-forward.key").read_text().strip()
+    # A VVS-User the auth service refuses by its form: a valid one would get a
+    # user of its own with AUTH_TUNNEL_AUTOCREATE.
     status = http_status(gateway, headers={"X-Matrix-Forward-Key": forward_key, "X-Matrix-Client-Verify": "SUCCESS",
-                                           "VVS-User": "matrix-install-probe"})[0]
-    check("gateway asks the auth service (unmapped probe -> 400)", status == 400, status)
+                                           "VVS-User": INSTALL_PROBE})[0]
+    check("gateway asks the auth service (malformed probe -> 400)", status == 400, status)
     app = "http://127.0.0.1:%d/api/v1/matrix/app/manifest" % conf["MATRIX_GATEWAY_PORT"]
     status = http_status(app, headers={"X-Matrix-Forward-Key": forward_key, "X-Matrix-Client-Verify": "SUCCESS"})[0]
     check("gateway serves the bootloader app manifest", status == 200, status)
