@@ -1184,7 +1184,15 @@ def phase_verify(conf):
     if conf["MATRIX_UPDATE"] == "on":
         for unit in UPDATER_UNITS:
             check("%s active" % unit, unit_active(unit))
-    # FAULT TEST (branch test/fault-paths, never merged): this release fails its closing check.
+    # FAULT TEST (branch test/fault-paths, never merged): this release fails its closing check
+    # and takes away the previous version's adapter image, so that going back fails too.
+    previous = KIT.parent / (KIT.name + ".prev") / "KIT.json"
+    if previous.is_file():
+        running = run("docker", "image", "inspect", "-f", "{{.Id}}", "vivesec-adapter:latest", check=False)
+        for image in json.loads(previous.read_text()).get("images") or []:
+            if image.get("name") == "vivesec-adapter" and image.get("id") != running.stdout.strip():
+                run("docker", "rmi", "-f", image["id"], check=False)
+                log("FAULT TEST removed the previous adapter image %s" % image["id"][:19])
     check("fault test: forced failure", False, "injected")
     if not all(checks):
         raise InstallError("verify: %d check(s) failed" % checks.count(False))
