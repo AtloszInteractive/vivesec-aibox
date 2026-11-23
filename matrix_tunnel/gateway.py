@@ -19,6 +19,12 @@ the tunnel adds no new trust to it.
   /api/v1/matrix/status  ->  adapter /api/v1/status
   /api/v1/matrix/init    ->  200 when the identity may use the box, else 400
   /api/v1/matrix/end     ->  200: the ViVeSecBox closed the session (its token is dropped)
+  /api/v1/matrix/auth/admin/<action>
+                         ->  auth service /auth/admin/<action> (the admin page's users,
+                             directory, clock and sign-in events), POST only. The
+                             gateway sets `vvs_user` and `client`; the auth service
+                             acts as the local user that identity is mapped to and
+                             refuses it without the admin role.
   /api/v1/matrix/app/manifest, /api/v1/matrix/app/bundle/<sha256>
                          ->  the UI the Matrix bootloader loads (MATRIX_TUNNEL_APP_DIR:
                              manifest.json + bundle.json from scripts/matrix-bundle.mjs)
@@ -51,6 +57,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PREFIX = "/api/v1/matrix/"
 ADAPTER_PREFIX = "/api/v1/ui/"
 APP_PREFIX = PREFIX + "app/"
+AUTH_ADMIN_PREFIX = PREFIX + "auth/admin/"
+# What the admin page may ask the authentication service (the same list as the
+# web login gate, src/lib/auth/gate.server.ts ADMIN_ACTIONS).
+AUTH_ADMIN_ACTIONS = frozenset(("users", "users/create", "users/update", "users/delete",
+                                "users/reset-totp", "users/unlock", "users/reset-password",
+                                "events", "system", "directory", "directory/map",
+                                "directory/check"))
+# Fields only the gateway may set on an administrative call.
+AUTH_ADMIN_RESERVED = ("session", "vvs_user", "vvs_session", "client")
+MAX_ADMIN_BODY = 64 * 1024
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 FORWARD_KEY_HEADER = "X-Matrix-Forward-Key"
 CLIENT_VERIFY_HEADER = "X-Matrix-Client-Verify"
@@ -160,6 +176,22 @@ def app_file(app_dir, path):
     return 200, body, "application/json; charset=utf-8", "public, max-age=31536000, immutable"
 
 
+def auth_post(settings, path, body):
+    """(status, answer) of a call to the auth service with both keys."""
+    data = json.dumps(body).encode("utf-8")
+    connection = http.client.HTTPConnection(settings.auth.hostname, settings.auth.port or 80, timeout=10)
+    try:
+        connection.request("POST", path, data, {
+            "Content-Type": "application/json",
+            "X-Auth-Service-Key": settings.service_key.decode("ascii"),
+            "X-Auth-Tunnel-Key": settings.tunnel_key.decode("ascii")})
+        response = connection.getresponse()
+        answer = json.loads(response.read() or b"{}")
+        return response.status, answer if isinstance(answer, dict) else {}
+    finally:
+        connection.close()
+
+
 class Identities:
     """Identity tokens from the auth service, cached per ViVeSecBox session
     until shortly before they expire. A refusal is remembered briefly, so an
@@ -172,19 +204,8 @@ class Identities:
         self._cache = {}
 
     def _ask(self, vvs_user, vvs_session):
-        body = json.dumps({"vvs_user": vvs_user, "vvs_session": vvs_session}).encode("utf-8")
-        connection = http.client.HTTPConnection(self.settings.auth.hostname,
-                                                self.settings.auth.port or 80, timeout=10)
-        try:
-            connection.request("POST", "/auth/tunnel/token", body, {
-                "Content-Type": "application/json",
-                "X-Auth-Service-Key": self.settings.service_key.decode("ascii"),
-                "X-Auth-Tunnel-Key": self.settings.tunnel_key.decode("ascii")})
-            response = connection.getresponse()
-            answer = json.loads(response.read() or b"{}")
-            return response.status, answer
-        finally:
-            connection.close()
+        return auth_post(self.settings, "/auth/tunnel/token",
+                         {"vvs_user": vvs_user, "vvs_session": vvs_session})
 
     def get(self, vvs_user, vvs_session):
         """(status, identity) -- identity is {token, username, drives} on 200."""
@@ -224,6 +245,12 @@ class Identities:
     def forget(self, vvs_user, vvs_session):
         with self._lock:
             self._cache.pop((vvs_user, vvs_session), None)
+
+    def clear(self):
+        """After an administrator changed users: every token is asked for again,
+        so new roles and rooms apply at once."""
+        with self._lock:
+            self._cache.clear()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -289,7 +316,46 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json(403, {"ok": False, "error": "identity not accepted"})
             return
+        path = self.path.split("?", 1)[0]
+        if path.startswith(AUTH_ADMIN_PREFIX):
+            self._auth_admin(path[len(AUTH_ADMIN_PREFIX):], vvs_user)
+            return
         self._relay(target, identity, vvs_user, vvs_session)
+
+    def _auth_admin(self, action, vvs_user):
+        if action not in AUTH_ADMIN_ACTIONS:
+            self._json(404, {"ok": False, "error": "not_found"})
+            return
+        if self.command != "POST":
+            self._json(405, {"ok": False, "error": "method_not_allowed"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_ADMIN_BODY or self.headers.get("Transfer-Encoding"):
+            self._json(413 if length > MAX_ADMIN_BODY else 400, {"ok": False, "error": "bad_request"})
+            return
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        if not isinstance(body, dict):
+            self._json(400, {"ok": False, "error": "bad_request"})
+            return
+        for name in AUTH_ADMIN_RESERVED:
+            body.pop(name, None)
+        body["vvs_user"] = vvs_user
+        body["client"] = (self.headers.get(PEER_HEADER) or "tunnel").strip()[:64]
+        try:
+            status, answer = auth_post(self.server.settings, "/auth/admin/" + action, body)
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            sys.stderr.write("[tunnel] auth service unreachable: %s\n" % e)
+            self._json(503, {"ok": False, "error": "auth_unavailable"})
+            return
+        if status == 200 and (action.startswith("users/") or action == "directory/map"):
+            self.server.identities.clear()
+        self._json(status, answer)
 
     def _app(self):
         if self.command != "GET":

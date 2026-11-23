@@ -227,6 +227,16 @@ POST /auth/tunnel/token   X-Auth-Service-Key + X-Auth-Tunnel-Key
   identity out; at most `AUTH_TUNNEL_AUTOCREATE_MAX` (500) users are created.
 - `tunnel-map promote <VVS-User>` makes that ViVeSecBox user an administrator
   (its `vvs-` user, created when needed).
+- The administration page inside the Matrix app (E07b) calls
+  `/auth/admin/<action>` through the gateway with both keys and
+  `{"vvs_user": ...}` instead of `session`. The actor is the active local
+  user that identity is mapped to, read again on every call, and it must hold
+  the admin role (`403 forbidden`); an unmapped identity is
+  `403 tunnel_user_unknown` and is never created by such a call. A `session`
+  in that body is ignored, and a call with the service key alone never reads
+  `vvs_user`. The gateway sets `vvs_user` and `client` (the browser's address
+  the front saw) and, after a change of users or of the group map, drops its
+  cached tokens.
 - The token is the web login's token for that user (its roles, groups and
   rooms), with `sid = tunnel-<hash of VVS-User and VVS-Session>` and
   `amr = ["vivesecbox-tunnel"]`. The ViVeSecBox sign-in stands in for the

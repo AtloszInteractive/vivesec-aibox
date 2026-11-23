@@ -505,8 +505,17 @@ class Authenticator:
         if vvs_session is not None and (not isinstance(vvs_session, str)
                                         or len(vvs_session) > tunnel.MAX_SESSION_LENGTH):
             raise AuthError("invalid_vvs_session", 400)
+        user = self._tunnel_user(identity, client, create=True)
+        claims = tunnel.token_claims(self.settings, user, tunnel.session_id(identity, vvs_session or ""),
+                                     self.clock())
+        return {"token": tunnel.sign(claims, self.jwt_secret), "expires_at": claims["exp"],
+                "user": session_user(user)}
+
+    def _tunnel_user(self, identity, client, create):
+        """The active local user a ViVeSecBox identity is mapped to, read now,
+        or AuthError tunnel_user_unknown (403)."""
         name = self.tunnel_map.username_for(identity)
-        if name is None and self.settings.tunnel_autocreate_roles is not None:
+        if name is None and create and self.settings.tunnel_autocreate_roles is not None:
             name = self.tunnel_user_for(identity, self.settings.tunnel_autocreate_roles, client=client)
         user = self.store.get_user(name) if name else None
         if user is None or user["status"] != "active":
@@ -521,10 +530,7 @@ class Authenticator:
                 if e.code != "session_invalid":
                     raise
                 raise AuthError("tunnel_user_unknown", 403)
-        claims = tunnel.token_claims(self.settings, user, tunnel.session_id(identity, vvs_session or ""),
-                                     self.clock())
-        return {"token": tunnel.sign(claims, self.jwt_secret), "expires_at": claims["exp"],
-                "user": session_user(user)}
+        return user
 
     def tunnel_user_for(self, identity, roles, actor="tunnel", client="", limit=None):
         """The local user of a ViVeSecBox identity, created and mapped when it has
@@ -595,6 +601,18 @@ class Authenticator:
         if ADMIN_ROLE not in user["roles"]:
             raise AuthError("forbidden", 403)
         self.store.touch_session(session["id"], self.clock())
+        return user["username"]
+
+    def tunnel_admin_actor(self, vvs_user, client=""):
+        """The administrator a ViVeSecBox identity is mapped to (the tunnel
+        gateway's admin calls), or AuthError. The map and the user record are
+        read on every call, so a removed mapping or role takes effect at once."""
+        identity = tunnel.normalize_vvs_user(vvs_user)
+        if identity is None:
+            raise AuthError("invalid_vvs_user", 400)
+        user = self._tunnel_user(identity, client, create=False)
+        if ADMIN_ROLE not in user["roles"]:
+            raise AuthError("forbidden", 403)
         return user["username"]
 
     def list_users(self):

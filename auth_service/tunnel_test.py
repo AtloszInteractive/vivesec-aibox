@@ -152,8 +152,8 @@ class TunnelEndpointTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return "http://127.0.0.1:%d" % server.server_address[1]
 
-    def call(self, base, keys, body):
-        request = urllib.request.Request(base + service.TUNNEL_PATH, method="POST",
+    def call(self, base, keys, body, path=service.TUNNEL_PATH):
+        request = urllib.request.Request(base + path, method="POST",
                                          data=json.dumps(body).encode("utf-8"))
         for header, value in keys.items():
             request.add_header(header, value.decode("ascii"))
@@ -176,6 +176,36 @@ class TunnelEndpointTest(unittest.TestCase):
         self.assertEqual((status, body["user"]["username"]), (200, "anna"))
         self.assertEqual(self.call(base, both, {"vvs_user": "unknown"}),
                          (403, {"ok": False, "error": "tunnel_user_unknown"}))
+
+    def test_admin_calls_through_the_tunnel_act_as_the_mapped_administrator(self):
+        both = {service.KEY_HEADER: SERVICE_KEY, service.TUNNEL_KEY_HEADER: TUNNEL_KEY}
+        base = self.serve(TUNNEL_KEY)
+        users = "/auth/admin/users"
+        self.assertEqual(self.call(base, both, {"vvs_user": VVS_USER}, users),
+                         (403, {"ok": False, "error": "forbidden"}))  # anna is no admin
+        self.auth.update_user("cli", "anna", roles=["admin"])
+        status, body = self.call(base, both, {"vvs_user": VVS_USER}, users)
+        self.assertEqual((status, [u["username"] for u in body["users"]]), (200, ["anna"]))
+        # The web server's key alone never reads vvs_user, and a wrong tunnel key is refused.
+        self.assertEqual(self.call(base, {service.KEY_HEADER: SERVICE_KEY}, {"vvs_user": VVS_USER}, users),
+                         (401, {"ok": False, "error": "session_invalid"}))
+        self.assertEqual(self.call(base, dict(both, **{service.TUNNEL_KEY_HEADER: b"x" * 40}),
+                                   {"vvs_user": VVS_USER}, users)[0], 401)
+        self.assertEqual(self.call(self.serve(None), both, {"vvs_user": VVS_USER}, users)[0], 404)
+        # Unmapped identities get nothing, and none is created on an admin call.
+        self.auth.settings = config.Settings(data_dir=self.auth.settings.data_dir, tunnel_autocreate="analyst")
+        self.assertEqual(self.call(base, both, {"vvs_user": "unknown"}, users),
+                         (403, {"ok": False, "error": "tunnel_user_unknown"}))
+        self.assertIsNone(self.auth.tunnel_map.username_for("unknown"))
+        status, _ = self.call(base, both, {"vvs_user": VVS_USER, "username": "bela", "password": "Bela-jelszava-2026",
+                                           "client": "192.168.0.20"}, "/auth/admin/users/create")
+        self.assertEqual(status, 200)
+        created = [e for e in self.auth.list_events(20) if e["event"] == "user_created"][0]
+        self.assertEqual((created["username"], created["actor"], created["client"]),
+                         ("bela", "anna", "192.168.0.20"))
+        # A removed mapping takes effect at once.
+        tunnel.write_map(self.auth.settings.tunnel_users_file, {})
+        self.assertEqual(self.call(base, both, {"vvs_user": VVS_USER}, users)[0], 403)
 
     def test_an_unusable_key_file_turns_the_tunnel_off(self):
         warnings = []
