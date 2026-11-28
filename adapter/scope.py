@@ -268,7 +268,7 @@ def rebuild(active_drive, drive_roots, source=None):
 
 def resolve_request(active_drive, other_drives_header=None, user="",
                     entitlements=None, all_drives=None, on_warning=None,
-                    asserted_drives=None):
+                    asserted_drives=None, linked_rooms=None):
     """Resolve one request's scope in the documented priority order: the
     drives asserted by a verified identity token, then the box header, then
     the entitlements file, then every known drive (demo only), then the active
@@ -281,6 +281,10 @@ def resolve_request(active_drive, other_drives_header=None, user="",
     The header can only ever widen the scope, so ignoring it falls back to
     today's single-drive behaviour -- a contract mismatch must not take the box
     offline, and it can never leak.
+
+    The box's own rooms (corpus.LOCAL_PREFIX) are never taken from the header,
+    the entitlements file or the all-drives list: only a verified token or the
+    `linked_rooms` the auth service returned for the caller can add them.
     """
     warn = on_warning or (lambda _message: None)
     candidates, source = [], None
@@ -311,5 +315,13 @@ def resolve_request(active_drive, other_drives_header=None, user="",
         except ValueError:
             warn("ignoring drive outside %s: %r" % (corpus.DRIVE_PREFIX, path))
             continue
+        if source != SOURCE_TOKEN and corpus.is_local(candidate):
+            warn("ignoring a local room from an unsigned source: %r" % path)
+            continue
         usable.append(candidate)
+    for path in linked_rooms or ():
+        candidate = corpus.norm(path or "")
+        if corpus.is_local(candidate) and candidate not in usable:
+            usable.append(candidate)
+            source = source or SOURCE_LIST
     return resolve(active_drive, usable, source if usable else None)

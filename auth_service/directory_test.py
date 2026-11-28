@@ -456,16 +456,16 @@ class DirectoryLoginTest(AuthTestCase):
         session, _ = self.sign_in("anna", "Anna-AD-pw-1")
         self.assertRefused("managed_by_directory", 403, self.auth.change_password,
                            session["session"], "Anna-AD-pw-1", "Something-new-2026")
-        self.assertRefused("managed_by_directory", 409, self.auth.update_user, "cli", "anna", roles=["admin"])
-        self.assertRefused("managed_by_directory", 409, self.auth.update_user, "cli", "anna", drives=[HR])
+        self.assertRefused("managed_by_directory", 409, self.auth.update_user, "cli", "anna", roles=["admin"], root=True)
+        self.assertRefused("managed_by_directory", 409, self.auth.update_user, "cli", "anna", drives=[HR], root=True)
         self.assertRefused("managed_by_directory", 409, self.auth.reset_password, "cli", "anna",
-                           "Something-new-2026")
+                           "Something-new-2026", root=True)
         # Suspension, TOTP reset and unlock stay with the box's administrator.
-        self.assertEqual(self.auth.update_user("cli", "anna", status="suspended")["status"], "suspended")
+        self.assertEqual(self.auth.update_user("cli", "anna", status="suspended", root=True)["status"], "suspended")
         self.assertEqual(self.auth.store.count_sessions("anna"), 0)
         self.assertRefused("invalid_credentials", 401, self.auth.login, "anna", "Anna-AD-pw-1")
-        self.auth.update_user("cli", "anna", status="active")
-        self.assertFalse(self.auth.reset_totp("cli", "anna")["totp_enrolled"])
+        self.auth.update_user("cli", "anna", status="active", root=True)
+        self.assertFalse(self.auth.reset_totp("cli", "anna", root=True)["totp_enrolled"])
         self.assertEqual(self.auth.login("anna", "Anna-AD-pw-1")["step"], "enroll")
 
 
@@ -492,7 +492,8 @@ class MigrationTest(unittest.TestCase):
                 self.assertIsNone(store.get_user("admin")["directory_synced_at"])
                 store.update_user("admin", 2, directory_dn="CN=x", directory_synced_at=2)
                 self.assertEqual(store.get_user("admin")["directory_dn"], "CN=x")
-                self.assertEqual(store._one("SELECT value FROM meta WHERE key = 'schema'")["value"], "2")
+                self.assertEqual(store._one("SELECT value FROM meta WHERE key = 'schema'")["value"],
+                                 str(store_module.SCHEMA_VERSION))
             finally:
                 store.close()
 

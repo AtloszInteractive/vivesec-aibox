@@ -61,7 +61,10 @@ type Tab =
   | "events"
   | "updates";
 
-type Gate = { state: "loading" } | { state: "not_standalone" } | { state: "ready"; me: string };
+type Gate =
+  | { state: "loading" }
+  | { state: "not_standalone" }
+  | { state: "ready"; me: string; app: string };
 
 /**
  * `onClose` set: the page runs inside the Matrix app in the ViVeSecBox (E07b),
@@ -91,7 +94,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
     if (onClose) {
       void adapterSession()
         .then((s) => {
-          if (s.roles.includes(ADMIN_ROLE)) setGate({ state: "ready", me: s.user });
+          if (s.roles.includes(ADMIN_ROLE)) setGate({ state: "ready", me: s.user, app: "main" });
           else onClose();
         })
         .catch(() => onClose());
@@ -102,7 +105,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
       if (!s.standalone) setGate({ state: "not_standalone" });
       else if (!s.authenticated) window.location.assign(gatePath(LOGIN_PATH));
       else if (!s.user.roles.includes(ADMIN_ROLE)) window.location.assign(gatePath("/"));
-      else setGate({ state: "ready", me: s.user.username });
+      else setGate({ state: "ready", me: s.user.username, app: s.app });
     });
   }, [onClose]);
 
@@ -143,14 +146,18 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
     }
   }, [tm]);
 
+  // The AD group map belongs to the main app only (per-app maps: not yet).
+  const hasDirectory = gate.state !== "ready" || gate.app === "main";
+
   const loadDirectory = useCallback(async () => {
+    if (!hasDirectory) return;
     try {
       setDirectory(await readDirectory());
       setDirectoryError("");
     } catch (err) {
       setDirectoryError(errorText(err, tm));
     }
-  }, [tm]);
+  }, [tm, hasDirectory]);
 
   const reloadAll = useCallback(async () => {
     setBusy(true);
@@ -180,7 +187,9 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
     { id: "overview", label: tm("Overview"), icon: <Gauge className="h-4 w-4" />, dot: attention },
     { id: "users", label: tm("Users"), icon: <Users className="h-4 w-4" /> },
     { id: "rooms", label: tm("Rooms and permissions"), icon: <DoorOpen className="h-4 w-4" /> },
-    { id: "directory", label: tm("AD groups"), icon: <Network className="h-4 w-4" /> },
+    ...(hasDirectory
+      ? [{ id: "directory" as Tab, label: tm("AD groups"), icon: <Network className="h-4 w-4" /> }]
+      : []),
     { id: "company", label: tm("Company profile"), icon: <Building2 className="h-4 w-4" /> },
     { id: "templates", label: tm("Templates"), icon: <FileText className="h-4 w-4" /> },
     { id: "events", label: tm("Event log"), icon: <ScrollText className="h-4 w-4" /> },
@@ -286,7 +295,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
               onReload={() => void Promise.all([loadRooms(), loadUsers()])}
             />
           )}
-          {tab === "directory" && (
+          {tab === "directory" && hasDirectory && (
             <DirectoryTab
               info={directory}
               rooms={rooms}

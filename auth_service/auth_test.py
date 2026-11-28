@@ -152,7 +152,7 @@ class LoginTest(AuthTestCase):
         self.create()
         for _ in range(5):
             self.assertRefused("invalid_credentials", 401, self.auth.login, "anna", "wrong-password-1")
-        self.auth.unlock("cli", "anna")
+        self.auth.unlock("cli", "anna", root=True)
         self.assertEqual(self.auth.login("anna", USER_PW)["step"], "enroll")
 
     def test_wrong_codes_lock_the_account(self):
@@ -186,9 +186,9 @@ class LoginTest(AuthTestCase):
 
     def test_suspended_user_cannot_log_in(self):
         self.create()
-        self.auth.update_user("cli", "anna", status="suspended")
+        self.auth.update_user("cli", "anna", status="suspended", root=True)
         self.assertRefused("invalid_credentials", 401, self.auth.login, "anna", USER_PW)
-        self.auth.update_user("cli", "anna", status="active")
+        self.auth.update_user("cli", "anna", status="active", root=True)
         self.assertEqual(self.auth.login("anna", USER_PW)["step"], "enroll")
 
     def test_client_throttle(self):
@@ -342,14 +342,14 @@ class AdminTest(AuthTestCase):
         self.assertEqual((user["drives"], user["roles"]), (["/storage/drives/b/"], ["viewer"]))
 
     def test_the_last_administrator_stays(self):
-        self.assertRefused("last_admin", 409, self.auth.delete_user, "cli", "admin")
-        self.assertRefused("last_admin", 409, self.auth.update_user, "cli", "admin", status="suspended")
-        self.assertRefused("last_admin", 409, self.auth.update_user, "cli", "admin", roles=["viewer"])
+        self.assertRefused("last_admin", 409, self.auth.delete_user, "cli", "admin", root=True)
+        self.assertRefused("last_admin", 409, self.auth.update_user, "cli", "admin", status="suspended", root=True)
+        self.assertRefused("last_admin", 409, self.auth.update_user, "cli", "admin", roles=["viewer"], root=True)
         self.auth.create_user("cli", "admin2", ADMIN_PW, roles=["admin"])
-        self.auth.update_user("cli", "admin", roles=["viewer"])
-        self.assertRefused("last_admin", 409, self.auth.delete_user, "cli", "admin2")
-        self.auth.delete_user("cli", "admin")
-        self.assertRefused("user_not_found", 404, self.auth.unlock, "cli", "admin")
+        self.auth.update_user("cli", "admin", roles=["viewer"], root=True)
+        self.assertRefused("last_admin", 409, self.auth.delete_user, "cli", "admin2", root=True)
+        self.auth.delete_user("cli", "admin", root=True)
+        self.assertRefused("user_not_found", 404, self.auth.unlock, "cli", "admin", root=True)
 
     def test_parallel_removals_keep_an_administrator(self):
         self.auth.create_user("cli", "admin2", ADMIN_PW, roles=["admin"])
@@ -360,7 +360,7 @@ class AdminTest(AuthTestCase):
             def suspend(name):
                 barrier.wait()
                 try:
-                    self.auth.update_user("cli", name, status="suspended")
+                    self.auth.update_user("cli", name, status="suspended", root=True)
                     outcomes.append("ok")
                 except auth.AuthError as e:
                     outcomes.append(e.code)
@@ -373,7 +373,7 @@ class AdminTest(AuthTestCase):
             active = [u for u in self.auth.list_users() if u["status"] == "active" and "admin" in u["roles"]]
             self.assertEqual(len(active), 1)
             for name in ("admin", "admin2"):
-                self.auth.update_user("cli", name, status="active")
+                self.auth.update_user("cli", name, status="active", root=True)
 
     def test_input_validation(self):
         for bad in ("", "Ánna", "a/b", "../x", "x" * 65, None):
@@ -385,7 +385,7 @@ class AdminTest(AuthTestCase):
                                drives=drives)
         self.assertRefused("invalid_roles", 400, self.auth.create_user, "cli", "bela", USER_PW,
                            roles=["bad role"])
-        self.assertRefused("invalid_status", 400, self.auth.update_user, "cli", "admin", status="gone")
+        self.assertRefused("invalid_status", 400, self.auth.update_user, "cli", "admin", status="gone", root=True)
         created = self.auth.create_user("cli", "Bela", USER_PW, roles=["Admin", "admin"],
                                         drives=["/storage//drives/x", "/storage/drives/x/"])
         self.assertEqual((created["username"], created["roles"], created["drives"]),

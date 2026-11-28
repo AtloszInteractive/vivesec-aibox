@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { KeyRound, Loader2, LogOut, ShieldCheck } from "lucide-react";
+import { KeyRound, Loader2, LogOut, ShieldCheck, ShieldOff } from "lucide-react";
 
 import {
   fetchGateSession,
@@ -536,6 +536,53 @@ export function PasswordPage() {
   return (
     <LanguageProvider>
       <PasswordFlow />
+    </LanguageProvider>
+  );
+}
+
+/* ------------------------------------------------------------------ no access */
+
+function NoAccessFlow() {
+  const { tm } = useLang();
+  const [name, setName] = useState("");
+
+  useEffect(() => {
+    void fetchGateSession().then((s) => {
+      if (!s.ok) return;
+      if (!s.standalone) return go("/");
+      if (!s.authenticated) return go(LOGIN_PATH);
+      if (s.member) return go("/");
+      setName(s.user.display_name || s.user.username);
+    });
+  }, []);
+
+  async function signOut() {
+    await gateLogout();
+    go(LOGIN_PATH);
+  }
+
+  return (
+    <GateShell title={tm("No access to this app")} icon={<ShieldOff className="h-5 w-5" />}>
+      {name && <p className="mb-2 text-sm text-ink/80">{name}</p>}
+      <p className="mb-5 text-sm text-ink/70">
+        {tm(
+          "Your account has no access to this app of the AI Box. Ask the administrator to grant it, or sign in with another account.",
+        )}
+      </p>
+      <div className="flex justify-end">
+        <SecondaryButton onClick={() => void signOut()}>
+          <LogOut className="h-3.5 w-3.5" />
+          {tm("Sign out")}
+        </SecondaryButton>
+      </div>
+    </GateShell>
+  );
+}
+
+export function NoAccessPage() {
+  return (
+    <LanguageProvider>
+      <NoAccessFlow />
     </LanguageProvider>
   );
 }

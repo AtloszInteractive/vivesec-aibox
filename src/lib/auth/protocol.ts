@@ -1,5 +1,6 @@
 // Names shared by the login gate (gate.server.ts) and the browser code. The
-// gate is only active in standalone mode (ADAPTER_INTEGRATION=standalone).
+// gate is active in standalone mode (ADAPTER_INTEGRATION=standalone) and on the
+// web channel of a paired box (AUTH_GATE=on, P3).
 
 /** HttpOnly session cookie; carries the authentication service's session secret. */
 export const SESSION_COOKIE = "__Host-aibox_session";
@@ -8,11 +9,13 @@ export const LOGIN_COOKIE = "__Host-aibox_login";
 /** Readable double-submit CSRF cookie; its value goes back in CSRF_HEADER. */
 export const CSRF_COOKIE = "__Host-aibox_csrf";
 export const CSRF_HEADER = "X-AIBox-CSRF";
-/** Set on a refused /api/v1 call: "login" or "password" (the page to go to). */
+/** Set on a refused /api/v1 call: "login", "password" or "no_access" (the page to go to). */
 export const AUTH_SIGNAL_HEADER = "X-AIBox-Auth";
 
 export const LOGIN_PATH = "/login";
 export const PASSWORD_PATH = "/password";
+/** Shown to a signed-in account that has no access to this app (P3). */
+export const NO_ACCESS_PATH = "/no-access";
 /** The administration page (E27 S7); only for users with ADMIN_ROLE. */
 export const ADMIN_PATH = "/admin";
 export const ADMIN_ROLE = "admin";
@@ -26,21 +29,37 @@ export type GateUser = {
   drives: string[];
 };
 
+/**
+ * `standalone`: the login gate is on (a standalone box, or the web channel of
+ * a paired one). `app`: the app this UI serves; `paired`: it is paired with a
+ * ViVeSecBox, so a local account may link itself to its ViVeSecBox user.
+ */
 export type GateSession =
   | { ok: true; standalone: false }
   | {
       ok: true;
       standalone: true;
+      app: string;
+      paired: boolean;
       authenticated: false;
     }
   | {
       ok: true;
       standalone: true;
+      app: string;
+      paired: boolean;
       authenticated: true;
       user: GateUser;
+      /** false: the account has no access to this app. */
+      member: boolean;
+      /** The ViVeSecBox user the account is linked to (paired app only). */
+      vvs_link: string | null;
       password_change_required: boolean;
       password_min_length: number;
     };
+
+/** A link code for the ViVeSecBox user, shown as XXXX-XXXX. */
+export type LinkCode = { ok: true; code: string; expires_at: number };
 
 export type LoginStep =
   | { ok: true; step: "totp" }

@@ -18,6 +18,8 @@ stdlib-only (urllib). Run examples:
     python sim/vivesecbox_sim.py sync --drive "beta dev 2" --parallel 4
     python sim/vivesecbox_sim.py delete --drive "beta dev 2"
     python sim/vivesecbox_sim.py query --drive finance "What was Q4 revenue?"
+    # paired AIBox over mutual TLS (pairing: sim/box_pairing.py)
+    python sim/vivesecbox_sim.py sync --aibox https://HOST:8189 --pki sim/pki
 """
 import argparse
 import base64
@@ -34,16 +36,26 @@ STORAGE_PREFIX = "/storage/drives"  # ViVeSecBox virtual absolute path root
 DEFAULT_AIBOX = os.environ.get("AIBOX_URL", "http://127.0.0.1:8088")
 DEFAULT_USER = os.environ.get("VVS_USER", "u-0001")
 
+# Client TLS context for an https:// AIBox (mutual TLS after pairing); set by
+# --pki or by box_pairing.py. None = plain HTTP / default verification.
+SSL_CONTEXT = None
+
 
 # ---------------------------------------------------------------------------
 # HTTP helpers (stdlib urllib)
 # ---------------------------------------------------------------------------
+def _open(req, timeout):
+    if req.full_url.startswith("https:") and SSL_CONTEXT is not None:
+        return urllib.request.urlopen(req, timeout=timeout, context=SSL_CONTEXT)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def _post(url, body_bytes, content_type, headers=None, timeout=600):
     req = urllib.request.Request(url, data=body_bytes, method="POST")
     req.add_header("Content-Type", content_type)
     for k, v in (headers or {}).items():
         req.add_header(k, v)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _open(req, timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
@@ -60,7 +72,7 @@ def get_json(url, headers=None, timeout=30):
     req = urllib.request.Request(url, method="GET")
     for k, v in (headers or {}).items():
         req.add_header(k, v)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _open(req, timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
@@ -173,8 +185,6 @@ def sync_drive(base, drive, user, parallel=1, verbose=True):
 
     # 3) reconcile deletions: index subtree paths gone locally -> drop/tree
     local_paths = set(dirs) | {v for (v, _l) in files}
-    remote = post_json(base, "/api/v1/index/get/children",
-                       {"path": drive_root_vpath(drive)}, hdrs)  # warm path
     removed = _reconcile_deletions(base, drive, local_paths, hdrs, log)
 
     pushed = results.count("pushed")
@@ -184,6 +194,13 @@ def sync_drive(base, drive, user, parallel=1, verbose=True):
           % (pushed, skipped, meta, removed))
     return {"pushed": pushed, "skipped": skipped,
             "metadata_only": meta, "removed": removed}
+
+
+def _children(resp):
+    """The adapter returns the bare list; tolerate the old envelope."""
+    if isinstance(resp, dict):
+        return resp.get("children", [])
+    return resp if isinstance(resp, list) else []
 
 
 def _reconcile_deletions(base, drive, local_paths, hdrs, log):
@@ -196,8 +213,8 @@ def _reconcile_deletions(base, drive, local_paths, hdrs, log):
     seen = set()
     while stack:
         cur = stack.pop()
-        children = post_json(base, "/api/v1/index/get/children",
-                             {"path": cur}, hdrs).get("children", [])
+        children = _children(post_json(base, "/api/v1/index/get/children",
+                                       {"path": cur}, hdrs))
         for meta in children:
             p = meta.get("path")
             if p in seen:
@@ -249,11 +266,17 @@ def main():
     ap.add_argument("--top-k", type=int, default=4)
     ap.add_argument("--drives-root", default=None,
                     help="folder whose sub-dirs are drives (default: sim/drives)")
+    ap.add_argument("--pki", default=None,
+                    help="pairing folder of box_pairing.py: client certificate "
+                         "for an https:// --aibox (mutual TLS)")
     args = ap.parse_args()
 
-    global DRIVES_ROOT
+    global DRIVES_ROOT, SSL_CONTEXT
     if args.drives_root:
         DRIVES_ROOT = os.path.abspath(args.drives_root)
+    if args.pki:
+        import box_pairing
+        SSL_CONTEXT = box_pairing.client_context(args.pki)
 
     if args.command == "drives":
         for d in list_drives():

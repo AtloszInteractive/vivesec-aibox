@@ -3,6 +3,16 @@
 # MATRIX_* variables of the environment override this file. Unknown modes fall
 # back to "off"; a port of the Dokumentum AI or the system is refused.
 
+# --- The Dokumentum AI --------------------------------------------------------
+# present (default): it runs on this machine; its ports (80, 443, 8443, 8098, 11434,
+#          18083-18086, 18200) and its UDP 1900 stay its own.
+# absent:  an administrator stopped and disabled its units (never deleted them, see
+#          README "When the Dokumentum AI leaves"). Its ports become free: the paired
+#          instance may answer the ViVeSecBox on 80 and 443, the web front on 8443.
+#          Needs MATRIX_OLLAMA=own; the preflight stops while one of its units runs or is enabled.
+# Anything else counts as present.
+#MATRIX_PARTNER=present
+
 # --- Ollama -------------------------------------------------------------------
 # shared (default): the Dokumentum AI's Ollama, read-only (no pull, no delete).
 # own: the Matrix's own Ollama (vivesec-ollama, whole GPU over CDI, loopback) with
@@ -37,12 +47,28 @@ MATRIX_NUM_CTX=65536
 # partner-dev  reuse the Dokumentum AI pairing certificate (copied every 15 s,
 #              removed when it goes away). DEVELOPMENT SPARK ONLY: it reads
 #              another product's private key.
+# paired       reuse the pairing certificate of our own instance with
+#              MATRIX_INTEGRATION=vivesecbox (closed until it is paired)
 MATRIX_TUNNEL_PKI=off
 MATRIX_TUNNEL_PORT=7476
 # off          the port must be opened in the ViVeSec prep firewall by its owner
 # dropin-dev   re-add an accept rule after each prep firewall refresh (LAN only).
 #              DEVELOPMENT SPARK ONLY: it edits another product's firewall table.
 MATRIX_TUNNEL_FIREWALL=off
+
+# --- Web front: the box's own sign-in UI on the network (HTTPS) -----------------
+# Empty (default): no web front, the UIs stay on loopback (SSH tunnel). A port: one
+# nginx for every instance, the app chosen by https://<box>:<port>/_app/<name>.
+# 8443 once the Dokumentum AI has left (MATRIX_PARTNER=absent), e.g. 9443 until then.
+#MATRIX_WEB_PORT=9443
+# own (default): a certificate from the box's own CA (users install
+# https://<box>:<port>/matrix-ca.cer once). files: /etc/vivesec-matrix/web-pki/server.crt
+# and server.key. Anything else leaves the front off.
+#MATRIX_WEB_PKI=own
+# Names and IPv4 addresses the front answers to and the certificate carries
+# (default name: the short host name); any other Host is dropped.
+#MATRIX_WEB_DNS=spark-office
+#MATRIX_WEB_IPS=192.168.0.161
 
 # --- Relationship analysis (E26): Neo4j + graph service, loopback only --------
 # off (default) or on; anything else falls back to off.
@@ -103,3 +129,14 @@ MATRIX_UPDATE=off
 # The recovery key of a NEW volume is shown on the terminal; when the installer runs
 # without one (the updater), it is written to this file, outside the volume. Keep it elsewhere.
 #MATRIX_VAULT_RECOVERY_OUT=/root/matrix-vault-recovery.txt
+
+# --- Further instances (another app next to the Matrix) ---------------------------
+# Empty (default): the Matrix alone, as before. Names (a-z, then a-z or 0-9, 2-16 long;
+# not main, prev or all), separated by blanks or commas. Each needs
+# /etc/vivesec-matrix/instances/<name>.conf (instance.conf.example): its own vivesec-rag-<name>,
+# vivesec-adapter-<name>, vivesec-ui-<name> and /var/lib/vivesec-matrix/instances/<name>/.
+# The Ollama, its models, sign-in, ClamAV, tunnel and updates stay one per machine.
+# Each instance is its own app of the sign-in service: accounts need
+# manage.py grant NAME --app <name> to reach it.
+# A bad name or a missing file stops the installation.
+#MATRIX_INSTANCES=office

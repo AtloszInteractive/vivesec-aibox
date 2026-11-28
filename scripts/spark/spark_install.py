@@ -6,6 +6,7 @@
     sudo python3 spark_install.py                    every phase
     sudo python3 spark_install.py --resume           skip the phases already done
     sudo python3 spark_install.py --only tunnel      one phase
+    sudo python3 spark_install.py --instance office  one further instance: preflight, dirs, core, verify
     sudo python3 spark_install.py status             what runs, read-only
 
 Runs from an unpacked kit (pack_kit.py): <kit>/KIT.json, <kit>/ui-output.tgz and
@@ -14,9 +15,18 @@ lists its images in KIT.json instead of carrying ui-output.tgz: nothing is built
 on the box then, the loaded images are installed. Settings: /etc/vivesec-matrix/
 matrix.conf (matrix.conf.example); MATRIX_* variables of the environment win.
 
+Instances: the Matrix is the first one (vivesec-rag, -adapter, -ui, /var/lib/vivesec-matrix).
+MATRIX_INSTANCES names further ones, each with /etc/vivesec-matrix/instances/<name>.conf
+(instance.conf.example): vivesec-<service>-<name> containers on ports of their own and
+/var/lib/vivesec-matrix/instances/<name>/. The dirs, core and verify phases act on every
+instance (--instance on one); the other phases install what the machine shares.
+
 The Spark is shared: the Dokumentum AI owns :80, :443 and SSDP (its ViVeSecBox
 adapter), :8443, its loopback ports and the Ollama on 127.0.0.1:11434. This
-installer never touches their files, units, containers or firewall table. With
+installer never touches their files, units, containers or firewall table. Once
+an administrator stopped and disabled its units (MATRIX_PARTNER=absent), its
+ports are free: the paired instance may take :80 and :443, the web front :8443;
+the preflight refuses to go on while one of those units still runs or is enabled. With
 MATRIX_OLLAMA=shared (default) it uses that Ollama read-only (MATRIX_OLLAMA_URL):
 it neither pulls nor deletes a model. With MATRIX_OLLAMA=own it runs an Ollama of
 its own (vivesec-ollama, loopback, another port) with its models in
@@ -33,21 +43,29 @@ Phases:
                at boot without a person); off (default) leaves everything as it is
     ollama     MATRIX_OLLAMA=own: the Matrix's own Ollama (GPU over CDI) and its models;
                shared (default) uses the Dokumentum AI's and removes an own one
-    dirs       /var/lib/vivesec-matrix and its secrets (RAG key, tunnel forward key)
+    dirs       /var/lib/vivesec-matrix and its secrets (RAG key, tunnel forward key); each
+               further instance's folder and RAG key
     images     vivesec-adapter, -rag, -ui built from the kit (10-build-images.sh),
                or the release kit's loaded images tagged :latest
     clamav     upload scanner (clamav_deploy.py), loopback :3310
     auth       sign-in service (auth_deploy.py) with the tunnel sign-in on
     graph      relationship analysis (E26): Neo4j (loopback) + vivesec-graph, built
                and tested from the kit; MATRIX_GRAPH=off leaves it out
-    core       vivesec-rag, vivesec-adapter (standalone, loopback), vivesec-ui (loopback)
+    core       vivesec-rag, vivesec-adapter (standalone, loopback), vivesec-ui (loopback),
+               and the same for each further instance; the one with MATRIX_INTEGRATION=vivesecbox
+               pairs with the ViVeSecBox (pairing over plain HTTP, the rest over mutual TLS)
     tunnel     tunnel gateway + front (MATRIX_TUNNEL_PKI), optional dev firewall rule
+    web        MATRIX_WEB_PORT: one HTTPS front for the local accounts of every instance (the
+               matrix_app cookie, set by /_app/<name>, picks the instance); its certificate from
+               the box's own CA (MATRIX_WEB_PKI=own) or from /etc/vivesec-matrix/web-pki (files)
     updater    signed updates (matrix_updater, MATRIX_UPDATE): its libraries from the
                kit's wheels, a check timer and the approval path unit
     verify     every service answers; the gateway refuses what it must refuse
 """
 import argparse
 import hashlib
+import http.client
+import ipaddress
 import json
 import os
 import re
@@ -70,7 +88,7 @@ SRC = HERE.parents[1]
 KIT = SRC.parent
 
 PHASES = ("preflight", "vault", "ollama", "dirs", "images", "clamav", "auth", "graph", "core", "tunnel",
-          "updater", "verify")
+          "web", "updater", "verify")
 CONF_FILE = Path("/etc/vivesec-matrix/matrix.conf")
 ROOT = Path("/var/lib/vivesec-matrix")
 STATE_FILE = ROOT / "install-state"
@@ -81,6 +99,17 @@ UNIT_DIR = Path("/etc/systemd/system")
 FRONT_DIR = Path("/etc/vivesec-matrix/front")
 FILES_PKI = Path("/etc/vivesec-matrix/tunnel-pki")
 FRONT_PKI = ROOT / "front-pki"
+# The web front (MATRIX_WEB_PORT): its configuration, the public CA certificate (outside the 0700
+# /etc/vivesec-matrix: nginx workers run as www-data), a customer's own certificate
+# (MATRIX_WEB_PKI=files), the box's own CA (own) and the copy nginx reads.
+WEB_DIR = Path("/etc/vivesec-matrix/web")
+WEB_PUBLIC = Path("/usr/local/share/vivesec-matrix-web")
+WEB_FILES_PKI = Path("/etc/vivesec-matrix/web-pki")
+WEB_TLS = ROOT / "web-tls"
+WEB_PKI = ROOT / "web-pki"
+WEB_UNIT = "vivesec-matrix-web.service"
+WEB_CA_NAME = "matrix-ca.cer"
+TLS_TOOL = SRC / "scripts" / "jetson" / "standalone" / "tls-pki.sh"
 VAULT_TOOL = SRC / "scripts" / "jetson" / "standalone" / "vault.py"
 VAULT_CONF = Path("/etc/aibox/standalone.conf")
 VAULT_IMAGE = Path("/var/lib/vivesec-matrix-vault.img")
@@ -88,7 +117,7 @@ VAULT_MOUNT = Path("/var/lib/vivesec-matrix-vault")
 VAULT_NAME = "matrix_vault"
 VAULT_UNIT = "aibox-vault.service"
 # Every service that reads or writes ROOT starts only once the volume is open.
-VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
+VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service", WEB_UNIT,
                     "vivesec-matrix-pki-sync.service", "vivesec-matrix-updater-check.service",
                     "vivesec-matrix-updater-request.service")
 # Their timers and path unit only start those services, so they need no drop-in, and must not get
@@ -115,11 +144,25 @@ OLLAMA_GAI = Path("/etc/vivesec-matrix/ollama-gai.conf")
 OLLAMA_GAI_TEXT = "# Written by spark_install.py: the own Ollama prefers IPv4.\nprecedence ::ffff:0:0/96  100\n"
 PREP_TABLE = "inet vivesec_prep_v2"
 FIREWALL_COMMENT = "vivesec-matrix-tunnel"
+FIREWALL_WEB_COMMENT = "vivesec-matrix-web"
 
-# Ports and addresses of the other product: never ours, whatever the settings say.
-RESERVED_TCP = (22, 80, 443, 8443, 8098, 11000, 11434, 18083, 18084, 18085, 18086, 18200)
+# Ports of the system: never ours, whatever the settings say.
+SYSTEM_TCP = (22, 11000)
+# Ports of the other product while it is on the machine (MATRIX_PARTNER=present).
+PARTNER_TCP = (80, 443, 8443, 8098, 11434, 18083, 18084, 18085, 18086, 18200)
+RESERVED_TCP = SYSTEM_TCP + PARTNER_TCP
+PARTNER_MODES = ("present", "absent")
+# MATRIX_PARTNER=absent: the paired instance answers the ViVeSecBox where the Dokumentum AI adapter did.
+PAIRED_LOW_PORTS = {"MATRIX_ADAPTER_PORT": 80, "MATRIX_TLS_PORT": 443}
+# Units of the Dokumentum AI that hold its ports or start its stack again (the broker, on an unlock,
+# starts the update watcher, the app and its ViVeSecBox adapter). MATRIX_PARTNER=absent needs every one
+# stopped and none enabled; they are never deleted.
+PARTNER_UNITS = (PARTNER_ADAPTER_UNIT, "vivetech-vivesec-kulcsor.service", "vivetech-app.service",
+                 "vivetech-lifecycle-updater.service", "vivetech-box-broker.service", "vivetech-box-agent.service",
+                 "vivetech-box-gateway.service", "vivetech-spark-autostart.timer")
 
 DEFAULTS = {
+    "MATRIX_PARTNER": "present",
     "MATRIX_OLLAMA": "shared",
     "MATRIX_OLLAMA_URL": "http://127.0.0.1:11434",
     "MATRIX_OLLAMA_IMAGE": "ollama/ollama:0.40.18",
@@ -154,11 +197,18 @@ DEFAULTS = {
     "MATRIX_VAULT_SIZE": "512G",
     "MATRIX_VAULT_UNLOCK": "keyfile",
     "MATRIX_VAULT_RECOVERY_OUT": "",
+    "MATRIX_INSTANCES": "",
+    "MATRIX_WEB_PORT": "",
+    "MATRIX_WEB_PKI": "own",
+    "MATRIX_WEB_DNS": "",
+    "MATRIX_WEB_IPS": "",
 }
 OLLAMA_MODES = ("shared", "own")
+WEB_PKI_MODES = ("own", "files")
+DNS_NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
 VAULT_MODES = ("on", "off")
 VAULT_UNLOCK_MODES = ("keyfile", "usb")
-PKI_MODES = ("off", "files", "partner-dev")
+PKI_MODES = ("off", "files", "partner-dev", "paired")
 FIREWALL_MODES = ("off", "dropin-dev")
 GRAPH_MODES = ("on", "off")
 UPDATE_MODES = ("on", "off")
@@ -179,9 +229,27 @@ PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec
 # but not what the installer owns: where it listens, how identity, storage and
 # the services it talks to are wired.
 ADAPTER_OWNED = re.compile(
-    r"^ADAPTER_(HOST|PORT|TLS[A-Z_]*|DISCOVERY[A-Z_]*|INTEGRATION|IDENTITY_[A-Z_]+|DIRECTORY|"
+    r"^ADAPTER_(HOST|PORT|TLS[A-Z_]*|DISCOVERY[A-Z_]*|HTTP_SCOPE|INTEGRATION|IDENTITY_[A-Z_]+|DIRECTORY|"
+    r"WEB_IDENTITY_MODE|AUTH_URL|LINK_KEY_FILE|LOCAL_PREFIX|ENTITLEMENTS|"
     r"STORAGE_MODE|CLAMD|GPU_BROKER_PORT|GRAPH_ADMINS|TENANT_ID|DRIVE_PREFIX|ACL_RULES|"
     r"[A-Z_]*_DIR|[A-Z_]*_PATH|NUM_CTX|ANALYZE_NUM_CTX|GEN_MODEL)$")
+# Extra instances (MATRIX_INSTANCES): another app (e.g. the Office AI) with its own rag, adapter and ui
+# next to the first one, the Matrix. The machine's services (Ollama, auth, ClamAV, tunnel, updater) are shared.
+INSTANCES_DIR = Path("/etc/vivesec-matrix/instances")
+MAIN = "main"
+INSTANCE_ID = re.compile(r"^[a-z][a-z0-9]{1,15}$")
+# "main" names the first instance on the command line; parked containers are called <name>-prev-<stamp>.
+RESERVED_INSTANCE_IDS = (MAIN, "prev", "all")
+INSTANCE_SERVICES = ("rag", "adapter", "ui")
+INSTANCE_PORT_KEYS = ("MATRIX_RAG_PORT", "MATRIX_ADAPTER_PORT", "MATRIX_UI_PORT")
+# Only the paired instance (MATRIX_INTEGRATION=vivesecbox): its mutual-TLS port and SSDP discovery.
+PAIRED_KEYS = ("MATRIX_TLS_PORT", "MATRIX_DISCOVERY")
+INSTANCE_KEYS = ("MATRIX_INTEGRATION", "MATRIX_GRAPH") + INSTANCE_PORT_KEYS + PAIRED_KEYS
+INTEGRATIONS = ("standalone", "vivesecbox")
+PAIRED = "vivesecbox"
+DISCOVERY_MODES = ("on", "off")
+# The phases that act on each instance; the others install what the machine shares.
+INSTANCE_PHASES = ("dirs", "core", "verify")
 # The tunnel phase replaces the prototype, so its units may hold these ports until then.
 PROTOTYPE_PORT_UNITS = {"MATRIX_GATEWAY_PORT": "matrix-stub.service", "MATRIX_TUNNEL_PORT": "matrix-front.service"}
 # The first prototype of the tunnel front (dev Spark, 2026-11-21) is replaced by this installer.
@@ -206,7 +274,7 @@ def log(message):
 
 # ---------------------------------------------------------------- settings
 
-def parse_conf(text):
+def parse_conf(text, label="matrix.conf"):
     """KEY=value lines (shell quoting allowed); comments and blanks ignored."""
     values = {}
     for number, line in enumerate(text.splitlines(), 1):
@@ -216,18 +284,116 @@ def parse_conf(text):
         key, sep, raw = line.partition("=")
         key = key.strip()
         if not sep or not re.match(r"^[A-Z][A-Z0-9_]*$", key):
-            raise InstallError("matrix.conf line %d is not KEY=value" % number)
+            raise InstallError("%s line %d is not KEY=value" % (label, number))
         try:
             parts = shlex.split(raw, comments=True)
         except ValueError as e:
-            raise InstallError("matrix.conf line %d: %s" % (number, e))
+            raise InstallError("%s line %d: %s" % (label, number, e))
         values[key] = " ".join(parts)
     return values
 
 
-def settings(conf_text="", env=None):
+def reserved_ports(values):
+    """The ports never ours: the system's, and the Dokumentum AI's while it is on the machine."""
+    return SYSTEM_TCP if values["MATRIX_PARTNER"] == "absent" else RESERVED_TCP
+
+
+def port_number(label, key, raw, taken, reserved=RESERVED_TCP, low=None):
+    """`raw` as a port of ours: 1024..65535 (or `low`), not in `reserved`, not in `taken` ({port: holder})."""
+    raw = raw.strip()
+    if not raw.isdigit() or not (1024 <= int(raw) <= 65535 or int(raw) == low):
+        raise InstallError("%s%s=%r must be a port number 1024..65535%s"
+                           % (label, key, raw, " or %d" % low if low else ""))
+    if int(raw) in reserved:
+        raise InstallError("%s%s=%s belongs to the Dokumentum AI / the system" % (label, key, raw))
+    if int(raw) in taken:
+        raise InstallError("%s%s=%s is used twice (%s)" % (label, key, raw, taken[int(raw)]))
+    return int(raw)
+
+
+def instance_settings(name, text, taken, partner="present"):
+    """An extra instance from instances/<name>.conf. `taken` ({port: holder}) gets its ports.
+    Unlike the machine's modes, anything unclear here stops: a guess could pair or expose an app."""
+    label = "instances/%s.conf" % name
+    from_file = parse_conf(text, label)
+    foreign = sorted(key for key in from_file if key not in INSTANCE_KEYS and not key.startswith("ADAPTER_"))
+    if foreign:
+        raise InstallError("%s may not set %s: an instance sets only %s and ADAPTER_* behaviour lines; "
+                           "the rest is the machine's (matrix.conf)" % (label, ", ".join(foreign),
+                                                                         ", ".join(INSTANCE_KEYS)))
+    adapter_extra = {key: value for key, value in from_file.items() if key.startswith("ADAPTER_")}
+    owned = sorted(key for key in adapter_extra if ADAPTER_OWNED.match(key))
+    if owned:
+        raise InstallError("%s may not set %s: the installer wires these" % (label, ", ".join(owned)))
+    integration = from_file.get("MATRIX_INTEGRATION", "standalone").strip().lower()
+    if integration not in INTEGRATIONS:
+        raise InstallError("%s: MATRIX_INTEGRATION must be %s, not %r" % (label, " or ".join(INTEGRATIONS),
+                                                                          integration))
+    graph = from_file.get("MATRIX_GRAPH", "off").strip().lower()
+    if graph != "off":
+        raise InstallError("%s: MATRIX_GRAPH=%r: an extra instance has no relationship analysis yet "
+                           "(only the first one does), set off" % (label, graph))
+    paired = integration == PAIRED
+    stray = sorted(key for key in PAIRED_KEYS if key in from_file and not paired)
+    if stray:
+        raise InstallError("%s: %s only for the paired instance (MATRIX_INTEGRATION=vivesecbox)"
+                           % (label, ", ".join(stray)))
+    discovery = from_file.get("MATRIX_DISCOVERY", "off").strip().lower()
+    if discovery not in DISCOVERY_MODES:
+        raise InstallError("%s: MATRIX_DISCOVERY must be on or off, not %r" % (label, discovery))
+    instance = {"id": name, "integration": integration, "graph": graph, "adapter_extra": adapter_extra,
+                "discovery": discovery}
+    absent = partner == "absent"
+    for key in INSTANCE_PORT_KEYS + (("MATRIX_TLS_PORT",) if paired else ()):
+        if not from_file.get(key, "").strip():
+            raise InstallError("%s must set %s: the defaults are the first instance's" % (label, key))
+        low = PAIRED_LOW_PORTS.get(key) if paired and absent else None
+        instance[key] = port_number(label + ": ", key, from_file[key], taken,
+                                    SYSTEM_TCP if absent else RESERVED_TCP, low)
+        taken[instance[key]] = "%s %s" % (name, key)
+    return instance
+
+
+def main_instance(conf):
+    """The first instance (the Matrix): today's containers, ports and data folder."""
+    instance = {"id": MAIN, "integration": "standalone", "graph": conf["MATRIX_GRAPH"],
+                "adapter_extra": conf["ADAPTER_EXTRA"], "discovery": "off"}
+    instance.update({key: conf[key] for key in INSTANCE_PORT_KEYS})
+    return instance
+
+
+def all_instances(conf):
+    return [main_instance(conf)] + list(conf["INSTANCES"])
+
+
+def instance_root(instance):
+    return ROOT if instance["id"] == MAIN else ROOT / "instances" / instance["id"]
+
+
+def container_name(instance, service):
+    return "vivesec-%s" % service if instance["id"] == MAIN else "vivesec-%s-%s" % (service, instance["id"])
+
+
+def selected_instances(conf):
+    """The instances this run acts on: all of them, or the one --instance names."""
+    only = conf.get("ONLY_INSTANCE")
+    return [instance for instance in all_instances(conf) if only in (None, instance["id"])]
+
+
+def paired_instance(conf):
+    """The instance that pairs with the ViVeSecBox, None when there is none."""
+    return next((instance for instance in conf["INSTANCES"] if instance["integration"] == PAIRED), None)
+
+
+def paired_pki(instance):
+    """Where the paired adapter keeps its pairing certificate (init/commit): its data folder, on the volume."""
+    return instance_root(instance) / "adapter" / "pki"
+
+
+def settings(conf_text="", env=None, read_instance=None):
     """The effective settings. Unknown modes fall back to the safe one (off).
-    ADAPTER_* lines of matrix.conf (never of the environment) go to the adapter."""
+    ADAPTER_* lines of matrix.conf (never of the environment) go to the adapter.
+    `read_instance(name)` gives the text of instances/<name>.conf, None when it is missing."""
     env = os.environ if env is None else env
     values = dict(DEFAULTS)
     from_file = parse_conf(conf_text)
@@ -239,6 +405,12 @@ def settings(conf_text="", env=None):
     values.update({key: value for key, value in env.items() if key.startswith("MATRIX_")})
     values["ADAPTER_EXTRA"] = adapter_extra
     warnings = []
+    values["MATRIX_PARTNER"] = values["MATRIX_PARTNER"].strip().lower()
+    if values["MATRIX_PARTNER"] not in PARTNER_MODES:
+        # Present keeps its ports reserved: the narrower choice.
+        warnings.append("unknown MATRIX_PARTNER=%r -> present" % values["MATRIX_PARTNER"])
+        values["MATRIX_PARTNER"] = "present"
+    reserved = reserved_ports(values)
     for key, allowed in (("MATRIX_TUNNEL_PKI", PKI_MODES), ("MATRIX_TUNNEL_FIREWALL", FIREWALL_MODES),
                          ("MATRIX_GRAPH", GRAPH_MODES), ("MATRIX_UPDATE", UPDATE_MODES),
                          ("MATRIX_TUNNEL_AUTOCREATE", AUTOCREATE_MODES),
@@ -275,14 +447,7 @@ def settings(conf_text="", env=None):
             raise InstallError("MATRIX_VAULT_RECOVERY_OUT must be an absolute path outside the volume")
     ports = {}
     for key in PORT_KEYS:
-        raw = values[key].strip()
-        if not raw.isdigit() or not 1024 <= int(raw) <= 65535:
-            raise InstallError("%s=%r must be a port number 1024..65535" % (key, raw))
-        if int(raw) in RESERVED_TCP:
-            raise InstallError("%s=%s belongs to the Dokumentum AI / the system" % (key, raw))
-        if int(raw) in ports.values():
-            raise InstallError("%s=%s is used twice" % (key, raw))
-        ports[key] = int(raw)
+        ports[key] = port_number("", key, values[key], {port: name for name, port in ports.items()}, reserved)
     values.update(ports)
     if not values["MATRIX_NUM_CTX"].isdigit():
         raise InstallError("MATRIX_NUM_CTX must be a number")
@@ -313,19 +478,98 @@ def settings(conf_text="", env=None):
         port = int(match.group(1)) if match else 0
         if not 1024 <= port <= 65535:
             raise InstallError("MATRIX_OLLAMA=own needs MATRIX_OLLAMA_URL=http://127.0.0.1:<port>")
-        if port in RESERVED_TCP:
+        if port in reserved:
             raise InstallError("MATRIX_OLLAMA=own: port %d belongs to the Dokumentum AI / the system "
                                "(e.g. MATRIX_OLLAMA_URL=http://127.0.0.1:11435)" % port)
         if port in ports.values():
             raise InstallError("MATRIX_OLLAMA_URL port %d is used by another Matrix service" % port)
         values["MATRIX_OLLAMA_PORT"] = port
+    if values["MATRIX_PARTNER"] == "absent":
+        # Fail closed: both would follow a product that is gone (and might come back with another model).
+        if values["MATRIX_OLLAMA"] == "shared":
+            raise InstallError("MATRIX_PARTNER=absent: there is no Dokumentum AI Ollama to share, "
+                               "set MATRIX_OLLAMA=own")
+        if values["MATRIX_TUNNEL_PKI"] == "partner-dev":
+            raise InstallError("MATRIX_PARTNER=absent: there is no Dokumentum AI pairing to reuse, "
+                               "MATRIX_TUNNEL_PKI=partner-dev cannot work (paired or files)")
     values["MATRIX_ACCEPT_EMBED_CHANGE"] = values["MATRIX_ACCEPT_EMBED_CHANGE"].strip().lower() == "yes"
+    web_settings(values, ports, warnings)
+    values["INSTANCES"] = instances_of(values, read_instance)
+    if values["MATRIX_TUNNEL_PKI"] == "paired" and paired_instance(values) is None:
+        raise InstallError("MATRIX_TUNNEL_PKI=paired takes the certificate of the paired instance, but no instance "
+                           "has MATRIX_INTEGRATION=vivesecbox")
     return values, warnings
+
+
+def web_settings(values, ports, warnings):
+    """MATRIX_WEB_*: the port (None: no web front), its certificate source and the names it answers to.
+    An unknown certificate source leaves the front off; a bad port or name stops."""
+    raw = values["MATRIX_WEB_PORT"].strip()
+    values["MATRIX_WEB_PORT"] = None
+    values["MATRIX_WEB_PKI"] = values["MATRIX_WEB_PKI"].strip().lower()
+    names = [name.lower() for name in re.split(r"[\s,]+", values["MATRIX_WEB_DNS"].strip()) if name]
+    addresses = [item for item in re.split(r"[\s,]+", values["MATRIX_WEB_IPS"].strip()) if item]
+    values["MATRIX_WEB_DNS"], values["MATRIX_WEB_IPS"] = names, addresses
+    if not raw:
+        return
+    if values["MATRIX_WEB_PKI"] not in WEB_PKI_MODES:
+        warnings.append("unknown MATRIX_WEB_PKI=%r -> web front off" % values["MATRIX_WEB_PKI"])
+        return
+    taken = {port: key for key, port in ports.items()}
+    if values["MATRIX_OLLAMA_PORT"]:
+        taken[values["MATRIX_OLLAMA_PORT"]] = "MATRIX_OLLAMA_URL"
+    values["MATRIX_WEB_PORT"] = port_number("", "MATRIX_WEB_PORT", raw, taken, reserved_ports(values))
+    if not names:
+        names.append(socket.gethostname().split(".", 1)[0].lower())
+    for name in names:
+        if len(name) > 253 or not DNS_NAME.match(name):
+            raise InstallError("MATRIX_WEB_DNS: %r is not a host name" % name)
+    for item in addresses:
+        try:
+            ipaddress.IPv4Address(item)
+        except ValueError:
+            raise InstallError("MATRIX_WEB_IPS: %r is not an IPv4 address" % item)
+
+
+def instance_names(raw):
+    """MATRIX_INSTANCES: names separated by commas or blanks; a bad or doubled one stops."""
+    names = [name for name in re.split(r"[\s,]+", raw.strip()) if name]
+    for name in names:
+        if not INSTANCE_ID.match(name) or name in RESERVED_INSTANCE_IDS:
+            raise InstallError("MATRIX_INSTANCES: %r is not an instance name (a-z, then a-z or 0-9, 2-16 long; "
+                               "not %s)" % (name, ", ".join(RESERVED_INSTANCE_IDS)))
+    if len(set(names)) != len(names):
+        raise InstallError("MATRIX_INSTANCES names an instance twice")
+    return names
+
+
+def instances_of(values, read_instance):
+    taken = {port: key for key, port in values.items() if key in PORT_KEYS}
+    if values["MATRIX_OLLAMA_PORT"]:
+        taken[values["MATRIX_OLLAMA_PORT"]] = "MATRIX_OLLAMA_URL"
+    if values.get("MATRIX_WEB_PORT"):
+        taken[values["MATRIX_WEB_PORT"]] = "MATRIX_WEB_PORT"
+    instances = []
+    for name in instance_names(values["MATRIX_INSTANCES"]):
+        text = read_instance(name) if read_instance else None
+        if text is None:
+            raise InstallError("MATRIX_INSTANCES names %s, but %s is missing" % (name, INSTANCES_DIR / (name + ".conf")))
+        instances.append(instance_settings(name, text, taken, values["MATRIX_PARTNER"]))
+    paired = [instance["id"] for instance in instances if instance["integration"] == "vivesecbox"]
+    if len(paired) > 1:
+        raise InstallError("only one instance may pair with the ViVeSecBox (MATRIX_INTEGRATION=vivesecbox): %s"
+                           % ", ".join(paired))
+    return instances
+
+
+def read_instance_file(name):
+    path = INSTANCES_DIR / (name + ".conf")
+    return path.read_text(encoding="utf-8") if path.is_file() else None
 
 
 def load_settings():
     text = CONF_FILE.read_text(encoding="utf-8") if CONF_FILE.is_file() else ""
-    values, warnings = settings(text)
+    values, warnings = settings(text, read_instance=read_instance_file)
     for warning in warnings:
         log("WARNING " + warning)
     return values
@@ -426,6 +670,22 @@ def container_running(name):
 
 def unit_active(unit):
     return run("systemctl", "is-active", "--quiet", unit, check=False).returncode == 0
+
+
+def unit_enabled(unit):
+    """Starts at boot by itself (static units start only when another one pulls them in)."""
+    return run("systemctl", "is-enabled", unit, check=False).stdout.strip() in ("enabled", "enabled-runtime")
+
+
+def partner_units_left():
+    """MATRIX_PARTNER=absent: the Dokumentum AI units that still run or would start at boot."""
+    left = []
+    for unit in PARTNER_UNITS:
+        if unit_active(unit):
+            left.append("%s (running)" % unit)
+        elif unit_enabled(unit):
+            left.append("%s (enabled)" % unit)
+    return left
 
 
 def ollama_models(url):
@@ -673,12 +933,42 @@ def phase_preflight(conf):
             ours = unit_active(PROTOTYPE_PORT_UNITS[key])
         if not ours:
             problems.append("port %d (%s) is taken by something that is not %s" % (port, key, owner))
+    for instance in conf["INSTANCES"]:
+        keys = INSTANCE_PORT_KEYS + (("MATRIX_TLS_PORT",) if instance["integration"] == PAIRED else ())
+        for key, service in zip(keys, INSTANCE_SERVICES + ("adapter",)):
+            port, owner = instance[key], container_name(instance, service)
+            if port in busy and not container_running(owner):
+                problems.append("port %d (%s of instance %s) is taken by something that is not %s"
+                                % (port, key, instance["id"], owner))
+        # Two SSDP answerers on one machine: the ViVeSecBox could pair with either.
+        if instance["discovery"] == "on" and unit_active(PARTNER_ADAPTER_UNIT):
+            problems.append("instance %s: MATRIX_DISCOVERY=on while %s answers SSDP (UDP 1900); keep it off "
+                            "until the Dokumentum AI adapter is stopped (K2)" % (instance["id"], PARTNER_ADAPTER_UNIT))
+    if conf["MATRIX_PARTNER"] == "absent":
+        for unit in partner_units_left():
+            problems.append("MATRIX_PARTNER=absent, but the Dokumentum AI unit %s: stop and disable it first "
+                            "(never delete it), or set MATRIX_PARTNER=present" % unit)
     if conf["MATRIX_TUNNEL_PKI"] == "files":
         for name in ("server.crt", "server.key", "ca.crt"):
             if not (FILES_PKI / name).is_file():
                 problems.append("MATRIX_TUNNEL_PKI=files needs %s" % (FILES_PKI / name))
+    if conf["MATRIX_WEB_PORT"]:
+        if conf["MATRIX_WEB_PORT"] in busy and not unit_active(WEB_UNIT):
+            problems.append("port %d (MATRIX_WEB_PORT) is taken by something that is not %s"
+                            % (conf["MATRIX_WEB_PORT"], WEB_UNIT))
+        if conf["MATRIX_WEB_PKI"] == "files":
+            for name in ("server.crt", "server.key"):
+                if not (WEB_FILES_PKI / name).is_file():
+                    problems.append("MATRIX_WEB_PKI=files needs %s" % (WEB_FILES_PKI / name))
+        else:
+            for path in (TLS_TOOL, TLS_TOOL.parent / "lib.sh"):
+                if not path.is_file():
+                    problems.append("MATRIX_WEB_PORT: this kit has no %s" % path.relative_to(SRC))
     if conf["MATRIX_TUNNEL_PKI"] == "partner-dev":
         log("WARNING MATRIX_TUNNEL_PKI=partner-dev reuses the Dokumentum AI pairing key: development box only")
+    if conf["MATRIX_TUNNEL_PKI"] == "paired" and not (paired_pki(paired_instance(conf)) / "initialized").is_file():
+        log("instance %s is not paired yet: the tunnel front stays closed until the ViVeSecBox pairs with it"
+            % paired_instance(conf)["id"])
     if conf["MATRIX_TUNNEL_FIREWALL"] == "dropin-dev":
         if run("nft", "list", "table", *PREP_TABLE.split(), check=False).returncode:
             problems.append("MATRIX_TUNNEL_FIREWALL=dropin-dev needs the %s table" % PREP_TABLE)
@@ -893,6 +1183,24 @@ def phase_ollama(conf):
 
 
 def phase_dirs(conf):
+    selected = selected_instances(conf)
+    if any(instance["id"] == MAIN for instance in selected):
+        machine_dirs(conf)
+    elif not (ROOT / "secrets").is_dir():
+        raise InstallError("%s is not set up yet: install the first instance before --instance" % ROOT)
+    for instance in selected:
+        if instance["id"] == MAIN:
+            continue
+        root = instance_root(instance)
+        for path, mode in ((root.parent, 0o711), (root, 0o711), (root / "secrets", 0o700),
+                           (root / "adapter", 0o700), (root / "rag", 0o700)):
+            path.mkdir(exist_ok=True)
+            os.chmod(path, mode)
+        ensure_key(root / "secrets" / "rag-api-key")
+        log("DIRS_OK instance %s %s" % (instance["id"], root))
+
+
+def machine_dirs(conf):
     for path, mode in ((ROOT, 0o711), (ROOT / "secrets", 0o700), (ROOT / "adapter", 0o700),
                        (ROOT / "rag", 0o700), (ROOT / "state", 0o700), (ROOT / "build", 0o700),
                        (OPT, 0o755)):
@@ -939,6 +1247,20 @@ def phase_clamav(conf):
 
 
 AUTH_UID = (10001, 10001)
+IDENTITY_AUDIENCE = "vivesec-aibox-adapter"
+LINK_KEY = "link.key"
+LOCAL_PREFIX = "/storage/local"
+ENTITLEMENTS_MOUNT = "/run/aibox-entitlements"
+
+
+def auth_app_env(conf):
+    """The apps of the sign-in service: the Matrix (main) and every further instance, each its own app
+    with its own members, roles and rooms. Only the paired one links ViVeSecBox users (the link key)."""
+    paired = paired_instance(conf)
+    return {"AUTH_APPS": ",".join(instance["id"] for instance in all_instances(conf)),
+            # Empty overrides what an older container had (auth_deploy.py keeps unset AUTH_* lines).
+            "AUTH_PAIRED_APPS": paired["id"] if paired else "",
+            "AUTH_LINK_KEY_FILE": "/data/auth/" + LINK_KEY if paired else ""}
 
 
 def phase_auth(conf):
@@ -948,8 +1270,11 @@ def phase_auth(conf):
     os.chmod(auth_dir, 0o700)
     # Created before the service starts, so the tunnel sign-in is on from the first start.
     ensure_key(auth_dir / "tunnel.key", AUTH_UID)
+    apps = auth_app_env(conf)
+    if apps["AUTH_LINK_KEY_FILE"]:
+        ensure_key(auth_dir / LINK_KEY, AUTH_UID)
     env = dict(os.environ, AIBOX_AUTH_DIR=str(auth_dir), AIBOX_AUTH_PORT=str(conf["MATRIX_AUTH_PORT"]),
-               AUTH_TUNNEL_KEY_FILE="/data/auth/tunnel.key",
+               AUTH_TUNNEL_KEY_FILE="/data/auth/tunnel.key", **apps,
                # A ViVeSecBox user's first visit creates its own analyst in the default rooms.
                AUTH_TUNNEL_AUTOCREATE=conf["MATRIX_TUNNEL_AUTOCREATE"],
                AUTH_TUNNEL_DEFAULT_DRIVES=conf["MATRIX_TUNNEL_DEFAULT_DRIVES"],
@@ -986,16 +1311,17 @@ def forget_old_probe():
     log("removed the user %s of the old install probe" % name)
 
 
-def adapter_args(conf, rag_key):
-    data = ROOT / "adapter"
+def adapter_args(conf, rag_key, instance=None):
+    instance = instance or main_instance(conf)
+    data = instance_root(instance) / "adapter"
     auth = ROOT / "auth"
     env = {
-        "ADAPTER_HOST": "127.0.0.1", "ADAPTER_PORT": str(conf["MATRIX_ADAPTER_PORT"]),
+        "ADAPTER_HOST": "127.0.0.1", "ADAPTER_PORT": str(instance["MATRIX_ADAPTER_PORT"]),
         "ADAPTER_TLS": "off", "ADAPTER_DISCOVERY": "off", "ADAPTER_STORAGE_MODE": "off",
-        "ADAPTER_INTEGRATION": "standalone", "ADAPTER_IDENTITY_MODE": "require",
+        "ADAPTER_INTEGRATION": instance["integration"], "ADAPTER_IDENTITY_MODE": "require",
         "ADAPTER_DIRECTORY": "token", "ADAPTER_IDENTITY_ALGORITHMS": "HS256",
         "ADAPTER_IDENTITY_HS256_SECRET_FILE": "/run/aibox-auth/identity-hs256.key",
-        "ADAPTER_IDENTITY_ISSUER": "vivesec-aibox-auth", "ADAPTER_IDENTITY_AUDIENCE": "vivesec-aibox-adapter",
+        "ADAPTER_IDENTITY_ISSUER": "vivesec-aibox-auth", "ADAPTER_IDENTITY_AUDIENCE": IDENTITY_AUDIENCE,
         "ADAPTER_TENANT_ID": "default", "ADAPTER_DRIVE_PREFIX": "/storage/drives",
         "ADAPTER_META_PATH": "/data/meta.json", "ADAPTER_LIFECYCLE_PATH": "/data/lifecycle.json",
         "ADAPTER_PKI_DIR": "/data/pki", "ADAPTER_FILES_DIR": "/data/generated",
@@ -1009,39 +1335,72 @@ def adapter_args(conf, rag_key):
         # The shared Ollama keeps one context size loaded; asking for another reloads the model.
         "ADAPTER_NUM_CTX": conf["MATRIX_NUM_CTX"], "ADAPTER_ANALYZE_NUM_CTX": conf["MATRIX_NUM_CTX"],
         "ADAPTER_ANALYZE_MAX_CONTEXT_TOKENS": "60000", "ADAPTER_ANALYZE_MAX_CHARS": "100000",
-        "RAG_URL": "http://127.0.0.1:%d" % conf["MATRIX_RAG_PORT"], "RAG_API_KEY": rag_key,
+        "RAG_URL": "http://127.0.0.1:%d" % instance["MATRIX_RAG_PORT"], "RAG_API_KEY": rag_key,
         "OLLAMA_URL": conf["MATRIX_OLLAMA_URL"],
     }
-    env.update(conf["ADAPTER_EXTRA"])
-    if conf["MATRIX_GRAPH"] == "on":
+    if instance["id"] != MAIN:
+        # The updater serves the first instance's adapter; empty: this one's update page says there is none.
+        env["ADAPTER_UPDATES_DIR"] = ""
+        # Its own app of the sign-in service: a token of the Matrix (or of another instance) is not valid here.
+        env.update({"ADAPTER_IDENTITY_AUDIENCE": "%s-%s" % (IDENTITY_AUDIENCE, instance["id"]),
+                    "ADAPTER_IDENTITY_APP": instance["id"]})
+    mounts = ["-v", "%s:/data" % data,
+              "-v", "%s/identity-hs256.key:/run/aibox-auth/identity-hs256.key:ro" % auth]
+    if instance["integration"] == PAIRED:
+        # Two channels (P3). The ViVeSecBox pairs over plain HTTP (init/*), then calls, syncs and serves
+        # files over mutual TLS and vouches for its users in VVS-* headers (IDENTITY_MODE off there).
+        # The box's own web front reaches it over loopback with a sign-in token only (the adapter forces
+        # ADAPTER_WEB_IDENTITY_MODE=require): local accounts, their rooms under ADAPTER_LOCAL_PREFIX and,
+        # once linked, the drives ADAPTER_ENTITLEMENTS gives their ViVeSecBox user.
+        del env["ADAPTER_DIRECTORY"]
+        env.update({"ADAPTER_HOST": "0.0.0.0", "ADAPTER_TLS": "on", "ADAPTER_TLS_PORT": str(instance["MATRIX_TLS_PORT"]),
+                    "ADAPTER_HTTP_SCOPE": "pairing", "ADAPTER_DISCOVERY": instance["discovery"],
+                    "ADAPTER_IDENTITY_MODE": "off",
+                    "ADAPTER_AUTH_URL": "http://127.0.0.1:%d" % conf["MATRIX_AUTH_PORT"],
+                    "ADAPTER_LINK_KEY_FILE": "/run/aibox-auth/" + LINK_KEY,
+                    "ADAPTER_LOCAL_PREFIX": LOCAL_PREFIX,
+                    "ADAPTER_ENTITLEMENTS": "%s/entitlements.json" % ENTITLEMENTS_MOUNT})
+        # The folder, not the file: root replaces the file atomically and the adapter sees the new one.
+        mounts += ["-v", "%s/%s:/run/aibox-auth/%s:ro" % (auth, LINK_KEY, LINK_KEY),
+                   "-v", "%s:%s:ro" % (entitlements_dir(instance), ENTITLEMENTS_MOUNT)]
+    env.update(instance["adapter_extra"])
+    if instance["graph"] == "on":
         if not (GRAPH_SECRETS / "graph_api_key").is_file():
             raise InstallError("MATRIX_GRAPH=on but the graph phase has not run yet (--only graph)")
         env.update({"GRAPH_URL": "http://127.0.0.1:%d" % conf["MATRIX_GRAPH_PORT"],
                     "GRAPH_API_KEY": (GRAPH_SECRETS / "graph_api_key").read_text().strip(),
                     "ADAPTER_GPU_BROKER_PORT": str(conf["MATRIX_BROKER_PORT"]),
                     "ADAPTER_GRAPH_ADMINS": conf["MATRIX_GRAPH_ADMINS"]})
-    args = ["-v", "%s:/data" % data, "-v", "%s/identity-hs256.key:/run/aibox-auth/identity-hs256.key:ro" % auth]
+    args = list(mounts)
     for key, value in sorted(env.items()):
         args += ["-e", "%s=%s" % (key, value)]
     return args
 
 
-def rag_args(conf, rag_key):
-    env = {"RAG_HOST": "127.0.0.1", "RAG_PORT": str(conf["MATRIX_RAG_PORT"]), "RAG_STORE_BACKEND": "sqlite",
+def rag_args(conf, rag_key, instance=None):
+    instance = instance or main_instance(conf)
+    env = {"RAG_HOST": "127.0.0.1", "RAG_PORT": str(instance["MATRIX_RAG_PORT"]), "RAG_STORE_BACKEND": "sqlite",
            "RAG_INDEX_PATH": "/data/rag/index.db", "RAG_DEFAULT_TENANT": "default", "RAG_API_KEY": rag_key,
            "OLLAMA_URL": conf["MATRIX_OLLAMA_URL"], "VIVESEC_BACKEND": "ollama",
            "VIVESEC_EMBED_MODEL": conf["MATRIX_EMBED_MODEL"]}
-    args = ["-v", "%s:/data/rag" % (ROOT / "rag")]
+    args = ["-v", "%s:/data/rag" % (instance_root(instance) / "rag")]
     for key, value in sorted(env.items()):
         args += ["-e", "%s=%s" % (key, value)]
     return args
 
 
-def ui_args(conf):
-    env = {"PORT": str(conf["MATRIX_UI_PORT"]), "HOST": "127.0.0.1", "NITRO_HOST": "127.0.0.1",
-           "ADAPTER_URL": "http://127.0.0.1:%d" % conf["MATRIX_ADAPTER_PORT"],
-           "ADAPTER_INTEGRATION": "standalone", "AUTH_URL": "http://127.0.0.1:%d" % conf["MATRIX_AUTH_PORT"],
+def ui_args(conf, instance=None):
+    instance = instance or main_instance(conf)
+    env = {"PORT": str(instance["MATRIX_UI_PORT"]), "HOST": "127.0.0.1", "NITRO_HOST": "127.0.0.1",
+           "ADAPTER_URL": "http://127.0.0.1:%d" % instance["MATRIX_ADAPTER_PORT"],
+           "ADAPTER_INTEGRATION": instance["integration"],
+           "AUTH_URL": "http://127.0.0.1:%d" % conf["MATRIX_AUTH_PORT"],
            "AUTH_SERVICE_KEY_FILE": "/run/aibox-auth/service.key"}
+    if instance["id"] != MAIN:
+        env["AUTH_APP"] = instance["id"]
+    if instance["integration"] == PAIRED:
+        # The paired instance's own web UI signs its local accounts in (the embedded one is the ViVeSecBox's).
+        env["AUTH_GATE"] = "on"
     args = ["-v", "%s/service.key:/run/aibox-auth/service.key:ro" % (ROOT / "auth")]
     for key, value in sorted(env.items()):
         args += ["-e", "%s=%s" % (key, value)]
@@ -1189,22 +1548,76 @@ def phase_graph(conf):
                                                                conf["MATRIX_GRAPH_PROFILE"] or "default"))
 
 
+def entitlements_dir(instance):
+    """The paired instance's ADAPTER_ENTITLEMENTS folder ({"<VVS user>": ["/storage/drives/<drive>/"]}),
+    kept by root: which ViVeSecBox drives a linked local account reaches on the web channel."""
+    return instance_root(instance) / "entitlements"
+
+
+def seed_entitlements(instance):
+    folder = entitlements_dir(instance)
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    path = folder / "entitlements.json"
+    if path.is_symlink() or not path.is_file():
+        # Nothing granted until an administrator fills it in.
+        write_file(path, "{}\n", 0o600)
+
+
+def auth_apps_running():
+    """AUTH_APPS of the running sign-in service, None when it cannot be read."""
+    result = run("docker", "container", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}",
+                 "vivesec-auth", check=False)
+    if result.returncode:
+        return None
+    for line in result.stdout.splitlines():
+        if line.startswith("AUTH_APPS="):
+            return [item for item in re.split(r"[\s,]+", line[len("AUTH_APPS="):]) if item]
+    return []
+
+
 def phase_core(conf):
-    rag_key = (ROOT / "secrets" / "rag-api-key").read_text().strip()
-    (ROOT / "rag").mkdir(exist_ok=True)
-    # As auth_deploy.py seeds it: an empty rule set the admin page can edit.
-    rules = ROOT / "adapter" / "acl-rules.json"
-    # The adapter writes this folder; a link here is replaced, not written through.
-    if rules.is_symlink() or not rules.exists():
-        write_file(rules, "{}\n", 0o600)
-    replace_container("vivesec-rag", "vivesec-rag:latest", rag_args(conf, rag_key),
-                      "http://127.0.0.1:%d/health" % conf["MATRIX_RAG_PORT"])
-    replace_container("vivesec-adapter", "vivesec-adapter:latest", adapter_args(conf, rag_key),
-                      "http://127.0.0.1:%d/api/v1/version" % conf["MATRIX_ADAPTER_PORT"])
-    replace_container("vivesec-ui", "vivesec-ui:latest", ui_args(conf),
-                      "http://127.0.0.1:%d/login" % conf["MATRIX_UI_PORT"])
-    log("CORE_OK rag=:%d adapter=:%d ui=127.0.0.1:%d" % (conf["MATRIX_RAG_PORT"], conf["MATRIX_ADAPTER_PORT"],
-                                                         conf["MATRIX_UI_PORT"]))
+    # docker -v makes a missing source a folder, which would break the sign-in service's data.
+    needed = ["identity-hs256.key", "service.key"] + ([LINK_KEY] if paired_instance(conf) else [])
+    for name in needed:
+        path = ROOT / "auth" / name
+        if path.is_symlink() or not path.is_file():
+            raise InstallError("%s is missing: install the sign-in service first (--only auth)" % path)
+    extra = [instance["id"] for instance in selected_instances(conf) if instance["id"] != MAIN]
+    if extra:
+        # An instance the sign-in service does not know would refuse every local account.
+        apps = auth_apps_running()
+        missing = [name for name in extra if apps is not None and name not in apps]
+        if apps is None or missing:
+            raise InstallError("the sign-in service does not serve %s yet: run the auth phase first (--only auth)"
+                               % ", ".join(missing or extra))
+    for instance in selected_instances(conf):
+        root = instance_root(instance)
+        if not (root / "secrets" / "rag-api-key").is_file():
+            raise InstallError("%s has no RAG key yet: run the dirs phase first" % root)
+        rag_key = (root / "secrets" / "rag-api-key").read_text().strip()
+        (root / "rag").mkdir(exist_ok=True)
+        # As auth_deploy.py seeds it: an empty rule set the admin page can edit.
+        rules = root / "adapter" / "acl-rules.json"
+        # The adapter writes this folder; a link here is replaced, not written through.
+        if rules.is_symlink() or not rules.exists():
+            write_file(rules, "{}\n", 0o600)
+        if instance["integration"] == PAIRED:
+            seed_entitlements(instance)
+        replace_container(container_name(instance, "rag"), "vivesec-rag:latest", rag_args(conf, rag_key, instance),
+                          "http://127.0.0.1:%d/health" % instance["MATRIX_RAG_PORT"])
+        replace_container(container_name(instance, "adapter"), "vivesec-adapter:latest",
+                          adapter_args(conf, rag_key, instance),
+                          "http://127.0.0.1:%d/api/v1/version" % instance["MATRIX_ADAPTER_PORT"])
+        replace_container(container_name(instance, "ui"), "vivesec-ui:latest", ui_args(conf, instance),
+                          "http://127.0.0.1:%d/login" % instance["MATRIX_UI_PORT"])
+        paired = ""
+        if instance["integration"] == PAIRED:
+            paired = " paired: pairing http=0.0.0.0:%d mtls=0.0.0.0:%d discovery=%s" % (
+                instance["MATRIX_ADAPTER_PORT"], instance["MATRIX_TLS_PORT"], instance["discovery"])
+        log("CORE_OK %srag=:%d adapter=:%d ui=127.0.0.1:%d%s" % (
+            "" if instance["id"] == MAIN else "instance %s " % instance["id"], instance["MATRIX_RAG_PORT"],
+            instance["MATRIX_ADAPTER_PORT"], instance["MATRIX_UI_PORT"], paired))
 
 
 # ---------------------------------------------------------------- tunnel
@@ -1302,9 +1715,10 @@ ExecStop=/usr/sbin/nginx -p /run/vivesec-matrix-front -c {conf} -s quit
 WantedBy=multi-user.target
 """.format(pki=FRONT_PKI, conf=FRONT_DIR / "nginx.conf")
 
-# partner-dev: mirrors the Dokumentum AI pairing PKI and fails closed when it goes away.
+# partner-dev mirrors the Dokumentum AI pairing PKI, paired the own paired instance's; both fail closed
+# when it goes away. The source folder of paired is written by a container: nothing in it is followed.
 PKI_SYNC = """#!/bin/sh
-# Written by spark_install.py (MATRIX_TUNNEL_PKI=partner-dev): development Spark only.
+# Written by spark_install.py (MATRIX_TUNNEL_PKI={mode}).
 SRC={src}
 DST={dst}
 FILES="server.crt server.key ca.crt"
@@ -1314,8 +1728,9 @@ drop() {{
   rm -f "$DST"/server.crt "$DST"/server.key "$DST"/ca.crt
   exit 0
 }}
-systemctl is-active --quiet {partner} || drop "pairing adapter not running"
-for f in $FILES; do [ -s "$SRC/$f" ] || drop "source $f missing"; done
+{guard}
+[ -d "$SRC" ] && [ ! -L "$SRC" ] || drop "source folder missing"
+for f in $FILES; do [ -s "$SRC/$f" ] && [ ! -L "$SRC/$f" ] || drop "source $f missing"; done
 a=$(openssl x509 -in "$SRC/server.crt" -noout -pubkey 2>/dev/null | sha256sum)
 b=$(openssl pkey -in "$SRC/server.key" -pubout 2>/dev/null | sha256sum)
 [ -n "$a" ] && [ "$a" = "$b" ] || drop "certificate and key do not match"
@@ -1329,18 +1744,29 @@ if [ $changed = 1 ]; then
   systemctl is-active --quiet vivesec-matrix-front.service && systemctl reload vivesec-matrix-front.service
 fi
 systemctl is-active --quiet vivesec-matrix-front.service || systemctl start vivesec-matrix-front.service
-""".format(src=PARTNER_PKI, dst=FRONT_PKI, partner=PARTNER_ADAPTER_UNIT)
+"""
+
+
+def pki_sync_script(conf):
+    if conf["MATRIX_TUNNEL_PKI"] == "paired":
+        src = paired_pki(paired_instance(conf))
+        guard = '[ -f "$SRC/initialized" ] && [ ! -L "$SRC/initialized" ] || drop "not paired"'
+    else:
+        src = PARTNER_PKI
+        guard = 'systemctl is-active --quiet %s || drop "pairing adapter not running"' % PARTNER_ADAPTER_UNIT
+    return PKI_SYNC.format(mode=conf["MATRIX_TUNNEL_PKI"], src=src, dst=FRONT_PKI, guard=guard)
+
 
 PKI_SYNC_UNITS = {
     "vivesec-matrix-pki-sync.service": """[Unit]
-Description=Matrix AI dev: mirror the Dokumentum AI pairing PKI (fails closed)
+Description=Matrix AI tunnel front: mirror the pairing PKI (fails closed)
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/vivesec-matrix-pki-sync
 """,
     "vivesec-matrix-pki-sync.timer": """[Unit]
-Description=Matrix AI dev: check the pairing PKI every 15 s
+Description=Matrix AI tunnel front: check the pairing PKI every 15 s
 
 [Timer]
 OnBootSec=20s
@@ -1354,11 +1780,29 @@ WantedBy=timers.target
 
 FIREWALL_HELPER = """#!/bin/sh
 # Written by spark_install.py (MATRIX_TUNNEL_FIREWALL=dropin-dev): development Spark only.
-# The ViVeSec prep firewall regenerates its table every 30 s; this adds the tunnel port back.
-nft list chain {table} input 2>/dev/null | grep -q '{comment}' && exit 0
-exec nft 'insert rule {table} input ip saddr @lan4 tcp dport {port} ct state new accept comment "{comment}"'
+# The ViVeSec prep firewall regenerates its table every 30 s; this adds our ports back.
+add() {{
+  nft list chain {table} input 2>/dev/null | grep -q "comment \\"$2\\"" && return 0
+  nft "insert rule {table} input ip saddr @lan4 tcp dport $1 ct state new accept comment \\"$2\\""
+}}
+{rules}
 """
 FIREWALL_DROPINS = ("vivesec-prep-v2-firewall.service", "vivesec-prep-v2-refresh.service")
+
+
+def firewall_rules(conf):
+    """(port, comment) of every port of ours the dev firewall must let in."""
+    rules = []
+    if conf["MATRIX_TUNNEL_PKI"] != "off":
+        rules.append((conf["MATRIX_TUNNEL_PORT"], FIREWALL_COMMENT))
+    if conf.get("MATRIX_WEB_PORT"):
+        rules.append((conf["MATRIX_WEB_PORT"], FIREWALL_WEB_COMMENT))
+    return rules
+
+
+def firewall_helper(conf):
+    lines = "\n".join("add %d %s" % rule for rule in firewall_rules(conf))
+    return FIREWALL_HELPER.format(table=PREP_TABLE, rules=lines)
 
 
 def remove_prototype():
@@ -1424,6 +1868,7 @@ def phase_tunnel(conf):
     if mode == "off":
         for unit in ("vivesec-matrix-front.service", "vivesec-matrix-pki-sync.timer"):
             run("systemctl", "disable", "--now", unit, check=False)
+        firewall(conf)
         log("TUNNEL_OK gateway only (MATRIX_TUNNEL_PKI=off: no front)")
         return
     forward_key = (ROOT / "secrets" / "tunnel-forward.key").read_text().strip()
@@ -1444,7 +1889,7 @@ def phase_tunnel(conf):
         run("systemctl", "enable", "vivesec-matrix-front.service")
         run("systemctl", "restart", "vivesec-matrix-front.service")
     else:
-        write_file("/usr/local/sbin/vivesec-matrix-pki-sync", PKI_SYNC, 0o755)
+        write_file("/usr/local/sbin/vivesec-matrix-pki-sync", pki_sync_script(conf), 0o755)
         for unit, text in PKI_SYNC_UNITS.items():
             write_file(UNIT_DIR / unit, text)
         run("systemctl", "daemon-reload")
@@ -1461,21 +1906,204 @@ def phase_tunnel(conf):
 def firewall(conf):
     helper = Path("/usr/local/sbin/vivesec-matrix-firewall")
     dropins = [UNIT_DIR / (unit + ".d") / "vivesec-matrix-tunnel.conf" for unit in FIREWALL_DROPINS]
-    for handle in re.findall(r'comment "%s" # handle (\d+)' % FIREWALL_COMMENT,
-                             run("nft", "-a", "list", "chain", *PREP_TABLE.split(), "input", check=False).stdout):
-        run("nft", "delete", "rule", *PREP_TABLE.split(), "input", "handle", handle, check=False)
-    if conf["MATRIX_TUNNEL_FIREWALL"] != "dropin-dev":
+    listing = run("nft", "-a", "list", "chain", *PREP_TABLE.split(), "input", check=False).stdout
+    for comment in (FIREWALL_COMMENT, FIREWALL_WEB_COMMENT):
+        for handle in re.findall(r'comment "%s" # handle (\d+)' % comment, listing):
+            run("nft", "delete", "rule", *PREP_TABLE.split(), "input", "handle", handle, check=False)
+    if conf["MATRIX_TUNNEL_FIREWALL"] != "dropin-dev" or not firewall_rules(conf):
         helper.unlink(missing_ok=True)
         for dropin in dropins:
             dropin.unlink(missing_ok=True)
         run("systemctl", "daemon-reload")
         return
-    write_file(helper, FIREWALL_HELPER.format(table=PREP_TABLE, comment=FIREWALL_COMMENT,
-                                              port=conf["MATRIX_TUNNEL_PORT"]), 0o755)
+    write_file(helper, firewall_helper(conf), 0o755)
     for dropin in dropins:
         write_file(dropin, "[Service]\nExecStartPost=-%s\n" % helper)
     run("systemctl", "daemon-reload")
     run(str(helper))
+
+
+# ---------------------------------------------------------------- web front
+
+def web_conf(conf):
+    """nginx of the box's own web UI: one TLS port for every instance, the app chosen by a cookie
+    that /_app/<id> sets. It strips the integration headers: the web channel signs in with a token."""
+    port = conf["MATRIX_WEB_PORT"]
+    names = " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"])
+    instances = all_instances(conf)
+    upstreams = "\n".join("        %s 127.0.0.1:%d;" % (instance["id"], instance["MATRIX_UI_PORT"])
+                          for instance in instances if instance["id"] != MAIN)
+    headers = """add_header X-Content-Type-Options nosniff always;
+            add_header X-Frame-Options DENY always;
+            add_header Content-Security-Policy "frame-ancestors 'none'" always;
+            add_header Referrer-Policy no-referrer always;
+            add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;"""
+    apps = "\n".join("""        location = /_app/{id} {{
+            {headers}
+            add_header Set-Cookie "matrix_app={id}; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax" always;
+            return 302 /;
+        }}""".format(id=instance["id"], headers=headers) for instance in instances)
+    ca = ""
+    if conf["MATRIX_WEB_PKI"] == "own":
+        ca = """        location = /{name} {{
+            {headers}
+            default_type application/pkix-cert;
+            alias {public}/{name};
+        }}
+""".format(name=WEB_CA_NAME, headers=headers, public=WEB_PUBLIC)
+    return """# Matrix AI web front: written by spark_install.py.
+user www-data;
+worker_processes 2;
+pid /run/vivesec-matrix-web/nginx.pid;
+error_log /var/log/vivesec-matrix-web/error.log warn;
+events {{ worker_connections 512; }}
+http {{
+    log_format matrix '$remote_addr [$time_local] "$request_method $uri" $status $body_bytes_sent';
+    access_log /var/log/vivesec-matrix-web/access.log matrix;
+    client_body_temp_path /run/vivesec-matrix-web/body;
+    proxy_temp_path /run/vivesec-matrix-web/proxy;
+    fastcgi_temp_path /run/vivesec-matrix-web/fastcgi;
+    uwsgi_temp_path /run/vivesec-matrix-web/uwsgi;
+    scgi_temp_path /run/vivesec-matrix-web/scgi;
+    server_tokens off;
+    ssl_certificate {pki}/server.crt;
+    ssl_certificate_key {pki}/server.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    map $cookie_matrix_app $matrix_ui {{
+        default 127.0.0.1:{main};
+{upstreams}
+    }}
+    # Only the box's own names: anything else is dropped (DNS rebinding, stray scanners).
+    server {{
+        listen {port} ssl default_server;
+        server_name _;
+        return 444;
+    }}
+    server {{
+        listen {port} ssl;
+        server_name {names};
+        absolute_redirect off;
+        client_max_body_size 64m;
+        {headers}
+{apps}
+{ca}        location / {{
+            proxy_pass http://$matrix_ui;
+            proxy_http_version 1.1;
+            proxy_buffering off;
+            proxy_request_buffering off;
+            proxy_read_timeout 900s;
+            proxy_send_timeout 900s;
+            # The sign-in gate compares origins with the port; the integration headers never pass.
+            proxy_set_header Host "$host:{port}";
+            proxy_set_header X-Forwarded-Host "$host:{port}";
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header Forwarded "";
+            proxy_set_header Connection "";
+            proxy_set_header VVS-User "";
+            proxy_set_header VVS-Drive "";
+            proxy_set_header VVS-Other-Drives "";
+            proxy_set_header VVS-Session "";
+            proxy_set_header VVS-Identity "";
+            proxy_hide_header X-Powered-By;
+        }}
+    }}
+}}
+""".format(pki=WEB_PKI, main=main_instance(conf)["MATRIX_UI_PORT"], upstreams=upstreams, port=port, names=names,
+           headers=headers, apps=apps, ca=ca)
+
+
+WEB_UNIT_TEXT = """[Unit]
+Description=Matrix AI web front (the box's own sign-in UI over TLS)
+After=network-online.target
+ConditionPathExists={pki}/server.crt
+
+[Service]
+Type=forking
+PIDFile=/run/vivesec-matrix-web/nginx.pid
+RuntimeDirectory=vivesec-matrix-web
+LogsDirectory=vivesec-matrix-web
+ExecStartPre=/usr/sbin/nginx -t -q -p /run/vivesec-matrix-web -c {conf}
+ExecStart=/usr/sbin/nginx -p /run/vivesec-matrix-web -c {conf}
+ExecReload=/usr/sbin/nginx -p /run/vivesec-matrix-web -c {conf} -s reload
+ExecStop=/usr/sbin/nginx -p /run/vivesec-matrix-web -c {conf} -s quit
+
+[Install]
+WantedBy=multi-user.target
+""".format(pki=WEB_PKI, conf=WEB_DIR / "nginx.conf")
+
+
+def web_tls_tool(conf, command):
+    env = dict(os.environ, AIBOX_TLS_DIR=str(WEB_TLS), AIBOX_TLS_DNS=",".join(conf["MATRIX_WEB_DNS"]),
+               AIBOX_TLS_IPS=",".join(conf["MATRIX_WEB_IPS"]))
+    return run("bash", str(TLS_TOOL), command, env=env, check=False)
+
+
+def web_certificate(conf):
+    """server.crt/server.key into WEB_PKI: from the box's own CA, or the customer's files checked first."""
+    WEB_PKI.mkdir(parents=True, exist_ok=True)
+    os.chmod(WEB_PKI, 0o700)
+    if conf["MATRIX_WEB_PKI"] == "files":
+        source = WEB_FILES_PKI
+        crt, key = source / "server.crt", source / "server.key"
+        a = run("openssl", "x509", "-in", str(crt), "-noout", "-pubkey").stdout
+        b = run("openssl", "pkey", "-in", str(key), "-pubout").stdout
+        if a.strip() != b.strip():
+            raise InstallError("%s: server.crt and server.key do not belong together" % source)
+        (WEB_PUBLIC / WEB_CA_NAME).unlink(missing_ok=True)
+    else:
+        source = WEB_TLS / "server"
+        if not (WEB_TLS / "ca").is_dir():
+            result = web_tls_tool(conf, "init")
+        else:
+            result = web_tls_tool(conf, "check")
+            if result.returncode:
+                # A name or IP changed, or the certificate nears its end: a new one from the same CA.
+                result = web_tls_tool(conf, "renew")
+        if result.returncode:
+            raise InstallError("tls-pki.sh failed: %s" % (result.stderr or result.stdout).strip()[-400:])
+        WEB_PUBLIC.mkdir(parents=True, exist_ok=True)
+        os.chmod(WEB_PUBLIC, 0o755)
+        temp = WEB_PUBLIC / ("." + WEB_CA_NAME + ".new")
+        shutil.copyfile(WEB_TLS / "public" / "aibox-ca.cer", temp)
+        os.chmod(temp, 0o644)
+        os.replace(temp, WEB_PUBLIC / WEB_CA_NAME)
+    for name in ("server.crt", "server.key"):
+        temp = WEB_PKI / ("." + name + ".new")
+        shutil.copyfile(source / name, temp)
+        os.chmod(temp, 0o600)
+        os.replace(temp, WEB_PKI / name)
+
+
+def phase_web(conf):
+    if not conf.get("MATRIX_WEB_PORT"):
+        run("systemctl", "disable", "--now", WEB_UNIT, check=False)
+        (UNIT_DIR / WEB_UNIT).unlink(missing_ok=True)
+        (WEB_DIR / "nginx.conf").unlink(missing_ok=True)
+        (WEB_PUBLIC / WEB_CA_NAME).unlink(missing_ok=True)
+        run("systemctl", "daemon-reload")
+        firewall(conf)
+        log("WEB_OFF (MATRIX_WEB_PORT unset: the UI is reached through the tunnel only)")
+        return
+    web_certificate(conf)
+    write_file(WEB_DIR / "nginx.conf", web_conf(conf), 0o644)
+    write_file(UNIT_DIR / WEB_UNIT, WEB_UNIT_TEXT)
+    if conf["MATRIX_VAULT"] == "on":
+        # Its certificate is on the volume: a web front added after the vault phase would
+        # otherwise start before the volume opens and skip itself at every boot.
+        write_file(UNIT_DIR / (WEB_UNIT + ".d") / VAULT_DROPIN, vault_dropin_text())
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", WEB_UNIT)
+    run("systemctl", "restart", WEB_UNIT)
+    firewall(conf)
+    log("WEB_OK https :%d (pki=%s, names=%s, certificate sha256 %s)"
+        % (conf["MATRIX_WEB_PORT"], conf["MATRIX_WEB_PKI"], " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"]),
+           pem_fingerprint(WEB_PKI / "server.crt")))
+    if conf["MATRIX_WEB_PKI"] == "own":
+        log("WEB_CA users trust the box's CA once: https://<box>:%d/%s (sha256 %s)"
+            % (conf["MATRIX_WEB_PORT"], WEB_CA_NAME, pem_fingerprint(WEB_TLS / "ca" / "ca.crt")
+               if (WEB_TLS / "ca" / "ca.crt").is_file() else "?"))
 
 
 # ---------------------------------------------------------------- verify
@@ -1492,6 +2120,63 @@ def front_certificate(port):
 def pem_fingerprint(path):
     der = ssl.PEM_cert_to_DER_cert(Path(path).read_text())
     return hashlib.sha256(der).hexdigest()
+
+
+def tls_status(port, path, headers=None):
+    """HTTP status of a loopback TLS call made without a client certificate; 0 when the handshake fails."""
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    request = urllib.request.Request("https://127.0.0.1:%d%s" % (port, path), headers=headers or {})
+    try:
+        with urllib.request.urlopen(request, timeout=5, context=context) as response:
+            return response.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except OSError:
+        return 0
+
+
+def web_request(port, path, host):
+    """(status, headers, body) of a loopback HTTPS call to the web front with this Host; (0, {}, b"") when
+    it is dropped."""
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    connection = http.client.HTTPSConnection("127.0.0.1", port, timeout=10, context=context)
+    try:
+        connection.request("GET", path, headers={"Host": "%s:%d" % (host, port)})
+        response = connection.getresponse()
+        body = response.read()
+        return response.status, {name.lower(): value for name, value in response.getheaders()}, body
+    except (OSError, http.client.HTTPException):
+        return 0, {}, b""
+    finally:
+        connection.close()
+
+
+def verify_web(conf, check):
+    port = conf["MATRIX_WEB_PORT"]
+    active = unit_active(WEB_UNIT)
+    check("web front active on :%d" % port, active)
+    if not active:
+        return
+    presented = front_certificate(port)
+    check("web front presents its certificate", presented == pem_fingerprint(WEB_PKI / "server.crt"), presented[:16])
+    host = (conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"])[0]
+    for instance in all_instances(conf):
+        status, headers, _ = web_request(port, "/_app/%s" % instance["id"], host)
+        check("web front /_app/%s chooses the app" % instance["id"],
+              status == 302 and ("matrix_app=%s;" % instance["id"]) in headers.get("set-cookie", ""), status)
+    status = web_request(port, "/login", host)[0]
+    check("web front serves /login", status == 200, status)
+    if conf["MATRIX_WEB_PKI"] == "own":
+        status, _, body = web_request(port, "/" + WEB_CA_NAME, host)
+        expected = pem_fingerprint(WEB_TLS / "ca" / "ca.crt")
+        check("web front publishes the box's CA (/%s)" % WEB_CA_NAME,
+              status == 200 and hashlib.sha256(body).hexdigest() == expected, status)
+    status = web_request(port, "/login", "unknown.invalid")[0]
+    check("web front drops an unknown host name", status == 0, status)
 
 
 UPDATER_DIR = OPT / "updater"
@@ -1610,17 +2295,47 @@ def phase_verify(conf):
         checks.append(ok)
         log("%s %s%s" % ("PASS" if ok else "FAIL", name, (" (%s)" % detail) if detail else ""))
 
-    rag = http_status("http://127.0.0.1:%d/health" % conf["MATRIX_RAG_PORT"])[0]
-    check("rag /health", rag == 200, rag)
-    status, body = http_status("http://127.0.0.1:%d/api/v1/version" % conf["MATRIX_ADAPTER_PORT"])
-    check("adapter /api/v1/version", status == 200, status)
-    status = http_status("http://127.0.0.1:%d/api/v1/ui/scope" % conf["MATRIX_ADAPTER_PORT"],
-                         headers={"VVS-User": "probe", "VVS-Drive": "L3N0b3JhZ2UvZHJpdmVzL3Byb2JlLw=="})[0]
-    check("adapter refuses a call without a token", status == 401, status)
-    status = http_status("http://127.0.0.1:%d/auth/health" % conf["MATRIX_AUTH_PORT"])[0]
-    check("auth /auth/health", status == 200, status)
-    status = http_status("http://127.0.0.1:%d/login" % conf["MATRIX_UI_PORT"])[0]
-    check("ui /login (loopback)", status == 200, status)
+    selected = selected_instances(conf)
+    if conf["MATRIX_PARTNER"] == "absent":
+        left = partner_units_left()
+        check("no Dokumentum AI unit runs or starts at boot (MATRIX_PARTNER=absent)", not left, ", ".join(left))
+    for instance in selected:
+        prefix = "" if instance["id"] == MAIN else "%s: " % instance["id"]
+        rag = http_status("http://127.0.0.1:%d/health" % instance["MATRIX_RAG_PORT"])[0]
+        check(prefix + "rag /health", rag == 200, rag)
+        adapter = "http://127.0.0.1:%d/api/v1" % instance["MATRIX_ADAPTER_PORT"]
+        status = http_status(adapter + "/version")[0]
+        check(prefix + "adapter /api/v1/version", status == 200, status)
+        probe = {"VVS-User": "probe", "VVS-Drive": "L3N0b3JhZ2UvZHJpdmVzL3Byb2JlLw=="}
+        if instance["integration"] == PAIRED:
+            # Off the mutual TLS listener a header names nobody: the web channel signs in with a token.
+            status = http_status(adapter + "/ui/scope", headers=dict(probe, **{"X-Forwarded-For": "192.0.2.1"}))[0]
+            check(prefix + "adapter ignores VVS headers on the web channel (token required)", status == 401, status)
+            status = http_status(adapter + "/index/get/children", method="POST", headers=probe, body=b"{}")[0]
+            check(prefix + "adapter serves the ViVeSecBox index over mutual TLS only", status == 403, status)
+            if (paired_pki(instance) / "initialized").is_file():
+                status = tls_status(instance["MATRIX_TLS_PORT"], "/api/v1/version")
+                check(prefix + "adapter mutual TLS :%d refuses a client without a certificate"
+                      % instance["MATRIX_TLS_PORT"], status == 0, status)
+            else:
+                log("%snot paired yet: the mutual TLS port :%d opens when the ViVeSecBox pairs (init/commit)"
+                    % (prefix, instance["MATRIX_TLS_PORT"]))
+        else:
+            status = http_status(adapter + "/ui/scope", headers=probe)[0]
+            check(prefix + "adapter refuses a call without a token", status == 401, status)
+        if instance["id"] == MAIN:
+            status = http_status("http://127.0.0.1:%d/auth/health" % conf["MATRIX_AUTH_PORT"])[0]
+            check("auth /auth/health", status == 200, status)
+        status = http_status("http://127.0.0.1:%d/login" % instance["MATRIX_UI_PORT"])[0]
+        check(prefix + "ui /login (loopback)", status == 200, status)
+    if not any(instance["id"] == MAIN for instance in selected):
+        # The rest is the machine's, installed with the first instance; its sign-in serves this one too.
+        status = http_status("http://127.0.0.1:%d/auth/health" % conf["MATRIX_AUTH_PORT"])[0]
+        check("auth /auth/health", status == 200, status)
+        if not all(checks):
+            raise InstallError("verify: %d check(s) failed" % checks.count(False))
+        log("INSTANCE_READY %s %d checks" % (" ".join(instance["id"] for instance in selected), len(checks)))
+        return
     gateway = "http://127.0.0.1:%d/api/v1/matrix/init" % conf["MATRIX_GATEWAY_PORT"]
     status = http_status(gateway, headers={"VVS-User": "probe"})[0]
     check("gateway refuses a caller without the forward key", status == 403, status)
@@ -1649,6 +2364,9 @@ def phase_verify(conf):
         log("WARNING tunnel front closed: %s is not running, so there is no pairing key to reuse "
             "(MATRIX_TUNNEL_PKI=partner-dev); the ViVeSecBox reaches the Matrix once it runs again"
             % PARTNER_ADAPTER_UNIT)
+    elif conf["MATRIX_TUNNEL_PKI"] == "paired" and not (paired_pki(paired_instance(conf)) / "initialized").is_file():
+        log("WARNING tunnel front closed: instance %s is not paired yet (MATRIX_TUNNEL_PKI=paired); the ViVeSecBox "
+            "reaches the Matrix once it paired with it" % paired_instance(conf)["id"])
     elif conf["MATRIX_TUNNEL_PKI"] != "off":
         front_ok = unit_active("vivesec-matrix-front.service")
         check("tunnel front active on :%d" % conf["MATRIX_TUNNEL_PORT"], front_ok)
@@ -1656,19 +2374,10 @@ def phase_verify(conf):
             presented = front_certificate(conf["MATRIX_TUNNEL_PORT"])
             check("front presents the tunnel certificate", presented == pem_fingerprint(FRONT_PKI / "server.crt"),
                   presented[:16])
-            context = ssl.create_default_context()
-            context.check_hostname = False
-            context.verify_mode = ssl.CERT_NONE
-            request = urllib.request.Request("https://127.0.0.1:%d/api/v1/matrix/init" % conf["MATRIX_TUNNEL_PORT"],
-                                             headers={"VVS-User": "probe"})
-            try:
-                with urllib.request.urlopen(request, timeout=5, context=context) as response:
-                    status = response.status
-            except urllib.error.HTTPError as e:
-                status = e.code
-            except OSError:
-                status = 0
+            status = tls_status(conf["MATRIX_TUNNEL_PORT"], "/api/v1/matrix/init", {"VVS-User": "probe"})
             check("front refuses a client without a certificate", status in (0, 400), status)
+    if conf.get("MATRIX_WEB_PORT"):
+        verify_web(conf, check)
     if conf["MATRIX_UPDATE"] == "on":
         for unit in UPDATER_UNITS:
             check("%s active" % unit, unit_active(unit))
@@ -1680,6 +2389,9 @@ def phase_verify(conf):
               run("systemctl", "is-enabled", "--quiet", VAULT_UNIT, check=False).returncode == 0)
         check("no vault drop-in on a timer or path unit (ordering cycle)",
               not any((UNIT_DIR / (unit + ".d") / VAULT_DROPIN).exists() for unit in VAULT_TRIGGERS))
+        unbound = [unit for unit in VAULT_DEPENDENTS if (UNIT_DIR / unit).exists()
+                   and not (UNIT_DIR / (unit + ".d") / VAULT_DROPIN).is_file()]
+        check("every installed service waits for the encrypted volume", not unbound, " ".join(unbound))
     if not all(checks):
         raise InstallError("verify: %d check(s) failed" % checks.count(False))
     log("MATRIX_READY %d checks" % len(checks))
@@ -1690,7 +2402,7 @@ def phase_verify(conf):
 PHASE_FUNCTIONS = {"preflight": phase_preflight, "vault": phase_vault, "ollama": phase_ollama, "dirs": phase_dirs,
                    "images": phase_images,
                    "clamav": phase_clamav, "auth": phase_auth, "graph": phase_graph, "core": phase_core,
-                   "tunnel": phase_tunnel, "updater": phase_updater, "verify": phase_verify}
+                   "tunnel": phase_tunnel, "web": phase_web, "updater": phase_updater, "verify": phase_verify}
 
 
 def done_phases():
@@ -1703,17 +2415,44 @@ def mark_done(phase):
 
 
 def status(conf):
+    names = [container_name(instance, service) for instance in conf["INSTANCES"] for service in INSTANCE_SERVICES]
     for name in ("vivesec-rag", "vivesec-adapter", "vivesec-ui", "vivesec-auth", "vivesec-clamav",
-                 "vivesec-neo4j", "vivesec-graph", OLLAMA_CONTAINER):
+                 "vivesec-neo4j", "vivesec-graph", OLLAMA_CONTAINER, *names):
         result = run("docker", "container", "inspect", "-f", "{{.State.Status}} {{.Config.Image}}", name, check=False)
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
     for unit in ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service", "vivesec-matrix-pki-sync.timer",
-                 *UPDATER_UNITS):
+                 WEB_UNIT, *UPDATER_UNITS):
         print("%-34s %s" % (unit, run("systemctl", "is-active", unit, check=False).stdout.strip()))
     print("phases done: %s" % " ".join(phase for phase in PHASES if phase in done_phases()))
     print("tunnel: pki=%s firewall=%s port=%d" % (conf["MATRIX_TUNNEL_PKI"], conf["MATRIX_TUNNEL_FIREWALL"],
                                                  conf["MATRIX_TUNNEL_PORT"]))
+    if conf.get("MATRIX_WEB_PORT"):
+        print("web: https port=%d pki=%s names=%s" % (conf["MATRIX_WEB_PORT"], conf["MATRIX_WEB_PKI"],
+                                                     " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"])))
+    else:
+        print("web: off (MATRIX_WEB_PORT unset)")
     print("ollama: %s %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_OLLAMA_URL"]))
+    print("dokumentum ai: %s" % conf["MATRIX_PARTNER"])
+    for instance in all_instances(conf):
+        paired = ""
+        if instance["integration"] == PAIRED:
+            paired = " tls=%d discovery=%s %s" % (
+                instance["MATRIX_TLS_PORT"], instance["discovery"],
+                "paired" if (paired_pki(instance) / "initialized").is_file() else "not paired")
+        print("instance %s: %s rag=%d adapter=%d ui=%d%s %s" % (
+            instance["id"], instance["integration"], instance["MATRIX_RAG_PORT"], instance["MATRIX_ADAPTER_PORT"],
+            instance["MATRIX_UI_PORT"], paired, instance_root(instance)))
+
+
+def run_phases(args):
+    """The phases of this run. --instance runs only what acts on that instance (after the preflight)
+    and leaves the machine's services and the other instances alone."""
+    if not args.instance:
+        return [args.only] if args.only else list(PHASES)
+    if args.only and args.only not in ("preflight",) + INSTANCE_PHASES:
+        raise InstallError("--instance runs only preflight, %s; %s is the machine's"
+                           % (", ".join(INSTANCE_PHASES), args.only))
+    return [args.only] if args.only else ["preflight"] + list(INSTANCE_PHASES)
 
 
 def main(argv=None):
@@ -1723,6 +2462,8 @@ def main(argv=None):
     parser.add_argument("--check", action="store_true", help="preflight only")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--only", choices=PHASES)
+    parser.add_argument("--instance", metavar="NAME",
+                        help="only this instance (%s = the first one): its dirs, core and verify" % MAIN)
     args = parser.parse_args(argv)
     if args.list:
         print("\n".join(PHASES))
@@ -1732,12 +2473,20 @@ def main(argv=None):
         if args.command == "status":
             status(conf)
             return 0
+        if args.instance:
+            if args.instance not in [instance["id"] for instance in all_instances(conf)]:
+                raise InstallError("--instance %s: not in MATRIX_INSTANCES (%s)" % (
+                    args.instance, " ".join(instance["id"] for instance in all_instances(conf))))
+            if args.resume:
+                raise InstallError("--instance and --resume do not go together: an instance's phases are cheap "
+                                   "to repeat and are not recorded")
+            conf["ONLY_INSTANCE"] = args.instance
         if os.geteuid() != 0:
             raise InstallError("run as root (sudo)")
         if args.check:
             phase_preflight(conf)
             return 0
-        phases = [args.only] if args.only else list(PHASES)
+        phases = run_phases(args)
         skip = done_phases() if args.resume else set()
         for phase in phases:
             if phase in skip and phase not in ("preflight", "verify"):
@@ -1745,7 +2494,8 @@ def main(argv=None):
                 continue
             log("PHASE %s" % phase)
             PHASE_FUNCTIONS[phase](conf)
-            mark_done(phase)
+            if not args.instance:
+                mark_done(phase)
     except InstallError as e:
         log("ERROR %s" % e)
         return 1

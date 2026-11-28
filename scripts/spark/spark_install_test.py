@@ -249,6 +249,213 @@ class ContainerArgsTest(unittest.TestCase):
         self.assertNotIn("ADAPTER_DEMO_USER", env)
 
 
+OFFICE = "MATRIX_RAG_PORT=8190\nMATRIX_ADAPTER_PORT=8188\nMATRIX_UI_PORT=8180\nADAPTER_APP_MODE=workspace\n"
+PAIRED = "MATRIX_INTEGRATION=vivesecbox\nMATRIX_TLS_PORT=8189\n"
+
+
+class InstancesTest(unittest.TestCase):
+    def settings(self, conf="", **files):
+        return si.settings(conf, env={}, read_instance=files.get)[0]
+
+    def env_of(self, args):
+        return dict(args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == "-e")
+
+    def args_of(self, conf, instance=None):
+        return (si.adapter_args(conf, "k", instance), si.rag_args(conf, "k", instance), si.ui_args(conf, instance))
+
+    def test_the_first_instance_is_unchanged_by_another_one(self):
+        alone = self.settings("ADAPTER_APP_MODE=analyst\n")
+        both = self.settings("ADAPTER_APP_MODE=analyst\nMATRIX_INSTANCES=office\n", office=OFFICE)
+        self.assertEqual(alone["INSTANCES"], [])
+        self.assertEqual(self.args_of(alone), self.args_of(both))
+        first = si.main_instance(both)
+        self.assertEqual([si.container_name(first, s) for s in si.INSTANCE_SERVICES],
+                         ["vivesec-rag", "vivesec-adapter", "vivesec-ui"])
+        self.assertEqual(si.instance_root(first), si.ROOT)
+        self.assertIn("ADAPTER_UPDATES_DIR=/data/updates", self.args_of(both)[0])
+
+    def test_a_second_instance_has_its_own_containers_ports_and_data(self):
+        conf = self.settings("ADAPTER_APP_MODE=analyst\nMATRIX_GRAPH=off\nMATRIX_INSTANCES=office\n", office=OFFICE)
+        office = conf["INSTANCES"][0]
+        self.assertEqual([si.container_name(office, s) for s in si.INSTANCE_SERVICES],
+                         ["vivesec-rag-office", "vivesec-adapter-office", "vivesec-ui-office"])
+        root = si.ROOT / "instances" / "office"
+        adapter, rag, ui = self.args_of(conf, office)
+        env = self.env_of(adapter)
+        self.assertEqual(adapter[:2], ["-v", "%s:/data" % (root / "adapter")])
+        self.assertEqual((env["ADAPTER_PORT"], env["RAG_URL"]), ("8188", "http://127.0.0.1:8190"))
+        # Its own behaviour lines, not the Matrix's; no update page of its own.
+        self.assertEqual((env["ADAPTER_APP_MODE"], env["ADAPTER_UPDATES_DIR"]), ("workspace", ""))
+        # The machine's services are shared.
+        self.assertEqual((env["ADAPTER_CLAMD"], env["OLLAMA_URL"]), ("127.0.0.1:3310", "http://127.0.0.1:11434"))
+        self.assertIn("%s/identity-hs256.key:/run/aibox-auth/identity-hs256.key:ro" % (si.ROOT / "auth"), adapter)
+        self.assertEqual(rag[:2], ["-v", "%s:/data/rag" % (root / "rag")])
+        self.assertEqual(self.env_of(rag)["RAG_PORT"], "8190")
+        env = self.env_of(ui)
+        self.assertEqual((env["PORT"], env["HOST"], env["ADAPTER_URL"], env["AUTH_URL"]),
+                         ("8180", "127.0.0.1", "http://127.0.0.1:8188", "http://127.0.0.1:8097"))
+
+    def test_ports_collide_with_nothing(self):
+        own = "MATRIX_OLLAMA=own\nMATRIX_OLLAMA_URL=http://127.0.0.1:11435\n"
+        for conf, port_line in (("", "MATRIX_UI_PORT=8088"), ("", "MATRIX_UI_PORT=7476"),
+                                ("", "MATRIX_UI_PORT=8443"), ("", "MATRIX_UI_PORT=8190"),
+                                ("", "MATRIX_UI_PORT=80"), (own, "MATRIX_UI_PORT=11435")):
+            office = OFFICE.replace("MATRIX_UI_PORT=8180", port_line)
+            self.assertRaises(si.InstallError, self.settings, conf + "MATRIX_INSTANCES=office\n", office=office)
+        self.assertRaises(si.InstallError, self.settings, "MATRIX_INSTANCES=office,legal\n",
+                          office=OFFICE, legal=OFFICE)
+        self.assertRaises(si.InstallError, self.settings, "MATRIX_INSTANCES=office\n",
+                          office="MATRIX_RAG_PORT=8190\nMATRIX_ADAPTER_PORT=8188\n")
+
+    def test_an_instance_may_not_set_what_the_machine_or_the_installer_owns(self):
+        for line in ("MATRIX_GEN_MODEL=other", "MATRIX_NUM_CTX=8192", "MATRIX_OLLAMA_URL=http://127.0.0.1:1",
+                     "MATRIX_AUTH_PORT=9097", "ADAPTER_HOST=0.0.0.0", "ADAPTER_SESSION_DIR=/tmp",
+                     "ADAPTER_IDENTITY_MODE=off", "ADAPTER_INTEGRATION=vivesecbox", "OTHER=x",
+                     "MATRIX_GRAPH=on", "MATRIX_INTEGRATION=paired"):
+            self.assertRaises(si.InstallError, self.settings, "MATRIX_INSTANCES=office\n",
+                              office=OFFICE + line + "\n")
+
+    def test_bad_or_missing_instances_stop(self):
+        for names in ("Office", "o", "main", "prev", "../etc", "office,office", "1office", "office;rm"):
+            self.assertRaises(si.InstallError, self.settings, "MATRIX_INSTANCES='%s'\n" % names, office=OFFICE)
+        self.assertRaises(si.InstallError, self.settings, "MATRIX_INSTANCES=legal\n", office=OFFICE)
+        self.assertEqual(self.settings("MATRIX_INSTANCES=' '\n")["INSTANCES"], [])
+
+    def test_only_one_instance_pairs(self):
+        legal = "MATRIX_RAG_PORT=8290\nMATRIX_ADAPTER_PORT=8288\nMATRIX_UI_PORT=8280\n"
+        conf = self.settings("MATRIX_INSTANCES=office legal\n", office=OFFICE + PAIRED, legal=legal)
+        self.assertEqual([i["integration"] for i in conf["INSTANCES"]], ["vivesecbox", "standalone"])
+        self.assertRaises(si.InstallError, self.settings, "MATRIX_INSTANCES=office legal\n",
+                          office=OFFICE + PAIRED, legal=legal + PAIRED.replace("8189", "8289"))
+
+    def test_the_paired_instance_names_its_ports_and_discovery_clearly(self):
+        for bad in ("MATRIX_INTEGRATION=vivesecbox\n",                      # no mutual TLS port
+                    PAIRED.replace("8189", "443"), PAIRED.replace("8189", "8188"),
+                    PAIRED.replace("8189", "7476"), PAIRED + "MATRIX_DISCOVERY=auto\n"):
+            self.assertRaises(si.InstallError, self.settings, "MATRIX_INSTANCES=office\n", office=OFFICE + bad)
+        for stray in ("MATRIX_TLS_PORT=8189\n", "MATRIX_DISCOVERY=off\n"):
+            self.assertRaises(si.InstallError, self.settings, "MATRIX_INSTANCES=office\n", office=OFFICE + stray)
+        office = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + PAIRED)["INSTANCES"][0]
+        self.assertEqual((office["MATRIX_TLS_PORT"], office["discovery"]), (8189, "off"))
+
+    def test_the_paired_adapter_serves_the_vivesecbox_and_signs_local_accounts_in(self):
+        conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + PAIRED + "MATRIX_DISCOVERY=on\n")
+        adapter = si.adapter_args(conf, "k", conf["INSTANCES"][0])
+        env = self.env_of(adapter)
+        self.assertEqual((env["ADAPTER_INTEGRATION"], env["ADAPTER_HOST"], env["ADAPTER_PORT"]),
+                         ("vivesecbox", "0.0.0.0", "8188"))
+        self.assertEqual((env["ADAPTER_TLS"], env["ADAPTER_TLS_PORT"], env["ADAPTER_HTTP_SCOPE"]),
+                         ("on", "8189", "pairing"))
+        self.assertEqual((env["ADAPTER_DISCOVERY"], env["ADAPTER_IDENTITY_MODE"], env["ADAPTER_STORAGE_MODE"]),
+                         ("on", "off", "off"))
+        # The pairing certificate lands in the instance's data folder (on the encrypted volume).
+        self.assertEqual((adapter[:2], env["ADAPTER_PKI_DIR"]),
+                         (["-v", "%s:/data" % (si.ROOT / "instances" / "office" / "adapter")], "/data/pki"))
+        self.assertNotIn("ADAPTER_DIRECTORY", env)
+        # The web channel: tokens of the office app only, local rooms, the linked user's drives.
+        auth = si.ROOT / "auth"
+        self.assertEqual((env["ADAPTER_IDENTITY_AUDIENCE"], env["ADAPTER_IDENTITY_APP"]),
+                         ("vivesec-aibox-adapter-office", "office"))
+        self.assertEqual((env["ADAPTER_AUTH_URL"], env["ADAPTER_LINK_KEY_FILE"], env["ADAPTER_LOCAL_PREFIX"]),
+                         ("http://127.0.0.1:8097", "/run/aibox-auth/link.key", "/storage/local"))
+        self.assertEqual(env["ADAPTER_ENTITLEMENTS"], "/run/aibox-entitlements/entitlements.json")
+        for mount in ("%s/identity-hs256.key:/run/aibox-auth/identity-hs256.key:ro" % auth,
+                      "%s/link.key:/run/aibox-auth/link.key:ro" % auth,
+                      "%s:/run/aibox-entitlements:ro" % (si.ROOT / "instances" / "office" / "entitlements")):
+            self.assertIn(mount, adapter)
+        for owned in ("ADAPTER_HTTP_SCOPE=full", "ADAPTER_WEB_IDENTITY_MODE=off", "ADAPTER_ENTITLEMENTS=/x",
+                      "ADAPTER_LOCAL_PREFIX=/storage/drives", "ADAPTER_LINK_KEY_FILE=/x", "ADAPTER_AUTH_URL=http://x"):
+            self.assertRaises(si.InstallError, self.settings, "MATRIX_INSTANCES=office\n",
+                              office=OFFICE + PAIRED + owned + "\n")
+
+    def test_every_instance_is_an_app_of_the_sign_in_service(self):
+        legal = "MATRIX_RAG_PORT=8290\nMATRIX_ADAPTER_PORT=8288\nMATRIX_UI_PORT=8280\n"
+        self.assertEqual(si.auth_app_env(self.settings()),
+                         {"AUTH_APPS": "main", "AUTH_PAIRED_APPS": "", "AUTH_LINK_KEY_FILE": ""})
+        conf = self.settings("MATRIX_INSTANCES=office legal\n", office=OFFICE + PAIRED, legal=legal)
+        self.assertEqual(si.auth_app_env(conf), {"AUTH_APPS": "main,office,legal", "AUTH_PAIRED_APPS": "office",
+                                                 "AUTH_LINK_KEY_FILE": "/data/auth/link.key"})
+        main, office, legal = (self.env_of(si.ui_args(conf, instance)) for instance in si.all_instances(conf))
+        self.assertNotIn("AUTH_APP", main)
+        self.assertNotIn("AUTH_GATE", main)
+        self.assertEqual((office["AUTH_APP"], office["AUTH_GATE"]), ("office", "on"))
+        self.assertEqual(legal["AUTH_APP"], "legal")
+        self.assertNotIn("AUTH_GATE", legal)
+        legal = self.env_of(si.adapter_args(conf, "k", conf["INSTANCES"][1]))
+        self.assertEqual((legal["ADAPTER_IDENTITY_APP"], legal["ADAPTER_IDENTITY_MODE"]), ("legal", "require"))
+        self.assertNotIn("ADAPTER_ENTITLEMENTS", legal)
+
+    def core_root(self, tmp, keys=("identity-hs256.key", "service.key", "link.key")):
+        root = Path(tmp)
+        (root / "auth").mkdir()
+        for name in keys:
+            (root / "auth" / name).write_text("k\n")
+        (root / "instances" / "office" / "secrets").mkdir(parents=True)
+        (root / "instances" / "office" / "secrets" / "rag-api-key").write_text("r\n")
+        return root
+
+    def test_core_starts_the_paired_instance(self):
+        conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + PAIRED)
+        conf["ONLY_INSTANCE"] = "office"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.core_root(tmp)
+            with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "replace_container") as replace, \
+                    mock.patch.object(si, "auth_apps_running", return_value=["main", "office"]):
+                si.phase_core(conf)
+            # Nothing granted until root fills it in.
+            entitlements = root / "instances" / "office" / "entitlements" / "entitlements.json"
+            self.assertEqual(entitlements.read_text(), "{}\n")
+        self.assertEqual([call.args[0] for call in replace.call_args_list],
+                         ["vivesec-rag-office", "vivesec-adapter-office", "vivesec-ui-office"])
+        self.assertIn("ADAPTER_HTTP_SCOPE=pairing", replace.call_args_list[1].args[2])
+
+    def test_core_keeps_an_instance_down_the_sign_in_service_does_not_serve(self):
+        conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + PAIRED)
+        conf["ONLY_INSTANCE"] = "office"
+        for keys, apps in ((("identity-hs256.key", "service.key"), ["main", "office"]),
+                           (("identity-hs256.key", "service.key", "link.key"), ["main"]),
+                           (("identity-hs256.key", "service.key", "link.key"), None)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = self.core_root(tmp, keys)
+                with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "replace_container") as replace, \
+                        mock.patch.object(si, "auth_apps_running", return_value=apps):
+                    self.assertRaises(si.InstallError, si.phase_core, conf)
+                replace.assert_not_called()
+
+    def test_core_starts_nothing_before_the_sign_in_keys_exist(self):
+        conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE)
+        conf["ONLY_INSTANCE"] = "office"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "auth").mkdir()
+            (root / "auth" / "identity-hs256.key").write_text("k\n")
+            with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "replace_container") as replace:
+                self.assertRaises(si.InstallError, si.phase_core, conf)
+            replace.assert_not_called()
+            self.assertFalse((root / "auth" / "service.key").exists())
+
+    def test_an_instance_run_leaves_the_machine_alone(self):
+        def args(**values):
+            return mock.Mock(**dict({"instance": None, "only": None}, **values))
+
+        self.assertEqual(si.run_phases(args()), list(si.PHASES))
+        self.assertEqual(si.run_phases(args(instance="office")), ["preflight", "dirs", "core", "verify"])
+        self.assertEqual(si.run_phases(args(instance="office", only="core")), ["core"])
+        for phase in ("auth", "tunnel", "web", "images", "graph", "updater"):
+            self.assertRaises(si.InstallError, si.run_phases, args(instance="office", only=phase))
+        conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE)
+        conf["ONLY_INSTANCE"] = "office"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "secrets").mkdir()
+            with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "machine_dirs") as machine:
+                si.phase_dirs(conf)
+            machine.assert_not_called()
+            self.assertEqual(len((root / "instances" / "office" / "secrets" / "rag-api-key").read_text().strip()), 64)
+            self.assertEqual(sorted(p.name for p in (root / "instances" / "office").iterdir()),
+                             ["adapter", "rag", "secrets"])
+
+
 class TunnelConfigTest(unittest.TestCase):
     def test_front_requires_the_client_certificate_and_sets_the_trust_headers(self):
         conf, _ = si.settings("", env={})
@@ -266,6 +473,144 @@ class TunnelConfigTest(unittest.TestCase):
         self.assertIn("DynamicUser=yes", unit)
         self.assertEqual(unit.count("LoadCredential="), 3)
         self.assertIn("MATRIX_TUNNEL_FORWARD_KEY_FILE=%d/forward.key", unit)
+
+    def test_the_front_can_take_the_own_pairing_certificate(self):
+        self.assertRaisesRegex(si.InstallError, "no instance", si.settings, "MATRIX_TUNNEL_PKI=paired\n", {})
+        conf, _ = si.settings("MATRIX_TUNNEL_PKI=paired\nMATRIX_INSTANCES=office\n", env={},
+                              read_instance={"office": OFFICE + PAIRED}.get)
+        script = si.pki_sync_script(conf)
+        self.assertIn("SRC=%s\n" % (si.ROOT / "instances" / "office" / "adapter" / "pki"), script)
+        self.assertIn('[ -f "$SRC/initialized" ] && [ ! -L "$SRC/initialized" ] || drop "not paired"', script)
+        self.assertNotIn(si.PARTNER_ADAPTER_UNIT, script)
+        # The container writes that folder: a link in it is never followed.
+        self.assertIn('[ -s "$SRC/$f" ] && [ ! -L "$SRC/$f" ] || drop', script)
+        conf, _ = si.settings("MATRIX_TUNNEL_PKI=partner-dev\n", env={})
+        script = si.pki_sync_script(conf)
+        self.assertIn("SRC=%s\n" % si.PARTNER_PKI, script)
+        self.assertIn("systemctl is-active --quiet %s || drop" % si.PARTNER_ADAPTER_UNIT, script)
+
+
+class WebFrontTest(unittest.TestCase):
+    BASE = "MATRIX_WEB_PORT=9443\nMATRIX_WEB_DNS=spark-one\nMATRIX_WEB_IPS=192.168.0.161\n"
+
+    def settings(self, text, **files):
+        return si.settings(text, env={}, read_instance=files.get)
+
+    def test_the_web_front_is_off_unless_a_port_is_given_and_unclear_values_stop(self):
+        conf, warnings = self.settings("")
+        self.assertIsNone(conf["MATRIX_WEB_PORT"])
+        conf, warnings = self.settings(self.BASE)
+        self.assertEqual((conf["MATRIX_WEB_PORT"], conf["MATRIX_WEB_PKI"], conf["MATRIX_WEB_DNS"],
+                          conf["MATRIX_WEB_IPS"]), (9443, "own", ["spark-one"], ["192.168.0.161"]))
+        conf, warnings = self.settings(self.BASE + "MATRIX_WEB_PKI=letsencrypt\n")
+        self.assertIsNone(conf["MATRIX_WEB_PORT"])
+        self.assertTrue(any("MATRIX_WEB_PKI" in warning for warning in warnings))
+        # 8443 is the Dokumentum AI's while it is on the box; 7476 the tunnel's.
+        for bad in ("MATRIX_WEB_PORT=8443\n", "MATRIX_WEB_PORT=7476\n", "MATRIX_WEB_PORT=8080\n",
+                    "MATRIX_WEB_PORT=https\n", "MATRIX_WEB_DNS='bad_name'\n", "MATRIX_WEB_DNS=-x\n",
+                    "MATRIX_WEB_IPS=192.168.0.300\n", "MATRIX_WEB_IPS=fe80::1\n"):
+            self.assertRaises(si.InstallError, self.settings, self.BASE + bad)
+        office = OFFICE.replace("MATRIX_UI_PORT=8180", "MATRIX_UI_PORT=9443")
+        self.assertRaises(si.InstallError, self.settings, self.BASE + "MATRIX_INSTANCES=office\n", office=office)
+
+    def test_one_port_serves_every_instance_and_strips_the_integration_headers(self):
+        conf, _ = self.settings(self.BASE + "MATRIX_INSTANCES=office\n", office=OFFICE + PAIRED)
+        text = si.web_conf(conf)
+        self.assertIn("listen 9443 ssl default_server;", text)
+        self.assertIn("return 444;", text)
+        self.assertIn("server_name spark-one 192.168.0.161;", text)
+        self.assertIn("default 127.0.0.1:8080;", text)
+        self.assertIn("office 127.0.0.1:8180;", text)
+        for app in ("main", "office"):
+            self.assertIn("location = /_app/%s {" % app, text)
+            self.assertIn('"matrix_app=%s; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax"' % app, text)
+        for header in ("VVS-User", "VVS-Drive", "VVS-Other-Drives", "VVS-Session", "VVS-Identity", "Forwarded"):
+            self.assertIn('proxy_set_header %s "";' % header, text)
+        self.assertIn('proxy_set_header Host "$host:9443";', text)
+        self.assertIn("location = /matrix-ca.cer {", text)
+        # nginx workers (www-data) cannot enter the 0700 /etc/vivesec-matrix.
+        self.assertNotIn("alias /etc/vivesec-matrix", text)
+        self.assertIn('"$request_method $uri"', text)
+        # Shared host: a Strict-Transport-Security header would bind the Dokumentum AI's names too.
+        self.assertNotIn("Strict-Transport-Security", text)
+        # Every location with its own add_header repeats the security headers.
+        self.assertEqual(text.count("X-Frame-Options DENY"), 1 + 2 + 1)
+        conf, _ = self.settings(self.BASE + "MATRIX_WEB_PKI=files\n")
+        self.assertNotIn("matrix-ca.cer", si.web_conf(conf))
+
+    def test_the_dev_firewall_lets_in_the_open_ports_only(self):
+        conf, _ = self.settings(self.BASE + "MATRIX_TUNNEL_FIREWALL=dropin-dev\nMATRIX_TUNNEL_PKI=files\n")
+        self.assertEqual(si.firewall_rules(conf), [(7476, si.FIREWALL_COMMENT), (9443, si.FIREWALL_WEB_COMMENT)])
+        helper = si.firewall_helper(conf)
+        self.assertIn("add 7476 vivesec-matrix-tunnel\nadd 9443 vivesec-matrix-web\n", helper)
+        self.assertIn("insert rule inet vivesec_prep_v2 input ip saddr @lan4 tcp dport $1", helper)
+        conf, _ = self.settings(self.BASE)
+        self.assertEqual(si.firewall_rules(conf), [(9443, si.FIREWALL_WEB_COMMENT)])
+        self.assertEqual(si.firewall_rules(self.settings("")[0]), [])
+
+    def test_a_web_front_added_later_still_waits_for_the_volume(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for vault in ("on", "off"):
+            units = tmp / vault
+            conf, _ = self.settings(self.BASE + "MATRIX_VAULT=%s\n" % vault)
+            with mock.patch.multiple(si, UNIT_DIR=units, WEB_DIR=tmp / "web", WEB_TLS=tmp / "tls",
+                                     web_certificate=mock.DEFAULT,
+                                     firewall=mock.DEFAULT, run=mock.DEFAULT, pem_fingerprint=mock.DEFAULT):
+                si.phase_web(conf)
+            dropin = units / (si.WEB_UNIT + ".d") / si.VAULT_DROPIN
+            self.assertEqual(dropin.is_file(), vault == "on")
+
+
+class PartnerTest(unittest.TestCase):
+    """MATRIX_PARTNER=absent: the Dokumentum AI was stopped, its ports become ours (K2)."""
+    ABSENT = ("MATRIX_PARTNER=absent\nMATRIX_OLLAMA=own\nMATRIX_OLLAMA_URL=http://127.0.0.1:11435\n"
+              "MATRIX_WEB_PORT=8443\nMATRIX_WEB_DNS=spark-one\nMATRIX_INSTANCES=office\n")
+    TAKEOVER = OFFICE.replace("8188", "80") + PAIRED.replace("8189", "443") + "MATRIX_DISCOVERY=on\n"
+
+    def settings(self, text, office):
+        return si.settings(text, env={}, read_instance={"office": office}.get)
+
+    def test_its_ports_open_only_once_it_is_absent(self):
+        conf, warnings = self.settings(self.ABSENT, self.TAKEOVER)
+        office = conf["INSTANCES"][0]
+        self.assertEqual((conf["MATRIX_WEB_PORT"], office["MATRIX_ADAPTER_PORT"], office["MATRIX_TLS_PORT"]),
+                         (8443, 80, 443))
+        env = dict(a.split("=", 1) for a in si.adapter_args(conf, "k", office) if a.startswith("ADAPTER_"))
+        self.assertEqual((env["ADAPTER_PORT"], env["ADAPTER_TLS_PORT"], env["ADAPTER_DISCOVERY"]), ("80", "443", "on"))
+        self.assertEqual(warnings, [])
+        present = self.ABSENT.replace("MATRIX_PARTNER=absent", "MATRIX_PARTNER=present")
+        self.assertRaises(si.InstallError, self.settings, present, self.TAKEOVER)
+        self.assertRaises(si.InstallError, self.settings, present, OFFICE + PAIRED.replace("8189", "443"))
+
+    def test_only_the_paired_instance_takes_80_and_443_and_the_system_keeps_its_ports(self):
+        for office in (OFFICE.replace("8188", "80"),                              # not paired
+                       OFFICE.replace("8188", "443") + PAIRED.replace("8189", "80"),
+                       OFFICE.replace("8180", "81") + PAIRED, OFFICE + PAIRED.replace("8189", "22"),
+                       OFFICE.replace("8190", "11000") + PAIRED):
+            self.assertRaises(si.InstallError, self.settings, self.ABSENT, office)
+        self.assertRaises(si.InstallError, self.settings, self.ABSENT + "MATRIX_UI_PORT=80\n", OFFICE)
+
+    def test_absent_refuses_what_follows_the_dokumentum_ai_and_unclear_means_present(self):
+        for text in ("MATRIX_PARTNER=absent\n",                                  # shared Ollama (default)
+                     self.ABSENT + "MATRIX_TUNNEL_PKI=partner-dev\n"):
+            self.assertRaises(si.InstallError, self.settings, text, self.TAKEOVER)
+        conf, warnings = self.settings("MATRIX_PARTNER=gone\nMATRIX_WEB_PORT=9443\n", OFFICE)
+        self.assertEqual((conf["MATRIX_PARTNER"], len(warnings)), ("present", 1))
+        self.assertRaises(si.InstallError, self.settings, "MATRIX_PARTNER=gone\nMATRIX_WEB_PORT=8443\n", OFFICE)
+
+    def test_a_stopped_but_enabled_unit_is_still_left(self):
+        active = {"vivetech-box-gateway.service"}
+        states = {si.PARTNER_ADAPTER_UNIT: "enabled", "vivetech-app.service": "static",
+                  "vivetech-spark-autostart.timer": "disabled"}
+
+        def fake_run(*args, **kwargs):
+            if args[1] == "is-active":
+                return subprocess.CompletedProcess(args, 0 if args[-1] in active else 3, "", "")
+            return subprocess.CompletedProcess(args, 0, states.get(args[-1], "") + "\n", "")
+
+        with mock.patch.object(si, "run", side_effect=fake_run):
+            self.assertEqual(si.partner_units_left(), ["%s (enabled)" % si.PARTNER_ADAPTER_UNIT,
+                                                       "vivetech-box-gateway.service (running)"])
 
 
 class Neo4jKeptTest(unittest.TestCase):

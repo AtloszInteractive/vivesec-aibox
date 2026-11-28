@@ -257,6 +257,59 @@ docker exec -it vivesec-auth python /app/auth_service/manage.py tunnel-map remov
 docker exec -it vivesec-auth python /app/auth_service/manage.py tunnel-map promote <VVS-User>
 ```
 
+## Apps and the ViVeSecBox link (P3, Office AI on a Spark)
+
+One auth service serves every app of the box: `main` (the Matrix AI) always,
+others by `AUTH_APPS` (the Spark installer: `office`). An account (name,
+password, 2FA, status, groups) is the box's; its roles and rooms belong to
+each app separately (`app_grants`). A database from before P3 moves its
+roles and rooms into `main` once, at the first start.
+
+- The web UI server passes `app` with `/auth/me`, `/auth/token` and the admin
+  calls. A token is for one app: `aud` is `AUTH_JWT_AUDIENCE` for main and
+  `<AUTH_JWT_AUDIENCE>-<app>` for the others, with an `app` claim and that
+  app's roles and rooms. An account without that app gets `403 app_forbidden`
+  (`/auth/me` answers `member: false`, the UI shows a no-access page).
+- An app's administrator (role `admin` there) lists, creates and edits the
+  members of that app only. Changes of the account itself (status, name,
+  groups, password, 2FA, unlock, deletion) need the admin role in every app of
+  the account (`403 account_level`); `manage.py` is the box's root and may
+  make them. `grant` / `revoke` add or take an app of an existing account; the
+  last app taken ends its sessions. The directory settings and group map are
+  the main administrator's (the group map writes main roles and rooms). The
+  last administrator of each app stays.
+- The event log is per app: the events of that app, and the account-level
+  ones of its members; main also sees those of unknown names.
+
+`AUTH_PAIRED_APPS` (`office`) names the app paired with a ViVeSecBox. There a
+local user can link its account to its own ViVeSecBox user:
+
+1. The local user asks for a code in the web UI: `/auth/link/start` (shown as
+   `XXXX-XXXX`, valid `AUTH_LINK_CODE_SECONDS` = 10 minutes, one open code).
+2. The ViVeSecBox user types it in the AI opened from the ViVeSecBox (the mTLS
+   channel). The paired adapter asks `/auth/link/preview` and shows whose
+   account it is; after an explicit approval `/auth/link/confirm` makes the
+   link and writes the tunnel map entry (`AUTH_TUNNEL_USERS_FILE`) unless an
+   administrator mapped that identity already. Wrong codes are throttled
+   (5 per ViVeSecBox user and 50 per box in 15 minutes).
+3. The local user's tokens for that app then carry `vvs_user`: the adapter
+   gives it that ViVeSecBox user's drives (its entitlements, read on every
+   request). The adapter asks `/auth/link/rooms` for the linked user's local
+   rooms and shows them to the ViVeSecBox user read-only.
+
+The preview, confirm and rooms calls take only the link key
+(`X-Auth-Link-Key`, `AUTH_LINK_KEY_FILE`, created by `manage.py init`); without
+a configured key they do not exist (404). The link holds only while the tunnel
+map agrees. The user removes it (`/auth/link/remove`) or an administrator does
+(`/auth/admin/users/unlink`); a password or 2FA reset, revoking the paired
+app and deletion remove it too. No call lets an administrator make a link.
+
+```bash
+docker exec -it vivesec-auth python /app/auth_service/manage.py grant anna --app office --role analyst
+docker exec -it vivesec-auth python /app/auth_service/manage.py list-users --app office
+docker exec -it vivesec-auth python /app/auth_service/manage.py revoke anna --app office
+```
+
 ## Security properties
 
 - Listens on loopback only (`AUTH_HOST` must be a loopback address or the

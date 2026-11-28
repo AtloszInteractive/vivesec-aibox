@@ -416,6 +416,43 @@ server relays only `/api/v1/ui/*`, `status`, `version` and `ui-version`; the
 `index/get/children` sync read only for the demo drive picker
 (`ADAPTER_DEMO_DRIVE_PICKER=1`) and only for the drive root.
 
+**Two channels on a paired box (P3).** With `ADAPTER_INTEGRATION=vivesecbox`
+and `ADAPTER_TLS=on` the adapter tells its callers apart by channel, never by
+a header:
+
+- **mutual TLS** (the ViVeSecBox): `VVS-User`/`VVS-Drive` as sent, verified by
+  `ADAPTER_IDENTITY_MODE`. A user id in the local namespace (`local:`) or a
+  local room as `VVS-Drive` is refused (`403`). The sync, ws-fs and the
+  `/api/v1/ui/link/*` calls exist only here, even for loopback callers.
+- **everything else** (the box's own web front over loopback): a token of the
+  auth service is always required (`ADAPTER_WEB_IDENTITY_MODE`, forced to
+  `require`), bound to this app by `ADAPTER_IDENTITY_AUDIENCE` and
+  `ADAPTER_IDENTITY_APP`. The caller becomes `local:<sub>`: its history, ACL
+  identity and ownership never mix with a ViVeSecBox user of the same name.
+
+A local account reaches the local rooms its token grants (under
+`ADAPTER_LOCAL_PREFIX`, kept in `ADAPTER_STORE_DIR`) and, once linked to a
+ViVeSecBox user (the token's `vvs_user` claim), that user's drives from
+`ADAPTER_ENTITLEMENTS`, read on every request. Locking the ViVeSecBox user
+(lifecycle) locks the linked account too. The document ACL judges a linked
+account as the ViVeSecBox user, an unlinked one only as itself; the
+administrator and store-writer roles are the local token's own. Only local
+accounts write the local rooms or administer the box; ACL rules are the
+ViVeSecBox's (`409 rules_managed_by_vivesecbox`). `GET /api/v1/ui/rooms`
+(web channel only, `404` elsewhere) lists what the caller reaches
+(`{"drives": [...], "vvs_user": ...}`); the gated web UI builds its room
+picker from it. An account that is not a member of this app gets a "no
+access" page instead.
+
+Linking (short code): the local user creates a code in the web UI (auth
+service); the ViVeSecBox user enters it in the embedded UI, which calls, over
+mTLS, `POST /api/v1/ui/link/preview` and `/confirm` with `{"code": "..."}`
+(`/status` needs no code). The adapter relays them to the auth service
+(`ADAPTER_AUTH_URL`, loopback only, key in `ADAPTER_LINK_KEY_FILE`) for the
+channel's user only; errors keep the auth service's code (`invalid_code` 403,
+`too_many_attempts` 429, `already_linked` 409; `link_unavailable` 503). A
+linked ViVeSecBox user then also sees the account's local rooms, read-only.
+
 **User lifecycle** (`lifecycle.py`). The ViVeSecBox reports directory events:
 
 ```http

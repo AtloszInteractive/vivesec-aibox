@@ -11,6 +11,12 @@
   python manage.py suspend NAME | activate NAME | delete-user NAME
   python manage.py list-users
   python manage.py events [--limit N] [--user NAME]
+  python manage.py grant NAME --app APP [--role R]... [--drive D]...   # an existing account joins APP
+  python manage.py revoke NAME --app APP
+
+Every user command takes `--app APP` (AUTH_APPS; default main): roles and rooms
+are that app's, `list-users` lists its members. The shell is the box's root:
+account-level changes need no admin role in every app here.
 
 Directory (AD) login, E27 S6:
 
@@ -74,6 +80,8 @@ def init(settings, out):
     keys = [(settings.service_key_file, "service key"), (settings.jwt_secret_file, "token signing key")]
     if settings.tunnel_key_file:
         keys.append((settings.tunnel_key_file, "tunnel key"))
+    if settings.link_key_file:
+        keys.append((settings.link_key_file, "link key"))
     for path, what in keys:
         parent = os.path.dirname(os.path.abspath(path))
         os.makedirs(parent, mode=0o700, exist_ok=True)
@@ -113,6 +121,16 @@ def build_parser():
     events = commands.add_parser("events")
     events.add_argument("--limit", type=int, default=50)
     events.add_argument("--user")
+    grant = commands.add_parser("grant")
+    grant.add_argument("username")
+    grant.add_argument("--role", action="append", default=[])
+    grant.add_argument("--drive", action="append", default=[])
+    commands.add_parser("revoke").add_argument("username")
+    for name, command in commands.choices.items():
+        if name in ("create-user", "update-user", "reset-totp", "unlock", "suspend", "activate",
+                    "delete-user", "reset-password", "list-users", "events", "grant", "revoke"):
+            command.add_argument("--app", default=None, required=name in ("grant", "revoke"),
+                                 help="the app of the box (AUTH_APPS); default main")
     commands.add_parser("ldap-cert").add_argument("url")
     commands.add_parser("ldap-password").add_argument("--password-stdin", action="store_true")
     group_map = commands.add_parser("ldap-map")
@@ -244,30 +262,37 @@ def run(argv, env=None, out=sys.stdout, stdin=None):
     authenticator = service.open_service(settings)
     try:
         command = args.command
+        app = args.app
         if command == "create-user":
             password = read_password(args.password_stdin, stdin)
             result = authenticator.create_user(ACTOR, args.username, password, args.display_name,
-                                               args.role, args.group, args.drive, args.temporary)
+                                               args.role, args.group, args.drive, args.temporary, app=app)
         elif command == "update-user":
             result = authenticator.update_user(ACTOR, args.username, args.display_name,
                                                _list_option(args, "role"), _list_option(args, "group"),
-                                               _list_option(args, "drive"))
+                                               _list_option(args, "drive"), app=app, root=True)
         elif command == "reset-totp":
-            result = authenticator.reset_totp(ACTOR, args.username)
+            result = authenticator.reset_totp(ACTOR, args.username, app=app, root=True)
         elif command == "unlock":
-            result = authenticator.unlock(ACTOR, args.username)
+            result = authenticator.unlock(ACTOR, args.username, app=app, root=True)
         elif command in ("suspend", "activate"):
             result = authenticator.update_user(ACTOR, args.username,
-                                               status="suspended" if command == "suspend" else "active")
+                                               status="suspended" if command == "suspend" else "active",
+                                               app=app, root=True)
         elif command == "delete-user":
-            result = authenticator.delete_user(ACTOR, args.username)
+            result = authenticator.delete_user(ACTOR, args.username, app=app, root=True)
         elif command == "reset-password":
             password = read_password(args.password_stdin, stdin)
-            result = authenticator.reset_password(ACTOR, args.username, password, args.temporary)
+            result = authenticator.reset_password(ACTOR, args.username, password, args.temporary,
+                                                  app=app, root=True)
         elif command == "list-users":
-            result = authenticator.list_users()
+            result = authenticator.list_users(app)
+        elif command == "grant":
+            result = authenticator.grant_user(ACTOR, args.username, args.role, args.drive, app=app)
+        elif command == "revoke":
+            result = authenticator.revoke_user(ACTOR, args.username, app=app)
         else:
-            result = authenticator.list_events(args.limit, args.user)
+            result = authenticator.list_events(args.limit, args.user, app=app)
     finally:
         authenticator.store.close()
     out.write(json.dumps(result, indent=2, ensure_ascii=False) + "\n")

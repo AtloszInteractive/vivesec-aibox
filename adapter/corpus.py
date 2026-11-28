@@ -9,11 +9,17 @@ Collision-free by design: the corpus_id carries a hash of the *full normalized
 drive root*, so a drive literally named `beta-dev-2` and a drive named
 `beta dev 2` (whose readable slug also becomes `beta-dev-2`) never collapse to
 the same corpus. The readable slug is kept as a human-friendly prefix only.
+
+A paired box (P3) may also hold its own rooms for local accounts, under
+`ADAPTER_LOCAL_PREFIX` (e.g. `/storage/local/<room>`). The two namespaces are
+disjoint: the ViVeSecBox sync never writes a local path, and a local room can
+never be mistaken for a drive.
 """
 import base64
 import hashlib
 import os
 import re
+import sys
 
 # The virtual absolute root under which every drive lives on the ViVeSecBox.
 DRIVE_PREFIX = os.environ.get("ADAPTER_DRIVE_PREFIX", "/storage/drives")
@@ -27,6 +33,31 @@ def norm(path):
     if len(path) > 1 and path.endswith("/"):
         return path.rstrip("/")
     return path
+
+
+def parse_local_prefix(raw, drive_prefix, warn=None):
+    """The root of the box's own rooms, or "" (no local rooms). A prefix that is
+    not absolute, or that equals or nests with the drive prefix, would let one
+    namespace reach into the other: it turns the local rooms off."""
+    value = norm((raw or "").strip())
+    if not value:
+        return ""
+    drives = norm(drive_prefix or "")
+    problem = None
+    if not value.startswith("/") or value == "/" \
+            or any(part in ("", ".", "..") for part in value[1:].split("/")):
+        problem = "is not a canonical absolute path"
+    elif value == drives or value.startswith(drives + "/") or drives.startswith(value + "/"):
+        problem = "overlaps the drive prefix %s" % drives
+    if problem:
+        (warn or (lambda message: sys.stderr.write("[adapter] %s\n" % message)))(
+            "ADAPTER_LOCAL_PREFIX=%r %s: local rooms off" % (raw, problem))
+        return ""
+    return value
+
+
+# The root of the box's own rooms on a paired box; "" when there are none.
+LOCAL_PREFIX = parse_local_prefix(os.environ.get("ADAPTER_LOCAL_PREFIX"), DRIVE_PREFIX)
 
 
 def decode_vvs_drive(raw):
@@ -52,20 +83,36 @@ def _slug(name):
     return s or "drive"
 
 
+def prefixes():
+    """The roots rooms live under: the drives, then the local rooms if any."""
+    out = [norm(DRIVE_PREFIX)]
+    if LOCAL_PREFIX:
+        out.append(norm(LOCAL_PREFIX))
+    return out
+
+
+def is_local(path):
+    """True for a path in the box's own rooms (or their bare prefix)."""
+    if not LOCAL_PREFIX or not path:
+        return False
+    p = norm(str(path))
+    local = norm(LOCAL_PREFIX)
+    return p == local or p.startswith(local + "/")
+
+
 def drive_root_of_path(path):
-    """Return the drive root for an absolute path, or None if the path is not
-    under the drive prefix or is the bare prefix itself."""
+    """Return the drive (or local room) root for an absolute path, or None if
+    the path is under neither prefix or is a bare prefix itself."""
     p = norm(path)
-    prefix = norm(DRIVE_PREFIX)
-    if p == prefix:
-        return None
-    if not p.startswith(prefix + "/"):
-        return None
-    rest = p[len(prefix) + 1:]
-    if not rest:
-        return None
-    drive_name = rest.split("/", 1)[0]
-    return prefix + "/" + drive_name
+    for prefix in prefixes():
+        if p == prefix or not p.startswith(prefix + "/"):
+            continue
+        rest = p[len(prefix) + 1:]
+        if not rest:
+            return None
+        drive_name = rest.split("/", 1)[0]
+        return prefix + "/" + drive_name
+    return None
 
 
 def corpus_id_of_drive_root(drive_root):
@@ -84,10 +131,19 @@ def corpus_id_of_path(path):
     return corpus_id_of_drive_root(root)
 
 
+def corpus_id_of_box_path(path):
+    """corpus_id for a path the ViVeSecBox names (index sync): a drive path
+    only, never one of the box's own rooms."""
+    if is_local(path):
+        raise ValueError("path in the box's own rooms: %s" % path)
+    return corpus_id_of_path(path)
+
+
 def corpus_id_of_drive(vvs_drive):
-    """corpus_id for a `VVS-Drive` header value (`/storage/drives/<name>/`)."""
+    """corpus_id for a `VVS-Drive` header value (`/storage/drives/<name>/`) or
+    a local room root."""
     root = norm(vvs_drive)
-    if not root or not root.startswith(norm(DRIVE_PREFIX) + "/"):
+    if not root or not any(root.startswith(prefix + "/") for prefix in prefixes()):
         raise ValueError("invalid VVS-Drive: %s" % vvs_drive)
     return corpus_id_of_drive_root(root)
 

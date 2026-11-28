@@ -97,7 +97,7 @@ class AdminHttpTest(StandaloneHttpCase):
 
         def handler(roles):
             h = self.service.Handler.__new__(self.service.Handler)
-            h._caller = SimpleNamespace(user="vvs-1", roles=roles)
+            h._caller = SimpleNamespace(user="vvs-1", roles=roles, local=False)
             h._access_ctx = acl.Access(["role:" + r for r in roles], 1, True)
             return h
 

@@ -1,0 +1,36 @@
+# A further instance on the Spark, e.g. the Office AI next to the Matrix AI.
+# Copy to /etc/vivesec-matrix/instances/<name>.conf (root, 0600) and add <name> to
+# MATRIX_INSTANCES in matrix.conf. KEY=value, shell quoting. Nothing here is inherited
+# from matrix.conf (its ADAPTER_* lines are the first instance's), and the environment
+# does not override it. Anything unclear stops the installation.
+
+# standalone (default): local accounts of the machine's sign-in service (granted with
+# manage.py grant NAME --app <name>).
+# vivesecbox: pairs with the ViVeSecBox (its users, drives and files over mutual TLS),
+# and its own web UI signs local accounts in (their rooms under /storage/local/, and the
+# drives of the ViVeSecBox user they linked, from instances/<name>/entitlements/).
+# At most one instance per machine. It needs MATRIX_TLS_PORT below.
+MATRIX_INTEGRATION=standalone
+
+# Loopback ports, all three required: unique on the machine (not the first instance's,
+# not another instance's, not the own Ollama's, not the Dokumentum AI's).
+# vivesecbox: the adapter port listens on all interfaces, for the pairing only; with
+# MATRIX_PARTNER=absent in matrix.conf it may be 80 and MATRIX_TLS_PORT 443, the ports
+# the ViVeSecBox pairs on.
+MATRIX_RAG_PORT=8190
+MATRIX_ADAPTER_PORT=8188
+MATRIX_UI_PORT=8180
+
+# vivesecbox only (refused otherwise):
+# the mutual-TLS port the paired ViVeSecBox calls, syncs and serves files on (required)
+#MATRIX_TLS_PORT=8189
+# SSDP discovery on UDP 1900: off (default) or on; not while the Dokumentum AI adapter runs
+#MATRIX_DISCOVERY=off
+
+# Relationship analysis belongs to the first instance: off only.
+MATRIX_GRAPH=off
+
+# The adapter's behaviour, as in matrix.conf; what the installer wires is refused.
+ADAPTER_APP_MODE=workspace
+#ADAPTER_UI_LANGUAGE=hu
+#ADAPTER_CHAT_POLICY=locked_hybrid

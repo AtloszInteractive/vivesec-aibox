@@ -132,6 +132,7 @@ import acl  # noqa: E402
 import acl_admin  # noqa: E402
 import aggregate  # noqa: E402
 import analysis_checkpoint  # noqa: E402
+import authlink  # noqa: E402
 import build_info  # noqa: E402
 import clamd  # noqa: E402
 import confidence  # noqa: E402
@@ -359,18 +360,68 @@ def _known_drive_roots():
 
 def _resolve_scope(headers, user, drive, caller=None):
     asserted = caller.drives if caller is not None else None
+    linked = None
+    if caller is not None and caller.local:
+        asserted = _web_drives(caller)
+    elif caller is not None and TWO_CHANNEL:
+        linked = _linked_rooms(caller)
     return scope.resolve_request(
         drive, headers.get(scope.HEADER_OTHER_DRIVES), user,
         entitlements=ENTITLEMENTS,
         all_drives=_known_drive_roots if SCOPE_ALL_DRIVES else None,
         on_warning=lambda message: sys.stderr.write("[adapter] scope: %s\n" % message),
-        asserted_drives=asserted)
+        asserted_drives=asserted, linked_rooms=linked)
+
+
+def _web_drives(caller):
+    """Every drive a local (web-channel) caller may read: the box's own rooms
+    its token grants, and -- once linked to a ViVeSecBox user -- that user's
+    drives from the entitlements file, read on every request (never cached)."""
+    drives = []
+    for raw in caller.drives or ():
+        root = corpus.norm(str(raw or ""))
+        if corpus.is_local(root) and root not in drives:
+            drives.append(root)
+    if caller.vvs_user and ENTITLEMENTS is not None:
+        for raw in ENTITLEMENTS.drives_for(caller.vvs_user):
+            root = corpus.norm(str(raw or ""))
+            try:
+                corpus.corpus_id_of_drive(root)
+            except ValueError:
+                continue
+            if not corpus.is_local(root) and root not in drives:
+                drives.append(root)
+    return drives
+
+
+def _linked_rooms(caller):
+    """The local rooms of the account a ViVeSecBox caller is linked to (read
+    only for it); asked from the auth service once per request."""
+    if not (TWO_CHANNEL and corpus.LOCAL_PREFIX and LINK.enabled) \
+            or caller is None or caller.local or not caller.user:
+        return []
+    rooms = getattr(caller, "linked_rooms", None)
+    if rooms is None:
+        rooms = []
+        for raw in LINK.rooms(caller.user):
+            root = corpus.norm(raw)
+            if corpus.is_local(root) and root != corpus.LOCAL_PREFIX and root not in rooms:
+                rooms.append(root)
+        caller.linked_rooms = rooms
+    return rooms
 
 
 # Identity (E02). The ViVeSecBox owns users; the box verifies what it is told.
 IDENTITY = identity.Verifier.from_env()
 DIRECTORY = directory.from_env()
 LIFECYCLE = lifecycle.LifecycleStore.from_env()
+# Two channels (P3): on a paired box with mutual TLS the ViVeSecBox calls over
+# mTLS and vouches for its users in VVS-* headers; every other caller comes
+# through the box's own web front with a token of the auth service and becomes
+# a local user (identity.Identity.as_local). Standalone mode has one channel.
+TWO_CHANNEL = TLS_ENABLED and integration.vivesecbox_surfaces(INTEGRATION)
+WEB_IDENTITY = identity.web_verifier(IDENTITY, two_channel=TWO_CHANNEL)
+LINK = authlink.AuthLink.from_env()
 
 HTTP_SCOPE_FULL = "full"
 HTTP_SCOPE_PAIRING = "pairing"
@@ -413,7 +464,10 @@ def _user_locked(*users):
 
 def identity_settings():
     return dict(IDENTITY.settings(), http_scope=HTTP_SCOPE,
-                directory=DIRECTORY.settings(), lifecycle=LIFECYCLE.stats())
+                directory=DIRECTORY.settings(), lifecycle=LIFECYCLE.stats(),
+                two_channel=TWO_CHANNEL,
+                web=WEB_IDENTITY.settings() if WEB_IDENTITY is not None else None,
+                link=LINK.enabled)
 
 
 # Document-level access control (E03). One policy, evaluated against the sync
@@ -431,12 +485,43 @@ _ACL_PUSH_LOCK = threading.Lock()
 ACL_PUSH_BATCH = 1000
 
 
+def _acl_identity(caller):
+    """Whom the document ACL judges. A local caller linked to a ViVeSecBox user
+    reads as that user (the box's ACLs name it); an unlinked one only as itself,
+    without memberships (fail closed for group rules)."""
+    if caller is None or not caller.local:
+        return caller
+    if caller.vvs_user:
+        return identity.Identity(caller.vvs_user, identity.SOURCE_HEADER)
+    return identity.Identity(caller.user, identity.SOURCE_HEADER)
+
+
+def _directory_info(caller):
+    """Groups and roles of a caller for the UI and the role checks: a local
+    caller's are the application grants its verified token carries."""
+    if caller is not None and caller.local:
+        return directory.DirectoryInfo(directory.SOURCE_TOKEN, caller.groups, caller.roles)
+    return DIRECTORY.lookup(caller)
+
+
 def _access_of(caller):
     """The access context of a caller; a directory error leaves the group
     membership unknown, which acl.py treats fail-closed."""
     if caller is None:
         return ACL.access_for(None, None, None)
-    return ACL.access_for(caller.user, caller.upn, DIRECTORY.lookup(caller))
+    subject = _acl_identity(caller)
+    return ACL.access_for(subject.user, subject.upn, DIRECTORY.lookup(subject))
+
+
+def _app_access(caller):
+    """The application-level principals of a caller (administrator, store
+    writer). A local caller has its own: its user id and the roles of its
+    token, never the linked ViVeSecBox user's."""
+    if caller is not None and caller.local:
+        principals = [acl.normalize_principal("user:%s" % caller.user)]
+        principals += [acl.normalize_principal("role:%s" % role) for role in caller.roles]
+        return acl.Access([p for p in principals if p], 0, True)
+    return _access_of(caller)
 
 
 def _visible(access):
@@ -583,7 +668,7 @@ REPROCESS_SOURCE_DIR = (os.environ.get("ADAPTER_REPROCESS_SOURCE_DIR", "") or ""
 
 def _reprocess_fetch(user, path):
     """A file's content for reprocessing; None when it no longer exists."""
-    if INTEGRATION == integration.MODE_STANDALONE and STORE.enabled:
+    if _store_holds(path):
         try:
             data = STORE.read_bytes(path)
         except drivestore.StoreError:
@@ -600,9 +685,12 @@ def _reprocess_fetch(user, path):
             return None
         with open(local, "rb") as handle:
             return handle.read()
-    if INTEGRATION == integration.MODE_STANDALONE:
+    if INTEGRATION == integration.MODE_STANDALONE or corpus.is_local(path):
         # No ViVeSecBox to ask: what the box does not hold is gone.
         return None
+    if (user or "").casefold().startswith(identity.LOCAL_USER_PREFIX):
+        # A local account has no ViVeSecBox identity of its own to fetch with.
+        raise reprocess.ReprocessError("ViVeSecBox files cannot be fetched for a local user")
     try:
         header, content = WSFS.get_file(user, path, timeout=GETFILE_TIMEOUT)
     except wsfs.ChannelError as e:
@@ -1009,7 +1097,12 @@ DRIVE_FILE_PATH = "/api/v1/ui/file"
 # The box's own file store (E27 S5, standalone mode only): uploads wait in
 # quarantine until clamd has scanned them, then the upload worker moves them
 # into the room and indexes them on the sync's own RAG path (_store_index).
-STORE = drivestore.DriveStore.from_env()
+# On a paired box (P3) the store holds only the box's own rooms under
+# ADAPTER_LOCAL_PREFIX; without that prefix there is no store there.
+STORE = drivestore.DriveStore.from_env(
+    prefix=None if INTEGRATION == integration.MODE_STANDALONE else corpus.LOCAL_PREFIX or None)
+if INTEGRATION != integration.MODE_STANDALONE and not corpus.LOCAL_PREFIX:
+    STORE.root = None
 # Update approval (E07): state and requests of the host updater, nothing is installed here.
 UPDATES = updates.UpdateChannel.from_env()
 STORE_WRITERS = drivestore.parse_writers(os.environ.get("ADAPTER_STORE_WRITERS"))
@@ -1099,7 +1192,15 @@ REREAD_MAX_PATHS = 500
 
 def _rereadable():
     """Stored files can be read again only where the box holds them."""
-    return INTEGRATION == integration.MODE_STANDALONE and STORE.enabled
+    return STORE.enabled
+
+
+def _store_holds(path):
+    """Whether the box's own store holds `path`: every room of a standalone
+    box, only the local rooms of a paired one."""
+    if not STORE.enabled:
+        return False
+    return INTEGRATION == integration.MODE_STANDALONE or corpus.is_local(path)
 
 # Administration of a standalone box (E27 S7): only callers whose verified
 # token carries the admin role (the authentication service's ADMIN_ROLE).
@@ -2414,7 +2515,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _http_scope_guard(self, method, path):
         """Refuse a non-pairing endpoint to a network peer on plain HTTP when
-        ADAPTER_HTTP_SCOPE=pairing. Returns True when the request must stop."""
+        ADAPTER_HTTP_SCOPE=pairing. Returns True when the request must stop.
+
+        With two channels the ViVeSecBox surfaces (index sync, ws-fs) need
+        mutual TLS even from loopback, and the box's own web front may reach the
+        UI endpoints over loopback: there a token is required (_verifier)."""
+        if TWO_CHANNEL and not self._is_mutual_tls():
+            if integration.is_vivesecbox_path(path) and not path.startswith("/api/v1/init/"):
+                self._send(403, {"ok": False, "error": "endpoint available over mutual TLS only"})
+                return True
+            if self._peer_is_loopback() and path.startswith("/api/v1/ui/"):
+                return False
         if HTTP_SCOPE != HTTP_SCOPE_PAIRING or self._trusted_channel():
             return False
         if (method, path) in PAIRING_ROUTES:
@@ -2430,6 +2541,17 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"ok": False, "error": "not available in standalone mode"})
         return True
 
+    def _verifier(self):
+        """The web channel's verifier for everything but the mTLS listener."""
+        if WEB_IDENTITY is not None and not self._is_mutual_tls():
+            return WEB_IDENTITY
+        return IDENTITY
+
+    def _refuse_identity(self, reason, status=403):
+        sys.stderr.write("[adapter] identity rejected from %s: %s\n"
+                         % (self.client_address[0], reason))
+        self._send(status, {"ok": False, "error": "identity not accepted"})
+
     def _authenticate(self, drive=None):
         """The caller of this request, or None after the refusal was sent.
 
@@ -2437,16 +2559,27 @@ class Handler(BaseHTTPRequestHandler):
         probe cannot tell a bad signature from an expired token.
         """
         try:
-            caller = IDENTITY.resolve(self.headers, drive)
+            caller = self._verifier().resolve(self.headers, drive)
         except identity.IdentityError as e:
-            sys.stderr.write("[adapter] identity rejected from %s: %s\n"
-                             % (self.client_address[0], e.reason))
-            self._send(e.status, {"ok": False, "error": "identity not accepted"})
+            self._refuse_identity(e.reason, e.status)
             return None
-        if not integration.drive_granted(INTEGRATION, drive, caller.drives):
-            sys.stderr.write("[adapter] identity rejected from %s: drive not granted by the token\n"
-                             % (self.client_address[0],))
-            self._send(403, {"ok": False, "error": "identity not accepted"})
+        if TWO_CHANNEL and self._is_mutual_tls():
+            # The ViVeSecBox speaks for its own users only: the local namespace
+            # and the box's own rooms are not its to name.
+            caller.vvs_user = None
+            if caller.user.casefold().startswith(identity.LOCAL_USER_PREFIX):
+                self._refuse_identity("a ViVeSecBox user in the local namespace")
+                return None
+            if drive is not None and corpus.is_local(corpus.norm(drive)):
+                self._refuse_identity("a ViVeSecBox request with a local room as its drive")
+                return None
+        elif TWO_CHANNEL:
+            caller = caller.as_local()
+            if drive is not None and corpus.norm(drive) not in _web_drives(caller):
+                self._refuse_identity("drive not granted to the local user")
+                return None
+        elif not integration.drive_granted(INTEGRATION, drive, caller.drives):
+            self._refuse_identity("drive not granted by the token")
             return None
         state = _user_locked(*caller.keys())
         if state == "unavailable":
@@ -2464,6 +2597,29 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self, "_access_ctx", None) is None:
             self._access_ctx = _access_of(getattr(self, "_caller", None))
         return self._access_ctx
+
+    def _app_access(self):
+        """The caller's application principals (administrator, store writer)."""
+        caller = getattr(self, "_caller", None)
+        if caller is not None and caller.local:
+            return _app_access(caller)
+        return self._access()
+
+    def _box_user(self):
+        """The ViVeSecBox user ws-fs calls are made as: the caller itself, or
+        the user a local account is linked to (None when it is not linked)."""
+        caller = getattr(self, "_caller", None)
+        if caller is None:
+            return None
+        return caller.vvs_user if caller.local else (caller.user or None)
+
+    def _store_writer(self):
+        """Whether the caller may change the store. On a paired box only a
+        local account may: the ViVeSecBox's users read the linked rooms."""
+        caller = getattr(self, "_caller", None)
+        if INTEGRATION != integration.MODE_STANDALONE and (caller is None or not caller.local):
+            return False
+        return drivestore.may_write(STORE_WRITERS, self._app_access())
 
     def _authenticate_optional_drive(self):
         """Identity check for endpoints that touch no drive data (voice)."""
@@ -2509,6 +2665,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/ui/scope":
             self._scope_info()
+            return
+        if path == "/api/v1/ui/rooms":
+            self._web_rooms()
             return
         if path == "/api/v1/ui/jobs":
             self._jobs_list(query)
@@ -2652,6 +2811,9 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/update/install": self._admin_update_install,
                 "/api/v1/ui/admin/update/rollback": self._admin_update_rollback,
                 "/api/v1/ui/querylog": self._ui_querylog,
+                "/api/v1/ui/link/preview": self._link_preview,
+                "/api/v1/ui/link/confirm": self._link_confirm,
+                "/api/v1/ui/link/status": self._link_status,
             }.get(path.rstrip("/"))
             if route is None:
                 self._send(404, {"ok": False, "error": "Not found: %s" % path})
@@ -2686,8 +2848,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         user, drive = vvs
         caller = self._caller
-        info = DIRECTORY.lookup(caller)
-        self._access_ctx = ACL.access_for(caller.user, caller.upn, info)
+        info = _directory_info(caller)
+        self._access()
         # The embedded UI cannot learn its drive any other way: the box injects
         # VVS-Drive as a header and the browser never sees it.
         self._send(200, {"ok": True, "accepted": True,
@@ -2758,12 +2920,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _get_doc(self):
         payload = self._read_json()
+        path = payload.get("path", "")
         # Spec: the body IS the metadata object (or null) — not an envelope.
-        self._send(200, MIRROR.get(payload.get("path", "")))
+        # The box's own rooms are not the ViVeSecBox's to sync.
+        self._send(200, None if corpus.is_local(corpus.norm(str(path or ""))) else MIRROR.get(path))
 
     def _get_children(self):
         payload = self._read_json()
-        self._send(200, MIRROR.get_children(payload.get("path", "")))
+        path = payload.get("path", "")
+        if corpus.is_local(corpus.norm(str(path or ""))):
+            self._send(200, [])
+            return
+        self._send(200, [entry for entry in MIRROR.get_children(path)
+                         if not corpus.is_local(entry.get("path") or "")])
 
     # -- sync writes (translated to the RAG contract) ------------------------
     def _upsert_dir(self):
@@ -2771,7 +2940,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         payload = self._read_json()
         path = payload.get("path", "")
-        corpus_id = corpus.corpus_id_of_path(path)
+        corpus_id = corpus.corpus_id_of_box_path(path)
         changed = self._store_sync_acl(payload, path)
         try:
             rag_post_json("/index/upsert/directory",
@@ -2806,7 +2975,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         payload = self._read_json()
         path = corpus.norm(str(payload.get("path") or ""))
-        corpus.corpus_id_of_path(path)
+        corpus.corpus_id_of_box_path(path)
         if any(part == ".." for part in path.split("/")):
             raise ValueError("path must not contain '..'")
         if "acl" not in payload:
@@ -2823,7 +2992,7 @@ class Handler(BaseHTTPRequestHandler):
         path = payload.get("path", "")
         size = payload.get("size")
         mtime = payload.get("mtime")
-        corpus_id = corpus.corpus_id_of_path(path)
+        corpus_id = corpus.corpus_id_of_box_path(path)
         content_type = resolve_content_type(path, payload.get("head"), payload.get("content_type"))
         changed = self._store_sync_acl(payload, path)
         flat = _flat_acl(path)
@@ -2874,7 +3043,7 @@ class Handler(BaseHTTPRequestHandler):
         payload = self._read_json()
         path = payload.get("path", "")
         keep_exact = bool(payload.get("keep_exact", False))
-        corpus_id = corpus.corpus_id_of_path(path)
+        corpus_id = corpus.corpus_id_of_box_path(path)
         res = rag_post_json("/index/drop/tree",
                             {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
                              "path": path, "keep_exact": keep_exact})
@@ -3394,8 +3563,15 @@ class Handler(BaseHTTPRequestHandler):
         stored = FILES.save(user, drive, name, content)
         download = "%s?%s" % (FILES_DOWNLOAD_PATH,
                               urllib.parse.urlencode({"name": stored}))
+        box_user = self._box_user()
+        if box_user is None or corpus.is_local(corpus.norm(drive)):
+            # A local room or an unlinked local account: no ViVeSecBox drive to
+            # deliver to, the stored copy is offered for download.
+            return {"ok": True, "transferred": False, "stored": True,
+                    "name": stored, "format": fmt, "size": len(content),
+                    "reason": "no-channel", "download": download}
         try:
-            reply = WSFS.put_file(user, corpus.norm(drive), stored, content,
+            reply = WSFS.put_file(box_user, corpus.norm(drive), stored, content,
                                   retries=PUTFILE_RETRIES,
                                   retry_delay=PUTFILE_RETRY_DELAY,
                                   timeout=PUTFILE_TIMEOUT) or {}
@@ -3579,7 +3755,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if not LEADER_ROLES:
             return False
-        info = DIRECTORY.lookup(caller)
+        info = _directory_info(caller)
         if info is None or info.error is not None or info.source == "off":
             return False
         return any(str(role).casefold() in LEADER_ROLES for role in info.roles)
@@ -3680,7 +3856,7 @@ class Handler(BaseHTTPRequestHandler):
         for d in docs:
             reasons[d.get("reason") or "unknown"] = reasons.get(d.get("reason") or "unknown", 0) + 1
         limit = max(1, min(int(payload.get("limit") or SKIPPED_LIST_LIMIT), SKIPPED_LIST_LIMIT))
-        writer = _rereadable() and drivestore.may_write(STORE_WRITERS, access)
+        writer = _rereadable() and self._store_writer()
         listed = []
         for d in docs[:limit]:
             item = {k: d.get(k) for k in ("source_path", "reason", "ocr_state", "skipped_pages",
@@ -3784,8 +3960,10 @@ class Handler(BaseHTTPRequestHandler):
         the tunnel has a generated name that no list can name in advance)."""
         if (user or "").casefold() in GRAPH_ADMINS:
             return True
-        return (INTEGRATION == integration.MODE_STANDALONE
-                and ADMIN_PRINCIPAL in self._access().principals)
+        caller = getattr(self, "_caller", None)
+        return ((INTEGRATION == integration.MODE_STANDALONE
+                 or (caller is not None and caller.local))
+                and ADMIN_PRINCIPAL in self._app_access().principals)
 
     def _graph_admin(self, user):
         if self._is_graph_admin(user):
@@ -3802,7 +3980,7 @@ class Handler(BaseHTTPRequestHandler):
         caller = getattr(self, "_caller", None)
         if caller is None or not GRAPH_IMPORT_ROLES:
             return False
-        info = DIRECTORY.lookup(caller)
+        info = _directory_info(caller)
         if info is None or info.error is not None or info.source == "off":
             return False
         return any(str(role).casefold() in GRAPH_IMPORT_ROLES for role in info.roles)
@@ -4628,7 +4806,8 @@ class Handler(BaseHTTPRequestHandler):
         if _record_path(path) and MIRROR.get(path) is None:
             self._send_record(user, drive, path)
             return
-        if INTEGRATION == integration.MODE_STANDALONE:
+        held = INTEGRATION == integration.MODE_STANDALONE or corpus.is_local(path)
+        if held:
             # The store resolves names in NFC; the scope and the ACL must judge
             # that same spelling, or an NFD name would pass a rule set on the
             # NFC one and still open the file.
@@ -4646,12 +4825,16 @@ class Handler(BaseHTTPRequestHandler):
             # Same answer as a file the box does not have (E03).
             self._send(404, {"ok": False, "error": "not-found"})
             return
-        if INTEGRATION == integration.MODE_STANDALONE:
-            # Standalone: the box holds the original itself (E27 S5).
+        if held:
+            # Standalone, or a local room: the box holds the original itself (E27 S5).
             self._send_stored_file(path)
             return
+        box_user = self._box_user()
+        if box_user is None:
+            self._send(404, {"ok": False, "error": "not-found"})
+            return
         try:
-            header, content = WSFS.get_file(user, path, timeout=GETFILE_TIMEOUT)
+            header, content = WSFS.get_file(box_user, path, timeout=GETFILE_TIMEOUT)
         except wsfs.ChannelError as e:
             self._send(503, {"ok": False, "reason": "no-channel",
                              "error": "ViVeSecBox not connected: %s" % e})
@@ -4721,7 +4904,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_stored_file(self, path):
         try:
-            opened = STORE.open_file(path) if STORE.enabled else None
+            opened = STORE.open_file(path) if _store_holds(path) else None
         except drivestore.StoreError:
             opened = None
         if opened is None:
@@ -4737,9 +4920,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _store_context(self, write=False):
         """(user, scope, access, visible, writer) of a store call, or None after
-        the refusal. The store exists only in standalone mode; there the
-        ViVeSecBox does not own the files."""
-        if INTEGRATION != integration.MODE_STANDALONE:
+        the refusal. The store holds every room of a standalone box and the
+        local rooms of a paired one (P3); the ViVeSecBox's drives are not here."""
+        if INTEGRATION != integration.MODE_STANDALONE and not STORE.enabled:
             self._send(404, {"ok": False, "error": "not available in this mode"})
             return None
         if not STORE.enabled:
@@ -4753,7 +4936,7 @@ class Handler(BaseHTTPRequestHandler):
         user, drive = vvs
         req_scope = _resolve_scope(self.headers, user, drive, self._caller)
         access = self._access()
-        writer = drivestore.may_write(STORE_WRITERS, access)
+        writer = self._store_writer()
         if write and not writer:
             self._send(403, {"ok": False, "error": "not_allowed"})
             return None
@@ -4788,7 +4971,8 @@ class Handler(BaseHTTPRequestHandler):
             "extensions": None if extensions is None else sorted(extensions),
             "scan": UPLOAD_SCAN, "scanner": scanner,
             "rooms": [root for root in ctx["scope"].drive_roots
-                      if root == ctx["scope"].active_root or ctx["visible"](root)]})
+                      if _store_holds(root)
+                      and (root == ctx["scope"].active_root or ctx["visible"](root))]})
 
     def _store_list(self):
         ctx = self._store_context()
@@ -4971,21 +5155,95 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"ok": True, "path": path, "removed": len(on_disk),
                          "removed_from_index": res.get("deleted_documents", 0)})
 
+    # -- linking a ViVeSecBox user to a local account (P3) --------------------------
+    def _link_caller(self):
+        """The ViVeSecBox caller of a link call, or None after the refusal. Only
+        over mutual TLS: the ViVeSecBox user is the one the channel vouches for."""
+        if not (TWO_CHANNEL and LINK.enabled and self._is_mutual_tls()):
+            self._send(404, {"ok": False, "error": "Not found: %s" % self.path})
+            return None
+        caller = self._authenticate_optional_drive()
+        if caller is None:
+            return None
+        if not caller.user:
+            self._send(403, {"ok": False, "error": "identity not accepted"})
+            return None
+        return caller
+
+    def _link_call(self, action):
+        caller = self._link_caller()
+        if caller is None:
+            return
+        payload = self._read_json()
+        try:
+            if action == "status":
+                account = LINK.status(caller.user)
+            else:
+                code = payload.get("code") if isinstance(payload, dict) else None
+                if not isinstance(code, str) or not code.strip() or len(code) > 64:
+                    self._send(400, {"ok": False, "error": "invalid_code"})
+                    return
+                account = getattr(LINK, action)(caller.user, code.strip())
+        except authlink.LinkError as e:
+            self._send(e.status, {"ok": False, "error": e.code})
+            return
+        if action == "confirm":
+            sys.stderr.write("[adapter] link: %r linked to the local account %r\n"
+                             % (caller.user, account.get("username")))
+        self._send(200, dict({"ok": True}, **account))
+
+    def _web_rooms(self):
+        """The drives a local account may choose on the web channel of a paired
+        box: its local rooms and, once linked, its ViVeSecBox user's drives.
+        Only for the room picker of the web UI; every call is checked again."""
+        if not TWO_CHANNEL or self._is_mutual_tls():
+            self._send(404, {"ok": False, "error": "Not found: %s" % self.path})
+            return
+        caller = self._authenticate_optional_drive()
+        if caller is None:
+            return
+        self._send(200, {"ok": True, "drives": _web_drives(caller),
+                         "vvs_user": caller.vvs_user or None})
+
+    def _link_preview(self):
+        self._link_call("preview")
+
+    def _link_confirm(self):
+        self._link_call("confirm")
+
+    def _link_status(self):
+        self._link_call("status")
+
     # -- administration of a standalone box (E27 S7) -----------------------------
     def _admin_caller(self):
         """The administrator of this request, or None after the refusal.
-        Standalone only (the ViVeSecBox administers its own box); no drive is
-        needed, the verified token must carry the admin role."""
-        if INTEGRATION != integration.MODE_STANDALONE:
+        A standalone box, or the web channel of a paired one (P3: a local
+        account; the ViVeSecBox administers its own users); no drive is needed,
+        the verified token must carry the admin role."""
+        if INTEGRATION != integration.MODE_STANDALONE and not TWO_CHANNEL:
             self._send(404, {"ok": False, "error": "not available in this mode"})
             return None
         caller = self._authenticate_optional_drive()
         if caller is None:
             return None
-        if ADMIN_PRINCIPAL not in self._access().principals:
+        if INTEGRATION != integration.MODE_STANDALONE and not caller.local:
+            self._send(404, {"ok": False, "error": "not available in this mode"})
+            return None
+        if ADMIN_PRINCIPAL not in self._app_access().principals:
             self._send(403, {"ok": False, "error": "forbidden"})
             return None
         return caller
+
+    @staticmethod
+    def _admin_reach(caller):
+        """The paths an administrator may read documents from: anything on a
+        standalone box; on a paired one only the caller's own drives (its local
+        rooms and, once linked, its ViVeSecBox user's entitled drives). The
+        admin role of the local app never reaches the ViVeSecBox's other drives."""
+        if INTEGRATION == integration.MODE_STANDALONE:
+            return lambda path: True
+        roots = set(_web_drives(caller))
+        return lambda path: corpus.drive_root_of_path(path) in roots
 
     def _admin_event(self, action, caller, path, **detail):
         sys.stderr.write("[adapter] admin: %s %s by %r\n" % (action, path, caller.user))
@@ -5057,7 +5315,8 @@ class Handler(BaseHTTPRequestHandler):
         if STORE.enabled:
             for root in STORE.rooms():
                 entry(root)["stored"] = True
-        prefix = corpus.norm(corpus.DRIVE_PREFIX)
+        prefix = corpus.norm(corpus.DRIVE_PREFIX if INTEGRATION == integration.MODE_STANDALONE
+                             else STORE.prefix)
         for path in MIRROR.paths_under(prefix):
             root = corpus.drive_root_of_path(path)
             if root is not None:
@@ -5072,6 +5331,9 @@ class Handler(BaseHTTPRequestHandler):
     def _admin_room_create(self):
         caller = self._admin_caller()
         if caller is None or self._locked_guard():
+            return
+        if not STORE.enabled:
+            self._send(503, {"ok": False, "error": "store_disabled"})
             return
         payload = self._read_json()
         name = payload.get("name") if isinstance(payload, dict) else None
@@ -5152,6 +5414,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(503, {"ok": False, "error": "rules_unreadable"})
                 return
             rules, error = acl_admin.decode(raw)
+            if rules is not None and INTEGRATION != integration.MODE_STANDALONE:
+                # Paired: the rules of the ViVeSecBox's drives and its users'
+                # clearances are not the local administrator's to read.
+                paths = rules.get("paths") if isinstance(rules.get("paths"), dict) else {}
+                rules = dict({k: v for k, v in rules.items() if k not in ("paths", "clearance")},
+                             paths={p: n for p, n in paths.items() if corpus.is_local(p)})
             info.update(exists=raw is not None, version=version, rules=rules, error=error)
         self._send(200, info)
 
@@ -5160,6 +5428,11 @@ class Handler(BaseHTTPRequestHandler):
         the RAG copy follows in the background."""
         caller = self._admin_caller()
         if caller is None:
+            return
+        if INTEGRATION != integration.MODE_STANDALONE:
+            # The rules span the ViVeSecBox's drives too: a local administrator
+            # must not change who reads them.
+            self._send(409, {"ok": False, "error": "rules_managed_by_vivesecbox"})
             return
         if not ACL.rules_path:
             self._send(409, {"ok": False, "error": "rules_not_configured"})
@@ -5477,11 +5750,12 @@ class Handler(BaseHTTPRequestHandler):
         params = urllib.parse.parse_qs(query or "")
         needle = company_profile.fold((params.get("q") or [""])[0])
         visible = _visible(self._access())
+        reach = self._admin_reach(caller)
         out = []
         for meta in MIRROR.files():
             path = meta.get("path") or ""
             if not path or (needle and needle not in company_profile.fold(path)) \
-                    or not visible(path):
+                    or not reach(path) or not visible(path):
                 continue
             out.append({"path": path, "name": path.rsplit("/", 1)[-1],
                         "room": (corpus.drive_root_of_path(path) or "").rsplit("/", 1)[-1]})
@@ -5506,8 +5780,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         access = self._access()
         visible = _visible(access)
+        reach = self._admin_reach(caller)
         paths = list(dict.fromkeys(corpus.norm(p) for p in paths))
-        if any(not MIRROR.get(p) or not visible(p) for p in paths):
+        if any(not reach(p) or not MIRROR.get(p) or not visible(p) for p in paths):
             self._send(404, {"ok": False, "error": "not-found"})
             return
         if not COMPANY_READER.start(paths, caller.user, access):
@@ -5726,6 +6001,11 @@ def main():
     print("  Identity    :", "mode=%s header=%s keys=%s | directory=%s | HTTP scope=%s" % (
         ident["mode"], ident["header"], ",".join(ident["keys"]) or "none",
         DIRECTORY.source, HTTP_SCOPE))
+    if WEB_IDENTITY is not None:
+        web = WEB_IDENTITY.settings()
+        print("  Web channel :", "mode=%s app=%s audience=%s | local rooms=%s | links=%s" % (
+            web["mode"], web["app"] or "-", "set" if web["audience"] else "unset",
+            corpus.LOCAL_PREFIX or "off", "on" if LINK.enabled else "off"))
     print("  Lifecycle   :", LIFECYCLE.path or "(in-memory: events are lost on restart)")
     acl_settings = ACL.settings()
     print("  Access (ACL):", "mode=%s rules=%s default classification=%s clearance=%s" % (
@@ -5741,16 +6021,17 @@ def main():
     else:
         print("  WS-fs       : off")
     print("  Files       :", FILES.root or "(disabled)")
-    if not vivesecbox and STORE.enabled:
-        print("  File store  :", "%s (upload scan=%s via %s, max %d MB, writers=%s)" % (
-            STORE.root, UPLOAD_SCAN, CLAMD.raw_address, STORE.max_bytes // (1024 * 1024),
+    if STORE.enabled:
+        print("  File store  :", "%s%s (upload scan=%s via %s, max %d MB, writers=%s)" % (
+            STORE.root, " for %s" % STORE.prefix if vivesecbox else "", UPLOAD_SCAN, CLAMD.raw_address, STORE.max_bytes // (1024 * 1024),
             ",".join(sorted(STORE_WRITERS)) or "nobody"))
         if CLAMD.config_error and UPLOAD_SCAN != drivestore.SCAN_OFF:
             print("  File store  : ADAPTER_CLAMD refused (%s); uploads wait in quarantine"
                   % CLAMD.config_error)
         UPLOADS.start()
     else:
-        print("  File store  :", "off" if vivesecbox else "(disabled: ADAPTER_STORE_DIR empty)")
+        print("  File store  :", "off (no ADAPTER_LOCAL_PREFIX)" if vivesecbox
+              else "(disabled: ADAPTER_STORE_DIR empty)")
     _take_over_card()
     # SSDP/UPnP discovery so the ViVeSecBox finds us on the LAN (spec sec 2.5).
     responder = discovery.from_env(default_port=PORT, uuid_dir=PKI_DIR) if vivesecbox else None

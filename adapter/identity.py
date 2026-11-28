@@ -25,9 +25,16 @@ Modes (`ADAPTER_IDENTITY_MODE`):
   require  -- every user request must carry a valid token.
 An unrecognised mode falls back to `require`: a typo must not open the box.
 
+Two channels (paired box with mTLS, P3): requests over the mutual-TLS channel
+come from the ViVeSecBox and may carry its header identity; every other request
+comes through the box's own web front and is verified by `web_verifier`, which
+always requires a token. A web caller becomes a local user (`local:<sub>`,
+`Identity.as_local`) and only ever reaches what its token and its link grant.
+
 Stdlib only: the RSA check is a PKCS#1 v1.5 verification done with `pow`.
 """
 import base64
+import copy
 import hashlib
 import hmac
 import json
@@ -51,6 +58,8 @@ DEFAULT_HEADER = "VVS-Identity"
 MIN_HS256_SECRET_BYTES = 32
 MIN_RSA_BITS = 2048
 MAX_TOKEN_BYTES = 16384
+LOCAL_USER_PREFIX = "local:"
+MAX_VVS_USER_CHARS = 256
 
 # ASN.1 DigestInfo prefix for SHA-256 (RFC 8017 sec 9.2, note 1).
 _SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
@@ -70,7 +79,8 @@ class Identity:
     """The caller of one request, as far as the box can tell."""
 
     def __init__(self, user, source, upn=None, groups=None, roles=None,
-                 session=None, expires=None, drives=None, name=None):
+                 session=None, expires=None, drives=None, name=None,
+                 vvs_user=None, local=False):
         self.user = user or ""
         # The display name the identity assertion carries; for the UI only.
         self.name = name or ""
@@ -83,6 +93,21 @@ class Identity:
         # Drives the signed assertion grants besides the active one; None when
         # the assertion does not speak about drives at all.
         self.drives = None if drives is None else tuple(drives)
+        # The ViVeSecBox user a local account is linked to (token claim).
+        self.vvs_user = vvs_user or None
+        # A caller of the box's own web channel (as_local), not of the ViVeSecBox.
+        self.local = bool(local)
+
+    def as_local(self):
+        """This identity as a web-channel caller: a separate user namespace, so a
+        local account can never share history, ACL rules or ownership with a
+        ViVeSecBox user of the same name, and only the box's own rooms of the
+        token's drives."""
+        drives = tuple(d for d in (self.drives or ()) if corpus.is_local(corpus.norm(str(d))))
+        return Identity(LOCAL_USER_PREFIX + self.user, self.source, upn=None,
+                        groups=self.groups, roles=self.roles, session=self.session,
+                        expires=self.expires, drives=drives, name=self.name,
+                        vvs_user=self.vvs_user, local=True)
 
     @property
     def directory_key(self):
@@ -93,8 +118,9 @@ class Identity:
         return self.user if "@" in self.user else None
 
     def keys(self):
-        """Every id this user can be addressed by (lifecycle lookups)."""
-        return tuple(k for k in dict.fromkeys((self.user, self.upn)) if k)
+        """Every id this user can be addressed by (lifecycle lookups); a linked
+        ViVeSecBox user too, so locking it also locks the local account."""
+        return tuple(k for k in dict.fromkeys((self.user, self.upn, self.vvs_user)) if k)
 
     def as_dict(self):
         return {"user": self.user, "upn": self.upn, "source": self.source,
@@ -240,13 +266,16 @@ class Verifier:
     def __init__(self, mode=MODE_OFF, header=DEFAULT_HEADER,
                  algorithms=SUPPORTED_ALGORITHMS, hs256_secret_file=None,
                  jwks_file=None, issuer=None, audience=None, scope=None,
-                 user_claim="sub", leeway=60, max_ttl=3600, clock=time.time):
+                 user_claim="sub", leeway=60, max_ttl=3600, clock=time.time,
+                 app=None):
         self.mode = mode
         self.header = header or DEFAULT_HEADER
         self.algorithms = tuple(algorithms)
         self.issuer = issuer or None
         self.audience = audience or None
         self.scope = scope or None
+        # The application (auth service `app` claim) the token must be for.
+        self.app = app or None
         self.user_claim = user_claim or "sub"
         self.leeway = max(0, int(leeway))
         self.max_ttl = max(1, int(max_ttl))
@@ -281,6 +310,7 @@ class Verifier:
             user_claim=(env.get("ADAPTER_IDENTITY_USER_CLAIM") or "").strip() or "sub",
             leeway=number("ADAPTER_IDENTITY_LEEWAY_SECONDS", 60),
             max_ttl=number("ADAPTER_IDENTITY_MAX_TTL_SECONDS", 3600),
+            app=(env.get("ADAPTER_IDENTITY_APP") or "").strip() or None,
         )
 
     # -- configuration view ----------------------------------------------------
@@ -297,7 +327,7 @@ class Verifier:
         return {"mode": self.mode, "header": self.header,
                 "algorithms": list(self.algorithms), "keys": self.key_status(),
                 "issuer": bool(self.issuer), "audience": bool(self.audience),
-                "scope": bool(self.scope), "max_ttl": self.max_ttl}
+                "scope": bool(self.scope), "app": self.app, "max_ttl": self.max_ttl}
 
     # -- token verification ----------------------------------------------------
     def verify_token(self, token):
@@ -381,6 +411,8 @@ class Verifier:
             raise IdentityError("unexpected issuer")
         if self.audience and self.audience not in _as_list(claims.get("aud")):
             raise IdentityError("unexpected audience")
+        if self.app and claims.get("app") != self.app:
+            raise IdentityError("token is for another application")
         if self.scope:
             granted = set()
             for name in ("scope", "scp"):
@@ -436,12 +468,44 @@ class Verifier:
         display_name = claims.get("name")
         display_name = display_name.strip()[:128] if isinstance(display_name, str) \
             and not any(ord(c) < 32 or ord(c) == 127 for c in display_name) else ""
+        vvs_user = claims.get("vvs_user")
+        if vvs_user is not None:
+            if not isinstance(vvs_user, str) or not vvs_user.strip() \
+                    or len(vvs_user) > MAX_VVS_USER_CHARS \
+                    or any(ord(c) < 32 or ord(c) == 127 for c in vvs_user):
+                raise IdentityError("token vvs_user claim is invalid")
+            vvs_user = vvs_user.strip()
         return Identity(user, SOURCE_TOKEN, upn=upn, name=display_name,
                         groups=_as_list(claims.get("groups")),
                         roles=_as_list(claims.get("roles")),
                         session=str(token_session) if token_session is not None else header_session,
                         expires=claims.get("exp"),
-                        drives=None if drives is None else _as_list(drives))
+                        drives=None if drives is None else _as_list(drives),
+                        vvs_user=vvs_user)
+
+
+def web_verifier(base, env=None, two_channel=False, warn=None):
+    """The verifier of the box's own web channel, or None (one verifier for
+    every request, as before P3).
+
+    `ADAPTER_WEB_IDENTITY_MODE` selects its mode; with two channels (paired box,
+    mTLS) it is always `require`, because a header identity is trusted only on
+    the mutual-TLS channel. An unknown value falls back to `require`."""
+    env = env if env is not None else os.environ
+    warn = warn or (lambda message: sys.stderr.write("[adapter] identity: %s\n" % message))
+    raw = (env.get("ADAPTER_WEB_IDENTITY_MODE") or "").strip()
+    if not raw:
+        if not two_channel:
+            return None
+        mode = MODE_REQUIRE
+    else:
+        mode = parse_mode(raw, warn)
+    if two_channel and mode != MODE_REQUIRE:
+        warn("ADAPTER_WEB_IDENTITY_MODE=%s on a paired box with mTLS -> require" % mode)
+        mode = MODE_REQUIRE
+    verifier = copy.copy(base)
+    verifier.mode = mode
+    return verifier
 
 
 def sign_hs256(claims, secret, header=None):

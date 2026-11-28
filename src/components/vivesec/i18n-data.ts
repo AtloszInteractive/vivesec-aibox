@@ -5028,6 +5028,148 @@ const M: Record<string, Tri> = {
     "Tilbagerulning anmodet",
     "Zurücksetzen angefordert",
   ],
+  "No access to this app": [
+    "Nincs hozzáférése ehhez az alkalmazáshoz",
+    "Ingen adgang til denne app",
+    "Kein Zugriff auf diese App",
+  ],
+  "Your account has no access to this app of the AI Box. Ask the administrator to grant it, or sign in with another account.":
+    [
+      "A fiókja nem fér hozzá az AI Box ezen alkalmazásához. Kérjen hozzáférést a rendszergazdától, vagy jelentkezzen be másik fiókkal.",
+      "Din konto har ingen adgang til denne app i AI Box. Bed administratoren om adgang, eller log ind med en anden konto.",
+      "Ihr Konto hat keinen Zugriff auf diese App der AI Box. Bitten Sie den Administrator um Zugriff, oder melden Sie sich mit einem anderen Konto an.",
+    ],
+  "The code is wrong or has expired. Ask for a new code on the AI Box's web page.": [
+    "A kód hibás vagy lejárt. Kérjen új kódot az AI Box weboldalán.",
+    "Koden er forkert eller udløbet. Bed om en ny kode på AI Box' webside.",
+    "Der Code ist falsch oder abgelaufen. Fordern Sie auf der Webseite der AI Box einen neuen Code an.",
+  ],
+  "Too many wrong codes. Wait a few minutes and try again.": [
+    "Túl sok hibás kód. Várjon néhány percet, majd próbálja újra.",
+    "For mange forkerte koder. Vent et par minutter, og prøv igen.",
+    "Zu viele falsche Codes. Warten Sie einige Minuten und versuchen Sie es erneut.",
+  ],
+  "This account or this ViVeSecBox user is already linked.": [
+    "Ez a fiók vagy ez a ViVeSecBox-felhasználó már össze van kapcsolva.",
+    "Denne konto eller denne ViVeSecBox-bruger er allerede tilknyttet.",
+    "Dieses Konto oder dieser ViVeSecBox-Benutzer ist bereits verknüpft.",
+  ],
+  "The link cannot be saved now. Ask the administrator of the AI Box.": [
+    "Az összekapcsolás most nem menthető. Forduljon az AI Box rendszergazdájához.",
+    "Tilknytningen kan ikke gemmes nu. Kontakt administratoren af AI Box.",
+    "Die Verknüpfung kann jetzt nicht gespeichert werden. Wenden Sie sich an den Administrator der AI Box.",
+  ],
+  "Change your temporary password first.": [
+    "Előbb változtassa meg az ideiglenes jelszavát.",
+    "Skift først din midlertidige adgangskode.",
+    "Ändern Sie zuerst Ihr vorläufiges Passwort.",
+  ],
+  "Your account has no access to this app.": [
+    "A fiókja nem fér hozzá ehhez az alkalmazáshoz.",
+    "Din konto har ingen adgang til denne app.",
+    "Ihr Konto hat keinen Zugriff auf diese App.",
+  ],
+  "The link service is not available. Try again in a minute.": [
+    "Az összekapcsolás szolgáltatás nem érhető el. Próbálja újra egy perc múlva.",
+    "Tilknytningstjenesten er ikke tilgængelig. Prøv igen om et minut.",
+    "Der Verknüpfungsdienst ist nicht verfügbar. Versuchen Sie es in einer Minute erneut.",
+  ],
+  "Link to the ViVeSecBox": [
+    "Összekapcsolás a ViVeSecBox-szal",
+    "Tilknyt til ViVeSecBox",
+    "Mit der ViVeSecBox verknüpfen",
+  ],
+  "This account is linked to the ViVeSecBox user {user}.": [
+    "Ez a fiók össze van kapcsolva a(z) {user} ViVeSecBox-felhasználóval.",
+    "Denne konto er tilknyttet ViVeSecBox-brugeren {user}.",
+    "Dieses Konto ist mit dem ViVeSecBox-Benutzer {user} verknüpft.",
+  ],
+  "Here you also reach that user's drives; in the ViVeSecBox that user sees your rooms read-only.":
+    [
+      "Itt annak a felhasználónak a meghajtóit is eléri; a ViVeSecBoxban az a felhasználó csak olvasásra látja az Ön szobáit.",
+      "Her når du også den brugers drev; i ViVeSecBox ser den bruger dine rum skrivebeskyttet.",
+      "Hier erreichen Sie auch die Laufwerke dieses Benutzers; in der ViVeSecBox sieht dieser Benutzer Ihre Räume schreibgeschützt.",
+    ],
+  "Remove the link": [
+    "Összekapcsolás megszüntetése",
+    "Fjern tilknytningen",
+    "Verknüpfung entfernen",
+  ],
+  "Open the AI from the ViVeSecBox, signed in as your own ViVeSecBox user, choose Local account and type this code:":
+    [
+      "Nyissa meg az AI-t a ViVeSecBoxból a saját ViVeSecBox-felhasználójával bejelentkezve, válassza a Helyi fiók gombot, és írja be ezt a kódot:",
+      "Åbn AI'en fra ViVeSecBox, logget ind som din egen ViVeSecBox-bruger, vælg Lokal konto, og indtast denne kode:",
+      "Öffnen Sie die KI aus der ViVeSecBox, angemeldet als Ihr eigener ViVeSecBox-Benutzer, wählen Sie Lokales Konto und geben Sie diesen Code ein:",
+    ],
+  "Valid until {time}. This window notices when the link is made.": [
+    "Érvényes eddig: {time}. Ez az ablak észreveszi, ha az összekapcsolás létrejött.",
+    "Gyldig indtil {time}. Dette vindue opdager, når tilknytningen er oprettet.",
+    "Gültig bis {time}. Dieses Fenster bemerkt, wenn die Verknüpfung hergestellt ist.",
+  ],
+  "Link this account to your own ViVeSecBox user: then you also reach that user's drives here, and in the ViVeSecBox that user sees your rooms read-only.":
+    [
+      "Kapcsolja össze ezt a fiókot a saját ViVeSecBox-felhasználójával: ekkor itt annak a meghajtóit is eléri, a ViVeSecBoxban pedig az a felhasználó csak olvasásra látja az Ön szobáit.",
+      "Tilknyt denne konto til din egen ViVeSecBox-bruger: så når du også den brugers drev her, og i ViVeSecBox ser den bruger dine rum skrivebeskyttet.",
+      "Verknüpfen Sie dieses Konto mit Ihrem eigenen ViVeSecBox-Benutzer: Dann erreichen Sie hier auch dessen Laufwerke, und in der ViVeSecBox sieht dieser Benutzer Ihre Räume schreibgeschützt.",
+    ],
+  "You get a short code; your ViVeSecBox user types it and approves the link. Only link your own users.":
+    [
+      "Kap egy rövid kódot; a ViVeSecBox-felhasználója beírja, és jóváhagyja az összekapcsolást. Csak a saját felhasználóit kapcsolja össze.",
+      "Du får en kort kode; din ViVeSecBox-bruger indtaster den og godkender tilknytningen. Tilknyt kun dine egne brugere.",
+      "Sie erhalten einen kurzen Code; Ihr ViVeSecBox-Benutzer gibt ihn ein und bestätigt die Verknüpfung. Verknüpfen Sie nur Ihre eigenen Benutzer.",
+    ],
+  "Create a code": ["Kód kérése", "Opret en kode", "Code erzeugen"],
+  "Local account": ["Helyi fiók", "Lokal konto", "Lokales Konto"],
+  "Your ViVeSecBox user is linked to the local account {account}.": [
+    "Az Ön ViVeSecBox-felhasználója össze van kapcsolva a(z) {account} helyi fiókkal.",
+    "Din ViVeSecBox-bruger er tilknyttet den lokale konto {account}.",
+    "Ihr ViVeSecBox-Benutzer ist mit dem lokalen Konto {account} verknüpft.",
+  ],
+  "You see its rooms here read-only. The link is removed by that account or by an administrator of the AI Box.":
+    [
+      "Itt csak olvasásra látja annak szobáit. Az összekapcsolást az a fiók vagy az AI Box rendszergazdája szüntetheti meg.",
+      "Du ser dens rum her skrivebeskyttet. Tilknytningen fjernes af den konto eller af en administrator af AI Box.",
+      "Sie sehen dessen Räume hier schreibgeschützt. Die Verknüpfung entfernt dieses Konto oder ein Administrator der AI Box.",
+    ],
+  "The code belongs to the local account {account}.": [
+    "A kód a(z) {account} helyi fiókhoz tartozik.",
+    "Koden tilhører den lokale konto {account}.",
+    "Der Code gehört zum lokalen Konto {account}.",
+  ],
+  "If you approve, that account reaches your drives on the AI Box's own web page, and you see its rooms here read-only. Only approve your own account.":
+    [
+      "Ha jóváhagyja, az a fiók eléri az Ön meghajtóit az AI Box saját weboldalán, Ön pedig itt csak olvasásra látja annak szobáit. Csak a saját fiókját hagyja jóvá.",
+      "Hvis du godkender, når den konto dine drev på AI Box' egen webside, og du ser dens rum her skrivebeskyttet. Godkend kun din egen konto.",
+      "Wenn Sie bestätigen, erreicht dieses Konto Ihre Laufwerke auf der eigenen Webseite der AI Box, und Sie sehen dessen Räume hier schreibgeschützt. Bestätigen Sie nur Ihr eigenes Konto.",
+    ],
+  "Approve the link": [
+    "Összekapcsolás jóváhagyása",
+    "Godkend tilknytningen",
+    "Verknüpfung bestätigen",
+  ],
+  "Link your ViVeSecBox user to your local account of the AI Box. Ask for a code on the AI Box's web page (Account menu, Link to the ViVeSecBox) and type it here.":
+    [
+      "Kapcsolja össze ViVeSecBox-felhasználóját az AI Box helyi fiókjával. Kérjen kódot az AI Box weboldalán (Fiók menü, Összekapcsolás a ViVeSecBox-szal), és írja be ide.",
+      "Tilknyt din ViVeSecBox-bruger til din lokale konto i AI Box. Bed om en kode på AI Box' webside (menuen Konto, Tilknyt til ViVeSecBox), og indtast den her.",
+      "Verknüpfen Sie Ihren ViVeSecBox-Benutzer mit Ihrem lokalen Konto der AI Box. Fordern Sie auf der Webseite der AI Box einen Code an (Menü Konto, Mit der ViVeSecBox verknüpfen) und geben Sie ihn hier ein.",
+    ],
+  Code: ["Kód", "Kode", "Code"],
+  "Check the code": ["Kód ellenőrzése", "Kontrollér koden", "Code prüfen"],
+  "Linked to the local account {account}": [
+    "Összekapcsolva a(z) {account} helyi fiókkal",
+    "Tilknyttet den lokale konto {account}",
+    "Mit dem lokalen Konto {account} verknüpft",
+  ],
+  "Link your local account": [
+    "Helyi fiók összekapcsolása",
+    "Tilknyt din lokale konto",
+    "Lokales Konto verknüpfen",
+  ],
+  "ViVeSecBox user: {user}": [
+    "ViVeSecBox-felhasználó: {user}",
+    "ViVeSecBox-bruger: {user}",
+    "ViVeSecBox-Benutzer: {user}",
+  ],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {

@@ -12,8 +12,8 @@ status. Request bodies (passwords, codes, session secrets) are never logged.
   GET  /auth/health                                        -> service, directory (off | ready | invalid)
   POST /auth/login          {username, password, client?}  -> step, challenge[, totp_secret, otpauth_uri]
   POST /auth/login/totp     {challenge, code, client?}     -> session, session_id, expires_at, user
-  POST /auth/me             {session}                      -> user, password_change_required, password_min_length
-  POST /auth/token          {session}                      -> token, expires_at, user
+  POST /auth/me             {session, app?}                -> user, member, password_change_required, password_min_length[, vvs_link]
+  POST /auth/token          {session, app?}                -> token, expires_at, user
   POST /auth/password       {session, current_password, new_password, client?}
   POST /auth/logout         {session, client?}
   POST /auth/admin/users                {session}
@@ -23,12 +23,24 @@ status. Request bodies (passwords, codes, session secrets) are never logged.
   POST /auth/admin/users/reset-totp     {session, username}
   POST /auth/admin/users/unlock         {session, username}
   POST /auth/admin/users/reset-password {session, username, password, temporary?}
+  POST /auth/admin/users/grant          {session, username, roles?, drives?}  (an existing account joins the app)
+  POST /auth/admin/users/revoke         {session, username}                   (the account leaves the app)
+  POST /auth/admin/users/unlink         {session, username}                   (removes a ViVeSecBox link)
   POST /auth/admin/events               {session, limit?, username?, before?}
   POST /auth/admin/system               {session}  -> now, clock (kernel sync), directory state
   POST /auth/admin/directory            {session}  -> settings (no secrets), map, map_version
   POST /auth/admin/directory/map        {session, map, base}  (base = the map_version read)
   POST /auth/admin/directory/check      {session, username?}
   POST /auth/tunnel/token   {vvs_user, vvs_session?, owner?, client?} -> token, expires_at, user
+  POST /auth/link/start     {session, app, client?}        -> code, expires_at
+  POST /auth/link/remove    {session, app, client?}
+  POST /auth/link/preview   {vvs_user, code, app}          -> username, display_name   (link key)
+  POST /auth/link/confirm   {vvs_user, code, app, client?} -> username, display_name   (link key)
+  POST /auth/link/rooms     {vvs_user, app}                -> username, drives         (link key)
+
+Apps (P3): `app` names the app of the box the call is about (AUTH_APPS; none
+= main). Every `/auth/admin/*` call needs the admin role in that app and sees
+that app's members only; the directory calls belong to main.
 
 `client` is the browser's address as the web UI server saw it; it feeds the
 per-client throttle and the event log. A refusal of an administrative call may
@@ -40,6 +52,11 @@ gateway, so the web UI server's key alone cannot mint tokens without a session.
 The same two keys let the gateway make the `/auth/admin/*` calls with
 `{vvs_user, ...}` instead of `session`: the actor is then the local user that
 ViVeSecBox identity is mapped to, and it must hold the admin role.
+
+The `/auth/link/preview|confirm|rooms` calls take the link key
+(`X-Auth-Link-Key`, AUTH_LINK_KEY_FILE) instead of the service key: their one
+caller is the paired adapter, on behalf of the ViVeSecBox user its mTLS
+channel names. Without the key file they do not exist.
 
 A directory user's login or session answers `directory_unavailable` (503)
 when Active Directory cannot be asked (E27 S6, `directory.py`); password,
@@ -65,21 +82,27 @@ import tokens  # noqa: E402
 KEY_HEADER = "X-Auth-Service-Key"
 TUNNEL_KEY_HEADER = "X-Auth-Tunnel-Key"
 TUNNEL_PATH = "/auth/tunnel/token"
+LINK_KEY_HEADER = "X-Auth-Link-Key"
 MAX_BODY_BYTES = 64 * 1024
 MAX_CLIENT_LENGTH = 64
 REQUEST_TIMEOUT_SECONDS = 30
 
 
-def _admin(handler):
+def _admin(handler, main_only=False):
     def route(authenticator, body, client, tunnel=False):
         # Through the tunnel gateway (both keys checked in do_POST) the caller is
-        # the administrator its ViVeSecBox identity is mapped to; a `session` in
-        # such a body is ignored, and a `vvs_user` in a web call is never read.
+        # the Matrix administrator its ViVeSecBox identity is mapped to; a
+        # `session` in such a body is ignored, and a `vvs_user` in a web call is
+        # never read.
         if tunnel:
+            app = auth.MAIN_APP
             actor = authenticator.tunnel_admin_actor(body.get("vvs_user"), client)
         else:
-            actor = authenticator.admin_actor(body.get("session"))
-        return handler(authenticator, body, client, actor)
+            app = authenticator._app(body.get("app"))
+            actor = authenticator.admin_actor(body.get("session"), app)
+        if main_only and app != auth.MAIN_APP:
+            raise auth.AuthError("forbidden", 403)
+        return handler(authenticator, body, client, actor, app)
     route.admin = True
     return route
 
@@ -103,34 +126,50 @@ def _int(body, name, default=None):
 ROUTES = {
     "/auth/login": lambda a, b, c: a.login(b.get("username"), b.get("password"), c),
     "/auth/login/totp": lambda a, b, c: a.complete_login(b.get("challenge"), b.get("code"), c),
-    "/auth/me": lambda a, b, c: a.me(b.get("session")),
-    "/auth/token": lambda a, b, c: a.issue_token(b.get("session")),
+    "/auth/me": lambda a, b, c: a.me(b.get("session"), b.get("app")),
+    "/auth/token": lambda a, b, c: a.issue_token(b.get("session"), b.get("app")),
     "/auth/password": lambda a, b, c: a.change_password(
         b.get("session"), b.get("current_password"), b.get("new_password"), c),
     "/auth/logout": lambda a, b, c: a.logout(b.get("session"), c),
-    "/auth/admin/users": _admin(lambda a, b, c, actor: {"users": a.list_users()}),
-    "/auth/admin/users/create": _admin(lambda a, b, c, actor: {"user": a.create_user(
+    "/auth/link/start": lambda a, b, c: a.link_start(b.get("session"), b.get("app"), c),
+    "/auth/link/remove": lambda a, b, c: a.link_remove(b.get("session"), b.get("app"), c),
+    "/auth/admin/users": _admin(lambda a, b, c, actor, app: {"users": a.list_users(app)}),
+    "/auth/admin/users/create": _admin(lambda a, b, c, actor, app: {"user": a.create_user(
         actor, b.get("username"), b.get("password"), b.get("display_name"),
         b.get("roles") or [], b.get("groups") or [], b.get("drives") or [],
-        _flag(b, "temporary", True), c)}),
-    "/auth/admin/users/update": _admin(lambda a, b, c, actor: {"user": a.update_user(
+        _flag(b, "temporary", True), c, app=app)}),
+    "/auth/admin/users/update": _admin(lambda a, b, c, actor, app: {"user": a.update_user(
         actor, b.get("username"), b.get("display_name"), b.get("roles"), b.get("groups"),
-        b.get("drives"), b.get("status"), c)}),
-    "/auth/admin/users/delete": _admin(lambda a, b, c, actor: a.delete_user(actor, b.get("username"), c)),
-    "/auth/admin/users/reset-totp": _admin(lambda a, b, c, actor: {"user": a.reset_totp(
-        actor, b.get("username"), c)}),
-    "/auth/admin/users/unlock": _admin(lambda a, b, c, actor: {"user": a.unlock(
-        actor, b.get("username"), c)}),
-    "/auth/admin/users/reset-password": _admin(lambda a, b, c, actor: {"user": a.reset_password(
-        actor, b.get("username"), b.get("password"), _flag(b, "temporary", True), c)}),
-    "/auth/admin/events": _admin(lambda a, b, c, actor: {"events": a.list_events(
-        _int(b, "limit", 200), b.get("username"), _int(b, "before"))}),
-    "/auth/admin/system": _admin(lambda a, b, c, actor: a.system()),
-    "/auth/admin/directory": _admin(lambda a, b, c, actor: {"directory": a.directory_info()}),
-    "/auth/admin/directory/map": _admin(lambda a, b, c, actor: {"directory": a.set_group_map(
-        actor, b.get("map"), b.get("base"), c)}),
-    "/auth/admin/directory/check": _admin(lambda a, b, c, actor: {"check": a.directory_check(
-        actor, b.get("username"), c)}),
+        b.get("drives"), b.get("status"), c, app=app)}),
+    "/auth/admin/users/delete": _admin(lambda a, b, c, actor, app: a.delete_user(
+        actor, b.get("username"), c, app=app)),
+    "/auth/admin/users/reset-totp": _admin(lambda a, b, c, actor, app: {"user": a.reset_totp(
+        actor, b.get("username"), c, app=app)}),
+    "/auth/admin/users/unlock": _admin(lambda a, b, c, actor, app: {"user": a.unlock(
+        actor, b.get("username"), c, app=app)}),
+    "/auth/admin/users/reset-password": _admin(lambda a, b, c, actor, app: {"user": a.reset_password(
+        actor, b.get("username"), b.get("password"), _flag(b, "temporary", True), c, app=app)}),
+    "/auth/admin/users/grant": _admin(lambda a, b, c, actor, app: {"user": a.grant_user(
+        actor, b.get("username"), b.get("roles") or [], b.get("drives") or [], c, app=app)}),
+    "/auth/admin/users/revoke": _admin(lambda a, b, c, actor, app: a.revoke_user(
+        actor, b.get("username"), c, app=app)),
+    "/auth/admin/users/unlink": _admin(lambda a, b, c, actor, app: {"user": a.unlink_user(
+        actor, b.get("username"), c, app=app)}),
+    "/auth/admin/events": _admin(lambda a, b, c, actor, app: {"events": a.list_events(
+        _int(b, "limit", 200), b.get("username"), _int(b, "before"), app)}),
+    "/auth/admin/system": _admin(lambda a, b, c, actor, app: a.system()),
+    "/auth/admin/directory": _admin(lambda a, b, c, actor, app: {"directory": a.directory_info()},
+                                    main_only=True),
+    "/auth/admin/directory/map": _admin(lambda a, b, c, actor, app: {"directory": a.set_group_map(
+        actor, b.get("map"), b.get("base"), c)}, main_only=True),
+    "/auth/admin/directory/check": _admin(lambda a, b, c, actor, app: {"check": a.directory_check(
+        actor, b.get("username"), c)}, main_only=True),
+}
+# The paired adapter's calls (link key, not the service key).
+LINK_ROUTES = {
+    "/auth/link/preview": lambda a, b, c: a.link_preview(b.get("vvs_user"), b.get("code"), b.get("app")),
+    "/auth/link/confirm": lambda a, b, c: a.link_confirm(b.get("vvs_user"), b.get("code"), b.get("app"), c),
+    "/auth/link/rooms": lambda a, b, c: a.link_rooms(b.get("vvs_user"), b.get("app")),
 }
 
 
@@ -164,6 +203,11 @@ class Handler(BaseHTTPRequestHandler):
         presented = (self.headers.get(KEY_HEADER) or "").strip().encode("utf-8")
         return bool(presented) and hmac.compare_digest(presented, self.server.service_key)
 
+    def _link_authorised(self):
+        presented = (self.headers.get(LINK_KEY_HEADER) or "").strip().encode("utf-8")
+        return self.server.link_key is not None and bool(presented) \
+            and hmac.compare_digest(presented, self.server.link_key)
+
     def _tunnel_authorised(self):
         presented = (self.headers.get(TUNNEL_KEY_HEADER) or "").strip().encode("utf-8")
         return bool(presented) and hmac.compare_digest(presented, self.server.tunnel_key)
@@ -176,7 +220,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"ok": False, "error": "not_found"})
 
     def do_POST(self):
-        if not self._authorised():
+        link_route = LINK_ROUTES.get(self.path)
+        if link_route is not None:
+            if self.server.link_key is None:
+                self._send(404, {"ok": False, "error": "not_found"})
+                return
+            if not self._link_authorised():
+                self._send(401, {"ok": False, "error": "link_key"}, close=True)
+                return
+        elif not self._authorised():
             self._send(401, {"ok": False, "error": "service_key"}, close=True)
             return
         try:
@@ -195,7 +247,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"ok": False, "error": "bad_request"})
             return
         via_tunnel = False
-        if self.path == TUNNEL_PATH:
+        if link_route is not None:
+            route = link_route
+        elif self.path == TUNNEL_PATH:
             if self.server.tunnel_key is None:
                 self._send(404, {"ok": False, "error": "not_found"})
                 return
@@ -244,10 +298,11 @@ class Handler(BaseHTTPRequestHandler):
 class AuthServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, authenticator, service_key, tunnel_key=None):
+    def __init__(self, address, authenticator, service_key, tunnel_key=None, link_key=None):
         self.authenticator = authenticator
         self.service_key = service_key
         self.tunnel_key = tunnel_key
+        self.link_key = link_key
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
         super().__init__(address, Handler)
@@ -272,6 +327,21 @@ def tunnel_key(settings, warn):
         return None
 
 
+def link_key(settings, warn):
+    """The paired adapter's key, or None (no ViVeSecBox links). Like the tunnel
+    key, an unusable file turns the links off."""
+    if not settings.link_key_file:
+        return None
+    if not settings.paired_apps:
+        warn("AUTH_LINK_KEY_FILE without AUTH_PAIRED_APPS: ViVeSecBox links off")
+        return None
+    try:
+        return tokens.read_key(settings.link_key_file, "link key")
+    except tokens.KeyFileError as e:
+        warn("ViVeSecBox links off: %s" % e)
+        return None
+
+
 def main():
     warn = lambda message: sys.stderr.write("[auth] %s\n" % message)  # noqa: E731
     try:
@@ -279,12 +349,13 @@ def main():
         service_key = tokens.read_key(settings.service_key_file, "service key")
         authenticator = open_service(settings)
         server = AuthServer((settings.host, settings.port), authenticator, service_key,
-                            tunnel_key(settings, warn))
+                            tunnel_key(settings, warn), link_key(settings, warn))
     except (config.ConfigError, tokens.KeyFileError, OSError) as e:
         sys.stderr.write("[auth] not starting: %s\n" % e)
         return 2
-    sys.stderr.write("[auth] listening on %s:%d (tunnel sign-in %s)\n"
-                     % (settings.host, settings.port, "on" if server.tunnel_key else "off"))
+    sys.stderr.write("[auth] listening on %s:%d (apps %s, tunnel sign-in %s, ViVeSecBox links %s)\n"
+                     % (settings.host, settings.port, ",".join(settings.apps),
+                        "on" if server.tunnel_key else "off", "on" if server.link_key else "off"))
     try:
         server.serve_forever()
     except KeyboardInterrupt:

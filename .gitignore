@@ -50,6 +50,8 @@ demo-corpus/**/__pycache__/
 graph-corpus/out/
 graph-corpus/**/__pycache__/
 poc/index.json
+# Dev pairing CA, client key and storage key of the ViVeSecBox simulator
+sim/pki/
 
 # Reproducible build/source snapshots (Git stores the source itself)
 aibox-ui-embed-*.zip

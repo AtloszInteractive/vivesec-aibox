@@ -14,6 +14,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -252,6 +253,27 @@ class ResolveRequestTest(unittest.TestCase):
             FINANCE, None, "lars", all_drives=lambda: [FINANCE, HR])
         self.assertEqual(resolved.source, scope.SOURCE_ALL_DRIVES)
         self.assertEqual(len(resolved), 2)
+
+    def test_local_rooms_come_only_from_a_token_or_the_link(self):
+        room, other = "/storage/local/team/", "/storage/local/other/"
+        with patch.object(corpus, "LOCAL_PREFIX", "/storage/local"):
+            warnings = []
+            resolved = scope.resolve_request(FINANCE, header_for(HR, room), "lars",
+                                             all_drives=lambda: [other],
+                                             on_warning=warnings.append)
+            self.assertEqual(resolved.drive_roots, (corpus.norm(FINANCE), corpus.norm(HR)))
+            self.assertTrue(warnings)
+            resolved = scope.resolve_request(FINANCE, None, "lars", all_drives=lambda: [other])
+            self.assertEqual(resolved.drive_roots, (corpus.norm(FINANCE),))
+            resolved = scope.resolve_request(FINANCE, None, "lars", asserted_drives=[room])
+            self.assertEqual(resolved.drive_roots, (corpus.norm(FINANCE), corpus.norm(room)))
+            # The auth service's linked rooms are read-only additions; a drive
+            # in that list is not the link's to grant.
+            resolved = scope.resolve_request(FINANCE, header_for(HR), "lars",
+                                             linked_rooms=[room, "/storage/drives/board/"])
+            self.assertEqual(resolved.drive_roots,
+                             (corpus.norm(FINANCE), corpus.norm(HR), corpus.norm(room)))
+            self.assertEqual(resolved.source, scope.SOURCE_HEADER)
 
 
 class NarrowScopeTest(unittest.TestCase):

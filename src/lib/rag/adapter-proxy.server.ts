@@ -5,9 +5,10 @@
 // off the box (LAN demo) nothing does that, so this proxy fills them in from env
 // and keeps the client code identical in both worlds.
 //
-// In standalone mode (ADAPTER_INTEGRATION=standalone) the login gate
-// (src/lib/auth/gate.server.ts) answers every /api/v1 call before this demo
-// proxy is reached, and relays through relayToAdapter with the signed identity.
+// In standalone mode (ADAPTER_INTEGRATION=standalone), and on a paired box with
+// AUTH_GATE=on, the login gate (src/lib/auth/gate.server.ts) answers every
+// /api/v1 call before this demo proxy is reached, and relays through
+// relayToAdapter with the signed identity.
 
 import { Buffer } from "node:buffer";
 import process from "node:process";
@@ -116,6 +117,31 @@ export async function handleAdapterProxy(request: Request): Promise<Response | n
     { "VVS-Drive": encodeDrive(drive), "VVS-User": DEMO_USER() },
     pickerBody,
   );
+}
+
+/**
+ * One GET of the gate itself to the adapter (the rooms of a local account on
+ * a paired box), with the identity headers the gate decided on.
+ */
+export async function adapterGet(
+  path: string,
+  identity: Record<string, string>,
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  try {
+    const res = await fetch(`${ADAPTER_URL()}${path}`, {
+      headers: { ...identity, "X-Forwarded-Host": "login-gate" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    let data: Record<string, unknown> = {};
+    try {
+      data = (await res.json()) as Record<string, unknown>;
+    } catch {
+      data = {};
+    }
+    return { status: res.status, data };
+  } catch {
+    return { status: 502, data: { ok: false, error: "adapter unreachable" } };
+  }
 }
 
 /**

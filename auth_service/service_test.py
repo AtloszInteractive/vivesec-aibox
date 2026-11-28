@@ -157,7 +157,7 @@ class ServiceTest(unittest.TestCase):
     def test_unexpected_errors_stay_internal(self):
         original = self.auth.me
 
-        def broken(_session):
+        def broken(_session, _app=None):
             raise RuntimeError("database detail that must not leak")
         self.auth.me = broken
         self.addCleanup(setattr, self.auth, "me", original)
@@ -209,6 +209,29 @@ class ManageTest(unittest.TestCase):
         code, out = self.run_cli("events", "--user", "admin")
         self.assertEqual({e["actor"] for e in json.loads(out)}, {"cli"})
         self.assertRaises(auth.AuthError, self.run_cli, "suspend", "admin")
+
+    def test_apps_and_the_link_key(self):
+        self.env.update({"AUTH_APPS": "office", "AUTH_PAIRED_APPS": "office",
+                         "AUTH_LINK_KEY_FILE": os.path.join(self.env["AUTH_DATA_DIR"], "link.key")})
+        code, out = self.run_cli("init")
+        self.assertIn("link key created", out)
+        self.assertEqual(len(tokens.read_key(self.env["AUTH_LINK_KEY_FILE"], "key")), 64)
+        self.run_cli("create-user", "admin", "--role", "admin", "--password-stdin", stdin=PASSWORD + "\n")
+        self.run_cli("create-user", "olga", "--role", "admin", "--app", "office", "--password-stdin",
+                     stdin=PASSWORD + "\n")
+        code, out = self.run_cli("grant", "admin", "--app", "office", "--role", "viewer",
+                                 "--drive", "/storage/local/a")
+        self.assertEqual((json.loads(out)["roles"], json.loads(out)["drives"]), (["viewer"], ["/storage/local/a/"]))
+        code, out = self.run_cli("list-users", "--app", "office")
+        self.assertEqual([u["username"] for u in json.loads(out)], ["admin", "olga"])
+        self.assertEqual(json.loads(self.run_cli("list-users")[1])[0]["roles"], ["admin"])
+        self.run_cli("revoke", "admin", "--app", "office")
+        code, out = self.run_cli("list-users", "--app", "office")
+        self.assertEqual([u["username"] for u in json.loads(out)], ["olga"])
+        # The last administrator of each app stays, even for the shell.
+        with self.assertRaises(auth.AuthError) as caught:
+            self.run_cli("suspend", "olga", "--app", "office")
+        self.assertEqual(caught.exception.code, "last_admin")
 
     def test_commands_need_init(self):
         self.assertRaises(tokens.KeyFileError, self.run_cli, "list-users")

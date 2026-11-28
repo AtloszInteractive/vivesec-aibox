@@ -9,6 +9,7 @@ the same tree `vivesecbox_sim.py` syncs INTO the box — so on the dev machine a
     python sim/wsfs_box.py --adapter http://192.168.0.181:8088
     python sim/wsfs_box.py --reject permission # exercise the download fallback
     python sim/wsfs_box.py --reject temporary  # exercise the retry path
+    python sim/wsfs_box.py --adapter https://HOST:8189 --pki sim/pki  # paired
 
 Pure stdlib; the RFC6455 codec is reused from the adapter (adapter/wsfs.py), so
 the two ends cannot drift apart.
@@ -18,6 +19,7 @@ import base64
 import os
 import re
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -38,12 +40,18 @@ def log(msg):
     sys.stdout.flush()
 
 
-def connect(url, timeout=15):
-    """HTTP upgrade to the adapter's ws-fs endpoint -> (socket, reader)."""
+def connect(url, timeout=15, context=None):
+    """HTTP upgrade to the adapter's ws-fs endpoint -> (socket, reader).
+    An https:// URL is wrapped in `context` (the paired box's client
+    certificate: the adapter serves ws-fs over mutual TLS only)."""
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or "127.0.0.1"
     port = parts.port or (443 if parts.scheme == "https" else 80)
     sock = socket.create_connection((host, port), timeout=timeout)
+    if parts.scheme == "https":
+        if context is None:
+            context = ssl.create_default_context()
+        sock = context.wrap_socket(sock, server_hostname=host)
     key = base64.b64encode(os.urandom(16)).decode("ascii")
     req = ("GET /api/v1/ws/fs HTTP/1.1\r\nHost: %s:%d\r\n"
            "Upgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -231,17 +239,24 @@ def main():
     ap.add_argument("--keepalive", type=float, default=20.0)
     ap.add_argument("--retry", type=float, default=3.0,
                     help="seconds between reconnect attempts (0 = do not retry)")
+    ap.add_argument("--pki", default=None,
+                    help="pairing folder of box_pairing.py: client certificate "
+                         "for an https:// --adapter (mutual TLS)")
     args = ap.parse_args()
 
     global DRIVES_ROOT
     if args.drives_root:
         DRIVES_ROOT = os.path.abspath(args.drives_root)
+    context = None
+    if args.pki:
+        import box_pairing
+        context = box_pairing.client_context(args.pki)
     log("receiving into %s%s" % (DRIVES_ROOT,
                                  (" / " + args.subdir) if args.subdir else ""))
 
     while True:
         try:
-            sock, reader = connect(args.adapter)
+            sock, reader = connect(args.adapter, context=context)
         except (OSError, RuntimeError) as e:
             log("connect to %s failed: %s" % (args.adapter, e))
             if args.retry <= 0:

@@ -180,12 +180,21 @@ class StandaloneHttpCase(unittest.TestCase):
 
 class StoreHttpTest(StandaloneHttpCase):
     # -- tests -----------------------------------------------------------------
-    def test_vivesecbox_mode_has_no_store(self):
-        with patch.object(self.service, "INTEGRATION", integration.MODE_VIVESECBOX):
+    def test_vivesecbox_mode_has_no_store_without_local_rooms(self):
+        with patch.object(self.service, "INTEGRATION", integration.MODE_VIVESECBOX), \
+                patch.object(self.service.STORE, "root", None):
             status, _ = self.call("GET", "/api/v1/ui/store/info")
             self.assertEqual(status, 404)
             status, _ = self.upload(ROOM + "/a.txt")
             self.assertEqual(status, 404)
+        self.assertEqual(self.store.records(), [])
+
+    def test_a_vivesecbox_user_neither_writes_nor_sees_the_box_drives_in_the_store(self):
+        with patch.object(self.service, "INTEGRATION", integration.MODE_VIVESECBOX):
+            status, body = self.call("GET", "/api/v1/ui/store/info")
+            self.assertEqual((200, False, []), (status, body["writable"], body["rooms"]))
+            status, _ = self.upload(ROOM + "/a.txt")
+            self.assertEqual(status, 403)
         self.assertEqual(self.store.records(), [])
 
     def test_info(self):
@@ -472,7 +481,10 @@ class RereadHttpTest(StandaloneHttpCase):
                                    user="bob", roles=("reader",))[0], 403)
         with patch.object(self.service, "INTEGRATION", integration.MODE_VIVESECBOX):
             self.assertEqual(self.call("POST", "/api/v1/ui/index/reread",
-                                       {"reason": "ocr_interrupted"})[0], 404)
+                                       {"reason": "ocr_interrupted"})[0], 403)
+            with patch.object(self.service.STORE, "root", None):
+                self.assertEqual(self.call("POST", "/api/v1/ui/index/reread",
+                                           {"reason": "ocr_interrupted"})[0], 404)
         self.assertEqual(self.reread.pending(), 0)
 
 

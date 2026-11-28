@@ -210,7 +210,7 @@ class DriveStore:
         self._loaded = False
 
     @classmethod
-    def from_env(cls, env=None):
+    def from_env(cls, env=None, prefix=None):
         env = env if env is not None else os.environ
         root = (env.get("ADAPTER_STORE_DIR", "/data/files") or "").strip()
         raw_max = (env.get("ADAPTER_UPLOAD_MAX_BYTES") or "").strip()
@@ -219,7 +219,7 @@ class DriveStore:
         except ValueError:
             _warn("ADAPTER_UPLOAD_MAX_BYTES=%r is not a number -> %d" % (raw_max, DEFAULT_MAX_BYTES))
             max_bytes = DEFAULT_MAX_BYTES
-        return cls(root or None, max_bytes=max(1, max_bytes),
+        return cls(root or None, prefix=prefix, max_bytes=max(1, max_bytes),
                    extensions=parse_extensions(env.get("ADAPTER_UPLOAD_EXTENSIONS")))
 
     @property

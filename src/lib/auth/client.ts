@@ -1,15 +1,17 @@
-// Browser side of the standalone login gate (gate.server.ts). Every helper is a
-// no-op outside a standalone box: embedded in the ViVeSecBox there is no CSRF
-// cookie and no gate signal, so nothing changes there.
+// Browser side of the login gate (gate.server.ts). Every helper is a no-op
+// where the gate is off: embedded in the ViVeSecBox there is no CSRF cookie
+// and no gate signal, so nothing changes there.
 
 import {
   AUTH_SIGNAL_HEADER,
   CSRF_COOKIE,
   CSRF_HEADER,
   LOGIN_PATH,
+  NO_ACCESS_PATH,
   PASSWORD_PATH,
   type GateError,
   type GateSession,
+  type LinkCode,
   type LoginStep,
 } from "./protocol";
 
@@ -41,11 +43,18 @@ export function gatePath(path: string): string {
   return `${base}${path}`;
 }
 
-/** Sends the browser to the login or password page when the gate refused a call. */
+/** Sends the browser to the login, password or no-access page when the gate refused a call. */
 export function followAuthSignal(res: Response): void {
   if (!IS_BROWSER) return;
   const signal = res.headers.get(AUTH_SIGNAL_HEADER);
-  const target = signal === "login" ? LOGIN_PATH : signal === "password" ? PASSWORD_PATH : null;
+  const target =
+    signal === "login"
+      ? LOGIN_PATH
+      : signal === "password"
+        ? PASSWORD_PATH
+        : signal === "no_access"
+          ? NO_ACCESS_PATH
+          : null;
   if (!target) return;
   const path = gatePath(target);
   if (window.location.pathname !== path) window.location.assign(path);
@@ -102,3 +111,8 @@ export const gateChangePassword = (current_password: string, new_password: strin
   post<{ ok: true }>("/auth/password", { current_password, new_password });
 
 export const gateLogout = () => post<{ ok: true }>("/auth/logout", {});
+
+/** A code that links this account to its ViVeSecBox user (paired box). */
+export const gateLinkStart = () => post<LinkCode>("/auth/link/start", {});
+
+export const gateLinkRemove = () => post<{ ok: true }>("/auth/link/remove", {});

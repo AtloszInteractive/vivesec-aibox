@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, KeyRound, LogOut, Settings2, UserRound } from "lucide-react";
+import { ChevronDown, KeyRound, Link2, LogOut, Settings2, UserRound } from "lucide-react";
 
 import { readAdapterSystem, readAuthSystem } from "@/lib/auth/admin-client";
 import { fetchGateSession, gateLogout, gatePath } from "@/lib/auth/client";
@@ -11,17 +11,26 @@ import {
   PASSWORD_PATH,
   type GateUser,
 } from "@/lib/auth/protocol";
-import { adapterSession, isEmbedded, isMatrixEmbed } from "@/lib/rag/adapter-client";
+import {
+  adapterSession,
+  isEmbedded,
+  isMatrixEmbed,
+  linkStatus,
+  type LinkedAccount,
+} from "@/lib/rag/adapter-client";
 import { EmbeddedAdmin } from "./admin/AdminPage";
 import { needsAttention } from "./admin/status";
 import { ACCENT_TEXT } from "./brand";
 import { useLang } from "./i18n";
+import { BoxLinkDialog, WebLinkDialog } from "./LinkDialogs";
 
 /**
  * The signed-in user of a standalone box, with password change and sign-out.
  * Renders nothing on a box in vivesecbox mode or in the ViVeSecBox embedding,
- * where the ViVeSecBox owns the login, with one exception: inside the Matrix
- * app an administrator gets the administration page, opened over the app.
+ * where the ViVeSecBox owns the login, with two exceptions: inside the Matrix
+ * app an administrator gets the administration page, opened over the app; and
+ * inside the AI of a paired box the ViVeSecBox user may link its local account.
+ * On the web page of a paired box the local account may link itself too.
  */
 export function AccountMenu() {
   const { tm } = useLang();
@@ -30,7 +39,26 @@ export function AccountMenu() {
   const [adminOpen, setAdminOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const [attention, setAttention] = useState(false);
+  const [paired, setPaired] = useState(false);
+  const [vvsLink, setVvsLink] = useState<string | null>(null);
+  const [boxLink, setBoxLink] = useState<LinkedAccount | null>(null);
+  const [linkOpen, setLinkOpen] = useState(false);
+  // The rooms of the page change with the link: reload when the dialog closes.
+  const [linkChanged, setLinkChanged] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+
+  const onWebLinkChanged = useCallback((vvsUser: string | null) => {
+    setVvsLink(vvsUser);
+    setLinkChanged(true);
+  }, []);
+  const onBoxLinkChanged = useCallback((account: LinkedAccount) => {
+    setBoxLink(account);
+    setLinkChanged(true);
+  }, []);
+  const closeLink = () => {
+    setLinkOpen(false);
+    if (linkChanged) window.location.reload();
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -44,7 +72,17 @@ export function AccountMenu() {
       if (!cancelled) setAttention(needsAttention(auth, adapter));
     };
     if (isEmbedded()) {
-      if (!isMatrixEmbed()) return;
+      if (!isMatrixEmbed()) {
+        // 404 everywhere but on the ViVeSecBox channel of a paired box.
+        void linkStatus()
+          .then((account) => {
+            if (!cancelled) setBoxLink(account);
+          })
+          .catch(() => undefined);
+        return () => {
+          cancelled = true;
+        };
+      }
       void adapterSession()
         .then(async (s) => {
           if (cancelled || !s.roles.includes(ADMIN_ROLE)) return;
@@ -66,6 +104,8 @@ export function AccountMenu() {
     void fetchGateSession().then(async (s) => {
       if (cancelled || !s.ok || !s.standalone || !s.authenticated) return;
       setUser(s.user);
+      setPaired(s.paired);
+      setVvsLink(s.vvs_link);
       if (!s.user.roles.includes(ADMIN_ROLE)) return;
       await checkAttention();
     });
@@ -82,6 +122,35 @@ export function AccountMenu() {
     document.addEventListener("mousedown", onDoc);
     return () => document.removeEventListener("mousedown", onDoc);
   }, [open]);
+
+  if (boxLink) {
+    const linked = boxLink.username !== null;
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => setLinkOpen(true)}
+          title={
+            linked
+              ? tm("Linked to the local account {account}").replace(
+                  "{account}",
+                  boxLink.username ?? "",
+                )
+              : tm("Link your local account")
+          }
+          className="inline-flex max-w-[12rem] items-center gap-1.5 rounded-full border border-ink/10 bg-ink/5 px-2.5 py-1.5 text-xs text-ink/85 transition hover:bg-ink/10"
+        >
+          <Link2 className="h-3.5 w-3.5 shrink-0" style={{ color: ACCENT_TEXT }} />
+          <span className="hidden truncate sm:inline">
+            {linked ? boxLink.displayName || boxLink.username : tm("Local account")}
+          </span>
+        </button>
+        {linkOpen && (
+          <BoxLinkDialog linked={boxLink} onClose={closeLink} onChanged={onBoxLinkChanged} />
+        )}
+      </>
+    );
+  }
 
   if (!user) return null;
   const name = user.display_name || user.username;
@@ -122,7 +191,12 @@ export function AccountMenu() {
             {user.display_name && (
               <div className="truncate text-[11px] text-ink/50">{user.username}</div>
             )}
-            {!embedded && user.drives.length === 0 && (
+            {!embedded && paired && vvsLink && (
+              <div className="mt-1 truncate text-[11px] text-ink/50">
+                {tm("ViVeSecBox user: {user}").replace("{user}", vvsLink)}
+              </div>
+            )}
+            {!embedded && !vvsLink && user.drives.length === 0 && (
               <p className="mt-1.5 text-[11px] text-amber-800/90 dark:text-amber-100/90">
                 {tm("No rooms are assigned to you yet. Ask the administrator for access.")}
               </p>
@@ -162,6 +236,20 @@ export function AccountMenu() {
                 )}
               </a>
             ))}
+          {!embedded && paired && (
+            <button
+              role="menuitem"
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                setLinkOpen(true);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] text-ink/80 transition hover:bg-ink/5 hover:text-brand-soft"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              {tm("Link to the ViVeSecBox")}
+            </button>
+          )}
           {!embedded && user.source !== "ldap" && (
             <a
               role="menuitem"
@@ -184,6 +272,9 @@ export function AccountMenu() {
             </button>
           )}
         </div>
+      )}
+      {linkOpen && (
+        <WebLinkDialog linkedTo={vvsLink} onClose={closeLink} onChanged={onWebLinkChanged} />
       )}
       {adminOpen &&
         createPortal(

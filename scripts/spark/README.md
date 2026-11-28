@@ -23,7 +23,8 @@ adapter ──▶ clamav :3310          ui :8080 (loopback: admin over an SSH tu
 | Ollama on 127.0.0.1:11434 with its models | that Ollama, read-only: no pull, no delete, the same `num_ctx` (65536); or its own (`MATRIX_OLLAMA=own`, below) |
 | `table inet vivesec_prep_v2` (ViVeSec prep firewall, rewritten every 30 s) | nothing, unless `MATRIX_TUNNEL_FIREWALL=dropin-dev` |
 
-The installer refuses a setting that would use one of their ports. The
+The installer refuses a setting that would use one of their ports (until they are
+gone: `MATRIX_PARTNER=absent`, below). The
 embedding model's digest is recorded at installation; when the Dokumentum AI
 changes it, the installer stops until the index is rebuilt
 (`MATRIX_ACCEPT_EMBED_CHANGE=yes` once afterwards), so vectors of two models
@@ -56,6 +57,55 @@ sudo python3 spark_install.py --only ollama && sudo python3 spark_install.py --o
 sudo python3 spark_install.py --only verify
 ```
 
+### When the Dokumentum AI leaves (`MATRIX_PARTNER=absent`)
+
+`MATRIX_PARTNER=present` (default) keeps every port of the Dokumentum AI reserved.
+Once an administrator stopped and disabled its units, `MATRIX_PARTNER=absent` frees
+them: the paired instance (below) may answer the ViVeSecBox on `MATRIX_ADAPTER_PORT=80`
+and `MATRIX_TLS_PORT=443` (no other port below 1024, no other instance), the web front
+may use 8443, and `MATRIX_DISCOVERY=on` answers SSDP. 22 and 11000 stay the system's.
+It needs `MATRIX_OLLAMA=own` and refuses `MATRIX_TUNNEL_PKI=partner-dev`: both would
+follow a product that is gone. An unknown value counts as `present`.
+
+The installer never stops another product's units. The preflight and the verify phase
+fail while one of these runs or is enabled: `vivetech-vivesec-adapter`,
+`vivetech-vivesec-kulcsor`, `vivetech-app`, `vivetech-lifecycle-updater`,
+`vivetech-box-broker`, `vivetech-box-agent`, `vivetech-box-gateway` and
+`vivetech-spark-autostart.timer` (the timer asks the broker to unlock; an unlocked
+broker starts the update watcher, the app and its ViVeSecBox adapter on 80/443/1900).
+On the development Spark (2026-11-28) the way out was:
+
+```bash
+# the way back: their unit states, before anything changes
+systemctl list-unit-files 'vivetech*' --no-legend | sudo tee /var/lib/vivesec-matrix/backup/vivetech-units.txt
+sudo systemctl disable --now vivetech-spark-autostart.timer vivetech-lopasvedelem.timer \
+    vivetech-platform-assurance.timer vivetech-tls-megujitas.timer
+sudo systemctl disable --now vivetech-box-agent.service vivetech-box-gateway.service \
+    vivetech-box-broker.service vivetech-spark-discovery.service vivetech-update-screen.service
+sudo systemctl disable vivetech-vivesec-adapter.service
+```
+
+Stopped and disabled only, never deleted: their files, containers, images, data and
+firewall tables stay as they are (no `autostart.disabled` either). The ViVeSec prep
+firewall keeps running and already opens 80, 443, UDP 1900 and 8443 on the LAN. Their
+adapter's own table (`inet vivetech_vivesec_adapter`) may stay loaded: it lets only the
+paired ViVeSecBox (by MAC) reach :80 and UDP 1900, and on loopback only root (and two
+other uids) reach :80; our containers run as root.
+
+Then `MATRIX_PARTNER=absent`, `MATRIX_WEB_PORT=8443` in `matrix.conf`, and in the paired
+instance's file `MATRIX_ADAPTER_PORT=80`, `MATRIX_TLS_PORT=443`, `MATRIX_DISCOVERY=on`:
+
+```bash
+sudo python3 spark_install.py --check
+sudo python3 spark_install.py --instance office
+sudo python3 spark_install.py --only web
+sudo python3 spark_install.py --only verify
+```
+
+A pairing made earlier (e.g. with the simulator) stays until its folder goes (paired
+instance, below). The way back: enable the units again as recorded, `MATRIX_PARTNER=present`,
+the earlier ports, and the same installer steps.
+
 ## Tunnel trust
 
 - The front accepts a connection only with a client certificate signed by the
@@ -79,6 +129,7 @@ Certificate of the front (`MATRIX_TUNNEL_PKI`):
 | `off` (default) | no front |
 | `files` | `/etc/vivesec-matrix/tunnel-pki/{server.crt,server.key,ca.crt}`, e.g. a certificate the ViVeSecBox CA signed for the Matrix |
 | `partner-dev` | **development Spark only**: copies the Dokumentum AI pairing certificate every 15 s and stops the front when it disappears (fail closed). It reads another product's private key, so it never goes to a customer box. |
+| `paired` | the pairing certificate of our own paired instance (`MATRIX_INTEGRATION=vivesecbox`, below): the server certificate the ViVeSecBox signed for it and the ViVeSecBox CA, copied every 15 s from its `adapter/pki`. Until that instance is paired the front stays closed (verify warns, does not fail); a removed or broken pairing closes it again. |
 
 The ViVeSec prep firewall opens only 22, 80, 443, 1900, 5353 and 8443.
 `MATRIX_TUNNEL_FIREWALL=dropin-dev` re-adds an accept rule for the tunnel port
@@ -147,7 +198,7 @@ sudo python3 spark_install.py            # --resume after a failure, --only PHAS
 sudo python3 spark_install.py status
 ```
 
-Phases: `preflight vault ollama dirs images clamav auth graph core tunnel updater verify` (`--list`). The
+Phases: `preflight vault ollama dirs images clamav auth graph core tunnel web updater verify` (`--list`). The
 image phase builds on the Spark and needs Docker Hub and the package mirrors;
 offline images come with the signed kit (M2). A failed container start brings
 the previous container back.
@@ -171,6 +222,134 @@ as they are: the deployment's behaviour, such as `ADAPTER_APP_MODE=analyst`,
 `ADAPTER_PURPOSE`, the languages. What the installer wires (listening address,
 TLS, identity, integration, data paths, ClamAV, broker, models) is refused.
 The kit carries no data; documents and records are loaded after the install.
+
+### Further instances (`MATRIX_INSTANCES`)
+
+The Matrix AI is the first instance: its containers, ports and
+`/var/lib/vivesec-matrix` stay as they are. `MATRIX_INSTANCES=office` adds
+another app next to it (e.g. the Office AI), configured in
+`/etc/vivesec-matrix/instances/office.conf` (`instance.conf.example`):
+
+- its own `vivesec-rag-office`, `vivesec-adapter-office` and `vivesec-ui-office` on
+  loopback ports of its own (all three required, unique on the machine), its data in
+  `/var/lib/vivesec-matrix/instances/office/` (inside the encrypted volume with
+  `MATRIX_VAULT=on`), its own RAG key and index;
+- `MATRIX_INTEGRATION=standalone` (default) or `vivesecbox` (at most one instance per
+  machine, see *The paired instance* below), `MATRIX_GRAPH=off`
+  (the relationship analysis is the first instance's), and its own `ADAPTER_*`
+  behaviour lines: the ones in `matrix.conf` are the Matrix's and are not inherited;
+- shared with the Matrix: the Ollama and its models (same model, same context size),
+  the sign-in service and its accounts, ClamAV, the tunnel and the updater.
+- its own app at the sign-in service (`AUTH_APPS`, the instance name): members, roles
+  and rooms are per app, and a token of one app is refused by another app's adapter.
+  An account of the Matrix reaches the instance only once it is granted:
+
+```bash
+docker exec -it vivesec-auth python /app/auth_service/manage.py grant anna --app office --drive /storage/local/team/
+docker exec -it vivesec-auth python /app/auth_service/manage.py list-users --app office
+docker exec -it vivesec-auth python /app/auth_service/manage.py revoke anna --app office
+```
+
+A bad name, a missing file, a port collision or a key the instance may not set
+stops the installation. A full run installs every instance; `--instance office`
+runs only the preflight and the `dirs`, `core` and `verify` phases of that one,
+without touching the machine's services or the Matrix containers. A new instance
+needs the machine's `auth` phase first (the core phase refuses an instance the sign-in
+service does not serve yet), and the `web` phase afterwards to be reachable on the web
+front:
+
+```bash
+sudo install -D -m 600 /opt/vivesec-matrix-kit/src/scripts/spark/instance.conf.example /etc/vivesec-matrix/instances/office.conf
+sudo nano /etc/vivesec-matrix/matrix.conf      # MATRIX_INSTANCES=office
+sudo python3 spark_install.py --check
+sudo python3 spark_install.py --only auth
+sudo python3 spark_install.py --instance office
+sudo python3 spark_install.py --only web
+```
+
+Its web UI is reached on the web front (below) or over SSH:
+`ssh -L 8180:127.0.0.1:8180 vvsaibadmin@<spark>`. The sign-in is one per account: signing
+in to one app signs in to the other (if it is a member there), signing out of one signs
+out of both. Not yet: the tunnel and the updater reach the first instance only, and the
+two apps share the browser's local storage on one host name.
+
+#### The paired instance (`MATRIX_INTEGRATION=vivesecbox`)
+
+One instance, typically the Office AI, pairs with the ViVeSecBox the way the Jetson
+box did: the ViVeSecBox owns its users, drives and files.
+
+- Its adapter listens on all interfaces: `MATRIX_ADAPTER_PORT` in plain HTTP serves a
+  network peer only the pairing routes (`/api/v1/init/*`, status, version;
+  `ADAPTER_HTTP_SCOPE=pairing`), everything else answers 403. `MATRIX_TLS_PORT`
+  (required, unique) is the mutual-TLS listener: index sync, `/api/v1/ws/fs` (the
+  file channel: reading a cited file, saving a generated one) and the UI calls, only
+  with a client certificate signed by the CA the ViVeSecBox committed.
+- Pairing: `GET /api/v1/init/prepare` returns the CSR, `POST /api/v1/init/commit`
+  takes the signed certificate and the ViVeSecBox CA; the PKI lives in
+  `instances/<name>/adapter/pki/`. A second prepare answers 400 (already paired);
+  re-pairing means removing that folder with the adapter stopped.
+- Two channels (P3). Over mutual TLS the ViVeSecBox vouches for its users in `VVS-*`
+  headers (`ADAPTER_IDENTITY_MODE=off` there). Everywhere else, loopback included, a
+  header names nobody: the instance's own web UI (`AUTH_GATE=on`) signs **local
+  accounts** in with a token of its app (the adapter forces
+  `ADAPTER_WEB_IDENTITY_MODE=require`), and the ViVeSecBox surfaces (index sync,
+  `ws/fs`) answer 403 off the mutual-TLS listener.
+- A local account reaches its own rooms under `/storage/local/` (granted per app, see
+  above) and, once linked to a ViVeSecBox user, that user's drives. Linking: the user
+  asks for a short code in the web UI, then enters it in the embedded UI inside the
+  ViVeSecBox (mutual TLS), which shows the account and confirms. An administrator may
+  remove a link, never make one. The drives of a linked user come from
+  `/var/lib/vivesec-matrix/instances/<name>/entitlements/entitlements.json`, read on
+  every request (`ADAPTER_ENTITLEMENTS`, root 0600, seeded with `{}`: nothing):
+
+```json
+{"<VVS-User>": ["/storage/drives/<drive>/"]}
+```
+
+- `MATRIX_DISCOVERY=off` (default) or `on`: SSDP on UDP 1900. Not while the
+  Dokumentum AI adapter runs (it answers there; the preflight refuses `on` then).
+- `MATRIX_TUNNEL_PKI=paired` makes the Matrix tunnel front use this pairing (above).
+- Firewall: the ports are not opened here. On a Spark that still runs the ViVeSec
+  prep firewall a ViVeSecBox on the LAN reaches only 80, 443 and UDP 1900 there:
+  `MATRIX_PARTNER=absent` (above) lets this instance take them once the Dokumentum AI
+  is stopped.
+- Verify: a call with `VVS-*` headers but no token to the plain port must get 401, the
+  index sync there 403; once paired, the TLS port must refuse a client without a
+  certificate. `--status` shows `paired` / `not paired`.
+
+`sim/box_pairing.py` plays the ViVeSecBox end to end (pair, mutual TLS, sync, ws-fs
+read and save, the front with the same certificate); see `sim/README.md`. Run it on
+the Spark against the LAN address:
+
+```bash
+python3 sim/box_pairing.py e2e --pki ~/boxsim-pki --aibox http://<lan-ip>:8188 \
+    --tls https://<lan-ip>:8189 --matrix https://<lan-ip>:7476
+```
+
+### Web front (`MATRIX_WEB_PORT`)
+
+The `web` phase puts the web UI of every instance on one HTTPS port of the network
+(nginx, `vivesec-matrix-web.service`); empty (default): no web front, the UIs stay on
+loopback. The app is chosen by a cookie: `https://<box>:<port>/_app/office` opens the
+Office AI, `/_app/main` the Matrix; without the cookie it is the Matrix.
+
+- `MATRIX_WEB_PORT`: 8443 in production once the Dokumentum AI has left
+  (`MATRIX_PARTNER=absent`; refused while its port is reserved), e.g. 9443 meanwhile.
+- `MATRIX_WEB_PKI=own` (default): a certificate from the box's own CA
+  (`scripts/jetson/standalone/tls-pki.sh`, in `/var/lib/vivesec-matrix/web-tls`; name
+  constraints limit it to the box's names and its /24). Users install the CA once from
+  `https://<box>:<port>/matrix-ca.cer`; compare its SHA-256 with the one the web phase
+  logs (`WEB_CA`). A changed name or address, or a certificate near its end, gets a new
+  server certificate from the same CA on the next run. `files`: the customer's own
+  `server.crt` and `server.key` in `/etc/vivesec-matrix/web-pki/`. Anything else leaves
+  the front off with a warning.
+- `MATRIX_WEB_DNS` (default: the short host name) and `MATRIX_WEB_IPS`: the names the
+  front answers to and the certificate carries; any other `Host` is dropped.
+- The front never passes `VVS-*` headers on and sets the forwarding headers itself.
+  No HSTS: the host name is shared with the Dokumentum AI.
+- `MATRIX_TUNNEL_FIREWALL=dropin-dev` opens this port on the LAN too (dev Spark only).
+- Verify: the unit runs, presents its certificate, `/_app/<id>` sets the cookie for
+  every instance, `/login` answers and an unknown host name is dropped.
 
 ## Disk encryption (LUKS2)
 
@@ -233,7 +412,8 @@ AD groups, clock, sign-in events). The client certificate card of the box's own
 HTTPS front is not shown there. Password change and sign-out stay with the
 ViVeSecBox.
 
-The web UI listens on loopback only. The local administrator reaches it over SSH:
+The web UI listens on loopback only; the web front (`MATRIX_WEB_PORT`, above) puts it on
+the network over HTTPS. Without it the local administrator reaches it over SSH:
 `ssh -L 8080:127.0.0.1:8080 vvsaibadmin@<spark>`, then `http://localhost:8080`.
 A ViVeSecBox user the tunnel refused shows up in the gateway's journal
 (`journalctl -u vivesec-matrix-tunnel | grep 'identity not accepted'`), with the

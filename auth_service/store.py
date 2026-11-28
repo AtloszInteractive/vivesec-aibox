@@ -1,5 +1,12 @@
-"""SQLite store of the authentication service: users, sessions, login
-challenges and the event log.
+"""SQLite store of the authentication service: users, their grants per app,
+sessions, login challenges, ViVeSecBox links and the event log.
+
+One account (password, TOTP, status, groups) can belong to several apps of the
+box -- the Matrix AI (`main`) and the Office AI (P3). What it may do in an app
+lives in that app's grant (`app_grants`: roles and rooms); an account without a
+grant is not a member of the app. Schema 3 moved the roles and rooms of every
+existing user into the `main` grant once; `users.roles`/`users.drives` keep a
+copy of the `main` grant so an older service build still reads the same rights.
 
 Secrets that grant access (session and challenge tokens) are stored as SHA-256
 hashes only, so a copy of the database does not let anyone in. The TOTP
@@ -16,10 +23,12 @@ import os
 import sqlite3
 import threading
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 ADMIN_ROLE = "admin"
+MAIN_APP = "main"
 # Columns added after version 1; an older database gets them on open.
-_ADDED_USER_COLUMNS = (("directory_dn", "TEXT"), ("directory_synced_at", "REAL"))
+_ADDED_COLUMNS = (("users", "directory_dn", "TEXT"), ("users", "directory_synced_at", "REAL"),
+                  ("events", "app", "TEXT NOT NULL DEFAULT ''"))
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -72,9 +81,32 @@ CREATE TABLE IF NOT EXISTS events (
     client TEXT NOT NULL DEFAULT '',
     detail TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS app_grants (
+    username TEXT NOT NULL,
+    app TEXT NOT NULL,
+    roles TEXT NOT NULL DEFAULT '[]',
+    drives TEXT NOT NULL DEFAULT '[]',
+    created_at REAL NOT NULL,
+    PRIMARY KEY (username, app)
+);
+CREATE TABLE IF NOT EXISTS vvs_links (
+    vvs_user TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    app TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    own_map INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS link_codes (
+    code_hash TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    app TEXT NOT NULL,
+    expires_at REAL NOT NULL
+);
 """
 
-_LIST_FIELDS = {"roles": "roles", "groups": "user_groups", "drives": "drives"}
+_LIST_FIELDS = {"groups": "user_groups"}
+# Per app: in `app_grants`, mirrored into `users` for the main app.
+_GRANT_FIELDS = ("roles", "drives")
 _PLAIN_FIELDS = ("display_name", "source", "password_hash", "status", "must_change_password",
                  "totp_secret", "totp_last_step", "failed_count", "locked_until",
                  "password_changed_at", "last_login_at", "directory_dn", "directory_synced_at")
@@ -84,12 +116,20 @@ def secret_hash(secret):
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()
 
 
-def _user(row):
+def _user(row, grant, apps):
+    """A user record as seen from one app: `roles` and `drives` are that app's
+    grant (empty without one), `member` whether there is one, `apps` every app
+    the account belongs to."""
     if row is None:
         return None
     user = dict(row)
     for field, column in _LIST_FIELDS.items():
         user[field] = json.loads(user.pop(column) or "[]")
+    for field in _GRANT_FIELDS:
+        user.pop(field, None)
+        user[field] = json.loads(grant[field] or "[]") if grant is not None else []
+    user["member"] = grant is not None
+    user["apps"] = sorted(apps)
     user["must_change_password"] = bool(user["must_change_password"])
     return user
 
@@ -106,10 +146,17 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         with self._lock, self._conn:
             self._conn.executescript(_SCHEMA)
-            present = {row["name"] for row in self._conn.execute("PRAGMA table_info(users)")}
-            for column, kind in _ADDED_USER_COLUMNS:
+            for table, column, kind in _ADDED_COLUMNS:
+                present = {row["name"] for row in self._conn.execute("PRAGMA table_info(%s)" % table)}
                 if column not in present:
-                    self._conn.execute("ALTER TABLE users ADD COLUMN %s %s" % (column, kind))
+                    self._conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, kind))
+            # Once: the rights of a schema 1-2 database belong to the main app.
+            # The marker keeps a later revoke from being undone at the next start.
+            if self._conn.execute("SELECT 1 FROM meta WHERE key = 'app_grants'").fetchone() is None:
+                self._conn.execute("INSERT OR IGNORE INTO app_grants (username, app, roles, drives, "
+                                   "created_at) SELECT username, ?, roles, drives, created_at FROM users",
+                                   (MAIN_APP,))
+                self._conn.execute("INSERT INTO meta (key, value) VALUES ('app_grants', ?)", (MAIN_APP,))
             self._conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?)",
                                (str(SCHEMA_VERSION),))
 
@@ -130,29 +177,80 @@ class Store:
             return self._conn.execute(sql, args).rowcount
 
     # -- users -----------------------------------------------------------------
-    def get_user(self, username):
-        return _user(self._one("SELECT * FROM users WHERE username = ?", (username,)))
+    def _grant_rows(self, username):
+        return {row["app"]: row for row in self._conn.execute(
+            "SELECT * FROM app_grants WHERE username = ?", (username,))}
 
-    def list_users(self):
-        return [_user(row) for row in self._all("SELECT * FROM users ORDER BY username")]
+    def get_user(self, username, app=MAIN_APP):
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+            if row is None:
+                return None
+            grants = self._grant_rows(username)
+        return _user(row, grants.get(app), grants)
 
-    def insert_user(self, username, now, **fields):
+    def user_grants(self, username):
+        """{app: roles} of every app the account belongs to."""
+        return {app: json.loads(row["roles"] or "[]")
+                for app, row in self._all_grants(username).items()}
+
+    def _all_grants(self, username):
+        with self._lock:
+            return self._grant_rows(username)
+
+    def list_users(self, app=MAIN_APP):
+        """The members of `app`."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT u.* FROM users u JOIN app_grants g ON g.username = u.username "
+                "WHERE g.app = ? ORDER BY u.username", (app,)).fetchall()
+            result = []
+            for row in rows:
+                grants = self._grant_rows(row["username"])
+                result.append(_user(row, grants.get(app), grants))
+        return result
+
+    def insert_user(self, username, now, app=MAIN_APP, **fields):
+        """A new account, member of `app` with the given roles and drives."""
+        grant = {field: list(fields.pop(field, ()) or ()) for field in _GRANT_FIELDS}
         columns, values = ["username", "created_at", "updated_at"], [username, now, now]
+        if app == MAIN_APP:
+            columns += ["roles", "drives"]
+            values += [json.dumps(grant["roles"]), json.dumps(grant["drives"])]
         for field, value in fields.items():
             column, value = self._column(field, value)
             columns.append(column)
             values.append(value)
         try:
-            self._write("INSERT INTO users (%s) VALUES (%s)"
-                        % (", ".join(columns), ", ".join("?" * len(values))), values)
+            with self._lock, self._conn:
+                self._conn.execute("INSERT INTO users (%s) VALUES (%s)"
+                                   % (", ".join(columns), ", ".join("?" * len(values))), values)
+                self._put_grant(username, app, grant["roles"], grant["drives"], now)
         except sqlite3.IntegrityError:
             return False
         return True
 
-    def update_user(self, username, now, keep_admin=False, **fields):
-        """Update a user. With `keep_admin` the change is refused (None) when it
-        would leave no active administrator; the count and the change share one
-        transaction, so parallel requests cannot both pass the check."""
+    def _put_grant(self, username, app, roles, drives, now):
+        """Create or change a grant (lock held). None keeps a list as it is."""
+        current = self._conn.execute("SELECT roles, drives FROM app_grants WHERE username = ? AND app = ?",
+                                     (username, app)).fetchone()
+        roles = json.dumps(list(roles)) if roles is not None else (current["roles"] if current else "[]")
+        drives = json.dumps(list(drives)) if drives is not None else (current["drives"] if current else "[]")
+        self._conn.execute("INSERT INTO app_grants (username, app, roles, drives, created_at) "
+                           "VALUES (?, ?, ?, ?, ?) ON CONFLICT (username, app) DO UPDATE SET "
+                           "roles = excluded.roles, drives = excluded.drives",
+                           (username, app, roles, drives, now))
+        if app == MAIN_APP:
+            self._conn.execute("UPDATE users SET roles = ?, drives = ? WHERE username = ?",
+                               (roles, drives, username))
+
+    def update_user(self, username, now, keep_admin=False, app=MAIN_APP, **fields):
+        """Update a user. `roles`/`drives` change the grant of `app` (created
+        when missing), the other fields the account. With `keep_admin` the
+        change is refused (None) when it would leave an app without an active
+        administrator; the count and the change share one transaction, so
+        parallel requests cannot both pass the check."""
+        grant = {field: fields.pop(field) for field in _GRANT_FIELDS if field in fields}
         sets, values = ["updated_at = ?"], [now]
         for field, value in fields.items():
             column, value = self._column(field, value)
@@ -160,10 +258,32 @@ class Store:
             values.append(value)
         values.append(username)
         with self._lock, self._conn:
-            if keep_admin and not self._keeps_an_admin(username, fields.get("roles"), fields.get("status")):
+            if keep_admin:
+                apps = list(self._grant_rows(username)) if "status" in fields else []
+                if "roles" in grant and app not in apps:
+                    apps.append(app)
+                for each in apps:
+                    roles = grant["roles"] if each == app and "roles" in grant else None
+                    if not self._keeps_an_admin(username, each, roles, fields.get("status")):
+                        return None
+            if self._conn.execute("UPDATE users SET %s WHERE username = ?" % ", ".join(sets),
+                                  values).rowcount != 1:
+                return False
+            if grant:
+                self._put_grant(username, app, grant.get("roles"), grant.get("drives"), now)
+            return True
+
+    def revoke_grant(self, username, app, keep_admin=False):
+        """Drop the account's grant of `app`: True, False (none), None (refused
+        by `keep_admin`)."""
+        with self._lock, self._conn:
+            if keep_admin and not self._keeps_an_admin(username, app, deleted=True):
                 return None
-            return self._conn.execute("UPDATE users SET %s WHERE username = ?" % ", ".join(sets),
-                                      values).rowcount == 1
+            if app == MAIN_APP:
+                self._conn.execute("UPDATE users SET roles = '[]', drives = '[]' WHERE username = ?",
+                                   (username,))
+            return self._conn.execute("DELETE FROM app_grants WHERE username = ? AND app = ?",
+                                      (username, app)).rowcount == 1
 
     @staticmethod
     def _column(field, value):
@@ -173,12 +293,14 @@ class Store:
             return field, int(value) if field == "must_change_password" else value
         raise ValueError("unknown user field %r" % field)
 
-    def _keeps_an_admin(self, username, roles=None, status=None, deleted=False):
-        """Whether an active administrator remains after changing `username`.
-        Call with the lock held. A box without any administrator stays allowed
+    def _keeps_an_admin(self, username, app, roles=None, status=None, deleted=False):
+        """Whether `app` keeps an active administrator after changing
+        `username` (its roles there, its status, or its removal from the app).
+        Call with the lock held. An app without any administrator stays allowed
         to change (the first one is created from the shell)."""
         before = after = 0
-        for row in self._conn.execute("SELECT username, roles, status FROM users"):
+        for row in self._conn.execute("SELECT g.username, g.roles, u.status FROM app_grants g "
+                                      "JOIN users u ON u.username = g.username WHERE g.app = ?", (app,)):
             current_roles, current_status = json.loads(row["roles"] or "[]"), row["status"]
             before += ADMIN_ROLE in current_roles and current_status == "active"
             if row["username"] == username:
@@ -190,12 +312,14 @@ class Store:
         return after > 0 or before == 0
 
     def delete_user(self, username, keep_admin=False):
-        """Delete a user with their sessions; None when `keep_admin` refuses."""
+        """Delete a user with their sessions, grants and link; None when
+        `keep_admin` refuses."""
         with self._lock, self._conn:
-            if keep_admin and not self._keeps_an_admin(username, deleted=True):
+            if keep_admin and not all(self._keeps_an_admin(username, app, deleted=True)
+                                      for app in self._grant_rows(username)):
                 return None
-            self._conn.execute("DELETE FROM sessions WHERE username = ?", (username,))
-            self._conn.execute("DELETE FROM challenges WHERE username = ?", (username,))
+            for table in ("sessions", "challenges", "app_grants", "link_codes", "vvs_links"):
+                self._conn.execute("DELETE FROM %s WHERE username = ?" % table, (username,))
             return self._conn.execute("DELETE FROM users WHERE username = ?", (username,)).rowcount == 1
 
     def add_failure(self, username, threshold, lock_until):
@@ -296,15 +420,23 @@ class Store:
                                (now, now - idle_seconds))
 
     # -- events ----------------------------------------------------------------
-    def add_event(self, now, event, username="", actor="", client="", detail=""):
-        self._write("INSERT INTO events (at, event, username, actor, client, detail) "
-                    "VALUES (?, ?, ?, ?, ?, ?)", (now, event, username or "", actor or "",
-                                                  client or "", detail or ""))
+    def add_event(self, now, event, username="", actor="", client="", detail="", app=""):
+        self._write("INSERT INTO events (at, event, username, actor, client, detail, app) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (now, event, username or "", actor or "",
+                                                     client or "", detail or "", app or ""))
 
-    def list_events(self, limit=200, username=None, before=None):
-        """The newest events first; `before` (an event id) pages further back."""
+    def list_events(self, limit=200, username=None, before=None, app=None):
+        """The newest events first; `before` (an event id) pages further back.
+        With `app`: the events of that app, and the account-level ones (no
+        app) that name no user or a member of the app. The main app (the box)
+        also sees those of names without an account: unknown or deleted users."""
         limit = max(1, min(int(limit), 1000))
         where, args = [], []
+        if app:
+            unknown = " OR username NOT IN (SELECT username FROM users)" if app == MAIN_APP else ""
+            where.append("(app = ? OR (app = '' AND (username = '' OR username IN "
+                         "(SELECT username FROM app_grants WHERE app = ?)%s)))" % unknown)
+            args += [app, app]
         if username:
             where.append("username = ?")
             args.append(username)
@@ -314,3 +446,56 @@ class Store:
         sql = "SELECT * FROM events%s ORDER BY id DESC LIMIT ?" % (
             " WHERE " + " AND ".join(where) if where else "")
         return [dict(row) for row in self._all(sql, args + [limit])]
+
+    # -- ViVeSecBox links (P3) -------------------------------------------------
+    def create_link_code(self, username, app, code, expires_at):
+        """The user's one open link code for `app` (a new one replaces it)."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM link_codes WHERE username = ? AND app = ?", (username, app))
+            self._conn.execute("INSERT INTO link_codes (code_hash, username, app, expires_at) "
+                               "VALUES (?, ?, ?, ?)", (secret_hash(code), username, app, expires_at))
+
+    def link_code_user(self, code, app, now, take=False):
+        """The user who asked for `code` in `app`, or None. `take` consumes it."""
+        key = secret_hash(code)
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM link_codes WHERE expires_at <= ?", (now,))
+            row = self._conn.execute("SELECT username FROM link_codes WHERE code_hash = ? AND app = ?",
+                                     (key, app)).fetchone()
+            if row is None:
+                return None
+            if take and self._conn.execute("DELETE FROM link_codes WHERE code_hash = ?",
+                                           (key,)).rowcount != 1:
+                return None
+            return row["username"]
+
+    def add_link(self, vvs_user, username, app, now, own_map):
+        """False when either side is linked already. `own_map`: the link wrote
+        the tunnel map entry (removed with the link)."""
+        try:
+            self._write("INSERT INTO vvs_links (vvs_user, username, app, created_at, own_map) "
+                        "VALUES (?, ?, ?, ?, ?)", (vvs_user, username, app, now, int(bool(own_map))))
+        except sqlite3.IntegrityError:
+            return False
+        return True
+
+    def link_of(self, username=None, vvs_user=None):
+        if username is not None:
+            row = self._one("SELECT * FROM vvs_links WHERE username = ?", (username,))
+        else:
+            row = self._one("SELECT * FROM vvs_links WHERE vvs_user = ?", (vvs_user,))
+        return dict(row) if row else None
+
+    def delete_link(self, username=None, vvs_user=None):
+        """The removed link of `username` (or of `vvs_user`), or None."""
+        with self._lock, self._conn:
+            if username is not None:
+                row = self._conn.execute("SELECT * FROM vvs_links WHERE username = ?", (username,)).fetchone()
+            else:
+                row = self._conn.execute("SELECT * FROM vvs_links WHERE vvs_user = ?", (vvs_user,)).fetchone()
+            if row is None:
+                return None
+            username = row["username"]
+            self._conn.execute("DELETE FROM vvs_links WHERE username = ?", (username,))
+            self._conn.execute("DELETE FROM link_codes WHERE username = ?", (username,))
+            return dict(row)

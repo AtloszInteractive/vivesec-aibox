@@ -5,6 +5,7 @@ loopback stops the service: only the web UI server on the same box may talk
 to it.
 """
 import os
+import re
 import sys
 
 
@@ -39,6 +40,11 @@ DEFAULT_TOTP_ISSUER = "ViVeSec AI Box"
 # within this many wrong codes.
 CHALLENGE_SECONDS = 300
 CHALLENGE_ATTEMPTS = 5
+# The apps of the box (P3): `main` (the Matrix AI) always, others by AUTH_APPS.
+MAIN_APP = "main"
+APP_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+# A ViVeSecBox link code (auth.link_start) is valid this long.
+LINK_CODE_SECONDS = 600
 
 
 def is_loopback(host):
@@ -84,6 +90,19 @@ class Settings:
         self.tunnel_owner_admin = values.get("tunnel_owner_admin", False) is True
         # Rooms every automatically created tunnel user starts with.
         self.tunnel_default_drives = list(values.get("tunnel_default_drives") or [])
+        # Apps (P3): main first; a paired app's tokens carry the linked VVS user.
+        apps = [MAIN_APP] + [app for app in values.get("apps") or () if app != MAIN_APP]
+        self.apps = list(dict.fromkeys(apps))
+        self.paired_apps = [app for app in values.get("paired_apps") or () if app in self.apps
+                            and app != MAIN_APP]
+        # The paired adapter's key for the link calls (/auth/link/preview, confirm, rooms).
+        self.link_key_file = values.get("link_key_file") or ""
+        self.link_code_seconds = values.get("link_code_seconds", LINK_CODE_SECONDS)
+
+    def app_audience(self, app):
+        """The `aud` of an app's tokens: AUTH_JWT_AUDIENCE for main, with
+        `-<app>` for the others, so one app's adapter refuses another's."""
+        return self.jwt_audience if app == MAIN_APP else "%s-%s" % (self.jwt_audience, app)
 
     @classmethod
     def from_env(cls, env=None, warn=None):
@@ -129,7 +148,24 @@ class Settings:
             ldap_map_file=text("AUTH_LDAP_MAP_FILE", ""),
             tunnel_key_file=text("AUTH_TUNNEL_KEY_FILE", ""),
             tunnel_users_file=text("AUTH_TUNNEL_USERS_FILE", ""),
+            link_key_file=text("AUTH_LINK_KEY_FILE", ""),
         )
+        apps = []
+        for raw in _list(env.get("AUTH_APPS")):
+            app = raw.strip().lower()
+            if APP_RE.match(app):
+                apps.append(app)
+            else:
+                warn("invalid app in AUTH_APPS ignored: %r" % raw)
+        values["apps"] = apps
+        paired = []
+        for raw in _list(env.get("AUTH_PAIRED_APPS")):
+            app = raw.strip().lower()
+            if app in apps and app != MAIN_APP:
+                paired.append(app)
+            else:
+                warn("AUTH_PAIRED_APPS entry %r is not a further app of AUTH_APPS; ignored" % raw)
+        values["paired_apps"] = paired
         mode = text("AUTH_TUNNEL_AUTOCREATE", "off").lower()
         if mode not in TUNNEL_AUTOCREATE_MODES:
             warn("invalid AUTH_TUNNEL_AUTOCREATE=%r, using off" % mode)

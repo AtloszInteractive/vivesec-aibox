@@ -879,6 +879,76 @@
       ]
     },
     {
+      "name": "ADAPTER_WEB_IDENTITY_MODE",
+      "component": "adapter",
+      "category": "security",
+      "type": "enum",
+      "default": "empty (same as ADAPTER_IDENTITY_MODE; require on a paired box with mTLS)",
+      "allowed": "off, verify, require",
+      "fail_safe": "Unset: one verifier for every request, except on a paired box with mutual TLS (P3), where the web channel always requires a token; there off or verify is raised to require with a warning. Any unknown value falls back to require.",
+      "impact": "The identity mode of every request that does not arrive over the mutual-TLS listener (the box's own web front). On a paired box such a caller becomes a local user (local:<sub>) and only reaches its own rooms and the drives of the ViVeSecBox user it is linked to; ADAPTER_IDENTITY_MODE then applies to the ViVeSecBox's mTLS channel only.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "off",
+        "verify",
+        "require"
+      ]
+    },
+    {
+      "name": "ADAPTER_IDENTITY_APP",
+      "component": "adapter",
+      "category": "security",
+      "type": "string",
+      "default": "empty (no app check)",
+      "allowed": "an application id of the auth service (AUTH_APPS), e.g. office",
+      "fail_safe": "Empty: the app claim is not checked. When set, a token without that exact app claim is refused (401). It is also required for the link calls (ADAPTER_AUTH_URL).",
+      "impact": "Binds the tokens this adapter accepts to one application of the auth service, so a token issued for another app of the same box (e.g. main) is never accepted here. Use with the app's own ADAPTER_IDENTITY_AUDIENCE.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_LOCAL_PREFIX",
+      "component": "adapter",
+      "category": "files",
+      "type": "path",
+      "default": "empty (no local rooms)",
+      "allowed": "a canonical absolute path outside ADAPTER_DRIVE_PREFIX, e.g. /storage/local",
+      "fail_safe": "Empty, relative, non-canonical, or equal to, inside or above the drive prefix: no local rooms, with a warning. Paths under it are never accepted from the ViVeSecBox (sync, VVS-Drive over mTLS, VVS-Other-Drives, entitlements, all-drives).",
+      "impact": "Paired box (P3): the root of the box's own rooms in the file store (ADAPTER_STORE_DIR) for its local accounts. Local rooms reach a caller only through a verified token or, read-only, through the link of a ViVeSecBox user to a local account.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_AUTH_URL",
+      "component": "adapter",
+      "category": "security",
+      "type": "url",
+      "default": "empty (links off)",
+      "allowed": "http://127.0.0.1:<port> (loopback, no path)",
+      "fail_safe": "Empty, not plain http, not loopback, or with a path, query or credentials: links off (the /api/v1/ui/link/* endpoints answer 404 and no ViVeSecBox user gets local rooms). It also needs ADAPTER_LINK_KEY_FILE and ADAPTER_IDENTITY_APP. If the auth service cannot be reached, a link call answers 503 and the linked rooms are left out.",
+      "impact": "Paired box (P3): the auth service the adapter asks, for the ViVeSecBox user of the mTLS channel only, to preview and confirm a link code and for the local rooms of the linked account.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_LINK_KEY_FILE",
+      "component": "adapter",
+      "category": "security",
+      "type": "path",
+      "default": "empty (links off)",
+      "allowed": "the auth service's AUTH_LINK_KEY_FILE, mounted read-only",
+      "fail_safe": "Empty: links off. A missing or empty file: every link call answers 503 and no local rooms are added; the file is read on every call, so a rotated key needs no restart.",
+      "impact": "The key sent in X-Auth-Link-Key to the auth service's link calls. It opens nothing else there.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_IDENTITY_SCOPE",
       "component": "adapter",
       "category": "security",
@@ -2129,6 +2199,19 @@
       "internal": false
     },
     {
+      "name": "AUTH_APPS",
+      "component": "auth",
+      "category": "security",
+      "type": "list",
+      "default": "empty (main only)",
+      "allowed": "comma-separated app ids ([a-z][a-z0-9-]{0,31}); main is always present",
+      "fail_safe": "Invalid ids are ignored with a warning. An app not listed is unknown: its token, me and admin calls answer 400 unknown_app.",
+      "impact": "The apps of the box (P3): main is the Matrix AI, office the Office AI. An account's roles and rooms belong to each app separately; a token is issued for one app with the audience <AUTH_JWT_AUDIENCE>-<app>. The Spark installer sets main,office when the office instance exists.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "AUTH_URL",
       "component": "ui",
       "category": "network",
@@ -2137,6 +2220,36 @@
       "allowed": "http:// URL with a loopback host (127.x.x.x, localhost, [::1])",
       "fail_safe": "A non-loopback or malformed URL is refused with a warning and nobody can sign in, so the service key and passwords never leave the box.",
       "impact": "Standalone mode (E27 S4): where the login gate of the web UI server reaches the authentication service.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "AUTH_GATE",
+      "component": "ui",
+      "category": "security",
+      "type": "enum",
+      "default": "off",
+      "allowed": "on, off",
+      "fail_safe": "Only with ADAPTER_INTEGRATION=vivesecbox (a standalone UI always has the gate). Any value other than empty or off keeps the gate on, with a warning.",
+      "impact": "P3: on makes the web UI server of a paired box sign its local accounts in (login page, sign-in token towards the adapter) like a standalone one; off leaves the UI to the ViVeSecBox embedding. The Spark installer sets on for the paired instance.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "off",
+        "on"
+      ]
+    },
+    {
+      "name": "AUTH_APP",
+      "component": "ui",
+      "category": "security",
+      "type": "string",
+      "default": "main",
+      "allowed": "an app of AUTH_APPS: a-z, then a-z, 0-9 or -, up to 32 long",
+      "fail_safe": "Not an app name: nobody can sign in (logged). An app the authentication service does not serve refuses every sign-in.",
+      "impact": "P3: which app of the authentication service this UI signs users in to; members, roles and rooms are per app and the token is valid only at that app's adapter. The Spark installer sets the instance id for every further instance.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -4246,6 +4359,32 @@
       "internal": false
     },
     {
+      "name": "AUTH_PAIRED_APPS",
+      "component": "auth",
+      "category": "security",
+      "type": "list",
+      "default": "empty (no ViVeSecBox links)",
+      "allowed": "apps of AUTH_APPS other than main",
+      "fail_safe": "Unknown apps and main are ignored with a warning. Empty: the link calls answer 404 not_paired and tokens never carry vvs_user.",
+      "impact": "The apps paired with a ViVeSecBox (P3: office). There a local user can link its account to its ViVeSecBox user with a short code approved on the ViVeSecBox side; its tokens then carry vvs_user and the adapter gives it that user's drives.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "AUTH_LINK_KEY_FILE",
+      "component": "auth",
+      "category": "security",
+      "type": "path",
+      "default": "empty (ViVeSecBox links off)",
+      "allowed": "a file of at least 32 bytes",
+      "fail_safe": "Empty, no AUTH_PAIRED_APPS, or a missing or short file: /auth/link/preview, confirm and rooms do not exist (404) and the service logs why; the rest runs.",
+      "impact": "The key the paired adapter presents in X-Auth-Link-Key (instead of the service key) for the link preview, confirm and rooms calls. It opens no other call. `manage.py init` creates it when set; the Spark installer mounts it read-only into the paired adapter.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "AUTH_TUNNEL_KEY_FILE",
       "component": "auth",
       "category": "security",
@@ -4383,7 +4522,7 @@
       "type": "path",
       "default": "/data/files",
       "allowed": "directory path or empty",
-      "fail_safe": "Used only in standalone mode. Empty disables the file store (the store endpoints answer 503). A directory that cannot be created yet (locked volume) is retried on use; nothing is written outside it, symlinks inside it are never followed.",
+      "fail_safe": "Used in standalone mode, and on a paired box only for the local rooms under ADAPTER_LOCAL_PREFIX (without that prefix there is no store). Empty disables the file store (the store endpoints answer 503). A directory that cannot be created yet (locked volume) is retried on use; nothing is written outside it, symlinks inside it are never followed.",
       "impact": "Standalone file store (E27 S5): rooms/<room>/<path> holds the uploaded originals, quarantine/ the uploads waiting for the virus scan, uploads.json their state and events.jsonl the upload, scan, folder and delete events (no content). Belongs on the encrypted volume (E05).",
       "change": "restart",
       "secret": false,

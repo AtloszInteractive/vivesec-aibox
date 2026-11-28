@@ -29,6 +29,24 @@ lockout and the sessions, with the groups, roles and rooms the group map gives.
 A local user always wins: a directory account cannot take over a local name.
 The record is refreshed from the directory while sessions run; see
 `_directory_user`.
+
+Apps (P3): one account can belong to the Matrix AI (`main`) and to further apps
+(AUTH_APPS, e.g. the Office AI). Roles and rooms are per app (store.py); a
+token is minted for one app only (its own audience) and only for a member. An
+administrator of an app manages that app's members, roles and rooms; what
+belongs to the account itself -- password, 2FA, lock, status, deletion, name,
+groups -- needs the admin role in every app of the account (`account_level`).
+The directory and its group map belong to `main`.
+
+ViVeSecBox link (paired apps, AUTH_PAIRED_APPS): a local account reaches the
+drives of the ViVeSecBox user it is linked to. The local user asks for a short
+code (`link_start`); the ViVeSecBox user, signed in on the ViVeSecBox, types it
+into the AI opened from there, sees whose account it is (`link_preview`) and
+approves (`link_confirm`). Only the paired adapter (AUTH_LINK_KEY_FILE) makes
+those calls. An administrator may remove a link but never make one; resetting
+a user's password or 2FA removes it too, so a reset cannot hand someone else's
+drives to the administrator. The link is also the tunnel map entry of that
+ViVeSecBox user (tunnel.py): it signs in to the Matrix as the linked account.
 """
 import collections
 import json
@@ -40,12 +58,19 @@ import time
 import clock as clock_module
 import directory as directory_module
 import passwords
+import store as store_module
 import tokens
 import totp
 import tunnel
 
 ADMIN_ROLE = "admin"
+MAIN_APP = store_module.MAIN_APP
 STATUSES = ("active", "suspended")
+# Link codes: no 0/O, 1/I; 8 characters = 40 bits.
+LINK_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+LINK_CODE_LENGTH = 8
+# Wrong link codes: per ViVeSecBox user, and for the whole box.
+LINK_MAX_FAILURES, LINK_MAX_FAILURES_BOX, LINK_WINDOW_SECONDS = 5, 50, 900
 LOCAL, DIRECTORY = "local", "ldap"
 # A failed directory refresh is not retried for this long, so an outage does
 # not turn every request into a connection attempt.
@@ -137,6 +162,17 @@ def normalize_display_name(raw):
     return name
 
 
+def normalize_link_code(raw):
+    """A typed link code without spaces and dashes, upper case; None when it
+    cannot be one."""
+    if not isinstance(raw, str) or len(raw) > 32:
+        return None
+    code = "".join(char for char in raw.upper() if char not in " -")
+    if len(code) != LINK_CODE_LENGTH or any(char not in LINK_ALPHABET for char in code):
+        return None
+    return code
+
+
 class ClientThrottle:
     """Failed attempts per client address in a sliding window, in memory."""
 
@@ -180,19 +216,21 @@ class ClientThrottle:
 
 
 def session_user(user):
-    """What the web UI may know about the signed-in user."""
+    """What the web UI may know about the signed-in user (roles and rooms of
+    the app asked about)."""
     return {"username": user["username"], "display_name": user["display_name"],
             "source": user["source"],
             "roles": list(user["roles"]), "groups": list(user["groups"]),
-            "drives": list(user["drives"]),
+            "drives": list(user["drives"]), "apps": list(user.get("apps") or ()),
             "must_change_password": user["must_change_password"]}
 
 
-def admin_user(user, now):
+def admin_user(user, now, vvs_link=None):
     """What an administrator sees about a user: never a secret."""
     return {"username": user["username"], "display_name": user["display_name"],
             "source": user["source"], "roles": list(user["roles"]),
             "groups": list(user["groups"]), "drives": list(user["drives"]),
+            "apps": list(user.get("apps") or ()), "vvs_link": vvs_link,
             "status": user["status"], "totp_enrolled": bool(user["totp_secret"]),
             "must_change_password": user["must_change_password"],
             "locked": user["locked_until"] > now,
@@ -224,10 +262,63 @@ class Authenticator:
         self.kernel_clock = clock_module.kernel_sync
         self.tunnel_map = tunnel.TunnelMap(settings.tunnel_users_file, normalize_username)
         self._tunnel_lock = threading.Lock()
+        self.link_guesses = ClientThrottle(LINK_MAX_FAILURES, LINK_WINDOW_SECONDS, clock)
+        self.link_guesses_box = ClientThrottle(LINK_MAX_FAILURES_BOX, LINK_WINDOW_SECONDS, clock)
 
     # -- helpers ---------------------------------------------------------------
-    def _event(self, event, username="", actor="", client="", detail=""):
-        self.store.add_event(self.clock(), event, username, actor, client, detail)
+    def _event(self, event, username="", actor="", client="", detail="", app=""):
+        self.store.add_event(self.clock(), event, username, actor, client, detail, app)
+
+    def _app(self, app):
+        """A configured app; none named means main."""
+        if app is None or app == "":
+            return MAIN_APP
+        if not isinstance(app, str) or app not in self.settings.apps:
+            raise AuthError("unknown_app", 400)
+        return app
+
+    def _paired_app(self, app):
+        app = self._app(app)
+        if app not in self.settings.paired_apps:
+            raise AuthError("not_paired", 404)
+        return app
+
+    def _account_level(self, actor, user, root):
+        """A change of the account itself (password, 2FA, lock, status,
+        deletion, name, groups) reaches every app of it: only an administrator
+        of each may make it. `root`: the box's shell (manage.py)."""
+        if root:
+            return
+        grants = self.store.user_grants(actor)
+        missing = [app for app in user["apps"] if ADMIN_ROLE not in grants.get(app, ())]
+        if missing:
+            raise AuthError("account_level", 403,
+                            "this account also belongs to: %s" % ", ".join(sorted(missing)))
+
+    def _active_link(self, username):
+        """The ViVeSecBox user `username` is linked to, or None. The link holds
+        only while the tunnel map still maps that ViVeSecBox user to it: an
+        administrator changing the map ends it."""
+        row = self.store.link_of(username=username)
+        if row is None or self.tunnel_map.username_for(row["vvs_user"]) != username:
+            return None
+        return row["vvs_user"]
+
+    def _drop_link(self, username, actor, client, reason, row=None):
+        """Remove the link of `username` (and the map entry it wrote). `row`:
+        the link of a user deleted already (the store dropped the row with it)."""
+        with self._tunnel_lock:
+            if row is None:
+                row = self.store.delete_link(username=username)
+            if row is None:
+                return None
+            mapping = self.tunnel_map.mapping()
+            if row["own_map"] and not self.tunnel_map.problem and mapping.get(row["vvs_user"]) == username:
+                del mapping[row["vvs_user"]]
+                tunnel.write_map(self.settings.tunnel_users_file, mapping)
+        self._event("vvs_unlinked", username, actor=actor, client=client, app=row["app"],
+                    detail="VVS-User %s: %s" % (row["vvs_user"], reason))
+        return row["vvs_user"]
 
     def _user_failure(self, user, client, reason):
         """Count a failed factor against the account. True when it locked it."""
@@ -245,7 +336,7 @@ class Authenticator:
             self._event("client_throttled", client=client)
             raise AuthError("too_many_attempts", 429)
 
-    def _session(self, secret):
+    def _session(self, secret, app=MAIN_APP):
         if not isinstance(secret, str) or not secret:
             raise AuthError("session_invalid")
         now = self.clock()
@@ -255,15 +346,15 @@ class Authenticator:
         if session["expires_at"] <= now or session["last_seen"] <= now - self.settings.session_idle_seconds:
             self.store.delete_session(session["id"])
             raise AuthError("session_invalid")
-        user = self.store.get_user(session["username"])
+        user = self.store.get_user(session["username"], app)
         if user is None or user["status"] != "active" or not user["totp_secret"]:
             self.store.delete_session(session["id"])
             raise AuthError("session_invalid")
         if user["source"] == DIRECTORY:
-            user = self._directory_user(user)
+            user = self._directory_user(user, app)
         return session, user
 
-    def _directory_user(self, user):
+    def _directory_user(self, user, app=MAIN_APP):
         """The directory user's record, refreshed from the directory every
         AUTH_LDAP_REFRESH_SECONDS. A user the directory no longer lets in
         loses every session at once. While the directory cannot be reached the
@@ -304,15 +395,23 @@ class Authenticator:
                 self._refreshing.discard(name)
         with self._refresh_lock:
             self._retry_at.pop(name, None)
+        before = self.store.get_user(name)
         self.store.update_user(name, now, directory_synced_at=now, **found.fields())
-        if (found.roles, found.drives) != (user["roles"], user["drives"]):
+        if before is not None and (found.roles, found.drives) != (before["roles"], before["drives"]):
             self._event("directory_user_updated", name, detail="roles=%s" % ",".join(found.roles))
-        return self.store.get_user(name)
+        return self.store.get_user(name, app)
 
-    def _require_user(self, username):
+    def _require_user(self, username, app=MAIN_APP):
         name = normalize_username(username)
-        user = self.store.get_user(name) if name else None
+        user = self.store.get_user(name, app) if name else None
         if user is None:
+            raise AuthError("user_not_found", 404)
+        return user
+
+    def _require_member(self, username, app):
+        """A member of `app`; anyone else is unknown to that app's administrator."""
+        user = self._require_user(username, app)
+        if not user["member"]:
             raise AuthError("user_not_found", 404)
         return user
 
@@ -469,30 +568,43 @@ class Authenticator:
                 "password_change_required": user["must_change_password"]}
 
     # -- sessions --------------------------------------------------------------
-    def me(self, session_secret):
-        session, user = self._session(session_secret)
+    def me(self, session_secret, app=None):
+        """The signed-in user as `app` sees it; `member` false: the account
+        has no access to that app (the UI shows so instead of the app)."""
+        app = self._app(app)
+        session, user = self._session(session_secret, app)
         self.store.touch_session(session["id"], self.clock())
-        return {"user": session_user(user), "session_id": session["id"],
-                "expires_at": session["expires_at"],
-                "password_change_required": user["must_change_password"],
-                "password_min_length": self.settings.password_min_length}
+        result = {"user": session_user(user), "session_id": session["id"], "app": app,
+                  "member": user["member"], "expires_at": session["expires_at"],
+                  "password_change_required": user["must_change_password"],
+                  "password_min_length": self.settings.password_min_length}
+        if app in self.settings.paired_apps:
+            result["vvs_link"] = self._active_link(user["username"])
+        return result
 
-    def issue_token(self, session_secret):
-        session, user = self._session(session_secret)
+    def issue_token(self, session_secret, app=None):
+        app = self._app(app)
+        session, user = self._session(session_secret, app)
         if user["must_change_password"]:
             raise AuthError("password_change_required", 403)
+        if not user["member"]:
+            raise AuthError("app_forbidden", 403)
         now = self.clock()
         self.store.touch_session(session["id"], now)
         issued = int(now)
         expires = int(min(now + self.settings.token_ttl_seconds, session["expires_at"]))
         if expires <= issued:
             raise AuthError("session_invalid")
-        claims = {"iss": self.settings.jwt_issuer, "aud": self.settings.jwt_audience,
-                  "sub": user["username"], "upn": user["username"],
+        claims = {"iss": self.settings.jwt_issuer, "aud": self.settings.app_audience(app),
+                  "app": app, "sub": user["username"], "upn": user["username"],
                   "name": user["display_name"], "groups": list(user["groups"]),
                   "roles": list(user["roles"]), "drives": list(user["drives"]),
                   "sid": session["id"], "iat": issued, "nbf": issued, "exp": expires,
                   "jti": secrets.token_hex(8)}
+        if app in self.settings.paired_apps:
+            linked = self._active_link(user["username"])
+            if linked:
+                claims["vvs_user"] = linked
         return {"token": tokens.sign_hs256(claims, self.jwt_secret), "expires_at": expires,
                 "user": session_user(user)}
 
@@ -527,8 +639,10 @@ class Authenticator:
         elif name is None and create and self.settings.tunnel_autocreate_roles is not None:
             name = self.tunnel_user_for(identity, self.settings.tunnel_autocreate_roles, client=client)
         user = self.store.get_user(name) if name else None
-        if user is None or user["status"] != "active":
-            reason = "not mapped" if name is None else ("no such user" if user is None else "suspended")
+        if user is None or user["status"] != "active" or not (user["member"] or owner):
+            reason = "not mapped" if name is None else ("no such user" if user is None else
+                                                        "suspended" if user["status"] != "active"
+                                                        else "no access to the Matrix")
             self._event("tunnel_refused", name or "", client=client,
                         detail="VVS-User %s: %s" % (identity, reason))
             raise AuthError("tunnel_user_unknown", 403)
@@ -611,9 +725,10 @@ class Authenticator:
         return {}
 
     # -- administration --------------------------------------------------------
-    def admin_actor(self, session_secret):
-        """The administrator behind a session, or AuthError."""
-        session, user = self._session(session_secret)
+    def admin_actor(self, session_secret, app=None):
+        """The administrator of `app` behind a session, or AuthError."""
+        app = self._app(app)
+        session, user = self._session(session_secret, app)
         if user["must_change_password"]:
             raise AuthError("password_change_required", 403)
         if ADMIN_ROLE not in user["roles"]:
@@ -622,9 +737,9 @@ class Authenticator:
         return user["username"]
 
     def tunnel_admin_actor(self, vvs_user, client=""):
-        """The administrator a ViVeSecBox identity is mapped to (the tunnel
-        gateway's admin calls), or AuthError. The map and the user record are
-        read on every call, so a removed mapping or role takes effect at once."""
+        """The Matrix administrator a ViVeSecBox identity is mapped to (the
+        tunnel gateway's admin calls), or AuthError. The map and the user record
+        are read on every call, so a removed mapping or role takes effect at once."""
         identity = tunnel.normalize_vvs_user(vvs_user)
         if identity is None:
             raise AuthError("invalid_vvs_user", 400)
@@ -633,14 +748,20 @@ class Authenticator:
             raise AuthError("forbidden", 403)
         return user["username"]
 
-    def list_users(self):
+    def _admin_view(self, user, now):
+        return admin_user(user, now, self._active_link(user["username"]))
+
+    def list_users(self, app=None):
+        """The members of `app`, with their roles and rooms there."""
+        app = self._app(app)
         now = self.clock()
         sessions = self.store.active_sessions(now, self.settings.session_idle_seconds)
-        return [dict(admin_user(user, now), sessions=sessions.get(user["username"], 0))
-                for user in self.store.list_users()]
+        return [dict(self._admin_view(user, now), sessions=sessions.get(user["username"], 0))
+                for user in self.store.list_users(app)]
 
     def create_user(self, actor, username, password, display_name="", roles=(), groups=(),
-                    drives=(), temporary=True, client=""):
+                    drives=(), temporary=True, client="", app=None):
+        app = self._app(app)
         name = normalize_username(username)
         if name is None:
             raise AuthError("invalid_username", 400)
@@ -652,22 +773,28 @@ class Authenticator:
                   "groups": _items(groups, GROUP_RE, "groups", False),
                   "drives": normalize_drives(drives)}
         now = self.clock()
-        if not self.store.insert_user(name, now, source="local",
+        if not self.store.insert_user(name, now, app=app, source="local",
                                       password_hash=passwords.hash_password(password),
                                       must_change_password=bool(temporary),
                                       password_changed_at=now, **fields):
             raise AuthError("user_exists", 409)
-        self._event("user_created", name, actor=actor, client=client,
+        self._event("user_created", name, actor=actor, client=client, app=app,
                     detail="roles=%s" % ",".join(fields["roles"]))
-        return admin_user(self.store.get_user(name), now)
+        return self._admin_view(self.store.get_user(name, app), now)
 
     def update_user(self, actor, username, display_name=None, roles=None, groups=None,
-                    drives=None, status=None, client=""):
-        user = self._require_user(username)
-        if user["source"] != LOCAL and any(value is not None for value in (display_name, roles, groups, drives)):
-            # The directory and the group map own these; a local edit would be
-            # overwritten at the next refresh anyway.
+                    drives=None, status=None, client="", app=None, root=False):
+        """Roles and rooms change in `app`; the name, the groups and the status
+        belong to the account (`account_level`)."""
+        app = self._app(app)
+        user = self._require_member(username, app)
+        if user["source"] != LOCAL and (display_name is not None or groups is not None or (
+                app == MAIN_APP and (roles is not None or drives is not None))):
+            # The directory and the group map own these (in the main app); a
+            # local edit would be overwritten at the next refresh anyway.
             raise AuthError("managed_by_directory", 409)
+        if display_name is not None or groups is not None or status is not None:
+            self._account_level(actor, user, root)
         fields = {}
         if display_name is not None:
             fields["display_name"] = normalize_display_name(display_name)
@@ -682,43 +809,86 @@ class Authenticator:
                 raise AuthError("invalid_status", 400)
             fields["status"] = status
         now = self.clock()
-        if self.store.update_user(user["username"], now, keep_admin=True, **fields) is None:
+        if self.store.update_user(user["username"], now, keep_admin=True, app=app, **fields) is None:
             raise AuthError("last_admin", 409)
         if fields.get("status") == "suspended":
             self.store.delete_user_sessions(user["username"])
         self._event("user_updated", user["username"], actor=actor, client=client,
+                    app=app if ("roles" in fields or "drives" in fields) else "",
                     detail="fields=%s" % ",".join(sorted(fields)))
-        return admin_user(self.store.get_user(user["username"]), now)
+        return self._admin_view(self.store.get_user(user["username"], app), now)
 
-    def delete_user(self, actor, username, client=""):
-        user = self._require_user(username)
+    def grant_user(self, actor, username, roles=(), drives=(), client="", app=None):
+        """Let an existing account into `app` (P3: a Matrix user into the
+        Office AI). Its password, 2FA and other apps stay as they are."""
+        app = self._app(app)
+        user = self._require_user(username, app)
+        if user["member"]:
+            raise AuthError("already_member", 409)
+        fields = {"roles": _items(roles, ROLE_RE, "roles", True), "drives": normalize_drives(drives)}
+        now = self.clock()
+        self.store.update_user(user["username"], now, app=app, **fields)
+        self._event("user_granted", user["username"], actor=actor, client=client, app=app,
+                    detail="roles=%s" % ",".join(fields["roles"]))
+        return self._admin_view(self.store.get_user(user["username"], app), now)
+
+    def revoke_user(self, actor, username, client="", app=None):
+        """Take `app` away from an account; the account and its other apps stay."""
+        app = self._app(app)
+        user = self._require_member(username, app)
+        if self.store.revoke_grant(user["username"], app, keep_admin=True) is None:
+            raise AuthError("last_admin", 409)
+        if not self.store.user_grants(user["username"]):
+            self.store.delete_user_sessions(user["username"])
+        if app in self.settings.paired_apps:
+            self._drop_link(user["username"], actor, client, "access to %s revoked" % app)
+        self._event("user_revoked", user["username"], actor=actor, client=client, app=app)
+        return {}
+
+    def delete_user(self, actor, username, client="", app=None, root=False):
+        app = self._app(app)
+        user = self._require_member(username, app)
+        self._account_level(actor, user, root)
+        link = self.store.link_of(username=user["username"])
         if self.store.delete_user(user["username"], keep_admin=True) is None:
             raise AuthError("last_admin", 409)
+        if link is not None:
+            self._drop_link(user["username"], actor, client, "user deleted", row=link)
         self._event("user_deleted", user["username"], actor=actor, client=client)
         return {}
 
-    def reset_totp(self, actor, username, client=""):
+    def reset_totp(self, actor, username, client="", app=None, root=False):
         """Drop the user's authenticator: the next login enrols a new one.
-        Every session of the user ends."""
-        user = self._require_user(username)
+        Every session of the user ends, and so does the ViVeSecBox link: whoever
+        holds the new authenticator has to be linked by the ViVeSecBox user again."""
+        app = self._app(app)
+        user = self._require_member(username, app)
+        self._account_level(actor, user, root)
         now = self.clock()
         self.store.update_user(user["username"], now, totp_secret=None, totp_last_step=None)
         ended = self.store.delete_user_sessions(user["username"])
+        self._drop_link(user["username"], actor, client, "2FA reset")
         self._event("totp_reset", user["username"], actor=actor, client=client,
                     detail="sessions ended: %d" % ended)
-        return admin_user(self.store.get_user(user["username"]), now)
+        return self._admin_view(self.store.get_user(user["username"], app), now)
 
-    def unlock(self, actor, username, client=""):
-        user = self._require_user(username)
+    def unlock(self, actor, username, client="", app=None, root=False):
+        app = self._app(app)
+        user = self._require_member(username, app)
+        self._account_level(actor, user, root)
         now = self.clock()
         self.store.update_user(user["username"], now, failed_count=0, locked_until=0)
         self._event("account_unlocked", user["username"], actor=actor, client=client)
-        return admin_user(self.store.get_user(user["username"]), now)
+        return self._admin_view(self.store.get_user(user["username"], app), now)
 
-    def reset_password(self, actor, username, password, temporary=True, client=""):
-        user = self._require_user(username)
+    def reset_password(self, actor, username, password, temporary=True, client="", app=None, root=False):
+        """A new password set by an administrator; like the 2FA reset it ends
+        the sessions and the ViVeSecBox link."""
+        app = self._app(app)
+        user = self._require_member(username, app)
         if user["source"] != LOCAL:
             raise AuthError("managed_by_directory", 409)
+        self._account_level(actor, user, root)
         problem = passwords.policy_problem(password, user["username"], self.settings.password_min_length)
         if problem:
             raise AuthError(problem, 400)
@@ -727,13 +897,114 @@ class Authenticator:
                                must_change_password=bool(temporary), password_changed_at=now,
                                failed_count=0, locked_until=0)
         ended = self.store.delete_user_sessions(user["username"])
+        self._drop_link(user["username"], actor, client, "password reset")
         self._event("password_reset", user["username"], actor=actor, client=client,
                     detail="sessions ended: %d" % ended)
-        return admin_user(self.store.get_user(user["username"]), now)
+        return self._admin_view(self.store.get_user(user["username"], app), now)
 
-    def list_events(self, limit=200, username=None, before=None):
+    def unlink_user(self, actor, username, client="", app=None):
+        """An administrator removes a user's ViVeSecBox link (never makes one)."""
+        app = self._paired_app(app)
+        user = self._require_member(username, app)
+        if self._drop_link(user["username"], actor, client, "removed by an administrator") is None:
+            raise AuthError("not_linked", 404)
+        return self._admin_view(self.store.get_user(user["username"], app), self.clock())
+
+    def list_events(self, limit=200, username=None, before=None, app=None):
         return self.store.list_events(limit, normalize_username(username) if username else None,
-                                      before)
+                                      before, self._app(app))
+
+    # -- ViVeSecBox link (paired apps) -------------------------------------------
+    def link_start(self, session_secret, app, client=""):
+        """A short code the signed-in user gives to their own ViVeSecBox user."""
+        app = self._paired_app(app)
+        session, user = self._session(session_secret, app)
+        if user["must_change_password"]:
+            raise AuthError("password_change_required", 403)
+        if not user["member"]:
+            raise AuthError("app_forbidden", 403)
+        if self._active_link(user["username"]):
+            raise AuthError("already_linked", 409)
+        now = self.clock()
+        self.store.touch_session(session["id"], now)
+        code = "".join(secrets.choice(LINK_ALPHABET) for _ in range(LINK_CODE_LENGTH))
+        expires = now + self.settings.link_code_seconds
+        self.store.create_link_code(user["username"], app, code, expires)
+        self._event("link_code_created", user["username"], actor=user["username"], client=client, app=app)
+        return {"code": code[:4] + "-" + code[4:], "expires_at": expires}
+
+    def link_remove(self, session_secret, app, client=""):
+        """The signed-in user removes their own link."""
+        app = self._paired_app(app)
+        _session, user = self._session(session_secret, app)
+        self._drop_link(user["username"], user["username"], client, "removed by the user")
+        return {}
+
+    def _link_target(self, vvs_user, code, app, take=False):
+        """(ViVeSecBox identity, local user) a code links, or AuthError."""
+        identity = tunnel.normalize_vvs_user(vvs_user)
+        if identity is None:
+            raise AuthError("invalid_vvs_user", 400)
+        if self.link_guesses.blocked(identity) or self.link_guesses_box.blocked("box"):
+            self._event("link_throttled", app=app, detail="VVS-User %s" % identity)
+            raise AuthError("too_many_attempts", 429)
+        normalized = normalize_link_code(code)
+        name = self.store.link_code_user(normalized, app, self.clock(), take) if normalized else None
+        user = self.store.get_user(name, app) if name else None
+        if user is None or not user["member"] or user["status"] != "active":
+            self.link_guesses.failure(identity)
+            self.link_guesses_box.failure("box")
+            self._event("link_failed", app=app, detail="VVS-User %s: wrong or expired code" % identity)
+            raise AuthError("invalid_code", 403)
+        mapped = self.tunnel_map.username_for(identity)
+        if (mapped is not None and mapped != name) or self._active_link(name):
+            raise AuthError("already_linked", 409)
+        if self.tunnel_map.problem:
+            raise AuthError("tunnel_map_unusable", 503)
+        return identity, user
+
+    def link_preview(self, vvs_user, code, app):
+        """Whose account a code belongs to, for the ViVeSecBox user to check
+        before approving. The code stays valid."""
+        app = self._paired_app(app)
+        _identity, user = self._link_target(vvs_user, code, app)
+        return {"username": user["username"], "display_name": user["display_name"]}
+
+    def link_confirm(self, vvs_user, code, app, client=""):
+        """The ViVeSecBox user approved: link it to the code's local user."""
+        app = self._paired_app(app)
+        with self._tunnel_lock:
+            identity, user = self._link_target(vvs_user, code, app)
+            name = user["username"]
+            if self.store.link_code_user(normalize_link_code(code), app, self.clock(), take=True) != name:
+                raise AuthError("invalid_code", 403)
+            # Links the map no longer agrees with are dead; they must not block.
+            self.store.delete_link(username=name)
+            self.store.delete_link(vvs_user=identity)
+            mapping = self.tunnel_map.mapping()
+            own_map = identity not in mapping
+            if not self.store.add_link(identity, name, app, self.clock(), own_map):
+                raise AuthError("already_linked", 409)
+            if own_map:
+                mapping[identity] = name
+                tunnel.write_map(self.settings.tunnel_users_file, mapping)
+        self._event("vvs_linked", name, actor="vvs:" + identity, client=client, app=app,
+                    detail="VVS-User %s" % identity)
+        return {"username": name, "display_name": user["display_name"]}
+
+    def link_rooms(self, vvs_user, app):
+        """The local user a ViVeSecBox user is linked to in `app`, with its rooms
+        there (the paired adapter adds them to that user's scope)."""
+        app = self._paired_app(app)
+        identity = tunnel.normalize_vvs_user(vvs_user)
+        if identity is None:
+            raise AuthError("invalid_vvs_user", 400)
+        row = self.store.link_of(vvs_user=identity)
+        name = row["username"] if row and self._active_link(row["username"]) == identity else None
+        user = self.store.get_user(name, app) if name else None
+        if user is None or not user["member"] or user["status"] != "active":
+            return {"username": None, "drives": []}
+        return {"username": name, "display_name": user["display_name"], "drives": list(user["drives"])}
 
     # -- administration: the box and the directory (S7) -------------------------
     def system(self):

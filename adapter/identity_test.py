@@ -6,7 +6,9 @@ import os
 import random
 import tempfile
 import unittest
+from unittest.mock import patch
 
+import corpus
 import identity
 
 NOW = 1_800_000_000
@@ -342,6 +344,52 @@ class Rs256Test(VerifierTestBase):
         stamp = os.path.getmtime(self.jwks_file) + 5
         os.utime(self.jwks_file, (stamp, stamp))
         self.assertRejected(self.verifier(), {"VVS-Identity": sign_rs256(claims(), RSA_KEY)})
+
+
+class TwoChannelTest(VerifierTestBase):
+    def resolve(self, verifier, **overrides):
+        token = identity.sign_hs256(claims(**overrides), SECRET)
+        return verifier.resolve(Headers({"VVS-Identity": token}))
+
+    def test_a_token_of_another_app_is_refused(self):
+        verifier = self.verifier(app="office")
+        self.assertEqual(self.resolve(verifier, app="office").user, "lars.nygaard")
+        for app in ("main", None, ["office"]):
+            with self.assertRaises(identity.IdentityError):
+                self.resolve(verifier, app=app)
+
+    def test_the_linked_vivesecbox_user_is_validated(self):
+        verifier = self.verifier()
+        caller = self.resolve(verifier, vvs_user=" vvs-17 ")
+        self.assertEqual(caller.vvs_user, "vvs-17")
+        self.assertIn("vvs-17", caller.keys())
+        self.assertIsNone(self.resolve(verifier).vvs_user)
+        for bad in ("", "  ", 7, "a\nb", "x" * 257):
+            with self.assertRaises(identity.IdentityError):
+                self.resolve(verifier, vvs_user=bad)
+
+    def test_a_web_caller_is_a_local_user_with_local_rooms_only(self):
+        with patch.object(corpus, "LOCAL_PREFIX", "/storage/local"):
+            caller = self.resolve(self.verifier(), vvs_user="vvs-17", drives=[
+                "/storage/local/team/", "/storage/drives/hr/"]).as_local()
+        self.assertEqual((caller.user, caller.upn, caller.local), ("local:lars.nygaard", None, True))
+        self.assertEqual(caller.drives, ("/storage/local/team/",))
+        self.assertEqual(caller.keys(), ("local:lars.nygaard", "vvs-17"))
+
+    def test_the_web_channel_requires_a_token_on_a_paired_box(self):
+        base = self.verifier(mode=identity.MODE_OFF)
+        warnings = []
+        self.assertIsNone(identity.web_verifier(base, env={}))
+        self.assertEqual(identity.web_verifier(base, env={}, two_channel=True).mode,
+                         identity.MODE_REQUIRE)
+        for raw in ("off", "verify", "bogus"):
+            web = identity.web_verifier(base, env={"ADAPTER_WEB_IDENTITY_MODE": raw},
+                                        two_channel=True, warn=warnings.append)
+            self.assertEqual(web.mode, identity.MODE_REQUIRE, raw)
+        self.assertEqual(identity.web_verifier(base, env={"ADAPTER_WEB_IDENTITY_MODE": "verify"},
+                                               warn=warnings.append).mode, identity.MODE_VERIFY)
+        self.assertEqual(base.mode, identity.MODE_OFF)
+        self.assertTrue(warnings)
 
 
 if __name__ == "__main__":

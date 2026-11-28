@@ -617,6 +617,45 @@ export function adapterSession(): Promise<SessionInfo> {
   return sessionRequest;
 }
 
+/** The box's local account a ViVeSecBox user is (or would be) linked to (P3). */
+export type LinkedAccount = { username: string | null; displayName: string };
+
+/** Thrown by the link calls; `code` is the adapter's error code. */
+export class LinkCallError extends Error {
+  constructor(
+    readonly code: string,
+    readonly status: number,
+  ) {
+    super(code);
+  }
+}
+
+async function linkRequest(action: string, body: Record<string, unknown>): Promise<LinkedAccount> {
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/link/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(FILES_TIMEOUT_MS),
+  });
+  const j = await safeJson(res);
+  if (!res.ok) {
+    throw new LinkCallError(typeof j.error === "string" ? j.error : "unavailable", res.status);
+  }
+  return {
+    username: typeof j.username === "string" && j.username ? j.username : null,
+    displayName: typeof j.display_name === "string" ? j.display_name : "",
+  };
+}
+
+/**
+ * Linking from the ViVeSecBox side (paired box): the signed-in ViVeSecBox user
+ * types the code its local account made, checks whose account it is, then
+ * approves. Only over the ViVeSecBox's channel; elsewhere the calls are 404.
+ */
+export const linkStatus = () => linkRequest("status", {});
+export const linkPreview = (code: string) => linkRequest("preview", { code });
+export const linkConfirm = (code: string) => linkRequest("confirm", { code });
+
 export type AdapterScopeDrive = { path: string; name: string; active: boolean };
 export type AdapterScope = {
   ok: boolean;

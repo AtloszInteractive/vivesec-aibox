@@ -84,9 +84,9 @@ class TunnelTokenTest(unittest.TestCase):
         with self.assertRaises(auth.AuthError) as refused:
             self.auth.issue_tunnel_token("other")
         self.assertEqual((refused.exception.code, refused.exception.status), ("tunnel_user_unknown", 403))
-        self.auth.update_user("cli", "anna", status="suspended")
+        self.auth.update_user("cli", "anna", status="suspended", root=True)
         self.assertRaises(auth.AuthError, self.auth.issue_tunnel_token, VVS_USER)
-        self.auth.update_user("cli", "anna", status="active")
+        self.auth.update_user("cli", "anna", status="active", root=True)
         self.assertTrue(self.auth.issue_tunnel_token(VVS_USER)["token"])
         with open(self.settings.tunnel_users_file, "w", encoding="utf-8") as handle:
             handle.write('{"%s": "anna", "bad user": "bela"}' % VVS_USER)
@@ -110,7 +110,7 @@ class TunnelTokenTest(unittest.TestCase):
         self.assertRaises(auth.AuthError, self.auth.login, name, "")
         # The limit, and an administrator's decision, hold.
         self.assertRaises(auth.AuthError, self.auth.issue_tunnel_token, "another-user")
-        self.auth.delete_user("cli", name)
+        self.auth.delete_user("cli", name, root=True)
         self.assertRaises(auth.AuthError, self.auth.issue_tunnel_token, VVS_USER)
         events = [event["event"] for event in self.auth.list_events(20)]
         self.assertIn("tunnel_user_created", events)
@@ -149,8 +149,8 @@ class TunnelTokenTest(unittest.TestCase):
         self.assertEqual(self.verifier().verify_token(issued["token"])["roles"], ["admin", "analyst"])
         self.assertEqual(self.auth.tunnel_admin_actor(VVS_USER), name)
         # Taken away by another administrator: back on the owner's next visit.
-        self.auth.update_user("cli", "bela", roles=["admin"])
-        self.auth.update_user("cli", name, roles=["analyst"])
+        self.auth.update_user("cli", "bela", roles=["admin"], root=True)
+        self.auth.update_user("cli", name, roles=["analyst"], root=True)
         self.assertEqual(self.auth.issue_tunnel_token(VVS_USER, owner=True)["user"]["roles"], ["admin", "analyst"])
         events = [e for e in self.auth.list_events(50) if e["event"] == "tunnel_owner_admin"]
         self.assertEqual(len(events), 2)
@@ -160,7 +160,7 @@ class TunnelTokenTest(unittest.TestCase):
         self.map({VVS_USER: name, "other": "anna"})
         self.assertEqual(self.auth.issue_tunnel_token("other")["user"]["roles"], ["analyst"])
         # A suspended owner stays out; only a real boolean counts.
-        self.auth.update_user("cli", name, status="suspended")
+        self.auth.update_user("cli", name, status="suspended", root=True)
         self.assertRaises(auth.AuthError, self.auth.issue_tunnel_token, VVS_USER, owner=True)
         with self.assertRaises(auth.AuthError) as refused:
             self.auth.issue_tunnel_token("other", owner="true")
@@ -229,7 +229,7 @@ class TunnelEndpointTest(unittest.TestCase):
         users = "/auth/admin/users"
         self.assertEqual(self.call(base, both, {"vvs_user": VVS_USER}, users),
                          (403, {"ok": False, "error": "forbidden"}))  # anna is no admin
-        self.auth.update_user("cli", "anna", roles=["admin"])
+        self.auth.update_user("cli", "anna", roles=["admin"], root=True)
         status, body = self.call(base, both, {"vvs_user": VVS_USER}, users)
         self.assertEqual((status, [u["username"] for u in body["users"]]), (200, ["anna"]))
         # The web server's key alone never reads vvs_user, and a wrong tunnel key is refused.
