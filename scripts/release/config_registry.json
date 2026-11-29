@@ -4696,7 +4696,7 @@
       "type": "enum",
       "default": "off",
       "allowed": "on | off",
-      "fail_safe": "Unset is off; any value but on/true/1/yes is off (an unknown one with a warning). Off, or outside workspace mode (ADAPTER_APP_MODE), every task call is refused with 403 office_agent_off.",
+      "fail_safe": "Unset is off; any value but on/true/1/yes is off (an unknown one with a warning). Off, or outside workspace mode (ADAPTER_APP_MODE), every task call is refused with 403 office_agent_off. On the Spark the installer sets it on for a further instance in workspace mode (the Office AI) unless its instance file says off; never for the first instance (the Matrix).",
       "impact": "The office agent (E30 A8): /api/v1/ui/ask with a `task` (named folders and files) runs office_agent on a work pack as a background job of its own queue; /api/v1/ui/task/get, /answer, /approve and /save follow it, continue it after its questions, approve its draft and save it as DOCX or XLSX. A8b: a chat message recognised as a task gets a proposal of files instead of an answer (/api/v1/ui/task/suggest, /proposal, /dismiss, /start); off, the chat is unchanged.",
       "change": "restart",
       "secret": false,

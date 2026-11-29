@@ -1376,6 +1376,11 @@ def forget_old_probe():
     log("removed the user %s of the old install probe" % name)
 
 
+def is_workspace(instance):
+    """As the adapter reads ADAPTER_APP_MODE: unset or empty is workspace."""
+    return (instance["adapter_extra"].get("ADAPTER_APP_MODE") or "").strip().lower() in ("", "workspace")
+
+
 def adapter_args(conf, rag_key, instance=None):
     instance = instance or main_instance(conf)
     data = instance_root(instance) / "adapter"
@@ -1436,6 +1441,10 @@ def adapter_args(conf, rag_key, instance=None):
         if (OPT / OFFICE_APP / "manifest.json").is_file():
             env["ADAPTER_UI_APP_DIR"] = UI_APP_MOUNT
             mounts += ["-v", "%s:%s:ro" % (OPT / OFFICE_APP, UI_APP_MOUNT)]
+    if instance["id"] != MAIN and is_workspace(instance):
+        # The Office AI (a further instance in workspace mode) runs its office agent (E30); an explicit
+        # ADAPTER_OFFICE_AGENT=off in its configuration still turns it off. The Matrix is never touched.
+        env["ADAPTER_OFFICE_AGENT"] = "on"
     env.update(instance["adapter_extra"])
     if instance["graph"] == "on":
         if not (GRAPH_SECRETS / "graph_api_key").is_file():

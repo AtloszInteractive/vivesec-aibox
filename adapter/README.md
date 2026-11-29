@@ -1686,7 +1686,7 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `ADAPTER_OFFICE_AGENT` | `off` | `on`/`true`/`1`/`yes` turns the office agent on (workspace mode only); anything else is off. |
+| `ADAPTER_OFFICE_AGENT` | `off` | `on`/`true`/`1`/`yes` turns the office agent on (workspace mode only); anything else is off. On the Spark the installer sets it on for the Office AI (a further instance in workspace mode) unless its instance file says `off`. |
 | `ADAPTER_TASK_RESULT_FOLDER` | `agent_outputs` | The folder at a room's root approved results are saved into; one plain folder name. |
 | `ADAPTER_TASK_MAX_FILES` | `100` | Files of one work pack (1..1000). |
 | `ADAPTER_TASK_MAX_BYTES` | `104857600` | Total bytes of one work pack (up to 1 GiB). |

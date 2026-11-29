@@ -318,6 +318,9 @@ another app next to it (e.g. the Office AI), configured in
   machine, see *The paired instance* below), `MATRIX_GRAPH=off`
   (the relationship analysis is the first instance's), and its own `ADAPTER_*`
   behaviour lines: the ones in `matrix.conf` are the Matrix's and are not inherited;
+- in workspace mode (the Office AI) the office agent is on (`ADAPTER_OFFICE_AGENT=on`,
+  E30) without a line for it; `ADAPTER_OFFICE_AGENT=off` in the instance's file turns it
+  off. The first instance (the Matrix) never gets it from the installer;
 - shared with the Matrix: the Ollama and its models (same model, same context size),
   the sign-in service and its accounts, ClamAV, the tunnel and the updater.
 - its own app at the sign-in service (`AUTH_APPS`, the instance name): members, roles

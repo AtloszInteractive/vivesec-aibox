@@ -37,6 +37,8 @@ MATRIX_UI_PORT=8180
 MATRIX_GRAPH=off
 
 # The adapter's behaviour, as in matrix.conf; what the installer wires is refused.
+# In workspace mode the office agent is on (E30); ADAPTER_OFFICE_AGENT=off turns it off.
 ADAPTER_APP_MODE=workspace
+#ADAPTER_OFFICE_AGENT=on
 #ADAPTER_UI_LANGUAGE=hu
 #ADAPTER_CHAT_POLICY=locked_hybrid

@@ -297,6 +297,19 @@ class InstancesTest(unittest.TestCase):
         self.assertEqual((env["PORT"], env["HOST"], env["ADAPTER_URL"], env["AUTH_URL"]),
                          ("8180", "127.0.0.1", "http://127.0.0.1:8188", "http://127.0.0.1:8097"))
 
+    def test_the_office_ai_runs_its_agent_and_the_matrix_does_not(self):
+        conf = self.settings("MATRIX_INSTANCES=office,docs\n", office=OFFICE,
+                             docs="MATRIX_RAG_PORT=8290\nMATRIX_ADAPTER_PORT=8288\nMATRIX_UI_PORT=8280\n"
+                                  "ADAPTER_APP_MODE=analyst\n")
+        office, docs = conf["INSTANCES"]
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k", office))["ADAPTER_OFFICE_AGENT"], "on")
+        # The Matrix (first instance) stays off even in workspace mode; an analyst instance too.
+        self.assertNotIn("ADAPTER_OFFICE_AGENT", self.env_of(si.adapter_args(conf, "k")))
+        self.assertNotIn("ADAPTER_OFFICE_AGENT", self.env_of(si.adapter_args(conf, "k", docs)))
+        # An explicit off in the instance's configuration still turns it off.
+        conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + "ADAPTER_OFFICE_AGENT=off\n")
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k", conf["INSTANCES"][0]))["ADAPTER_OFFICE_AGENT"], "off")
+
     def test_ports_collide_with_nothing(self):
         own = "MATRIX_OLLAMA=own\nMATRIX_OLLAMA_URL=http://127.0.0.1:11435\n"
         for conf, port_line in (("", "MATRIX_UI_PORT=8088"), ("", "MATRIX_UI_PORT=7476"),
