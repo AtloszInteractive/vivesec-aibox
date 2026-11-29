@@ -19,6 +19,13 @@ every phase from the prebuilt images. When that fails, the previous kit and
 images come back and the previous installer runs; the data copy is put back
 only when the administrator asks for it (what was written since is lost).
 
+One release updates the whole machine: the installer recreates every instance
+(MATRIX_INSTANCES: the Matrix and e.g. the Office AI) and the shared services,
+and when any of them fails, all go back together. The data copy holds the
+shared services' folders and each instance's adapter and rag folders
+(instances/<id>/{adapter,rag}); an instance's secrets and entitlements stay as
+they are.
+
 The state goes to STATE_DIR/state.json and, without local paths, to the
 adapter's data directory (`/data/updates/state.json` inside the container) for
 the administration page.
@@ -27,6 +34,8 @@ Settings come from /etc/vivesec-matrix/matrix.conf:
     MATRIX_UPDATE           on | off (default off; anything else -> off)
     MATRIX_UPDATE_URL       https:// base of the repository (metadata/ and targets/ under it)
     MATRIX_UPDATE_CHANNEL   stable | pilot | labor (default stable; anything else -> off)
+    MATRIX_INSTANCES        the further instances, as the installer reads them (a bad
+                            name stops an installation before anything is changed)
 """
 import argparse
 import datetime as dt
@@ -37,6 +46,7 @@ import re
 import secrets
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -54,7 +64,12 @@ VERSION = re.compile(r"^(\d{2})\.(\d{2})\.(\d{1,3})(?:\.(\d{1,4}))?(-dev\b.*)?$"
 AGENT_VERSION = "1"
 # What a data copy holds (below ROOT), and the containers stopped while it is taken.
 DATA_DIRS = ("adapter", "rag", "auth", "graph", "neo4j")
-CONTAINERS = ("vivesec-ui", "vivesec-adapter", "vivesec-graph", "vivesec-rag", "vivesec-neo4j", "vivesec-auth")
+# The further instances' data: ROOT/instances/<id>/<dir>, copied to <copy>/instances/<id>/<dir>.
+INSTANCES = "instances"
+INSTANCE_DATA_DIRS = ("adapter", "rag")
+# As the installer names them (spark_install.py instance_names).
+INSTANCE_ID = re.compile(r"^[a-z][a-z0-9]{1,15}$")
+RESERVED_INSTANCE_IDS = ("main", "prev", "all")
 INSTALL_TIMEOUT = 3600
 
 
@@ -91,12 +106,32 @@ def parse_conf(text):
     return values
 
 
+def instance_names(raw):
+    """MATRIX_INSTANCES as the installer reads it: names separated by commas or blanks."""
+    names = [name for name in re.split(r"[\s,]+", (raw or "").strip()) if name]
+    for name in names:
+        if not INSTANCE_ID.match(name) or name in RESERVED_INSTANCE_IDS:
+            raise UpdateError("MATRIX_INSTANCES: %r is not an instance name" % name)
+    if len(set(names)) != len(names):
+        raise UpdateError("MATRIX_INSTANCES names an instance twice")
+    return names
+
+
+def containers(instance_ids):
+    """What a data copy stops, in this order (and starts in the reverse one): the apps before the services
+    they use."""
+    def each(service):
+        return ["vivesec-%s" % service] + ["vivesec-%s-%s" % (service, name) for name in instance_ids]
+    return each("ui") + each("adapter") + ["vivesec-graph"] + each("rag") + ["vivesec-neo4j", "vivesec-auth"]
+
+
 class Settings:
     def __init__(self, values, state_dir=STATE_DIR, share_dir=SHARE_DIR, kit_dir=KIT_DIR, allow_http=False,
                  root=ROOT):
         self.enabled = values.get("MATRIX_UPDATE", "off").strip().lower() == "on"
         self.channel = values.get("MATRIX_UPDATE_CHANNEL", "stable").strip().lower()
         self.url = values.get("MATRIX_UPDATE_URL", "").strip().rstrip("/")
+        self.instances_raw = values.get("MATRIX_INSTANCES", "")
         self.problem = None
         scheme = "https?" if allow_http else "https"
         if self.channel not in CHANNELS:
@@ -111,6 +146,10 @@ class Settings:
         self.share_dir = Path(share_dir) if share_dir else None
         self.kit_dir = Path(kit_dir)
         self.root = Path(root)
+
+    def instance_ids(self):
+        """The further instances; UpdateError when matrix.conf names one badly (the installer would stop)."""
+        return instance_names(self.instances_raw)
 
     @classmethod
     def load(cls):
@@ -263,11 +302,77 @@ def save_state(settings, state):
             print("updater: the shared state was not written: %s" % e, file=sys.stderr)
 
 
+# Every address but the last one gets this long to connect before the next one is tried.
+FALLBACK_CONNECT_SECONDS = 5.0
+
+
+def connect_in_turn(infos, timeout, connect):
+    """Connects to the first address that answers. The families take turns (RFC 8305), so a
+    network that announces IPv6 without reaching anything over it costs one short attempt;
+    every address but the last waits at most FALLBACK_CONNECT_SECONDS."""
+    by_family = {}
+    for info in infos:
+        by_family.setdefault(info[0], []).append(info)
+    queues = list(by_family.values())
+    ordered = []
+    while any(queues):
+        for queue in queues:
+            if queue:
+                ordered.append(queue.pop(0))
+    error = None
+    for index, info in enumerate(ordered):
+        limit = timeout
+        if index < len(ordered) - 1:
+            limit = FALLBACK_CONNECT_SECONDS if limit is None else min(limit, FALLBACK_CONNECT_SECONDS)
+        try:
+            return connect(info, limit)
+        except OSError as e:
+            error = e
+    raise error or OSError("getaddrinfo returns an empty list")
+
+
+def use_connect_in_turn():
+    """urllib3 (under the TUF client) tries the addresses one by one, each with the whole
+    timeout: behind a dead IPv6 route the check runs out of time before it reaches IPv4.
+    The updater runs as its own process, so its urllib3 connects through connect_in_turn."""
+    from urllib3.util import connection
+
+    if getattr(connection.create_connection, "matrix_in_turn", False):
+        return
+
+    def create_connection(address, timeout=None, source_address=None, socket_options=None):
+        host, port = address
+        seconds = timeout if isinstance(timeout, (int, float)) else socket.getdefaulttimeout()
+
+        def connect(info, limit):
+            family, kind, proto, _, target = info
+            sock = socket.socket(family, kind, proto)
+            try:
+                for option in socket_options or ():
+                    sock.setsockopt(*option)
+                sock.settimeout(limit)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(target)
+                sock.settimeout(seconds)
+                return sock
+            except BaseException:
+                sock.close()
+                raise
+
+        infos = socket.getaddrinfo(host.strip("[]"), port, connection.allowed_gai_family(), socket.SOCK_STREAM)
+        return connect_in_turn(infos, seconds, connect)
+
+    create_connection.matrix_in_turn = True
+    connection.create_connection = create_connection
+
+
 def make_updater(settings, user_agent, trusted_root=None):
     """The TUF client. `trusted_root` (bytes) starts the trust anew from that root,
     as a first installation does; otherwise the stored metadata goes on."""
     from tuf.ngclient import Updater, UpdaterConfig
 
+    use_connect_in_turn()
     metadata = settings.state_dir / "metadata"
     if trusted_root is not None:
         shutil.rmtree(metadata, ignore_errors=True)
@@ -476,10 +581,18 @@ def tree_bytes(path):
     return total
 
 
-def take_snapshot(settings, host, version):
+def data_sources(settings, instance_ids):
+    """(folder, its place in the copy) of what a data copy holds, the folders that exist."""
+    pairs = [(Path(name), settings.root / name) for name in DATA_DIRS]
+    pairs += [(Path(INSTANCES, instance, name), settings.root / INSTANCES / instance / name)
+              for instance in instance_ids for name in INSTANCE_DATA_DIRS]
+    return [(relative, source) for relative, source in pairs if source.is_dir() and not source.is_symlink()]
+
+
+def take_snapshot(settings, host, version, instance_ids):
     """Copy the data aside with the services stopped; they are started again after."""
-    sources = [settings.root / name for name in DATA_DIRS if (settings.root / name).is_dir()]
-    needed = sum(tree_bytes(path) for path in sources)
+    sources = data_sources(settings, instance_ids)
+    needed = sum(tree_bytes(source) for _, source in sources)
     backups = settings.root / "backups"
     backups.mkdir(parents=True, exist_ok=True)
     os.chmod(backups, 0o700)
@@ -487,30 +600,56 @@ def take_snapshot(settings, host, version):
         raise UpdateError("not enough disk for the data copy (%d MB needed)" % (needed >> 20))
     target = backups / ("pre-%s-%s-%s" % (version, time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(3)))
     target.mkdir()
-    for name in CONTAINERS:
+    names = containers(instance_ids)
+    for name in names:
         host.run(["docker", "stop", "-t", "60", name], timeout=120)
     try:
-        for source in sources:
-            if host.run(["cp", "-a", "--reflink=auto", source, target / source.name]):
+        for relative, source in sources:
+            (target / relative).parent.mkdir(parents=True, exist_ok=True)
+            if host.run(["cp", "-a", "--reflink=auto", source, target / relative]):
                 raise UpdateError("copying %s failed" % source)
     finally:
-        for name in reversed(CONTAINERS):
+        for name in reversed(names):
             host.run(["docker", "start", name], timeout=120)
     return str(target)
 
 
-def restore_snapshot(settings, host, snapshot):
-    """Put a data copy back; the data it replaces is kept beside it, not deleted."""
+def snapshot_entries(snapshot):
+    """What a data copy holds, as paths relative to ROOT: a shared folder, or instances/<id>/<dir>."""
+    snapshot = Path(snapshot)
+    entries = []
+    for source in sorted(snapshot.iterdir()):
+        if source.name != INSTANCES:
+            entries.append(Path(source.name))
+            continue
+        for instance in sorted(source.iterdir()):
+            if not INSTANCE_ID.match(instance.name) or instance.name in RESERVED_INSTANCE_IDS:
+                raise UpdateError("the data copy holds an unknown folder %s" % instance)
+            entries += [Path(INSTANCES, instance.name, name.name) for name in sorted(instance.iterdir())
+                        if name.name in INSTANCE_DATA_DIRS]
+    return entries
+
+
+def restore_snapshot(settings, host, snapshot, instance_ids):
+    """Put a data copy back; the data it replaces is kept beside it, not deleted. Only the folders the copy
+    holds are replaced: an instance's secrets and entitlements stay."""
+    entries = snapshot_entries(snapshot)
+    copied = sorted({entry.parts[1] for entry in entries if entry.parts[0] == INSTANCES})
     aside = settings.root / "backups" / ("replaced-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(3)))
     aside.mkdir(parents=True)
-    for name in CONTAINERS:
+    for name in containers(list(instance_ids) + [name for name in copied if name not in instance_ids]):
         host.run(["docker", "stop", "-t", "60", name], timeout=120)
-    for source in sorted(Path(snapshot).iterdir()):
-        current = settings.root / source.name
-        if current.exists():
-            os.replace(current, aside / source.name)
-        if host.run(["cp", "-a", "--reflink=auto", source, current]):
-            raise UpdateError("restoring %s failed" % source.name)
+    for entry in entries:
+        current = settings.root / entry
+        if entry.parts[0] == INSTANCES and not current.parent.is_dir():
+            # An instance removed since the copy was taken: its folder as the installer makes it.
+            current.parent.mkdir(parents=True, exist_ok=True)
+            os.chmod(current.parent, 0o711)
+        if current.exists() or current.is_symlink():
+            (aside / entry).parent.mkdir(parents=True, exist_ok=True)
+            os.replace(current, aside / entry)
+        if host.run(["cp", "-a", "--reflink=auto", Path(snapshot) / entry, current]):
+            raise UpdateError("restoring %s failed" % entry.as_posix())
     return str(aside)
 
 
@@ -556,6 +695,7 @@ def install(settings, version, host):
         raise UpdateError("the last installation was interrupted; roll back first")
     if state.get("status") not in ("ready", "failed") or offered.get("version") != version:
         raise UpdateError("%s is not ready to install (state %s)" % (version, state.get("status")))
+    instance_ids = settings.instance_ids()
     files = offered.get("files") or {}
     release = json.loads(Path(files["release"]).read_text(encoding="utf-8"))
     set_step(settings, state, "installing", "verify")
@@ -568,11 +708,12 @@ def install(settings, version, host):
             raise UpdateError("the downloaded image %s changed on disk" % name)
     previous = {"label": installed_version(settings.kit_dir),
                 "images": {name: host.image_id(name + ":latest") for name in by_name}}
-    last = {"version": version, "previous": previous, "snapshot": None, "started_at": utcnow()}
+    last = {"version": version, "previous": previous, "snapshot": None, "instances": instance_ids,
+            "started_at": utcnow()}
     state["last"] = last
     if (release.get("compat") or {}).get("snapshot"):
         set_step(settings, state, "installing", "snapshot")
-        last["snapshot"] = take_snapshot(settings, host, version)
+        last["snapshot"] = take_snapshot(settings, host, version, instance_ids)
     set_step(settings, state, "installing", "load")
     for name, path in sorted(files["images"].items()):
         if host.run(["docker", "load", "-i", path]):
@@ -618,8 +759,13 @@ def rollback(settings, state, host, restore_data):
     if restore_data:
         if not last.get("snapshot"):
             raise UpdateError("the last update took no data copy")
+        try:
+            instance_ids = settings.instance_ids()
+        except UpdateError:
+            # Going back must not hang on matrix.conf: the instances of the update, and those in the copy.
+            instance_ids = [name for name in last.get("instances") or [] if INSTANCE_ID.match(str(name))]
         set_step(settings, state, "rolling_back", "data")
-        last["replaced_data"] = restore_snapshot(settings, host, last["snapshot"])
+        last["replaced_data"] = restore_snapshot(settings, host, last["snapshot"], instance_ids)
     set_step(settings, state, "rolling_back", "install")
     if run_installer(settings, host):
         state.update({"status": "broken", "error": "the previous version did not start either; "

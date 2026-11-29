@@ -7,9 +7,10 @@ allowed range, fail-safe behaviour and impact, in config_registry.json.
         # check a box's runtime environment (KEY=value lines, e.g. from
         # `docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' vivesec-adapter`)
 
-`check` fails when the code reads a parameter the register does not describe,
-when a Dockerfile default drifts from the register, or when an entry is
-malformed; release_test.py runs it, so the register cannot silently go stale.
+`check` fails when the code reads a parameter the register does not describe
+(the Spark installer's MATRIX_* settings included), when a Dockerfile default
+drifts from the register, or when an entry is malformed; release_test.py runs
+it, so the register cannot silently go stale.
 """
 import json
 import os
@@ -35,6 +36,12 @@ PARAM_RE = re.compile(r"""["']((?:ADAPTER|RAG|GRAPH|AUTH|VIVESEC|OLLAMA)_[A-Z0-9
 NOT_PARAMETERS = {"ollama_running", "vivesec_data"}
 DOCKERFILES = {"adapter": "adapter/Dockerfile", "rag": "rag_service/Dockerfile"}
 INSTALL_CONF = "scripts/jetson/install/install.conf.example"
+# The Spark installer's settings (matrix.conf, instances/<id>.conf) and the updater that reads them.
+SPARK_SOURCES = ("scripts/spark/spark_install.py", "matrix_updater/updater.py")
+SPARK_CONFS = ("scripts/spark/matrix.conf.example", "scripts/spark/instance.conf.example")
+SPARK_RE = re.compile(r"""["'](MATRIX_[A-Z0-9_]+)["']""")
+# Worked out by the installer (from MATRIX_OLLAMA_URL), not a setting.
+SPARK_DERIVED = {"MATRIX_OLLAMA_PORT"}
 # Prefixes the runtime validator treats as ours: an unregistered name with one
 # of these is almost certainly a typo that silently leaves a default in force.
 OWN_PREFIXES = ("ADAPTER_", "RAG_", "GRAPH_", "AUTH_", "VIVESEC_")
@@ -143,7 +150,27 @@ def check(root=ROOT, registry=None):
     for name in install_conf_keys(os.path.join(root, INSTALL_CONF)):
         if name not in entries:
             problems.append("%s: in %s but not in the register" % (name, INSTALL_CONF))
+    for name, where in sorted(spark_parameters(root).items()):
+        if name not in entries:
+            problems.append("%s: in %s but not in the register" % (name, where))
     return problems
+
+
+def spark_parameters(root=ROOT):
+    """MATRIX_* settings the Spark installer and updater read, and those their samples show (also commented)."""
+    found = {}
+    for relative in SPARK_SOURCES:
+        with open(os.path.join(root, relative), encoding="utf-8") as handle:
+            for name in SPARK_RE.findall(handle.read()):
+                if name not in SPARK_DERIVED:
+                    found.setdefault(name, relative)
+    for relative in SPARK_CONFS:
+        with open(os.path.join(root, relative), encoding="utf-8") as handle:
+            for line in handle:
+                match = re.match(r"^#?\s*(MATRIX_[A-Z0-9_]+)=", line.strip())
+                if match:
+                    found.setdefault(match.group(1), relative)
+    return found
 
 
 def _number(entry, raw):

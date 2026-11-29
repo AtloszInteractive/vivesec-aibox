@@ -3,6 +3,8 @@
 # MATRIX_INSTANCES in matrix.conf. KEY=value, shell quoting. Nothing here is inherited
 # from matrix.conf (its ADAPTER_* lines are the first instance's), and the environment
 # does not override it. Anything unclear stops the installation.
+# Updates (matrix.conf MATRIX_UPDATE) include this instance: its data copy is
+# instances/<name>/adapter and rag; the approval is on the Matrix's administration page.
 
 # standalone (default): local accounts of the machine's sign-in service (granted with
 # manage.py grant NAME --app <name>).

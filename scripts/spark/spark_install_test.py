@@ -685,6 +685,24 @@ class Neo4jKeptTest(unittest.TestCase):
         self.assertEqual(len(si.neo4j_problems(public, self.PORT, self.DATA)), 1)
 
 
+class InstanceImagesTest(unittest.TestCase):
+    def test_an_instance_left_on_an_old_image_is_named(self):
+        images = {"vivesec-rag:latest": "sha256:r2", "vivesec-adapter:latest": "sha256:a2",
+                  "vivesec-ui:latest": "sha256:u2"}
+        containers = {"vivesec-rag-office": "sha256:r2", "vivesec-adapter-office": "sha256:a1",
+                      "vivesec-rag": "sha256:r2", "vivesec-adapter": "sha256:a2", "vivesec-ui": "sha256:u2"}
+
+        def fake_run(*args, **_kw):
+            known = images if args[1] == "image" else containers
+            found = args[-1] in known
+            return subprocess.CompletedProcess(args, 0 if found else 1, known.get(args[-1], "") + "\n", "")
+
+        with mock.patch.object(si, "run", side_effect=fake_run):
+            self.assertEqual(si.stale_services({"id": si.MAIN}), [])
+            # The adapter runs the previous image, the ui container is missing.
+            self.assertEqual(si.stale_services({"id": "office"}), ["adapter", "ui"])
+
+
 class InstallProbeTest(unittest.TestCase):
     def forget(self, shown):
         calls = []

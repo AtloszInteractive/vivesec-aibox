@@ -200,6 +200,56 @@ class UpdateChainTest(unittest.TestCase):
         self.assertEqual(state["status"], "current", state.get("error"))
         self.assertEqual(host.installers, ["26.11.1", "26.10.1-dev+4d28a33", "26.10.1-dev+4d28a33"])
 
+    def test_the_data_copy_and_its_restore_cover_every_instance(self):
+        self.release("26.11.1", snapshot=True)
+        data = self.base / "data"
+        for folder in ("adapter", "instances/office/adapter", "instances/office/rag"):
+            (data / folder).mkdir(parents=True)
+            (data / folder / "meta.json").write_text("before " + folder)
+        for folder, name in (("secrets", "rag-api-key"), ("entitlements", "entitlements.json")):
+            (data / "instances" / "office" / folder).mkdir()
+            (data / "instances" / "office" / folder / name).write_text("kept")
+        settings = self.settings(MATRIX_INSTANCES="office")
+        host = FakeHost({})
+        up.check(settings, has_image=lambda _: False)
+        state = self.request(settings, host, action="install", version="26.11.1")
+        self.assertEqual(state["status"], "current", state.get("error"))
+        self.assertEqual(state["last"]["instances"], ["office"])
+        stopped = [c[4] for c in host.commands if c[:2] == ["docker", "stop"]]
+        started = [c[2] for c in host.commands if c[:2] == ["docker", "start"]]
+        self.assertEqual(stopped[:2], ["vivesec-ui", "vivesec-ui-office"])
+        self.assertIn("vivesec-adapter-office", stopped)
+        self.assertIn("vivesec-rag-office", stopped)
+        self.assertEqual(started, list(reversed(stopped)))
+        copy = Path(state["last"]["snapshot"])
+        self.assertEqual(sorted(p.relative_to(copy).as_posix() for p in copy.rglob("meta.json")),
+                         ["adapter/meta.json", "instances/office/adapter/meta.json", "instances/office/rag/meta.json"])
+        self.assertFalse((copy / "instances" / "office" / "secrets").exists())
+        for folder in ("adapter", "instances/office/adapter", "instances/office/rag"):
+            (data / folder / "meta.json").write_text("after")
+        (data / "instances" / "office" / "entitlements" / "entitlements.json").write_text("granted since")
+        state = self.request(settings, host, action="rollback", restore_data=True)
+        self.assertEqual(state["status"], "current", state.get("error"))
+        for folder in ("adapter", "instances/office/adapter", "instances/office/rag"):
+            self.assertEqual((data / folder / "meta.json").read_text(), "before " + folder)
+        self.assertEqual((data / "instances" / "office" / "secrets" / "rag-api-key").read_text(), "kept")
+        self.assertEqual((data / "instances" / "office" / "entitlements" / "entitlements.json").read_text(),
+                         "granted since")
+        replaced = Path(state["last"]["replaced_data"])
+        self.assertEqual((replaced / "instances" / "office" / "rag" / "meta.json").read_text(), "after")
+        self.assertEqual(host.installers, ["26.11.1", "26.10.1-dev+4d28a33"])
+
+    def test_a_bad_instance_name_stops_the_install_before_anything_changes(self):
+        self.release("26.11.1", snapshot=True)
+        settings = self.settings(MATRIX_INSTANCES="office main")
+        host = FakeHost({})
+        up.check(settings, has_image=lambda _: False)
+        state = self.request(settings, host, action="install", version="26.11.1")
+        self.assertEqual(state["status"], "ready")
+        self.assertIn("MATRIX_INSTANCES", state["error"])
+        self.assertEqual((host.commands, host.installers), ([], []))
+        self.assertEqual(up.installed_version(self.kit), "26.10.1-dev+4d28a33")
+
     def test_a_broken_box_is_offered_only_a_fix(self):
         self.release("26.11.1")
         settings = self.settings()
@@ -382,6 +432,48 @@ class VersionTest(unittest.TestCase):
         keys = [up.version_key(v) for v in ("26.10.1-dev+abc", "26.10.1", "26.10.1.3", "26.10.2", "26.11.1")]
         self.assertEqual(keys, sorted(keys))
         self.assertIsNone(up.version_key("latest"))
+
+
+class InstanceTest(unittest.TestCase):
+    def test_instance_names_are_read_as_the_installer_reads_them(self):
+        self.assertEqual(up.instance_names(" office, lab2  hr "), ["office", "lab2", "hr"])
+        self.assertEqual(up.instance_names(""), [])
+        for raw in ("main", "office office", "Office", "o", "office,../x"):
+            with self.assertRaises(up.UpdateError, msg=raw):
+                up.instance_names(raw)
+
+    def test_a_data_copy_with_a_foreign_folder_is_not_restored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "copy"
+            (copy / "instances" / "prev" / "adapter").mkdir(parents=True)
+            with self.assertRaises(up.UpdateError):
+                up.snapshot_entries(copy)
+
+
+class ConnectInTurnTest(unittest.TestCase):
+    INFOS = [(10, 1, 6, "", "v6a"), (10, 1, 6, "", "v6b"), (2, 1, 6, "", "v4a")]
+
+    def connect_with(self, answering):
+        tried = []
+
+        def connect(info, limit):
+            tried.append((info[4], limit))
+            if info[4] not in answering:
+                raise TimeoutError("no route")
+            return info[4]
+        return tried, connect
+
+    def test_a_dead_ipv6_route_costs_one_short_attempt(self):
+        tried, connect = self.connect_with({"v4a"})
+        self.assertEqual(up.connect_in_turn(self.INFOS, 30, connect), "v4a")
+        self.assertEqual(tried, [("v6a", up.FALLBACK_CONNECT_SECONDS), ("v4a", up.FALLBACK_CONNECT_SECONDS)])
+
+    def test_the_last_address_gets_the_whole_timeout(self):
+        tried, connect = self.connect_with(set())
+        with self.assertRaises(TimeoutError):
+            up.connect_in_turn(self.INFOS, 30, connect)
+        self.assertEqual([limit for _, limit in tried], [up.FALLBACK_CONNECT_SECONDS] * 2 + [30])
+        self.assertEqual([name for name, _ in tried], ["v6a", "v4a", "v6b"])
 
 
 if __name__ == "__main__":

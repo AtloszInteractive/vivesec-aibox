@@ -351,8 +351,9 @@ Its web UI is reached on the web front (below), through the tunnel's app switche
 (*Tunnel trust*) or over SSH:
 `ssh -L 8180:127.0.0.1:8180 vvsaibadmin@<spark>`. The sign-in is one per account: signing
 in to one app signs in to the other (if it is a member there), signing out of one signs
-out of both; the UI's switcher shows the apps the account is a member of. Not yet: the
-updater reaches the first instance only.
+out of both; the UI's switcher shows the apps the account is a member of. Updates cover
+every instance together (*Updates*: one release, one approval on the Matrix's
+administration page, all go back when one fails).
 
 #### The paired instance (`MATRIX_INTEGRATION=vivesecbox`)
 
@@ -602,6 +603,16 @@ gcloud storage cp <repo>\metadata\[0-9]*.json gs://<bucket>/<prefix>/metadata/ -
 gcloud storage cp <repo>\metadata\timestamp.json gs://<bucket>/<prefix>/metadata/ --cache-control="no-cache, max-age=0"
 ```
 
+A channel points at one version, so every box on it is offered what is uploaded
+there. To try a release on one box first, upload the signed repository to a
+second prefix and point only that box's `MATRIX_UPDATE_URL` at it: same keys, so
+the box trusts it. Copy the shared prefix's targets there first
+(`gcloud storage cp -r gs://<bucket>/<prefix>/targets gs://<bucket>/<prefix>-dev/`,
+inside the bucket), then upload the new targets and the metadata as above. Later
+upload the same repository, unchanged, to the shared prefix. The box keeps the
+newest metadata versions it has seen: pointed back at a prefix with older ones,
+its checks fail until that prefix catches up.
+
 On the build Spark, from the unpacked build kit (builds and runs the tests in the
 images, retags `:latest` of adapter, rag and ui there):
 
@@ -624,12 +635,45 @@ wheels into `/opt/vivesec-matrix/updater/lib` (nothing goes into the host's
 Python) and enables `vivesec-matrix-updater-check.timer` and
 `vivesec-matrix-updater-request.path`. State: `/var/lib/vivesec-matrix/updater/`
 (`state.json`, logs of every request under `logs/`); `python3 updater.py status`.
+The updater connects to the repository's addresses in turn, IPv6 and IPv4 alternating
+and at most 5 s each but the last one, so a network that announces IPv6 without
+reaching anything over it only slows a check down.
 
 Installing: the updater hashes the downloaded files again, loads the images,
 swaps the kit (the previous one stays as `/opt/vivesec-matrix-kit.prev`) and
 runs its installer from the prebuilt images. When that fails, the previous kit
 and image tags come back and the previous installer runs. Rolling back to a kit
 that builds on the box (a development kit) builds again and needs internet.
+
+One release updates the whole machine, all or nothing:
+
+- the installer runs every phase: the shared services (GPU gate, sign-in, ClamAV,
+  graph, tunnel, web front, updater) and every instance of `MATRIX_INSTANCES`
+  (their rag, adapter and ui are recreated from the release's images);
+- its `verify` phase checks each instance (`INSTANCE_CHECKS <id> n/m` in the log),
+  including that its rag, adapter and ui run the release's images; one failed check
+  fails the installation, and the previous kit and images come back for all of them;
+- the data copy (`--data-copy`) holds `adapter`, `rag`, `auth`, `graph`, `neo4j` and
+  each instance's `instances/<id>/adapter` and `instances/<id>/rag`, taken with every
+  instance stopped. A rollback with the data copy replaces only these folders (what
+  they held is kept beside the copy, `backups/replaced-*`): an instance's `secrets/`
+  and `entitlements/` stay as they are;
+- only the Matrix (the first instance) has the Updates tab: a further instance's
+  adapter gets no update folder, so the approval and the state are on the Matrix's
+  administration page;
+- a bad `MATRIX_INSTANCES` stops an installation before anything is changed.
+
+The paired instance keeps its pairing over an update: the certificate is in
+`instances/<id>/adapter/pki` and its port, address and discovery do not change. A
+rollback with the data copy brings back the pairing of the moment the copy was
+taken; if the ViVeSecBox paired again since, it pairs once more after the rollback.
+
+The updater that runs an installation is the installed kit's
+(`/opt/vivesec-matrix-kit/src/matrix_updater`), so a change of the updater acts
+from the installation after the one that brought it. The kit in
+`/opt/vivesec-matrix-kit` must be the one that installed what runs: a rollback
+runs its installer. After installing a development kit by hand, put that kit
+there (keep the release kit aside) before the next update.
 
 ## Tests
 

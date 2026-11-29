@@ -705,6 +705,21 @@ def container_running(name):
     return result.returncode == 0 and result.stdout.strip() == "true"
 
 
+def runs_image(name, ref):
+    """Whether container `name` was created from the image `ref` names now."""
+    image = run("docker", "image", "inspect", "-f", "{{.Id}}", ref, check=False)
+    container = run("docker", "container", "inspect", "-f", "{{.Image}}", name, check=False)
+    return (image.returncode == 0 and container.returncode == 0 and bool(image.stdout.strip())
+            and container.stdout.strip() == image.stdout.strip())
+
+
+def stale_services(instance):
+    """The services of an instance whose container does not run this kit's image (vivesec-<service>:latest).
+    After an update each of them must: an instance left on the old version fails the update as a whole."""
+    return [service for service in INSTANCE_SERVICES
+            if not runs_image(container_name(instance, service), "vivesec-%s:latest" % service)]
+
+
 def unit_active(unit):
     return run("systemctl", "is-active", "--quiet", unit, check=False).returncode == 0
 
@@ -2410,6 +2425,10 @@ def phase_verify(conf):
         check("no Dokumentum AI unit runs or starts at boot (MATRIX_PARTNER=absent)", not left, ", ".join(left))
     for instance in selected:
         prefix = "" if instance["id"] == MAIN else "%s: " % instance["id"]
+        first = len(checks)
+        stale = stale_services(instance)
+        check(prefix + "rag, adapter and ui run this kit's images", not stale,
+              "%s on another image" % ", ".join(stale) if stale else "")
         rag = http_status("http://127.0.0.1:%d/health" % instance["MATRIX_RAG_PORT"])[0]
         check(prefix + "rag /health", rag == 200, rag)
         adapter = "http://127.0.0.1:%d/api/v1" % instance["MATRIX_ADAPTER_PORT"]
@@ -2437,6 +2456,8 @@ def phase_verify(conf):
             check("auth /auth/health", status == 200, status)
         status = http_status("http://127.0.0.1:%d/login" % instance["MATRIX_UI_PORT"])[0]
         check(prefix + "ui /login (loopback)", status == 200, status)
+        own = checks[first:]
+        log("INSTANCE_CHECKS %s %d/%d" % (instance["id"], own.count(True), len(own)))
     if not any(instance["id"] == MAIN for instance in selected):
         # The rest is the machine's, installed with the first instance; its sign-in serves this one too.
         status = http_status("http://127.0.0.1:%d/auth/health" % conf["MATRIX_AUTH_PORT"])[0]
