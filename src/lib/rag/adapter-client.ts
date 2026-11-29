@@ -1840,9 +1840,10 @@ async function storeCall(
 }
 
 /** What the store allows this caller; null when the box has no file store
- *  (a ViVeSecBox-integrated box, where the ViVeSecBox owns the files). */
+ *  (a ViVeSecBox-integrated box, where the ViVeSecBox owns the files). The
+ *  Matrix app keeps its files on the box, so it asks through its tunnel. */
 export async function storeInfo(drive: string): Promise<StoreInfo | null> {
-  if (isEmbedded()) return null;
+  if (isEmbedded() && !isMatrixEmbed()) return null;
   try {
     const j = await storeCall(drive, "info");
     return {
@@ -1893,6 +1894,7 @@ export async function storeDelete(drive: string, path: string): Promise<void> {
  * POST /api/v1/ui/store/upload — one file as the raw body. XMLHttpRequest
  * rather than fetch, for the upload progress. The target path travels in a
  * header (percent-encoded), so no file name ends up in an access log.
+ * Embedded, the frame socket carries the bytes instead (no upload progress).
  */
 export function storeUpload(input: {
   drive: string;
@@ -1902,6 +1904,7 @@ export function storeUpload(input: {
   onProgress?: (sent: number, total: number) => void;
   signal?: AbortSignal;
 }): Promise<StoreUpload> {
+  if (isEmbedded()) return storeUploadEmbedded(input);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${adapterUrl()}/api/v1/ui/store/upload`);
@@ -1935,6 +1938,41 @@ export function storeUpload(input: {
     input.signal?.addEventListener("abort", () => xhr.abort());
     xhr.send(input.file);
   });
+}
+
+async function storeUploadEmbedded(input: {
+  drive: string;
+  path: string;
+  file: Blob;
+  overwrite?: boolean;
+  onProgress?: (sent: number, total: number) => void;
+  signal?: AbortSignal;
+}): Promise<StoreUpload> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/octet-stream",
+    "X-Store-Path": encodeURIComponent(input.path),
+  };
+  if (input.drive) headers["X-Demo-Drive"] = input.drive;
+  if (input.overwrite) headers["X-Store-Overwrite"] = "1";
+  const total = input.file.size;
+  input.onProgress?.(0, total);
+  let res: Response;
+  try {
+    res = await apiFetch(`${adapterUrl()}/api/v1/ui/store/upload`, {
+      method: "POST",
+      headers,
+      body: await input.file.arrayBuffer(),
+      signal: input.signal,
+    });
+  } catch {
+    throw new StoreError(input.signal?.aborted ? "aborted" : "network", 0);
+  }
+  const j = await safeJson(res);
+  if (res.status === 202 && j.upload) {
+    input.onProgress?.(total, total);
+    return j.upload as StoreUpload;
+  }
+  throw new StoreError(String(j.error ?? `http_${res.status}`), res.status);
 }
 
 // ---------------------------------------------------------------------------

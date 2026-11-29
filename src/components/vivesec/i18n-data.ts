@@ -292,6 +292,7 @@ const M: Record<string, Tri> = {
   Retry: ["Újra", "Prøv igen", "Erneut"],
   // ---- Results column (quick actions split out of the chat thread) ----
   "Quick actions": ["Gyors műveletek", "Hurtige handlinger", "Schnellaktionen"],
+  Tasks: ["Feladatok", "Opgaver", "Aufgaben"],
   Results: ["Eredmények", "Resultater", "Ergebnisse"],
   Conversation: ["Beszélgetés", "Samtale", "Unterhaltung"],
   // ---- Conversation threads (F1) ----
@@ -369,6 +370,11 @@ const M: Record<string, Tri> = {
     "Válassz egy gyors műveletet fent — a generált dokumentumok, prezentációk és keresési találatok itt jelennek meg.",
     "Vælg en hurtig handling ovenfor — de genererede dokumenter, præsentationer og søgeresultater vises her.",
     "Wählen Sie oben eine Schnellaktion — die erzeugten Dokumente, Präsentationen und Suchergebnisse erscheinen hier.",
+  ],
+  "The tasks you start from the chat and their results appear here.": [
+    "A csevegésből indított feladatok és eredményeik itt jelennek meg.",
+    "De opgaver, du starter fra chatten, og deres resultater vises her.",
+    "Die Aufgaben, die Sie im Chat starten, und ihre Ergebnisse erscheinen hier.",
   ],
   "Status report": ["Státuszjelentés", "Statusrapport", "Statusbericht"],
   "Search result": ["Keresési találat", "Søgeresultat", "Suchergebnis"],

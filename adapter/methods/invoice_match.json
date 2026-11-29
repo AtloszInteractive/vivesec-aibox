@@ -225,19 +225,23 @@
         ],
         "output": {
           "title": "Exception list",
+          "titles": {"hu": "Eltérések listája", "da": "Afvigelsesliste", "de": "Abweichungsliste"},
+          "role": "main",
+          "brief": ["invoice_no", "supplier", "item", "kind", "amount", "invoiced", "expected", "claimed"],
+          "extract": {"by": "amount", "order": "desc", "abs": true},
           "columns": [
-            {"name": "src", "label": "Source table", "format": "text"},
-            {"name": "src_row", "label": "Source row", "format": "integer"},
-            {"name": "invoice_no", "label": "Invoice", "format": "text"},
-            {"name": "supplier", "label": "Supplier", "format": "text"},
-            {"name": "item", "label": "Item", "format": "text"},
-            {"name": "order_no", "label": "Order", "format": "text"},
-            {"name": "kind", "label": "Exception", "format": "code"},
-            {"name": "amount", "label": "Amount at stake", "format": "amount"},
-            {"name": "claimed", "label": "Claimed", "format": "flag"},
-            {"name": "invoiced", "label": "Invoiced value", "format": "amount"},
-            {"name": "expected", "label": "Allowed or expected value", "format": "amount"},
-            {"name": "reference", "label": "Earlier invoice", "format": "text"}
+            {"name": "src", "label": "Source table", "format": "text", "labels": {"hu": "Forrástábla", "da": "Kildetabel", "de": "Quelltabelle"}},
+            {"name": "src_row", "label": "Source row", "format": "integer", "labels": {"hu": "Forrássor", "da": "Kilderække", "de": "Quellzeile"}},
+            {"name": "invoice_no", "label": "Invoice", "format": "text", "labels": {"hu": "Számla", "da": "Faktura", "de": "Rechnung"}},
+            {"name": "supplier", "label": "Supplier", "format": "text", "labels": {"hu": "Szállító", "da": "Leverandør", "de": "Lieferant"}},
+            {"name": "item", "label": "Item", "format": "text", "labels": {"hu": "Tétel", "da": "Vare", "de": "Artikel"}},
+            {"name": "order_no", "label": "Order", "format": "text", "labels": {"hu": "Rendelés", "da": "Ordre", "de": "Bestellung"}},
+            {"name": "kind", "label": "Exception", "format": "code", "labels": {"hu": "Eltérés", "da": "Afvigelse", "de": "Abweichung"}},
+            {"name": "amount", "label": "Amount at stake", "format": "amount", "labels": {"hu": "Érintett összeg", "da": "Berørt beløb", "de": "Betroffener Betrag"}},
+            {"name": "claimed", "label": "Claimed", "format": "flag", "labels": {"hu": "Reklamálva", "da": "Krævet", "de": "Reklamiert"}},
+            {"name": "invoiced", "label": "Invoiced value", "format": "amount", "labels": {"hu": "Számlázott érték", "da": "Faktureret værdi", "de": "Berechneter Wert"}},
+            {"name": "expected", "label": "Allowed or expected value", "format": "amount", "labels": {"hu": "Megengedett vagy várt érték", "da": "Tilladt eller forventet værdi", "de": "Zulässiger oder erwarteter Wert"}},
+            {"name": "reference", "label": "Earlier invoice", "format": "text", "labels": {"hu": "Korábbi számla", "da": "Tidligere faktura", "de": "Frühere Rechnung"}}
           ]
         }
       },
@@ -251,11 +255,13 @@
         ],
         "output": {
           "title": "Claims per supplier",
+          "titles": {"hu": "Reklamációk szállítónként", "da": "Krav pr. leverandør", "de": "Reklamationen je Lieferant"},
+          "role": "main",
           "columns": [
-            {"name": "supplier", "label": "Supplier", "format": "text"},
-            {"name": "invoices", "label": "Invoices", "format": "text"},
-            {"name": "claimed_amount", "label": "Claimed amount", "format": "amount"},
-            {"name": "exceptions", "label": "Exceptions", "format": "integer"}
+            {"name": "supplier", "label": "Supplier", "format": "text", "labels": {"hu": "Szállító", "da": "Leverandør", "de": "Lieferant"}},
+            {"name": "invoices", "label": "Invoices", "format": "text", "labels": {"hu": "Számlák", "da": "Fakturaer", "de": "Rechnungen"}},
+            {"name": "claimed_amount", "label": "Claimed amount", "format": "amount", "labels": {"hu": "Reklamált összeg", "da": "Krævet beløb", "de": "Reklamierter Betrag"}},
+            {"name": "exceptions", "label": "Exceptions", "format": "integer", "labels": {"hu": "Eltérések", "da": "Afvigelser", "de": "Abweichungen"}}
           ]
         }
       }

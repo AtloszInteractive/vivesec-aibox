@@ -963,6 +963,10 @@ function ViveSecAppInner() {
   // (workspace mode, ADAPTER_OFFICE_AGENT=on); the Matrix app never sees it.
   const [officeAgent, setOfficeAgent] = useState(false);
   const officeOn = officeAgent && !analyst;
+  // With the office agent on, work goes through the chat and its work pack: the
+  // F1-F7 quick actions (launcher, slash menu, "/" commands) stay in the code
+  // but are not offered, so nothing bypasses the agent.
+  const quickActions = !analyst && !officeOn;
   const [workPack, setWorkPack] = useState<WorkPack>(EMPTY_PACK);
   const [taskParams, setTaskParams] = useState<ParamRow[]>([]);
   const [workPackOpen, setWorkPackOpen] = useState(false);
@@ -2296,7 +2300,7 @@ function ViveSecAppInner() {
     // typed "#action" prefix (adapter/service.py parse_action) — the UI's "/"
     // commands must be translated, otherwise the structured task instruction
     // (F1-F7) is lost and every command degrades to a plain question.
-    const { cmd, rest } = analyst ? { cmd: null, rest: v } : splitCommand(v);
+    const { cmd, rest } = quickActions ? splitCommand(v) : { cmd: null, rest: v };
     const action = extras?.action ?? (cmd ? LIVE_ACTIONS[cmd] : undefined);
     // The dialog answers that describe WHAT to produce belong in the question;
     // audience/purpose only shape tone and travel as adapter PARAMETERS. The
@@ -2538,7 +2542,7 @@ function ViveSecAppInner() {
       return;
     }
 
-    const { cmd, rest } = analyst ? { cmd: null, rest: v } : splitCommand(v);
+    const { cmd, rest } = quickActions ? splitCommand(v) : { cmd: null, rest: v };
     // /data is UI-side: platform telemetry, not a corpus answer.
     if (cmd === "/data") {
       runData();
@@ -3308,7 +3312,7 @@ function ViveSecAppInner() {
                     className="inline-flex items-center gap-1.5 rounded-full border border-ink/10 bg-ink/[0.04] px-2.5 py-1.5 text-[11px] text-ink/75 transition hover:bg-ink/10 disabled:opacity-40"
                   >
                     <Zap className="h-3 w-3" style={{ color: ACCENT_TEXT }} />
-                    {tm("Quick actions")}
+                    {tm(quickActions ? "Quick actions" : "Tasks")}
                   </button>
                 </div>
 
@@ -3331,7 +3335,7 @@ function ViveSecAppInner() {
                   lives in the adapter (llm.py TASK_INSTRUCTIONS); canned
                   sub-prompts here would land in the retrieval query and
                   dilute it. */}
-                {showSlash && !wizard && !analyst && (
+                {showSlash && !wizard && quickActions && (
                   <div className="mx-auto mb-2 max-w-3xl overflow-hidden rounded-xl border border-ink/10 bg-surface-3 shadow-xl max-h-[55vh] overflow-y-auto">
                     {SLASH_COMMANDS.filter((s) => s.cmd.startsWith(input.split(" ")[0] || "/")).map(
                       (s) => {
@@ -3649,7 +3653,9 @@ function ViveSecAppInner() {
                       <ArrowLeft className="h-4 w-4 text-ink/60" />
                     </button>
                     <Zap className="h-4 w-4" style={{ color: ACCENT_TEXT }} />
-                    <div className="text-sm font-medium">{tm("Quick actions")}</div>
+                    <div className="text-sm font-medium">
+                      {tm(quickActions ? "Quick actions" : "Tasks")}
+                    </div>
                     {unseenBackgroundJobs > 0 || activeBackgroundJobs > 0 ? (
                       <button
                         onClick={() => {
@@ -3674,7 +3680,7 @@ function ViveSecAppInner() {
               {/* Action launcher — the agent decides which quick actions exist.
                 Hidden while a result is open so reading gets the whole column;
                 the back arrow in the header brings it right back. */}
-              {!selectedJobId && (
+              {!selectedJobId && quickActions && (
               <div className="shrink-0 border-b border-ink/5 p-3">
                 <div className="grid grid-cols-2 gap-1.5 xl:grid-cols-3">
                   {(() => {
@@ -3905,7 +3911,9 @@ function ViveSecAppInner() {
                   {inlineResultMessages.length === 0 && backgroundJobs.length === 0 ? (
                     <div className="mx-auto mt-10 max-w-xs text-center text-[12px] leading-relaxed text-ink/40">
                       {tm(
-                        "Pick a quick action above — the generated documents, decks and search results appear here.",
+                        quickActions
+                          ? "Pick a quick action above — the generated documents, decks and search results appear here."
+                          : "The tasks you start from the chat and their results appear here.",
                       )}
                     </div>
                   ) : (

@@ -24,5 +24,21 @@
   {"term": "riport", "why": "generic Hungarian word (report) of the task cues, beside report/rapport/Bericht"},
   {"term": "minden", "why": "generic Hungarian function word (every) of the keyword stop list"},
   {"term": "nincs", "why": "generic Hungarian word (there is no) of the proposal card's text"},
-  {"term": "dokumentumok", "why": "generic Hungarian word (documents) of the proposal card's text"}
+  {"term": "dokumentumok", "why": "generic Hungarian word (documents) of the proposal card's text"},
+  {"term": "dátum", "why": "generic Hungarian word (date) of the recipes' column labels, beside date"},
+  {"term": "tétel", "why": "generic Hungarian word (item) of the recipes' column labels, beside item"},
+  {"term": "termék", "why": "generic Hungarian word (product) of the OEE recipe's column labels"},
+  {"term": "mennyiség", "why": "generic Hungarian word (quantity) of the recipes' column labels"},
+  {"term": "érték", "why": "generic Hungarian word (value) of the recipes' column labels, beside value"},
+  {"term": "időszak", "why": "generic Hungarian word (period) of the recipes' column labels"},
+  {"term": "állapot", "why": "generic Hungarian word (status) of the recipes' column labels"},
+  {"term": "változás", "why": "generic Hungarian word (change) of the recipes' column labels"},
+  {"term": "csoport", "why": "generic Hungarian word (group) of the recipes' column labels"},
+  {"term": "rendelés", "why": "domain term (order) of the three-way match's column labels, beside megrendelés"},
+  {"term": "eltérés", "why": "generic Hungarian word (difference) of the recipes' column labels"},
+  {"term": "összesen", "why": "generic Hungarian word (total) of the recipes' column labels"},
+  {"term": "műszak", "why": "domain term (shift) of the OEE recipe's column labels"},
+  {"term": "szállító", "why": "domain term (supplier) of the three-way match's column labels"},
+  {"term": "egységár", "why": "domain term (unit price) of the variance bridge's column labels"},
+  {"term": "árfolyam", "why": "domain term (exchange rate) of the variance bridge's column labels"}
 ]

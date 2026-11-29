@@ -526,23 +526,35 @@ class DocxFrame:
             "first_page": self.title_page, "even_odd": self.even_odd}
 
     # -- writing -----------------------------------------------------------------------
-    def package(self, body, core):
-        """A .docx of this frame around `body` (w:p elements; "" for none)
-        with `core` (docProps/core.xml)."""
-        doc_rels, rid_of = [], {}
-        for i, (kind, part) in enumerate(self.doc_parts, 1):
-            rid_of[part] = "rId%d" % i
-            doc_rels.append(("rId%d" % i, REL + kind, part, False))
-        doc_rels.append(("rId%d" % (len(doc_rels) + 1), REL + "settings", "word/settings.xml",
-                         False))
+    def _rids(self):
+        return {part: "rId%d" % i for i, (_, part) in enumerate(self.doc_parts, 1)}
+
+    def sect_pr(self, landscape=False, title_page=None):
+        """The section properties of this frame: its headers, footers, page and margins;
+        `landscape` turns a portrait page; `title_page` None keeps the frame's own."""
+        rid_of = self._rids()
         refs = "".join('<w:%sReference w:type="%s" r:id="%s"/>' % (kind, place, rid_of[part])
                        for kind, place, part in self.refs)
         page = self.page
-        sect = ('<w:sectPr>%s<w:pgSz w:w="%d" w:h="%d"%s/><w:pgMar %s/>%s</w:sectPr>' % (
-            refs, page["w"], page["h"],
-            ' w:orient="landscape"' if page["orient"] == "landscape" else "",
+        width, height = page["w"], page["h"]
+        turned = page["orient"] == "landscape"
+        if landscape and width < height:
+            width, height, turned = height, width, True
+        first = self.title_page if title_page is None else title_page
+        return '<w:sectPr>%s<w:pgSz w:w="%d" w:h="%d"%s/><w:pgMar %s/>%s</w:sectPr>' % (
+            refs, width, height, ' w:orient="landscape"' if turned else "",
             " ".join('w:%s="%d"' % (key, page[key]) for key in _MARGINS),
-            "<w:titlePg/>" if self.title_page else ""))
+            "<w:titlePg/>" if first else "")
+
+    def package(self, body, core, last=None):
+        """A .docx of this frame around `body` (w:p elements; "" for none)
+        with `core` (docProps/core.xml); `last` the final section's sectPr
+        (default: the frame's own)."""
+        doc_rels = [("rId%d" % i, REL + kind, part, False)
+                    for i, (kind, part) in enumerate(self.doc_parts, 1)]
+        doc_rels.append(("rId%d" % (len(doc_rels) + 1), REL + "settings", "word/settings.xml",
+                         False))
+        sect = last or self.sect_pr()
         document = (_XML_HEAD + '<w:document xmlns:w="%s" xmlns:r="%s"><w:body>%s%s</w:body>'
                     '</w:document>') % (W, R, body or "<w:p/>", sect)
         settings = (_XML_HEAD + '<w:settings xmlns:w="%s">%s<w:compat><w:compatSetting '

@@ -152,27 +152,30 @@
         ],
         "output": {
           "title": "Item bridge",
+          "titles": {"hu": "Eltéréshíd tételenként", "da": "Afvigelsesbro pr. vare", "de": "Abweichungsbrücke je Artikel"},
+          "role": "detail",
+          "extract": {"by": "change", "order": "desc", "abs": true},
           "columns": [
-            {"name": "item", "label": "Item", "format": "text"},
-            {"name": "item_group", "label": "Group", "format": "text"},
-            {"name": "partner", "label": "Partner", "format": "text"},
-            {"name": "currency", "label": "Currency", "format": "text"},
-            {"name": "amount_1", "label": "Amount {p:period_1} ({p:home_currency})", "format": "amount"},
-            {"name": "amount_2", "label": "Amount {p:period_2} ({p:home_currency})", "format": "amount"},
-            {"name": "change", "label": "Change", "format": "amount"},
-            {"name": "volume", "label": "Volume effect", "format": "amount"},
-            {"name": "price", "label": "Price effect", "format": "amount"},
-            {"name": "fx", "label": "FX effect", "format": "amount"},
-            {"name": "mix", "label": "Mix effect", "format": "amount"},
-            {"name": "not_decomposed", "label": "Not decomposed", "format": "amount"},
-            {"name": "status", "label": "Status", "format": "code"},
-            {"name": "dominant", "label": "Dominant effect", "format": "code"},
-            {"name": "q1", "label": "Quantity {p:period_1}", "format": "amount"},
-            {"name": "q2", "label": "Quantity {p:period_2}", "format": "amount"},
-            {"name": "p1", "label": "Unit price {p:period_1}", "format": "number:4"},
-            {"name": "p2", "label": "Unit price {p:period_2}", "format": "number:4"},
-            {"name": "r1", "label": "Rate {p:period_1}", "format": "number:4"},
-            {"name": "r2", "label": "Rate {p:period_2}", "format": "number:4"}
+            {"name": "item", "label": "Item", "format": "text", "labels": {"hu": "Tétel", "da": "Vare", "de": "Artikel"}},
+            {"name": "item_group", "label": "Group", "format": "text", "labels": {"hu": "Csoport", "da": "Gruppe", "de": "Gruppe"}},
+            {"name": "partner", "label": "Partner", "format": "text", "labels": {"hu": "Partner", "da": "Partner", "de": "Partner"}},
+            {"name": "currency", "label": "Currency", "format": "text", "labels": {"hu": "Pénznem", "da": "Valuta", "de": "Währung"}},
+            {"name": "amount_1", "label": "Amount {p:period_1} ({p:home_currency})", "format": "amount", "labels": {"hu": "Összeg {p:period_1} ({p:home_currency})", "da": "Beløb {p:period_1} ({p:home_currency})", "de": "Betrag {p:period_1} ({p:home_currency})"}},
+            {"name": "amount_2", "label": "Amount {p:period_2} ({p:home_currency})", "format": "amount", "labels": {"hu": "Összeg {p:period_2} ({p:home_currency})", "da": "Beløb {p:period_2} ({p:home_currency})", "de": "Betrag {p:period_2} ({p:home_currency})"}},
+            {"name": "change", "label": "Change", "format": "amount", "labels": {"hu": "Változás", "da": "Ændring", "de": "Veränderung"}},
+            {"name": "volume", "label": "Volume effect", "format": "amount", "labels": {"hu": "Volumenhatás", "da": "Mængdeeffekt", "de": "Mengeneffekt"}},
+            {"name": "price", "label": "Price effect", "format": "amount", "labels": {"hu": "Árhatás", "da": "Priseffekt", "de": "Preiseffekt"}},
+            {"name": "fx", "label": "FX effect", "format": "amount", "labels": {"hu": "Árfolyamhatás", "da": "Valutaeffekt", "de": "Wechselkurseffekt"}},
+            {"name": "mix", "label": "Mix effect", "format": "amount", "labels": {"hu": "Összetételhatás", "da": "Mikseffekt", "de": "Mixeffekt"}},
+            {"name": "not_decomposed", "label": "Not decomposed", "format": "amount", "labels": {"hu": "Felosztatlan rész", "da": "Ikke opdelt", "de": "Nicht zerlegt"}},
+            {"name": "status", "label": "Status", "format": "code", "labels": {"hu": "Állapot", "da": "Status", "de": "Status"}},
+            {"name": "dominant", "label": "Dominant effect", "format": "code", "labels": {"hu": "Fő hatás", "da": "Dominerende effekt", "de": "Dominanter Effekt"}},
+            {"name": "q1", "label": "Quantity {p:period_1}", "format": "amount", "labels": {"hu": "Mennyiség {p:period_1}", "da": "Mængde {p:period_1}", "de": "Menge {p:period_1}"}},
+            {"name": "q2", "label": "Quantity {p:period_2}", "format": "amount", "labels": {"hu": "Mennyiség {p:period_2}", "da": "Mængde {p:period_2}", "de": "Menge {p:period_2}"}},
+            {"name": "p1", "label": "Unit price {p:period_1}", "format": "number:4", "labels": {"hu": "Egységár {p:period_1}", "da": "Enhedspris {p:period_1}", "de": "Stückpreis {p:period_1}"}},
+            {"name": "p2", "label": "Unit price {p:period_2}", "format": "number:4", "labels": {"hu": "Egységár {p:period_2}", "da": "Enhedspris {p:period_2}", "de": "Stückpreis {p:period_2}"}},
+            {"name": "r1", "label": "Rate {p:period_1}", "format": "number:4", "labels": {"hu": "Árfolyam {p:period_1}", "da": "Kurs {p:period_1}", "de": "Kurs {p:period_1}"}},
+            {"name": "r2", "label": "Rate {p:period_2}", "format": "number:4", "labels": {"hu": "Árfolyam {p:period_2}", "da": "Kurs {p:period_2}", "de": "Kurs {p:period_2}"}}
           ]
         }
       },
@@ -186,18 +189,20 @@
         ],
         "output": {
           "title": "Credit lines",
+          "titles": {"hu": "Jóváírási sorok", "da": "Kreditnotalinjer", "de": "Gutschriftszeilen"},
+          "role": "detail",
           "columns": [
-            {"name": "src", "label": "Source table", "format": "text"},
-            {"name": "src_row", "label": "Source row", "format": "integer"},
-            {"name": "period", "label": "Period", "format": "text"},
-            {"name": "item", "label": "Item", "format": "text"},
-            {"name": "item_group", "label": "Group", "format": "text"},
-            {"name": "partner", "label": "Partner", "format": "text"},
-            {"name": "currency", "label": "Currency", "format": "text"},
-            {"name": "quantity", "label": "Quantity", "format": "amount"},
-            {"name": "amount_cur", "label": "Amount (invoice currency)", "format": "amount"},
-            {"name": "rate", "label": "Rate", "format": "number:4"},
-            {"name": "amount_home", "label": "Amount ({p:home_currency})", "format": "amount"}
+            {"name": "src", "label": "Source table", "format": "text", "labels": {"hu": "Forrástábla", "da": "Kildetabel", "de": "Quelltabelle"}},
+            {"name": "src_row", "label": "Source row", "format": "integer", "labels": {"hu": "Forrássor", "da": "Kilderække", "de": "Quellzeile"}},
+            {"name": "period", "label": "Period", "format": "text", "labels": {"hu": "Időszak", "da": "Periode", "de": "Zeitraum"}},
+            {"name": "item", "label": "Item", "format": "text", "labels": {"hu": "Tétel", "da": "Vare", "de": "Artikel"}},
+            {"name": "item_group", "label": "Group", "format": "text", "labels": {"hu": "Csoport", "da": "Gruppe", "de": "Gruppe"}},
+            {"name": "partner", "label": "Partner", "format": "text", "labels": {"hu": "Partner", "da": "Partner", "de": "Partner"}},
+            {"name": "currency", "label": "Currency", "format": "text", "labels": {"hu": "Pénznem", "da": "Valuta", "de": "Währung"}},
+            {"name": "quantity", "label": "Quantity", "format": "amount", "labels": {"hu": "Mennyiség", "da": "Mængde", "de": "Menge"}},
+            {"name": "amount_cur", "label": "Amount (invoice currency)", "format": "amount", "labels": {"hu": "Összeg (számla pénzneme)", "da": "Beløb (fakturavaluta)", "de": "Betrag (Rechnungswährung)"}},
+            {"name": "rate", "label": "Rate", "format": "number:4", "labels": {"hu": "Árfolyam", "da": "Kurs", "de": "Kurs"}},
+            {"name": "amount_home", "label": "Amount ({p:home_currency})", "format": "amount", "labels": {"hu": "Összeg ({p:home_currency})", "da": "Beløb ({p:home_currency})", "de": "Betrag ({p:home_currency})"}}
           ]
         }
       },
@@ -225,17 +230,20 @@
         ],
         "output": {
           "title": "Group summary",
+          "titles": {"hu": "Összesítés csoportonként", "da": "Sammenfatning pr. gruppe", "de": "Zusammenfassung je Gruppe"},
+          "role": "main",
+          "brief": ["item_group", "amount_1", "amount_2", "change", "volume", "price", "fx", "mix", "not_decomposed"],
           "columns": [
-            {"name": "item_group", "label": "Group", "format": "text"},
-            {"name": "amount_1", "label": "Amount {p:period_1} ({p:home_currency})", "format": "amount"},
-            {"name": "amount_2", "label": "Amount {p:period_2} ({p:home_currency})", "format": "amount"},
-            {"name": "change", "label": "Change", "format": "amount"},
-            {"name": "volume", "label": "Volume effect", "format": "amount"},
-            {"name": "price", "label": "Price effect", "format": "amount"},
-            {"name": "fx", "label": "FX effect", "format": "amount"},
-            {"name": "mix", "label": "Mix effect", "format": "amount"},
-            {"name": "not_decomposed", "label": "Not decomposed", "format": "amount"},
-            {"name": "credit", "label": "Credits", "format": "amount"}
+            {"name": "item_group", "label": "Group", "format": "text", "labels": {"hu": "Csoport", "da": "Gruppe", "de": "Gruppe"}},
+            {"name": "amount_1", "label": "Amount {p:period_1} ({p:home_currency})", "format": "amount", "labels": {"hu": "Összeg {p:period_1} ({p:home_currency})", "da": "Beløb {p:period_1} ({p:home_currency})", "de": "Betrag {p:period_1} ({p:home_currency})"}},
+            {"name": "amount_2", "label": "Amount {p:period_2} ({p:home_currency})", "format": "amount", "labels": {"hu": "Összeg {p:period_2} ({p:home_currency})", "da": "Beløb {p:period_2} ({p:home_currency})", "de": "Betrag {p:period_2} ({p:home_currency})"}},
+            {"name": "change", "label": "Change", "format": "amount", "labels": {"hu": "Változás", "da": "Ændring", "de": "Veränderung"}},
+            {"name": "volume", "label": "Volume effect", "format": "amount", "labels": {"hu": "Volumenhatás", "da": "Mængdeeffekt", "de": "Mengeneffekt"}},
+            {"name": "price", "label": "Price effect", "format": "amount", "labels": {"hu": "Árhatás", "da": "Priseffekt", "de": "Preiseffekt"}},
+            {"name": "fx", "label": "FX effect", "format": "amount", "labels": {"hu": "Árfolyamhatás", "da": "Valutaeffekt", "de": "Wechselkurseffekt"}},
+            {"name": "mix", "label": "Mix effect", "format": "amount", "labels": {"hu": "Összetételhatás", "da": "Mikseffekt", "de": "Mixeffekt"}},
+            {"name": "not_decomposed", "label": "Not decomposed", "format": "amount", "labels": {"hu": "Felosztatlan rész", "da": "Ikke opdelt", "de": "Nicht zerlegt"}},
+            {"name": "credit", "label": "Credits", "format": "amount", "labels": {"hu": "Jóváírások", "da": "Kreditnotaer", "de": "Gutschriften"}}
           ]
         }
       },
@@ -258,14 +266,16 @@
         ],
         "output": {
           "title": "Control total",
+          "titles": {"hu": "Kontrollösszeg", "da": "Kontroltotal", "de": "Kontrollsumme"},
+          "role": "main",
           "columns": [
-            {"name": "period", "label": "Period", "format": "text"},
-            {"name": "lines_total", "label": "Lines total ({p:home_currency})", "format": "amount"},
-            {"name": "ledger", "label": "Ledger", "format": "amount"},
-            {"name": "difference", "label": "Difference", "format": "amount"},
-            {"name": "adjustments", "label": "Adjustments", "format": "amount"},
-            {"name": "adjustment_items", "label": "Adjustment items", "format": "text"},
-            {"name": "unexplained", "label": "Unexplained", "format": "amount"}
+            {"name": "period", "label": "Period", "format": "text", "labels": {"hu": "Időszak", "da": "Periode", "de": "Zeitraum"}},
+            {"name": "lines_total", "label": "Lines total ({p:home_currency})", "format": "amount", "labels": {"hu": "Sorok összesen ({p:home_currency})", "da": "Linjer i alt ({p:home_currency})", "de": "Zeilen gesamt ({p:home_currency})"}},
+            {"name": "ledger", "label": "Ledger", "format": "amount", "labels": {"hu": "Főkönyv", "da": "Hovedbog", "de": "Hauptbuch"}},
+            {"name": "difference", "label": "Difference", "format": "amount", "labels": {"hu": "Különbség", "da": "Difference", "de": "Differenz"}},
+            {"name": "adjustments", "label": "Adjustments", "format": "amount", "labels": {"hu": "Korrekciók", "da": "Reguleringer", "de": "Korrekturen"}},
+            {"name": "adjustment_items", "label": "Adjustment items", "format": "text", "labels": {"hu": "Korrekciós tételek", "da": "Reguleringsposter", "de": "Korrekturposten"}},
+            {"name": "unexplained", "label": "Unexplained", "format": "amount", "labels": {"hu": "Megmagyarázatlan", "da": "Uforklaret", "de": "Ungeklärt"}}
           ]
         }
       }

@@ -24,13 +24,19 @@ import { ACCENT_TEXT } from "./brand";
 import { useLang } from "./i18n";
 import { BoxLinkDialog, WebLinkDialog } from "./LinkDialogs";
 
+// Linking a local account to its ViVeSecBox user (P3) is kept but not offered:
+// the box's own web page is used only where there is no ViVeSecBox to link to.
+// An existing link keeps working; set to true to offer the dialogs again.
+const SHOW_ACCOUNT_LINKS = false;
+
 /**
  * The signed-in user of a standalone box, with password change and sign-out.
  * Renders nothing on a box in vivesecbox mode or in the ViVeSecBox embedding,
  * where the ViVeSecBox owns the login, with two exceptions: inside the Matrix
  * app an administrator gets the administration page, opened over the app; and
  * inside the AI of a paired box the ViVeSecBox user may link its local account.
- * On the web page of a paired box the local account may link itself too.
+ * On the web page of a paired box the local account may link itself too. Both
+ * link entries are hidden while SHOW_ACCOUNT_LINKS is false.
  */
 export function AccountMenu() {
   const { tm } = useLang();
@@ -73,6 +79,7 @@ export function AccountMenu() {
     };
     if (isEmbedded()) {
       if (!isMatrixEmbed()) {
+        if (!SHOW_ACCOUNT_LINKS) return;
         // 404 everywhere but on the ViVeSecBox channel of a paired box.
         void linkStatus()
           .then((account) => {
@@ -236,7 +243,7 @@ export function AccountMenu() {
                 )}
               </a>
             ))}
-          {!embedded && paired && (
+          {SHOW_ACCOUNT_LINKS && !embedded && paired && (
             <button
               role="menuitem"
               type="button"

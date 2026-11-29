@@ -43,17 +43,28 @@ Recipe fields (in the method's JSON, under "recipe"):
                 decisive};
                 at_least [{roles, count}] asks for that many of the roles bound
     parameters  [{name, meaning, type, required, choices?, default?}]
-    groupings   {meaning, max, dimensions: {name: {columns, role}}}: the
+    groupings   {meaning, max, dimensions: {name: {columns, role, labels?}}}: the
                 binder chooses the breakdowns; a step with per_grouping runs
-                once for each, {keys} standing for the grouping's columns
+                once for each, {keys} standing for the grouping's columns;
+                labels {hu, da, de} name the dimension in {grouping}
     steps       [{name, meaning, sql, per_grouping?, output?}]; {input} or {step}
                 stands for that table, {p:name} for a parameter's value;
-                output {title, columns: [{name, label, format}]} makes the
-                step's table an output: the title ({grouping} stands for a
-                per_grouping step's dimensions) and the labels in English
-                (the report translates them), the columns in the order shown
-                (a column the table lacks, e.g. another grouping's key, is
-                left out; a column not listed is a helper and is hidden).
+                output {title, titles?, role?, brief?, extract?, columns:
+                [{name, label, labels?, format}]} makes the step's table an
+                output: the title ({grouping} stands for a per_grouping step's
+                dimensions) and the labels in English, titles and labels
+                {hu, da, de} the method's own wording in the other report
+                languages (the report translates what has none), the columns
+                in the order shown (a column the table lacks, e.g. another
+                grouping's key, is left out; a column not listed is a helper
+                and is hidden).
+                role: main (the default; the document shows it) or detail
+                (the item level behind the main tables: the workbook holds
+                it, the document lists it). brief: the columns a document
+                shows of a wide table (the workbook has all of them).
+                extract {by, order: asc|desc, abs}: the rows a document shows
+                first of a long table (e.g. the largest changes); without
+                it, the table's own order.
                 Formats (FORMATS): text, code (a value the report
                 translates), date, integer, amount (2 decimals unless every
                 value is whole), flag (1 or 0), number:N, percent:N (N
@@ -88,6 +99,9 @@ MAX_QUESTION = 600
 FORMATS = ("text", "code", "date", "integer", "amount", "flag", "number:N", "percent:N")
 _FORMAT = re.compile(r"^(?:text|code|date|integer|amount|flag|number:[0-6]|percent:[0-4])$")
 MAX_LABEL = 80
+LABEL_LANGS = ("hu", "da", "de")    # the report's languages besides English
+ROLE_MAIN, ROLE_DETAIL = "main", "detail"
+ROLES = (ROLE_MAIN, ROLE_DETAIL)
 
 _ID = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 _PLACEHOLDER = re.compile(r"\{(p:)?([a-z][a-z0-9_]*)\}")
@@ -265,6 +279,13 @@ class Recipe:
                     raise RecipeError("%s: %s names {%s%s}, which is not a parameter" %
                                       (where, what, is_parameter, name))
             return value
+        def translations(value, what):
+            if value is None:
+                return {}
+            if not isinstance(value, dict) or any(lang not in LABEL_LANGS for lang in value):
+                raise RecipeError("%s: %s must be keyed by %s" %
+                                  (where, what, ", ".join(LABEL_LANGS)))
+            return {lang: text(value[lang], "%s (%s)" % (what, lang)) for lang in value}
         title = text(item.get("title"), "title")
         columns = []
         for column in item.get("columns") or []:
@@ -276,10 +297,33 @@ class Recipe:
             if not _FORMAT.match(kind):
                 raise RecipeError("%s: the format of %s must be one of %s" %
                                   (where, name, ", ".join(FORMATS)))
-            columns.append({"name": name, "label": label, "format": kind})
-        if not columns or len({column["name"] for column in columns}) != len(columns):
+            columns.append({"name": name, "label": label, "format": kind,
+                            "labels": translations(column.get("labels"),
+                                                   "labels of column %s" % name)})
+        names = [column["name"] for column in columns]
+        if not columns or len(set(names)) != len(columns):
             raise RecipeError("%s needs columns with distinct names" % where)
-        return {"title": title, "columns": columns}
+        role = item.get("role", ROLE_MAIN)
+        if role not in ROLES:
+            raise RecipeError("%s: role must be one of %s" % (where, ", ".join(ROLES)))
+        brief = item.get("brief")
+        if brief is not None and (not isinstance(brief, list) or not brief or
+                                  any(name not in names for name in brief)):
+            raise RecipeError("%s: brief must list some of its columns" % where)
+        extract = item.get("extract")
+        if extract is not None:
+            numeric = {column["name"] for column in columns
+                       if column["format"] not in ("text", "code", "date")}
+            if not isinstance(extract, dict) or extract.get("by") not in numeric or \
+                    extract.get("order", "desc") not in ("asc", "desc") or \
+                    not isinstance(extract.get("abs", False), bool):
+                raise RecipeError("%s: extract needs a number column by, order asc or desc "
+                                  "and abs true or false" % where)
+            extract = {"by": extract["by"], "order": extract.get("order", "desc"),
+                       "abs": extract.get("abs", False)}
+        return {"title": title, "titles": translations(item.get("titles"), "titles"),
+                "columns": columns, "role": role, "brief": list(brief) if brief else None,
+                "extract": extract}
 
     @staticmethod
     def _parameter(item, origin):
@@ -317,7 +361,14 @@ class Recipe:
                     not known or role_name not in {r["name"] for r in known[0]["roles"]}:
                 raise RecipeError("%s: dimension %s needs columns and an input.role" %
                                   (origin, name))
-            found[name] = {"columns": columns, "input": input_name, "role": role_name}
+            labels = (spec or {}).get("labels") or {}
+            if not isinstance(labels, dict) or any(
+                    lang not in LABEL_LANGS or not isinstance(value, str) or not value.strip()
+                    or len(value) > MAX_LABEL for lang, value in labels.items()):
+                raise RecipeError("%s: the labels of dimension %s must be short texts keyed "
+                                  "by %s" % (origin, name, ", ".join(LABEL_LANGS)))
+            found[name] = {"columns": columns, "input": input_name, "role": role_name,
+                           "labels": {lang: value.strip() for lang, value in labels.items()}}
         top = data.get("max", MAX_GROUPINGS)
         return {"meaning": _text(data.get("meaning"), "groupings", origin),
                 "max": max(1, min(MAX_GROUPINGS, int(top) if isinstance(top, int) else 1)),
@@ -916,10 +967,14 @@ class Run:
 
     def outputs(self):
         """The step tables that are outputs of the result, in order: {step, table, title,
-        grouping, columns: [{name, label, format}]}, the columns the table has, in the
-        order of the step's output spec."""
+        titles, grouping, role, brief, extract, columns: [{name, label, labels, format}]},
+        the columns the table has, in the order of the step's output spec. `titles` and
+        `labels` hold the method's own Hungarian, Danish and German wording, the
+        parameters and the grouping filled in; `brief` the columns of a short view."""
         specs = {step["name"]: step["output"] for step in self.recipe.steps}
         catalog = {entry["name"]: entry for entry in self.store.catalog()}
+        dimensions = (self.recipe.groupings or {}).get("dimensions") or {}
+        parameters = self.binding.parameters
         found = []
         for record in self.steps:
             spec = specs.get(record.get("step"))
@@ -928,14 +983,27 @@ class Run:
             present = {column["name"] for column in
                        (catalog.get(record["table"]) or {}).get("columns") or []}
             grouping = record.get("grouping")
-            title = _label(spec["title"], self.binding.parameters, " × ".join(
-                name.replace("_", " ") for name in grouping or []))
+
+            def grouping_text(lang=None):
+                return " × ".join(
+                    ((dimensions.get(name) or {}).get("labels") or {}).get(lang) or
+                    name.replace("_", " ") for name in grouping or [])
+            title = _label(spec["title"], parameters, grouping_text())
+            titles = {lang: _label(text, parameters, grouping_text(lang))
+                      for lang, text in (spec.get("titles") or {}).items()}
+            columns = [dict(column, label=_label(column["label"], parameters),
+                            labels={lang: _label(text, parameters)
+                                    for lang, text in (column.get("labels") or {}).items()})
+                       for column in spec["columns"] if column["name"] in present]
+            names = {column["name"] for column in columns}
             found.append({"step": record["step"], "table": record["table"], "title": title,
-                          "grouping": list(grouping) if grouping else None,
-                          "columns": [dict(column, label=_label(column["label"],
-                                                                self.binding.parameters))
-                                      for column in spec["columns"]
-                                      if column["name"] in present]})
+                          "titles": titles, "grouping": list(grouping) if grouping else None,
+                          "role": spec.get("role") or ROLE_MAIN,
+                          "brief": [name for name in spec.get("brief") or [] if name in names]
+                          or None,
+                          "extract": spec.get("extract") if (spec.get("extract") or {}).get(
+                              "by") in names else None,
+                          "columns": columns})
         return found
 
 

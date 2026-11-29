@@ -1711,6 +1711,61 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_TASK_QUEUE_MAX` | `3` | Tasks one user may have waiting (1..20). |
 | `ADAPTER_TASK_SUGGEST_SECONDS` | `60` | Seconds the task classifier call may take, waits included (5..600); past it the message is uncertain. |
 
+### The task report: a short management report (A7b)
+
+The saved DOCX is a short report; the XLSX holds every table whole. One save is
+one format. The figures of both are always the engine's stored rows, never the
+model's text, and the number check of the editor's text is unchanged.
+
+- **Where a table goes** (`task_report.placements`, a general rule, no
+  per-task tuning): a method table marked `role: "detail"` and a tested table
+  that the task shows through a ranking of its own (`recipe_view`) are in the
+  workbook only, listed under "Details in the workbook"; an empty table is
+  one line; a table of more than 20 rows (`WORD_ROWS`) is an extract of 10 rows
+  (`EXTRACT_ROWS`) -- the method's `extract` order, else the first rows -- with
+  a note pointing to its sheet; anything else is shown whole.
+- **Width**: a table of more than 9 columns (`DOCX_MAX_COLUMNS`) shows the
+  method's `brief` columns when it has them, else it gets a landscape section
+  (up to 16 columns; wider ones are in the workbook only, and the report says
+  so). A table whose numbers or words would break on an upright page also
+  turns landscape. Column widths follow the content: a number cell is never
+  split, a text column wraps between words.
+- **Look** (`report_layout.py`): without an organisation template the built-in
+  frame (Calibri, title, headings, bullets, A4 with 2 cm margins, the report's
+  language for spelling). With a template (`ADAPTER_TEMPLATES_DIR`) its styles,
+  theme, page and pictures are used as they are; the report adds its own page
+  header (the title) and footer (date, "page X of Y") only where the template
+  has none. Numbers are right-aligned in the report language's format; header
+  rows repeat on every page. Method, sources and the query trace go to the end
+  (the trace is in the workbook only).
+- **Titles and labels**: a method's output spec gives each table its title and
+  column labels in English plus `titles` / `labels` in Hungarian, Danish and
+  German (`adapter/methods/*.json`, checked by `office_recipes`); the editor
+  translates only the rest (the agent's own query tables, code values,
+  controls). When the editor leaves out more than half of the translations,
+  its one correction call asks for them (with the numbers, if any).
+- **Workbook**: an overview sheet first (title, status, request, summary, each
+  table with its sheet and how the report shows it, parameters, controls), then
+  one sheet per table with a frozen,
+  filtered, shaded header, widths from the formatted content and the column
+  formats, and a trace sheet. `xlsx.build` writes this look only for sheets that
+  ask for it (`look`, `row_styles`, `cells`); other workbooks (`/ui/save`, the
+  graph's investigation export) are unchanged.
+
+A method's output spec, per step (all keys but `title` and `columns` optional):
+
+```json
+"output": {"title": "Summary by {grouping}", "titles": {"hu": "...", "da": "...", "de": "..."},
+           "role": "main",
+           "columns": [{"name": "amount", "label": "Amount", "format": "number:2",
+                        "labels": {"hu": "...", "da": "...", "de": "..."}}],
+           "brief": ["group", "amount"],
+           "extract": {"by": "amount", "order": "desc", "abs": true}}
+```
+
+`role` is `main` (the default) or `detail`; `brief` lists some of the step's
+columns; `extract.by` is a number column.
+
 ### A task without a named folder (A8b)
 
 With the office agent on, a chat message (`/api/v1/ui/ask` without `task` or

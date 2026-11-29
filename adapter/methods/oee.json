@@ -67,11 +67,11 @@
       "meaning": "the breakdowns the request asks for, e.g. [\"machine\", \"shift\"] for a machine × shift table, [\"machine\", \"week\"], [\"machine\", \"product\"]; [] is not allowed, the total of all rows is [\"machine\"] summed again by the planner.",
       "max": 6,
       "dimensions": {
-        "machine": {"columns": "machine", "role": "records.machine"},
-        "shift": {"columns": "shift", "role": "records.shift"},
-        "week": {"columns": "year, week", "role": "records.date"},
-        "product": {"columns": "product", "role": "records.product"},
-        "date": {"columns": "date", "role": "records.date"}
+        "machine": {"columns": "machine", "role": "records.machine", "labels": {"hu": "gép", "da": "maskine", "de": "Maschine"}},
+        "shift": {"columns": "shift", "role": "records.shift", "labels": {"hu": "műszak", "da": "skift", "de": "Schicht"}},
+        "week": {"columns": "year, week", "role": "records.date", "labels": {"hu": "hét", "da": "uge", "de": "Woche"}},
+        "product": {"columns": "product", "role": "records.product", "labels": {"hu": "termék", "da": "produkt", "de": "Produkt"}},
+        "date": {"columns": "date", "role": "records.date", "labels": {"hu": "nap", "da": "dato", "de": "Datum"}}
       }
     },
     "steps": [
@@ -131,28 +131,32 @@
         ],
         "output": {
           "title": "OEE by {grouping}",
+          "titles": {"hu": "OEE {grouping} szerint", "da": "OEE pr. {grouping}", "de": "OEE nach {grouping}"},
+          "role": "main",
+          "brief": ["machine", "shift", "year", "week", "product", "date", "availability", "performance", "quality", "oee", "scrap_rate", "loss"],
+          "extract": {"by": "loss", "order": "desc", "abs": false},
           "columns": [
-            {"name": "machine", "label": "Machine", "format": "text"},
-            {"name": "shift", "label": "Shift", "format": "text"},
-            {"name": "year", "label": "Year", "format": "text"},
-            {"name": "week", "label": "Week", "format": "text"},
-            {"name": "product", "label": "Product", "format": "text"},
-            {"name": "date", "label": "Date", "format": "date"},
-            {"name": "record_count", "label": "Records", "format": "integer"},
-            {"name": "planned", "label": "Planned time ({p:time_unit})", "format": "amount"},
-            {"name": "downtime", "label": "Downtime ({p:time_unit})", "format": "amount"},
-            {"name": "operating", "label": "Operating time ({p:time_unit})", "format": "amount"},
-            {"name": "good", "label": "Good pieces", "format": "amount"},
-            {"name": "scrap", "label": "Scrap pieces", "format": "amount"},
-            {"name": "total", "label": "Total pieces", "format": "amount"},
-            {"name": "ideal", "label": "Ideal time ({p:time_unit})", "format": "amount"},
-            {"name": "availability", "label": "Availability", "format": "percent:1"},
-            {"name": "performance", "label": "Performance", "format": "percent:1"},
-            {"name": "quality", "label": "Quality", "format": "percent:1"},
-            {"name": "oee", "label": "OEE", "format": "percent:1"},
-            {"name": "scrap_rate", "label": "Scrap rate", "format": "percent:1"},
-            {"name": "downtime_share", "label": "Downtime share", "format": "percent:1"},
-            {"name": "loss", "label": "Loss ({p:time_unit})", "format": "amount"}
+            {"name": "machine", "label": "Machine", "format": "text", "labels": {"hu": "Gép", "da": "Maskine", "de": "Maschine"}},
+            {"name": "shift", "label": "Shift", "format": "text", "labels": {"hu": "Műszak", "da": "Skift", "de": "Schicht"}},
+            {"name": "year", "label": "Year", "format": "text", "labels": {"hu": "Év", "da": "År", "de": "Jahr"}},
+            {"name": "week", "label": "Week", "format": "text", "labels": {"hu": "Hét", "da": "Uge", "de": "Woche"}},
+            {"name": "product", "label": "Product", "format": "text", "labels": {"hu": "Termék", "da": "Produkt", "de": "Produkt"}},
+            {"name": "date", "label": "Date", "format": "date", "labels": {"hu": "Dátum", "da": "Dato", "de": "Datum"}},
+            {"name": "record_count", "label": "Records", "format": "integer", "labels": {"hu": "Rekordok", "da": "Poster", "de": "Datensätze"}},
+            {"name": "planned", "label": "Planned time ({p:time_unit})", "format": "amount", "labels": {"hu": "Tervezett idő ({p:time_unit})", "da": "Planlagt tid ({p:time_unit})", "de": "Geplante Zeit ({p:time_unit})"}},
+            {"name": "downtime", "label": "Downtime ({p:time_unit})", "format": "amount", "labels": {"hu": "Állásidő ({p:time_unit})", "da": "Nedetid ({p:time_unit})", "de": "Stillstandszeit ({p:time_unit})"}},
+            {"name": "operating", "label": "Operating time ({p:time_unit})", "format": "amount", "labels": {"hu": "Működési idő ({p:time_unit})", "da": "Driftstid ({p:time_unit})", "de": "Betriebszeit ({p:time_unit})"}},
+            {"name": "good", "label": "Good pieces", "format": "amount", "labels": {"hu": "Megfelelő (db)", "da": "Gode stk.", "de": "Gutteile"}},
+            {"name": "scrap", "label": "Scrap pieces", "format": "amount", "labels": {"hu": "Selejtes (db)", "da": "Kasserede stk.", "de": "Ausschussteile"}},
+            {"name": "total", "label": "Total pieces", "format": "amount", "labels": {"hu": "Összes darab", "da": "Stk. i alt", "de": "Teile gesamt"}},
+            {"name": "ideal", "label": "Ideal time ({p:time_unit})", "format": "amount", "labels": {"hu": "Ideális idő ({p:time_unit})", "da": "Ideel tid ({p:time_unit})", "de": "Idealzeit ({p:time_unit})"}},
+            {"name": "availability", "label": "Availability", "format": "percent:1", "labels": {"hu": "Rendelkezésre állás", "da": "Tilgængelighed", "de": "Verfügbarkeit"}},
+            {"name": "performance", "label": "Performance", "format": "percent:1", "labels": {"hu": "Teljesítmény", "da": "Ydelse", "de": "Leistung"}},
+            {"name": "quality", "label": "Quality", "format": "percent:1", "labels": {"hu": "Minőség", "da": "Kvalitet", "de": "Qualität"}},
+            {"name": "oee", "label": "OEE", "format": "percent:1", "labels": {"hu": "OEE", "da": "OEE", "de": "OEE"}},
+            {"name": "scrap_rate", "label": "Scrap rate", "format": "percent:1", "labels": {"hu": "Selejtarány", "da": "Kassationsrate", "de": "Ausschussquote"}},
+            {"name": "downtime_share", "label": "Downtime share", "format": "percent:1", "labels": {"hu": "Állásidő-arány", "da": "Andel nedetid", "de": "Stillstandsanteil"}},
+            {"name": "loss", "label": "Loss ({p:time_unit})", "format": "amount", "labels": {"hu": "Veszteség ({p:time_unit})", "da": "Tab ({p:time_unit})", "de": "Verlust ({p:time_unit})"}}
           ]
         }
       },
@@ -165,14 +169,16 @@
         ],
         "output": {
           "title": "Excluded records",
+          "titles": {"hu": "Kizárt rekordok", "da": "Udeladte poster", "de": "Ausgeschlossene Datensätze"},
+          "role": "detail",
           "columns": [
-            {"name": "src", "label": "Source table", "format": "text"},
-            {"name": "src_row", "label": "Source row", "format": "integer"},
-            {"name": "date", "label": "Date", "format": "date"},
-            {"name": "machine", "label": "Machine", "format": "text"},
-            {"name": "shift", "label": "Shift", "format": "text"},
-            {"name": "product", "label": "Product", "format": "text"},
-            {"name": "exclusion", "label": "Reason", "format": "code"}
+            {"name": "src", "label": "Source table", "format": "text", "labels": {"hu": "Forrástábla", "da": "Kildetabel", "de": "Quelltabelle"}},
+            {"name": "src_row", "label": "Source row", "format": "integer", "labels": {"hu": "Forrássor", "da": "Kilderække", "de": "Quellzeile"}},
+            {"name": "date", "label": "Date", "format": "date", "labels": {"hu": "Dátum", "da": "Dato", "de": "Datum"}},
+            {"name": "machine", "label": "Machine", "format": "text", "labels": {"hu": "Gép", "da": "Maskine", "de": "Maschine"}},
+            {"name": "shift", "label": "Shift", "format": "text", "labels": {"hu": "Műszak", "da": "Skift", "de": "Schicht"}},
+            {"name": "product", "label": "Product", "format": "text", "labels": {"hu": "Termék", "da": "Produkt", "de": "Produkt"}},
+            {"name": "exclusion", "label": "Reason", "format": "code", "labels": {"hu": "Ok", "da": "Årsag", "de": "Grund"}}
           ]
         }
       }

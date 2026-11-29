@@ -19,13 +19,28 @@ sources (the pack's tables and documents), allowing for display rounding, a
 share written as a percentage and the number formats of the four languages.
 Identifiers and dates are not checked. When a number is not found, the editor
 gets one more call with the numbers listed; a sentence that still holds one is
-removed, and the report records it (number_check).
+removed, and the report records it (number_check). The same one call also asks
+for the translations when the reply left out most of them.
+
+The tables of a tested calculation take their titles and column labels in
+Hungarian, Danish and German from the method's output spec (office_recipes),
+never from the editor; the editor translates only the rest.
 
 The fixed blocks (parameters, controls, assumptions, open questions, methods,
 sources) are written by the code in English, Hungarian, Danish or German.
-render_docx() writes the report as a Word document with real tables (wide
-tables split by columns, the key columns repeated); render_xlsx() writes one
-sheet per table with number formats, and a trace sheet with every query.
+
+render_docx() writes a short management report (A7b): the title, the summary,
+the editor's sections with their tables, the notes, then an appendix with the
+method and the sources; page header, footer and page numbers (report_layout).
+Where a table goes is decided by a general rule (placements()): a detail table
+of a method (role "detail") and a tested table shown through a ranking of its
+own are in the workbook only; a table of more than WORD_ROWS rows is shown as an
+extract of EXTRACT_ROWS of its rows (the method's extract order, else the first
+rows); a table wider than DOCX_MAX_COLUMNS shows the method's brief columns, or
+else gets a landscape page, as does a table whose numbers would not fit across an
+upright page unbroken. The figures are always the stored rows' own.
+render_xlsx() writes an overview sheet, one sheet per table (every row, number
+formats, a frozen and filtered header) and a trace sheet with every query.
 
 The model is a callable `model(system, user, history=None, num_predict=None,
 timeout=None)` returning the reply text (or {"content", "tokens"}); without
@@ -36,17 +51,21 @@ Stdlib only.
 import bisect
 import json
 import re
+import time
 from decimal import ROUND_HALF_UP, Decimal
 
 from xml.sax.saxutils import escape
 
 import docgen
+import report_layout
+import templates
 import xlsx
 
 VERSION = 1
 LANGS = ("en", "hu", "da", "de")
 LANG_NAMES = {"en": "English", "hu": "Hungarian", "da": "Danish", "de": "German"}
 EDITOR_ATTEMPTS = 2         # the first reply and one correction
+MAX_MISSING_SHOWN = 40
 EDITOR_NUM_PREDICT = 4096
 EDITOR_TIMEOUT = 600.0
 PROMPT_ROWS = 25            # rows of a table the editor sees
@@ -58,10 +77,14 @@ MAX_SECTION = 4000
 MAX_TRANSLATIONS = 400
 MAX_TRANSLATION = 400
 MAX_CODE_VALUES = 80
-DOCX_MAX_COLUMNS = 9        # wider tables are split by columns, the key columns repeated
-DOCX_KEY_COLUMNS = 3
-DOCX_MAX_ROWS = 500         # more rows are in the XLSX only, and the DOCX says so
+WORD_ROWS = 20              # a longer table is shown in the DOCX as an extract
+EXTRACT_ROWS = 10
+DOCX_MAX_COLUMNS = 9        # a wider table shows its brief columns, else turns landscape
+LANDSCAPE_MAX_COLUMNS = 16  # more columns are in the XLSX only, and the DOCX says so
+AUTO_DECIMALS = 4
 SOURCE_CELLS = 200000       # the pack's cells read for the number check
+FULL, EXTRACT, WORKBOOK, EMPTY = "full", "extract", "workbook", "empty"
+ROLE_DETAIL = "detail"
 
 DONE, PARTIAL, FAILED, QUESTION = "done", "partial", "failed", "question"
 
@@ -140,16 +163,103 @@ TEXT = {
                     "Aufgabe gewählten Reihenfolge; {rows}."),
     "rows": ("{n} rows", "{n} sor", "{n} rækker", "{n} Zeilen"),
     "row_count": ("Rows", "Sorok", "Rækker", "Zeilen"),
-    "rows_cut": ("The document shows the first {shown} of {n} rows; every row is in the XLSX "
-                 "workbook.",
-                 "A dokumentum az első {shown} sort mutatja a(z) {n} sorból; minden sor az "
-                 "XLSX munkafüzetben van.",
-                 "Dokumentet viser de første {shown} af {n} rækker; alle rækker er i "
-                 "XLSX-projektmappen.",
-                 "Das Dokument zeigt die ersten {shown} von {n} Zeilen; alle Zeilen stehen in "
-                 "der XLSX-Arbeitsmappe."),
-    "continued": ("{title} (continued)", "{title} (folytatás)", "{title} (fortsat)",
-                  "{title} (Fortsetzung)"),
+    "summary": ("Summary", "Összefoglaló", "Resumé", "Zusammenfassung"),
+    "notes": ("Notes", "Megjegyzések", "Bemærkninger", "Anmerkungen"),
+    "appendix": ("Method and sources", "Módszer és források", "Metode og kilder",
+                 "Methode und Quellen"),
+    "details": ("Details in the workbook", "Részletek a munkafüzetben",
+                "Detaljer i projektmappen", "Details in der Arbeitsmappe"),
+    "details_intro": ("These tables are in the result's XLSX workbook only (save the result "
+                      "as Excel):",
+                      "Ezek a táblák csak az eredmény XLSX-munkafüzetében vannak (mentés Excel "
+                      "formátumban):",
+                      "Disse tabeller findes kun i resultatets XLSX-projektmappe (gem "
+                      "resultatet som Excel):",
+                      "Diese Tabellen stehen nur in der XLSX-Arbeitsmappe des Ergebnisses "
+                      "(Ergebnis als Excel speichern):"),
+    "detail_line": ("{title}: {rows}, sheet \u201c{sheet}\u201d",
+                    "{title}: {rows}, munkalap: \u201e{sheet}\u201d",
+                    "{title}: {rows}, ark \u00bb{sheet}\u00ab",
+                    "{title}: {rows}, Blatt \u201e{sheet}\u201c"),
+    "in_workbook": ("The full table \u201c{title}\u201d ({rows}) is on the sheet "
+                    "\u201c{sheet}\u201d of the workbook.",
+                    "A teljes \u201e{title}\u201d tábla ({rows}) a munkafüzet \u201e{sheet}\u201d "
+                    "lapján van.",
+                    "Hele tabellen \u00bb{title}\u00ab ({rows}) står på arket \u00bb{sheet}\u00ab "
+                    "i projektmappen.",
+                    "Die vollständige Tabelle \u201e{title}\u201c ({rows}) steht im Blatt "
+                    "\u201e{sheet}\u201c der Arbeitsmappe."),
+    "extract_high": ("Extract: the {shown} rows with the highest \u201c{column}\u201d "
+                     "(of {n} rows).",
+                     "Kivonat: a \u201e{column}\u201d szerinti legnagyobb {shown} sor "
+                     "({n} sorból).",
+                     "Uddrag: de {shown} rækker med den højeste \u00bb{column}\u00ab "
+                     "(af {n} rækker).",
+                     "Auszug: die {shown} Zeilen mit dem höchsten Wert \u201e{column}\u201c "
+                     "(von {n} Zeilen)."),
+    "extract_high_abs": ("Extract: the {shown} rows with the highest absolute "
+                         "\u201c{column}\u201d (of {n} rows).",
+                         "Kivonat: a \u201e{column}\u201d abszolút értéke szerinti legnagyobb "
+                         "{shown} sor ({n} sorból).",
+                         "Uddrag: de {shown} rækker med den højeste absolutte værdi af "
+                         "\u00bb{column}\u00ab (af {n} rækker).",
+                         "Auszug: die {shown} Zeilen mit dem höchsten Betrag von "
+                         "\u201e{column}\u201c (von {n} Zeilen)."),
+    "extract_low": ("Extract: the {shown} rows with the lowest \u201c{column}\u201d "
+                    "(of {n} rows).",
+                    "Kivonat: a \u201e{column}\u201d szerinti legkisebb {shown} sor "
+                    "({n} sorból).",
+                    "Uddrag: de {shown} rækker med den laveste \u00bb{column}\u00ab "
+                    "(af {n} rækker).",
+                    "Auszug: die {shown} Zeilen mit dem niedrigsten Wert \u201e{column}\u201c "
+                    "(von {n} Zeilen)."),
+    "extract_low_abs": ("Extract: the {shown} rows with the lowest absolute "
+                        "\u201c{column}\u201d (of {n} rows).",
+                        "Kivonat: a \u201e{column}\u201d abszolút értéke szerinti legkisebb "
+                        "{shown} sor ({n} sorból).",
+                        "Uddrag: de {shown} rækker med den laveste absolutte værdi af "
+                        "\u00bb{column}\u00ab (af {n} rækker).",
+                        "Auszug: die {shown} Zeilen mit dem niedrigsten Betrag von "
+                        "\u201e{column}\u201c (von {n} Zeilen)."),
+    "extract_first": ("Extract: the first {shown} rows (of {n} rows).",
+                      "Kivonat: az első {shown} sor ({n} sorból).",
+                      "Uddrag: de første {shown} rækker (af {n} rækker).",
+                      "Auszug: die ersten {shown} Zeilen (von {n} Zeilen)."),
+    "every_row": ("Every row is on the sheet \u201c{sheet}\u201d of the workbook.",
+                  "Minden sor a munkafüzet \u201e{sheet}\u201d lapján van.",
+                  "Alle rækker står på arket \u00bb{sheet}\u00ab i projektmappen.",
+                  "Alle Zeilen stehen im Blatt \u201e{sheet}\u201c der Arbeitsmappe."),
+    "columns_cut": ("{shown} of {n} columns are shown; every column is on the sheet "
+                    "\u201c{sheet}\u201d of the workbook.",
+                    "{n} oszlopból {shown} látható; minden oszlop a munkafüzet "
+                    "\u201e{sheet}\u201d lapján van.",
+                    "{shown} af {n} kolonner vises; alle kolonner står på arket "
+                    "\u00bb{sheet}\u00ab i projektmappen.",
+                    "{shown} von {n} Spalten werden gezeigt; alle Spalten stehen im Blatt "
+                    "\u201e{sheet}\u201c der Arbeitsmappe."),
+    "no_rows": ("The table has no rows.", "A táblának nincs sora.", "Tabellen har ingen rækker.",
+                "Die Tabelle hat keine Zeilen."),
+    "page": ("Page {page} of {pages}", "Oldal {page} / {pages}", "Side {page} af {pages}",
+             "Seite {page} von {pages}"),
+    "overview": ("Overview", "Áttekintés", "Oversigt", "Übersicht"),
+    "request": ("Request", "Kérés", "Anmodning", "Anfrage"),
+    "created": ("Created", "Készült", "Oprettet", "Erstellt"),
+    "sheet": ("Sheet", "Munkalap", "Ark", "Blatt"),
+    "origin": ("Origin", "Eredet", "Oprindelse", "Herkunft"),
+    "in_document": ("In the document", "A dokumentumban", "I dokumentet", "Im Dokument"),
+    "shown_full": ("whole", "teljes", "hele", "vollständig"),
+    "shown_extract": ("extract", "kivonat", "uddrag", "Auszug"),
+    "shown_workbook": ("workbook only", "csak a munkafüzetben", "kun i projektmappen",
+                       "nur in der Arbeitsmappe"),
+    "shown_empty": ("no rows", "nincs sora", "ingen rækker", "keine Zeilen"),
+    "kind_recipe": ("tested calculation", "tesztelt számítás", "testet beregning",
+                    "getestete Berechnung"),
+    "kind_view": ("tested calculation, own order", "tesztelt számítás, saját sorrend",
+                  "testet beregning, egen rækkefølge", "getestete Berechnung, eigene "
+                  "Reihenfolge"),
+    "kind_plan": ("query for this task, not tested", "a feladathoz írt lekérdezés, nem tesztelt",
+                  "forespørgsel til denne opgave, ikke testet",
+                  "Abfrage für diese Aufgabe, nicht getestet"),
     "trace_note": ("Every step, its query and the engine's trace are in the XLSX workbook.",
                    "Minden lépés, a lekérdezése és a motor nyomvonala az XLSX munkafüzetben "
                    "van.",
@@ -511,23 +621,76 @@ def grounding_of(result, store=None, texts=()):
 
 # -- the description -------------------------------------------------------------------
 
+def _specs(result):
+    """The output specs of the recipes, by stored table and by (method, title)."""
+    by_table, by_title = {}, {}
+    for record in result.get("recipes") or []:
+        for output in record.get("outputs") or []:
+            if isinstance(output, dict):
+                by_table.setdefault(output.get("table"), output)
+                by_title.setdefault((record.get("method"), output.get("title")), output)
+    return by_table, by_title
+
+
+def _spec_fields(table, origin, keys, specs):
+    """role, brief, extract and the method's wording of a table (see office_recipes)."""
+    by_table, by_title = specs
+    spec = by_table.get(table.get("table")) if origin == "recipe" else \
+        by_title.get((table.get("method"), table.get("view_of"))) if origin == "recipe_view" \
+        else None
+    spec = spec or {}
+    labels = {column.get("name"): column.get("labels") or {}
+              for column in spec.get("columns") or [] if isinstance(column, dict)}
+    fields = {"role": "main", "brief": None, "extract": None,
+              "wording": {"title": {}, "labels": [dict(labels.get(key) or {}) for key in keys]}}
+    if origin != "recipe":
+        return fields
+    fields["role"] = spec.get("role") or "main"
+    fields["wording"]["title"] = dict(spec.get("titles") or {})
+    brief = [keys.index(name) for name in spec.get("brief") or [] if name in keys]
+    fields["brief"] = brief or None
+    extract = spec.get("extract") or {}
+    if extract.get("by") in keys:
+        fields["extract"] = {"column": keys.index(extract["by"]),
+                             "order": "asc" if extract.get("order") == "asc" else "desc",
+                             "abs": bool(extract.get("abs"))}
+    return fields
+
+
 def _tables(result):
     tables = []
+    specs = _specs(result)
     for index, table in enumerate(result.get("tables") or [], 1):
         rows = [list(row) for row in table.get("rows") or []]
         columns = [str(label) for label in table.get("columns") or []]
         formats = resolve_formats(table.get("formats"), rows)[:len(columns)] or \
             ["auto"] * len(columns)
         formats += ["auto"] * (len(columns) - len(formats))
-        tables.append({"id": "t%d" % index, "name": str(table.get("name") or ""),
-                       "name_source": str(table.get("name") or ""),
-                       "origin": table.get("origin") or "plan",
-                       "method": table.get("method"), "version": table.get("version"),
-                       "step": table.get("step"), "table": table.get("table"),
-                       "view_of": table.get("view_of"),
-                       "keys": list(table.get("keys") or columns), "columns": list(columns),
-                       "columns_source": list(columns), "formats": formats, "rows": rows})
+        origin = table.get("origin") or "plan"
+        keys = list(table.get("keys") or columns)
+        entry = {"id": "t%d" % index, "name": str(table.get("name") or ""),
+                 "name_source": str(table.get("name") or ""),
+                 "origin": origin,
+                 "method": table.get("method"), "version": table.get("version"),
+                 "step": table.get("step"), "table": table.get("table"),
+                 "view_of": table.get("view_of"),
+                 "keys": keys, "columns": list(columns),
+                 "columns_source": list(columns), "formats": formats, "rows": rows}
+        entry.update(_spec_fields(table, origin, keys, specs))
+        tables.append(entry)
     return tables
+
+
+_ALIAS = re.compile(r"^[^\W\d_]\w*$")
+
+
+def pretty_label(label):
+    """A query's column alias as a label: "unit_price" -> "Unit price",
+    "Új_érték" -> "Új érték"; "TotalAmount" stays as written."""
+    if not _ALIAS.match(label or "") or ("_" not in label and label != label.lower()):
+        return label
+    text = " ".join(label.replace("_", " ").split())
+    return text[:1].upper() + text[1:]
 
 
 class _Items:
@@ -548,16 +711,42 @@ class _Items:
         return self.ids.get(value)
 
 
+def _code_columns(table, codes):
+    """The text columns of a task query whose distinct values are at least half the
+    method codes in `codes`: it passes a method's codes on, maybe with values of its own."""
+    found = []
+    for index, fmt in enumerate(table["formats"]):
+        if fmt not in ("auto", "text") or not codes:
+            continue
+        values = {row[index] for row in table["rows"]
+                  if index < len(row) and row[index] not in (None, "")}
+        if values and all(isinstance(value, str) for value in values) and \
+                2 * len(values & set(codes)) >= len(values):
+            found.append(index)
+    return found
+
+
 def _code_values(tables):
     values = []
+
+    def add(value):
+        if value is not None and str(value) not in values and len(values) < MAX_CODE_VALUES:
+            values.append(str(value))
     for table in tables:
         for index, fmt in enumerate(table["formats"]):
             if fmt != "code":
                 continue
             for row in table["rows"]:
-                if index < len(row) and row[index] is not None and \
-                        str(row[index]) not in values and len(values) < MAX_CODE_VALUES:
-                    values.append(str(row[index]))
+                if index < len(row):
+                    add(row[index])
+    known = set(values)
+    for table in tables:
+        if table["origin"] == "recipe":
+            continue
+        for index in _code_columns(table, known):
+            for row in table["rows"]:
+                if index < len(row) and row[index] not in (None, ""):
+                    add(row[index])
     return values
 
 
@@ -644,11 +833,16 @@ def _base(result, lang):
 
 def _translatables(report):
     items = _Items()
+    lang = report["lang"]
     refs = {"tables": [], "codes": {}, "controls": [], "assumptions": [], "not_covered": [],
             "questions": [], "methods": []}
     for table in report["tables"]:
-        refs["tables"].append((items.add(table["name"]), [items.add(label)
-                                                          for label in table["columns"]]))
+        wording = table.get("wording") or {}
+        own = wording.get("labels") or []
+        refs["tables"].append((
+            None if (wording.get("title") or {}).get(lang) else items.add(table["name"]),
+            [None if index < len(own) and own[index].get(lang) else items.add(label)
+             for index, label in enumerate(table["columns"])]))
     for value in _code_values(report["tables"]):
         key = items.add(value.replace("_", " "))
         if key:
@@ -682,9 +876,20 @@ def _apply_translations(report, items, refs, translations):
             return value.strip()
         return fallback
 
+    def column(key, label, origin):
+        picked = pick(key, label)
+        # a task query's alias, even one the editor gave back as it was, reads as a label
+        return pretty_label(picked) if origin == "plan" else picked
+
+    lang = report["lang"]
     for table, (title, labels) in zip(report["tables"], refs["tables"]):
-        table["name"] = pick(title, table["name"])
-        table["columns"] = [pick(key, label) for key, label in zip(labels, table["columns"])]
+        wording = table.get("wording") or {}
+        own = wording.get("labels") or []
+        table["name"] = (wording.get("title") or {}).get(lang) or pick(title, table["name"])
+        table["columns"] = [
+            (own[index].get(lang) if index < len(own) else None) or
+            column(key, label, table["origin"])
+            for index, (key, label) in enumerate(zip(labels, table["columns"]))]
     report["codes"] = {value: pick(key, value.replace("_", " "))
                        for value, key in refs["codes"].items()}
     for control, key in zip(report["controls"], refs["controls"]):
@@ -701,11 +906,15 @@ def _apply_translations(report, items, refs, translations):
 
 # -- the editor ------------------------------------------------------------------------
 
-EDITOR_SYSTEM = """You are the editor of the report of a finished calculation. The calculation \
-is done: the tables of the result are final, and the code inserts them into the report as \
-they are. You write only the text around them, in LANGUAGE.
+EDITOR_SYSTEM = """You are the editor of a short management report on a finished calculation. \
+The calculation is done: the tables of the result are final, and the code inserts them into \
+the report as they are. You write only the text around them, in LANGUAGE.
 
 Rules:
+- Keep it short; the reader is a manager. The summary is two or three sentences with the main \
+finding. Write at most three sections, each two to four sentences or up to four bullet lines: \
+about 150 to 250 words of text in all. The tables and \
+the workbook hold the details; never walk through them row by row.
 - Never write a table and never copy rows. Never compute a figure of your own: no sums, \
 differences, shares, averages or rankings that are not in the tables.
 - Every number in your text must appear in the tables, the controls, the parameters or the \
@@ -714,17 +923,21 @@ the table by its title instead of writing a number.
 - Say what the tables show, what the controls found, and what is assumed or still open. Do \
 not invent causes, facts or recommendations the input does not support.
 - In a section's "tables", list the ids of the tables the section discusses, each table at \
-most once in the whole report. A table you do not place is added at the end.
+most once in the whole report. "In the document" under TABLES tells how the code shows a \
+table: whole, as an extract of a few rows, or in the workbook only. A table you do not place \
+is added at the end.
 - Plain text only: no markdown tables, no headings inside a text, paragraphs separated by a \
 blank line, bullet lines starting with "- ".
 TRANSLATE_RULE
 Reply with one JSON object only:
-{"title": "...", "summary": "two to four sentences", "sections": [{"heading": "...", \
-"text": "...", "tables": ["t1"]}]TRANSLATE_SCHEMA}"""
+{"title": "a short title", "summary": "two or three sentences", "sections": [{"heading": \
+"...", "text": "...", "tables": ["t1"]}]TRANSLATE_SCHEMA}"""
 
-TRANSLATE_RULE = ("- Translate every item under TRANSLATE into LANGUAGE under \"translations\", "
-                  "keyed by its id: short and literal, a single line each, keeping every "
-                  "number, unit, currency, code and name exactly as it is.")
+TRANSLATE_RULE = ("- Always add \"translations\": translate every item under TRANSLATE into "
+                  "LANGUAGE, keyed by its id, short and literal, a single line each; they do "
+                  "not count toward the length of the text, and the report shows them in its "
+                  "tables. Keep every number, unit, currency, identifier and name exactly as "
+                  "it is.")
 
 
 def editor_system(lang):
@@ -767,6 +980,7 @@ def editor_prompt(report, result, items):
                                                          item["status"])
                                           for item in report["not_computed"]]
     lines += ["", "TABLES (final; the code inserts them):"]
+    placement = placements(report)
     for table in report["tables"]:
         if table["origin"] == "recipe":
             origin = "tested method %s v%s" % (table["method"], table["version"])
@@ -775,8 +989,9 @@ def editor_prompt(report, result, items):
                       % (table["method"], table["version"]))
         else:
             origin = "query written for this task"
-        lines.append('%s "%s" (%s; %d rows)' % (table["id"], table["name"], origin,
-                                                 len(table["rows"])))
+        lines.append('%s "%s" (%s; %d rows; in the document: %s)' % (
+            table["id"], table["name"], origin, len(table["rows"]),
+            _shown_en(table, placement[table["id"]])))
         lines.append("  columns: " + " | ".join(table["columns"]))
         for row in table["rows"][:PROMPT_ROWS]:
             lines.append("  " + " | ".join(display(value, fmt, lang)
@@ -895,16 +1110,34 @@ def _edit(report, result, model, grounding, items):
         if report["number_check"]["first"] is None:
             report["number_check"]["first"] = {
                 "numbers": total, "grounded": total - sum(len(v) for v in bad.values())}
-        if not bad:
+        missing = _missing_translations(report, items, translations)
+        if not bad and not missing:
             break
-        written = []
-        for spans in bad.values():
-            written += [value for _, _, value in spans if value not in written]
-        prompt = ("These numbers in your text are not in the tables, the controls, the "
-                  "parameters or the request: %s. Rewrite the text without them; refer to the "
-                  "tables instead. Reply with the whole JSON object again."
-                  % ", ".join(written[:30]))
+        asks = []
+        if bad:
+            written = []
+            for spans in bad.values():
+                written += [value for _, _, value in spans if value not in written]
+            asks.append("These numbers in your text are not in the tables, the controls, the "
+                        "parameters or the request: %s. Rewrite the text without them; refer "
+                        "to the tables instead." % ", ".join(written[:30]))
+        if missing:
+            asks.append("Your reply lacks \"translations\" for %s under TRANSLATE: add them."
+                        % ", ".join(missing[:MAX_MISSING_SHOWN]) +
+                        (" (and %d more)" % (len(missing) - MAX_MISSING_SHOWN)
+                         if len(missing) > MAX_MISSING_SHOWN else ""))
+        prompt = " ".join(asks) + " Reply with the whole JSON object again."
     return found, translations
+
+
+def _missing_translations(report, items, translations):
+    """The ids under TRANSLATE the editor has not translated yet, when it left out
+    most of them (a stray miss keeps its English text)."""
+    if report["lang"] == "en" or not items.items:
+        return []
+    missing = [key for key, source in items.items.items()
+               if not translation_ok(source, translations.get(key))]
+    return missing if 2 * len(missing) > len(items.items) else []
 
 
 def describe(result, model=None, lang=None, store=None, texts=()):
@@ -976,62 +1209,111 @@ def _origin_note(table, lang, rows):
     return phrase("origin_plan", lang, rows=rows)
 
 
-def _column_chunks(table):
-    """Column index lists of the DOCX parts of a table: all of it when narrow enough,
-    else parts of DOCX_MAX_COLUMNS with the leading key columns repeated."""
+# -- where a table goes ------------------------------------------------------------------
+
+def placements(report):
+    """{table id: FULL | EXTRACT | WORKBOOK | EMPTY}: how the DOCX shows each table.
+    WORKBOOK: a method's detail table, or a tested table the task shows through a
+    ranking of its own (the view is shown instead); EMPTY: no rows; EXTRACT: more
+    than WORD_ROWS rows; FULL otherwise. The XLSX always has every table whole."""
+    viewed = {(table.get("method"), table.get("view_of")) for table in report["tables"]
+              if table.get("origin") == "recipe_view"}
+    found = {}
+    for table in report["tables"]:
+        source = table.get("name_source", table["name"])
+        if table.get("role") == ROLE_DETAIL or (
+                table.get("origin") == "recipe" and (table.get("method"), source) in viewed):
+            found[table["id"]] = WORKBOOK
+        elif not table["rows"]:
+            found[table["id"]] = EMPTY
+        elif len(table["rows"]) > WORD_ROWS:
+            found[table["id"]] = EXTRACT
+        else:
+            found[table["id"]] = FULL
+    return found
+
+
+def _shown_en(table, place):
+    if place == EXTRACT:
+        return "an extract of %d of its rows, every row in the workbook" % EXTRACT_ROWS
+    return {FULL: "whole", WORKBOOK: "in the workbook only", EMPTY: "no rows"}[place]
+
+
+def sheet_names(report):
+    """The workbook's sheet names: {"overview", "trace", table id}."""
+    lang = report["lang"]
+    names = xlsx.sheet_names([phrase("overview", lang)] +
+                             [table["name"] for table in report["tables"]] +
+                             [phrase("trace", lang)])
+    found = {"overview": names[0], "trace": names[-1]}
+    found.update((table["id"], name) for table, name in zip(report["tables"], names[1:-1]))
+    return found
+
+
+def _decimals(value):
+    if isinstance(value, int):
+        return 0
+    for decimals in range(AUTO_DECIMALS + 1):
+        if abs(round(value, decimals) - value) < 1e-9:
+            return decimals
+    return AUTO_DECIMALS
+
+
+def column_formats(table, codes=None):
+    """The display formats of a table, an "auto" number column given one number of
+    decimals: as many as its values need, at most AUTO_DECIMALS, so a value never
+    shows fewer digits than on its own. A task query's column passing a method's
+    codes on (see _code_columns) shows them as codes."""
+    coded = set(_code_columns(table, codes)) if codes and table.get("origin") != "recipe" \
+        else set()
+    found = []
+    for index, fmt in enumerate(table["formats"]):
+        values = [row[index] for row in table["rows"]
+                  if index < len(row) and _is_number(row[index])]
+        if fmt == "auto" and values:
+            fmt = "number:%d" % max(_decimals(value) for value in values)
+        elif index in coded:
+            fmt = "code"
+        found.append(fmt)
+    return found
+
+
+def extract_rows(table):
+    """(row indexes, spec) of a table's DOCX extract: the EXTRACT_ROWS rows first in
+    the method's extract order (stable; rows without a number in the column last),
+    else the first rows (spec None). The rows are the stored rows, unchanged."""
+    rows = table["rows"]
+    spec = table.get("extract")
+    if spec and spec.get("column") is not None and spec["column"] < len(table["columns"]):
+        column = spec["column"]
+        numeric = [index for index, row in enumerate(rows)
+                   if column < len(row) and _is_number(row[column])]
+        if numeric:
+            numeric.sort(key=lambda index: abs(rows[index][column]) if spec.get("abs")
+                         else rows[index][column], reverse=spec.get("order") != "asc")
+            taken = set(numeric)
+            rest = [index for index in range(len(rows)) if index not in taken]
+            return (numeric + rest)[:EXTRACT_ROWS], spec
+    return list(range(min(EXTRACT_ROWS, len(rows)))), None
+
+
+def word_columns(table):
+    """(column indexes, landscape) of a table in the DOCX: every column up to
+    DOCX_MAX_COLUMNS; a wider table its method's brief columns, else a landscape
+    page with at most LANDSCAPE_MAX_COLUMNS columns."""
     count = len(table["columns"])
     if count <= DOCX_MAX_COLUMNS:
-        return [list(range(count))]
-    keys = []
-    for index, fmt in enumerate(table["formats"][:DOCX_KEY_COLUMNS]):
-        if fmt in ("text", "code", "date") or (fmt == "auto" and not any(
-                _is_number(row[index]) for row in table["rows"] if index < len(row))):
-            keys.append(index)
-        else:
-            break
-    rest = [index for index in range(len(keys), count)]
-    size = max(1, DOCX_MAX_COLUMNS - len(keys))
-    return [keys + rest[at:at + size] for at in range(0, len(rest), size)]
+        return list(range(count)), False
+    brief = [index for index in table.get("brief") or [] if index < count]
+    if brief:
+        return brief, len(brief) > DOCX_MAX_COLUMNS
+    return list(range(min(count, LANDSCAPE_MAX_COLUMNS))), True
 
 
-def _bold(value, keep_next=True):
-    return ('<w:p><w:pPr>%s<w:spacing w:before="160" w:after="60"/></w:pPr><w:r><w:rPr><w:b/>'
-            '</w:rPr><w:t xml:space="preserve">%s</w:t></w:r></w:p>') % (
-        "<w:keepNext/>" if keep_next else "", _escape(value))
-
-
-def _note(value):
-    return ('<w:p><w:pPr><w:spacing w:before="60" w:after="160"/></w:pPr><w:r><w:rPr><w:i/>'
-            '<w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t xml:space="preserve">%s</w:t>'
-            '</w:r></w:p>') % _escape(value)
-
+# -- DOCX --------------------------------------------------------------------------------
 
 def _escape(value):
     return escape(xlsx.clean_text(value or ""))
-
-
-def _docx_table(table, report):
-    lang = report["lang"]
-    rows = table["rows"][:DOCX_MAX_ROWS]
-    shown = [[display(value, fmt, lang, report["codes"])
-              for value, fmt in zip(row, table["formats"])] for row in rows]
-    align = ["right" if fmt.startswith(("number:", "percent:")) or
-             (fmt == "auto" and any(_is_number(row[i]) for row in rows if i < len(row)))
-             else None for i, fmt in enumerate(table["formats"])]
-    parts = []
-    for part, columns in enumerate(_column_chunks(table)):
-        title = table["name"] if not part else phrase("continued", lang, title=table["name"])
-        parts.append(_bold(title))
-        parts.append(docgen.docx_table([table["columns"][i] for i in columns],
-                                       [[row[i] if i < len(row) else "" for i in columns]
-                                        for row in shown],
-                                       [align[i] for i in columns],
-                                       docgen.table_font_size(len(columns))))
-    note = _origin_note(table, lang, phrase("rows", lang, n=len(table["rows"])))
-    if len(table["rows"]) > DOCX_MAX_ROWS:
-        note += " " + phrase("rows_cut", lang, shown=DOCX_MAX_ROWS, n=len(table["rows"]))
-    parts.append(_note(note))
-    return "".join(parts)
 
 
 def _paragraphs(value, styles):
@@ -1055,59 +1337,156 @@ def _source_lines(report):
     return lines
 
 
-def render_docx(report, frame=None):
-    """The report as a .docx (bytes); `frame` a templates.DocxFrame or None."""
+def _extract_note(table, spec, shown, lang):
+    if spec is None:
+        return phrase("extract_first", lang, shown=shown, n=len(table["rows"]))
+    key = "extract_%s%s" % ("low" if spec.get("order") == "asc" else "high",
+                            "_abs" if spec.get("abs") else "")
+    return phrase(key, lang, shown=shown, n=len(table["rows"]),
+                  column=table["columns"][spec["column"]])
+
+
+def _docx_table(table, report, place, sheet, frame):
+    """(xml, landscape) of a table's block: its title, the table and one note."""
     lang = report["lang"]
-    styles = frame.styles if frame is not None else None
+    styles = frame.styles
+    title = report_layout.paragraph(table["name"], style=styles.get("h2"), keep_next=True)
+    rows = phrase("rows", lang, n=len(table["rows"]))
+    if place == EMPTY:
+        return title + report_layout.note(
+            "%s %s" % (phrase("no_rows", lang), _origin_note(table, lang, rows))), False
+    formats = column_formats(table, report["codes"])
+    columns, landscape = word_columns(table)
+    indexes, spec = extract_rows(table) if place == EXTRACT else \
+        (range(len(table["rows"])), None)
+    shown = [[display(row[c] if c < len(row) else None, formats[c], lang, report["codes"])
+              for c in columns] for row in (table["rows"][index] for index in indexes)]
+    align = ["right" if formats[c].startswith(("number:", "percent:")) else None
+             for c in columns]
+    notes = [_origin_note(table, lang, rows)]
+    if place == EXTRACT:
+        notes.append(_extract_note(table, spec, len(shown), lang))
+    if len(columns) < len(table["columns"]):
+        notes.append(phrase("columns_cut", lang, shown=len(columns), n=len(table["columns"]),
+                            sheet=sheet))
+    elif place == EXTRACT:
+        notes.append(phrase("every_row", lang, sheet=sheet))
+    header = [table["columns"][c] for c in columns]
+    if not landscape and not report_layout.fits(header, shown, align,
+                                                report_layout.text_width(frame)):
+        landscape = True  # its numbers would break across lines on an upright page
+    grid = report_layout.table(header, shown, align, report_layout.text_width(frame, landscape),
+                               themed=report_layout.has_theme(frame))
+    return title + grid + report_layout.note(" ".join(notes)), landscape
+
+
+def _small_table(header, rows, align, frame):
+    return report_layout.table(header, rows, align, report_layout.text_width(frame),
+                               themed=report_layout.has_theme(frame))
+
+
+def render_docx(report, frame=None, now=None):
+    """The report as a short .docx (bytes): see the module doc. `frame` is an
+    organisation's templates.DocxFrame or None for the built-in look; `now` dates
+    the footer."""
+    lang = report["lang"]
+    frame = report_layout.dress(
+        frame if frame is not None else report_layout.builtin_frame(lang), report["title"],
+        time.strftime("%Y-%m-%d", time.localtime(now)),
+        phrase("page", lang, page="{page}", pages="{pages}"))
+    styles = frame.styles
     tables = {table["id"]: table for table in report["tables"]}
-    body = [docgen.docx_paragraph("h1", report["title"], styles),
-            docgen.docx_paragraph("", report["status_line"], styles)]
+    place = placements(report)
+    sheets = sheet_names(report)
+    blocks = []
+
+    def add(xml, landscape=False, on_new_page=None):
+        blocks.append((xml, landscape, on_new_page))
+
+    add(report_layout.paragraph(report["title"], style=styles.get("title") or
+                                report_layout.title_style(frame) or styles.get("h1")))
+    if report["status"] != DONE:
+        add(report_layout.paragraph(report["status_line"]))
     if report["stopped"]:
-        body.append(docgen.docx_paragraph("", phrase("stopped", lang, message=report["stopped"]),
-                                          styles))
+        add(report_layout.paragraph(phrase("stopped", lang, message=report["stopped"])))
     if report["summary"]:
-        body.append(_paragraphs(report["summary"], styles))
+        add(docgen.docx_paragraph("h1", phrase("summary", lang), styles) +
+            _paragraphs(report["summary"], styles))
     for section in report["sections"]:
-        if section["heading"]:
-            body.append(docgen.docx_paragraph("h2", section["heading"], styles))
+        keys = [key for key in section["tables"] if key in tables]
+        shown = [key for key in keys if place[key] != WORKBOOK]
+        if not (section["text"] or shown):
+            continue
+        head = docgen.docx_paragraph("h1", section["heading"], styles) \
+            if section["heading"] else ""
         if section["text"]:
-            body.append(_paragraphs(section["text"], styles))
-        for key in section["tables"]:
-            if key in tables:
-                body.append(_docx_table(tables[key], report))
+            head += _paragraphs(section["text"], styles)
+            head += "".join(report_layout.note(phrase(
+                "in_workbook", lang, title=tables[key]["name"], sheet=sheets[key],
+                rows=phrase("rows", lang, n=len(tables[key]["rows"]))))
+                for key in keys if place[key] == WORKBOOK)
+        blocks_of = [_docx_table(tables[key], report, place[key], sheets[key], frame)
+                     for key in shown]
+        if blocks_of and not section["text"]:
+            # a bare heading goes with its first table, onto a landscape page too
+            blocks_of[0] = (head + blocks_of[0][0], blocks_of[0][1])
+        elif head:
+            add(head)
+        for xml, landscape in blocks_of:
+            add(xml, landscape)
+    in_workbook = [table for table in report["tables"] if place[table["id"]] == WORKBOOK]
+    if in_workbook:
+        add(docgen.docx_paragraph("h1", phrase("details", lang), styles) +
+            report_layout.paragraph(phrase("details_intro", lang)) +
+            _bullets([phrase("detail_line", lang, title=table["name"], sheet=sheets[table["id"]],
+                             rows=phrase("rows", lang, n=len(table["rows"])))
+                      for table in in_workbook], styles))
+    notes = (("assumptions", report["assumptions"]),
+             ("open_questions", [phrase("assumed", lang, question=item["question"],
+                                      answer=item["answer"]) if item["status"] == "assumed"
+                                 else item["question"] for item in report["open_questions"]]),
+             ("not_covered", report["not_covered"]),
+             ("not_computed", ["%s: %s" % (item["title"], item["error"] or item["status"])
+                               for item in report["not_computed"]]))
+    notes = [(key, items) for key, items in notes if items]
+    if notes:
+        add(docgen.docx_paragraph("h1", phrase("notes", lang), styles) + "".join(
+            docgen.docx_paragraph("h2", phrase(key, lang), styles) + _bullets(items, styles)
+            for key, items in notes))
+    heading = phrase("appendix", lang)
+    appendix = [report_layout.paragraph(report["status_line"])]
     if report["parameters"]:
-        body.append(docgen.docx_paragraph("h2", phrase("parameters", lang), styles))
-        body.append(docgen.docx_table(
+        appendix.append(docgen.docx_paragraph("h2", phrase("parameters", lang), styles))
+        appendix.append(_small_table(
             [phrase(key, lang) for key in ("name", "value", "unit", "source")],
             [[row.get("name"), _param_value(row, lang), row.get("unit") or "",
               PARAM_SOURCES.get(row.get("source"), (row.get("source") or "",) * 4)[
                   LANGS.index(lang)]] for row in report["parameters"]],
-            [None, "right", None, None]) + "<w:p/>")
+            [None, "right", None, None], frame))
     if report["controls"]:
-        body.append(docgen.docx_paragraph("h2", phrase("controls", lang), styles))
-        body.append(docgen.docx_table(
+        appendix.append(docgen.docx_paragraph("h2", phrase("controls", lang), styles))
+        appendix.append(_small_table(
             [phrase(key, lang) for key in ("control", "kind", "result")],
             [[control["rule"], phrase("method_check" if control["kind"] == "method" else
                                     "task_control", lang), _control_state(control, lang)]
-             for control in report["controls"]], [None, None, None]) + "<w:p/>")
-    blocks = (("assumptions", report["assumptions"]),
-              ("open_questions", [phrase("assumed", lang, question=item["question"],
-                                       answer=item["answer"]) if item["status"] == "assumed"
-                                  else item["question"] for item in report["open_questions"]]),
-              ("not_covered", report["not_covered"]),
-              ("not_computed", ["%s: %s" % (item["title"], item["error"] or item["status"])
-                                for item in report["not_computed"]]),
-              ("methods", [phrase("method_tested" if method["tested"] else "method_guide", lang,
-                                title=method["title"], version=method["version"])
-                           for method in report["methods"]]),
-              ("sources", _source_lines(report)))
-    for key, items in blocks:
+             for control in report["controls"]], [None, None, None], frame))
+    for key, items in (("methods", [phrase("method_tested" if method["tested"] else
+                                           "method_guide", lang, title=method["title"],
+                                           version=method["version"])
+                                    for method in report["methods"]]),
+                       ("sources", _source_lines(report))):
         if items:
-            body.append(docgen.docx_paragraph("h2", phrase(key, lang), styles))
-            body.append(_bullets(items, styles))
-    body.append(_note(phrase("trace_note", lang)))
-    return docgen.docx_package("".join(body), report["title"], frame)
+            appendix.append(docgen.docx_paragraph("h2", phrase(key, lang), styles))
+            appendix.append(_bullets(items, styles))
+    appendix.append(report_layout.note(phrase("trace_note", lang)))
+    rest = "".join(appendix)
+    add(report_layout.paragraph(heading, style=styles.get("h1"), page_break=True) + rest,
+        on_new_page=docgen.docx_paragraph("h1", heading, styles) + rest)
+    body, last = report_layout.body(blocks, frame)
+    return frame.package(body, templates.frame_core(report["title"]), last=last)
 
+
+# -- XLSX --------------------------------------------------------------------------------
 
 def _xlsx_cell(value, fmt, report):
     if fmt in ("flag", "code") or isinstance(value, bool):
@@ -1115,16 +1494,103 @@ def _xlsx_cell(value, fmt, report):
     return value
 
 
-def render_xlsx(report, now=None):
-    """The report as an .xlsx (bytes): one sheet per table, then the trace."""
+_OVERVIEW_WIDTHS = [36, 22, 12, 22, 30]
+
+
+def _text_height(text, chars):
+    """Points for `text` wrapped at about `chars` characters a line (merged cells are
+    not sized by Excel)."""
+    lines = sum(max(1, -(-len(line) // chars)) for line in str(text or "").split("\n"))
+    return min(409, xlsx.ROW_HEIGHT * max(1, lines) + 3)
+
+
+def _origin_kind(table, lang):
+    return phrase({"recipe": "kind_recipe", "recipe_view": "kind_view"}.get(
+        table["origin"], "kind_plan"), lang)
+
+
+def _overview(report, sheets, now):
+    """The overview sheet: the title, status, request, summary, the tables (where they
+    are), the parameters and the controls."""
     lang = report["lang"]
-    sheets = []
+    place = placements(report)
+    rows, styles, cells, heights, merges = [], {}, {}, {}, []
+    wide = sum(_OVERVIEW_WIDTHS[1:]) - 4
+
+    def line(values, style=None, height=None, merge=False):
+        rows.append(list(values))
+        number = len(rows)
+        if style:
+            styles[number] = style
+        if height:
+            heights[number] = height
+        if merge:
+            merges.append("B%d:E%d" % (number, number))
+        return number
+
+    def labelled(label, value):
+        number = line([label, value], height=_text_height(value, wide), merge=True)
+        cells["A%d" % number] = "label"
+        cells["B%d" % number] = "wrap"
+
+    line([report["title"]], "title", 30)
+    line([])
+    labelled(phrase("status", lang), report["status_line"] +
+             (" " + phrase("stopped", lang, message=report["stopped"])
+              if report["stopped"] else ""))
+    if report["request"]:
+        labelled(phrase("request", lang), str(report["request"]))
+    if report["summary"]:
+        labelled(phrase("summary", lang), report["summary"])
+    labelled(phrase("created", lang), time.strftime("%Y-%m-%d %H:%M", time.localtime(now)))
+    line([])
+    line([phrase("tables", lang)], "label")
+    line([phrase(key, lang) for key in ("name", "sheet", "row_count", "in_document",
+                                        "origin")], "head")
     for table in report["tables"]:
-        sheets.append({"name": table["name"],
-                       "formats": [excel_format(fmt) for fmt in table["formats"]],
+        line([table["name"], sheets[table["id"]], len(table["rows"]),
+              phrase("shown_" + place[table["id"]], lang), _origin_kind(table, lang)])
+    if report["parameters"]:
+        line([])
+        line([phrase("parameters", lang)], "label")
+        line([phrase(key, lang) for key in ("name", "value", "unit", "source")], "head")
+        for row in report["parameters"]:
+            value = row.get("value")
+            line([row.get("name"), value if _is_number(value) else str(row.get("value_text")
+                                                                       or ""),
+                  row.get("unit") or "",
+                  PARAM_SOURCES.get(row.get("source"), (row.get("source") or "",) * 4)[
+                      LANGS.index(lang)]])
+    if report["controls"]:
+        line([])
+        line([phrase("controls", lang)], "label")
+        line([phrase(key, lang) for key in ("control", "kind", "result")], "head")
+        for control in report["controls"]:
+            number = line([control["rule"], phrase(
+                "method_check" if control["kind"] == "method" else "task_control", lang),
+                _control_state(control, lang)])
+            for column in "ABC":
+                cells["%s%d" % (column, number)] = "wrap"
+    return {"name": sheets["overview"], "rows": rows, "header": False, "filter": False,
+            "widths": _OVERVIEW_WIDTHS, "row_styles": styles, "cells": cells,
+            "heights": heights, "merges": merges, "gridlines": False,
+            "print": {"landscape": False, "fit_width": True}}
+
+
+def render_xlsx(report, now=None):
+    """The report as an .xlsx (bytes): the overview, one sheet per table (every row,
+    number formats, a frozen and filtered header), then the trace with every query."""
+    lang = report["lang"]
+    names = sheet_names(report)
+    sheets = [_overview(report, names, now)]
+    for table in report["tables"]:
+        formats = column_formats(table, report["codes"])
+        sheets.append({"name": names[table["id"]], "look": True,
+                       "formats": [excel_format(fmt) for fmt in formats],
+                       "print": {"landscape": len(table["columns"]) > 8, "fit_width": True},
                        "rows": [list(table["columns"])] + [
                            [_xlsx_cell(value, fmt, report)
-                            for value, fmt in zip(row, table["formats"])]
+                            for value, fmt in zip(row, formats)]
                            for row in table["rows"]]})
     trace = [[phrase(key, lang) for key in ("kind", "name", "description", "row_count", "status",
                                           "query")]]
@@ -1144,6 +1610,7 @@ def render_xlsx(report, now=None):
         trace.append([phrase("task_control", lang), control.get("name"), control.get("rule"),
                       control.get("rows"), control.get("error") or control.get("status"),
                       control.get("sql")])
-    sheets.append({"name": phrase("trace", lang), "rows": trace,
-                   "widths": [16, 28, 50, 8, 16, 100]})
+    sheets.append({"name": names["trace"], "rows": trace, "look": True,
+                   "widths": [16, 28, 50, 8, 16, 100],
+                   "print": {"landscape": True, "fit_width": True}})
     return xlsx.workbook(sheets, title=report["title"], now=now)

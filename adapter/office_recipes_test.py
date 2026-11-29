@@ -1,9 +1,10 @@
 import json
+import os
 import unittest
 
 import office_methods
-from office_recipes import (BindingError, Corpus, Run, binding_feedback, binding_gaps,
-                            checks_feedback, parse_binding, review_prompt)
+from office_recipes import (BindingError, Corpus, RecipeError, Run, binding_feedback,
+                            binding_gaps, checks_feedback, parse, parse_binding, review_prompt)
 from tablestore import TableStore
 
 LIBRARY = office_methods.load()
@@ -336,8 +337,31 @@ class VarianceBridgeTest(StoreCase):
         columns = {column["name"]: column for column in outputs[0]["columns"]}
         self.assertEqual(columns["amount_1"]["label"], "Amount 2025-01 (EUR)")
         self.assertEqual(columns["status"]["format"], "code")
+        # the method's own wording of the other languages, the parameters filled in
+        self.assertEqual(columns["amount_1"]["labels"]["hu"], "Összeg 2025-01 (EUR)")
+        self.assertEqual(outputs[0]["titles"]["de"], "Abweichungsbrücke je Artikel")
+        self.assertEqual([(o["role"], bool(o["extract"])) for o in outputs],
+                         [("detail", True), ("detail", False), ("main", False),
+                          ("main", False)])
+        self.assertEqual(outputs[2]["brief"][:2], ["item_group", "amount_1"])
         # the helper column pn of the credits is hidden
         self.assertNotIn("pn", [column["name"] for column in outputs[1]["columns"]])
+
+    def test_an_output_spec_with_a_bad_role_brief_extract_or_wording_is_refused(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "methods",
+                            "variance_bridge.json")
+        with open(path, encoding="utf-8") as handle:
+            method = json.load(handle)["recipe"]
+        for change in ({"role": "appendix"}, {"brief": ["nothing"]},
+                       {"extract": {"by": "period"}}, {"extract": {"by": "ledger",
+                                                                   "order": "up"}},
+                       {"titles": {"fr": "Total"}}, {"titles": {"hu": "{p:unknown}"}}):
+            with self.subTest(change=change):
+                broken = json.loads(json.dumps(method))
+                broken["steps"][-1]["output"].update(change)
+                with self.assertRaises(RecipeError):
+                    parse(broken)
+        self.assertEqual(parse(method).steps[-1]["output"]["role"], "main")
 
     def test_a_reply_closing_inputs_early_and_without_parameters_is_told_what_it_lacks(self):
         self.store.load("costs", ["Period", "Item", "Amount"],

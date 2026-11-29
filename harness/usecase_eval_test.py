@@ -669,7 +669,8 @@ class LeaksTest(unittest.TestCase):
         import usecase_leaks
         texts = [text for where, text in usecase_leaks.scanned_texts()
                  if where.startswith("task_report.py:")]
-        self.assertTrue(any("You are the editor of the report" in text for text in texts))
+        self.assertTrue(any("You are the editor of a short management report" in text
+                            for text in texts))
         self.assertFalse(any("Eredménytáblák" in text for text in texts))
 
     def test_the_task_recognition_is_scanned(self):
