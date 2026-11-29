@@ -1,0 +1,84 @@
+# model_gate: the machine's GPU gate (P5)
+
+A small stdlib-only proxy in front of the Ollama. Every adapter of the box (the
+Matrix AI and every further instance, e.g. the Office AI) sends its model calls
+here, so the apps take turns on the one GPU instead of racing for it. It runs
+on the host as `vivesec-matrix-gpu-gate.service` (DynamicUser, loopback only),
+installed by the `gate` phase of [spark_install.py](../scripts/spark/README.md).
+
+## Classes
+
+The adapter names the class of each call in the `X-GPU-Class` header
+(`adapter/gpu_gate.py`):
+
+| Class | Who | Examples |
+| --- | --- | --- |
+| `chat` | a user waits for the answer | grounded/hybrid chat, conversation title |
+| `task` | jobs of the adapter's heavy scheduler and its slot holders | whole-document analysis, person summaries, agent tasks |
+| `background` | the adapter's GPU broker; any call without a known class | relationship analysis (graph extraction) |
+
+Rules:
+
+- one call runs at a time; a running call is never interrupted;
+- when the GPU frees up, the waiting call of the highest class goes next, then
+  the oldest;
+- after a call of a higher class ended, the lower classes wait
+  `MATRIX_GPU_GATE_GRACE` seconds (a chat turn makes several calls in a row);
+- a call that has waited `MATRIX_GPU_GATE_MAX_WAIT` seconds goes next whatever
+  its class (no starvation);
+- a caller that hangs up while waiting leaves the queue; one that hangs up while
+  the answer streams ends the upstream call.
+
+Inside one app the adapter still decides as before (the heavy scheduler runs one
+job at a time, the GPU broker lets graph extraction wait for that adapter's
+chat). The gate decides between the apps. Nothing goes around it: the adapters'
+`OLLAMA_URL` is the gate, so while it is down their model calls fail (systemd
+restarts it).
+
+## Paths
+
+| Path | Behaviour |
+| --- | --- |
+| `POST /api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` | queued by class, then streamed through |
+| `GET /api/tags`, `/api/version`, `/api/ps`, `/v1/models`; `POST /api/show` | passed through, not queued |
+| `GET /health` | the running call, the waiting calls and per class: calls, forced, abandoned, total and longest wait |
+| anything else (`/api/pull`, `/api/delete`, `/api/create`, `/api/copy`, ...) | 404 |
+
+The upstream unreachable: 502. Every queued call writes one line to stderr
+(journal): class, path, wait, run time, status; never content.
+
+## Settings
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `MATRIX_GPU_GATE_PORT` | required (installer: 8094) | loopback port it listens on |
+| `MATRIX_GPU_GATE_UPSTREAM` | required (installer: `MATRIX_OLLAMA_URL`) | the Ollama, a loopback `http://` URL |
+| `MATRIX_GPU_GATE_GRACE` | 2 | seconds the lower classes wait after a higher class's call (0–3600) |
+| `MATRIX_GPU_GATE_MAX_WAIT` | 240 | seconds after which a waiting call goes next whatever its class (1–3600) |
+
+A missing or invalid value stops the gate (exit 2) and the installation; there
+is no fallback that would let calls go around it. The defaults match the
+adapter's `ADAPTER_GPU_GRACE_SECONDS` and `ADAPTER_GPU_MAX_WAIT_SECONDS`.
+
+## Run and test
+
+```bash
+MATRIX_GPU_GATE_PORT=8094 MATRIX_GPU_GATE_UPSTREAM=http://127.0.0.1:11435 python3 gate.py
+```
+
+```powershell
+Push-Location model_gate; python -m unittest discover -p "*_test.py"; Pop-Location
+```
+
+The tests use a fake upstream; they show the ordering, not real-model latency.
+`measure.py` measures it on a box (chat turns through the gate and straight to
+the Ollama, with and without an agent-like task load, and embedding latency
+during a generation); the dev Spark result is in
+[scripts/spark/README.md](../scripts/spark/README.md#gpu-gate-matrix_gpu_gate_-p5).
+
+```bash
+python3 model_gate/measure.py --ollama http://127.0.0.1:11435 --out /var/tmp/gate-measure.json
+```
+
+It sends real model calls and slows whatever else runs on the box for about
+15 minutes; run it on a dev box.

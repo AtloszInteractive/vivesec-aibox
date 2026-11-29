@@ -33,18 +33,43 @@ the tunnel adds no new trust to it.
                          ->  the UI the Matrix bootloader loads (MATRIX_TUNNEL_APP_DIR:
                              manifest.json + bundle.json from scripts/matrix-bundle.mjs)
 
+  /api/v1/matrix/apps    ->  answered here: the apps of this box the user may switch to
+                             (the sign-in service's list of the user's apps, limited to
+                             the routable ones), `current` the app of the path
+  /api/v1/matrix/demo-config
+                         ->  answered here: the user's rooms and the active one (below)
+  /api/v1/matrix/apps/<id>/<path>
+                         ->  the same routes for another app of this box (P4 app
+                             switcher, MATRIX_TUNNEL_APPS), with that app's own token;
+                             `apps/main/<path>` is `<path>`
+
 The app files need the front's checks but no identity: they are the UI code,
 the same for everybody, and the bootloader loads them before anything else.
 
+The Matrix tunnel belongs to the main app: a user who is not a member of main
+gets no other app through it either (the tunnel refuses its main identity first).
+
 The ViVeSecBox's `VVS-Drive` names one of its drives, not a room of this box,
-so it is ignored: the active room is the first room the user's token grants.
+so it is ignored. The rooms are the app adapter's room list (`/api/v1/ui/rooms`,
+a paired app: its local rooms and the linked ViVeSecBox user's drives) or, where
+the adapter has none, the token's rooms. Whether the ViVeSecBox passes the
+user's room choice through the tunnel is an open question, so it is a setting,
+MATRIX_TUNNEL_ROOM_CHOICE:
+  off     the first room, no picker (default; also for an unknown value)
+  header  the UI's `X-Demo-Drive` header names the room
+  query   the `matrix_room` query parameter names it (for a tunnel that drops
+          unknown headers); it is removed before the call is relayed
+A named room is used only when it is one of the user's rooms; else the first.
 
 Settings (environment): MATRIX_TUNNEL_HOST (loopback only, default 127.0.0.1),
 MATRIX_TUNNEL_PORT (18476), MATRIX_TUNNEL_FORWARD_KEY_FILE (required),
 MATRIX_ADAPTER_URL (http://127.0.0.1:8088), MATRIX_AUTH_URL
 (http://127.0.0.1:8097), AUTH_SERVICE_KEY_FILE and AUTH_TUNNEL_KEY_FILE
 (required), MATRIX_TUNNEL_TIMEOUT_SECONDS (330), MATRIX_TUNNEL_APP_DIR (empty:
-no app files, 404). Stdlib only.
+no app files, 404), MATRIX_TUNNEL_APPS (`id=http://127.0.0.1:port,...`: the
+adapters of the other apps; empty: main only; an invalid entry stops the
+gateway), MATRIX_TUNNEL_ROOM_CHOICE (off), MATRIX_APP_LABELS (`id=name,...`: the
+names of the apps in the UI's switcher; empty: the UI's own names). Stdlib only.
 """
 import base64
 import hmac
@@ -62,6 +87,13 @@ PREFIX = "/api/v1/matrix/"
 ADAPTER_PREFIX = "/api/v1/ui/"
 APP_PREFIX = PREFIX + "app/"
 AUTH_ADMIN_PREFIX = PREFIX + "auth/admin/"
+MAIN_APP = "main"
+APP_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+ROOM_CHOICES = ("off", "header", "query")
+ROOM_HEADER = "X-Demo-Drive"
+ROOM_QUERY = "matrix_room"
+ROOMS_CACHE_SECONDS = 30
+DRIVE_ROOT = "/storage/drives"
 # What the admin page may ask the authentication service (the same list as the
 # web login gate, src/lib/auth/gate.server.ts ADMIN_ACTIONS).
 AUTH_ADMIN_ACTIONS = frozenset(("users", "users/create", "users/update", "users/delete",
@@ -69,7 +101,7 @@ AUTH_ADMIN_ACTIONS = frozenset(("users", "users/create", "users/update", "users/
                                 "events", "system", "directory", "directory/map",
                                 "directory/check"))
 # Fields only the gateway may set on an administrative call.
-AUTH_ADMIN_RESERVED = ("session", "vvs_user", "vvs_session", "client")
+AUTH_ADMIN_RESERVED = ("session", "vvs_user", "vvs_session", "client", "app")
 MAX_ADMIN_BODY = 64 * 1024
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 FORWARD_KEY_HEADER = "X-Matrix-Forward-Key"
@@ -134,6 +166,51 @@ class Settings:
         self.service_key = read_key(files["AUTH_SERVICE_KEY_FILE"], "auth service key")
         self.tunnel_key = read_key(files["AUTH_TUNNEL_KEY_FILE"], "auth tunnel key")
         self.app_dir = text("MATRIX_TUNNEL_APP_DIR")
+        self.adapters = {MAIN_APP: self.adapter}
+        self.adapters.update(parse_apps(text("MATRIX_TUNNEL_APPS")))
+        self.room_choice = text("MATRIX_TUNNEL_ROOM_CHOICE", "off").lower()
+        if self.room_choice not in ROOM_CHOICES:
+            sys.stderr.write("[tunnel] unknown MATRIX_TUNNEL_ROOM_CHOICE=%r: off\n" % self.room_choice)
+            self.room_choice = "off"
+        self.labels = parse_labels(text("MATRIX_APP_LABELS"))
+
+
+def parse_labels(raw):
+    """{app id: name} of MATRIX_APP_LABELS (`id=name,...`); a bad entry is left
+    out (the UI then shows its own name for the app)."""
+    labels = {}
+    for entry in raw.split(","):
+        app, sep, label = entry.partition("=")
+        app, label = app.strip(), " ".join(label.split())
+        if sep and APP_ID_RE.match(app) and 0 < len(label) <= 40 and label.isprintable():
+            labels[app] = label
+        elif entry.strip():
+            sys.stderr.write("[tunnel] MATRIX_APP_LABELS entry ignored: %r\n" % entry.strip()[:64])
+    return labels
+
+
+def parse_apps(raw):
+    """{app id: adapter URL} of MATRIX_TUNNEL_APPS (`id=http://127.0.0.1:port`,
+    comma separated). Anything else is a ConfigError: the gateway does not
+    start rather than route an app somewhere unexpected."""
+    apps = {}
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        app, sep, url = entry.partition("=")
+        app = app.strip()
+        if not sep or not APP_ID_RE.match(app) or app == MAIN_APP or app in apps:
+            raise ConfigError("MATRIX_TUNNEL_APPS: %r is not `id=URL` with a new app id" % entry)
+        parsed = urllib.parse.urlsplit(url.strip())
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        if parsed.scheme != "http" or not is_loopback(parsed.hostname) or not port or parsed.path not in ("", "/"):
+            raise ConfigError("MATRIX_TUNNEL_APPS: the URL of %s must be a loopback http://host:port" % app)
+        apps[app] = parsed
+    return apps
 
 
 def encode_drive(path):
@@ -148,17 +225,56 @@ def is_owner(permissions):
     return "owner" in {part.strip().lower() for part in (permissions or "").split(",")}
 
 
-def adapter_path(raw_path):
-    """The adapter path for a tunnel path (with its query), or None."""
+def route(raw_path):
+    """(app, rest, query) of a tunnel path, or None. `rest` is the path below
+    the app's prefix without a trailing slash; `query` has `matrix_room`
+    removed, the rest of it byte for byte."""
     path, _, query = raw_path.partition("?")
     if not path.startswith(PREFIX):
         return None
     rest = path[len(PREFIX):].rstrip("/")
     if not PATH_RE.match(rest) or any(part in ("", ".", "..") for part in rest.split("/")):
         return None
+    app = MAIN_APP
+    if rest.startswith("apps/"):
+        parts = rest.split("/", 2)
+        if len(parts) < 3 or not APP_ID_RE.match(parts[1]):
+            return None
+        app, rest = parts[1], parts[2]
+    query = "&".join(part for part in query.split("&")
+                     if part and not part.startswith(ROOM_QUERY + "="))
+    return app, rest, query
+
+
+def room_hint(raw_path):
+    """The room the `matrix_room` query parameter names, or None."""
+    values = urllib.parse.parse_qs(raw_path.partition("?")[2]).get(ROOM_QUERY)
+    return values[0] if values else None
+
+
+def adapter_path(rest, query):
+    """The adapter path of a tunnel route."""
     if rest == "status":
         return "/api/v1/status"
     return ADAPTER_PREFIX + rest + ("?" + query if query else "")
+
+
+def _norm_room(path):
+    return path.strip().rstrip("/")
+
+
+def active_room(rooms, hint):
+    """The named room when the user has it, else the first room, else None."""
+    if hint:
+        wanted = _norm_room(hint)
+        for room in rooms:
+            if _norm_room(room) == wanted:
+                return room
+    return rooms[0] if rooms else None
+
+
+def with_slash(path):
+    return _norm_room(path) + "/"
 
 
 def app_file(app_dir, path):
@@ -204,9 +320,9 @@ def auth_post(settings, path, body):
 
 
 class Identities:
-    """Identity tokens from the auth service, cached per ViVeSecBox session
-    until shortly before they expire. A refusal is remembered briefly, so an
-    unmapped user cannot turn every request into an auth service call."""
+    """Identity tokens from the auth service, cached per ViVeSecBox session and
+    app until shortly before they expire. A refusal is remembered briefly, so
+    an unmapped user cannot turn every request into an auth service call."""
 
     def __init__(self, settings, clock=time.time):
         self.settings = settings
@@ -214,33 +330,38 @@ class Identities:
         self._lock = threading.Lock()
         self._cache = {}
 
-    def _ask(self, vvs_user, vvs_session, owner):
-        return auth_post(self.settings, "/auth/tunnel/token",
-                         {"vvs_user": vvs_user, "vvs_session": vvs_session, "owner": owner})
+    def _ask(self, vvs_user, vvs_session, owner, app):
+        body = {"vvs_user": vvs_user, "vvs_session": vvs_session, "owner": owner}
+        if app != MAIN_APP:
+            body["app"] = app
+        return auth_post(self.settings, "/auth/tunnel/token", body)
 
-    def get(self, vvs_user, vvs_session, owner=False):
-        """(status, identity) -- identity is {token, username, drives} on 200."""
-        key = (vvs_user, vvs_session, owner)
+    def get(self, vvs_user, vvs_session, owner=False, app=MAIN_APP):
+        """(status, identity) -- identity is {token, username, drives, apps} on 200."""
+        key = (vvs_user, vvs_session, owner, app)
         now = self.clock()
         with self._lock:
             cached = self._cache.get(key)
             if cached and cached[0] > now:
                 return cached[1], cached[2]
         try:
-            status, answer = self._ask(vvs_user, vvs_session, owner)
+            status, answer = self._ask(vvs_user, vvs_session, owner, app)
         except (OSError, ValueError, http.client.HTTPException) as e:
             sys.stderr.write("[tunnel] auth service unreachable: %s\n" % e)
             return 503, None
         if status == 200 and answer.get("token"):
             user = answer.get("user") or {}
+            apps = answer.get("apps")
             identity = {"token": answer["token"], "username": user.get("username") or "",
-                        "drives": list(user.get("drives") or [])}
+                        "drives": [d for d in user.get("drives") or [] if isinstance(d, str)],
+                        "apps": [a for a in apps if isinstance(a, str)] if isinstance(apps, list) else [app],
+                        "rooms": None}
             until = min(float(answer.get("expires_at") or 0) - TOKEN_MARGIN_SECONDS, now + 3600)
             entry = (until, 200, identity)
         elif status in (400, 403):
             # The administrator maps this id with `manage.py tunnel-map set`; the
             # refusal cache keeps this to one line per user and session in 30 s.
-            sys.stderr.write("[tunnel] identity not accepted: VVS-User=%s\n" % vvs_user[:128])
+            sys.stderr.write("[tunnel] identity not accepted: VVS-User=%s app=%s\n" % (vvs_user[:128], app))
             entry = (now + REFUSAL_CACHE_SECONDS, 403, None)
         else:
             sys.stderr.write("[tunnel] auth service answered %d: %s\n" % (status, answer.get("error")))
@@ -253,10 +374,47 @@ class Identities:
             self._cache[key] = entry
         return entry[1], entry[2]
 
+    def rooms(self, app, identity):
+        """The rooms of an identity in an app: the adapter's room list (a paired
+        app: local rooms and the linked ViVeSecBox user's drives), the token's
+        rooms where the adapter has no list (404), none on any other failure.
+        Kept with the token for ROOMS_CACHE_SECONDS."""
+        now = self.clock()
+        held = identity.get("rooms")
+        if held and now - held[0] < ROOMS_CACHE_SECONDS:
+            return held[1]
+        url = self.settings.adapters[app]
+        connection = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=10)
+        try:
+            connection.request("GET", ADAPTER_PREFIX + "rooms",
+                               headers={"VVS-Identity": identity["token"], "VVS-User": identity["username"]})
+            response = connection.getresponse()
+            data = response.read()
+            status = response.status
+        except (OSError, http.client.HTTPException) as e:
+            sys.stderr.write("[tunnel] the %s adapter did not list the rooms: %s\n" % (app, e))
+            return []
+        finally:
+            connection.close()
+        if status == 404:
+            rooms = list(identity["drives"])
+        elif status == 200:
+            try:
+                answer = json.loads(data or b"{}")
+            except ValueError:
+                answer = {}
+            drives = answer.get("drives") if isinstance(answer, dict) else None
+            rooms = [d for d in drives if isinstance(d, str) and d.startswith("/")] if isinstance(drives, list) else []
+        else:
+            sys.stderr.write("[tunnel] the %s adapter did not list the rooms: HTTP %d\n" % (app, status))
+            return []
+        identity["rooms"] = (now, rooms)
+        return rooms
+
     def forget(self, vvs_user, vvs_session):
         with self._lock:
-            for owner in (False, True):
-                self._cache.pop((vvs_user, vvs_session, owner), None)
+            for key in [k for k in self._cache if k[0] == vvs_user and k[1] == vvs_session]:
+                del self._cache[key]
 
     def clear(self):
         """After an administrator changed users: every token is asked for again,
@@ -295,32 +453,41 @@ class Handler(BaseHTTPRequestHandler):
             # ViVeSecBox client certificate check must never carry an identity.
             self._json(403, {"ok": False, "error": "forbidden"})
             return
-        target = adapter_path(self.path)
-        if target is None:
+        routed = route(self.path)
+        settings = self.server.settings
+        if routed is None or routed[0] not in settings.adapters:
             self._json(404, {"ok": False, "error": "not found"})
             return
-        if self.path.startswith(APP_PREFIX):
+        app, rest, query = routed
+        if app == MAIN_APP and self.path.startswith(APP_PREFIX):
             self._app()
             return
-        if target == "/api/v1/status":
+        if rest == "status":
             # The ViVeSecBox polls it without a user (presence, licence), and the
             # adapter answers it to anybody: no identity is needed or passed on.
-            self._relay(target, None, None, None)
+            self._relay(app, adapter_path(rest, query), None, None, None)
             return
-        if target.split("?", 1)[0] == ADAPTER_PREFIX + "end":
-            # The ViVeSecBox closes a frame socket session: drop its cached token.
+        if rest == "end":
+            # The ViVeSecBox closes a frame socket session: drop its cached tokens.
             self.server.identities.forget((self.headers.get("VVS-User") or "").strip(),
                                           (self.headers.get("VVS-Session") or "").strip()[:256])
             self._json(200, {"ok": True})
             return
-        init = target.split("?", 1)[0] == ADAPTER_PREFIX + "init"
+        init = rest == "init"
         vvs_user = (self.headers.get("VVS-User") or "").strip()
         vvs_session = (self.headers.get("VVS-Session") or "").strip()[:256]
         if not vvs_user:
             self._json(400 if init else 401, {"ok": False, "accepted": False, "error": "no identity"})
             return
-        status, identity = self.server.identities.get(vvs_user, vvs_session,
-                                                      is_owner(self.headers.get("VVS-Permissions")))
+        owner = is_owner(self.headers.get("VVS-Permissions"))
+        # The tunnel is the main app's: its identity comes first, for every app.
+        status, identity = self.server.identities.get(vvs_user, vvs_session, owner)
+        main_identity = identity
+        if identity is not None and app != MAIN_APP:
+            if app not in identity["apps"]:
+                identity, status = None, 403
+            else:
+                status, identity = self.server.identities.get(vvs_user, vvs_session, owner, app)
         if identity is None:
             if init:
                 self._json(400, {"ok": False, "accepted": False, "error": "identity not accepted"})
@@ -329,13 +496,37 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json(403, {"ok": False, "error": "identity not accepted"})
             return
-        path = self.path.split("?", 1)[0]
-        if path.startswith(AUTH_ADMIN_PREFIX):
-            self._auth_admin(path[len(AUTH_ADMIN_PREFIX):], vvs_user)
+        if rest == "apps":
+            # Main first (the tunnel needs it), then the user's other apps this gateway routes.
+            others = [a for a in main_identity["apps"] if a != MAIN_APP and a in settings.adapters]
+            apps = [MAIN_APP] + sorted(set(others), key=others.index)
+            self._json(200, {"ok": True, "current": app, "apps": apps,
+                             "labels": {a: settings.labels[a] for a in apps if a in settings.labels}})
             return
-        self._relay(target, identity, vvs_user, vvs_session)
+        if rest.startswith("auth/admin/"):
+            self._auth_admin(rest[len("auth/admin/"):], vvs_user, app)
+            return
+        rooms = self.server.identities.rooms(app, identity)
+        if settings.room_choice == "header":
+            hint = self.headers.get(ROOM_HEADER)
+        elif settings.room_choice == "query":
+            hint = room_hint(self.path)
+        else:
+            hint = None
+        room = active_room(rooms, hint)
+        if rest == "demo-config":
+            # The room picker of the embedded UI: the rooms come from the token or
+            # the adapter, never from the drive listing of the box.
+            choice = settings.room_choice != "off"
+            self._json(200, {"drive": with_slash(room) if room else "", "driveRoot": DRIVE_ROOT,
+                             "picker": choice and len(rooms) > 1,
+                             "drives": [with_slash(r) for r in rooms] if choice else
+                             ([with_slash(room)] if room else []),
+                             "room_via": settings.room_choice})
+            return
+        self._relay(app, adapter_path(rest, query), identity, vvs_user, vvs_session, room)
 
-    def _auth_admin(self, action, vvs_user):
+    def _auth_admin(self, action, vvs_user, app):
         if action not in AUTH_ADMIN_ACTIONS:
             self._json(404, {"ok": False, "error": "not_found"})
             return
@@ -360,6 +551,8 @@ class Handler(BaseHTTPRequestHandler):
             body.pop(name, None)
         body["vvs_user"] = vvs_user
         body["client"] = (self.headers.get(PEER_HEADER) or "tunnel").strip()[:64]
+        if app != MAIN_APP:
+            body["app"] = app
         try:
             status, answer = auth_post(self.server.settings, "/auth/admin/" + action, body)
         except (OSError, ValueError, http.client.HTTPException) as e:
@@ -387,13 +580,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _relay(self, target, identity, vvs_user, vvs_session):
+    def _relay(self, app, target, identity, vvs_user, vvs_session, room=None):
         headers = {name: value for name, value in self.headers.items() if name.lower() in REQUEST_HEADERS}
         headers["X-Forwarded-For"] = (self.headers.get(PEER_HEADER) or "tunnel").strip()[:64]
         if identity is not None:
             headers.update({"VVS-Identity": identity["token"], "VVS-User": identity["username"]})
-            if identity["drives"]:
-                headers["VVS-Drive"] = encode_drive(identity["drives"][0])
+            if room:
+                headers["VVS-Drive"] = encode_drive(room)
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -403,8 +596,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(411, {"ok": False, "error": "length required"})
             return
         settings = self.server.settings
-        upstream = http.client.HTTPConnection(settings.adapter.hostname, settings.adapter.port or 80,
-                                              timeout=settings.timeout)
+        adapter = settings.adapters[app]
+        upstream = http.client.HTTPConnection(adapter.hostname, adapter.port or 80, timeout=settings.timeout)
         try:
             upstream.putrequest(self.command, target, skip_accept_encoding=True)
             for name, value in headers.items():
@@ -472,8 +665,10 @@ def main():
     except (ConfigError, OSError) as e:
         sys.stderr.write("[tunnel] not starting: %s\n" % e)
         return 2
-    sys.stderr.write("[tunnel] listening on %s:%d -> adapter %s\n"
-                     % (settings.host, settings.port, settings.adapter.geturl()))
+    sys.stderr.write("[tunnel] listening on %s:%d -> %s (rooms: %s)\n"
+                     % (settings.host, settings.port,
+                        ", ".join("%s %s" % (app, url.geturl()) for app, url in settings.adapters.items()),
+                        settings.room_choice))
     try:
         server.serve_forever()
     except KeyboardInterrupt:

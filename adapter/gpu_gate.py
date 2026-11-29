@@ -11,6 +11,12 @@ ADAPTER_GPU_MAX_WAIT_SECONDS goes anyway, so extraction never starves.
 
 A background call already running is not interrupted: a chat that arrives
 meanwhile waits for it inside Ollama (one extraction call, typically 10-60 s).
+
+Between the apps of a box (the Spark's Matrix AI and Office AI) a machine-wide
+gate decides (model_gate/, P5): OLLAMA_URL points at it and every model call
+names its class in X-GPU-Class. A call is "chat" unless the thread runs under
+work_class(): the heavy scheduler's jobs are "task", the broker's calls are
+"background". Ollama ignores the header where there is no gate.
 """
 import json
 import os
@@ -24,6 +30,30 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PROXIED = frozenset(("/api/chat", "/api/generate", "/v1/chat/completions"))
 MAX_BODY = 16 * 1024 * 1024
+CLASS_HEADER = "X-GPU-Class"
+CLASSES = ("chat", "task", "background")
+_work = threading.local()
+
+
+def current_class():
+    """The machine gate class of this thread's model calls (chat by default)."""
+    return getattr(_work, "name", "chat")
+
+
+@contextmanager
+def work_class(name):
+    """Mark the model calls made by this thread inside the block."""
+    if name not in CLASSES:
+        raise ValueError("unknown GPU class %r" % name)
+    previous = getattr(_work, "name", None)
+    _work.name = name
+    try:
+        yield
+    finally:
+        if previous is None:
+            del _work.name
+        else:
+            _work.name = previous
 
 
 class GpuGate:
@@ -134,7 +164,8 @@ def make_broker_handler(gate, upstream, timeout=900.0):
             except (ValueError, UnicodeDecodeError, AttributeError):
                 return self._error(400, "invalid JSON body")
             req = urllib.request.Request(upstream + path, data=body, method="POST",
-                                         headers={"Content-Type": "application/json"})
+                                         headers={"Content-Type": "application/json",
+                                                  CLASS_HEADER: "background"})
             with gate.background():
                 try:
                     with urllib.request.urlopen(req, timeout=timeout) as resp:

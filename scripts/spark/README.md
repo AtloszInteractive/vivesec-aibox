@@ -57,6 +57,59 @@ sudo python3 spark_install.py --only ollama && sudo python3 spark_install.py --o
 sudo python3 spark_install.py --only verify
 ```
 
+### GPU gate (`MATRIX_GPU_GATE_*`, P5)
+
+The apps of the box (the Matrix and every instance, e.g. the Office AI) share one
+GPU. The `gate` phase installs `vivesec-matrix-gpu-gate.service`
+([model_gate](../../model_gate/README.md)): a loopback proxy on
+`MATRIX_GPU_GATE_PORT` (8094) in front of `MATRIX_OLLAMA_URL`, and every adapter's
+`OLLAMA_URL` points to it, so no adapter reaches the Ollama around it. It lets one
+model call through at a time and picks the next by the class the adapter puts in
+`X-GPU-Class`:
+
+| Class | Calls |
+| --- | --- |
+| `chat` | a user's answer (grounded/hybrid chat, title) |
+| `task` | jobs of the adapter scheduler (analyses, summaries, agent tasks) and slot holders |
+| `background` | relationship analysis through the adapter's GPU broker; a missing or unknown class |
+
+A running call is never interrupted. A lower class waits
+`MATRIX_GPU_GATE_GRACE` seconds (2) after a higher class's call ended, so a
+chat's next turn goes first; a call waiting longer than
+`MATRIX_GPU_GATE_MAX_WAIT` (240) goes next whatever its class, so background
+work does not starve. Inside one app the adapter scheduler and its GPU broker
+still order the work as before; the gate orders the apps among themselves. The
+gate passes the model list (`/api/tags`, `/api/show`, ...) and refuses model
+management (`/api/pull`, `/api/delete`, ...). The RAG's embedding calls go to
+the Ollama directly (short, and Ollama runs them next to a generation). While the
+gate is down, the adapters' model calls fail (502); `core` stops until it
+answers. Upgrading an installed box: `--only gate` before `--only core`.
+
+```bash
+sudo python3 spark_install.py --only gate && sudo python3 spark_install.py --only core
+journalctl -u vivesec-matrix-gpu-gate -f      # one line per call: class, wait, run time
+curl -s http://127.0.0.1:8094/health          # running call, waiting calls, per-class waits
+```
+
+Measured on the dev Spark (2026-11-28, `model_gate/measure.py`, `qwen3.6:35b`,
+own Ollama, a real `bv` graph extraction running through the broker the whole
+time; the chat turns and the agent load are synthetic calls with the adapter's
+call pattern, 10 turns per row; seconds, median / p90):
+
+| Load | Path | Answer, first token | Title, first token | Whole turn |
+| --- | --- | --- | --- | --- |
+| graph | straight to Ollama | 4.0 / 19.1 | 4.2 / 10.1 | 11.9 / 24.0 |
+| graph | gate | 2.2 / 21.5 | 0.04 / 0.05 | 3.4 / 22.7 |
+| graph + agent tasks | straight to Ollama | 10.5 / 24.7 | 9.7 / 13.2 | 22.4 / 35.4 |
+| graph + agent tasks | gate | 3.0 / 5.0 | 0.04 / 0.04 | 4.1 / 6.2 |
+
+A chat still waits for the call already running (a long graph call: up to
+~21 s, the p90 above), but never for the queue behind it, and its second call
+follows at once. While agent tasks keep the GPU busy, the graph gets a call
+only when one has waited `MATRIX_GPU_GATE_MAX_WAIT`. Embeddings while a
+generation runs: straight 0.02 s median (3.0 max), through the gate 3.8 s
+median (14.6 max), so the RAG stays direct.
+
 ### When the Dokumentum AI leaves (`MATRIX_PARTNER=absent`)
 
 `MATRIX_PARTNER=present` (default) keeps every port of the Dokumentum AI reserved.
@@ -119,8 +172,34 @@ the earlier ports, and the same installer steps.
 - The adapter stays standalone with `ADAPTER_IDENTITY_MODE=require`: roles,
   groups and rooms come from the box's own user record, never from the tunnel.
 - The ViVeSecBox `VVS-Drive` is ignored (it names a ViVeSecBox drive). The
-  active room is the user's first room. Choosing a room through the tunnel
-  needs a UI change (the tunnel carries no extra headers): open item.
+  user's rooms come from the app adapter's room list (a paired app: its local
+  rooms and the linked ViVeSecBox user's drives) or else from the token.
+  Whether the ViVeSecBox passes a room choice through its tunnel is not
+  confirmed yet, so `MATRIX_TUNNEL_ROOM_CHOICE` decides (the gateway answers
+  `demo-config` with the rooms, the picker and the way the UI names the room):
+
+  | Mode | Room |
+  | --- | --- |
+  | `off` (default, also for an unknown value) | the user's first room, no picker |
+  | `header` | the UI's `X-Demo-Drive` header |
+  | `query` | the `matrix_room` query parameter (for a tunnel that drops unknown headers; removed before the call is relayed) |
+
+  A named room counts only when it is one of the user's rooms; else the first.
+
+App switcher (P4). The tunnel belongs to the Matrix (main): its identity comes
+first, and a ViVeSecBox user whose mapped account is not a member of main gets
+nothing through it. Further instances (`MATRIX_INSTANCES`) are reachable under
+`/api/v1/matrix/apps/<id>/...` with a token of that app; the gateway takes
+their adapters from the instance configuration (`MATRIX_TUNNEL_APPS`, written by
+the `tunnel` phase). Such a token is issued only when the mapped account is a
+member of that app (granted per app, below): the tunnel never creates accounts
+or administrators there, and it names the ViVeSecBox user in that token only
+when the account's link names the same identity. `/api/v1/matrix/apps` lists the
+apps the user may switch to; the UI shows a switcher from two apps on.
+`MATRIX_APP_LABELS` (e.g. `office=Office AI`, comma separated) names them in the
+switcher of the tunnel and of the web front; empty: the UI's own names (the tile
+name is still to be agreed). The UI keeps its room, scope, conversations and
+drafts per app.
 
 Certificate of the front (`MATRIX_TUNNEL_PKI`):
 
@@ -198,7 +277,7 @@ sudo python3 spark_install.py            # --resume after a failure, --only PHAS
 sudo python3 spark_install.py status
 ```
 
-Phases: `preflight vault ollama dirs images clamav auth graph core tunnel web updater verify` (`--list`). The
+Phases: `preflight vault ollama gate dirs images clamav auth graph core tunnel web updater verify` (`--list`). The
 image phase builds on the Spark and needs Docker Hub and the package mirrors;
 offline images come with the signed kit (M2). A failed container start brings
 the previous container back.
@@ -255,8 +334,8 @@ stops the installation. A full run installs every instance; `--instance office`
 runs only the preflight and the `dirs`, `core` and `verify` phases of that one,
 without touching the machine's services or the Matrix containers. A new instance
 needs the machine's `auth` phase first (the core phase refuses an instance the sign-in
-service does not serve yet), and the `web` phase afterwards to be reachable on the web
-front:
+service does not serve yet), and the `web` and `tunnel` phases afterwards to be
+reachable on the web front and through the tunnel's app switcher:
 
 ```bash
 sudo install -D -m 600 /opt/vivesec-matrix-kit/src/scripts/spark/instance.conf.example /etc/vivesec-matrix/instances/office.conf
@@ -265,13 +344,15 @@ sudo python3 spark_install.py --check
 sudo python3 spark_install.py --only auth
 sudo python3 spark_install.py --instance office
 sudo python3 spark_install.py --only web
+sudo python3 spark_install.py --only tunnel
 ```
 
-Its web UI is reached on the web front (below) or over SSH:
+Its web UI is reached on the web front (below), through the tunnel's app switcher
+(*Tunnel trust*) or over SSH:
 `ssh -L 8180:127.0.0.1:8180 vvsaibadmin@<spark>`. The sign-in is one per account: signing
 in to one app signs in to the other (if it is a member there), signing out of one signs
-out of both. Not yet: the tunnel and the updater reach the first instance only, and the
-two apps share the browser's local storage on one host name.
+out of both; the UI's switcher shows the apps the account is a member of. Not yet: the
+updater reaches the first instance only.
 
 #### The paired instance (`MATRIX_INTEGRATION=vivesecbox`)
 
@@ -555,6 +636,7 @@ that builds on the box (a development kit) builds again and needs internet.
 ```powershell
 Push-Location scripts/spark; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location matrix_tunnel; python -m unittest discover -p "*_test.py"; Pop-Location
+Push-Location model_gate; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location matrix_updater; python -m unittest discover -p "*_test.py"; Pop-Location   # needs python-tuf
 Push-Location auth_service; python -m unittest discover -p "*_test.py"; Pop-Location
 ```

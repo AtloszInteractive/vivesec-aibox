@@ -5,6 +5,7 @@
 // Not used under the ViVeSec embedding: the host owns that bundle's updates.
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { appKey } from "@/lib/app-switch";
 import { UI_BUILD } from "@/lib/build-info";
 import { isEmbedded } from "@/lib/rag/adapter-client";
 
@@ -67,7 +68,7 @@ export function useUiUpdateAvailable(recheckKey?: unknown): boolean {
 /** Reloads the page, carrying an unsent draft over to the new bundle. */
 export function reloadKeepingDraft(draft: string): void {
   try {
-    if (draft.trim()) sessionStorage.setItem(DRAFT_KEY, draft);
+    if (draft.trim()) sessionStorage.setItem(appKey(DRAFT_KEY), draft);
   } catch {
     // Storage may be unavailable; the reload still has to happen.
   }
@@ -77,8 +78,8 @@ export function reloadKeepingDraft(draft: string): void {
 /** The draft saved by reloadKeepingDraft, removed once read. */
 export function takeReloadDraft(): string {
   try {
-    const draft = sessionStorage.getItem(DRAFT_KEY) ?? "";
-    sessionStorage.removeItem(DRAFT_KEY);
+    const draft = sessionStorage.getItem(appKey(DRAFT_KEY)) ?? "";
+    sessionStorage.removeItem(appKey(DRAFT_KEY));
     return draft;
   } catch {
     return "";

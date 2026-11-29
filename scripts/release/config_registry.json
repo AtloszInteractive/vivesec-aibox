@@ -2255,6 +2255,19 @@
       "internal": false
     },
     {
+      "name": "MATRIX_APP_LABELS",
+      "component": "ui",
+      "category": "install",
+      "type": "list",
+      "default": "",
+      "allowed": "app=name pairs, comma separated; a name up to 40 characters",
+      "fail_safe": "An entry that is not app=name is ignored; an app without a name shows the UI's own name (main: Matrix AI, office: Office AI), else its id. It only names the apps: which ones the switcher offers comes from the sign-in service and the web front.",
+      "impact": "P4: the names of the apps in the app switcher behind the web front (the tunnel gateway reads the same setting for the switcher inside the ViVeSecBox). The Spark installer sets it from MATRIX_APP_LABELS in matrix.conf, which refuses an unknown app or a bad name.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "VIVESEC_BASE",
       "component": "ui-build",
       "category": "build",

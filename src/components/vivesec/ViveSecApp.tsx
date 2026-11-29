@@ -85,6 +85,8 @@ import {
 } from "@/lib/rag/adapter-client";
 import { useVoice } from "./use-voice";
 import { AccountMenu } from "./AccountMenu";
+import { AppSwitcher } from "./AppSwitcher";
+import { appKey } from "@/lib/app-switch";
 import { MatrixMark } from "./MatrixMark";
 import { DocumentStoreModal } from "./DocumentStoreModal";
 import {
@@ -979,7 +981,7 @@ function ViveSecAppInner() {
   const [purposeDialog, setPurposeDialog] = useState(false);
   useEffect(() => {
     try {
-      const saved = sessionStorage.getItem("vivesec.purpose");
+      const saved = sessionStorage.getItem(appKey("vivesec.purpose"));
       if (saved) setPurposeValue(JSON.parse(saved) as RequestPurpose);
     } catch {
       // Unreadable storage: ask again.
@@ -988,7 +990,7 @@ function ViveSecAppInner() {
   useEffect(() => {
     setRequestPurpose(purposeValue);
     try {
-      sessionStorage.setItem("vivesec.purpose", JSON.stringify(purposeValue));
+      sessionStorage.setItem(appKey("vivesec.purpose"), JSON.stringify(purposeValue));
     } catch {
       // The purpose still travels with this tab's queries.
     }
@@ -1079,7 +1081,9 @@ function ViveSecAppInner() {
         setDrivePicker(d.picker);
         setDrives(d.drives);
         const saved =
-          typeof window !== "undefined" ? window.localStorage.getItem("vivesec_drive") : null;
+          typeof window !== "undefined"
+            ? window.localStorage.getItem(appKey("vivesec_drive"))
+            : null;
         const known = (p: string | null) =>
           !!p && (!d.drives.length || d.drives.some((x) => x.path === p));
         setDrive(d.picker && known(saved) ? (saved as string) : d.current);
@@ -1093,13 +1097,13 @@ function ViveSecAppInner() {
   }, [drive, boxState]);
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("vivesec_scope");
+    const saved = window.localStorage.getItem(appKey("vivesec_scope"));
     if (!saved) return;
     try {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) setSelectedDrives(parsed.map(String));
     } catch {
-      window.localStorage.removeItem("vivesec_scope");
+      window.localStorage.removeItem(appKey("vivesec_scope"));
     }
   }, []);
 
@@ -1120,7 +1124,7 @@ function ViveSecAppInner() {
   }, [drive, boxState]);
 
   useEffect(() => {
-    window.localStorage.setItem("vivesec_scope", JSON.stringify(selectedDrives));
+    window.localStorage.setItem(appKey("vivesec_scope"), JSON.stringify(selectedDrives));
   }, [selectedDrives]);
 
   /* ---------- File store (standalone box, E27 S5) ----------
@@ -1217,7 +1221,7 @@ function ViveSecAppInner() {
 
   function selectDrive(path: string) {
     setDrive(path);
-    if (typeof window !== "undefined") window.localStorage.setItem("vivesec_drive", path);
+    if (typeof window !== "undefined") window.localStorage.setItem(appKey("vivesec_drive"), path);
     setPreviewFile(null);
     setPreviewCitation(null);
     setDriveSearch("");
@@ -1990,7 +1994,7 @@ function ViveSecAppInner() {
   useEffect(() => {
     if (!drive || boxState !== "online") return;
     let cancelled = false;
-    const storageKey = `vivesec_conversation:${chatProfile}:${drive}`;
+    const storageKey = appKey(`vivesec_conversation:${chatProfile}:${drive}`);
     // A thread still being created for the previous drive or profile must
     // not be handed to the next question asked here.
     if (restoredRef.current !== storageKey) pendingThreadRef.current = null;
@@ -2027,7 +2031,7 @@ function ViveSecAppInner() {
 
   useEffect(() => {
     if (!drive) return;
-    const storageKey = `vivesec_conversation:${chatProfile}:${drive}`;
+    const storageKey = appKey(`vivesec_conversation:${chatProfile}:${drive}`);
     if (restoredRef.current !== storageKey) return;
     window.localStorage.setItem(storageKey, conversationId ?? "");
   }, [conversationId, chatProfile, drive]);
@@ -2825,6 +2829,7 @@ function ViveSecAppInner() {
                   style={{ color: boxState === "online" ? ACCENT_TEXT : DANGER_TEXT }}
                 />
               </button>
+              <AppSwitcher />
               <AccountMenu />
               <PreferencesMenu />
             </div>

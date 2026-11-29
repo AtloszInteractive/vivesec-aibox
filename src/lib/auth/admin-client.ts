@@ -8,9 +8,11 @@
 //     identity token.
 // Inside the Matrix bootloader (E07b) both go through the ViVeSecBox frame
 // socket instead: /api/v1/matrix/auth/admin/<action> and /api/v1/matrix/admin/*,
-// which the tunnel gateway relays as the ViVeSecBox user's local account.
+// which the tunnel gateway relays as the ViVeSecBox user's local account (for
+// another app chosen in the switcher: under /api/v1/matrix/apps/<id>/).
 // Both check the admin role themselves; this module only shapes the calls.
 
+import { appTunnelPrefix } from "@/lib/app-switch";
 import { isMatrixEmbed, tunnelPath } from "@/lib/rag/adapter-client";
 import { followAuthSignal, gatePath, withCsrf } from "./client";
 
@@ -59,7 +61,7 @@ async function call<T>(url: string, init: RequestInit): Promise<T> {
 
 function authAdmin<T>(action: string, body: Record<string, unknown> = {}): Promise<T> {
   const url = isMatrixEmbed()
-    ? `${globalThis.matrixApiPrefix}auth/admin/${action}`
+    ? `${appTunnelPrefix()}auth/admin/${action}`
     : gatePath(`/auth/admin/${action}`);
   return call<T>(url, {
     method: "POST",

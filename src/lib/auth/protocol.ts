@@ -20,6 +20,17 @@ export const NO_ACCESS_PATH = "/no-access";
 export const ADMIN_PATH = "/admin";
 export const ADMIN_ROLE = "admin";
 
+/** The app the box's first instance serves; the others are further instances (P4). */
+export const MAIN_APP = "main";
+/** The web front's cookie that picks the app (`/_app/<id>`), readable by the UI. */
+export const WEB_APP_COOKIE = "matrix_app";
+/** Set by the web front on every request: the apps it serves, comma separated. */
+export const WEB_APPS_HEADER = "X-Matrix-Web-Apps";
+
+/** The apps of the box the user may switch to (P4 app switcher), main first,
+ *  and the names the box gives them (MATRIX_APP_LABELS; else the UI's own). */
+export type AppSwitch = { apps: string[]; labels: Record<string, string> };
+
 export type GateUser = {
   username: string;
   display_name: string;
@@ -56,6 +67,8 @@ export type GateSession =
       vvs_link: string | null;
       password_change_required: boolean;
       password_min_length: number;
+      /** Behind the web front: the apps the account may switch to; else null. */
+      app_switch: AppSwitch | null;
     };
 
 /** A link code for the ViVeSecBox user, shown as XXXX-XXXX. */

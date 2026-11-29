@@ -52,6 +52,8 @@ import {
   NO_ACCESS_PATH,
   PASSWORD_PATH,
   SESSION_COOKIE,
+  WEB_APPS_HEADER,
+  type AppSwitch,
   type GateUser,
 } from "./protocol";
 import { qrModules } from "./qr.server";
@@ -404,6 +406,8 @@ type SessionState =
       secret: string;
       user: GateUser;
       member: boolean;
+      /** The configured apps the account belongs to, main first. */
+      apps: string[];
       vvsLink: string | null;
       passwordChangeRequired: boolean;
       passwordMinLength: number;
@@ -426,6 +430,9 @@ async function currentSession(request: Request): Promise<SessionState> {
       secret,
       user,
       member: reply.data.member !== false,
+      apps: Array.isArray(reply.data.apps)
+        ? reply.data.apps.filter((a): a is string => typeof a === "string" && APP_RE.test(a))
+        : [],
       vvsLink,
       passwordChangeRequired: reply.data.password_change_required === true,
       passwordMinLength: Number(reply.data.password_min_length) || 12,
@@ -499,6 +506,41 @@ function issuerOf(uri: string): string {
   }
 }
 
+// ---------------------------------------------------------------- app switcher
+
+/** MATRIX_APP_LABELS (`id=name,...`): the names of the apps in the switcher.
+ *  Lenient: an entry that is not `app=name` is skipped. */
+export function appLabels(raw = process.env.MATRIX_APP_LABELS ?? ""): Record<string, string> {
+  const labels: Record<string, string> = {};
+  for (const entry of raw.split(",")) {
+    const at = entry.indexOf("=");
+    if (at < 0) continue;
+    const app = entry.slice(0, at).trim();
+    const label = entry
+      .slice(at + 1)
+      .replace(/\s+/g, " ")
+      .trim();
+    if (APP_RE.test(app) && label && label.length <= 40 && !(app in labels)) labels[app] = label;
+  }
+  return labels;
+}
+
+/** The apps the user may switch to on the web front: the ones it serves (its
+ *  header; none without the front) the account is a member of, in the front's
+ *  order. Null when there is nothing to switch between. */
+export function webAppSwitch(
+  frontApps: string | null,
+  memberOf: string[],
+  labels: Record<string, string> = appLabels(),
+): AppSwitch | null {
+  const served = (frontApps ?? "")
+    .split(",")
+    .map((a) => a.trim())
+    .filter((a) => APP_RE.test(a));
+  const apps = [...new Set(served)].filter((a) => memberOf.includes(a));
+  return apps.length > 1 ? { apps, labels } : null;
+}
+
 async function sessionInfo(request: Request): Promise<Response> {
   const headers = new Headers();
   if ((readCookies(request).get(CSRF_COOKIE) ?? "").length < 32) {
@@ -526,6 +568,7 @@ async function sessionInfo(request: Request): Promise<Response> {
       vvs_link: session.vvsLink,
       password_change_required: session.passwordChangeRequired,
       password_min_length: session.passwordMinLength,
+      app_switch: webAppSwitch(request.headers.get(WEB_APPS_HEADER), session.apps),
     },
     200,
     headers,

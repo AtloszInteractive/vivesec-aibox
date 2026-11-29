@@ -585,7 +585,8 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
         payload["think"] = True
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(OLLAMA_URL + "/api/chat", data=data,
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json",
+                                          gpu_gate.CLASS_HEADER: gpu_gate.current_class()})
     if not use_stream:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             out = json.loads(r.read().decode("utf-8"))

@@ -1,12 +1,18 @@
 """GPU priority: background model calls wait for foreground ones."""
+import io
 import json
 import threading
 import time
+import socket
 import unittest
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 import gpu_gate
+import llm
+import scheduler
 
 
 class Clock:
@@ -72,7 +78,10 @@ class GateTest(unittest.TestCase):
 
 
 class Upstream(BaseHTTPRequestHandler):
+    classes = []
+
     def do_POST(self):
+        Upstream.classes.append(self.headers.get(gpu_gate.CLASS_HEADER))
         body = self.rfile.read(int(self.headers["Content-Length"]))
         data = json.dumps({"message": {"content": body.decode()}}).encode()
         self.send_response(200)
@@ -121,6 +130,67 @@ class BrokerTest(unittest.TestCase):
         self.assertIn('"model": "m"', result["r"][1]["message"]["content"])
         self.assertEqual(404, self.post("/api/pull", {"name": "x"})[0])
         self.assertEqual(400, self.post("/api/chat", {"stream": True})[0])
+        # Upstream is the machine gate on a Spark: the graph's calls are its background class.
+        self.assertEqual(["background"], Upstream.classes)
+
+
+class MachineGateClassTest(unittest.TestCase):
+    """The class each model call names for the machine gate (P5)."""
+
+    class Reply:
+        def __init__(self):
+            self.body = io.BytesIO(json.dumps({"message": {"content": "ok"}}).encode())
+
+        def read(self):
+            return self.body.read()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def sent_class(self, call):
+        sent = []
+
+        def urlopen(req, timeout=None):
+            sent.append(req.get_header(gpu_gate.CLASS_HEADER.capitalize()))
+            return self.Reply()
+
+        with mock.patch.object(llm.urllib.request, "urlopen", urlopen):
+            call()
+        return sent
+
+    def chat(self, cancel_event=None):
+        llm._chat("system", "user", stream=False)
+
+    def test_chat_by_default_task_in_the_heavy_scheduler(self):
+        self.assertEqual(["chat"], self.sent_class(self.chat))
+        done = threading.Event()
+        heavy = scheduler.HeavyScheduler(lambda cancel_event=None: (self.chat(), done.set()))
+        try:
+            sent = self.sent_class(lambda: (heavy.submit("j1", "u", "d", ()), done.wait(5)))
+            self.assertEqual(["task"], sent)
+
+            def held():
+                with heavy.slot("j2", "u", "d"):
+                    self.chat()
+            self.assertEqual(["task"], self.sent_class(held))
+        finally:
+            heavy.stop()
+        self.assertEqual(["chat"], self.sent_class(self.chat))
+        with self.assertRaises(ValueError):
+            with gpu_gate.work_class("urgent"):
+                pass
+
+    def test_a_gate_that_is_down_fails_the_call(self):
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        with mock.patch.object(llm, "OLLAMA_URL", "http://127.0.0.1:%d" % port):
+            with self.assertRaises(urllib.error.URLError):
+                llm._chat("system", "user", stream=False, timeout=5)
 
 
 if __name__ == "__main__":

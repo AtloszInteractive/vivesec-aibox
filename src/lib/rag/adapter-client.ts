@@ -14,6 +14,7 @@
 //   ADAPTER_DEMO_DRIVE  default VVS-Drive path (default /storage/drives/finance/)
 //   ADAPTER_DEMO_USER   default VVS-User id (default demo)
 
+import { appTunnelPrefix } from "../app-switch";
 import { followAuthSignal, withCsrf } from "../auth/client";
 import { AUTH_SIGNAL_HEADER } from "../auth/protocol";
 import { readBoxVersion, type BoxVersion } from "../build-info";
@@ -388,7 +389,7 @@ export function isMatrixEmbed(): boolean {
 // signals an expired session, which sends the browser to the login page.
 function apiFetch(input: string, init?: RequestInit): Promise<Response> {
   const tunnel = (globalThis as { frameSocketFetcher?: typeof fetch }).frameSocketFetcher;
-  if (tunnel) return tunnel(tunnelPath(input), init);
+  if (tunnel) return tunnel(...tunnelRequest(input, init));
   if (!IS_BROWSER) return fetch(input, init);
   return fetch(input, withCsrf(init)).then((res) => {
     followAuthSignal(res);
@@ -399,13 +400,37 @@ function apiFetch(input: string, init?: RequestInit): Promise<Response> {
 const UI_PREFIX = "/api/v1/ui/";
 
 /** The Matrix AI is reached under its own tunnel prefix (the Dokumentum AI owns
- *  /api/v1/ui/ on the same ViVeSecBox); its bootloader names it. */
+ *  /api/v1/ui/ on the same ViVeSecBox); its bootloader names it. Another app of
+ *  the box chosen in the switcher has its own place under it (P4). */
 export function tunnelPath(input: string): string {
-  const prefix = (globalThis as { matrixApiPrefix?: string }).matrixApiPrefix;
+  const prefix = appTunnelPrefix();
   if (!prefix) return input;
   if (input.startsWith(UI_PREFIX)) return prefix + input.slice(UI_PREFIX.length);
   if (input === "/api/v1/status") return `${prefix}status`;
   return input;
+}
+
+// How the tunnel gateway takes the room the picker chose (its demo-config
+// answer, MATRIX_TUNNEL_ROOM_CHOICE): in a header, or in the query for a
+// ViVeSecBox tunnel that drops unknown headers. Off, it ignores both.
+let tunnelRoomVia: "header" | "query" | "off" = "header";
+const ROOM_HEADER = "X-Demo-Drive";
+const ROOM_QUERY = "matrix_room";
+
+/** The path and request for the frame socket: the tunnel path, and the
+ *  picker's room moved into the query when the gateway wants it there. */
+export function tunnelRequest(
+  input: string,
+  init?: RequestInit,
+): [string, RequestInit | undefined] {
+  const path = tunnelPath(input);
+  if (tunnelRoomVia !== "query" || !init?.headers) return [path, init];
+  const headers = new Headers(init.headers);
+  const room = headers.get(ROOM_HEADER);
+  if (!room) return [path, init];
+  headers.delete(ROOM_HEADER);
+  const sep = path.includes("?") ? "&" : "?";
+  return [`${path}${sep}${ROOM_QUERY}=${encodeURIComponent(room)}`, { ...init, headers }];
 }
 
 function env(name: string): string | undefined {
@@ -457,21 +482,30 @@ export type DemoConfig = {
   picker: boolean;
   /** Standalone box: the rooms the signed-in user may open (from the identity token). */
   drives?: string[];
+  /** Through the Matrix tunnel: how the gateway takes the picker's room. */
+  room_via?: "header" | "query" | "off";
 };
 
-/** Demo-proxy config; absent (404) when the UI runs embedded in the ViVeSecBox. */
+/** Demo-proxy config (or the Matrix tunnel gateway's); absent (404) when the UI
+ *  runs embedded in the ViVeSecBox for the paired box. */
 export async function adapterDemoConfig(): Promise<DemoConfig | null> {
   if (!IS_BROWSER) {
     return { drive: demoDrive(), driveRoot: driveRoot(), picker: drivePickerEnabled() };
   }
   // Embedded there is no demo proxy, so skip the call rather than provoke a 404.
-  if (isEmbedded()) return null;
+  // The Matrix tunnel gateway answers it: the user's rooms on this box.
+  if (isEmbedded() && !isMatrixEmbed()) return null;
   try {
     const res = await apiFetch("/api/v1/ui/demo-config", {
       signal: AbortSignal.timeout(4000),
     });
     if (!res.ok) return null;
-    return (await res.json()) as DemoConfig;
+    const config = (await res.json()) as DemoConfig;
+    if (isMatrixEmbed()) {
+      tunnelRoomVia =
+        config.room_via === "query" || config.room_via === "header" ? config.room_via : "off";
+    }
+    return config;
   } catch {
     return null;
   }

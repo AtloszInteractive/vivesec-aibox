@@ -127,7 +127,9 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("/var/lib/vivesec-matrix-ollama:/models", args)
         self.assertIn("/etc/vivesec-matrix/ollama-gai.conf:/etc/gai.conf:ro", args)
         self.assertIn("GODEBUG=netdns=cgo", args)
-        self.assertIn("OLLAMA_URL=http://127.0.0.1:11435", si.adapter_args(conf, "k"))
+        # The adapter reaches it through the GPU gate; the RAG's embedding calls go to it directly.
+        self.assertIn("OLLAMA_URL=http://127.0.0.1:8094", si.adapter_args(conf, "k"))
+        self.assertIn("OLLAMA_URL=http://127.0.0.1:11435", si.rag_args(conf, "k"))
 
     def test_a_changed_embedding_model_is_refused_unless_accepted(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -238,7 +240,7 @@ class ContainerArgsTest(unittest.TestCase):
         self.assertEqual((env["ADAPTER_TLS"], env["ADAPTER_DISCOVERY"]), ("off", "off"))
         self.assertEqual((env["ADAPTER_INTEGRATION"], env["ADAPTER_IDENTITY_MODE"]), ("standalone", "require"))
         self.assertEqual(env["ADAPTER_NUM_CTX"], "65536")
-        self.assertEqual(env["OLLAMA_URL"], "http://127.0.0.1:11434")
+        self.assertEqual(env["OLLAMA_URL"], "http://127.0.0.1:8094")
         self.assertTrue(all(value.startswith("/data") for key, value in env.items()
                             if key.endswith(("_DIR", "_PATH")) and key != "ADAPTER_DRIVE_PREFIX"))
 
@@ -287,7 +289,7 @@ class InstancesTest(unittest.TestCase):
         # Its own behaviour lines, not the Matrix's; no update page of its own.
         self.assertEqual((env["ADAPTER_APP_MODE"], env["ADAPTER_UPDATES_DIR"]), ("workspace", ""))
         # The machine's services are shared.
-        self.assertEqual((env["ADAPTER_CLAMD"], env["OLLAMA_URL"]), ("127.0.0.1:3310", "http://127.0.0.1:11434"))
+        self.assertEqual((env["ADAPTER_CLAMD"], env["OLLAMA_URL"]), ("127.0.0.1:3310", "http://127.0.0.1:8094"))
         self.assertIn("%s/identity-hs256.key:/run/aibox-auth/identity-hs256.key:ro" % (si.ROOT / "auth"), adapter)
         self.assertEqual(rag[:2], ["-v", "%s:/data/rag" % (root / "rag")])
         self.assertEqual(self.env_of(rag)["RAG_PORT"], "8190")
@@ -400,7 +402,8 @@ class InstancesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.core_root(tmp)
             with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "replace_container") as replace, \
-                    mock.patch.object(si, "auth_apps_running", return_value=["main", "office"]):
+                    mock.patch.object(si, "auth_apps_running", return_value=["main", "office"]), \
+                    mock.patch.object(si, "http_status", return_value=(200, b"")):
                 si.phase_core(conf)
             # Nothing granted until root fills it in.
             entitlements = root / "instances" / "office" / "entitlements" / "entitlements.json"
@@ -418,9 +421,21 @@ class InstancesTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 root = self.core_root(tmp, keys)
                 with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "replace_container") as replace, \
-                        mock.patch.object(si, "auth_apps_running", return_value=apps):
+                        mock.patch.object(si, "auth_apps_running", return_value=apps), \
+                        mock.patch.object(si, "http_status", return_value=(200, b"")):
                     self.assertRaises(si.InstallError, si.phase_core, conf)
                 replace.assert_not_called()
+
+    def test_core_starts_nothing_without_the_gpu_gate(self):
+        conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + PAIRED)
+        conf["ONLY_INSTANCE"] = "office"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.core_root(tmp)
+            with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "replace_container") as replace, \
+                    mock.patch.object(si, "auth_apps_running", return_value=["main", "office"]), \
+                    mock.patch.object(si, "http_status", return_value=(0, b"")):
+                self.assertRaisesRegex(si.InstallError, "--only gate", si.phase_core, conf)
+            replace.assert_not_called()
 
     def test_core_starts_nothing_before_the_sign_in_keys_exist(self):
         conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE)
@@ -429,7 +444,8 @@ class InstancesTest(unittest.TestCase):
             root = Path(tmp)
             (root / "auth").mkdir()
             (root / "auth" / "identity-hs256.key").write_text("k\n")
-            with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "replace_container") as replace:
+            with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "replace_container") as replace, \
+                    mock.patch.object(si, "http_status", return_value=(200, b"")):
                 self.assertRaises(si.InstallError, si.phase_core, conf)
             replace.assert_not_called()
             self.assertFalse((root / "auth" / "service.key").exists())
@@ -441,7 +457,7 @@ class InstancesTest(unittest.TestCase):
         self.assertEqual(si.run_phases(args()), list(si.PHASES))
         self.assertEqual(si.run_phases(args(instance="office")), ["preflight", "dirs", "core", "verify"])
         self.assertEqual(si.run_phases(args(instance="office", only="core")), ["core"])
-        for phase in ("auth", "tunnel", "web", "images", "graph", "updater"):
+        for phase in ("auth", "gate", "tunnel", "web", "images", "graph", "updater"):
             self.assertRaises(si.InstallError, si.run_phases, args(instance="office", only=phase))
         conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE)
         conf["ONLY_INSTANCE"] = "office"
@@ -454,6 +470,26 @@ class InstancesTest(unittest.TestCase):
             self.assertEqual(len((root / "instances" / "office" / "secrets" / "rag-api-key").read_text().strip()), 64)
             self.assertEqual(sorted(p.name for p in (root / "instances" / "office").iterdir()),
                              ["adapter", "rag", "secrets"])
+
+
+class GpuGateConfigTest(unittest.TestCase):
+    def test_the_gate_runs_on_loopback_in_front_of_the_ollama(self):
+        conf, _ = si.settings("MATRIX_OLLAMA=own\nMATRIX_OLLAMA_URL=http://127.0.0.1:11435\n", env={})
+        unit = si.gate_unit(conf)
+        self.assertIn("Environment=MATRIX_GPU_GATE_PORT=8094 MATRIX_GPU_GATE_UPSTREAM=http://127.0.0.1:11435\n", unit)
+        self.assertIn("Environment=MATRIX_GPU_GATE_GRACE=2 MATRIX_GPU_GATE_MAX_WAIT=240\n", unit)
+        self.assertIn("ExecStart=/usr/bin/python3 -I -B /opt/vivesec-matrix/model_gate/gate.py\n", unit)
+        for line in ("DynamicUser=yes", "Restart=always", "IPAddressDeny=any", "IPAddressAllow=localhost"):
+            self.assertIn(line + "\n", unit)
+        self.assertLess(si.PHASES.index("gate"), si.PHASES.index("core"))
+
+    def test_unclear_gate_values_stop(self):
+        conf, _ = si.settings("MATRIX_GPU_GATE_GRACE=0.5\nMATRIX_GPU_GATE_MAX_WAIT=60\n", env={})
+        self.assertEqual((conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"]), ("0.5", "60"))
+        for line in ("MATRIX_GPU_GATE_GRACE=-1", "MATRIX_GPU_GATE_GRACE=soon", "MATRIX_GPU_GATE_MAX_WAIT=0",
+                     "MATRIX_GPU_GATE_MAX_WAIT=7200", "MATRIX_GPU_GATE_PORT=8088", "MATRIX_GPU_GATE_PORT=11434",
+                     "MATRIX_GPU_GATE_PORT=x"):
+            self.assertRaises(si.InstallError, si.settings, line + "\n", {})
 
 
 class TunnelConfigTest(unittest.TestCase):
@@ -473,6 +509,24 @@ class TunnelConfigTest(unittest.TestCase):
         self.assertIn("DynamicUser=yes", unit)
         self.assertEqual(unit.count("LoadCredential="), 3)
         self.assertIn("MATRIX_TUNNEL_FORWARD_KEY_FILE=%d/forward.key", unit)
+        self.assertIn("Environment=MATRIX_TUNNEL_APPS= MATRIX_TUNNEL_ROOM_CHOICE=off\n", unit)
+
+    def test_gateway_routes_the_further_apps_and_names_them(self):
+        conf, warnings = si.settings('MATRIX_INSTANCES=office\nMATRIX_TUNNEL_ROOM_CHOICE=Query\n'
+                                     'MATRIX_APP_LABELS="main=Matrix AI, office = Iroda  AI"\n',
+                                     env={}, read_instance={"office": OFFICE}.get)
+        unit = si.gateway_unit(conf)
+        self.assertIn("Environment=MATRIX_TUNNEL_APPS=office=http://127.0.0.1:8188 MATRIX_TUNNEL_ROOM_CHOICE=query\n",
+                      unit)
+        self.assertIn('Environment="MATRIX_APP_LABELS=main=Matrix AI,office=Iroda AI"\n', unit)
+        self.assertEqual(InstancesTest.env_of(None, si.ui_args(conf))["MATRIX_APP_LABELS"],
+                         "main=Matrix AI,office=Iroda AI")
+        conf, warnings = si.settings("MATRIX_TUNNEL_ROOM_CHOICE=always\n", env={})
+        self.assertEqual(conf["MATRIX_TUNNEL_ROOM_CHOICE"], "off")
+        self.assertIn("unknown MATRIX_TUNNEL_ROOM_CHOICE='always' -> off", warnings)
+        for labels in ("legal=Legal", "main", "main=a,main=b", 'main=50%', "main=" + "x" * 41, "main=$HOME"):
+            self.assertRaisesRegex(si.InstallError, "MATRIX_APP_LABELS", si.settings,
+                                   "MATRIX_APP_LABELS='%s'\n" % labels, {})
 
     def test_the_front_can_take_the_own_pairing_certificate(self):
         self.assertRaisesRegex(si.InstallError, "no instance", si.settings, "MATRIX_TUNNEL_PKI=paired\n", {})
@@ -523,7 +577,8 @@ class WebFrontTest(unittest.TestCase):
         self.assertIn("office 127.0.0.1:8180;", text)
         for app in ("main", "office"):
             self.assertIn("location = /_app/%s {" % app, text)
-            self.assertIn('"matrix_app=%s; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax"' % app, text)
+            self.assertIn('"matrix_app=%s; Path=/; Max-Age=31536000; Secure; SameSite=Lax"' % app, text)
+        self.assertIn('proxy_set_header X-Matrix-Web-Apps "main,office";', text)
         for header in ("VVS-User", "VVS-Drive", "VVS-Other-Drives", "VVS-Session", "VVS-Identity", "Forwarded"):
             self.assertIn('proxy_set_header %s "";' % header, text)
         self.assertIn('proxy_set_header Host "$host:9443";', text)

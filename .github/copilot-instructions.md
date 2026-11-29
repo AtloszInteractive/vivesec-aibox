@@ -34,6 +34,7 @@ Spark: ViVeSecBox tunnel ─mTLS─▶ :7476 nginx front ─▶ matrix_tunnel/ga
 | `auth_service/` | Standalone mode only (E27): local users, scrypt passwords, TOTP, sessions and the short-lived HS256 identity tokens the adapter verifies. Stdlib-only, loopback-only, called by the web UI server with a service key. Also the tunnel sign-in of ViVeSecBox users (`tunnel.py`, `manage.py tunnel-map`). |
 | `graph_service/` | Relationship analysis (E26): extraction into Neo4j, domain profiles (e.g. `bv`), structured imports. Internal, called by the adapter; its own `requirements.txt` and Dockerfile. |
 | `matrix_tunnel/` | Spark only: the tunnel gateway between the nginx front (ViVeSecBox client certificate) and the adapter. Serves the bootloader's app bundle. Stdlib-only. |
+| `model_gate/` | Spark only: the machine-wide GPU gate (P5) in front of the Ollama; every adapter's `OLLAMA_URL` points to it. One model call at a time, by the `X-GPU-Class` the adapter sets (chat, task, background). Stdlib-only, host systemd unit. |
 | `matrix_boot/` | Spark only: the small bootloader app the ViVeSecBox hosts; it loads the single-file Matrix UI (`npm run build:matrix`) through the FrameSocket. |
 | `matrix_updater/` | Spark only: host-side update client (TUF, `python-tuf`), runs as root under systemd; checks, downloads, installs what an administrator approved, rolls back. |
 | `src/` | Web UI: React 19, TypeScript, TanStack Start/Router, Vite, Tailwind 4, shadcn/Radix. Main screen: `src/components/vivesec/ViveSecApp.tsx`. Model-output parsing: `live-parse.ts`. i18n: `i18n.tsx`, `i18n-data.ts`. Adapter clients: `src/lib/rag/adapter-client*.ts`. UI-facing operations: `src/lib/api/rag.functions.ts`. |
@@ -74,7 +75,8 @@ Changing one does not update the others.
 - RAG and Ollama endpoints stay internal (loopback or an internal network); the adapter is the only
   external surface.
 - Both the Jetson and the Spark have unified memory, so heavy GPU work (generation, embedding) is
-  serialized through the adapter scheduler (and its GPU broker for the graph). Do not bypass it.
+  serialized through the adapter scheduler (and its GPU broker for the graph), and on the Spark between the
+  apps through the GPU gate (`model_gate/`). Do not bypass them.
 - **The Spark is shared.** Never touch the Dokumentum AI's files, systemd units, containers,
   firewall table (`vivesec-prep-v2`) or ports. Its Ollama is used read-only: never pull or delete a
   model there. Our services listen on loopback; only the tunnel front (7476) faces the network.
@@ -95,6 +97,7 @@ Push-Location rag_service; python -m unittest discover -p "*_test.py"; Pop-Locat
 Push-Location auth_service; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location graph_service; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location matrix_tunnel; python -m unittest discover -p "*_test.py"; Pop-Location
+Push-Location model_gate; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location scripts\spark; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location scripts\release; python -m unittest discover -p "*_test.py"; Pop-Location
 # needs python-tuf: pip install -r matrix_updater/requirements.txt

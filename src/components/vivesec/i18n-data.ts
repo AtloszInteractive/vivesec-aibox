@@ -3077,6 +3077,8 @@ const M: Record<string, Tri> = {
     "Zurück zum Arbeitsbereich",
   ],
   "Sign out": ["Kijelentkezés", "Log ud", "Abmelden"],
+  "Switch app": ["Alkalmazás váltása", "Skift app", "App wechseln"],
+  "Opening {app}…": ["{app} megnyitása…", "Åbner {app}…", "{app} wird geöffnet…"],
   "The two new passwords do not match.": [
     "A két új jelszó nem egyezik.",
     "De to nye adgangskoder er ikke ens.",

@@ -32,6 +32,16 @@ MATRIX_NUM_CTX=65536
 # After the embedding model changed (the other product's or a new pull) and the index was rebuilt:
 #MATRIX_ACCEPT_EMBED_CHANGE=yes
 
+# --- GPU gate (model_gate, loopback) ------------------------------------------
+# Every adapter of the machine (the Matrix and each instance) sends its model calls
+# through it: one call at a time, a chat before agent tasks before background work
+# (relationship analysis). A lower class waits GRACE seconds after a higher one ended;
+# a call waiting longer than MAX_WAIT goes next regardless of its class.
+# A value that is not a number of seconds stops the installation.
+#MATRIX_GPU_GATE_PORT=8094
+#MATRIX_GPU_GATE_GRACE=2
+#MATRIX_GPU_GATE_MAX_WAIT=240
+
 # --- Loopback ports of the Matrix services ------------------------------------
 #MATRIX_RAG_PORT=8090
 #MATRIX_ADAPTER_PORT=8088
@@ -55,6 +65,13 @@ MATRIX_TUNNEL_PORT=7476
 # dropin-dev   re-add an accept rule after each prep firewall refresh (LAN only).
 #              DEVELOPMENT SPARK ONLY: it edits another product's firewall table.
 MATRIX_TUNNEL_FIREWALL=off
+# How the UI inside the ViVeSecBox names the user's room (whether the ViVeSecBox
+# passes it through its tunnel is still open): off (default; the first room, no
+# picker), header (X-Demo-Drive), query (matrix_room=...). Anything else is off.
+#MATRIX_TUNNEL_ROOM_CHOICE=off
+# Names of the apps in the UI's app switcher (tunnel and web front), id=name, comma
+# separated; empty: the UI's own names. No quotes, commas, =, <, >, ; or $ in a name.
+#MATRIX_APP_LABELS='main=Matrix AI, office=Office AI'
 
 # --- Web front: the box's own sign-in UI on the network (HTTPS) -----------------
 # Empty (default): no web front, the UIs stay on loopback (SSH tunnel). A port: one

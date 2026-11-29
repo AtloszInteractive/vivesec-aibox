@@ -126,9 +126,9 @@ def session_id(vvs_user, vvs_session):
     return "tunnel-" + digest[:24]
 
 
-def token_claims(settings, user, sid, now):
+def token_claims(settings, user, sid, now, app="main"):
     issued = int(now)
-    return {"iss": settings.jwt_issuer, "aud": settings.jwt_audience,
+    return {"iss": settings.jwt_issuer, "aud": settings.app_audience(app), "app": app,
             "sub": user["username"], "upn": user["username"],
             "name": user["display_name"], "groups": list(user["groups"]),
             "roles": list(user["roles"]), "drives": list(user["drives"]),

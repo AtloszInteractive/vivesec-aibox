@@ -1,7 +1,12 @@
-"""Single-worker FIFO scheduler for heavyweight adapter jobs."""
+"""Single-worker FIFO scheduler for heavyweight adapter jobs.
+
+Its jobs, and the holder of a slot(), make their model calls as the machine
+gate's "task" class (gpu_gate.work_class): a user's chat goes before them."""
 import collections
 import contextlib
 import threading
+
+import gpu_gate
 
 
 class QueueFull(Exception):
@@ -71,7 +76,8 @@ class HeavyScheduler:
                             self._queue.remove(item)
                     if not granted.is_set():
                         raise QueueCancelled("cancelled while queued")
-            yield item["cancel_event"]
+            with gpu_gate.work_class("task"):
+                yield item["cancel_event"]
         finally:
             released.set()
 
@@ -138,7 +144,8 @@ class HeavyScheduler:
                     item["granted"].set()
                     item["released"].wait()
                 else:
-                    item["worker"](*item["args"], cancel_event=item["cancel_event"])
+                    with gpu_gate.work_class("task"):
+                        item["worker"](*item["args"], cancel_event=item["cancel_event"])
             finally:
                 with self._condition:
                     self._running = None

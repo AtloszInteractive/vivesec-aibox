@@ -12,7 +12,7 @@ status. Request bodies (passwords, codes, session secrets) are never logged.
   GET  /auth/health                                        -> service, directory (off | ready | invalid)
   POST /auth/login          {username, password, client?}  -> step, challenge[, totp_secret, otpauth_uri]
   POST /auth/login/totp     {challenge, code, client?}     -> session, session_id, expires_at, user
-  POST /auth/me             {session, app?}                -> user, member, password_change_required, password_min_length[, vvs_link]
+  POST /auth/me             {session, app?}                -> user, member, apps, password_change_required, password_min_length[, vvs_link]
   POST /auth/token          {session, app?}                -> token, expires_at, user
   POST /auth/password       {session, current_password, new_password, client?}
   POST /auth/logout         {session, client?}
@@ -31,7 +31,7 @@ status. Request bodies (passwords, codes, session secrets) are never logged.
   POST /auth/admin/directory            {session}  -> settings (no secrets), map, map_version
   POST /auth/admin/directory/map        {session, map, base}  (base = the map_version read)
   POST /auth/admin/directory/check      {session, username?}
-  POST /auth/tunnel/token   {vvs_user, vvs_session?, owner?, client?} -> token, expires_at, user
+  POST /auth/tunnel/token   {vvs_user, vvs_session?, owner?, client?, app?} -> token, expires_at, user, app, apps
   POST /auth/link/start     {session, app, client?}        -> code, expires_at
   POST /auth/link/remove    {session, app, client?}
   POST /auth/link/preview   {vvs_user, code, app}          -> username, display_name   (link key)
@@ -50,8 +50,11 @@ carry a `message` for the administrator (what is wrong with a group map).
 needs that key as well (`X-Auth-Tunnel-Key`): its one caller is the tunnel
 gateway, so the web UI server's key alone cannot mint tokens without a session.
 The same two keys let the gateway make the `/auth/admin/*` calls with
-`{vvs_user, ...}` instead of `session`: the actor is then the local user that
-ViVeSecBox identity is mapped to, and it must hold the admin role.
+`{vvs_user, app?, ...}` instead of `session`: the actor is then the local user
+that ViVeSecBox identity is mapped to, and it must hold the admin role in `app`.
+A tunnel token for another app than main (P4: the app switcher in the tunnel)
+needs the mapped user to be a member of it; only main creates tunnel users.
+`apps`: the configured apps the account belongs to (the switcher's list).
 
 The `/auth/link/preview|confirm|rooms` calls take the link key
 (`X-Auth-Link-Key`, AUTH_LINK_KEY_FILE) instead of the service key: their one
@@ -95,8 +98,8 @@ def _admin(handler, main_only=False):
         # `session` in such a body is ignored, and a `vvs_user` in a web call is
         # never read.
         if tunnel:
-            app = auth.MAIN_APP
-            actor = authenticator.tunnel_admin_actor(body.get("vvs_user"), client)
+            app = authenticator._app(body.get("app"))
+            actor = authenticator.tunnel_admin_actor(body.get("vvs_user"), client, app)
         else:
             app = authenticator._app(body.get("app"))
             actor = authenticator.admin_actor(body.get("session"), app)
@@ -175,7 +178,7 @@ LINK_ROUTES = {
 
 def _tunnel_token(authenticator, body, client):
     return authenticator.issue_tunnel_token(body.get("vvs_user"), body.get("vvs_session"), client,
-                                            owner=body.get("owner", False))
+                                            owner=body.get("owner", False), app=body.get("app"))
 
 
 class Handler(BaseHTTPRequestHandler):

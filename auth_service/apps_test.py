@@ -247,6 +247,81 @@ class LinkTest(AppsTestCase):
         self.assertIsNone(self.auth.store.link_of(vvs_user=VVS_USER))
 
 
+class TunnelAppTest(AppsTestCase):
+    """P4: the app switcher in the tunnel asks for a token of another app."""
+
+    def test_a_tunnel_token_is_for_one_app_its_user_belongs_to(self):
+        self.office_user("anna")
+        self.create("bela", roles=["analyst"])
+        tunnel.write_map(self.auth.settings.tunnel_users_file, {VVS_USER: "anna", OTHER_VVS: "bela"})
+        main = self.auth.issue_tunnel_token(VVS_USER, "s1")
+        self.assertEqual((main["app"], main["apps"]), ("main", ["main", "office"]))
+        self.assertEqual(self.verifier(config.DEFAULT_AUDIENCE).verify_token(main["token"])["app"], "main")
+        office = self.auth.issue_tunnel_token(VVS_USER, "s1", app="office")
+        office_audience = self.auth.settings.app_audience("office")
+        claims = self.verifier(office_audience).verify_token(office["token"])
+        self.assertEqual((claims["app"], claims["drives"], claims["amr"]),
+                         ("office", [OFFICE_DRIVE], ["vivesecbox-tunnel"]))
+        self.assertNotIn("vvs_user", claims)
+        with self.assertRaises(identity.IdentityError):
+            self.verifier(config.DEFAULT_AUDIENCE).verify_token(office["token"])
+        self.assertEqual(self.auth.issue_tunnel_token(OTHER_VVS)["apps"], ["main"])
+        self.assertRefused("tunnel_user_unknown", 403, self.auth.issue_tunnel_token, OTHER_VVS, app="office")
+        self.assertRefused("unknown_app", 400, self.auth.issue_tunnel_token, VVS_USER, app="other")
+
+    def test_only_the_users_own_link_puts_the_vivesecbox_user_into_the_token(self):
+        self.office_user("anna")
+        session = self.sign_in()[0]["session"]
+        self.auth.link_confirm(VVS_USER, self.auth.link_start(session, "office")["code"], "office")
+        verifier = self.verifier(self.auth.settings.app_audience("office"))
+        token = self.auth.issue_tunnel_token(VVS_USER, app="office")["token"]
+        self.assertEqual(verifier.verify_token(token)["vvs_user"], VVS_USER)
+        # Another identity an administrator mapped to the same user is not the linked one.
+        tunnel.write_map(self.auth.settings.tunnel_users_file, {VVS_USER: "anna", OTHER_VVS: "anna"})
+        token = self.auth.issue_tunnel_token(OTHER_VVS, app="office")["token"]
+        self.assertNotIn("vvs_user", verifier.verify_token(token))
+        self.assertNotIn("vvs_user", self.verifier(config.DEFAULT_AUDIENCE).verify_token(
+            self.auth.issue_tunnel_token(VVS_USER)["token"]))
+
+    def test_only_main_creates_tunnel_users_or_makes_the_owner_an_administrator(self):
+        self.auth.settings = config.Settings(data_dir=self.dir, apps=["office"], paired_apps=["office"],
+                                             tunnel_autocreate="analyst", tunnel_owner_admin=True)
+        self.assertRefused("tunnel_user_unknown", 403, self.auth.issue_tunnel_token, VVS_USER,
+                           owner=True, app="office")
+        self.assertEqual(self.map(), {})
+        name = self.auth.issue_tunnel_token(VVS_USER, owner=True)["user"]["username"]
+        self.assertEqual(self.auth.tunnel_admin_actor(VVS_USER), name)
+        self.auth.grant_user("cli", name, ["analyst"], app="office")
+        office = self.auth.issue_tunnel_token(VVS_USER, owner=True, app="office")
+        self.assertEqual(office["user"]["roles"], ["analyst"])
+        self.assertRefused("forbidden", 403, self.auth.tunnel_admin_actor, VVS_USER, app="office")
+
+    def test_tunnel_administration_is_per_app(self):
+        self.create("olga", ADMIN_PW, roles=["analyst"])
+        self.auth.grant_user("cli", "olga", ["admin"], app="office")
+        self.office_user("anna")
+        tunnel.write_map(self.auth.settings.tunnel_users_file, {VVS_USER: "olga"})
+        self.assertRefused("forbidden", 403, self.auth.tunnel_admin_actor, VVS_USER)
+        self.assertEqual(self.auth.tunnel_admin_actor(VVS_USER, app="office"), "olga")
+        route = service.ROUTES["/auth/admin/users"]
+        listed = route(self.auth, {"vvs_user": VVS_USER, "app": "office"}, "10.0.0.1", tunnel=True)
+        self.assertEqual([u["username"] for u in listed["users"]], ["anna", "olga"])
+        with self.assertRaises(auth.AuthError) as caught:
+            route(self.auth, {"vvs_user": VVS_USER}, "10.0.0.1", tunnel=True)
+        self.assertEqual(caught.exception.code, "forbidden")
+        with self.assertRaises(auth.AuthError) as caught:
+            service.ROUTES["/auth/admin/directory"](self.auth, {"vvs_user": VVS_USER, "app": "office"},
+                                                    "10.0.0.1", tunnel=True)
+        self.assertEqual(caught.exception.code, "forbidden")
+
+    def test_me_lists_the_apps_of_the_account(self):
+        self.office_user("anna")
+        session = self.sign_in()[0]["session"]
+        self.assertEqual(self.auth.me(session)["apps"], ["main", "office"])
+        self.auth.revoke_user("cli", "anna", app="main")
+        self.assertEqual(self.auth.me(session, "office")["apps"], ["office"])
+
+
 class LinkServiceTest(AppsTestCase):
     def serve(self, link_key):
         server = service.AuthServer(("127.0.0.1", 0), self.auth, SERVICE_KEY, link_key=link_key)

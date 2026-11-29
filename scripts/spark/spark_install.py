@@ -43,6 +43,8 @@ Phases:
                at boot without a person); off (default) leaves everything as it is
     ollama     MATRIX_OLLAMA=own: the Matrix's own Ollama (GPU over CDI) and its models;
                shared (default) uses the Dokumentum AI's and removes an own one
+    gate       the machine's GPU gate (model_gate/gate.py, loopback MATRIX_GPU_GATE_PORT): every
+               adapter's model calls go through it, a chat before agent tasks before background work
     dirs       /var/lib/vivesec-matrix and its secrets (RAG key, tunnel forward key); each
                further instance's folder and RAG key
     images     vivesec-adapter, -rag, -ui built from the kit (10-build-images.sh),
@@ -51,7 +53,7 @@ Phases:
     auth       sign-in service (auth_deploy.py) with the tunnel sign-in on
     graph      relationship analysis (E26): Neo4j (loopback) + vivesec-graph, built
                and tested from the kit; MATRIX_GRAPH=off leaves it out
-    core       vivesec-rag, vivesec-adapter (standalone, loopback), vivesec-ui (loopback),
+    core       vivesec-rag, vivesec-adapter (standalone, loopback, its model calls through the gate), vivesec-ui (loopback),
                and the same for each further instance; the one with MATRIX_INTEGRATION=vivesecbox
                pairs with the ViVeSecBox (pairing over plain HTTP, the rest over mutual TLS)
     tunnel     tunnel gateway + front (MATRIX_TUNNEL_PKI), optional dev firewall rule
@@ -87,7 +89,7 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 KIT = SRC.parent
 
-PHASES = ("preflight", "vault", "ollama", "dirs", "images", "clamav", "auth", "graph", "core", "tunnel",
+PHASES = ("preflight", "vault", "ollama", "gate", "dirs", "images", "clamav", "auth", "graph", "core", "tunnel",
           "web", "updater", "verify")
 CONF_FILE = Path("/etc/vivesec-matrix/matrix.conf")
 ROOT = Path("/var/lib/vivesec-matrix")
@@ -185,6 +187,9 @@ DEFAULTS = {
     "MATRIX_GRAPH_PORT": "8095",
     "MATRIX_BROKER_PORT": "8099",
     "MATRIX_NEO4J_PORT": "7687",
+    "MATRIX_GPU_GATE_PORT": "8094",
+    "MATRIX_GPU_GATE_GRACE": "2",
+    "MATRIX_GPU_GATE_MAX_WAIT": "240",
     "MATRIX_NEO4J_IMAGE": "neo4j:5-community",
     "MATRIX_GRAPH_START_WAIT": "600",
     "MATRIX_UPDATE": "off",
@@ -193,6 +198,8 @@ DEFAULTS = {
     "MATRIX_TUNNEL_AUTOCREATE": "analyst",
     "MATRIX_TUNNEL_OWNER_ADMIN": "on",
     "MATRIX_TUNNEL_DEFAULT_DRIVES": "/storage/drives/kozos/",
+    "MATRIX_TUNNEL_ROOM_CHOICE": "off",
+    "MATRIX_APP_LABELS": "",
     "MATRIX_VAULT": "off",
     "MATRIX_VAULT_SIZE": "512G",
     "MATRIX_VAULT_UNLOCK": "keyfile",
@@ -214,17 +221,22 @@ GRAPH_MODES = ("on", "off")
 UPDATE_MODES = ("on", "off")
 AUTOCREATE_MODES = ("analyst", "off")
 OWNER_ADMIN_MODES = ("on", "off")
+# How the ViVeSecBox passes the room the user chose through the tunnel (open question, P4).
+ROOM_CHOICE_MODES = ("off", "header", "query")
+# The names the app switcher shows (the tile name is not settled): `id=name,...`.
+APP_LABEL = re.compile(r"^[^\x00-\x1f\x7f,=%\"'\\$;`<>]{1,40}$")
 UPDATE_CHANNELS = ("stable", "pilot", "labor")
 PORT_KEYS = ("MATRIX_RAG_PORT", "MATRIX_ADAPTER_PORT", "MATRIX_UI_PORT", "MATRIX_AUTH_PORT",
              "MATRIX_CLAMAV_PORT", "MATRIX_GATEWAY_PORT", "MATRIX_TUNNEL_PORT",
-             "MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT")
+             "MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT", "MATRIX_GPU_GATE_PORT")
 GRAPH_PORT_KEYS = ("MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT")
 # Who may hold each port when it is already in use: our container or our unit.
 PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec-adapter",
                "MATRIX_UI_PORT": "vivesec-ui", "MATRIX_AUTH_PORT": "vivesec-auth",
                "MATRIX_CLAMAV_PORT": "vivesec-clamav", "MATRIX_GATEWAY_PORT": "unit:vivesec-matrix-tunnel",
                "MATRIX_TUNNEL_PORT": "unit:vivesec-matrix-front", "MATRIX_GRAPH_PORT": "vivesec-graph",
-               "MATRIX_BROKER_PORT": "vivesec-adapter", "MATRIX_NEO4J_PORT": "vivesec-neo4j"}
+               "MATRIX_BROKER_PORT": "vivesec-adapter", "MATRIX_NEO4J_PORT": "vivesec-neo4j",
+               "MATRIX_GPU_GATE_PORT": "unit:vivesec-matrix-gpu-gate"}
 # matrix.conf may set adapter behaviour (ADAPTER_APP_MODE, ADAPTER_PURPOSE, ...),
 # but not what the installer owns: where it listens, how identity, storage and
 # the services it talks to are wired.
@@ -414,7 +426,8 @@ def settings(conf_text="", env=None, read_instance=None):
     for key, allowed in (("MATRIX_TUNNEL_PKI", PKI_MODES), ("MATRIX_TUNNEL_FIREWALL", FIREWALL_MODES),
                          ("MATRIX_GRAPH", GRAPH_MODES), ("MATRIX_UPDATE", UPDATE_MODES),
                          ("MATRIX_TUNNEL_AUTOCREATE", AUTOCREATE_MODES),
-                         ("MATRIX_TUNNEL_OWNER_ADMIN", OWNER_ADMIN_MODES)):
+                         ("MATRIX_TUNNEL_OWNER_ADMIN", OWNER_ADMIN_MODES),
+                         ("MATRIX_TUNNEL_ROOM_CHOICE", ROOM_CHOICE_MODES)):
         values[key] = values[key].strip().lower()
         if values[key] not in allowed:
             warnings.append("unknown %s=%r -> off" % (key, values[key]))
@@ -451,6 +464,12 @@ def settings(conf_text="", env=None, read_instance=None):
     values.update(ports)
     if not values["MATRIX_NUM_CTX"].isdigit():
         raise InstallError("MATRIX_NUM_CTX must be a number")
+    # The GPU gate has no safe fallback: a wrong limit stops the installation (P5).
+    for key, low in (("MATRIX_GPU_GATE_GRACE", 0), ("MATRIX_GPU_GATE_MAX_WAIT", 1)):
+        raw = str(values[key]).strip()
+        if not re.fullmatch(r"\d{1,4}(\.\d{1,3})?", raw) or not low <= float(raw) <= 3600:
+            raise InstallError("%s must be a number of seconds (%d-3600), not %r" % (key, low, raw))
+        values[key] = raw
     if not values["MATRIX_GRAPH_START_WAIT"].isdigit():
         raise InstallError("MATRIX_GRAPH_START_WAIT must be a number of seconds")
     values["MATRIX_GRAPH_START_WAIT"] = int(values["MATRIX_GRAPH_START_WAIT"])
@@ -495,10 +514,28 @@ def settings(conf_text="", env=None, read_instance=None):
     values["MATRIX_ACCEPT_EMBED_CHANGE"] = values["MATRIX_ACCEPT_EMBED_CHANGE"].strip().lower() == "yes"
     web_settings(values, ports, warnings)
     values["INSTANCES"] = instances_of(values, read_instance)
+    values["MATRIX_APP_LABELS"] = app_labels(values["MATRIX_APP_LABELS"],
+                                             [instance["id"] for instance in all_instances(values)])
     if values["MATRIX_TUNNEL_PKI"] == "paired" and paired_instance(values) is None:
         raise InstallError("MATRIX_TUNNEL_PKI=paired takes the certificate of the paired instance, but no instance "
                            "has MATRIX_INTEGRATION=vivesecbox")
     return values, warnings
+
+
+def app_labels(raw, ids):
+    """MATRIX_APP_LABELS, normalised (`id=name,...`): the names of the apps in the switcher. A name for an
+    app that is not installed, or one with characters a unit file or the shell would read, stops."""
+    labels = []
+    for entry in raw.split(","):
+        if not entry.strip():
+            continue
+        app, sep, label = entry.partition("=")
+        app, label = app.strip(), " ".join(label.split())
+        if not sep or app not in ids or not APP_LABEL.match(label) or app in dict(labels):
+            raise InstallError("MATRIX_APP_LABELS: %r is not `app=name` for an installed app (%s), a name of up "
+                               "to 40 characters without , = %% quotes \\ $ ; ` < >" % (entry.strip(), ", ".join(ids)))
+        labels.append((app, label))
+    return ",".join("%s=%s" % item for item in labels)
 
 
 def web_settings(values, ports, warnings):
@@ -1336,7 +1373,8 @@ def adapter_args(conf, rag_key, instance=None):
         "ADAPTER_NUM_CTX": conf["MATRIX_NUM_CTX"], "ADAPTER_ANALYZE_NUM_CTX": conf["MATRIX_NUM_CTX"],
         "ADAPTER_ANALYZE_MAX_CONTEXT_TOKENS": "60000", "ADAPTER_ANALYZE_MAX_CHARS": "100000",
         "RAG_URL": "http://127.0.0.1:%d" % instance["MATRIX_RAG_PORT"], "RAG_API_KEY": rag_key,
-        "OLLAMA_URL": conf["MATRIX_OLLAMA_URL"],
+        # Every model call goes through the machine's GPU gate (P5); there is no direct way to the Ollama.
+        "OLLAMA_URL": gate_url(conf),
     }
     if instance["id"] != MAIN:
         # The updater serves the first instance's adapter; empty: this one's update page says there is none.
@@ -1398,6 +1436,8 @@ def ui_args(conf, instance=None):
            "AUTH_SERVICE_KEY_FILE": "/run/aibox-auth/service.key"}
     if instance["id"] != MAIN:
         env["AUTH_APP"] = instance["id"]
+    if conf["MATRIX_APP_LABELS"]:
+        env["MATRIX_APP_LABELS"] = conf["MATRIX_APP_LABELS"]
     if instance["integration"] == PAIRED:
         # The paired instance's own web UI signs its local accounts in (the embedded one is the ViVeSecBox's).
         env["AUTH_GATE"] = "on"
@@ -1577,6 +1617,8 @@ def auth_apps_running():
 
 
 def phase_core(conf):
+    if http_status(gate_url(conf) + "/health")[0] != 200:
+        raise InstallError("the GPU gate does not answer on %s: install it first (--only gate)" % gate_url(conf))
     # docker -v makes a missing source a folder, which would break the sign-in service's data.
     needed = ["identity-hs256.key", "service.key"] + ([LINK_KEY] if paired_instance(conf) else [])
     for name in needed:
@@ -1620,6 +1662,60 @@ def phase_core(conf):
             instance["MATRIX_ADAPTER_PORT"], instance["MATRIX_UI_PORT"], paired))
 
 
+# ---------------------------------------------------------------- gpu gate
+
+GATE_UNIT = "vivesec-matrix-gpu-gate.service"
+
+
+def gate_url(conf):
+    return "http://127.0.0.1:%d" % conf["MATRIX_GPU_GATE_PORT"]
+
+
+def gate_unit(conf):
+    """The machine's GPU gate: loopback only, talks to the Ollama only, restarted whenever it stops
+    (while it is down the adapters' model calls fail; nothing goes around it)."""
+    return """[Unit]
+Description=Matrix AI GPU gate (one model call at a time: chat, then task, then background)
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+Environment=MATRIX_GPU_GATE_PORT={port} MATRIX_GPU_GATE_UPSTREAM={upstream}
+Environment=MATRIX_GPU_GATE_GRACE={grace} MATRIX_GPU_GATE_MAX_WAIT={max_wait}
+ExecStart=/usr/bin/python3 -I -B {opt}/model_gate/gate.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target
+""".format(port=conf["MATRIX_GPU_GATE_PORT"], upstream=conf["MATRIX_OLLAMA_URL"], grace=conf["MATRIX_GPU_GATE_GRACE"],
+           max_wait=conf["MATRIX_GPU_GATE_MAX_WAIT"], opt=OPT.as_posix())
+
+
+def phase_gate(conf):
+    (OPT / "model_gate").mkdir(parents=True, exist_ok=True)
+    temp = OPT / "model_gate" / ".gate.py.tmp"
+    shutil.copyfile(SRC / "model_gate" / "gate.py", temp)
+    os.chmod(temp, 0o644)
+    os.replace(temp, OPT / "model_gate" / "gate.py")
+    write_file(UNIT_DIR / GATE_UNIT, gate_unit(conf))
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", GATE_UNIT)
+    # A restart drops the calls waiting in it; the adapters report those as model errors.
+    run("systemctl", "restart", GATE_UNIT)
+    wait_for(lambda: http_status(gate_url(conf) + "/health")[0] == 200, 30, GATE_UNIT)
+    log("GATE_OK %s -> %s (grace %ss, max wait %ss)" % (gate_url(conf), conf["MATRIX_OLLAMA_URL"],
+                                                         conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"]))
+
+
 # ---------------------------------------------------------------- tunnel
 
 def gateway_unit(conf):
@@ -1636,6 +1732,8 @@ LoadCredential=tunnel.key:{auth}/tunnel.key
 Environment=MATRIX_TUNNEL_PORT={gateway} MATRIX_ADAPTER_URL=http://127.0.0.1:{adapter} MATRIX_AUTH_URL=http://127.0.0.1:{auth_port}
 Environment=MATRIX_TUNNEL_FORWARD_KEY_FILE=%d/forward.key AUTH_SERVICE_KEY_FILE=%d/service.key AUTH_TUNNEL_KEY_FILE=%d/tunnel.key
 Environment=MATRIX_TUNNEL_APP_DIR={opt}/app
+Environment=MATRIX_TUNNEL_APPS={apps} MATRIX_TUNNEL_ROOM_CHOICE={rooms}
+Environment="MATRIX_APP_LABELS={labels}"
 ExecStart=/usr/bin/python3 -I -B {opt}/matrix_tunnel/gateway.py
 Restart=on-failure
 RestartSec=3
@@ -1649,7 +1747,14 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 [Install]
 WantedBy=multi-user.target
 """.format(secrets=ROOT / "secrets", auth=auth, gateway=conf["MATRIX_GATEWAY_PORT"],
-           adapter=conf["MATRIX_ADAPTER_PORT"], auth_port=conf["MATRIX_AUTH_PORT"], opt=OPT)
+           adapter=conf["MATRIX_ADAPTER_PORT"], auth_port=conf["MATRIX_AUTH_PORT"], opt=OPT,
+           apps=tunnel_apps(conf), rooms=conf["MATRIX_TUNNEL_ROOM_CHOICE"], labels=conf["MATRIX_APP_LABELS"])
+
+
+def tunnel_apps(conf):
+    """MATRIX_TUNNEL_APPS of the gateway: the adapter of every further instance (P4 app switcher)."""
+    return ",".join("%s=http://127.0.0.1:%d" % (instance["id"], instance["MATRIX_ADAPTER_PORT"])
+                    for instance in conf["INSTANCES"])
 
 
 def front_conf(conf, forward_key):
@@ -1940,9 +2045,10 @@ def web_conf(conf):
             add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;"""
     apps = "\n".join("""        location = /_app/{id} {{
             {headers}
-            add_header Set-Cookie "matrix_app={id}; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax" always;
+            add_header Set-Cookie "matrix_app={id}; Path=/; Max-Age=31536000; Secure; SameSite=Lax" always;
             return 302 /;
         }}""".format(id=instance["id"], headers=headers) for instance in instances)
+    served = ",".join(instance["id"] for instance in instances)
     ca = ""
     if conf["MATRIX_WEB_PKI"] == "own":
         ca = """        location = /{name} {{
@@ -2006,12 +2112,15 @@ http {{
             proxy_set_header VVS-Other-Drives "";
             proxy_set_header VVS-Session "";
             proxy_set_header VVS-Identity "";
+            # The apps of the switcher; the cookie that picks one is readable, so the UI keeps its
+            # local storage per app (it is no secret: /_app/<id> sets it for anybody).
+            proxy_set_header X-Matrix-Web-Apps "{served}";
             proxy_hide_header X-Powered-By;
         }}
     }}
 }}
 """.format(pki=WEB_PKI, main=main_instance(conf)["MATRIX_UI_PORT"], upstreams=upstreams, port=port, names=names,
-           headers=headers, apps=apps, ca=ca)
+           headers=headers, apps=apps, ca=ca, served=served)
 
 
 WEB_UNIT_TEXT = """[Unit]
@@ -2356,6 +2465,12 @@ def phase_verify(conf):
     models = ollama_models(conf["MATRIX_OLLAMA_URL"])
     if conf["MATRIX_OLLAMA"] == "own":
         check("own Ollama %s running" % OLLAMA_CONTAINER, container_running(OLLAMA_CONTAINER))
+    check("GPU gate %s active and enabled" % GATE_UNIT, unit_active(GATE_UNIT) and unit_enabled(GATE_UNIT))
+    status = http_status(gate_url(conf) + "/health")[0]
+    check("GPU gate /health", status == 200, status)
+    check("GPU gate passes the model list", bool(ollama_models(gate_url(conf))))
+    status = http_status(gate_url(conf) + "/api/pull", method="POST", body=b'{"model": "x"}')[0]
+    check("GPU gate refuses model management (/api/pull)", status == 404, status)
     check("%s Ollama lists %s and %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_GEN_MODEL"], conf["MATRIX_EMBED_MODEL"]),
           all(model_digest(models, conf[key])[0] for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL")))
     if conf["MATRIX_TUNNEL_PKI"] == "partner-dev" and not unit_active(PARTNER_ADAPTER_UNIT):
@@ -2399,7 +2514,8 @@ def phase_verify(conf):
 
 # ---------------------------------------------------------------- driver
 
-PHASE_FUNCTIONS = {"preflight": phase_preflight, "vault": phase_vault, "ollama": phase_ollama, "dirs": phase_dirs,
+PHASE_FUNCTIONS = {"preflight": phase_preflight, "vault": phase_vault, "ollama": phase_ollama, "gate": phase_gate,
+                   "dirs": phase_dirs,
                    "images": phase_images,
                    "clamav": phase_clamav, "auth": phase_auth, "graph": phase_graph, "core": phase_core,
                    "tunnel": phase_tunnel, "web": phase_web, "updater": phase_updater, "verify": phase_verify}
@@ -2420,8 +2536,8 @@ def status(conf):
                  "vivesec-neo4j", "vivesec-graph", OLLAMA_CONTAINER, *names):
         result = run("docker", "container", "inspect", "-f", "{{.State.Status}} {{.Config.Image}}", name, check=False)
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
-    for unit in ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service", "vivesec-matrix-pki-sync.timer",
-                 WEB_UNIT, *UPDATER_UNITS):
+    for unit in (GATE_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
+                 "vivesec-matrix-pki-sync.timer", WEB_UNIT, *UPDATER_UNITS):
         print("%-34s %s" % (unit, run("systemctl", "is-active", unit, check=False).stdout.strip()))
     print("phases done: %s" % " ".join(phase for phase in PHASES if phase in done_phases()))
     print("tunnel: pki=%s firewall=%s port=%d" % (conf["MATRIX_TUNNEL_PKI"], conf["MATRIX_TUNNEL_FIREWALL"],
@@ -2432,6 +2548,8 @@ def status(conf):
     else:
         print("web: off (MATRIX_WEB_PORT unset)")
     print("ollama: %s %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_OLLAMA_URL"]))
+    print("gpu gate: %s grace=%ss max_wait=%ss" % (gate_url(conf), conf["MATRIX_GPU_GATE_GRACE"],
+                                                  conf["MATRIX_GPU_GATE_MAX_WAIT"]))
     print("dokumentum ai: %s" % conf["MATRIX_PARTNER"])
     for instance in all_instances(conf):
         paired = ""

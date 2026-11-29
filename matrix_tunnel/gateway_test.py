@@ -29,7 +29,12 @@ class GatewayTest(unittest.TestCase):
     def setUp(self):
         self.auth_calls = []
         self.adapter_calls = []
+        self.rooms_calls = []
         self.adapter_status = 200
+        self.rooms_answer = (404, {"ok": False})
+        self.user_apps = ["main", "office"]
+        self.drives = {"main": ["/storage/drives/közös/", "/storage/drives/b/"],
+                       "office": ["/storage/local/anna/"]}
         test = self
 
         class Auth(BaseHTTPRequestHandler):
@@ -46,10 +51,13 @@ class GatewayTest(unittest.TestCase):
                 elif self.path.startswith("/auth/admin/"):
                     status, answer = 200, {"ok": True, "action": self.path}
                 elif body["vvs_user"] == "28744CZP27222":
-                    status, answer = 200, {"ok": True, "token": "tok-%d" % len(test.auth_calls),
-                                           "expires_at": 4102444800,
-                                           "user": {"username": "anna",
-                                                    "drives": ["/storage/drives/közös/", "/storage/drives/b/"]}}
+                    app = body.get("app", "main")
+                    if app not in test.user_apps:
+                        status, answer = 403, {"ok": False, "error": "tunnel_user_unknown"}
+                    else:
+                        status, answer = 200, {"ok": True, "token": "tok-%d" % len(test.auth_calls),
+                                               "expires_at": 4102444800, "app": app, "apps": test.user_apps,
+                                               "user": {"username": "anna", "drives": test.drives[app]}}
                 else:
                     status, answer = 403, {"ok": False, "error": "tunnel_user_unknown"}
                 data = json.dumps(answer).encode()
@@ -65,9 +73,15 @@ class GatewayTest(unittest.TestCase):
             def _reply(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b""
-                test.adapter_calls.append((self.command, self.path, dict(self.headers), body))
-                data = json.dumps({"ok": True, "path": self.path}).encode()
-                self.send_response(test.adapter_status)
+                if self.path == "/api/v1/ui/rooms":
+                    test.rooms_calls.append((self.server.server_address[1], dict(self.headers)))
+                    status, answer = test.rooms_answer
+                else:
+                    test.adapter_calls.append((self.command, self.path, dict(self.headers), body))
+                    status, answer = test.adapter_status, {"ok": True, "path": self.path,
+                                                           "port": self.server.server_address[1]}
+                data = json.dumps(answer).encode()
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("X-Adapter", "yes")
@@ -78,14 +92,16 @@ class GatewayTest(unittest.TestCase):
 
         self.auth = serve(Auth)
         self.adapter = serve(Adapter)
-        for server in (self.auth, self.adapter):
+        self.office = serve(Adapter)
+        for server in (self.auth, self.adapter, self.office):
             self.addCleanup(server.server_close)
             self.addCleanup(server.shutdown)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.env = {"MATRIX_TUNNEL_PORT": "0",
                     "MATRIX_ADAPTER_URL": "http://127.0.0.1:%d" % self.adapter.server_address[1],
-                    "MATRIX_AUTH_URL": "http://127.0.0.1:%d" % self.auth.server_address[1]}
+                    "MATRIX_AUTH_URL": "http://127.0.0.1:%d" % self.auth.server_address[1],
+                    "MATRIX_TUNNEL_APPS": "office=http://127.0.0.1:%d" % self.office.server_address[1]}
         for name, key in (("MATRIX_TUNNEL_FORWARD_KEY_FILE", FORWARD_KEY),
                           ("AUTH_SERVICE_KEY_FILE", SERVICE_KEY), ("AUTH_TUNNEL_KEY_FILE", TUNNEL_KEY)):
             path = os.path.join(temp.name, name.lower())
@@ -237,6 +253,86 @@ class GatewayTest(unittest.TestCase):
         self.assertFalse(any(path == "/auth/tunnel/token" and body.get("vvs_user") == "admin-of-the-box"
                              for _, body, path in self.auth_calls))
 
+    def test_another_app_through_the_tunnel(self):
+        self.user_apps = ["main", "office", "graph"]  # graph is not routed by this gateway
+        self.gateway.settings.labels = gateway.parse_labels("office=Iroda AI, graph=G")
+        status, body, _ = self.call("/api/v1/matrix/apps")
+        self.assertEqual((status, body["apps"], body["current"]), (200, ["main", "office"], "main"))
+        self.assertEqual(body["labels"], {"office": "Iroda AI"})
+        self.assertEqual(self.call("/api/v1/matrix/apps/office/apps")[1]["current"], "office")
+        status, body, _ = self.call("/api/v1/matrix/apps/office/files?x=1")
+        self.assertEqual((status, body["path"], body["port"]),
+                         (200, "/api/v1/ui/files?x=1", self.office.server_address[1]))
+        sent = self.adapter_calls[-1][2]
+        self.assertEqual(self.auth_calls[-1][1]["app"], "office")
+        self.assertEqual(sent["VVS-Identity"], "tok-%d" % len(self.auth_calls))
+        self.assertEqual(base64.urlsafe_b64decode(sent["VVS-Drive"]).decode(), "/storage/local/anna/")
+        self.assertEqual(self.call("/api/v1/matrix/apps/main/files")[1]["port"], self.adapter.server_address[1])
+        status, body, _ = self.call("/api/v1/matrix/apps/office/status", user=None)
+        self.assertEqual((status, body["path"]), (200, "/api/v1/status"))
+        calls = len(self.auth_calls)
+        for path in ("/api/v1/matrix/apps/graph/files", "/api/v1/matrix/apps/office",
+                     "/api/v1/matrix/apps/Office/files", "/api/v1/matrix/apps/../files"):
+            self.assertEqual(self.call(path)[0], 404, path)
+        self.assertEqual(len(self.auth_calls), calls)
+        # The app's administration acts in that app; the client cannot pick another one.
+        self.call("/api/v1/matrix/apps/office/auth/admin/users", b'{"app": "main"}')
+        self.assertEqual(self.auth_calls[-1][1]["app"], "office")
+        self.call("/api/v1/matrix/auth/admin/users", b'{"app": "office"}')
+        self.assertNotIn("app", self.auth_calls[-1][1])
+        # Not a member of the app: refused before any token of it is asked for.
+        self.user_apps = ["main"]
+        self.gateway.identities.clear()
+        calls = len(self.auth_calls)
+        self.assertEqual(self.call("/api/v1/matrix/apps")[1]["apps"], ["main"])
+        self.assertEqual(self.call("/api/v1/matrix/apps/office/files")[0], 403)
+        self.assertFalse(any(body.get("app") == "office" for _, body, _ in self.auth_calls[calls:]))
+        # Not a member of main: nothing through the Matrix tunnel, not even another app.
+        self.user_apps = ["office"]
+        self.gateway.identities.clear()
+        self.assertEqual(self.call("/api/v1/matrix/apps/office/files")[0], 403)
+
+    def test_room_choice(self):
+        def config(**headers):
+            return self.call("/api/v1/matrix/demo-config", **headers)[1]
+
+        def drive_sent(path="/api/v1/matrix/files", **headers):
+            self.call(path, **headers)
+            return base64.urlsafe_b64decode(self.adapter_calls[-1][2]["VVS-Drive"]).decode()
+
+        b = "/storage/drives/b/"
+        # off (default): the first room, no picker, a named room is ignored.
+        self.assertEqual(config(X_Demo_Drive=b), {"drive": "/storage/drives/közös/", "driveRoot": "/storage/drives",
+                                                  "picker": False, "drives": ["/storage/drives/közös/"],
+                                                  "room_via": "off"})
+        self.assertEqual(drive_sent(X_Demo_Drive=b), "/storage/drives/közös/")
+        self.gateway.settings.room_choice = "header"
+        cfg = config(X_Demo_Drive="/storage/drives/b")
+        self.assertEqual((cfg["drive"], cfg["picker"], cfg["room_via"]), (b, True, "header"))
+        self.assertEqual(cfg["drives"], ["/storage/drives/közös/", b])
+        self.assertEqual(drive_sent(X_Demo_Drive=b), b)
+        self.assertEqual(drive_sent(X_Demo_Drive="/storage/drives/theirs/"), "/storage/drives/közös/")
+        self.gateway.settings.room_choice = "query"
+        self.assertEqual(drive_sent("/api/v1/matrix/files?a=1&matrix_room=%2Fstorage%2Fdrives%2Fb&c=%C3%A9"), b)
+        self.assertEqual(self.adapter_calls[-1][1], "/api/v1/ui/files?a=1&c=%C3%A9")
+        self.assertEqual(drive_sent("/api/v1/matrix/files", X_Demo_Drive=b), "/storage/drives/közös/")
+        self.assertEqual(config()["room_via"], "query")
+        # A paired app lists its rooms itself (local rooms, linked drives); kept briefly.
+        self.rooms_answer = (200, {"ok": True, "drives": ["/storage/local/anna/", "/storage/drives/x/", 5, "rel"]})
+        cfg = self.call("/api/v1/matrix/apps/office/demo-config")[1]
+        self.assertEqual(cfg["drives"], ["/storage/local/anna/", "/storage/drives/x/"])
+        self.assertEqual(drive_sent("/api/v1/matrix/apps/office/files?matrix_room=/storage/drives/x/"),
+                         "/storage/drives/x/")
+        office_calls = [c for c in self.rooms_calls if c[0] == self.office.server_address[1]]
+        self.assertEqual(len(office_calls), 1)
+        self.assertTrue(office_calls[0][1]["VVS-Identity"].startswith("tok-"))
+        # The room list fails: no room at all (fail closed), and it is asked again.
+        self.rooms_answer = (500, {"ok": False})
+        self.gateway.identities.clear()
+        self.assertEqual(self.call("/api/v1/matrix/apps/office/demo-config")[1]["drives"], [])
+        self.call("/api/v1/matrix/apps/office/files")
+        self.assertNotIn("VVS-Drive", self.adapter_calls[-1][2])
+
     def test_auth_service_down(self):
         self.auth.shutdown()
         self.auth.server_close()
@@ -250,6 +346,16 @@ class GatewayTest(unittest.TestCase):
         self.assertRaises(gateway.ConfigError, gateway.Settings, dict(self.env, AUTH_TUNNEL_KEY_FILE=""))
         self.assertRaises(gateway.ConfigError, gateway.Settings,
                           dict(self.env, MATRIX_TUNNEL_FORWARD_KEY_FILE="/nonexistent/key"))
+        for apps in ("office", "office=http://10.0.0.1:80", "office=https://127.0.0.1:80",
+                     "main=http://127.0.0.1:80", "Office=http://127.0.0.1:80", "office=http://127.0.0.1",
+                     "office=http://127.0.0.1:80/x", "a=http://127.0.0.1:1,a=http://127.0.0.1:2"):
+            self.assertRaises(gateway.ConfigError, gateway.Settings, dict(self.env, MATRIX_TUNNEL_APPS=apps))
+        settings = gateway.Settings(dict(self.env, MATRIX_TUNNEL_APPS=" office=http://127.0.0.1:80 , ",
+                                         MATRIX_TUNNEL_ROOM_CHOICE="Header"))
+        self.assertEqual((sorted(settings.adapters), settings.room_choice), (["main", "office"], "header"))
+        with unittest.mock.patch("sys.stderr", new_callable=io.StringIO):
+            settings = gateway.Settings(dict(self.env, MATRIX_TUNNEL_ROOM_CHOICE="always"))
+        self.assertEqual(settings.room_choice, "off")
 
 
 if __name__ == "__main__":

@@ -575,7 +575,8 @@ class Authenticator:
         session, user = self._session(session_secret, app)
         self.store.touch_session(session["id"], self.clock())
         result = {"user": session_user(user), "session_id": session["id"], "app": app,
-                  "member": user["member"], "expires_at": session["expires_at"],
+                  "member": user["member"], "apps": self._member_apps(user),
+                  "expires_at": session["expires_at"],
                   "password_change_required": user["must_change_password"],
                   "password_min_length": self.settings.password_min_length}
         if app in self.settings.paired_apps:
@@ -608,12 +609,21 @@ class Authenticator:
         return {"token": tokens.sign_hs256(claims, self.jwt_secret), "expires_at": expires,
                 "user": session_user(user)}
 
-    def issue_tunnel_token(self, vvs_user, vvs_session=None, client="", owner=False):
+    def _member_apps(self, user):
+        """The configured apps the account belongs to, main first."""
+        return [app for app in self.settings.apps if app in user["apps"]]
+
+    def issue_tunnel_token(self, vvs_user, vvs_session=None, client="", owner=False, app=None):
         """An identity token for the user a ViVeSecBox identity is mapped to
         (tunnel.py). Only the tunnel gateway calls this, with its own key.
         `owner`: the ViVeSecBox marked the request as its owner's
         (VVS-Permissions: owner); with AUTH_TUNNEL_OWNER_ADMIN=on that user is
-        created when needed and holds the admin role on every visit."""
+        created when needed and holds the admin role on every visit.
+        `app` (P4, none = main): the token is for that app. Only main creates
+        users or makes the owner an administrator; another app needs the mapped
+        user to be its member already. A paired app's token carries `vvs_user`
+        only when the user's own link names this very identity."""
+        app = self._app(app)
         identity = tunnel.normalize_vvs_user(vvs_user)
         if identity is None:
             raise AuthError("invalid_vvs_user", 400)
@@ -622,36 +632,41 @@ class Authenticator:
             raise AuthError("invalid_vvs_session", 400)
         if not isinstance(owner, bool):
             raise AuthError("invalid_owner", 400)
-        user = self._tunnel_user(identity, client, create=True,
-                                 owner=owner and self.settings.tunnel_owner_admin)
+        main = app == MAIN_APP
+        user = self._tunnel_user(identity, client, create=main,
+                                 owner=main and owner and self.settings.tunnel_owner_admin, app=app)
         claims = tunnel.token_claims(self.settings, user, tunnel.session_id(identity, vvs_session or ""),
-                                     self.clock())
+                                     self.clock(), app)
+        if app in self.settings.paired_apps and self._active_link(user["username"]) == identity:
+            claims["vvs_user"] = identity
         return {"token": tunnel.sign(claims, self.jwt_secret), "expires_at": claims["exp"],
-                "user": session_user(user)}
+                "user": session_user(user), "app": app, "apps": self._member_apps(user)}
 
-    def _tunnel_user(self, identity, client, create, owner=False):
+    def _tunnel_user(self, identity, client, create, owner=False, app=MAIN_APP):
         """The active local user a ViVeSecBox identity is mapped to, read now,
-        or AuthError tunnel_user_unknown (403). A user an administrator deleted
-        or suspended stays refused, the owner too."""
+        as `app` sees it, or AuthError tunnel_user_unknown (403). A user an
+        administrator deleted or suspended stays refused, the owner too."""
         name = self.tunnel_map.username_for(identity)
         if name is None and owner:
             name = self.tunnel_user_for(identity, ("analyst",), client=client, limit=tunnel.MAX_ENTRIES)
         elif name is None and create and self.settings.tunnel_autocreate_roles is not None:
             name = self.tunnel_user_for(identity, self.settings.tunnel_autocreate_roles, client=client)
-        user = self.store.get_user(name) if name else None
+        user = self.store.get_user(name, app) if name else None
         if user is None or user["status"] != "active" or not (user["member"] or owner):
             reason = "not mapped" if name is None else ("no such user" if user is None else
                                                         "suspended" if user["status"] != "active"
-                                                        else "no access to the Matrix")
+                                                        else "no access to app %s" % app)
             self._event("tunnel_refused", name or "", client=client,
                         detail="VVS-User %s: %s" % (identity, reason))
             raise AuthError("tunnel_user_unknown", 403)
         if user["source"] == DIRECTORY:
             try:
-                user = self._directory_user(user)
+                user = self._directory_user(user, app)
             except AuthError as e:
                 if e.code != "session_invalid":
                     raise
+                raise AuthError("tunnel_user_unknown", 403)
+            if not (user["member"] or owner):
                 raise AuthError("tunnel_user_unknown", 403)
         elif owner and ADMIN_ROLE not in user["roles"]:
             # A directory user's roles belong to AD and the group map.
@@ -736,14 +751,16 @@ class Authenticator:
         self.store.touch_session(session["id"], self.clock())
         return user["username"]
 
-    def tunnel_admin_actor(self, vvs_user, client=""):
-        """The Matrix administrator a ViVeSecBox identity is mapped to (the
-        tunnel gateway's admin calls), or AuthError. The map and the user record
-        are read on every call, so a removed mapping or role takes effect at once."""
+    def tunnel_admin_actor(self, vvs_user, client="", app=None):
+        """The administrator of `app` (none = main) a ViVeSecBox identity is
+        mapped to (the tunnel gateway's admin calls), or AuthError. The map and
+        the user record are read on every call, so a removed mapping or role
+        takes effect at once."""
+        app = self._app(app)
         identity = tunnel.normalize_vvs_user(vvs_user)
         if identity is None:
             raise AuthError("invalid_vvs_user", 400)
-        user = self._tunnel_user(identity, client, create=False)
+        user = self._tunnel_user(identity, client, create=False, app=app)
         if ADMIN_ROLE not in user["roles"]:
             raise AuthError("forbidden", 403)
         return user["username"]

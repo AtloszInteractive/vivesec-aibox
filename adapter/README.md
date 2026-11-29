@@ -857,6 +857,13 @@ Off unless `GRAPH_URL` points at the internal `graph_service`. Then:
   adapter model call runs (plus `ADAPTER_GPU_GRACE_SECONDS`), and at the latest
   after `ADAPTER_GPU_MAX_WAIT_SECONDS`. Set the graph's `GRAPH_LLM_URL` to it. A
   background call already running is not interrupted.
+- **Machine GPU gate (P5)**: every model call names its class in the
+  `X-GPU-Class` header for the Spark's machine-wide gate (`model_gate/`, the
+  adapter's `OLLAMA_URL` there): `chat` for answers and titles, `task` for jobs
+  of the heavy scheduler and its `slot()` holders (`gpu_gate.work_class`),
+  `background` for the broker's calls. Code that calls the model outside these
+  must run under `gpu_gate.work_class(...)`, or it counts as `chat`. Without a
+  gate (Jetson) Ollama ignores the header.
 
 Tests: `python -m unittest graph_integration_test` (real RAG and graph service,
 fake extraction model; proves plumbing and filtering, not extraction quality).
