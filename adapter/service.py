@@ -7,6 +7,7 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/init/commit  {server_crt,ca_crt,client_crt,storage_key}
     GET  /api/v1/ui-version                                     text/plain
     GET  /api/v1/ui/init       + VVS-Drive/VVS-User/VVS-Session handshake
+    GET  /api/v1/ui/end        tile session closed (acknowledged only)
     POST /api/v1/index/get                    {path}
     POST /api/v1/index/get/children           {path}
     POST /api/v1/index/upsert/directory       {path}
@@ -247,6 +248,9 @@ FILE_SEARCH_LIMIT = int(os.environ.get("ADAPTER_FILE_SEARCH_LIMIT", "2000"))
 # Upper bound of mirror entries one /ui/insight call walks per drive.
 INSIGHT_SCAN_LIMIT = int(os.environ.get("ADAPTER_INSIGHT_SCAN_LIMIT", "200000"))
 UI_VERSION = (os.environ.get("ADAPTER_UI_VERSION", "latest") or "latest").strip()
+# The tile's UI asks its readiness here (P8): the ViVeSecBox relays only /api/v1/ui/*.
+UI_STATUS_PATH = "/api/v1/ui/status"
+UI_END_PATH = "/api/v1/ui/end"
 
 
 # Explicit content types for the RAG-supported formats where stdlib mimetypes is
@@ -1300,23 +1304,26 @@ JOB_QUEUE_MAX = int(os.environ.get("ADAPTER_JOB_QUEUE_MAX", "5") or 5)
 ANALYSIS_CHECKPOINTS = analysis_checkpoint.CheckpointStore.from_env()
 
 
-def status_payload(trusted=True):
+def status_payload(trusted=True, presence=True):
     """Build the ViVeSecBox readiness/status response.
 
     The corpus-wide counters (index, mirror) describe documents a given user
     may not see, so they are only included for the trusted channel (mTLS or a
     process on the box). A user's view of the box is /api/v1/ui/insight.
+    `presence` is False for the UI's own probe (/api/v1/ui/status), which must
+    never count as the ViVeSecBox's poll.
 
     ui-ready : the box may forward user queries (adapter up + RAG reachable +
                storage unlocked).
     fs-ready : the box may start index sync (storage unlocked / mounted).
     features : licensed agent types ('basic' always present).
     """
-    _LAST_STATUS_TS[0] = time.time()
-    # An authenticated status poll re-establishes presence and arms the watchdog
-    # (but a poll never clears a presence-lock once tripped -- only unlock does).
-    if WATCHDOG_ENFORCES and not _PRESENCE_LOST[0]:
-        _WD_ARMED[0] = True
+    if presence:
+        _LAST_STATUS_TS[0] = time.time()
+        # An authenticated status poll re-establishes presence and arms the watchdog
+        # (but a poll never clears a presence-lock once tripped -- only unlock does).
+        if WATCHDOG_ENFORCES and not _PRESENCE_LOST[0]:
+            _WD_ARMED[0] = True
     index = {}
     rag_ok = False
     rag_build = None
@@ -1524,6 +1531,11 @@ class _ChunkedReader:
 # Real VVS-User / VVS-Drive values only ever arrive from the ViVeSecBox tunnel,
 # so log each pair once — they are needed to address a user's drive on ws-fs.
 _SEEN_IDENTITIES = set()
+
+
+def _no_drive(drive):
+    """True when a VVS-Drive value names a bare prefix, not a drive in it."""
+    return corpus.norm(str(drive or "").strip()) in corpus.prefixes()
 
 
 def _log_new_identity(user, drive, raw_drive):
@@ -2979,11 +2991,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/ui-version":
             self._ui_version()
             return
+        if path == UI_STATUS_PATH:
+            self._ui_status()
+            return
         if (path + "/").startswith(ui_app.PREFIX):
             self._ui_app(path)
             return
         if path == "/api/v1/ui/init":
             self._ui_init()
+            return
+        if path == UI_END_PATH:
+            # The ViVeSecBox reports a closed tile session; nothing is held per
+            # session, so it is only acknowledged.
+            self._send(200, {"ok": True})
             return
         if path == "/api/v1/ws/fs":
             self._ws_fs()
@@ -3054,6 +3074,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._content(path[len(CONTENT_PREFIX):])
             route = {
                 "/api/v1/status": self._status,
+                UI_STATUS_PATH: self._ui_status,
                 "/api/v1/version": self._version,
                 "/api/v1/init/commit": self._init_commit,
                 "/api/v1/index/get": self._get_doc,
@@ -3178,6 +3199,12 @@ class Handler(BaseHTTPRequestHandler):
     def _ui_version(self):
         self._send_text(200, UI_VERSION)
 
+    def _ui_status(self):
+        """The UI's readiness probe on the tile: the ViVeSecBox frame relays only
+        /api/v1/ui/*. The user's view of /api/v1/status, never a presence poll."""
+        self._read_json()
+        self._send(200, status_payload(trusted=False, presence=False))
+
     def _ui_app(self, path):
         """The tile bootloader's UI app (P8): the same for everybody, so no user
         is needed, but only the paired ViVeSecBox gets it (mutual TLS)."""
@@ -3190,17 +3217,21 @@ class Handler(BaseHTTPRequestHandler):
         self._send_bytes(200, content_type, body, {"Cache-Control": cache})
 
     def _ui_init(self):
-        vvs = self._read_vvs()
+        # Accepted even without a drive so the app loads and can say so; every
+        # drive-bound call then answers 403 no_drive.
+        vvs = self._read_vvs(need_drive=False)
         if vvs is None:
             return
         user, drive = vvs
+        selected = not _no_drive(drive)
         caller = self._caller
         info = _directory_info(caller)
         self._access()
         # The embedded UI cannot learn its drive any other way: the box injects
         # VVS-Drive as a header and the browser never sees it.
         self._send(200, {"ok": True, "accepted": True,
-                         "drive": drive, "user": user,
+                         "drive": drive if selected else "",
+                         "drive_selected": selected, "user": user,
                          "session": self.headers.get("VVS-Session", ""),
                          "identity": {"source": caller.source, "upn": caller.upn,
                                       "name": caller.name,
@@ -3828,9 +3859,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"ok": True, "conversation_id": conversation_id})
 
     # -- ws-fs: AIBox -> ViVeSecBox file-save channel (aibox_more3 sec 1) -----
-    def _read_vvs(self):
+    def _read_vvs(self, need_drive=True):
         """Decode the VVS-Drive header (+ VVS-User). Returns (user, drive) or
-        None after sending the 400."""
+        None after sending the refusal.
+
+        The ViVeSecBox may name a bare prefix (`/storage/drives/`) when the app
+        was opened outside any drive. That is no drive at all, never "every
+        drive": unless the caller only needs the identity (`need_drive=False`),
+        the request is refused with 403 `no_drive`."""
         raw_drive = self.headers.get("VVS-Drive")
         if not raw_drive:
             self._send(400, {"ok": False, "error": "Missing VVS-Drive header"})
@@ -3845,6 +3881,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         user = caller.user
         _log_new_identity(user, drive, raw_drive)
+        if need_drive and _no_drive(drive):
+            self._send(403, {"ok": False, "error": "no_drive"})
+            return None
         return user, drive
 
     def _ws_fs(self):
@@ -4419,7 +4458,11 @@ class Handler(BaseHTTPRequestHandler):
         if vvs is None:
             return
         user, drive = vvs
-        resolved = _resolve_scope(self.headers, user, drive, self._caller)
+        try:
+            resolved = _resolve_scope(self.headers, user, drive, self._caller)
+        except ValueError as e:
+            self._send(400, {"ok": False, "error": str(e)})
+            return
         visible = _visible(self._access())
         self._send(200, {
             "ok": True,

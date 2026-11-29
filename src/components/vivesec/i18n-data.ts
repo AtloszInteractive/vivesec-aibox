@@ -279,6 +279,11 @@ const M: Record<string, Tri> = {
     "AI Box kan ikke nås — der kan ikke laves noget svar.",
     "AI Box nicht erreichbar — es kann keine Antwort erzeugt werden.",
   ],
+  "No drive is selected. Open the app from a drive on the ViVeSecBox.": [
+    "Nincs kiválasztott meghajtó. Nyisd meg az alkalmazást a ViVeSecBox egyik meghajtójáról.",
+    "Der er ikke valgt noget drev. Åbn appen fra et drev på ViVeSecBox.",
+    "Kein Laufwerk ausgewählt. Öffnen Sie die App von einem Laufwerk der ViVeSecBox.",
+  ],
   "The AI Box did not answer this question.": [
     "Az AI Box nem válaszolt erre a kérdésre.",
     "AI Box svarede ikke på dette spørgsmål.",

@@ -105,6 +105,20 @@ TLS; everywhere else, and with the folder unset, `404`. A missing manifest or a
 bundle that no longer matches it answers `503`. No other path is served. The
 bundle is the same for every user, so no `VVS-*` identity is required.
 
+On the tile the ViVeSecBox relays only `/api/v1/ui/*` of the page, so the UI's
+readiness probe there is `GET|POST /api/v1/ui/status`: the user's view of
+`/api/v1/status` (no corpus-wide `index` or `mirror`), which never counts as the
+ViVeSecBox's presence poll. The office build (`__AIBOX_BOOT_APP__=office`) calls
+it; the Matrix and embed bundles keep calling `/api/v1/status`.
+
+When the app is opened outside any drive, the ViVeSecBox sends the bare drive
+prefix (`VVS-Drive: /storage/drives/`). That is no drive, never "every drive":
+`GET /api/v1/ui/init` still answers `200` with `drive_selected: false` and an
+empty `drive`, so the app loads and says so, and every drive-bound call answers
+`403 {"error": "no_drive"}`. `GET /api/v1/ui/end`, which the ViVeSecBox calls
+when the tile session closes, is acknowledged with `200` (nothing is held per
+session).
+
 ## Integration mode (E27)
 
 `ADAPTER_INTEGRATION` (`integration.py`) says who owns users, login, files and

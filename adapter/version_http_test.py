@@ -133,6 +133,23 @@ class VersionEndpointTest(unittest.TestCase):
         self.assertEqual(self.service._WD_ARMED[0], armed)
         self.assertEqual([c.args[0] for c in self.rag.call_args_list], ["/health", "/health"])
 
+    def test_the_tile_status_is_the_user_view_and_not_a_presence_poll(self):
+        # The tile's UI probes readiness through the ViVeSecBox frame, which
+        # relays only /api/v1/ui/*; that probe must not stand in for the box.
+        self.service._LAST_STATUS_TS[0] = 0.0
+        armed = self.service._WD_ARMED[0]
+        for method in ("GET", "POST"):
+            status = self.call("/api/v1/ui/status", method)
+            self.assertTrue(status["ok"])
+            self.assertIn("ui_ready", status)
+            self.assertEqual(status["version"]["release"], "26.10.1")
+            self.assertNotIn("index", status)
+            self.assertNotIn("mirror", status)
+        self.assertEqual(self.service._LAST_STATUS_TS[0], 0.0)
+        self.assertEqual(self.service._WD_ARMED[0], armed)
+        self.assertIn("index", self.call("/api/v1/status", "POST"))
+        self.assertGreater(self.service._LAST_STATUS_TS[0], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,7 +21,8 @@ The Office AI bootloader (P8) loads from the paired adapter instead:
 
 relays /__tunnel/<path> to the adapter over mutual TLS with the box
 certificate and the VVS-User/VVS-Drive/VVS-Session headers, as the ViVeSecBox
-does on /api/v1/ui/*.
+does on /api/v1/ui/*. Like the ViVeSecBox it relays nothing else (404): the
+page's /api/v1/status never reaches the adapter there.
 """
 import argparse
 import base64
@@ -40,6 +41,8 @@ FRAME_SOCKET = (
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".json": "application/json",
          ".png": "image/png", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json"}
 PASSED = ("content-type", "accept")
+# What the ViVeSecBox relays of the page to the paired adapter (seen on the tile, 2026-11-29).
+PAIRED_RELAYED = "/api/v1/ui/"
 
 
 def handler_for(args, forward_key, context=None):
@@ -91,6 +94,9 @@ def handler_for(args, forward_key, context=None):
                 headers["VVS-Drive"] = base64.urlsafe_b64encode(args.vvs_drive.encode("utf-8")).decode("ascii")
             # The real tunnel drops the query string of a GET.
             path = self.path[len("/__tunnel"):]
+            if context is not None and not path.startswith(PAIRED_RELAYED):
+                self._send(404, b"not relayed", "text/plain")
+                return
             if self.command == "GET":
                 path = path.split("?", 1)[0]
             if context is None:

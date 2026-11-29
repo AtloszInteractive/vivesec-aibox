@@ -416,7 +416,9 @@ over mutual TLS:
 2. the bundle from IndexedDB (`vivesec-office`) when the digest matches, otherwise
    `GET /api/v1/ui/app/bundle/<sha256>`, checked against the manifest;
 3. the shell and the client script go into the page as with the Matrix bootloader,
-   but **no** `matrixApiPrefix`: the UI keeps calling `/api/v1/ui/<x>`.
+   but **no** `matrixApiPrefix`: the UI keeps calling `/api/v1/ui/<x>`. The
+   ViVeSecBox relays nothing else of the page, so the readiness probe is
+   `/api/v1/ui/status` there (not `/api/v1/status`, which is the box's own poll).
 
 The adapter serves those two files from `ADAPTER_UI_APP_DIR` only in paired mode and
 only over mutual TLS (404 elsewhere, 503 when the folder is broken); the bundle is the

@@ -704,6 +704,8 @@ export type DriveList = {
   drives: DriveInfo[];
   current: string;
   picker: boolean;
+  /** The ViVeSecBox opened the app outside any drive: nothing can be searched. */
+  noDrive?: boolean;
   error?: string;
 };
 
@@ -725,7 +727,9 @@ export async function listDrives(): Promise<DriveList> {
   // Embedded there is no demo-config endpoint, so the picker stays off and the
   // drive comes from the ViVeSecBox session.
   const cfg = await adapterDemoConfig();
-  const current = cfg?.drive || adapterDefaultDrive() || (await adapterSession()).drive;
+  const pinned = cfg?.drive || adapterDefaultDrive();
+  const session = pinned ? null : await adapterSession();
+  const current = pinned || session?.drive || "";
   const picker = cfg?.picker ?? false;
   if (cfg?.drives) {
     // Standalone box: the rooms come from the user's identity token.
@@ -734,7 +738,15 @@ export async function listDrives(): Promise<DriveList> {
       .sort((a, b) => a.name.localeCompare(b.name));
     return { ok: true, drives, current, picker };
   }
-  if (!picker) return { ok: true, drives: [], current, picker: false };
+  if (!picker) {
+    return {
+      ok: true,
+      drives: [],
+      current,
+      picker: false,
+      noDrive: session?.driveSelected === false,
+    };
+  }
   try {
     const children = await adapterChildren(cfg?.driveRoot ?? driveRoot());
     const drives = children

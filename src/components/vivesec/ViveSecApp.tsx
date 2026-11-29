@@ -89,7 +89,7 @@ import {
 import { useVoice } from "./use-voice";
 import { AccountMenu } from "./AccountMenu";
 import { AppSwitcher } from "./AppSwitcher";
-import { appKey } from "@/lib/app-switch";
+import { appKey, currentApp } from "@/lib/app-switch";
 import { MatrixMark } from "./MatrixMark";
 import { DocumentStoreModal } from "./DocumentStoreModal";
 import {
@@ -439,6 +439,9 @@ const AI_REPLY_DELAY_MS = 350;
 /** The box's answer when no room is bound to the request, and what the user reads instead. */
 const NO_ROOM_ERROR = /Missing VVS-Drive header/i;
 const NO_ROOM_TEXT = "No rooms are assigned to you yet. Ask the administrator for access.";
+/** The box's answer when the ViVeSecBox opened the app outside any drive. */
+const NO_DRIVE_ERROR = /\bno_drive\b/;
+const NO_DRIVE_TEXT = "No drive is selected. Open the app from a drive on the ViVeSecBox.";
 
 /** Image types the document viewer renders inline (adapter _INLINE_TYPES). */
 const INLINE_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
@@ -821,6 +824,14 @@ function ViveSecAppInner() {
   const [showSlash, setShowSlash] = useState(false);
   const [driveOpen, setDriveOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
+  // The relationship analysis is a Matrix AI feature: the Office AI never offers
+  // it, however it is reached (its tile, the web switcher, the Matrix tunnel).
+  // The build constant decides the first render; the stored choice is only
+  // known in the browser.
+  const [officeApp, setOfficeApp] = useState(__AIBOX_BOOT_APP__ === "office");
+  useEffect(() => {
+    setOfficeApp(currentApp() === "office");
+  }, []);
   // Mounted from its first opening on: switching to the chat only hides it, so
   // a search and its picture are still there when the user comes back.
   const [graphMounted, setGraphMounted] = useState(false);
@@ -1048,6 +1059,9 @@ function ViveSecAppInner() {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [drivePicker, setDrivePicker] = useState(false);
   const [drive, setDrive] = useState<string>("");
+  // Opened outside any drive on the ViVeSecBox: the box refuses every
+  // drive-bound call, so say why instead of failing silently.
+  const [noDrive, setNoDrive] = useState(false);
   // The box refused a request for want of a room (Missing VVS-Drive header):
   // the composer then says so instead of the raw header error. Only the box
   // can tell, as a paired host may supply the drive itself.
@@ -1076,6 +1090,7 @@ function ViveSecAppInner() {
         if (cancelled) return;
         setDrivePicker(d.picker);
         setDrives(d.drives);
+        setNoDrive(Boolean(d.noDrive));
         const saved =
           typeof window !== "undefined"
             ? window.localStorage.getItem(appKey("vivesec_drive"))
@@ -2407,7 +2422,8 @@ function ViveSecAppInner() {
       }
       // No room: the box gets no drive for this user, which is not a box fault.
       const noRoomError = NO_ROOM_ERROR.test(detail);
-      const roomText = tm(NO_ROOM_TEXT);
+      const noDriveError = NO_DRIVE_ERROR.test(detail);
+      const roomText = tm(noDriveError ? NO_DRIVE_TEXT : NO_ROOM_TEXT);
       setMessages((all) =>
         all.map((m) =>
           m.id === loadingId
@@ -2420,7 +2436,7 @@ function ViveSecAppInner() {
                 tone: stopped ? ("normal" as const) : ("error" as const),
                 text: stopped
                   ? tm("The question was stopped.")
-                  : noRoomError
+                  : noRoomError || noDriveError
                     ? roomText
                     : `${tm("The AI Box did not answer this question.")} (${detail})`,
                 // The box kept the parts it read; running it again continues there.
@@ -2431,7 +2447,9 @@ function ViveSecAppInner() {
             : m,
         ),
       );
-      if (noRoomError) {
+      if (noDriveError) {
+        setNoDrive(true);
+      } else if (noRoomError) {
         setNoRoom(true);
       } else if (!stopped) {
         toast.error(tm("The AI Box did not answer this question."));
@@ -2901,14 +2919,16 @@ function ViveSecAppInner() {
               </div>
             </div>
             <div className="ml-auto flex items-center gap-2">
-              <button
-                onClick={() => setGraphOpen((v) => !v)}
-                className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border border-ink/10 bg-ink/5 px-3 py-1.5 text-xs text-ink/80 hover:bg-ink/10 transition"
-                style={graphOpen ? { borderColor: `${ACCENT}88` } : undefined}
-              >
-                <Network className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">{tm("Relationships")}</span>
-              </button>
+              {!officeApp && (
+                <button
+                  onClick={() => setGraphOpen((v) => !v)}
+                  className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border border-ink/10 bg-ink/5 px-3 py-1.5 text-xs text-ink/80 hover:bg-ink/10 transition"
+                  style={graphOpen ? { borderColor: `${ACCENT}88` } : undefined}
+                >
+                  <Network className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">{tm("Relationships")}</span>
+                </button>
+              )}
               {storeAvailable && (
                 <button
                   onClick={() => setStoreOpen(true)}
@@ -3367,6 +3387,15 @@ function ViveSecAppInner() {
                   </div>
                 )}
 
+                {noDrive && boxState === "online" && (
+                  <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-xl border border-amber-300/40 bg-amber-400/10 px-3 py-2 text-[12px] text-amber-800 dark:text-amber-50">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span className="flex-1">
+                      {tm(NO_DRIVE_TEXT)}
+                    </span>
+                  </div>
+                )}
+
                 {purposeMissing && boxState === "online" && (
                   <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-xl border border-amber-300/40 bg-amber-400/10 px-3 py-2 text-[12px] text-amber-800 dark:text-amber-50">
                     <Scale className="h-4 w-4 shrink-0" />
@@ -3462,7 +3491,7 @@ function ViveSecAppInner() {
                       onClick={() => setWorkPackOpen((v) => !v)}
                       className="relative grid h-9 w-9 place-items-center rounded-lg transition hover:bg-ink/10 disabled:opacity-40"
                       style={{ color: workPackOpen ? ACCENT_TEXT : inkText(0.6) }}
-                      disabled={boxState !== "online" || liveBusy || !!wizard || noRoom}
+                      disabled={boxState !== "online" || liveBusy || !!wizard || noRoom || noDrive}
                       title={tm("Task on files")}
                       aria-pressed={workPackOpen}
                     >

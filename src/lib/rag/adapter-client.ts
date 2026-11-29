@@ -411,10 +411,16 @@ const UI_PREFIX = "/api/v1/ui/";
 
 /** The Matrix AI is reached under its own tunnel prefix (the Dokumentum AI owns
  *  /api/v1/ui/ on the same ViVeSecBox); its bootloader names it. Another app of
- *  the box chosen in the switcher has its own place under it (P4). */
+ *  the box chosen in the switcher has its own place under it (P4). The Office AI
+ *  tile (P8) has no prefix, and its frame relays only /api/v1/ui/*, so there the
+ *  readiness probe goes to /api/v1/ui/status. */
 export function tunnelPath(input: string): string {
   const prefix = appTunnelPrefix();
-  if (!prefix) return input;
+  if (!prefix) {
+    return input === "/api/v1/status" && __AIBOX_BOOT_APP__ === "office"
+      ? `${UI_PREFIX}status`
+      : input;
+  }
   if (input.startsWith(UI_PREFIX)) return prefix + input.slice(UI_PREFIX.length);
   if (input === "/api/v1/status") return `${prefix}status`;
   return input;
@@ -627,7 +633,14 @@ export async function adapterStatus(): Promise<AdapterStatus> {
   }
 }
 
-export type SessionInfo = { drive: string; user: string; name: string; roles: string[] };
+export type SessionInfo = {
+  drive: string;
+  /** False when the ViVeSecBox opened the app outside any drive. */
+  driveSelected: boolean;
+  user: string;
+  name: string;
+  roles: string[];
+};
 
 let sessionRequest: Promise<SessionInfo> | null = null;
 
@@ -647,6 +660,7 @@ async function fetchSession(): Promise<SessionInfo> {
     const identity = (j.identity ?? {}) as { roles?: unknown; name?: unknown };
     return {
       drive: typeof j.drive === "string" ? j.drive : "",
+      driveSelected: j.drive_selected !== false,
       user: typeof j.user === "string" ? j.user : "",
       name: typeof identity.name === "string" ? identity.name : "",
       roles: Array.isArray(identity.roles) ? identity.roles.map(String) : [],
