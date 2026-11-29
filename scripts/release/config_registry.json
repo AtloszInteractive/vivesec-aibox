@@ -1576,6 +1576,19 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_UI_APP_DIR",
+      "component": "adapter",
+      "category": "files",
+      "type": "path",
+      "default": "",
+      "allowed": "directory path (read-only) or empty",
+      "fail_safe": "Empty: GET /api/v1/ui/app/* answers 404. A missing or unreadable manifest, or a bundle that does not match it, answers 503; only the manifest and the bundle it names are served, only in paired mode (ADAPTER_INTEGRATION=vivesecbox) and only over mutual TLS.",
+      "impact": "Office AI on the ViVeSecBox tile (P8): the folder with manifest.json and bundle.json (npm run build:office) the bootloader fetches through the paired /api/v1/ui/ route. The Spark installer mounts /opt/vivesec-matrix/office-app at /ui-app on the paired instance when the kit has one (pack_kit.py --office-app).",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_TENANT_ID",
       "component": "adapter",
       "category": "scope",
@@ -1725,9 +1738,9 @@
       "category": "build",
       "type": "string",
       "default": "latest",
-      "allowed": "latest, or a release version (YY.MM.N) the embedding host actually serves",
+      "allowed": "latest, a release version (YY.MM.N) or a named version (e.g. office) the embedding host actually serves",
       "fail_safe": "Empty falls back to latest; any other string is returned verbatim, so a version the host does not serve leaves the embedded UI unloadable.",
-      "impact": "Plain-text answer of GET /api/v1/ui-version: the embedded UI bundle path (/latest/ or /<version>/) the ViVeSecBox loads for this box. Not the box's own release version (see /api/v1/version).",
+      "impact": "Plain-text answer of GET /api/v1/ui-version: the embedded UI bundle path (/latest/ or /<version>/) the ViVeSecBox loads for this box. Not the box's own release version (see /api/v1/version). On the Spark the installer sets it from MATRIX_UI_VERSION on the paired instance.",
       "change": "restart",
       "secret": false,
       "internal": false,
@@ -5732,6 +5745,19 @@
         "on",
         "off"
       ]
+    },
+    {
+      "name": "MATRIX_UI_VERSION",
+      "component": "install",
+      "category": "pairing",
+      "type": "string",
+      "default": "latest",
+      "allowed": "latest or a UI version name: letters, digits, . _ -, at most 64 (/etc/vivesec-matrix/instances/<id>.conf, vivesecbox only)",
+      "fail_safe": "Empty is latest. A bad name, setting it on an instance that does not pair, or a name other than latest with a kit without office-app/ stops the installation. Set another name only once the ViVeSec serves the Office AI bootloader under it: otherwise the tile stays empty.",
+      "impact": "The UI version the paired adapter names in GET /api/v1/ui-version (ADAPTER_UI_VERSION), i.e. what the ViVeSecBox loads on its tile: office for the Office AI bootloader (P8), latest for the ViVeSec's own UI.",
+      "change": "install",
+      "secret": false,
+      "internal": false
     }
   ]
 }

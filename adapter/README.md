@@ -86,7 +86,24 @@ repository `VERSION` file (`YY.MM.N`) and the git commit; see
 - An unstamped dev checkout reports `<VERSION>-dev`; a missing or malformed
   stamp reports `unknown` and never stops the service.
 - `ADAPTER_UI_VERSION` / `GET /api/v1/ui-version` is unrelated: it tells the
-  ViVeSecBox which embedded UI bundle path (`latest` or a version) to load.
+  ViVeSecBox which embedded UI bundle path (`latest`, a version or a named one
+  such as `office`) to load.
+
+## UI app for the tile bootloader (P8)
+
+On a paired box the ViVeSecBox may load the Office AI bootloader on its tile
+(`ADAPTER_UI_VERSION=office`). The bootloader fetches the single-file UI
+(`npm run build:office`) through the paired `/api/v1/ui/` route; `ui_app.py`
+serves it from `ADAPTER_UI_APP_DIR`:
+
+- `GET /api/v1/ui/app/manifest`: `manifest.json` (`no-store`);
+- `GET /api/v1/ui/app/bundle/<sha256>`: `bundle.json`, only when the digest is
+  the manifest's and the file still matches it (`immutable`).
+
+Only in paired mode (`ADAPTER_INTEGRATION=vivesecbox`) and only over mutual
+TLS; everywhere else, and with the folder unset, `404`. A missing manifest or a
+bundle that no longer matches it answers `503`. No other path is served. The
+bundle is the same for every user, so no `VVS-*` identity is required.
 
 ## Integration mode (E27)
 

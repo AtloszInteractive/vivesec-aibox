@@ -4697,7 +4697,7 @@ function HighlightedText({ text, terms }: { text: string; terms: string[] }) {
 /** The full ViVeSec logo at the guide's digital minimum (160 px visible); in the
  *  Matrix build the product's name, as the ViVeSec app around it shows the logo. */
 function BrandLogo() {
-  if (__AIBOX_MATRIX__) return <MatrixMark />;
+  if (__AIBOX_BOOT_APP__) return <MatrixMark />;
   return <ThemeLogo visibleWidth={160} />;
 }
 

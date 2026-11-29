@@ -36,6 +36,7 @@ Spark: ViVeSecBox tunnel ─mTLS─▶ :7476 nginx front ─▶ matrix_tunnel/ga
 | `matrix_tunnel/` | Spark only: the tunnel gateway between the nginx front (ViVeSecBox client certificate) and the adapter. Serves the bootloader's app bundle. Stdlib-only. |
 | `model_gate/` | Spark only: the machine-wide GPU gate (P5) in front of the Ollama; every adapter's `OLLAMA_URL` points to it. One model call at a time, by the `X-GPU-Class` the adapter sets (chat, task, background). Stdlib-only, host systemd unit. |
 | `matrix_boot/` | Spark only: the small bootloader app the ViVeSecBox hosts; it loads the single-file Matrix UI (`npm run build:matrix`) through the FrameSocket. |
+| `office_boot/` | Spark only (P8): the `matrix_boot/` variant the ViVeSecBox shows on its tile under the UI version `office`; it loads the single-file Office AI UI (`npm run build:office`) from the paired adapter (`/api/v1/ui/app/*`, `adapter/ui_app.py`). |
 | `matrix_updater/` | Spark only: host-side update client (TUF, `python-tuf`), runs as root under systemd; checks, downloads, installs what an administrator approved, rolls back. |
 | `src/` | Web UI: React 19, TypeScript, TanStack Start/Router, Vite, Tailwind 4, shadcn/Radix. Main screen: `src/components/vivesec/ViveSecApp.tsx`. Model-output parsing: `live-parse.ts`. i18n: `i18n.tsx`, `i18n-data.ts`. Adapter clients: `src/lib/rag/adapter-client*.ts`. UI-facing operations: `src/lib/api/rag.functions.ts`. |
 | `sim/` | ViVeSecBox and drive simulators for integration testing. |
@@ -49,7 +50,8 @@ The UI ships in two independent forms:
 
 - an SSR Node server: `npm run build` → `.output/`;
 - a static embed bundle loaded inside the ViVeSecBox: `npm run build:embed` → `dist/client`;
-- the Matrix app for the Spark bootloader: `npm run build:matrix` → `dist/matrix/{app,boot}`.
+- the Matrix app for the Spark bootloader: `npm run build:matrix` → `dist/matrix/{app,boot}`;
+- the Office AI app for the tile bootloader: `npm run build:office` → `dist/office/{app,boot}`.
 
 Changing one does not update the others.
 
@@ -114,6 +116,7 @@ npm run lint          # whole repo; separate pre-existing issues from new ones
 npm run build         # SSR build
 npm run build:embed   # embed bundle + scripts/embed-config.mjs check
 npm run build:matrix  # single-file Matrix app for the Spark bootloader
+npm run build:office  # single-file Office AI app for the tile bootloader (P8)
 ```
 
 Some updater and installer tests (symlinks in container-writable folders) run only on POSIX and are

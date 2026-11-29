@@ -11,6 +11,9 @@ The archive holds:
     ui-output.tgz    the web UI bundle (.output at its root)
     app/             the Matrix UI for the bootloader (--app dist/matrix/app, from
                      `npm run build:matrix`), served by the tunnel gateway
+    office-app/      the Office AI UI for the bootloader on the ViVeSecBox tile
+                     (--office-app dist/office/app, from `npm run build:office`),
+                     served by the paired adapter (P8)
     wheels/          the update client's libraries for the Spark (--wheels)
     src/...          what the box builds and installs: the services, the tunnel
                      gateway, the update client (with --trusted-root its channel's
@@ -70,11 +73,26 @@ def add(archive, name, data, mode=0o644):
     archive.addfile(info, io.BytesIO(data))
 
 
+def app_bundle(directory, build, kind=None):
+    """manifest.json and bundle.json of a bootloader app build of this version."""
+    app = json.loads((Path(directory) / "manifest.json").read_text(encoding="utf-8"))
+    if kind and app.get("kind") != kind:
+        raise SystemExit("%s is a %s build, not %s" % (directory, app.get("kind"), kind))
+    if app.get("version") != build.get("version"):
+        raise SystemExit("app version %s differs from the source version %s"
+                         % (app.get("version"), build.get("version")))
+    files = {name: (Path(directory) / name).read_bytes() for name in ("manifest.json", "bundle.json")}
+    if sha256(files["bundle.json"]) != app["bundle"]["sha256"]:
+        raise SystemExit("%s/bundle.json does not match its manifest" % directory)
+    return files
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("destination")
     parser.add_argument("--ui", required=True, help="ui-output.tgz of the same commit")
     parser.add_argument("--app", help="dist/matrix/app of the same commit (npm run build:matrix)")
+    parser.add_argument("--office-app", help="dist/office/app of the same commit (npm run build:office)")
     parser.add_argument("--wheels", help="aarch64 wheels of matrix_updater/requirements.txt (pip download, "
                                          "see scripts/spark/README.md); needed for MATRIX_UPDATE=on")
     parser.add_argument("--trusted-root", help="the update channel's root metadata (matrix_repo.py init)")
@@ -94,13 +112,10 @@ def main(argv=None):
     ui_bytes = Path(args.ui).read_bytes()
     app_files = {}
     if args.app:
-        app = json.loads((Path(args.app) / "manifest.json").read_text(encoding="utf-8"))
-        if app.get("version") != build.get("version"):
-            raise SystemExit("app version %s differs from the source version %s"
-                             % (app.get("version"), build.get("version")))
-        app_files = {name: (Path(args.app) / name).read_bytes() for name in ("manifest.json", "bundle.json")}
-        if sha256(app_files["bundle.json"]) != app["bundle"]["sha256"]:
-            raise SystemExit("%s/bundle.json does not match its manifest" % args.app)
+        app_files.update({"app/" + name: data for name, data in app_bundle(args.app, build).items()})
+    if args.office_app:
+        app_files.update({"office-app/" + name: data
+                          for name, data in app_bundle(args.office_app, build, "vivesec-office-app").items()})
     extra = {}
     if args.wheels:
         wheels = sorted(Path(args.wheels).glob("*.whl"))
@@ -126,8 +141,8 @@ def main(argv=None):
             add(archive, "src/" + path, data, 0o755 if path.endswith(EXECUTABLE) else 0o644)
         add(archive, "ui-output.tgz", ui_bytes)
         for name, data in app_files.items():
-            kit["files"]["app/" + name] = sha256(data)
-            add(archive, "app/" + name, data)
+            kit["files"][name] = sha256(data)
+            add(archive, name, data)
         for name, data in sorted(extra.items()):
             kit["files"][name] = sha256(data)
             add(archive, name, data)

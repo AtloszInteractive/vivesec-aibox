@@ -33,8 +33,10 @@ const buildMode = modeIndex >= 0 ? process.argv[modeIndex + 1] : "";
 // `--mode matrix` is the embed build as one script: the Matrix bootloader fetches
 // it through the ViVeSec frame socket, which cannot serve chunks the browser loads
 // itself (scripts/matrix-bundle.mjs inlines the remaining assets afterwards).
-const MATRIX = buildMode === "matrix";
-const EMBED_SPA = process.env.VIVESEC_SPA === "1" || buildMode === "embed" || MATRIX;
+// `--mode office` is the same for the Office AI bootloader on the ViVeSecBox tile,
+// which loads it from the paired adapter (/api/v1/ui/app/...) instead of the tunnel.
+const BOOT_APP = buildMode === "matrix" || buildMode === "office" ? buildMode : "";
+const EMBED_SPA = process.env.VIVESEC_SPA === "1" || buildMode === "embed" || Boolean(BOOT_APP);
 if (EMBED_SPA) process.env.NODE_ENV ||= "production";
 
 const EMBED_BASE = process.env.VIVESEC_BASE ?? "";
@@ -101,16 +103,20 @@ const versionJsonAsset = {
 };
 
 const versionVite = {
-  // __AIBOX_MATRIX__: the Matrix app for the bootloader, which always runs inside
-  // the ViVeSec app (decided at build time, so the prerendered shell matches).
-  define: { __AIBOX_BUILD__: JSON.stringify(BUILD_INFO), __AIBOX_MATRIX__: JSON.stringify(MATRIX) },
+  // __AIBOX_BOOT_APP__: the app of a bootloader build ("matrix", "office"), which
+  // always runs inside the ViVeSec app (decided at build time, so the prerendered
+  // shell matches); "" otherwise.
+  define: {
+    __AIBOX_BUILD__: JSON.stringify(BUILD_INFO),
+    __AIBOX_BOOT_APP__: JSON.stringify(BOOT_APP),
+  },
   plugins: [versionJsonAsset],
 };
 
-// One client script, no module preloads, one stylesheet (dist/matrix-client).
-const matrixVite = MATRIX
+// One client script, no module preloads, one stylesheet (dist/<app>-client).
+const matrixVite = BOOT_APP
   ? {
-      build: { outDir: "dist/matrix-client", modulePreload: false },
+      build: { outDir: `dist/${BOOT_APP}-client`, modulePreload: false },
       environments: {
         client: {
           build: {

@@ -28,6 +28,10 @@ MATRIX_UI_PORT=8180
 #MATRIX_TLS_PORT=8189
 # SSDP discovery on UDP 1900: off (default) or on; not while the Dokumentum AI adapter runs
 #MATRIX_DISCOVERY=off
+# the UI version the ViVeSecBox loads on its tile: latest (default, the ViVeSec's own UI)
+# or office, the Office AI bootloader; set office only once the ViVeSec serves it, and
+# only with a kit that carries office-app/ (pack_kit.py --office-app)
+#MATRIX_UI_VERSION=latest
 
 # Relationship analysis belongs to the first instance: off only.
 MATRIX_GRAPH=off

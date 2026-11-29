@@ -13,8 +13,18 @@ front does after a verified client certificate: the forward key,
 `X-Matrix-Client-Verify: SUCCESS` and the ViVeSecBox identity headers. Like the
 real frame socket it carries only Content-Type and Accept from the page, so a
 UI change that relies on another header shows up here. Development only.
+
+The Office AI bootloader (P8) loads from the paired adapter instead:
+
+    python sim/matrix_frame_sim.py --boot dist/office/boot --vvs-user demo \
+        --adapter https://127.0.0.1:8443 --pki <box pki of sim/box_pairing.py>
+
+relays /__tunnel/<path> to the adapter over mutual TLS with the box
+certificate and the VVS-User/VVS-Drive/VVS-Session headers, as the ViVeSecBox
+does on /api/v1/ui/*.
 """
 import argparse
+import base64
 import http.client
 import os
 import sys
@@ -32,8 +42,8 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".json":
 PASSED = ("content-type", "accept")
 
 
-def handler_for(args, forward_key):
-    gateway = urllib.parse.urlsplit(args.gateway)
+def handler_for(args, forward_key, context=None):
+    gateway = urllib.parse.urlsplit(args.adapter or args.gateway)
     boot = os.path.realpath(args.boot)
     # Like the real frame socket, the function exists before its channel is up.
     frame_socket = FRAME_SOCKET.replace("%NOT_READY_MS%", str(args.not_ready_ms))
@@ -72,14 +82,22 @@ def handler_for(args, forward_key):
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else None
             headers = {name: value for name, value in self.headers.items() if name.lower() in PASSED}
-            headers.update({"X-Matrix-Forward-Key": forward_key, "X-Matrix-Client-Verify": "SUCCESS",
-                            "X-Matrix-Peer": "frame-sim", "VVS-User": args.vvs_user,
-                            "VVS-Session": args.vvs_session})
+            headers.update({"VVS-User": args.vvs_user, "VVS-Session": args.vvs_session})
+            if context is None:
+                headers.update({"X-Matrix-Forward-Key": forward_key, "X-Matrix-Client-Verify": "SUCCESS",
+                                "X-Matrix-Peer": "frame-sim"})
+            elif args.vvs_drive:
+                # Like the ViVeSecBox: the urlsafe base64 of the UTF-8 drive path.
+                headers["VVS-Drive"] = base64.urlsafe_b64encode(args.vvs_drive.encode("utf-8")).decode("ascii")
             # The real tunnel drops the query string of a GET.
             path = self.path[len("/__tunnel"):]
             if self.command == "GET":
                 path = path.split("?", 1)[0]
-            upstream = http.client.HTTPConnection(gateway.hostname, gateway.port, timeout=330)
+            if context is None:
+                upstream = http.client.HTTPConnection(gateway.hostname, gateway.port, timeout=330)
+            else:
+                upstream = http.client.HTTPSConnection(gateway.hostname, gateway.port, timeout=330,
+                                                       context=context)
             try:
                 upstream.request(self.command, path, body, headers)
                 response = upstream.getresponse()
@@ -107,6 +125,11 @@ def main():
     parser.add_argument("--boot", required=True, help="dist/matrix/boot (or an unpacked boot zip)")
     parser.add_argument("--gateway", default="http://127.0.0.1:18476")
     parser.add_argument("--forward-key-file", default="/var/lib/vivesec-matrix/secrets/tunnel-forward.key")
+    parser.add_argument("--adapter", default="",
+                        help="paired adapter TLS URL: relay over mutual TLS instead of the Matrix tunnel")
+    parser.add_argument("--pki", default="", help="the box PKI of sim/box_pairing.py (with --adapter)")
+    parser.add_argument("--vvs-drive", default="",
+                        help="drive path for the VVS-Drive header, e.g. /storage/drives/demo/ (with --adapter)")
     parser.add_argument("--vvs-user", required=True)
     parser.add_argument("--vvs-session", default="frame-sim")
     parser.add_argument("--port", type=int, default=8199)
@@ -115,10 +138,18 @@ def main():
     parser.add_argument("--csp", default="style-src 'self' 'unsafe-inline'",
                         help="Content-Security-Policy of the page (the ViVeSec's, as far as known)")
     args = parser.parse_args()
-    with open(args.forward_key_file, encoding="ascii") as handle:
-        forward_key = handle.read().strip()
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(args, forward_key))
-    sys.stderr.write("[frame-sim] http://127.0.0.1:%d/ -> %s as %s\n" % (args.port, args.gateway, args.vvs_user))
+    forward_key, context = "", None
+    if args.adapter:
+        if not args.pki:
+            parser.error("--adapter needs --pki")
+        import box_pairing
+        context = box_pairing.client_context(args.pki)
+    else:
+        with open(args.forward_key_file, encoding="ascii") as handle:
+            forward_key = handle.read().strip()
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(args, forward_key, context))
+    sys.stderr.write("[frame-sim] http://127.0.0.1:%d/ -> %s as %s\n"
+                     % (args.port, args.adapter or args.gateway, args.vvs_user))
     server.serve_forever()
 
 

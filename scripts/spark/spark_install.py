@@ -242,7 +242,7 @@ PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec
 # the services it talks to are wired.
 ADAPTER_OWNED = re.compile(
     r"^ADAPTER_(HOST|PORT|TLS[A-Z_]*|DISCOVERY[A-Z_]*|HTTP_SCOPE|INTEGRATION|IDENTITY_[A-Z_]+|DIRECTORY|"
-    r"WEB_IDENTITY_MODE|AUTH_URL|LINK_KEY_FILE|LOCAL_PREFIX|ENTITLEMENTS|"
+    r"WEB_IDENTITY_MODE|AUTH_URL|LINK_KEY_FILE|LOCAL_PREFIX|ENTITLEMENTS|UI_VERSION|"
     r"STORAGE_MODE|CLAMD|GPU_BROKER_PORT|GRAPH_ADMINS|TENANT_ID|DRIVE_PREFIX|ACL_RULES|"
     r"[A-Z_]*_DIR|[A-Z_]*_PATH|NUM_CTX|ANALYZE_NUM_CTX|GEN_MODEL)$")
 # Extra instances (MATRIX_INSTANCES): another app (e.g. the Office AI) with its own rag, adapter and ui
@@ -254,8 +254,17 @@ INSTANCE_ID = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 RESERVED_INSTANCE_IDS = (MAIN, "prev", "all")
 INSTANCE_SERVICES = ("rag", "adapter", "ui")
 INSTANCE_PORT_KEYS = ("MATRIX_RAG_PORT", "MATRIX_ADAPTER_PORT", "MATRIX_UI_PORT")
-# Only the paired instance (MATRIX_INTEGRATION=vivesecbox): its mutual-TLS port and SSDP discovery.
-PAIRED_KEYS = ("MATRIX_TLS_PORT", "MATRIX_DISCOVERY")
+# Only the paired instance (MATRIX_INTEGRATION=vivesecbox): its mutual-TLS port, SSDP discovery and
+# the UI version the ViVeSecBox loads on its tile (P8).
+PAIRED_KEYS = ("MATRIX_TLS_PORT", "MATRIX_DISCOVERY", "MATRIX_UI_VERSION")
+# "latest" is the ViVeSec's own UI; another name (e.g. office) must already be uploaded there with
+# the Office AI bootloader, else the tile stays empty.
+UI_VERSION_DEFAULT = "latest"
+UI_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# The Office AI bundle the paired adapter serves to that bootloader (kit office-app/, pack_kit --office-app).
+OFFICE_APP = "office-app"
+OFFICE_APP_KIND = "vivesec-office-app"
+UI_APP_MOUNT = "/ui-app"
 INSTANCE_KEYS = ("MATRIX_INTEGRATION", "MATRIX_GRAPH") + INSTANCE_PORT_KEYS + PAIRED_KEYS
 INTEGRATIONS = ("standalone", "vivesecbox")
 PAIRED = "vivesecbox"
@@ -353,8 +362,12 @@ def instance_settings(name, text, taken, partner="present"):
     discovery = from_file.get("MATRIX_DISCOVERY", "off").strip().lower()
     if discovery not in DISCOVERY_MODES:
         raise InstallError("%s: MATRIX_DISCOVERY must be on or off, not %r" % (label, discovery))
+    ui_version = from_file.get("MATRIX_UI_VERSION", UI_VERSION_DEFAULT).strip() or UI_VERSION_DEFAULT
+    if not UI_VERSION.match(ui_version):
+        raise InstallError("%s: MATRIX_UI_VERSION=%r is not a UI version name (letters, digits, . _ -)"
+                           % (label, ui_version))
     instance = {"id": name, "integration": integration, "graph": graph, "adapter_extra": adapter_extra,
-                "discovery": discovery}
+                "discovery": discovery, "ui_version": ui_version}
     absent = partner == "absent"
     for key in INSTANCE_PORT_KEYS + (("MATRIX_TLS_PORT",) if paired else ()):
         if not from_file.get(key, "").strip():
@@ -369,7 +382,7 @@ def instance_settings(name, text, taken, partner="present"):
 def main_instance(conf):
     """The first instance (the Matrix): today's containers, ports and data folder."""
     instance = {"id": MAIN, "integration": "standalone", "graph": conf["MATRIX_GRAPH"],
-                "adapter_extra": conf["ADAPTER_EXTRA"], "discovery": "off"}
+                "adapter_extra": conf["ADAPTER_EXTRA"], "discovery": "off", "ui_version": UI_VERSION_DEFAULT}
     instance.update({key: conf[key] for key in INSTANCE_PORT_KEYS})
     return instance
 
@@ -1416,6 +1429,13 @@ def adapter_args(conf, rag_key, instance=None):
         # The folder, not the file: root replaces the file atomically and the adapter sees the new one.
         mounts += ["-v", "%s/%s:/run/aibox-auth/%s:ro" % (auth, LINK_KEY, LINK_KEY),
                    "-v", "%s:%s:ro" % (entitlements_dir(instance), ENTITLEMENTS_MOUNT)]
+        # The tile (P8): the UI version the ViVeSecBox loads, and the bundle its Office AI bootloader
+        # fetches over mutual TLS (/api/v1/ui/app/*). No bundle in the kit: no folder, 404.
+        env["ADAPTER_UI_VERSION"] = instance["ui_version"]
+        env["ADAPTER_UI_APP_DIR"] = ""
+        if (OPT / OFFICE_APP / "manifest.json").is_file():
+            env["ADAPTER_UI_APP_DIR"] = UI_APP_MOUNT
+            mounts += ["-v", "%s:%s:ro" % (OPT / OFFICE_APP, UI_APP_MOUNT)]
     env.update(instance["adapter_extra"])
     if instance["graph"] == "on":
         if not (GRAPH_SECRETS / "graph_api_key").is_file():
@@ -1661,6 +1681,7 @@ def phase_core(conf):
             write_file(rules, "{}\n", 0o600)
         if instance["integration"] == PAIRED:
             seed_entitlements(instance)
+            install_office_app(instance)
         replace_container(container_name(instance, "rag"), "vivesec-rag:latest", rag_args(conf, rag_key, instance),
                           "http://127.0.0.1:%d/health" % instance["MATRIX_RAG_PORT"])
         replace_container(container_name(instance, "adapter"), "vivesec-adapter:latest",
@@ -1970,6 +1991,48 @@ def install_app():
         os.replace(temp, target / name)
     label = json.loads((target / "manifest.json").read_text(encoding="utf-8")).get("label")
     log("APP_INSTALLED %s" % label)
+
+
+def office_app_problem(directory):
+    """Why `directory` is not an Office AI bundle the adapter can serve, "" when it is."""
+    try:
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        digest = hashlib.sha256((directory / "bundle.json").read_bytes()).hexdigest()
+    except (OSError, ValueError) as e:
+        return "unreadable (%s)" % e
+    if not isinstance(manifest, dict) or manifest.get("kind") != OFFICE_APP_KIND:
+        return "not an Office AI manifest (kind %r)" % (manifest.get("kind") if isinstance(manifest, dict) else None)
+    bundle = manifest.get("bundle")
+    if not isinstance(bundle, dict) or bundle.get("sha256") != digest:
+        return "bundle.json does not match the manifest's sha256"
+    return ""
+
+
+def install_office_app(instance):
+    """The Office AI bundle of the kit (office-app/) for the paired adapter, which serves it to the
+    bootloader on the ViVeSecBox tile. Bundle first, then the manifest naming it. A kit without one
+    removes the old bundle: it would not match this kit's adapter."""
+    source, target = KIT / OFFICE_APP, OPT / OFFICE_APP
+    if not (source / "manifest.json").is_file():
+        if instance["ui_version"] != UI_VERSION_DEFAULT:
+            raise InstallError("MATRIX_UI_VERSION=%s but the kit has no %s/ (pack_kit.py --office-app): "
+                               "the tile would stay empty" % (instance["ui_version"], OFFICE_APP))
+        if target.exists():
+            shutil.rmtree(target)
+            log("OFFICE_APP_REMOVED the kit has no %s/" % OFFICE_APP)
+        return
+    manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+    problem = office_app_problem(source)
+    if problem:
+        raise InstallError("%s/: %s" % (source, problem))
+    target.mkdir(parents=True, exist_ok=True)
+    os.chmod(target, 0o755)
+    for name in ("bundle.json", "manifest.json"):
+        temp = target / ("." + name + ".tmp")
+        shutil.copyfile(source / name, temp)
+        os.chmod(temp, 0o644)
+        os.replace(temp, target / name)
+    log("OFFICE_APP_INSTALLED %s ui-version=%s" % (manifest.get("label"), instance["ui_version"]))
 
 
 def phase_tunnel(conf):
@@ -2441,6 +2504,15 @@ def phase_verify(conf):
             check(prefix + "adapter ignores VVS headers on the web channel (token required)", status == 401, status)
             status = http_status(adapter + "/index/get/children", method="POST", headers=probe, body=b"{}")[0]
             check(prefix + "adapter serves the ViVeSecBox index over mutual TLS only", status == 403, status)
+            status, body = http_status(adapter + "/ui-version")
+            shown = body.decode("utf-8", "replace").strip()
+            check(prefix + "adapter names the tile's UI version %s" % instance["ui_version"],
+                  status == 200 and shown == instance["ui_version"], "%s %s" % (status, shown))
+            status = http_status(adapter + "/ui/app/manifest")[0]
+            check(prefix + "adapter serves the Office AI bundle over mutual TLS only", status == 404, status)
+            if (OPT / OFFICE_APP / "manifest.json").is_file():
+                problem = office_app_problem(OPT / OFFICE_APP)
+                check(prefix + "the Office AI bundle matches its manifest", not problem, problem)
             if (paired_pki(instance) / "initialized").is_file():
                 status = tls_status(instance["MATRIX_TLS_PORT"], "/api/v1/version")
                 check(prefix + "adapter mutual TLS :%d refuses a client without a certificate"
@@ -2575,8 +2647,9 @@ def status(conf):
     for instance in all_instances(conf):
         paired = ""
         if instance["integration"] == PAIRED:
-            paired = " tls=%d discovery=%s %s" % (
-                instance["MATRIX_TLS_PORT"], instance["discovery"],
+            paired = " tls=%d discovery=%s ui-version=%s office-app=%s %s" % (
+                instance["MATRIX_TLS_PORT"], instance["discovery"], instance["ui_version"],
+                "yes" if (OPT / OFFICE_APP / "manifest.json").is_file() else "no",
                 "paired" if (paired_pki(instance) / "initialized").is_file() else "not paired")
         print("instance %s: %s rag=%d adapter=%d ui=%d%s %s" % (
             instance["id"], instance["integration"], instance["MATRIX_RAG_PORT"], instance["MATRIX_ADAPTER_PORT"],

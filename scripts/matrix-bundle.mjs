@@ -18,18 +18,26 @@ import zlib from "node:zlib";
 // it through the frame socket and puts the shell and the script into its page.
 // Every step checks the shape of the build output: a framework upgrade that
 // changes it must fail here, not in the customer's browser.
+//
+// `node scripts/matrix-bundle.mjs office` does the same for the `--mode office`
+// build and the Office AI bootloader on the ViVeSecBox tile (P8): dist/office/
+// with office_boot/ and office-ai-boot-<label>.zip; the paired adapter serves
+// its app/ (ADAPTER_UI_APP_DIR).
 
-const clientDir = path.resolve("dist/matrix-client/client");
-const outDir = path.resolve("dist/matrix");
-const bootSource = path.resolve("matrix_boot");
+const APPS = ["matrix", "office"];
+const app = process.argv[2] || "matrix";
+const clientDir = path.resolve(`dist/${app}-client/client`);
+const outDir = path.resolve(`dist/${app}`);
+const bootSource = path.resolve(`${app}_boot`);
 
 const fail = (message) => {
-  console.error(`[matrix-bundle] ${message}`);
+  console.error(`[${app}-bundle] ${message}`);
   process.exit(1);
 };
 
+if (!APPS.includes(app)) fail(`unknown app "${app}": one of ${APPS.join(", ")}`);
 if (!fs.existsSync(path.join(clientDir, "index.html"))) {
-  fail(`${clientDir}/index.html not found — run \`vite build --mode matrix\` first.`);
+  fail(`${clientDir}/index.html not found — run \`vite build --mode ${app}\` first.`);
 }
 
 const assetsDir = path.join(clientDir, "assets");
@@ -111,7 +119,7 @@ const entries = html.match(/<script type="module"[^>]*src="[^"]+"[^>]*><\/script
 if (entries.length !== 1) fail(`expected one module entry in the shell, found ${entries.length}`);
 
 // Ran once the script starts: the bootloader waits for it.
-script = `globalThis.matrixAppStarted=true;\n${script}`;
+script = `globalThis.${app}AppStarted=true;\n${script}`;
 
 const bundle = Buffer.from(
   JSON.stringify({ format: 1, label: build.label, version: build.version, html, script }),
@@ -120,7 +128,7 @@ const bundle = Buffer.from(
 const sha256 = crypto.createHash("sha256").update(bundle).digest("hex");
 const manifest = {
   format: 1,
-  kind: "vivesec-matrix-app",
+  kind: `vivesec-${app}-app`,
   label: build.label,
   version: build.version,
   commit: build.commit,
@@ -147,7 +155,7 @@ for (const name of ["favicon.ico", "manifest.webmanifest", "icons"]) {
 }
 fs.writeFileSync(
   path.join(bootDir, "version.json"),
-  `${JSON.stringify({ ...build, kind: "vivesec-matrix-boot" }, null, 2)}\n`,
+  `${JSON.stringify({ ...build, kind: `vivesec-${app}-boot` }, null, 2)}\n`,
 );
 
 // A stored (uncompressed) zip: no dependency, and the files are small.
@@ -200,11 +208,11 @@ function zip(dir, target) {
   fs.writeFileSync(target, Buffer.concat([...parts, ...central, end]));
   return files.length;
 }
-const zipName = `matrix-ai-boot-${build.label.replace(/[^A-Za-z0-9.+-]/g, "_")}.zip`;
+const zipName = `${app}-ai-boot-${build.label.replace(/[^A-Za-z0-9.+-]/g, "_")}.zip`;
 const zipped = zip(bootDir, path.join(outDir, zipName));
 
 console.log(
-  `[matrix-bundle] ${build.label}: bundle ${(bundle.length / 1048576).toFixed(2)} MB sha256=${sha256}; ` +
+  `[${app}-bundle] ${build.label}: bundle ${(bundle.length / 1048576).toFixed(2)} MB sha256=${sha256}; ` +
     `${inlined.size} asset(s) inlined, ${preloadLinks.length} preload link(s) removed; ` +
     `boot ${zipName} (${zipped} files)`,
 );

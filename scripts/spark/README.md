@@ -261,7 +261,8 @@ On the build machine, from a commit of this branch:
 npm ci
 python scripts/pack_ui_bundle.py ui-output.tgz --build
 npm run build:matrix
-python scripts/spark/pack_kit.py matrix-kit.tgz --ui ui-output.tgz --app dist/matrix/app
+npm run build:office
+python scripts/spark/pack_kit.py matrix-kit.tgz --ui ui-output.tgz --app dist/matrix/app --office-app dist/office/app
 scp matrix-kit.tgz vvsaibadmin@<spark>:/tmp/
 ```
 
@@ -398,6 +399,56 @@ box did: the ViVeSecBox owns its users, drives and files.
 - Verify: a call with `VVS-*` headers but no token to the plain port must get 401, the
   index sync there 403; once paired, the TLS port must refuse a client without a
   certificate. `--status` shows `paired` / `not paired`.
+
+##### Office AI on the ViVeSecBox tile (`MATRIX_UI_VERSION`, P8)
+
+The ViVeSecBox loads on its tile the UI version the paired adapter names
+(`GET /api/v1/ui-version`, `aiui.vivesec.com/<version>/`). The ViVeSec's own UI is
+`latest`; the Office AI bootloader (`office_boot/`, the `matrix_boot/` variant) is
+uploaded there under a version of its own, `office`. It loads the Office AI UI
+through the paired `/api/v1/ui/` route, which the ViVeSecBox relays to this adapter
+over mutual TLS:
+
+1. `GET /api/v1/ui/app/manifest` (label, sha256 of the bundle);
+2. the bundle from IndexedDB (`vivesec-office`) when the digest matches, otherwise
+   `GET /api/v1/ui/app/bundle/<sha256>`, checked against the manifest;
+3. the shell and the client script go into the page as with the Matrix bootloader,
+   but **no** `matrixApiPrefix`: the UI keeps calling `/api/v1/ui/<x>`.
+
+The adapter serves those two files from `ADAPTER_UI_APP_DIR` only in paired mode and
+only over mutual TLS (404 elsewhere, 503 when the folder is broken); the bundle is the
+same for every user, so no user identity is asked for. The kit carries the bundle in
+`office-app/` (`pack_kit.py --office-app dist/office/app`); the `core` phase installs it
+to `/opt/vivesec-matrix/office-app` (bundle first, then the manifest) and mounts it
+read-only at `/ui-app` of the paired adapter. A kit without one removes the old bundle.
+
+```powershell
+npm run build:office   # dist/office/app/{manifest,bundle}.json + dist/office/boot/ + office-ai-boot-<label>.zip
+```
+
+The zip goes to the ViVeSec, to be served under `office` (`latest` stays as it is).
+Only then, in `instances/<name>.conf`:
+
+```bash
+MATRIX_UI_VERSION=office      # default latest; the installer sets ADAPTER_UI_VERSION
+sudo python3 spark_install.py --instance office
+```
+
+A name other than `latest` with a kit without `office-app/` stops the installation (the
+tile would stay empty); so would a version the ViVeSec does not serve, which the
+installer cannot see: switch only after the upload. Verify checks that the adapter
+names the configured version, that the bundle is not served off the mutual-TLS
+listener, and that the installed bundle matches its manifest; `status` shows
+`ui-version=` and `office-app=yes|no`.
+
+To try the bootloader before the upload, run a paired adapter (`sim/box_pairing.py`
+pairs it and keeps the box PKI) with `ADAPTER_UI_APP_DIR=dist/office/app`, then the
+frame stand-in in its paired mode, and open http://localhost:8199/:
+
+```powershell
+python sim/matrix_frame_sim.py --boot dist/office/boot --vvs-user demo `
+    --vvs-drive /storage/drives/demo/ --adapter https://127.0.0.1:<tls port> --pki <box pki>
+```
 
 `sim/box_pairing.py` plays the ViVeSecBox end to end (pair, mutual TLS, sync, ws-fs
 read and save, the front with the same certificate); see `sim/README.md`. Run it on
@@ -564,7 +615,7 @@ python -m pip download -r matrix_updater/requirements.txt --platform manylinux_2
   --platform manylinux_2_17_aarch64 --platform manylinux2014_aarch64 --python-version 3.12 `
   --implementation cp --only-binary=:all: -d dist/wheels-aarch64
 python scripts/spark/pack_kit.py matrix-kit.tgz --ui ui-output.tgz --app dist/matrix/app `
-  --wheels dist/wheels-aarch64 --trusted-root <repo>/trusted_root.json
+  --office-app dist/office/app --wheels dist/wheels-aarch64 --trusted-root <repo>/trusted_root.json
 ```
 
 The repository and its keys (`scripts/release/matrix_repo.py`; needs

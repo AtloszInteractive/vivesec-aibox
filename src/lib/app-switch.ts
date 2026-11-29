@@ -58,10 +58,13 @@ function webChoice(): string {
   }
 }
 
-/** The app of this page (main outside the browser and without a choice). */
+/** The app of this page (main outside the browser and without a choice). The
+ *  Office AI tile build is always the office app: it shares its origin with the
+ *  Matrix bootloader, so its stored room, scope and drafts must not mix. */
 export function currentApp(): string {
   if (typeof window === "undefined") return MAIN_APP;
-  return viaTunnel() ? tunnelChoice() : webChoice();
+  if (viaTunnel()) return tunnelChoice();
+  return __AIBOX_BOOT_APP__ === "office" ? "office" : webChoice();
 }
 
 /** A storage key of this app: the plain key for main, so nothing stored

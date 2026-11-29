@@ -1,0 +1,83 @@
+<!doctype html>
+<!--
+  Office AI bootloader (ViVeSec AI Box, P8). Hosted by the ViVeSec next to its
+  frame socket under the UI version the paired AI Box names (/api/v1/ui-version,
+  e.g. office); it loads the real UI from the paired AI Box through the frame
+  socket (GET /api/v1/ui/app/manifest, /api/v1/ui/app/bundle/<sha256>) and puts
+  it into this page. The frame socket script must define
+  globalThis.frameSocketFetcher before or within ten seconds of office-boot.js.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" data-office-boot />
+    <title data-office-boot>Office AI</title>
+    <style data-office-boot>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #141414;
+        color: #e5e5e5;
+        font-family:
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      #office-boot {
+        display: flex;
+        height: 100%;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        text-align: center;
+        padding: 0 24px;
+      }
+      #office-boot .spinner {
+        width: 32px;
+        height: 32px;
+        border: 3px solid #3f3f46;
+        border-top-color: #a855f7;
+        border-radius: 50%;
+        animation: office-spin 0.9s linear infinite;
+      }
+      #office-boot.failed .spinner {
+        display: none;
+      }
+      #office-boot .detail {
+        font-size: 12px;
+        color: #a1a1aa;
+      }
+      #office-boot button {
+        display: none;
+        padding: 8px 16px;
+        border: 1px solid #52525b;
+        border-radius: 6px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      #office-boot.failed button {
+        display: inline-block;
+      }
+      @keyframes office-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="office-boot" data-office-boot>
+      <div class="spinner"></div>
+      <div class="message">Loading Office AI…</div>
+      <div class="detail"></div>
+      <button type="button">Try again</button>
+    </div>
+    <script src="./office-boot.js" defer></script>
+  </body>
+</html>

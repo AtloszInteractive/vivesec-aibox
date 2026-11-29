@@ -402,6 +402,7 @@ class InstancesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.core_root(tmp)
             with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "replace_container") as replace, \
+                    mock.patch.object(si, "KIT", root / "kit"), mock.patch.object(si, "OPT", root / "opt"), \
                     mock.patch.object(si, "auth_apps_running", return_value=["main", "office"]), \
                     mock.patch.object(si, "http_status", return_value=(200, b"")):
                 si.phase_core(conf)
@@ -411,6 +412,121 @@ class InstancesTest(unittest.TestCase):
         self.assertEqual([call.args[0] for call in replace.call_args_list],
                          ["vivesec-rag-office", "vivesec-adapter-office", "vivesec-ui-office"])
         self.assertIn("ADAPTER_HTTP_SCOPE=pairing", replace.call_args_list[1].args[2])
+
+    def office_app(self, directory, kind="vivesec-office-app", digest=None):
+        directory.mkdir(parents=True)
+        bundle = b'{"format":1,"html":"<p>","script":""}'
+        (directory / "bundle.json").write_bytes(bundle)
+        manifest = {"format": 1, "kind": kind, "label": "26.10.2",
+                    "bundle": {"sha256": digest or hashlib.sha256(bundle).hexdigest(), "bytes": len(bundle)}}
+        (directory / "manifest.json").write_text(json.dumps(manifest))
+        return bundle
+
+    def core_with_kit(self, office_conf, kit_app=None, installed=False):
+        """phase_core of the paired instance with a kit (and /opt) in a temp folder."""
+        conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + PAIRED + office_conf)
+        conf["ONLY_INSTANCE"] = "office"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = self.core_root(tmp.name)
+        kit, opt = root / "kit", root / "opt"
+        if kit_app is not None:
+            self.office_app(kit / "office-app", **kit_app)
+        if installed:
+            self.office_app(opt / "office-app")
+        with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "KIT", kit), \
+                mock.patch.object(si, "OPT", opt), mock.patch.object(si, "replace_container") as replace, \
+                mock.patch.object(si, "auth_apps_running", return_value=["main", "office"]), \
+                mock.patch.object(si, "http_status", return_value=(200, b"")):
+            try:
+                si.phase_core(conf)
+                error = None
+            except si.InstallError as e:
+                error = e
+        adapter = replace.call_args_list[1].args[2] if len(replace.call_args_list) > 1 else None
+        return error, adapter, opt / "office-app"
+
+    def test_the_paired_instance_names_the_tiles_ui_version(self):
+        office = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + PAIRED)["INSTANCES"][0]
+        self.assertEqual(office["ui_version"], "latest")
+        conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + PAIRED + "MATRIX_UI_VERSION=office\n")
+        with mock.patch.object(si, "OPT", Path(tempfile.gettempdir()) / "no-such-opt"):
+            self.assertEqual(self.env_of(si.adapter_args(conf, "k", conf["INSTANCES"][0]))["ADAPTER_UI_VERSION"],
+                             "office")
+        for bad in ("../x", "a b", ".office", "office/", "x" * 65):
+            self.assertRaises(si.InstallError, self.settings, "MATRIX_INSTANCES=office\n",
+                              office=OFFICE + PAIRED + "MATRIX_UI_VERSION='%s'\n" % bad)
+        # Only the paired instance shows on the tile; the installer owns the adapter's setting.
+        self.assertRaises(si.InstallError, self.settings, "MATRIX_INSTANCES=office\n",
+                          office=OFFICE + "MATRIX_UI_VERSION=office\n")
+        self.assertRaises(si.InstallError, self.settings, "MATRIX_INSTANCES=office\n",
+                          office=OFFICE + PAIRED + "ADAPTER_UI_VERSION=office\n")
+        self.assertRaises(si.InstallError, self.settings, "ADAPTER_UI_VERSION=office\n")
+        self.assertNotIn("ADAPTER_UI_VERSION", self.env_of(si.adapter_args(self.settings(), "k")))
+
+    def test_core_installs_the_office_app_for_the_paired_adapter(self):
+        error, adapter, installed = self.core_with_kit("MATRIX_UI_VERSION=office\n", kit_app={})
+        self.assertIsNone(error)
+        self.assertEqual(json.loads((installed / "manifest.json").read_text())["kind"], "vivesec-office-app")
+        self.assertEqual(si.office_app_problem(installed), "")
+        env = self.env_of(adapter)
+        self.assertEqual((env["ADAPTER_UI_VERSION"], env["ADAPTER_UI_APP_DIR"]), ("office", "/ui-app"))
+        self.assertIn("%s:/ui-app:ro" % installed, adapter)
+
+    def test_a_kit_without_the_office_app_keeps_the_tile_on_latest(self):
+        error, adapter, installed = self.core_with_kit("", installed=True)
+        self.assertIsNone(error)
+        # The bundle of an older kit would not match this kit's adapter: it goes, the folder is empty (404).
+        self.assertFalse(installed.exists())
+        env = self.env_of(adapter)
+        self.assertEqual((env["ADAPTER_UI_VERSION"], env["ADAPTER_UI_APP_DIR"]), ("latest", ""))
+        self.assertFalse(any(arg.endswith(":/ui-app:ro") for arg in adapter))
+        # A UI version the kit cannot serve would leave the tile empty: nothing is started.
+        error, adapter, _ = self.core_with_kit("MATRIX_UI_VERSION=office\n")
+        self.assertRegex(str(error), "--office-app")
+        self.assertIsNone(adapter)
+
+    def test_core_refuses_a_broken_office_app(self):
+        for kit_app in ({"kind": "vivesec-matrix-app"}, {"digest": "0" * 64}):
+            error, adapter, installed = self.core_with_kit("MATRIX_UI_VERSION=office\n", kit_app=kit_app)
+            self.assertIsInstance(error, si.InstallError)
+            self.assertIsNone(adapter)
+            self.assertFalse(installed.exists())
+
+    def test_verify_checks_the_tile_of_the_paired_instance(self):
+        conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + PAIRED + "MATRIX_UI_VERSION=office\n")
+        conf["ONLY_INSTANCE"] = "office"
+
+        def answers(ui_version, manifest_status):
+            def http_status(url, **kwargs):
+                if url.endswith("/api/v1/ui-version"):
+                    return 200, ui_version
+                if url.endswith("/api/v1/ui/app/manifest"):
+                    return manifest_status, b""
+                if url.endswith("/ui/scope"):
+                    return 401, b""
+                if url.endswith("/index/get/children"):
+                    return 403, b""
+                return 200, b""
+            return http_status
+
+        with tempfile.TemporaryDirectory() as tmp:
+            opt = Path(tmp) / "opt"
+            self.office_app(opt / "office-app")
+            for ui_version, manifest_status, ok in ((b"office", 404, True), (b"latest", 404, False),
+                                                    (b"office", 200, False)):
+                with mock.patch.object(si, "ROOT", Path(tmp)), mock.patch.object(si, "OPT", opt), \
+                        mock.patch.object(si, "stale_services", return_value=[]), \
+                        mock.patch.object(si, "http_status", side_effect=answers(ui_version, manifest_status)):
+                    if ok:
+                        si.phase_verify(conf)
+                    else:
+                        self.assertRaisesRegex(si.InstallError, "1 check", si.phase_verify, conf)
+            (opt / "office-app" / "bundle.json").write_text("{}")
+            with mock.patch.object(si, "ROOT", Path(tmp)), mock.patch.object(si, "OPT", opt), \
+                    mock.patch.object(si, "stale_services", return_value=[]), \
+                    mock.patch.object(si, "http_status", side_effect=answers(b"office", 404)):
+                self.assertRaisesRegex(si.InstallError, "1 check", si.phase_verify, conf)
 
     def test_core_keeps_an_instance_down_the_sign_in_service_does_not_serve(self):
         conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + PAIRED)

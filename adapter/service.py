@@ -174,6 +174,7 @@ import session  # noqa: E402
 import chat_policy
 import storage  # noqa: E402
 import templates  # noqa: E402
+import ui_app  # noqa: E402
 import updates  # noqa: E402
 import voice  # noqa: E402
 import watch  # noqa: E402
@@ -2654,6 +2655,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/ui-version":
             self._ui_version()
             return
+        if (path + "/").startswith(ui_app.PREFIX):
+            self._ui_app(path)
+            return
         if path == "/api/v1/ui/init":
             self._ui_init()
             return
@@ -2841,6 +2845,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ui_version(self):
         self._send_text(200, UI_VERSION)
+
+    def _ui_app(self, path):
+        """The tile bootloader's UI app (P8): the same for everybody, so no user
+        is needed, but only the paired ViVeSecBox gets it (mutual TLS)."""
+        status, body, content_type, cache = 404, None, None, None
+        if integration.vivesecbox_surfaces(INTEGRATION) and self._is_mutual_tls():
+            status, body, content_type, cache = ui_app.serve(ui_app.APP_DIR, path)
+        if body is None:
+            self._send(status, {"ok": False, "error": "app not ready" if status == 503 else "not found"})
+            return
+        self._send_bytes(200, content_type, body, {"Cache-Control": cache})
 
     def _ui_init(self):
         vvs = self._read_vvs()
