@@ -1399,6 +1399,32 @@
       "internal": true
     },
     {
+      "name": "ADAPTER_SCOPE_BOX_PROBE",
+      "component": "adapter",
+      "category": "scope",
+      "type": "bool",
+      "default": "on",
+      "allowed": "true strings: 1, on, true, yes",
+      "fail_safe": "Any other value turns it off: a bare VVS-Drive with no other grant answers 403 no_drive.",
+      "impact": "For a bare VVS-Drive with no other grant, the drives the ViVeSecBox hands a synced file over from (ws-fs get-file in the user's name) become the read scope.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_SCOPE_BOX_PROBE_TTL",
+      "component": "adapter",
+      "category": "scope",
+      "type": "int",
+      "default": "900",
+      "allowed": "seconds, 0-3600 (0: ask the box on every request)",
+      "fail_safe": "Invalid values fall back to 900; values are clamped to 0-3600.",
+      "impact": "How long the box probe's answer is remembered per user; a user removed from a drive keeps it here until then.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_SESSION_DIR",
       "component": "adapter",
       "category": "chat",

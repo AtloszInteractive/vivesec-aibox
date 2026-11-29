@@ -439,9 +439,11 @@ const AI_REPLY_DELAY_MS = 350;
 /** The box's answer when no room is bound to the request, and what the user reads instead. */
 const NO_ROOM_ERROR = /Missing VVS-Drive header/i;
 const NO_ROOM_TEXT = "No rooms are assigned to you yet. Ask the administrator for access.";
-/** The box's answer when the ViVeSecBox opened the app outside any drive. */
+/** The box's answer when the ViVeSecBox names no drive (the app was not opened
+ * from one of its rooms that has a drive) and the caller is granted none. */
 const NO_DRIVE_ERROR = /\bno_drive\b/;
-const NO_DRIVE_TEXT = "No drive is selected. Open the app from a drive on the ViVeSecBox.";
+const NO_DRIVE_TEXT =
+  "No drive is available to you. Open the AI Box from a ViVeSecBox room that has a drive, or ask the administrator to give you access to one.";
 
 /** Image types the document viewer renders inline (adapter _INLINE_TYPES). */
 const INLINE_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
@@ -1063,8 +1065,8 @@ function ViveSecAppInner() {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [drivePicker, setDrivePicker] = useState(false);
   const [drive, setDrive] = useState<string>("");
-  // Opened outside any drive on the ViVeSecBox: the box refuses every
-  // drive-bound call, so say why instead of failing silently.
+  // The ViVeSecBox named no drive (not opened from a room with a drive) and
+  // none is granted: the box refuses every drive-bound call, so say why.
   const [noDrive, setNoDrive] = useState(false);
   // The box refused a request for want of a room (Missing VVS-Drive header):
   // the composer then says so instead of the raw header error. Only the box
@@ -6101,7 +6103,11 @@ function SaveToDriveButton({
         toast.info(
           res.reason === "permission"
             ? tm("No write permission on the drive — downloading the AIBox copy instead.")
-            : tm("ViVeSecBox not connected — downloading the AIBox copy instead."),
+            : res.reason === "no-drive"
+              ? tm(
+                  "The app was not opened from a ViVeSecBox room with a drive — downloading the AIBox copy instead.",
+                )
+              : tm("ViVeSecBox not connected — downloading the AIBox copy instead."),
         );
         await downloadStoredFile(res.name, drive);
         setResult({ name: res.name, downloaded: true });
@@ -6822,7 +6828,11 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
         toast.info(
           res.reason === "permission"
             ? tm("No write permission on the drive — downloading the AIBox copy instead.")
-            : tm("ViVeSecBox not connected — downloading the AIBox copy instead."),
+            : res.reason === "no-drive"
+              ? tm(
+                  "The app was not opened from a ViVeSecBox room with a drive — downloading the AIBox copy instead.",
+                )
+              : tm("ViVeSecBox not connected — downloading the AIBox copy instead."),
         );
         await downloadStoredFile(res.name, drive);
       }

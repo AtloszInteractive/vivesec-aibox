@@ -230,6 +230,12 @@ const M: Record<string, Tri> = {
     "ViVeSecBox er ikke forbundet — henter AIBox-kopien i stedet.",
     "ViVeSecBox nicht verbunden — stattdessen wird die AIBox-Kopie heruntergeladen.",
   ],
+  "The app was not opened from a ViVeSecBox room with a drive — downloading the AIBox copy instead.":
+    [
+      "Az alkalmazást nem meghajtós ViVeSecBox-szobából nyitották meg — helyette az AIBox-példány letöltése.",
+      "Appen blev ikke åbnet fra et ViVeSecBox-rum med et drev — henter AIBox-kopien i stedet.",
+      "Die App wurde nicht aus einem ViVeSecBox-Raum mit Laufwerk geöffnet — stattdessen wird die AIBox-Kopie heruntergeladen.",
+    ],
   // ---- D1b: AI Box connection state (there is no offline answer mode) ----
   "AI Box connected": ["AI Box csatlakoztatva", "AI Box forbundet", "AI Box verbunden"],
   "AI Box offline": ["AI Box offline", "AI Box offline", "AI Box offline"],
@@ -279,11 +285,12 @@ const M: Record<string, Tri> = {
     "AI Box kan ikke nås — der kan ikke laves noget svar.",
     "AI Box nicht erreichbar — es kann keine Antwort erzeugt werden.",
   ],
-  "No drive is selected. Open the app from a drive on the ViVeSecBox.": [
-    "Nincs kiválasztott meghajtó. Nyisd meg az alkalmazást a ViVeSecBox egyik meghajtójáról.",
-    "Der er ikke valgt noget drev. Åbn appen fra et drev på ViVeSecBox.",
-    "Kein Laufwerk ausgewählt. Öffnen Sie die App von einem Laufwerk der ViVeSecBox.",
-  ],
+  "No drive is available to you. Open the AI Box from a ViVeSecBox room that has a drive, or ask the administrator to give you access to one.":
+    [
+      "Nincs elérhető meghajtód. Nyisd meg az AI Boxot a ViVeSecBox egy olyan szobájából, amelyhez meghajtó tartozik, vagy kérd a rendszergazdát, hogy adjon hozzáférést egyhez.",
+      "Der er intet drev tilgængeligt for dig. Åbn AI Box fra et ViVeSecBox-rum, der har et drev, eller bed administratoren om at give dig adgang til et.",
+      "Ihnen ist kein Laufwerk zugänglich. Öffnen Sie die AI Box aus einem ViVeSecBox-Raum mit Laufwerk, oder bitten Sie den Administrator, Ihnen Zugriff auf eines zu geben.",
+    ],
   "The AI Box did not answer this question.": [
     "Az AI Box nem válaszolt erre a kérdésre.",
     "AI Box svarede ikke på dette spørgsmål.",
@@ -5421,6 +5428,11 @@ const M: Record<string, Tri> = {
     "A fájl nem került meghajtóra (innen nincs kapcsolat a meghajtókkal).",
     "Filen blev ikke lagt på et drev (der er ingen drevforbindelse herfra).",
     "Die Datei wurde nicht auf einem Laufwerk abgelegt (von hier gibt es keine Laufwerksverbindung).",
+  ],
+  "The file was not put on a drive (the app was not opened from a ViVeSecBox room with a drive).": [
+    "A fájl nem került meghajtóra (az alkalmazást nem meghajtós ViVeSecBox-szobából nyitották meg).",
+    "Filen blev ikke lagt på et drev (appen blev ikke åbnet fra et ViVeSecBox-rum med et drev).",
+    "Die Datei wurde nicht auf einem Laufwerk abgelegt (die App wurde nicht aus einem ViVeSecBox-Raum mit Laufwerk geöffnet).",
   ],
   "You may not write into this room.": [
     "Ebbe a szobába nem írhat.",

@@ -111,13 +111,36 @@ readiness probe there is `GET|POST /api/v1/ui/status`: the user's view of
 ViVeSecBox's presence poll. The office build (`__AIBOX_BOOT_APP__=office`) calls
 it; the Matrix and embed bundles keep calling `/api/v1/status`.
 
-When the app is opened outside any drive, the ViVeSecBox sends the bare drive
-prefix (`VVS-Drive: /storage/drives/`). That is no drive, never "every drive":
-`GET /api/v1/ui/init` still answers `200` with `drive_selected: false` and an
-empty `drive`, so the app loads and says so, and every drive-bound call answers
-`403 {"error": "no_drive"}`. `GET /api/v1/ui/end`, which the ViVeSecBox calls
-when the tile session closes, is acknowledged with `200` (nothing is held per
-session).
+When the app is not opened from a ViVeSecBox room that has a drive, the
+ViVeSecBox sends the bare drive prefix (`VVS-Drive: /storage/drives/`); its
+tile has no drive choice of its own. That is no drive, never "every drive
+under the prefix". The adapter then takes the drives the caller is granted, in
+the usual scope order (`VVS-Other-Drives`, the entitlements file, a token, then
+the box probe below), and
+makes the first of them the active drive. The read scope is all of them, as it
+would be when opened from a room with that drive. A generated file is not
+delivered to a drive the user did not open: it stays on the box for download
+(`reason: "no-drive"`). With nothing granted, `GET /api/v1/ui/init` still
+answers `200` with `drive_selected: false` and an empty `drive`, so the app
+loads and says so, and every drive-bound call answers `403 {"error":
+"no_drive"}`.
+
+The box probe (`drive_probe.py`, `ADAPTER_SCOPE_BOX_PROBE`, on by default in
+`vivesecbox` integration) is the stand-in until the ViVeSecBox sends
+`VVS-Other-Drives` on the tile. Only for a bare `VVS-Drive`, and only when no
+earlier source granted anything, the adapter asks the ViVeSecBox over ws-fs
+(`get-file`, in the user's name) for the smallest synced file (up to 16 MiB,
+at most three tries) of every synced drive. A drive is granted only when the
+box hands the file over; any error grants nothing (the box answers `request`
+for an unknown user and `internal` for a missing file). A drive without a
+synced file cannot be asked and is left out; a local room never is. Unlike
+every other scope source the answer is remembered per user for
+`ADAPTER_SCOPE_BOX_PROBE_TTL` seconds (default `900`, at most `3600`, `0` asks
+on every request): a user removed from a drive on the ViVeSecBox keeps it here
+until then. A change in the set of synced drives asks again at once, and a
+lost ws-fs channel is never remembered.
+`GET /api/v1/ui/end`, which the ViVeSecBox calls when the tile session closes,
+is acknowledged with `200` (nothing is held per session).
 
 ## Integration mode (E27)
 

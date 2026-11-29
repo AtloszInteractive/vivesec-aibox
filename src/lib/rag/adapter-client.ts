@@ -18,6 +18,7 @@ import { appTunnelPrefix } from "../app-switch";
 import { followAuthSignal, withCsrf } from "../auth/client";
 import { AUTH_SIGNAL_HEADER } from "../auth/protocol";
 import { readBoxVersion, type BoxVersion } from "../build-info";
+import { frameRejection } from "./frame-rejection";
 
 export type ChatProfile = "grounded" | "hybrid";
 export type ChatPolicy = {
@@ -399,7 +400,7 @@ export function isMatrixEmbed(): boolean {
 // signals an expired session, which sends the browser to the login page.
 function apiFetch(input: string, init?: RequestInit): Promise<Response> {
   const tunnel = (globalThis as { frameSocketFetcher?: typeof fetch }).frameSocketFetcher;
-  if (tunnel) return tunnel(...tunnelRequest(input, init));
+  if (tunnel) return tunnel(...tunnelRequest(input, init)).catch(frameRejection);
   if (!IS_BROWSER) return fetch(input, init);
   return fetch(input, withCsrf(init)).then((res) => {
     followAuthSignal(res);
@@ -635,7 +636,7 @@ export async function adapterStatus(): Promise<AdapterStatus> {
 
 export type SessionInfo = {
   drive: string;
-  /** False when the ViVeSecBox opened the app outside any drive. */
+  /** False when the ViVeSecBox named no drive and the caller is granted none. */
   driveSelected: boolean;
   user: string;
   name: string;

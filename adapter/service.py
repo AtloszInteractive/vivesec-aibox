@@ -156,6 +156,7 @@ import discovery  # noqa: E402
 import docgen  # noqa: E402
 import dossier  # noqa: E402
 import drivestore  # noqa: E402
+import drive_probe  # noqa: E402
 import deep  # noqa: E402
 import factory_reset  # noqa: E402
 import feedback  # noqa: E402
@@ -370,6 +371,45 @@ _TOKEN_PATHS = {}
 ENTITLEMENTS = scope.Entitlements.from_env()
 SCOPE_ALL_DRIVES = (os.environ.get("ADAPTER_SCOPE_ALL_DRIVES", "").strip().lower()
                     in ("1", "on", "true", "yes"))
+# Unset means on; any value other than an "on" spelling turns it off.
+SCOPE_BOX_PROBE = (os.environ.get("ADAPTER_SCOPE_BOX_PROBE", "on").strip().lower()
+                   in ("1", "on", "true", "yes"))
+_BOX_PROBE_TIMEOUT = 10.0
+
+
+def _box_probe_fetch(user, path):
+    try:
+        header, _content = WSFS.get_file(
+            user, path, timeout=min(GETFILE_TIMEOUT, _BOX_PROBE_TIMEOUT))
+    except wsfs.ChannelError as e:
+        raise drive_probe.ChannelDown(str(e))
+    return header
+
+
+def _box_probe_candidates():
+    roots = [root for root in _known_drive_roots() if not corpus.is_local(root)]
+    return drive_probe.probe_files(MIRROR.files(), roots)
+
+
+DRIVE_PROBE = drive_probe.DriveProbe(
+    _box_probe_fetch, _box_probe_candidates,
+    ttl=drive_probe.parse_ttl(os.environ.get("ADAPTER_SCOPE_BOX_PROBE_TTL",
+                                             str(drive_probe.DEFAULT_TTL))),
+    log=lambda message: sys.stderr.write("[adapter] scope: %s\n" % message))
+
+
+def _box_probe_for(headers, caller):
+    """The box probe as a scope source, offered only when the ViVeSecBox named
+    no drive: a request that names one keeps its documented sources."""
+    if not SCOPE_BOX_PROBE or not integration.vivesecbox_surfaces(INTEGRATION):
+        return None
+    if caller is not None and caller.local:
+        return None
+    try:
+        drive = corpus.decode_vvs_drive(headers.get("VVS-Drive") or "")
+    except ValueError:
+        return None
+    return DRIVE_PROBE.drives_for if _no_drive(drive) else None
 
 
 def _known_drive_roots():
@@ -380,19 +420,29 @@ def _known_drive_roots():
             for entry in MIRROR.get_children(prefix) if not entry.get("file")]
 
 
-def _resolve_scope(headers, user, drive, caller=None):
+def _scope_sources(headers, user, caller=None):
     asserted = caller.drives if caller is not None else None
     linked = None
     if caller is not None and caller.local:
         asserted = _web_drives(caller)
     elif caller is not None and TWO_CHANNEL:
         linked = _linked_rooms(caller)
-    return scope.resolve_request(
-        drive, headers.get(scope.HEADER_OTHER_DRIVES), user,
+    return dict(
+        other_drives_header=headers.get(scope.HEADER_OTHER_DRIVES), user=user,
         entitlements=ENTITLEMENTS,
         all_drives=_known_drive_roots if SCOPE_ALL_DRIVES else None,
         on_warning=lambda message: sys.stderr.write("[adapter] scope: %s\n" % message),
-        asserted_drives=asserted, linked_rooms=linked)
+        asserted_drives=asserted, linked_rooms=linked,
+        box_probe=_box_probe_for(headers, caller))
+
+
+def _resolve_scope(headers, user, drive, caller=None):
+    return scope.resolve_request(drive, **_scope_sources(headers, user, caller))
+
+
+def _granted_drives(headers, user, caller=None):
+    """The drives the caller may read when the box names no active drive."""
+    return scope.granted_drives(**_scope_sources(headers, user, caller))[0]
 
 
 def _web_drives(caller):
@@ -1352,7 +1402,8 @@ def status_payload(trusted=True, presence=True):
             "sessions": SESSIONS.stats(),
             "scope": {"header": scope.HEADER_OTHER_DRIVES,
                       "entitlements": ENTITLEMENTS is not None,
-                      "all_drives": SCOPE_ALL_DRIVES},
+                      "all_drives": SCOPE_ALL_DRIVES,
+                      "box_probe": SCOPE_BOX_PROBE},
             "ws_fs": {"connected": WSFS.connected()},
             "files": FILES.stats(),
             "voice": voice.status(),
@@ -3218,7 +3269,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ui_init(self):
         # Accepted even without a drive so the app loads and can say so; every
-        # drive-bound call then answers 403 no_drive.
+        # drive-bound call then answers 403 no_drive. A bare prefix with
+        # granted drives already arrives here as the first of them.
         vvs = self._read_vvs(need_drive=False)
         if vvs is None:
             return
@@ -3863,10 +3915,18 @@ class Handler(BaseHTTPRequestHandler):
         """Decode the VVS-Drive header (+ VVS-User). Returns (user, drive) or
         None after sending the refusal.
 
-        The ViVeSecBox may name a bare prefix (`/storage/drives/`) when the app
-        was opened outside any drive. That is no drive at all, never "every
-        drive": unless the caller only needs the identity (`need_drive=False`),
-        the request is refused with 403 `no_drive`."""
+        The ViVeSecBox names a bare prefix (`/storage/drives/`) when the app
+        was not opened from one of its rooms that has a drive. That is no drive
+        at all, never "every
+        drive under the prefix": the first drive the caller is granted
+        (VVS-Other-Drives, the entitlements file, a token, or the drives the
+        box hands a file over from in the user's name, drive_probe.py)
+        becomes the active
+        one and `self._drive_promoted` is set, so a generated file is not
+        delivered to a drive the user did not open. With nothing granted, the
+        request is refused with 403 `no_drive` unless the caller only needs
+        the identity (`need_drive=False`)."""
+        self._drive_promoted = False
         raw_drive = self.headers.get("VVS-Drive")
         if not raw_drive:
             self._send(400, {"ok": False, "error": "Missing VVS-Drive header"})
@@ -3881,9 +3941,14 @@ class Handler(BaseHTTPRequestHandler):
             return None
         user = caller.user
         _log_new_identity(user, drive, raw_drive)
-        if need_drive and _no_drive(drive):
-            self._send(403, {"ok": False, "error": "no_drive"})
-            return None
+        if _no_drive(drive):
+            granted = _granted_drives(self.headers, user, caller)
+            if granted:
+                drive = granted[0]
+                self._drive_promoted = True
+            elif need_drive:
+                self._send(403, {"ok": False, "error": "no_drive"})
+                return None
         return user, drive
 
     def _ws_fs(self):
@@ -3962,6 +4027,12 @@ class Handler(BaseHTTPRequestHandler):
         download = "%s?%s" % (FILES_DOWNLOAD_PATH,
                               urllib.parse.urlencode({"name": stored}))
         box_user = self._box_user()
+        if getattr(self, "_drive_promoted", False):
+            # The box named no drive: the active one was only picked from the
+            # granted list, so the copy stays here for download.
+            return {"ok": True, "transferred": False, "stored": True,
+                    "name": stored, "format": fmt, "size": len(content),
+                    "reason": "no-drive", "download": download}
         if box_user is None or corpus.is_local(corpus.norm(drive)):
             # A local room or an unlinked local account: no ViVeSecBox drive to
             # deliver to, the stored copy is offered for download.
@@ -6811,9 +6882,10 @@ def main():
         STORAGE.mode, "on" if WATCHDOG_ENFORCES else "off", WATCHDOG_SECONDS))
     print("  Sessions    :", "%s (idle=%ds, %d turns)" % (
         SESSIONS.spill_dir or "(in-memory)", SESSIONS.idle_seconds, SESSIONS.max_turns))
-    print("  Read scope  :", "%s header | entitlements=%s | all-drives=%s" % (
+    print("  Read scope  :", "%s header | entitlements=%s | box probe=%s | all-drives=%s" % (
         scope.HEADER_OTHER_DRIVES,
         ENTITLEMENTS.path if ENTITLEMENTS else "off",
+        "on (ttl %ds)" % DRIVE_PROBE.ttl if SCOPE_BOX_PROBE else "off",
         "ON (demo, no per-user filter)" if SCOPE_ALL_DRIVES else "off"))
     ident = IDENTITY.settings()
     print("  Identity    :", "mode=%s header=%s keys=%s | directory=%s | HTTP scope=%s" % (

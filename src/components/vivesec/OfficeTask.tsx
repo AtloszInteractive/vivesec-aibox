@@ -1052,6 +1052,10 @@ function saveReasonText(reason: string, tm: Tm): string {
   switch (reason) {
     case "no-channel":
       return tm("The file was not put on a drive (there is no drive connection from here).");
+    case "no-drive":
+      return tm(
+        "The file was not put on a drive (the app was not opened from a ViVeSecBox room with a drive).",
+      );
     case "not_allowed":
       return tm("You may not write into this room.");
     case "type_not_allowed":

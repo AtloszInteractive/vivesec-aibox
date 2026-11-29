@@ -28,6 +28,7 @@ SOURCE_HEADER = "header"
 SOURCE_ENTITLEMENTS = "entitlements"
 SOURCE_ALL_DRIVES = "all-drives"
 SOURCE_TOKEN = "token"
+SOURCE_BOX_PROBE = "box-probe"
 
 
 def _escapes(path):
@@ -268,11 +269,12 @@ def rebuild(active_drive, drive_roots, source=None):
 
 def resolve_request(active_drive, other_drives_header=None, user="",
                     entitlements=None, all_drives=None, on_warning=None,
-                    asserted_drives=None, linked_rooms=None):
+                    asserted_drives=None, linked_rooms=None, box_probe=None):
     """Resolve one request's scope in the documented priority order: the
     drives asserted by a verified identity token, then the box header, then
-    the entitlements file, then every known drive (demo only), then the active
-    drive alone.
+    the entitlements file, then the drives the box confirmed for the user
+    (`box_probe`, only offered when the box named no drive), then every known
+    drive (demo only), then the active drive alone.
 
     A signed assertion is authoritative: when it lists drives -- even none --
     the unsigned header and the local fallbacks are not consulted.
@@ -286,12 +288,29 @@ def resolve_request(active_drive, other_drives_header=None, user="",
     the entitlements file or the all-drives list: only a verified token or the
     `linked_rooms` the auth service returned for the caller can add them.
     """
+    usable, source = granted_drives(
+        other_drives_header, user, entitlements=entitlements,
+        all_drives=all_drives, on_warning=on_warning,
+        asserted_drives=asserted_drives, linked_rooms=linked_rooms,
+        box_probe=box_probe)
+    return resolve(active_drive, usable, source)
+
+
+def granted_drives(other_drives_header=None, user="", entitlements=None,
+                   all_drives=None, on_warning=None, asserted_drives=None,
+                   linked_rooms=None, box_probe=None):
+    """The drives a request may read besides its active drive, in the
+    priority order of `resolve_request`, with `box_probe(user)` (the drives
+    the ViVeSecBox confirmed, drive_probe.py) between the entitlements file
+    and every known drive: (roots, source), source None when nothing is
+    granted."""
     warn = on_warning or (lambda _message: None)
     candidates, source = [], None
     if asserted_drives is not None:
         candidates = [str(p) for p in asserted_drives if p]
         source = SOURCE_TOKEN
         other_drives_header, entitlements, all_drives = None, None, None
+        box_probe = None
     if other_drives_header:
         try:
             candidates = decode_other_drives(other_drives_header)
@@ -303,6 +322,10 @@ def resolve_request(active_drive, other_drives_header=None, user="",
         granted = entitlements.drives_for(user)
         if granted:
             candidates, source = granted, SOURCE_ENTITLEMENTS
+    if not candidates and box_probe is not None:
+        probed = box_probe(user) or []
+        if probed:
+            candidates, source = probed, SOURCE_BOX_PROBE
     if not candidates and all_drives is not None:
         known = all_drives() or []
         if known:
@@ -324,4 +347,4 @@ def resolve_request(active_drive, other_drives_header=None, user="",
         if corpus.is_local(candidate) and candidate not in usable:
             usable.append(candidate)
             source = source or SOURCE_LIST
-    return resolve(active_drive, usable, source if usable else None)
+    return usable, source if usable else None

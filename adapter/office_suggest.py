@@ -56,7 +56,8 @@ MIN_KEYWORD = 4
 MIN_PREFIX = 5
 # Weights of the evidence: a keyword in a file's own name, in its folder's
 # name, one passage of a content hit, a file of an anchor (the previous task's
-# pack, a file the request names).
+# pack, a file the request names). The k-th passage of one file weighs 1/k of a
+# passage, so the many chunks of one long file do not outweigh the names.
 NAME_WEIGHT, FOLDER_WEIGHT, PASSAGE_WEIGHT, ANCHOR_WEIGHT = 2.0, 1.0, 1.0, 5.0
 # A file must reach this share of the best file's weight to be proposed alone.
 KEEP_SHARE = 0.25
@@ -436,8 +437,10 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100):
         if path in known and value > 0:
             weight[path] = weight.get(path, 0.0) + value
 
+    passages = {}
     for path in content_paths:
-        add(path, PASSAGE_WEIGHT)
+        passages[path] = passages.get(path, 0) + 1
+        add(path, PASSAGE_WEIGHT / passages[path])
     names, under = {}, {}
     for path in files:
         name = path.rsplit("/", 1)[-1]

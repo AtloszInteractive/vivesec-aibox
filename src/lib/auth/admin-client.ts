@@ -13,6 +13,7 @@
 // Both check the admin role themselves; this module only shapes the calls.
 
 import { appTunnelPrefix } from "@/lib/app-switch";
+import { frameRejection } from "@/lib/rag/frame-rejection";
 import { isMatrixEmbed, tunnelPath } from "@/lib/rag/adapter-client";
 import { followAuthSignal, gatePath, withCsrf } from "./client";
 
@@ -31,7 +32,7 @@ const TIMEOUT_MS = 30_000;
 
 function send(url: string, init: RequestInit): Promise<Response> {
   const tunnel = globalThis.frameSocketFetcher;
-  if (tunnel) return tunnel(tunnelPath(url), init);
+  if (tunnel) return tunnel(tunnelPath(url), init).catch(frameRejection);
   return fetch(url, withCsrf({ ...init, credentials: "same-origin", cache: "no-store" }));
 }
 

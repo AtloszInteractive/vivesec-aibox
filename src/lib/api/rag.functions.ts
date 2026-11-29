@@ -704,7 +704,7 @@ export type DriveList = {
   drives: DriveInfo[];
   current: string;
   picker: boolean;
-  /** The ViVeSecBox opened the app outside any drive: nothing can be searched. */
+  /** The ViVeSecBox named no drive (not opened from a room with a drive) and none is granted: nothing can be searched. */
   noDrive?: boolean;
   error?: string;
 };

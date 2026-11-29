@@ -134,6 +134,18 @@ class ProposeTest(unittest.TestCase):
         self.assertEqual(out["items"], [ROOT + "/a"])
         self.assertEqual(out["files"], [ROOT + "/a/berek.xlsx", ROOT + "/a/sub/szabadsag.xlsx"])
 
+    def test_many_passages_of_one_long_file_do_not_outweigh_the_names(self):
+        roots = ["/storage/drives/ViveSec", "/storage/drives/hungary prevent",
+                 "/storage/drives/squarespace"]
+        big = "/storage/drives/hungary prevent/hungary_prevent_telefonszamlista.xls"
+        invoices = ["/storage/drives/squarespace/Invoice _ Squarespace_190824.pdf",
+                    "/storage/drives/squarespace/Invoice _ Squarespace_220309.pdf"]
+        files = ["/storage/drives/ViveSec/jegyzet.pdf", big,
+                 "/storage/drives/hungary prevent/lista2.csv"] + invoices
+        out = s.propose("mennyi a squarespace számlák összege?", roots, files,
+                        content_paths=invoices + [big] * 18)
+        self.assertEqual(out["items"], ["/storage/drives/squarespace"])
+
     def test_the_file_limit_cuts_and_says_how_many_were_left_out(self):
         files = ["%s/f%d/riport_%d.xlsx" % (ROOT, i, i) for i in range(5)]
         out = s.propose("riport", [ROOT], files, max_files=3)
