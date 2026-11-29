@@ -22,6 +22,10 @@ Contract summary:
             POST /rag/document_context
             POST /rag/scope_stats                  (E03: per-caller counts)
             POST /tools/rag_search_context_tool
+  extract   POST /rag/extract_document             (A2: stateless, see document_extract.py)
+            {"path": name, "content_b64": file, "max_rows"?: n} -> {"document": {text, tables, ...}}
+            Nothing is indexed or written to disk. 413 file over RAG_EXTRACT_MAX_BYTES,
+            415 unsupported type, 422 unreadable file.
 
 Access control (E03): sync calls may carry a flattened document `acl`, and
 retrieval calls an `access` filter (see access.py). The filter is applied in
@@ -32,7 +36,7 @@ Auth: optional X-API-Key (env RAG_API_KEY). When unset the service runs open
 
 Responses: {"ok": true, ...} / {"ok": false, "error": "..."}.
 Errors: 400 bad input, 401 unauthorized, 409 embedding conflict, 503 runtime
-unavailable, 500 otherwise.
+unavailable or busy, 500 otherwise.
 """
 import base64
 import json
@@ -44,6 +48,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import access as access_filter  # noqa: E402
 import build_info  # noqa: E402
+import document_extract  # noqa: E402
 import ocr  # noqa: E402
 import retrieval  # noqa: E402
 from store import (  # noqa: E402
@@ -72,6 +77,10 @@ if STORE_BACKEND == "sqlite":
 else:
     STORE = RagStore(persist_path=INDEX_PATH)
     VECTOR_BACKEND = "in-memory-json"
+
+# Extraction holds a whole file and its tables in memory: a few at a time.
+EXTRACT_SLOTS = threading.BoundedSemaphore(document_extract.CONCURRENCY)
+EXTRACT_WAIT_SECONDS = 120
 
 
 class HttpError(Exception):
@@ -208,8 +217,49 @@ class Handler(BaseHTTPRequestHandler):
             "/rag/search_context": self._search_context,
             "/rag/document_context": self._document_context,
             "/rag/match_chunks": self._match_chunks,
+            "/rag/extract_document": self._extract_document,
             "/tools/rag_search_context_tool": self._search_context,
         }
+
+    # ----- structured extraction (A2) ---------------------------------------
+    def _extract_document(self):
+        """A file's text and tables for the office agent. Stateless: the
+        content is neither indexed nor written to disk."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise HttpError(400, "invalid Content-Length")
+        if length > document_extract.max_request_bytes():
+            self.close_connection = True  # the unread body must not be parsed as a request
+            raise HttpError(413, "the file is over the limit of %d bytes"
+                            % document_extract.MAX_BYTES)
+        body = self._read_json()
+        if not isinstance(body, dict):
+            raise HttpError(400, "a JSON object is required")
+        path, content = body.get("path"), body.get("content_b64")
+        if not isinstance(path, str) or not path.strip() or not isinstance(content, str):
+            raise HttpError(400, "path and content_b64 are required")
+        max_rows = body.get("max_rows")
+        if max_rows is not None and (isinstance(max_rows, bool) or not isinstance(max_rows, int)
+                                     or max_rows < 0):
+            raise HttpError(400, "max_rows must be a non-negative integer")
+        try:
+            raw = base64.b64decode(content, validate=True)
+        except (ValueError, TypeError):
+            raise HttpError(400, "content_b64 is not valid base64")
+        if not EXTRACT_SLOTS.acquire(timeout=EXTRACT_WAIT_SECONDS):
+            raise HttpError(503, "extraction is busy, try again later")
+        try:
+            document = document_extract.extract_document(raw, path, max_rows=max_rows)
+        except document_extract.TooLarge as e:
+            raise HttpError(413, str(e))
+        except document_extract.UnsupportedFormat as e:
+            raise HttpError(415, str(e))
+        except document_extract.ExtractionError as e:
+            raise HttpError(422, str(e))
+        finally:
+            EXTRACT_SLOTS.release()
+        self._ok(document=document_extract.to_json(document))
 
     # ----- sync endpoints ----------------------------------------------------
     def _skipped(self):

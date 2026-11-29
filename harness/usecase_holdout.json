@@ -1,0 +1,11 @@
+{
+  "fixed": "2026-11-27",
+  "rule": "Held-out use cases (office agent development plan, 5.1): never used to write methods or to tune prompts and code; measured on their own in A11. The list does not change.",
+  "drawn": "v1 UC11-UC47: a third, random.Random('E30-A5-holdout-20261127').sample(cases, 12)",
+  "cases": [
+    "v2-UC01", "v2-UC02", "v2-UC03", "v2-UC04", "v2-UC05", "v2-UC06", "v2-UC08",
+    "v1-UC01", "v1-UC02", "v1-UC03", "v1-UC04", "v1-UC05", "v1-UC06", "v1-UC08",
+    "v1-UC13", "v1-UC14", "v1-UC15", "v1-UC16", "v1-UC28", "v1-UC30",
+    "v1-UC37", "v1-UC38", "v1-UC41", "v1-UC42", "v1-UC44", "v1-UC46"
+  ]
+}

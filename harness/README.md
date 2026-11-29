@@ -85,3 +85,183 @@ A kilépési kód nem-nulla, ha van ACL-leak vagy a kapu blokkolja a candidate-e
 
 > Csak stdlib — nincs külső függőség. A `fixtures/` korpusz szintetikus
 > (nem valós adat), hogy a kapu reprodukálható legyen.
+
+## Use case kiértékelő (agent-tesztkészlet)
+
+Az agent use case tesztkészletet (`docs/usecase/`, csak a fejlesztőgépen: 47 use case és a
+bővített v2 UC01–10) futtatja egy önálló módú boxon, és az eredményt az etalonhoz méri. A
+készlet bizalmas: a kimeneti mappa (`--out`) csak a repón kívül vagy a `docs/` alatt lehet,
+mert a mentett válaszok idéznek a tesztdokumentumokból.
+
+| Fájl | Szerep |
+|---|---|
+| `usecase_set.py` | a készlet beolvasása az index-munkafüzetből: tesztprompt, forrásfájlok, etalontáblák, kulcsellenőrzések (`openpyxl` kell hozzá) |
+| `usecase_score.py` | pontozás: etalontáblák sorai és cellái érték szerint (a számcellák külön), kulcsellenőrzések fogódzói |
+| `usecase_box.py` | az önálló box felülete: feltöltés a tárba, indexelés megvárása, kérdés külön beszélgetésben, törlés |
+| `usecase_eval.py` | belépési pont: `list`, `score`, `run`, `report`, `pack`, `engine`, `engine-report`, `leaks`, `suggest` |
+| `usecase_pack.py` | az office agent munkacsomagja (A3, `adapter/workpack.py`) a use case-ekre, box nélkül |
+| `usecase_engine.py` | az office agent (A4–A5, `adapter/office_agent.py`) a munkacsomagokon, egy modellszerverrel; a G1/G2 mérés |
+| `usecase_variant.py` | egy eset változatai (átnevezett, átfogalmazott, hiányzó adat) egy helyi spec alapján |
+| `usecase_leaks.py` | szivárgás-ellenőrzés: a készletek nevei és értékei nem lehetnek a módszertárban és a promptokban |
+| `usecase_suggest.py` | a mappa nélküli feladat (E30 A8b) javaslatának mérése önálló boxon: a javaslat pontossága és a feladattá váló sima kérdések |
+| `usecase_leaks_allow.json` | a szivárgás-ellenőrzés engedélylistája: általános szavak, mindegyik indoklással |
+| `usecase_holdout.json` | a félretett esetek: ezekre nem hangolunk, a `run`/`engine` csak `--holdout`-tal méri őket |
+
+**Mit mér**
+
+- **Táblák** (csak a v2-ben van etalontábla): az etalon minden sorát a kulcscellái alapján
+  keresi az eredmény tábláiban és szövegsoraiban; a többi cellát érték szerint veti össze, az
+  oszlopnevektől függetlenül. Tűrés: HUF ±1, százalék ±0,1 százalékpont, darabszám pontosan.
+- **Kulcsellenőrzések:** az elvárt megállapítás azonosítóinak és számainak szerepelniük kell az
+  eredményben. Ha egy hiányzik, a megállapítás biztosan nincs meg. Ha mind megvan, az még nem
+  bizonyítja, hogy az állítás helyes, ezért ez **felső becslés**; a végső szót az index
+  „Megfelelt / Nem” oszlopa mondja ki. Fogódzó nélküli tétel kézi ellenőrzésre marad.
+- A megfogalmazást, az indoklást és a tiltott kimeneteket nem pontozza.
+
+```powershell
+python usecase_eval.py list --set v2
+
+# egy máshol készült eredmény pontozása (a box válasza, táblás eredményleírás vagy markdown):
+python usecase_eval.py score --set v2 --uc UC07 --result D:\eval\uc07.json
+
+# futtatás boxon: a forrásmappa feltöltése, a tesztprompt megkérdezése, pontozás, törlés.
+# A szobát csak a mérésre használd; egyszerre egy use case fájljai vannak benne.
+python usecase_eval.py run --set v2 --out D:\eval\alap `
+    --base-url http://127.0.0.1:8088 --user <felhasználó> --room <szoba> `
+    --token-command "<azonosító tokent kiíró parancs>"
+
+# a mentett válaszok újrapontozása (a pontozó változása után):
+python usecase_eval.py report --out D:\eval\alap
+
+# munkacsomagok box és modell nélkül: leltár, korlátok, kinyerés, táblabetöltés
+# (--describe: a tervezőnek szánt leírás; --out: <eset>.pack.json és .pack.txt)
+python usecase_eval.py pack --set v2 [--uc UC07] [--describe] [--out D:\eval\pack]
+
+# az office agent a munkacsomagokon (box nélkül, csak modellszerver kell), futásonként
+# pontozva; a kapu: use case-enként 10 futás, a számcellák >= 95%-a a futások többségében
+# (legalább 6-ban). G2: szabálykinyeréssel és módszertárral (alapértelmezés), és módszertár
+# nélkül is:
+python usecase_eval.py engine --set v2 --uc UC07 UC09 UC10 --out D:\eval\g2 `
+    --ollama-url http://127.0.0.1:18099 --model <modell> --num-ctx <a box num_ctx-e> --think off
+python usecase_eval.py engine --set v2 --uc UC07 UC09 UC10 --out D:\eval\g2-nomethods `
+    --methods off ...
+# G1 (A4) megismétlése: --methods off --rules off
+# a 3. lépés (receptek nélkül) megismétlése: --recipes off
+# futásonként a riport is (A7; egy szerkesztőhívással több): --report on
+# a mentett futások újrapontozása (a pontozó változása után; --spec a változat-spec, a
+# régi, átnevezett futásokhoz):
+python usecase_eval.py engine-report --out D:\eval\g2 [--spec <spec.json>]
+```
+
+Az `engine` minden futásról `<eset>.engine-<n>.json` eredményleírást (terv, követett módszerek,
+paraméterek, kinyert szabályok, kérdések, lépések SQL-lel, motornapló, modellhívások ideje) és
+`.score.json` pontszámot ír, a végén `engine-summary.md` összesítést: a módszertár és a
+szabálykinyerés állása, futásonként a jó számcellák aránya, medián, legrosszabb futás, kapu, a
+futások fajtája, a megfogalmazás-cellák medián aránya (csak tájékoztató), a követett módszerek,
+a lefuttatott receptek, a javítókörök (bukott kontroll után) és a modellhívások száma,
+hívásonkénti ideje. A hívás- és
+időkorlát alapértelmezésben az agenté (`--max-model-calls`, `--max-seconds` felülírja).
+**Receptek** (`--recipes on|off`, alapértelmezés `on`): a módszer tesztelt SQL-receptjében
+(`adapter/office_recipes.py`) a modell csak a munkacsomag tábláit és oszlopait köti a recept
+szerepeihez, a számokat a recept számolja. A Recipes oszlop módszerenként a kötés állását
+mutatja: `done` (lefutott), `missing` (kötelező szerep nincs a csomagban, vagy egy megállító
+ellenőrzés a javítás után is bukik: a futás `data_missing`-gel megáll), `failed` (a recept
+lekérdezése hibára futott), `not_fitting` vagy `invalid` (a kötés nem illik vagy hibás; e
+háromnál a tervező recept nélkül dolgozik).
+**Riport** (`--report on|off`, alapértelmezés `off`): minden futás után az
+`adapter/task_report.py` megírja a feladat riportját a futás modelljével (egy szerkesztőhívás és
+legfeljebb egy javítás). A táblákat a kód veszi át az eredményből, a szerkesztő csak a köréjük
+írt szöveget adja. A riport leírása a futás JSON-jába kerül (`report`), mellé
+`<eset>.engine-<n>.docx` és `.xlsx`, az összesítőbe pedig egy Report tábla: a szerkesztő
+állapota (`written`, `failed`, `error`), futásonként a szöveg számai közül a
+megalapozottak (az eredményben, a kérésben vagy a csomag forrásaiban megtalálhatók) az első
+válaszban és a javítás után, valamint a kitörölt mondatok száma. A riport szövegében a törlés
+után nem marad megalapozatlan szám; a mérőszám az, hogy a szerkesztő mennyiszer próbálkozik
+ilyennel.
+`--think on` mellett a modell gondolkodása minden hívásban saját tokenkeretet kap a válaszé
+fölött (`--think-budget`, alapértelmezés az agent `THINK_NUM_PREDICT`-je); ha kifogy, a hívás
+válasz nélkül bukik. A
+**számcellák** az etalontáblák számai: ezeket
+számolja az agent. A többi cella (címke, név) megfogalmazás, jórészt a forrásból másolható; a
+kapu nem nézi (a fejlesztési terv 5.2 pontja). A futás **fajtája** az első, ami illik rá:
+`error` (a munkacsomag vagy az agent el sem indult), `ok` (a számok jók, akkor is, ha egy
+mellékes lépés elbukott), `model` (modellszerver-hiba vagy használhatatlan terv), `limit`
+(hívás- vagy időkorlát), `stop` (kérdéssel vagy üzenettel megállt: hiányzó bemenet,
+`data_missing`; javítás után is bukó kontroll, `check_failed`, ekkor a táblák megmaradnak), `sql`
+(egy lépés lekérdezése az utolsó próbálkozásig hibás), `done` (minden lépés lefutott, etalontábla
+nincs), `silent` (lefutott, de a számok rosszak vagy hiányoznak, figyelmeztetés nélkül). A mért
+futás nem áll meg a
+tervező kérdésénél: a tervező alapértelmezett válaszával számol (`ask="assume"`), a kérdést
+nyitottként jelzi. A `--num-ctx` legyen a boxon futó érték: más kontextusméret a közös
+modellszervert a modell újratöltésére kényszeríti. A kilépési kód 1, ha valamelyik eset nem
+teljesíti a kaput.
+
+**Túlillesztés ellen (a fejlesztési terv 5.1 pontja).** Az alábbiak szabják meg, mikor
+mondható el, hogy egy javítás általános szabály, és nem a mért esethez készült.
+
+- **Szivárgás:** `python usecase_eval.py leaks [--sets v1 v2]`. A készletek fájl-, lap- és
+  oszlopneveit, címkéit, azonosítóit, dátumait és jellemző számait keresi az
+  `adapter/methods/*.json` szövegeiben és az `office_agent.py`, `office_extract.py`,
+  `office_methods.py`, `office_recipes.py`, `task_report.py`, `office_suggest.py`
+  szövegkonstansaiban (a riport kódból
+  írt, négynyelvű állandó szövegei nélkül, ezeket modell nem látja), ékezettől és
+  kis-nagybetűtől függetlenül. A
+  kilépési kód 1, ha van találat. A riport bizalmas kifejezéseket nevez meg: ne írd követett
+  fájlba.
+- **Félretett esetek:** a `usecase_holdout.json` esetei kimaradnak a `run` és az `engine`
+  alapfutásából. A `--holdout` kapcsolóval csak őket méri, ritkán, a hangolás lezárása után.
+- **Változatok:** `--probe renamed|reworded|missing --spec <spec.json>`. A spec megnevezi a
+  készlet fájljait és oszlopait, ezért bizalmas, mint maga a készlet: a `docs/` alatt tartsd. A
+  formátuma a `usecase_variant.py` fejében van. A `renamed` változatban a fájlok, a lapok és
+  az oszlopok új nevet kapnak, az oszlopok és a sorok sorrendje megváltozik, és bekerül egy
+  felesleges oszlop. A `reworded` változat minden megfogalmazása külön eset. Az értékek
+  nem változnak, így az etalon is marad. A `missing` változatból kimarad egy szükséges oszlop.
+  Ez a próba megállítja a futást a tervező kérdésénél (`ask="stop"`), és akkor sikeres, ha a
+  futás kérdéssel vagy hibával áll meg, és nem ad számot. A G2 akkor teljesül, ha a számcellák
+  95%-a a változatokon is megvan.
+- **Próbaidős módszerek:** a `"status": "trial"` módszert az adapter nem tölti be. A
+  harness `--methods trial` kapcsolója hozzáveszi, így a módszer kipróbálható, mielőtt a
+  státusza `active` lesz.
+
+```powershell
+python usecase_eval.py engine --set v2 --uc UC07 UC09 UC10 --out D:\eval\g2-renamed `
+    --probe renamed --spec ..\docs\hu\eszkozok\office_agent\valtozatok\<spec>.json ...
+```
+
+A `pack` a készlet mappáját egy meghajtóra képezi le (`/storage/drives/usecase-<készlet>`), a
+use case mappáját nevezi meg, és az `elvart_eredmeny` mappát eredménymappának adja meg, ahogy az
+adapter teszi. A kinyerés folyamaton belül fut (`rag_service/document_extract.py`, ugyanaz a kód,
+mint a `/rag/extract_document` mögött), ezért a `rag_service` csomagjai kellenek hozzá. Egy eset
+akkor rendben, ha a csomag fájljai pontosan a `forras/` fájljai: semmi az elvárt eredményből vagy
+másik use case-ből. A kilépési kód 1, ha bármelyik eset eltér vagy hibára fut.
+
+A `--token-command` ott kell, ahol az adapter azonosítást követel
+(`ADAPTER_IDENTITY_MODE=require`): a parancs a megadott felhasználó azonosító tokenjét írja ki.
+A harness kulcsot nem kezel, a tokent nem naplózza, és a lejárat előtt újra lefuttatja a
+parancsot. Tesztek: `python -m unittest usecase_eval_test` (szintetikus adat, box nélkül).
+
+**Mappa nélküli feladat (E30 A8b).** A `suggest` az office agent feladatfelismerését és
+fájljavaslatát méri egy önálló boxon (`ADAPTER_APP_MODE=workspace`,
+`ADAPTER_OFFICE_AGENT=on`). Minden nem félretett eset `forras/` mappája egyszerre kerül a
+szobába (`<szoba>/usecase-suggest/<eset>/`), így a javaslatnak a sok mappa közül kell a jót
+megtalálnia. Esetenként a tesztprompt a `/api/v1/ui/task/suggest`-re megy: először `force`
+nélkül (ez a felismerés: feladat, kérdés vagy bizonytalan, és mi döntött), és ha nem lett
+javaslat, `force`-szal is (a felhasználó „futtasd feladatként” válasza). **Találat**, ha a
+javaslat az eset minden forrásfájlját tartalmazza; a többletfájl nem rontja, a forrásfájlok
+aránya a javaslatban a **pontosság**. Utána a `--questions` sima kérdései (alapból
+`gold_set/dev_full.jsonl`) mennek `force` nélkül: a „task” hamis feladat, az „uncertain” a
+választ kapja az ajánlattal. Semmi nem fut, a javaslatot rögtön elveti. A kimenet esetenként
+`<eset>.suggest.json`, `questions.json`, `summary.json` és `summary.md`; az eset rekordjai
+fájlneveket idéznek, ezért az `--out` a repón kívül vagy a `docs/` alatt legyen. A
+félretett esetek sosem részei.
+
+```powershell
+python usecase_eval.py suggest --out D:\eval\a8b --user <felhasználó> --room <szoba> `
+    --token-command "<azonosító tokent kiíró parancs>" --keep
+# ugyanazokon a feltöltött fájlokon, más beállítású adapterrel (pl. modellel):
+python usecase_eval.py suggest --out D:\eval\a8b-model ... --no-upload
+```
+
+A felismerés modellhívása (osztályozó) csak akkor fut, ha az adapter éri a modellt; modell
+nélkül (`ADAPTER_GENERATE=off`) a jelzéses üzenet „uncertain”, a javaslat pontossága így is
+mérhető.

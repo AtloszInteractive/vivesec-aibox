@@ -259,6 +259,19 @@ class IdentityHttpTest(unittest.TestCase):
         self.assertEqual(self.jobs.get("lars", DRIVE, "job-1")["status"], "cancelled")
         self.assertEqual(self.jobs.get("anna", DRIVE, "job-2")["status"], "queued")
 
+    def test_lock_forgets_the_users_task_proposals(self):
+        import office_suggest
+        proposals = office_suggest.ProposalStore()
+        mine = proposals.put("lars@example.com", DRIVE, {"items": []})["proposal_id"]
+        hers = proposals.put("anna", DRIVE, {"items": []})["proposal_id"]
+        with patch.object(self.service, "PROPOSALS", proposals):
+            status, _ = self.call("/api/v1/identity/lifecycle",
+                                  {"event": "suspended", "user": "lars",
+                                   "upn": "lars@example.com"})
+        self.assertEqual(status, 200)
+        self.assertIsNone(proposals.get("lars@example.com", DRIVE, mine))
+        self.assertIsNotNone(proposals.get("anna", DRIVE, hers))
+
     def test_queued_job_of_a_locked_user_never_runs(self):
         self.jobs.create("job-3", "lars", DRIVE, {"scope_drives": [DRIVE]})
         self.lifecycle.apply("suspended", "lars")

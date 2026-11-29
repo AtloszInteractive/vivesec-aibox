@@ -1,0 +1,2070 @@
+/* E30 office agent in the UI (A9): a task on a chosen work pack (A8) and the
+   proposal of one from a chat message (A8b).
+
+   The box decides the scope, runs the task and writes the draft; this module
+   only offers what the box lists, shows the draft as it came and words the
+   box's refusals. Figures are never recomputed or rounded here: a number is
+   shown with its own digits, only grouped and with the report language's
+   decimal mark. Nothing is saved before the user approved the draft. */
+
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Briefcase,
+  Check,
+  ChevronRight,
+  CircleDashed,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Folder,
+  FolderOpen,
+  Loader2,
+  MinusCircle,
+  Plus,
+  Square,
+  X,
+  XCircle,
+} from "lucide-react";
+import { toast } from "sonner";
+import { useLang, type Lang } from "./i18n";
+import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
+import {
+  AdapterError,
+  answerOfficeTask,
+  approveOfficeTask,
+  cancelRagJob,
+  dismissOfficeProposal,
+  downloadGenerated,
+  getOfficeTask,
+  listDriveChildren,
+  listScope,
+  openDriveDocument,
+  saveOfficeTask,
+  startOfficeProposal,
+  suggestOfficeTask,
+  type OfficeProposal,
+  type OfficeSaveResult,
+  type OfficeTaskQuestion,
+  type OfficeTaskSave,
+  type OfficeTaskSubmission,
+  type OfficeTaskView,
+  type ScopeDrive,
+} from "@/lib/api/rag.functions";
+
+type Tm = (text: string) => string;
+
+/* ---------- Limits the box enforces (office_task.py); checked here only to
+   keep the form from sending what would be refused anyway. ---------- */
+const MAX_ITEMS = 200;
+const MAX_PARAMS = 20;
+const MAX_PARAM_NAME = 64;
+const MAX_PARAM_VALUE = 1000;
+const POLL_MS = 2_000;
+const PREVIEW_ROWS = 300;
+/** The parameter names the box recognises in a request (office_suggest). */
+const KNOWN_PARAMS = ["reference_date", "exchange_rate", "hourly_rate"];
+
+export type WorkPack = { folders: string[]; files: string[] };
+export type ParamRow = { name: string; value: string };
+export const EMPTY_PACK: WorkPack = { folders: [], files: [] };
+
+export function packSize(pack: WorkPack) {
+  return pack.folders.length + pack.files.length;
+}
+
+/** The parameter rows as the request sends them (blank names dropped). */
+export function paramsDict(rows: ParamRow[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const row of rows) {
+    const name = row.name.trim();
+    if (name) out[name] = row.value.trim();
+  }
+  return out;
+}
+
+/* ---------- What the chat and the results column need from the app ---------- */
+export type OfficeContextValue = {
+  enabled: boolean;
+  drive: string;
+  lang: Lang;
+  conversationId: string | null;
+  /** A task was started (from the composer or a proposal): chat card + job. */
+  onStarted: (sub: OfficeTaskSubmission, query: string) => void;
+  /** An answered question continues in a new job: list it and open it. */
+  onContinued: (sub: OfficeTaskSubmission, query: string) => void;
+  /** A forced suggestion made a proposal: show it in the chat. */
+  onProposal: (proposal: OfficeProposal) => void;
+  openTask: (jobId: string) => void;
+  /** Open the composer's work pack with this request, for the files to be chosen. */
+  openWorkPack: (query: string) => void;
+  onPurpose: () => void;
+};
+
+const OfficeContext = createContext<OfficeContextValue>({
+  enabled: false,
+  drive: "",
+  lang: "EN",
+  conversationId: null,
+  onStarted: () => {},
+  onContinued: () => {},
+  onProposal: () => {},
+  openTask: () => {},
+  openWorkPack: () => {},
+  onPurpose: () => {},
+});
+
+export const OfficeProvider = OfficeContext.Provider;
+
+export function useOffice() {
+  return useContext(OfficeContext);
+}
+
+/* ---------- The box's refusals, in words ---------- */
+
+const NO_ROOM = "No rooms are assigned to you yet. Ask the administrator for access.";
+
+/** True when the box asked for (or refused) the purpose of the request. */
+export function isPurposeError(err: unknown) {
+  const code = err instanceof AdapterError ? err.code : undefined;
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  return /purpose_(required|invalid)/.test(`${code ?? ""} ${message}`);
+}
+
+/** The text of an error code of a task (refusal or a failed job). */
+function codeText(code: string, status: number | undefined, tm: Tm): string | null {
+  switch (code) {
+    case "office_agent_off":
+      return tm("The office agent is not switched on on this box.");
+    case "invalid_path":
+      return tm("A folder or file path is not valid.");
+    case "invalid_task":
+      return tm("The task request is not valid.");
+    case "empty":
+      return status === 422
+        ? tm("The chosen folders hold no file the task can read.")
+        : tm("The request or the answer is empty.");
+    case "too_many_items":
+      return tm("Too many folders and files: choose at most {n}.").replace(
+        "{n}",
+        String(MAX_ITEMS),
+      );
+    case "invalid_params":
+      return tm("A parameter is not valid: at most 20, with short names and values.");
+    case "query_too_long":
+      return tm("The request is too long.");
+    case "out_of_scope":
+      return tm("A folder or file is outside the rooms you may use.");
+    case "missing":
+      return tm("Some of the chosen files or folders do not exist or could not be fetched.");
+    case "queue_full":
+      return tm("Too many of your tasks are waiting. Try again when one has finished.");
+    case "source_unavailable":
+      return tm("The files cannot be reached right now. Try again later.");
+    case "too_many_files":
+      return tm("The chosen folders hold more files than a task may read.");
+    case "too_large":
+    case "file_too_large":
+      return tm("The chosen files are larger than a task may read.");
+    case "extract_unavailable":
+      return tm("The files could not be read right now. Try again later.");
+    case "no_question":
+    case "answered":
+      return tm("This question has already been answered.");
+    case "unknown_question":
+      return tm("The box did not recognise the question of this answer.");
+    case "no_draft":
+      return tm("There is no result to approve yet.");
+    case "not_approved":
+      return tm("Approve the result before saving it.");
+    case "model_off":
+      return tm("The language model is not available right now. Try again later.");
+    case "cancelled":
+      return tm("The task was stopped.");
+    case "user access locked":
+      return tm("Your access is locked.");
+    case "query log unavailable":
+      return tm("The box cannot log the request right now, so it does not run it.");
+    default:
+      return null;
+  }
+}
+
+const REASONS: Record<string, string> = {
+  "not-found": "not found",
+  invalid: "not a valid path",
+  out_of_scope: "outside your rooms",
+  hidden: "hidden or temporary file",
+  result_folder: "in the result folder",
+  count: "too many files",
+  size: "too large",
+};
+
+/** A refusal of the box in words, with the paths it names. */
+export function officeErrorText(err: unknown, tm: Tm, drive = ""): string {
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  if (/Missing VVS-Drive header/i.test(message)) return tm(NO_ROOM);
+  if (/unknown proposal_id/i.test(message)) {
+    return tm("This proposal has expired or has already been started.");
+  }
+  if (err instanceof AdapterError) {
+    let text = err.code ? codeText(err.code, err.status, tm) : null;
+    if (!text && err.status === 404) {
+      text = tm("A chosen folder or file, or the task, was not found, or you may not see it.");
+    }
+    if (!text && err.status === 403) text = tm("The box refused the request.");
+    if (!text) text = message || tm("The box refused the request.");
+    const items = (err.items ?? []).slice(0, 5).map((item) => {
+      const reason = item.reason ? tm(REASONS[item.reason] ?? item.reason) : "";
+      return reason ? `${relPath(item.path, drive)} (${reason})` : relPath(item.path, drive);
+    });
+    return items.length ? `${text} ${items.join("; ")}` : text;
+  }
+  return message || tm("The box did not answer.");
+}
+
+/** A failed job's error in words (the job keeps the code, not the HTTP status). */
+function jobErrorText(view: OfficeTaskView, tm: Tm): string {
+  const code = view.error ?? "";
+  const text = codeText(code, code === "empty" ? 422 : undefined, tm);
+  if (text) return text;
+  return view.message || code || tm("The task produced no result.");
+}
+
+/** A path for people: relative to the active room when it is inside it. */
+export function relPath(path: string, drive: string) {
+  const root = drive.replace(/\/+$/, "");
+  const clean = path.replace(/\/+$/, "");
+  if (root && clean.startsWith(root + "/")) return clean.slice(root.length + 1);
+  if (root && clean === root) return baseName(root);
+  return clean.split("/").filter(Boolean).slice(-3).join("/");
+}
+
+function baseName(path: string) {
+  return path.replace(/\/+$/, "").split("/").pop() ?? path;
+}
+
+/* ---------- One shared poll per task ----------
+   The chat card and the results panel show the same job; one poll serves
+   both, and it stops once the job is no longer queued or running. */
+type TaskEntry = {
+  view: OfficeTaskView | null;
+  error: unknown;
+  drive: string;
+  listeners: Set<() => void>;
+  timer: number | null;
+  inflight: boolean;
+};
+const taskEntries = new Map<string, TaskEntry>();
+
+function isLive(view: OfficeTaskView | null) {
+  return !view || view.status === "queued" || view.status === "running";
+}
+
+function scheduleTask(jobId: string) {
+  const entry = taskEntries.get(jobId);
+  if (!entry) return;
+  if (entry.timer !== null) window.clearTimeout(entry.timer);
+  entry.timer = null;
+  if (!entry.listeners.size) return;
+  const gone =
+    entry.error instanceof AdapterError &&
+    (entry.error.status === 404 || entry.error.status === 403);
+  if (gone || !(isLive(entry.view) || entry.error)) return;
+  entry.timer = window.setTimeout(() => void fetchTask(jobId), entry.error ? POLL_MS * 3 : POLL_MS);
+}
+
+async function fetchTask(jobId: string) {
+  const entry = taskEntries.get(jobId);
+  if (!entry || entry.inflight) return;
+  entry.inflight = true;
+  try {
+    entry.view = await getOfficeTask(jobId, entry.drive || undefined);
+    entry.error = null;
+  } catch (err) {
+    entry.error = err;
+  } finally {
+    entry.inflight = false;
+  }
+  entry.listeners.forEach((fn) => fn());
+  scheduleTask(jobId);
+}
+
+export function useOfficeTask(jobId: string | null, drive: string) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!jobId) return;
+    let entry = taskEntries.get(jobId);
+    if (!entry) {
+      entry = {
+        view: null,
+        error: null,
+        drive,
+        listeners: new Set(),
+        timer: null,
+        inflight: false,
+      };
+      taskEntries.set(jobId, entry);
+    }
+    entry.drive = drive;
+    const listener = () => setTick((n) => n + 1);
+    entry.listeners.add(listener);
+    void fetchTask(jobId);
+    const held = entry;
+    return () => {
+      held.listeners.delete(listener);
+      if (!held.listeners.size && held.timer !== null) {
+        window.clearTimeout(held.timer);
+        held.timer = null;
+      }
+    };
+  }, [jobId, drive]);
+  const entry = jobId ? taskEntries.get(jobId) : undefined;
+  const refresh = useCallback(() => {
+    if (jobId) void fetchTask(jobId);
+  }, [jobId]);
+  return { view: entry?.view ?? null, error: entry?.error ?? null, refresh };
+}
+
+/* ---------- Figures: grouped, never rounded ---------- */
+
+const SEPARATORS: Record<string, [string, string]> = {
+  en: [",", "."],
+  hu: ["\u00a0", ","],
+  da: [".", ","],
+  de: [".", ","],
+};
+const YES_NO: Record<string, [string, string]> = {
+  en: ["yes", "no"],
+  hu: ["igen", "nem"],
+  da: ["ja", "nej"],
+  de: ["ja", "nein"],
+};
+const TRUE_WORDS = new Set(["1", "true", "yes", "y", "x"]);
+const FALSE_WORDS = new Set(["0", "false", "no", "n", ""]);
+
+function digits(negative: boolean, whole: string, fraction: string, lang: string) {
+  const [thousands, point] = SEPARATORS[lang] ?? SEPARATORS.en;
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, thousands);
+  return (negative ? "-" : "") + grouped + (fraction ? point + fraction : "");
+}
+
+/** A number with its own digits: only padded with zeros up to `minDecimals`. */
+export function numberText(value: number, lang: string, minDecimals = 0) {
+  const raw = String(value);
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(raw);
+  if (!m) return raw;
+  return digits(m[1] === "-", m[2], (m[3] ?? "").padEnd(minDecimals, "0"), lang);
+}
+
+/** A share as a percent: the decimal point moved two places in the digits. */
+export function percentText(value: number, lang: string, minDecimals = 0) {
+  const raw = String(value);
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(raw);
+  if (!m) return raw;
+  const fraction = (m[3] ?? "").padEnd(2, "0");
+  const whole = (m[2] + fraction.slice(0, 2)).replace(/^0+(?=\d)/, "");
+  const body = digits(m[1] === "-", whole, fraction.slice(2).padEnd(minDecimals, "0"), lang);
+  return body + (lang === "en" || lang === "hu" ? "%" : "\u00a0%");
+}
+
+function isNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+export function cellText(
+  value: unknown,
+  format: string,
+  lang: string,
+  codes: Record<string, string> = {},
+): string {
+  if (value === null || value === undefined) return "";
+  if (format === "flag" || typeof value === "boolean") {
+    const key = String(value).trim().toLowerCase();
+    const [yes, no] = YES_NO[lang] ?? YES_NO.en;
+    if (TRUE_WORDS.has(key)) return yes;
+    if (FALSE_WORDS.has(key)) return no;
+    return String(value);
+  }
+  if (format === "code") return codes[String(value)] ?? String(value);
+  if (isNumber(value)) {
+    const fixed = /^(number|percent):(\d)$/.exec(format);
+    if (fixed?.[1] === "number") return numberText(value, lang, Number(fixed[2]));
+    if (fixed?.[1] === "percent") return percentText(value, lang, Number(fixed[2]));
+    if (format === "auto") return numberText(value, lang);
+    return String(value);
+  }
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+/* ---------- Small pieces ---------- */
+
+const BUTTON =
+  "inline-flex items-center gap-1.5 rounded-lg border border-ink/15 px-2.5 py-1 text-xs transition hover:bg-ink/10 disabled:cursor-default disabled:opacity-50";
+const NOTE_AMBER =
+  "rounded-lg border border-amber-300/40 bg-amber-400/10 px-3 py-2 text-[12px] text-amber-800 dark:text-amber-50";
+const NOTE_ERROR =
+  "rounded-lg border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-800 dark:text-rose-100";
+
+function PrimaryButton({
+  children,
+  onClick,
+  disabled,
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:cursor-default disabled:opacity-50"
+      style={{ backgroundColor: ACCENT, color: ON_ACCENT }}
+    >
+      {children}
+    </button>
+  );
+}
+
+function stepIcon(status: string | undefined) {
+  if (status === "done")
+    return <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-300" />;
+  if (status === "failed")
+    return <XCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-300" />;
+  if (status === "skipped") return <MinusCircle className="h-3.5 w-3.5 text-ink/40" />;
+  return <CircleDashed className="h-3.5 w-3.5 text-ink/35" />;
+}
+
+const PHASES: Record<string, string> = {
+  start: "Starting the task",
+  pack: "Reading the files",
+  extract: "Reading the figures from the documents",
+  select: "Choosing the methods",
+  bind: "Matching a method to the files",
+  plan: "Planning the steps",
+  sql: "Computing a step",
+  check: "Checking the result",
+  fix: "Correcting a step",
+  report: "Writing the report",
+};
+
+/** The running phase of an office task in words (the job list's line). */
+export function officePhaseText(phase: string | null | undefined, tm: Tm): string | null {
+  const text = phase ? PHASES[phase] : undefined;
+  return text ? `${tm(text)}…` : null;
+}
+
+/** One line of where a task stands. */
+function taskStatusText(view: OfficeTaskView, tm: Tm): string {
+  if (view.cancelRequested && isLive(view)) return tm("Stopping…");
+  if (view.status === "queued") {
+    return view.queuePosition
+      ? tm("Waiting in the queue (position {n}).").replace("{n}", String(view.queuePosition))
+      : tm("Waiting in the queue.");
+  }
+  if (view.status === "running") {
+    const phase = view.progressPhase ? PHASES[view.progressPhase] : undefined;
+    const steps = view.progressTotal
+      ? ` ${tm("Step {done} of {total}.")
+          .replace("{done}", String(view.progressDone))
+          .replace("{total}", String(view.progressTotal))}`
+      : "";
+    return `${tm(phase ?? "Working on the task")}…${steps}`;
+  }
+  if (view.status === "cancelled") return tm("The task was stopped.");
+  if (view.status === "interrupted") return tm("The task was interrupted (the box restarted).");
+  if (view.status !== "done") return jobErrorText(view, tm);
+  if (view.answeredBy) return tm("Answered: the task continues as a new run.");
+  switch (view.taskStatus) {
+    case "done":
+      return tm("Ready: check the result, then approve it.");
+    case "partial":
+      return tm("Partly ready: some figures were not computed or a control failed.");
+    case "question":
+      return tm("The task has a question for you.");
+    default:
+      return tm("The task produced no result.");
+  }
+}
+
+function useStop(jobId: string, drive: string, refresh: () => void) {
+  const { tm } = useLang();
+  const [stopping, setStopping] = useState(false);
+  const stop = useCallback(async () => {
+    setStopping(true);
+    try {
+      await cancelRagJob(jobId, drive || undefined);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : tm("The job could not be cancelled."));
+      setStopping(false);
+      return;
+    }
+    refresh();
+  }, [jobId, drive, refresh, tm]);
+  return { stopping, stop };
+}
+
+/* ---------- Work pack: folders and files of the caller's scope ---------- */
+
+type Entry = { path: string; name: string; file: boolean };
+
+/** Browse the rooms the box lists and tick folders or files. A ticked folder
+ *  takes everything under it, as the box's work pack does. */
+export function WorkPackPicker({
+  drive,
+  value,
+  onChange,
+}: {
+  drive: string;
+  value: WorkPack;
+  onChange: (value: WorkPack) => void;
+}) {
+  const { tm } = useLang();
+  const [rooms, setRooms] = useState<ScopeDrive[]>([]);
+  const [room, setRoom] = useState("");
+  const [current, setCurrent] = useState("");
+  const [entries, setEntries] = useState<Entry[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const request = useRef(0);
+
+  const browse = useCallback(async (roomPath: string, path: string) => {
+    const id = ++request.current;
+    setCurrent(path);
+    setEntries(null);
+    setFailed(false);
+    const res = await listDriveChildren({ data: { drive: `${roomPath}/`, path } });
+    if (id !== request.current) return;
+    if (!res.ok) setFailed(true);
+    setEntries(
+      res.entries
+        .filter((e) => !e.name.startsWith("~") && !e.name.startsWith("."))
+        .map((e) => ({ path: e.path, name: e.name, file: e.file }))
+        .sort((a, b) => Number(a.file) - Number(b.file) || a.name.localeCompare(b.name)),
+    );
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listScope(drive).then((scope) => {
+      if (cancelled) return;
+      setRooms(scope.drives);
+      const active = drive.replace(/\/+$/, "");
+      const first = scope.drives.find((r) => r.path === active) ?? scope.drives[0];
+      if (first) {
+        setRoom(first.path);
+        void browse(first.path, first.path);
+      } else {
+        setEntries([]);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [drive, browse]);
+
+  const count = packSize(value);
+  const inChosenFolder = (path: string) =>
+    value.folders.some((folder) => path !== folder && path.startsWith(folder + "/"));
+  const isChosen = (path: string) => value.folders.includes(path) || value.files.includes(path);
+
+  function toggle(path: string, file: boolean) {
+    if (isChosen(path)) {
+      onChange({
+        folders: value.folders.filter((p) => p !== path),
+        files: value.files.filter((p) => p !== path),
+      });
+      return;
+    }
+    if (count >= MAX_ITEMS) return;
+    if (file) {
+      onChange({ ...value, files: [...value.files, path] });
+      return;
+    }
+    // A folder replaces whatever was chosen inside it.
+    const inside = (p: string) => p.startsWith(path + "/");
+    onChange({
+      folders: [...value.folders.filter((p) => !inside(p)), path],
+      files: value.files.filter((p) => !inside(p)),
+    });
+  }
+
+  const crumbs = current
+    ? current
+        .slice(room.length)
+        .split("/")
+        .filter(Boolean)
+        .map((name, i, all) => ({ name, path: `${room}/${all.slice(0, i + 1).join("/")}` }))
+    : [];
+  const roomName = rooms.find((r) => r.path === room)?.name ?? baseName(room);
+  const currentCovered = current ? inChosenFolder(current) : false;
+
+  if (rooms.length === 0 && entries !== null) {
+    return <div className={NOTE_AMBER}>{tm(NO_ROOM)}</div>;
+  }
+
+  return (
+    <div className="rounded-lg border border-ink/10 bg-shade/20 p-2">
+      {rooms.length > 1 && (
+        <select
+          value={room}
+          onChange={(e) => {
+            setRoom(e.target.value);
+            void browse(e.target.value, e.target.value);
+          }}
+          className="mb-2 w-full rounded-lg border border-ink/15 bg-shade/30 px-2 py-1 text-xs text-ink outline-none"
+          aria-label={tm("Room")}
+        >
+          {rooms.map((r) => (
+            <option key={r.path} value={r.path} className="bg-surface-2">
+              {r.name}
+            </option>
+          ))}
+        </select>
+      )}
+      <div className="mb-1 flex flex-wrap items-center gap-1 text-[11px]">
+        <button
+          type="button"
+          onClick={() => void browse(room, room)}
+          className="hover:underline"
+          style={{ color: ACCENT_TEXT }}
+        >
+          {roomName}
+        </button>
+        {crumbs.map((c) => (
+          <span key={c.path} className="inline-flex items-center gap-1">
+            <ChevronRight className="h-3 w-3 text-ink/40" />
+            <button
+              type="button"
+              onClick={() => void browse(room, c.path)}
+              className="hover:underline"
+              style={{ color: ACCENT_TEXT }}
+            >
+              {c.name}
+            </button>
+          </span>
+        ))}
+      </div>
+      {current && (
+        <label className="mb-1 flex items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-ink/5">
+          <input
+            type="checkbox"
+            checked={isChosen(current) || currentCovered}
+            disabled={currentCovered || (!isChosen(current) && count >= MAX_ITEMS)}
+            onChange={() => toggle(current, false)}
+          />
+          <span className="font-medium">{tm("This whole folder")}</span>
+        </label>
+      )}
+      <div className="max-h-52 space-y-0.5 overflow-y-auto pr-1">
+        {entries === null && <Loader2 className="h-3.5 w-3.5 animate-spin text-ink/50" />}
+        {failed && (
+          <div className="text-[11px] text-amber-700 dark:text-amber-300">
+            {tm("The folder could not be listed.")}
+          </div>
+        )}
+        {entries?.length === 0 && !failed && (
+          <div className="text-[11px] text-ink/50">{tm("This folder is empty.")}</div>
+        )}
+        {entries?.map((e) => {
+          const covered = inChosenFolder(e.path) || isChosen(current);
+          const chosen = isChosen(e.path);
+          return (
+            <div
+              key={e.path}
+              className="flex items-center gap-2 rounded px-1.5 py-0.5 hover:bg-ink/5"
+            >
+              <input
+                type="checkbox"
+                checked={chosen || covered}
+                disabled={covered || (!chosen && count >= MAX_ITEMS)}
+                onChange={() => toggle(e.path, e.file)}
+                aria-label={e.name}
+              />
+              {e.file ? (
+                <span className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-xs">
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-ink/45" />
+                  <span className="truncate">{e.name}</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void browse(room, e.path)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left text-xs"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0" style={{ color: ACCENT_TEXT }} />
+                  <span className="truncate">{e.name}</span>
+                  <ChevronRight className="ml-auto h-3 w-3 shrink-0 text-ink/35" />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {count >= MAX_ITEMS && (
+        <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+          {tm("At most {n} folders and files can be chosen.").replace("{n}", String(MAX_ITEMS))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Name = value rows the task should use; they win over the planner's. */
+export function ParamsEditor({
+  rows,
+  onChange,
+  disabled,
+}: {
+  rows: ParamRow[];
+  onChange: (rows: ParamRow[]) => void;
+  disabled?: boolean;
+}) {
+  const { tm } = useLang();
+  const input =
+    "min-w-0 rounded-md border border-ink/15 bg-shade/30 px-2 py-1 text-xs text-ink outline-none focus:border-ink/30 disabled:opacity-60";
+  return (
+    <div className="space-y-1.5">
+      <datalist id="office-param-names">
+        {KNOWN_PARAMS.map((name) => (
+          <option key={name} value={name} />
+        ))}
+      </datalist>
+      {rows.map((row, index) => (
+        <div key={index} className="flex items-center gap-1.5">
+          <input
+            value={row.name}
+            onChange={(e) =>
+              onChange(rows.map((r, i) => (i === index ? { ...r, name: e.target.value } : r)))
+            }
+            maxLength={MAX_PARAM_NAME}
+            list="office-param-names"
+            placeholder={tm("Name")}
+            aria-label={tm("Parameter name")}
+            disabled={disabled}
+            className={`${input} w-36`}
+          />
+          <span className="text-ink/40">=</span>
+          <input
+            value={row.value}
+            onChange={(e) =>
+              onChange(rows.map((r, i) => (i === index ? { ...r, value: e.target.value } : r)))
+            }
+            maxLength={MAX_PARAM_VALUE}
+            placeholder={tm("Value")}
+            aria-label={tm("Parameter value")}
+            disabled={disabled}
+            className={`${input} flex-1`}
+          />
+          <button
+            type="button"
+            onClick={() => onChange(rows.filter((_, i) => i !== index))}
+            disabled={disabled}
+            className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-ink/45 hover:bg-ink/10 hover:text-ink disabled:opacity-50"
+            title={tm("Remove")}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ))}
+      <button
+        type="button"
+        onClick={() => onChange([...rows, { name: "", value: "" }])}
+        disabled={disabled || rows.length >= MAX_PARAMS}
+        className={BUTTON}
+      >
+        <Plus className="h-3.5 w-3.5" />
+        {tm("Add parameter")}
+      </button>
+    </div>
+  );
+}
+
+/** The composer's work pack: the files a task reads in full, and its parameters. */
+export function WorkPackComposer({
+  drive,
+  pack,
+  params,
+  onPack,
+  onParams,
+  onClose,
+}: {
+  drive: string;
+  pack: WorkPack;
+  params: ParamRow[];
+  onPack: (pack: WorkPack) => void;
+  onParams: (rows: ParamRow[]) => void;
+  onClose: () => void;
+}) {
+  const { tm } = useLang();
+  const [browsing, setBrowsing] = useState(packSize(pack) === 0);
+  const [showParams, setShowParams] = useState(params.length > 0);
+  const chosen = [
+    ...pack.folders.map((path) => ({ path, file: false })),
+    ...pack.files.map((path) => ({ path, file: true })),
+  ];
+  return (
+    <div className="mb-2 space-y-2 rounded-xl border border-ink/10 bg-ink/[0.04] p-2.5">
+      <div className="flex items-center gap-2">
+        <Briefcase className="h-4 w-4 shrink-0" style={{ color: ACCENT_TEXT }} />
+        <div className="min-w-0 flex-1">
+          <div className="text-[12px] font-semibold text-ink">{tm("Task on files")}</div>
+          <div className="text-[11px] text-ink/55">
+            {tm(
+              "The task reads every chosen file in full and computes its result from them. Write what it should do, then send.",
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-ink/45 hover:bg-ink/10 hover:text-ink"
+          title={tm("Remove the work pack")}
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      {chosen.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {chosen.map((item) => (
+            <span
+              key={item.path}
+              className="inline-flex max-w-full items-center gap-1 rounded-full border border-ink/15 px-2 py-0.5 text-[11px]"
+              title={item.path}
+            >
+              {item.file ? (
+                <FileText className="h-3 w-3 shrink-0 text-ink/50" />
+              ) : (
+                <Folder className="h-3 w-3 shrink-0" style={{ color: ACCENT_TEXT }} />
+              )}
+              <span className="truncate">{relPath(item.path, drive)}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  onPack({
+                    folders: pack.folders.filter((p) => p !== item.path),
+                    files: pack.files.filter((p) => p !== item.path),
+                  })
+                }
+                className="text-ink/45 hover:text-ink"
+                title={tm("Remove")}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={() => setBrowsing((v) => !v)} className={BUTTON}>
+          <FolderOpen className="h-3.5 w-3.5" />
+          {browsing ? tm("Hide the file list") : tm("Choose folders and files")}
+        </button>
+        <button type="button" onClick={() => setShowParams((v) => !v)} className={BUTTON}>
+          {tm("Parameters")}
+          {params.length > 0 && <span className="text-ink/50">· {params.length}</span>}
+        </button>
+      </div>
+      {browsing && <WorkPackPicker drive={drive} value={pack} onChange={onPack} />}
+      {showParams && (
+        <div className="space-y-1">
+          <div className="text-[11px] text-ink/55">
+            {tm("Values the task should use, for example reference_date = 2026-06-30.")}
+          </div>
+          <ParamsEditor rows={params} onChange={onParams} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- The task in the chat: a compact progress card ---------- */
+
+export function OfficeTaskCard({ jobId }: { jobId: string }) {
+  const { tm } = useLang();
+  const ctx = useOffice();
+  const [current, setCurrent] = useState(jobId);
+  const { view, error, refresh } = useOfficeTask(current, ctx.drive);
+  const { stopping, stop } = useStop(current, ctx.drive, refresh);
+
+  // An answered question continues in a new job: the card follows it.
+  useEffect(() => {
+    if (view?.answeredBy && view.answeredBy !== current) setCurrent(view.answeredBy);
+  }, [view?.answeredBy, current]);
+
+  const live = isLive(view);
+  const ready = view?.status === "done" && Boolean(view.draft);
+  return (
+    <div className="w-full max-w-[640px] rounded-xl border border-ink/10 bg-ink/[0.04] p-3">
+      <div className="flex items-start gap-2">
+        <Briefcase className="mt-0.5 h-4 w-4 shrink-0" style={{ color: ACCENT_TEXT }} />
+        <div className="min-w-0 flex-1">
+          <div className="text-[12px] font-semibold text-ink">{tm("Task on files")}</div>
+          {view?.query && <div className="line-clamp-2 text-[12px] text-ink/75">{view.query}</div>}
+          <div className="mt-1 flex items-center gap-1.5 text-[11.5px] text-ink/60">
+            {live && <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-soft" />}
+            {view?.status === "done" && view.taskStatus === "question" && (
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-700 dark:text-amber-300" />
+            )}
+            <span>
+              {view
+                ? taskStatusText(view, tm)
+                : error
+                  ? officeErrorText(error, tm, ctx.drive)
+                  : tm("Loading…")}
+            </span>
+          </div>
+        </div>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" onClick={() => ctx.openTask(current)} className={BUTTON}>
+          {view?.taskStatus === "question" && !live
+            ? tm("Answer the question")
+            : ready
+              ? tm("Open the result")
+              : tm("Show the steps")}
+          <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+        {live && view && !view.cancelRequested && (
+          <button type="button" onClick={() => void stop()} disabled={stopping} className={BUTTON}>
+            <Square className="h-3 w-3" />
+            {tm("Stop")}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------- The task in the results column: steps, questions, draft ---------- */
+
+function QuestionForm({
+  questions,
+  disabled,
+  onSend,
+}: {
+  questions: OfficeTaskQuestion[];
+  disabled: boolean;
+  onSend: (answers: Record<string, string>) => void;
+}) {
+  const { tm } = useLang();
+  const [answers, setAnswers] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      questions.map((q) => [
+        q.name,
+        q.default === null || q.default === undefined ? "" : String(q.default),
+      ]),
+    ),
+  );
+  const filled = Object.fromEntries(
+    Object.entries(answers)
+      .map(([name, value]) => [name, value.trim()])
+      .filter(([, value]) => value),
+  );
+  return (
+    <div className="space-y-3 rounded-xl border border-amber-300/40 bg-amber-400/10 p-3">
+      <div className="text-[12px] font-semibold text-amber-900 dark:text-amber-50">
+        {tm("The task needs your answer before it computes anything.")}
+      </div>
+      {questions.map((q) => (
+        <div key={q.name} className="space-y-1.5">
+          <div className="text-[12.5px] text-ink">{q.question || q.name}</div>
+          {q.why && <div className="text-[11px] text-ink/55">{q.why}</div>}
+          {q.options.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {q.options.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  onClick={() => setAnswers((a) => ({ ...a, [q.name]: option }))}
+                  disabled={disabled}
+                  className={`rounded-full border px-2.5 py-0.5 text-[11.5px] transition ${
+                    answers[q.name] === option
+                      ? "border-transparent"
+                      : "border-ink/15 hover:bg-ink/10"
+                  }`}
+                  style={
+                    answers[q.name] === option
+                      ? { backgroundColor: ACCENT, color: ON_ACCENT }
+                      : undefined
+                  }
+                >
+                  {option}
+                </button>
+              ))}
+            </div>
+          )}
+          <input
+            value={answers[q.name] ?? ""}
+            onChange={(e) => setAnswers((a) => ({ ...a, [q.name]: e.target.value }))}
+            disabled={disabled}
+            placeholder={q.options.length ? tm("Or write another answer") : tm("Your answer")}
+            maxLength={MAX_PARAM_VALUE}
+            className="w-full rounded-md border border-ink/15 bg-shade/30 px-2 py-1 text-xs text-ink outline-none focus:border-ink/30"
+          />
+        </div>
+      ))}
+      <PrimaryButton
+        onClick={() => onSend(filled)}
+        disabled={disabled || Object.keys(filled).length === 0}
+      >
+        {disabled && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+        {tm("Send the answers")}
+      </PrimaryButton>
+    </div>
+  );
+}
+
+async function blobDownload(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** A saved result: from the drive it went to, or the box's stored copy. */
+async function downloadSaved(
+  save: { name?: string | null; path?: string | null; transferred?: boolean },
+  drive: string,
+): Promise<boolean> {
+  if (save.transferred && save.path) {
+    const doc = await openDriveDocument(save.path, drive || undefined);
+    if (!doc.ok || !doc.blob) return false;
+    await blobDownload(doc.blob, baseName(save.path));
+    return true;
+  }
+  if (!save.name) return false;
+  const dl = await downloadGenerated({ data: { name: save.name, drive: drive || undefined } });
+  if (!dl.ok || !dl.contentB64) return false;
+  const bytes = Uint8Array.from(atob(dl.contentB64), (ch) => ch.charCodeAt(0));
+  await blobDownload(
+    new Blob([bytes], { type: dl.contentType || "application/octet-stream" }),
+    dl.name || save.name,
+  );
+  return true;
+}
+
+function saveReasonText(reason: string, tm: Tm): string {
+  switch (reason) {
+    case "no-channel":
+      return tm("The file was not put on a drive (there is no drive connection from here).");
+    case "not_allowed":
+      return tm("You may not write into this room.");
+    case "type_not_allowed":
+      return tm("This room does not accept this file type.");
+    case "out_of_scope":
+      return tm("The result folder is outside your rooms.");
+    case "parent_is_file":
+      return tm("A file stands where the result folder should be.");
+    case "exists":
+      return tm("A file of that name already exists.");
+    default:
+      return tm("The drive did not take the file ({reason}).").replace("{reason}", reason);
+  }
+}
+
+function SaveLine({ save, drive }: { save: OfficeTaskSave | OfficeSaveResult; drive: string }) {
+  const { tm } = useLang();
+  const [busy, setBusy] = useState(false);
+  const fmt = (save.format || "").toUpperCase();
+  const where =
+    save.transferred && save.path
+      ? tm("Saved to {path}.").replace("{path}", relPath(save.path, drive))
+      : `${saveReasonText(save.reason || "", tm)} ${tm("The file can be downloaded here.")}`;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[12px]">
+      {fmt === "XLSX" ? (
+        <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-300" />
+      ) : (
+        <FileText className="h-3.5 w-3.5 shrink-0" style={{ color: ACCENT_TEXT }} />
+      )}
+      <span className="font-medium">{fmt}</span>
+      <span className="min-w-0 flex-1 text-ink/65">{where}</span>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          const ok = await downloadSaved(save, drive);
+          setBusy(false);
+          if (!ok) toast.error(tm("The file could not be downloaded."));
+        }}
+        className={BUTTON}
+      >
+        {busy ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <Download className="h-3.5 w-3.5" />
+        )}
+        {tm("Download")}
+      </button>
+    </div>
+  );
+}
+
+export function OfficeTaskPanel({ jobId }: { jobId: string }) {
+  const { tm, lang } = useLang();
+  const ctx = useOffice();
+  const { view, error, refresh } = useOfficeTask(jobId, ctx.drive);
+  const { stopping, stop } = useStop(jobId, ctx.drive, refresh);
+  const [answering, setAnswering] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [saving, setSaving] = useState<"docx" | "xlsx" | null>(null);
+  const [actionError, setActionError] = useState("");
+
+  if (!view) {
+    return (
+      <div className="p-4 text-[12px] text-ink/60">
+        {error ? (
+          <div className={NOTE_ERROR}>{officeErrorText(error, tm, ctx.drive)}</div>
+        ) : (
+          <Loader2 className="h-4 w-4 animate-spin text-ink/50" />
+        )}
+      </div>
+    );
+  }
+
+  const live = isLive(view);
+  const openQuestions = view.questions.filter((q) => !q.status || q.status === "open");
+  const asking =
+    view.status === "done" &&
+    view.taskStatus === "question" &&
+    !view.answeredBy &&
+    openQuestions.length > 0;
+  const approvable =
+    view.status === "done" &&
+    Boolean(view.draft) &&
+    (view.taskStatus === "done" || view.taskStatus === "partial");
+  const paramEntries = Object.entries(view.params);
+
+  async function sendAnswers(answers: Record<string, string>) {
+    setAnswering(true);
+    setActionError("");
+    try {
+      const sub = await answerOfficeTask(jobId, answers, ctx.drive || undefined);
+      ctx.onContinued(sub, view?.query ?? "");
+    } catch (err) {
+      if (isPurposeError(err)) ctx.onPurpose();
+      setActionError(officeErrorText(err, tm, ctx.drive));
+      refresh();
+    } finally {
+      setAnswering(false);
+    }
+  }
+
+  async function approve() {
+    setApproving(true);
+    setActionError("");
+    try {
+      await approveOfficeTask(jobId, ctx.drive || undefined);
+    } catch (err) {
+      setActionError(officeErrorText(err, tm, ctx.drive));
+    } finally {
+      setApproving(false);
+      refresh();
+    }
+  }
+
+  async function save(format: "docx" | "xlsx") {
+    setSaving(format);
+    setActionError("");
+    try {
+      const res = await saveOfficeTask(jobId, format, ctx.drive || undefined);
+      toast.success(
+        res.transferred && res.path
+          ? tm("Saved to {path}.").replace("{path}", relPath(res.path, ctx.drive))
+          : tm("The file is ready to download."),
+      );
+    } catch (err) {
+      setActionError(officeErrorText(err, tm, ctx.drive));
+    } finally {
+      setSaving(null);
+      refresh();
+    }
+  }
+
+  return (
+    <div className="space-y-3 p-3">
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-semibold uppercase tracking-wide text-ink/40">
+          {tm("Task on files")}
+        </div>
+        <div className="text-[13px] text-ink">{view.query}</div>
+        {view.items.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {view.items.map((item) => (
+              <span
+                key={item}
+                className="inline-flex max-w-full items-center gap-1 rounded-full border border-ink/15 px-2 py-0.5 text-[11px]"
+                title={item}
+              >
+                <Folder className="h-3 w-3 shrink-0" style={{ color: ACCENT_TEXT }} />
+                <span className="truncate">{relPath(item, ctx.drive)}</span>
+              </span>
+            ))}
+          </div>
+        )}
+        {paramEntries.length > 0 && (
+          <div className="text-[11.5px] text-ink/60">
+            {tm("Parameters")}:{" "}
+            {paramEntries.map(([name, value]) => `${name} = ${String(value)}`).join(", ")}
+          </div>
+        )}
+      </div>
+
+      <div className="rounded-xl border border-ink/10 bg-ink/[0.04] p-3">
+        <div className="flex items-center gap-2 text-[12px]">
+          {live && <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-soft" />}
+          <span className="min-w-0 flex-1">{taskStatusText(view, tm)}</span>
+          {live && !view.cancelRequested && (
+            <button
+              type="button"
+              onClick={() => void stop()}
+              disabled={stopping}
+              className={BUTTON}
+            >
+              <Square className="h-3 w-3" />
+              {tm("Stop")}
+            </button>
+          )}
+        </div>
+        {view.steps.length > 0 && (
+          <ol className="mt-2 space-y-1">
+            {view.steps.map((step, index) => (
+              <li key={step.name ?? index} className="flex items-start gap-2 text-[12px]">
+                <span className="mt-0.5">{stepIcon(step.status)}</span>
+                <span className={step.status === "done" ? "text-ink/80" : "text-ink/60"}>
+                  {step.title || step.name}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+        {view.answeredBy && (
+          <button
+            type="button"
+            onClick={() => ctx.openTask(view.answeredBy as string)}
+            className={`${BUTTON} mt-2`}
+          >
+            {tm("Open the continued task")}
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {asking && (
+        <QuestionForm
+          key={jobId}
+          questions={openQuestions}
+          disabled={answering}
+          onSend={sendAnswers}
+        />
+      )}
+
+      {actionError && <div className={NOTE_ERROR}>{actionError}</div>}
+
+      {view.pack && <PackNotes pack={view.pack} drive={ctx.drive} />}
+
+      {view.draft && (
+        <TaskPreview
+          draft={view.draft}
+          fallbackLang={lang.toLowerCase()}
+          label={
+            view.saves.length > 0
+              ? tm("Approved result — saved")
+              : view.approved
+                ? tm("Approved result — not saved yet")
+                : tm("Draft — not saved yet")
+          }
+        />
+      )}
+
+      {approvable && (
+        <div className="space-y-2 rounded-xl border border-ink/10 bg-ink/[0.04] p-3">
+          {!view.approved ? (
+            <>
+              <div className="text-[12px] text-ink/70">
+                {tm(
+                  "Check the result above. It can be saved as DOCX or XLSX only after you approved it.",
+                )}
+              </div>
+              <PrimaryButton onClick={() => void approve()} disabled={approving}>
+                {approving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Check className="h-3.5 w-3.5" />
+                )}
+                {tm("Approve the result")}
+              </PrimaryButton>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center gap-1.5 text-[12px] text-emerald-800 dark:text-emerald-200">
+                <Check className="h-3.5 w-3.5" />
+                {view.approved.at
+                  ? tm("Approved at {time}.").replace(
+                      "{time}",
+                      new Date(view.approved.at * 1000).toLocaleString(),
+                    )
+                  : tm("Approved.")}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <PrimaryButton onClick={() => void save("docx")} disabled={saving !== null}>
+                  {saving === "docx" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5" />
+                  )}
+                  {tm("Save as DOCX")}
+                </PrimaryButton>
+                <PrimaryButton onClick={() => void save("xlsx")} disabled={saving !== null}>
+                  {saving === "xlsx" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                  )}
+                  {tm("Save as XLSX")}
+                </PrimaryButton>
+              </div>
+              {view.saves.length > 0 && (
+                <div className="space-y-1.5 border-t border-ink/10 pt-2">
+                  {[...view.saves].reverse().map((s, index) => (
+                    <SaveLine key={`${s.at ?? index}-${s.format}`} save={s} drive={ctx.drive} />
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The files the box left out of the pack or could not read. */
+function PackNotes({ pack, drive }: { pack: NonNullable<OfficeTaskView["pack"]>; drive: string }) {
+  const { tm } = useLang();
+  const unreadable = pack.files.filter((f) => f.status && f.status !== "ready");
+  if (!unreadable.length && !pack.skipped.length) return null;
+  return (
+    <div className={NOTE_AMBER}>
+      <div className="font-medium">{tm("Not read by the task")}</div>
+      <ul className="mt-1 list-disc space-y-0.5 pl-4">
+        {unreadable.map((f) => (
+          <li key={f.path}>
+            {relPath(f.path, drive)}
+            {f.reason ? ` (${f.reason})` : ""}
+          </li>
+        ))}
+        {pack.skipped.map((f) => (
+          <li key={f.path}>
+            {relPath(f.path, drive)}
+            {f.reason ? ` (${tm(REASONS[f.reason] ?? f.reason)})` : ""}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/* ---------- The draft, as the box wrote it ---------- */
+
+type Rec = Record<string, unknown>;
+const recs = (v: unknown): Rec[] =>
+  Array.isArray(v) ? (v.filter((x) => x && typeof x === "object") as Rec[]) : [];
+const strs = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x) => typeof x === "string" && x) : [];
+const text = (v: unknown) =>
+  typeof v === "string" ? v : v === null || v === undefined ? "" : String(v);
+
+/** **bold** spans of a line; the rest stays plain text. */
+function inline(line: string) {
+  const parts = line.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) =>
+    part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
+      <strong key={i}>{part.slice(2, -2)}</strong>
+    ) : (
+      <span key={i}>{part}</span>
+    ),
+  );
+}
+
+function Paragraphs({ value }: { value: string }) {
+  const blocks: React.ReactNode[] = [];
+  let bullets: string[] = [];
+  const flush = () => {
+    if (bullets.length) {
+      blocks.push(
+        <ul key={`u${blocks.length}`} className="list-disc space-y-0.5 pl-5">
+          {bullets.map((b, i) => (
+            <li key={i}>{inline(b)}</li>
+          ))}
+        </ul>,
+      );
+      bullets = [];
+    }
+  };
+  for (const raw of value.split("\n")) {
+    const line = raw.trimEnd();
+    const bullet = /^\s*[-*•]\s+(.*)$/.exec(line);
+    if (bullet) {
+      bullets.push(bullet[1]);
+      continue;
+    }
+    flush();
+    if (!line.trim()) continue;
+    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    blocks.push(
+      heading ? (
+        <div key={`h${blocks.length}`} className="font-semibold">
+          {inline(heading[1])}
+        </div>
+      ) : (
+        <p key={`p${blocks.length}`}>{inline(line)}</p>
+      ),
+    );
+  }
+  flush();
+  return <div className="space-y-1.5 text-[12.5px] leading-relaxed text-ink/85">{blocks}</div>;
+}
+
+function PreviewTable({
+  table,
+  lang,
+  codes,
+}: {
+  table: Rec;
+  lang: string;
+  codes: Record<string, string>;
+}) {
+  const { tm } = useLang();
+  const columns = Array.isArray(table.columns) ? table.columns.map(text) : [];
+  const formats = Array.isArray(table.formats) ? table.formats.map(text) : [];
+  const rows = Array.isArray(table.rows) ? (table.rows.filter(Array.isArray) as unknown[][]) : [];
+  const shown = rows.slice(0, PREVIEW_ROWS);
+  const origin = text(table.origin) || "plan";
+  const untested = origin !== "recipe" && origin !== "recipe_view";
+  const numeric = formats.map(
+    (fmt, i) =>
+      fmt.startsWith("number:") ||
+      fmt.startsWith("percent:") ||
+      (fmt === "auto" && rows.some((row) => isNumber(row[i]))),
+  );
+  const method = `${text(table.method)} v${text(table.version)}`;
+  return (
+    <div
+      className={`rounded-xl border p-2.5 ${
+        untested ? "border-amber-400/60 bg-amber-400/[0.07]" : "border-ink/10 bg-ink/[0.02]"
+      }`}
+    >
+      <div className="mb-1.5 flex flex-wrap items-center gap-2">
+        <div className="text-[12.5px] font-semibold text-ink">
+          {text(table.name) || text(table.id)}
+        </div>
+        {untested ? (
+          <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-400/20 px-2 py-0.5 text-[10.5px] font-semibold text-amber-900 dark:text-amber-50">
+            <AlertTriangle className="h-3 w-3" />
+            {tm("Untested calculation")}
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-400/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-800 dark:text-emerald-100">
+            <Check className="h-3 w-3" />
+            {tm("Tested calculation")}
+          </span>
+        )}
+      </div>
+      <div className="max-h-[420px] overflow-auto rounded-lg border border-ink/10">
+        <table className="w-full border-collapse text-[11.5px]">
+          <thead className="sticky top-0 bg-surface-2">
+            <tr>
+              {columns.map((c, i) => (
+                <th
+                  key={i}
+                  className={`border-b border-ink/10 px-2 py-1 font-semibold ${numeric[i] ? "text-right" : "text-left"}`}
+                >
+                  {c}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((row, r) => (
+              <tr key={r} className="odd:bg-ink/[0.02]">
+                {columns.map((_, i) => (
+                  <td
+                    key={i}
+                    className={`whitespace-nowrap border-b border-ink/5 px-2 py-0.5 tabular-nums ${numeric[i] ? "text-right" : "text-left"}`}
+                  >
+                    {cellText(row[i], formats[i] || "auto", lang, codes)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="mt-1.5 text-[11px] italic text-ink/55">
+        {untested
+          ? tm("Computed by a query written for this task, not a tested calculation.")
+          : origin === "recipe_view"
+            ? tm(
+                "The figures of the tested calculation {method}, in the order chosen for this task.",
+              ).replace("{method}", method)
+            : tm("Computed by the tested calculation {method}.").replace("{method}", method)}{" "}
+        {tm("{n} rows.").replace("{n}", String(rows.length))}
+        {rows.length > shown.length &&
+          ` ${tm("The preview shows the first {shown}; every row is in the XLSX workbook.").replace(
+            "{shown}",
+            String(shown.length),
+          )}`}
+      </div>
+    </div>
+  );
+}
+
+function PreviewSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="space-y-1.5">
+      <h4 className="text-[11px] font-semibold uppercase tracking-wide text-ink/45">{title}</h4>
+      {children}
+    </section>
+  );
+}
+
+const PARAM_SOURCES: Record<string, string> = {
+  request: "from the request",
+  document: "from a document",
+  method: "from the method",
+  answer: "from your answer",
+  user: "given by you",
+  default: "default",
+  assumption: "assumed",
+  unverified: "not verified",
+};
+
+function controlText(control: Rec, tm: Tm) {
+  const status = text(control.status);
+  if (status === "passed") return tm("passed");
+  if (status === "failed") {
+    return tm("failed: {n} rows break it").replace("{n}", text(control.rows) || "0");
+  }
+  if (status === "skipped") return tm("skipped: the method's own checks cover it");
+  return tm("not checked");
+}
+
+export function TaskPreview({
+  draft,
+  fallbackLang,
+  label,
+}: {
+  draft: Rec;
+  fallbackLang: string;
+  label?: string;
+}) {
+  const { tm } = useLang();
+  const lang = ["en", "hu", "da", "de"].includes(text(draft.lang))
+    ? text(draft.lang)
+    : fallbackLang;
+  const codes =
+    draft.codes && typeof draft.codes === "object" ? (draft.codes as Record<string, string>) : {};
+  const tables = recs(draft.tables);
+  const byId = new Map(tables.map((t) => [text(t.id), t]));
+  const sections = recs(draft.sections);
+  const referenced = new Set(sections.flatMap((s) => strs(s.tables)));
+  const loose = tables.filter((t) => !referenced.has(text(t.id)));
+  const parameters = recs(draft.parameters);
+  const controls = recs(draft.controls);
+  const assumptions = strs(draft.assumptions);
+  const notCovered = strs(draft.not_covered);
+  const questions = recs(draft.open_questions);
+  const notComputed = recs(draft.not_computed);
+  const methods = recs(draft.methods);
+  const sources = (draft.sources && typeof draft.sources === "object" ? draft.sources : {}) as Rec;
+  const sourceTables = recs(sources.tables);
+  const sourceDocs = strs(sources.documents);
+  const trace = (draft.trace && typeof draft.trace === "object" ? draft.trace : {}) as Rec;
+  const traceSteps = recs(trace.steps);
+  const traceRecipes = recs(trace.recipes);
+  const status = text(draft.status);
+
+  return (
+    <div className="space-y-4 rounded-xl border border-ink/10 p-3">
+      <div className="space-y-1">
+        <div className="text-[11px] font-semibold uppercase tracking-wide text-ink/40">
+          {label || tm("Draft — not saved yet")}
+        </div>
+        <h3 className="text-[15px] font-semibold text-ink">
+          {text(draft.title) || tm("Task result")}
+        </h3>
+        {text(draft.status_line) && (
+          <div className={status === "done" ? "text-[12px] text-ink/65" : `${NOTE_AMBER} !py-1.5`}>
+            {text(draft.status_line)}
+          </div>
+        )}
+        {text(draft.stopped) && <div className={NOTE_ERROR}>{text(draft.stopped)}</div>}
+      </div>
+
+      {text(draft.summary) && <Paragraphs value={text(draft.summary)} />}
+
+      {sections.map((section, index) => (
+        <div key={index} className="space-y-2">
+          {text(section.heading) && (
+            <h4 className="text-[13px] font-semibold text-ink">{text(section.heading)}</h4>
+          )}
+          {text(section.text) && <Paragraphs value={text(section.text)} />}
+          {strs(section.tables).map((id) => {
+            const table = byId.get(id);
+            return table ? <PreviewTable key={id} table={table} lang={lang} codes={codes} /> : null;
+          })}
+        </div>
+      ))}
+
+      {loose.length > 0 && (
+        <PreviewSection title={tm("Result tables")}>
+          {loose.map((table) => (
+            <PreviewTable key={text(table.id)} table={table} lang={lang} codes={codes} />
+          ))}
+        </PreviewSection>
+      )}
+
+      {parameters.length > 0 && (
+        <PreviewSection title={tm("Parameters")}>
+          <ul className="space-y-0.5 text-[12px]">
+            {parameters.map((p, i) => (
+              <li key={i}>
+                <span className="font-medium">{text(p.name)}</span> ={" "}
+                {isNumber(p.value) ? numberText(p.value, lang) : text(p.value_text ?? p.value)}
+                {text(p.unit) && ` ${text(p.unit)}`}
+                {text(p.source) && (
+                  <span className="text-ink/50">
+                    {" "}
+                    ({tm(PARAM_SOURCES[text(p.source)] ?? text(p.source))})
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </PreviewSection>
+      )}
+
+      {controls.length > 0 && (
+        <PreviewSection title={tm("Controls")}>
+          <ul className="space-y-1 text-[12px]">
+            {controls.map((c, i) => (
+              <li key={i} className="flex items-start gap-2">
+                <span className="mt-0.5">
+                  {stepIcon(
+                    text(c.status) === "passed"
+                      ? "done"
+                      : text(c.status) === "failed"
+                        ? "failed"
+                        : "skipped",
+                  )}
+                </span>
+                <span className="min-w-0">
+                  <span className="text-ink/85">{text(c.rule)}</span>{" "}
+                  <span className="text-ink/50">
+                    ({tm(text(c.kind) === "method" ? "method check" : "task control")}:{" "}
+                    {controlText(c, tm)})
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </PreviewSection>
+      )}
+
+      {notComputed.length > 0 && (
+        <PreviewSection title={tm("Not computed")}>
+          <ul className="list-disc space-y-0.5 pl-5 text-[12px] text-rose-800 dark:text-rose-200">
+            {notComputed.map((n, i) => (
+              <li key={i}>
+                {text(n.title)}
+                {text(n.error) && <span className="text-ink/55"> — {text(n.error)}</span>}
+              </li>
+            ))}
+          </ul>
+        </PreviewSection>
+      )}
+
+      {assumptions.length > 0 && (
+        <PreviewSection title={tm("Assumptions")}>
+          <ul className="list-disc space-y-0.5 pl-5 text-[12px]">
+            {assumptions.map((a, i) => (
+              <li key={i}>{a}</li>
+            ))}
+          </ul>
+        </PreviewSection>
+      )}
+
+      {notCovered.length > 0 && (
+        <PreviewSection title={tm("Not covered")}>
+          <ul className="list-disc space-y-0.5 pl-5 text-[12px]">
+            {notCovered.map((a, i) => (
+              <li key={i}>{a}</li>
+            ))}
+          </ul>
+        </PreviewSection>
+      )}
+
+      {questions.length > 0 && (
+        <PreviewSection title={tm("Open questions")}>
+          <ul className="list-disc space-y-0.5 pl-5 text-[12px]">
+            {questions.map((q, i) => (
+              <li key={i}>
+                {text(q.question)}
+                {text(q.status) === "assumed" && text(q.answer) && (
+                  <span className="text-ink/55">
+                    {" "}
+                    {tm("Assumed answer: {answer}").replace("{answer}", text(q.answer))}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </PreviewSection>
+      )}
+
+      {methods.length > 0 && (
+        <PreviewSection title={tm("Methods")}>
+          <ul className="list-disc space-y-0.5 pl-5 text-[12px]">
+            {methods.map((m, i) => (
+              <li key={i}>
+                {text(m.title)} (v{text(m.version)}):{" "}
+                {m.tested
+                  ? tm("tested calculation, its figures are the method's own")
+                  : tm("followed as a guide by queries written for this task")}
+              </li>
+            ))}
+          </ul>
+        </PreviewSection>
+      )}
+
+      {(sourceTables.length > 0 || sourceDocs.length > 0) && (
+        <PreviewSection title={tm("Sources")}>
+          <ul className="list-disc space-y-0.5 pl-5 text-[12px]">
+            {sourceTables.map((s, i) => (
+              <li key={`t${i}`}>
+                {[text(s.path), text(s.sheet)].filter(Boolean).join(", ") || text(s.table)}:{" "}
+                {tm("{n} rows").replace("{n}", text(s.rows) || "0")}
+              </li>
+            ))}
+            {sourceDocs.map((d) => (
+              <li key={d}>
+                {d} ({tm("document")})
+              </li>
+            ))}
+          </ul>
+        </PreviewSection>
+      )}
+
+      {(traceSteps.length > 0 || traceRecipes.length > 0) && (
+        <details className="rounded-lg border border-ink/10 p-2">
+          <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-wide text-ink/45">
+            {tm("Trace")}
+          </summary>
+          <div className="mt-2 space-y-2">
+            {traceRecipes.map((r, i) => (
+              <div key={`r${i}`} className="text-[12px]">
+                <div className="font-medium">
+                  {text(r.method)} v{text(r.version)} · {text(r.status)}
+                </div>
+                <ul className="list-disc pl-5 text-ink/70">
+                  {recs(r.steps).map((s, j) => (
+                    <li key={j}>
+                      {text(s.title) || text(s.name)}
+                      {s.rows !== undefined &&
+                        s.rows !== null &&
+                        ` · ${tm("{n} rows").replace("{n}", text(s.rows))}`}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+            {traceSteps.map((s, i) => (
+              <div key={`s${i}`} className="space-y-1 text-[12px]">
+                <div className="flex items-center gap-1.5">
+                  {stepIcon(text(s.status))}
+                  <span className="font-medium">{text(s.title) || text(s.name)}</span>
+                  {s.rows !== undefined && s.rows !== null && (
+                    <span className="text-ink/50">
+                      · {tm("{n} rows").replace("{n}", text(s.rows))}
+                    </span>
+                  )}
+                </div>
+                {text(s.error) && (
+                  <div className="text-rose-800 dark:text-rose-200">{text(s.error)}</div>
+                )}
+                {text(s.sql) && (
+                  <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md bg-ink/[0.05] p-2 text-[11px] text-ink/75">
+                    {text(s.sql)}
+                  </pre>
+                )}
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+/* ---------- A8b: the proposal card and the offer under a chat answer ---------- */
+
+export function ProposalCard({ proposal }: { proposal: OfficeProposal }) {
+  const { tm, lang } = useLang();
+  const ctx = useOffice();
+  const [selected, setSelected] = useState<Set<string>>(() => new Set(proposal.files));
+  const [params, setParams] = useState<ParamRow[]>(() =>
+    proposal.params.map((p) => ({ name: p.name, value: p.value })),
+  );
+  const [state, setState] = useState<"open" | "busy" | "started" | "dismissed">("open");
+  const [error, setError] = useState("");
+  const expired = proposal.expires !== null && Date.now() / 1000 > proposal.expires;
+  const closed = state === "started" || state === "dismissed" || expired;
+
+  function toggle(path: string) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }
+
+  function toggleGroup(files: string[]) {
+    setSelected((current) => {
+      const next = new Set(current);
+      const all = files.every((f) => next.has(f));
+      for (const f of files) {
+        if (all) next.delete(f);
+        else next.add(f);
+      }
+      return next;
+    });
+  }
+
+  async function start() {
+    const folders: string[] = [];
+    const files: string[] = [];
+    for (const group of proposal.groups) {
+      const kept = group.files.filter((f) => selected.has(f));
+      if (group.whole && kept.length === group.files.length) folders.push(group.folder);
+      else files.push(...kept);
+    }
+    setState("busy");
+    setError("");
+    try {
+      const sub = await startOfficeProposal({
+        proposalId: proposal.proposalId,
+        folders,
+        files,
+        params: paramsDict(params),
+        lang,
+        drive: ctx.drive || undefined,
+      });
+      setState("started");
+      ctx.onStarted(sub, proposal.query);
+    } catch (err) {
+      if (isPurposeError(err)) ctx.onPurpose();
+      setError(officeErrorText(err, tm, ctx.drive));
+      setState("open");
+    }
+  }
+
+  async function dismiss() {
+    setState("busy");
+    setError("");
+    try {
+      await dismissOfficeProposal(proposal.proposalId, ctx.drive || undefined);
+      setState("dismissed");
+    } catch (err) {
+      setError(officeErrorText(err, tm, ctx.drive));
+      setState("open");
+    }
+  }
+
+  const empty = proposal.files.length === 0;
+  return (
+    <div className="w-full max-w-[640px] space-y-2.5 rounded-xl border border-ink/10 bg-ink/[0.04] p-3">
+      <div className="flex items-start gap-2">
+        <Briefcase className="mt-0.5 h-4 w-4 shrink-0" style={{ color: ACCENT_TEXT }} />
+        <div className="min-w-0 flex-1">
+          <div className="text-[12px] font-semibold text-ink">
+            {tm("Run as a task on these files?")}
+          </div>
+          <div className="text-[11.5px] text-ink/60">
+            {tm(
+              "A task reads the chosen files in full and computes the result from them. Nothing runs until you start it.",
+            )}
+          </div>
+        </div>
+      </div>
+
+      {empty ? (
+        <div className="space-y-2">
+          <div className={NOTE_AMBER}>
+            {tm(
+              "No file matched the request (searched for: {words}). Choose the files yourself.",
+            ).replace("{words}", proposal.keywords.join(", ") || "—")}
+          </div>
+          {!closed && (
+            <button
+              type="button"
+              onClick={() => ctx.openWorkPack(proposal.query)}
+              className={BUTTON}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              {tm("Choose folders and files")}
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {proposal.groups.map((group) => {
+            const all = group.files.every((f) => selected.has(f));
+            return (
+              <div key={group.folder} className="rounded-lg border border-ink/10 p-2">
+                <label className="flex items-center gap-2 text-[12px] font-medium">
+                  <input
+                    type="checkbox"
+                    checked={all}
+                    disabled={closed || state === "busy"}
+                    onChange={() => toggleGroup(group.files)}
+                  />
+                  <Folder className="h-3.5 w-3.5 shrink-0" style={{ color: ACCENT_TEXT }} />
+                  <span className="truncate" title={group.folder}>
+                    {relPath(group.folder, ctx.drive) || baseName(group.folder)}
+                  </span>
+                  {group.whole && (
+                    <span className="shrink-0 text-[11px] font-normal text-ink/50">
+                      {tm("the whole folder, {n} files").replace("{n}", String(group.files.length))}
+                    </span>
+                  )}
+                </label>
+                <div className="mt-1 max-h-40 space-y-0.5 overflow-y-auto pl-6">
+                  {group.files.map((file) => (
+                    <label
+                      key={file}
+                      className="flex items-center gap-2 text-[11.5px]"
+                      title={file}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected.has(file)}
+                        disabled={closed || state === "busy"}
+                        onChange={() => toggle(file)}
+                      />
+                      <FileText className="h-3 w-3 shrink-0 text-ink/45" />
+                      <span className="truncate">{baseName(file)}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+          {proposal.leftOut > 0 && (
+            <div className="text-[11px] text-ink/55">
+              {tm("{n} more matching files were left out (at most {max} are proposed).")
+                .replace("{n}", String(proposal.leftOut))
+                .replace("{max}", String(proposal.maxFiles ?? 0))}
+            </div>
+          )}
+          <div className="space-y-1">
+            <div className="text-[11px] font-medium text-ink/60">
+              {params.length ? tm("From the request:") : tm("Parameters")}
+            </div>
+            <ParamsEditor
+              rows={params}
+              onChange={setParams}
+              disabled={closed || state === "busy"}
+            />
+          </div>
+        </div>
+      )}
+
+      {error && <div className={NOTE_ERROR}>{error}</div>}
+
+      {state === "started" ? (
+        <div className="flex items-center gap-1.5 text-[12px] text-emerald-800 dark:text-emerald-200">
+          <Check className="h-3.5 w-3.5" />
+          {tm("Started as a task.")}
+        </div>
+      ) : state === "dismissed" ? (
+        <div className="text-[12px] text-ink/55">{tm("Dismissed.")}</div>
+      ) : expired ? (
+        <div className="text-[12px] text-ink/55">{tm("This proposal has expired.")}</div>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {!empty && (
+            <PrimaryButton
+              onClick={() => void start()}
+              disabled={state === "busy" || selected.size === 0}
+            >
+              {state === "busy" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {tm("Start the task")}
+            </PrimaryButton>
+          )}
+          <button
+            type="button"
+            onClick={() => void dismiss()}
+            disabled={state === "busy"}
+            className={BUTTON}
+          >
+            {tm("Dismiss")}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Under a chat answer the box was unsure about: offer to run it as a task. */
+export function OfficeOffer({ query, text: offerText }: { query: string; text?: string }) {
+  const { tm, lang } = useLang();
+  const ctx = useOffice();
+  const [state, setState] = useState<"idle" | "busy" | "done">("idle");
+  if (!ctx.enabled || !query || state === "done") return null;
+
+  async function run() {
+    setState("busy");
+    try {
+      const res = await suggestOfficeTask({
+        query,
+        force: true,
+        lang,
+        drive: ctx.drive || undefined,
+        conversationId: ctx.conversationId ?? undefined,
+      });
+      if (res.proposal) ctx.onProposal(res.proposal);
+      else toast.error(tm("The box did not make a proposal for this request."));
+      setState("done");
+    } catch (err) {
+      if (isPurposeError(err)) ctx.onPurpose();
+      toast.error(officeErrorText(err, tm, ctx.drive));
+      setState("idle");
+    }
+  }
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-ink/10 bg-ink/[0.03] px-2.5 py-1.5 text-[12px]">
+      <Briefcase className="h-3.5 w-3.5 shrink-0" style={{ color: ACCENT_TEXT }} />
+      <span className="min-w-0 flex-1 text-ink/70">
+        {offerText || tm("Shall I run this as a task over whole files?")}
+      </span>
+      <button
+        type="button"
+        onClick={() => void run()}
+        disabled={state === "busy"}
+        className={BUTTON}
+      >
+        {state === "busy" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+        {tm("Run as a task")}
+      </button>
+    </div>
+  );
+}

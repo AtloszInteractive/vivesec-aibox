@@ -1,0 +1,1073 @@
+import io
+import json
+import os
+import threading
+import unittest
+import urllib.error
+from contextlib import contextmanager
+from unittest import mock
+
+import llm
+import office_agent
+import office_methods
+from office_agent import Limits, parse_plan, parse_sql, texts_block
+from tablestore import TableStore
+
+HEADER = ["Cikk", "Költséghely", "Összeg"]
+ROWS = [["A-1", "Gyártás", 100], ["A-2", "Gyártás", 50], ["B-1", "Logisztika", 30],
+        ["B-1", "Logisztika", 30]]
+
+
+def plan(*steps, **extra):
+    data = {"summary": "Költség költséghelyenként.", "assumptions": ["Nettó összegek."],
+            "steps": list(steps), "not_covered": []}
+    data.update(extra)
+    return json.dumps(data, ensure_ascii=False)
+
+
+def step(name, task="task", uses=("szamla",), output=False, title=None):
+    data = {"name": name, "task": task, "uses": list(uses), "output": output}
+    if title:
+        data["title"] = title
+    return data
+
+
+def sql(text):
+    return json.dumps({"sql": text})
+
+
+def chosen(*ids):
+    return json.dumps({"methods": list(ids), "why": "fits"})
+
+
+def shipped(*ids):
+    """The shipped methods with these ids, as a library of their own."""
+    return office_methods.Library([method for method in office_methods.load().methods.values()
+                                   if method.id in ids])
+
+
+BASE = "SELECT DISTINCT _row, cikk, koltseghely, osszeg FROM szamla WHERE _row <> 5"
+SUMMARY = ("SELECT koltseghely AS \"Költséghely\", round_half_up(sum(osszeg), 0) AS \"Összeg\" "
+           "FROM tetelek GROUP BY koltseghely ORDER BY koltseghely")
+
+
+class ScriptedModel:
+    """Replies in order; every call is kept for the assertions."""
+
+    def __init__(self, *replies, clock=None, tick=0.0, on_call=None):
+        self.replies = list(replies)
+        self.calls = []
+        self.clock = clock
+        self.tick = tick
+        self.on_call = on_call
+
+    def __call__(self, system, user, history=None, num_predict=None, timeout=None,
+                 sampling=None):
+        self.calls.append({"system": system, "user": user, "history": history,
+                           "num_predict": num_predict, "timeout": timeout,
+                           "sampling": sampling})
+        if self.clock is not None:
+            self.clock.now += self.tick
+        if self.on_call:
+            self.on_call(len(self.calls))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+class StoreCase(unittest.TestCase):
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.store.load("szamla", HEADER, ROWS, source={"file": "szamla.xlsx"})
+
+    def run_task(self, model, **kwargs):
+        kwargs.setdefault("lang", "Hungarian")
+        kwargs.setdefault("methods", False)
+        kwargs.setdefault("rules", False)
+        return office_agent.run("Költség költséghelyenként, a duplikált sor nélkül.", self.store,
+                                "WORK PACK: szamla.xlsx", kwargs.pop("texts", ()),
+                                model=model, **kwargs)
+
+
+class OfficeAgentTest(StoreCase):
+    def test_a_plan_is_computed_step_by_step_into_output_tables(self):
+        model = ScriptedModel(
+            plan(step("tetelek", "unique rows"),
+                 step("osszesites", "sum per cost centre", uses=["tetelek"], output=True,
+                      title="Költséghelyek")),
+            sql(BASE), sql(SUMMARY))
+        result = self.run_task(model, texts=[("szabaly.docx", "A duplikált sort ki kell hagyni.")])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["tables"], [{
+            "name": "Költséghelyek", "table": "osszesites", "origin": "plan",
+            "step": "osszesites", "columns": ["Költséghely", "Összeg"],
+            "keys": ["koltseghely", "osszeg"], "formats": None,
+            "rows": [["Gyártás", 150], ["Logisztika", 30]]}])
+        self.assertEqual([(s["name"], s["status"], s["rows"]) for s in result["steps"]],
+                         [("tetelek", "done", 3), ("osszesites", "done", 2)])
+        self.assertEqual(result["plan"]["assumptions"], ["Nettó összegek."])
+        self.assertIn("Nettó összegek.", result["text"])
+        self.assertEqual([call["role"] for call in result["model_calls"]], ["plan", "sql", "sql"])
+        self.assertEqual(len(result["trace"]), 2)
+        planner, _, analyst = model.calls
+        self.assertIn("A duplikált sort ki kell hagyni.", planner["user"])
+        self.assertIn("Hungarian", planner["system"])
+        self.assertEqual(planner["num_predict"], office_agent.PLAN_NUM_PREDICT)
+        self.assertIn("RESULTS OF EARLIER STEPS", analyst["user"])
+        self.assertIn("tetelek", analyst["user"])
+        self.assertIn("round_half_up", analyst["system"])
+        self.assertNotIn("METHOD LIBRARY", planner["user"])
+        self.assertNotIn('"methods"', planner["system"])
+        self.assertNotIn("document_rules", planner["system"])
+        self.assertEqual((result["methods"], result["parameters"], result["questions"],
+                          result["extraction"]), ([], [], [], None))
+        self.assertEqual(result["sources"], {
+            "tables": [{"table": "szamla", "rows": 4, "path": "szamla.xlsx", "sheet": None}],
+            "documents": ["szabaly.docx"]})
+
+    def test_an_unusable_plan_is_asked_again_once(self):
+        model = ScriptedModel("Here is my plan: first sum.",
+                              plan(step("osszesites", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        retry = model.calls[1]
+        self.assertIn("could not be used", retry["user"])
+        self.assertEqual([turn["role"] for turn in retry["history"]], ["user", "assistant"])
+        self.assertEqual(retry["history"][1]["content"], "Here is my plan: first sum.")
+
+    def test_two_unusable_plans_fail_the_task(self):
+        result = self.run_task(ScriptedModel("{}", "[1, 2]"))
+        self.assertEqual(result["status"], office_agent.FAILED)
+        self.assertEqual(result["error"]["code"], "plan_invalid")
+        self.assertEqual(result["tables"], [])
+        self.assertEqual(len(result["model_calls"]), 2)
+
+    def test_a_refused_query_is_shown_to_the_analyst_and_corrected(self):
+        model = ScriptedModel(plan(step("osszesites", output=True)),
+                              sql("SELECT nincs FROM szamla"),
+                              "```sql\nSELECT count(*) AS n FROM szamla\n```")
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["steps"][0]["attempts"], 2)
+        self.assertEqual(result["steps"][0]["sql"], "SELECT count(*) AS n FROM szamla")
+        self.assertIn("no such column: nincs", model.calls[2]["user"])
+        self.assertIn("szamla: _row, cikk, koltseghely, osszeg", model.calls[2]["user"])
+        self.assertNotIn("refused before", model.calls[2]["user"])
+        self.assertEqual(len(model.calls[2]["history"]), 2)
+        self.assertEqual([entry["error"] is None for entry in result["trace"]], [False, True])
+
+    def test_the_same_refused_query_again_is_pointed_out(self):
+        model = ScriptedModel(plan(step("osszesites", output=True)),
+                              sql("SELECT nincs FROM szamla"), sql("SELECT nincs FROM szamla"),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model)
+        self.assertEqual(result["steps"][0]["attempts"], 3)
+        self.assertIn("refused before", model.calls[3]["user"])
+
+    def test_a_misspelt_name_is_corrected_without_the_model(self):
+        model = ScriptedModel(plan(step("osszesites", output=True)),
+                              sql("SELECT s.koltseghelly, 'koltseghelly' AS t FROM szamlak s"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(len(model.calls), 2)
+        done = result["steps"][0]
+        self.assertEqual(done["sql"], "SELECT s.koltseghely, 'koltseghelly' AS t FROM szamla s")
+        self.assertEqual(done["respelt"], ["szamlak -> szamla", "koltseghelly -> koltseghely"])
+
+    def test_a_farther_wrong_name_gets_the_nearest_existing_one(self):
+        model = ScriptedModel(plan(step("osszesites", output=True)),
+                              sql("SELECT koltseg FROM szamla"),
+                              sql("SELECT koltseghely FROM szamlazas"),
+                              sql("SELECT koltseghely FROM szamla"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["steps"][0]["respelt"], [])
+        self.assertIn("koltseg does not exist; did you mean koltseghely or osszeg?",
+                      model.calls[2]["user"])
+        self.assertIn("Existing tables: szamla", model.calls[3]["user"])
+        self.assertIn("did you mean szamla?", model.calls[3]["user"])
+
+    def test_a_passing_model_server_error_is_tried_once_more(self):
+        def failure():
+            return urllib.error.HTTPError("http://model", 500, "Internal Server Error", {}, None)
+
+        with mock.patch.object(office_agent, "MODEL_RETRY_SECONDS", 0):
+            model = ScriptedModel(failure(), plan(step("darab", output=True)),
+                                  sql("SELECT count(*) AS n FROM szamla"))
+            result = self.run_task(model)
+            self.assertEqual(result["status"], office_agent.DONE)
+            self.assertEqual([call["error"] is None for call in result["model_calls"]],
+                             [False, True, True])
+
+            result = self.run_task(ScriptedModel(failure(), failure()))
+            self.assertEqual(result["error"]["code"], "model_error")
+            self.assertEqual(len(result["model_calls"]), 2)
+
+    def test_a_reply_stopped_in_a_loop_is_tried_at_a_higher_temperature(self):
+        loop = urllib.error.HTTPError("http://model", 500, "Internal Server Error", {}, io.BytesIO(
+            b'{"error":"prediction aborted, token repeat limit reached"}'))
+        with mock.patch.object(office_agent, "MODEL_RETRY_SECONDS", 0):
+            model = ScriptedModel(loop, plan(step("darab", output=True)),
+                                  sql("SELECT count(*) AS n FROM szamla"))
+            result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([call["sampling"] for call in model.calls],
+                         [None, office_agent.REPEAT_RETRY_SAMPLING, None])
+        self.assertEqual(result["model_calls"][1]["sampling"], office_agent.REPEAT_RETRY_SAMPLING)
+
+    def test_a_sampling_override_reaches_the_model_server_options(self):
+        sent = {}
+
+        def urlopen(request, timeout=None):
+            sent.update(json.loads(request.data.decode("utf-8")))
+            return io.BytesIO(json.dumps({"message": {"content": "{}"}}).encode("utf-8"))
+
+        with mock.patch.object(llm.urllib.request, "urlopen", urlopen):
+            llm._chat_call("sys", "user", stream=False, sampling={"temperature": 0.7})
+        self.assertEqual(sent["options"]["temperature"], 0.7)
+
+    def test_a_model_server_error_keeps_what_the_server_said(self):
+        failure = urllib.error.HTTPError("http://model", 400, "Bad Request", {},
+                                         io.BytesIO(b'{"error":"invalid format"}'))
+        result = self.run_task(ScriptedModel(failure))
+        self.assertEqual(result["error"]["code"], "model_error")
+        self.assertIn('HTTP Error 400: Bad Request ({"error":"invalid format"})',
+                      result["error"]["message"])
+
+    def test_an_ambiguous_column_gets_the_tables_that_have_it(self):
+        self.store.load("arak", ["Cikk", "Ár"], [["A-1", 2]], source={"file": "arak.xlsx"})
+        model = ScriptedModel(plan(step("osszesites", output=True)),
+                              sql("SELECT cikk, ar FROM szamla s JOIN arak a ON s.cikk = a.cikk"),
+                              sql("SELECT _row FROM szamla s JOIN arak a ON s.cikk = a.cikk"),
+                              sql("SELECT s.cikk FROM szamla s JOIN arak s ON s.cikk = s.cikk"),
+                              sql("SELECT s.cikk, a.ar FROM szamla s JOIN arak a "
+                                  "ON s.cikk = a.cikk"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        column, row, alias = (call["user"] for call in model.calls[2:5])
+        self.assertIn("cikk is a column of szamla and arak: write it with the alias", column)
+        self.assertNotIn("source row number", column)
+        self.assertIn("_row is a column of szamla and arak", row)
+        self.assertIn("e.g. a._row AS a_row", row)
+        self.assertIn("The alias s stands for more than one table", alias)
+
+    def test_a_qualified_missing_column_gets_the_table_of_its_alias(self):
+        self.store.load("arak", ["Cikk", "Ár"], [["A-1", 2]], source={"file": "arak.xlsx"})
+        model = ScriptedModel(plan(step("osszesites", output=True)),
+                              sql("SELECT s.ar FROM szamla s JOIN arak a ON s.cikk = a.cikk"),
+                              sql("WITH t AS (SELECT cikk, 0 AS jovairas FROM szamla) "
+                                  "SELECT t.cikk, a.jovairas FROM t JOIN arak AS a "
+                                  "ON t.cikk = a.cikk"),
+                              sql("SELECT s.cikk, a.ar FROM szamla s JOIN arak a "
+                                  "ON s.cikk = a.cikk"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        other, subquery = (call["user"] for call in model.calls[2:4])
+        self.assertIn("s stands for szamla, which has no column ar.", other)
+        self.assertIn("ar is a column of arak.", other)
+        self.assertIn("a stands for arak, which has no column jovairas.", subquery)
+        self.assertIn("jovairas is a name this query gives (AS jovairas)", subquery)
+
+    def test_a_failed_step_skips_the_steps_built_on_it_only(self):
+        model = ScriptedModel(
+            plan(step("tetelek"), step("osszesites", uses=["tetelek"], output=True),
+                 step("darab", output=True, title="Darab")),
+            sql("SELECT nincs FROM szamla"), sql("DELETE FROM szamla"),
+            sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model, limits=Limits(sql_attempts=2))
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual([s["status"] for s in result["steps"]], ["failed", "skipped", "done"])
+        self.assertIn("tetelek", result["steps"][1]["error"])
+        self.assertEqual([table["name"] for table in result["tables"]], ["Darab"])
+        self.assertIn("Not computed:", result["text"])
+
+    def test_the_model_call_limit_stops_the_task_and_keeps_what_is_done(self):
+        model = ScriptedModel(plan(step("darab", output=True), step("tobbi", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model, limits=Limits(max_model_calls=2))
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "model_call_limit")
+        self.assertEqual([s["status"] for s in result["steps"]], ["done", "skipped"])
+        self.assertEqual(len(model.calls), 2)
+
+    def test_the_time_limit_stops_before_the_next_model_call(self):
+        clock = FakeClock()
+        model = ScriptedModel(plan(step("a"), step("b", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"),
+                              clock=clock, tick=1000.0)
+        result = self.run_task(model, limits=Limits(max_seconds=1500), clock=clock)
+        self.assertEqual(result["error"]["code"], "time_limit")
+        self.assertEqual(result["status"], office_agent.FAILED)
+        self.assertEqual([s["status"] for s in result["steps"]], ["done", "skipped"])
+        self.assertEqual(result["seconds"], 2000.0)
+        self.assertEqual([call["seconds"] for call in result["model_calls"]], [1000.0, 1000.0])
+        self.assertEqual(model.calls[1]["timeout"], 500.0)
+
+    def test_cancel_stops_between_model_calls(self):
+        cancel = threading.Event()
+        model = ScriptedModel(plan(step("a", output=True)),
+                              on_call=lambda n: cancel.set())
+        result = self.run_task(model, cancel=cancel)
+        self.assertEqual(result["error"]["code"], "cancelled")
+        self.assertEqual(len(model.calls), 1)
+
+    def test_a_failing_model_server_stops_the_task(self):
+        model = ScriptedModel(OSError("connection refused"))
+        result = self.run_task(model)
+        self.assertEqual(result["error"]["code"], "model_error")
+        self.assertIn("connection refused", result["model_calls"][0]["error"])
+
+    def test_an_empty_result_from_full_tables_is_shown_back_once(self):
+        empty = "SELECT cikk FROM szamla WHERE koltseghely = 'gyartas'"
+        model = ScriptedModel(plan(step("lista", output=True)), sql(empty), sql(empty))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["steps"][0]["rows"], 0)
+        self.assertIn("returned no rows", model.calls[2]["user"])
+        self.assertEqual(len(result["trace"]), 1)
+
+        self.store.close()
+        self.setUp()
+        fixed = "SELECT cikk FROM szamla WHERE koltseghely = 'Gyártás'"
+        result = self.run_task(ScriptedModel(plan(step("lista", output=True)), sql(empty),
+                                             sql(fixed)))
+        self.assertEqual(result["steps"][0]["rows"], 2)
+        self.assertEqual(result["tables"][0]["table"], "lista")
+        self.assertEqual([entry["name"] for entry in self.store.catalog()], ["szamla", "lista"])
+        self.assertEqual(len(result["trace"]), 2)
+
+    def test_an_empty_request_does_not_run(self):
+        with self.assertRaises(office_agent.AgentError):
+            office_agent.run("  ", self.store, "", model=ScriptedModel())
+
+
+ALL_ROWS = "SELECT _row, cikk, koltseghely, osszeg FROM szamla"
+TOTAL_CONTROL = ("SELECT t, s, t - s AS diff FROM (SELECT (SELECT sum(osszeg) FROM osszesites) "
+                 "AS t, (SELECT sum(osszeg) FROM (SELECT DISTINCT cikk, koltseghely, osszeg "
+                 "FROM szamla)) AS s) WHERE abs(t - s) > 0.5")
+CONTROL = {"name": "osszeg_egyezik", "rule": "The summary adds up to the unique rows.",
+           "uses": ["osszesites", "szamla"]}
+
+
+def two_steps(**extra):
+    return plan(step("tetelek", "unique rows"),
+                step("osszesites", "sum per cost centre", uses=["tetelek"], output=True,
+                     title="Költséghelyek"), **extra)
+
+
+def controls(**queries):
+    return json.dumps({"controls": [{"name": name, "sql": query}
+                                    for name, query in queries.items()]})
+
+
+class InputsAndControlsTest(StoreCase):
+    def test_an_input_the_pack_lacks_stops_the_task_before_computing(self):
+        for found in ("szamla.mennyiseg", "", "szamla.mennyiseg WHERE tipus = 'db'",
+                      "szamla.osszeg (tipus='a', honap='09'), szamla.mennyiseg (honap='09')"):
+            with self.subTest(found=found):
+                model = ScriptedModel(two_steps(needs=[
+                    {"data": "amount", "found": "szamla.osszeg"},
+                    {"data": "quantity", "found": found}]))
+                result = self.run_task(model)
+                self.assertEqual(result["status"], office_agent.FAILED)
+                self.assertEqual(result["error"]["code"], "data_missing")
+                self.assertIn("quantity", result["error"]["message"])
+                self.assertEqual([call["role"] for call in result["model_calls"]], ["plan"])
+                self.assertEqual({s["status"] for s in result["steps"]}, {"skipped"})
+
+    def test_inputs_named_by_header_document_or_near_name_are_found(self):
+        model = ScriptedModel(two_steps(needs=[
+            {"data": "amount", "found": "szamla.Összeg (net)"},
+            {"data": "cost centre", "found": "szamla.koltseghelyek"},
+            {"data": "rule", "found": "szabaly.docx"},
+            {"data": "sheet", "found": "szamla.xlsx"},
+            {"data": "unit", "found": "szamla.(HUF)"},
+            {"data": "share", "found": "szamla.%"},
+            {"data": "monthly amount", "found": "szamla.osszeg WHERE honap='2026-09' AND x='y'"},
+            {"data": "amount above", "found": "szamla.osszeg>=1000"},
+            {"data": "typed amount", "found": "szamla.osszeg (tipus='a', honap='09'), "
+                                              "szamla.koltseghely"},
+            {"data": "monthly sum", "found": "szamla.osszeg (honap='2026-10')"},
+            {"data": "listed", "found": "szamla.osszeg IN ('a', 'b')"}]), sql(BASE), sql(SUMMARY))
+        result = self.run_task(model, texts=[("szabaly.docx", "A duplikált sort ki kell hagyni.")])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(len(result["needs"]), 11)
+
+    def test_a_passing_control_is_reported_after_its_refused_query_is_corrected(self):
+        model = ScriptedModel(two_steps(controls=[CONTROL]), sql(BASE), sql(SUMMARY),
+                              controls(osszeg_egyezik=TOTAL_CONTROL.replace("sum(osszeg) FROM "
+                                                                            "osszesites",
+                                                                            "sum(osszegek) FROM "
+                                                                            "osszesites", 1)),
+                              controls(osszeg_egyezik=TOTAL_CONTROL))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["plan", "sql", "sql", "check", "check"])
+        self.assertIn("osszesites: koltseghely, osszeg", model.calls[4]["user"])
+        self.assertEqual([(c["name"], c["status"], c["rows"]) for c in result["controls"]],
+                         [("osszeg_egyezik", "passed", 0)])
+        self.assertIn("The summary adds up to the unique rows.: passed", result["text"])
+        self.assertIn("RESULTS:", model.calls[3]["user"])
+
+    def test_a_failed_control_corrects_the_step_and_recomputes_the_ones_built_on_it(self):
+        fix = json.dumps({"cause": "The duplicate row was kept.",
+                          "fixes": [{"kind": "step", "name": "tetelek", "sql": BASE}]})
+        model = ScriptedModel(two_steps(controls=[CONTROL]), sql(ALL_ROWS), sql(SUMMARY),
+                              controls(osszeg_egyezik=TOTAL_CONTROL), fix)
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["tables"][0]["rows"], [["Gyártás", 150], ["Logisztika", 30]])
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["plan", "sql", "sql", "check", "fix"])
+        reviewer = model.calls[4]["user"]
+        self.assertIn("FAILED CONTROLS", reviewer)
+        self.assertIn("SQL: %s" % ALL_ROWS, reviewer)
+        self.assertIn("210 | 180 | 30", reviewer)
+        self.assertEqual(result["controls"][0]["status"], "passed")
+        self.assertEqual(result["fixes"][0]["cause"], "The duplicate row was kept.")
+        self.assertEqual([(f["kind"], f["name"], f["sql_before"], f["sql"], f["error"])
+                          for f in result["fixes"][0]["fixes"]],
+                         [("step", "tetelek", ALL_ROWS, BASE, None)])
+        self.assertEqual([(s["name"], s["status"], s["sql"]) for s in result["steps"]],
+                         [("tetelek", "done", BASE), ("osszesites", "done", SUMMARY)])
+
+    def test_a_control_that_still_fails_stops_the_task_and_keeps_the_tables(self):
+        refused = json.dumps({"cause": "?", "fixes": [{"kind": "step", "name": "tetelek",
+                                                       "sql": "SELECT nincs FROM szamla"}]})
+        model = ScriptedModel(two_steps(controls=[CONTROL]), sql(ALL_ROWS), sql(SUMMARY),
+                              controls(osszeg_egyezik=TOTAL_CONTROL), refused,
+                              json.dumps({"cause": "?", "fixes": []}))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "check_failed")
+        self.assertIn("The summary adds up to the unique rows. (1 rows)", result["error"]["message"])
+        self.assertEqual(result["tables"][0]["rows"], [["Gyártás", 150], ["Logisztika", 60]])
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["plan", "sql", "sql", "check", "fix", "fix"])
+        first = result["fixes"][0]["fixes"][0]
+        self.assertEqual((first["sql_before"], first["sql"]), (ALL_ROWS, "SELECT nincs FROM szamla"))
+        self.assertIn("no such column", first["error"])
+        self.assertEqual(result["steps"][0]["sql"], ALL_ROWS)
+        self.assertIn("(refused: no such column", model.calls[5]["user"])
+        self.assertIn("failed (1 rows break it)", result["text"])
+
+
+CONTRACT = ("Szerződés. Az árak 2026. január 1-től 2,5%-kal emelkednek. "
+            "Az ÁFA mértéke 27%.")
+
+
+def extracted(*items):
+    return json.dumps({"items": list(items)}, ensure_ascii=False)
+
+
+def item(name, value, quote, unit="%", kind="parameter", document="szerzodes.docx"):
+    return {"kind": kind, "subject": "", "name": name, "value": value, "value_text": "",
+            "unit": unit, "valid_from": "", "quote": quote, "document": document}
+
+
+def library():
+    return office_methods.Library([
+        office_methods.Method({
+            "id": "cost_split", "version": 2, "title": "Cost per cost centre",
+            "when": "costs are split by cost centre", "triggers": ["költséghely"],
+            "rules": ["Sum the net amounts per cost centre."],
+            "outputs": ["Cost centres: cost centre, amount"],
+            "sql": ["GROUP BY the cost centre column."]}),
+        office_methods.Method({
+            "id": "oee", "version": 1, "title": "Overall equipment effectiveness",
+            "when": "machine efficiency", "triggers": ["oee"],
+            "rules": ["OEE = availability x performance x quality."]})])
+
+
+class RuleSourcesTest(StoreCase):
+    """A5: extracted rules, the method library, parameters and questions."""
+
+    def test_document_rules_are_kept_only_when_their_quote_and_number_are_in_the_text(self):
+        model = ScriptedModel(
+            extracted(item("indexation_rate", 2.5, "Az árak 2026. január 1-től 2,5%-kal "
+                                                   "emelkednek."),
+                      item("vat_rate", 25, "Az ÁFA mértéke 27%."),
+                      item("discount", 2, "A kedvezmény 2%.")),
+            plan(step("index", "read the indexation rate", uses=["document_rules"],
+                      output=True)),
+            sql("SELECT value AS rate FROM document_rules WHERE name = 'indexation_rate'"))
+        result = self.run_task(model, rules=True, texts=[("szerzodes.docx", CONTRACT)])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([(row["name"], row["value"], row["unit"])
+                          for row in result["extraction"]["items"]],
+                         [("indexation_rate", 0.025, "fraction")])
+        self.assertEqual([entry["reason"] for entry in result["extraction"]["rejected"]],
+                         ["the value is not written in the quote",
+                          "the quote is not in the documents"])
+        self.assertEqual(result["tables"][0]["rows"], [[0.025]])
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["extract", "plan", "sql"])
+        extractor, planner, analyst = model.calls
+        self.assertIn("DOCUMENT szerzodes.docx:\n" + CONTRACT, extractor["user"])
+        self.assertIn("in the table document_rules", planner["system"])
+        self.assertIn("TABLE document_rules (1 rows; documents, extracted rules)", planner["user"])
+        self.assertIn("2,5%-kal", analyst["user"])
+
+    def test_an_unreadable_extraction_is_noted_and_the_task_goes_on(self):
+        model = ScriptedModel("not json", plan(step("darab", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model, rules=True, texts=[("szerzodes.docx", CONTRACT)])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["extraction"]["items"], [])
+        self.assertIn("szerzodes.docx: the reply is not a JSON object",
+                      result["extraction"]["notes"])
+        self.assertNotIn("document_rules", model.calls[1]["system"])
+
+    def test_the_planner_gets_the_suggested_methods_and_the_analyst_the_followed_ones(self):
+        model = ScriptedModel(chosen("cost_split"),
+                              plan(step("osszesites", output=True),
+                                   methods=["cost_split", "nincs_ilyen"]),
+                              sql(SUMMARY.replace("tetelek", "szamla")))
+        result = self.run_task(model, methods=library())
+        self.assertEqual(result["status"], office_agent.DONE)
+        ref = {"id": "cost_split", "version": 2, "title": "Cost per cost centre"}
+        self.assertEqual((result["methods"], result["methods_offered"]), ([ref], [ref]))
+        self.assertIn("Methods: cost_split v2", result["text"])
+        selector, planner, analyst = model.calls
+        self.assertIn("THE REQUEST'S WORDS MATCH THE KEYWORDS OF: cost_split", selector["user"])
+        self.assertIn('"methods"', planner["system"])
+        self.assertIn("(3) the method library below", planner["system"])
+        self.assertIn("- oee (v1): Overall equipment effectiveness", planner["user"])
+        self.assertIn("METHOD cost_split v2", planner["user"])
+        self.assertIn("Usual outputs:", planner["user"])
+        self.assertNotIn("METHOD oee", planner["user"])
+        self.assertIn("METHODS THE PLAN FOLLOWS:\nMETHOD cost_split v2", analyst["user"])
+        self.assertIn("GROUP BY the cost centre column.", analyst["user"])
+
+    def test_the_analyst_gets_the_suggested_methods_when_the_plan_names_none(self):
+        model = ScriptedModel(chosen(), plan(step("osszesites", output=True)),
+                              sql(SUMMARY.replace("tetelek", "szamla")))
+        result = self.run_task(model, methods=library())
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["methods"], [])
+        self.assertEqual([ref["id"] for ref in result["methods_offered"]], ["cost_split"])
+        analyst = model.calls[2]["user"]
+        self.assertIn("METHODS THE REQUEST SUGGESTS (the plan names none", analyst)
+        self.assertIn("METHOD cost_split v2", analyst)
+        self.assertNotIn("METHOD oee", analyst)
+
+    def test_the_shipped_library_is_the_default_without_the_methods_on_trial(self):
+        model = ScriptedModel(chosen("duplicates"),
+                              plan(step("darab", output=True), methods=["oee", "duplicates"]),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model, methods=None)
+        # the request asks for duplicates, but that method is still on trial
+        self.assertEqual(result["methods_offered"], [])
+        self.assertEqual(result["methods_selection"]["unknown"], ["duplicates"])
+        self.assertEqual([method["id"] for method in result["methods"]], ["oee"])
+        self.assertEqual(result["method_errors"], [])
+
+    def test_parameters_are_checked_stored_and_the_callers_values_win(self):
+        model = ScriptedModel(
+            plan(step("ertekek", output=True), parameters=[
+                {"name": "arfolyam", "value": 390, "unit": "HUF", "source": "request",
+                 "quote": "Költség költséghelyenként"},
+                {"name": "afa", "value": "27", "unit": "%", "source": "document",
+                 "quote": "az áfa mértéke 27%"},
+                {"name": "kuszob", "value": 1000, "source": "request",
+                 "quote": "a küszöb ezer forint"},
+                {"name": "datum", "value": "2026-10-31", "source": "méret"}]),
+            sql("SELECT (SELECT value FROM task_parameters WHERE name = 'afa') AS afa, "
+                "(SELECT value FROM task_parameters WHERE name = 'arfolyam') AS arfolyam, "
+                "(SELECT value_text FROM task_parameters WHERE name = 'datum') AS datum"))
+        result = self.run_task(model, params={"arfolyam": 400},
+                               texts=[("szerzodes.docx", CONTRACT)])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([(p["name"], p["value"], p["value_text"], p["unit"], p["source"])
+                          for p in result["parameters"]],
+                         [("arfolyam", 400, None, None, "user"),
+                          ("afa", 0.27, None, "fraction", "document"),
+                          ("kuszob", 1000, None, None, "unverified"),
+                          ("datum", None, "2026-10-31", None, "assumption")])
+        self.assertEqual(result["tables"][0]["rows"], [[0.27, 400, "2026-10-31"]])
+        self.assertIn("kuszob: the value could not be found", result["text"])
+        self.assertIn("TABLE task_parameters (4 rows; task, parameters)", model.calls[1]["user"])
+
+    def test_an_open_question_stops_the_task_before_computing(self):
+        question = {"name": "duplikalt", "question": "Kihagyjuk a duplikált sort?",
+                    "options": ["igen", "nem"], "default": "igen",
+                    "why": "A Logisztika összege 30 vagy 60."}
+        result = self.run_task(ScriptedModel(plan(step("osszesites", output=True),
+                                                  questions=[question])))
+        self.assertEqual(result["status"], office_agent.QUESTION)
+        self.assertIsNone(result["error"])
+        self.assertEqual([s["status"] for s in result["steps"]], ["pending"])
+        self.assertEqual(len(result["model_calls"]), 1)
+        self.assertEqual(result["questions"][0]["status"], "open")
+        self.assertIn("Kihagyjuk a duplikált sort?", result["text"])
+        self.assertEqual([entry["name"] for entry in self.store.catalog()], ["szamla"])
+
+    def test_an_answered_question_runs_and_an_assumed_one_is_reported(self):
+        question = {"name": "duplikalt", "question": "Kihagyjuk a duplikált sort?",
+                    "options": ["igen", "nem"], "default": "igen", "why": ""}
+        count = sql("SELECT value_text AS valasz FROM task_parameters WHERE name = 'duplikalt'")
+        result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
+                                                  questions=[question]), count),
+                               params={"duplikalt": "nem"})
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], [["nem"]])
+        self.assertEqual(result["questions"][0]["status"], "answered")
+
+        self.store.close()
+        self.setUp()
+        result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
+                                                  questions=[question]), count),
+                               ask=office_agent.ASK_ASSUME)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], [["igen"]])
+        self.assertEqual(result["questions"][0]["status"], "assumed")
+        self.assertEqual(result["parameters"][0]["source"], "default")
+        self.assertIn("Open questions (computed with the assumed answer):", result["text"])
+
+    def test_an_unknown_ask_mode_stops_at_a_question(self):
+        question = {"name": "x", "question": "Melyik?", "default": "a"}
+        result = self.run_task(ScriptedModel(plan(step("a", output=True), questions=[question])),
+                               ask="guess")
+        self.assertEqual(result["status"], office_agent.QUESTION)
+
+
+def oee_binding(downtime="Stop min"):
+    return json.dumps({"fits": True, "why": "OEE per line.", "inputs": {"records": [{
+        "table": "shifts", "columns": {"date": "Day", "machine": "Line", "planned": "Planned min",
+                                       "downtime": downtime, "good": "Good", "scrap": "Scrap",
+                                       "cycle_time": "Seconds per piece"}}]},
+        "parameters": {"time_unit": "minutes", "cycle_time_unit": "seconds"},
+        "groupings": [["machine"]], "missing": []})
+
+
+class RecipeTest(unittest.TestCase):
+    """5.2 step 4: a suggested method's tested SQL is bound and run before planning."""
+
+    REQUEST = "OEE soronként."
+
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.store.load("shifts", ["Day", "Line", "Planned min", "Stop min", "Good", "Scrap",
+                                   "Seconds per piece"],
+                        [["2025-03-03", "L1", 480, 48, 900, 100, 20],
+                         ["2025-03-04", "L2", 480, 0, 1200, 0, 20]],
+                        source={"file": "shifts.xlsx"})
+
+    def run_task(self, model, **kwargs):
+        # one method: nothing for the selector to choose (see test_the_selector_...)
+        kwargs.setdefault("methods", shipped("oee"))
+        return office_agent.run(self.REQUEST, self.store, "WORK PACK: shifts.xlsx", (),
+                                model=model, lang="Hungarian", rules=False, **kwargs)
+
+    def test_a_corrected_binding_runs_the_recipe_and_the_plan_builds_on_its_tables(self):
+        output = plan(step("oee_sorok", uses=["oee_by_machine"], output=True, title="OEE"))
+        query = sql("SELECT machine AS \"Sor\", round_half_up(oee, 4) AS \"OEE\" "
+                    "FROM oee_by_machine WHERE oee < 0.7 ORDER BY machine")
+        model = ScriptedModel(oee_binding("Stops"), oee_binding(), oee_binding(), output, query)
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["bind", "bind", "bind", "plan", "sql"])
+        self.assertIn("table shifts has no column Stops", model.calls[1]["user"])
+        # the usable binding leaves the optional input out: shown back once, not a correction
+        self.assertIn("input cycles: no table", model.calls[2]["user"])
+        recipe, = result["recipes"]
+        self.assertEqual((recipe["method"], recipe["status"], recipe["attempts"]),
+                         ("oee", "done", 2))
+        self.assertEqual(recipe["reviewed"], ["input cycles: no table",
+                                              "records.shift: left null",
+                                              "records.product: left null",
+                                              "records.total: left null",
+                                              "records.reason: left null"])
+        planner, analyst = model.calls[3], model.calls[4]
+        self.assertIn("COMPUTED BY METHOD oee v2", planner["user"])
+        self.assertIn("TABLE oee_by_machine", planner["user"])
+        self.assertNotIn("TABLE oee_records", planner["user"])
+        self.assertIn("signs included: never abs(), negate or compute those figures again",
+                      planner["system"])
+        self.assertIn("take each figure as it is, sign included", analyst["user"])
+        # the computed method's rules and SQL hints are left out
+        self.assertIn("Computed: its tested recipe has run", planner["user"])
+        self.assertNotIn("Rules:", planner["user"])
+        self.assertIn("COMPUTED BY METHOD oee v2", analyst["user"])
+        self.assertNotIn("SQL hints:", analyst["user"])
+        self.assertEqual([method["id"] for method in result["methods"]], ["oee"])
+        # the recipe's output comes first, taken by the code; the plan's is built on it
+        self.assertEqual([(t["name"], t["origin"]) for t in result["tables"]],
+                         [("OEE by machine", "recipe"), ("Excluded records", "recipe"),
+                          ("OEE", "plan")])
+        # 900 * 20 s / 480 min; the selection of the rows is a new output, not a copy
+        self.assertEqual(result["tables"][2]["rows"], [["L1", 0.625]])
+        self.assertEqual(result["copies_left_out"], [])
+
+    def test_a_plan_output_copying_a_recipes_table_is_left_out_or_kept_as_a_ranking(self):
+        copied = plan(step("oee_sorok", uses=["oee_by_machine"], output=True, title="OEE"))
+        for order, ranked in (("machine", False), ("oee DESC", True)):
+            with self.subTest(order=order):
+                self.setUp()
+                query = sql("SELECT round_half_up(oee, 2) AS \"OEE\", machine AS \"Sor\" "
+                            "FROM oee_by_machine ORDER BY " + order)
+                result = self.run_task(ScriptedModel(oee_binding(), oee_binding(), copied,
+                                                     query))
+                self.assertEqual(result["status"], office_agent.DONE)
+                self.assertEqual(result["steps"][0]["status"], "done")
+                by_machine = result["tables"][0]
+                if not ranked:
+                    self.assertEqual([(t["name"], t["origin"]) for t in result["tables"]],
+                                     [("OEE by machine", "recipe"),
+                                      ("Excluded records", "recipe")])
+                    self.assertEqual(result["copies_left_out"],
+                                     [{"step": "oee_sorok", "title": "OEE",
+                                       "copy_of": "OEE by machine"}])
+                    continue
+                self.assertEqual(result["copies_left_out"], [])
+                view = result["tables"][2]
+                self.assertEqual((view["name"], view["origin"], view["method"], view["step"],
+                                  view["view_of"]),
+                                 ("OEE", "recipe_view", "oee", "oee_sorok", "OEE by machine"))
+                # the plan's columns and order, the recipe's unrounded figures and labels
+                self.assertEqual(view["keys"], ["oee", "machine"])
+                labels = dict(zip(by_machine["keys"], by_machine["columns"]))
+                self.assertEqual(view["columns"], [labels["oee"], labels["machine"]])
+                formats = dict(zip(by_machine["keys"], by_machine["formats"]))
+                self.assertEqual(view["formats"], [formats["oee"], formats["machine"]])
+                self.assertEqual(view["rows"], [[5 / 6, "L2"], [0.625, "L1"]])
+
+    def test_only_a_whole_copy_counts_as_a_copy(self):
+        source = [["L1", 900, 0.625], ["L2", 1200, 5 / 6], ["L3", 1200, 0.5]]
+        copy = office_agent._copy_of
+        self.assertEqual(copy([[0.83, "L2"], [0.63, "L1"], [0.5, "L3"]], source),
+                         ([2, 0], [1, 0, 2]))
+        self.assertEqual(copy([[1200], [900], [1200]], source), ([1], [1, 0, 2]))
+        # a selection, a figure computed anew, a rounding that is not one
+        self.assertIsNone(copy([["L1", 0.63], ["L2", 0.83]], source))
+        self.assertIsNone(copy([["L1", 62.5], ["L2", 83.3], ["L3", 50.0]], source))
+        self.assertIsNone(copy([["L1", 0.7], ["L2", 0.8], ["L3", 0.5]], source))
+        # the columns pair up, the rows do not
+        self.assertIsNone(copy([["L1", 1200], ["L2", 900], ["L3", 1200]], source))
+        self.assertIsNone(copy([], []))
+
+    def test_the_recipes_outputs_are_taken_whole_and_a_plan_may_have_no_steps(self):
+        model = ScriptedModel(oee_binding(), oee_binding(),
+                              plan(needs=[{"data": "OEE", "found": "oee_by_machine.oee"}]))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["bind", "bind", "plan"])
+        planner = model.calls[2]
+        self.assertIn("steps is an empty list", planner["system"])
+        self.assertIn("oee_by_machine: the kept rows summed per grouping",
+                      planner["user"])
+        self.assertIn("[IN THE RESULT as the table 'OEE by machine']", planner["user"])
+        by_machine, excluded = result["tables"]
+        self.assertEqual((by_machine["origin"], by_machine["method"], by_machine["step"],
+                          by_machine["grouping"]), ("recipe", "oee", "by", ["machine"]))
+        stored = self.store.table("oee_by_machine")
+        # every row and every column of the spec, in its order, unrounded
+        self.assertEqual(by_machine["keys"], [name for name in by_machine["keys"]
+                                              if name in stored["columns"]])
+        self.assertEqual(by_machine["keys"][:3], ["machine", "record_count", "planned"])
+        self.assertEqual(by_machine["columns"][:3], ["Machine", "Records",
+                                                     "Planned time (minutes)"])
+        self.assertEqual(by_machine["formats"][by_machine["keys"].index("oee")], "percent:1")
+        index = [stored["columns"].index(name) for name in by_machine["keys"]]
+        self.assertEqual(by_machine["rows"], [[row[i] for i in index] for row in stored["rows"]])
+        self.assertEqual(len(by_machine["rows"]), 2)
+        self.assertAlmostEqual(by_machine["rows"][1][by_machine["keys"].index("oee")], 5 / 6)
+        self.assertEqual(excluded["rows"], [])
+
+    def test_a_plan_with_no_steps_is_refused_without_a_recipes_output(self):
+        model = ScriptedModel(json.dumps({"fits": False}), plan(), plan())
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.FAILED)
+        self.assertEqual(result["error"]["code"], "plan_invalid")
+        self.assertEqual(result["tables"], [])
+
+    def test_a_plan_reading_the_recipes_source_tables_is_asked_again_once(self):
+        again = plan(step("oee_sorok", uses=["shifts"], output=True))
+        built = plan(step("oee_sorok", uses=["oee_by_machine"], output=True))
+        query = sql("SELECT machine, oee FROM oee_by_machine")
+        for replies, uses in (([again, built], ["oee_by_machine"]),
+                              ([again, again], ["shifts"])):
+            with self.subTest(uses=uses):
+                self.setUp()
+                model = ScriptedModel(oee_binding(), oee_binding(), *replies, query)
+                result = self.run_task(model)
+                self.assertEqual(result["status"], office_agent.DONE)
+                self.assertIn("oee_sorok reads shifts", model.calls[3]["user"])
+                self.assertEqual(result["steps"][0]["uses"], uses)
+                self.assertEqual([call["role"] for call in result["model_calls"]],
+                                 ["bind", "bind", "plan", "plan", "sql"])
+
+    def test_a_need_naming_no_table_is_asked_again_once_when_a_recipe_has_run(self):
+        unfound = plan(step("oee_sorok", uses=["oee_by_machine"], output=True),
+                       needs=[{"data": "OEE soronként", "found": ""}])
+        named = plan(step("oee_sorok", uses=["oee_by_machine"], output=True),
+                     needs=[{"data": "OEE soronként", "found": "oee_by_machine.oee"}])
+        query = sql("SELECT machine, oee FROM oee_by_machine")
+        for replies, status in (([unfound, named, query], office_agent.DONE),
+                                ([unfound, unfound], office_agent.PARTIAL)):
+            with self.subTest(status=status):
+                self.setUp()
+                model = ScriptedModel(oee_binding(), oee_binding(), *replies)
+                result = self.run_task(model)
+                self.assertEqual(result["status"], status)
+                self.assertIn("These needs name no table: OEE soronként", model.calls[3]["user"])
+                self.assertEqual([call["role"] for call in result["model_calls"]][:4],
+                                 ["bind", "bind", "plan", "plan"])
+                if status == office_agent.PARTIAL:
+                    # the stop keeps the recipe's tables, which were computed before it
+                    self.assertEqual(result["error"]["code"], "data_missing")
+                    self.assertEqual({t["origin"] for t in result["tables"]}, {"recipe"})
+
+    def test_a_control_comparing_only_the_recipes_tables_is_skipped(self):
+        inner = {"name": "belso", "rule": "The method's tables agree.",
+                 "uses": ["oee_by_machine"]}
+        outer = {"name": "kulso", "rule": "Every line of the method is listed.",
+                 "uses": ["oee_sorok", "oee_by_machine"]}
+        output = plan(step("oee_sorok", uses=["oee_by_machine"], output=True),
+                      controls=[inner, outer])
+        model = ScriptedModel(oee_binding(), oee_binding(), output,
+                              sql("SELECT machine, oee FROM oee_by_machine"),
+                              controls(kulso="SELECT machine FROM oee_by_machine "
+                                             "EXCEPT SELECT machine FROM oee_sorok"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertIn("never these tables with each other", model.calls[2]["system"])
+        self.assertEqual([control["name"] for control in result["controls_skipped"]], ["belso"])
+        self.assertEqual([(c["name"], c["status"]) for c in result["controls"]],
+                         [("kulso", "passed")])
+
+    def test_a_required_role_still_unbound_after_the_correction_stops_the_task(self):
+        model = ScriptedModel(oee_binding(None), oee_binding(None))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.FAILED)
+        self.assertEqual(result["error"]["code"], "data_missing")
+        self.assertIn("records.downtime", result["error"]["message"])
+        self.assertIn("records.downtime (shifts): required, but not bound", model.calls[1]["user"])
+        self.assertEqual(result["recipes"][0]["status"], "missing")
+        self.assertEqual([call["role"] for call in result["model_calls"]], ["bind", "bind"])
+
+    @staticmethod
+    def decisive_shift():
+        """The shipped oee method with its optional role records.shift deciding the figures."""
+        with open(os.path.join(office_methods.DIRECTORY, "oee.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        records, = [item for item in data["recipe"]["inputs"] if item["name"] == "records"]
+        shift, = [role for role in records["roles"] if role["name"] == "shift"]
+        shift["decisive"] = True
+        return office_methods.Library([office_methods.Method(data)])
+
+    def test_a_decisive_role_left_null_is_asked_for_instead_of_computing(self):
+        asking = json.loads(oee_binding())
+        asking["questions"] = {"records.shift": "Melyik műszakra vonatkoznak a sorok?"}
+        model = ScriptedModel(oee_binding(), oee_binding(), json.dumps(asking))
+        result = self.run_task(model, methods=self.decisive_shift())
+        self.assertEqual(result["status"], office_agent.QUESTION)
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["bind", "bind", "bind"])
+        self.assertIn("optional, but it decides the figures", model.calls[0]["user"])
+        self.assertIn("records.shift: left null", model.calls[1]["user"])
+        focused = model.calls[2]["user"]
+        self.assertIn("These roles decide the method's figures", focused)
+        self.assertIn("records.shift (", focused)
+        self.assertIn("null in shifts", focused)
+        self.assertIn("in Hungarian", focused)
+        recipe, = result["recipes"]
+        self.assertEqual((recipe["status"], recipe["attempts"]), ("undecided", 2))
+        self.assertIn("records.shift (shifts)", recipe["error"])
+        question, = result["questions"]
+        self.assertEqual((question["name"], question["question"], question["status"]),
+                         ("records_shift", "Melyik műszakra vonatkoznak a sorok?", "open"))
+        self.assertIn("Melyik műszakra vonatkoznak a sorok?", result["text"])
+        self.assertEqual(result["tables"], [])
+        self.assertFalse(any(entry["name"].startswith("oee_")
+                             for entry in self.store.catalog()))
+
+    def test_a_decisive_role_left_null_stops_when_not_asking_or_already_answered(self):
+        for kwargs, status in (({"ask": office_agent.ASK_ASSUME}, "open"),
+                               ({"params": {"records_shift": "az éjszakai"}}, "answered")):
+            with self.subTest(status=status):
+                self.setUp()
+                model = ScriptedModel(oee_binding(), oee_binding(), oee_binding())
+                result = self.run_task(model, methods=self.decisive_shift(), **kwargs)
+                self.assertEqual(result["status"], office_agent.FAILED)
+                self.assertEqual(result["error"]["code"], "data_missing")
+                self.assertIn("records.shift (shifts)", result["error"]["message"])
+                self.assertEqual(result["recipes"][0]["status"], "undecided")
+                question, = result["questions"]
+                self.assertEqual((question["name"], question["status"]),
+                                 ("records_shift", status))
+                self.assertIn("The documents do not state it for shifts", question["question"])
+                self.assertEqual(len(result["model_calls"]), 3)
+
+    def test_a_decisive_role_bound_after_the_focused_look_runs_the_recipe(self):
+        bound = json.loads(oee_binding())
+        bound["inputs"]["records"][0]["columns"]["shift"] = "Line"
+        model = ScriptedModel(oee_binding(), oee_binding(), json.dumps(bound),
+                              plan(needs=[{"data": "OEE", "found": "oee_by_machine.oee"}]))
+        result = self.run_task(model, methods=self.decisive_shift())
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["bind", "bind", "bind", "plan"])
+        self.assertEqual(result["recipes"][0]["status"], "done")
+        self.assertEqual(result["questions"], [])
+
+    def test_a_recipe_that_does_not_fit_or_stays_invalid_leaves_the_free_plan(self):
+        output = plan(step("sorok", uses=["shifts"], output=True))
+        listing = sql("SELECT line FROM shifts")
+        for replies, status in (([json.dumps({"fits": False})], "not_fitting"),
+                                (["no json", "still none"], "invalid")):
+            with self.subTest(status=status):
+                self.setUp()
+                model = ScriptedModel(*replies, output, listing)
+                result = self.run_task(model)
+                self.assertEqual(result["status"], office_agent.DONE)
+                self.assertEqual(result["recipes"][0]["status"], status)
+                self.assertNotIn("COMPUTED BY METHOD", model.calls[-2]["user"])
+                self.assertNotIn("compute those figures again", model.calls[-2]["system"])
+
+    def test_recipes_can_be_switched_off(self):
+        model = ScriptedModel(plan(step("sorok", uses=["shifts"], output=True)),
+                              sql("SELECT line FROM shifts"))
+        result = self.run_task(model, recipes=False)
+        self.assertEqual([call["role"] for call in result["model_calls"]], ["plan", "sql"])
+        self.assertEqual(result["recipes"], [])
+
+    def test_the_selector_brings_a_method_the_requests_words_do_not_name(self):
+        self.REQUEST = "Mennyire hatékonyan dolgoztak a gépsorok?"
+        model = ScriptedModel(chosen("oee (v2)"), oee_binding(), oee_binding(), plan())
+        result = self.run_task(model, methods=shipped("oee", "variance_bridge"))
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["select", "bind", "bind", "plan"])
+        self.assertEqual((result["recipes"][0]["method"], result["recipes"][0]["status"]),
+                         ("oee", "done"))
+        self.assertEqual(result["methods_selection"], {
+            "suggested": [], "chosen": ["oee"], "unknown": [], "why": "fits", "error": None})
+        selector = model.calls[0]
+        self.assertIn("whatever words the request uses", selector["system"])
+        self.assertIn("- variance_bridge (v", selector["user"])
+        self.assertIn("WORK PACK: shifts.xlsx", selector["user"])
+        self.assertNotIn("KEYWORDS OF", selector["user"])
+
+    def test_an_unreadable_selection_leaves_the_methods_the_words_suggest(self):
+        model = ScriptedModel("not json", oee_binding(), oee_binding(), plan())
+        result = self.run_task(model, methods=shipped("oee", "variance_bridge"))
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["recipes"][0]["method"], "oee")
+        self.assertEqual(result["methods_selection"]["error"], "the reply is not a JSON object")
+        self.assertIn("THE REQUEST'S WORDS MATCH THE KEYWORDS OF: oee", model.calls[0]["user"])
+
+
+class ParseTest(unittest.TestCase):
+    TABLES = ["szamla", "partner"]
+
+    def test_methods_parameters_and_questions_are_cleaned(self):
+        parsed = parse_plan(plan(
+            step("a", output=True), methods=["oee", "nincs", "oee", 5],
+            parameters=[{"name": "Árfolyam (EUR)", "value": "1 000,5", "source": "Request"},
+                        {"name": "ures", "value": None}, {"name": "flag", "value": True},
+                        "not an object", {"name": "datum", "value": "2026-10-31",
+                                          "source": "guess", "unit": "x" * 50}],
+            questions=[{"name": "q", "question": "Melyik?", "default": 3},
+                       {"name": "q", "question": "Again?"}, {"name": "nincs_kerdes"}]),
+            self.TABLES, methods=library())
+        self.assertEqual(parsed["methods"], ["oee"])
+        self.assertEqual([(p["name"], p["value"], p["value_text"], p["source"])
+                          for p in parsed["parameters"]],
+                         [("arfolyam_eur", 1000.5, None, "request"),
+                          ("datum", None, "2026-10-31", "assumption")])
+        self.assertEqual(len(parsed["parameters"][1]["unit"]), 40)
+        self.assertEqual([(q["name"], q["default"], q["options"]) for q in parsed["questions"]],
+                         [("q", 3, [])])
+        self.assertEqual(parse_plan(plan(step("a"), methods=["oee"]), self.TABLES)["methods"], [])
+
+    def test_step_names_are_plain_unique_and_uses_keep_known_names(self):
+        parsed = parse_plan(plan(
+            step("Összesítés", uses=["szamla", "nincs"]),
+            step("szamla", uses=["Összesítés", "PARTNER"]),
+            step("select", uses=["szamla"]),
+            step("", uses=["later"]), step("later", uses=["szamla"])), self.TABLES)
+        self.assertEqual([s["name"] for s in parsed["steps"]],
+                         ["osszesites", "szamla_2", "select_", "step_4", "later"])
+        # a step that took a table's name is what a later step means by it
+        self.assertEqual([s["uses"] for s in parsed["steps"]],
+                         [["szamla"], ["osszesites", "partner"], ["szamla_2"], [], ["szamla_2"]])
+        self.assertEqual([s["output"] for s in parsed["steps"]], [False] * 4 + [True])
+        self.assertEqual(parsed["steps"][-1]["title"], "later")
+
+    def test_a_plan_without_steps_or_over_the_limit_is_refused(self):
+        for text, message in [("no json", "not a JSON"), (plan(), "no \"steps\""),
+                              (plan(step("a"), step("b")), "at most 1"),
+                              (plan({"name": "a"}), "has no task")]:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(office_agent._BadReply, message):
+                    parse_plan(text, self.TABLES, max_steps=1)
+
+    def test_sql_is_read_from_json_a_fence_or_bare_text(self):
+        self.assertEqual(parse_sql('{"sql": "SELECT 1"}'), "SELECT 1")
+        self.assertEqual(parse_sql('```json\n{"sql": "SELECT 2"}\n```'), "SELECT 2")
+        self.assertEqual(parse_sql("```sql\nSELECT 3\n```"), "SELECT 3")
+        self.assertEqual(parse_sql("SELECT 4"), "SELECT 4")
+        with self.assertRaises(office_agent._BadReply):
+            parse_sql('{"query": "SELECT 5"}')
+
+    def test_document_texts_stay_within_the_budget(self):
+        block = texts_block([("a.docx", "x" * 50), ("b.pdf", "  "), ("c.pdf", "y" * 50),
+                             ("d.pdf", "z")], per_file=30, total=60)
+        self.assertIn("DOCUMENT a.docx:\n" + "x" * 30 + "\n[... cut: 30 of 50", block)
+        self.assertNotIn("b.pdf", block)
+        self.assertIn("y" * 30 + "\n[... cut: 30 of 50", block)
+        self.assertIn("DOCUMENT d.pdf: (left out", block)
+
+
+class LlmModelTest(unittest.TestCase):
+    def test_calls_go_unstreamed_as_json_behind_the_background_gate(self):
+        entered = []
+
+        class Gate:
+            @contextmanager
+            def background(self):
+                entered.append("background")
+                yield
+
+        with mock.patch.object(llm, "GENERATE", "on"), \
+                mock.patch.object(llm, "_chat_call", return_value=("{}", 12, 3)) as chat:
+            reply = office_agent.LlmModel(Gate())("sys", "user", num_predict=99)
+        self.assertEqual(reply, {"content": "{}", "tokens": 12})
+        self.assertEqual(entered, ["background"])
+        kwargs = chat.call_args.kwargs
+        self.assertEqual((kwargs["stream"], kwargs["response_format"], kwargs["num_predict"]),
+                         (False, "json", 99))
+
+    def test_with_thinking_on_the_reasoning_gets_a_budget_of_its_own(self):
+        with mock.patch.object(llm, "GENERATE", "on"), mock.patch.object(llm, "THINK", "on"), \
+                mock.patch.object(llm, "_chat_call", return_value=("{}", 12, 3)) as chat:
+            office_agent.LlmModel()("sys", "user", num_predict=99)
+        self.assertEqual(chat.call_args.kwargs["num_predict"],
+                         99 + office_agent.THINK_NUM_PREDICT)
+
+    def test_switched_off_generation_is_refused(self):
+        with mock.patch.object(llm, "GENERATE", "off"):
+            with self.assertRaises(office_agent.AgentError):
+                office_agent.LlmModel()("sys", "user")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,687 @@
+"""The work pack of an office agent task (A3): the files a task works from.
+
+The caller names folders and files (drive-absolute paths) and hands over the
+request's scope and ACL check; this module never widens that circle. It
+
+1. takes the inventory: every file of the named folders (recursively) and the
+   named files themselves, as the source sees them. Out of scope or `..` is
+   refused; a file the caller may not see is treated like a missing one;
+   hidden files (dot files, `~$` Office lock files) and the result folder are
+   skipped, so an earlier result never becomes a source;
+2. checks the limits (files, bytes, rows) before anything is loaded;
+3. fetches every readable file and fails as a whole when one cannot be had:
+   a task never starts from a partial pack, it says what is missing;
+4. extracts text and tables through the RAG (`POST /rag/extract_document`,
+   A2) and loads the tables into the task's table engine (tablestore.py);
+5. describes the pack for the planner: per file type and size, per table
+   columns, row count and three sample rows, per text its length and start.
+
+A file the extractor cannot read (an image, a scanned PDF without a text
+layer, a damaged file) stays in the pack as unreadable, with the reason, so
+the report can name it.
+
+Three sources share one interface (`kind`, `list_files`, `read`):
+`ChannelSource` (the ViVeSecBox drives: the synced metadata mirror for the
+listing, the ws-fs channel for the original files, asked in the user's
+name), `StoreSource` (the box's own file store, local rooms) and
+`LocalSource` (a local folder mapped onto a drive root, for the harness).
+
+Stdlib only. The limits are constructor arguments; the settings that set
+them come with the adapter integration (A8).
+"""
+import base64
+import os
+import stat
+import time
+
+import corpus
+import drivestore
+import wsfs
+from tablestore import TableError
+
+DEFAULT_MAX_FILES = 100
+DEFAULT_MAX_BYTES = 100 * 1024 * 1024
+DEFAULT_MAX_FILE_BYTES = 25 * 1024 * 1024    # the extractor's own limit (RAG_EXTRACT_MAX_BYTES)
+DEFAULT_MAX_ROWS = 100000
+SAMPLE_ROWS = 3
+TEXT_EXCERPT_CHARS = 400
+MAX_LISTED = 20
+
+# What /rag/extract_document reads (rag_service/document_extract.SUPPORTED_EXTS;
+# the harness test keeps the two equal). Anything else is listed as unreadable
+# without being fetched, so a large image does not use up the byte limit.
+READABLE_EXTENSIONS = frozenset((
+    ".xlsx", ".xlsm", ".csv", ".tsv", ".docx", ".pptx",
+    ".txt", ".md", ".markdown", ".text", ".json", ".log", ".rst", ".yaml", ".yml", ".ini",
+    ".xml", ".pdf", ".ppt", ".xls", ".html", ".htm", ".rtf",
+))
+HIDDEN_NAMES = frozenset(("thumbs.db", "desktop.ini"))
+
+# File states in a pack.
+READY = "ready"
+UNREADABLE = "unreadable"
+# Why a listed file was left out of the pack.
+SKIP_HIDDEN = "hidden"
+SKIP_RESULT_FOLDER = "result_folder"
+
+
+class WorkPackError(Exception):
+    """The pack cannot be built. `code` is stable for the client, `items`
+    lists the paths concerned ({path, reason}), `status` the HTTP answer."""
+
+    def __init__(self, code, message, items=None, status=400):
+        super().__init__(message)
+        self.code = code
+        self.items = list(items or [])
+        self.status = status
+
+    def as_dict(self):
+        return {"error": self.code, "message": str(self), "items": self.items[:MAX_LISTED],
+                "items_total": len(self.items)}
+
+
+class SourceUnavailable(Exception):
+    """The source cannot be reached at all (no ws-fs channel, store locked)."""
+
+
+class FileUnavailable(Exception):
+    """One file cannot be had; `reason` is not-found, permission, temporary or error."""
+
+    def __init__(self, reason, message=None):
+        super().__init__(message or reason)
+        self.reason = reason
+
+
+class ExtractFailed(Exception):
+    """The extractor refused a file; `status` follows /rag/extract_document
+    (413 too large, 415 unsupported, 422 unreadable, 503 busy, ...)."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class Limits:
+    def __init__(self, max_files=DEFAULT_MAX_FILES, max_bytes=DEFAULT_MAX_BYTES,
+                 max_file_bytes=DEFAULT_MAX_FILE_BYTES, max_rows=DEFAULT_MAX_ROWS):
+        self.max_files = max(1, int(max_files))
+        self.max_bytes = max(1, int(max_bytes))
+        self.max_file_bytes = max(1, int(max_file_bytes))
+        self.max_rows = max(0, int(max_rows))
+
+
+# -- paths -------------------------------------------------------------------------
+
+def _segments(path):
+    return corpus.norm(path or "").split("/")[1:]
+
+
+def invalid(path):
+    """True for a path that is not a plain absolute one: relative, `..`, `.`,
+    an empty segment or a control character."""
+    if not isinstance(path, str) or not path.startswith("/"):
+        return True
+    if any(ord(ch) < 32 for ch in path):
+        return True
+    return any(part in ("", ".", "..") for part in _segments(path))
+
+
+def under(path, folder):
+    folder = corpus.norm(folder)
+    return path == folder or path.startswith(folder + "/")
+
+
+def is_hidden(path):
+    """Dot files and folders, Office lock files (`~$name.xlsx`) and the
+    Windows thumbnail and folder settings files."""
+    for part in _segments(path):
+        if part.startswith(".") or part.startswith("~$") or part.lower() in HIDDEN_NAMES:
+            return True
+    return False
+
+
+def extension(path):
+    return os.path.splitext(path.rsplit("/", 1)[-1])[1].lower()
+
+
+def _in_result_folder(path, result_folder):
+    """`result_folder` is either a drive-absolute folder or a folder name
+    that is excluded wherever it occurs."""
+    if not result_folder:
+        return False
+    if result_folder.startswith("/"):
+        return under(path, result_folder)
+    name = result_folder.strip("/").casefold()
+    return any(part.casefold() == name for part in _segments(path)[:-1])
+
+
+# -- sources -----------------------------------------------------------------------
+
+class ChannelSource:
+    """The ViVeSecBox drives: the listing comes from the synced metadata
+    mirror (meta.MetaMirror), the original file over ws-fs, asked in the
+    user's name, so the ViVeSecBox applies its own access rules as well."""
+
+    name = "ws-fs"
+
+    def __init__(self, mirror, channel, user, timeout=60.0):
+        self.mirror = mirror
+        self.channel = channel      # wsfs.FsChannelHub
+        self.user = user
+        self.timeout = timeout
+
+    def available(self):
+        return self.channel.connected()
+
+    def canonical(self, path):
+        return corpus.norm(path)
+
+    def kind(self, path):
+        meta = self.mirror.get(path)
+        if meta is not None:
+            return "file" if meta.get("file") else "folder"
+        return "folder" if any(p != path for p in self.mirror.paths_under(path)) else None
+
+    def list_files(self, folder):
+        out = []
+        for path in self.mirror.paths_under(folder):
+            meta = self.mirror.get(path)
+            if meta and meta.get("file"):
+                out.append({"path": path, "size": meta.get("size"), "mtime": meta.get("mtime")})
+        return out
+
+    def stat(self, path):
+        meta = self.mirror.get(path)
+        if not meta or not meta.get("file"):
+            return None
+        return {"path": corpus.norm(path), "size": meta.get("size"), "mtime": meta.get("mtime")}
+
+    def read(self, path):
+        try:
+            header, content = self.channel.get_file(self.user, path, timeout=self.timeout)
+        except wsfs.ChannelError as e:
+            raise SourceUnavailable("the ViVeSecBox file channel is not connected: %s" % e)
+        error = (header or {}).get("error")
+        if error == "channel-closed":
+            raise SourceUnavailable("the ViVeSecBox file channel closed")
+        if error in ("not-found", "missing"):
+            raise FileUnavailable("not-found")
+        if error in ("permission", "temporary"):
+            raise FileUnavailable(error)
+        if error:
+            raise FileUnavailable("error", str(error))
+        return content or b""
+
+
+class StoreSource:
+    """The box's own file store (drivestore.DriveStore): local rooms."""
+
+    name = "store"
+
+    def __init__(self, store):
+        self.store = store
+
+    def available(self):
+        return self.store.enabled
+
+    def canonical(self, path):
+        try:
+            return self.store.canonical(path)
+        except drivestore.StoreError:
+            return None
+
+    def _call(self, func, *args):
+        try:
+            return func(*args)
+        except drivestore.StoreError as e:
+            if e.status == 503:
+                raise SourceUnavailable(str(e))
+            return None
+
+    def kind(self, path):
+        return self._call(self.store.kind, path)
+
+    def list_files(self, folder):
+        out = []
+        for path in self._call(self.store.walk, folder) or []:
+            entry = self.stat(path)
+            if entry is not None:
+                out.append(entry)
+        return out
+
+    def stat(self, path):
+        info = self._call(self.store.stat_file, path)
+        if info is None:
+            return None
+        size, mtime_ns = info
+        return {"path": path, "size": size, "mtime": int(mtime_ns // 1000000)}
+
+    def read(self, path):
+        data = self._call(self.store.read_bytes, path)
+        if data is None:
+            raise FileUnavailable("not-found")
+        return data
+
+
+class LocalSource:
+    """A local folder as the drive `drive_root` (the harness). Symbolic
+    links are neither listed nor followed."""
+
+    name = "local"
+
+    def __init__(self, root, drive_root):
+        self.root = os.path.realpath(root)
+        self.drive_root = corpus.norm(drive_root)
+
+    def available(self):
+        return os.path.isdir(self.root)
+
+    def canonical(self, path):
+        return corpus.norm(path)
+
+    def _local(self, path):
+        path = corpus.norm(path)
+        if not under(path, self.drive_root) or invalid(path):
+            return None
+        rest = path[len(self.drive_root):].strip("/")
+        current = self.root
+        for part in rest.split("/") if rest else []:
+            if "\\" in part or ":" in part:
+                return None
+            current = os.path.join(current, part)
+            try:
+                if stat.S_ISLNK(os.lstat(current).st_mode):
+                    return None
+            except OSError:
+                return None
+        return current
+
+    def kind(self, path):
+        local = self._local(path)
+        if local is None:
+            return None
+        try:
+            info = os.lstat(local)
+        except OSError:
+            return None
+        if stat.S_ISDIR(info.st_mode):
+            return "folder"
+        return "file" if stat.S_ISREG(info.st_mode) else None
+
+    def list_files(self, folder):
+        base = self._local(folder)
+        if base is None:
+            return []
+        out = []
+        prefix = corpus.norm(folder)
+        for current, dirs, files in os.walk(base):
+            dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(current, d)))
+            rel = os.path.relpath(current, base)
+            folder_path = prefix if rel == "." else prefix + "/" + rel.replace(os.sep, "/")
+            for name in sorted(files):
+                entry = self.stat(folder_path + "/" + name)
+                if entry is not None:
+                    out.append(entry)
+        return out
+
+    def stat(self, path):
+        local = self._local(path)
+        if local is None:
+            return None
+        try:
+            info = os.lstat(local)
+        except OSError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        return {"path": corpus.norm(path), "size": info.st_size,
+                "mtime": int(info.st_mtime * 1000)}
+
+    def read(self, path):
+        local = self._local(path)
+        if local is None:
+            raise FileUnavailable("not-found")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(local, flags)
+        except OSError:
+            raise FileUnavailable("not-found")
+        with os.fdopen(fd, "rb") as handle:
+            return handle.read()
+
+
+# -- extraction --------------------------------------------------------------------
+
+def rag_extractor(post_json):
+    """An `extract(path, content, max_rows)` over /rag/extract_document.
+    `post_json(route, body)` is the adapter's RAG client; an error it raises
+    with a `status` (service.RagError) becomes ExtractFailed. Only the file
+    name travels: the extractor needs nothing else."""
+    def extract(path, content, max_rows):
+        body = {"path": path.rsplit("/", 1)[-1],
+                "content_b64": base64.b64encode(content).decode("ascii"),
+                "max_rows": max_rows}
+        try:
+            reply = post_json("/rag/extract_document", body)
+        except Exception as e:  # noqa: BLE001 -- the RAG client's own error type
+            status = getattr(e, "status", None)
+            if status is None:
+                raise ExtractFailed(503, "the extractor is not reachable: %s" % e)
+            detail = getattr(e, "body", None) or {}
+            raise ExtractFailed(int(status), str(detail.get("error") or e)
+                                if isinstance(detail, dict) else str(e))
+        document = (reply or {}).get("document")
+        if not isinstance(document, dict):
+            raise ExtractFailed(502, "the extractor returned no document")
+        return document
+    return extract
+
+
+# -- the pack ----------------------------------------------------------------------
+
+def _excerpt(text, limit=TEXT_EXCERPT_CHARS):
+    flat = " ".join((text or "").split())
+    return flat if len(flat) <= limit else flat[:limit].rstrip() + " ..."
+
+
+def _size_label(size):
+    if size is None:
+        return "size unknown"
+    if size < 1024:
+        return "%d B" % size
+    if size < 1024 * 1024:
+        return "%.1f KB" % (size / 1024.0)
+    return "%.1f MB" % (size / 1048576.0)
+
+
+def _truncation(document):
+    """(code, message) when the extraction lost data, else None."""
+    for warning in document.get("warnings") or []:
+        code = warning.get("code")
+        if code == "rows_truncated":
+            return "too_many_rows", "table %s has %s rows, %s fit in the row limit" % (
+                warning.get("table"), warning.get("rows_total"), warning.get("rows_kept"))
+        if code == "columns_truncated":
+            return "too_many_columns", "table %s has %s columns, the limit is %s" % (
+                warning.get("table"), warning.get("columns_total"), warning.get("columns_kept"))
+        if code == "text_truncated":
+            return "too_large", "the text has %s characters, the limit is %s" % (
+                warning.get("chars_total"), warning.get("chars_kept"))
+    if document.get("truncated"):
+        return "too_large", "the extraction was cut"
+    return None
+
+
+class PackFile:
+    def __init__(self, path, size, mtime):
+        self.path = path
+        self.size = size
+        self.mtime = mtime
+        self.format = extension(path).lstrip(".") or "unknown"
+        self.status = READY
+        self.reason = None
+        self.text = ""
+        self.tables = []            # extraction tables
+        self.warnings = []
+        self.loaded = []            # engine table names after WorkPack.load
+
+    @property
+    def rows(self):
+        return sum(len(table.get("rows") or []) for table in self.tables)
+
+    def as_dict(self):
+        return {"path": self.path, "size": self.size, "format": self.format,
+                "status": self.status, "reason": self.reason,
+                "tables": len(self.tables), "rows": self.rows, "text_chars": len(self.text),
+                "engine_tables": list(self.loaded)}
+
+
+class WorkPack:
+    def __init__(self, source_name, requested, files, skipped):
+        self.source = source_name
+        self.requested = list(requested)
+        self.files = files              # [PackFile], sorted by path
+        self.skipped = skipped          # [{path, reason}]
+        self.seconds = 0.0
+        self._loaded_into = None
+
+    @property
+    def bytes(self):
+        return sum(f.size or 0 for f in self.files if f.status == READY)
+
+    @property
+    def rows(self):
+        return sum(f.rows for f in self.files)
+
+    def ready(self):
+        return [f for f in self.files if f.status == READY]
+
+    def unreadable(self):
+        return [f for f in self.files if f.status == UNREADABLE]
+
+    def load(self, store):
+        """Loads every table into `store` (tablestore.TableStore); the engine
+        names are kept per file. Raises WorkPackError when the engine refuses
+        a table, so a task never runs on part of its tables."""
+        if self._loaded_into is store:
+            return
+        for pack_file in self.ready():
+            pack_file.loaded = []
+            for table in pack_file.tables:
+                source = dict(table.get("source") or {})
+                source["path"] = pack_file.path
+                try:
+                    entry = store.load(table.get("name") or pack_file.path.rsplit("/", 1)[-1],
+                                       table.get("header"), table.get("rows"), source=source,
+                                       row_numbers=table.get("row_numbers"))
+                except TableError as e:
+                    raise WorkPackError("load_failed", "%s: %s" % (pack_file.path, e),
+                                        [{"path": pack_file.path, "reason": str(e)}], 422)
+                pack_file.loaded.append(entry["name"])
+        self._loaded_into = store
+
+    def describe(self, store):
+        """The pack as the planner reads it; the tables must be loaded into
+        `store` first (their engine names and types come from there)."""
+        if self._loaded_into is not store:
+            raise ValueError("load the pack into this table store first")
+        catalog = {entry["name"]: entry for entry in store.catalog()}
+        lines = ["WORK PACK: %d file(s), %d table(s), %d row(s)" % (
+            len(self.files), sum(len(f.loaded) for f in self.files), self.rows)]
+        for pack_file in self.files:
+            lines.append("")
+            head = "FILE %s (%s, %s)" % (pack_file.path, pack_file.format,
+                                        _size_label(pack_file.size))
+            if pack_file.status == UNREADABLE:
+                lines.append("%s UNREADABLE: %s" % (head, pack_file.reason))
+                continue
+            lines.append(head)
+            for name in pack_file.loaded:
+                lines.append(store.schema_text([name], sample_rows=SAMPLE_ROWS))
+                lines.extend(_table_notes(catalog.get(name) or {}))
+            if pack_file.text.strip():
+                lines.append("TEXT %d characters: %s" % (len(pack_file.text),
+                                                         _excerpt(pack_file.text)))
+        if self.skipped:
+            lines.append("")
+            lines.append("LEFT OUT: %s" % ", ".join(
+                "%s (%s)" % (item["path"], item["reason"]) for item in self.skipped[:MAX_LISTED]))
+        return "\n".join(lines)
+
+    def as_dict(self):
+        return {"source": self.source, "requested": list(self.requested),
+                "files": [f.as_dict() for f in self.files], "skipped": list(self.skipped),
+                "bytes": self.bytes, "rows": self.rows, "seconds": round(self.seconds, 3)}
+
+
+def _table_notes(entry):
+    """Title, notes and percent columns of a loaded table, for the planner."""
+    source = entry.get("source") or {}
+    out = []
+    title = source.get("title")
+    if title:
+        out.append("  title: %s" % _excerpt(str(title), 160))
+    notes = [str(note) for note in source.get("notes") or [] if note]
+    if notes:
+        out.append("  notes: %s" % _excerpt(" | ".join(notes), 240))
+    letters = source.get("columns") or []
+    percent = set(source.get("percent_columns") or [])
+    columns = entry.get("columns") or []
+    named = [columns[i]["name"] for i, letter in enumerate(letters)
+             if letter in percent and i < len(columns)]
+    if named:
+        out.append("  percent columns (stored as fractions, 0.25 = 25%%): %s" % ", ".join(named))
+    return out
+
+
+# -- building ----------------------------------------------------------------------
+
+def inventory(source, items, scope, visible=None, result_folder=None):
+    """The files of the named folders and files: (requested paths, entries,
+    skipped), entries as {path, size, mtime}.
+
+    `items` are drive-absolute paths. A path that is not plain, or one outside
+    `scope` (anything with `contains_path`) refuses the whole request; a named
+    path that does not exist or `visible` hides is reported as missing. Inside
+    a folder, files `visible` hides are left out silently; dot and lock files
+    and the result folder are left out and reported."""
+    if not items:
+        raise WorkPackError("empty", "no folder or file was given", status=400)
+    check = visible or (lambda _path: True)
+    requested, missing = [], []
+    for raw in items:
+        if invalid(raw):
+            raise WorkPackError("invalid_path", "not a valid path: %r" % (raw,),
+                                [{"path": str(raw), "reason": "invalid"}], 400)
+        path = source.canonical(raw)
+        if path is None or invalid(path):
+            missing.append({"path": raw, "reason": "not-found"})
+            continue
+        if not scope.contains_path(path):
+            raise WorkPackError("out_of_scope", "outside the request scope: %s" % raw,
+                                [{"path": raw, "reason": "out_of_scope"}], 403)
+        requested.append(path)
+    entries, skipped, seen = [], [], set()
+
+    def take(entry):
+        path = entry["path"]
+        if path in seen:
+            return
+        seen.add(path)
+        if not scope.contains_path(path) or not check(path):
+            return
+        if is_hidden(path):
+            skipped.append({"path": path, "reason": SKIP_HIDDEN})
+        elif _in_result_folder(path, result_folder):
+            skipped.append({"path": path, "reason": SKIP_RESULT_FOLDER})
+        else:
+            entries.append(entry)
+
+    for path in requested:
+        kind = source.kind(path)
+        if kind == "file":
+            entry = source.stat(path)
+            if entry is None or not check(path):
+                missing.append({"path": path, "reason": "not-found"})
+            else:
+                take(entry)
+        elif kind == "folder" and check(path):
+            for entry in source.list_files(path):
+                if under(entry["path"], path):
+                    take(entry)
+        else:
+            missing.append({"path": path, "reason": "not-found"})
+    if missing:
+        raise WorkPackError("missing", "%d of the named files or folders do not exist"
+                            % len(missing), missing, 404)
+    entries.sort(key=lambda entry: entry["path"])
+    skipped.sort(key=lambda item: item["path"])
+    return requested, entries, skipped
+
+
+def build(source, items, scope, extract, visible=None, result_folder=None, limits=None,
+          clock=time.monotonic):
+    """Inventory, limits, fetch and extraction: a WorkPack, or WorkPackError.
+    Nothing is fetched before the limits are checked, and nothing is
+    returned unless every readable file came through."""
+    limits = limits or Limits()
+    started = clock()
+    if not source.available():
+        raise WorkPackError("source_unavailable", "the file source (%s) is not available"
+                            % source.name, status=503)
+    try:
+        requested, entries, skipped = inventory(source, items, scope, visible, result_folder)
+    except SourceUnavailable as e:
+        raise WorkPackError("source_unavailable", str(e), status=503)
+    if not entries:
+        raise WorkPackError("empty", "the named folders hold no usable file",
+                            skipped, 422)
+    files = [PackFile(entry["path"], entry.get("size"), entry.get("mtime")) for entry in entries]
+    for pack_file in files:
+        if extension(pack_file.path) not in READABLE_EXTENSIONS:
+            pack_file.status = UNREADABLE
+            pack_file.reason = "unsupported file type"
+    readable = [f for f in files if f.status == READY]
+    if len(files) > limits.max_files:
+        raise WorkPackError("too_many_files", "%d files, the limit is %d"
+                            % (len(files), limits.max_files),
+                            [{"path": f.path, "reason": "count"} for f in files], 413)
+    _check_sizes(readable, limits)
+    contents, missing = {}, []
+    for pack_file in readable:
+        try:
+            contents[pack_file.path] = source.read(pack_file.path)
+        except SourceUnavailable as e:
+            raise WorkPackError("source_unavailable", str(e), status=503)
+        except FileUnavailable as e:
+            missing.append({"path": pack_file.path, "reason": e.reason})
+    if missing:
+        raise WorkPackError("missing", "%d file(s) could not be fetched" % len(missing),
+                            missing, 424)
+    for pack_file in readable:
+        pack_file.size = len(contents[pack_file.path])
+    _check_sizes(readable, limits)
+    rows_left = limits.max_rows
+    for pack_file in readable:
+        content = contents.pop(pack_file.path)
+        try:
+            document = extract(pack_file.path, content, rows_left)
+        except ExtractFailed as e:
+            if e.status in (415, 422):
+                pack_file.status = UNREADABLE
+                pack_file.reason = str(e) or "the file cannot be read"
+                continue
+            if e.status == 413:
+                raise WorkPackError("file_too_large", "%s: %s" % (pack_file.path, e),
+                                    [{"path": pack_file.path, "reason": "size"}], 413)
+            raise WorkPackError("extract_unavailable", "extraction failed: %s" % e,
+                                [{"path": pack_file.path, "reason": str(e)}], 503)
+        lost = _truncation(document)
+        if lost:
+            code, message = lost
+            raise WorkPackError(code, "%s: %s" % (pack_file.path, message),
+                                [{"path": pack_file.path, "reason": code}], 413)
+        pack_file.text = document.get("text") or ""
+        pack_file.tables = list(document.get("tables") or [])
+        pack_file.warnings = list(document.get("warnings") or [])
+        rows_left -= pack_file.rows
+        if any(w.get("code") == "no_text_layer" for w in pack_file.warnings) \
+                and not pack_file.tables:
+            pack_file.status = UNREADABLE
+            pack_file.reason = "scanned PDF without a text layer"
+            pack_file.text = ""
+    pack = WorkPack(source.name, requested, files, skipped)
+    pack.seconds = clock() - started
+    return pack
+
+
+def _check_sizes(readable, limits):
+    big = [f for f in readable if (f.size or 0) > limits.max_file_bytes]
+    if big:
+        raise WorkPackError("file_too_large", "%d file(s) over the limit of %d bytes"
+                            % (len(big), limits.max_file_bytes),
+                            [{"path": f.path, "reason": "size"} for f in big], 413)
+    total = sum(f.size or 0 for f in readable)
+    if total > limits.max_bytes:
+        raise WorkPackError("too_large", "%d bytes, the limit is %d" % (total, limits.max_bytes),
+                            status=413)

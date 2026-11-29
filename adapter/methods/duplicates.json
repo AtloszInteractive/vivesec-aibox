@@ -1,0 +1,22 @@
+{
+  "id": "duplicates",
+  "version": 1,
+  "status": "trial",
+  "title": "Exact and suspected duplicates",
+  "when": "Rows recorded twice (invoices, bookings, records, cases) are to be found, kept once and listed, or suspected duplicates flagged for review.",
+  "triggers": ["duplicate", "duplik", "kétszer", "dublett", "duplikat", "doppelt"],
+  "parameters": [],
+  "rules": [
+    "An exact duplicate repeats every business column of an earlier row (all columns except _row). The first row is kept; every later one is listed with its _row, its identifying columns and the _row of the row it repeats, and is left out of the totals.",
+    "A suspected duplicate has the same partner, reference (order, case), item, quantity and amount as an earlier row but a different identifier (number) or date. List the later one as suspected with the earlier one as its reference; it is a finding to check, not a proven duplicate, unless the request or a document says how to treat it.",
+    "Text values are compared exactly; trimming or ignoring case only when the request or a document says so.",
+    "_row is unique: never look for duplicates by it."
+  ],
+  "outputs": [
+    "Duplicates: _row, the identifying columns, the _row of the repeated row, type (exact or suspected), amount."
+  ],
+  "sql": [
+    "Exact: ROW_NUMBER() OVER (PARTITION BY every business column ORDER BY _row) > 1, and MIN(_row) of the partition as the repeated row.",
+    "Suspected: join each row to an earlier row (smaller _row) with equal partner, reference, item, quantity and amount and a different identifier."
+  ]
+}

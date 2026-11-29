@@ -85,12 +85,44 @@ def strip_markers(text):
     return _CODE_RE.sub(r"\1", out)
 
 
-def parse_blocks(text):
-    """(kind, text) blocks for the PDF writer; kind in 'h1'|'h2'|'mono'|''."""
+_TABLE_RULE = re.compile(r"^\s*:?-{3,}:?\s*$")
+
+
+def table_cells(line):
+    """'| a | b |' -> ['a', 'b'] (markers stripped)."""
+    return [strip_markers(c.strip()) for c in line.strip()[1:-1].split("|")]
+
+
+def _rule_align(cell):
+    cell = cell.strip()
+    if cell.startswith(":") and cell.endswith(":"):
+        return "center"
+    return "right" if cell.endswith(":") else None
+
+
+def _table_block(lines):
+    """Consecutive pipe lines -> ('table', {header, rows, align}); a line of
+    dashes after the first row makes it the header row."""
+    rows = [table_cells(line) for line in lines]
+    header, align = None, None
+    if len(rows) > 1 and any(rows[1]) and all(_TABLE_RULE.match(c) for c in rows[1] if c):
+        header, align = rows[0], [_rule_align(c) for c in rows[1]]
+        rows = rows[2:]
+    return ("table", {"header": header, "rows": rows, "align": align})
+
+
+def parse_blocks(text, tables=False):
+    """(kind, text) blocks for the PDF writer; kind in 'h1'|'h2'|'mono'|''.
+    With `tables`, consecutive pipe lines become one ('table', {...}) block."""
     blocks = []
     fenced = False
+    pending = []
     for raw in (text or "").replace("\r\n", "\n").split("\n"):
         line = raw.rstrip()
+        is_row = not fenced and line.startswith("|") and line.endswith("|") and len(line) > 1
+        if pending and not (tables and is_row):
+            blocks.append(_table_block(pending))
+            pending = []
         if line.startswith("```"):
             fenced = not fenced
             continue
@@ -103,10 +135,14 @@ def parse_blocks(text):
             blocks.append(("h2", strip_markers(line[3:])))
         elif line.startswith("# "):
             blocks.append(("h1", strip_markers(line[2:])))
+        elif tables and is_row:
+            pending.append(line)
         elif line.startswith("|") and line.endswith("|"):
             blocks.append(("mono", strip_markers(line)))
         else:
             blocks.append(("", strip_markers(line)))
+    if pending:
+        blocks.append(_table_block(pending))
     return blocks
 
 
@@ -154,7 +190,7 @@ def _docx_core(title):
 _DEFAULT_STYLES = {"h1": "Heading1", "h2": "Heading2", "bullet": None}
 
 
-def _docx_paragraph(kind, text, styles=None):
+def docx_paragraph(kind, text, styles=None):
     styles = styles or _DEFAULT_STYLES
     style = styles.get(kind) if kind in ("h1", "h2") else None
     clean = text or ""
@@ -171,17 +207,93 @@ def _docx_paragraph(kind, text, styles=None):
             % (ppr, run_props, escape(clean)))
 
 
+_NUMERIC_CELL = re.compile(r"^[-+\u2212(]?[\d\s\u00a0\u202f.,]*\d[\d\s\u00a0\u202f.,]*\)?\s*%?$")
+_BORDER = '<w:%s w:val="single" w:sz="4" w:space="0" w:color="808080"/>'
+_TEXT_WIDTH = 9638  # A4 portrait minus 2 x 2 cm, in twips; the table is 100% wide anyway
+
+
+def numeric_column(values):
+    """True when every non-empty cell looks like a number (right-aligned)."""
+    cells = [v.strip() for v in values if v and v.strip()]
+    return bool(cells) and all(_NUMERIC_CELL.match(v) for v in cells)
+
+
+def _docx_cell(text, align, bold, size, shade):
+    ppr = '<w:pPr><w:spacing w:before="0" w:after="0"/>%s</w:pPr>' % (
+        '<w:jc w:val="%s"/>' % align if align else "")
+    rpr = "%s%s" % ("<w:b/>" if bold else "",
+                    '<w:sz w:val="%d"/><w:szCs w:val="%d"/>' % (size, size) if size else "")
+    run = ('<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % (
+        "<w:rPr>%s</w:rPr>" % rpr if rpr else "", escape(text))) if text else ""
+    tcpr = '<w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="E7E6E6"/></w:tcPr>' if shade else ""
+    return "<w:tc>%s<w:p>%s%s</w:p></w:tc>" % (tcpr, ppr, run)
+
+
+def docx_table(header, rows, align=None, size=None):
+    """A Word table (w:tbl XML) of display strings: bordered, 100% wide, the
+    header row bold, shaded and repeated on every page, rows never split.
+    `align` gives 'right'/'center'/None per column (default: numbers right);
+    `size` the font size in half-points (None: the document's)."""
+    header = [str(c if c is not None else "") for c in header] if header else None
+    rows = [[str(c if c is not None else "") for c in row] for row in rows]
+    ncols = max([len(header or [])] + [len(r) for r in rows]) or 1
+    if header is not None:
+        header += [""] * (ncols - len(header))
+    rows = [r + [""] * (ncols - len(r)) for r in rows]
+    if not align:
+        align = ["right" if numeric_column([r[c] for r in rows]) else None
+                 for c in range(ncols)]
+    align = list(align) + [None] * (ncols - len(align))
+    width = _TEXT_WIDTH // ncols
+    parts = ['<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>%s</w:tblBorders>'
+             '<w:tblLayout w:type="autofit"/><w:tblCellMar><w:left w:w="57" w:type="dxa"/>'
+             '<w:right w:w="57" w:type="dxa"/></w:tblCellMar>'
+             '<w:tblLook w:val="0020" w:firstRow="1" w:lastRow="0" w:firstColumn="0" '
+             'w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr><w:tblGrid>%s</w:tblGrid>'
+             % ("".join(_BORDER % side for side in
+                        ("top", "left", "bottom", "right", "insideH", "insideV")),
+                '<w:gridCol w:w="%d"/>' % width * ncols)]
+    if header is not None:
+        parts.append('<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>%s</w:tr>' % "".join(
+            _docx_cell(text, align[c], True, size, True) for c, text in enumerate(header)))
+    for row in rows:
+        parts.append('<w:tr><w:trPr><w:cantSplit/></w:trPr>%s</w:tr>' % "".join(
+            _docx_cell(text, align[c], False, size, False) for c, text in enumerate(row)))
+    parts.append("</w:tbl>")
+    return "".join(parts)
+
+
+def table_font_size(ncols):
+    """Half-points: smaller type for wider tables."""
+    return None if ncols <= 6 else 18 if ncols <= 9 else 16
+
+
+def _docx_block(kind, value, styles):
+    if kind != "table":
+        return docx_paragraph(kind, value, styles)
+    ncols = max([len(value["header"] or [])] + [len(r) for r in value["rows"]])
+    align = value["align"] if value["align"] and any(value["align"]) else None
+    # An empty paragraph after it: two tables in a row would merge into one.
+    return docx_table(value["header"], value["rows"], align, table_font_size(ncols)) + "<w:p/>"
+
+
 def render_docx(text, title="", frame=None):
     """Markdown-ish text -> a portable .docx package (bytes). `frame` (a
     templates.DocxFrame) gives the organisation's styles, page setup, headers
-    and footers; without one the built-in look applies."""
-    import io
-
-    blocks = parse_blocks(text)
+    and footers; without one the built-in look applies. Markdown pipe tables
+    become Word tables."""
+    blocks = parse_blocks(text, tables=True)
     if title and not any(kind == "h1" for kind, _ in blocks):
         blocks.insert(0, ("h1", title))
     styles = frame.styles if frame is not None else None
-    body = "".join(_docx_paragraph(kind, value, styles) for kind, value in blocks)
+    body = "".join(_docx_block(kind, value, styles) for kind, value in blocks)
+    return docx_package(body, title, frame)
+
+
+def docx_package(body, title="", frame=None):
+    """A .docx of body XML (w:p and w:tbl elements), in `frame` when given."""
+    import io
+
     if frame is not None:
         return frame.package(body, _docx_core(title))
     document = (

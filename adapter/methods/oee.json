@@ -1,0 +1,200 @@
+{
+  "id": "oee",
+  "version": 2,
+  "title": "OEE (availability × performance × quality) from sums, with row checks",
+  "when": "OEE, availability, performance, quality, scrap or downtime ratios are to be computed per machine, shift, week or product from production records, with thresholds and a loss ranking.",
+  "triggers": ["oee", "overall equipment", "availability", "rendelkezésre állás", "műszakveszteség", "selejtarány", "állásidő-arány", "állásidőarány", "anlageneffektivität", "verfügbarkeit", "ausschussquote", "stillstand", "tilgængelighed", "kassationsrate"],
+  "parameters": [],
+  "rules": [
+    "Check every source row before aggregating. Take the exclusion rules from the rule document when it has them; otherwise exclude: an exact duplicate (every column but _row equal to an earlier row: keep the first, exclude the later ones), a missing key (machine, shift or date empty), downtime ≥ planned time, a row performance P > 100%, a planned time of 0 or less. List every excluded row once, in ONE table, with its _row (the Excel row), date, machine, shift and the reason (the first that applies, in the rule document's order); every figure is computed from the remaining rows only.",
+    "Per row: operating time = planned time - downtime; total pieces = good + scrap; ideal time = the ideal cycle time of the row's own product × total pieces, in the unit of the times (a cycle time in seconds per piece against times in minutes is divided by 60). Row P = ideal time / operating time; the P > 100% check needs it.",
+    "Aggregate every grouping (machine × shift, machine × week, machine × product, ...) from sums over the kept rows: A = Σ operating time / Σ planned time; P = Σ ideal time / Σ operating time; Q = Σ good / Σ total pieces; OEE = A × P × Q. Never average row ratios, and never use one cycle time for a group with several products: sum each row's own ideal time.",
+    "Scrap rate = Σ scrap / Σ total pieces; downtime share = Σ downtime / Σ planned time; loss in minutes = Σ planned time × (1 - OEE); shift count = the number of kept rows of the group.",
+    "A machine × shift breakdown aggregates over all days of the period (one row per machine and shift); a breakdown by day or week is a separate table only when asked.",
+    "A week is the ISO week of the date. Label weeks the way the request or the source names them; a source that writes weeks as W45 gets 'W' || printf('%02d', iso_week(date)).",
+    "Thresholds and flags come from the rule document (OEE below a limit, scrap rate above a limit, a drop of P from one week to the next, downtime share of a machine × product above a limit). A flag column holds a short label naming the breached rule and its limit as the rule document writes it, and '–' where none applies.",
+    "A week-over-week change compares each week with the previous week of the same machine (LAG over the weeks), in percentage points of the fractions.",
+    "Statements about causes are observations (a recurring stop reason, a co-occurrence), never proven causes."
+  ],
+  "outputs": [
+    "Machine × shift: machine, shift, A, P, Q, OEE, scrap rate, loss minutes, flag.",
+    "Machine × week: machine, week, A, P, Q, OEE, scrap rate, flag.",
+    "Machine × product: machine, product, shift count, downtime share, flag.",
+    "Excluded rows: Excel row (_row), date, machine, shift, reason.",
+    "Loss ranking: the groups the request names, ordered by loss minutes, largest first.",
+    "Anomalies to investigate: machine, period, the figure, the rule it breaches, the recurring stop reason."
+  ],
+  "sql": [
+    "First compute one step of checked rows: every source column, operating time, total pieces, ideal time, row P and an exclusion reason (CASE in the order of the rules, NULL when the row is kept); detect duplicates with ROW_NUMBER() OVER (PARTITION BY every business column ORDER BY _row) > 1. Build every breakdown and the excluded-rows table on this step.",
+    "Join the ideal cycle times on the product; a row whose product has no cycle time is reported, not silently dropped.",
+    "Keep the ratios as fractions (0.875 = 87.5%) and round them in the output step to 4 decimals; never round a fraction to 2 decimals."
+  ],
+  "recipe": {
+    "prefix": "oee",
+    "inputs": [
+      {
+        "name": "records", "required": true, "many": true,
+        "meaning": "the production records, one row per machine and shift (or day)",
+        "roles": [
+          {"name": "date", "type": "date", "required": true, "meaning": "the date of the record"},
+          {"name": "machine", "type": "text", "required": true, "meaning": "the machine or line"},
+          {"name": "shift", "type": "text", "meaning": "the shift"},
+          {"name": "product", "type": "text", "meaning": "the product made"},
+          {"name": "planned", "type": "number", "required": true, "meaning": "the planned production time"},
+          {"name": "downtime", "type": "number", "required": true, "meaning": "the downtime, in the unit of the planned time"},
+          {"name": "good", "type": "number", "meaning": "the good pieces"},
+          {"name": "scrap", "type": "number", "meaning": "the scrap pieces"},
+          {"name": "total", "type": "number", "meaning": "all pieces made (good + scrap)"},
+          {"name": "cycle_time", "type": "number", "meaning": "the ideal cycle time per piece, when the records hold it"},
+          {"name": "reason", "type": "text", "meaning": "the main stop reason"}
+        ],
+        "at_least": [{"roles": ["good", "scrap", "total"], "count": 2}]
+      },
+      {
+        "name": "cycles", "many": true,
+        "meaning": "the ideal cycle time of each product",
+        "roles": [
+          {"name": "product", "type": "text", "required": true, "meaning": "the product"},
+          {"name": "cycle_time", "type": "number", "required": true, "meaning": "its ideal cycle time per piece"}
+        ]
+      }
+    ],
+    "parameters": [
+      {"name": "time_unit", "type": "text", "choices": ["seconds", "minutes", "hours"], "meaning": "the unit of the planned time and the downtime, as their header or a document says"},
+      {"name": "cycle_time_unit", "type": "text", "choices": ["seconds", "minutes", "hours"], "meaning": "the unit of the ideal cycle time per piece (s/pc = seconds), as its header or a document says"}
+    ],
+    "groupings": {
+      "meaning": "the breakdowns the request asks for, e.g. [\"machine\", \"shift\"] for a machine × shift table, [\"machine\", \"week\"], [\"machine\", \"product\"]; [] is not allowed, the total of all rows is [\"machine\"] summed again by the planner.",
+      "max": 6,
+      "dimensions": {
+        "machine": {"columns": "machine", "role": "records.machine"},
+        "shift": {"columns": "shift", "role": "records.shift"},
+        "week": {"columns": "year, week", "role": "records.date"},
+        "product": {"columns": "product", "role": "records.product"},
+        "date": {"columns": "date", "role": "records.date"}
+      }
+    },
+    "steps": [
+      {
+        "name": "rows",
+        "meaning": "every record checked: year, week (W + ISO week), operating = planned - downtime, good, scrap, total, the product's cycle_time, ideal = ideal time in the unit of the planned time, row_performance, exclusion (NULL when kept, else duplicate, missing_key, missing_value, planned_not_positive, downtime_not_below_planned or performance_over_100: the first that applies); src_row is the row number of the source",
+        "sql": [
+          "WITH x AS (",
+          "  SELECT r.src, r.src_row, r.date, r.machine, NULLIF(trim(r.shift), '') AS shift, r.product, r.reason,",
+          "    r.planned, r.downtime,",
+          "    COALESCE(r.good, r.total - r.scrap) AS good, COALESCE(r.scrap, r.total - r.good) AS scrap,",
+          "    COALESCE(r.total, r.good + r.scrap) AS total,",
+          "    COALESCE(r.cycle_time, (SELECT avg(c.cycle_time) FROM {cycles} c",
+          "      WHERE fold(c.product) = fold(r.product))) AS cycle_time,",
+          "    ROW_NUMBER() OVER (PARTITION BY r.date, r.machine, r.shift, r.product, r.planned, r.downtime,",
+          "      r.good, r.scrap, r.total, r.cycle_time, r.reason ORDER BY r.src, r.src_row) AS copy_no",
+          "  FROM {records} r),",
+          "f AS (",
+          "  SELECT (CASE {p:cycle_time_unit} WHEN 'seconds' THEN 1.0 WHEN 'minutes' THEN 60.0 WHEN 'hours' THEN 60.0 * 60 END)",
+          "    / (CASE {p:time_unit} WHEN 'seconds' THEN 1.0 WHEN 'minutes' THEN 60.0 WHEN 'hours' THEN 60.0 * 60 END) AS factor,",
+          "    (SELECT count(*) FROM {records} WHERE NULLIF(trim(shift), '') IS NOT NULL) AS shifted),",
+          "y AS (",
+          "  SELECT x.*, x.planned - x.downtime AS operating, x.cycle_time * x.total * f.factor AS ideal, f.shifted",
+          "  FROM x, f)",
+          "SELECT src, src_row, date, iso_year(date) AS year, 'W' || printf('%02d', iso_week(date)) AS week,",
+          "  machine, shift, product, reason, planned, downtime, operating, good, scrap, total, cycle_time, ideal,",
+          "  CASE WHEN operating > 0 THEN ideal * 1.0 / operating END AS row_performance,",
+          "  CASE WHEN copy_no > 1 THEN 'duplicate'",
+          "       WHEN date IS NULL OR NULLIF(trim(machine), '') IS NULL OR (shifted > 0 AND shift IS NULL)",
+          "         THEN 'missing_key'",
+          "       WHEN planned IS NULL OR downtime IS NULL OR total IS NULL THEN 'missing_value'",
+          "       WHEN planned <= 0 THEN 'planned_not_positive'",
+          "       WHEN downtime >= planned THEN 'downtime_not_below_planned'",
+          "       WHEN operating > 0 AND ideal > operating * 1.000001 THEN 'performance_over_100'",
+          "  END AS exclusion",
+          "FROM y ORDER BY src, src_row"
+        ]
+      },
+      {
+        "name": "by",
+        "per_grouping": true,
+        "meaning": "the kept rows summed per grouping: record_count (shifts), planned, downtime, operating, good, scrap, total, ideal, availability, performance (NULL when a row has no cycle time), quality, oee, scrap_rate, downtime_share (fractions), loss = planned × (1 - oee)",
+        "sql": [
+          "SELECT *, availability * performance * quality AS oee,",
+          "  planned * (1 - availability * performance * quality) AS loss",
+          "FROM (",
+          "  SELECT {keys}, count(*) AS record_count, sum(planned) AS planned, sum(downtime) AS downtime,",
+          "    sum(operating) AS operating, sum(good) AS good, sum(scrap) AS scrap, sum(total) AS total,",
+          "    CASE WHEN count(ideal) = count(*) THEN sum(ideal) END AS ideal,",
+          "    sum(operating) * 1.0 / NULLIF(sum(planned), 0) AS availability,",
+          "    CASE WHEN count(ideal) = count(*) THEN sum(ideal) * 1.0 / NULLIF(sum(operating), 0) END AS performance,",
+          "    sum(good) * 1.0 / NULLIF(sum(total), 0) AS quality,",
+          "    sum(scrap) * 1.0 / NULLIF(sum(total), 0) AS scrap_rate,",
+          "    sum(downtime) * 1.0 / NULLIF(sum(planned), 0) AS downtime_share",
+          "  FROM {rows} WHERE exclusion IS NULL GROUP BY {keys})",
+          "ORDER BY {keys}"
+        ],
+        "output": {
+          "title": "OEE by {grouping}",
+          "columns": [
+            {"name": "machine", "label": "Machine", "format": "text"},
+            {"name": "shift", "label": "Shift", "format": "text"},
+            {"name": "year", "label": "Year", "format": "text"},
+            {"name": "week", "label": "Week", "format": "text"},
+            {"name": "product", "label": "Product", "format": "text"},
+            {"name": "date", "label": "Date", "format": "date"},
+            {"name": "record_count", "label": "Records", "format": "integer"},
+            {"name": "planned", "label": "Planned time ({p:time_unit})", "format": "amount"},
+            {"name": "downtime", "label": "Downtime ({p:time_unit})", "format": "amount"},
+            {"name": "operating", "label": "Operating time ({p:time_unit})", "format": "amount"},
+            {"name": "good", "label": "Good pieces", "format": "amount"},
+            {"name": "scrap", "label": "Scrap pieces", "format": "amount"},
+            {"name": "total", "label": "Total pieces", "format": "amount"},
+            {"name": "ideal", "label": "Ideal time ({p:time_unit})", "format": "amount"},
+            {"name": "availability", "label": "Availability", "format": "percent:1"},
+            {"name": "performance", "label": "Performance", "format": "percent:1"},
+            {"name": "quality", "label": "Quality", "format": "percent:1"},
+            {"name": "oee", "label": "OEE", "format": "percent:1"},
+            {"name": "scrap_rate", "label": "Scrap rate", "format": "percent:1"},
+            {"name": "downtime_share", "label": "Downtime share", "format": "percent:1"},
+            {"name": "loss", "label": "Loss ({p:time_unit})", "format": "amount"}
+          ]
+        }
+      },
+      {
+        "name": "excluded",
+        "meaning": "the excluded records, one row each: src_row (the source row number), date, machine, shift, product, exclusion",
+        "sql": [
+          "SELECT src, src_row, date, machine, shift, product, exclusion FROM {rows}",
+          "WHERE exclusion IS NOT NULL ORDER BY src, src_row"
+        ],
+        "output": {
+          "title": "Excluded records",
+          "columns": [
+            {"name": "src", "label": "Source table", "format": "text"},
+            {"name": "src_row", "label": "Source row", "format": "integer"},
+            {"name": "date", "label": "Date", "format": "date"},
+            {"name": "machine", "label": "Machine", "format": "text"},
+            {"name": "shift", "label": "Shift", "format": "text"},
+            {"name": "product", "label": "Product", "format": "text"},
+            {"name": "exclusion", "label": "Reason", "format": "code"}
+          ]
+        }
+      }
+    ],
+    "checks": [
+      {
+        "name": "units", "stop": true,
+        "rule": "the unit of the times and of the cycle time is known when cycle times are given",
+        "sql": [
+          "SELECT 'time_unit, cycle_time_unit' AS parameter",
+          "WHERE EXISTS (SELECT 1 FROM {rows} WHERE cycle_time IS NOT NULL)",
+          "  AND ({p:time_unit} IS NULL OR {p:cycle_time_unit} IS NULL)"
+        ]
+      },
+      {
+        "name": "cycle_times",
+        "rule": "every product of the kept rows has an ideal cycle time (otherwise performance and OEE are NULL)",
+        "sql": [
+          "SELECT product, count(*) AS records FROM {rows}",
+          "WHERE exclusion IS NULL AND cycle_time IS NULL GROUP BY product ORDER BY product"
+        ]
+      }
+    ]
+  }
+}

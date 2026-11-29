@@ -1,0 +1,297 @@
+{
+  "id": "variance_bridge",
+  "version": 2,
+  "title": "Price, volume, FX and mix bridge of a cost or revenue change",
+  "when": "The change of costs or revenues between two periods is to be split per item into volume, price, exchange-rate and mix (new or ended item) effects, with group totals and a control total.",
+  "triggers": ["volume effect", "price effect", "price-volume", "price volume", "pvm", "mix effect", "volumenhatás", "volumen-", "árhatás", "árfolyamhatás", "összetételhatás", "fedezetromlás", "mengeneffekt", "preiseffekt", "preis-mengen", "volumeneffekt", "mængdeeffekt", "priseffekt"],
+  "parameters": [
+    {"name": "fx_rate_period_1", "meaning": "exchange rate of each foreign currency in the first period (a rates table or the request)"},
+    {"name": "fx_rate_period_2", "meaning": "exchange rate of each foreign currency in the second period"}
+  ],
+  "rules": [
+    "Bring each period to one row per item, matched by the item key (the item code; cost centre, partner and currency are descriptive columns). When an item has several lines in a period, add up its quantities and its amounts in the invoice currency; its unit price is amount / quantity.",
+    "Credit notes and corrections are not price changes: a line is a credit when a document or note says so, or when its amount is negative while the item's other lines are positive. Keep credits out of the item's quantity, price and amount; show them in a credit column of their own (and as their own rows in the item list when the request asks to handle them separately). Credits belong to the change of the group totals and of the grand total.",
+    "Convert to the home currency with each period's own rate: r1 for the first period, r2 for the second (from the rates table or the parameters); an item in the home currency has r = 1. The home-currency amount of an item is its net amount in the invoice currency × r (q × p × r when there is no amount column); the change is A2 - A1.",
+    "Decompose an item that has quantity and unit price in both periods in this fixed order, so that the three effects add up to the change exactly: volume = (q2 - q1) × p1 × r1; price = (p2 - p1) × q2 × r1; FX = p2 × q2 × (r2 - r1). The price effect is valued at the first period's rate and never contains the rate change; the FX effect is 0 for a home-currency item.",
+    "An item present only in the second period is new: mix = A2. An item present only in the first period has ended: mix = -A1. Their volume, price and FX effects are 0; the note says new item or ended item.",
+    "An item whose quantity or unit price is missing in either period (a lump-sum invoice, a data gap) is not decomposable: its whole change goes into the not decomposed column, the note names the data gap, and its effects are 0. Never estimate the missing quantity or price.",
+    "Every item row satisfies: change = volume + price + FX + mix + not decomposed. Keep a check of it (a control column or a control step) rather than forcing it.",
+    "Group summary (e.g. per cost centre): the sums of the item columns per group, plus the group's credits in a credit column; the group's change = the sum of its items' changes + its credits.",
+    "Control total: for each period, the sum of all invoice lines in home currency (credits included) next to the ledger figure and their difference. A difference is explained only by a source (an accrual or a reversal listed in the files), with its amount; never force it to zero.",
+    "A ranking (top N) orders the items by the absolute value of the change and names the dominant effect (the effect with the largest absolute value)."
+  ],
+  "outputs": [
+    "Item bridge: one row per item; item, cost centre, partner, currency, amount of period 1 and of period 2 in home currency, change, volume, price, FX, mix, not decomposed, note.",
+    "Group summary: one row per group; group, change, volume, price, FX, mix, not decomposed, credit.",
+    "Control total: one row per period; period, sum of the invoice lines, ledger figure, difference, explanation with its source.",
+    "Top N: item, group, change, dominant effect."
+  ],
+  "sql": [
+    "Build the item base from the union of the item keys of both periods (SELECT key FROM p1 UNION SELECT key FROM p2), LEFT JOIN each period's per-item sums to it; classify each item with one CASE (both periods / new / ended / not decomposable) before computing any effect.",
+    "Read each period's rate with a scalar subquery from the rates table (matched on the period and the currency); use 1 for the home currency.",
+    "Exclude the credit lines from the per-item sums with the same condition that lists them in the credit column, so a credit is counted exactly once."
+  ],
+  "recipe": {
+    "prefix": "vb",
+    "inputs": [
+      {
+        "name": "lines", "required": true, "many": true,
+        "meaning": "the invoice or cost lines of both periods: one table, or one table per period",
+        "roles": [
+          {"name": "period", "type": "text", "required": true, "meaning": "the period of the line: a column, or the period a monthly table holds, as {\"value\": ...}"},
+          {"name": "item", "type": "text", "required": true, "meaning": "the item key the periods are matched by (an item code)"},
+          {"name": "item_group", "type": "text", "meaning": "the group of the summary (e.g. cost centre)"},
+          {"name": "partner", "type": "text", "meaning": "the supplier or customer"},
+          {"name": "currency", "type": "text", "meaning": "the invoice currency; null when every line is in the home currency"},
+          {"name": "quantity", "type": "number", "meaning": "the quantity"},
+          {"name": "unit_price", "type": "number", "meaning": "the unit price in the invoice currency"},
+          {"name": "amount", "type": "number", "meaning": "the net amount in the invoice currency"}
+        ],
+        "at_least": [{"roles": ["unit_price", "amount"], "count": 1}]
+      },
+      {
+        "name": "rates", "many": true,
+        "meaning": "the exchange rates of the foreign currencies per period (home currency per unit); not needed when every line is in the home currency",
+        "roles": [
+          {"name": "period", "type": "text", "required": true, "meaning": "the period of the rate"},
+          {"name": "currency", "type": "text", "required": true, "meaning": "the foreign currency: a column, or the currency a rate column holds, as {\"value\": ...}"},
+          {"name": "rate", "type": "number", "required": true, "meaning": "the rate"}
+        ]
+      },
+      {
+        "name": "ledger", "many": true,
+        "meaning": "the ledger total of each period the lines are reconciled to; a table with one column per period is one source per column",
+        "roles": [
+          {"name": "period", "type": "text", "required": true, "meaning": "the period of the figure"},
+          {"name": "amount", "type": "number", "required": true, "meaning": "the ledger figure in the home currency"},
+          {"name": "label", "type": "text", "meaning": "the account or its name"}
+        ]
+      },
+      {
+        "name": "adjustments", "many": true,
+        "meaning": "listed items that explain a difference to the ledger (accruals, reversals)",
+        "roles": [
+          {"name": "period", "type": "text", "required": true, "meaning": "the period of the item"},
+          {"name": "amount", "type": "number", "required": true, "meaning": "its amount in the home currency"},
+          {"name": "label", "type": "text", "meaning": "what it is"}
+        ]
+      }
+    ],
+    "parameters": [
+      {"name": "period_1", "type": "text", "required": true, "meaning": "the earlier period, as the lines' period values write it"},
+      {"name": "period_2", "type": "text", "required": true, "meaning": "the later period, as the lines' period values write it"},
+      {"name": "home_currency", "type": "text", "required": true, "meaning": "the currency of the report (the ledger's currency), as the pack writes its code"}
+    ],
+    "steps": [
+      {
+        "name": "rows",
+        "meaning": "every line with its period number pn (1 or 2, NULL for another period), credit (1 for a negative amount or quantity), its rate (1 for the home currency) and amount_home",
+        "sql": [
+          "WITH l AS (",
+          "  SELECT src, src_row, period, item, item_group, partner,",
+          "    COALESCE(NULLIF(trim(currency), ''), {p:home_currency}) AS currency,",
+          "    quantity, unit_price, COALESCE(amount, quantity * unit_price) AS amount_cur,",
+          "    CASE WHEN in_period(period, {p:period_1}) = 1 THEN 1",
+          "         WHEN in_period(period, {p:period_2}) = 1 THEN 2 END AS pn",
+          "  FROM {lines}),",
+          "r AS (",
+          "  SELECT l.*, CASE l.pn WHEN 1 THEN {p:period_1} WHEN 2 THEN {p:period_2} END AS period_of,",
+          "    CASE WHEN l.amount_cur < 0 OR l.quantity < 0 THEN 1 ELSE 0 END AS credit",
+          "  FROM l)",
+          "SELECT r.*,",
+          "  CASE WHEN fold(r.currency) = fold({p:home_currency}) THEN 1.0",
+          "       ELSE (SELECT avg(x.rate) FROM {rates} x WHERE fold(x.currency) = fold(r.currency)",
+          "             AND in_period(x.period, r.period_of) = 1) END AS rate,",
+          "  r.amount_cur * CASE WHEN fold(r.currency) = fold({p:home_currency}) THEN 1.0",
+          "       ELSE (SELECT avg(x.rate) FROM {rates} x WHERE fold(x.currency) = fold(r.currency)",
+          "             AND in_period(x.period, r.period_of) = 1) END AS amount_home",
+          "FROM r ORDER BY src, src_row"
+        ]
+      },
+      {
+        "name": "items",
+        "meaning": "item bridge, one row per item (credits left out): amount_1, amount_2 in home currency, change = volume + price + fx + mix + not_decomposed; status decomposed, new, ended or not_decomposable (quantity or unit price missing); dominant = the effect with the largest absolute value; q1, q2, p1, p2 (invoice currency), r1, r2; ordered by the absolute change",
+        "sql": [
+          "WITH a AS (",
+          "  SELECT item, pn, max(item_group) AS item_group, max(partner) AS partner,",
+          "    max(currency) AS currency,",
+          "    CASE WHEN count(quantity) = count(*) THEN sum(quantity) END AS q,",
+          "    sum(amount_cur) AS amount_cur, max(rate) AS rate, sum(amount_home) AS amount_home",
+          "  FROM {rows} WHERE pn IS NOT NULL AND credit = 0 GROUP BY item, pn),",
+          "k AS (SELECT DISTINCT item FROM a),",
+          "b AS (",
+          "  SELECT k.item, COALESCE(a2.item_group, a1.item_group) AS item_group,",
+          "    COALESCE(a2.partner, a1.partner) AS partner, COALESCE(a2.currency, a1.currency) AS currency,",
+          "    COALESCE(a1.amount_home, 0) AS amount_1, COALESCE(a2.amount_home, 0) AS amount_2,",
+          "    a1.q AS q1, a2.q AS q2,",
+          "    CASE WHEN a1.q <> 0 THEN a1.amount_cur * 1.0 / a1.q END AS p1,",
+          "    CASE WHEN a2.q <> 0 THEN a2.amount_cur * 1.0 / a2.q END AS p2,",
+          "    a1.rate AS r1, a2.rate AS r2,",
+          "    CASE WHEN a1.item IS NULL THEN 'new' WHEN a2.item IS NULL THEN 'ended'",
+          "         WHEN a1.q IS NULL OR a2.q IS NULL OR a1.q = 0 OR a2.q = 0",
+          "              OR a1.amount_cur IS NULL OR a2.amount_cur IS NULL THEN 'not_decomposable'",
+          "         ELSE 'decomposed' END AS status",
+          "  FROM k LEFT JOIN a a1 ON a1.item = k.item AND a1.pn = 1",
+          "  LEFT JOIN a a2 ON a2.item = k.item AND a2.pn = 2),",
+          "e AS (",
+          "  SELECT item, item_group, partner, currency, amount_1, amount_2, amount_2 - amount_1 AS change,",
+          "    CASE WHEN status = 'decomposed' THEN (q2 - q1) * p1 * r1 ELSE 0 END AS volume,",
+          "    CASE WHEN status = 'decomposed' THEN (p2 - p1) * q2 * r1 ELSE 0 END AS price,",
+          "    CASE WHEN status = 'decomposed' THEN p2 * q2 * (r2 - r1) ELSE 0 END AS fx,",
+          "    CASE status WHEN 'new' THEN amount_2 WHEN 'ended' THEN -amount_1 ELSE 0 END AS mix,",
+          "    CASE WHEN status = 'not_decomposable' THEN amount_2 - amount_1 ELSE 0 END AS not_decomposed,",
+          "    status, q1, q2, p1, p2, r1, r2",
+          "  FROM b)",
+          "SELECT item, item_group, partner, currency, amount_1, amount_2, change, volume, price, fx, mix,",
+          "  not_decomposed, status,",
+          "  CASE max(abs(volume), abs(price), abs(fx), abs(mix), abs(not_decomposed))",
+          "    WHEN 0 THEN NULL WHEN abs(volume) THEN 'volume' WHEN abs(price) THEN 'price'",
+          "    WHEN abs(fx) THEN 'fx' WHEN abs(mix) THEN 'mix' ELSE 'not_decomposed' END AS dominant,",
+          "  q1, q2, p1, p2, r1, r2",
+          "FROM e ORDER BY abs(change) DESC, item"
+        ],
+        "output": {
+          "title": "Item bridge",
+          "columns": [
+            {"name": "item", "label": "Item", "format": "text"},
+            {"name": "item_group", "label": "Group", "format": "text"},
+            {"name": "partner", "label": "Partner", "format": "text"},
+            {"name": "currency", "label": "Currency", "format": "text"},
+            {"name": "amount_1", "label": "Amount {p:period_1} ({p:home_currency})", "format": "amount"},
+            {"name": "amount_2", "label": "Amount {p:period_2} ({p:home_currency})", "format": "amount"},
+            {"name": "change", "label": "Change", "format": "amount"},
+            {"name": "volume", "label": "Volume effect", "format": "amount"},
+            {"name": "price", "label": "Price effect", "format": "amount"},
+            {"name": "fx", "label": "FX effect", "format": "amount"},
+            {"name": "mix", "label": "Mix effect", "format": "amount"},
+            {"name": "not_decomposed", "label": "Not decomposed", "format": "amount"},
+            {"name": "status", "label": "Status", "format": "code"},
+            {"name": "dominant", "label": "Dominant effect", "format": "code"},
+            {"name": "q1", "label": "Quantity {p:period_1}", "format": "amount"},
+            {"name": "q2", "label": "Quantity {p:period_2}", "format": "amount"},
+            {"name": "p1", "label": "Unit price {p:period_1}", "format": "number:4"},
+            {"name": "p2", "label": "Unit price {p:period_2}", "format": "number:4"},
+            {"name": "r1", "label": "Rate {p:period_1}", "format": "number:4"},
+            {"name": "r2", "label": "Rate {p:period_2}", "format": "number:4"}
+          ]
+        }
+      },
+      {
+        "name": "credits",
+        "meaning": "the credit lines (negative amount or quantity), kept out of the items: period, item, group, partner, currency, amount in the invoice currency and amount_home",
+        "sql": [
+          "SELECT src, src_row, pn, period_of AS period, item, item_group, partner, currency, quantity,",
+          "  amount_cur, rate, amount_home",
+          "FROM {rows} WHERE pn IS NOT NULL AND credit = 1 ORDER BY pn, item, src, src_row"
+        ],
+        "output": {
+          "title": "Credit lines",
+          "columns": [
+            {"name": "src", "label": "Source table", "format": "text"},
+            {"name": "src_row", "label": "Source row", "format": "integer"},
+            {"name": "period", "label": "Period", "format": "text"},
+            {"name": "item", "label": "Item", "format": "text"},
+            {"name": "item_group", "label": "Group", "format": "text"},
+            {"name": "partner", "label": "Partner", "format": "text"},
+            {"name": "currency", "label": "Currency", "format": "text"},
+            {"name": "quantity", "label": "Quantity", "format": "amount"},
+            {"name": "amount_cur", "label": "Amount (invoice currency)", "format": "amount"},
+            {"name": "rate", "label": "Rate", "format": "number:4"},
+            {"name": "amount_home", "label": "Amount ({p:home_currency})", "format": "amount"}
+          ]
+        }
+      },
+      {
+        "name": "groups",
+        "meaning": "group summary, one row per item group: amount_1, amount_2 (credits included), change = the items' change + credit, volume, price, fx, mix, not_decomposed, credit = the period 2 credits - the period 1 credits",
+        "sql": [
+          "WITH g AS (",
+          "  SELECT item_group, sum(amount_1) AS a1, sum(amount_2) AS a2, sum(change) AS ch,",
+          "    sum(volume) AS v, sum(price) AS p, sum(fx) AS f, sum(mix) AS m, sum(not_decomposed) AS nd",
+          "  FROM {items} GROUP BY item_group),",
+          "c AS (",
+          "  SELECT item_group, sum(CASE pn WHEN 1 THEN amount_home ELSE 0 END) AS c1,",
+          "    sum(CASE pn WHEN 2 THEN amount_home ELSE 0 END) AS c2",
+          "  FROM {credits} GROUP BY item_group),",
+          "k AS (SELECT item_group FROM g UNION SELECT item_group FROM c)",
+          "SELECT k.item_group, COALESCE(g.a1, 0) + COALESCE(c.c1, 0) AS amount_1,",
+          "  COALESCE(g.a2, 0) + COALESCE(c.c2, 0) AS amount_2,",
+          "  COALESCE(g.ch, 0) + COALESCE(c.c2, 0) - COALESCE(c.c1, 0) AS change,",
+          "  COALESCE(g.v, 0) AS volume, COALESCE(g.p, 0) AS price, COALESCE(g.f, 0) AS fx,",
+          "  COALESCE(g.m, 0) AS mix, COALESCE(g.nd, 0) AS not_decomposed,",
+          "  COALESCE(c.c2, 0) - COALESCE(c.c1, 0) AS credit",
+          "FROM k LEFT JOIN g ON g.item_group IS k.item_group LEFT JOIN c ON c.item_group IS k.item_group",
+          "ORDER BY k.item_group"
+        ],
+        "output": {
+          "title": "Group summary",
+          "columns": [
+            {"name": "item_group", "label": "Group", "format": "text"},
+            {"name": "amount_1", "label": "Amount {p:period_1} ({p:home_currency})", "format": "amount"},
+            {"name": "amount_2", "label": "Amount {p:period_2} ({p:home_currency})", "format": "amount"},
+            {"name": "change", "label": "Change", "format": "amount"},
+            {"name": "volume", "label": "Volume effect", "format": "amount"},
+            {"name": "price", "label": "Price effect", "format": "amount"},
+            {"name": "fx", "label": "FX effect", "format": "amount"},
+            {"name": "mix", "label": "Mix effect", "format": "amount"},
+            {"name": "not_decomposed", "label": "Not decomposed", "format": "amount"},
+            {"name": "credit", "label": "Credits", "format": "amount"}
+          ]
+        }
+      },
+      {
+        "name": "control",
+        "meaning": "control total, one row per period: lines_total (every line in home currency, credits included), ledger, difference = ledger - lines_total, adjustments (their sum and list), unexplained = difference - adjustments",
+        "sql": [
+          "WITH p AS (SELECT 1 AS pn, {p:period_1} AS period UNION ALL SELECT 2, {p:period_2}),",
+          "t AS (",
+          "  SELECT p.pn, p.period,",
+          "    (SELECT sum(r.amount_home) FROM {rows} r WHERE r.pn = p.pn) AS lines_total,",
+          "    (SELECT sum(l.amount) FROM {ledger} l WHERE in_period(l.period, p.period) = 1) AS ledger,",
+          "    (SELECT sum(a.amount) FROM {adjustments} a WHERE in_period(a.period, p.period) = 1) AS adjustments,",
+          "    (SELECT group_concat(COALESCE(a.label, '') || ': ' || a.amount, '; ') FROM {adjustments} a",
+          "      WHERE in_period(a.period, p.period) = 1) AS adjustment_items",
+          "  FROM p)",
+          "SELECT period, lines_total, ledger, ledger - lines_total AS difference, COALESCE(adjustments, 0) AS adjustments,",
+          "  adjustment_items, ledger - lines_total - COALESCE(adjustments, 0) AS unexplained",
+          "FROM t ORDER BY pn"
+        ],
+        "output": {
+          "title": "Control total",
+          "columns": [
+            {"name": "period", "label": "Period", "format": "text"},
+            {"name": "lines_total", "label": "Lines total ({p:home_currency})", "format": "amount"},
+            {"name": "ledger", "label": "Ledger", "format": "amount"},
+            {"name": "difference", "label": "Difference", "format": "amount"},
+            {"name": "adjustments", "label": "Adjustments", "format": "amount"},
+            {"name": "adjustment_items", "label": "Adjustment items", "format": "text"},
+            {"name": "unexplained", "label": "Unexplained", "format": "amount"}
+          ]
+        }
+      }
+    ],
+    "checks": [
+      {
+        "name": "periods", "stop": true,
+        "rule": "both periods have lines (the period values or parameters are bound right)",
+        "sql": [
+          "SELECT period FROM (SELECT 1 AS pn, {p:period_1} AS period UNION ALL SELECT 2, {p:period_2}) p",
+          "WHERE NOT EXISTS (SELECT 1 FROM {rows} r WHERE r.pn = p.pn)"
+        ]
+      },
+      {
+        "name": "rates", "stop": true,
+        "rule": "every line in a foreign currency has a rate for its period",
+        "sql": [
+          "SELECT src, src_row, period_of AS period, item, currency FROM {rows}",
+          "WHERE pn IS NOT NULL AND rate IS NULL ORDER BY src, src_row"
+        ]
+      },
+      {
+        "name": "other_periods",
+        "rule": "lines of neither period are left out",
+        "sql": "SELECT src, src_row, period, item, amount_cur FROM {rows} WHERE pn IS NULL ORDER BY src, src_row"
+      }
+    ]
+  }
+}

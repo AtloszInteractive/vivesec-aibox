@@ -52,6 +52,9 @@ import {
   submitRagJob,
   downloadGenerated,
   openDriveDocument,
+  submitOfficeTask,
+  type OfficeProposal,
+  type OfficeTaskSubmission,
   type DriveInfo,
   type BackgroundJob,
   type ConversationSummary,
@@ -105,7 +108,6 @@ import {
   FileCode,
   FileBarChart,
   X,
-  Crown,
   Check,
   Copy,
   ClipboardList,
@@ -134,11 +136,8 @@ import {
   CornerDownRight,
   CheckSquare,
   AlertTriangle,
-  TrendingUp,
   Scale,
-  Coins,
   Users,
-  Target,
   Home,
   Save,
   Mic,
@@ -155,8 +154,26 @@ import {
   FileSearch,
   RotateCcw,
   FolderOpen,
+  Briefcase,
 } from "lucide-react";
 import { GraphPanel, type GraphSource } from "./GraphPanel";
+import {
+  EMPTY_PACK,
+  OfficeOffer,
+  OfficeProvider,
+  OfficeTaskCard,
+  OfficeTaskPanel,
+  ProposalCard,
+  WorkPackComposer,
+  isPurposeError,
+  officeErrorText,
+  officePhaseText,
+  packSize,
+  paramsDict,
+  type OfficeContextValue,
+  type ParamRow,
+  type WorkPack,
+} from "./OfficeTask";
 import { ACCENT, ACCENT_TEXT, DANGER_TEXT, inkA, inkText, ON_ACCENT } from "./brand";
 import { ThemeLogo, ThemeMenuItems } from "./ThemeControls";
 
@@ -252,6 +269,8 @@ type LiveMeta = {
   suggestions?: AdapterSuggestion[];
   /** Proactive chat: what the box noticed about the evidence. */
   observations?: string[];
+  /** E30 A8b: the box offers to run the question as an office task. */
+  officeOffer?: { kind: string; by?: string; text?: string };
 };
 
 type Message =
@@ -338,6 +357,17 @@ type Message =
       edited?: boolean;
     } & LiveMeta)
   | { id: string; role: "ai"; ts: string; name: string; kind: "file"; fileId: string }
+  /** E30: an office task started from the chat; its state lives in the box job. */
+  | { id: string; role: "ai"; ts: string; name: string; kind: "office_task"; jobId: string }
+  /** E30 A8b: the box proposed which files to work from. */
+  | {
+      id: string;
+      role: "ai";
+      ts: string;
+      name: string;
+      kind: "office_proposal";
+      proposal: OfficeProposal;
+    }
   | {
       id: string;
       role: "ai";
@@ -359,8 +389,6 @@ const AGENTS: {
   icon: typeof Sparkles;
   desc: string;
   commands: SlashCmd[];
-  /** Only the operations agent is wired to the box; the rest are roadmap. */
-  available: boolean;
 }[] = [
   {
     id: "operations",
@@ -368,63 +396,6 @@ const AGENTS: {
     icon: Workflow,
     desc: "Day-to-day operations & playbooks",
     commands: ["/summary", "/report", "/tracking", "/memo", "/search", "/presentation", "/data"],
-    available: true,
-  },
-  {
-    id: "legal",
-    name: "Legal Operations",
-    icon: Scale,
-    desc: "Contracts, clauses & legal risk",
-    commands: [],
-    available: false,
-  },
-  {
-    id: "finance",
-    name: "Financial Desk",
-    icon: Coins,
-    desc: "Budgets, forecasts & invoicing",
-    commands: [],
-    available: false,
-  },
-  {
-    id: "talent",
-    name: "Talent & Workforce",
-    icon: Users,
-    desc: "Hiring, policies & people ops",
-    commands: [],
-    available: false,
-  },
-  {
-    id: "strategy",
-    name: "Grant Strategist",
-    icon: Target,
-    desc: "Grants, proposals & impact",
-    commands: [],
-    available: false,
-  },
-  {
-    id: "sales",
-    name: "Sales Operations",
-    icon: TrendingUp,
-    desc: "Pipeline, accounts & outreach",
-    commands: [],
-    available: false,
-  },
-  {
-    id: "compliance",
-    name: "Compliance Officer",
-    icon: ShieldCheck,
-    desc: "Controls, audits & regulation",
-    commands: [],
-    available: false,
-  },
-  {
-    id: "chiefofstaff",
-    name: "Chief of Staff",
-    icon: Crown,
-    desc: "Executive decisions & board briefs",
-    commands: [],
-    available: false,
   },
 ];
 
@@ -465,6 +436,10 @@ const BG = "var(--surface-2)";
 /** Staging delay before an assistant message appears (the "typing" beat). */
 const AI_REPLY_DELAY_MS = 350;
 
+/** The box's answer when no room is bound to the request, and what the user reads instead. */
+const NO_ROOM_ERROR = /Missing VVS-Drive header/i;
+const NO_ROOM_TEXT = "No rooms are assigned to you yet. Ask the administrator for access.";
+
 /** Image types the document viewer renders inline (adapter _INLINE_TYPES). */
 const INLINE_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 /** Characters of a text document rendered at once; the rest is announced. */
@@ -484,15 +459,19 @@ const GraphOpenContext = createContext<(view: GraphInvestigationView) => void>((
 function AppContexts({
   drive,
   openGraph,
+  office,
   children,
 }: {
   drive: string;
   openGraph: (view: GraphInvestigationView) => void;
+  office: OfficeContextValue;
   children: React.ReactNode;
 }) {
   return (
     <DriveContext.Provider value={{ drive }}>
-      <GraphOpenContext.Provider value={openGraph}>{children}</GraphOpenContext.Provider>
+      <GraphOpenContext.Provider value={openGraph}>
+        <OfficeProvider value={office}>{children}</OfficeProvider>
+      </GraphOpenContext.Provider>
     </DriveContext.Provider>
   );
 }
@@ -954,6 +933,8 @@ function ViveSecAppInner() {
   const [jobsSupported, setJobsSupported] = useState<boolean | null>(null);
   const jobsSupportedRef = useRef<boolean | null>(null);
   const hydratedJobsRef = useRef(new Set<string>());
+  /** Office tasks started from this tab, until the box's job list has them. */
+  const startedTasksRef = useRef(new Map<string, BackgroundJob>());
   // Chat questions the user stopped: their end is not reported as a failure.
   const stoppedJobsRef = useRef(new Set<string>());
   const messagesRef = useRef(messages);
@@ -967,6 +948,13 @@ function ViveSecAppInner() {
   // reached, the narrower layout is shown, so quick actions never flash up.
   const [appMode, setAppMode] = useState<"workspace" | "analyst" | null>(null);
   const analyst = appMode !== "workspace";
+  // E30: the office agent is shown only when the box reports it on
+  // (workspace mode, ADAPTER_OFFICE_AGENT=on); the Matrix app never sees it.
+  const [officeAgent, setOfficeAgent] = useState(false);
+  const officeOn = officeAgent && !analyst;
+  const [workPack, setWorkPack] = useState<WorkPack>(EMPTY_PACK);
+  const [taskParams, setTaskParams] = useState<ParamRow[]>([]);
+  const [workPackOpen, setWorkPackOpen] = useState(false);
   const [watchlist, setWatchlist] = useState(false);
   // Concept 5.2: the case reference / legal basis of this session's queries,
   // and whether the box requires one (/status app.purpose).
@@ -1013,6 +1001,7 @@ function ViveSecAppInner() {
       if (h.ok) setBoxVersion(h.version ?? null);
       if (h.ok) setAppMode(h.app?.mode === "analyst" ? "analyst" : "workspace");
       if (h.ok) setWatchlist(Boolean(h.app?.watchlist));
+      if (h.ok) setOfficeAgent(Boolean(h.app?.officeAgent));
       if (h.ok && h.app) setPurposeConfig(h.app.purpose);
       if (h.ok) suggestLang(h.app?.defaultLanguage);
       if (h.ok) {
@@ -1059,6 +1048,13 @@ function ViveSecAppInner() {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [drivePicker, setDrivePicker] = useState(false);
   const [drive, setDrive] = useState<string>("");
+  // The box refused a request for want of a room (Missing VVS-Drive header):
+  // the composer then says so instead of the raw header error. Only the box
+  // can tell, as a paired host may supply the drive itself.
+  const [noRoom, setNoRoom] = useState(false);
+  useEffect(() => {
+    if (drive) setNoRoom(false);
+  }, [drive]);
   // An investigation opened on another drive does not carry over.
   useEffect(() => setGraphInitial(null), [drive]);
 
@@ -1088,8 +1084,10 @@ function ViveSecAppInner() {
           !!p && (!d.drives.length || d.drives.some((x) => x.path === p));
         setDrive(d.picker && known(saved) ? (saved as string) : d.current);
       })
-      .catch(() => {
-        if (!cancelled) setDrive("");
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setDrive("");
+        if (NO_ROOM_ERROR.test(err instanceof Error ? err.message : "")) setNoRoom(true);
       });
     return () => {
       cancelled = true;
@@ -1498,7 +1496,19 @@ function ViveSecAppInner() {
       investigations: res.investigations,
       suggestions: res.suggestions,
       observations: res.observations,
+      officeOffer: res.officeOffer,
     };
+    // E30 A8b: the box took the message as a task and proposed the files.
+    if (res.officeProposal) {
+      return {
+        id,
+        role: "ai",
+        name: "ViVeSec AI",
+        ts: base.ts,
+        kind: "office_proposal",
+        proposal: res.officeProposal,
+      };
+    }
     const plain: Message = {
       ...base,
       kind: "search",
@@ -1660,15 +1670,26 @@ function ViveSecAppInner() {
         }
         jobsSupportedRef.current = true;
         setJobsSupported(true);
-        setBackgroundJobs(jobs);
+        // An office task started this moment may miss a listing already on
+        // its way; it stays listed (and open) until the box lists it.
+        const now = Date.now() / 1000;
+        for (const [id, started] of startedTasksRef.current) {
+          if (jobs.some((job) => job.job_id === id) || now - (started.created ?? 0) > 30) {
+            startedTasksRef.current.delete(id);
+          }
+        }
+        const listed = [...startedTasksRef.current.values(), ...jobs];
+        setBackgroundJobs(listed);
         // The list stays the landing view; only a click opens a run. Keep the
         // open one open, and fall back to the list if it disappeared.
         setSelectedJobId((current) =>
-          current && jobs.some((job) => job.job_id === current) ? current : null,
+          current && listed.some((job) => job.job_id === current) ? current : null,
         );
         setJobsError("");
         for (const job of jobs) {
           if (job.status !== "done" || hydratedJobsRef.current.has(job.job_id)) continue;
+          // An office task renders its own panel from /ui/task, not an answer card.
+          if (job.kind === "office_task") continue;
           hydratedJobsRef.current.add(job.job_id);
           try {
             const restored = await getRagJob(job.job_id, drive);
@@ -1697,7 +1718,10 @@ function ViveSecAppInner() {
           }
         }
       } catch (error) {
-        if (!disposed) setJobsError(error instanceof Error ? error.message : "job sync failed");
+        if (disposed) return;
+        const message = error instanceof Error ? error.message : "job sync failed";
+        if (NO_ROOM_ERROR.test(message)) setNoRoom(true);
+        setJobsError(message);
       } finally {
         syncing = false;
       }
@@ -2101,18 +2125,23 @@ function ViveSecAppInner() {
                     ? "Interrupted"
                     : "Failed",
           );
-    const jobStage = stageLabel(tm, {
-      phase: job.progress_phase,
-      done: job.progress_done,
-      total: job.progress_total,
-    });
+    const jobStage =
+      job.kind === "office_task"
+        ? officePhaseText(job.progress_phase, tm)
+        : stageLabel(tm, {
+            phase: job.progress_phase,
+            done: job.progress_done,
+            total: job.progress_total,
+          });
+    // An office task's panel follows the run itself (steps, questions, errors).
+    const openable = job.status === "done" || job.kind === "office_task";
     return (
       <div key={job.job_id} className="flex min-h-12 items-center gap-1 py-1">
         <button
-          disabled={job.status !== "done"}
+          disabled={!openable}
           onClick={() => openJob(job.job_id)}
           className={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left transition disabled:cursor-default ${
-            job.status === "done" ? "hover:bg-ink/5" : ""
+            openable ? "hover:bg-ink/5" : ""
           }`}
         >
           <div className="grid h-7 w-7 shrink-0 place-items-center">
@@ -2147,7 +2176,7 @@ function ViveSecAppInner() {
               </div>
             )}
           </div>
-          {job.status === "done" && (
+          {openable && (
             <span className="flex shrink-0 items-center gap-1 text-[10.5px] text-ink/35">
               {tm("Open")}
               <ChevronRight className="h-3.5 w-3.5" />
@@ -2376,6 +2405,9 @@ function ViveSecAppInner() {
         setConversationDrives([]);
         void refreshConversations();
       }
+      // No room: the box gets no drive for this user, which is not a box fault.
+      const noRoomError = NO_ROOM_ERROR.test(detail);
+      const roomText = tm(NO_ROOM_TEXT);
       setMessages((all) =>
         all.map((m) =>
           m.id === loadingId
@@ -2388,7 +2420,9 @@ function ViveSecAppInner() {
                 tone: stopped ? ("normal" as const) : ("error" as const),
                 text: stopped
                   ? tm("The question was stopped.")
-                  : `${tm("The AI Box did not answer this question.")} (${detail})`,
+                  : noRoomError
+                    ? roomText
+                    : `${tm("The AI Box did not answer this question.")} (${detail})`,
                 // The box kept the parts it read; running it again continues there.
                 ...(action === "analyze" && pane === "chat" && extras?.files?.[0]
                   ? { retryAnalyze: extras.files[0] }
@@ -2397,7 +2431,9 @@ function ViveSecAppInner() {
             : m,
         ),
       );
-      if (!stopped) {
+      if (noRoomError) {
+        setNoRoom(true);
+      } else if (!stopped) {
         toast.error(tm("The AI Box did not answer this question."));
         void probeBox();
       }
@@ -2470,9 +2506,19 @@ function ViveSecAppInner() {
       toast.error(tm("AI Box unreachable — no answer can be produced."));
       return;
     }
+    if (officeOn && workPackOpen && packSize(workPack) === 0) {
+      toast.error(tm("Choose at least one folder or file for the task."));
+      return;
+    }
     setInput("");
     setShowSlash(false);
     pushUser(v);
+
+    // E30 A8: with a work pack in the composer the message is a task on it.
+    if (officeOn && workPackOpen) {
+      void runOfficeTask(v);
+      return;
+    }
 
     const { cmd, rest } = analyst ? { cmd: null, rest: v } : splitCommand(v);
     // /data is UI-side: platform telemetry, not a corpus answer.
@@ -2488,6 +2534,102 @@ function ViveSecAppInner() {
     }
     void runLive(v);
   }
+
+  /* ---------- E30 office agent ----------
+     A task reads a work pack in full; the box checks every path, the scope and
+     the parameters, runs the task as a job and keeps its draft. The chat holds
+     a card that follows the job; the results column holds its panel. */
+  function officeStarted(sub: OfficeTaskSubmission, query: string) {
+    pushAi({
+      id: uid(),
+      role: "ai",
+      name: "ViVeSec AI",
+      ts: nowTs(),
+      kind: "office_task",
+      jobId: sub.jobId,
+    });
+    officeContinued(sub, query);
+  }
+
+  /** List the task's job at once (the next sync fills in the rest) and open it. */
+  function officeContinued(sub: OfficeTaskSubmission, query: string) {
+    const started: BackgroundJob = {
+      job_id: sub.jobId,
+      status: sub.status,
+      kind: "office_task",
+      query,
+      created: Date.now() / 1000,
+      queue_position: sub.queuePosition,
+    };
+    startedTasksRef.current.set(sub.jobId, started);
+    setBackgroundJobs((jobs) =>
+      jobs.some((job) => job.job_id === sub.jobId) ? jobs : [started, ...jobs],
+    );
+    openJob(sub.jobId);
+    setMobilePane("results");
+  }
+
+  async function runOfficeTask(v: string) {
+    setLiveBusy(true);
+    try {
+      const threadId = await threadForQuestion();
+      const sub = await submitOfficeTask({
+        query: v,
+        folders: workPack.folders,
+        files: workPack.files,
+        params: paramsDict(taskParams),
+        lang,
+        drive: drive || undefined,
+        conversationId: threadId ?? undefined,
+      });
+      officeStarted(sub, v);
+      setWorkPack(EMPTY_PACK);
+      setTaskParams([]);
+      setWorkPackOpen(false);
+    } catch (err) {
+      // The work pack stays in the composer, to be corrected and sent again.
+      if (isPurposeError(err)) setPurposeDialog(true);
+      if (NO_ROOM_ERROR.test(err instanceof Error ? err.message : "")) setNoRoom(true);
+      pushAi({
+        id: uid(),
+        role: "ai",
+        name: "ViVeSec AI",
+        ts: nowTs(),
+        kind: "text",
+        tone: "error",
+        text: officeErrorText(err, tm, drive),
+      });
+    } finally {
+      setLiveBusy(false);
+    }
+  }
+
+  const officeContext: OfficeContextValue = {
+    enabled: officeOn,
+    drive,
+    lang,
+    conversationId,
+    onStarted: officeStarted,
+    onContinued: officeContinued,
+    onProposal: (proposal) =>
+      pushAi({
+        id: uid(),
+        role: "ai",
+        name: "ViVeSec AI",
+        ts: nowTs(),
+        kind: "office_proposal",
+        proposal,
+      }),
+    openTask: (jobId) => {
+      openJob(jobId);
+      setMobilePane("results");
+    },
+    openWorkPack: (query) => {
+      setWorkPackOpen(true);
+      putInComposer(query);
+    },
+    onPurpose: () => setPurposeDialog(true),
+  };
 
   /* ---------- Quick actions (results column) ----------
      A quick action produces a deliverable, so it runs — and lands — in the
@@ -2728,7 +2870,7 @@ function ViveSecAppInner() {
 
   /* ---------- Render ---------- */
   return (
-    <AppContexts drive={drive} openGraph={openInvestigationGraph}>
+    <AppContexts drive={drive} openGraph={openInvestigationGraph} office={officeContext}>
       {/* One viewport, no page scroll: only the message list scrolls, so the
         composer and the quick actions stay put. dvh so the mobile URL bar
         cannot push the composer off-screen. */}
@@ -3006,7 +3148,9 @@ function ViveSecAppInner() {
                   )}
                 </button>
                 )}
-                <div ref={agentMenuRef} className="relative ml-auto">
+                {/* One agent on the box; with the office agent on, the composer's
+                  work pack is the way to a task, so the picker steps aside. */}
+                <div ref={agentMenuRef} className={`relative ml-auto ${officeOn ? "hidden" : ""}`}>
                   <button
                     onClick={() => setAgentMenuOpen((v) => !v)}
                     className="flex items-center gap-1.5 rounded-full border border-ink/10 bg-ink/[0.04] px-2.5 py-1 text-[11px] text-ink/70 transition hover:bg-ink/10"
@@ -3030,7 +3174,7 @@ function ViveSecAppInner() {
                         <div className="px-3 py-2 text-[11px] uppercase tracking-wider text-ink/40">
                           {t.activeAgents}
                         </div>
-                        {AGENTS.filter((a) => a.available).map((a) => {
+                        {AGENTS.map((a) => {
                           const Icon = a.icon;
                           const active = activeAgent === a.id;
                           return (
@@ -3236,6 +3380,30 @@ function ViveSecAppInner() {
                   </div>
                 )}
 
+                {noRoom && boxState === "online" && (
+                  <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-xl border border-amber-300/40 bg-amber-400/10 px-3 py-2 text-[12px] text-amber-800 dark:text-amber-50">
+                    <Lock className="h-4 w-4 shrink-0" />
+                    <span className="flex-1">{tm(NO_ROOM_TEXT)}</span>
+                  </div>
+                )}
+
+                {officeOn && workPackOpen && (
+                  <div className="mx-auto max-w-3xl">
+                    <WorkPackComposer
+                      drive={drive}
+                      pack={workPack}
+                      params={taskParams}
+                      onPack={setWorkPack}
+                      onParams={setTaskParams}
+                      onClose={() => {
+                        setWorkPackOpen(false);
+                        setWorkPack(EMPTY_PACK);
+                        setTaskParams([]);
+                      }}
+                    />
+                  </div>
+                )}
+
                 {uiUpdateAvailable && (
                   <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-xl border border-brand-soft/40 bg-brand/10 px-3 py-2 text-[12px] text-brand-pale">
                     <Sparkles className="h-4 w-4 shrink-0" />
@@ -3282,10 +3450,33 @@ function ViveSecAppInner() {
                               ? tm("Answer the question above to continue.")
                               : liveBusy
                                 ? tm("The local model is thinking…")
-                                : t.inputPlaceholder
+                                : officeOn && workPackOpen
+                                  ? tm("Write what the task should do with the chosen files…")
+                                  : t.inputPlaceholder
                     }
                     className="max-h-40 flex-1 resize-none bg-transparent py-2 text-sm text-ink placeholder:text-ink/40 outline-none disabled:cursor-not-allowed"
                   />
+                  {/* E30: a task on chosen folders and files (the work pack). */}
+                  {officeOn && (
+                    <button
+                      onClick={() => setWorkPackOpen((v) => !v)}
+                      className="relative grid h-9 w-9 place-items-center rounded-lg transition hover:bg-ink/10 disabled:opacity-40"
+                      style={{ color: workPackOpen ? ACCENT_TEXT : inkText(0.6) }}
+                      disabled={boxState !== "online" || liveBusy || !!wizard || noRoom}
+                      title={tm("Task on files")}
+                      aria-pressed={workPackOpen}
+                    >
+                      <Briefcase className="h-4 w-4" />
+                      {packSize(workPack) > 0 && (
+                        <span
+                          className="absolute -right-0.5 -top-0.5 rounded-full px-1 text-[9px] font-semibold"
+                          style={{ backgroundColor: ACCENT, color: ON_ACCENT }}
+                        >
+                          {packSize(workPack)}
+                        </span>
+                      )}
+                    </button>
+                  )}
                   {/* Voice mode: dictate a question, and read the last answer
                       back. Both engines run on the box. */}
                   {(voice.micSupported || voiceCaps.stt) && (
@@ -3405,7 +3596,11 @@ function ViveSecAppInner() {
                       <div className="truncate text-sm font-medium">
                         {selectedJob?.query || tm("Background result")}
                       </div>
-                      <div className="text-[10.5px] text-ink/40">{tm("Completed")}</div>
+                      <div className="text-[10.5px] text-ink/40">
+                        {selectedJob?.kind === "office_task"
+                          ? tm("Task on files")
+                          : tm("Completed")}
+                      </div>
                     </div>
                     <button
                       onClick={() => setSelectedJobId(null)}
@@ -3541,7 +3736,9 @@ function ViveSecAppInner() {
               >
                 {selectedJobId ? (
                   <div className="mx-auto max-w-2xl">
-                    {selectedJobMessage ? (
+                    {selectedJob?.kind === "office_task" ? (
+                      <OfficeTaskPanel jobId={selectedJobId} />
+                    ) : selectedJobMessage ? (
                       <div data-result-id={selectedJobMessage.id} className="scroll-mt-2">
                         <MessageView
                           msg={selectedJobMessage}
@@ -3580,7 +3777,11 @@ function ViveSecAppInner() {
                           {jobGroups.total}
                         </span>
                       </div>
-                      {jobsError && <div className="mb-2 text-[11px] text-rose-700 dark:text-rose-300">{jobsError}</div>}
+                        {jobsError && (
+                          <div className="mb-2 text-[11px] text-rose-700 dark:text-rose-300">
+                            {NO_ROOM_ERROR.test(jobsError) ? tm(NO_ROOM_TEXT) : jobsError}
+                          </div>
+                        )}
                       {jobsSupported === false && (
                         <div className="mb-2 text-[11px] leading-relaxed text-amber-800/80 dark:text-amber-200/80">
                           {tm(
@@ -4839,6 +5040,11 @@ function MessageView({
         <DeckCard msg={msg} onUpdateSlide={onUpdateSlide} onCitation={onCitation} />
       )}
       {msg.kind === "file" && <FileInlineCard msg={msg} />}
+      {msg.kind === "office_task" && <OfficeTaskCard jobId={msg.jobId} />}
+      {msg.kind === "office_proposal" && <ProposalCard proposal={msg.proposal} />}
+      {inChat && "officeOffer" in msg && msg.officeOffer && (
+        <OfficeOffer query={msg.question ?? ""} text={msg.officeOffer.text} />
+      )}
       {msg.kind === "data" && (
         <DataInsightCard
           insight={msg.insight}

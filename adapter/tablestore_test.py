@@ -1,0 +1,150 @@
+import datetime
+import unittest
+
+import tablestore
+from tablestore import TableError, TableStore
+
+
+HEADER = ["Cikk", "Költséghely", "Mennyiség", "Nettó (devizában)", "Dátum"]
+ROWS = [
+    ["GYÁ-001", "Gyártás", 1250, 26165000, datetime.datetime(2026, 9, 30)],
+    [None, None, None, None, None],
+    ["LOG-002", "Logisztika", "1 534", "64 105,86", "2026.10.01."],
+    ["KAR-008", "Karbantartás", None, "-150 000", "2026-10-02"],
+]
+
+
+class TableStoreTest(unittest.TestCase):
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.entry = self.store.load("szamlaexport 2026-10", HEADER, ROWS,
+                                     source={"file": "szamlaexport_2026-10.xlsx", "sheet": "2026-10"})
+
+    def test_load_cleans_names_types_values_and_keeps_source_rows(self):
+        self.assertEqual(self.entry["name"], "szamlaexport_2026_10")
+        self.assertEqual([(c["name"], c["original"], c["type"]) for c in self.entry["columns"]], [
+            ("cikk", "Cikk", "text"), ("koltseghely", "Költséghely", "text"),
+            ("mennyiseg", "Mennyiség", "number"), ("netto_devizaban", "Nettó (devizában)", "number"),
+            ("datum", "Dátum", "date")])
+        self.assertEqual(self.entry["rows"], 3)
+        self.assertEqual(self.store.table(self.entry["name"])["rows"], [
+            [2, "GYÁ-001", "Gyártás", 1250, 26165000, "2026-09-30"],
+            [4, "LOG-002", "Logisztika", 1534, 64105.86, "2026-10-01"],
+            [5, "KAR-008", "Karbantartás", None, -150000, "2026-10-02"]])
+
+    def test_codes_ambiguous_numbers_and_mixed_columns_stay_as_written(self):
+        entry = self.store.load("t", ["kod", "ertek", "vegyes", "honap", "select", "2026-09 HUF"],
+                                [["007", "1,234", 5, "2026-09", 1, "12%"],
+                                 ["010", "2,5", "n/a", "2026-10", 2, "7,5%"]])
+        self.assertEqual([c["type"] for c in entry["columns"]],
+                         ["text", "text", "mixed", "text", "number", "number"])
+        self.assertEqual([c["name"] for c in entry["columns"]][-2:], ["select_", "c_2026_09_huf"])
+        self.assertEqual(self.store.table("t")["rows"][0][1:4], ["007", "1,234", 5])
+        self.assertAlmostEqual(self.store.table("t")["rows"][1][6], 0.075)
+
+    def test_result_is_stored_as_a_table_with_its_sources(self):
+        first = self.store.query("SELECT koltseghely, sum(netto_devizaban) AS netto "
+                                 "FROM szamlaexport_2026_10 GROUP BY koltseghely ORDER BY 1",
+                                 name="Költséghelyek")
+        self.assertEqual(first["name"], "koltseghelyek")
+        self.assertEqual(first["columns"], ["koltseghely", "netto"])
+        self.assertEqual(first["sources"], ["szamlaexport_2026_10"])
+        second = self.store.query("SELECT count(*) AS n FROM koltseghelyek WHERE netto > 0")
+        self.assertEqual((second["name"], second["rows"]), ("r2", [[2]]))
+        self.assertEqual(self.store.origins("r2"), ["szamlaexport_2026_10"])
+        self.assertEqual(self.store.catalog()[1]["kind"], "result")
+        self.assertIn("TABLE koltseghelyek (3 rows; result)", self.store.schema_text())
+
+    def test_a_result_nothing_derives_from_can_be_dropped_and_redone(self):
+        self.store.query("SELECT cikk FROM szamlaexport_2026_10", name="cikkek")
+        self.store.query("SELECT count(*) AS n FROM cikkek", name="darab")
+        with self.assertRaisesRegex(TableError, "used by darab"):
+            self.store.drop("cikkek")
+        with self.assertRaisesRegex(TableError, "only a result"):
+            self.store.drop("szamlaexport_2026_10")
+        self.store.drop("darab")
+        self.assertEqual(self.store.query("SELECT 1 AS n", name="darab")["name"], "darab")
+        self.assertEqual([entry["name"] for entry in self.store.catalog()],
+                         ["szamlaexport_2026_10", "cikkek", "darab"])
+        self.assertEqual(len(self.store.trace()), 3)
+
+    def test_only_reading_is_allowed(self):
+        for sql in ("DELETE FROM szamlaexport_2026_10",
+                    "UPDATE szamlaexport_2026_10 SET cikk = 'x'",
+                    "CREATE TABLE x (a)",
+                    "PRAGMA table_info(szamlaexport_2026_10)",
+                    "ATTACH DATABASE 'x.db' AS x",
+                    "WITH a AS (SELECT 1) INSERT INTO szamlaexport_2026_10 (cikk) SELECT * FROM a",
+                    "SELECT * FROM pragma_table_info('szamlaexport_2026_10')",
+                    "SELECT load_extension('x')",
+                    "VACUUM"):
+            with self.subTest(sql=sql), self.assertRaises(TableError):
+                self.store.query(sql)
+        self.assertEqual(len(self.store.table("szamlaexport_2026_10")["rows"]), 3)
+
+    def test_one_statement_per_query(self):
+        with self.assertRaisesRegex(TableError, "one statement"):
+            self.store.query("SELECT 1; DELETE FROM szamlaexport_2026_10")
+        self.assertEqual(self.store.query("SELECT 1 AS x;")["rows"], [[1]])
+        self.assertEqual(len(self.store.table("szamlaexport_2026_10")["rows"]), 3)
+
+    def test_time_and_row_limits(self):
+        store = TableStore(sql_timeout=0.2, max_result_rows=5)
+        self.addCleanup(store.close)
+        with self.assertRaisesRegex(TableError, "longer than"):
+            store.query("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) "
+                        "SELECT count(*) FROM n")
+        with self.assertRaisesRegex(TableError, "more than 5 rows"):
+            store.query("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n "
+                        "WHERE x < 6) SELECT x FROM n")
+        self.assertEqual(store.query("SELECT 1 AS ok")["rows"], [[1]])
+        small = TableStore(max_total_rows=2)
+        self.addCleanup(small.close)
+        with self.assertRaisesRegex(TableError, "too many rows"):
+            small.load("t", ["a"], [[1], [2], [3]])
+
+    def test_round_half_up_after_summing(self):
+        self.assertEqual([tablestore.round_half_up(v) for v in (0.5, 1.5, 2.5, -2.5, None)],
+                         [1, 2, 3, -3, None])
+        self.assertEqual(tablestore.round_half_up(2.675, 2), 2.68)
+        self.assertEqual(tablestore.round_half_up(1000 * 1.005), 1005)  # 1004.9999999999999
+        self.assertEqual(tablestore.round_half_up(1250, -2), 1300)
+        self.store.load("parts", ["v"], [[0.4], [0.4], [0.4]])
+        row = self.store.query("SELECT round_half_up(sum(v)) AS sum_then_round, "
+                               "sum(round_half_up(v)) AS round_then_sum FROM parts")["rows"][0]
+        self.assertEqual(row, [1, 0])
+
+    def test_date_functions(self):
+        row = self.store.query(
+            "SELECT days_between('2026-09-30', '2026-10-02'), add_days('2026-12-31', 1), "
+            "add_months('2026-01-31', 1), add_months('2024-03-31', -1), "
+            "iso_week('2026-12-31'), iso_year('2027-01-01'), add_months('nonsense', 1)")["rows"][0]
+        self.assertEqual(row, [2, "2027-01-01", "2026-02-28", "2024-02-29", 53, 2026, None])
+
+    def test_fold_compares_names_loosely(self):
+        row = self.store.query(
+            "SELECT fold('  Kéztörlő   KARTON ') = fold('kéztörlő karton'), fold('Árfolyam'), "
+            "fold(NULL), fold(12.0)")["rows"][0]
+        self.assertEqual(row, [1, "arfolyam", None, "12"])
+
+    def test_in_period(self):
+        row = self.store.query(
+            "SELECT in_period('2026-09-15', '2026-09'), in_period('2026-09 HUF', '2026-09'), "
+            "in_period('2026-10', '2026-1'), in_period('2026-10', '2026-10'), "
+            "in_period(NULL, '2026-10')")["rows"][0]
+        self.assertEqual(row, [1, 1, 0, 1, None])
+
+    def test_trace_records_queries_and_errors(self):
+        self.store.query("SELECT cikk FROM szamlaexport_2026_10", name="cikkek")
+        with self.assertRaises(TableError):
+            self.store.query("SELECT nincs FROM szamlaexport_2026_10")
+        trace = self.store.trace()
+        self.assertEqual([(t["seq"], t["name"], t["rows"], t["sources"]) for t in trace],
+                         [(1, "cikkek", 3, ["szamlaexport_2026_10"]), (2, None, None, [])])
+        self.assertIn("no such column", trace[1]["error"])
+        self.assertGreaterEqual(trace[0]["seconds"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

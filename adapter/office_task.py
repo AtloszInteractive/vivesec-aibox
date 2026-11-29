@@ -1,0 +1,380 @@
+"""The office agent as a background task of the adapter (E30 A8).
+
+What the adapter adds around the engine (office_agent, task_report): its
+settings, the request of a task, the work pack's file source on a box that has
+both local rooms and ViVeSecBox drives, the model of a task, its progress, the
+job's view and the name of a saved result. The run itself is
+service._task_worker; nothing here changes what the engine computes: the
+limits default to the engine's own, the method library, the rule extraction
+and the recipes are the shipped ones, as in the harness.
+
+The model of a task (SlotModel) waits for the adapter's heavy slot before each
+model call and holds it only for that call: on the machine gate the call is
+"task" work, so a chat on the box goes first, and between two calls another
+heavy job may run.
+"""
+import os
+import re
+import sys
+import time
+
+import drivestore
+import office_agent
+import scheduler
+import tablestore
+import task_report
+import workpack
+
+KIND = "office_task"
+FORMATS = ("docx", "xlsx")
+DEFAULT_RESULT_FOLDER = "agent_outputs"
+DEFAULT_QUEUE_MAX = 3
+DEFAULT_SUGGEST_SECONDS = 60.0
+MAX_ITEMS = 200
+MAX_QUERY_CHARS = 4000
+MAX_PARAMS = 20
+MAX_PARAM_NAME = 64
+MAX_PARAM_VALUE = 1000
+MAX_TITLE_CHARS = 60
+_ON = ("on", "true", "1", "yes")
+_OFF = ("", "off", "false", "0", "no")
+_UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]+')
+
+
+def _warn(message):
+    sys.stderr.write("[adapter] %s\n" % message)
+
+
+# -- settings ------------------------------------------------------------------------
+
+def _switch(raw):
+    value = (raw or "").strip().lower()
+    if value in _ON:
+        return True
+    if value not in _OFF:
+        _warn("unknown ADAPTER_OFFICE_AGENT %r -> off" % raw)
+    return False
+
+
+def _number(env, name, default, low, high, kind=int):
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = kind(raw)
+    except ValueError:
+        value = None
+    if value is None or not low <= value <= high:
+        _warn("%s=%r is not %s..%s -> %s" % (name, raw, low, high, default))
+        return default
+    return value
+
+
+def _folder_name(raw):
+    value = (raw or "").strip()
+    if not value:
+        return DEFAULT_RESULT_FOLDER
+    try:
+        name = drivestore.check_segment(value)
+    except drivestore.StoreError:
+        name = None
+    if name is None or name.startswith("~$"):
+        _warn("ADAPTER_TASK_RESULT_FOLDER=%r is not a plain folder name -> %s"
+              % (raw, DEFAULT_RESULT_FOLDER))
+        return DEFAULT_RESULT_FOLDER
+    return name
+
+
+def settings(env=None):
+    """The office agent's settings; an unknown switch is off, an invalid
+    number or folder name the default."""
+    env = os.environ if env is None else env
+    return {
+        "enabled": _switch(env.get("ADAPTER_OFFICE_AGENT")),
+        "result_folder": _folder_name(env.get("ADAPTER_TASK_RESULT_FOLDER")),
+        "max_files": _number(env, "ADAPTER_TASK_MAX_FILES", workpack.DEFAULT_MAX_FILES, 1, 1000),
+        "max_bytes": _number(env, "ADAPTER_TASK_MAX_BYTES", workpack.DEFAULT_MAX_BYTES,
+                             1, 1024 * 1024 * 1024),
+        "max_rows": _number(env, "ADAPTER_TASK_MAX_ROWS", workpack.DEFAULT_MAX_ROWS,
+                            1, tablestore.DEFAULT_MAX_TOTAL_ROWS),
+        "max_model_calls": _number(env, "ADAPTER_TASK_MAX_MODEL_CALLS",
+                                   office_agent.DEFAULT_MAX_MODEL_CALLS, 2, 200),
+        "max_seconds": _number(env, "ADAPTER_TASK_MAX_SECONDS",
+                               office_agent.DEFAULT_MAX_SECONDS, 60.0, 14400.0, float),
+        "sql_timeout": _number(env, "ADAPTER_TASK_SQL_TIMEOUT",
+                               tablestore.DEFAULT_SQL_TIMEOUT, 0.5, 120.0, float),
+        "queue_max": _number(env, "ADAPTER_TASK_QUEUE_MAX", DEFAULT_QUEUE_MAX, 1, 20),
+        # A8b: the time the classifier call of a chat message may take.
+        "suggest_seconds": _number(env, "ADAPTER_TASK_SUGGEST_SECONDS", DEFAULT_SUGGEST_SECONDS,
+                                   5.0, 600.0, float),
+    }
+
+
+def pack_limits(conf):
+    return workpack.Limits(max_files=conf["max_files"], max_bytes=conf["max_bytes"],
+                           max_rows=conf["max_rows"])
+
+
+def agent_limits(conf):
+    return office_agent.Limits(max_model_calls=conf["max_model_calls"],
+                               max_seconds=conf["max_seconds"])
+
+
+def table_store(conf):
+    return tablestore.TableStore(sql_timeout=conf["sql_timeout"])
+
+
+# -- the request ---------------------------------------------------------------------
+
+class RequestError(ValueError):
+    def __init__(self, code, message, status=400):
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+    def as_dict(self):
+        return {"ok": False, "error": self.code, "message": str(self)}
+
+
+def parse_request(body):
+    """(items, params) of the `task` object of an /ui/ask body: the named
+    folders and files (drive-absolute paths) and the task's parameters."""
+    if not isinstance(body, dict):
+        raise RequestError("invalid_task", "'task' must be an object")
+    items = []
+    for key in ("folders", "files"):
+        value = body.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise RequestError("invalid_task", "'%s' must be a list of paths" % key)
+        items += [item.strip() for item in value if item.strip()]
+    if not items:
+        raise RequestError("empty", "name at least one folder or file")
+    items = list(dict.fromkeys(items))
+    if len(items) > MAX_ITEMS:
+        raise RequestError("too_many_items", "at most %d folders and files" % MAX_ITEMS)
+    return items, parse_params(body.get("params"))
+
+
+def parse_params(raw, allowed=None):
+    """The parameters (or answers) of a task: names to plain values. With
+    `allowed`, only those names are accepted (the open questions)."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise RequestError("invalid_params", "the parameters must be an object")
+    if len(raw) > MAX_PARAMS:
+        raise RequestError("invalid_params", "at most %d parameters" % MAX_PARAMS)
+    out = {}
+    for key, value in raw.items():
+        name = str(key).strip()
+        if not name or len(name) > MAX_PARAM_NAME:
+            raise RequestError("invalid_params", "a parameter name is empty or too long")
+        if allowed is not None and name not in allowed:
+            raise RequestError("unknown_question", "not an open question: %s" % name)
+        if isinstance(value, str):
+            value = value.strip()
+            if not value or len(value) > MAX_PARAM_VALUE:
+                raise RequestError("invalid_params", "the value of %s is empty or too long"
+                                   % name)
+        elif value is None or not isinstance(value, (bool, int, float)):
+            raise RequestError("invalid_params", "the value of %s is not plain" % name)
+        out[name] = value
+    return out
+
+
+def open_questions(result):
+    return [question for question in (result or {}).get("questions") or []
+            if question.get("status") == "open"]
+
+
+def check_scope(items, req_scope):
+    """Every named path must be plain and inside the request's scope: one that
+    is not refuses the whole request, before any source is asked about it."""
+    for item in items:
+        if workpack.invalid(item):
+            raise workpack.WorkPackError("invalid_path", "not a valid path: %r" % (item,),
+                                         [{"path": str(item), "reason": "invalid"}], 400)
+        if not req_scope.contains_path(workpack.corpus.norm(item)):
+            raise workpack.WorkPackError("out_of_scope", "outside the request scope: %s" % item,
+                                         [{"path": item, "reason": "out_of_scope"}], 403)
+
+
+# -- the file source -----------------------------------------------------------------
+
+class RoutedSource:
+    """A work pack naming both local rooms (the box's store) and ViVeSecBox
+    drives (ws-fs): every path goes to the side that holds it."""
+
+    name = "store+ws-fs"
+
+    def __init__(self, store_source, channel_source, holds):
+        self.store_source = store_source
+        self.channel_source = channel_source
+        self.holds = holds
+
+    def available(self):
+        return True     # each side says so on its first call
+
+    def _side(self, path):
+        side = self.store_source if self.holds(path) else self.channel_source
+        if side is None or not side.available():
+            raise workpack.SourceUnavailable("the source of %s is not available" % path)
+        return side
+
+    def canonical(self, path):
+        if workpack.invalid(path):
+            return None
+        side = self.store_source if self.holds(workpack.corpus.norm(path)) \
+            else self.channel_source
+        return side.canonical(path) if side is not None else None
+
+    def kind(self, path):
+        return self._side(path).kind(path)
+
+    def list_files(self, folder):
+        return self._side(folder).list_files(folder)
+
+    def stat(self, path):
+        return self._side(path).stat(path)
+
+    def read(self, path):
+        return self._side(path).read(path)
+
+
+def source_for(items, store_source, channel_source, holds):
+    """The source of a pack: the store or the channel when every named path
+    is on one side, else both. `channel_source` is None where there is no
+    ViVeSecBox drive to read (standalone, an unlinked local account)."""
+    held = [holds(workpack.corpus.norm(item)) for item in items if not workpack.invalid(item)]
+    if held and all(held) and store_source.available():
+        return store_source
+    if held and not any(held) and channel_source is not None:
+        return channel_source
+    return RoutedSource(store_source, channel_source, holds)
+
+
+# -- the model -----------------------------------------------------------------------
+
+class SlotModel:
+    """The model of a task: each call waits for the heavy slot (`slot()`, a
+    context manager yielding the slot's cancel event) and runs in it. A cancel
+    of the task or of its waiting slot stops the engine at once:
+    AgentError("cancelled") is not caught by the engine. A model call already
+    running is not cut; the engine stops before its next one."""
+
+    def __init__(self, slot, cancel, inner=None, on_call=None):
+        self.slot = slot
+        self.cancel = cancel
+        self.inner = inner or office_agent.LlmModel()
+        self.on_call = on_call
+
+    def _cancelled(self):
+        self.cancel.set()
+        return office_agent.AgentError("cancelled", "the task was cancelled")
+
+    def __call__(self, system, user, history=None, num_predict=None, timeout=None,
+                 sampling=None):
+        if self.on_call is not None:
+            self.on_call()
+        if self.cancel.is_set():
+            raise self._cancelled()
+        extra = {"sampling": sampling} if sampling else {}
+        try:
+            with self.slot() as slot_cancel:
+                if slot_cancel.is_set() or self.cancel.is_set():
+                    raise self._cancelled()
+                reply = self.inner(system, user, history=history, num_predict=num_predict,
+                                   timeout=timeout, **extra)
+        except scheduler.QueueCancelled:
+            raise self._cancelled()
+        if slot_cancel.is_set():
+            self.cancel.set()
+        return reply
+
+
+def progress(task):
+    """(phase, done, total, steps) of a running office_agent.Task: the role of
+    its model call now and the state of its plan's steps."""
+    call = task.calls[-1] if task.calls else {}
+    steps = [{"name": step.get("name"), "title": step.get("title"),
+              "status": step.get("status") or office_agent.STEP_PENDING}
+             for step in (task.plan or {}).get("steps") or []]
+    done = sum(1 for step in steps if step["status"] in (
+        office_agent.STEP_DONE, office_agent.STEP_FAILED, office_agent.STEP_SKIPPED))
+    return call.get("role") or "start", done, len(steps), steps
+
+
+# -- the job -------------------------------------------------------------------------
+
+def job_result(result, report, pack):
+    """What a finished task keeps: the engine's result description, the
+    report description (the draft) and the pack."""
+    return {"ok": True, "kind": KIND, "task_status": result.get("status"),
+            "questions": open_questions(result), "text": result.get("text"),
+            "result": result, "report": report, "pack": pack.as_dict()}
+
+
+def log_summary(payload, code, pack=None):
+    """What the query log keeps of a task: never its text or figures."""
+    payload = payload if isinstance(payload, dict) else {}
+    result = payload.get("result") or {}
+    return {"ok": bool(payload.get("ok")), "status": code,
+            "task_status": payload.get("task_status"),
+            "sources": [entry.path for entry in pack.files] if pack is not None else [],
+            "model_calls": len(result.get("model_calls") or []),
+            "questions": len(payload.get("questions") or []),
+            "error": payload.get("error")}
+
+
+def view(job, queue_position=None):
+    """The caller's view of one task job."""
+    request = job.get("request") or {}
+    result = job.get("result") or {}
+    return {"ok": True, "job_id": job.get("job_id"), "kind": KIND,
+            "status": job.get("status"), "task_status": result.get("task_status"),
+            "query": request.get("query"), "items": list(request.get("items") or []),
+            "params": dict(request.get("params") or {}), "continues": request.get("continues"),
+            "answered_by": job.get("task_answered_by"),
+            "created": job.get("created"), "started": job.get("started"),
+            "finished": job.get("finished"), "error": job.get("error"),
+            "message": result.get("message"),
+            "progress_phase": job.get("progress_phase"),
+            "progress_done": job.get("progress_done", 0),
+            "progress_total": job.get("progress_total", 0),
+            "steps": list(job.get("task_steps") or []),
+            "cancel_requested": bool(job.get("cancel_requested")),
+            "queue_position": queue_position,
+            "questions": list(result.get("questions") or []),
+            "text": result.get("text"), "draft": result.get("report"),
+            "result": result.get("result"), "pack": result.get("pack"),
+            "approved": job.get("task_approved"), "saves": list(job.get("task_saves") or [])}
+
+
+# -- the saved result ----------------------------------------------------------------
+
+def render(report, fmt, frame=None):
+    if fmt == "docx":
+        return task_report.render_docx(report, frame=frame)
+    return task_report.render_xlsx(report)
+
+
+def result_name(title, fmt, now=None):
+    """`YYYY-MM-DD HHMM <title>.<fmt>`: a plain file name, the title cut."""
+    stamp = time.strftime("%Y-%m-%d %H%M", time.localtime(now))
+    short = " ".join(_UNSAFE_NAME.sub(" ", str(title or "")).split())[:MAX_TITLE_CHARS]
+    short = short.rstrip(" .").lstrip(". ")
+    name = "%s %s.%s" % (stamp, short or "result", fmt)
+    try:
+        return drivestore.check_segment(name)
+    except drivestore.StoreError:
+        return "%s result.%s" % (stamp, fmt)
+
+
+def numbered(name, attempt):
+    """`name (n).ext` for the n-th free name."""
+    if attempt <= 1:
+        return name
+    stem, dot, ext = name.rpartition(".")
+    return "%s (%d).%s" % (stem, attempt, ext) if dot else "%s (%d)" % (name, attempt)

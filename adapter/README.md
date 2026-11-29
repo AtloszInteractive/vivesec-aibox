@@ -1626,6 +1626,160 @@ analysis goes to the default thread like a quick action. Tests:
 `graph_integration_test` (`test_analyst_analyses_one_named_file_in_full`),
 `orchestrator_test`.
 
+## Office agent (E30)
+
+A task over named folders and files (a work pack): the engine (`office_agent.py`)
+reads the pack's tables into an in-memory SQL store (`workpack.py`,
+`tablestore.py`), plans the task, computes its figures with SQL (tested recipes of
+the method library where one fits) and answers with a result description; a
+finished task gets a report description, the draft (`task_report.py`). The
+adapter runs it as a background job (`office_task.py`, `service._task_worker`).
+It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
+`ADAPTER_OFFICE_AGENT=on` only; otherwise every call below is 403
+`office_agent_off`.
+
+- **Start**: `POST /api/v1/ui/ask` with `{query, task: {folders, files, params},
+  lang, purpose}`. `folders` and `files` are drive-absolute paths (at most 200);
+  `params` are plain values by name. The paths are checked against the request's
+  server-side scope at once: one invalid path is 400 `invalid_path`, one outside
+  the scope refuses the whole request (403 `out_of_scope`), a missing or hidden
+  one is 404. The reply is 202 `{job_id, kind: "office_task", queue_position,
+  files, skipped}`; 422 `empty` when the folders hold no usable file, 429
+  `queue_full`. A body without `task` is an ordinary question.
+- **Follow**: `POST /api/v1/ui/task/get {job_id}` returns the job's status, its
+  stage, the role of the model call now (`progress_phase`), the plan's steps with
+  their status, the queue position, and once finished the engine's `task_status`,
+  `text`, `questions`, `result`, `pack` and the `draft`. `/ui/jobs` lists tasks
+  with `kind: "office_task"`; `/ui/jobs/cancel` cancels a waiting or a running
+  task (a model call already running is finished first).
+- **Questions**: a task that stops at its questions (`task_status: "question"`)
+  is continued with `POST /api/v1/ui/task/answer {job_id, answers}`: only the
+  open questions' names are accepted (400 `unknown_question`). A new task runs
+  with the answers added to the parameters (`continues` / `answered_by` link the
+  two), in the original scope narrowed to the caller's scope now (403
+  `out_of_scope` when nothing of it is left). A task is answered once (409
+  `answered`); one without questions is 409 `no_question`.
+- **Approve and save**: nothing is saved without
+  `POST /api/v1/ui/task/approve {job_id}` (409 `not_approved`). Then
+  `POST /api/v1/ui/task/save {job_id, format: "docx"|"xlsx"}` renders the draft
+  (DOCX in the organisation's frame, see `ADAPTER_TEMPLATES_DIR`). In a local room
+  the file is uploaded as the caller's into `<room>/<ADAPTER_TASK_RESULT_FOLDER>/`
+  (`YYYY-MM-DD HHMM <title>.<format>`, numbered `(2)`, `(3)` when taken), scanned
+  and indexed like any upload; this needs the store writer right
+  (`ADAPTER_STORE_WRITERS`). On a ViVeSecBox drive it goes over the file channel
+  like `/ui/save` (file name only). When the file cannot go there, the reply says
+  why (`reason`) and the copy stays downloadable (`download`).
+
+The work pack is built again when the task runs, inside the request's scope (the
+scope check runs again, so a path that left the scope fails the task), with the
+caller's ACL; the result folder is never part of a pack. Tasks run one at a time
+in their own queue. Every model call of a task waits for the heavy slot and holds
+it only for that call, so it is "task" work on the machine's GPU gate and an
+interactive chat goes first. Another user's task does not exist for the caller
+(404). Approval and every save (where it went, or why not; format, sha256) are
+entries of the file store's event log (`agent_approve`, `agent_result`; see
+`/ui/admin/events`) and of the job (`approved`, `saves`). With purpose binding on
+(`ADAPTER_PURPOSE`), the query log also keeps a `task` entry per run (sources,
+model calls, status; never the figures) and `task:approve` / `task:save` entries;
+with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
+(503).
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `ADAPTER_OFFICE_AGENT` | `off` | `on`/`true`/`1`/`yes` turns the office agent on (workspace mode only); anything else is off. |
+| `ADAPTER_TASK_RESULT_FOLDER` | `agent_outputs` | The folder at a room's root approved results are saved into; one plain folder name. |
+| `ADAPTER_TASK_MAX_FILES` | `100` | Files of one work pack (1..1000). |
+| `ADAPTER_TASK_MAX_BYTES` | `104857600` | Total bytes of one work pack (up to 1 GiB). |
+| `ADAPTER_TASK_MAX_ROWS` | `100000` | Table rows of one work pack (up to 200000); more refuses the pack, never cuts it. |
+| `ADAPTER_TASK_MAX_MODEL_CALLS` | `40` | Model calls of one task (2..200); the report description adds at most two. |
+| `ADAPTER_TASK_MAX_SECONDS` | `1800` | Run time of one task (60..14400), slot waits included. |
+| `ADAPTER_TASK_SQL_TIMEOUT` | `5.0` | Seconds one SQL query may run (0.5..120). |
+| `ADAPTER_TASK_QUEUE_MAX` | `3` | Tasks one user may have waiting (1..20). |
+| `ADAPTER_TASK_SUGGEST_SECONDS` | `60` | Seconds the task classifier call may take, waits included (5..600); past it the message is uncertain. |
+
+### A task without a named folder (A8b)
+
+With the office agent on, a chat message (`/api/v1/ui/ask` without `task` or
+`action`) may be recognised as a task (`office_suggest.py`). The recognition goes
+from cheap to expensive:
+
+1. files the message names (mirror matches) together with a cue: a task, no
+   model call;
+2. a cue in the text (a count, a total, a full list, or a result to produce: a
+   report, a table, a matching, a breakdown, a comparison), or a previous task in
+   the same `conversation_id`: one short classifier call, as "task" work on the
+   GPU gate (`ADAPTER_TASK_SUGGEST_SECONDS`);
+3. no cue: a question, no model call.
+
+A model that is off or down, a failed call, a timeout or an unreadable reply is
+*uncertain*. A question or an uncertain message gets the chat answer as before;
+an uncertain one adds `office_offer: {kind, by, text}` (the client may offer to
+run it as a task, see `force` below). Recognition never stands in the way of the
+answer: any error in it gives the ordinary answer. `"suggest": false` in the ask
+body skips it.
+
+A task gets no answer and runs nothing: the job's result is a proposal turn
+(`backend: "office agent (proposal)"`, `answer` the proposal card in the
+message's language, `office_proposal` the stored proposal). The card is the
+assistant turn of the conversation, so the history stays in order.
+
+The proposal is search only, never reading the documents: the files of the
+caller's scope (with its ACL; hidden files and the result folder never) whose
+names or folder names share the request's keywords, the source files of one
+content search (`/rag/search_context`, only passages the caller may see), the
+previous task's work pack in the conversation, and the files the message names.
+A keyword weighs less the more folders of the scope it names something in (an
+idf over the folders), so a word common to the scope does not spread the
+proposal. When most of the weight is in one folder, or a folder holds at least
+twice the weight of the best folder outside it, that folder is proposed whole (with
+its subfolders, as the work pack takes it); otherwise the files with real
+weight, up to `ADAPTER_TASK_MAX_FILES` (the card says how many were left out).
+An empty proposal says which keywords were searched and asks for the file
+picker.
+
+The proposal also carries the parameters the request states (`params`, a list
+of `{name, value, quote}`), recognised without a model: `reference_date` (a
+date next to a cue such as "as of", "fordulónap", "pr.", "Stichtag", in ISO
+form, checked as a real date), `exchange_rate` and `hourly_rate` (a number next
+to its cue, kept as written). A value is taken only within its clause, the
+nearer of the candidates before and after the cue wins, and a name with two
+different values is left out. The card shows them in a "From the request:" line.
+They are only a suggestion: the client sends the kept or edited values with
+**Start** (`params`), where they win over the planner's as the user's.
+
+- **Suggest**: `POST /api/v1/ui/task/suggest {query, lang, purpose,
+  conversation_id, force}` runs the same recognition without a chat turn and
+  returns `{kind, by, cues, proposal, card}`. With `force: true` the message is
+  taken as a task (`by: "forced"`), which is how the client follows an
+  `office_offer`. Logged as `task:suggest` (counts only, no file names).
+- **Look**: `POST /api/v1/ui/task/proposal {proposal_id}` returns the proposal
+  (`items`, `folders`, `files`, `groups`, `left_out`, `keywords`, `searched`,
+  `params`, `recognition`, `created`, `expires`).
+- **Start**: `POST /api/v1/ui/task/start {proposal_id, folders?, files?, params?,
+  lang, purpose}` starts it as a task on the A8 path: with the files the caller
+  kept or added, or the proposal's own when neither is given. The paths are
+  checked against the caller's scope *now*, as for any task (403
+  `out_of_scope`, 404 hidden or missing). The reply is the A8 202 plus
+  `proposal_id`; a proposal starts once.
+- **Dismiss**: `POST /api/v1/ui/task/dismiss {proposal_id}`.
+
+A pending proposal belongs to its user and drive: another user's does not exist
+(404). It lives as long as a finished job (`ADAPTER_JOB_RETENTION_DAYS`;
+seven days when that is 0) and goes when it is started or
+dismissed, when a new proposal is made in the same conversation, when its user
+is locked or deleted (lifecycle), and when the adapter restarts (it is kept in
+memory only). A user keeps at most 20 pending proposals; the oldest goes first.
+`conversation_id` on a task request (`/ui/ask` with `task`) links the task to its
+chat thread, so the next message there sees it as the previous task.
+
+An invalid number or folder name falls back to its default with a warning. Tests:
+`office_task_test`, `office_task_http_test` (over HTTP with a mocked model: scope,
+switch, isolation, questions, approval, saving, and the same result as the engine
+run directly), `office_suggest_test`, `office_suggest_http_test` (recognition,
+the proposal inside the scope, start, dismiss, another user's proposal, the chat
+unchanged with the switch off), `office_agent_test`, `task_report_test`,
+`workpack_test`, `tablestore_test`.
+
 ## Test
 
 ```powershell

@@ -78,6 +78,10 @@ export type AdapterAnswer = {
   suggestions?: AdapterSuggestion[];
   /** Proactive chat: what the box noticed about the evidence (sentences). */
   observations?: string[];
+  /** E30 A8b: the message was taken as a task; the stored proposal. */
+  officeProposal?: OfficeProposal;
+  /** E30 A8b: the message may be a task; the client may offer to run it. */
+  officeOffer?: { kind: string; by?: string; text?: string };
 };
 
 export type AdapterSuggestion = { label: string; question: string };
@@ -160,6 +164,8 @@ export type AdapterApp = {
   watchlist: boolean;
   /** The screen language a new user starts with (ADAPTER_UI_LANGUAGE). */
   defaultLanguage?: string;
+  /** The office agent (E30, ADAPTER_OFFICE_AGENT=on in workspace mode). */
+  officeAgent: boolean;
 };
 
 function readPurpose(raw: unknown): AdapterPurposeConfig {
@@ -228,6 +234,7 @@ function readApp(raw: unknown): AdapterApp {
       purpose,
       watchlist: false,
       defaultLanguage,
+      officeAgent: v.office_agent === true,
     };
   }
   return {
@@ -238,6 +245,7 @@ function readApp(raw: unknown): AdapterApp {
     purpose,
     watchlist: v.watchlist === true,
     defaultLanguage,
+    officeAgent: false,
   };
 }
 
@@ -334,6 +342,8 @@ export type AdapterJobStatus =
 export type AdapterJobSummary = {
   job_id: string;
   status: AdapterJobStatus;
+  /** "office_task" for an office agent task (E30); absent for analyses. */
+  kind?: string | null;
   action?: AdapterAction | null;
   query?: string;
   files?: string[];
@@ -550,6 +560,10 @@ class AdapterError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** The box's error code where it sends one apart from the message. */
+    readonly code?: string,
+    /** The paths a work-pack refusal names ({path, reason}). */
+    readonly items?: { path: string; reason: string }[],
   ) {
     super(message);
     this.name = "AdapterError";
@@ -622,7 +636,13 @@ async function fetchSession(): Promise<SessionInfo> {
     const res = await apiFetch(`${adapterUrl()}/api/v1/ui/init`, {
       signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
     });
-    if (!res.ok) throw new AdapterError(`ui/init HTTP ${res.status}`, res.status);
+    if (!res.ok) {
+      const body = await safeJson(res);
+      throw new AdapterError(
+        typeof body.error === "string" && body.error ? body.error : `ui/init HTTP ${res.status}`,
+        res.status,
+      );
+    }
     const j = await safeJson(res);
     const identity = (j.identity ?? {}) as { roles?: unknown; name?: unknown };
     return {
@@ -825,6 +845,11 @@ function answerFromJson(j: Record<string, unknown>): AdapterAnswer {
     investigations: investigationsOf(j.graph),
     suggestions: suggestionsOf(j.suggestions),
     observations: observationsOf(j.observations),
+    officeProposal: readProposal(j.office_proposal) ?? undefined,
+    officeOffer:
+      j.office_offer && typeof j.office_offer === "object"
+        ? (j.office_offer as { kind: string; by?: string; text?: string })
+        : undefined,
   };
 }
 
@@ -1980,6 +2005,372 @@ export async function adapterSpeak(input: {
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "tts failed" };
   }
+}
+
+// ---------------------------------------------------------------------------
+// E30 office agent: a task on a named work pack (A8) and the proposal of one
+// from a chat message (A8b). The box decides the scope and refuses with a code
+// (`error`) and a message; the client only shows what the box lists.
+// ---------------------------------------------------------------------------
+
+export type OfficeTaskParam = { name: string; value: string; quote?: string };
+
+export type OfficeProposalGroup = { folder: string; whole: boolean; files: string[] };
+
+export type OfficeProposal = {
+  proposalId: string;
+  conversationId: string | null;
+  query: string;
+  items: string[];
+  folders: string[];
+  files: string[];
+  groups: OfficeProposalGroup[];
+  leftOut: number;
+  maxFiles: number | null;
+  keywords: string[];
+  searched: string[];
+  params: OfficeTaskParam[];
+  expires: number | null;
+};
+
+export type OfficeTaskStep = { name?: string; title?: string; status?: string };
+export type OfficeTaskQuestion = {
+  name: string;
+  question?: string;
+  options: string[];
+  default?: unknown;
+  why?: string;
+  status?: string;
+};
+export type OfficeTaskSave = {
+  at?: number;
+  by?: string;
+  format?: string;
+  sha256?: string;
+  name?: string | null;
+  path?: string | null;
+  transferred?: boolean;
+  reason?: string | null;
+};
+
+/** The box's view of one task job (office_task.view). The draft is passed on
+ *  as it came: its shape belongs to the report module and is read defensively. */
+export type OfficeTaskView = {
+  jobId: string;
+  status: AdapterJobStatus;
+  taskStatus: string | null;
+  query: string;
+  items: string[];
+  params: Record<string, unknown>;
+  continues: string | null;
+  answeredBy: string | null;
+  created: number | null;
+  started: number | null;
+  finished: number | null;
+  error: string | null;
+  message: string | null;
+  progressPhase: string | null;
+  progressDone: number;
+  progressTotal: number;
+  steps: OfficeTaskStep[];
+  cancelRequested: boolean;
+  queuePosition: number | null;
+  questions: OfficeTaskQuestion[];
+  text: string | null;
+  draft: Record<string, unknown> | null;
+  /** The files the task read and the ones it skipped (workpack.as_dict). */
+  pack: {
+    files: { path: string; status?: string; reason?: string | null; rows?: number }[];
+    skipped: { path: string; reason?: string }[];
+  } | null;
+  approved: { by?: string; at?: number } | null;
+  saves: OfficeTaskSave[];
+};
+
+export type OfficeTaskSubmission = AdapterJobSubmission & {
+  files: number;
+  skipped: number;
+  proposalId?: string;
+};
+
+export type OfficeSaveResult = {
+  ok: boolean;
+  transferred: boolean;
+  name: string;
+  format: string;
+  size: number | null;
+  path?: string;
+  reason?: string;
+  download?: string;
+  stored?: boolean;
+  sha256?: string;
+};
+
+type Scope = Pick<AdapterAskInput, "drive" | "user">;
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const strOrNull = (v: unknown) => (typeof v === "string" && v ? v : null);
+const numOrNull = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const strList = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+const objList = <T>(v: unknown) =>
+  (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : []) as T[];
+
+function readProposal(raw: unknown): OfficeProposal | null {
+  if (!raw || typeof raw !== "object") return null;
+  const v = raw as Record<string, unknown>;
+  const proposalId = str(v.proposal_id);
+  if (!proposalId) return null;
+  return {
+    proposalId,
+    conversationId: strOrNull(v.conversation_id),
+    query: str(v.query),
+    items: strList(v.items),
+    folders: strList(v.folders),
+    files: strList(v.files),
+    groups: objList<Record<string, unknown>>(v.groups).map((g) => ({
+      folder: str(g.folder),
+      whole: g.whole === true,
+      files: strList(g.files),
+    })),
+    leftOut: typeof v.left_out === "number" ? v.left_out : 0,
+    maxFiles: numOrNull(v.max_files),
+    keywords: strList(v.keywords),
+    searched: strList(v.searched),
+    params: objList<Record<string, unknown>>(v.params)
+      .filter((p) => typeof p.name === "string" && typeof p.value === "string")
+      .map((p) => ({ name: str(p.name), value: str(p.value), quote: str(p.quote) || undefined })),
+    expires: numOrNull(v.expires),
+  };
+}
+
+function readTaskView(v: Record<string, unknown>): OfficeTaskView {
+  return {
+    jobId: str(v.job_id),
+    status: (str(v.status) || "queued") as AdapterJobStatus,
+    taskStatus: strOrNull(v.task_status),
+    query: str(v.query),
+    items: strList(v.items),
+    params: v.params && typeof v.params === "object" ? (v.params as Record<string, unknown>) : {},
+    continues: strOrNull(v.continues),
+    answeredBy: strOrNull(v.answered_by),
+    created: numOrNull(v.created),
+    started: numOrNull(v.started),
+    finished: numOrNull(v.finished),
+    error: strOrNull(v.error),
+    message: strOrNull(v.message),
+    progressPhase: strOrNull(v.progress_phase),
+    progressDone: numOrNull(v.progress_done) ?? 0,
+    progressTotal: numOrNull(v.progress_total) ?? 0,
+    steps: objList<OfficeTaskStep>(v.steps),
+    cancelRequested: v.cancel_requested === true,
+    queuePosition: numOrNull(v.queue_position),
+    questions: objList<Record<string, unknown>>(v.questions)
+      .filter((q) => typeof q.name === "string" && q.name)
+      .map((q) => ({
+        name: str(q.name),
+        question: str(q.question) || undefined,
+        options: strList(q.options),
+        default: q.default,
+        why: str(q.why) || undefined,
+        status: str(q.status) || undefined,
+      })),
+    text: strOrNull(v.text),
+    draft: v.draft && typeof v.draft === "object" ? (v.draft as Record<string, unknown>) : null,
+    pack:
+      v.pack && typeof v.pack === "object"
+        ? {
+            files: objList<{ path: string }>((v.pack as Record<string, unknown>).files),
+            skipped: objList<{ path: string }>((v.pack as Record<string, unknown>).skipped),
+          }
+        : null,
+    approved:
+      v.approved && typeof v.approved === "object"
+        ? (v.approved as { by?: string; at?: number })
+        : null,
+    saves: objList<OfficeTaskSave>(v.saves),
+  };
+}
+
+/** One office-agent call: POST with the VVS scope; a refusal throws an
+ *  AdapterError carrying the box's code, message and named paths. */
+async function officeCall(
+  path: string,
+  body: Record<string, unknown>,
+  scope: Scope,
+  timeoutMs = ASK_TIMEOUT_MS,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const { headers } = jobScope(scope);
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/${path}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const j = await safeJson(res);
+  if (!res.ok) {
+    const code = typeof j.error === "string" ? j.error : undefined;
+    const message = typeof j.message === "string" && j.message ? j.message : code;
+    throw new AdapterError(
+      message ?? `ui/${path} HTTP ${res.status}`,
+      res.status,
+      code,
+      objList<{ path: string; reason: string }>(j.items),
+    );
+  }
+  return { status: res.status, body: j };
+}
+
+function readSubmission(j: Record<string, unknown>): OfficeTaskSubmission {
+  const jobId = str(j.job_id);
+  if (!jobId) throw new AdapterError("the box returned no job_id", 502);
+  return {
+    jobId,
+    status: (str(j.job_status) || "queued") as AdapterJobStatus,
+    queuePosition: numOrNull(j.queue_position),
+    files: numOrNull(j.files) ?? 0,
+    skipped: numOrNull(j.skipped) ?? 0,
+    proposalId: str(j.proposal_id) || undefined,
+  };
+}
+
+export type OfficeTaskInput = Scope & {
+  query: string;
+  folders: string[];
+  files: string[];
+  params?: Record<string, string>;
+  lang?: string;
+  conversationId?: string;
+};
+
+/** A task on a named work pack: /ui/ask with `task`. */
+export async function adapterTaskSubmit(input: OfficeTaskInput): Promise<OfficeTaskSubmission> {
+  const { body } = await officeCall(
+    "ask",
+    {
+      query: input.query,
+      task: {
+        folders: input.folders.length ? input.folders : undefined,
+        files: input.files.length ? input.files : undefined,
+        params: input.params && Object.keys(input.params).length ? input.params : undefined,
+      },
+      lang: input.lang,
+      conversation_id: input.conversationId || undefined,
+      ...purposeFields(),
+    },
+    input,
+  );
+  return readSubmission(body);
+}
+
+export async function adapterTaskGet(jobId: string, scope: Scope = {}): Promise<OfficeTaskView> {
+  const { body } = await officeCall("task/get", { job_id: jobId }, scope);
+  return readTaskView(body);
+}
+
+export async function adapterTaskAnswer(
+  jobId: string,
+  answers: Record<string, string>,
+  scope: Scope = {},
+): Promise<OfficeTaskSubmission> {
+  const { body } = await officeCall(
+    "task/answer",
+    { job_id: jobId, answers, ...purposeFields() },
+    scope,
+  );
+  return readSubmission(body);
+}
+
+export async function adapterTaskApprove(
+  jobId: string,
+  scope: Scope = {},
+): Promise<{ by?: string; at?: number }> {
+  const { body } = await officeCall("task/approve", { job_id: jobId }, scope);
+  return (body.approved as { by?: string; at?: number }) ?? {};
+}
+
+/** The box renders the file and delivers it (drive, room or a stored copy). */
+const TASK_SAVE_TIMEOUT_MS = 120_000;
+
+export async function adapterTaskSave(
+  jobId: string,
+  format: "docx" | "xlsx",
+  scope: Scope = {},
+): Promise<OfficeSaveResult> {
+  const { body } = await officeCall(
+    "task/save",
+    { job_id: jobId, format },
+    scope,
+    TASK_SAVE_TIMEOUT_MS,
+  );
+  return {
+    ok: body.ok === true,
+    transferred: body.transferred === true,
+    name: str(body.name),
+    format: str(body.format) || format,
+    size: numOrNull(body.size),
+    path: str(body.path) || undefined,
+    reason: str(body.reason) || undefined,
+    download: str(body.download) || undefined,
+    stored: body.stored === true,
+    sha256: str(body.sha256) || undefined,
+  };
+}
+
+/** Recognition and search over the scope: may take a content search. */
+const TASK_SUGGEST_TIMEOUT_MS = 60_000;
+
+export async function adapterTaskSuggest(
+  input: Scope & { query: string; lang?: string; conversationId?: string; force?: boolean },
+): Promise<{ kind: string; proposal: OfficeProposal | null }> {
+  const { body } = await officeCall(
+    "task/suggest",
+    {
+      query: input.query,
+      lang: input.lang,
+      conversation_id: input.conversationId || undefined,
+      force: input.force === true,
+      ...purposeFields(),
+    },
+    input,
+    TASK_SUGGEST_TIMEOUT_MS,
+  );
+  return { kind: str(body.kind), proposal: readProposal(body.proposal) };
+}
+
+export async function adapterTaskProposal(
+  proposalId: string,
+  scope: Scope = {},
+): Promise<OfficeProposal | null> {
+  const { body } = await officeCall("task/proposal", { proposal_id: proposalId }, scope);
+  return readProposal(body);
+}
+
+export async function adapterTaskStart(
+  input: Scope & {
+    proposalId: string;
+    folders: string[];
+    files: string[];
+    params?: Record<string, string>;
+    lang?: string;
+  },
+): Promise<OfficeTaskSubmission> {
+  const { body } = await officeCall(
+    "task/start",
+    {
+      proposal_id: input.proposalId,
+      folders: input.folders,
+      files: input.files,
+      params: input.params && Object.keys(input.params).length ? input.params : undefined,
+      lang: input.lang,
+      ...purposeFields(),
+    },
+    input,
+  );
+  return readSubmission(body);
+}
+
+export async function adapterTaskDismiss(proposalId: string, scope: Scope = {}): Promise<void> {
+  await officeCall("task/dismiss", { proposal_id: proposalId }, scope);
 }
 
 export { AdapterError };

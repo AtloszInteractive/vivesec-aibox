@@ -116,6 +116,45 @@ class XlsxWriterTest(unittest.TestCase):
         self.assertEqual("A2", ws.freeze_panes)
         self.assertEqual("A1:B4", ws.auto_filter.ref)
 
+    def formatted_book(self):
+        return xlsx.workbook([
+            {"name": "a", "formats": [None, "#,##0.00", "0.0%"],
+             "rows": [["k", "amount", "share"], ["x", 1234.5, 0.125], ["y", "n/a", 0.5]]},
+            {"name": "b", "formats": ["0.0%", '"bad"<code>'], "rows": [["s", "t"], [0.2, 3]]}])
+
+    def test_number_formats_apply_per_column_to_number_cells(self):
+        files = parts(self.formatted_book())
+        styles = ET.fromstring(files["xl/styles.xml"])
+        codes = {f.get("numFmtId"): f.get("formatCode")
+                 for f in styles.find("m:numFmts", NS)}
+        # Shared between the sheets; an unsafe code is ignored.
+        self.assertEqual(["#,##0.00", "0.0%"], sorted(codes.values()))
+        xfs = list(styles.find("m:cellXfs", NS))
+        self.assertEqual(str(len(xfs)), styles.find("m:cellXfs", NS).get("count"))
+
+        def code_of(sheet, ref):
+            cell = ET.fromstring(files[sheet]).find(".//m:c[@r='%s']" % ref, NS)
+            style = cell.get("s")
+            return codes.get(xfs[int(style)].get("numFmtId")) if style else None
+        sheet = "xl/worksheets/sheet1.xml"
+        self.assertEqual("#,##0.00", code_of(sheet, "B2"))
+        self.assertEqual("0.0%", code_of(sheet, "C2"))
+        self.assertIsNone(code_of(sheet, "A2"))
+        self.assertIsNone(code_of(sheet, "B3"))  # text stays unformatted
+        self.assertEqual("1", ET.fromstring(files[sheet]).find(".//m:c[@r='B1']", NS).get("s"))
+        self.assertEqual("0.0%", code_of("xl/worksheets/sheet2.xml", "A2"))
+        self.assertIsNone(code_of("xl/worksheets/sheet2.xml", "B2"))
+
+    def test_a_book_without_formats_has_no_number_formats(self):
+        self.assertNotIn("numFmts", parts(self.book())["xl/styles.xml"])
+
+    @unittest.skipUnless(HAVE_OPENPYXL, "openpyxl (dev only) not installed")
+    def test_an_independent_reader_sees_the_number_formats(self):
+        import openpyxl
+        ws = openpyxl.load_workbook(io.BytesIO(self.formatted_book())).worksheets[0]
+        self.assertEqual(("#,##0.00", "0.0%"), (ws["B2"].number_format, ws["C2"].number_format))
+        self.assertEqual(1234.5, ws["B2"].value)
+
 
 class InvestigationExportTest(unittest.TestCase):
     def build(self, inv, lang="hu", conf=None, **meta):

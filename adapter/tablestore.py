@@ -1,0 +1,672 @@
+"""Table engine of the office agent: one in-memory SQLite database per task.
+
+Source tables are loaded from a header and rows (the extraction gives them);
+column names are cleaned into plain SQL identifiers and the catalog keeps the
+original ones. Every table has `_row`, the row number in the source (the Excel
+row), so a result row can be traced back to its source.
+
+The model never writes into the database: `query` runs exactly one SELECT (or
+WITH ... SELECT) under an authorizer that only allows reading, within a time
+and a row limit. The result is stored as a new table that later queries can
+use, and every query is recorded in the trace.
+
+Values are typed when loaded: numbers stay numbers, dates become ISO text
+(YYYY-MM-DD), everything else text. Rounding is left to the query, at the end:
+`round_half_up` rounds like Excel's ROUND (half away from zero).
+
+Stdlib only: the adapter has no third-party dependencies.
+"""
+import calendar
+import datetime
+import decimal
+import re
+import sqlite3
+import threading
+import time
+import unicodedata
+
+
+class TableError(ValueError):
+    """A load or query the engine refused or could not run. The message is
+    meant for the model, so it can correct its query."""
+
+
+DEFAULT_SQL_TIMEOUT = 5.0
+DEFAULT_MAX_RESULT_ROWS = 10000
+DEFAULT_MAX_TOTAL_ROWS = 200000
+DEFAULT_MAX_COLUMNS = 200
+MAX_SQL_LENGTH = 20000
+MAX_VALUE_LENGTH = 10 * 1024 * 1024
+MAX_NAME_LENGTH = 48
+ROW_COLUMN = "_row"
+
+# SQLite keywords (https://sqlite.org/lang_keywords.html): a cleaned name that
+# collides with one gets a trailing underscore, so it never needs quoting.
+_KEYWORDS = frozenset("""
+abort action add after all alter always analyze and as asc attach autoincrement before begin
+between by cascade case cast check collate column commit conflict constraint create cross current
+current_date current_time current_timestamp database default deferrable deferred delete desc
+detach distinct do drop each else end escape except exclude exclusive exists explain fail filter
+first following for foreign from full generated glob group groups having if ignore immediate in
+index indexed initially inner insert instead intersect into is isnull join key last left like
+limit match materialized natural no not nothing notnull null nulls of offset on or order others
+outer over partition plan pragma preceding primary query raise range recursive references regexp
+reindex release rename replace restrict returning right rollback row rows savepoint select set
+table temp temporary then ties to transaction trigger unbounded union unique update using vacuum
+values view virtual when where window with without
+""".split())
+
+_ALLOWED_ACTIONS = frozenset((sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ,
+                              sqlite3.SQLITE_FUNCTION,
+                              getattr(sqlite3, "SQLITE_RECURSIVE", 33)))
+_DENIED_FUNCTIONS = frozenset(("load_extension",))
+
+_ISO_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_DOTTED_DATE = re.compile(r"^(\d{4})\.\s?(\d{1,2})\.\s?(\d{1,2})\.?$")
+_ISO_DATETIME = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?$")
+_NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$")
+_GROUPED = re.compile(r"^[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d+)?$")
+_EN_GROUPED = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+\.\d+$")
+_DECIMAL_COMMA = re.compile(r"^[+-]?\d+,\d+$")
+
+
+def clean_name(text, fallback="col"):
+    """A plain lowercase SQL identifier: accents dropped, everything else that
+    is not a letter or digit becomes `_`; never a keyword, never starting
+    with a digit."""
+    folded = unicodedata.normalize("NFKD", str(text or ""))
+    ascii_text = "".join(ch for ch in folded if not unicodedata.combining(ch))
+    name = re.sub(r"[^0-9a-z]+", "_", ascii_text.lower()).strip("_")
+    if not name:
+        name = fallback
+    if name and name[0].isdigit():
+        name = "c_" + name
+    name = name[:MAX_NAME_LENGTH].rstrip("_")
+    if name in _KEYWORDS:
+        name += "_"
+    return name
+
+
+def _table_name(hint, fallback):
+    name = clean_name(hint, fallback)
+    # SQLite reserves sqlite_* for its own objects
+    return "t_" + name if name.startswith("sqlite_") else name
+
+
+def _unique(name, taken):
+    if name not in taken:
+        return name
+    n = 2
+    while True:
+        candidate = "%s_%d" % (name[:MAX_NAME_LENGTH - 4], n)
+        if candidate not in taken:
+            return candidate
+        n += 1
+
+
+# --- value typing ----------------------------------------------------------
+
+def _parse_number(text):
+    """A number written as text, or None. Hungarian (1 234,5) and English
+    (1,234.5) grouping are read; an ambiguous 1,234 is not a number. A trailing
+    % gives the fraction, as Excel stores it."""
+    s = text.strip()
+    percent = s.endswith("%")
+    if percent:
+        s = s[:-1].rstrip()
+    if not s:
+        return None
+    if _NUMBER.match(s):
+        digits = s.lstrip("+-")
+        # codes such as 007 are text, not 7
+        if len(digits) > 1 and digits[0] == "0" and digits[1].isdigit():
+            return None
+        plain = s
+    elif _GROUPED.match(s):
+        plain = re.sub(r"[ \u00a0\u202f]", "", s).replace(",", ".")
+    elif _EN_GROUPED.match(s):
+        plain = s.replace(",", "")
+    elif _DECIMAL_COMMA.match(s) and not re.match(r"^[+-]?\d{1,3},\d{3}$", s):
+        plain = s.replace(",", ".")
+    else:
+        return None
+    if re.match(r"^[+-]?\d+$", plain) and not percent:
+        return _int(int(plain))
+    value = float(plain)
+    return value / 100.0 if percent else value
+
+
+def _int(value):
+    """SQLite integers are 64-bit; a larger one is kept as a float."""
+    return value if -2 ** 63 <= value < 2 ** 63 else float(value)
+
+
+def _parse_date(text):
+    s = text.strip()
+    match = _ISO_DATE.match(s) or _DOTTED_DATE.match(s)
+    if not match:
+        return None
+    try:
+        return datetime.date(int(match.group(1)), int(match.group(2)),
+                             int(match.group(3))).isoformat()
+    except ValueError:
+        return None
+
+
+def _iso(value):
+    if isinstance(value, datetime.datetime):
+        if value.time() == datetime.time(0, 0):
+            return value.date().isoformat()
+        return value.replace(microsecond=0, tzinfo=None).isoformat(sep=" ")
+    if isinstance(value, datetime.date):
+        return value.isoformat()
+    return value.replace(microsecond=0, tzinfo=None).isoformat()
+
+
+def _classify(value):
+    """(kind, typed value) of one cell; kind is number, date, text or None."""
+    if value is None:
+        return None, None
+    if isinstance(value, bool):
+        return "number", int(value)
+    if isinstance(value, int):
+        return "number", _int(value)
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            return None, None
+        return "number", value
+    if isinstance(value, decimal.Decimal):
+        if not value.is_finite():
+            return None, None
+        return "number", _int(int(value)) if value == value.to_integral_value() else float(value)
+    if isinstance(value, datetime.date):
+        return "date", _iso(value)
+    if isinstance(value, datetime.time):
+        return "text", _iso(value)
+    if isinstance(value, (bytes, bytearray)):
+        raise TableError("binary cell values are not supported")
+    text = str(value).strip()
+    if not text:
+        return None, None
+    return "text", text
+
+
+def _type_column(cells):
+    """Types one column: (type, values). A column whose every non-empty cell
+    reads as a number (or a date) gets those; otherwise numbers stay numbers
+    and text stays the original text (type `mixed` or `text`)."""
+    classified = [_classify(cell) for cell in cells]
+    kinds = {kind for kind, _ in classified if kind}
+    if not kinds:
+        return "empty", [None] * len(cells)
+    if kinds <= {"number", "text"}:
+        numbers = [value if kind != "text" else _parse_number(value)
+                   for kind, value in classified]
+        if all(number is not None or kind is None
+               for number, (kind, _) in zip(numbers, classified)):
+            return "number", numbers
+    if kinds <= {"date", "text"}:
+        dates = [value if kind != "text" else _parse_date(value) for kind, value in classified]
+        if all(date is not None or kind is None for date, (kind, _) in zip(dates, classified)):
+            return "date", dates
+    values = [value for _, value in classified]
+    return ("text" if kinds == {"text"} else "mixed"), values
+
+
+def _result_type(values):
+    """The type of a result column, from the values SQLite returned."""
+    kinds = set()
+    for value in values:
+        if value is None:
+            continue
+        if isinstance(value, (int, float)):
+            kinds.add("number")
+        elif _ISO_DATE.match(value):
+            kinds.add("date")
+        else:
+            kinds.add("text")
+    if not kinds:
+        return "empty"
+    return kinds.pop() if len(kinds) == 1 else ("text" if "number" not in kinds else "mixed")
+
+
+# --- SQL functions -----------------------------------------------------------
+
+def _number_arg(value):
+    if value is None or isinstance(value, (bytes, bytearray)):
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    return _parse_number(str(value))
+
+
+def round_half_up(value, digits=0):
+    """Excel's ROUND: half away from zero, on the decimal value that is shown
+    (2.675 -> 2.68), at Excel's 15 significant digits (1000 * 1.005 -> 1005).
+    Whole numbers come back as integers."""
+    number = _number_arg(value)
+    places = _number_arg(digits)
+    if number is None or places is None:
+        return None
+    places = max(-15, min(10, int(places)))
+    quantum = decimal.Decimal(1).scaleb(-places)
+    shown = format(number, ".15g") if isinstance(number, float) else repr(number)
+    rounded = decimal.Decimal(shown).quantize(quantum, rounding=decimal.ROUND_HALF_UP)
+    return int(rounded) if places <= 0 else float(rounded)
+
+
+def _date_arg(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    match = _ISO_DATETIME.match(text)
+    if match:
+        text = match.group(1)
+    try:
+        return datetime.date.fromisoformat(text)
+    except ValueError:
+        parsed = _parse_date(text)
+        return datetime.date.fromisoformat(parsed) if parsed else None
+
+
+def days_between(start, end):
+    """Whole days from start to end (end - start); the time part is ignored."""
+    a, b = _date_arg(start), _date_arg(end)
+    if a is None or b is None:
+        return None
+    return (b - a).days
+
+
+def add_days(value, days):
+    day, n = _date_arg(value), _number_arg(days)
+    if day is None or n is None:
+        return None
+    try:
+        return (day + datetime.timedelta(days=int(n))).isoformat()
+    except OverflowError:
+        return None
+
+
+def add_months(value, months):
+    """Excel's EDATE: the same day n months later, clamped to the month's end
+    (2026-01-31 + 1 month = 2026-02-28)."""
+    day, n = _date_arg(value), _number_arg(months)
+    if day is None or n is None:
+        return None
+    year, month = divmod(day.year * 12 + day.month - 1 + int(n), 12)
+    month += 1
+    if not 1 <= year <= 9999:
+        return None
+    return datetime.date(year, month, min(day.day, calendar.monthrange(year, month)[1])).isoformat()
+
+
+def iso_week(value):
+    day = _date_arg(value)
+    return None if day is None else day.isocalendar()[1]
+
+
+def iso_year(value):
+    day = _date_arg(value)
+    return None if day is None else day.isocalendar()[0]
+
+
+def fold(value):
+    """Text as it is compared loosely: no case, no accents, single spaces; a
+    number is compared as its text."""
+    if value is None:
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    text = unicodedata.normalize("NFKD", str(value))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return " ".join(text.casefold().split())
+
+
+def in_period(value, period):
+    """1 when `value` is the period or starts with it and a separator ('2026-09-15' and
+    '2026-09 HUF' are in '2026-09', '2026-10' is not in '2026-1'), else 0."""
+    if value is None or period is None:
+        return None
+    value, period = fold(value), fold(period)
+    if not period:
+        return 0
+    return 1 if value == period or (value.startswith(period) and
+                                    not value[len(period)].isalnum()) else 0
+
+
+FUNCTIONS = {
+    "round_half_up": [(1, round_half_up), (2, round_half_up)],
+    "days_between": [(2, days_between)],
+    "add_days": [(2, add_days)],
+    "add_months": [(2, add_months)],
+    "iso_week": [(1, iso_week)],
+    "iso_year": [(1, iso_year)],
+    "fold": [(1, fold)],
+    "in_period": [(2, in_period)],
+}
+
+FUNCTION_HELP = (
+    "round_half_up(x[, digits]) rounds like Excel ROUND; days_between(start, end) = end - start "
+    "in days; add_days(date, n); add_months(date, n) like Excel EDATE; iso_week(date), "
+    "iso_year(date); fold(text) drops case, accents and extra spaces, for comparing names; "
+    "in_period(value, period) is 1 when a date or label falls in a period such as '2026-09'. "
+    "Dates are ISO text (YYYY-MM-DD).")
+
+
+# --- the store ---------------------------------------------------------------
+
+def _leading_keyword(sql):
+    """The first keyword after comments and opening parentheses."""
+    s = sql
+    while True:
+        s = s.lstrip()
+        if s.startswith("--"):
+            s = s.split("\n", 1)[1] if "\n" in s else ""
+        elif s.startswith("/*"):
+            end = s.find("*/")
+            s = s[end + 2:] if end >= 0 else ""
+        elif s.startswith("("):
+            s = s[1:]
+        else:
+            break
+    match = re.match(r"[A-Za-z]+", s)
+    return match.group(0).lower() if match else ""
+
+
+class TableStore:
+    """One task's tables. Thread-safe; close it when the task ends."""
+
+    def __init__(self, sql_timeout=DEFAULT_SQL_TIMEOUT, max_result_rows=DEFAULT_MAX_RESULT_ROWS,
+                 max_total_rows=DEFAULT_MAX_TOTAL_ROWS, max_columns=DEFAULT_MAX_COLUMNS):
+        self.sql_timeout = max(0.05, float(sql_timeout))
+        self.max_result_rows = max(1, int(max_result_rows))
+        self.max_total_rows = max(1, int(max_total_rows))
+        self.max_columns = max(1, int(max_columns))
+        self._lock = threading.RLock()
+        self._con = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
+        for name, variants in FUNCTIONS.items():
+            for arity, func in variants:
+                self._con.create_function(name, arity, func, deterministic=True)
+        self._limit(getattr(sqlite3, "SQLITE_LIMIT_ATTACHED", None), 0)
+        self._limit(getattr(sqlite3, "SQLITE_LIMIT_LENGTH", None), MAX_VALUE_LENGTH)
+        self._limit(getattr(sqlite3, "SQLITE_LIMIT_SQL_LENGTH", None), MAX_SQL_LENGTH * 2)
+        self._tables = {}
+        self._order = []
+        self._trace = []
+        self._total_rows = 0
+        self._deadline = None
+        self._reads = None
+
+    def _limit(self, category, value):
+        if category is not None and hasattr(self._con, "setlimit"):
+            self._con.setlimit(category, value)
+
+    # -- loading --
+
+    def load(self, name, header, rows, source=None, row_numbers=None, header_row=1):
+        """Loads one source table and returns its catalog entry.
+
+        `header` gives the column names (as in the file), `rows` the cells.
+        `row_numbers` gives each row's number in the source; by default the
+        rows follow `header_row` directly. Rows with no value are skipped
+        (their numbers are not reused). `source` is free metadata for the
+        catalog (file, sheet, notes)."""
+        header = list(header or [])
+        if not header:
+            raise TableError("a table needs at least one column")
+        if len(header) > self.max_columns:
+            raise TableError("too many columns: %d (limit %d)" % (len(header), self.max_columns))
+        rows = [list(row or []) for row in rows or []]
+        if row_numbers is None:
+            row_numbers = range(int(header_row) + 1, int(header_row) + 1 + len(rows))
+        numbers = list(row_numbers)
+        if len(numbers) != len(rows):
+            raise TableError("row_numbers and rows differ in length")
+        width = len(header)
+        kept = []
+        for number, row in zip(numbers, rows):
+            if len(row) > width and any(_classify(cell)[0] for cell in row[width:]):
+                raise TableError("row %s has more cells than the header" % number)
+            row = (row + [None] * width)[:width]
+            if any(_classify(cell)[0] for cell in row):
+                kept.append((int(number), row))
+        with self._lock:
+            if self._total_rows + len(kept) > self.max_total_rows:
+                raise TableError("too many rows: %d more would pass the limit of %d"
+                                 % (len(kept), self.max_total_rows))
+            table = _unique(_table_name(name, "table"), self._tables)
+            taken = {ROW_COLUMN}
+            columns = []
+            for index, original in enumerate(header):
+                column = _unique(clean_name(original, "col_%d" % (index + 1)), taken)
+                taken.add(column)
+                kind, values = _type_column([row[index] for _, row in kept])
+                columns.append({"name": column, "original": "" if original is None
+                                else str(original), "type": kind, "values": values})
+            data = [[number] + [column["values"][i] for column in columns]
+                    for i, (number, _) in enumerate(kept)]
+            entry = {"name": table, "kind": "source", "source": dict(source or {}),
+                     "columns": [{key: column[key] for key in ("name", "original", "type")}
+                                 for column in columns],
+                     "rows": len(data)}
+            self._create(table, [ROW_COLUMN] + [column["name"] for column in columns], data)
+            self._register(entry)
+            self._total_rows += len(data)
+            return self._public(entry)
+
+    def _create(self, table, columns, data):
+        self._con.set_authorizer(None)
+        self._con.execute("CREATE TABLE %s (%s)" % (table, ", ".join(columns)))
+        if data:
+            self._con.executemany("INSERT INTO %s VALUES (%s)" % (table, ", ".join("?" * len(columns))),
+                                  data)
+
+    def _register(self, entry):
+        self._tables[entry["name"]] = entry
+        self._order.append(entry["name"])
+
+    # -- querying --
+
+    def _authorize(self, action, arg1, arg2, _db, _trigger):
+        if action not in _ALLOWED_ACTIONS:
+            return sqlite3.SQLITE_DENY
+        if action == sqlite3.SQLITE_FUNCTION and (arg2 or "").lower() in _DENIED_FUNCTIONS:
+            return sqlite3.SQLITE_DENY
+        if action == sqlite3.SQLITE_READ and arg1 and self._reads is not None:
+            self._reads.add(arg1)
+        return sqlite3.SQLITE_OK
+
+    def _progress(self):
+        return 1 if self._deadline is not None and time.monotonic() > self._deadline else 0
+
+    def query(self, sql, name=None):
+        """Runs one SELECT and stores its result as a table.
+
+        Returns {name, columns, rows, row_count, seconds, sources}. `name` is a
+        hint; the engine cleans it and keeps it unique (default r1, r2, ...).
+        Raises TableError with a message for the model."""
+        sql = str(sql or "").strip()
+        with self._lock:
+            entry = {"seq": len(self._trace) + 1, "sql": sql, "name": None, "seconds": 0.0,
+                     "rows": None, "sources": [], "error": None}
+            self._trace.append(entry)
+            started = time.monotonic()
+            try:
+                result = self._run(sql, name, entry)
+            except TableError as error:
+                entry["error"] = str(error)
+                raise
+            finally:
+                entry["seconds"] = round(time.monotonic() - started, 4)
+            result["seconds"] = entry["seconds"]
+            return result
+
+    def _run(self, sql, name, entry):
+        if not sql:
+            raise TableError("empty query")
+        if len(sql) > MAX_SQL_LENGTH:
+            raise TableError("query too long: %d characters (limit %d)" % (len(sql), MAX_SQL_LENGTH))
+        if _leading_keyword(sql) not in ("select", "with", "values"):
+            raise TableError("only one SELECT (or WITH ... SELECT) statement is allowed")
+        self._reads = set()
+        self._deadline = time.monotonic() + self.sql_timeout
+        self._con.set_authorizer(self._authorize)
+        self._con.set_progress_handler(self._progress, 1000)
+        try:
+            cursor = self._con.execute(sql)
+            columns = [column[0] for column in cursor.description or ()]
+            rows = cursor.fetchmany(self.max_result_rows + 1)
+            cursor.close()
+        except (sqlite3.Warning, sqlite3.ProgrammingError) as error:
+            if "one statement" in str(error):
+                raise TableError("only one statement per query is allowed") from None
+            raise TableError(str(error)) from None
+        except sqlite3.DatabaseError as error:
+            if self._deadline is not None and time.monotonic() > self._deadline:
+                raise TableError("query stopped: it ran longer than %.1f s" % self.sql_timeout) \
+                    from None
+            if "not authorized" in str(error) or "prohibited" in str(error):
+                raise TableError("not allowed: the query may only read the tables (%s)" % error) \
+                    from None
+            raise TableError(str(error)) from None
+        finally:
+            self._con.set_progress_handler(None, 0)
+            self._con.set_authorizer(None)
+            self._deadline = None
+            reads, self._reads = self._reads, None
+        sources = [table for table in self._order if table in reads]
+        entry["sources"] = sources
+        if not columns:
+            raise TableError("the statement returned no columns")
+        if len(rows) > self.max_result_rows:
+            raise TableError("the result has more than %d rows; aggregate or filter it"
+                             % self.max_result_rows)
+        if len(columns) > self.max_columns:
+            raise TableError("too many result columns: %d (limit %d)"
+                             % (len(columns), self.max_columns))
+        if self._total_rows + len(rows) > self.max_total_rows:
+            raise TableError("the task's tables would pass the limit of %d rows"
+                             % self.max_total_rows)
+        for row in rows:
+            if any(isinstance(value, (bytes, bytearray)) for value in row):
+                raise TableError("binary values are not supported in a result")
+        results = sum(1 for entry in self._tables.values() if entry["kind"] == "result")
+        table = _unique(_table_name(name, "r") if name else "r%d" % (results + 1), self._tables)
+        taken = set()
+        names = []
+        for index, column in enumerate(columns):
+            cleaned = _unique(clean_name(column, "col_%d" % (index + 1)), taken)
+            taken.add(cleaned)
+            names.append(cleaned)
+        rows = [list(row) for row in rows]
+        self._create(table, names, rows)
+        self._register({"name": table, "kind": "result", "sql": sql, "sources": sources,
+                        "columns": [{"name": column, "original": original,
+                                     "type": _result_type([row[i] for row in rows])}
+                                    for i, (column, original) in enumerate(zip(names, columns))],
+                        "rows": len(rows)})
+        self._total_rows += len(rows)
+        entry["name"] = table
+        entry["rows"] = len(rows)
+        return {"name": table, "columns": names, "rows": rows, "row_count": len(rows),
+                "sources": sources}
+
+    def drop(self, name):
+        """Removes a result table no other result was derived from, so a step
+        can be redone under its name. Source tables stay; the trace keeps the
+        query that made it."""
+        with self._lock:
+            entry = self._tables.get(name)
+            if entry is None:
+                raise TableError("no such table: %s" % name)
+            if entry["kind"] != "result":
+                raise TableError("only a result table can be dropped: %s" % name)
+            users = [other for other in self._order
+                     if name in (self._tables[other].get("sources") or ())]
+            if users:
+                raise TableError("table %s is used by %s" % (name, ", ".join(users)))
+            self._con.set_authorizer(None)
+            self._con.execute("DROP TABLE %s" % name)
+            del self._tables[name]
+            self._order.remove(name)
+            self._total_rows -= entry["rows"]
+
+    # -- reading --
+
+    @staticmethod
+    def _public(entry):
+        public = dict(entry)
+        public["columns"] = [dict(column) for column in entry["columns"]]
+        if "source" in entry:
+            public["source"] = dict(entry["source"])
+        if "sources" in entry:
+            public["sources"] = list(entry["sources"])
+        return public
+
+    def catalog(self):
+        """Every table in load order: name, kind (source or result), columns
+        (name, original, type), rows, and the source metadata or the SQL."""
+        with self._lock:
+            return [self._public(self._tables[name]) for name in self._order]
+
+    def origins(self, name):
+        """The source tables a table was derived from, through earlier results."""
+        with self._lock:
+            seen, found, stack = set(), [], [name]
+            while stack:
+                current = stack.pop()
+                entry = self._tables.get(current)
+                if entry is None or current in seen:
+                    continue
+                seen.add(current)
+                if entry["kind"] == "source":
+                    found.append(current)
+                else:
+                    stack.extend(entry["sources"])
+            return [table for table in self._order if table in found]
+
+    def table(self, name):
+        """{name, columns, rows} of a stored table, in its stored order."""
+        with self._lock:
+            entry = self._tables.get(name)
+            if entry is None:
+                raise TableError("no such table: %s" % name)
+            columns = ([ROW_COLUMN] if entry["kind"] == "source" else []) + \
+                [column["name"] for column in entry["columns"]]
+            rows = [list(row) for row in
+                    self._con.execute("SELECT %s FROM %s ORDER BY rowid" % (", ".join(columns), name))]
+            return {"name": name, "columns": columns, "rows": rows}
+
+    def schema_text(self, names=None, sample_rows=3):
+        """A compact description of the tables for the model: columns with
+        their type and original name, the row count and a few sample rows."""
+        with self._lock:
+            lines = []
+            for name in names or self._order:
+                entry = self._tables.get(name)
+                if entry is None:
+                    continue
+                columns = ([ROW_COLUMN + " number (source row)"] if entry["kind"] == "source"
+                           else []) + [
+                    "%s %s%s" % (column["name"], column["type"],
+                                 "" if column["original"] == column["name"]
+                                 else " (%s)" % column["original"])
+                    for column in entry["columns"]]
+                origin = entry.get("source") or {}
+                label = ", ".join(str(origin[key]) for key in ("file", "sheet") if origin.get(key))
+                lines.append("TABLE %s (%d rows%s): %s" % (
+                    name, entry["rows"], "; " + label if label else
+                    ("; result" if entry["kind"] == "result" else ""), ", ".join(columns)))
+                if sample_rows:
+                    for row in self.table(name)["rows"][:sample_rows]:
+                        lines.append("  " + repr(tuple(row)))
+            return "\n".join(lines)
+
+    def trace(self):
+        """Every query in order: seq, sql, name, seconds, rows, sources, error."""
+        with self._lock:
+            return [dict(entry, sources=list(entry["sources"])) for entry in self._trace]
+
+    def close(self):
+        with self._lock:
+            self._con.close()

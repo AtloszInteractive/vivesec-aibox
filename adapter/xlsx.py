@@ -24,20 +24,33 @@ _NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 _HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 
-_STYLES = (_HEAD + '<styleSheet xmlns="%s">'
-           '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>'
-           '<font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
-           '<fills count="2"><fill><patternFill patternType="none"/></fill>'
-           '<fill><patternFill patternType="gray125"/></fill></fills>'
-           '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border>'
-           '</borders>'
-           '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'
-           '</cellStyleXfs>'
-           '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
-           '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
-           '</cellXfs>'
-           '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
-           '</styleSheet>') % _NS
+_FIRST_CUSTOM_FORMAT = 164
+_FORMAT_CODE = re.compile(r"^[#0.,%;\-\[\]A-Za-z ]{1,40}$")
+
+
+def _styles(codes):
+    """The stylesheet: xf 0 normal, xf 1 the bold header, xf 2+i number format codes[i]."""
+    numfmts = "".join('<numFmt numFmtId="%d" formatCode="%s"/>' % (
+        _FIRST_CUSTOM_FORMAT + i, escape(code, {'"': "&quot;"})) for i, code in enumerate(codes))
+    xfs = "".join('<xf numFmtId="%d" fontId="0" fillId="0" borderId="0" xfId="0" '
+                  'applyNumberFormat="1"/>' % (_FIRST_CUSTOM_FORMAT + i)
+                  for i in range(len(codes)))
+    return (_HEAD + '<styleSheet xmlns="%s">%s'
+            '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>'
+            '<font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
+            '<fills count="2"><fill><patternFill patternType="none"/></fill>'
+            '<fill><patternFill patternType="gray125"/></fill></fills>'
+            '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border>'
+            '</borders>'
+            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'
+            '</cellStyleXfs>'
+            '<cellXfs count="%d"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+            '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>%s'
+            '</cellXfs>'
+            '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+            '</styleSheet>') % (
+        _NS, '<numFmts count="%d">%s</numFmts>' % (len(codes), numfmts) if codes else "",
+        2 + len(codes), xfs)
 
 
 def column_letter(index):
@@ -72,11 +85,14 @@ def sheet_names(names):
     return out
 
 
-def _cell(ref, value, style):
+def _cell(ref, value, style, number_style=0):
+    """`style` true: the bold header; `number_style` the xf of a number cell."""
     attr = ' s="1"' if style else ""
     if isinstance(value, bool) or (isinstance(value, float) and not math.isfinite(value)):
         value = str(value)
     if isinstance(value, (int, float)):
+        if not style and number_style:
+            attr = ' s="%d"' % number_style
         return '<c r="%s"%s><v>%s</v></c>' % (ref, attr, repr(value) if isinstance(
             value, float) else value)
     return '<c r="%s"%s t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (
@@ -92,8 +108,20 @@ def _width(sheet, col, rows):
     return max(8, min(longest + 2, 60))
 
 
-def _sheet_xml(sheet):
+def format_codes(sheets):
+    """The distinct, valid number format codes the sheets ask for, in order."""
+    codes = []
+    for sheet in sheets:
+        for code in sheet.get("formats") or []:
+            if isinstance(code, str) and _FORMAT_CODE.match(code) and code not in codes:
+                codes.append(code)
+    return codes
+
+
+def _sheet_xml(sheet, codes=()):
     rows = [list(r) for r in sheet.get("rows") or []]
+    formats = [2 + codes.index(code) if code in codes else 0
+               for code in sheet.get("formats") or []]
     header = bool(sheet.get("header", True)) and bool(rows)
     ncols = max((len(r) for r in rows), default=1) or 1
     last = "%s%d" % (column_letter(ncols - 1), max(len(rows), 1))
@@ -107,7 +135,8 @@ def _sheet_xml(sheet):
               % (c + 1, c + 1, _width(sheet, c, rows)) for c in range(ncols)]
     parts.append("</cols><sheetData>")
     for r, row in enumerate(rows, 1):
-        cells = "".join(_cell("%s%d" % (column_letter(c), r), v, header and r == 1)
+        cells = "".join(_cell("%s%d" % (column_letter(c), r), v, header and r == 1,
+                              formats[c] if c < len(formats) else 0)
                         for c, v in enumerate(row) if v is not None and v != "")
         parts.append('<row r="%d">%s</row>' % (r, cells))
     parts.append("</sheetData>")
@@ -122,11 +151,14 @@ def _quote_sheet(name):
 
 
 def workbook(sheets, title="", creator="ViVeSec AI", now=None):
-    """[{name, rows: [[cell]], header=True, filter=True, widths=[...]}] -> .xlsx bytes.
-    A cell is str, int, float or None (empty)."""
+    """[{name, rows: [[cell]], header=True, filter=True, widths=[...], formats=[...]}]
+    -> .xlsx bytes. A cell is str, int, float or None (empty). `formats` gives an
+    Excel number format code per column ("#,##0.00", "0.0%"; None for none); it
+    applies to the number cells below the header."""
     sheets = list(sheets) or [{"name": "Sheet1", "rows": []}]
     names = sheet_names([s.get("name") for s in sheets])
-    built = [_sheet_xml(s) for s in sheets]
+    codes = format_codes(sheets)
+    built = [_sheet_xml(s, codes) for s in sheets]
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
     defined = "".join(
         '<definedName name="_xlnm._FilterDatabase" localSheetId="%d" hidden="1">%s!$A$1:$%s'
@@ -183,7 +215,7 @@ def workbook(sheets, title="", creator="ViVeSec AI", now=None):
         z.writestr("docProps/app.xml", app)
         z.writestr("xl/workbook.xml", book)
         z.writestr("xl/_rels/workbook.xml.rels", book_rels)
-        z.writestr("xl/styles.xml", _STYLES)
+        z.writestr("xl/styles.xml", _styles(codes))
         for i, (xml, _) in enumerate(built, 1):
             z.writestr("xl/worksheets/sheet%d.xml" % i, xml)
     return buf.getvalue()

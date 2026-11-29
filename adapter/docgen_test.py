@@ -8,11 +8,17 @@ import posixpath
 import re
 import sys
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import docgen
+
+_WNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+W = {"w": _WNS}
+W_T = "{%s}t" % _WNS
+W_VAL = "{%s}val" % _WNS
 
 
 class FormatNameTest(unittest.TestCase):
@@ -152,6 +158,43 @@ class DocxTest(unittest.TestCase):
         self.assertEqual(
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             docgen.content_type("docx"))
+
+    def test_pipe_tables_become_word_tables_with_a_repeated_header(self):
+        text = ("# R\n\n| Gép | OEE |\n|---|---:|\n| M1 | 61,5% |\n| M2 & <x> | 70,2% |\n"
+                "after\n\n| 1 | 2 |\n| 3 | 4 |")
+        body = self._open(docgen.render_docx(text)).read("word/document.xml").decode("utf-8")
+        root = ET.fromstring(body)
+        tables = root.findall(".//w:tbl", W)
+        self.assertEqual(2, len(tables))
+        rows = tables[0].findall("w:tr", W)
+        self.assertEqual(3, len(rows))
+        self.assertIsNotNone(rows[0].find("w:trPr/w:tblHeader", W))
+        self.assertEqual(["Gép", "OEE"], ["".join(t.text for t in tc.iter(W_T))
+                                          for tc in rows[0].findall("w:tc", W)])
+        self.assertEqual("M2 & <x>", "".join(t.text for t in rows[2].findall("w:tc", W)[0]
+                                              .iter(W_T)))
+        self.assertEqual("right", rows[1].findall("w:tc", W)[1].find("w:p/w:pPr/w:jc", W)
+                         .get(W_VAL))
+        # No separator line: no header row; numbers are right-aligned by themselves.
+        second = tables[1].findall("w:tr", W)
+        self.assertEqual(2, len(second))
+        self.assertIsNone(second[0].find("w:trPr/w:tblHeader", W))
+        self.assertEqual("right", second[0].findall("w:tc", W)[0].find("w:p/w:pPr/w:jc", W)
+                         .get(W_VAL))
+        self.assertNotIn("Consolas", body)
+        self.assertIn("after", body)
+
+    def test_the_pdf_keeps_pipe_tables_as_text_lines(self):
+        blocks = docgen.parse_blocks("| a | b |\n|---|---|\n| 1 | 2 |")
+        self.assertEqual(["mono"] * 3, [kind for kind, _ in blocks])
+
+    def test_a_wide_table_gets_a_smaller_font(self):
+        xml = docgen.docx_table(["c%d" % i for i in range(12)], [["1"] * 12])
+        self.assertNotIn("<w:sz ", xml)
+        xml = docgen.docx_table(["c%d" % i for i in range(12)], [["1"] * 12],
+                                size=docgen.table_font_size(12))
+        self.assertIn('<w:sz w:val="16"/>', xml)
+        self.assertIsNone(docgen.table_font_size(5))
 
 
 class PptxTest(unittest.TestCase):

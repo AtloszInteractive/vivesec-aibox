@@ -1,0 +1,25 @@
+{
+  "id": "deadline_calendar",
+  "version": 1,
+  "status": "trial",
+  "title": "Deadlines from a reference date (notice periods, renewals, amendments)",
+  "when": "Decision, notice or other deadlines are to be computed from contract end dates and notice periods, relative to a reference date and within a time window.",
+  "triggers": ["deadline", "notice period", "renewal", "határnap", "határidő", "felmondási", "megújul", "kündigungsfrist", "frist", "verlängerung", "opsigelse", "fornyelse"],
+  "parameters": [
+    {"name": "reference_date", "meaning": "the date the deadlines are counted from (YYYY-MM-DD)"},
+    {"name": "horizon_days", "meaning": "the length of the window after the reference date, in days"}
+  ],
+  "rules": [
+    "One row per contract or obligation in scope. Take its end date, notice period (with its unit: days or months) and whether it renews automatically from the contract list and the documents; a contract out of scope (e.g. not renewing automatically when the request asks for those) is left out, and listed with the reason when the request asks for it.",
+    "A later amendment overrides the base contract's term or notice period: use the amendment's value, name the amendment as the source of the rule, and flag the row for review.",
+    "Deadline = end date - notice period: add_days(end date, -days) for days, add_months(end date, -months) for months; a deadline the document states directly is taken as it is.",
+    "Status against the reference date: a deadline before it has expired; on it, it is due now; within the window it is upcoming, with days left = days_between(reference date, deadline); after the window it is out of scope.",
+    "Other terms that matter for the decision (a price increase on renewal, a required form of notice) are noted as the document states them."
+  ],
+  "outputs": [
+    "Deadline list: contract, partner, end date, notice period, source of the rule (base contract or amendment), deadline, days left, status, note; ordered by deadline."
+  ],
+  "sql": [
+    "Read the reference date and the window from task_parameters with scalar subqueries; never type the dates into the query."
+  ]
+}

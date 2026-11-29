@@ -1,0 +1,299 @@
+"""E30 A8b: recognising a task in a chat message, the file proposal and the
+pending proposals. The classifier is a fake: nothing here says how well a real
+model sorts messages."""
+import json
+import unittest
+
+import office_suggest as s
+
+ROOT = "/storage/drives/cases"
+
+
+class Classifier:
+    def __init__(self, reply='{"kind": "task"}', error=None):
+        self.reply = reply
+        self.error = error
+        self.calls = []
+
+    def __call__(self, system, user):
+        self.calls.append((system, user))
+        if self.error is not None:
+            raise self.error
+        return self.reply
+
+
+class CueTest(unittest.TestCase):
+    def test_counts_totals_and_deliverables_in_four_languages(self):
+        self.assertEqual(s.cues("How many invoices are overdue in total?"), ["count"])
+        for query in ("Készíts kimutatást a késedelmes számlákról partnerenként",
+                      "Lav en opgørelse over fakturaer pr. leverandør",
+                      "Erstelle eine Tabelle der offenen Rechnungen",
+                      "Prepare a breakdown of the costs by project"):
+            self.assertIn("deliverable", s.cues(query), query)
+
+    def test_a_plain_question_has_no_cue(self):
+        for query in ("What does the contract say about termination?",
+                      "Mit mond a szerződés a felmondásról?", "Who signed the lease?",
+                      "Summarize the meeting notes"):
+            self.assertEqual(s.cues(query), [], query)
+
+
+class RecognizeTest(unittest.TestCase):
+    def test_no_cue_is_a_question_without_a_model_call(self):
+        model = Classifier()
+        decision = s.recognize("Who signed the lease?", classify=model)
+        self.assertEqual((decision["kind"], decision["by"]), (s.QUESTION, s.NO_CUE))
+        self.assertEqual(model.calls, [])
+
+    def test_named_files_and_a_cue_are_a_task_without_a_model_call(self):
+        model = Classifier(reply='{"kind": "question"}')
+        decision = s.recognize("Make a table of costs.xlsx by group",
+                               named=[ROOT + "/costs.xlsx"], classify=model)
+        self.assertEqual((decision["kind"], decision["by"]), (s.TASK, s.BY_NAMED))
+        self.assertEqual(model.calls, [])
+
+    def test_named_files_without_a_cue_are_a_question(self):
+        model = Classifier()
+        decision = s.recognize("Who wrote costs.xlsx?", named=[ROOT + "/costs.xlsx"],
+                               classify=model)
+        self.assertEqual(decision["kind"], s.QUESTION)
+        self.assertEqual(model.calls, [])
+
+    def test_a_cue_asks_the_model_once(self):
+        for reply, kind in (('{"kind": "task"}', s.TASK), ('{"kind": "question"}', s.QUESTION),
+                            ('{"kind": "uncertain"}', s.UNCERTAIN)):
+            model = Classifier(reply)
+            decision = s.recognize("How many invoices are overdue?", classify=model)
+            self.assertEqual((decision["kind"], decision["by"]), (kind, s.BY_MODEL))
+            self.assertEqual(len(model.calls), 1)
+            self.assertIn("How many invoices are overdue?", model.calls[0][1])
+
+    def test_a_previous_task_is_a_cue_and_goes_to_the_model(self):
+        model = Classifier()
+        decision = s.recognize("And for the second quarter?", previous="Sum the costs by group",
+                               classify=model)
+        self.assertEqual(decision["kind"], s.TASK)
+        self.assertIn("Sum the costs by group", model.calls[0][1])
+
+    def test_no_model_a_failed_call_or_an_odd_reply_is_uncertain(self):
+        query = "How many invoices are overdue?"
+        self.assertEqual(s.recognize(query)["by"], s.MODEL_OFF)
+        decision = s.recognize(query, classify=Classifier(error=s.ModelOff("off")))
+        self.assertEqual((decision["kind"], decision["by"]), (s.UNCERTAIN, s.MODEL_OFF))
+        decision = s.recognize(query, classify=Classifier(error=TimeoutError("slow")))
+        self.assertEqual((decision["kind"], decision["by"]), (s.UNCERTAIN, s.MODEL_FAILED))
+        decision = s.recognize(query, classify=Classifier("a task, I think"))
+        self.assertEqual((decision["kind"], decision["by"]), (s.UNCERTAIN, s.BY_MODEL))
+
+    def test_parse_kind(self):
+        self.assertEqual(s.parse_kind('```json\n{"kind": "Task"}\n```'), s.TASK)
+        self.assertEqual(s.parse_kind('{"kind": "report"}'), s.UNCERTAIN)
+        self.assertEqual(s.parse_kind('["task"]'), s.UNCERTAIN)
+        self.assertEqual(s.parse_kind(""), s.UNCERTAIN)
+
+
+class ProposeTest(unittest.TestCase):
+    FILES = [ROOT + "/szamlak/2026/szamla_export.xlsx", ROOT + "/szamlak/2026/partnerek.csv",
+             ROOT + "/szamlak/2026/sub/jovairas.xlsx", ROOT + "/hr/berek.xlsx",
+             ROOT + "/hr/szabadsag.docx", ROOT + "/misc/jegyzet.txt"]
+
+    def test_keywords_are_folded_without_function_words(self):
+        self.assertEqual(s.keywords("Készíts kimutatást a számlákról, kérlek, 2026-ra"),
+                         ["keszits", "kimutatast", "szamlakrol"])
+
+    def test_most_of_the_weight_in_one_folder_proposes_the_whole_folder(self):
+        out = s.propose("Összesítsd a számlákat partnerenként", [ROOT], self.FILES,
+                        content_paths=[ROOT + "/szamlak/2026/partnerek.csv"])
+        self.assertEqual(out["items"], [ROOT + "/szamlak/2026"])
+        self.assertEqual(out["groups"][0]["whole"], True)
+        self.assertEqual(out["files"], [ROOT + "/szamlak/2026/partnerek.csv",
+                                        ROOT + "/szamlak/2026/sub/jovairas.xlsx",
+                                        ROOT + "/szamlak/2026/szamla_export.xlsx"])
+
+    def test_scattered_hits_propose_the_files_grouped_by_folder(self):
+        out = s.propose("Compare the wages with the invoices", [ROOT], self.FILES,
+                        content_paths=[ROOT + "/hr/berek.xlsx", ROOT + "/szamlak/2026/partnerek.csv"])
+        self.assertEqual(out["folders"], [])
+        self.assertEqual(out["items"], [ROOT + "/hr/berek.xlsx",
+                                        ROOT + "/szamlak/2026/partnerek.csv"])
+        self.assertEqual([g["folder"] for g in out["groups"]],
+                         [ROOT + "/hr", ROOT + "/szamlak/2026"])
+
+    def test_a_word_in_every_folder_weighs_less_than_a_rare_one(self):
+        files = ["%s/p%d/riport_%d.xlsx" % (ROOT, i, i) for i in range(10)]
+        files += [ROOT + "/q1/keszlet.xlsx", ROOT + "/q2/keszlet_2.xlsx"]
+        out = s.propose("riport keszlet", [ROOT], files)
+        self.assertEqual(out["items"], [ROOT + "/q1/keszlet.xlsx", ROOT + "/q2/keszlet_2.xlsx"])
+
+    def test_a_folder_far_ahead_of_the_others_is_proposed_whole(self):
+        files = [ROOT + "/a/berek.xlsx", ROOT + "/a/sub/szabadsag.xlsx", ROOT + "/b/berek.csv",
+                 ROOT + "/c/szabadsag.csv", ROOT + "/d/egyeb.txt"]
+        content = [ROOT + "/a/berek.xlsx"] * 3 + [ROOT + "/a/sub/szabadsag.xlsx"]
+        out = s.propose("Compare the wages", [ROOT], files, content_paths=content
+                        + [ROOT + "/b/berek.csv", ROOT + "/c/szabadsag.csv"])
+        self.assertEqual(out["items"], [ROOT + "/a"])
+        self.assertEqual(out["files"], [ROOT + "/a/berek.xlsx", ROOT + "/a/sub/szabadsag.xlsx"])
+
+    def test_the_file_limit_cuts_and_says_how_many_were_left_out(self):
+        files = ["%s/f%d/riport_%d.xlsx" % (ROOT, i, i) for i in range(5)]
+        out = s.propose("riport", [ROOT], files, max_files=3)
+        self.assertEqual((len(out["items"]), out["left_out"]), (3, 2))
+        self.assertIn("2", s.card(out, "en", 7))
+
+    def test_a_folder_over_the_limit_is_proposed_file_by_file(self):
+        files = ["%s/riport/r%d.xlsx" % (ROOT, i) for i in range(4)]
+        out = s.propose("riport", [ROOT], files, max_files=3)
+        self.assertEqual(out["folders"], [])
+        self.assertEqual((len(out["items"]), out["left_out"]), (3, 1))
+
+    def test_an_anchor_outweighs_the_names(self):
+        out = s.propose("And the same for the wages?", [ROOT], self.FILES,
+                        anchors=[ROOT + "/szamlak/2026"])
+        self.assertEqual(out["items"], [ROOT + "/szamlak/2026"])
+
+    def test_only_known_files_are_proposed(self):
+        out = s.propose("szabadsag", [ROOT], self.FILES,
+                        content_paths=["/storage/drives/other/szabadsag.docx"],
+                        anchors=["/storage/drives/other"])
+        self.assertEqual(out["items"], [ROOT + "/hr"])
+        self.assertTrue(all(p.startswith(ROOT + "/") for p in out["files"]))
+
+    def test_nothing_found_is_an_empty_proposal_that_names_the_keywords(self):
+        out = s.propose("Tabulate the shipments", [ROOT], self.FILES)
+        self.assertEqual((out["items"], out["files"]), ([], []))
+        self.assertIn("shipments", s.card(out, "en", 7))
+
+
+class CardTest(unittest.TestCase):
+    PROPOSAL = {"items": [ROOT + "/q3"], "folders": [ROOT + "/q3"],
+                "files": [ROOT + "/q3/a.csv", ROOT + "/q3/b.csv"], "left_out": 0,
+                "groups": [{"folder": ROOT + "/q3", "whole": True,
+                            "files": [ROOT + "/q3/a.csv", ROOT + "/q3/b.csv"]}]}
+
+    def test_the_card_in_four_languages(self):
+        cards = {lang: s.card(self.PROPOSAL, lang, 7) for lang in ("en", "hu", "da", "de")}
+        self.assertEqual(len(set(cards.values())), 4)
+        for lang, text in cards.items():
+            self.assertIn("- a.csv", text)
+            self.assertIn("7", text)
+            self.assertIn(s.text("whole_folder", lang) % 2, text)
+        self.assertEqual(s.card(self.PROPOSAL, "Hungarian", 7), cards["hu"])
+        self.assertEqual(s.card(self.PROPOSAL, "xx", 7), cards["en"])
+
+    def test_every_text_has_every_language(self):
+        for key, values in s._TEXT.items():
+            self.assertEqual(sorted(values), ["da", "de", "en", "hu"], key)
+
+
+class ParametersTest(unittest.TestCase):
+    def values(self, query):
+        return {item["name"]: item["value"] for item in s.parameters(query)}
+
+    def test_a_reference_date_in_the_forms_of_four_languages(self):
+        for query in ("Prepare the report as of 2025-03-07",
+                      "Készíts kimutatást, fordulónap: 2025. március 7.",
+                      "Kimutatás a 2025.03.07-i állapot szerint",
+                      "Erstelle die Aufstellung zum Stichtag 7. März 2025",
+                      "Lav en opgørelse pr. 07.03.2025",
+                      "Report as at March 7th, 2025"):
+            self.assertEqual(self.values(query), {s.REFERENCE_DATE: "2025-03-07"}, query)
+
+    def test_a_date_without_a_reference_word_is_left_to_the_engine(self):
+        self.assertEqual(self.values("List the invoices issued on 2025-03-07"), {})
+        self.assertEqual(self.values("Report as of 2025-02-30"), {})
+
+    def test_rates_keep_the_request_text(self):
+        found = self.values("Készíts táblát 12 500 Ft óradíjjal, EUR árfolyam: 401,25")
+        self.assertEqual(found, {s.HOURLY_RATE: "12 500", s.EXCHANGE_RATE: "401,25"})
+        self.assertEqual(self.values("Use an exchange rate of 7.46 and an hourly rate of 950"),
+                         {s.EXCHANGE_RATE: "7.46", s.HOURLY_RATE: "950"})
+        quote = s.parameters("Wechselkurs 1,0845 bitte")[0]["quote"]
+        self.assertEqual(quote, "Wechselkurs 1,0845")
+
+    def test_two_values_of_a_name_are_left_to_the_engine(self):
+        self.assertEqual(self.values("exchange rate 7.46 in May, exchange rate 7.45 in June"), {})
+
+    def test_a_date_is_never_taken_for_a_rate(self):
+        self.assertEqual(self.values("árfolyam 2025-03-07"), {})
+
+    def test_the_card_and_the_view_carry_them(self):
+        proposal = dict(CardTest.PROPOSAL, params=s.parameters("hourly rate 950"))
+        self.assertIn(s.text("params", "de") % "hourly_rate = 950", s.card(proposal, "de", 7))
+        self.assertEqual(s.view(proposal)["params"],
+                         [{"name": s.HOURLY_RATE, "value": "950", "quote": "hourly rate 950"}])
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class ProposalStoreTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.store = s.ProposalStore(ttl_seconds=100, max_per_user=3, clock=self.clock)
+
+    def put(self, user="anna", drive="/d/", conversation=None, **extra):
+        return self.store.put(user, drive, dict({"items": ["/d/x"]}, **extra), conversation)
+
+    def test_another_user_or_drive_does_not_see_it(self):
+        pid = self.put()["proposal_id"]
+        self.assertIsNone(self.store.get("bela", "/d/", pid))
+        self.assertIsNone(self.store.get("anna", "/e/", pid))
+        self.assertIsNone(self.store.take("bela", "/d/", pid))
+        self.assertEqual(self.store.get("anna", "/d/", pid)["items"], ["/d/x"])
+
+    def test_it_expires(self):
+        pid = self.put()["proposal_id"]
+        self.clock.now += 99
+        self.assertIsNotNone(self.store.get("anna", "/d/", pid))
+        self.clock.now += 2
+        self.assertIsNone(self.store.get("anna", "/d/", pid))
+        self.assertEqual(len(self.store), 0)
+
+    def test_a_new_proposal_replaces_the_one_of_its_conversation(self):
+        first = self.put(conversation="c1")["proposal_id"]
+        other = self.put(conversation="c2")["proposal_id"]
+        second = self.put(conversation="c1")["proposal_id"]
+        self.assertIsNone(self.store.get("anna", "/d/", first))
+        self.assertIsNotNone(self.store.get("anna", "/d/", other))
+        self.assertIsNotNone(self.store.get("anna", "/d/", second))
+        self.put(user="bela", conversation="c1")
+        self.assertIsNotNone(self.store.get("anna", "/d/", second))
+
+    def test_take_is_once(self):
+        pid = self.put()["proposal_id"]
+        self.assertEqual(self.store.take("anna", "/d/", pid)["proposal_id"], pid)
+        self.assertIsNone(self.store.take("anna", "/d/", pid))
+
+    def test_the_oldest_goes_over_the_per_user_cap(self):
+        ids = []
+        for i in range(4):
+            self.clock.now += 1
+            ids.append(self.put(conversation="c%d" % i)["proposal_id"])
+        self.assertIsNone(self.store.get("anna", "/d/", ids[0]))
+        self.assertTrue(all(self.store.get("anna", "/d/", pid) for pid in ids[1:]))
+
+    def test_drop_users(self):
+        mine = self.put()["proposal_id"]
+        hers = self.put(user="bela")["proposal_id"]
+        self.assertEqual(self.store.drop_users(["anna", None]), 1)
+        self.assertIsNone(self.store.get("anna", "/d/", mine))
+        self.assertIsNotNone(self.store.get("bela", "/d/", hers))
+
+    def test_the_view_keeps_the_owner_out(self):
+        record = self.put(query="q")
+        shown = s.view(record)
+        self.assertNotIn("user", shown)
+        self.assertEqual((shown["ok"], shown["query"]), (True, "q"))
+        json.dumps(shown)
+
+    def test_a_ttl_of_zero_is_the_default(self):
+        self.assertEqual(s.ProposalStore(0).ttl, s.DEFAULT_TTL)
+
+
+if __name__ == "__main__":
+    unittest.main()

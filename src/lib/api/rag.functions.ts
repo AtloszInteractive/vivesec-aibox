@@ -39,7 +39,17 @@ import {
   adapterSpeak,
   adapterStatus,
   adapterSubmitJob,
+  adapterTaskAnswer,
+  adapterTaskApprove,
+  adapterTaskDismiss,
+  adapterTaskGet,
+  adapterTaskProposal,
+  adapterTaskSave,
+  adapterTaskStart,
+  adapterTaskSubmit,
+  adapterTaskSuggest,
   adapterTranscribe,
+  AdapterError,
   AdapterJobContinuesError,
   defaultDrive as adapterDefaultDrive,
   driveRoot,
@@ -57,6 +67,10 @@ import {
   type AdapterApp,
   type ChatProfile,
   type ChatPolicy,
+  type OfficeProposal,
+  type OfficeSaveResult,
+  type OfficeTaskSubmission,
+  type OfficeTaskView,
 } from "../rag/adapter-client";
 import type { BoxVersion } from "../build-info";
 
@@ -66,7 +80,17 @@ export type {
   AdapterJobProgress,
   AdapterInvestigation,
   AdapterSuggestion,
+  OfficeProposal,
+  OfficeProposalGroup,
+  OfficeSaveResult,
+  OfficeTaskParam,
+  OfficeTaskQuestion,
+  OfficeTaskSave,
+  OfficeTaskStep,
+  OfficeTaskSubmission,
+  OfficeTaskView,
 } from "../rag/adapter-client";
+export { AdapterError };
 
 const ACTIONS = [
   "search",
@@ -142,6 +166,10 @@ export type RagAskResult = {
   /** Proactive chat: next questions and evidence observations. */
   suggestions?: AdapterSuggestion[];
   observations?: string[];
+  /** E30 A8b: the message was taken as a task (a proposal turn). */
+  officeProposal?: OfficeProposal;
+  /** E30 A8b: the message may be a task; the UI offers to run it as one. */
+  officeOffer?: { kind: string; by?: string; text?: string };
   error?: string;
   backgroundJobId?: string;
 };
@@ -324,6 +352,8 @@ function ragResultFromAdapter(result: AdapterAnswer): RagAskResult {
     investigations: result.investigations,
     suggestions: result.suggestions,
     observations: result.observations,
+    officeProposal: result.officeProposal,
+    officeOffer: result.officeOffer,
   };
 }
 
@@ -412,6 +442,76 @@ export async function deleteRagJob(jobId: string, drive?: string): Promise<void>
 }
 
 export type { AdapterJobStatus };
+
+// ---------------------------------------------------------------------------
+// E30 office agent (A8 tasks, A8b proposals). Failures are thrown as the
+// AdapterError of the box (status, code, message): the UI words them.
+// ---------------------------------------------------------------------------
+
+export function submitOfficeTask(input: {
+  query: string;
+  folders: string[];
+  files: string[];
+  params?: Record<string, string>;
+  lang?: string;
+  drive?: string;
+  conversationId?: string;
+}): Promise<OfficeTaskSubmission> {
+  return adapterTaskSubmit({ ...input, lang: langName(input.lang) });
+}
+
+export function getOfficeTask(jobId: string, drive?: string): Promise<OfficeTaskView> {
+  return adapterTaskGet(jobId, { drive });
+}
+
+export function answerOfficeTask(
+  jobId: string,
+  answers: Record<string, string>,
+  drive?: string,
+): Promise<OfficeTaskSubmission> {
+  return adapterTaskAnswer(jobId, answers, { drive });
+}
+
+export function approveOfficeTask(jobId: string, drive?: string) {
+  return adapterTaskApprove(jobId, { drive });
+}
+
+export function saveOfficeTask(
+  jobId: string,
+  format: "docx" | "xlsx",
+  drive?: string,
+): Promise<OfficeSaveResult> {
+  return adapterTaskSave(jobId, format, { drive });
+}
+
+export function suggestOfficeTask(input: {
+  query: string;
+  lang?: string;
+  drive?: string;
+  conversationId?: string;
+  force?: boolean;
+}) {
+  return adapterTaskSuggest({ ...input, lang: langName(input.lang) });
+}
+
+export function getOfficeProposal(proposalId: string, drive?: string) {
+  return adapterTaskProposal(proposalId, { drive });
+}
+
+export function startOfficeProposal(input: {
+  proposalId: string;
+  folders: string[];
+  files: string[];
+  params?: Record<string, string>;
+  lang?: string;
+  drive?: string;
+}): Promise<OfficeTaskSubmission> {
+  return adapterTaskStart({ ...input, lang: langName(input.lang) });
+}
+
+export function dismissOfficeProposal(proposalId: string, drive?: string): Promise<void> {
+  return adapterTaskDismiss(proposalId, { drive });
+}
 
 // ---------------------------------------------------------------------------
 // F1 — Persistent conversation threads. Scoped to (user, drive, profile) on

@@ -1,0 +1,84 @@
+import unittest
+
+from office_extract import batches, numbers, normalize, value_in_quote, verify
+
+TEXTS = [("docs/szerzodes.docx",
+          "A Alfa Kft díja 2026. január 1-től 2,5%-kal nő.\n"
+          "A havi díj 1 250 000 Ft. Az „A” típusú tétel – jóváírás – nem indexálható."),
+         ("level.pdf", "Árfolyam: 1.000 EUR = 395 500 HUF.")]
+
+
+def item(**extra):
+    data = {"kind": "parameter", "subject": "Alfa Kft", "name": "indexation_rate",
+            "value": 2.5, "value_text": "", "unit": "%", "valid_from": "2026-01-01",
+            "quote": "díja 2026. január 1-től 2,5%-kal nő", "document": "szerzodes.docx"}
+    data.update(extra)
+    return data
+
+
+class VerifyTest(unittest.TestCase):
+    def test_a_stated_item_is_kept_with_a_percentage_as_a_fraction(self):
+        kept, rejected = verify([item()], TEXTS)
+        self.assertEqual(rejected, [])
+        self.assertEqual(kept, [{
+            "kind": "parameter", "subject": "Alfa Kft", "name": "indexation_rate",
+            "value": 0.025, "value_text": None, "unit": "fraction", "valid_from": "2026-01-01",
+            "quote": "díja 2026. január 1-től 2,5%-kal nő", "document": "docs/szerzodes.docx"}])
+        kept, _ = verify([item(value=0.025)], TEXTS)
+        self.assertEqual(kept[0]["value"], 0.025)
+
+    def test_quotes_match_across_case_spacing_dashes_and_quotation_marks(self):
+        kept, rejected = verify([
+            item(kind="rule", name="credit", value=None, value_text="not indexed",
+                 quote='az "a"  típusú tétel - jóváírás - nem indexálható', document=""),
+            item(name="monthly_fee", value="1250000", unit="HUF", quote="A havi díj 1 250 000 Ft"),
+            item(name="rate", value=395500, unit="HUF", quote="1.000 EUR = 395 500 HUF",
+                 document="szerzodes.docx")], TEXTS)
+        self.assertEqual(rejected, [])
+        self.assertEqual([(row["name"], row["value"], row["document"]) for row in kept],
+                         [("credit", None, "docs/szerzodes.docx"),
+                          ("monthly_fee", 1250000, "docs/szerzodes.docx"),
+                          ("rate", 395500, "level.pdf")])
+
+    def test_invented_quotes_numbers_and_malformed_items_are_rejected(self):
+        kept, rejected = verify([
+            item(quote="díja 2026. január 1-től 4%-kal nő"),
+            item(value=4),
+            item(value="sok"),
+            item(kind="guess"),
+            item(quote="nő"),
+            "text",
+        ], TEXTS)
+        self.assertEqual(kept, [])
+        self.assertEqual([entry["reason"] for entry in rejected], [
+            "the quote is not in the documents", "the value is not written in the quote",
+            "the value is not a number", "unknown kind",
+            "the quote is missing, too short or too long", "not an object"])
+
+    def test_repeated_items_are_kept_once(self):
+        kept, _ = verify([item(), item(), item(subject="Béta Kft")], TEXTS)
+        self.assertEqual([row["subject"] for row in kept], ["Alfa Kft", "Béta Kft"])
+
+
+class NumbersTest(unittest.TestCase):
+    def test_written_numbers_and_their_readings(self):
+        self.assertEqual(numbers("2,5% és 1 250 000,5 Ft, -12"),
+                         [(2.5, True), (1250000.5, False), (-12.0, False)])
+        self.assertEqual(sorted(value for value, _ in numbers("1.000")), [1.0, 1000.0])
+        self.assertEqual(numbers("1,234.50"), [(1234.5, False)])
+        self.assertEqual(value_in_quote(27, "%", "27 %-os áfa"), (0.27, "fraction"))
+        self.assertIsNone(value_in_quote(2.7, "%", "27 %-os áfa"))
+        self.assertEqual(normalize("A  „B”\u00a0–\nC"), 'a "b" - c')
+
+
+class BatchesTest(unittest.TestCase):
+    def test_documents_are_grouped_cut_and_left_out_within_the_budget(self):
+        groups, notes = batches([("a", "x" * 6), ("b", "y" * 3), ("c", " "), ("d", "z" * 15),
+                                 ("e", "w" * 2)], chars=10, calls=2)
+        self.assertEqual([[path for path, _ in group] for group in groups], [["a", "b"], ["d"]])
+        self.assertEqual(notes, ["d: only the first 10 of 15 characters were read",
+                                 "e: not read (the extraction budget is used up)"])
+
+
+if __name__ == "__main__":
+    unittest.main()

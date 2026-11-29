@@ -1,0 +1,344 @@
+import io
+import json
+import re
+import unittest
+import zipfile
+from xml.dom import minidom
+
+import office_agent
+import office_agent_test as agent_test
+import task_report as tr
+from tablestore import TableStore
+
+COLUMNS = ["Machine", "Plant", "Line", "Shift", "Availability", "Performance", "Quality",
+           "OEE", "Good units", "Planned min", "Excluded"]
+FORMATS = ["code", "text", "text", "text", "percent:1", "percent:1", "percent:1", "percent:1",
+           "integer", "amount", "flag"]
+ROWS = [["over_limit", "P1", "L1", "A", 0.9, 0.95, 0.99, 0.84645, 12345, 480.5, 1],
+        ["within_limit", "P1", "L2", "B", 0.8, 0.9, 0.98, 0.7056, 9000, 480, 0]]
+
+
+def fake_result(**extra):
+    result = {
+        "status": "done", "lang": "Hungarian", "error": None,
+        "request": "OEE gépenként 2025-ben, a cél 85%.", "params": {},
+        "plan": {"summary": "", "assumptions": ["A műszak 480 perc."], "not_covered": []},
+        "methods": [{"id": "oee", "version": 2, "title": "OEE by dimension"}],
+        "recipes": [{"method": "oee", "version": 2, "status": "done", "binding": {},
+                     "steps": [{"name": "by", "meaning": "per machine", "sql": "SELECT 1",
+                                "table": "oee_by_machine", "rows": 2}],
+                     "checks": [{"name": "range", "rule": "OEE is between 0 and 1",
+                                 "status": "passed", "rows": 0}],
+                     "outputs": []}],
+        "parameters": [{"name": "target", "value": 0.85, "unit": "", "source": "request"}],
+        "questions": [], "controls_skipped": [],
+        "controls": [{"name": "total", "rule": "The lines add up to the total.",
+                      "status": "failed", "rows": 2, "sql": "SELECT 2"}],
+        "steps": [{"name": "extra", "title": "Lines", "status": "done", "sql": "SELECT 3",
+                   "rows": 1}],
+        "tables": [
+            {"name": "OEE by machine", "table": "oee_by_machine", "origin": "recipe",
+             "method": "oee", "version": 2, "step": "by", "columns": list(COLUMNS),
+             "keys": ["k%d" % i for i in range(len(COLUMNS))], "formats": list(FORMATS),
+             "rows": [list(row) for row in ROWS]},
+            {"name": "Lines", "table": "extra", "origin": "plan", "step": "extra",
+             "columns": ["line", "count"], "keys": ["line", "count"], "formats": None,
+             "rows": [["L1", 3]]}],
+        "sources": {"tables": [{"table": "shifts", "rows": 40, "path": "oee.xlsx",
+                                "sheet": "Data"}], "documents": ["rules.docx"]},
+    }
+    result.update(extra)
+    return result
+
+
+def editor(title="OEE 2025", summary="Az L1 sor OEE-je 84,6%, a cél 85%.", sections=None,
+           translations=None):
+    reply = {"title": title, "summary": summary,
+             "sections": sections if sections is not None else
+             [{"heading": "Gépek", "text": "A tábla 2 gépet mutat.", "tables": ["t1"]}]}
+    if translations is not None:
+        reply["translations"] = translations
+    return json.dumps(reply, ensure_ascii=False)
+
+
+def docx_xml(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        document = package.read("word/document.xml").decode("utf-8")
+    minidom.parseString(document)
+    return document
+
+
+def table_headers(document):
+    """The header row texts of every w:tbl of a document."""
+    headers = []
+    for table in re.findall(r"<w:tbl>.*?</w:tbl>", document, re.S):
+        row = re.search(r"<w:tr>.*?</w:tr>", table, re.S).group(0)
+        headers.append(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", row))
+    return headers
+
+
+class NumberTest(unittest.TestCase):
+    def test_numbers_are_found_with_identifiers_dates_and_suffixes_left_out(self):
+        found = [(written, body, scale) for _, _, written, body, scale in tr.numbers_in(
+            "2025-ben 61,5%-os, 1 234,5 millió, INV-2025-001, 2025-03-01, 08:30, M1, W10, "
+            "3rd, -3,2 és 12.5 ezer")]
+        self.assertEqual(found, [("2025", "2025", 1.0), ("61,5%", "61,5", 1.0),
+                                 ("1 234,5", "1 234,5", 1e6), ("-3,2", "3,2", 1.0),
+                                 ("12.5", "12.5", 1e3)])
+
+    def test_a_written_number_matches_the_values_in_every_language_format(self):
+        grounding = tr.Grounding()
+        for value in (1234.5, 0.84645, 12345, 1200000, 7):
+            grounding.add(value)
+        for written in ("1 234,5", "1\u00a0234,50", "1,234.50", "1.234,5", "84,6", "84.65",
+                        "0,85", "12 345", "12,345", "12.345", "7"):
+            with self.subTest(written=written):
+                self.assertTrue(grounding.has(written), written)
+        self.assertTrue(grounding.has("1,2", scale=1e6))
+        for written in ("77,5", "1 236", "84,7", "21 345", "8"):
+            with self.subTest(written=written):
+                self.assertFalse(grounding.has(written), written)
+
+    def test_the_figures_of_the_sources_ground_the_text_only_with_the_store(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("shifts", ["Line", "Stop min"], [["L1", 48], ["L2", 0]])
+        result = fake_result()
+        self.assertEqual(tr.ungrounded("48 perc állás", tr.grounding_of(result))[0][2], "48")
+        self.assertEqual(tr.ungrounded("48 perc állás", tr.grounding_of(result, store)), [])
+        texts = [("rules.docx", "A határérték 17,5 perc.")]
+        self.assertEqual(tr.ungrounded("17,5 perc", tr.grounding_of(result, texts=texts)), [])
+
+    def test_a_sentence_holding_a_number_is_removed(self):
+        text = "Az OEE 84,6%. Az átlag 77,5%, ami alacsony.\n- Egy pont 3 géppel.\nVége."
+        spans = tr.ungrounded(text, tr.grounding_of(fake_result()))
+        cleaned, removed = tr.remove_sentences(text, spans)
+        self.assertEqual(removed, ["Az átlag 77,5%, ami alacsony."])
+        self.assertEqual(cleaned, "Az OEE 84,6%.\n- Egy pont 3 géppel.\nVége.")
+
+    def test_display_formats_follow_the_language(self):
+        self.assertEqual(tr.display(1234.5, "number:2", "en"), "1,234.50")
+        self.assertEqual(tr.display(1234.5, "number:2", "hu"), "1\u00a0234,50")
+        self.assertEqual(tr.display(-1234.5, "number:0", "de"), "-1.235")
+        self.assertEqual(tr.display(0.84645, "percent:1", "hu"), "84,6%")
+        self.assertEqual(tr.display(0.84645, "percent:1", "da"), "84,6\u00a0%")
+        self.assertEqual(tr.display(0.25, "auto", "hu"), "0,25")
+        self.assertEqual(tr.display(1, "flag", "de"), "ja")
+        self.assertEqual(tr.display(True, "auto", "en"), "yes")
+        self.assertEqual(tr.display("over_limit", "code", "hu", {"over_limit": "határ felett"}),
+                         "határ felett")
+        self.assertEqual(tr.resolve_formats(["amount", "amount", "bogus", None],
+                                            [[1.0, 1.5, 2, 3]]),
+                         ["number:0", "number:2", "auto", "auto"])
+
+
+class DescribeTest(unittest.TestCase):
+    def test_the_tables_are_taken_whole_and_the_unplaced_ones_added_at_the_end(self):
+        model = agent_test.ScriptedModel(editor(translations={"x1": "OEE gépenként",
+                                                              "x2": "Gép"}))
+        report = tr.describe(fake_result(), model)
+        self.assertEqual(report["editor"], {"status": "written", "attempts": 1, "error": None})
+        self.assertEqual([table["rows"] for table in report["tables"]],
+                         [ROWS, [["L1", 3]]])
+        self.assertEqual([table["origin"] for table in report["tables"]], ["recipe", "plan"])
+        self.assertEqual(report["tables"][0]["name"], "OEE gépenként")
+        self.assertEqual(report["tables"][0]["columns"][:2], ["Gép", "Plant"])
+        self.assertEqual(report["tables"][1]["formats"], ["auto", "auto"])
+        self.assertEqual([(s["heading"], s["tables"]) for s in report["sections"]],
+                         [("Gépek", ["t1"]), ("Eredménytáblák", ["t2"])])
+        self.assertEqual(report["number_check"]["removed"], [])
+        system, user = model.calls[0]["system"], model.calls[0]["user"]
+        self.assertIn("Never write a table", system)
+        self.assertIn("Hungarian", system)
+        self.assertIn('t1 "OEE by machine" (tested method oee v2; 2 rows)', user)
+        self.assertIn("84,6%", user)
+        self.assertIn("x1: OEE by machine", user)
+
+    def test_a_ranking_of_a_recipes_figures_is_described_as_the_recipes(self):
+        result = fake_result()
+        result["tables"][1].update(origin="recipe_view", method="oee", version=2,
+                                   view_of="OEE by machine")
+        model = agent_test.ScriptedModel(editor())
+        report = tr.describe(result, model)
+        self.assertEqual(report["tables"][1]["view_of"], "OEE by machine")
+        self.assertIn('t2 "Lines" (figures of tested method oee v2, in an order chosen for '
+                      'this task; 1 rows)', model.calls[0]["user"])
+        self.assertEqual(tr._origin_note(report["tables"][1], "hu", "1 sor"),
+                         "A(z) oee v2 tesztelt számítás számai, a feladathoz választott "
+                         "sorrendben; 1 sor.")
+
+    def test_a_number_not_in_the_result_is_asked_again_then_its_sentence_removed(self):
+        first = editor(summary="Az L1 OEE-je 84,6%. Az átlag 77,5%. Összesen 21 345 darab.",
+                       sections=[{"heading": "Gépek", "text": "Szerinte 999 hiba volt.",
+                                  "tables": ["t1", "t1", "t9"]}])
+        second = editor(summary="Az L1 OEE-je 84,6%. Az átlag 77,5%.")
+        model = agent_test.ScriptedModel(first, second)
+        report = tr.describe(fake_result(), model)
+        retry = model.calls[1]
+        self.assertIn("77,5%, 21 345, 999", retry["user"])
+        self.assertEqual([turn["role"] for turn in retry["history"]], ["user", "assistant"])
+        self.assertEqual(report["editor"]["attempts"], 2)
+        self.assertEqual(report["number_check"]["first"], {"numbers": 5, "grounded": 2})
+        self.assertEqual({key: report["number_check"][key] for key in
+                          ("numbers", "grounded", "removed")},
+                         {"numbers": 4, "grounded": 3, "removed": ["Az átlag 77,5%."]})
+        self.assertEqual(report["summary"], "Az L1 OEE-je 84,6%.")
+
+    def test_a_table_and_headings_in_the_editors_text_are_dropped(self):
+        text = "Bevezető.\n| Gép | OEE |\n|---|---|\n| L1 | 84,6% |\n## Összegzés\nVége."
+        model = agent_test.ScriptedModel(editor(sections=[{"heading": "A", "text": text,
+                                                           "tables": []}]))
+        report = tr.describe(fake_result(), model)
+        self.assertEqual(report["sections"][0]["text"], "Bevezető.\nÖsszegzés\nVége.")
+
+    def test_a_translation_changing_a_number_keeps_the_english_label(self):
+        result = fake_result()
+        result["controls"][0]["rule"] = "At most 2 lines differ by 0.5."
+        result["steps"] = []
+        result["tables"] = result["tables"][:1]
+        model = agent_test.ScriptedModel(editor())
+        items, _ = tr._translatables(tr._base(result, "hu"))
+        key = items.ids["At most 2 lines differ by 0.5."]
+        code = items.ids["over limit"]
+        model.replies = [editor(translations={key: "Legfeljebb 3 sor tér el 0,5-tel.",
+                                              code: "határ felett"})]
+        report = tr.describe(result, model)
+        self.assertEqual(report["controls"][1]["rule"], "At most 2 lines differ by 0.5.")
+        self.assertEqual(report["codes"], {"over_limit": "határ felett",
+                                           "within_limit": "within limit"})
+        self.assertTrue(tr.translation_ok("At most 2 lines differ by 0.5.",
+                                          "Legfeljebb 2 sor tér el 0,5-tel."))
+
+    def test_an_english_report_asks_for_no_translation(self):
+        model = agent_test.ScriptedModel(editor(summary="OEE of L1 is 84.6%."))
+        report = tr.describe(fake_result(lang="English"), model)
+        self.assertNotIn("TRANSLATE", model.calls[0]["user"])
+        self.assertNotIn("translations", model.calls[0]["system"])
+        self.assertEqual(report["tables"][0]["name"], "OEE by machine")
+        self.assertEqual(report["sections"][-1]["heading"], "Result tables")
+
+    def test_without_a_usable_editor_the_report_has_the_tables_and_a_fixed_title(self):
+        for replies in ((RuntimeError("model down"),), ("no json", "still none")):
+            with self.subTest(replies=replies):
+                model = agent_test.ScriptedModel(*replies)
+                report = tr.describe(fake_result(), model)
+                self.assertEqual(report["editor"]["status"], "failed")
+                self.assertTrue(report["editor"]["error"])
+                self.assertEqual(report["title"], "A feladat eredménye")
+                self.assertEqual(report["summary"], "")
+                self.assertEqual(report["sections"], [{"heading": "Eredménytáblák", "text": "",
+                                                       "tables": ["t1", "t2"]}])
+
+    def test_a_task_waiting_for_answers_does_not_call_the_editor(self):
+        model = agent_test.ScriptedModel()
+        result = fake_result(status="question", tables=[], questions=[
+            {"question": "Melyik év?", "status": "open", "default": "2025"}])
+        report = tr.describe(result, model)
+        self.assertEqual(model.calls, [])
+        self.assertEqual(report["editor"]["status"], "none")
+        self.assertEqual(report["open_questions"], [{"question": "Melyik év?", "status": "open",
+                                                     "answer": "2025"}])
+        self.assertEqual(report["status_line"],
+                         "A feladat válaszokra vár; még semmi sem készült el.")
+
+
+class RenderTest(unittest.TestCase):
+    def report(self, **extra):
+        return tr.describe(fake_result(**extra), agent_test.ScriptedModel(editor()))
+
+    def test_the_docx_has_word_tables_with_wide_ones_split_by_columns(self):
+        document = docx_xml(tr.render_docx(self.report()))
+        headers = table_headers(document)
+        self.assertEqual(len(headers), 5)
+        self.assertEqual(headers[0], COLUMNS[:9])
+        self.assertEqual(headers[1], COLUMNS[:3] + COLUMNS[9:])
+        self.assertEqual(headers[2], ["line", "count"])
+        self.assertEqual(headers[3], ["Név", "Érték", "Egység", "Forrás"])
+        self.assertIn("OEE by machine (folytatás)", document)
+        self.assertIn("84,6%", document)
+        self.assertIn("12\u00a0345", document)
+        self.assertIn("480,50", document)
+        self.assertIn("over limit", document)
+        self.assertIn("A(z) oee v2 tesztelt számítás eredménye; 2 sor.", document)
+        self.assertIn("nem tesztelt számítás", document)
+        self.assertIn("nem teljesült: 2 sor sérti", document)
+        self.assertIn("oee.xlsx, Data: 40 sor", document)
+
+    def test_the_docx_shows_at_most_its_row_limit_and_says_so(self):
+        rows = [["L%d" % i, i] for i in range(tr.DOCX_MAX_ROWS + 5)]
+        result = fake_result(tables=[{"name": "Long", "origin": "plan", "columns": ["a", "b"],
+                                      "keys": ["a", "b"], "formats": None, "rows": rows}])
+        report = tr.describe(result, agent_test.ScriptedModel(editor()))
+        document = docx_xml(tr.render_docx(report))
+        table = re.search(r"<w:tbl>.*?</w:tbl>", document, re.S).group(0)
+        self.assertEqual(table.count("<w:tr>"), tr.DOCX_MAX_ROWS + 1)
+        self.assertIn("az első 500 sort mutatja a(z) 505 sorból", document)
+
+    def test_the_xlsx_has_every_row_unrounded_with_formats_and_a_trace(self):
+        data = tr.render_xlsx(self.report())
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            names = package.namelist()
+            sheets = {name: package.read(name).decode("utf-8") for name in names
+                      if name.endswith(".xml")}
+        for text in sheets.values():
+            minidom.parseString(text)
+        self.assertIn("xl/worksheets/sheet3.xml", names)
+        self.assertIn('formatCode="0.0%"', sheets["xl/styles.xml"])
+        self.assertIn('formatCode="#,##0.00"', sheets["xl/styles.xml"])
+        self.assertIn("<v>0.84645</v>", sheets["xl/worksheets/sheet1.xml"])
+        workbook = sheets["xl/workbook.xml"]
+        self.assertIn('name="OEE by machine"', workbook)
+        self.assertIn('name="Nyomvonal"', workbook)
+        try:
+            import openpyxl
+        except ImportError:
+            return
+        book = openpyxl.load_workbook(io.BytesIO(data))
+        first = book["OEE by machine"]
+        self.assertEqual([cell.value for cell in first[1]], COLUMNS)
+        self.assertEqual(first.max_row, 3)
+        self.assertEqual(first["A2"].value, "over limit")
+        self.assertEqual(first["H2"].value, 0.84645)
+        self.assertEqual(first["H2"].number_format, "0.0%")
+        self.assertEqual(first["K2"].value, "igen")
+        trace = [[cell.value for cell in row] for row in book["Nyomvonal"].iter_rows()]
+        self.assertEqual(trace[0], ["Fajta", "Név", "Leírás", "Sorok", "Állapot", "Lekérdezés"])
+        self.assertEqual([row[0] for row in trace[1:]],
+                         ["módszerlépés", "módszer-ellenőrzés", "feladatlépés",
+                          "feladatkontroll"])
+        self.assertEqual(trace[1][5], "SELECT 1")
+
+
+class AgentReportTest(unittest.TestCase):
+    """The report of a real office agent result: the recipe's tables, every row."""
+
+    def test_the_report_of_a_recipe_run_has_its_tables_whole(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("shifts", ["Day", "Line", "Planned min", "Stop min", "Good", "Scrap",
+                              "Seconds per piece"],
+                   [["2025-03-03", "L1", 480, 48, 900, 100, 20],
+                    ["2025-03-04", "L2", 480, 0, 1200, 0, 20]], source={"file": "shifts.xlsx"})
+        model = agent_test.ScriptedModel(agent_test.oee_binding(), agent_test.oee_binding(),
+                                         agent_test.plan())
+        result = office_agent.run("OEE soronként.", store, "WORK PACK: shifts.xlsx", (),
+                                  model=model, lang="Hungarian", rules=False,
+                                  methods=agent_test.shipped("oee"))
+        self.assertEqual(result["status"], office_agent.DONE)
+        writer = agent_test.ScriptedModel(editor(
+            summary="Az L2 sor 1200 jó darabot adott, az L1 48 perc állással.",
+            sections=[{"heading": "Sorok", "text": "", "tables": ["t1"]}]))
+        report = tr.describe(result, writer, store=store)
+        self.assertEqual(report["number_check"]["removed"], [])
+        self.assertEqual([table["rows"] for table in report["tables"]],
+                         [table["rows"] for table in result["tables"]])
+        self.assertEqual(report["tables"][0]["formats"][
+            result["tables"][0]["keys"].index("oee")], "percent:1")
+        headers = table_headers(docx_xml(tr.render_docx(report)))
+        self.assertEqual(headers[0][0], "Machine")
+        self.assertGreaterEqual(len(headers), 2)
+        self.assertTrue(tr.render_xlsx(report).startswith(b"PK"))
+
+
+if __name__ == "__main__":
+    unittest.main()

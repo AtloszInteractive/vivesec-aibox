@@ -33,6 +33,18 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/graph/query               {query,params[,drives]}  (E26, graph.py)
     POST /api/v1/ui/graph/status | review/list | review/decide | review/history | review/undo
                             | profile/get | profile/set | profile/suggest[/apply]
+  Office agent (E30, office_task.py; workspace mode with ADAPTER_OFFICE_AGENT=on):
+    POST /api/v1/ui/ask                       {query,task:{folders,files,params}[,conversation_id]}
+                                              -> {job_id}
+    POST /api/v1/ui/task/get | approve        {job_id}
+    POST /api/v1/ui/task/answer               {job_id,answers}
+    POST /api/v1/ui/task/save                 {job_id,format: docx|xlsx}
+    POST /api/v1/ui/task/suggest              {query[,conversation_id,force,drives]} (A8b:
+                                              recognition and a stored file proposal)
+    POST /api/v1/ui/task/proposal | dismiss   {proposal_id}
+    POST /api/v1/ui/task/start                {proposal_id[,folders,files,params]} -> {job_id}
+    A plain /ui/ask chat message may be answered with a proposal (office_proposal)
+    or, when unsure, with the chat answer and an offer (office_offer).
   Standalone file store (E27 S5, drivestore.py; 404 in vivesecbox mode):
     GET  /api/v1/ui/store/info                (limits, scan mode, may this caller write)
     POST /api/v1/ui/store/list                {path}  (stored + indexed entries, scope + ACL)
@@ -157,6 +169,9 @@ import jobstore  # noqa: E402
 import lifecycle  # noqa: E402
 import llm  # noqa: E402
 import named_files  # noqa: E402
+import office_agent  # noqa: E402
+import office_task  # noqa: E402
+import office_suggest  # noqa: E402
 import orchestrator  # noqa: E402
 import company_extract  # noqa: E402
 import company_profile  # noqa: E402
@@ -173,11 +188,13 @@ import scope  # noqa: E402
 import session  # noqa: E402
 import chat_policy
 import storage  # noqa: E402
+import task_report  # noqa: E402
 import templates  # noqa: E402
 import ui_app  # noqa: E402
 import updates  # noqa: E402
 import voice  # noqa: E402
 import watch  # noqa: E402
+import workpack  # noqa: E402
 import wsfs  # noqa: E402
 from meta import MetaMirror, under as _under_path  # noqa: E402
 
@@ -1009,6 +1026,7 @@ def app_settings():
     return {"mode": APP_MODE, "drive_browser": not analyst, "quick_actions": not analyst,
             "orchestrator": analyst and GRAPH.enabled, "purpose": purpose.public(PURPOSE),
             "watchlist": analyst and GRAPH.enabled and WATCHLIST,
+            "office_agent": _office_agent_on(),
             "default_language": UI_LANGUAGE or None}
 
 
@@ -2197,24 +2215,49 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
               or ACL.access_for(user, None, None))
     progress = lambda chars, tokens: JOBS.progress(user, drive, job_id, chars, tokens)
     stage = lambda phase, done, total: JOBS.stage(user, drive, job_id, phase, done, total)
+    request = job.get("request") or {}
+    decision, record = None, None
+    if request.get("suggest") and action is None and _office_agent_on():
+        # E30 A8b: is this chat message a task? Never in the way of the answer.
+        try:
+            decision, record = _suggest(user, drive, query, req_scope, access,
+                                        request.get("conversation_id") or None, files)
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("[adapter] task recognition failed: %s: %s\n"
+                             % (type(e).__name__, e))
+            decision, record = None, None
+    log_kind = action or "ask"
     try:
-        code, payload = 200, _answer(user, drive, query, top_k, lang, action,
-                                     mode, files, params, agent, history_snapshot,
-                                     cancel_event, progress, req_scope,
-                                     (job.get("request") or {}).get("profile", "grounded"),
-                                     (job.get("request") or {}).get("conversation_id") or None,
-                                     access=access, job_id=job_id, stage_callback=stage,
-                                     thread_scope=(job.get("request") or {}).get("thread_scope"))
+        if record is not None:
+            log_kind = "task:suggest"
+            code, payload = 200, _proposal_turn(
+                user, drive, query, lang, req_scope, request.get("profile", "grounded"),
+                request.get("conversation_id") or None, request.get("thread_scope"),
+                agent, record)
+        else:
+            code, payload = 200, _answer(user, drive, query, top_k, lang, action,
+                                         mode, files, params, agent, history_snapshot,
+                                         cancel_event, progress, req_scope,
+                                         request.get("profile", "grounded"),
+                                         request.get("conversation_id") or None,
+                                         access=access, job_id=job_id, stage_callback=stage,
+                                         thread_scope=request.get("thread_scope"))
+            if (decision or {}).get("kind") == office_suggest.UNCERTAIN \
+                    and isinstance(payload, dict) and payload.get("ok"):
+                payload["office_offer"] = {
+                    "kind": office_suggest.UNCERTAIN, "by": decision["by"],
+                    "text": office_suggest.text("offer", lang or llm.detect_lang(query))}
     except llm.GenerationCancelled as e:
         code, payload = 499, {"ok": False, "error": str(e)}
     except RagError as e:
         code, payload = e.status, e.body
     except Exception as e:  # noqa: BLE001
         code, payload = 500, {"ok": False, "error": str(e)}
-    request = job.get("request") or {}
-    if not _log_query(user, drive, req_scope, action or "ask", request.get("purpose") or {},
-                      query, dict(_answer_summary(payload if isinstance(payload, dict) else {}),
-                                  status=code), access=access) and code == 200:
+    summary = dict(_answer_summary(payload if isinstance(payload, dict) else {}), status=code)
+    if decision is not None:
+        summary["task_recognition"] = _suggest_summary(decision, record)
+    if not _log_query(user, drive, req_scope, log_kind, request.get("purpose") or {},
+                      query, summary, access=access) and code == 200:
         code, payload = 503, {"ok": False, "error": "query log unavailable"}
     JOBS.finish(user, drive, job_id, code, payload)
 
@@ -2340,6 +2383,287 @@ def _summary_worker(job_id, user, drive, cancel_event=None):
         sys.stderr.write("[adapter] person summaries (%d people, %d passages) by %s\n" % (
             len(out["persons"]), out["info"]["passages"], user))
     JOBS.finish(user, drive, job_id, code, payload)
+
+
+# -- the office agent (E30 A8) ----------------------------------------------------
+# A task over named folders and files, run as a background job of its own queue
+# (one task at a time). Each model call waits for the heavy slot and holds it only
+# for that call (office_task.SlotModel). Workspace mode only, off by default.
+OFFICE_TASK = office_task.settings()
+# The model of the tasks (the tests replace it).
+TASK_MODEL = office_agent.LlmModel
+# An answer to a task's question and the approval are decided under this lock.
+_TASK_LOCK = threading.Lock()
+
+
+def _office_agent_on():
+    return APP_MODE == APP_WORKSPACE and OFFICE_TASK["enabled"]
+
+
+def _task_source(request, items):
+    """The file source of a task: the box's store for its local rooms, the
+    ViVeSecBox drives over ws-fs in the name of the caller's ViVeSecBox user
+    (none for a standalone box or an unlinked local account)."""
+    channel = None
+    box_user = request.get("box_user")
+    if INTEGRATION != integration.MODE_STANDALONE and box_user:
+        channel = workpack.ChannelSource(MIRROR, WSFS, box_user, timeout=GETFILE_TIMEOUT)
+    return office_task.source_for(items, workpack.StoreSource(STORE), channel, _store_holds)
+
+
+def _task_lang(request):
+    """The engine's language: the request's own when it can be told, else the
+    caller's UI language. None leaves it to the engine, as in the harness."""
+    if llm.detect_lang(request.get("query") or ""):
+        return None
+    return _LANG_NAMES.get(str(request.get("lang") or "").strip().lower())
+
+
+def _task_worker(job_id, user, drive, cancel_event=None):
+    """One office agent task: the work pack is built again, inside the scope of
+    the request, the engine runs on it and a finished task gets its report
+    description (the draft). Nothing is saved here: see /ui/task/save."""
+    if _user_locked(user):
+        JOBS.finish(user, drive, job_id, 499, {"ok": False, "error": "user access locked"})
+        return
+    if JOBS.start(user, drive, job_id) is None:
+        return
+    cancel_event = cancel_event or threading.Event()
+    request = (JOBS.get(user, drive, job_id) or {}).get("request") or {}
+    req_scope = scope.rebuild(drive, request.get("scope_drives"))
+    access = acl.Access.from_dict(request.get("access")) or ACL.access_for(user, None, None)
+    conf = OFFICE_TASK
+    items = list(request.get("items") or [])
+    running = []
+
+    def on_call():
+        if running:
+            phase, done, total, steps = office_task.progress(running[0])
+            JOBS.update(user, drive, job_id, progress_phase=phase, progress_done=done,
+                        progress_total=total, task_steps=steps)
+
+    def slot():
+        return HEAVY_SCHEDULER.slot(job_id, user, drive)
+
+    inner = TASK_MODEL()
+    pack, store, result = None, None, None
+    try:
+        JOBS.stage(user, drive, job_id, "pack", 0, len(items))
+        office_task.check_scope(items, req_scope)
+        pack = workpack.build(_task_source(request, items), items, req_scope,
+                              workpack.rag_extractor(rag_post_json), visible=_visible(access),
+                              result_folder=conf["result_folder"],
+                              limits=office_task.pack_limits(conf))
+        store = office_task.table_store(conf)
+        pack.load(store)
+        description, texts = office_agent.pack_inputs(pack, store)
+        if cancel_event.is_set():
+            raise office_agent.AgentError("cancelled", "the task was cancelled")
+        task = office_agent.Task(
+            request.get("query") or "", store, description, texts,
+            model=office_task.SlotModel(slot, cancel_event, inner, on_call),
+            limits=office_task.agent_limits(conf), lang=_task_lang(request),
+            params=request.get("params") or {}, cancel=cancel_event)
+        running.append(task)
+        result = task.run()
+        on_call()
+        report = None
+        if not cancel_event.is_set() and result["status"] in (office_agent.DONE,
+                                                              office_agent.PARTIAL):
+            JOBS.stage(user, drive, job_id, "report", 0, 0)
+            report = task_report.describe(result, office_task.SlotModel(slot, cancel_event,
+                                                                        inner),
+                                          store=store, texts=texts)
+        if cancel_event.is_set():
+            code, payload = 499, {"ok": False, "kind": office_task.KIND, "error": "cancelled"}
+        else:
+            code, payload = 200, office_task.job_result(result, report, pack)
+    except office_agent.AgentError as e:
+        if e.code == "cancelled" or cancel_event.is_set():
+            code, payload = 499, {"ok": False, "kind": office_task.KIND, "error": "cancelled"}
+        else:
+            code = 503 if e.code == "model_off" else 422
+            payload = {"ok": False, "kind": office_task.KIND, "error": e.code,
+                       "message": str(e)}
+    except workpack.WorkPackError as e:
+        code, payload = e.status, dict(e.as_dict(), ok=False, kind=office_task.KIND)
+    except Exception as e:  # noqa: BLE001
+        code, payload = 500, {"ok": False, "kind": office_task.KIND,
+                              "error": "%s: %s" % (type(e).__name__, e)}
+    finally:
+        if store is not None:
+            store.close()
+    if not _log_query(user, drive, req_scope, "task", request.get("purpose") or {},
+                      request.get("query") or "", office_task.log_summary(payload, code, pack),
+                      access=access) and code == 200:
+        code, payload = 503, {"ok": False, "kind": office_task.KIND,
+                              "error": "query log unavailable"}
+    sys.stderr.write("[adapter] office task %s by %s: %s %s (%d file(s), %d model call(s))\n" % (
+        job_id, user, code, payload.get("task_status") or payload.get("error"),
+        len(pack.files) if pack is not None else 0,
+        len((result or {}).get("model_calls") or [])))
+    JOBS.finish(user, drive, job_id, code, payload)
+
+
+TASKS = scheduler.HeavyScheduler(_task_worker, max_queued_per_user=OFFICE_TASK["queue_max"])
+
+
+# -- a task without a named folder (E30 A8b) -----------------------------------------
+# A chat message the recogniser takes for a task is answered with a proposal of
+# files; nothing runs until the user starts it (/ui/task/start), on the A8 path.
+# The pending proposals live in memory for as long as a finished job is kept.
+PROPOSALS = office_suggest.ProposalStore(JOBS.retention_seconds)
+
+
+def _suggest_chat(system, user):
+    """The recogniser's one model call: short, JSON, and "task" work on the
+    machine gate, so it does not count as a chat. ModelOff when there is no
+    model to ask."""
+    if llm.GENERATE == "off" or (llm.GENERATE == "auto" and not llm._ollama_up()):
+        raise office_suggest.ModelOff("model generation is not available")
+    num_predict = office_suggest.NUM_PREDICT
+    if llm.THINK in ("on", "true", "1"):
+        num_predict += office_agent.THINK_NUM_PREDICT
+    with gpu_gate.work_class("task"):
+        content, _, _ = llm._chat(system, user, timeout=OFFICE_TASK["suggest_seconds"],
+                                  stream=False, num_predict=num_predict,
+                                  response_format="json")
+    return content
+
+
+# The recogniser's model (the tests replace it).
+SUGGEST_MODEL = _suggest_chat
+
+
+def _suggest_files(req_scope, access):
+    """Every file of the scope the caller may see, without hidden and lock
+    files and the tasks' result folders: what a proposal can name."""
+    check = _visible(access)
+    result_folder = OFFICE_TASK["result_folder"]
+    out = set()
+    for root in req_scope.drive_roots:
+        for meta in MIRROR.find(root, "", files_only=True, limit=office_suggest.SCAN_LIMIT,
+                                visible=check):
+            path = meta.get("path") or ""
+            if (req_scope.contains_path(path) and not workpack.invalid(path)
+                    and not workpack.is_hidden(path)
+                    and not workpack._in_result_folder(path, result_folder)):
+                out.add(path)
+    return sorted(out)
+
+
+def _suggest_content(query, req_scope, access):
+    """The source files of a content search for the request, best first. A
+    search that fails leaves the proposal to the file names."""
+    try:
+        res = rag_post_json("/rag/search_context",
+                            {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
+                             "corpus_ids": list(req_scope.corpus_ids), "question": query,
+                             "top_k": office_suggest.CONTENT_TOP_K,
+                             "max_context_tokens": office_suggest.CONTENT_TOKENS,
+                             "access": access.as_rag()})
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] task proposal: content search failed: %s\n" % e)
+        return []
+    contexts = _visible_contexts(res.get("contexts") or [], access)
+    return [c["source_path"] for c in contexts
+            if c.get("source_path") and req_scope.contains_path(c["source_path"])]
+
+
+def _previous_task(user, drive, conversation_id):
+    """The request of the latest task of this conversation (the default thread
+    has none)."""
+    if not conversation_id:
+        return None
+    for job in JOBS.list(user, drive):
+        request = job.get("request") or {}
+        if (request.get("kind") == office_task.KIND
+                and request.get("conversation_id") == conversation_id):
+            return request
+    return None
+
+
+def _suggest(user, drive, query, req_scope, access, conversation_id=None, files=None,
+             force=False):
+    """Recognition and, for a task, the stored proposal: (decision, record),
+    record None when the message is not taken for a task. `files` are the
+    files the client picked for the message; `force` skips the recognition
+    (the user asked for a task)."""
+    check = _visible(access)
+    named = [corpus.norm(str(f)) for f in (files or []) if f]
+    if not named:
+        named = named_files.resolve(MIRROR, req_scope.drive_roots, query, visible=check)
+    named = [path for path in named if req_scope.contains_path(path) and check(path)]
+    previous = _previous_task(user, drive, conversation_id)
+    if force:
+        decision = {"kind": office_suggest.TASK, "by": office_suggest.FORCED,
+                    "cues": office_suggest.cues(query)}
+    else:
+        decision = office_suggest.recognize(query, named, (previous or {}).get("query"),
+                                            SUGGEST_MODEL)
+    if decision["kind"] != office_suggest.TASK:
+        return decision, None
+    anchors = list((previous or {}).get("items") or []) + named
+    proposal = office_suggest.propose(
+        query, req_scope.drive_roots, _suggest_files(req_scope, access),
+        _suggest_content(query, req_scope, access), anchors,
+        max_files=min(OFFICE_TASK["max_files"], office_task.MAX_ITEMS))
+    proposal.update(query=query, recognition=decision,
+                    params=office_suggest.parameters(query))
+    return decision, PROPOSALS.put(user, drive, proposal, conversation_id)
+
+
+def _proposal_days():
+    return PROPOSALS.ttl / 86400.0
+
+
+def _proposal_turn(user, drive, query, lang, req_scope, profile, conversation_id,
+                   thread_scope, agent, record):
+    """The proposal as the chat's answer: the card is stored as the assistant's
+    turn, the proposal itself goes with the result for the client to start."""
+    session_scope = chat_policy.history_scope(req_scope.session_scope, profile)
+    if conversation_id and thread_scope:
+        session_scope = thread_scope
+    lang = lang or llm.detect_lang(query) or None
+    shown = office_suggest.card(record, lang, _proposal_days())
+    stored = SESSIONS.record(user, session_scope, query, shown,
+                             conversation_id=conversation_id)
+    if stored == 1:
+        _title_thread(user, session_scope, conversation_id, query, shown, lang)
+    aid = confidence.audit_id(user, drive, query, shown)
+    result = {"ok": True, "drive": corpus.norm(drive), "user": user,
+              "corpus_id": req_scope.corpus_id,
+              "answer": "%s\n\n---\n**Adatkontroll & Audit Info**\n* Profile: %s\n* Audit ID: %s"
+                        % (shown, profile, aid),
+              "backend": "office agent (proposal)", "action": None, "profile": profile,
+              "audit_id": aid, "agent": (agent or "").strip().lower() or llm.DEFAULT_AGENT,
+              "confidence": None, "citations": [], "hits": [],
+              "office_proposal": office_suggest.view(record)}
+    if conversation_id:
+        result["conversation_id"] = conversation_id
+    TRACES.put(aid, {"ts": time.time(), "user": user, "drive": corpus.norm(drive),
+                     "corpus_id": req_scope.corpus_id, "scope": req_scope.as_dict(),
+                     "action": None, "agent": result["agent"], "lang": lang,
+                     "profile": profile, "question": query, "answer": shown,
+                     "backend": result["backend"], "confidence": None,
+                     "citations": [], "hits": []})
+    return result
+
+
+def _suggest_summary(decision, record):
+    """What the query log keeps of a recognition: never a file name."""
+    return {"ok": True, "kind": decision["kind"], "by": decision["by"],
+            "cues": list(decision.get("cues") or []),
+            "proposal_id": (record or {}).get("proposal_id"),
+            "files": len((record or {}).get("files") or []),
+            "whole_folder": bool((record or {}).get("folders"))}
+
+
+def _task_position(job, user, drive):
+    """The queue position of a job: its own queue for a task."""
+    if ((job or {}).get("request") or {}).get("kind") == office_task.KIND:
+        return TASKS.position(job.get("job_id"), user, drive)
+    return HEAVY_SCHEDULER.position((job or {}).get("job_id"), user, drive)
 
 
 def _maintenance_loop():
@@ -2751,6 +3075,14 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/conversations/rename": self._conversations_rename,
                 "/api/v1/ui/conversations/delete": self._conversations_delete,
                 "/api/v1/ui/save": self._save,
+                "/api/v1/ui/task/get": self._task_get,
+                "/api/v1/ui/task/answer": self._task_answer,
+                "/api/v1/ui/task/approve": self._task_approve,
+                "/api/v1/ui/task/save": self._task_save,
+                "/api/v1/ui/task/suggest": self._task_suggest,
+                "/api/v1/ui/task/proposal": self._task_proposal,
+                "/api/v1/ui/task/dismiss": self._task_dismiss,
+                "/api/v1/ui/task/start": self._task_start,
                 "/api/v1/ui/file": self._drive_file_post,
                 "/api/v1/ui/files/children": self._ui_children,
                 "/api/v1/ui/feedback": self._feedback,
@@ -3209,6 +3541,9 @@ class Handler(BaseHTTPRequestHandler):
         if self._locked_guard():
             return
         payload = self._read_json()
+        if "task" in payload:
+            self._task_submit(payload)
+            return
         parsed = self._read_query(payload)
         if parsed is None:
             return
@@ -3242,6 +3577,10 @@ class Handler(BaseHTTPRequestHandler):
                    "origin": origin, "history": history_snapshot, "profile": profile,
                    "conversation_id": conversation_id, "thread_scope": thread_scope,
                    "access": self._access().to_dict(), "purpose": bound}
+        if (_office_agent_on() and parsed[5] is None and origin == "chat"
+                and payload.get("suggest") is not False):
+            # E30 A8b: the worker may take the message for a task (a proposal).
+            request["suggest"] = True
         JOBS.create(job_id, user, drive, request)
         action, mode = parsed[5], parsed[6]
         heavy = action is not None and not (action == "search" and mode == "files")
@@ -3287,7 +3626,7 @@ class Handler(BaseHTTPRequestHandler):
                              "progress_phase": job.get("progress_phase"),
                              "progress_done": job.get("progress_done", 0),
                              "progress_total": job.get("progress_total", 0),
-                             "queue_position": HEAVY_SCHEDULER.position(job_id, user, drive)})
+                             "queue_position": _task_position(job, user, drive)})
             return
         code = job.get("code") or (200 if job.get("status") in
                        ("done", "cancelled", "interrupted") else 500)
@@ -3313,6 +3652,7 @@ class Handler(BaseHTTPRequestHandler):
             if (request.get("origin") or "chat") != origin:
                 continue
             jobs.append({"job_id": job.get("job_id"), "status": job.get("status"),
+                         "kind": request.get("kind"),
                          "action": request.get("action"), "query": request.get("query"),
                          "conversation_id": request.get("conversation_id"),
                          # A stopped analysis can be run again from the list (E10a).
@@ -3326,8 +3666,7 @@ class Handler(BaseHTTPRequestHandler):
                          "progress_done": job.get("progress_done", 0),
                          "progress_total": job.get("progress_total", 0),
                          "cancel_requested": bool(job.get("cancel_requested")),
-                         "queue_position": HEAVY_SCHEDULER.position(
-                             job.get("job_id"), user, drive)})
+                         "queue_position": _task_position(job, user, drive)})
         self._send(200, {"ok": True, "jobs": jobs})
 
     def _jobs_get(self):
@@ -3366,7 +3705,12 @@ class Handler(BaseHTTPRequestHandler):
         if job is None:
             self._send(404, {"ok": False, "error": "unknown job_id"})
             return
-        state = HEAVY_SCHEDULER.cancel(job_id, user, drive)
+        if (job.get("request") or {}).get("kind") == office_task.KIND:
+            state = TASKS.cancel(job_id, user, drive)
+            # The model slot the task waits for or holds now.
+            HEAVY_SCHEDULER.cancel(job_id, user, drive)
+        else:
+            state = HEAVY_SCHEDULER.cancel(job_id, user, drive)
         if state == "queued":
             job = JOBS.cancel_queued(user, drive, job_id)
             self._send(200, {"ok": True, "job_id": job_id,
@@ -3603,6 +3947,420 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True, "transferred": False, "stored": True,
                 "name": stored, "format": fmt, "size": len(content),
                 "reason": reason, "download": download}
+
+    # -- the office agent's tasks (E30 A8) -------------------------------------
+    def _task_guard(self):
+        """True (after the 403) when the office agent is not available."""
+        if _office_agent_on():
+            return False
+        self._send(403, {"ok": False, "error": "office_agent_off"})
+        return True
+
+    def _task_submit(self, payload):
+        """/ui/ask with a `task`: {folders, files, params}. The pack is checked
+        against the request's scope now (an outside path refuses the whole
+        request) and built again when the task runs."""
+        vvs = self._read_vvs()
+        if vvs is None or self._task_guard():
+            return
+        user, drive = vvs
+        query = str(payload.get("query") or payload.get("question") or "").strip()
+        if not query:
+            self._send(400, {"ok": False, "error": "Missing 'query'"})
+            return
+        if len(query) > office_task.MAX_QUERY_CHARS:
+            self._send(400, {"ok": False, "error": "query_too_long"})
+            return
+        try:
+            items, params = office_task.parse_request(payload.get("task"))
+        except office_task.RequestError as e:
+            self._send(e.status, e.as_dict())
+            return
+        req_scope = self._scope_for(user, drive, payload)
+        if req_scope is None:
+            return
+        bound = self._purpose_for(payload)
+        if bound is None:
+            return
+        request = self._task_request(query, items, params, payload.get("lang"), req_scope,
+                                     bound, self._link_id(payload))
+        code, body = self._task_queue(user, drive, request, req_scope)
+        self._send(code, body)
+
+    @staticmethod
+    def _link_id(payload):
+        """The body's optional `conversation_id` as the key that links a task to
+        its chat thread (the default thread: None). Only the caller's own jobs
+        and proposals are ever looked up by it."""
+        value = str(payload.get("conversation_id") or "").strip()
+        if not value or value == conversations.DEFAULT_ID or len(value) > 128:
+            return None
+        return value
+
+    def _task_request(self, query, items, params, lang, req_scope, bound,
+                      conversation_id=None, proposal_id=None):
+        request = {"kind": office_task.KIND, "query": query, "items": items, "params": params,
+                   "lang": lang, "scope_drives": list(req_scope.drive_roots),
+                   "access": self._access().to_dict(), "purpose": bound,
+                   "box_user": self._box_user(), "origin": "background", "continues": None}
+        if conversation_id:
+            request["conversation_id"] = conversation_id
+        if proposal_id:
+            request["proposal_id"] = proposal_id
+        return request
+
+    def _task_suggest(self):
+        """E30 A8b: is this message a task, and on which files? A task (or
+        `force`) gets a stored proposal the caller can start; nothing runs."""
+        if self._locked_guard():
+            return
+        vvs = self._read_vvs()
+        if vvs is None or self._task_guard():
+            return
+        user, drive = vvs
+        payload = self._read_json()
+        query = str(payload.get("query") or payload.get("question") or "").strip()
+        if not query:
+            self._send(400, {"ok": False, "error": "Missing 'query'"})
+            return
+        if len(query) > office_task.MAX_QUERY_CHARS:
+            self._send(400, {"ok": False, "error": "query_too_long"})
+            return
+        req_scope = self._scope_for(user, drive, payload)
+        if req_scope is None:
+            return
+        bound = self._purpose_for(payload)
+        if bound is None:
+            return
+        access = self._access()
+        decision, record = _suggest(user, drive, query, req_scope, access,
+                                    self._link_id(payload), force=payload.get("force") is True)
+        if not _log_query(user, drive, req_scope, "task:suggest", bound, query,
+                          _suggest_summary(decision, record), access=access):
+            if record is not None:
+                PROPOSALS.take(user, drive, record["proposal_id"])
+            self._send(503, {"ok": False, "error": "query log unavailable"})
+            return
+        body = {"ok": True, "kind": decision["kind"], "by": decision["by"],
+                "cues": decision.get("cues") or [], "proposal": None}
+        if record is not None:
+            body["proposal"] = office_suggest.view(record)
+            body["card"] = office_suggest.card(record, payload.get("lang")
+                                               or llm.detect_lang(query), _proposal_days())
+        self._send(200, body)
+
+    def _proposal_of(self, payload, take=False):
+        """(user, drive, record) of the caller's pending proposal, or None after
+        the refusal: another user's, another drive's, an expired or a used
+        proposal does not exist for the caller."""
+        vvs = self._read_vvs()
+        if vvs is None or self._task_guard():
+            return None
+        user, drive = vvs
+        pid = str(payload.get("proposal_id") or "")
+        record = (PROPOSALS.take if take else PROPOSALS.get)(user, drive, pid)
+        if record is None:
+            self._send(404, {"ok": False, "error": "unknown proposal_id"})
+            return None
+        return user, drive, record
+
+    def _task_proposal(self):
+        found = self._proposal_of(self._read_json())
+        if found is not None:
+            self._send(200, office_suggest.view(found[2]))
+
+    def _task_dismiss(self):
+        if self._locked_guard():
+            return
+        found = self._proposal_of(self._read_json(), take=True)
+        if found is not None:
+            self._send(200, {"ok": True, "proposal_id": found[2]["proposal_id"],
+                             "dismissed": True})
+
+    def _task_start(self):
+        """Start a pending proposal as a task, with the files the caller kept
+        or added (`folders`, `files`; the proposal's own when neither is
+        given). The paths are checked against the caller's scope now, as for
+        any task; a proposal starts once."""
+        if self._locked_guard():
+            return
+        payload = self._read_json()
+        found = self._proposal_of(payload)
+        if found is None:
+            return
+        user, drive, record = found
+        chosen = {key: payload[key] for key in ("folders", "files") if key in payload}
+        if not chosen:
+            chosen = {"files": list(record.get("items") or [])}
+        chosen["params"] = payload.get("params")
+        try:
+            items, params = office_task.parse_request(chosen)
+        except office_task.RequestError as e:
+            self._send(e.status, e.as_dict())
+            return
+        req_scope = self._scope_for(user, drive, payload)
+        if req_scope is None:
+            return
+        bound = self._purpose_for(payload)
+        if bound is None:
+            return
+        request = self._task_request(record.get("query") or "", items, params,
+                                     payload.get("lang"), req_scope, bound,
+                                     record.get("conversation_id"), record["proposal_id"])
+        with _TASK_LOCK:
+            if PROPOSALS.get(user, drive, record["proposal_id"]) is None:
+                self._send(404, {"ok": False, "error": "unknown proposal_id"})
+                return
+            code, body = self._task_queue(user, drive, request, req_scope)
+            if code == 202:
+                PROPOSALS.take(user, drive, record["proposal_id"])
+                body = dict(body, proposal_id=record["proposal_id"])
+        self._send(code, body)
+
+    def _task_queue(self, user, drive, request, req_scope):
+        """Check the named paths and queue the task: (code, body)."""
+        items = request["items"]
+        source = _task_source(request, items)
+        try:
+            office_task.check_scope(items, req_scope)
+            if not source.available():
+                raise workpack.WorkPackError("source_unavailable",
+                                             "the file source (%s) is not available"
+                                             % source.name, status=503)
+            _, entries, skipped = workpack.inventory(
+                source, items, req_scope, visible=_visible(self._access()),
+                result_folder=OFFICE_TASK["result_folder"])
+        except workpack.WorkPackError as e:
+            return e.status, dict(e.as_dict(), ok=False)
+        except workpack.SourceUnavailable as e:
+            return 503, {"ok": False, "error": "source_unavailable", "message": str(e)}
+        except drivestore.StoreError as e:
+            return e.status, {"ok": False, "error": e.code, "message": str(e)}
+        if not entries:
+            return 422, {"ok": False, "error": "empty",
+                         "message": "the named folders hold no usable file",
+                         "items": skipped[:workpack.MAX_LISTED]}
+        job_id = uuid.uuid4().hex
+        JOBS.create(job_id, user, drive, request)
+        try:
+            position = TASKS.submit(job_id, user, drive, (job_id, user, drive))
+        except scheduler.QueueFull as e:
+            JOBS.cancel_queued(user, drive, job_id)
+            return 429, {"ok": False, "error": "queue_full", "message": str(e)}
+        return 202, {"ok": True, "kind": office_task.KIND, "job_id": job_id,
+                     "status": "pending", "job_status": "queued", "queue_position": position,
+                     "files": len(entries), "skipped": len(skipped),
+                     "continues": request.get("continues")}
+
+    def _task_job(self, payload):
+        """(user, drive, job) of the caller's task named by `job_id`, or None
+        after the refusal. Another user's or another drive's job, or a job
+        that is not a task, does not exist for the caller."""
+        vvs = self._read_vvs()
+        if vvs is None or self._task_guard():
+            return None
+        user, drive = vvs
+        try:
+            job = JOBS.get(user, drive, str(payload.get("job_id") or ""))
+        except ValueError:
+            job = None
+        if job is None or (job.get("request") or {}).get("kind") != office_task.KIND:
+            self._send(404, {"ok": False, "error": "unknown job_id"})
+            return None
+        return user, drive, job
+
+    def _task_get(self):
+        found = self._task_job(self._read_json())
+        if found is None:
+            return
+        user, drive, job = found
+        position = None
+        if job.get("status") in ("queued", "running"):
+            position = TASKS.position(job["job_id"], user, drive)
+        self._send(200, office_task.view(job, position))
+
+    def _task_answer(self):
+        """Answer the open questions of a task that stopped at them: a new task
+        runs with the answers added to its parameters, in the scope of the
+        original narrowed to what the caller is entitled to now."""
+        if self._locked_guard():
+            return
+        payload = self._read_json()
+        found = self._task_job(payload)
+        if found is None:
+            return
+        user, drive, job = found
+        result = job.get("result") or {}
+        if job.get("status") != "done" or result.get("task_status") != office_agent.QUESTION:
+            self._send(409, {"ok": False, "error": "no_question",
+                             "status": job.get("status")})
+            return
+        names = [q.get("name") for q in office_task.open_questions(result)]
+        try:
+            answers = office_task.parse_params(payload.get("answers"), allowed=names)
+        except office_task.RequestError as e:
+            self._send(e.status, e.as_dict())
+            return
+        if not answers:
+            self._send(400, {"ok": False, "error": "empty", "message": "no answer was given"})
+            return
+        original = job.get("request") or {}
+        current = _resolve_scope(self.headers, user, drive, self._caller)
+        kept = [root for root in original.get("scope_drives") or []
+                if root in current.drive_roots]
+        if not kept:
+            self._send(403, {"ok": False, "error": "out_of_scope",
+                             "message": "the task's drives are no longer in your scope"})
+            return
+        req_scope = current.narrow(kept)
+        if PURPOSE["mode"] == "required" and not QUERY_LOG.available():
+            self._send(503, {"ok": False, "error": "query log unavailable"})
+            return
+        request = dict(original, params=dict(original.get("params") or {}, **answers),
+                       scope_drives=list(req_scope.drive_roots),
+                       access=self._access().to_dict(), box_user=self._box_user(),
+                       continues=job["job_id"])
+        with _TASK_LOCK:
+            current = JOBS.get(user, drive, job["job_id"]) or {}
+            if current.get("task_answered_by"):
+                self._send(409, {"ok": False, "error": "answered",
+                                 "answered_by": current["task_answered_by"]})
+                return
+            code, body = self._task_queue(user, drive, request, req_scope)
+            if code == 202:
+                JOBS.update(user, drive, job["job_id"], task_answered_by=body["job_id"])
+        self._send(code, body)
+
+    def _task_approve(self):
+        """The caller approves the draft of a finished task; only then can it
+        be saved. The approval is logged before it is recorded."""
+        if self._locked_guard():
+            return
+        found = self._task_job(self._read_json())
+        if found is None:
+            return
+        user, drive, job = found
+        result = job.get("result") or {}
+        if job.get("status") != "done" or not result.get("report"):
+            self._send(409, {"ok": False, "error": "no_draft", "status": job.get("status")})
+            return
+        with _TASK_LOCK:
+            approved = (JOBS.get(user, drive, job["job_id"]) or {}).get("task_approved")
+            if not approved:
+                if not self._task_log(user, drive, job, "task:approve", {"ok": True}):
+                    return
+                approved = {"by": user, "at": time.time()}
+                JOBS.update(user, drive, job["job_id"], task_approved=approved)
+                STORE.event("agent_approve", user, corpus.norm(drive), job=job["job_id"])
+                sys.stderr.write("[adapter] office task %s approved by %s\n"
+                                 % (job["job_id"], user))
+        self._send(200, {"ok": True, "job_id": job["job_id"], "approved": approved})
+
+    def _task_log(self, user, drive, job, kind, summary):
+        """Log one step on a task's result; False after the 503 when the log is
+        required and cannot be written."""
+        request = job.get("request") or {}
+        summary = dict(summary, job_id=job["job_id"],
+                       task_status=(job.get("result") or {}).get("task_status"))
+        if _log_query(user, drive, scope.rebuild(drive, request.get("scope_drives")), kind,
+                      request.get("purpose") or {}, request.get("query") or "", summary,
+                      access=self._access()):
+            return True
+        self._send(503, {"ok": False, "error": "query log unavailable"})
+        return False
+
+    def _task_save(self):
+        """Save an approved task's result as DOCX or XLSX: into the local room
+        (store) the task was asked in, under the result folder, uploaded and
+        indexed like any upload; to a ViVeSecBox drive over the file channel.
+        When the file cannot go there, the stored copy stays downloadable."""
+        if self._locked_guard():
+            return
+        payload = self._read_json()
+        found = self._task_job(payload)
+        if found is None:
+            return
+        user, drive, job = found
+        fmt = str(payload.get("format") or "docx").strip().lower()
+        if fmt not in office_task.FORMATS:
+            self._send(400, {"ok": False, "error": "unsupported format: %s" % fmt})
+            return
+        if not job.get("task_approved"):
+            self._send(409, {"ok": False, "error": "not_approved"})
+            return
+        report = (job.get("result") or {}).get("report") or {}
+        content = office_task.render(report, fmt,
+                                     TEMPLATES.docx_frame() if fmt == "docx" else None)
+        name = office_task.result_name(report.get("title"), fmt)
+        digest = hashlib.sha256(content).hexdigest()
+        if not self._task_log(user, drive, job, "task:save",
+                              {"ok": True, "format": fmt, "sha256": digest,
+                               "size": len(content)}):
+            return
+        if _store_holds(corpus.norm(drive)):
+            out = self._task_store_save(user, drive, job, name, content, fmt)
+        else:
+            out = self._deliver(user, drive, name, content, fmt)
+        out = dict(out, sha256=digest, job_id=job["job_id"])
+        entry = {"at": time.time(), "by": user, "format": fmt, "sha256": digest,
+                 "name": out.get("name"), "path": out.get("path"),
+                 "transferred": bool(out.get("transferred")), "reason": out.get("reason")}
+        with _TASK_LOCK:
+            saves = (JOBS.get(user, drive, job["job_id"]) or {}).get("task_saves") or []
+            JOBS.update(user, drive, job["job_id"], task_saves=saves + [entry])
+        STORE.event("agent_result", user, out.get("path") or corpus.norm(drive),
+                    job=job["job_id"], format=fmt, sha256=digest,
+                    transferred=entry["transferred"], reason=out.get("reason"),
+                    upload=(out.get("upload") or {}).get("id"))
+        sys.stderr.write("[adapter] office task %s saved by %s: %s %s\n" % (
+            job["job_id"], user, fmt, out.get("path") or out.get("reason")))
+        self._send(200, out)
+
+    def _task_store_save(self, user, drive, job, name, content, fmt):
+        """A result into the caller's local room, `<room>/<result folder>/`, as
+        an upload of the caller's (scanned, then indexed). The copy is stored
+        first; it stays for download when the room cannot take the file."""
+        stored = FILES.save(user, drive, name, content)
+        kept = {"ok": True, "transferred": False, "stored": True, "name": stored,
+                "format": fmt, "size": len(content),
+                "download": "%s?%s" % (FILES_DOWNLOAD_PATH,
+                                       urllib.parse.urlencode({"name": stored}))}
+        if not self._store_writer():
+            return dict(kept, reason="not_allowed")
+        if STORE.extensions is not None and \
+                drivestore.extension_of(stored) not in STORE.extensions:
+            return dict(kept, reason="type_not_allowed")
+        req_scope = _resolve_scope(self.headers, user, drive, self._caller)
+        visible = _visible(self._access())
+        try:
+            folder = STORE.canonical("%s/%s" % (STORE.room_root(corpus.norm(drive)),
+                                                OFFICE_TASK["result_folder"]))
+            if not req_scope.contains_path(folder):
+                return dict(kept, reason="out_of_scope")
+            path = None
+            for attempt in range(1, 101):
+                candidate = STORE.canonical("%s/%s" % (folder, office_task.numbered(stored,
+                                                                                    attempt)))
+                problem = STORE.conflict(candidate)
+                if problem == "parent_is_file":
+                    return dict(kept, reason="parent_is_file")
+                if problem is None and STORE.kind(candidate) is None \
+                        and not STORE.pending_for(candidate):
+                    path = candidate
+                    break
+            if path is None:
+                return dict(kept, reason="exists")
+            if not visible(path):
+                return dict(kept, reason="not_allowed")
+            record = STORE.receive(io.BytesIO(content).read, len(content), user,
+                                   corpus.norm(drive), path)
+        except drivestore.StoreError as e:
+            return dict(kept, reason=e.code)
+        UPLOADS.submit(record["id"])
+        FILES.delete(user, drive, stored)
+        return {"ok": True, "transferred": True, "name": path.rsplit("/", 1)[-1],
+                "format": fmt, "size": len(content), "path": path,
+                "upload": _upload_view(record)}
 
     def _feedback(self):
         """Rate one generated answer (up/down + optional reason/comment).
@@ -5911,6 +6669,8 @@ class Handler(BaseHTTPRequestHandler):
         cancelled = 0
         if result["state"] != "active":
             HEAVY_SCHEDULER.cancel_user(keys)
+            TASKS.cancel_user(keys)
+            PROPOSALS.drop_users(keys)
             cancelled = JOBS.cancel_user(keys)
         forget = getattr(DIRECTORY, "forget", None)
         if forget:

@@ -555,8 +555,10 @@ def _chat(system, user, history=None, timeout=600, num_ctx=None,
 
 def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
                cancel_event=None, progress_callback=None, stream=None, num_predict=None,
-               response_format=None):
+               response_format=None, sampling=None):
     options = {"temperature": TEMPERATURE}
+    if sampling:
+        options.update(sampling)
     if num_predict or NUM_PREDICT:
         options["num_predict"] = num_predict or NUM_PREDICT
     ctx = num_ctx or NUM_CTX
@@ -610,7 +612,8 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
         # back to the raw hits, which beats showing a confident blank answer.
         raise ThinkingBudgetExhausted(
             "model returned %d chars of reasoning and no answer; "
-            "raise ADAPTER_NUM_PREDICT (now %s)" % (len(thinking), NUM_PREDICT))
+            "raise ADAPTER_NUM_PREDICT (budget now %s)" % (len(thinking),
+                                                           options.get("num_predict")))
     return content, out.get("eval_count"), out.get("eval_duration")
 
 

@@ -1,0 +1,312 @@
+import base64
+import csv
+import io
+import os
+import shutil
+import tempfile
+import unittest
+
+import drivestore
+import scope
+import workpack
+from meta import MetaMirror
+from tablestore import TableStore
+from workpack import (ChannelSource, ExtractFailed, LocalSource, Limits, StoreSource,
+                      WorkPackError)
+
+ALPHA = "/storage/drives/alpha"
+BETA = "/storage/drives/beta"
+
+
+def fake_extract(calls=None):
+    """CSV -> one table, TXT -> text, `scan.pdf` -> no text layer, `bad.*` -> 422."""
+    def extract(path, content, max_rows):
+        if calls is not None:
+            calls.append((path, max_rows))
+        name = path.rsplit("/", 1)[-1]
+        if name.startswith("bad"):
+            raise ExtractFailed(422, "the file is damaged")
+        if name.endswith(".pdf"):
+            return {"text": "", "tables": [], "truncated": False,
+                    "warnings": [{"code": "no_text_layer"}, {"code": "text_only"}]}
+        if name.endswith(".csv"):
+            rows = list(csv.reader(io.StringIO(content.decode("utf-8"))))
+            data = rows[1:]
+            kept = data[:max_rows]
+            warnings = [] if len(kept) == len(data) else [
+                {"code": "rows_truncated", "table": name, "rows_total": len(data),
+                 "rows_kept": len(kept)}]
+            return {"text": "", "truncated": bool(warnings), "warnings": warnings, "tables": [{
+                "name": name[:-4], "header": rows[0], "rows": kept,
+                "row_numbers": list(range(2, 2 + len(kept))),
+                "source": {"file": name, "format": "csv", "columns": ["A", "B"],
+                           "percent_columns": ["B"], "notes": ["Price list 2026"]}}]}
+        return {"text": content.decode("utf-8"), "tables": [], "truncated": False,
+                "warnings": []}
+    return extract
+
+
+class LocalTreeTest(unittest.TestCase):
+    """One local folder holds two drives: alpha (in scope) and beta (not)."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.write("alpha/task/prices.csv", "item,discount\nA-1,0.25\nA-2,0.1\nA-3,0.05\nA-4,0\n")
+        self.write("alpha/task/notes.txt", "Reference date: 2026-10-31. " * 30)
+        self.write("alpha/task/sub/old.csv", "item,discount\nB-1,0.5\n")
+        self.write("alpha/task/.hidden.csv", "item,discount\nX,1\n")
+        self.write("alpha/task/~$prices.csv", "lock")
+        self.write("alpha/task/AI eredmények/report.csv", "item,discount\nR,1\n")
+        self.write("alpha/task/photo.png", "png" * 1000)
+        self.write("alpha/task/scan.pdf", "scan")
+        self.write("alpha/other/secret.txt", "not part of the task")
+        self.write("beta/task/foreign.csv", "item,discount\nZ,9\n")
+        self.source = LocalSource(self.root, "/storage/drives")
+        self.scope = scope.resolve(ALPHA + "/")
+
+    def write(self, rel, text):
+        path = os.path.join(self.root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+
+    def build(self, items, **kwargs):
+        kwargs.setdefault("extract", fake_extract())
+        kwargs.setdefault("result_folder", "AI eredmények")
+        return workpack.build(self.source, items, self.scope, **kwargs)
+
+    def test_folder_inventory_skips_hidden_lock_and_result_files(self):
+        pack = self.build([ALPHA + "/task"])
+        self.assertEqual([f.path for f in pack.files], [
+            ALPHA + "/task/notes.txt", ALPHA + "/task/photo.png", ALPHA + "/task/prices.csv",
+            ALPHA + "/task/scan.pdf", ALPHA + "/task/sub/old.csv"])
+        self.assertEqual(pack.skipped, [
+            {"path": ALPHA + "/task/.hidden.csv", "reason": "hidden"},
+            {"path": ALPHA + "/task/AI eredmények/report.csv", "reason": "result_folder"},
+            {"path": ALPHA + "/task/~$prices.csv", "reason": "hidden"}])
+        states = {f.path.rsplit("/", 1)[-1]: (f.status, f.reason) for f in pack.files}
+        self.assertEqual(states["photo.png"], ("unreadable", "unsupported file type"))
+        self.assertEqual(states["scan.pdf"], ("unreadable", "scanned PDF without a text layer"))
+        self.assertEqual(states["prices.csv"], ("ready", None))
+        self.assertEqual(pack.rows, 5)
+
+    def test_absolute_result_folder_and_named_files(self):
+        pack = self.build([ALPHA + "/task/prices.csv", ALPHA + "/task/sub",
+                           ALPHA + "/task/prices.csv"], result_folder=ALPHA + "/task/sub")
+        self.assertEqual([f.path for f in pack.files], [ALPHA + "/task/prices.csv"])
+        self.assertEqual(pack.skipped, [{"path": ALPHA + "/task/sub/old.csv",
+                                         "reason": "result_folder"}])
+
+    def test_other_drive_and_dot_dot_are_refused(self):
+        with self.assertRaises(WorkPackError) as ctx:
+            self.build([ALPHA + "/task", BETA + "/task"])
+        self.assertEqual((ctx.exception.code, ctx.exception.status), ("out_of_scope", 403))
+        for path in (ALPHA + "/task/../../beta/task", ALPHA + "/./task", "task/prices.csv",
+                     ALPHA + "//task"):
+            with self.assertRaises(WorkPackError) as ctx:
+                self.build([path])
+            self.assertEqual(ctx.exception.code, "invalid_path", path)
+
+    def test_the_drive_root_never_reaches_another_drive(self):
+        pack = self.build([ALPHA])
+        self.assertTrue(pack.files)
+        self.assertTrue(all(f.path.startswith(ALPHA + "/") for f in pack.files))
+
+    def test_files_the_caller_may_not_see(self):
+        visible = lambda path: not path.endswith("prices.csv")  # noqa: E731
+        pack = self.build([ALPHA + "/task"], visible=visible)
+        self.assertNotIn(ALPHA + "/task/prices.csv", [f.path for f in pack.files])
+        self.assertNotIn(ALPHA + "/task/prices.csv", [s["path"] for s in pack.skipped])
+        with self.assertRaises(WorkPackError) as ctx:
+            self.build([ALPHA + "/task/prices.csv", ALPHA + "/task/nothing.csv"],
+                       visible=visible)
+        self.assertEqual(ctx.exception.code, "missing")
+        self.assertEqual(ctx.exception.items, [
+            {"path": ALPHA + "/task/prices.csv", "reason": "not-found"},
+            {"path": ALPHA + "/task/nothing.csv", "reason": "not-found"}])
+
+    def test_nothing_usable(self):
+        with self.assertRaises(WorkPackError) as ctx:
+            self.build([ALPHA + "/task/~$prices.csv"])
+        self.assertEqual(ctx.exception.code, "empty")
+        self.assertEqual(ctx.exception.items, [{"path": ALPHA + "/task/~$prices.csv",
+                                                "reason": "hidden"}])
+
+    def test_limits_are_checked_before_anything_is_fetched(self):
+        reads = []
+        read = self.source.read
+        self.source.read = lambda path: reads.append(path) or read(path)
+        cases = [(Limits(max_files=4), "too_many_files"),
+                 (Limits(max_bytes=100), "too_large"),
+                 (Limits(max_file_bytes=200), "file_too_large")]
+        for limits, code in cases:
+            with self.assertRaises(WorkPackError) as ctx:
+                self.build([ALPHA + "/task"], limits=limits)
+            self.assertEqual((ctx.exception.code, ctx.exception.status), (code, 413))
+        self.assertEqual(reads, [])
+
+    def test_row_limit_is_shared_by_the_files(self):
+        calls = []
+        pack = self.build([ALPHA + "/task/prices.csv", ALPHA + "/task/sub/old.csv"],
+                          extract=fake_extract(calls), limits=Limits(max_rows=5))
+        self.assertEqual(calls, [(ALPHA + "/task/prices.csv", 5), (ALPHA + "/task/sub/old.csv", 1)])
+        self.assertEqual(pack.rows, 5)
+        with self.assertRaises(WorkPackError) as ctx:
+            self.build([ALPHA + "/task/prices.csv", ALPHA + "/task/sub/old.csv"],
+                       limits=Limits(max_rows=4))
+        self.assertEqual(ctx.exception.code, "too_many_rows")
+
+    def test_extraction_failures(self):
+        self.write("alpha/task/bad.csv", "x")
+        pack = self.build([ALPHA + "/task/bad.csv", ALPHA + "/task/prices.csv"])
+        self.assertEqual([(f.status, f.reason) for f in pack.files],
+                         [("unreadable", "the file is damaged"), ("ready", None)])
+
+        def busy(path, content, max_rows):
+            raise ExtractFailed(503, "extraction is busy")
+        with self.assertRaises(WorkPackError) as ctx:
+            self.build([ALPHA + "/task/prices.csv"], extract=busy)
+        self.assertEqual((ctx.exception.code, ctx.exception.status), ("extract_unavailable", 503))
+
+    def test_load_and_describe_for_the_planner(self):
+        pack = self.build([ALPHA + "/task"])
+        store = TableStore()
+        self.addCleanup(store.close)
+        with self.assertRaises(ValueError):
+            pack.describe(store)
+        pack.load(store)
+        names = [name for f in pack.files for name in f.loaded]
+        self.assertEqual(names, ["prices", "old"])
+        self.assertEqual(store.catalog()[0]["source"]["path"], ALPHA + "/task/prices.csv")
+        text = pack.describe(store)
+        self.assertIn("FILE %s/task/prices.csv (csv, " % ALPHA, text)
+        self.assertIn("TABLE prices (4 rows; prices.csv): _row number (source row), item text, "
+                      "discount number", text)
+        self.assertIn("(2, 'A-1', 0.25)", text)
+        self.assertNotIn("A-4", text)                     # three sample rows only
+        self.assertIn("notes: Price list 2026", text)
+        self.assertIn("percent columns (stored as fractions, 0.25 = 25%): discount", text)
+        self.assertIn("TEXT 840 characters: Reference date: 2026-10-31.", text)
+        self.assertIn("photo.png (png, 2.9 KB) UNREADABLE: unsupported file type", text)
+        self.assertIn("LEFT OUT: %s/task/.hidden.csv (hidden)" % ALPHA, text)
+        self.assertNotIn("secret", text)
+        self.assertEqual(pack.as_dict()["files"][2]["engine_tables"], ["prices"])
+
+
+class StoreSourceTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.store = drivestore.DriveStore(self.root)
+        room = self.store.create_room("Pénzügy")
+        self.room = room
+        folder = os.path.join(self.root, "rooms", "Pénzügy", "Október")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "árlista.csv"), "w", encoding="utf-8") as handle:
+            handle.write("item,discount\nA,1\n")
+
+    def test_local_room_with_nfd_request(self):
+        import unicodedata
+        nfd = unicodedata.normalize("NFD", self.room + "/Október")
+        pack = workpack.build(StoreSource(self.store), [nfd], scope.resolve(self.room),
+                              fake_extract())
+        self.assertEqual([f.path for f in pack.files], [self.room + "/Október/árlista.csv"])
+        self.assertEqual(pack.rows, 1)
+        self.assertEqual(pack.source, "store")
+
+    def test_missing_folder(self):
+        with self.assertRaises(WorkPackError) as ctx:
+            workpack.build(StoreSource(self.store), [self.room + "/November"],
+                           scope.resolve(self.room), fake_extract())
+        self.assertEqual(ctx.exception.code, "missing")
+
+
+class FakeHub:
+    def __init__(self, files, errors=None, connected=True):
+        self.files = files
+        self.errors = errors or {}
+        self.up = connected
+        self.asked = []
+
+    def connected(self):
+        return self.up
+
+    def get_file(self, user, path, timeout=30.0):
+        self.asked.append((user, path))
+        if path in self.errors:
+            return {"error": self.errors[path]}, b""
+        return {"path": path}, self.files[path]
+
+
+class ChannelSourceTest(unittest.TestCase):
+    def setUp(self):
+        self.mirror = MetaMirror()
+        self.files = {ALPHA + "/q3/a.csv": b"item,discount\nA,1\n",
+                      ALPHA + "/q3/b.txt": b"memo"}
+        self.mirror.upsert(ALPHA + "/q3", False, 1, 0)
+        for path, content in self.files.items():
+            self.mirror.upsert(path, True, 1, len(content))
+        self.scope = scope.resolve(ALPHA)
+
+    def test_files_are_asked_in_the_users_name(self):
+        hub = FakeHub(self.files)
+        pack = workpack.build(ChannelSource(self.mirror, hub, "anna"), [ALPHA + "/q3"],
+                              self.scope, fake_extract())
+        self.assertEqual(sorted(hub.asked), [("anna", ALPHA + "/q3/a.csv"),
+                                             ("anna", ALPHA + "/q3/b.txt")])
+        self.assertEqual(pack.source, "ws-fs")
+        self.assertEqual([f.status for f in pack.files], ["ready", "ready"])
+
+    def test_a_refused_file_stops_the_pack(self):
+        hub = FakeHub(self.files, errors={ALPHA + "/q3/b.txt": "permission"})
+        with self.assertRaises(WorkPackError) as ctx:
+            workpack.build(ChannelSource(self.mirror, hub, "anna"), [ALPHA + "/q3"],
+                           self.scope, fake_extract())
+        self.assertEqual(ctx.exception.code, "missing")
+        self.assertEqual(ctx.exception.items, [{"path": ALPHA + "/q3/b.txt",
+                                                "reason": "permission"}])
+
+    def test_no_channel(self):
+        for hub in (FakeHub(self.files, connected=False),
+                    FakeHub(self.files, errors={ALPHA + "/q3/a.csv": "channel-closed"})):
+            with self.assertRaises(WorkPackError) as ctx:
+                workpack.build(ChannelSource(self.mirror, hub, "anna"), [ALPHA + "/q3"],
+                               self.scope, fake_extract())
+            self.assertEqual((ctx.exception.code, ctx.exception.status),
+                             ("source_unavailable", 503))
+
+
+class RagExtractorTest(unittest.TestCase):
+    def test_request_and_errors(self):
+        sent = []
+
+        def post(route, body):
+            sent.append((route, body))
+            return {"ok": True, "document": {"text": "x", "tables": []}}
+        document = workpack.rag_extractor(post)(ALPHA + "/q3/a b.csv", b"\x00data", 7)
+        self.assertEqual(document["text"], "x")
+        self.assertEqual(sent, [("/rag/extract_document", {
+            "path": "a b.csv", "content_b64": base64.b64encode(b"\x00data").decode(),
+            "max_rows": 7})])
+
+        class RagError(Exception):
+            status = 415
+            body = {"ok": False, "error": "unsupported file type: .png"}
+
+        def refuse(route, body):
+            raise RagError()
+        with self.assertRaises(ExtractFailed) as ctx:
+            workpack.rag_extractor(refuse)("/x.png", b"", 1)
+        self.assertEqual((ctx.exception.status, str(ctx.exception)),
+                         (415, "unsupported file type: .png"))
+
+        def down(route, body):
+            raise OSError("connection refused")
+        with self.assertRaises(ExtractFailed) as ctx:
+            workpack.rag_extractor(down)("/x.csv", b"", 1)
+        self.assertEqual(ctx.exception.status, 503)
+
+
+if __name__ == "__main__":
+    unittest.main()

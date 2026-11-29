@@ -1,0 +1,271 @@
+{
+  "id": "invoice_match",
+  "version": 4,
+  "title": "Invoice check against contract, order and receipt (three-way match)",
+  "when": "Supplier invoice lines are to be matched with the contract prices, the orders (PO) and the goods receipts (GRN), and the deviations listed with the amount at stake and drafted into claims.",
+  "triggers": ["three-way", "3-way", "goods receipt", "grn", "invoice+contract", "invoice+order", "teljesítésigazolás", "számla+szerződés", "számlá+szerződés", "számlá+megrendelés", "rechnung+vertrag", "rechnungsprüfung", "wareneingang", "faktura+kontrakt", "varemodtagelse"],
+  "parameters": [
+    {"name": "vat_rate", "meaning": "the VAT rate that applies to the invoiced items, when a document or the request names it"}
+  ],
+  "rules": [
+    "One base row per invoice line: _row, invoice number, date, supplier, order number, item, quantity, unit price, VAT rate, net amount = quantity × unit price. Join the contract price of the supplier AND the item, the order line by the order number (and the item when an order has several lines) and the receipt by the order number (and item).",
+    "The allowed unit price on the invoice date is the supplier's contract price raised by the indexation its contract allows from its effective date: price × (1 + rate). Each supplier has its own rule (a fixed price allows no raise); read it from document_rules or the documents. The allowed price is rounded to whole currency units as an invoice would be; a difference below one currency unit per unit is rounding, not an exception.",
+    "A line with no order (empty or not found) or with an item the supplier's contract does not list (e.g. a surcharge the contract allows only by a separate written agreement) is one exception for its full net amount; do not run the price and quantity checks on it, they have no basis.",
+    "Price above the allowed price: amount = (invoiced price - allowed price) × invoiced quantity. Price below the allowed price is a favourable deviation, with the same signed amount (negative): listed as INFO, never claimed.",
+    "Quantity invoiced above the received quantity: amount = (invoiced - received) × invoiced price. Received and invoiced above the ordered quantity (delivery beyond the order): amount = (invoiced - ordered) × invoiced price. A line with an order but no receipt: one exception for its full net amount.",
+    "Exact duplicate: the same invoice number and line occur more than once; every occurrence after the first is claimed for its full net amount. Suspected duplicate: a different invoice number with the same supplier, order, item, quantity and amount as an earlier invoice; the later one is claimed for its full net amount and named with the earlier one as its reference; the earlier one is not claimed.",
+    "Wrong VAT rate: the invoiced rate differs from the rate that applies; the amount at stake is the tax difference, net amount × (applicable rate - invoiced rate).",
+    "The exception list has one row per exception (a line may have several, except as said above): invoice number, supplier, item, a short description with the compared values, the amount at stake as a number, a type label (price, quantity, duplicate, VAT, no order, no receipt, not in contract, INFO for favourable) in the language of the request, and whether it is claimed. The total claimed is the sum of the claimed amounts (INFO rows and duplicate references excluded).",
+    "Claims per supplier: supplier, the invoices concerned, the claimed amount; the letter text is prose (not_covered) unless the request asks for it as a table. Nothing is paid, blocked or booked."
+  ],
+  "outputs": [
+    "Exception list: invoice, supplier, item, description, amount at stake, type, claimed (yes / no).",
+    "Claims per supplier: supplier, invoices, claimed amount."
+  ],
+  "sql": [
+    "Compute the checks in one step on the base rows (one CASE or column per check), then build the exception list as a UNION ALL of one SELECT per exception type over that step; never join the price lists of several suppliers in a way that multiplies the rows.",
+    "Join the order and receipt lines on order number AND item, or the quantities of another item come in.",
+    "Duplicates: ROW_NUMBER() OVER (PARTITION BY invoice number, item, quantity, unit price ORDER BY _row) > 1 for exact ones; for suspected ones join each line to an earlier line (smaller _row or date) of the same supplier, order, item, quantity and amount with a different invoice number."
+  ],
+  "recipe": {
+    "prefix": "im",
+    "inputs": [
+      {
+        "name": "invoices", "required": true, "many": true,
+        "meaning": "the supplier invoice lines",
+        "roles": [
+          {"name": "invoice_no", "type": "text", "required": true, "meaning": "the invoice number"},
+          {"name": "date", "type": "date", "meaning": "the invoice date"},
+          {"name": "supplier", "type": "text", "meaning": "the supplier"},
+          {"name": "order_no", "type": "text", "meaning": "the order (PO) number the line refers to"},
+          {"name": "item", "type": "text", "required": true, "meaning": "the item invoiced"},
+          {"name": "quantity", "type": "number", "required": true, "meaning": "the quantity invoiced"},
+          {"name": "unit_price", "type": "number", "meaning": "the invoiced net unit price"},
+          {"name": "amount", "type": "number", "meaning": "the net amount of the line"},
+          {"name": "vat_rate", "type": "number", "meaning": "the VAT rate on the line"}
+        ],
+        "at_least": [{"roles": ["unit_price", "amount"], "count": 1}]
+      },
+      {
+        "name": "contracts", "many": true,
+        "meaning": "the contract price lists; one source per supplier when each supplier has its own list",
+        "roles": [
+          {"name": "supplier", "type": "text", "meaning": "the supplier of the price (a column, or the supplier a price list belongs to, as {\"value\": ...}); null when one list holds for every supplier"},
+          {"name": "item", "type": "text", "required": true, "meaning": "the item"},
+          {"name": "price", "type": "number", "required": true, "meaning": "the contract unit price"},
+          {"name": "index_rate", "type": "number", "decisive": true, "meaning": "the price raise (indexation) the contract allows, e.g. {\"value\": 3.5} for 3.5%; {\"value\": 0} for a fixed price"},
+          {"name": "index_from", "type": "date", "meaning": "the date the raise applies from, as {\"value\": \"YYYY-MM-DD\"}"}
+        ]
+      },
+      {
+        "name": "orders", "many": true,
+        "meaning": "the purchase order lines",
+        "roles": [
+          {"name": "order_no", "type": "text", "required": true, "meaning": "the order number"},
+          {"name": "item", "type": "text", "meaning": "the item ordered"},
+          {"name": "quantity", "type": "number", "meaning": "the quantity ordered"},
+          {"name": "supplier", "type": "text", "meaning": "the supplier"}
+        ]
+      },
+      {
+        "name": "receipts", "many": true,
+        "meaning": "the goods receipts or certificates of performance",
+        "roles": [
+          {"name": "order_no", "type": "text", "required": true, "meaning": "the order number received against"},
+          {"name": "item", "type": "text", "meaning": "the item received"},
+          {"name": "quantity", "type": "number", "required": true, "meaning": "the quantity received"}
+        ]
+      }
+    ],
+    "parameters": [
+      {"name": "vat_rate", "type": "number", "meaning": "the VAT rate that applies to the items, as a document or the request writes it (e.g. 27 for 27%); null when none says it"},
+      {"name": "price_tolerance", "type": "number", "meaning": "the price difference per unit a document accepts (e.g. 1 for ±1 per unit); null when none says it"}
+    ],
+    "steps": [
+      {
+        "name": "lines",
+        "meaning": "the invoice lines with unit_price, net = quantity × unit price and fold keys",
+        "sql": [
+          "SELECT src, src_row, invoice_no, date, supplier, order_no, item, quantity,",
+          "  COALESCE(unit_price, CASE WHEN quantity <> 0 THEN amount * 1.0 / quantity END) AS unit_price,",
+          "  COALESCE(amount, quantity * unit_price) AS net, vat_rate,",
+          "  NULLIF(fold(invoice_no), '') AS k_invoice, NULLIF(fold(supplier), '') AS k_supplier,",
+          "  NULLIF(fold(order_no), '') AS k_order, NULLIF(fold(item), '') AS k_item,",
+          "  NULLIF(trim(CASE WHEN instr(fold(item), '(') > 0 THEN substr(fold(item), 1, instr(fold(item), '(') - 1)",
+          "    ELSE fold(item) END), '') AS k_short",
+          "FROM {invoices}"
+        ]
+      },
+      {
+        "name": "prices",
+        "meaning": "the contract prices with the raise as a fraction and fold keys",
+        "sql": [
+          "SELECT src, src_row, supplier, item, price,",
+          "  CASE WHEN index_rate >= 1 THEN index_rate / 100.0 ELSE COALESCE(index_rate, 0) END AS index_rate,",
+          "  index_from, NULLIF(fold(supplier), '') AS k_supplier, NULLIF(fold(item), '') AS k_item,",
+          "  NULLIF(trim(CASE WHEN instr(fold(item), '(') > 0 THEN substr(fold(item), 1, instr(fold(item), '(') - 1)",
+          "    ELSE fold(item) END), '') AS k_short",
+          "FROM {contracts}"
+        ]
+      },
+      {
+        "name": "ordered",
+        "meaning": "the order lines with fold keys",
+        "sql": [
+          "SELECT src, src_row, order_no, item, quantity, supplier, NULLIF(fold(order_no), '') AS k_order,",
+          "  NULLIF(fold(item), '') AS k_item,",
+          "  NULLIF(trim(CASE WHEN instr(fold(item), '(') > 0 THEN substr(fold(item), 1, instr(fold(item), '(') - 1)",
+          "    ELSE fold(item) END), '') AS k_short",
+          "FROM {orders}"
+        ]
+      },
+      {
+        "name": "received",
+        "meaning": "the receipt lines with fold keys",
+        "sql": [
+          "SELECT src, src_row, order_no, item, quantity, NULLIF(fold(order_no), '') AS k_order,",
+          "  NULLIF(fold(item), '') AS k_item,",
+          "  NULLIF(trim(CASE WHEN instr(fold(item), '(') > 0 THEN substr(fold(item), 1, instr(fold(item), '(') - 1)",
+          "    ELSE fold(item) END), '') AS k_short",
+          "FROM {receipts}"
+        ]
+      },
+      {
+        "name": "checked",
+        "meaning": "one row per invoice line with what it is compared to: contract_price, index_rate (fraction), allowed_price on the invoice date, ordered and received quantity, applicable_vat and invoiced_vat (fractions), earlier_invoice (of a suspected duplicate) and line_exception (duplicate, suspected_duplicate, no_order, not_in_contract or no_receipt; NULL when the line is checked further)",
+        "sql": [
+          "WITH l AS (",
+          "  SELECT l.*, ROW_NUMBER() OVER (PARTITION BY l.k_invoice, l.k_item, l.quantity, l.unit_price",
+          "    ORDER BY l.src, l.src_row) AS copy_no",
+          "  FROM {lines} l),",
+          "e AS (",
+          "  SELECT l.src, l.src_row,",
+          "    (SELECT min(x.invoice_no) FROM l x WHERE x.copy_no = 1 AND x.k_invoice IS NOT l.k_invoice",
+          "      AND x.k_supplier IS l.k_supplier AND x.k_order IS l.k_order AND x.k_item = l.k_item",
+          "      AND x.quantity = l.quantity AND abs(x.net - l.net) < 0.005",
+          "      AND (COALESCE(x.date, '') < COALESCE(l.date, '') OR (COALESCE(x.date, '') = COALESCE(l.date, '')",
+          "        AND (x.src < l.src OR (x.src = l.src AND x.src_row < l.src_row))))) AS earlier_invoice",
+          "  FROM l),",
+          "c AS (",
+          "  SELECT l.src, l.src_row, p.price, p.index_rate, p.index_from, p.supplier,",
+          "    ROW_NUMBER() OVER (PARTITION BY l.src, l.src_row ORDER BY CASE WHEN p.k_item = l.k_item THEN 0 ELSE 1 END,",
+          "      CASE WHEN p.k_supplier = l.k_supplier THEN 0 ELSE 1 END, p.src, p.src_row) AS pick",
+          "  FROM l JOIN {prices} p ON p.k_short = l.k_short",
+          "    AND (p.k_supplier IS NULL OR l.k_supplier IS NULL OR instr(l.k_supplier, p.k_supplier) > 0",
+          "      OR instr(p.k_supplier, l.k_supplier) > 0)),",
+          "q AS (",
+          "  SELECT l.src, l.src_row,",
+          "    (SELECT count(*) FROM {ordered} o WHERE o.k_order = l.k_order) AS order_lines,",
+          "    COALESCE((SELECT sum(o.quantity) FROM {ordered} o WHERE o.k_order = l.k_order AND o.k_item = l.k_item),",
+          "      (SELECT sum(o.quantity) FROM {ordered} o WHERE o.k_order = l.k_order AND o.k_short = l.k_short),",
+          "      (SELECT sum(o.quantity) FROM {ordered} o WHERE o.k_order = l.k_order AND o.k_item IS NULL)) AS ordered,",
+          "    (SELECT count(*) FROM {received} r WHERE r.k_order = l.k_order) AS receipt_lines,",
+          "    COALESCE((SELECT sum(r.quantity) FROM {received} r WHERE r.k_order = l.k_order AND r.k_item = l.k_item),",
+          "      (SELECT sum(r.quantity) FROM {received} r WHERE r.k_order = l.k_order AND r.k_short = l.k_short),",
+          "      (SELECT sum(r.quantity) FROM {received} r WHERE r.k_order = l.k_order AND r.k_item IS NULL)) AS received",
+          "  FROM l),",
+          "n AS (",
+          "  SELECT (SELECT count(*) FROM {ordered}) AS orders, (SELECT count(*) FROM {prices}) AS prices,",
+          "    (SELECT count(*) FROM {received}) AS receipts,",
+          "    CASE WHEN {p:vat_rate} >= 1 THEN {p:vat_rate} / 100.0 ELSE {p:vat_rate} END AS vat)",
+          "SELECT l.src, l.src_row, l.invoice_no, l.date, COALESCE(l.supplier, c.supplier) AS supplier, l.order_no,",
+          "  l.item, l.quantity, l.unit_price,",
+          "  l.net, c.price AS contract_price, c.index_rate, c.index_from,",
+          "  CASE WHEN c.price IS NOT NULL THEN round_half_up(c.price * (1 + CASE WHEN c.index_from IS NULL",
+          "    OR l.date IS NULL OR l.date >= c.index_from THEN c.index_rate ELSE 0 END), 0) END AS allowed_price,",
+          "  q.ordered, q.received, n.vat AS applicable_vat,",
+          "  CASE WHEN l.vat_rate >= 1 THEN l.vat_rate / 100.0 ELSE l.vat_rate END AS invoiced_vat,",
+          "  e.earlier_invoice, l.copy_no,",
+          "  CASE WHEN l.copy_no > 1 THEN 'duplicate'",
+          "       WHEN e.earlier_invoice IS NOT NULL THEN 'suspected_duplicate'",
+          "       WHEN n.orders > 0 AND q.order_lines = 0 THEN 'no_order'",
+          "       WHEN n.prices > 0 AND c.price IS NULL THEN 'not_in_contract'",
+          "       WHEN n.receipts > 0 AND l.k_order IS NOT NULL AND q.receipt_lines = 0 THEN 'no_receipt'",
+          "  END AS line_exception",
+          "FROM l JOIN e ON e.src = l.src AND e.src_row = l.src_row",
+          "JOIN q ON q.src = l.src AND q.src_row = l.src_row",
+          "LEFT JOIN c ON c.src = l.src AND c.src_row = l.src_row AND c.pick = 1",
+          "CROSS JOIN n",
+          "ORDER BY l.src, l.src_row"
+        ]
+      },
+      {
+        "name": "exceptions",
+        "meaning": "the exception list, one row per exception: invoice_no, supplier, item, kind (duplicate, suspected_duplicate, no_order, not_in_contract, no_receipt, price, favourable, quantity, over_order, vat), amount at stake (a favourable deviation is negative), claimed (1, or 0 for a favourable deviation), the compared values (invoiced, allowed or expected) and reference (the earlier invoice of a suspected duplicate)",
+        "sql": [
+          "SELECT * FROM (",
+          "  SELECT src, src_row, invoice_no, supplier, item, order_no, line_exception AS kind, net AS amount, 1 AS claimed,",
+          "    net AS invoiced, NULL AS expected, earlier_invoice AS reference",
+          "  FROM {checked} WHERE line_exception IS NOT NULL",
+          "  UNION ALL",
+          "  SELECT src, src_row, invoice_no, supplier, item, order_no, 'price', (unit_price - allowed_price) * quantity, 1,",
+          "    unit_price, allowed_price, NULL",
+          "  FROM {checked} WHERE line_exception IS NULL",
+          "    AND unit_price - allowed_price > COALESCE({p:price_tolerance}, 0.5)",
+          "  UNION ALL",
+          "  SELECT src, src_row, invoice_no, supplier, item, order_no, 'favourable', (unit_price - allowed_price) * quantity, 0,",
+          "    unit_price, allowed_price, NULL",
+          "  FROM {checked} WHERE line_exception IS NULL",
+          "    AND allowed_price - unit_price > COALESCE({p:price_tolerance}, 0.5)",
+          "  UNION ALL",
+          "  SELECT src, src_row, invoice_no, supplier, item, order_no, 'quantity', (quantity - received) * unit_price, 1,",
+          "    quantity, received, NULL",
+          "  FROM {checked} WHERE line_exception IS NULL AND received IS NOT NULL AND quantity > received",
+          "  UNION ALL",
+          "  SELECT src, src_row, invoice_no, supplier, item, order_no, 'over_order',",
+          "    (min(quantity, received) - ordered) * unit_price, 1, min(quantity, received), ordered, NULL",
+          "  FROM {checked} WHERE line_exception IS NULL AND ordered IS NOT NULL AND received IS NOT NULL",
+          "    AND received > ordered AND quantity > ordered",
+          "  UNION ALL",
+          "  SELECT src, src_row, invoice_no, supplier, item, order_no, 'vat', net * (applicable_vat - invoiced_vat), 1,",
+          "    invoiced_vat, applicable_vat, NULL",
+          "  FROM {checked} WHERE (line_exception IS NULL OR line_exception NOT IN ('duplicate', 'suspected_duplicate'))",
+          "    AND applicable_vat IS NOT NULL AND invoiced_vat IS NOT NULL AND abs(applicable_vat - invoiced_vat) > 0.0001",
+          ") ORDER BY src, src_row, kind"
+        ],
+        "output": {
+          "title": "Exception list",
+          "columns": [
+            {"name": "src", "label": "Source table", "format": "text"},
+            {"name": "src_row", "label": "Source row", "format": "integer"},
+            {"name": "invoice_no", "label": "Invoice", "format": "text"},
+            {"name": "supplier", "label": "Supplier", "format": "text"},
+            {"name": "item", "label": "Item", "format": "text"},
+            {"name": "order_no", "label": "Order", "format": "text"},
+            {"name": "kind", "label": "Exception", "format": "code"},
+            {"name": "amount", "label": "Amount at stake", "format": "amount"},
+            {"name": "claimed", "label": "Claimed", "format": "flag"},
+            {"name": "invoiced", "label": "Invoiced value", "format": "amount"},
+            {"name": "expected", "label": "Allowed or expected value", "format": "amount"},
+            {"name": "reference", "label": "Earlier invoice", "format": "text"}
+          ]
+        }
+      },
+      {
+        "name": "claims",
+        "meaning": "claims per supplier: the invoices concerned, the claimed amount (claimed exceptions only) and the count of exceptions",
+        "sql": [
+          "SELECT supplier, group_concat(DISTINCT invoice_no) AS invoices, sum(amount) AS claimed_amount,",
+          "  count(*) AS exceptions",
+          "FROM {exceptions} WHERE claimed = 1 GROUP BY supplier ORDER BY supplier"
+        ],
+        "output": {
+          "title": "Claims per supplier",
+          "columns": [
+            {"name": "supplier", "label": "Supplier", "format": "text"},
+            {"name": "invoices", "label": "Invoices", "format": "text"},
+            {"name": "claimed_amount", "label": "Claimed amount", "format": "amount"},
+            {"name": "exceptions", "label": "Exceptions", "format": "integer"}
+          ]
+        }
+      }
+    ],
+    "checks": [
+      {
+        "name": "net_amounts",
+        "rule": "every invoice line has a net amount (quantity and unit price, or the amount)",
+        "sql": "SELECT src, src_row, invoice_no, item FROM {lines} WHERE net IS NULL ORDER BY src, src_row"
+      }
+    ]
+  }
+}
