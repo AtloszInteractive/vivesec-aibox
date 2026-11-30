@@ -1073,6 +1073,46 @@ class ReleaseModelsTest(unittest.TestCase):
             self.ollama(stick, "bge-m3", [b"other config", b"other"])
             self.assertRaises(si.InstallError, si.place_model, pin, stick, Path(tmp) / "box2")
 
+    def test_a_dead_ipv6_route_costs_seconds_not_minutes(self):
+        import socket
+        tried = []
+
+        class Socket:
+            def __init__(self, family, kind, proto):
+                self.family, self.timeouts = family, []
+
+            def settimeout(self, seconds):
+                self.timeouts.append(seconds)
+
+            def connect(self, target):
+                tried.append((target[0], self.timeouts[-1]))
+                if self.family == socket.AF_INET6:
+                    raise TimeoutError("timed out")
+
+            def close(self):
+                pass
+
+            def bind(self, address):
+                pass
+        infos = [(socket.AF_INET6, 1, 6, "", ("2606:4700::1", 443, 0, 0)),
+                 (socket.AF_INET6, 1, 6, "", ("2606:4700::2", 443, 0, 0)),
+                 (socket.AF_INET, 1, 6, "", ("104.18.16.170", 443))]
+        with mock.patch.object(si.socket, "getaddrinfo", return_value=infos), \
+                mock.patch.object(si.socket, "socket", Socket):
+            sock = si.connect_in_turn(("registry.ollama.ai", 443), 60)
+        self.assertEqual(sock.family, socket.AF_INET)
+        self.assertEqual(tried, [("2606:4700::1", 5.0), ("104.18.16.170", 5.0)])  # the families take turns
+        self.assertEqual(sock.timeouts[-1], 60)
+        with mock.patch.object(si.socket, "getaddrinfo", return_value=infos[:2]), \
+                mock.patch.object(si.socket, "socket", Socket):
+            tried.clear()
+            self.assertRaises(OSError, si.connect_in_turn, ("registry.ollama.ai", 443), 60)
+        self.assertEqual(tried, [("2606:4700::1", 5.0), ("2606:4700::2", 60)])  # the last one gets the whole time
+        original = socket.create_connection
+        with si.connections_in_turn():
+            self.assertIs(socket.create_connection, si.connect_in_turn)
+        self.assertIs(socket.create_connection, original)
+
     def test_kit_models_refuse_bad_pins(self):
         pin = {"name": "bge-m3", "manifest": si.model_manifest("bge-m3"), "sha256": "a" * 64, "bytes": 1}
         self.assertEqual(si.kit_models({}), [])

@@ -54,7 +54,8 @@ POLL_SECONDS = 5
 FOLLOW_HOURS = 12
 RECONNECT_MINUTES = 20
 # Lines of the box's log worth showing on the console; the whole log goes to the file.
-CONSOLE = re.compile(r"^(== \[|ERROR|WARNING|MODEL_DOWNLOAD |MATRIX_INSTALL|loading |\[\d\d:\d\d:\d\d\] (PHASE|ERROR))")
+CONSOLE = re.compile(r"^(== \[|ERROR|WARNING|MATRIX_INSTALL|loading |\[\d\d:\d\d:\d\d\] "
+                     r"(PHASE|ERROR|WARNING|MODEL_DOWNLOAD|MODEL_FETCHED|MODELS_READY|OLLAMA_MODEL|INSTANCE_CHECKS))")
 PRINT = threading.Lock()
 
 
@@ -316,25 +317,35 @@ def deploy(box, kit, options, out_dir, connect=None, reconnect=None):
         if facts["arch"] != "aarch64" or not facts["dgx"]:
             raise DeployError("not a DGX Spark (arch %s, /etc/dgx-release %s)"
                               % (facts["arch"] or "?", "present" if facts["dgx"] else "missing"))
-        if facts["installed"] and not options.overwrite:
-            summary.update(result="skipped", note="Matrix AI %s is installed: --overwrite replaces it" % facts["installed"])
-            say(host, summary["note"])
-            return summary
+        remote = REMOTE_BASE + kit.label
         code, out, _ = sudo(box, "systemctl is-active %s" % UNIT)
         if out.strip() in (b"active", b"activating"):
-            raise DeployError("an installation runs on this box already")
-        remote = REMOTE_BASE + kit.label
-        say(host, "%s: uploading the kit (%d MB, what the box lacks)" % (facts["hostname"], kit.size() >> 20))
-        meta["uploaded_mb"] = upload(box, kit, remote, host) >> 20
-        report_dir = REPORT_BASE + stamp
-        command = ["systemd-run", "--unit", UNIT, "--collect", "--description", "Matrix AI installation (deploy.py)",
-                   "bash", remote + "/matrix-usb.sh", "install", "--keep-os-password", "--report-dir", report_dir]
-        if options.overwrite:
-            command.append("--yes")
-        code, _, err = sudo(box, " ".join(shlex.quote(part) for part in command))
-        if code:
-            raise DeployError("the installation did not start: %s" % err.decode("utf-8", "replace").strip())
-        say(host, "installation started (%s); log: %s" % (UNIT, folder / "install.log"))
+            # An installation started earlier (this laptop stopped following it): follow it again.
+            code, out, _ = sudo(box, "sh -c %s" % shlex.quote("ls -1d %s* 2>/dev/null | tail -1" % REPORT_BASE))
+            report_dir = out.decode("utf-8", "replace").strip()
+            if not report_dir:
+                raise DeployError("an installation runs on this box already, without a report folder")
+            say(host, "an installation runs already: following it (%s)" % report_dir)
+            meta["attached"] = report_dir
+            summary["previous"] = ""
+        else:
+            if facts["installed"] and not options.overwrite:
+                summary.update(result="skipped",
+                               note="Matrix AI %s is installed: --overwrite replaces it" % facts["installed"])
+                say(host, summary["note"])
+                return summary
+            say(host, "%s: uploading the kit (%d MB, what the box lacks)" % (facts["hostname"], kit.size() >> 20))
+            meta["uploaded_mb"] = upload(box, kit, remote, host) >> 20
+            report_dir = REPORT_BASE + stamp
+            command = ["systemd-run", "--unit", UNIT, "--collect", "--description",
+                       "Matrix AI installation (deploy.py)", "bash", remote + "/matrix-usb.sh", "install",
+                       "--keep-os-password", "--report-dir", report_dir]
+            if options.overwrite:
+                command.append("--yes")
+            code, _, err = sudo(box, " ".join(shlex.quote(part) for part in command))
+            if code:
+                raise DeployError("the installation did not start: %s" % err.decode("utf-8", "replace").strip())
+            say(host, "installation started (%s); log: %s" % (UNIT, folder / "install.log"))
         follow(box, connect, folder / "install.log", report_dir, host)
         report = fetch_report(box, report_dir, folder)
         if report is None:

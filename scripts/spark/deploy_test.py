@@ -133,6 +133,24 @@ class DeployTest(unittest.TestCase):
         offsets = [command.split("tail -c +")[1].split()[0] for command in box.ran("tail -c +")]
         self.assertEqual(offsets, ["1", "25", "46"])  # after the drop it asks again from the same byte
 
+    def test_a_running_installation_is_followed_again_not_started_twice(self):
+        box = FakeBox(self, installed="26.12.1.1")  # the kit is in place halfway through
+        real_run = box.run
+
+        def running(command, stdin=None, timeout=600):
+            if command.endswith("systemctl is-active vivesec-matrix-usb-install"):
+                box.commands.append(("run", command, stdin))
+                return 0, b"active\n", b""
+            if "ls -1d" in command:
+                box.commands.append(("run", command, stdin))
+                return 0, b"/var/log/vivesec-matrix-usb/deploy-20261130-213059\n", b""
+            return real_run(command, stdin, timeout)
+        box.run = running
+        row = deploy.deploy(box, self.kit, self.options(), self.out, reconnect=lambda p: True)
+        self.assertEqual(row["result"], "ok")
+        self.assertEqual((box.ran("systemd-run"), [c for c in box.commands if c[0] == "put"]), ([], []))
+        self.assertTrue(any("deploy-20261130-213059/install.log" in c for c in box.ran("tail -c +")))
+
     def test_a_fresh_box_is_installed_and_gets_a_new_password_kept_here_first(self):
         box = FakeBox(self)
         checked = []

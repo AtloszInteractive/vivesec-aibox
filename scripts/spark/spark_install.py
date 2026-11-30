@@ -158,6 +158,9 @@ MODEL_MANIFEST_ACCEPT = "application/vnd.docker.distribution.manifest.v2+json"
 MODEL_DOWNLOAD_TIMEOUT = 60
 MODEL_DOWNLOAD_TRIES = 8
 MODEL_PROGRESS_EVERY = 30
+# Every address but the last gets this long to connect (as the updater's connect_in_turn): where a router
+# announces IPv6 that reaches nothing, a download would otherwise wait a minute per IPv6 address of the CDN.
+MODEL_CONNECT_FALLBACK = 5.0
 # The model CDN publishes IPv6 addresses; where IPv6 is a black hole (office routers) Ollama's
 # downloads stall instead of falling back. Our container's resolver prefers IPv4, as an
 # /etc/gai.conf line would on the host (left alone: it is shared).
@@ -1034,6 +1037,48 @@ def pinned_manifest(pin, source):
                        "release's USB stick (sudo bash matrix-usb.sh models)" % (pin["name"], url))
 
 
+def connect_in_turn(address, timeout=None, source_address=None, *args, **kwargs):
+    """socket.create_connection for the model downloads: the address families take turns (RFC 8305), every
+    address but the last gets MODEL_CONNECT_FALLBACK seconds, so a dead IPv6 route costs seconds."""
+    host, port = address
+    by_family = {}
+    for info in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+        by_family.setdefault(info[0], []).append(info)
+    queues, ordered = list(by_family.values()), []
+    while any(queues):
+        for queue in queues:
+            if queue:
+                ordered.append(queue.pop(0))
+    seconds = timeout if isinstance(timeout, (int, float)) else None
+    error = None
+    for index, (family, kind, proto, _, target) in enumerate(ordered):
+        last = index == len(ordered) - 1
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(seconds if last else min(seconds or MODEL_CONNECT_FALLBACK, MODEL_CONNECT_FALLBACK))
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(target)
+            sock.settimeout(seconds)
+            return sock
+        except OSError as e:
+            sock.close()
+            error = e
+    raise error or OSError("getaddrinfo returns an empty list for %s" % host)
+
+
+class connections_in_turn:
+    """While the models download, http.client connects through connect_in_turn."""
+
+    def __enter__(self):
+        self.original = socket.create_connection
+        socket.create_connection = connect_in_turn
+
+    def __exit__(self, *exc):
+        socket.create_connection = self.original
+        return False
+
+
 def download_blob(url, part, size, report=None):
     """`url` into `part` until it holds `size` bytes, continuing what an earlier try (or run) left there."""
     error = None
@@ -1094,6 +1139,11 @@ def fetch_model(pin, source, target=None, installed=None):
         raise InstallError("%s (%d GB) of this release is not on the box and MATRIX_MODEL_SOURCE=off: copy the "
                            "models from the release's USB stick (sudo bash matrix-usb.sh models)"
                            % (pin["name"], pin["bytes"] >> 30))
+    with connections_in_turn():
+        return _fetch_model(pin, source, target, installed)
+
+
+def _fetch_model(pin, source, target, installed):
     data = pinned_manifest(pin, source)
     blob_url = model_urls(pin, source)[1]
     (target / "blobs").mkdir(parents=True, exist_ok=True)
