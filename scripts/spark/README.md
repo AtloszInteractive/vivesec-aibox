@@ -43,7 +43,8 @@ time, `OLLAMA_CONTEXT_LENGTH=MATRIX_NUM_CTX`. Its models live in
 `/var/lib/vivesec-matrix-ollama` (outside the encrypted volume: public weights).
 A release kit pins its models (`"models"` in `KIT.json`: the manifest of each by
 sha256, which names its blobs by sha256): they come on the release's USB stick
-(below), never from the internet, and every file is checked against the pin
+or, when neither the stick nor the box holds them, are downloaded
+(`MATRIX_MODEL_SOURCE`, below), and every file is checked against the pin
 before Ollama sees it. A build kit pulls the missing ones from the Ollama
 registry once (22 GB for `qwen3.6:35b`). Either way the phase stops when the
 embedding model's digest differs from the recorded one. A container that reports no CUDA device is removed: CPU inference
@@ -620,45 +621,161 @@ A ViVeSecBox user the tunnel refused shows up in the gateway's journal
 (`journalctl -u vivesec-matrix-tunnel | grep 'identity not accepted'`), with the
 `VVS-User` to map.
 
-## Install from a USB stick (release kit, signed channel)
+## Installing boxes: from a laptop, or from a USB stick
 
-A Spark with internet installs a published release from a stick (exFAT or ext4:
-FAT32 holds no 22 GB file, 64 GB or more):
-`scripts/spark/usb/matrix-usb.sh`, `matrix.conf` (from `usb/matrix.conf.bv-pilot`
-or `matrix.conf.example`, with `MATRIX_UPDATE=on` and the channel URL), the
-release kit `matrix-kit-<version>.tgz` (`matrix-kit.tgz` of the pack_release.py
-output, renamed) and `matrix-models/`, the models that kit pins, written by
-`pack_models.py` on the build Spark:
+A fresh Spark (or one whose version is to be replaced) gets the Matrix from an
+installer kit; an installed one gets later versions from the Updates tab (below).
+Both are the same signed release: the installer kit carries its release kit, and
+the box checks it against the channel's signatures either way.
+
+| | online kit | offline kit |
+|---|---|---|
+| holds | the release kit (a few MB) | the release kit, its signed metadata and images, `.deb`s |
+| the box needs | internet (the images from the channel) | nothing (the models on the kit, or a LAN mirror) |
+| made with | `pack_usb.py --kit ...` | `pack_usb.py --offline --repo ...` |
+
+Either kit is installed three ways, all ending with the same log and report:
+
+1. **From a laptop, many boxes at once** (`deploy.py`, below): no login, no screen.
+2. **Stick + screen**: plugged into the Spark's desktop, GNOME offers to start
+   `autorun.sh`; a terminal asks for the user's password and installs.
+3. **Stick + terminal**: `sudo bash /media/<user>/<stick>/matrix-usb.sh install`.
+
+### Making the kit (`pack_usb.py`)
+
+The stick is exFAT or ext4 (FAT32 holds no 22 GB file; 64 GB or more with the models).
+`pack_usb.py` checks what goes on it: a release kit, a `matrix.conf` that passes the
+installer's checks (from `usb/matrix.conf.bv-pilot` or `matrix.conf.example`; online:
+`MATRIX_UPDATE=on` and the channel URL), every model file against the kit's pins.
+An `--out` ending in `.zip` writes one zip (unpacked to `matrix-usb-<version>/`, with a
+Hungarian and English `README.txt`); anything else is a folder, e.g. the stick itself.
 
 ```bash
-# build Spark, after pack_release.py, the stick mounted
-sudo python3 pack_models.py --kit /var/tmp/matrix-26.11.1.1/matrix-kit.tgz \
-  --out /media/<user>/<stick>/matrix-models
+# online, the downloadable kit: the box downloads images and models
+python3 pack_usb.py --kit /var/tmp/matrix-26.11.1.1/matrix-kit.tgz --conf my-box.conf \
+  --out matrix-usb-26.11.1.1.zip
+# online, models on the stick (build Spark, after pack_release.py)
+sudo python3 pack_usb.py --kit /var/tmp/matrix-26.11.1.1/matrix-kit.tgz --conf my-box.conf \
+  --models /var/lib/vivesec-matrix-ollama --out /media/<user>/<stick>
+# offline: the release from a copy of the update repository (newest of the conf's channel,
+# or --release), the models and the packages a bare DGX OS may lack
+python3 pack_usb.py --offline --repo <repo> --conf my-box.conf \
+  --models <ollama models folder> --debs <arm64 debs> --out matrix-usb-26.11.1.1-offline.zip
 ```
 
-On the Spark:
+`--debs`: `nginx-core`, `nftables` and their dependencies for arm64 (on a Spark:
+`apt-get download nginx-core nginx-common libnginx-mod-* nftables libnftables1 ...`);
+only needed when a box lacks them. An offline kit's models must be on it, unless
+`MATRIX_MODEL_SOURCE` names a mirror the boxes reach. `pack_models.py` still writes
+only `matrix-models/` onto a stick.
+
+A `matrix.conf` that names further instances (`MATRIX_INSTANCES`) takes their files
+along: `--instance <name>.conf` (repeatable), checked with it and installed under
+`/etc/vivesec-matrix/instances/` unless the box has one. `usb/standalone/` is the
+template of a Spark of its own paired with the ViVeSecBox (no Dokumentum AI,
+`MATRIX_PARTNER=absent`, own Ollama, the paired instance `office` on 80/443, the
+firewall on, the web front on 8443):
 
 ```bash
-sudo bash /media/<user>/<stick>/matrix-usb.sh install   # nginx if missing, matrix.conf, models, bootstrap
-sudo bash /media/<user>/<stick>/matrix-usb.sh admin     # first administrator, temporary password
+python3 pack_usb.py --kit <release kit> --conf my-box.conf \
+  --instance usb/standalone/instances/office.conf --out matrix-usb-26.11.1.1.zip
+```
+
+### From a laptop (`deploy.py`)
+
+Every fresh box has the same factory user and password (set at first boot). Once:
+`pip install paramiko`. The password comes from `--password-file` (its first line),
+`MATRIX_DEPLOY_PASSWORD` or is asked once; never on the command line.
+
+```powershell
+python scripts/spark/deploy.py discover                    # what answers on this laptop's /24; changes nothing
+python scripts/spark/deploy.py discover --user vvs         # signs in: DGX OS, installed version
+python scripts/spark/deploy.py install --kit matrix-usb-26.11.1.1.zip --user vvs 192.168.0.223 192.168.0.224
+python scripts/spark/deploy.py install --kit ... --user vvs --overwrite 192.168.0.161   # replace a version
+```
+
+For each box, `--parallel 4` at a time: sign in (a box's host key is remembered in
+`deployments/known_hosts` the first time; another key later is refused), check that it
+is a Spark (`aarch64`, `/etc/dgx-release`) and what is installed (an installed version
+only with `--overwrite`), upload the kit to `/var/tmp/matrix-usb-<version>/` (a second
+run sends only what is missing), and start `matrix-usb.sh install` as the systemd unit
+`vivesec-matrix-usb-install`: a broken connection does not stop the installation, the
+laptop reconnects and goes on reading the log where it stood. Its steps, the model
+download progress and errors show on the console; the whole log goes to
+`deployments/<host>-<time>/install.log`, then `RESULT.txt`, `result.json` and
+`installer.log` follow. On success the upload is removed and the user's password is
+replaced by a new random one, written first to that box's `RESULT.txt` and to
+`deployments/passwords.csv` (`pending`), then set, then checked by signing in with it
+(`set and checked`). `--keep-os-password` leaves it. `deployments/summary-<time>.csv`
+lists every box. **The `deployments` folder holds passwords: keep it safe.**
+
+### From the stick
+
+```bash
+sudo bash /media/<user>/<stick>/matrix-usb.sh install   # tools, settings, models, installation, admin, report
+sudo bash /media/<user>/<stick>/matrix-usb.sh admin     # first administrator, if install did not make it
 sudo bash /media/<user>/<stick>/matrix-usb.sh ids       # ViVeSecBox users the tunnel refused
 sudo bash /media/<user>/<stick>/matrix-usb.sh map <VVS-User> <user>
 ```
 
-`install` copies `matrix-models/` to `/var/lib/vivesec-matrix-ollama.incoming`
-(blobs the box holds already are skipped), then runs `updater.py bootstrap` from a scratch copy of the kit: it trusts
-the root in the kit, checks that the stick's kit is byte for byte the signed
-release kit, downloads that release's images from the channel (TUF), loads
-them, and only then unpacks the kit and runs every installer phase; the `ollama`
-phase moves the models into place after checking each file against the kit's
-pins (the stick is not trusted). Later versions come through the administration
-page; one that pins other models needs `matrix-usb.sh models` from its stick
-first (copy only), then the approval on the Updates tab.
+`autorun.sh` runs the first line in a terminal when GNOME offers it (the desktop's
+"run software on media" setting decides whether it does).
+
+### What `install` does
+
+Each step is logged with its time (`== [10:00:05] models`):
+
+1. **the stick**: one release kit, docker answers. An installed version is replaced only
+   on purpose: on a terminal it asks (`yes`/`igen`), otherwise it needs `--yes`
+   (`deploy.py --overwrite`); an older version than the installed one is named as such
+   (it may not read the data the newer one wrote). There is no data copy or way back
+   here: the Updates tab has both.
+2. **tools**: nginx (binary only) and nftables when missing: from the Ubuntu mirror,
+   offline from `matrix-offline/debs/`.
+3. **settings**: `/etc/vivesec-matrix/matrix.conf` from the stick unless the box has one.
+4. **models**: `matrix-models/` to `/var/lib/vivesec-matrix-ollama.incoming` (blobs the
+   box holds are skipped), or, without it, the kit's pinned models downloaded there
+   (`spark_install.py models`, `MATRIX_MODEL_SOURCE`), before anything on the box
+   changes: a broken download stops here, and the next `install` continues it.
+5. **installation**: `updater.py bootstrap` from a scratch copy of the kit trusts the
+   root in the kit and checks that the stick's kit is byte for byte the signed release
+   kit. Online it downloads the release's images from the channel (TUF); offline it
+   checks `matrix-offline/targets.json` against the kit's root (its signatures; an
+   expired one is only reported: an older stick), `release.json` against that metadata
+   and every image file against `release.json` before `docker load`. Only then is the
+   kit unpacked and every installer phase run; the `ollama` phase moves the models into
+   place after checking each file against the kit's pins (neither the stick nor a
+   download is trusted). The installer's output is in `installer.log` and in `install.log`.
+6. **administrator**: the local `admin` with a temporary password, unless one exists.
+7. **report**: `RESULT.txt` (Hungarian: success or the failed step with the log's last
+   lines, box, version and the one before, online/offline, where the models came from,
+   duration, web addresses, the admin's temporary password, the user's new password)
+   and `result.json`, both 0600, in `/var/log/vivesec-matrix-usb/install-<time>/` (or
+   `--report-dir`) with `install.log` and `installer.log`, copied to
+   `logs/<host>-<time>/` on the stick. The screen and the log show it without passwords.
+8. **new OS password** (from the stick, after success only): the user who ran `sudo`
+   gets a new random password, set only once the report holding it is on the stick
+   (copied and compared); a read-only stick leaves the password as it was
+   (`--keep-os-password` too).
+
+Run again after a failure: what is done is not done again. Later versions come
+through the Updates tab: the box downloads a release's models with its images, before
+the release is offered (below).
+
+`MATRIX_MODEL_SOURCE` (own Ollama only) says where missing release models come from:
+`registry` (default) fetches the blobs the pinned manifest names, by hash, from the
+registry the model is named after (`registry.ollama.ai`); an `http(s)://` URL fetches
+from a copy of a stick's `matrix-models/` folder on a web server (a company mirror,
+`<url>/manifests/...`, `<url>/blobs/sha256-<hex>`); `off` takes them only from a stick.
+Every blob is checked by its sha256 and the manifest by the kit's pin, so plain HTTP
+is acceptable for a mirror. Release kits from 26.12 carry the manifest text in their
+pins; for an older kit the manifest comes from the source and is accepted only when it
+is the pinned one (a registry tag that moved on since the release is refused: use the stick).
 
 An installed box on the Dokumentum AI's Ollama switches to its own with the
 release that brings the models: `matrix-usb.sh own-ollama` (keeps a copy of
 `matrix.conf`, sets `MATRIX_OLLAMA=own` and `MATRIX_OLLAMA_URL=http://127.0.0.1:11435`;
-refused while neither the stick nor the box has models), then `install`.
+refused while neither the stick nor the box has models and `MATRIX_MODEL_SOURCE=off`), then `install`.
 
 ## Updates (signed release channel)
 
@@ -763,6 +880,16 @@ swaps the kit (the previous one stays as `/opt/vivesec-matrix-kit.prev`) and
 runs its installer from the prebuilt images. When that fails, the previous kit
 and image tags come back and the previous installer runs. Rolling back to a kit
 that builds on the box (a development kit) builds again and needs internet.
+
+A release's models (own Ollama) come with its download, not with its installation:
+after the kit, `check` reads the kit's pins and has the installed installer fetch the
+models the box lacks into `/var/lib/vivesec-matrix-ollama.incoming`
+(`spark_install.py models --kit <new kit>`, `MATRIX_MODEL_SOURCE`, resumable; the
+Updates tab counts them in the download size). The release is offered (`ready`) only
+once they are there; a long download stops after 2.5 hours (the check's unit has 3)
+and stays `downloading` until the next check continues it. An installed installer
+from before this (no `models --kit`) leaves them to the new one, which downloads
+them in its `ollama` phase.
 
 One release updates the whole machine, all or nothing:
 

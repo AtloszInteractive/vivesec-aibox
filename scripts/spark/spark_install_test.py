@@ -1077,8 +1077,80 @@ class ReleaseModelsTest(unittest.TestCase):
         pin = {"name": "bge-m3", "manifest": si.model_manifest("bge-m3"), "sha256": "a" * 64, "bytes": 1}
         self.assertEqual(si.kit_models({}), [])
         for bad in ({"manifest": "registry.ollama.ai/library/x/latest"}, {"sha256": "A" * 64},
-                    {"name": "../x"}, {"bytes": "1"}):
+                    {"name": "../x"}, {"bytes": "1"}, {"manifest_json": "{}"}, {"manifest_json": 1}):
             self.assertRaises(si.InstallError, si.kit_models, {"models": [dict(pin, **bad)]})
+
+    def test_model_source_setting(self):
+        self.assertEqual(si.settings("", env={})[0]["MATRIX_MODEL_SOURCE"], "registry")
+        self.assertEqual(si.settings("MATRIX_MODEL_SOURCE=OFF\n", env={})[0]["MATRIX_MODEL_SOURCE"], "off")
+        conf, _ = si.settings("MATRIX_MODEL_SOURCE=http://10.0.0.5:8000/matrix-models/\n", env={})
+        self.assertEqual(conf["MATRIX_MODEL_SOURCE"], "http://10.0.0.5:8000/matrix-models")
+        for bad in ("ftp://x/models", "yes", "https://x/a b"):
+            self.assertRaises(si.InstallError, si.settings, "MATRIX_MODEL_SOURCE=%r\n" % bad, env={})
+
+    def test_registry_urls_and_reencoded_manifests(self):
+        pin = {"name": "qwen3.6:35b", "manifest": si.model_manifest("qwen3.6:35b")}
+        self.assertEqual(si.model_urls(pin, "registry"),
+                         ("https://registry.ollama.ai/v2/library/qwen3.6/manifests/35b",
+                          "https://registry.ollama.ai/v2/library/qwen3.6/blobs/sha256:"))
+        self.assertEqual(si.model_urls(pin, "https://m.example/mm")[1], "https://m.example/mm/blobs/sha256-")
+        layer = {"mediaType": "m", "digest": "sha256:" + "b" * 64, "size": 3}
+        served = json.dumps({"schemaVersion": 2, "mediaType": "x", "config": layer, "layers": [layer]},
+                            indent=2).encode()
+        # Ollama writes the manifest again, compact: the pin is of that form.
+        written = json.dumps(json.loads(served), separators=(",", ":")).encode()
+        self.assertIn(written, list(si.manifest_candidates(served)))
+
+    def test_a_missing_model_is_downloaded_resumed_and_checked(self):
+        import http.server
+        import threading
+
+        class Ranged(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                path = Path(self.translate_path(self.path))
+                if not path.is_file():
+                    return self.send_error(404)
+                data = path.read_bytes()
+                start = int(self.headers["Range"][6:-1]) if self.headers.get("Range") else 0
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(data) - start))
+                self.end_headers()
+                self.wfile.write(data[start:])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mirror, box, incoming = Path(tmp) / "mirror", Path(tmp) / "box", Path(tmp) / "incoming"
+            self.ollama(mirror, "bge-m3", [b"config", b"weights" * 1000])
+            pin = si.model_pin(mirror, "bge-m3")
+            old = dict(pin)
+            del old["manifest_json"]  # a kit from before 26.12: the manifest comes from the source
+            server = http.server.ThreadingHTTPServer(
+                ("127.0.0.1", 0), lambda *a: Ranged(*a, directory=str(mirror)))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            source = "http://127.0.0.1:%d" % server.server_address[1]
+            try:
+                weights = max((mirror / "blobs").iterdir(), key=lambda p: p.stat().st_size)
+                (incoming / "blobs").mkdir(parents=True)
+                (incoming / "blobs" / ("." + weights.name + ".download")).write_bytes(b"weights" * 10)
+                with mock.patch.object(si, "log"):
+                    self.assertEqual(si.fetch_model(old, source, incoming, box), 6 + 7000)
+                self.assertTrue(si.model_staged(pin, incoming))
+                si.place_model(pin, incoming, box, move=True)
+                self.assertTrue(si.model_in_place(box, pin))
+                # The box holds it: nothing is fetched again.
+                with mock.patch.object(si, "log"):
+                    self.assertEqual(si.fetch_model(pin, source, Path(tmp) / "again", box), 0)
+                # A source that serves other bytes is refused, and its file not kept.
+                weights.write_bytes(b"X" * weights.stat().st_size)
+                with mock.patch.object(si, "log"):
+                    self.assertRaises(si.InstallError, si.fetch_model, pin, source, Path(tmp) / "bad", Path(tmp) / "none")
+                self.assertFalse((Path(tmp) / "bad" / "manifests").exists())
+                self.assertRaises(si.InstallError, si.fetch_model, pin, "off", Path(tmp) / "off", box)
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

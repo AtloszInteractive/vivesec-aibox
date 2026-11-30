@@ -5331,6 +5331,19 @@
       "internal": false
     },
     {
+      "name": "MATRIX_MODEL_SOURCE",
+      "component": "install",
+      "category": "model",
+      "type": "string",
+      "default": "registry",
+      "allowed": "registry | off | an http(s):// URL of a copy of a stick's matrix-models/ folder",
+      "fail_safe": "Anything else stops the installation. Whatever the source, every downloaded file is checked against the signed release kit's pins (sha256) before Ollama sees it; a tag that moved on since the release is refused.",
+      "impact": "Where the own Ollama's (MATRIX_OLLAMA=own) pinned release models come from when neither the box nor its USB stick holds them: registry downloads them from the registry the model is named after (registry.ollama.ai), resumable; a URL from a company mirror; off only from the stick (matrix-usb.sh models).",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "MATRIX_GEN_MODEL",
       "component": "install",
       "category": "model",

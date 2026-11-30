@@ -8,6 +8,7 @@
     sudo python3 spark_install.py --only tunnel      one phase
     sudo python3 spark_install.py --instance office  one further instance: preflight, firewall, dirs, core, verify
     sudo python3 spark_install.py status             what runs, read-only
+    sudo python3 spark_install.py models             only download the release's models the box lacks
 
 Runs from an unpacked kit (pack_kit.py): <kit>/KIT.json, <kit>/ui-output.tgz and
 <kit>/src/ with this file in src/scripts/spark/. A release kit (pack_release.py)
@@ -31,8 +32,10 @@ MATRIX_OLLAMA=shared (default) it uses that Ollama read-only (MATRIX_OLLAMA_URL)
 it neither pulls nor deletes a model. With MATRIX_OLLAMA=own it runs an Ollama of
 its own (vivesec-ollama, loopback, another port) with its models in
 /var/lib/vivesec-matrix-ollama. A release kit pins its models in KIT.json: they come
-from the release's USB stick (pack_models.py, matrix-usb.sh models), each file
-checked against the pin, never from the internet; a build kit pulls what is missing.
+from the release's USB stick (pack_models.py, matrix-usb.sh models) or, when neither
+the stick nor the box holds them, are downloaded (MATRIX_MODEL_SOURCE: the model's
+registry by default, a copy of the stick's folder on a web server, or off); either
+way each file is checked against the pin. A build kit pulls what is missing.
 Either way it
 remembers the embedding model's digest, so a changed embedding model stops the
 installation instead of mixing vectors in one index.
@@ -83,6 +86,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -144,6 +148,16 @@ OLLAMA_DIR = Path("/var/lib/vivesec-matrix-ollama")
 # nothing in it is trusted until the ollama phase checked it against the signed kit.
 OLLAMA_INCOMING = Path("/var/lib/vivesec-matrix-ollama.incoming")
 OLLAMA_PULL_TIMEOUT = 6 * 3600
+# MATRIX_MODEL_SOURCE: where a release's pinned models come from when neither the box nor its stick
+# holds them. registry: the registry the model is named after (registry.ollama.ai); an http(s):// URL:
+# a copy of a stick's matrix-models/ folder on a web server; off: the stick only. Whatever the source,
+# every file is checked against the signed kit's pins before Ollama sees it.
+MODEL_SOURCE_REGISTRY = "registry"
+MODEL_SOURCE_URL = re.compile(r"^https?://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/%-]*)?$")
+MODEL_MANIFEST_ACCEPT = "application/vnd.docker.distribution.manifest.v2+json"
+MODEL_DOWNLOAD_TIMEOUT = 60
+MODEL_DOWNLOAD_TRIES = 8
+MODEL_PROGRESS_EVERY = 30
 # The model CDN publishes IPv6 addresses; where IPv6 is a black hole (office routers) Ollama's
 # downloads stall instead of falling back. Our container's resolver prefers IPv4, as an
 # /etc/gai.conf line would on the host (left alone: it is shared).
@@ -184,6 +198,7 @@ DEFAULTS = {
     "MATRIX_OLLAMA_IMAGE": "ollama/ollama:0.40.18",
     "MATRIX_GEN_MODEL": "qwen3.6:35b",
     "MATRIX_EMBED_MODEL": "bge-m3",
+    "MATRIX_MODEL_SOURCE": MODEL_SOURCE_REGISTRY,
     "MATRIX_NUM_CTX": "65536",
     "MATRIX_RAG_PORT": "8090",
     "MATRIX_ADAPTER_PORT": "8088",
@@ -534,6 +549,16 @@ def settings(conf_text="", env=None, read_instance=None):
         if port in ports.values():
             raise InstallError("MATRIX_OLLAMA_URL port %d is used by another Matrix service" % port)
         values["MATRIX_OLLAMA_PORT"] = port
+    source = values["MATRIX_MODEL_SOURCE"].strip()
+    if source.lower() in (MODEL_SOURCE_REGISTRY, "off"):
+        source = source.lower()
+    elif MODEL_SOURCE_URL.match(source):
+        source = source.rstrip("/")
+    else:
+        # The files are checked against the pins anyway; an unclear source would only fail later.
+        raise InstallError("MATRIX_MODEL_SOURCE must be registry, off or an http(s):// URL of a copy of a "
+                           "stick's matrix-models/ folder, not %r" % source)
+    values["MATRIX_MODEL_SOURCE"] = source
     if values["MATRIX_PARTNER"] == "absent":
         # Fail closed: both would follow a product that is gone (and might come back with another model).
         if values["MATRIX_OLLAMA"] == "shared":
@@ -886,7 +911,8 @@ def manifest_blobs(data):
 
 
 def model_pin(models_dir, name):
-    """What a release kit records of a model: its manifest by hash; the manifest names its blobs by hash."""
+    """What a release kit records of a model: its manifest by hash (and its text, so a box can download
+    the blobs it names); the manifest names its blobs by hash."""
     manifest = Path(models_dir) / "manifests" / model_manifest(name)
     if not manifest.is_file():
         raise InstallError("%s is not in %s" % (name, models_dir))
@@ -897,17 +923,22 @@ def model_pin(models_dir, name):
         if not path.is_file() or path.stat().st_size != size:
             raise InstallError("%s lacks its blob %s in %s" % (name, blob, models_dir))
     return {"name": name, "manifest": model_manifest(name), "sha256": hashlib.sha256(data).hexdigest(),
-            "bytes": sum(size for _, size in blobs)}
+            "bytes": sum(size for _, size in blobs), "manifest_json": data.decode("utf-8")}
 
 
 def kit_models(info):
-    """The models a release kit pins; [] for a kit that pins none (the box pulls its models then)."""
+    """The models a release kit pins; [] for a kit that pins none (the box pulls its models then).
+    Kits before 26.12 carry no manifest_json: a download then takes the manifest from the source."""
     models = []
     for entry in info.get("models") or []:
         if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) \
                 or entry.get("manifest") != model_manifest(entry["name"]) \
                 or not SHA256_HEX.match(str(entry.get("sha256"))) or not isinstance(entry.get("bytes"), int):
             raise InstallError("KIT.json lists a bad model %r" % (entry,))
+        text = entry.get("manifest_json")
+        if text is not None and (not isinstance(text, str)
+                                 or hashlib.sha256(text.encode("utf-8")).hexdigest() != entry["sha256"]):
+            raise InstallError("KIT.json: the manifest text of %s does not match its hash" % entry["name"])
         models.append(entry)
     return models
 
@@ -963,6 +994,173 @@ def place_model(pin, source, target, move=False):
     return placed
 
 
+def model_urls(pin, source):
+    """(manifest URL, blob URL without the hex digest) of a pinned model at MATRIX_MODEL_SOURCE."""
+    if source == MODEL_SOURCE_REGISTRY:
+        host, namespace, model, tag = pin["manifest"].split("/")
+        base = "https://%s/v2/%s/%s" % (host, namespace, model)
+        return base + "/manifests/" + tag, base + "/blobs/sha256:"
+    return source + "/manifests/" + pin["manifest"], source + "/blobs/sha256-"
+
+
+def manifest_candidates(data):
+    """The manifest a registry served, and the forms Ollama may have written it in (it re-encodes it)."""
+    yield data
+    try:
+        manifest = json.loads(data)
+        yield json.dumps(manifest, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+        def layer(entry):
+            return {key: entry[key] for key in ("mediaType", "digest", "size", "from") if entry.get(key)}
+        ordered = {"schemaVersion": manifest["schemaVersion"], "mediaType": manifest["mediaType"],
+                   "config": layer(manifest["config"]), "layers": [layer(entry) for entry in manifest["layers"]]}
+        yield json.dumps(ordered, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return
+
+
+def pinned_manifest(pin, source):
+    """The manifest bytes the pin names: from the kit, or from the source when the kit predates them."""
+    if pin.get("manifest_json"):
+        return pin["manifest_json"].encode("utf-8")  # kit_models checked its hash
+    url = model_urls(pin, source)[0]
+    status, body = http_status(url, timeout=MODEL_DOWNLOAD_TIMEOUT, headers={"Accept": MODEL_MANIFEST_ACCEPT})
+    if status != 200:
+        raise InstallError("%s: no manifest at %s (%s)" % (pin["name"], url, status or "no connection"))
+    for data in manifest_candidates(body):
+        if hashlib.sha256(data).hexdigest() == pin["sha256"]:
+            return data
+    raise InstallError("%s at %s is not the release's model (the tag has moved on): copy the models from the "
+                       "release's USB stick (sudo bash matrix-usb.sh models)" % (pin["name"], url))
+
+
+def download_blob(url, part, size, report=None):
+    """`url` into `part` until it holds `size` bytes, continuing what an earlier try (or run) left there."""
+    error = None
+    for attempt in range(1, MODEL_DOWNLOAD_TRIES + 1):
+        have = part.stat().st_size if part.is_file() else 0
+        if have > size:
+            part.unlink()
+            have = 0
+        if have == size:
+            return
+        request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
+        try:
+            with urllib.request.urlopen(request, timeout=MODEL_DOWNLOAD_TIMEOUT) as response:
+                if have and response.status != 206:
+                    have = 0  # the server does not continue a download: from the start
+                with open(part, "ab" if have else "wb") as handle:
+                    for block in iter(lambda: response.read(1 << 20), b""):
+                        handle.write(block)
+                        have += len(block)
+                        if report:
+                            report(have)
+            if have == size:
+                return
+            # Too much: the size check above starts it again; too little: continue from there.
+            error = "%d of %d bytes" % (have, size)
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403, 404, 410):
+                raise InstallError("%s: HTTP %d" % (url, e.code))
+            error = "HTTP %d" % e.code
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            error = str(e) or e.__class__.__name__
+        log("MODEL_DOWNLOAD_RETRY %d/%d %s: %s" % (attempt, MODEL_DOWNLOAD_TRIES, url.rsplit("/", 1)[-1][:24], error))
+        time.sleep(min(60, 5 * attempt))
+    raise InstallError("downloading %s failed: %s (run again to continue where it stopped)" % (url, error))
+
+
+def download_progress(label, size):
+    """A report(have) for download_blob that logs every MODEL_PROGRESS_EVERY seconds."""
+    start = last = time.time()
+
+    def report(have):
+        nonlocal last
+        now = time.time()
+        if now - last >= MODEL_PROGRESS_EVERY or have >= size:
+            last = now
+            log("MODEL_DOWNLOAD %s %d/%d MB (%d%%, %.1f MB/s)" % (label, have >> 20, size >> 20,
+                                                                  100 * have // max(size, 1),
+                                                                  have / max(now - start, 0.001) / (1 << 20)))
+    return report
+
+
+def fetch_model(pin, source, target=None, installed=None):
+    """Download a pinned model from MATRIX_MODEL_SOURCE into `target` (an Ollama models folder,
+    OLLAMA_INCOMING), each blob checked by its sha256; blobs `installed` (OLLAMA_DIR) holds are not
+    fetched again. place_model checks everything against the pin once more. Returns the bytes fetched."""
+    target, installed = Path(target or OLLAMA_INCOMING), Path(installed or OLLAMA_DIR)
+    if source == "off":
+        raise InstallError("%s (%d GB) of this release is not on the box and MATRIX_MODEL_SOURCE=off: copy the "
+                           "models from the release's USB stick (sudo bash matrix-usb.sh models)"
+                           % (pin["name"], pin["bytes"] >> 30))
+    data = pinned_manifest(pin, source)
+    blob_url = model_urls(pin, source)[1]
+    (target / "blobs").mkdir(parents=True, exist_ok=True)
+    os.chmod(target, 0o700)
+
+    def held(folder, blob, size):
+        path = folder / "blobs" / blob
+        return not path.is_symlink() and path.is_file() and path.stat().st_size == size
+    missing = [(blob, size) for blob, size in manifest_blobs(data)
+               if not held(target, blob, size) and not held(installed, blob, size)]
+    partial = sum((target / "blobs" / ("." + blob + ".download")).stat().st_size
+                  for blob, _ in missing if (target / "blobs" / ("." + blob + ".download")).is_file())
+    need = sum(size for _, size in missing) - partial
+    free = shutil.disk_usage(target).free
+    if need > free:
+        raise InstallError("%s has %d GB free, %s needs %d GB more" % (target, free >> 30, pin["name"], need >> 30))
+    fetched = 0
+    for blob, size in missing:
+        digest = blob.split("-", 1)[1]
+        part = target / "blobs" / ("." + blob + ".download")
+        log("MODEL_DOWNLOAD %s %s (%d MB) from %s" % (pin["name"], blob[:19], size >> 20, blob_url.split("/")[2]))
+        download_blob(blob_url + digest, part, size, download_progress(pin["name"], size))
+        if file_sha256(part) != digest:
+            part.unlink()
+            raise InstallError("%s: blob %s from %s is damaged (sha256); run again to download it anew"
+                               % (pin["name"], blob, source))
+        os.replace(part, target / "blobs" / blob)
+        fetched += size
+    path = target / "manifests" / pin["manifest"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name("." + path.name + ".part")
+    part.write_bytes(data)
+    os.replace(part, path)
+    return fetched
+
+
+def model_staged(pin, folder=None):
+    """The pinned manifest waits in OLLAMA_INCOMING (from a stick or a download)."""
+    manifest = Path(folder or OLLAMA_INCOMING) / "manifests" / pin["manifest"]
+    return manifest.is_file() and hashlib.sha256(manifest.read_bytes()).hexdigest() == pin["sha256"]
+
+
+def fetch_release_models(conf, kit_tgz=None):
+    """`models`: a release kit's pinned models into OLLAMA_INCOMING ahead of its installation: from
+    matrix-usb.sh when its stick holds none, from the updater's check (`--kit`, the downloaded new
+    release kit) before a release is offered. The ollama phase then only checks and moves them."""
+    if kit_tgz:
+        try:
+            with tarfile.open(kit_tgz, "r:gz") as archive:
+                info = json.load(archive.extractfile("KIT.json"))
+        except (OSError, KeyError, ValueError, tarfile.TarError, AttributeError) as e:
+            raise InstallError("%s is not a release kit: %s" % (kit_tgz, e))
+    else:
+        info = kit_info()
+    pins = kit_models(info)
+    if conf["MATRIX_OLLAMA"] != "own" or not pins:
+        log("MODELS_NONE (%s)" % ("MATRIX_OLLAMA=shared" if pins else "this kit pins no models"))
+        return
+    for pin in pins:
+        if model_in_place(OLLAMA_DIR, pin) or model_staged(pin):
+            log("MODEL_PRESENT %s" % pin["name"])
+            continue
+        fetched = fetch_model(pin, conf["MATRIX_MODEL_SOURCE"])
+        log("MODEL_FETCHED %s (%d MB downloaded)" % (pin["name"], fetched >> 20))
+    log("MODELS_READY %s in %s" % (", ".join(pin["name"] for pin in pins), OLLAMA_INCOMING))
+
+
 def image_present(image_id):
     result = run("docker", "image", "inspect", "-f", "{{.Id}}", image_id, check=False)
     return result.returncode == 0 and result.stdout.strip() == image_id
@@ -1009,11 +1207,21 @@ def phase_preflight(conf):
         problems.append("MATRIX_OLLAMA=own needs the GPU as a CDI device (nvidia.com/gpu=all): "
                         "nvidia-ctk cdi list shows none")
     pins = kit_models(kit_info()) if own and (KIT / "KIT.json").is_file() else []
-    absent = [pin["name"] for pin in pins if not model_in_place(OLLAMA_DIR, pin)
-              and not (OLLAMA_INCOMING / "manifests" / pin["manifest"]).is_file()]
-    if absent:
+    absent = [pin for pin in pins if not model_in_place(OLLAMA_DIR, pin) and not model_staged(pin)]
+    if absent and conf["MATRIX_MODEL_SOURCE"] == "off":
         problems.append("this release's models %s are not on the box: copy them from its USB stick "
-                        "(sudo bash matrix-usb.sh models)" % ", ".join(absent))
+                        "(sudo bash matrix-usb.sh models), or set MATRIX_MODEL_SOURCE=registry"
+                        % ", ".join(pin["name"] for pin in absent))
+    elif absent:
+        need = sum(pin["bytes"] for pin in absent)
+        disk = OLLAMA_DIR if OLLAMA_DIR.exists() else OLLAMA_DIR.parent
+        if shutil.disk_usage(disk).free < need:
+            problems.append("this release's models %s need up to %d GB, %s has %d GB free"
+                            % (", ".join(pin["name"] for pin in absent), need >> 30, disk,
+                               shutil.disk_usage(disk).free >> 30))
+        else:
+            log("models %s (%d GB) are not on the box: the ollama phase downloads them from %s"
+                % (", ".join(pin["name"] for pin in absent), need >> 30, conf["MATRIX_MODEL_SOURCE"]))
     models = {}
     if own and not container_running(OLLAMA_CONTAINER):
         log("own Ollama not running yet: the ollama phase starts it with %s, %s (%s)"
@@ -1226,15 +1434,15 @@ def ollama_pull(url, model):
                            % (model, status or "no connection", answer.get("error") or body[:300]))
 
 
-def place_release_models(pins):
-    """The models a release pins, from the box or from what matrix-usb.sh brought from the stick."""
+def place_release_models(pins, source):
+    """The models a release pins, from the box, from what matrix-usb.sh brought from the stick (or
+    downloaded), else downloaded now from MATRIX_MODEL_SOURCE."""
     for pin in pins:
         if model_in_place(OLLAMA_DIR, pin):
             continue
-        if not (OLLAMA_INCOMING / "manifests" / pin["manifest"]).is_file():
-            raise InstallError("%s (%d GB) of this release is not on the box: copy the models from the "
-                               "release's USB stick (sudo bash matrix-usb.sh models), then install again"
-                               % (pin["name"], pin["bytes"] >> 30))
+        if not model_staged(pin):
+            log("OLLAMA_MODEL_DOWNLOAD %s (%d GB) from %s" % (pin["name"], pin["bytes"] >> 30, source))
+            fetch_model(pin, source)
         log("OLLAMA_MODEL_IMPORT %s (%d GB, every file checked against the kit)" % (pin["name"], pin["bytes"] >> 30))
         place_model(pin, OLLAMA_INCOMING, OLLAMA_DIR, move=True)
     shutil.rmtree(OLLAMA_INCOMING, ignore_errors=True)
@@ -1258,7 +1466,7 @@ def phase_ollama(conf):
     info = kit_info()
     pins = kit_models(info)
     if pins:
-        place_release_models(pins)
+        place_release_models(pins, conf["MATRIX_MODEL_SOURCE"])
     images = kit_images(info)
     if OLLAMA_CONTAINER in images:
         # The images phase (later) tags :latest; the loaded image is there by its id already.
@@ -2971,7 +3179,10 @@ def run_phases(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Matrix AI on a DGX Spark (E07 M1)")
-    parser.add_argument("command", nargs="?", default="install", choices=("install", "status"))
+    parser.add_argument("command", nargs="?", default="install", choices=("install", "status", "models"),
+                        help="models: only download the release's pinned models the box lacks")
+    parser.add_argument("--kit", metavar="KIT_TGZ", help="models: the pins of this release kit (the updater's "
+                                                         "downloaded one) instead of the installed kit's")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--check", action="store_true", help="preflight only")
     parser.add_argument("--resume", action="store_true")
@@ -2997,6 +3208,9 @@ def main(argv=None):
             conf["ONLY_INSTANCE"] = args.instance
         if os.geteuid() != 0:
             raise InstallError("run as root (sudo)")
+        if args.command == "models":
+            fetch_release_models(conf, args.kit)
+            return 0
         if args.check:
             phase_preflight(conf)
             return 0

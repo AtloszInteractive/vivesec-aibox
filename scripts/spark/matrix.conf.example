@@ -17,13 +17,18 @@
 # shared (default): the Dokumentum AI's Ollama, read-only (no pull, no delete).
 # own: the Matrix's own Ollama (vivesec-ollama, whole GPU over CDI, loopback) with
 #      its models in /var/lib/vivesec-matrix-ollama. A release kit brings them on its
-#      USB stick (pack_models.py, matrix-usb.sh models), checked against its pins;
-#      a build kit pulls the missing ones once.
+#      USB stick (pack_models.py, matrix-usb.sh models), checked against its pins, or
+#      downloads them (MATRIX_MODEL_SOURCE); a build kit pulls the missing ones once.
 #      Needs a port of its own: MATRIX_OLLAMA_URL=http://127.0.0.1:11435.
 # Anything else stops the installation. Back to shared removes the container, keeps the models.
 #MATRIX_OLLAMA=shared
 MATRIX_OLLAMA_URL=http://127.0.0.1:11434
 #MATRIX_OLLAMA_IMAGE=ollama/ollama:0.40.18
+# Where a release's pinned models come from when neither the box nor the stick holds them
+# (own only): registry (default) downloads them from the registry the model is named after,
+# resumable; http(s)://host/path a copy of a stick's matrix-models/ folder on a web server;
+# off only from the stick. Every file is checked against the signed kit's pins first.
+#MATRIX_MODEL_SOURCE=registry
 MATRIX_GEN_MODEL=qwen3.6:35b
 MATRIX_EMBED_MODEL=bge-m3
 # Shared: keep equal to the Dokumentum AI's OLLAMA_CONTEXT_LENGTH: another size

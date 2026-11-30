@@ -1,12 +1,18 @@
 #!/bin/bash
-# Matrix AI on a DGX Spark from a USB stick (E07). The Spark needs internet:
-# the images come from the signed update channel named in matrix.conf.
+# Matrix AI on a DGX Spark from a USB stick (E07), or from a copy of the stick the
+# deploy tool (deploy.py) uploaded. pack_usb.py puts the stick together.
 #
-# The stick (exFAT or ext4) holds this script, matrix.conf, one matrix-kit-<version>.tgz
-# (the release kit of that channel, from pack_release.py) and matrix-models/
-# (the models that kit pins, from pack_models.py):
-#   sudo bash /media/<user>/<stick>/matrix-usb.sh install    first installation (or again)
-#   sudo bash .../matrix-usb.sh models                       only copy the models (then: Updates tab)
+# The stick (exFAT or ext4) holds this script, usb_report.py, matrix.conf, one
+# matrix-kit-<version>.tgz (a release kit, pack_release.py) and, optionally:
+#   matrix-models/    the models that kit pins; without it they are downloaded
+#                     (MATRIX_MODEL_SOURCE, registry by default), each file checked against the pins
+#   matrix-offline/   the release's signed metadata and images (and .deb packages): an
+#                     installation without internet; without it the images come from the channel
+#   sudo bash /media/<user>/<stick>/matrix-usb.sh install    everything: tools, models, installation, admin
+#        [--yes]                  overwrite an installed version without asking
+#        [--keep-os-password]     leave the OS user's password (else: a new one, in the report)
+#        [--report-dir DIR]       where the log and the report go (else /var/log/vivesec-matrix-usb/install-<time>)
+#   sudo bash .../matrix-usb.sh models                       only the models (stick or download; then: Updates tab)
 #   sudo bash .../matrix-usb.sh own-ollama                   switch an installed box to its own Ollama
 #   sudo bash .../matrix-usb.sh admin                        local administrator (web page), temporary password
 #   sudo bash .../matrix-usb.sh ids                          ViVeSecBox users the box knows, and refused ones
@@ -17,9 +23,10 @@
 # (MATRIX_TUNNEL_AUTOCREATE, MATRIX_TUNNEL_DEFAULT_DRIVES). The owner of the
 # ViVeSecBox becomes the administrator on its own visit (MATRIX_TUNNEL_OWNER_ADMIN);
 # admin-vvs is only needed when that is off or for a further administrator.
-# Later versions come through the administration page (Updates tab); a version
-# with new models needs `models` from its stick first.
-# Logs: /var/log/vivesec-matrix-usb/ on the Spark, copied to logs/ on the stick.
+# Later versions come through the administration page (Updates tab).
+# install writes install.log, RESULT.txt and result.json (the passwords: keep it safe) on the
+# Spark and to logs/<host>-<time>/ on the stick. A new OS password is set only after a successful
+# installation, and only once the report holding it is on the stick.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -27,11 +34,22 @@ CONF=/etc/vivesec-matrix/matrix.conf
 KIT_DIR=/opt/vivesec-matrix-kit
 OLLAMA_DIR=/var/lib/vivesec-matrix-ollama
 INCOMING=/var/lib/vivesec-matrix-ollama.incoming
+OFFLINE_DIR="$HERE/matrix-offline"
+ADMIN_FILE=/root/matrix-admin-password.txt
 MANAGE=(docker exec vivesec-auth python /app/auth_service/manage.py)
 LOG=
+STEP=
+WORK=
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || die "run with sudo"
+
+step() {
+  STEP=$1
+  echo "== [$(date +%H:%M:%S)] $1"
+}
+
+offline() { [ -f "$OFFLINE_DIR/release.json" ]; }
 
 log_to() {
   mkdir -p /var/log/vivesec-matrix-usb
@@ -45,13 +63,24 @@ copy_log() {
   [ -n "$LOG" ] && mkdir -p "$HERE/logs" 2>/dev/null && cp "$LOG" "$HERE/logs/" 2>/dev/null || true
 }
 
-ensure_nginx() {
-  [ -x /usr/sbin/nginx ] && return
-  echo "== nginx (binary only: the tunnel front runs its own instance)"
-  # The packaged service would take port 80, which belongs to the Dokumentum AI.
+ensure_tools() {
+  # DGX OS brings docker and python3; the installer needs nginx (binary only) and nft too.
+  local packages=() debs=()
+  [ -x /usr/sbin/nginx ] || packages+=(nginx-core)
+  command -v nft >/dev/null 2>&1 || [ -x /usr/sbin/nft ] || packages+=(nftables)
+  [ ${#packages[@]} -eq 0 ] && return
+  echo "== ${packages[*]}"
+  # The packaged nginx service would take port 80, which belongs to the Dokumentum AI:
+  # the tunnel front runs its own instance.
   systemctl mask nginx.service
+  if offline; then
+    debs=("$OFFLINE_DIR"/debs/*.deb)
+    [ -f "${debs[0]}" ] || die "${packages[*]} missing and no internet: the stick brings no matrix-offline/debs/ (pack_usb.py --debs)"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-download "${debs[@]}"
+    return
+  fi
   apt-get update -q
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -q nginx-core
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${packages[@]}"
 }
 
 blob_size() { stat -c %s "$1" 2>/dev/null || echo -1; }
@@ -96,6 +125,24 @@ models_present() {
     || [ -d "$OLLAMA_DIR/manifests/registry.ollama.ai" ]
 }
 
+conf_value() {
+  sed -n "s/^$1=//p" "$CONF" | tail -1
+}
+
+unpack_kit() {
+  # What runs before the signed check: the update client and the installer, in a scratch folder.
+  WORK=$(mktemp -d /var/tmp/matrix-bootstrap.XXXXXX)
+  tar -xzf "$1" -C "$WORK" KIT.json src/matrix_updater src/scripts/spark wheels
+}
+
+fetch_models() {
+  # The models the stick lacks, from MATRIX_MODEL_SOURCE into $INCOMING (resumable: run again
+  # after a broken connection). The pins come from the stick's kit; the installer checks every
+  # file against the signed kit again before Ollama sees it.
+  echo "== models: download what the box lacks (MATRIX_MODEL_SOURCE=$(conf_value MATRIX_MODEL_SOURCE))"
+  python3 -B "$WORK/src/scripts/spark/spark_install.py" models
+}
+
 set_conf() {
   if grep -q "^$1=" "$CONF"; then
     sed -i "s|^$1=.*|$1=$2|" "$CONF"
@@ -107,8 +154,9 @@ set_conf() {
 own_ollama() {
   [ -f "$CONF" ] || die "$CONF missing: install first"
   # A rollback reinstalls the previous version with this file: switch only with the models
-  # at hand, so the release that brings them can start the own Ollama.
-  models_present || die "no models on the stick (matrix-models/) nor on the box: they come with the release"
+  # at hand (or downloadable), so the release that brings them can start the own Ollama.
+  models_present || [ "$(conf_value MATRIX_MODEL_SOURCE)" != off ] \
+    || die "no models on the stick (matrix-models/) nor on the box, and MATRIX_MODEL_SOURCE=off"
   cp -p "$CONF" "$CONF.bak-$(date +%Y%m%d-%H%M%S)"
   set_conf MATRIX_OLLAMA own
   set_conf MATRIX_OLLAMA_URL http://127.0.0.1:11435
@@ -116,44 +164,203 @@ own_ollama() {
   echo "Next: sudo bash $0 install (or: $0 models, then approve the release on the Updates tab)"
 }
 
+kit_label() {
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("label", "?"))' "$1" 2>/dev/null || echo "?"
+}
+
+confirm_overwrite() {
+  # An installed version is replaced only on purpose: without a data copy or a way back (the
+  # Updates tab has both), and an older version may not read the data the newer one wrote.
+  [ -f "$KIT_DIR/KIT.json" ] || return 0
+  PREVIOUS=$(kit_label "$KIT_DIR/KIT.json")
+  local new message answer
+  new=$(kit_label "$WORK/KIT.json")
+  message="Matrix AI $PREVIOUS is installed on this box; the stick brings $new"
+  if [ "$PREVIOUS" != "$new" ] && [ "$(printf '%s\n%s\n' "$PREVIOUS" "$new" | sort -V | tail -1)" = "$PREVIOUS" ]; then
+    message="$message, AN OLDER VERSION (it may not read the data the newer one wrote)"
+  fi
+  if [ "$YES" = 1 ]; then
+    echo "== $message: overwritten (--yes)"
+    return 0
+  fi
+  [ -t 0 ] || die "$message. Overwrite with: install --yes"
+  read -r -p "$message. Overwrite it? Type yes or igen: " answer
+  case "$answer" in
+    yes|igen) echo "== overwrite confirmed" ;;
+    *) die "not overwritten" ;;
+  esac
+}
+
+stick_copy() {
+  # The report folder onto the stick, checked: the new OS password must be there before it is set.
+  local target="$HERE/logs/$(hostname)-$STAMP"
+  mkdir -p "$target" 2>/dev/null && cp -p "$REPORT_DIR"/RESULT.txt "$REPORT_DIR"/result.json "$target/" 2>/dev/null \
+    && cmp -s "$REPORT_DIR/RESULT.txt" "$target/RESULT.txt" || return 1
+  cp -p "$LOG" "$REPORT_DIR"/installer.log "$target/" 2>/dev/null
+  sync
+}
+
+write_report() {
+  REPORT_OS_PASSWORD="${OS_PASSWORD:-}" python3 "$HERE/usb_report.py" write --dir "$REPORT_DIR" --result "$1" \
+    --step "$STEP" --started "$STARTED" --kit "$KIT_LABEL" --previous "$PREVIOUS" \
+    --mode "$(offline && echo offline || echo online)" --models "$MODELS" --log "$LOG" \
+    --admin-file "$( [ "$ADMIN_CREATED" = 1 ] && echo "$ADMIN_FILE" )" --os-user "$OS_USER" \
+    --os-password-state "$OS_STATE" --os-note "$OS_NOTE"
+}
+
+rotate_os_password() {
+  # The login user's factory password goes; the new one is in the report on the stick first.
+  OS_USER=${SUDO_USER:-}
+  if [ "$KEEP_OS_PASSWORD" = 1 ]; then
+    OS_NOTE="--keep-os-password"
+    return
+  fi
+  if [ -z "$OS_USER" ] || [ "$OS_USER" = root ]; then
+    OS_USER=
+    return
+  fi
+  step "new password for $OS_USER"
+  OS_PASSWORD=$(python3 "$HERE/usb_report.py" password)
+  OS_STATE=pending
+  write_report ok >/dev/null
+  if ! stick_copy; then
+    OS_PASSWORD= OS_STATE=unchanged OS_NOTE="the stick is not writable, so the new password could not be kept"
+    echo "WARNING: $OS_NOTE: the password of $OS_USER stays as it was"
+    return
+  fi
+  if printf '%s:%s\n' "$OS_USER" "$OS_PASSWORD" | chpasswd; then
+    OS_STATE=changed
+    echo "== the password of $OS_USER is changed: see RESULT.txt"
+  else
+    OS_PASSWORD= OS_STATE=unchanged OS_NOTE="chpasswd failed"
+  fi
+}
+
+finish() {
+  local code=$1 result=failed
+  set +e
+  trap - EXIT
+  # A follower left by a failed step would hold the log open.
+  [ -n "${TAIL_PID:-}" ] && kill "$TAIL_PID" 2>/dev/null
+  [ "$code" -eq 0 ] && result=ok
+  [ "$result" = ok ] && rotate_os_password
+  echo
+  write_report "$result"
+  echo "REPORT_DIR=$REPORT_DIR"
+  [ "$result" = ok ] && echo "MATRIX_INSTALLED" || echo "MATRIX_INSTALL_FAILED at: $STEP"
+  # Let tee write the last lines before the log is copied.
+  exec 1>&3 2>&4 3>&- 4>&-
+  wait "$TEE_PID" 2>/dev/null
+  stick_copy || echo "the stick is not writable: the report stays in $REPORT_DIR"
+  rm -rf "${WORK:-/nonexistent}"
+  exit "$code"
+}
+
 install_all() {
-  log_to install
-  trap 'copy_log; rm -rf "${WORK:-/nonexistent}"' EXIT
+  YES=0 KEEP_OS_PASSWORD=0 REPORT_DIR=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --yes) YES=1 ;;
+      --keep-os-password) KEEP_OS_PASSWORD=1 ;;
+      --report-dir) REPORT_DIR=${2:?--report-dir DIR}; shift ;;
+      *) die "install: unknown option $1" ;;
+    esac
+    shift
+  done
+  STARTED=$(date +%s) STAMP=$(date +%Y%m%d-%H%M%S)
+  REPORT_DIR=${REPORT_DIR:-/var/log/vivesec-matrix-usb/install-$STAMP}
+  KIT_LABEL= PREVIOUS= MODELS=none ADMIN_CREATED=0 OS_USER= OS_PASSWORD= OS_STATE=unchanged OS_NOTE=
+  mkdir -p -m 700 /var/log/vivesec-matrix-usb "$REPORT_DIR"
+  chmod 700 "$REPORT_DIR"
+  LOG="$REPORT_DIR/install.log"
+  exec 3>&1 4>&2
+  exec > >(tee -a "$LOG") 2>&1
+  TEE_PID=$!
+  trap 'finish $?' EXIT
+  echo "Matrix AI installation on $(hostname), $(date '+%Y-%m-%d %H:%M:%S'); log: $LOG"
+
+  step "the stick"
   local kits=("$HERE"/matrix-kit-*.tgz)
   [ ${#kits[@]} -eq 1 ] && [ -f "${kits[0]}" ] || die "exactly one matrix-kit-<version>.tgz must be next to this script"
   docker info >/dev/null 2>&1 || die "docker does not answer"
-  ensure_nginx
+  unpack_kit "${kits[0]}"
+  KIT_LABEL=$(kit_label "$WORK/KIT.json")
+  echo "kit $KIT_LABEL, $(offline && echo "offline (images on the stick)" || echo "online (images from the channel)")"
+  confirm_overwrite
+
+  step "tools"
+  ensure_tools
+
+  step "settings"
   if [ -f "$CONF" ]; then
-    echo "== $CONF exists, kept"
+    echo "$CONF exists, kept"
   else
     [ -f "$HERE/matrix.conf" ] || die "matrix.conf missing next to this script"
     install -D -m 600 "$HERE/matrix.conf" "$CONF"
-    echo "== $CONF installed from the stick"
+    echo "$CONF installed from the stick"
   fi
-  grep -q '^MATRIX_UPDATE=on' "$CONF" || die "$CONF needs MATRIX_UPDATE=on and the channel (MATRIX_UPDATE_URL)"
-  if ! stage_models; then
-    grep -q '^MATRIX_OLLAMA=own' "$CONF" \
-      && echo "WARNING: no matrix-models/ on the stick; the installer stops unless the box holds the release's models"
+  local instance
+  for instance in "$HERE"/instances/*.conf; do
+    [ -f "$instance" ] || continue
+    if [ -f "/etc/vivesec-matrix/instances/${instance##*/}" ]; then
+      echo "/etc/vivesec-matrix/instances/${instance##*/} exists, kept"
+    else
+      install -D -m 600 "$instance" "/etc/vivesec-matrix/instances/${instance##*/}"
+      echo "/etc/vivesec-matrix/instances/${instance##*/} installed from the stick"
+    fi
+  done
+  offline || grep -q '^MATRIX_UPDATE=on' "$CONF" || die "$CONF needs MATRIX_UPDATE=on and the channel (MATRIX_UPDATE_URL)"
+
+  step "models"
+  if stage_models; then
+    MODELS=stick
+  else
+    # Before anything changes on the box: a download that fails stops here, and continues next time.
+    fetch_models
+    [ "$(conf_value MATRIX_OLLAMA)" = own ] && MODELS=download
   fi
-  # The updater runs from a scratch copy of the kit; it checks the kit against the
-  # signed release before anything is installed.
-  WORK=$(mktemp -d /var/tmp/matrix-bootstrap.XXXXXX)
-  tar -xzf "${kits[0]}" -C "$WORK" src/matrix_updater wheels
+
+  step "installation"
+  # The updater checks the kit against the signed release before anything is installed.
   mkdir "$WORK/lib"
   for wheel in "$WORK"/wheels/*.whl; do
     python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$wheel" "$WORK/lib"
   done
-  echo "== ${kits[0]##*/}: signed check, images from the channel, install"
-  PYTHONPATH="$WORK/lib" PYTHONDONTWRITEBYTECODE=1 \
-    python3 -S -B "$WORK/src/matrix_updater/updater.py" bootstrap "${kits[0]}"
+  local source=()
+  offline && source=(--offline "$OFFLINE_DIR")
+  echo "${kits[0]##*/}: signed check, images $(offline && echo "from the stick" || echo "from the channel"), install"
+  # The installer's own output goes to installer.log; it is followed here, so install.log holds it too.
+  : > "$REPORT_DIR/installer.log"
+  tail -n +1 -F "$REPORT_DIR/installer.log" 2>/dev/null &
+  TAIL_PID=$!
+  local code=0
+  PYTHONPATH="$WORK/lib" PYTHONDONTWRITEBYTECODE=1 python3 -S -B "$WORK/src/matrix_updater/updater.py" \
+    bootstrap "${source[@]}" --log "$REPORT_DIR/installer.log" "${kits[0]}" || code=$?
+  sleep 1
+  kill "$TAIL_PID" 2>/dev/null || true
+  wait "$TAIL_PID" 2>/dev/null || true
+  TAIL_PID=
+  [ "$code" -eq 0 ] || die "the installation failed (installer.log)"
+
+  step "state"
   python3 "$KIT_DIR/src/scripts/spark/spark_install.py" status
-  echo
-  echo "MATRIX_INSTALLED. Next: sudo bash $0 admin"
+
+  step "administrator"
+  if admin_exists; then
+    echo "the admin user exists already: its password stays"
+  else
+    admin
+    ADMIN_CREATED=1
+  fi
+}
+
+admin_exists() {
+  "${MANAGE[@]}" list-users | grep -q '"username": "admin"'
 }
 
 admin() {
   local password
-  if "${MANAGE[@]}" list-users | grep -q '"username": "admin"'; then
+  if admin_exists; then
     die "the admin user exists already (reset: docker exec -it vivesec-auth python /app/auth_service/manage.py reset-password admin --temporary)"
   fi
   password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(12))')
@@ -189,11 +396,18 @@ EOF
 }
 
 case "${1:-}" in
-  install) install_all ;;
+  install) shift; install_all "$@" ;;
   models)
     log_to models
-    trap copy_log EXIT
-    stage_models || die "no matrix-models/ (manifests/, blobs/) next to this script"
+    trap 'copy_log; rm -rf "${WORK:-/nonexistent}"' EXIT
+    if ! stage_models; then
+      [ -f "$CONF" ] || die "$CONF missing: install first"
+      kits=("$HERE"/matrix-kit-*.tgz)
+      [ ${#kits[@]} -eq 1 ] && [ -f "${kits[0]}" ] \
+        || die "no matrix-models/ and not exactly one matrix-kit-<version>.tgz (whose models to download) next to this script"
+      unpack_kit "${kits[0]}"
+      fetch_models
+    fi
     echo "Next: approve the release on the Updates tab (or: sudo bash $0 install)"
     ;;
   own-ollama) own_ollama ;;
@@ -208,5 +422,5 @@ case "${1:-}" in
     "${MANAGE[@]}" tunnel-map set "$2" "$3"
     ;;
   status) python3 "$KIT_DIR/src/scripts/spark/spark_install.py" status; "${MANAGE[@]}" tunnel-map show ;;
-  *) sed -n '2,22p' "$0"; exit 2 ;;
+  *) sed -n '2,30p' "$0"; exit 2 ;;
 esac

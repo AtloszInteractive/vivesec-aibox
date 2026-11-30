@@ -1,5 +1,6 @@
 import datetime as dt
 import functools
+import hashlib
 import json
 import os
 import shutil
@@ -13,8 +14,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts" / "release"))
+sys.path.insert(0, str(HERE.parent / "scripts" / "spark"))
 
 import updater as up  # noqa: E402
+import pack_usb  # noqa: E402
 
 try:
     import tuf  # noqa: F401
@@ -99,7 +102,7 @@ class UpdateChainTest(unittest.TestCase):
         (self.kit / "KIT.json").write_text(json.dumps({"label": label}))
 
     def release(self, version, min_from=None, images=(("vivesec-adapter", ADAPTER_ID), ("vivesec-graph", GRAPH_ID)),
-                channel="stable", snapshot=False):
+                channel="stable", snapshot=False, models=()):
         out = self.base / ("release-" + version)
         (out / "images").mkdir(parents=True, exist_ok=True)
         kit_src = out / "kit-src"
@@ -109,7 +112,7 @@ class UpdateChainTest(unittest.TestCase):
         (kit_src / "src" / "matrix_updater" / "trusted_root.json").write_bytes(
             (self.repo / "trusted_root.json").read_bytes())
         (kit_src / "KIT.json").write_text(json.dumps({"label": version, "images": [
-            {"name": name, "id": image_id} for name, image_id in images]}))
+            {"name": name, "id": image_id} for name, image_id in images], "models": list(models)}))
         with tarfile.open(out / "matrix-kit.tgz", "w:gz") as archive:
             archive.add(kit_src / "KIT.json", "KIT.json")
             archive.add(kit_src / "src", "src")
@@ -127,7 +130,45 @@ class UpdateChainTest(unittest.TestCase):
     def settings(self, state="state", **values):
         values = {"MATRIX_UPDATE": "on", "MATRIX_UPDATE_URL": self.url, **values}
         return up.Settings(values, state_dir=self.base / state, share_dir=self.base / (state + "-share"),
-                           kit_dir=self.kit, allow_http=True, root=self.base / "data")
+                           kit_dir=self.kit, allow_http=True, root=self.base / "data",
+                           ollama_dirs=(self.base / "ollama", self.base / "incoming"))
+
+    def test_a_release_is_ready_only_once_its_models_are_on_the_box(self):
+        manifest = b'{"config":{},"layers":[]}'
+        pin = {"name": "bge-m3", "manifest": "registry.ollama.ai/library/bge-m3/latest",
+               "sha256": hashlib.sha256(manifest).hexdigest(), "bytes": 5 << 30}
+        self.release("26.11.1", models=[pin])
+        settings = self.settings(MATRIX_OLLAMA="own")
+        fetched = []
+
+        def pending(_settings, kit):
+            fetched.append(kit)
+            raise up.DownloadPending("the models are still downloading")
+        state = up.check(settings, has_image=lambda _: False, fetch_models=pending)
+        self.assertEqual((state["status"], state["available"]["models"]), ("downloading", ["bge-m3"]))
+        self.assertGreater(state["available"]["download_bytes"], 5 << 30)
+        self.assertIsNone(state["error"])
+        self.assertTrue(Path(fetched[0]).read_bytes().startswith(b"\x1f\x8b"))  # the downloaded new kit
+        host = FakeHost({})
+        self.assertIn("not ready", self.request(settings, host, action="install", version="26.11.1")["error"])
+        self.assertEqual(host.installers, [])
+        failing = up.check(settings, has_image=lambda _: False,
+                           fetch_models=lambda *_: (_ for _ in ()).throw(up.UpdateError("HTTP 404")))
+        self.assertEqual(failing["status"], "error")
+        state = up.check(settings, has_image=lambda _: False, fetch_models=lambda *_: True)
+        self.assertEqual(state["status"], "ready")
+        self.assertNotIn("note", state)
+        # The box holds them already, or shares the Dokumentum AI's Ollama: nothing to fetch.
+        incoming = self.base / "incoming" / "manifests" / pin["manifest"]
+        incoming.parent.mkdir(parents=True)
+        incoming.write_bytes(manifest)
+        refuse = lambda *_: self.fail("no model download expected")  # noqa: E731
+        self.assertEqual(up.check(self.settings("s2", MATRIX_OLLAMA="own"), has_image=lambda _: False,
+                                  fetch_models=refuse)["status"], "ready")
+        self.assertEqual(up.check(self.settings("s3"), has_image=lambda _: False, fetch_models=refuse)["status"],
+                         "ready")
+        # An installed installer from before `models --kit`: the new one downloads them while it installs.
+        self.assertFalse(up.fetch_release_models(settings, self.base / "release-26.11.1" / "matrix-kit.tgz"))
 
     def request(self, settings, host, **request):
         (settings.share_dir / "request.json").write_text(json.dumps(dict(request, by="admin")))
@@ -336,6 +377,47 @@ class UpdateChainTest(unittest.TestCase):
         tampered.write_bytes(stick_kit.read_bytes()[:-8] + b"\0" * 8)
         with self.assertRaises(up.UpdateError):
             up.bootstrap(settings, tampered, FakeHost({}))
+
+    def offline_stick(self, version):
+        """matrix-offline/ as pack_usb.py --offline writes it from the repository."""
+        release = pack_usb.repo_release(self.repo, version)
+        stick = self.base / ("offline-" + version)
+        for path, name in pack_usb.offline_copies(release, None):
+            (stick / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, stick / name)
+        return release["kit"], stick / "matrix-offline"
+
+    def test_an_offline_stick_installs_without_the_channel_and_is_checked_like_it(self):
+        self.release("26.11.1")
+        kit, offline = self.offline_stick("26.11.1")
+        self.server.shutdown()  # no network: nothing may come from the channel
+        settings = up.Settings({}, state_dir=self.base / "off", share_dir=self.base / "off-share",
+                               kit_dir=self.base / "off-kit", root=self.base / "data")
+        host = FakeHost({})
+        state = up.bootstrap(settings, kit, host, offline)
+        self.assertEqual((state["status"], state["installed"]), ("current", "26.11.1"), state.get("error"))
+        self.assertEqual(len([c for c in host.commands if c[:2] == ["docker", "load"]]), 2)
+        self.assertTrue(state["last"]["offline"])
+        # The next online check starts its trust from the kit's root.
+        self.assertEqual((self.base / "off" / "metadata" / "root.json").read_bytes(),
+                         (self.repo / "trusted_root.json").read_bytes())
+        image = next((offline / "images").iterdir())
+        good = image.read_bytes()
+        image.write_bytes(good[:-1] + b"X")
+        with self.assertRaisesRegex(up.UpdateError, "missing or damaged"):
+            up.bootstrap(settings, kit, FakeHost({}), offline)
+        image.write_bytes(good)
+        # Metadata signed by another key, or a release.json the metadata does not list, is refused.
+        targets = json.loads((offline / "targets.json").read_text())
+        forged = dict(targets, signed=dict(targets["signed"], version=99))
+        (offline / "targets.json").write_text(json.dumps(forged))
+        with self.assertRaisesRegex(up.UpdateError, "not signed by this kit's root"):
+            up.bootstrap(settings, kit, FakeHost({}), offline)
+        (offline / "targets.json").write_text(json.dumps(targets))
+        release = json.loads((offline / "release.json").read_text())
+        (offline / "release.json").write_text(json.dumps(dict(release, min_from=None, security=True)))
+        with self.assertRaisesRegex(up.UpdateError, "not the signed release"):
+            up.bootstrap(settings, kit, FakeHost({}), offline)
 
     def test_bad_requests_change_nothing(self):
         self.release("26.11.1")
