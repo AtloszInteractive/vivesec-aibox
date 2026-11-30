@@ -232,10 +232,20 @@ client and:
 | `MATRIX_FIREWALL_USERS` | the web front (`MATRIX_WEB_PORT`) |
 
 Each list holds addresses and networks (comma or space separated) or `lan`, the
-default: the IPv4 networks of the physical interfaces (not Docker, bridges or
-VPNs), read when the installer runs. IPv6 sources must be named. Everything
-else stays closed, mDNS (5353) included; the forward and output chains are left
-to Docker and the system.
+default: the IPv4 networks the physical interfaces (not Docker, bridges or VPNs)
+are on now. IPv6 sources must be named. Everything else stays closed, mDNS (5353)
+included; the forward and output chains are left to Docker and the system.
+
+`lan` is the nft set `lan4` in the table, kept up to date by
+`/opt/vivesec-matrix/firewall/firewall_lan.py` (stdlib only, copied by the phase):
+the unit fills it when it loads the table, and `vivesec-matrix-firewall-lan.timer`
+refills it 15 s after boot and every 30 s, like the Dokumentum AI's prep firewall.
+A machine moved to another network (a pilot set up in the office, then taken to
+the customer) follows its new address within half a minute instead of locking
+itself out. Until an interface has an address the set is empty: what only `lan`
+may reach stays closed for the first seconds after boot, named addresses work at
+once. Name the sources where the users or the ViVeSecBox sit in another network
+or VLAN than the Spark.
 
 ```bash
 MATRIX_FIREWALL_ADMIN=192.168.0.83             # the administrator's workstation
@@ -245,14 +255,15 @@ MATRIX_FIREWALL_USERS='192.168.10.0/24'        # the users' subnet
 
 - **Fails closed.** An unknown mode, a network with host bits, `0.0.0.0/0` or an
   empty list stops the installation, as does `lan` when no physical interface
-  has an IPv4 network.
+  has an IPv4 network while the installer runs. A set nft refuses at boot still
+  loads the table, with `lan` empty.
 - **No lockout.** The preflight (and the phase) stops when a logged-in SSH
   session comes from outside `MATRIX_FIREWALL_ADMIN`; sessions already open
   survive the switch. The new rules are checked (`nft -c`) before they replace
   the file, and `systemctl reload` swaps the table in one transaction (a restart
   would leave the box open in between). Way out at the console:
   `sudo systemctl stop vivesec-matrix-firewall` (removes the table until the next
-  boot or installer run).
+  boot or installer run; the timer does not bring it back).
 - **Not next to the Dokumentum AI.** With `MATRIX_PARTNER=present` the
   installation stops until `MATRIX_FIREWALL=off`: there the prep firewall is the
   machine's. Every nft base chain must accept a packet, so where both tables
@@ -261,10 +272,11 @@ MATRIX_FIREWALL_USERS='192.168.10.0/24'        # the users' subnet
 - **Updates.** The updater runs the whole installer, so a changed address list
   in `matrix.conf` takes effect with the next update too, and a firewall that
   cannot go on rolls the update back. `verify` compares the live table with
-  `matrix.conf` (a digest in the table's comment): `--only firewall` after an
-  edit.
+  `matrix.conf` (a digest in the table's comment) and the `lan` set with the
+  networks the machine is on: `--only firewall` after an edit.
 
-`MATRIX_FIREWALL=off` disables the unit and removes the table and the file.
+`MATRIX_FIREWALL=off` disables the unit and the timer and removes the table, the
+file and the tool.
 
 ## Bootloader (the UI inside the ViVeSecBox)
 

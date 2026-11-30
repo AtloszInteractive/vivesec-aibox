@@ -95,8 +95,9 @@ MATRIX_TUNNEL_FIREWALL=off
 #                              (with MATRIX_DISCOVERY=on) and the tunnel port
 #       MATRIX_FIREWALL_USERS  the web front (MATRIX_WEB_PORT)
 #     Each is a list of addresses and networks (comma or space separated) or `lan`
-#     (default): the IPv4 networks of the physical interfaces, read at installation.
-#     IPv6 sources must be named. The installation stops on anything unclear, on
+#     (default): the IPv4 networks the physical interfaces are on now, refilled at
+#     boot and every 30 s (a moved machine follows its new address; empty until an
+#     interface has one). IPv6 sources must be named. The installation stops on anything unclear, on
 #     MATRIX_PARTNER=present (the Dokumentum AI's firewall is the machine's then) and
 #     when a logged-in SSH session comes from outside MATRIX_FIREWALL_ADMIN.
 #     Console way out: sudo systemctl stop vivesec-matrix-firewall

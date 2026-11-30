@@ -5716,7 +5716,7 @@
       "default": "on",
       "allowed": "on | off",
       "fail_safe": "Anything else stops the installation. on stops while MATRIX_PARTNER=present, when a source list resolves to nothing, or when a logged-in SSH session comes from outside MATRIX_FIREWALL_ADMIN.",
-      "impact": "on: the machine's own nft table (inet vivesec_matrix, vivesec-matrix-firewall.service, loaded at boot) drops everything coming in but SSH from MATRIX_FIREWALL_ADMIN, the ViVeSecBox's ports from MATRIX_FIREWALL_BOX and the web front from MATRIX_FIREWALL_USERS. off removes the table.",
+      "impact": "on: the machine's own nft table (inet vivesec_matrix, vivesec-matrix-firewall.service, loaded at boot) drops everything coming in but SSH from MATRIX_FIREWALL_ADMIN, the ViVeSecBox's ports from MATRIX_FIREWALL_BOX and the web front from MATRIX_FIREWALL_USERS. off removes the table, the unit and its lan timer.",
       "change": "install",
       "secret": false,
       "internal": false,
@@ -5733,7 +5733,7 @@
       "default": "lan",
       "allowed": "lan and/or IPv4/IPv6 addresses and networks, separated by blanks or commas",
       "fail_safe": "Empty, 0.0.0.0/0, ::/0, a network with host bits or anything that is not an address stops the installation.",
-      "impact": "Who may reach SSH (22) under MATRIX_FIREWALL=on. lan: the IPv4 networks of the physical interfaces, read at installation.",
+      "impact": "Who may reach SSH (22) under MATRIX_FIREWALL=on. lan: the IPv4 networks the physical interfaces are on now (the nft set lan4, refilled at boot and every 30 s by vivesec-matrix-firewall-lan.timer; empty until an interface has an address).",
       "change": "install",
       "secret": false,
       "internal": false

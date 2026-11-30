@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import firewall_lan
 import spark_install as si
 
 
@@ -819,30 +820,32 @@ class HostFirewallTest(unittest.TestCase):
 
     def test_each_source_reaches_only_its_ports(self):
         conf = self.settings(PartnerTest.ABSENT + self.SOURCES)
-        text = si.firewall_ruleset(conf, self.LAN)
+        text = si.firewall_ruleset(conf)
         self.assertTrue(text.startswith("# Written"))
         self.assertIn("table inet vivesec_matrix {}\ndelete table inet vivesec_matrix\n", text)
+        self.assertIn("\tset lan4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t}\n", text)
         self.assertIn("type filter hook input priority filter; policy drop;", text)
         for rule in ('ip saddr { 192.168.0.83/32 } tcp dport 22 accept comment "admin"',
                      'ip saddr { 192.168.0.142/32 } tcp dport { 80, 443, 7476 } accept comment "box"',
                      'ip saddr { 192.168.0.142/32 } udp dport 1900 accept comment "box"',
                      'ip6 saddr { fd00::/64 } tcp dport { 80, 443, 7476 } accept comment "box"',
-                     'ip saddr { 192.168.0.0/24 } tcp dport 8443 accept comment "users"'):
+                     'ip saddr @lan4 tcp dport 8443 accept comment "users"'):
             self.assertIn(rule, text)
         # `lan` is IPv4 only, and nothing else (mDNS, the loopback services) is opened.
         self.assertNotIn('ip6 saddr { fd00::/64 } tcp dport 22', text)
         self.assertEqual(text.count(" dport "), 6 + 2)  # 5 above + IPv6 SSDP, then DHCP v4/v6
         self.assertNotIn("5353", text)
         self.assertTrue(text.rstrip().endswith("counter drop\n\t}\n}"))
-        self.assertEqual(si.firewall_marker(text), si.firewall_marker(si.firewall_ruleset(conf, self.LAN)))
         no_discovery = self.settings(PartnerTest.ABSENT + self.SOURCES,
                                      PartnerTest.TAKEOVER.replace("MATRIX_DISCOVERY=on\n", ""))
-        other = si.firewall_ruleset(no_discovery, self.LAN)
+        other = si.firewall_ruleset(no_discovery)
         self.assertNotIn("udp dport 1900", other)
         self.assertNotEqual(si.firewall_marker(other), si.firewall_marker(text))
-        # Overlapping sources are merged: an nft set refuses overlapping intervals.
-        conf = self.settings("MATRIX_FIREWALL_USERS='lan 192.168.0.7 10.0.0.0/8'\nMATRIX_WEB_PORT=9443\n", OFFICE)
-        self.assertIn('ip saddr { 10.0.0.0/8, 192.168.0.0/24 } tcp dport 9443', si.firewall_ruleset(conf, self.LAN))
+        # Named networks next to `lan`, overlaps merged: an nft set refuses overlapping intervals.
+        conf = self.settings("MATRIX_FIREWALL_USERS='lan 10.1.0.0/16 10.0.0.0/8'\nMATRIX_WEB_PORT=9443\n", OFFICE)
+        text = si.firewall_ruleset(conf)
+        self.assertIn('ip saddr @lan4 tcp dport 9443 accept comment "users"', text)
+        self.assertIn('ip saddr { 10.0.0.0/8 } tcp dport 9443 accept comment "users"', text)
 
     def test_lan_is_the_ipv4_networks_of_the_physical_interfaces(self):
         routes = ("192.168.0.0/24 dev enP7s7 proto kernel scope link src 192.168.0.161\n"
@@ -856,6 +859,36 @@ class HostFirewallTest(unittest.TestCase):
             Path(tmp, "docker0").mkdir()
             self.assertEqual([str(n) for n in si.lan_networks(routes, Path(tmp))], ["10.9.0.0/24", "192.168.0.0/24"])
             self.assertEqual(si.lan_networks("", Path(tmp)), [])
+
+    def test_the_lan_set_follows_the_address_the_machine_has_now(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        rules = tmp / "firewall.nft"
+        rules.write_text("RULES\n")
+        calls = []
+
+        def fake_run(*args, stdin=None):
+            calls.append((args, stdin))
+            failed = (args[1] == "list" and not loaded) or (args[1] == "-f" and refuse and "add element" in stdin)
+            return subprocess.CompletedProcess(args, 1 if failed else 0, "", "")
+
+        with mock.patch.multiple(firewall_lan, run=fake_run, lan_networks=mock.Mock(return_value=self.LAN)):
+            loaded, refuse = True, False
+            self.assertEqual(firewall_lan.main(["load", str(rules)]), 0)
+            self.assertEqual(calls[-1][1], "RULES\nflush set inet vivesec_matrix lan4\n"
+                                           "add element inet vivesec_matrix lan4 { 192.168.0.0/24 }\n")
+            # A set nft refuses still leaves the table in place, closed for `lan`.
+            refuse = True
+            self.assertEqual(firewall_lan.main(["load", str(rules)]), 0)
+            self.assertEqual(calls[-1][1], "RULES\n")
+            refuse = False
+            self.assertEqual(firewall_lan.main(["refresh"]), 0)
+            self.assertEqual(calls[-1][1], firewall_lan.set_commands(self.LAN))
+            # Stopped by hand: the timer does not bring it back.
+            calls.clear()
+            loaded = False
+            self.assertEqual(firewall_lan.main(["refresh"]), 0)
+            self.assertEqual([args[1] for args, _ in calls], ["list"])
+        self.assertEqual(firewall_lan.set_commands([]), "flush set inet vivesec_matrix lan4\n")
 
     def test_ssh_peers_are_read_from_ss(self):
         output = ("0 0 192.168.0.161:22 192.168.0.83:51234\n"
@@ -872,9 +905,11 @@ class HostFirewallTest(unittest.TestCase):
         problems = si.firewall_problems(conf, self.LAN, [peer("192.168.0.90"), peer("fe80::1")])
         self.assertEqual(len(problems), 1)
         self.assertIn("192.168.0.90, fe80::1", problems[0])
-        # `lan` that finds no network would let in nobody.
-        problems = si.firewall_problems(self.settings(PartnerTest.ABSENT), [], [])
-        self.assertEqual(len(problems), 3)
+        # `lan` (the default) lets in the machine's network as it is now.
+        conf = self.settings(PartnerTest.ABSENT)
+        self.assertEqual(si.firewall_problems(conf, self.LAN, [peer("192.168.0.90")]), [])
+        # ... and nobody when it finds no network.
+        self.assertEqual(len(si.firewall_problems(conf, [], [])), 3)
         # The Dokumentum AI's ports stay its own business.
         conf = self.settings("MATRIX_WEB_PORT=9443\n", OFFICE)
         self.assertRegex(si.firewall_problems(conf, self.LAN, [])[0], "MATRIX_PARTNER=present")
@@ -883,19 +918,19 @@ class HostFirewallTest(unittest.TestCase):
     def test_the_phase_swaps_the_table_in_place_and_off_removes_it(self):
         conf = self.settings(PartnerTest.ABSENT + self.SOURCES)
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        rules = tmp / "etc" / "firewall.nft"
+        rules, tool = tmp / "etc" / "firewall.nft", tmp / "opt" / "firewall" / "firewall_lan.py"
         calls = []
 
-        def fake_run(*args, check=True):
+        def fake_run(*args, check=True, input_text=None):
             calls.append(args)
             return subprocess.CompletedProcess(args, 1 if args[:2] == ("nft", "-c") and refuse else 0, "", "bad")
 
-        patches = dict(UNIT_DIR=tmp / "units", HOST_FIREWALL_FILE=rules, run=fake_run,
+        patches = dict(UNIT_DIR=tmp / "units", HOST_FIREWALL_FILE=rules, HOST_FIREWALL_TOOL=tool, run=fake_run,
                        lan_networks=mock.Mock(return_value=self.LAN), ssh_peers=mock.Mock(return_value=[]))
         refuse = True
         with mock.patch.multiple(si, unit_active=mock.Mock(return_value=True), **patches):
             self.assertRaisesRegex(si.InstallError, "nothing changed", si.phase_firewall, conf)
-        self.assertFalse(rules.exists() or (tmp / "etc" / ".firewall.nft.new").exists())
+        self.assertFalse(rules.exists() or tool.exists())
         refuse = False
         for active, action in ((False, "start"), (True, "reload")):
             calls.clear()
@@ -903,27 +938,40 @@ class HostFirewallTest(unittest.TestCase):
                 si.phase_firewall(conf)
             self.assertIn(("systemctl", action, si.HOST_FIREWALL_UNIT), calls)
             self.assertNotIn(("systemctl", "restart", si.HOST_FIREWALL_UNIT), calls)
-        self.assertEqual(rules.read_text(), si.firewall_ruleset(conf, self.LAN))
-        self.assertIn("ExecReload=/usr/sbin/nft -f %s\n" % si.HOST_FIREWALL_FILE,
-                      (tmp / "units" / si.HOST_FIREWALL_UNIT).read_text())
+            self.assertIn(("systemctl", "enable", si.HOST_FIREWALL_UNIT, si.HOST_FIREWALL_LAN_TIMER), calls)
+        self.assertEqual(rules.read_text(), si.firewall_ruleset(conf))
+        self.assertEqual(tool.read_bytes(), (si.HERE / "firewall_lan.py").read_bytes())
+        units = tmp / "units"
+        self.assertIn("ExecReload=/usr/bin/python3 -I -B %s load %s\n" % (tool.as_posix(), rules.as_posix()),
+                      (units / si.HOST_FIREWALL_UNIT).read_text())
+        self.assertIn("OnUnitActiveSec=30s\n", (units / si.HOST_FIREWALL_LAN_TIMER).read_text())
         conf["MATRIX_FIREWALL"] = "off"
         with mock.patch.multiple(si, **patches):
             si.phase_firewall(conf)
         self.assertIn(("nft", "delete", "table", "inet", "vivesec_matrix"), calls)
-        self.assertFalse(rules.exists() or (tmp / "units" / si.HOST_FIREWALL_UNIT).exists())
+        self.assertEqual(list(units.iterdir()), [])
+        self.assertFalse(rules.exists() or tool.exists())
 
     def test_verify_compares_the_live_table_with_the_settings(self):
         conf = self.settings(PartnerTest.ABSENT + self.SOURCES)
-        live = si.firewall_ruleset(conf, self.LAN).split("delete table inet vivesec_matrix\n")[1]
-        changed = si.firewall_ruleset(self.settings(PartnerTest.ABSENT), self.LAN)
-        for text, failed in ((live, []), (changed, ["firewall rules match matrix.conf"])):
+        live = si.firewall_ruleset(conf).split("delete table inet vivesec_matrix\n")[1]
+        changed = si.firewall_ruleset(self.settings(PartnerTest.ABSENT))
+        filled = "table inet vivesec_matrix {\n\tset lan4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n" \
+                 "\t\telements = { %s }\n\t}\n}\n"
+        for text, lan_set, failed in ((live, filled % "192.168.0.0/24", []),
+                                      (changed, filled % "192.168.0.0/24", ["firewall rules match matrix.conf"]),
+                                      (live, filled % "10.0.0.0/24,\n\t\t\t     10.0.1.7",
+                                       ["firewall lan set = 192.168.0.0/24"])):
+            def fake_run(*args, check=True):
+                return subprocess.CompletedProcess(args, 0, lan_set if args[2] == "set" else text, "")
+
             results = {}
-            with mock.patch.multiple(si, run=mock.Mock(return_value=subprocess.CompletedProcess([], 0, text, "")),
-                                     lan_networks=mock.Mock(return_value=self.LAN),
+            with mock.patch.multiple(si, run=fake_run, lan_networks=mock.Mock(return_value=self.LAN),
                                      unit_active=mock.Mock(return_value=True), unit_enabled=mock.Mock(return_value=True)):
                 si.verify_firewall(conf, lambda name, ok, *hint: results.__setitem__(name, ok))
+                if lan_set.count("10.0"):
+                    self.assertEqual([str(n) for n in si.live_lan_set()], ["10.0.0.0/24", "10.0.1.7/32"])
             self.assertEqual([name for name, ok in results.items() if not ok], failed)
-
 
 class Neo4jKeptTest(unittest.TestCase):
     PORT, DATA = 7687, Path("/var/lib/vivesec-matrix/neo4j/data")

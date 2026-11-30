@@ -89,6 +89,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from firewall_lan import LAN_SET, lan_networks, set_commands
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 KIT = SRC.parent
@@ -2172,8 +2173,18 @@ def firewall(conf):
 
 SSH_PORT = 22
 SSDP_PORT = 1900
-HOST_FIREWALL_UNIT_TEXT = """[Unit]
-Description=ViVeSec Matrix host firewall (table %(table)s)
+HOST_FIREWALL_TOOL = OPT / "firewall" / "firewall_lan.py"
+HOST_FIREWALL_LAN_UNIT = "vivesec-matrix-firewall-lan.service"
+HOST_FIREWALL_LAN_TIMER = "vivesec-matrix-firewall-lan.timer"
+
+
+def host_firewall_units():
+    """{unit: text}. The table loads before the network comes up (the lan set still empty), the
+    timer fills the set from the addresses the interfaces have, again every 30 s."""
+    values = {"table": HOST_TABLE, "file": HOST_FIREWALL_FILE.as_posix(), "unit": HOST_FIREWALL_UNIT,
+              "tool": "/usr/bin/python3 -I -B %s" % HOST_FIREWALL_TOOL.as_posix()}
+    return {HOST_FIREWALL_UNIT: """[Unit]
+Description=ViVeSec Matrix host firewall (table {table})
 DefaultDependencies=no
 Wants=network-pre.target
 Before=network-pre.target shutdown.target
@@ -2183,34 +2194,30 @@ Conflicts=shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/sbin/nft -f %(file)s
-ExecReload=/usr/sbin/nft -f %(file)s
-ExecStop=-/usr/sbin/nft delete table %(table)s
+ExecStart={tool} load {file}
+ExecReload={tool} load {file}
+ExecStop=-/usr/sbin/nft delete table {table}
 
 [Install]
 WantedBy=sysinit.target
-""" % {"table": HOST_TABLE, "file": HOST_FIREWALL_FILE}
+""".format(**values), HOST_FIREWALL_LAN_UNIT: """[Unit]
+Description=ViVeSec Matrix host firewall: the lan set from the interfaces' addresses
+After={unit}
 
+[Service]
+Type=oneshot
+ExecStart={tool} refresh
+""".format(**values), HOST_FIREWALL_LAN_TIMER: """[Unit]
+Description=ViVeSec Matrix host firewall: refresh the lan set
 
-def lan_networks(routes=None, net_dir=Path("/sys/class/net")):
-    """`lan`: the IPv4 networks directly on a physical interface (one with a device behind it, so not
-    lo, docker0, veth, bridges or VPNs)."""
-    if routes is None:
-        routes = run("ip", "-4", "route", "show", "scope", "link", "proto", "kernel", check=False).stdout
-    networks = []
-    for line in routes.splitlines():
-        fields = line.split()
-        if "dev" not in fields[:-1]:
-            continue
-        if not (Path(net_dir) / fields[fields.index("dev") + 1] / "device").exists():
-            continue
-        try:
-            network = ipaddress.ip_network(fields[0], strict=False)
-        except ValueError:
-            continue
-        if network.version == 4 and not network.is_loopback and not network.is_link_local:
-            networks.append(network)
-    return list(ipaddress.collapse_addresses(networks))
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+"""}
 
 
 def ssh_peers():
@@ -2245,13 +2252,15 @@ def firewall_ports(conf):
     return {"admin": {"tcp": [SSH_PORT], "udp": []}, "box": box, "users": {"tcp": users, "udp": []}}
 
 
-def firewall_sources(conf, lan):
-    """{role: (IPv4 networks, IPv6 networks)} with `lan` resolved, overlaps merged."""
+def firewall_sources(conf, lan=None):
+    """{role: (IPv4 networks, IPv6 networks, uses lan)}, overlaps merged. With `lan` given (the
+    checks) its networks are among the IPv4 ones; without (the rules) they come from the lan set."""
     resolved = {}
     for role, items in conf["FIREWALL_SOURCES"].items():
-        networks = [network for item in items for network in (lan if item == LAN else [item])]
+        uses_lan = LAN in items
+        networks = [item for item in items if item != LAN] + (list(lan or []) if uses_lan else [])
         resolved[role] = tuple(list(ipaddress.collapse_addresses(n for n in networks if n.version == version))
-                               for version in (4, 6))
+                               for version in (4, 6)) + (uses_lan,)
     return resolved
 
 
@@ -2267,9 +2276,10 @@ def firewall_problems(conf, lan, peers):
     ports = firewall_ports(conf)
     sources = firewall_sources(conf, lan)
     for role, key in FIREWALL_SOURCE_KEYS.items():
-        if (ports[role]["tcp"] or ports[role]["udp"]) and not any(sources[role]):
-            problems.append("%s=lan, but no physical interface has an IPv4 network: name the addresses" % key)
-    admin = [network for family in sources["admin"] for network in family]
+        if (ports[role]["tcp"] or ports[role]["udp"]) and not (sources[role][0] or sources[role][1]):
+            problems.append("%s=lan, but no physical interface has an IPv4 network now: connect the machine "
+                            "or name the addresses" % key)
+    admin = sources["admin"][0] + sources["admin"][1]
     outside = sorted({str(peer) for peer in peers if not any(peer in network for network in admin)})
     if outside:
         problems.append("SSH sessions from %s are not in MATRIX_FIREWALL_ADMIN (%s): the next login from there "
@@ -2277,11 +2287,11 @@ def firewall_problems(conf, lan, peers):
     return problems
 
 
-def firewall_ruleset(conf, lan):
+def firewall_ruleset(conf):
     """The nft file of MATRIX_FIREWALL=on: one transaction that replaces our table (and nothing else).
-    Everything coming in is dropped but loopback, answers, the ICMP a network needs, the DHCP client
-    and the ports each source list may reach. Its comment carries a digest of the rules for verify."""
-    sources = firewall_sources(conf, lan)
+    Everything coming in is dropped but loopback, answers, the ICMP and IGMP a network needs, the DHCP
+    client and the ports each source list may reach; `lan` is the set firewall_lan.py fills from the
+    interfaces' addresses. Its comment carries a digest of the rules for verify."""
     rules = ['iifname "lo" accept',
              "ct state established,related accept",
              "ct state invalid drop",
@@ -2292,21 +2302,26 @@ def firewall_ruleset(conf, lan):
              "ip protocol igmp accept",
              "udp sport 67 udp dport 68 accept",
              "ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept"]
+    sources = firewall_sources(conf)
     for role, reach in firewall_ports(conf).items():
-        for family, networks in zip(("ip", "ip6"), sources[role]):
+        ipv4, ipv6, uses_lan = sources[role]
+        matches = (["ip saddr @%s" % LAN_SET] if uses_lan else []) + [
+            "%s saddr { %s }" % (family, ", ".join(map(str, networks)))
+            for family, networks in (("ip", ipv4), ("ip6", ipv6)) if networks]
+        for match in matches:
             for proto in ("tcp", "udp"):
-                if networks and reach[proto]:
+                if reach[proto]:
                     ports = sorted(set(reach[proto]))
-                    rules.append('%s saddr { %s } %s dport %s accept comment "%s"' % (
-                        family, ", ".join(map(str, networks)), proto,
-                        ports[0] if len(ports) == 1 else "{ %s }" % ", ".join(map(str, ports)), role))
+                    rules.append('%s %s dport %s accept comment "%s"' % (
+                        match, proto, ports[0] if len(ports) == 1 else "{ %s }" % ", ".join(map(str, ports)), role))
     rules.append("counter drop")
     body = "".join("\t\t%s\n" % rule for rule in rules)
     digest = hashlib.sha256(body.encode()).hexdigest()[:16]
     return ("# Written by spark_install.py (MATRIX_FIREWALL=on), loaded by %s.\n"
             "table %s {}\ndelete table %s\ntable %s {\n\tcomment \"spark_install %s\"\n"
+            "\tset %s {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t}\n"
             "\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n%s\t}\n}\n"
-            % (HOST_FIREWALL_UNIT, HOST_TABLE, HOST_TABLE, HOST_TABLE, digest, body))
+            % (HOST_FIREWALL_UNIT, HOST_TABLE, HOST_TABLE, HOST_TABLE, digest, LAN_SET, body))
 
 
 def firewall_marker(text):
@@ -2315,19 +2330,34 @@ def firewall_marker(text):
 
 
 def firewall_summary(conf, lan):
-    sources = firewall_sources(conf, lan)
-    return " ".join("%s=%s" % (role, ",".join(str(n) for family in sources[role] for n in family) or "-")
-                    for role in FIREWALL_SOURCE_KEYS)
+    parts = []
+    for role, (ipv4, ipv6, uses_lan) in firewall_sources(conf).items():
+        items = (["lan(%s)" % (",".join(map(str, lan)) or "none now")] if uses_lan else []) + list(map(str, ipv4 + ipv6))
+        parts.append("%s=%s" % (role, ",".join(items)))
+    return " ".join(parts)
+
+
+def live_lan_set():
+    """The networks in the loaded lan set, None when it is not loaded."""
+    listing = run("nft", "list", "set", *HOST_TABLE.split(), LAN_SET, check=False)
+    if listing.returncode:
+        return None
+    match = re.search(r"elements = \{([^}]*)\}", listing.stdout)
+    items = re.split(r"[\s,]+", match.group(1).strip()) if match else []
+    return sorted(ipaddress.ip_network(item, strict=False) for item in items if item)
 
 
 def phase_firewall(conf):
-    unit = UNIT_DIR / HOST_FIREWALL_UNIT
+    units = host_firewall_units()
     if conf["MATRIX_FIREWALL"] == "off":
-        if unit.exists():
-            run("systemctl", "disable", "--now", HOST_FIREWALL_UNIT, check=False)
+        for unit in (HOST_FIREWALL_LAN_TIMER, HOST_FIREWALL_UNIT):
+            if (UNIT_DIR / unit).exists():
+                run("systemctl", "disable", "--now", unit, check=False)
         run("nft", "delete", "table", *HOST_TABLE.split(), check=False)
-        unit.unlink(missing_ok=True)
+        for unit in units:
+            (UNIT_DIR / unit).unlink(missing_ok=True)
         HOST_FIREWALL_FILE.unlink(missing_ok=True)
+        shutil.rmtree(HOST_FIREWALL_TOOL.parent, ignore_errors=True)
         run("systemctl", "daemon-reload")
         log("FIREWALL_OFF (MATRIX_FIREWALL=off: the machine's own firewall decides what comes in)")
         return
@@ -2335,20 +2365,25 @@ def phase_firewall(conf):
     problems = firewall_problems(conf, lan, ssh_peers())
     if problems:
         raise InstallError("firewall:\n  - " + "\n  - ".join(problems))
-    staged = HOST_FIREWALL_FILE.with_name(".%s.new" % HOST_FIREWALL_FILE.name)
-    write_file(staged, firewall_ruleset(conf, lan), 0o600)
-    checked = run("nft", "-c", "-f", str(staged), check=False)
+    text = firewall_ruleset(conf)
+    checked = run("nft", "-c", "-f", "-", check=False, input_text=text + set_commands(lan))
     if checked.returncode:
-        staged.unlink(missing_ok=True)
         raise InstallError("firewall: nft refuses the rules (nothing changed)\n%s"
                            % (checked.stderr or checked.stdout or "").strip()[-1500:])
-    os.replace(staged, HOST_FIREWALL_FILE)
-    write_file(unit, HOST_FIREWALL_UNIT_TEXT)
+    HOST_FIREWALL_TOOL.parent.mkdir(parents=True, exist_ok=True)
+    temp = HOST_FIREWALL_TOOL.with_name(".%s.tmp" % HOST_FIREWALL_TOOL.name)
+    shutil.copyfile(HERE / HOST_FIREWALL_TOOL.name, temp)
+    os.chmod(temp, 0o644)
+    os.replace(temp, HOST_FIREWALL_TOOL)
+    write_file(HOST_FIREWALL_FILE, text, 0o600)
+    for unit, unit_text in units.items():
+        write_file(UNIT_DIR / unit, unit_text)
     run("systemctl", "daemon-reload")
-    run("systemctl", "enable", HOST_FIREWALL_UNIT)
+    run("systemctl", "enable", HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER)
     # A reload swaps the table in one transaction; a restart would leave the box open in between.
     run("systemctl", "reload" if unit_active(HOST_FIREWALL_UNIT) else "start", HOST_FIREWALL_UNIT)
-    log("FIREWALL_OK %s (%s)" % (firewall_summary(conf, lan), firewall_marker(HOST_FIREWALL_FILE.read_text())))
+    run("systemctl", "start", HOST_FIREWALL_LAN_TIMER)
+    log("FIREWALL_OK %s (%s)" % (firewall_summary(conf, lan), firewall_marker(text)))
 
 
 def verify_firewall(conf, check):
@@ -2357,12 +2392,15 @@ def verify_firewall(conf, check):
     if conf["MATRIX_FIREWALL"] == "off":
         check("no Matrix firewall table (MATRIX_FIREWALL=off)", not live)
         return
-    check("%s active and enabled" % HOST_FIREWALL_UNIT,
-          unit_active(HOST_FIREWALL_UNIT) and unit_enabled(HOST_FIREWALL_UNIT))
+    for unit in (HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER):
+        check("%s active and enabled" % unit, unit_active(unit) and unit_enabled(unit))
     check("firewall drops what it does not let in", "policy drop;" in live)
-    expected = firewall_marker(firewall_ruleset(conf, lan_networks()))
+    expected = firewall_marker(firewall_ruleset(conf))
     check("firewall rules match matrix.conf", firewall_marker(live) == expected,
           "" if firewall_marker(live) == expected else "run --only firewall")
+    if any(uses_lan for _, _, uses_lan in firewall_sources(conf).values()):
+        lan = lan_networks()
+        check("firewall lan set = %s" % (",".join(map(str, lan)) or "-"), live_lan_set() == sorted(lan))
 
 
 # ---------------------------------------------------------------- web front
@@ -2891,7 +2929,8 @@ def status(conf):
         result = run("docker", "container", "inspect", "-f", "{{.State.Status}} {{.Config.Image}}", name, check=False)
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
     for unit in (GATE_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
-                 "vivesec-matrix-pki-sync.timer", WEB_UNIT, HOST_FIREWALL_UNIT, *UPDATER_UNITS):
+                 "vivesec-matrix-pki-sync.timer", WEB_UNIT, HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER,
+                 *UPDATER_UNITS):
         print("%-34s %s" % (unit, run("systemctl", "is-active", unit, check=False).stdout.strip()))
     print("phases done: %s" % " ".join(phase for phase in PHASES if phase in done_phases()))
     print("tunnel: pki=%s firewall=%s port=%d" % (conf["MATRIX_TUNNEL_PKI"], conf["MATRIX_TUNNEL_FIREWALL"],
