@@ -21,7 +21,7 @@ adapter ──▶ clamav :3310          ui :8080 (loopback: admin over an SSH tu
 | --- | --- |
 | :80, :443, UDP 1900 (its ViVeSecBox adapter), :8443, loopback 8098, 11000, 18083–18086, 18200 | loopback 8080, 8088, 8090, 8097, 3310, 18476; :7476 for the tunnel front |
 | Ollama on 127.0.0.1:11434 with its models | that Ollama, read-only: no pull, no delete, the same `num_ctx` (65536); or its own (`MATRIX_OLLAMA=own`, below) |
-| `table inet vivesec_prep_v2` (ViVeSec prep firewall, rewritten every 30 s) | nothing, unless `MATRIX_TUNNEL_FIREWALL=dropin-dev` |
+| `table inet vivesec_prep_v2` (ViVeSec prep firewall, rewritten every 30 s) | nothing, unless `MATRIX_TUNNEL_FIREWALL=dropin-dev`; its own `table inet vivesec_matrix` only once the Dokumentum AI has left (`MATRIX_FIREWALL`, below) |
 
 The installer refuses a setting that would use one of their ports (until they are
 gone: `MATRIX_PARTNER=absent`, below). The
@@ -215,6 +215,57 @@ The ViVeSec prep firewall opens only 22, 80, 443, 1900, 5353 and 8443.
 after each refresh (LAN only), on the development Spark. A customer box needs
 the port in the prep firewall itself (`allow_matrix`, to be agreed).
 
+### Host firewall (`MATRIX_FIREWALL`)
+
+A Spark without the Dokumentum AI has no firewall of its own (`ufw` is
+inactive). The `firewall` phase (right after the preflight) gives it one, on by
+default: the nft table `inet vivesec_matrix`, written to
+`/etc/vivesec-matrix/firewall.nft` and loaded at boot by
+`vivesec-matrix-firewall.service` before the network comes up. Its input chain
+drops everything but loopback, answers, the ICMP and IGMP a network needs, the DHCP
+client and:
+
+| Source list | May reach |
+| --- | --- |
+| `MATRIX_FIREWALL_ADMIN` | SSH (22) |
+| `MATRIX_FIREWALL_BOX` | the paired instance's adapter and TLS ports (80/443 once `MATRIX_PARTNER=absent`), UDP 1900 when it announces itself (`MATRIX_DISCOVERY=on`), the tunnel front (`MATRIX_TUNNEL_PORT`, unless `MATRIX_TUNNEL_PKI=off`) |
+| `MATRIX_FIREWALL_USERS` | the web front (`MATRIX_WEB_PORT`) |
+
+Each list holds addresses and networks (comma or space separated) or `lan`, the
+default: the IPv4 networks of the physical interfaces (not Docker, bridges or
+VPNs), read when the installer runs. IPv6 sources must be named. Everything
+else stays closed, mDNS (5353) included; the forward and output chains are left
+to Docker and the system.
+
+```bash
+MATRIX_FIREWALL_ADMIN=192.168.0.83             # the administrator's workstation
+MATRIX_FIREWALL_BOX=192.168.0.142              # the ViVeSecBox
+MATRIX_FIREWALL_USERS='192.168.10.0/24'        # the users' subnet
+```
+
+- **Fails closed.** An unknown mode, a network with host bits, `0.0.0.0/0` or an
+  empty list stops the installation, as does `lan` when no physical interface
+  has an IPv4 network.
+- **No lockout.** The preflight (and the phase) stops when a logged-in SSH
+  session comes from outside `MATRIX_FIREWALL_ADMIN`; sessions already open
+  survive the switch. The new rules are checked (`nft -c`) before they replace
+  the file, and `systemctl reload` swaps the table in one transaction (a restart
+  would leave the box open in between). Way out at the console:
+  `sudo systemctl stop vivesec-matrix-firewall` (removes the table until the next
+  boot or installer run).
+- **Not next to the Dokumentum AI.** With `MATRIX_PARTNER=present` the
+  installation stops until `MATRIX_FIREWALL=off`: there the prep firewall is the
+  machine's. Every nft base chain must accept a packet, so where both tables
+  exist (or `ufw` is active: preflight warning) a port is open only when both
+  let it in.
+- **Updates.** The updater runs the whole installer, so a changed address list
+  in `matrix.conf` takes effect with the next update too, and a firewall that
+  cannot go on rolls the update back. `verify` compares the live table with
+  `matrix.conf` (a digest in the table's comment): `--only firewall` after an
+  edit.
+
+`MATRIX_FIREWALL=off` disables the unit and removes the table and the file.
+
 ## Bootloader (the UI inside the ViVeSecBox)
 
 The ViVeSec hosts a small static app, `matrix_boot/` (`index.html` +
@@ -278,7 +329,7 @@ sudo python3 spark_install.py            # --resume after a failure, --only PHAS
 sudo python3 spark_install.py status
 ```
 
-Phases: `preflight vault ollama gate dirs images clamav auth graph core tunnel web updater verify` (`--list`). The
+Phases: `preflight firewall vault ollama gate dirs images clamav auth graph core tunnel web updater verify` (`--list`). The
 image phase builds on the Spark and needs Docker Hub and the package mirrors;
 offline images come with the signed kit (M2). A failed container start brings
 the previous container back.

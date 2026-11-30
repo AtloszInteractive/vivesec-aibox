@@ -5709,6 +5709,62 @@
       "internal": false
     },
     {
+      "name": "MATRIX_FIREWALL",
+      "component": "install",
+      "category": "network",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Anything else stops the installation. on stops while MATRIX_PARTNER=present, when a source list resolves to nothing, or when a logged-in SSH session comes from outside MATRIX_FIREWALL_ADMIN.",
+      "impact": "on: the machine's own nft table (inet vivesec_matrix, vivesec-matrix-firewall.service, loaded at boot) drops everything coming in but SSH from MATRIX_FIREWALL_ADMIN, the ViVeSecBox's ports from MATRIX_FIREWALL_BOX and the web front from MATRIX_FIREWALL_USERS. off removes the table.",
+      "change": "install",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "MATRIX_FIREWALL_ADMIN",
+      "component": "install",
+      "category": "network",
+      "type": "list",
+      "default": "lan",
+      "allowed": "lan and/or IPv4/IPv6 addresses and networks, separated by blanks or commas",
+      "fail_safe": "Empty, 0.0.0.0/0, ::/0, a network with host bits or anything that is not an address stops the installation.",
+      "impact": "Who may reach SSH (22) under MATRIX_FIREWALL=on. lan: the IPv4 networks of the physical interfaces, read at installation.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_FIREWALL_BOX",
+      "component": "install",
+      "category": "network",
+      "type": "list",
+      "default": "lan",
+      "allowed": "lan and/or IPv4/IPv6 addresses and networks, separated by blanks or commas",
+      "fail_safe": "Empty, 0.0.0.0/0, ::/0, a network with host bits or anything that is not an address stops the installation.",
+      "impact": "Who may reach the paired instance's adapter and TLS ports, UDP 1900 (MATRIX_DISCOVERY=on) and the tunnel front under MATRIX_FIREWALL=on: the ViVeSecBox.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_FIREWALL_USERS",
+      "component": "install",
+      "category": "network",
+      "type": "list",
+      "default": "lan",
+      "allowed": "lan and/or IPv4/IPv6 addresses and networks, separated by blanks or commas",
+      "fail_safe": "Empty, 0.0.0.0/0, ::/0, a network with host bits or anything that is not an address stops the installation.",
+      "impact": "Who may reach the web front (MATRIX_WEB_PORT) under MATRIX_FIREWALL=on.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "MATRIX_GRAPH",
       "component": "install",
       "category": "install",

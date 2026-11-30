@@ -6,7 +6,7 @@
     sudo python3 spark_install.py                    every phase
     sudo python3 spark_install.py --resume           skip the phases already done
     sudo python3 spark_install.py --only tunnel      one phase
-    sudo python3 spark_install.py --instance office  one further instance: preflight, dirs, core, verify
+    sudo python3 spark_install.py --instance office  one further instance: preflight, firewall, dirs, core, verify
     sudo python3 spark_install.py status             what runs, read-only
 
 Runs from an unpacked kit (pack_kit.py): <kit>/KIT.json, <kit>/ui-output.tgz and
@@ -39,6 +39,10 @@ installation instead of mixing vectors in one index.
 
 Phases:
     preflight  platform, docker, nginx, the Ollama and its models, free ports
+    firewall   MATRIX_FIREWALL=on (default): the machine's own nft table (inet vivesec_matrix, loaded at
+               boot): nothing comes in but SSH from MATRIX_FIREWALL_ADMIN, the ViVeSecBox's ports from
+               MATRIX_FIREWALL_BOX and the web front from MATRIX_FIREWALL_USERS (each `lan` by default);
+               off removes it
     vault      MATRIX_VAULT=on: /var/lib/vivesec-matrix lives in a LUKS2 volume (a file, opened
                at boot without a person); off (default) leaves everything as it is
     ollama     MATRIX_OLLAMA=own: the Matrix's own Ollama (GPU over CDI) and its models;
@@ -89,8 +93,8 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 KIT = SRC.parent
 
-PHASES = ("preflight", "vault", "ollama", "gate", "dirs", "images", "clamav", "auth", "graph", "core", "tunnel",
-          "web", "updater", "verify")
+PHASES = ("preflight", "firewall", "vault", "ollama", "gate", "dirs", "images", "clamav", "auth", "graph", "core",
+          "tunnel", "web", "updater", "verify")
 CONF_FILE = Path("/etc/vivesec-matrix/matrix.conf")
 ROOT = Path("/var/lib/vivesec-matrix")
 STATE_FILE = ROOT / "install-state"
@@ -147,6 +151,15 @@ OLLAMA_GAI_TEXT = "# Written by spark_install.py: the own Ollama prefers IPv4.\n
 PREP_TABLE = "inet vivesec_prep_v2"
 FIREWALL_COMMENT = "vivesec-matrix-tunnel"
 FIREWALL_WEB_COMMENT = "vivesec-matrix-web"
+# MATRIX_FIREWALL=on: the machine's own firewall, a table of ours next to whatever else filters.
+HOST_TABLE = "inet vivesec_matrix"
+HOST_FIREWALL_FILE = Path("/etc/vivesec-matrix/firewall.nft")
+HOST_FIREWALL_UNIT = "vivesec-matrix-firewall.service"
+HOST_FIREWALL_MODES = ("on", "off")
+# Who may reach what: SSH, the ViVeSecBox's ports, the web front.
+FIREWALL_SOURCE_KEYS = {"admin": "MATRIX_FIREWALL_ADMIN", "box": "MATRIX_FIREWALL_BOX",
+                        "users": "MATRIX_FIREWALL_USERS"}
+LAN = "lan"
 
 # Ports of the system: never ours, whatever the settings say.
 SYSTEM_TCP = (22, 11000)
@@ -180,6 +193,10 @@ DEFAULTS = {
     "MATRIX_TUNNEL_PORT": "7476",
     "MATRIX_TUNNEL_PKI": "off",
     "MATRIX_TUNNEL_FIREWALL": "off",
+    "MATRIX_FIREWALL": "on",
+    "MATRIX_FIREWALL_ADMIN": LAN,
+    "MATRIX_FIREWALL_BOX": LAN,
+    "MATRIX_FIREWALL_USERS": LAN,
     "MATRIX_ACCEPT_EMBED_CHANGE": "no",
     "MATRIX_GRAPH": "off",
     "MATRIX_GRAPH_PROFILE": "",
@@ -525,6 +542,7 @@ def settings(conf_text="", env=None, read_instance=None):
             raise InstallError("MATRIX_PARTNER=absent: there is no Dokumentum AI pairing to reuse, "
                                "MATRIX_TUNNEL_PKI=partner-dev cannot work (paired or files)")
     values["MATRIX_ACCEPT_EMBED_CHANGE"] = values["MATRIX_ACCEPT_EMBED_CHANGE"].strip().lower() == "yes"
+    firewall_settings(values)
     web_settings(values, ports, warnings)
     values["INSTANCES"] = instances_of(values, read_instance)
     values["MATRIX_APP_LABELS"] = app_labels(values["MATRIX_APP_LABELS"],
@@ -549,6 +567,37 @@ def app_labels(raw, ids):
                                "to 40 characters without , = %% quotes \\ $ ; ` < >" % (entry.strip(), ", ".join(ids)))
         labels.append((app, label))
     return ",".join("%s=%s" % item for item in labels)
+
+
+def firewall_settings(values):
+    """MATRIX_FIREWALL and its source lists. Like the vault, an unclear wish stops: guessing could
+    open the box to everyone or shut its administrator out. FIREWALL_SOURCES: {"admin": [lan or
+    networks], ...}; `lan` is resolved on the box (lan_networks)."""
+    mode = values["MATRIX_FIREWALL"].strip().lower()
+    if mode not in HOST_FIREWALL_MODES:
+        raise InstallError("MATRIX_FIREWALL must be on or off, not %r" % mode)
+    values["MATRIX_FIREWALL"] = mode
+    sources = {}
+    for role, key in FIREWALL_SOURCE_KEYS.items():
+        items = [item for item in re.split(r"[\s,]+", values[key].strip()) if item]
+        if not items:
+            raise InstallError("%s must name addresses or networks, or lan (the default)" % key)
+        parsed = []
+        for item in items:
+            if item.lower() == LAN:
+                parsed.append(LAN)
+                continue
+            try:
+                network = ipaddress.ip_network(item, strict=True)
+            except ValueError:
+                raise InstallError("%s: %r is not an IP address or network (host bits set? e.g. 192.168.0.0/24)"
+                                   % (key, item))
+            if network.prefixlen == 0:
+                raise InstallError("%s: %s lets in everyone; set MATRIX_FIREWALL=off instead" % (key, item))
+            parsed.append(network)
+        values[key] = " ".join(str(item) for item in parsed)
+        sources[role] = parsed
+    values["FIREWALL_SOURCES"] = sources
 
 
 def web_settings(values, ports, warnings):
@@ -1037,6 +1086,10 @@ def phase_preflight(conf):
     if conf["MATRIX_TUNNEL_FIREWALL"] == "dropin-dev":
         if run("nft", "list", "table", *PREP_TABLE.split(), check=False).returncode:
             problems.append("MATRIX_TUNNEL_FIREWALL=dropin-dev needs the %s table" % PREP_TABLE)
+    if conf["MATRIX_FIREWALL"] == "on":
+        problems += firewall_problems(conf, lan_networks(), ssh_peers())
+        if shutil.which("ufw") and "Status: active" in run("ufw", "status", check=False).stdout:
+            log("WARNING ufw is active too: a port reaches the box only when both firewalls let it in")
     if problems:
         raise InstallError("preflight:\n  - " + "\n  - ".join(problems))
     log("PREFLIGHT_OK kit=%s ollama=%s (%s)" % (json.loads((KIT / "KIT.json").read_text()).get("label"),
@@ -2115,6 +2168,203 @@ def firewall(conf):
     run(str(helper))
 
 
+# ---------------------------------------------------------------- host firewall
+
+SSH_PORT = 22
+SSDP_PORT = 1900
+HOST_FIREWALL_UNIT_TEXT = """[Unit]
+Description=ViVeSec Matrix host firewall (table %(table)s)
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+After=local-fs.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f %(file)s
+ExecReload=/usr/sbin/nft -f %(file)s
+ExecStop=-/usr/sbin/nft delete table %(table)s
+
+[Install]
+WantedBy=sysinit.target
+""" % {"table": HOST_TABLE, "file": HOST_FIREWALL_FILE}
+
+
+def lan_networks(routes=None, net_dir=Path("/sys/class/net")):
+    """`lan`: the IPv4 networks directly on a physical interface (one with a device behind it, so not
+    lo, docker0, veth, bridges or VPNs)."""
+    if routes is None:
+        routes = run("ip", "-4", "route", "show", "scope", "link", "proto", "kernel", check=False).stdout
+    networks = []
+    for line in routes.splitlines():
+        fields = line.split()
+        if "dev" not in fields[:-1]:
+            continue
+        if not (Path(net_dir) / fields[fields.index("dev") + 1] / "device").exists():
+            continue
+        try:
+            network = ipaddress.ip_network(fields[0], strict=False)
+        except ValueError:
+            continue
+        if network.version == 4 and not network.is_loopback and not network.is_link_local:
+            networks.append(network)
+    return list(ipaddress.collapse_addresses(networks))
+
+
+def ssh_peers():
+    """The addresses SSH sessions come from right now (loopback left out)."""
+    output = run("ss", "-Htn", "state", "established", "( sport = :%d )" % SSH_PORT, check=False).stdout
+    peers = []
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        try:
+            address = ipaddress.ip_address(fields[3].rsplit(":", 1)[0].strip("[]").split("%")[0])
+        except ValueError:
+            continue
+        address = getattr(address, "ipv4_mapped", None) or address
+        if not address.is_loopback:
+            peers.append(address)
+    return peers
+
+
+def firewall_ports(conf):
+    """{role: {"tcp": [...], "udp": [...]}}: what each source list may reach."""
+    box = {"tcp": [], "udp": []}
+    paired = paired_instance(conf)
+    if paired:
+        box["tcp"] += [paired["MATRIX_ADAPTER_PORT"], paired["MATRIX_TLS_PORT"]]
+        if paired["discovery"] == "on":
+            box["udp"].append(SSDP_PORT)
+    if conf["MATRIX_TUNNEL_PKI"] != "off":
+        box["tcp"].append(conf["MATRIX_TUNNEL_PORT"])
+    users = [conf["MATRIX_WEB_PORT"]] if conf.get("MATRIX_WEB_PORT") else []
+    return {"admin": {"tcp": [SSH_PORT], "udp": []}, "box": box, "users": {"tcp": users, "udp": []}}
+
+
+def firewall_sources(conf, lan):
+    """{role: (IPv4 networks, IPv6 networks)} with `lan` resolved, overlaps merged."""
+    resolved = {}
+    for role, items in conf["FIREWALL_SOURCES"].items():
+        networks = [network for item in items for network in (lan if item == LAN else [item])]
+        resolved[role] = tuple(list(ipaddress.collapse_addresses(n for n in networks if n.version == version))
+                               for version in (4, 6))
+    return resolved
+
+
+def firewall_problems(conf, lan, peers):
+    """Why the firewall must not go on as set: it would close the other product's ports, let in nobody
+    a role needs, or shut out an administrator who is logged in now."""
+    if conf["MATRIX_FIREWALL"] != "on":
+        return []
+    problems = []
+    if conf["MATRIX_PARTNER"] == "present":
+        problems.append("MATRIX_FIREWALL=on would close the Dokumentum AI's ports (MATRIX_PARTNER=present): "
+                        "set MATRIX_FIREWALL=off while it is on the machine")
+    ports = firewall_ports(conf)
+    sources = firewall_sources(conf, lan)
+    for role, key in FIREWALL_SOURCE_KEYS.items():
+        if (ports[role]["tcp"] or ports[role]["udp"]) and not any(sources[role]):
+            problems.append("%s=lan, but no physical interface has an IPv4 network: name the addresses" % key)
+    admin = [network for family in sources["admin"] for network in family]
+    outside = sorted({str(peer) for peer in peers if not any(peer in network for network in admin)})
+    if outside:
+        problems.append("SSH sessions from %s are not in MATRIX_FIREWALL_ADMIN (%s): the next login from there "
+                        "would be refused" % (", ".join(outside), conf["MATRIX_FIREWALL_ADMIN"]))
+    return problems
+
+
+def firewall_ruleset(conf, lan):
+    """The nft file of MATRIX_FIREWALL=on: one transaction that replaces our table (and nothing else).
+    Everything coming in is dropped but loopback, answers, the ICMP a network needs, the DHCP client
+    and the ports each source list may reach. Its comment carries a digest of the rules for verify."""
+    sources = firewall_sources(conf, lan)
+    rules = ['iifname "lo" accept',
+             "ct state established,related accept",
+             "ct state invalid drop",
+             "icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } accept",
+             "icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, "
+             "echo-request, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, mld-listener-query } accept",
+             # Queries keep a snooping switch sending the SSDP multicast here.
+             "ip protocol igmp accept",
+             "udp sport 67 udp dport 68 accept",
+             "ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept"]
+    for role, reach in firewall_ports(conf).items():
+        for family, networks in zip(("ip", "ip6"), sources[role]):
+            for proto in ("tcp", "udp"):
+                if networks and reach[proto]:
+                    ports = sorted(set(reach[proto]))
+                    rules.append('%s saddr { %s } %s dport %s accept comment "%s"' % (
+                        family, ", ".join(map(str, networks)), proto,
+                        ports[0] if len(ports) == 1 else "{ %s }" % ", ".join(map(str, ports)), role))
+    rules.append("counter drop")
+    body = "".join("\t\t%s\n" % rule for rule in rules)
+    digest = hashlib.sha256(body.encode()).hexdigest()[:16]
+    return ("# Written by spark_install.py (MATRIX_FIREWALL=on), loaded by %s.\n"
+            "table %s {}\ndelete table %s\ntable %s {\n\tcomment \"spark_install %s\"\n"
+            "\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n%s\t}\n}\n"
+            % (HOST_FIREWALL_UNIT, HOST_TABLE, HOST_TABLE, HOST_TABLE, digest, body))
+
+
+def firewall_marker(text):
+    match = re.search(r'comment "(spark_install [0-9a-f]+)"', text)
+    return match.group(1) if match else None
+
+
+def firewall_summary(conf, lan):
+    sources = firewall_sources(conf, lan)
+    return " ".join("%s=%s" % (role, ",".join(str(n) for family in sources[role] for n in family) or "-")
+                    for role in FIREWALL_SOURCE_KEYS)
+
+
+def phase_firewall(conf):
+    unit = UNIT_DIR / HOST_FIREWALL_UNIT
+    if conf["MATRIX_FIREWALL"] == "off":
+        if unit.exists():
+            run("systemctl", "disable", "--now", HOST_FIREWALL_UNIT, check=False)
+        run("nft", "delete", "table", *HOST_TABLE.split(), check=False)
+        unit.unlink(missing_ok=True)
+        HOST_FIREWALL_FILE.unlink(missing_ok=True)
+        run("systemctl", "daemon-reload")
+        log("FIREWALL_OFF (MATRIX_FIREWALL=off: the machine's own firewall decides what comes in)")
+        return
+    lan = lan_networks()
+    problems = firewall_problems(conf, lan, ssh_peers())
+    if problems:
+        raise InstallError("firewall:\n  - " + "\n  - ".join(problems))
+    staged = HOST_FIREWALL_FILE.with_name(".%s.new" % HOST_FIREWALL_FILE.name)
+    write_file(staged, firewall_ruleset(conf, lan), 0o600)
+    checked = run("nft", "-c", "-f", str(staged), check=False)
+    if checked.returncode:
+        staged.unlink(missing_ok=True)
+        raise InstallError("firewall: nft refuses the rules (nothing changed)\n%s"
+                           % (checked.stderr or checked.stdout or "").strip()[-1500:])
+    os.replace(staged, HOST_FIREWALL_FILE)
+    write_file(unit, HOST_FIREWALL_UNIT_TEXT)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", HOST_FIREWALL_UNIT)
+    # A reload swaps the table in one transaction; a restart would leave the box open in between.
+    run("systemctl", "reload" if unit_active(HOST_FIREWALL_UNIT) else "start", HOST_FIREWALL_UNIT)
+    log("FIREWALL_OK %s (%s)" % (firewall_summary(conf, lan), firewall_marker(HOST_FIREWALL_FILE.read_text())))
+
+
+def verify_firewall(conf, check):
+    listing = run("nft", "list", "table", *HOST_TABLE.split(), check=False)
+    live = listing.stdout if listing.returncode == 0 else ""
+    if conf["MATRIX_FIREWALL"] == "off":
+        check("no Matrix firewall table (MATRIX_FIREWALL=off)", not live)
+        return
+    check("%s active and enabled" % HOST_FIREWALL_UNIT,
+          unit_active(HOST_FIREWALL_UNIT) and unit_enabled(HOST_FIREWALL_UNIT))
+    check("firewall drops what it does not let in", "policy drop;" in live)
+    expected = firewall_marker(firewall_ruleset(conf, lan_networks()))
+    check("firewall rules match matrix.conf", firewall_marker(live) == expected,
+          "" if firewall_marker(live) == expected else "run --only firewall")
+
+
 # ---------------------------------------------------------------- web front
 
 def web_conf(conf):
@@ -2595,6 +2845,7 @@ def phase_verify(conf):
             check("front refuses a client without a certificate", status in (0, 400), status)
     if conf.get("MATRIX_WEB_PORT"):
         verify_web(conf, check)
+    verify_firewall(conf, check)
     if conf["MATRIX_UPDATE"] == "on":
         for unit in UPDATER_UNITS:
             check("%s active" % unit, unit_active(unit))
@@ -2616,7 +2867,8 @@ def phase_verify(conf):
 
 # ---------------------------------------------------------------- driver
 
-PHASE_FUNCTIONS = {"preflight": phase_preflight, "vault": phase_vault, "ollama": phase_ollama, "gate": phase_gate,
+PHASE_FUNCTIONS = {"preflight": phase_preflight, "firewall": phase_firewall, "vault": phase_vault,
+                   "ollama": phase_ollama, "gate": phase_gate,
                    "dirs": phase_dirs,
                    "images": phase_images,
                    "clamav": phase_clamav, "auth": phase_auth, "graph": phase_graph, "core": phase_core,
@@ -2639,11 +2891,13 @@ def status(conf):
         result = run("docker", "container", "inspect", "-f", "{{.State.Status}} {{.Config.Image}}", name, check=False)
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
     for unit in (GATE_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
-                 "vivesec-matrix-pki-sync.timer", WEB_UNIT, *UPDATER_UNITS):
+                 "vivesec-matrix-pki-sync.timer", WEB_UNIT, HOST_FIREWALL_UNIT, *UPDATER_UNITS):
         print("%-34s %s" % (unit, run("systemctl", "is-active", unit, check=False).stdout.strip()))
     print("phases done: %s" % " ".join(phase for phase in PHASES if phase in done_phases()))
     print("tunnel: pki=%s firewall=%s port=%d" % (conf["MATRIX_TUNNEL_PKI"], conf["MATRIX_TUNNEL_FIREWALL"],
                                                  conf["MATRIX_TUNNEL_PORT"]))
+    print("firewall: %s%s" % (conf["MATRIX_FIREWALL"], " " + firewall_summary(conf, lan_networks())
+                              if conf["MATRIX_FIREWALL"] == "on" else ""))
     if conf.get("MATRIX_WEB_PORT"):
         print("web: https port=%d pki=%s names=%s" % (conf["MATRIX_WEB_PORT"], conf["MATRIX_WEB_PKI"],
                                                      " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"])))
@@ -2666,14 +2920,14 @@ def status(conf):
 
 
 def run_phases(args):
-    """The phases of this run. --instance runs only what acts on that instance (after the preflight)
-    and leaves the machine's services and the other instances alone."""
+    """The phases of this run. --instance runs only what acts on that instance (after the preflight and
+    the firewall, which follows the ports of every instance) and leaves the other machine services alone."""
     if not args.instance:
         return [args.only] if args.only else list(PHASES)
-    if args.only and args.only not in ("preflight",) + INSTANCE_PHASES:
-        raise InstallError("--instance runs only preflight, %s; %s is the machine's"
+    if args.only and args.only not in ("preflight", "firewall") + INSTANCE_PHASES:
+        raise InstallError("--instance runs only preflight, firewall, %s; %s is the machine's"
                            % (", ".join(INSTANCE_PHASES), args.only))
-    return [args.only] if args.only else ["preflight"] + list(INSTANCE_PHASES)
+    return [args.only] if args.only else ["preflight", "firewall"] + list(INSTANCE_PHASES)
 
 
 def main(argv=None):
@@ -2710,7 +2964,7 @@ def main(argv=None):
         phases = run_phases(args)
         skip = done_phases() if args.resume else set()
         for phase in phases:
-            if phase in skip and phase not in ("preflight", "verify"):
+            if phase in skip and phase not in ("preflight", "firewall", "verify"):
                 log("SKIP %s (done)" % phase)
                 continue
             log("PHASE %s" % phase)

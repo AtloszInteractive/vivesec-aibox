@@ -87,6 +87,27 @@ MATRIX_TUNNEL_FIREWALL=off
 #MATRIX_WEB_DNS=spark-office
 #MATRIX_WEB_IPS=192.168.0.161
 
+# --- Host firewall: the machine's own nft table (inet vivesec_matrix) ----------
+# on (default): loaded at boot before the network comes up; everything coming in is
+#     dropped but answers, ICMP, IGMP, the DHCP client and:
+#       MATRIX_FIREWALL_ADMIN  SSH (22)
+#       MATRIX_FIREWALL_BOX    the paired instance's adapter and TLS ports, UDP 1900
+#                              (with MATRIX_DISCOVERY=on) and the tunnel port
+#       MATRIX_FIREWALL_USERS  the web front (MATRIX_WEB_PORT)
+#     Each is a list of addresses and networks (comma or space separated) or `lan`
+#     (default): the IPv4 networks of the physical interfaces, read at installation.
+#     IPv6 sources must be named. The installation stops on anything unclear, on
+#     MATRIX_PARTNER=present (the Dokumentum AI's firewall is the machine's then) and
+#     when a logged-in SSH session comes from outside MATRIX_FIREWALL_ADMIN.
+#     Console way out: sudo systemctl stop vivesec-matrix-firewall
+# off: the table is removed; the machine's own firewall (or none) decides.
+#MATRIX_FIREWALL=on
+#MATRIX_FIREWALL_ADMIN=lan
+#MATRIX_FIREWALL_BOX=lan
+#MATRIX_FIREWALL_USERS=lan
+# e.g. MATRIX_FIREWALL_ADMIN=192.168.0.83  MATRIX_FIREWALL_BOX=192.168.0.142
+#      MATRIX_FIREWALL_USERS='192.168.10.0/24, 192.168.0.83'
+
 # --- Relationship analysis (E26): Neo4j + graph service, loopback only --------
 # off (default) or on; anything else falls back to off.
 MATRIX_GRAPH=off

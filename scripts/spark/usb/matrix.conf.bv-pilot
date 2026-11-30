@@ -14,6 +14,8 @@ MATRIX_NUM_CTX=65536
 MATRIX_TUNNEL_PKI=partner-dev
 MATRIX_TUNNEL_PORT=7476
 MATRIX_TUNNEL_FIREWALL=dropin-dev
+# The Dokumentum AI stays on this machine: its prep firewall decides what comes in.
+MATRIX_FIREWALL=off
 
 MATRIX_GRAPH=on
 MATRIX_GRAPH_PROFILE=bv
