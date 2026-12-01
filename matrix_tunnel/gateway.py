@@ -21,7 +21,8 @@ the tunnel adds no new trust to it.
 
   /api/v1/matrix/<path>  ->  adapter /api/v1/ui/<path>
   /api/v1/matrix/status  ->  adapter /api/v1/status
-  /api/v1/matrix/init    ->  200 when the identity may use the box, else 400
+  /api/v1/matrix/init    ->  200 when the identity may use the box (also without a room:
+                             the adapter gets the bare drive prefix), else 400
   /api/v1/matrix/end     ->  200: the ViVeSecBox closed the session (its token is dropped)
   /api/v1/matrix/auth/admin/<action>
                          ->  auth service /auth/admin/<action> (the admin page's users,
@@ -543,6 +544,11 @@ class Handler(BaseHTTPRequestHandler):
                              ([with_slash(room)] if room else []),
                              "room_via": settings.room_choice})
             return
+        if room is None and init:
+            # A user without a room may still use the box: the handshake names the
+            # bare prefix, so the app loads and says no room is assigned (adapter
+            # init, need_drive=False). Every other call goes without a drive.
+            room = with_slash(DRIVE_ROOT)
         self._relay(app, adapter_path(rest, query), identity, vvs_user, vvs_session, room)
 
     def _auth_admin(self, action, vvs_user, app):

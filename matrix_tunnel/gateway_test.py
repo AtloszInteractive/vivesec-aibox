@@ -351,6 +351,13 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.call("/api/v1/matrix/apps/office/demo-config")[1]["drives"], [])
         self.call("/api/v1/matrix/apps/office/files")
         self.assertNotIn("VVS-Drive", self.adapter_calls[-1][2])
+        # The handshake still loads the app: the bare prefix, which is no drive.
+        self.assertEqual(drive_sent("/api/v1/matrix/apps/office/init"), "/storage/drives/")
+        self.drives["main"] = []
+        self.gateway.identities.clear()
+        self.assertEqual(drive_sent("/api/v1/matrix/init"), "/storage/drives/")
+        self.call("/api/v1/matrix/files")
+        self.assertNotIn("VVS-Drive", self.adapter_calls[-1][2])
 
     def test_auth_service_down(self):
         self.auth.shutdown()
