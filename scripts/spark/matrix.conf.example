@@ -17,13 +17,18 @@
 # shared (default): the Dokumentum AI's Ollama, read-only (no pull, no delete).
 # own: the Matrix's own Ollama (vivesec-ollama, whole GPU over CDI, loopback) with
 #      its models in /var/lib/vivesec-matrix-ollama. A release kit brings them on its
-#      USB stick (pack_models.py, matrix-usb.sh models), checked against its pins;
-#      a build kit pulls the missing ones once.
+#      USB stick (pack_models.py, matrix-usb.sh models), checked against its pins, or
+#      downloads them (MATRIX_MODEL_SOURCE); a build kit pulls the missing ones once.
 #      Needs a port of its own: MATRIX_OLLAMA_URL=http://127.0.0.1:11435.
 # Anything else stops the installation. Back to shared removes the container, keeps the models.
 #MATRIX_OLLAMA=shared
 MATRIX_OLLAMA_URL=http://127.0.0.1:11434
 #MATRIX_OLLAMA_IMAGE=ollama/ollama:0.40.18
+# Where a release's pinned models come from when neither the box nor the stick holds them
+# (own only): registry (default) downloads them from the registry the model is named after,
+# resumable; http(s)://host/path a copy of a stick's matrix-models/ folder on a web server;
+# off only from the stick. Every file is checked against the signed kit's pins first.
+#MATRIX_MODEL_SOURCE=registry
 MATRIX_GEN_MODEL=qwen3.6:35b
 MATRIX_EMBED_MODEL=bge-m3
 # Shared: keep equal to the Dokumentum AI's OLLAMA_CONTEXT_LENGTH: another size
@@ -86,6 +91,28 @@ MATRIX_TUNNEL_FIREWALL=off
 # (default name: the short host name); any other Host is dropped.
 #MATRIX_WEB_DNS=spark-office
 #MATRIX_WEB_IPS=192.168.0.161
+
+# --- Host firewall: the machine's own nft table (inet vivesec_matrix) ----------
+# on (default): loaded at boot before the network comes up; everything coming in is
+#     dropped but answers, ICMP, IGMP, the DHCP client and:
+#       MATRIX_FIREWALL_ADMIN  SSH (22)
+#       MATRIX_FIREWALL_BOX    the paired instance's adapter and TLS ports, UDP 1900
+#                              (with MATRIX_DISCOVERY=on) and the tunnel port
+#       MATRIX_FIREWALL_USERS  the web front (MATRIX_WEB_PORT)
+#     Each is a list of addresses and networks (comma or space separated) or `lan`
+#     (default): the IPv4 networks the physical interfaces are on now, refilled at
+#     boot and every 30 s (a moved machine follows its new address; empty until an
+#     interface has one). IPv6 sources must be named. The installation stops on anything unclear, on
+#     MATRIX_PARTNER=present (the Dokumentum AI's firewall is the machine's then) and
+#     when a logged-in SSH session comes from outside MATRIX_FIREWALL_ADMIN.
+#     Console way out: sudo systemctl stop vivesec-matrix-firewall
+# off: the table is removed; the machine's own firewall (or none) decides.
+#MATRIX_FIREWALL=on
+#MATRIX_FIREWALL_ADMIN=lan
+#MATRIX_FIREWALL_BOX=lan
+#MATRIX_FIREWALL_USERS=lan
+# e.g. MATRIX_FIREWALL_ADMIN=192.168.0.83  MATRIX_FIREWALL_BOX=192.168.0.142
+#      MATRIX_FIREWALL_USERS='192.168.10.0/24, 192.168.0.83'
 
 # --- Relationship analysis (E26): Neo4j + graph service, loopback only --------
 # off (default) or on; anything else falls back to off.

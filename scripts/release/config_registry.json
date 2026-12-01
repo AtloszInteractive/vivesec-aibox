@@ -5331,6 +5331,19 @@
       "internal": false
     },
     {
+      "name": "MATRIX_MODEL_SOURCE",
+      "component": "install",
+      "category": "model",
+      "type": "string",
+      "default": "registry",
+      "allowed": "registry | off | an http(s):// URL of a copy of a stick's matrix-models/ folder",
+      "fail_safe": "Anything else stops the installation. Whatever the source, every downloaded file is checked against the signed release kit's pins (sha256) before Ollama sees it; a tag that moved on since the release is refused.",
+      "impact": "Where the own Ollama's (MATRIX_OLLAMA=own) pinned release models come from when neither the box nor its USB stick holds them: registry downloads them from the registry the model is named after (registry.ollama.ai), resumable; a URL from a company mirror; off only from the stick (matrix-usb.sh models).",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "MATRIX_GEN_MODEL",
       "component": "install",
       "category": "model",
@@ -5704,6 +5717,62 @@
       "allowed": "IPv4 addresses, separated by blanks or commas",
       "fail_safe": "Not an IPv4 address stops the installation.",
       "impact": "The addresses the web front answers to and its certificate carries.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_FIREWALL",
+      "component": "install",
+      "category": "network",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Anything else stops the installation. on stops while MATRIX_PARTNER=present, when a source list resolves to nothing, or when a logged-in SSH session comes from outside MATRIX_FIREWALL_ADMIN.",
+      "impact": "on: the machine's own nft table (inet vivesec_matrix, vivesec-matrix-firewall.service, loaded at boot) drops everything coming in but SSH from MATRIX_FIREWALL_ADMIN, the ViVeSecBox's ports from MATRIX_FIREWALL_BOX and the web front from MATRIX_FIREWALL_USERS. off removes the table, the unit and its lan timer.",
+      "change": "install",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "MATRIX_FIREWALL_ADMIN",
+      "component": "install",
+      "category": "network",
+      "type": "list",
+      "default": "lan",
+      "allowed": "lan and/or IPv4/IPv6 addresses and networks, separated by blanks or commas",
+      "fail_safe": "Empty, 0.0.0.0/0, ::/0, a network with host bits or anything that is not an address stops the installation.",
+      "impact": "Who may reach SSH (22) under MATRIX_FIREWALL=on. lan: the IPv4 networks the physical interfaces are on now (the nft set lan4, refilled at boot and every 30 s by vivesec-matrix-firewall-lan.timer; empty until an interface has an address).",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_FIREWALL_BOX",
+      "component": "install",
+      "category": "network",
+      "type": "list",
+      "default": "lan",
+      "allowed": "lan and/or IPv4/IPv6 addresses and networks, separated by blanks or commas",
+      "fail_safe": "Empty, 0.0.0.0/0, ::/0, a network with host bits or anything that is not an address stops the installation.",
+      "impact": "Who may reach the paired instance's adapter and TLS ports, UDP 1900 (MATRIX_DISCOVERY=on) and the tunnel front under MATRIX_FIREWALL=on: the ViVeSecBox.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_FIREWALL_USERS",
+      "component": "install",
+      "category": "network",
+      "type": "list",
+      "default": "lan",
+      "allowed": "lan and/or IPv4/IPv6 addresses and networks, separated by blanks or commas",
+      "fail_safe": "Empty, 0.0.0.0/0, ::/0, a network with host bits or anything that is not an address stops the installation.",
+      "impact": "Who may reach the web front (MATRIX_WEB_PORT) under MATRIX_FIREWALL=on.",
       "change": "install",
       "secret": false,
       "internal": false

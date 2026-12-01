@@ -3,12 +3,16 @@
     python3 updater.py check      refresh the signed metadata, download a newer release
     python3 updater.py request    act on the administrator's request (install / rollback)
     python3 updater.py status     print the state
-    python3 updater.py bootstrap KIT   first installation from a release kit (USB stick)
+    python3 updater.py bootstrap [--offline DIR] [--log FILE] KIT
+                                  first installation from a release kit (USB stick); --offline:
+                                  the stick's signed metadata and images instead of the channel
 
 `check` runs from a systemd timer. It trusts only the root metadata of the
 installed kit (TUF): a release is offered when the channel names a newer
 version than the installed one and the installed one is at least the release's
-`min_from`. Images the box already has are not downloaded again. Nothing is
+`min_from`. Images the box already has are not downloaded again; the models the
+release kit pins (own Ollama) are downloaded with them, by the installed installer,
+and the release is offered only once everything is on the box. Nothing is
 installed until an administrator approves it in the web UI: the adapter writes
 `/data/updates/request.json`, a systemd path unit runs `request`.
 
@@ -39,6 +43,7 @@ Settings come from /etc/vivesec-matrix/matrix.conf:
 """
 import argparse
 import datetime as dt
+import functools
 import hashlib
 import json
 import os
@@ -71,10 +76,19 @@ INSTANCE_DATA_DIRS = ("adapter", "rag")
 INSTANCE_ID = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 RESERVED_INSTANCE_IDS = ("main", "prev", "all")
 INSTALL_TIMEOUT = 3600
+# The own Ollama's models (spark_install.py OLLAMA_DIR) and where a release's models wait until it is installed.
+OLLAMA_DIR = Path("/var/lib/vivesec-matrix-ollama")
+OLLAMA_INCOMING = Path("/var/lib/vivesec-matrix-ollama.incoming")
+# One check downloads models this long (its unit has 3 h); the next check continues where it stopped.
+MODELS_TIMEOUT = 150 * 60
 
 
 class UpdateError(Exception):
     pass
+
+
+class DownloadPending(UpdateError):
+    """A long download stopped on time; the next check continues it (not an error)."""
 
 
 def utcnow():
@@ -127,11 +141,14 @@ def containers(instance_ids):
 
 class Settings:
     def __init__(self, values, state_dir=STATE_DIR, share_dir=SHARE_DIR, kit_dir=KIT_DIR, allow_http=False,
-                 root=ROOT):
+                 root=ROOT, ollama_dirs=(OLLAMA_DIR, OLLAMA_INCOMING)):
         self.enabled = values.get("MATRIX_UPDATE", "off").strip().lower() == "on"
         self.channel = values.get("MATRIX_UPDATE_CHANNEL", "stable").strip().lower()
         self.url = values.get("MATRIX_UPDATE_URL", "").strip().rstrip("/")
         self.instances_raw = values.get("MATRIX_INSTANCES", "")
+        # Only the own Ollama takes a release's models (spark_install.py, MATRIX_OLLAMA).
+        self.ollama_own = values.get("MATRIX_OLLAMA", "shared").strip().lower() == "own"
+        self.ollama_dirs = tuple(Path(path) for path in ollama_dirs)
         self.problem = None
         scheme = "https?" if allow_http else "https"
         if self.channel not in CHANNELS:
@@ -406,12 +423,49 @@ def fetch_file(updater, target_path):
     return updater.find_cached_target(info) or updater.download_target(info)
 
 
-def check(settings, has_image=docker_has_image):
+def kit_model_pins(kit_path):
+    """The models a (TUF-checked) release kit pins: its KIT.json "models"."""
+    with tarfile.open(kit_path, "r:gz") as archive:
+        info = json.load(archive.extractfile("KIT.json"))
+    return [pin for pin in info.get("models") or [] if isinstance(pin, dict)]
+
+
+def model_present(settings, pin):
+    """The pinned manifest is installed or waits in the incoming folder (its blobs were checked when it came)."""
+    for folder in settings.ollama_dirs:
+        try:
+            data = (folder / "manifests" / str(pin.get("manifest", ""))).read_bytes()
+        except OSError:
+            continue
+        if hashlib.sha256(data).hexdigest() == pin.get("sha256"):
+            return True
+    return False
+
+
+def fetch_release_models(settings, kit_path):
+    """The installed installer downloads the new release's models into the incoming folder (MATRIX_MODEL_SOURCE),
+    each file checked against the new kit's pins; resumable. False when the installed installer is too old
+    to do it: the new one downloads them while it installs then."""
+    installer = settings.kit_dir / "src" / "scripts" / "spark" / "spark_install.py"
+    if not installer.is_file() or "def fetch_release_models" not in installer.read_text(encoding="utf-8"):
+        return False
+    try:
+        result = subprocess.run(["python3", str(installer), "models", "--kit", str(kit_path)],
+                                capture_output=True, text=True, timeout=MODELS_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise DownloadPending("the models are still downloading; the next check continues")
+    print(result.stdout[-4000:], end="", flush=True)
+    if result.returncode:
+        raise UpdateError("downloading the models failed: %s" % (result.stdout + result.stderr).strip()[-600:])
+    return True
+
+
+def check(settings, has_image=docker_has_image, fetch_models=fetch_release_models):
     """One check against the channel; returns the new state."""
     with locked(settings, wait=False) as acquired:
         if not acquired:
             return read_state(settings)
-        return _check(settings, has_image)
+        return _check(settings, has_image, fetch_models)
 
 
 class locked:
@@ -441,10 +495,11 @@ class locked:
         return False
 
 
-def _check(settings, has_image):
+def _check(settings, has_image, fetch_models):
     from tuf.api.exceptions import RepositoryError, DownloadError
 
     state = read_state(settings)
+    state.pop("note", None)  # a pending download's note lives until the next check
     if state.get("status") in ("installing", "rolling_back"):
         # Nobody holds the lock, so the request that wrote this died (power,
         # timeout, OOM): the services may be half replaced. It stays visible
@@ -513,14 +568,27 @@ def _check(settings, has_image):
         save_state(settings, state)
         files = {"release": str(fetch_json(updater, pointer["release"])[1]),
                  "kit": str(fetch_file(updater, release["kit"]["target"])), "images": {}}
+        # The models (own Ollama) come with the download, not with the installation: a release is
+        # ready only when everything it needs is on the box.
+        models = [pin for pin in kit_model_pins(files["kit"]) if not model_present(settings, pin)] \
+            if settings.ollama_own else []
+        if models:
+            offered["models"] = [pin.get("name") for pin in models]
+            offered["download_bytes"] += sum(int(pin.get("bytes") or 0) for pin in models)
+            save_state(settings, state)
         for image in needed:
             files["images"][image["name"]] = str(fetch_file(updater, image["target"]))
+        if models and not fetch_models(settings, files["kit"]):
+            offered["models_at_install"] = True
         offered["files"] = files
         offered["downloaded_at"] = utcnow()
         state.update({"status": "ready", "available": offered, "error": None})
         if broken:
             state.update({"format": 1, "channel": settings.channel, "installed": installed})
-    except (RepositoryError, DownloadError, UpdateError, OSError, ValueError, KeyError) as e:
+    except DownloadPending as e:
+        # Still downloading: a broken box keeps showing that it is broken meanwhile.
+        state = kept if broken else dict(state, status="downloading", error=None, note=str(e))
+    except (RepositoryError, DownloadError, UpdateError, OSError, ValueError, KeyError, tarfile.TarError) as e:
         # A failed check never touches the running box; it is retried by the timer.
         if broken:
             state = kept
@@ -844,15 +912,55 @@ def _handle_request(settings, host):
         return state
 
 
-def bootstrap(settings, kit_tgz, host):
+def offline_release(trusted_root, folder, version):
+    """release.json of `version` from an offline stick (pack_usb.py --offline): matrix-offline/targets.json
+    must be signed by the targets keys of the kit's root, and release.json must be the file it lists.
+    Returns (release, expired): an offline stick may be older than the metadata's expiry; that is shown,
+    not refused (there is no channel to get fresher metadata from)."""
+    from tuf.api.exceptions import RepositoryError
+    from tuf.api.metadata import Metadata, Root, Targets
+    from tuf.api.serialization import DeserializationError
+
+    folder = Path(folder)
+    try:
+        root = Metadata.from_bytes(trusted_root)
+        root.verify_delegate(Root.type, root)
+        targets = Metadata.from_bytes((folder / "targets.json").read_bytes())
+        if not isinstance(targets.signed, Targets):
+            raise UpdateError("matrix-offline/targets.json is not targets metadata")
+        root.verify_delegate(Targets.type, targets)
+    except (RepositoryError, DeserializationError, OSError, ValueError) as e:
+        raise UpdateError("the stick's release metadata is not signed by this kit's root: %s" % e)
+    info = targets.signed.targets.get("releases/%s/release.json" % version)
+    if info is None:
+        raise UpdateError("the stick's signed metadata does not list release %s" % version)
+    try:
+        data = (folder / "release.json").read_bytes()
+        info.verify_length_and_hashes(data)
+    except (RepositoryError, OSError) as e:
+        raise UpdateError("matrix-offline/release.json is not the signed release %s: %s" % (version, e))
+    return json.loads(data), root.signed.is_expired() or targets.signed.is_expired()
+
+
+def offline_image(folder, image):
+    """An image file of an offline stick, checked against the signed release before docker sees it."""
+    path = Path(folder) / "images" / Path(image["target"]).name
+    if not path.is_file() or path.stat().st_size != image["length"] or sha256_file(path) != image["sha256"]:
+        raise UpdateError("image %s on the stick (%s) is missing or damaged" % (image["name"], path.name))
+    return path
+
+
+def bootstrap(settings, kit_tgz, host, offline=None):
     """First installation from a release kit brought on a USB stick.
 
     The kit names its release and carries the channel's root: the stick's kit
     must be byte for byte the signed release kit, the images come from the
-    channel (TUF-checked), and only then is the kit unpacked and installed."""
+    channel (TUF-checked), and only then is the kit unpacked and installed.
+    `offline` (a stick's matrix-offline/) brings the release's signed metadata
+    and images instead of the channel: the same checks, without a network."""
     from tuf.api.exceptions import RepositoryError, DownloadError
 
-    if not settings.enabled:
+    if offline is None and not settings.enabled:
         raise UpdateError("MATRIX_UPDATE must be on with an https:// MATRIX_UPDATE_URL (%s)"
                           % (settings.problem or "off"))
     try:
@@ -867,26 +975,40 @@ def bootstrap(settings, kit_tgz, host):
     state = {"format": 1, "channel": settings.channel, "status": "installing", "step": "verify",
              "installed": installed_version(settings.kit_dir), "checked_at": utcnow(),
              "last": {"version": version, "previous": {"label": installed_version(settings.kit_dir), "images": {}},
-                      "snapshot": None, "started_at": utcnow(), "bootstrap": True}}
+                      "snapshot": None, "started_at": utcnow(), "bootstrap": True, "offline": offline is not None}}
     save_state(settings, state)
     try:
-        updater = make_updater(settings, "vivesec-matrix-updater/%s box=%s v=bootstrap s=installing" % (
-            AGENT_VERSION, box_id(settings.state_dir)), trusted_root=trusted)
-        updater.refresh()
-        release, _ = fetch_json(updater, "releases/%s/release.json" % version)
-        if release is None:
-            raise UpdateError("the channel %s does not hold release %s" % (settings.url, version))
+        if offline is not None:
+            release, expired = offline_release(trusted, offline, version)
+            if expired:
+                print("WARNING the stick's signed metadata has expired: it is an older stick; the installed "
+                      "version gets its updates from the channel once the box is online", flush=True)
+            # The next online check starts its trust from the kit's root, as after an online bootstrap.
+            metadata = settings.state_dir / "metadata"
+            shutil.rmtree(metadata, ignore_errors=True)
+            metadata.mkdir(parents=True)
+            (metadata / "root.json").write_bytes(trusted)
+            image_file = functools.partial(offline_image, offline)
+        else:
+            updater = make_updater(settings, "vivesec-matrix-updater/%s box=%s v=bootstrap s=installing" % (
+                AGENT_VERSION, box_id(settings.state_dir)), trusted_root=trusted)
+            updater.refresh()
+            release, _ = fetch_json(updater, "releases/%s/release.json" % version)
+            if release is None:
+                raise UpdateError("the channel %s does not hold release %s" % (settings.url, version))
+            image_file = lambda image: fetch_file(updater, image["target"])  # noqa: E731
         if sha256_file(kit_tgz) != release["kit"]["sha256"]:
             raise UpdateError("the kit on the stick is not the signed kit of %s" % version)
         set_step(settings, state, "installing", "load")
         for image in release["images"]:
             if host.image_id(image["id"]) == image["id"]:
                 continue
-            path = fetch_file(updater, image["target"])
+            path = image_file(image)
             print("loading %s" % image["name"], flush=True)
             if host.run(["docker", "load", "-i", path]) or host.image_id(image["id"]) != image["id"]:
                 raise UpdateError("image %s did not load" % image["name"])
-            Path(path).unlink(missing_ok=True)
+            if offline is None:
+                Path(path).unlink(missing_ok=True)
     except (RepositoryError, DownloadError, OSError, KeyError, ValueError) as e:
         raise UpdateError("%s: %s" % (type(e).__name__, e))
     set_step(settings, state, "installing", "kit")
@@ -909,19 +1031,23 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Matrix AI update client")
     parser.add_argument("command", choices=("check", "request", "status", "bootstrap"))
     parser.add_argument("kit", nargs="?", help="bootstrap: the release kit (matrix-kit-<version>.tgz)")
-    args = parser.parse_args(argv)
+    parser.add_argument("--offline", metavar="DIR", help="bootstrap: the stick's matrix-offline/ (signed metadata "
+                                                         "and images) instead of the channel")
+    parser.add_argument("--log", metavar="FILE", help="bootstrap: the installer's log (else in the state folder)")
+    # Intermixed: the kit may come before or after the options.
+    args = parser.parse_intermixed_args(argv)
     settings = Settings.load()
     if args.command == "bootstrap":
         if os.geteuid() != 0 or not args.kit:
-            print("usage: sudo updater.py bootstrap <release kit .tgz>", file=sys.stderr)
+            print("usage: sudo updater.py bootstrap [--offline DIR] [--log FILE] <release kit .tgz>", file=sys.stderr)
             return 1
         logs = settings.state_dir / "logs"
         logs.mkdir(parents=True, exist_ok=True)
-        host = Host(logs / ("bootstrap-%s.log" % time.strftime("%Y%m%d-%H%M%S")))
+        host = Host(Path(args.log) if args.log else logs / ("bootstrap-%s.log" % time.strftime("%Y%m%d-%H%M%S")))
         print("log: %s" % host.log_path, flush=True)
         try:
             with locked(settings, wait=True):
-                state = bootstrap(settings, Path(args.kit), host)
+                state = bootstrap(settings, Path(args.kit), host, Path(args.offline) if args.offline else None)
         except UpdateError as e:
             state = dict(read_state(settings), status="failed", step=None, error=str(e))
             save_state(settings, state)

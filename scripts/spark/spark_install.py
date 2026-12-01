@@ -6,8 +6,9 @@
     sudo python3 spark_install.py                    every phase
     sudo python3 spark_install.py --resume           skip the phases already done
     sudo python3 spark_install.py --only tunnel      one phase
-    sudo python3 spark_install.py --instance office  one further instance: preflight, dirs, core, verify
+    sudo python3 spark_install.py --instance office  one further instance: preflight, firewall, dirs, core, verify
     sudo python3 spark_install.py status             what runs, read-only
+    sudo python3 spark_install.py models             only download the release's models the box lacks
 
 Runs from an unpacked kit (pack_kit.py): <kit>/KIT.json, <kit>/ui-output.tgz and
 <kit>/src/ with this file in src/scripts/spark/. A release kit (pack_release.py)
@@ -31,14 +32,20 @@ MATRIX_OLLAMA=shared (default) it uses that Ollama read-only (MATRIX_OLLAMA_URL)
 it neither pulls nor deletes a model. With MATRIX_OLLAMA=own it runs an Ollama of
 its own (vivesec-ollama, loopback, another port) with its models in
 /var/lib/vivesec-matrix-ollama. A release kit pins its models in KIT.json: they come
-from the release's USB stick (pack_models.py, matrix-usb.sh models), each file
-checked against the pin, never from the internet; a build kit pulls what is missing.
+from the release's USB stick (pack_models.py, matrix-usb.sh models) or, when neither
+the stick nor the box holds them, are downloaded (MATRIX_MODEL_SOURCE: the model's
+registry by default, a copy of the stick's folder on a web server, or off); either
+way each file is checked against the pin. A build kit pulls what is missing.
 Either way it
 remembers the embedding model's digest, so a changed embedding model stops the
 installation instead of mixing vectors in one index.
 
 Phases:
     preflight  platform, docker, nginx, the Ollama and its models, free ports
+    firewall   MATRIX_FIREWALL=on (default): the machine's own nft table (inet vivesec_matrix, loaded at
+               boot): nothing comes in but SSH from MATRIX_FIREWALL_ADMIN, the ViVeSecBox's ports from
+               MATRIX_FIREWALL_BOX and the web front from MATRIX_FIREWALL_USERS (each `lan` by default);
+               off removes it
     vault      MATRIX_VAULT=on: /var/lib/vivesec-matrix lives in a LUKS2 volume (a file, opened
                at boot without a person); off (default) leaves everything as it is
     ollama     MATRIX_OLLAMA=own: the Matrix's own Ollama (GPU over CDI) and its models;
@@ -79,18 +86,20 @@ import ssl
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 
+from firewall_lan import LAN_SET, lan_addresses, lan_networks, set_commands
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 KIT = SRC.parent
 
-PHASES = ("preflight", "vault", "ollama", "gate", "dirs", "images", "clamav", "auth", "graph", "core", "tunnel",
-          "web", "updater", "verify")
+PHASES = ("preflight", "firewall", "vault", "ollama", "gate", "dirs", "images", "clamav", "auth", "graph", "core",
+          "tunnel", "web", "updater", "verify")
 CONF_FILE = Path("/etc/vivesec-matrix/matrix.conf")
 ROOT = Path("/var/lib/vivesec-matrix")
 STATE_FILE = ROOT / "install-state"
@@ -110,6 +119,11 @@ WEB_FILES_PKI = Path("/etc/vivesec-matrix/web-pki")
 WEB_TLS = ROOT / "web-tls"
 WEB_PKI = ROOT / "web-pki"
 WEB_UNIT = "vivesec-matrix-web.service"
+# MATRIX_WEB_IPS unset: the certificate follows the box's addresses (DHCP); the last ones it was made for.
+WEB_REFRESH_UNIT = "vivesec-matrix-web-refresh.service"
+WEB_REFRESH_TIMER = "vivesec-matrix-web-refresh.timer"
+WEB_ADDRESSES = WEB_PKI / "addresses"
+INSTALLED_KIT = Path("/opt/vivesec-matrix-kit")
 WEB_CA_NAME = "matrix-ca.cer"
 TLS_TOOL = SRC / "scripts" / "jetson" / "standalone" / "tls-pki.sh"
 VAULT_TOOL = SRC / "scripts" / "jetson" / "standalone" / "vault.py"
@@ -139,6 +153,19 @@ OLLAMA_DIR = Path("/var/lib/vivesec-matrix-ollama")
 # nothing in it is trusted until the ollama phase checked it against the signed kit.
 OLLAMA_INCOMING = Path("/var/lib/vivesec-matrix-ollama.incoming")
 OLLAMA_PULL_TIMEOUT = 6 * 3600
+# MATRIX_MODEL_SOURCE: where a release's pinned models come from when neither the box nor its stick
+# holds them. registry: the registry the model is named after (registry.ollama.ai); an http(s):// URL:
+# a copy of a stick's matrix-models/ folder on a web server; off: the stick only. Whatever the source,
+# every file is checked against the signed kit's pins before Ollama sees it.
+MODEL_SOURCE_REGISTRY = "registry"
+MODEL_SOURCE_URL = re.compile(r"^https?://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/%-]*)?$")
+MODEL_MANIFEST_ACCEPT = "application/vnd.docker.distribution.manifest.v2+json"
+MODEL_DOWNLOAD_TIMEOUT = 60
+MODEL_DOWNLOAD_TRIES = 8
+MODEL_PROGRESS_EVERY = 30
+# Every address but the last gets this long to connect (as the updater's connect_in_turn): where a router
+# announces IPv6 that reaches nothing, a download would otherwise wait a minute per IPv6 address of the CDN.
+MODEL_CONNECT_FALLBACK = 5.0
 # The model CDN publishes IPv6 addresses; where IPv6 is a black hole (office routers) Ollama's
 # downloads stall instead of falling back. Our container's resolver prefers IPv4, as an
 # /etc/gai.conf line would on the host (left alone: it is shared).
@@ -147,6 +174,15 @@ OLLAMA_GAI_TEXT = "# Written by spark_install.py: the own Ollama prefers IPv4.\n
 PREP_TABLE = "inet vivesec_prep_v2"
 FIREWALL_COMMENT = "vivesec-matrix-tunnel"
 FIREWALL_WEB_COMMENT = "vivesec-matrix-web"
+# MATRIX_FIREWALL=on: the machine's own firewall, a table of ours next to whatever else filters.
+HOST_TABLE = "inet vivesec_matrix"
+HOST_FIREWALL_FILE = Path("/etc/vivesec-matrix/firewall.nft")
+HOST_FIREWALL_UNIT = "vivesec-matrix-firewall.service"
+HOST_FIREWALL_MODES = ("on", "off")
+# Who may reach what: SSH, the ViVeSecBox's ports, the web front.
+FIREWALL_SOURCE_KEYS = {"admin": "MATRIX_FIREWALL_ADMIN", "box": "MATRIX_FIREWALL_BOX",
+                        "users": "MATRIX_FIREWALL_USERS"}
+LAN = "lan"
 
 # Ports of the system: never ours, whatever the settings say.
 SYSTEM_TCP = (22, 11000)
@@ -170,6 +206,7 @@ DEFAULTS = {
     "MATRIX_OLLAMA_IMAGE": "ollama/ollama:0.40.18",
     "MATRIX_GEN_MODEL": "qwen3.6:35b",
     "MATRIX_EMBED_MODEL": "bge-m3",
+    "MATRIX_MODEL_SOURCE": MODEL_SOURCE_REGISTRY,
     "MATRIX_NUM_CTX": "65536",
     "MATRIX_RAG_PORT": "8090",
     "MATRIX_ADAPTER_PORT": "8088",
@@ -180,6 +217,10 @@ DEFAULTS = {
     "MATRIX_TUNNEL_PORT": "7476",
     "MATRIX_TUNNEL_PKI": "off",
     "MATRIX_TUNNEL_FIREWALL": "off",
+    "MATRIX_FIREWALL": "on",
+    "MATRIX_FIREWALL_ADMIN": LAN,
+    "MATRIX_FIREWALL_BOX": LAN,
+    "MATRIX_FIREWALL_USERS": LAN,
     "MATRIX_ACCEPT_EMBED_CHANGE": "no",
     "MATRIX_GRAPH": "off",
     "MATRIX_GRAPH_PROFILE": "",
@@ -516,6 +557,16 @@ def settings(conf_text="", env=None, read_instance=None):
         if port in ports.values():
             raise InstallError("MATRIX_OLLAMA_URL port %d is used by another Matrix service" % port)
         values["MATRIX_OLLAMA_PORT"] = port
+    source = values["MATRIX_MODEL_SOURCE"].strip()
+    if source.lower() in (MODEL_SOURCE_REGISTRY, "off"):
+        source = source.lower()
+    elif MODEL_SOURCE_URL.match(source):
+        source = source.rstrip("/")
+    else:
+        # The files are checked against the pins anyway; an unclear source would only fail later.
+        raise InstallError("MATRIX_MODEL_SOURCE must be registry, off or an http(s):// URL of a copy of a "
+                           "stick's matrix-models/ folder, not %r" % source)
+    values["MATRIX_MODEL_SOURCE"] = source
     if values["MATRIX_PARTNER"] == "absent":
         # Fail closed: both would follow a product that is gone (and might come back with another model).
         if values["MATRIX_OLLAMA"] == "shared":
@@ -525,6 +576,7 @@ def settings(conf_text="", env=None, read_instance=None):
             raise InstallError("MATRIX_PARTNER=absent: there is no Dokumentum AI pairing to reuse, "
                                "MATRIX_TUNNEL_PKI=partner-dev cannot work (paired or files)")
     values["MATRIX_ACCEPT_EMBED_CHANGE"] = values["MATRIX_ACCEPT_EMBED_CHANGE"].strip().lower() == "yes"
+    firewall_settings(values)
     web_settings(values, ports, warnings)
     values["INSTANCES"] = instances_of(values, read_instance)
     values["MATRIX_APP_LABELS"] = app_labels(values["MATRIX_APP_LABELS"],
@@ -551,6 +603,37 @@ def app_labels(raw, ids):
     return ",".join("%s=%s" % item for item in labels)
 
 
+def firewall_settings(values):
+    """MATRIX_FIREWALL and its source lists. Like the vault, an unclear wish stops: guessing could
+    open the box to everyone or shut its administrator out. FIREWALL_SOURCES: {"admin": [lan or
+    networks], ...}; `lan` is resolved on the box (lan_networks)."""
+    mode = values["MATRIX_FIREWALL"].strip().lower()
+    if mode not in HOST_FIREWALL_MODES:
+        raise InstallError("MATRIX_FIREWALL must be on or off, not %r" % mode)
+    values["MATRIX_FIREWALL"] = mode
+    sources = {}
+    for role, key in FIREWALL_SOURCE_KEYS.items():
+        items = [item for item in re.split(r"[\s,]+", values[key].strip()) if item]
+        if not items:
+            raise InstallError("%s must name addresses or networks, or lan (the default)" % key)
+        parsed = []
+        for item in items:
+            if item.lower() == LAN:
+                parsed.append(LAN)
+                continue
+            try:
+                network = ipaddress.ip_network(item, strict=True)
+            except ValueError:
+                raise InstallError("%s: %r is not an IP address or network (host bits set? e.g. 192.168.0.0/24)"
+                                   % (key, item))
+            if network.prefixlen == 0:
+                raise InstallError("%s: %s lets in everyone; set MATRIX_FIREWALL=off instead" % (key, item))
+            parsed.append(network)
+        values[key] = " ".join(str(item) for item in parsed)
+        sources[role] = parsed
+    values["FIREWALL_SOURCES"] = sources
+
+
 def web_settings(values, ports, warnings):
     """MATRIX_WEB_*: the port (None: no web front), its certificate source and the names it answers to.
     An unknown certificate source leaves the front off; a bad port or name stops."""
@@ -560,6 +643,7 @@ def web_settings(values, ports, warnings):
     names = [name.lower() for name in re.split(r"[\s,]+", values["MATRIX_WEB_DNS"].strip()) if name]
     addresses = [item for item in re.split(r"[\s,]+", values["MATRIX_WEB_IPS"].strip()) if item]
     values["MATRIX_WEB_DNS"], values["MATRIX_WEB_IPS"] = names, addresses
+    values["WEB_IPS_AUTO"] = False
     if not raw:
         return
     if values["MATRIX_WEB_PKI"] not in WEB_PKI_MODES:
@@ -579,6 +663,10 @@ def web_settings(values, ports, warnings):
             ipaddress.IPv4Address(item)
         except ValueError:
             raise InstallError("MATRIX_WEB_IPS: %r is not an IPv4 address" % item)
+    if not addresses:
+        # Unset: the addresses the box has now; an office LAN seldom has a DNS name for it.
+        values["WEB_IPS_AUTO"] = True
+        addresses.extend(lan_addresses())
 
 
 def instance_names(raw):
@@ -836,7 +924,8 @@ def manifest_blobs(data):
 
 
 def model_pin(models_dir, name):
-    """What a release kit records of a model: its manifest by hash; the manifest names its blobs by hash."""
+    """What a release kit records of a model: its manifest by hash (and its text, so a box can download
+    the blobs it names); the manifest names its blobs by hash."""
     manifest = Path(models_dir) / "manifests" / model_manifest(name)
     if not manifest.is_file():
         raise InstallError("%s is not in %s" % (name, models_dir))
@@ -847,17 +936,22 @@ def model_pin(models_dir, name):
         if not path.is_file() or path.stat().st_size != size:
             raise InstallError("%s lacks its blob %s in %s" % (name, blob, models_dir))
     return {"name": name, "manifest": model_manifest(name), "sha256": hashlib.sha256(data).hexdigest(),
-            "bytes": sum(size for _, size in blobs)}
+            "bytes": sum(size for _, size in blobs), "manifest_json": data.decode("utf-8")}
 
 
 def kit_models(info):
-    """The models a release kit pins; [] for a kit that pins none (the box pulls its models then)."""
+    """The models a release kit pins; [] for a kit that pins none (the box pulls its models then).
+    Kits before 26.12 carry no manifest_json: a download then takes the manifest from the source."""
     models = []
     for entry in info.get("models") or []:
         if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) \
                 or entry.get("manifest") != model_manifest(entry["name"]) \
                 or not SHA256_HEX.match(str(entry.get("sha256"))) or not isinstance(entry.get("bytes"), int):
             raise InstallError("KIT.json lists a bad model %r" % (entry,))
+        text = entry.get("manifest_json")
+        if text is not None and (not isinstance(text, str)
+                                 or hashlib.sha256(text.encode("utf-8")).hexdigest() != entry["sha256"]):
+            raise InstallError("KIT.json: the manifest text of %s does not match its hash" % entry["name"])
         models.append(entry)
     return models
 
@@ -913,6 +1007,220 @@ def place_model(pin, source, target, move=False):
     return placed
 
 
+def model_urls(pin, source):
+    """(manifest URL, blob URL without the hex digest) of a pinned model at MATRIX_MODEL_SOURCE."""
+    if source == MODEL_SOURCE_REGISTRY:
+        host, namespace, model, tag = pin["manifest"].split("/")
+        base = "https://%s/v2/%s/%s" % (host, namespace, model)
+        return base + "/manifests/" + tag, base + "/blobs/sha256:"
+    return source + "/manifests/" + pin["manifest"], source + "/blobs/sha256-"
+
+
+def manifest_candidates(data):
+    """The manifest a registry served, and the forms Ollama may have written it in (it re-encodes it)."""
+    yield data
+    try:
+        manifest = json.loads(data)
+        yield json.dumps(manifest, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+        def layer(entry):
+            return {key: entry[key] for key in ("mediaType", "digest", "size", "from") if entry.get(key)}
+        ordered = {"schemaVersion": manifest["schemaVersion"], "mediaType": manifest["mediaType"],
+                   "config": layer(manifest["config"]), "layers": [layer(entry) for entry in manifest["layers"]]}
+        yield json.dumps(ordered, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return
+
+
+def pinned_manifest(pin, source):
+    """The manifest bytes the pin names: from the kit, or from the source when the kit predates them."""
+    if pin.get("manifest_json"):
+        return pin["manifest_json"].encode("utf-8")  # kit_models checked its hash
+    url = model_urls(pin, source)[0]
+    status, body = http_status(url, timeout=MODEL_DOWNLOAD_TIMEOUT, headers={"Accept": MODEL_MANIFEST_ACCEPT})
+    if status != 200:
+        raise InstallError("%s: no manifest at %s (%s)" % (pin["name"], url, status or "no connection"))
+    for data in manifest_candidates(body):
+        if hashlib.sha256(data).hexdigest() == pin["sha256"]:
+            return data
+    raise InstallError("%s at %s is not the release's model (the tag has moved on): copy the models from the "
+                       "release's USB stick (sudo bash matrix-usb.sh models)" % (pin["name"], url))
+
+
+def connect_in_turn(address, timeout=None, source_address=None, *args, **kwargs):
+    """socket.create_connection for the model downloads: the address families take turns (RFC 8305), every
+    address but the last gets MODEL_CONNECT_FALLBACK seconds, so a dead IPv6 route costs seconds."""
+    host, port = address
+    by_family = {}
+    for info in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+        by_family.setdefault(info[0], []).append(info)
+    queues, ordered = list(by_family.values()), []
+    while any(queues):
+        for queue in queues:
+            if queue:
+                ordered.append(queue.pop(0))
+    seconds = timeout if isinstance(timeout, (int, float)) else None
+    error = None
+    for index, (family, kind, proto, _, target) in enumerate(ordered):
+        last = index == len(ordered) - 1
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(seconds if last else min(seconds or MODEL_CONNECT_FALLBACK, MODEL_CONNECT_FALLBACK))
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(target)
+            sock.settimeout(seconds)
+            return sock
+        except OSError as e:
+            sock.close()
+            error = e
+    raise error or OSError("getaddrinfo returns an empty list for %s" % host)
+
+
+class connections_in_turn:
+    """While the models download, http.client connects through connect_in_turn."""
+
+    def __enter__(self):
+        self.original = socket.create_connection
+        socket.create_connection = connect_in_turn
+
+    def __exit__(self, *exc):
+        socket.create_connection = self.original
+        return False
+
+
+def download_blob(url, part, size, report=None):
+    """`url` into `part` until it holds `size` bytes, continuing what an earlier try (or run) left there."""
+    error = None
+    for attempt in range(1, MODEL_DOWNLOAD_TRIES + 1):
+        have = part.stat().st_size if part.is_file() else 0
+        if have > size:
+            part.unlink()
+            have = 0
+        if have == size:
+            return
+        request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
+        try:
+            with urllib.request.urlopen(request, timeout=MODEL_DOWNLOAD_TIMEOUT) as response:
+                if have and response.status != 206:
+                    have = 0  # the server does not continue a download: from the start
+                with open(part, "ab" if have else "wb") as handle:
+                    for block in iter(lambda: response.read(1 << 20), b""):
+                        handle.write(block)
+                        have += len(block)
+                        if report:
+                            report(have)
+            if have == size:
+                return
+            # Too much: the size check above starts it again; too little: continue from there.
+            error = "%d of %d bytes" % (have, size)
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403, 404, 410):
+                raise InstallError("%s: HTTP %d" % (url, e.code))
+            error = "HTTP %d" % e.code
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            error = str(e) or e.__class__.__name__
+        log("MODEL_DOWNLOAD_RETRY %d/%d %s: %s" % (attempt, MODEL_DOWNLOAD_TRIES, url.rsplit("/", 1)[-1][:24], error))
+        time.sleep(min(60, 5 * attempt))
+    raise InstallError("downloading %s failed: %s (run again to continue where it stopped)" % (url, error))
+
+
+def download_progress(label, size):
+    """A report(have) for download_blob that logs every MODEL_PROGRESS_EVERY seconds."""
+    start = last = time.time()
+
+    def report(have):
+        nonlocal last
+        now = time.time()
+        if now - last >= MODEL_PROGRESS_EVERY or have >= size:
+            last = now
+            log("MODEL_DOWNLOAD %s %d/%d MB (%d%%, %.1f MB/s)" % (label, have >> 20, size >> 20,
+                                                                  100 * have // max(size, 1),
+                                                                  have / max(now - start, 0.001) / (1 << 20)))
+    return report
+
+
+def fetch_model(pin, source, target=None, installed=None):
+    """Download a pinned model from MATRIX_MODEL_SOURCE into `target` (an Ollama models folder,
+    OLLAMA_INCOMING), each blob checked by its sha256; blobs `installed` (OLLAMA_DIR) holds are not
+    fetched again. place_model checks everything against the pin once more. Returns the bytes fetched."""
+    target, installed = Path(target or OLLAMA_INCOMING), Path(installed or OLLAMA_DIR)
+    if source == "off":
+        raise InstallError("%s (%d GB) of this release is not on the box and MATRIX_MODEL_SOURCE=off: copy the "
+                           "models from the release's USB stick (sudo bash matrix-usb.sh models)"
+                           % (pin["name"], pin["bytes"] >> 30))
+    with connections_in_turn():
+        return _fetch_model(pin, source, target, installed)
+
+
+def _fetch_model(pin, source, target, installed):
+    data = pinned_manifest(pin, source)
+    blob_url = model_urls(pin, source)[1]
+    (target / "blobs").mkdir(parents=True, exist_ok=True)
+    os.chmod(target, 0o700)
+
+    def held(folder, blob, size):
+        path = folder / "blobs" / blob
+        return not path.is_symlink() and path.is_file() and path.stat().st_size == size
+    missing = [(blob, size) for blob, size in manifest_blobs(data)
+               if not held(target, blob, size) and not held(installed, blob, size)]
+    partial = sum((target / "blobs" / ("." + blob + ".download")).stat().st_size
+                  for blob, _ in missing if (target / "blobs" / ("." + blob + ".download")).is_file())
+    need = sum(size for _, size in missing) - partial
+    free = shutil.disk_usage(target).free
+    if need > free:
+        raise InstallError("%s has %d GB free, %s needs %d GB more" % (target, free >> 30, pin["name"], need >> 30))
+    fetched = 0
+    for blob, size in missing:
+        digest = blob.split("-", 1)[1]
+        part = target / "blobs" / ("." + blob + ".download")
+        log("MODEL_DOWNLOAD %s %s (%d MB) from %s" % (pin["name"], blob[:19], size >> 20, blob_url.split("/")[2]))
+        download_blob(blob_url + digest, part, size, download_progress(pin["name"], size))
+        if file_sha256(part) != digest:
+            part.unlink()
+            raise InstallError("%s: blob %s from %s is damaged (sha256); run again to download it anew"
+                               % (pin["name"], blob, source))
+        os.replace(part, target / "blobs" / blob)
+        fetched += size
+    path = target / "manifests" / pin["manifest"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name("." + path.name + ".part")
+    part.write_bytes(data)
+    os.replace(part, path)
+    return fetched
+
+
+def model_staged(pin, folder=None):
+    """The pinned manifest waits in OLLAMA_INCOMING (from a stick or a download)."""
+    manifest = Path(folder or OLLAMA_INCOMING) / "manifests" / pin["manifest"]
+    return manifest.is_file() and hashlib.sha256(manifest.read_bytes()).hexdigest() == pin["sha256"]
+
+
+def fetch_release_models(conf, kit_tgz=None):
+    """`models`: a release kit's pinned models into OLLAMA_INCOMING ahead of its installation: from
+    matrix-usb.sh when its stick holds none, from the updater's check (`--kit`, the downloaded new
+    release kit) before a release is offered. The ollama phase then only checks and moves them."""
+    if kit_tgz:
+        try:
+            with tarfile.open(kit_tgz, "r:gz") as archive:
+                info = json.load(archive.extractfile("KIT.json"))
+        except (OSError, KeyError, ValueError, tarfile.TarError, AttributeError) as e:
+            raise InstallError("%s is not a release kit: %s" % (kit_tgz, e))
+    else:
+        info = kit_info()
+    pins = kit_models(info)
+    if conf["MATRIX_OLLAMA"] != "own" or not pins:
+        log("MODELS_NONE (%s)" % ("MATRIX_OLLAMA=shared" if pins else "this kit pins no models"))
+        return
+    for pin in pins:
+        if model_in_place(OLLAMA_DIR, pin) or model_staged(pin):
+            log("MODEL_PRESENT %s" % pin["name"])
+            continue
+        fetched = fetch_model(pin, conf["MATRIX_MODEL_SOURCE"])
+        log("MODEL_FETCHED %s (%d MB downloaded)" % (pin["name"], fetched >> 20))
+    log("MODELS_READY %s in %s" % (", ".join(pin["name"] for pin in pins), OLLAMA_INCOMING))
+
+
 def image_present(image_id):
     result = run("docker", "image", "inspect", "-f", "{{.Id}}", image_id, check=False)
     return result.returncode == 0 and result.stdout.strip() == image_id
@@ -959,11 +1267,21 @@ def phase_preflight(conf):
         problems.append("MATRIX_OLLAMA=own needs the GPU as a CDI device (nvidia.com/gpu=all): "
                         "nvidia-ctk cdi list shows none")
     pins = kit_models(kit_info()) if own and (KIT / "KIT.json").is_file() else []
-    absent = [pin["name"] for pin in pins if not model_in_place(OLLAMA_DIR, pin)
-              and not (OLLAMA_INCOMING / "manifests" / pin["manifest"]).is_file()]
-    if absent:
+    absent = [pin for pin in pins if not model_in_place(OLLAMA_DIR, pin) and not model_staged(pin)]
+    if absent and conf["MATRIX_MODEL_SOURCE"] == "off":
         problems.append("this release's models %s are not on the box: copy them from its USB stick "
-                        "(sudo bash matrix-usb.sh models)" % ", ".join(absent))
+                        "(sudo bash matrix-usb.sh models), or set MATRIX_MODEL_SOURCE=registry"
+                        % ", ".join(pin["name"] for pin in absent))
+    elif absent:
+        need = sum(pin["bytes"] for pin in absent)
+        disk = OLLAMA_DIR if OLLAMA_DIR.exists() else OLLAMA_DIR.parent
+        if shutil.disk_usage(disk).free < need:
+            problems.append("this release's models %s need up to %d GB, %s has %d GB free"
+                            % (", ".join(pin["name"] for pin in absent), need >> 30, disk,
+                               shutil.disk_usage(disk).free >> 30))
+        else:
+            log("models %s (%d GB) are not on the box: the ollama phase downloads them from %s"
+                % (", ".join(pin["name"] for pin in absent), need >> 30, conf["MATRIX_MODEL_SOURCE"]))
     models = {}
     if own and not container_running(OLLAMA_CONTAINER):
         log("own Ollama not running yet: the ollama phase starts it with %s, %s (%s)"
@@ -1037,6 +1355,10 @@ def phase_preflight(conf):
     if conf["MATRIX_TUNNEL_FIREWALL"] == "dropin-dev":
         if run("nft", "list", "table", *PREP_TABLE.split(), check=False).returncode:
             problems.append("MATRIX_TUNNEL_FIREWALL=dropin-dev needs the %s table" % PREP_TABLE)
+    if conf["MATRIX_FIREWALL"] == "on":
+        problems += firewall_problems(conf, lan_networks(), ssh_peers())
+        if shutil.which("ufw") and "Status: active" in run("ufw", "status", check=False).stdout:
+            log("WARNING ufw is active too: a port reaches the box only when both firewalls let it in")
     if problems:
         raise InstallError("preflight:\n  - " + "\n  - ".join(problems))
     log("PREFLIGHT_OK kit=%s ollama=%s (%s)" % (json.loads((KIT / "KIT.json").read_text()).get("label"),
@@ -1172,15 +1494,15 @@ def ollama_pull(url, model):
                            % (model, status or "no connection", answer.get("error") or body[:300]))
 
 
-def place_release_models(pins):
-    """The models a release pins, from the box or from what matrix-usb.sh brought from the stick."""
+def place_release_models(pins, source):
+    """The models a release pins, from the box, from what matrix-usb.sh brought from the stick (or
+    downloaded), else downloaded now from MATRIX_MODEL_SOURCE."""
     for pin in pins:
         if model_in_place(OLLAMA_DIR, pin):
             continue
-        if not (OLLAMA_INCOMING / "manifests" / pin["manifest"]).is_file():
-            raise InstallError("%s (%d GB) of this release is not on the box: copy the models from the "
-                               "release's USB stick (sudo bash matrix-usb.sh models), then install again"
-                               % (pin["name"], pin["bytes"] >> 30))
+        if not model_staged(pin):
+            log("OLLAMA_MODEL_DOWNLOAD %s (%d GB) from %s" % (pin["name"], pin["bytes"] >> 30, source))
+            fetch_model(pin, source)
         log("OLLAMA_MODEL_IMPORT %s (%d GB, every file checked against the kit)" % (pin["name"], pin["bytes"] >> 30))
         place_model(pin, OLLAMA_INCOMING, OLLAMA_DIR, move=True)
     shutil.rmtree(OLLAMA_INCOMING, ignore_errors=True)
@@ -1204,7 +1526,7 @@ def phase_ollama(conf):
     info = kit_info()
     pins = kit_models(info)
     if pins:
-        place_release_models(pins)
+        place_release_models(pins, conf["MATRIX_MODEL_SOURCE"])
     images = kit_images(info)
     if OLLAMA_CONTAINER in images:
         # The images phase (later) tags :latest; the loaded image is there by its id already.
@@ -2115,6 +2437,240 @@ def firewall(conf):
     run(str(helper))
 
 
+# ---------------------------------------------------------------- host firewall
+
+SSH_PORT = 22
+SSDP_PORT = 1900
+HOST_FIREWALL_TOOL = OPT / "firewall" / "firewall_lan.py"
+HOST_FIREWALL_LAN_UNIT = "vivesec-matrix-firewall-lan.service"
+HOST_FIREWALL_LAN_TIMER = "vivesec-matrix-firewall-lan.timer"
+
+
+def host_firewall_units():
+    """{unit: text}. The table loads before the network comes up (the lan set still empty), the
+    timer fills the set from the addresses the interfaces have, again every 30 s."""
+    values = {"table": HOST_TABLE, "file": HOST_FIREWALL_FILE.as_posix(), "unit": HOST_FIREWALL_UNIT,
+              "tool": "/usr/bin/python3 -I -B %s" % HOST_FIREWALL_TOOL.as_posix()}
+    return {HOST_FIREWALL_UNIT: """[Unit]
+Description=ViVeSec Matrix host firewall (table {table})
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+After=local-fs.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={tool} load {file}
+ExecReload={tool} load {file}
+ExecStop=-/usr/sbin/nft delete table {table}
+
+[Install]
+WantedBy=sysinit.target
+""".format(**values), HOST_FIREWALL_LAN_UNIT: """[Unit]
+Description=ViVeSec Matrix host firewall: the lan set from the interfaces' addresses
+After={unit}
+
+[Service]
+Type=oneshot
+ExecStart={tool} refresh
+""".format(**values), HOST_FIREWALL_LAN_TIMER: """[Unit]
+Description=ViVeSec Matrix host firewall: refresh the lan set
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+"""}
+
+
+def ssh_peers():
+    """The addresses SSH sessions come from right now (loopback left out)."""
+    output = run("ss", "-Htn", "state", "established", "( sport = :%d )" % SSH_PORT, check=False).stdout
+    peers = []
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        try:
+            address = ipaddress.ip_address(fields[3].rsplit(":", 1)[0].strip("[]").split("%")[0])
+        except ValueError:
+            continue
+        address = getattr(address, "ipv4_mapped", None) or address
+        if not address.is_loopback:
+            peers.append(address)
+    return peers
+
+
+def firewall_ports(conf):
+    """{role: {"tcp": [...], "udp": [...]}}: what each source list may reach."""
+    box = {"tcp": [], "udp": []}
+    paired = paired_instance(conf)
+    if paired:
+        box["tcp"] += [paired["MATRIX_ADAPTER_PORT"], paired["MATRIX_TLS_PORT"]]
+        if paired["discovery"] == "on":
+            box["udp"].append(SSDP_PORT)
+    if conf["MATRIX_TUNNEL_PKI"] != "off":
+        box["tcp"].append(conf["MATRIX_TUNNEL_PORT"])
+    users = [conf["MATRIX_WEB_PORT"]] if conf.get("MATRIX_WEB_PORT") else []
+    return {"admin": {"tcp": [SSH_PORT], "udp": []}, "box": box, "users": {"tcp": users, "udp": []}}
+
+
+def firewall_sources(conf, lan=None):
+    """{role: (IPv4 networks, IPv6 networks, uses lan)}, overlaps merged. With `lan` given (the
+    checks) its networks are among the IPv4 ones; without (the rules) they come from the lan set."""
+    resolved = {}
+    for role, items in conf["FIREWALL_SOURCES"].items():
+        uses_lan = LAN in items
+        networks = [item for item in items if item != LAN] + (list(lan or []) if uses_lan else [])
+        resolved[role] = tuple(list(ipaddress.collapse_addresses(n for n in networks if n.version == version))
+                               for version in (4, 6)) + (uses_lan,)
+    return resolved
+
+
+def firewall_problems(conf, lan, peers):
+    """Why the firewall must not go on as set: it would close the other product's ports, let in nobody
+    a role needs, or shut out an administrator who is logged in now."""
+    if conf["MATRIX_FIREWALL"] != "on":
+        return []
+    problems = []
+    if conf["MATRIX_PARTNER"] == "present":
+        problems.append("MATRIX_FIREWALL=on would close the Dokumentum AI's ports (MATRIX_PARTNER=present): "
+                        "set MATRIX_FIREWALL=off while it is on the machine")
+    ports = firewall_ports(conf)
+    sources = firewall_sources(conf, lan)
+    for role, key in FIREWALL_SOURCE_KEYS.items():
+        if (ports[role]["tcp"] or ports[role]["udp"]) and not (sources[role][0] or sources[role][1]):
+            problems.append("%s=lan, but no physical interface has an IPv4 network now: connect the machine "
+                            "or name the addresses" % key)
+    admin = sources["admin"][0] + sources["admin"][1]
+    outside = sorted({str(peer) for peer in peers if not any(peer in network for network in admin)})
+    if outside:
+        problems.append("SSH sessions from %s are not in MATRIX_FIREWALL_ADMIN (%s): the next login from there "
+                        "would be refused" % (", ".join(outside), conf["MATRIX_FIREWALL_ADMIN"]))
+    return problems
+
+
+def firewall_ruleset(conf):
+    """The nft file of MATRIX_FIREWALL=on: one transaction that replaces our table (and nothing else).
+    Everything coming in is dropped but loopback, answers, the ICMP and IGMP a network needs, the DHCP
+    client and the ports each source list may reach; `lan` is the set firewall_lan.py fills from the
+    interfaces' addresses. Its comment carries a digest of the rules for verify."""
+    rules = ['iifname "lo" accept',
+             "ct state established,related accept",
+             "ct state invalid drop",
+             "icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } accept",
+             "icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, "
+             "echo-request, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, mld-listener-query } accept",
+             # Queries keep a snooping switch sending the SSDP multicast here.
+             "ip protocol igmp accept",
+             "udp sport 67 udp dport 68 accept",
+             "ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept"]
+    sources = firewall_sources(conf)
+    for role, reach in firewall_ports(conf).items():
+        ipv4, ipv6, uses_lan = sources[role]
+        matches = (["ip saddr @%s" % LAN_SET] if uses_lan else []) + [
+            "%s saddr { %s }" % (family, ", ".join(map(str, networks)))
+            for family, networks in (("ip", ipv4), ("ip6", ipv6)) if networks]
+        for match in matches:
+            for proto in ("tcp", "udp"):
+                if reach[proto]:
+                    ports = sorted(set(reach[proto]))
+                    rules.append('%s %s dport %s accept comment "%s"' % (
+                        match, proto, ports[0] if len(ports) == 1 else "{ %s }" % ", ".join(map(str, ports)), role))
+    rules.append("counter drop")
+    body = "".join("\t\t%s\n" % rule for rule in rules)
+    digest = hashlib.sha256(body.encode()).hexdigest()[:16]
+    return ("# Written by spark_install.py (MATRIX_FIREWALL=on), loaded by %s.\n"
+            "table %s {}\ndelete table %s\ntable %s {\n\tcomment \"spark_install %s\"\n"
+            "\tset %s {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t}\n"
+            "\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n%s\t}\n}\n"
+            % (HOST_FIREWALL_UNIT, HOST_TABLE, HOST_TABLE, HOST_TABLE, digest, LAN_SET, body))
+
+
+def firewall_marker(text):
+    match = re.search(r'comment "(spark_install [0-9a-f]+)"', text)
+    return match.group(1) if match else None
+
+
+def firewall_summary(conf, lan):
+    parts = []
+    for role, (ipv4, ipv6, uses_lan) in firewall_sources(conf).items():
+        items = (["lan(%s)" % (",".join(map(str, lan)) or "none now")] if uses_lan else []) + list(map(str, ipv4 + ipv6))
+        parts.append("%s=%s" % (role, ",".join(items)))
+    return " ".join(parts)
+
+
+def live_lan_set():
+    """The networks in the loaded lan set, None when it is not loaded."""
+    listing = run("nft", "list", "set", *HOST_TABLE.split(), LAN_SET, check=False)
+    if listing.returncode:
+        return None
+    match = re.search(r"elements = \{([^}]*)\}", listing.stdout)
+    items = re.split(r"[\s,]+", match.group(1).strip()) if match else []
+    return sorted(ipaddress.ip_network(item, strict=False) for item in items if item)
+
+
+def phase_firewall(conf):
+    units = host_firewall_units()
+    if conf["MATRIX_FIREWALL"] == "off":
+        for unit in (HOST_FIREWALL_LAN_TIMER, HOST_FIREWALL_UNIT):
+            if (UNIT_DIR / unit).exists():
+                run("systemctl", "disable", "--now", unit, check=False)
+        run("nft", "delete", "table", *HOST_TABLE.split(), check=False)
+        for unit in units:
+            (UNIT_DIR / unit).unlink(missing_ok=True)
+        HOST_FIREWALL_FILE.unlink(missing_ok=True)
+        shutil.rmtree(HOST_FIREWALL_TOOL.parent, ignore_errors=True)
+        run("systemctl", "daemon-reload")
+        log("FIREWALL_OFF (MATRIX_FIREWALL=off: the machine's own firewall decides what comes in)")
+        return
+    lan = lan_networks()
+    problems = firewall_problems(conf, lan, ssh_peers())
+    if problems:
+        raise InstallError("firewall:\n  - " + "\n  - ".join(problems))
+    text = firewall_ruleset(conf)
+    checked = run("nft", "-c", "-f", "-", check=False, input_text=text + set_commands(lan))
+    if checked.returncode:
+        raise InstallError("firewall: nft refuses the rules (nothing changed)\n%s"
+                           % (checked.stderr or checked.stdout or "").strip()[-1500:])
+    HOST_FIREWALL_TOOL.parent.mkdir(parents=True, exist_ok=True)
+    temp = HOST_FIREWALL_TOOL.with_name(".%s.tmp" % HOST_FIREWALL_TOOL.name)
+    shutil.copyfile(HERE / HOST_FIREWALL_TOOL.name, temp)
+    os.chmod(temp, 0o644)
+    os.replace(temp, HOST_FIREWALL_TOOL)
+    write_file(HOST_FIREWALL_FILE, text, 0o600)
+    for unit, unit_text in units.items():
+        write_file(UNIT_DIR / unit, unit_text)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER)
+    # A reload swaps the table in one transaction; a restart would leave the box open in between.
+    run("systemctl", "reload" if unit_active(HOST_FIREWALL_UNIT) else "start", HOST_FIREWALL_UNIT)
+    run("systemctl", "start", HOST_FIREWALL_LAN_TIMER)
+    log("FIREWALL_OK %s (%s)" % (firewall_summary(conf, lan), firewall_marker(text)))
+
+
+def verify_firewall(conf, check):
+    listing = run("nft", "list", "table", *HOST_TABLE.split(), check=False)
+    live = listing.stdout if listing.returncode == 0 else ""
+    if conf["MATRIX_FIREWALL"] == "off":
+        check("no Matrix firewall table (MATRIX_FIREWALL=off)", not live)
+        return
+    for unit in (HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER):
+        check("%s active and enabled" % unit, unit_active(unit) and unit_enabled(unit))
+    check("firewall drops what it does not let in", "policy drop;" in live)
+    expected = firewall_marker(firewall_ruleset(conf))
+    check("firewall rules match matrix.conf", firewall_marker(live) == expected,
+          "" if firewall_marker(live) == expected else "run --only firewall")
+    if any(uses_lan for _, _, uses_lan in firewall_sources(conf).values()):
+        lan = lan_networks()
+        check("firewall lan set = %s" % (",".join(map(str, lan)) or "-"), live_lan_set() == sorted(lan))
+
+
 # ---------------------------------------------------------------- web front
 
 def web_conf(conf):
@@ -2122,6 +2678,10 @@ def web_conf(conf):
     that /_app/<id> sets. It strips the integration headers: the web channel signs in with a token."""
     port = conf["MATRIX_WEB_PORT"]
     names = " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"])
+    if conf.get("WEB_IPS_AUTO"):
+        # MATRIX_WEB_IPS unset: any address, also one the box gets later (DHCP). A DNS rebinding
+        # always comes with a name, so an address in Host carries no such risk; the firewall decides who.
+        names += r" ~^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$"
     instances = all_instances(conf)
     upstreams = "\n".join("        %s 127.0.0.1:%d;" % (instance["id"], instance["MATRIX_UI_PORT"])
                           for instance in instances if instance["id"] != MAIN)
@@ -2257,6 +2817,13 @@ def web_certificate(conf):
             if result.returncode:
                 # A name or IP changed, or the certificate nears its end: a new one from the same CA.
                 result = web_tls_tool(conf, "renew")
+            if result.returncode and conf.get("WEB_IPS_AUTO") and conf["MATRIX_WEB_IPS"]:
+                # The CA was made for other addresses (its constraints permit their /24) or none:
+                # the names only, the addresses show a certificate warning until a new CA.
+                log("WARNING the web front's CA cannot certify %s: the certificate holds the names only "
+                    "(a new CA every client installs again: AIBOX_TLS_DIR=%s bash %s init --new-ca)"
+                    % (" ".join(conf["MATRIX_WEB_IPS"]), WEB_TLS, TLS_TOOL))
+                result = web_tls_tool(dict(conf, MATRIX_WEB_IPS=[]), "renew")
         if result.returncode:
             raise InstallError("tls-pki.sh failed: %s" % (result.stderr or result.stdout).strip()[-400:])
         WEB_PUBLIC.mkdir(parents=True, exist_ok=True)
@@ -2272,10 +2839,58 @@ def web_certificate(conf):
         os.replace(temp, WEB_PKI / name)
 
 
+def web_refresh_units():
+    """{unit: text}: MATRIX_WEB_IPS unset with the box's own CA, the certificate follows the addresses."""
+    tool = "/usr/bin/python3 -S -B %s" % (INSTALLED_KIT / "src" / "scripts" / "spark" / "spark_install.py").as_posix()
+    return {WEB_REFRESH_UNIT: """[Unit]
+Description=Matrix AI web front: a new certificate when the box's addresses changed
+After={web}
+
+[Service]
+Type=oneshot
+ExecStart={tool} web-refresh
+""".format(web=WEB_UNIT, tool=tool), WEB_REFRESH_TIMER: """[Unit]
+Description=Matrix AI web front: follow the box's addresses
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+"""}
+
+
+def web_follows_addresses(conf):
+    return bool(conf.get("MATRIX_WEB_PORT") and conf.get("WEB_IPS_AUTO") and conf["MATRIX_WEB_PKI"] == "own")
+
+
+def web_refresh(conf):
+    """vivesec-matrix-web-refresh.timer: nothing while the addresses stay or the CA is not there (the
+    vault is closed); otherwise a new certificate from the same CA and nginx reloaded."""
+    if not web_follows_addresses(conf) or not (WEB_TLS / "ca").is_dir():
+        return
+    current = " ".join(conf["MATRIX_WEB_IPS"])
+    if WEB_ADDRESSES.is_file() and WEB_ADDRESSES.read_text().strip() == current:
+        return
+    web_certificate(conf)
+    write_file(WEB_ADDRESSES, current + "\n", 0o600)
+    run("systemctl", "reload", WEB_UNIT, check=False)
+    log("WEB_ADDRESSES %s (certificate sha256 %s)" % (current or "-", pem_fingerprint(WEB_PKI / "server.crt")))
+
+
+def drop_web_refresh():
+    run("systemctl", "disable", "--now", WEB_REFRESH_TIMER, check=False)
+    for unit in web_refresh_units():
+        (UNIT_DIR / unit).unlink(missing_ok=True)
+
+
 def phase_web(conf):
     if not conf.get("MATRIX_WEB_PORT"):
         run("systemctl", "disable", "--now", WEB_UNIT, check=False)
         (UNIT_DIR / WEB_UNIT).unlink(missing_ok=True)
+        drop_web_refresh()
         (WEB_DIR / "nginx.conf").unlink(missing_ok=True)
         (WEB_PUBLIC / WEB_CA_NAME).unlink(missing_ok=True)
         run("systemctl", "daemon-reload")
@@ -2283,8 +2898,14 @@ def phase_web(conf):
         log("WEB_OFF (MATRIX_WEB_PORT unset: the UI is reached through the tunnel only)")
         return
     web_certificate(conf)
+    write_file(WEB_ADDRESSES, " ".join(conf["MATRIX_WEB_IPS"]) + "\n", 0o600)
     write_file(WEB_DIR / "nginx.conf", web_conf(conf), 0o644)
     write_file(UNIT_DIR / WEB_UNIT, WEB_UNIT_TEXT)
+    if web_follows_addresses(conf):
+        for unit, text in web_refresh_units().items():
+            write_file(UNIT_DIR / unit, text)
+    else:
+        drop_web_refresh()
     if conf["MATRIX_VAULT"] == "on":
         # Its certificate is on the volume: a web front added after the vault phase would
         # otherwise start before the volume opens and skip itself at every boot.
@@ -2292,9 +2913,12 @@ def phase_web(conf):
     run("systemctl", "daemon-reload")
     run("systemctl", "enable", WEB_UNIT)
     run("systemctl", "restart", WEB_UNIT)
+    if web_follows_addresses(conf):
+        run("systemctl", "enable", "--now", WEB_REFRESH_TIMER)
     firewall(conf)
-    log("WEB_OK https :%d (pki=%s, names=%s, certificate sha256 %s)"
+    log("WEB_OK https :%d (pki=%s, names=%s%s, certificate sha256 %s)"
         % (conf["MATRIX_WEB_PORT"], conf["MATRIX_WEB_PKI"], " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"]),
+           " and any address (MATRIX_WEB_IPS unset)" if conf["WEB_IPS_AUTO"] else "",
            pem_fingerprint(WEB_PKI / "server.crt")))
     if conf["MATRIX_WEB_PKI"] == "own":
         log("WEB_CA users trust the box's CA once: https://<box>:%d/%s (sha256 %s)"
@@ -2366,6 +2990,9 @@ def verify_web(conf, check):
               status == 302 and ("matrix_app=%s;" % instance["id"]) in headers.get("set-cookie", ""), status)
     status = web_request(port, "/login", host)[0]
     check("web front serves /login", status == 200, status)
+    if conf["WEB_IPS_AUTO"] and conf["MATRIX_WEB_IPS"]:
+        status = web_request(port, "/login", conf["MATRIX_WEB_IPS"][0])[0]
+        check("web front answers at %s" % conf["MATRIX_WEB_IPS"][0], status == 200, status)
     if conf["MATRIX_WEB_PKI"] == "own":
         status, _, body = web_request(port, "/" + WEB_CA_NAME, host)
         expected = pem_fingerprint(WEB_TLS / "ca" / "ca.crt")
@@ -2386,7 +3013,7 @@ def updater_units():
     The updater runs from the installed kit, so an update brings its new code."""
     # -S: not even the host's dist-packages (boto3, an older pyOpenSSL) are
     # seen; they break the kit's cryptography, which securesystemslib imports.
-    command = "/usr/bin/python3 -S -B %s/src/matrix_updater/updater.py" % Path("/opt/vivesec-matrix-kit").as_posix()
+    command = "/usr/bin/python3 -S -B %s/src/matrix_updater/updater.py" % INSTALLED_KIT.as_posix()
     environment = "Environment=PYTHONPATH=%s\nEnvironment=PYTHONDONTWRITEBYTECODE=1\n" % UPDATER_LIB.as_posix()
     return {
         "vivesec-matrix-updater-check.service": """[Unit]
@@ -2595,6 +3222,7 @@ def phase_verify(conf):
             check("front refuses a client without a certificate", status in (0, 400), status)
     if conf.get("MATRIX_WEB_PORT"):
         verify_web(conf, check)
+    verify_firewall(conf, check)
     if conf["MATRIX_UPDATE"] == "on":
         for unit in UPDATER_UNITS:
             check("%s active" % unit, unit_active(unit))
@@ -2616,7 +3244,8 @@ def phase_verify(conf):
 
 # ---------------------------------------------------------------- driver
 
-PHASE_FUNCTIONS = {"preflight": phase_preflight, "vault": phase_vault, "ollama": phase_ollama, "gate": phase_gate,
+PHASE_FUNCTIONS = {"preflight": phase_preflight, "firewall": phase_firewall, "vault": phase_vault,
+                   "ollama": phase_ollama, "gate": phase_gate,
                    "dirs": phase_dirs,
                    "images": phase_images,
                    "clamav": phase_clamav, "auth": phase_auth, "graph": phase_graph, "core": phase_core,
@@ -2639,11 +3268,14 @@ def status(conf):
         result = run("docker", "container", "inspect", "-f", "{{.State.Status}} {{.Config.Image}}", name, check=False)
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
     for unit in (GATE_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
-                 "vivesec-matrix-pki-sync.timer", WEB_UNIT, *UPDATER_UNITS):
+                 "vivesec-matrix-pki-sync.timer", WEB_UNIT, WEB_REFRESH_TIMER, HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER,
+                 *UPDATER_UNITS):
         print("%-34s %s" % (unit, run("systemctl", "is-active", unit, check=False).stdout.strip()))
     print("phases done: %s" % " ".join(phase for phase in PHASES if phase in done_phases()))
     print("tunnel: pki=%s firewall=%s port=%d" % (conf["MATRIX_TUNNEL_PKI"], conf["MATRIX_TUNNEL_FIREWALL"],
                                                  conf["MATRIX_TUNNEL_PORT"]))
+    print("firewall: %s%s" % (conf["MATRIX_FIREWALL"], " " + firewall_summary(conf, lan_networks())
+                              if conf["MATRIX_FIREWALL"] == "on" else ""))
     if conf.get("MATRIX_WEB_PORT"):
         print("web: https port=%d pki=%s names=%s" % (conf["MATRIX_WEB_PORT"], conf["MATRIX_WEB_PKI"],
                                                      " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"])))
@@ -2666,19 +3298,23 @@ def status(conf):
 
 
 def run_phases(args):
-    """The phases of this run. --instance runs only what acts on that instance (after the preflight)
-    and leaves the machine's services and the other instances alone."""
+    """The phases of this run. --instance runs only what acts on that instance (after the preflight and
+    the firewall, which follows the ports of every instance) and leaves the other machine services alone."""
     if not args.instance:
         return [args.only] if args.only else list(PHASES)
-    if args.only and args.only not in ("preflight",) + INSTANCE_PHASES:
-        raise InstallError("--instance runs only preflight, %s; %s is the machine's"
+    if args.only and args.only not in ("preflight", "firewall") + INSTANCE_PHASES:
+        raise InstallError("--instance runs only preflight, firewall, %s; %s is the machine's"
                            % (", ".join(INSTANCE_PHASES), args.only))
-    return [args.only] if args.only else ["preflight"] + list(INSTANCE_PHASES)
+    return [args.only] if args.only else ["preflight", "firewall"] + list(INSTANCE_PHASES)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Matrix AI on a DGX Spark (E07 M1)")
-    parser.add_argument("command", nargs="?", default="install", choices=("install", "status"))
+    parser.add_argument("command", nargs="?", default="install", choices=("install", "status", "models", "web-refresh"),
+                        help="models: only download the release's pinned models the box lacks; web-refresh: "
+                             "a new web certificate when the box's addresses changed (its timer)")
+    parser.add_argument("--kit", metavar="KIT_TGZ", help="models: the pins of this release kit (the updater's "
+                                                         "downloaded one) instead of the installed kit's")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--check", action="store_true", help="preflight only")
     parser.add_argument("--resume", action="store_true")
@@ -2694,6 +3330,9 @@ def main(argv=None):
         if args.command == "status":
             status(conf)
             return 0
+        if args.command == "web-refresh":
+            web_refresh(conf)
+            return 0
         if args.instance:
             if args.instance not in [instance["id"] for instance in all_instances(conf)]:
                 raise InstallError("--instance %s: not in MATRIX_INSTANCES (%s)" % (
@@ -2704,13 +3343,16 @@ def main(argv=None):
             conf["ONLY_INSTANCE"] = args.instance
         if os.geteuid() != 0:
             raise InstallError("run as root (sudo)")
+        if args.command == "models":
+            fetch_release_models(conf, args.kit)
+            return 0
         if args.check:
             phase_preflight(conf)
             return 0
         phases = run_phases(args)
         skip = done_phases() if args.resume else set()
         for phase in phases:
-            if phase in skip and phase not in ("preflight", "verify"):
+            if phase in skip and phase not in ("preflight", "firewall", "verify"):
                 log("SKIP %s (done)" % phase)
                 continue
             log("PHASE %s" % phase)

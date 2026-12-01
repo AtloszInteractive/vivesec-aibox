@@ -4,9 +4,11 @@
 # partner-dev and dropin-dev are for test and demo Sparks only (see matrix.conf.example).
 
 # Its own Ollama (vivesec-ollama on loopback): the models come on the stick
-# (matrix-models/, pack_models.py), pinned by the signed release kit.
+# (matrix-models/, pack_models.py) or are downloaded when it has none
+# (MATRIX_MODEL_SOURCE), checked against the signed release kit's pins.
 MATRIX_OLLAMA=own
 MATRIX_OLLAMA_URL=http://127.0.0.1:11435
+MATRIX_MODEL_SOURCE=registry
 MATRIX_GEN_MODEL=qwen3.6:35b
 MATRIX_EMBED_MODEL=bge-m3
 MATRIX_NUM_CTX=65536
@@ -14,6 +16,8 @@ MATRIX_NUM_CTX=65536
 MATRIX_TUNNEL_PKI=partner-dev
 MATRIX_TUNNEL_PORT=7476
 MATRIX_TUNNEL_FIREWALL=dropin-dev
+# The Dokumentum AI stays on this machine: its prep firewall decides what comes in.
+MATRIX_FIREWALL=off
 
 MATRIX_GRAPH=on
 MATRIX_GRAPH_PROFILE=bv

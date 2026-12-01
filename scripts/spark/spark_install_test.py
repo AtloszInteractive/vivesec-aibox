@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import firewall_lan
 import spark_install as si
 
 
@@ -584,7 +585,7 @@ class InstancesTest(unittest.TestCase):
             return mock.Mock(**dict({"instance": None, "only": None}, **values))
 
         self.assertEqual(si.run_phases(args()), list(si.PHASES))
-        self.assertEqual(si.run_phases(args(instance="office")), ["preflight", "dirs", "core", "verify"])
+        self.assertEqual(si.run_phases(args(instance="office")), ["preflight", "firewall", "dirs", "core", "verify"])
         self.assertEqual(si.run_phases(args(instance="office", only="core")), ["core"])
         for phase in ("auth", "gate", "tunnel", "web", "images", "graph", "updater"):
             self.assertRaises(si.InstallError, si.run_phases, args(instance="office", only=phase))
@@ -738,11 +739,66 @@ class WebFrontTest(unittest.TestCase):
             units = tmp / vault
             conf, _ = self.settings(self.BASE + "MATRIX_VAULT=%s\n" % vault)
             with mock.patch.multiple(si, UNIT_DIR=units, WEB_DIR=tmp / "web", WEB_TLS=tmp / "tls",
-                                     web_certificate=mock.DEFAULT,
+                                     WEB_ADDRESSES=tmp / "addresses", web_certificate=mock.DEFAULT,
                                      firewall=mock.DEFAULT, run=mock.DEFAULT, pem_fingerprint=mock.DEFAULT):
                 si.phase_web(conf)
             dropin = units / (si.WEB_UNIT + ".d") / si.VAULT_DROPIN
             self.assertEqual(dropin.is_file(), vault == "on")
+            self.assertFalse((units / si.WEB_REFRESH_TIMER).exists())  # MATRIX_WEB_IPS given: fixed
+
+    def test_unset_ips_mean_the_box_s_addresses_now_and_later(self):
+        base = "MATRIX_WEB_PORT=9443\nMATRIX_WEB_DNS=spark-one\n"
+        with mock.patch.object(si, "lan_addresses", return_value=["192.168.0.223"]):
+            conf, _ = self.settings(base)
+        self.assertEqual((conf["WEB_IPS_AUTO"], conf["MATRIX_WEB_IPS"]), (True, ["192.168.0.223"]))
+        self.assertIn(r"server_name spark-one 192.168.0.223 ~^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$;", si.web_conf(conf))
+        self.assertTrue(si.web_follows_addresses(conf))
+        self.assertFalse(si.web_follows_addresses(self.settings(self.BASE)[0]))
+        self.assertNotIn("~^", si.web_conf(self.settings(self.BASE)[0]))
+        with mock.patch.object(si, "lan_addresses", return_value=[]):
+            self.assertFalse(si.web_follows_addresses(self.settings(base + "MATRIX_WEB_PKI=files\n")[0]))
+        units = si.web_refresh_units()
+        self.assertIn("ExecStart=/usr/bin/python3 -S -B /opt/vivesec-matrix-kit/src/scripts/spark/spark_install.py "
+                      "web-refresh", units[si.WEB_REFRESH_UNIT])
+        self.assertIn("OnUnitActiveSec=60s", units[si.WEB_REFRESH_TIMER])
+
+    def test_the_certificate_follows_a_new_address_once(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (tmp / "tls" / "ca").mkdir(parents=True)
+        with mock.patch.object(si, "lan_addresses", return_value=["192.168.0.50"]):
+            conf, _ = self.settings("MATRIX_WEB_PORT=9443\n")
+        with mock.patch.multiple(si, WEB_TLS=tmp / "tls", WEB_ADDRESSES=tmp / "addresses", WEB_PKI=tmp / "pki",
+                                 web_certificate=mock.DEFAULT, run=mock.DEFAULT, pem_fingerprint=mock.DEFAULT) as m:
+            (tmp / "addresses").write_text("192.168.0.161\n")
+            si.web_refresh(conf)
+            si.web_refresh(conf)  # the same addresses: nothing
+            self.assertEqual(m["web_certificate"].call_count, 1)
+            self.assertEqual((tmp / "addresses").read_text(), "192.168.0.50\n")
+            m["run"].assert_called_once_with("systemctl", "reload", si.WEB_UNIT, check=False)
+            (tmp / "tls" / "ca").rmdir()  # the vault is closed: wait
+            (tmp / "addresses").write_text("\n")
+            si.web_refresh(conf)
+            self.assertEqual(m["web_certificate"].call_count, 1)
+
+    def test_a_ca_made_for_other_addresses_gives_a_certificate_for_the_names(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for folder in ("ca", "server", "public"):
+            (tmp / "tls" / folder).mkdir(parents=True)
+        for name in ("server/server.crt", "server/server.key", "public/aibox-ca.cer"):
+            (tmp / "tls" / name).write_text(name)
+        with mock.patch.object(si, "lan_addresses", return_value=["10.9.0.2"]):
+            conf, _ = self.settings("MATRIX_WEB_PORT=9443\n")
+        tries = []
+
+        def tool(conf, command):
+            tries.append((command, conf["MATRIX_WEB_IPS"]))
+            return subprocess.CompletedProcess([], 0 if conf["MATRIX_WEB_IPS"] == [] else 1, "", "")
+        with mock.patch.multiple(si, WEB_TLS=tmp / "tls", WEB_PKI=tmp / "pki", WEB_PUBLIC=tmp / "public",
+                                 web_tls_tool=tool, log=mock.DEFAULT) as m:
+            si.web_certificate(conf)
+        self.assertEqual(tries, [("check", ["10.9.0.2"]), ("renew", ["10.9.0.2"]), ("renew", [])])
+        self.assertIn("cannot certify 10.9.0.2", m["log"].call_args[0][0])
+        self.assertEqual((tmp / "pki" / "server.crt").read_text(), "server/server.crt")
 
 
 class PartnerTest(unittest.TestCase):
@@ -796,6 +852,188 @@ class PartnerTest(unittest.TestCase):
             self.assertEqual(si.partner_units_left(), ["%s (enabled)" % si.PARTNER_ADAPTER_UNIT,
                                                        "vivetech-box-gateway.service (running)"])
 
+
+class HostFirewallTest(unittest.TestCase):
+    """MATRIX_FIREWALL=on: our own nft table lets in only SSH, the ViVeSecBox's ports and the web front."""
+    LAN = [si.ipaddress.ip_network("192.168.0.0/24")]
+    SOURCES = ("MATRIX_FIREWALL_ADMIN=192.168.0.83\nMATRIX_FIREWALL_BOX='192.168.0.142, fd00::/64'\n"
+               "MATRIX_TUNNEL_PKI=paired\n")
+
+    def settings(self, text, office=PartnerTest.TAKEOVER):
+        return si.settings(text, env={}, read_instance={"office": office}.get)[0]
+
+    def test_it_is_on_for_the_lan_by_default_and_unclear_values_stop(self):
+        conf = self.settings("")
+        self.assertEqual(conf["MATRIX_FIREWALL"], "on")
+        self.assertEqual(conf["FIREWALL_SOURCES"], {"admin": ["lan"], "box": ["lan"], "users": ["lan"]})
+        conf = self.settings("MATRIX_FIREWALL=OFF\nMATRIX_FIREWALL_USERS='10.1.0.0/16,192.168.0.83 lan'\n")
+        self.assertEqual((conf["MATRIX_FIREWALL"], conf["MATRIX_FIREWALL_USERS"]),
+                         ("off", "10.1.0.0/16 192.168.0.83/32 lan"))
+        for line in ("MATRIX_FIREWALL=maybe", "MATRIX_FIREWALL_ADMIN=", "MATRIX_FIREWALL_BOX=192.168.0.5/24",
+                     "MATRIX_FIREWALL_USERS=0.0.0.0/0", "MATRIX_FIREWALL_USERS=::/0", "MATRIX_FIREWALL_ADMIN=office-pc"):
+            self.assertRaises(si.InstallError, si.settings, line + "\n", {})
+
+    def test_each_source_reaches_only_its_ports(self):
+        conf = self.settings(PartnerTest.ABSENT + self.SOURCES)
+        text = si.firewall_ruleset(conf)
+        self.assertTrue(text.startswith("# Written"))
+        self.assertIn("table inet vivesec_matrix {}\ndelete table inet vivesec_matrix\n", text)
+        self.assertIn("\tset lan4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t}\n", text)
+        self.assertIn("type filter hook input priority filter; policy drop;", text)
+        for rule in ('ip saddr { 192.168.0.83/32 } tcp dport 22 accept comment "admin"',
+                     'ip saddr { 192.168.0.142/32 } tcp dport { 80, 443, 7476 } accept comment "box"',
+                     'ip saddr { 192.168.0.142/32 } udp dport 1900 accept comment "box"',
+                     'ip6 saddr { fd00::/64 } tcp dport { 80, 443, 7476 } accept comment "box"',
+                     'ip saddr @lan4 tcp dport 8443 accept comment "users"'):
+            self.assertIn(rule, text)
+        # `lan` is IPv4 only, and nothing else (mDNS, the loopback services) is opened.
+        self.assertNotIn('ip6 saddr { fd00::/64 } tcp dport 22', text)
+        self.assertEqual(text.count(" dport "), 6 + 2)  # 5 above + IPv6 SSDP, then DHCP v4/v6
+        self.assertNotIn("5353", text)
+        self.assertTrue(text.rstrip().endswith("counter drop\n\t}\n}"))
+        no_discovery = self.settings(PartnerTest.ABSENT + self.SOURCES,
+                                     PartnerTest.TAKEOVER.replace("MATRIX_DISCOVERY=on\n", ""))
+        other = si.firewall_ruleset(no_discovery)
+        self.assertNotIn("udp dport 1900", other)
+        self.assertNotEqual(si.firewall_marker(other), si.firewall_marker(text))
+        # Named networks next to `lan`, overlaps merged: an nft set refuses overlapping intervals.
+        conf = self.settings("MATRIX_FIREWALL_USERS='lan 10.1.0.0/16 10.0.0.0/8'\nMATRIX_WEB_PORT=9443\n", OFFICE)
+        text = si.firewall_ruleset(conf)
+        self.assertIn('ip saddr @lan4 tcp dport 9443 accept comment "users"', text)
+        self.assertIn('ip saddr { 10.0.0.0/8 } tcp dport 9443 accept comment "users"', text)
+
+    def test_lan_is_the_ipv4_networks_of_the_physical_interfaces(self):
+        routes = ("192.168.0.0/24 dev enP7s7 proto kernel scope link src 192.168.0.161\n"
+                  "192.168.0.0/25 dev wlP9s9 proto kernel scope link src 192.168.0.20\n"
+                  "172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1 linkdown\n"
+                  "169.254.0.0/16 dev enP2p1s0 proto kernel scope link src 169.254.3.4\n"
+                  "10.9.0.0/24 dev enP2p1s0 proto kernel scope link src 10.9.0.2\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("enP7s7", "wlP9s9", "enP2p1s0"):
+                Path(tmp, name, "device").mkdir(parents=True)
+            Path(tmp, "docker0").mkdir()
+            self.assertEqual([str(n) for n in si.lan_networks(routes, Path(tmp))], ["10.9.0.0/24", "192.168.0.0/24"])
+            self.assertEqual(si.lan_networks("", Path(tmp)), [])
+            listing = ("2: enP7s7    inet 192.168.0.223/24 brd 192.168.0.255 scope global dynamic enP7s7\\ valid\n"
+                       "3: wlP9s9    inet 192.168.0.20/25 scope global wlP9s9\n"
+                       "4: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\n"
+                       "5: enP2p1s0.7@enP2p1s0    inet 10.9.0.2/24 scope global enP2p1s0.7\n")
+            Path(tmp, "enP2p1s0.7").mkdir()  # a VLAN: its parent has the device, the link not
+            self.assertEqual(si.lan_addresses(listing, Path(tmp)), ["192.168.0.20", "192.168.0.223"])
+            self.assertEqual(si.lan_addresses("", Path(tmp)), [])
+
+    def test_the_lan_set_follows_the_address_the_machine_has_now(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        rules = tmp / "firewall.nft"
+        rules.write_text("RULES\n")
+        calls = []
+
+        def fake_run(*args, stdin=None):
+            calls.append((args, stdin))
+            failed = (args[1] == "list" and not loaded) or (args[1] == "-f" and refuse and "add element" in stdin)
+            return subprocess.CompletedProcess(args, 1 if failed else 0, "", "")
+
+        with mock.patch.multiple(firewall_lan, run=fake_run, lan_networks=mock.Mock(return_value=self.LAN)):
+            loaded, refuse = True, False
+            self.assertEqual(firewall_lan.main(["load", str(rules)]), 0)
+            self.assertEqual(calls[-1][1], "RULES\nflush set inet vivesec_matrix lan4\n"
+                                           "add element inet vivesec_matrix lan4 { 192.168.0.0/24 }\n")
+            # A set nft refuses still leaves the table in place, closed for `lan`.
+            refuse = True
+            self.assertEqual(firewall_lan.main(["load", str(rules)]), 0)
+            self.assertEqual(calls[-1][1], "RULES\n")
+            refuse = False
+            self.assertEqual(firewall_lan.main(["refresh"]), 0)
+            self.assertEqual(calls[-1][1], firewall_lan.set_commands(self.LAN))
+            # Stopped by hand: the timer does not bring it back.
+            calls.clear()
+            loaded = False
+            self.assertEqual(firewall_lan.main(["refresh"]), 0)
+            self.assertEqual([args[1] for args, _ in calls], ["list"])
+        self.assertEqual(firewall_lan.set_commands([]), "flush set inet vivesec_matrix lan4\n")
+
+    def test_ssh_peers_are_read_from_ss(self):
+        output = ("0 0 192.168.0.161:22 192.168.0.83:51234\n"
+                  "0 0 [::ffff:192.168.0.161]:22 [::ffff:192.168.0.90]:5555\n"
+                  "0 0 [fe80::2%enP7s7]:22 [fe80::1%enP7s7]:6000\n"
+                  "0 0 127.0.0.1:22 127.0.0.1:4000\n")
+        with mock.patch.object(si, "run", return_value=subprocess.CompletedProcess([], 0, output, "")):
+            self.assertEqual([str(p) for p in si.ssh_peers()], ["192.168.0.83", "192.168.0.90", "fe80::1"])
+
+    def test_it_will_not_go_on_where_it_would_lock_someone_out(self):
+        conf = self.settings(PartnerTest.ABSENT + self.SOURCES)
+        peer = si.ipaddress.ip_address
+        self.assertEqual(si.firewall_problems(conf, self.LAN, [peer("192.168.0.83")]), [])
+        problems = si.firewall_problems(conf, self.LAN, [peer("192.168.0.90"), peer("fe80::1")])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("192.168.0.90, fe80::1", problems[0])
+        # `lan` (the default) lets in the machine's network as it is now.
+        conf = self.settings(PartnerTest.ABSENT)
+        self.assertEqual(si.firewall_problems(conf, self.LAN, [peer("192.168.0.90")]), [])
+        # ... and nobody when it finds no network.
+        self.assertEqual(len(si.firewall_problems(conf, [], [])), 3)
+        # The Dokumentum AI's ports stay its own business.
+        conf = self.settings("MATRIX_WEB_PORT=9443\n", OFFICE)
+        self.assertRegex(si.firewall_problems(conf, self.LAN, [])[0], "MATRIX_PARTNER=present")
+        self.assertEqual(si.firewall_problems(self.settings("MATRIX_FIREWALL=off\n", OFFICE), [], []), [])
+
+    def test_the_phase_swaps_the_table_in_place_and_off_removes_it(self):
+        conf = self.settings(PartnerTest.ABSENT + self.SOURCES)
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        rules, tool = tmp / "etc" / "firewall.nft", tmp / "opt" / "firewall" / "firewall_lan.py"
+        calls = []
+
+        def fake_run(*args, check=True, input_text=None):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 1 if args[:2] == ("nft", "-c") and refuse else 0, "", "bad")
+
+        patches = dict(UNIT_DIR=tmp / "units", HOST_FIREWALL_FILE=rules, HOST_FIREWALL_TOOL=tool, run=fake_run,
+                       lan_networks=mock.Mock(return_value=self.LAN), ssh_peers=mock.Mock(return_value=[]))
+        refuse = True
+        with mock.patch.multiple(si, unit_active=mock.Mock(return_value=True), **patches):
+            self.assertRaisesRegex(si.InstallError, "nothing changed", si.phase_firewall, conf)
+        self.assertFalse(rules.exists() or tool.exists())
+        refuse = False
+        for active, action in ((False, "start"), (True, "reload")):
+            calls.clear()
+            with mock.patch.multiple(si, unit_active=mock.Mock(return_value=active), **patches):
+                si.phase_firewall(conf)
+            self.assertIn(("systemctl", action, si.HOST_FIREWALL_UNIT), calls)
+            self.assertNotIn(("systemctl", "restart", si.HOST_FIREWALL_UNIT), calls)
+            self.assertIn(("systemctl", "enable", si.HOST_FIREWALL_UNIT, si.HOST_FIREWALL_LAN_TIMER), calls)
+        self.assertEqual(rules.read_text(), si.firewall_ruleset(conf))
+        self.assertEqual(tool.read_bytes(), (si.HERE / "firewall_lan.py").read_bytes())
+        units = tmp / "units"
+        self.assertIn("ExecReload=/usr/bin/python3 -I -B %s load %s\n" % (tool.as_posix(), rules.as_posix()),
+                      (units / si.HOST_FIREWALL_UNIT).read_text())
+        self.assertIn("OnUnitActiveSec=30s\n", (units / si.HOST_FIREWALL_LAN_TIMER).read_text())
+        conf["MATRIX_FIREWALL"] = "off"
+        with mock.patch.multiple(si, **patches):
+            si.phase_firewall(conf)
+        self.assertIn(("nft", "delete", "table", "inet", "vivesec_matrix"), calls)
+        self.assertEqual(list(units.iterdir()), [])
+        self.assertFalse(rules.exists() or tool.exists())
+
+    def test_verify_compares_the_live_table_with_the_settings(self):
+        conf = self.settings(PartnerTest.ABSENT + self.SOURCES)
+        live = si.firewall_ruleset(conf).split("delete table inet vivesec_matrix\n")[1]
+        changed = si.firewall_ruleset(self.settings(PartnerTest.ABSENT))
+        filled = "table inet vivesec_matrix {\n\tset lan4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n" \
+                 "\t\telements = { %s }\n\t}\n}\n"
+        for text, lan_set, failed in ((live, filled % "192.168.0.0/24", []),
+                                      (changed, filled % "192.168.0.0/24", ["firewall rules match matrix.conf"]),
+                                      (live, filled % "10.0.0.0/24,\n\t\t\t     10.0.1.7",
+                                       ["firewall lan set = 192.168.0.0/24"])):
+            def fake_run(*args, check=True):
+                return subprocess.CompletedProcess(args, 0, lan_set if args[2] == "set" else text, "")
+
+            results = {}
+            with mock.patch.multiple(si, run=fake_run, lan_networks=mock.Mock(return_value=self.LAN),
+                                     unit_active=mock.Mock(return_value=True), unit_enabled=mock.Mock(return_value=True)):
+                si.verify_firewall(conf, lambda name, ok, *hint: results.__setitem__(name, ok))
+                if lan_set.count("10.0"):
+                    self.assertEqual([str(n) for n in si.live_lan_set()], ["10.0.0.0/24", "10.0.1.7/32"])
+            self.assertEqual([name for name, ok in results.items() if not ok], failed)
 
 class Neo4jKeptTest(unittest.TestCase):
     PORT, DATA = 7687, Path("/var/lib/vivesec-matrix/neo4j/data")
@@ -897,12 +1135,124 @@ class ReleaseModelsTest(unittest.TestCase):
             self.ollama(stick, "bge-m3", [b"other config", b"other"])
             self.assertRaises(si.InstallError, si.place_model, pin, stick, Path(tmp) / "box2")
 
+    def test_a_dead_ipv6_route_costs_seconds_not_minutes(self):
+        import socket
+        tried = []
+
+        class Socket:
+            def __init__(self, family, kind, proto):
+                self.family, self.timeouts = family, []
+
+            def settimeout(self, seconds):
+                self.timeouts.append(seconds)
+
+            def connect(self, target):
+                tried.append((target[0], self.timeouts[-1]))
+                if self.family == socket.AF_INET6:
+                    raise TimeoutError("timed out")
+
+            def close(self):
+                pass
+
+            def bind(self, address):
+                pass
+        infos = [(socket.AF_INET6, 1, 6, "", ("2606:4700::1", 443, 0, 0)),
+                 (socket.AF_INET6, 1, 6, "", ("2606:4700::2", 443, 0, 0)),
+                 (socket.AF_INET, 1, 6, "", ("104.18.16.170", 443))]
+        with mock.patch.object(si.socket, "getaddrinfo", return_value=infos), \
+                mock.patch.object(si.socket, "socket", Socket):
+            sock = si.connect_in_turn(("registry.ollama.ai", 443), 60)
+        self.assertEqual(sock.family, socket.AF_INET)
+        self.assertEqual(tried, [("2606:4700::1", 5.0), ("104.18.16.170", 5.0)])  # the families take turns
+        self.assertEqual(sock.timeouts[-1], 60)
+        with mock.patch.object(si.socket, "getaddrinfo", return_value=infos[:2]), \
+                mock.patch.object(si.socket, "socket", Socket):
+            tried.clear()
+            self.assertRaises(OSError, si.connect_in_turn, ("registry.ollama.ai", 443), 60)
+        self.assertEqual(tried, [("2606:4700::1", 5.0), ("2606:4700::2", 60)])  # the last one gets the whole time
+        original = socket.create_connection
+        with si.connections_in_turn():
+            self.assertIs(socket.create_connection, si.connect_in_turn)
+        self.assertIs(socket.create_connection, original)
+
     def test_kit_models_refuse_bad_pins(self):
         pin = {"name": "bge-m3", "manifest": si.model_manifest("bge-m3"), "sha256": "a" * 64, "bytes": 1}
         self.assertEqual(si.kit_models({}), [])
         for bad in ({"manifest": "registry.ollama.ai/library/x/latest"}, {"sha256": "A" * 64},
-                    {"name": "../x"}, {"bytes": "1"}):
+                    {"name": "../x"}, {"bytes": "1"}, {"manifest_json": "{}"}, {"manifest_json": 1}):
             self.assertRaises(si.InstallError, si.kit_models, {"models": [dict(pin, **bad)]})
+
+    def test_model_source_setting(self):
+        self.assertEqual(si.settings("", env={})[0]["MATRIX_MODEL_SOURCE"], "registry")
+        self.assertEqual(si.settings("MATRIX_MODEL_SOURCE=OFF\n", env={})[0]["MATRIX_MODEL_SOURCE"], "off")
+        conf, _ = si.settings("MATRIX_MODEL_SOURCE=http://10.0.0.5:8000/matrix-models/\n", env={})
+        self.assertEqual(conf["MATRIX_MODEL_SOURCE"], "http://10.0.0.5:8000/matrix-models")
+        for bad in ("ftp://x/models", "yes", "https://x/a b"):
+            self.assertRaises(si.InstallError, si.settings, "MATRIX_MODEL_SOURCE=%r\n" % bad, env={})
+
+    def test_registry_urls_and_reencoded_manifests(self):
+        pin = {"name": "qwen3.6:35b", "manifest": si.model_manifest("qwen3.6:35b")}
+        self.assertEqual(si.model_urls(pin, "registry"),
+                         ("https://registry.ollama.ai/v2/library/qwen3.6/manifests/35b",
+                          "https://registry.ollama.ai/v2/library/qwen3.6/blobs/sha256:"))
+        self.assertEqual(si.model_urls(pin, "https://m.example/mm")[1], "https://m.example/mm/blobs/sha256-")
+        layer = {"mediaType": "m", "digest": "sha256:" + "b" * 64, "size": 3}
+        served = json.dumps({"schemaVersion": 2, "mediaType": "x", "config": layer, "layers": [layer]},
+                            indent=2).encode()
+        # Ollama writes the manifest again, compact: the pin is of that form.
+        written = json.dumps(json.loads(served), separators=(",", ":")).encode()
+        self.assertIn(written, list(si.manifest_candidates(served)))
+
+    def test_a_missing_model_is_downloaded_resumed_and_checked(self):
+        import http.server
+        import threading
+
+        class Ranged(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                path = Path(self.translate_path(self.path))
+                if not path.is_file():
+                    return self.send_error(404)
+                data = path.read_bytes()
+                start = int(self.headers["Range"][6:-1]) if self.headers.get("Range") else 0
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(data) - start))
+                self.end_headers()
+                self.wfile.write(data[start:])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mirror, box, incoming = Path(tmp) / "mirror", Path(tmp) / "box", Path(tmp) / "incoming"
+            self.ollama(mirror, "bge-m3", [b"config", b"weights" * 1000])
+            pin = si.model_pin(mirror, "bge-m3")
+            old = dict(pin)
+            del old["manifest_json"]  # a kit from before 26.12: the manifest comes from the source
+            server = http.server.ThreadingHTTPServer(
+                ("127.0.0.1", 0), lambda *a: Ranged(*a, directory=str(mirror)))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            source = "http://127.0.0.1:%d" % server.server_address[1]
+            try:
+                weights = max((mirror / "blobs").iterdir(), key=lambda p: p.stat().st_size)
+                (incoming / "blobs").mkdir(parents=True)
+                (incoming / "blobs" / ("." + weights.name + ".download")).write_bytes(b"weights" * 10)
+                with mock.patch.object(si, "log"):
+                    self.assertEqual(si.fetch_model(old, source, incoming, box), 6 + 7000)
+                self.assertTrue(si.model_staged(pin, incoming))
+                si.place_model(pin, incoming, box, move=True)
+                self.assertTrue(si.model_in_place(box, pin))
+                # The box holds it: nothing is fetched again.
+                with mock.patch.object(si, "log"):
+                    self.assertEqual(si.fetch_model(pin, source, Path(tmp) / "again", box), 0)
+                # A source that serves other bytes is refused, and its file not kept.
+                weights.write_bytes(b"X" * weights.stat().st_size)
+                with mock.patch.object(si, "log"):
+                    self.assertRaises(si.InstallError, si.fetch_model, pin, source, Path(tmp) / "bad", Path(tmp) / "none")
+                self.assertFalse((Path(tmp) / "bad" / "manifests").exists())
+                self.assertRaises(si.InstallError, si.fetch_model, pin, "off", Path(tmp) / "off", box)
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":
