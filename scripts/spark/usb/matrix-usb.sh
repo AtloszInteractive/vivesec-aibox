@@ -334,8 +334,10 @@ install_all() {
   tail -n +1 -F "$REPORT_DIR/installer.log" 2>/dev/null &
   TAIL_PID=$!
   local code=0
+  # The kit right after the command: the updaters of 26.10.1.22 and before, on the Python of
+  # DGX OS 7 (3.12.3), read no positional argument after an option.
   PYTHONPATH="$WORK/lib" PYTHONDONTWRITEBYTECODE=1 python3 -S -B "$WORK/src/matrix_updater/updater.py" \
-    bootstrap "${source[@]}" --log "$REPORT_DIR/installer.log" "${kits[0]}" || code=$?
+    bootstrap "${kits[0]}" "${source[@]}" --log "$REPORT_DIR/installer.log" || code=$?
   sleep 1
   kill "$TAIL_PID" 2>/dev/null || true
   wait "$TAIL_PID" 2>/dev/null || true

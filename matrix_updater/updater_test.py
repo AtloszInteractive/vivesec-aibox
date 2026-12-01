@@ -516,6 +516,17 @@ class VersionTest(unittest.TestCase):
         self.assertIsNone(up.version_key("latest"))
 
 
+class CommandLineTest(unittest.TestCase):
+    def test_the_kit_may_come_before_or_after_the_options(self):
+        from unittest import mock
+        for argv in (["bootstrap", "--log", "L.log", "kit.tgz"], ["bootstrap", "kit.tgz", "--log", "L.log"],
+                     ["bootstrap", "--offline", "D", "kit.tgz", "--log", "L.log"]):
+            with mock.patch.object(up.Settings, "load", side_effect=SystemExit("parsed")):
+                with self.assertRaises(SystemExit, msg=argv) as raised:
+                    up.main(argv)
+            self.assertEqual(raised.exception.code, "parsed", argv)
+
+
 class InstanceTest(unittest.TestCase):
     def test_instance_names_are_read_as_the_installer_reads_them(self):
         self.assertEqual(up.instance_names(" office, lab2  hr "), ["office", "lab2", "hr"])

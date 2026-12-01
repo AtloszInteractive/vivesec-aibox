@@ -1034,7 +1034,8 @@ def main(argv=None):
     parser.add_argument("--offline", metavar="DIR", help="bootstrap: the stick's matrix-offline/ (signed metadata "
                                                          "and images) instead of the channel")
     parser.add_argument("--log", metavar="FILE", help="bootstrap: the installer's log (else in the state folder)")
-    args = parser.parse_args(argv)
+    # Intermixed: the kit may come before or after the options.
+    args = parser.parse_intermixed_args(argv)
     settings = Settings.load()
     if args.command == "bootstrap":
         if os.geteuid() != 0 or not args.kit:
