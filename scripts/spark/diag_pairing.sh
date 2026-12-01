@@ -47,9 +47,12 @@ grep -hE "^(MATRIX_(PARTNER|FIREWALL[A-Z_]*|DISCOVERY|INTEGRATION|ADAPTER_PORT|T
   /etc/vivesec-matrix/matrix.conf /etc/vivesec-matrix/instances/*.conf 2>&1 | sed 's/^/  /'
 
 section "firewall"
-for unit in vivesec-matrix-firewall vivesec-matrix-firewall-lan.timer avahi-daemon ufw; do
+for unit in vivesec-matrix-firewall vivesec-matrix-firewall-lan.timer avahi-daemon; do
   printf '  %-36s %s\n' "$unit" "$(systemctl is-active "$unit" 2>&1)"
 done
+# ufw.service is "active" on Ubuntu even with ufw disabled: only `ufw status` tells.
+printf '  %-36s %s\n' "ufw" "$(ufw status 2>&1 | head -1)"
+ufw status verbose 2>/dev/null | sed -n '2,40p' | sed 's/^/    /'
 nft list tables
 nft list table inet vivesec_matrix 2>&1 | sed 's/^/  /'
 
