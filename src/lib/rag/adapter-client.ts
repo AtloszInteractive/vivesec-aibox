@@ -424,6 +424,9 @@ export function tunnelPath(input: string): string {
       ? `${UI_PREFIX}status`
       : input;
   }
+  // Already a tunnel path (the auth admin calls): on the Office AI tile the
+  // relay prefix itself starts with /api/v1/ui/, so it must not be added twice.
+  if (input.startsWith(prefix)) return input;
   if (input.startsWith(UI_PREFIX)) return prefix + input.slice(UI_PREFIX.length);
   if (input === "/api/v1/status") return `${prefix}status`;
   return input;
