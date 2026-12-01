@@ -755,8 +755,11 @@ Each step is logged with its time (`== [10:00:05] models`):
    `logs/<host>-<time>/` on the stick. The screen and the log show it without passwords.
 8. **new OS password** (from the stick, after success only): the user who ran `sudo`
    gets a new random password, set only once the report holding it is on the stick
-   (copied and compared); a read-only stick leaves the password as it was
-   (`--keep-os-password` too).
+   (copied without owner and mode, which FAT/exFAT does not keep, and compared); a
+   read-only stick leaves the password as it was (`--keep-os-password` too). Later, from
+   a writable stick: `sudo bash matrix-usb.sh os-password` (the same rule; its
+   `RESULT.txt` goes to `logs/<host>-<time>/`). Kits up to 26.10.1.23 copied with
+   `cp -p`, which fails on exFAT, so they always kept the password.
 
 Run again after a failure: what is done is not done again. Later versions come
 through the Updates tab: the box downloads a release's models with its images, before

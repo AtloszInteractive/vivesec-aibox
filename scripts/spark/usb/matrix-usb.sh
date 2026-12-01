@@ -15,6 +15,9 @@
 #   sudo bash .../matrix-usb.sh models                       only the models (stick or download; then: Updates tab)
 #   sudo bash .../matrix-usb.sh own-ollama                   switch an installed box to its own Ollama
 #   sudo bash .../matrix-usb.sh admin                        local administrator (web page), temporary password
+#   sudo bash .../matrix-usb.sh os-password                  a new password for the user who ran sudo (after an
+#                                                            installation that kept it), in logs/<host>-<time>/
+#                                                            RESULT.txt on the stick, set once it is there
 #   sudo bash .../matrix-usb.sh ids                          ViVeSecBox users the box knows, and refused ones
 #   sudo bash .../matrix-usb.sh admin-vvs <VVS-User>         that ViVeSecBox user administers the box
 #   sudo bash .../matrix-usb.sh map <VVS-User> <user>        let a ViVeSecBox user in as an existing <user>
@@ -191,12 +194,23 @@ confirm_overwrite() {
   esac
 }
 
+to_stick() {
+  # The files into the stick's folder $1, each compared after the copy. No cp -p: a FAT or exFAT
+  # stick takes no owner or mode, and cp -p then fails although the file is written.
+  local target=$1 file
+  shift
+  mkdir -p "$target" 2>/dev/null || return 1
+  for file in "$@"; do
+    cp --preserve=timestamps "$file" "$target/" 2>/dev/null && cmp -s "$file" "$target/${file##*/}" || return 1
+  done
+  sync
+}
+
 stick_copy() {
   # The report folder onto the stick, checked: the new OS password must be there before it is set.
   local target="$HERE/logs/$(hostname)-$STAMP"
-  mkdir -p "$target" 2>/dev/null && cp -p "$REPORT_DIR"/RESULT.txt "$REPORT_DIR"/result.json "$target/" 2>/dev/null \
-    && cmp -s "$REPORT_DIR/RESULT.txt" "$target/RESULT.txt" || return 1
-  cp -p "$LOG" "$REPORT_DIR"/installer.log "$target/" 2>/dev/null
+  to_stick "$target" "$REPORT_DIR"/RESULT.txt "$REPORT_DIR"/result.json || return 1
+  cp --preserve=timestamps "$LOG" "$REPORT_DIR"/installer.log "$target/" 2>/dev/null
   sync
 }
 
@@ -361,6 +375,35 @@ admin_exists() {
   "${MANAGE[@]}" list-users | grep -q '"username": "admin"'
 }
 
+os_password() {
+  # A new password for the login user of a box installed already (its installation kept the
+  # factory one), under install's rule: set only once the report holding it is on the stick.
+  local user=${SUDO_USER:-} stamp dir target password state=unchanged note=
+  [ -n "$user" ] && [ "$user" != root ] || die "run it with sudo as the user whose password changes"
+  stamp=$(date +%Y%m%d-%H%M%S)
+  dir=/var/log/vivesec-matrix-usb/os-password-$stamp
+  target="$HERE/logs/$(hostname)-$stamp"
+  mkdir -p -m 700 /var/log/vivesec-matrix-usb "$dir"
+  chmod 700 "$dir"
+  password=$(python3 "$HERE/usb_report.py" password)
+  REPORT_OS_PASSWORD="$password" python3 "$HERE/usb_report.py" os-password --dir="$dir" --user="$user" \
+    --state=pending >/dev/null
+  if ! to_stick "$target" "$dir/RESULT.txt"; then
+    rm -rf "$dir"
+    die "the stick is not writable ($target): the password of $user stays as it was"
+  fi
+  if printf '%s:%s\n' "$user" "$password" | chpasswd; then
+    state=changed
+  else
+    password= note="chpasswd failed"
+  fi
+  REPORT_OS_PASSWORD="$password" python3 "$HERE/usb_report.py" os-password --dir="$dir" --user="$user" \
+    --state="$state" --note="$note"
+  to_stick "$target" "$dir/RESULT.txt" || echo "WARNING: the final report did not reach the stick: $dir/RESULT.txt"
+  [ "$state" = changed ] || die "chpasswd failed: the password of $user stays as it was"
+  echo "== the password of $user is changed: logs/${target##*/}/RESULT.txt on the stick"
+}
+
 admin() {
   local password
   if admin_exists; then
@@ -415,6 +458,7 @@ case "${1:-}" in
     ;;
   own-ollama) own_ollama ;;
   admin) admin ;;
+  os-password) os_password ;;
   ids) ids ;;
   admin-vvs)
     [ $# -eq 2 ] || die "usage: admin-vvs <VVS-User>"
@@ -425,5 +469,5 @@ case "${1:-}" in
     "${MANAGE[@]}" tunnel-map set "$2" "$3"
     ;;
   status) python3 "$KIT_DIR/src/scripts/spark/spark_install.py" status; "${MANAGE[@]}" tunnel-map show ;;
-  *) sed -n '2,30p' "$0"; exit 2 ;;
+  *) sed -n '2,32p' "$0"; exit 2 ;;
 esac

@@ -3,6 +3,8 @@
 
     python3 usb_report.py write --dir DIR --result ok|failed [--step STEP] ...   RESULT.txt + result.json in DIR
     python3 usb_report.py password                                            a new random password
+    python3 usb_report.py os-password --dir DIR --user USER --state pending|changed|unchanged
+                                       the report of matrix-usb.sh os-password (a new OS password only)
 
 The OS user's new password comes in REPORT_OS_PASSWORD (never on the command line, which `ps` shows).
 Both files are 0600: they hold the Matrix admin's temporary password and the OS user's new one.
@@ -127,16 +129,50 @@ def build(args, facts, conf_text, now=None):
     return report
 
 
-def text(report):
-    ok = report["result"] == "ok"
-    box, version = report["box"], report["version"]
-    lines = ["Matrix AI telepítés - EREDMÉNY: %s" % ("SIKERES" if ok else "SIKERTELEN"), "=" * 52, ""]
-    row = lambda label, value: lines.append("%-16s %s" % (label + ":", value))  # noqa: E731
+def os_password_report(user, state, note, facts, now=None):
+    """matrix-usb.sh os-password: a new OS password on a box installed already."""
+    password = os.environ.get("REPORT_OS_PASSWORD", "")
+    return {"format": 1, "kind": "os-password", "box": facts,
+            "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now or time.time())),
+            "os_user": {"name": user, "password_changed": state == "changed", "password": password or None,
+                        "note": note or None}}
+
+
+def box_rows(row, box):
     row("Box", "%s (%s)" % (box["hostname"], ", ".join(box["addresses"]) or "nincs IP"))
     if box["product"] or box["serial"]:
         row("Gép", "%s%s" % (box["product"], ", sorozatszám %s" % box["serial"] if box["serial"] else ""))
     if box["dgx_os"]:
         row("DGX OS", box["dgx_os"])
+
+
+def user_row(row, user):
+    if user["password_changed"]:
+        row("OS-felhasználó", "%s - ÚJ JELSZÓ: %s" % (user["name"], user["password"]))
+    elif user["password"]:
+        row("OS-felhasználó", "%s - új jelszó (még NEM állította be): %s" % (user["name"], user["password"]))
+    else:
+        row("OS-felhasználó", "%s - a jelszó nem változott%s"
+            % (user["name"], " (%s)" % user["note"] if user["note"] else ""))
+
+
+def text(report):
+    lines = []
+    row = lambda label, value: lines.append("%-16s %s" % (label + ":", value))  # noqa: E731
+    if report.get("kind") == "os-password":
+        lines += ["Matrix AI - az OS-felhasználó új jelszava", "=" * 52, ""]
+        box_rows(row, report["box"])
+        row("Időpont", report["finished"][:19].replace("T", " "))
+        lines.append("")
+        user_row(row, report["os_user"])
+        lines.append("")
+        if report["os_user"]["password"]:
+            lines.append("Ez a fájl jelszót tartalmaz: tárold biztonságos helyen, a pendrive-ról töröld.")
+        return "\n".join(lines) + "\n"
+    ok = report["result"] == "ok"
+    version = report["version"]
+    lines += ["Matrix AI telepítés - EREDMÉNY: %s" % ("SIKERES" if ok else "SIKERTELEN"), "=" * 52, ""]
+    box_rows(row, report["box"])
     row("Verzió", "%s (előtte: %s)" % (version["installed"] or version["kit"] or "?", version["previous"] or "nem volt"))
     row("Mód", MODES.get(report["mode"], report["mode"]))
     row("Modellek", MODELS.get(report["models"], report["models"]))
@@ -158,13 +194,7 @@ def text(report):
     user = report["os_user"]
     if user["name"]:
         lines.append("")
-        if user["password_changed"]:
-            row("OS-felhasználó", "%s - ÚJ JELSZÓ: %s" % (user["name"], user["password"]))
-        elif user["password"]:
-            row("OS-felhasználó", "%s - új jelszó (még NEM állította be): %s" % (user["name"], user["password"]))
-        else:
-            row("OS-felhasználó", "%s - a jelszó nem változott%s"
-                % (user["name"], " (%s)" % user["note"] if user["note"] else ""))
+        user_row(row, user)
     lines += ["", "Napló: %s" % report["log"], ""]
     if user["password"] or report["admin"]:
         lines.append("Ez a fájl jelszavakat tartalmaz: tárold biztonságos helyen, a pendrive-ról töröld.")
@@ -211,9 +241,19 @@ def main(argv=None):
     w.add_argument("--os-user", default="")
     w.add_argument("--os-password-state", default="unchanged", choices=("unchanged", "pending", "changed"))
     w.add_argument("--os-note", default="")
+    o = sub.add_parser("os-password")
+    o.add_argument("--dir", required=True)
+    o.add_argument("--user", required=True)
+    o.add_argument("--state", required=True, choices=("unchanged", "pending", "changed"))
+    o.add_argument("--note", default="")
     args = parser.parse_args(argv)
     if args.command == "password":
         print(new_password())
+        return 0
+    if args.command == "os-password":
+        report = os_password_report(args.user, args.state, args.note, box_facts())
+        write(args.dir, report)
+        sys.stdout.write(text(redacted(report)))
         return 0
     report = build(args, box_facts(), read(CONF))
     write(args.dir, report)

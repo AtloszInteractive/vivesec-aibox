@@ -82,6 +82,20 @@ class ReportTest(unittest.TestCase):
         self.assertIn("a jelszó nem változott", text)
         self.assertIsNone(report["version"]["installed"])
 
+    def test_an_os_password_change_reports_the_new_password_only_in_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"REPORT_OS_PASSWORD": "Ab3de-Fg4hj"}), \
+                mock.patch.object(ur, "box_facts", return_value=FACTS), \
+                mock.patch.object(ur.sys, "stdout") as shown:
+            ur.main(["os-password", "--dir=" + tmp, "--user=aibadmin", "--state=pending"])
+            pending = (Path(tmp) / "RESULT.txt").read_text(encoding="utf-8")
+            ur.main(["os-password", "--dir=" + tmp, "--user=aibadmin", "--state=changed"])
+            changed = (Path(tmp) / "RESULT.txt").read_text(encoding="utf-8")
+        self.assertIn("aitopatom-5b14 (192.168.0.223)", pending)
+        self.assertIn("még NEM állította be): Ab3de-Fg4hj", pending)
+        self.assertIn("aibadmin - ÚJ JELSZÓ: Ab3de-Fg4hj", changed)
+        self.assertNotIn("Ab3de-Fg4hj", "".join(call.args[0] for call in shown.write.call_args_list))
+
     def test_passwords_are_readable_and_random(self):
         passwords = {ur.new_password() for _ in range(50)}
         self.assertEqual(len(passwords), 50)

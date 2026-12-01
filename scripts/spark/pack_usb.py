@@ -76,6 +76,9 @@ B) Pendrive-rol:
 3. Az eredmeny a pendrive-on: logs/<gepnev>-<ido>/RESULT.txt (a Matrix admin
    ideiglenes jelszava es a felhasznalo UJ jelszava; tarold biztonsagosan,
    a pendrive-rol torold). Mellette a teljes naplo: install.log.
+   Ha a jelszo nem valtozott (a pendrive nem volt irhato), kesobb irhato
+   pendrive-rol, ugyanigy megkeresve:
+       sudo bash "$(ls /media/$USER/*/matrix-usb.sh /media/$USER/*/*/matrix-usb.sh 2>/dev/null | head -1)" os-password
 
 ENGLISH
 
@@ -98,6 +101,8 @@ B) From the stick:
 3. The result on the stick: logs/<host>-<time>/RESULT.txt (the Matrix admin's
    temporary password and the user's NEW password: keep it safe, delete it from
    the stick). The whole log next to it: install.log.
+   If the password stayed (the stick was not writable), later from a writable stick:
+       sudo bash "$(ls /media/$USER/*/matrix-usb.sh /media/$USER/*/*/matrix-usb.sh 2>/dev/null | head -1)" os-password
 """
 
 
