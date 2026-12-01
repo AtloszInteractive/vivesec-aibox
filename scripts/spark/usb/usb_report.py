@@ -41,12 +41,24 @@ def read(path, default=""):
         return default
 
 
-def addresses():
-    try:
-        out = subprocess.run(("hostname", "-I"), capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    return [item for item in out.split() if re.match(r"^\d+\.\d+\.\d+\.\d+$", item)]
+def addresses(listing=None, net_dir=Path("/sys/class/net")):
+    """The IPv4 addresses of the physical interfaces (not docker0, veth, bridges), as
+    firewall_lan.lan_addresses picks them: those the web front answers to."""
+    if listing is None:
+        try:
+            listing = subprocess.run(("ip", "-4", "-o", "address", "show", "scope", "global"),
+                                     capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+    found = []
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or fields[2] != "inet" or not (net_dir / fields[1].split("@")[0] / "device").exists():
+            continue
+        address = fields[3].split("/")[0]
+        if re.match(r"^\d+\.\d+\.\d+\.\d+$", address) and not address.startswith(("127.", "169.254.")):
+            found.append(address)
+    return sorted(set(found), key=lambda item: tuple(int(part) for part in item.split(".")))
 
 
 def conf_value(text, key):
@@ -75,7 +87,11 @@ def web_addresses(facts, conf_text):
     urls = ["http://127.0.0.1:8080 (a boxon, vagy SSH-alagúton át)"]
     port = conf_value(conf_text, "MATRIX_WEB_PORT")
     if port:
-        hosts = [facts["hostname"]] + facts["addresses"]
+        # What the web front answers to: MATRIX_WEB_DNS (else the host name), MATRIX_WEB_IPS (else the addresses).
+        names = re.split(r"[\s,]+", conf_value(conf_text, "MATRIX_WEB_DNS").strip())
+        ips = re.split(r"[\s,]+", conf_value(conf_text, "MATRIX_WEB_IPS").strip())
+        hosts = [name for name in names if name] or [facts["hostname"]]
+        hosts += [ip for ip in ips if ip] or facts["addresses"]
         urls = ["https://%s:%s" % (host, port) for host in hosts] + urls
     return urls
 

@@ -44,6 +44,21 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("Ab3de-Fg4hj", shown)
         self.assertNotIn("Temp-Pass_1", shown)
 
+    def test_the_report_names_only_the_addresses_the_web_front_answers_to(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("enP7s7", "docker0"):
+                Path(tmp, name).mkdir()
+            Path(tmp, "enP7s7", "device").mkdir()
+            listing = ("2: enP7s7    inet 192.168.0.223/24 brd 192.168.0.255 scope global dynamic enP7s7\n"
+                       "4: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\n")
+            self.assertEqual(ur.addresses(listing, Path(tmp)), ["192.168.0.223"])
+        self.assertEqual(ur.web_addresses(FACTS, "MATRIX_WEB_PORT=8443\n")[:2],
+                         ["https://aitopatom-5b14:8443", "https://192.168.0.223:8443"])
+        self.assertEqual(ur.web_addresses(FACTS, "MATRIX_WEB_PORT=8443\nMATRIX_WEB_DNS='matrix.office.lan'\n"
+                                                 "MATRIX_WEB_IPS=10.0.0.5\n")[:2],
+                         ["https://matrix.office.lan:8443", "https://10.0.0.5:8443"])
+        self.assertEqual(len(ur.web_addresses(FACTS, "")), 1)  # no web front: the loopback only
+
     def test_the_stick_passes_values_that_begin_with_a_dash(self):
         # As matrix-usb.sh's write_report: --name=value, the note of a deploy is "--keep-os-password".
         with tempfile.TemporaryDirectory() as tmp, \

@@ -93,7 +93,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from firewall_lan import LAN_SET, lan_networks, set_commands
+from firewall_lan import LAN_SET, lan_addresses, lan_networks, set_commands
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 KIT = SRC.parent
@@ -119,6 +119,11 @@ WEB_FILES_PKI = Path("/etc/vivesec-matrix/web-pki")
 WEB_TLS = ROOT / "web-tls"
 WEB_PKI = ROOT / "web-pki"
 WEB_UNIT = "vivesec-matrix-web.service"
+# MATRIX_WEB_IPS unset: the certificate follows the box's addresses (DHCP); the last ones it was made for.
+WEB_REFRESH_UNIT = "vivesec-matrix-web-refresh.service"
+WEB_REFRESH_TIMER = "vivesec-matrix-web-refresh.timer"
+WEB_ADDRESSES = WEB_PKI / "addresses"
+INSTALLED_KIT = Path("/opt/vivesec-matrix-kit")
 WEB_CA_NAME = "matrix-ca.cer"
 TLS_TOOL = SRC / "scripts" / "jetson" / "standalone" / "tls-pki.sh"
 VAULT_TOOL = SRC / "scripts" / "jetson" / "standalone" / "vault.py"
@@ -638,6 +643,7 @@ def web_settings(values, ports, warnings):
     names = [name.lower() for name in re.split(r"[\s,]+", values["MATRIX_WEB_DNS"].strip()) if name]
     addresses = [item for item in re.split(r"[\s,]+", values["MATRIX_WEB_IPS"].strip()) if item]
     values["MATRIX_WEB_DNS"], values["MATRIX_WEB_IPS"] = names, addresses
+    values["WEB_IPS_AUTO"] = False
     if not raw:
         return
     if values["MATRIX_WEB_PKI"] not in WEB_PKI_MODES:
@@ -657,6 +663,10 @@ def web_settings(values, ports, warnings):
             ipaddress.IPv4Address(item)
         except ValueError:
             raise InstallError("MATRIX_WEB_IPS: %r is not an IPv4 address" % item)
+    if not addresses:
+        # Unset: the addresses the box has now; an office LAN seldom has a DNS name for it.
+        values["WEB_IPS_AUTO"] = True
+        addresses.extend(lan_addresses())
 
 
 def instance_names(raw):
@@ -2668,6 +2678,10 @@ def web_conf(conf):
     that /_app/<id> sets. It strips the integration headers: the web channel signs in with a token."""
     port = conf["MATRIX_WEB_PORT"]
     names = " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"])
+    if conf.get("WEB_IPS_AUTO"):
+        # MATRIX_WEB_IPS unset: any address, also one the box gets later (DHCP). A DNS rebinding
+        # always comes with a name, so an address in Host carries no such risk; the firewall decides who.
+        names += r" ~^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$"
     instances = all_instances(conf)
     upstreams = "\n".join("        %s 127.0.0.1:%d;" % (instance["id"], instance["MATRIX_UI_PORT"])
                           for instance in instances if instance["id"] != MAIN)
@@ -2803,6 +2817,13 @@ def web_certificate(conf):
             if result.returncode:
                 # A name or IP changed, or the certificate nears its end: a new one from the same CA.
                 result = web_tls_tool(conf, "renew")
+            if result.returncode and conf.get("WEB_IPS_AUTO") and conf["MATRIX_WEB_IPS"]:
+                # The CA was made for other addresses (its constraints permit their /24) or none:
+                # the names only, the addresses show a certificate warning until a new CA.
+                log("WARNING the web front's CA cannot certify %s: the certificate holds the names only "
+                    "(a new CA every client installs again: AIBOX_TLS_DIR=%s bash %s init --new-ca)"
+                    % (" ".join(conf["MATRIX_WEB_IPS"]), WEB_TLS, TLS_TOOL))
+                result = web_tls_tool(dict(conf, MATRIX_WEB_IPS=[]), "renew")
         if result.returncode:
             raise InstallError("tls-pki.sh failed: %s" % (result.stderr or result.stdout).strip()[-400:])
         WEB_PUBLIC.mkdir(parents=True, exist_ok=True)
@@ -2818,10 +2839,58 @@ def web_certificate(conf):
         os.replace(temp, WEB_PKI / name)
 
 
+def web_refresh_units():
+    """{unit: text}: MATRIX_WEB_IPS unset with the box's own CA, the certificate follows the addresses."""
+    tool = "/usr/bin/python3 -S -B %s" % (INSTALLED_KIT / "src" / "scripts" / "spark" / "spark_install.py").as_posix()
+    return {WEB_REFRESH_UNIT: """[Unit]
+Description=Matrix AI web front: a new certificate when the box's addresses changed
+After={web}
+
+[Service]
+Type=oneshot
+ExecStart={tool} web-refresh
+""".format(web=WEB_UNIT, tool=tool), WEB_REFRESH_TIMER: """[Unit]
+Description=Matrix AI web front: follow the box's addresses
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+"""}
+
+
+def web_follows_addresses(conf):
+    return bool(conf.get("MATRIX_WEB_PORT") and conf.get("WEB_IPS_AUTO") and conf["MATRIX_WEB_PKI"] == "own")
+
+
+def web_refresh(conf):
+    """vivesec-matrix-web-refresh.timer: nothing while the addresses stay or the CA is not there (the
+    vault is closed); otherwise a new certificate from the same CA and nginx reloaded."""
+    if not web_follows_addresses(conf) or not (WEB_TLS / "ca").is_dir():
+        return
+    current = " ".join(conf["MATRIX_WEB_IPS"])
+    if WEB_ADDRESSES.is_file() and WEB_ADDRESSES.read_text().strip() == current:
+        return
+    web_certificate(conf)
+    write_file(WEB_ADDRESSES, current + "\n", 0o600)
+    run("systemctl", "reload", WEB_UNIT, check=False)
+    log("WEB_ADDRESSES %s (certificate sha256 %s)" % (current or "-", pem_fingerprint(WEB_PKI / "server.crt")))
+
+
+def drop_web_refresh():
+    run("systemctl", "disable", "--now", WEB_REFRESH_TIMER, check=False)
+    for unit in web_refresh_units():
+        (UNIT_DIR / unit).unlink(missing_ok=True)
+
+
 def phase_web(conf):
     if not conf.get("MATRIX_WEB_PORT"):
         run("systemctl", "disable", "--now", WEB_UNIT, check=False)
         (UNIT_DIR / WEB_UNIT).unlink(missing_ok=True)
+        drop_web_refresh()
         (WEB_DIR / "nginx.conf").unlink(missing_ok=True)
         (WEB_PUBLIC / WEB_CA_NAME).unlink(missing_ok=True)
         run("systemctl", "daemon-reload")
@@ -2829,8 +2898,14 @@ def phase_web(conf):
         log("WEB_OFF (MATRIX_WEB_PORT unset: the UI is reached through the tunnel only)")
         return
     web_certificate(conf)
+    write_file(WEB_ADDRESSES, " ".join(conf["MATRIX_WEB_IPS"]) + "\n", 0o600)
     write_file(WEB_DIR / "nginx.conf", web_conf(conf), 0o644)
     write_file(UNIT_DIR / WEB_UNIT, WEB_UNIT_TEXT)
+    if web_follows_addresses(conf):
+        for unit, text in web_refresh_units().items():
+            write_file(UNIT_DIR / unit, text)
+    else:
+        drop_web_refresh()
     if conf["MATRIX_VAULT"] == "on":
         # Its certificate is on the volume: a web front added after the vault phase would
         # otherwise start before the volume opens and skip itself at every boot.
@@ -2838,9 +2913,12 @@ def phase_web(conf):
     run("systemctl", "daemon-reload")
     run("systemctl", "enable", WEB_UNIT)
     run("systemctl", "restart", WEB_UNIT)
+    if web_follows_addresses(conf):
+        run("systemctl", "enable", "--now", WEB_REFRESH_TIMER)
     firewall(conf)
-    log("WEB_OK https :%d (pki=%s, names=%s, certificate sha256 %s)"
+    log("WEB_OK https :%d (pki=%s, names=%s%s, certificate sha256 %s)"
         % (conf["MATRIX_WEB_PORT"], conf["MATRIX_WEB_PKI"], " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"]),
+           " and any address (MATRIX_WEB_IPS unset)" if conf["WEB_IPS_AUTO"] else "",
            pem_fingerprint(WEB_PKI / "server.crt")))
     if conf["MATRIX_WEB_PKI"] == "own":
         log("WEB_CA users trust the box's CA once: https://<box>:%d/%s (sha256 %s)"
@@ -2912,6 +2990,9 @@ def verify_web(conf, check):
               status == 302 and ("matrix_app=%s;" % instance["id"]) in headers.get("set-cookie", ""), status)
     status = web_request(port, "/login", host)[0]
     check("web front serves /login", status == 200, status)
+    if conf["WEB_IPS_AUTO"] and conf["MATRIX_WEB_IPS"]:
+        status = web_request(port, "/login", conf["MATRIX_WEB_IPS"][0])[0]
+        check("web front answers at %s" % conf["MATRIX_WEB_IPS"][0], status == 200, status)
     if conf["MATRIX_WEB_PKI"] == "own":
         status, _, body = web_request(port, "/" + WEB_CA_NAME, host)
         expected = pem_fingerprint(WEB_TLS / "ca" / "ca.crt")
@@ -2932,7 +3013,7 @@ def updater_units():
     The updater runs from the installed kit, so an update brings its new code."""
     # -S: not even the host's dist-packages (boto3, an older pyOpenSSL) are
     # seen; they break the kit's cryptography, which securesystemslib imports.
-    command = "/usr/bin/python3 -S -B %s/src/matrix_updater/updater.py" % Path("/opt/vivesec-matrix-kit").as_posix()
+    command = "/usr/bin/python3 -S -B %s/src/matrix_updater/updater.py" % INSTALLED_KIT.as_posix()
     environment = "Environment=PYTHONPATH=%s\nEnvironment=PYTHONDONTWRITEBYTECODE=1\n" % UPDATER_LIB.as_posix()
     return {
         "vivesec-matrix-updater-check.service": """[Unit]
@@ -3187,7 +3268,7 @@ def status(conf):
         result = run("docker", "container", "inspect", "-f", "{{.State.Status}} {{.Config.Image}}", name, check=False)
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
     for unit in (GATE_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
-                 "vivesec-matrix-pki-sync.timer", WEB_UNIT, HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER,
+                 "vivesec-matrix-pki-sync.timer", WEB_UNIT, WEB_REFRESH_TIMER, HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER,
                  *UPDATER_UNITS):
         print("%-34s %s" % (unit, run("systemctl", "is-active", unit, check=False).stdout.strip()))
     print("phases done: %s" % " ".join(phase for phase in PHASES if phase in done_phases()))
@@ -3229,8 +3310,9 @@ def run_phases(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Matrix AI on a DGX Spark (E07 M1)")
-    parser.add_argument("command", nargs="?", default="install", choices=("install", "status", "models"),
-                        help="models: only download the release's pinned models the box lacks")
+    parser.add_argument("command", nargs="?", default="install", choices=("install", "status", "models", "web-refresh"),
+                        help="models: only download the release's pinned models the box lacks; web-refresh: "
+                             "a new web certificate when the box's addresses changed (its timer)")
     parser.add_argument("--kit", metavar="KIT_TGZ", help="models: the pins of this release kit (the updater's "
                                                          "downloaded one) instead of the installed kit's")
     parser.add_argument("--list", action="store_true")
@@ -3247,6 +3329,9 @@ def main(argv=None):
         conf = load_settings()
         if args.command == "status":
             status(conf)
+            return 0
+        if args.command == "web-refresh":
+            web_refresh(conf)
             return 0
         if args.instance:
             if args.instance not in [instance["id"] for instance in all_instances(conf)]:

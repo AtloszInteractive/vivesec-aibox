@@ -739,11 +739,66 @@ class WebFrontTest(unittest.TestCase):
             units = tmp / vault
             conf, _ = self.settings(self.BASE + "MATRIX_VAULT=%s\n" % vault)
             with mock.patch.multiple(si, UNIT_DIR=units, WEB_DIR=tmp / "web", WEB_TLS=tmp / "tls",
-                                     web_certificate=mock.DEFAULT,
+                                     WEB_ADDRESSES=tmp / "addresses", web_certificate=mock.DEFAULT,
                                      firewall=mock.DEFAULT, run=mock.DEFAULT, pem_fingerprint=mock.DEFAULT):
                 si.phase_web(conf)
             dropin = units / (si.WEB_UNIT + ".d") / si.VAULT_DROPIN
             self.assertEqual(dropin.is_file(), vault == "on")
+            self.assertFalse((units / si.WEB_REFRESH_TIMER).exists())  # MATRIX_WEB_IPS given: fixed
+
+    def test_unset_ips_mean_the_box_s_addresses_now_and_later(self):
+        base = "MATRIX_WEB_PORT=9443\nMATRIX_WEB_DNS=spark-one\n"
+        with mock.patch.object(si, "lan_addresses", return_value=["192.168.0.223"]):
+            conf, _ = self.settings(base)
+        self.assertEqual((conf["WEB_IPS_AUTO"], conf["MATRIX_WEB_IPS"]), (True, ["192.168.0.223"]))
+        self.assertIn(r"server_name spark-one 192.168.0.223 ~^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$;", si.web_conf(conf))
+        self.assertTrue(si.web_follows_addresses(conf))
+        self.assertFalse(si.web_follows_addresses(self.settings(self.BASE)[0]))
+        self.assertNotIn("~^", si.web_conf(self.settings(self.BASE)[0]))
+        with mock.patch.object(si, "lan_addresses", return_value=[]):
+            self.assertFalse(si.web_follows_addresses(self.settings(base + "MATRIX_WEB_PKI=files\n")[0]))
+        units = si.web_refresh_units()
+        self.assertIn("ExecStart=/usr/bin/python3 -S -B /opt/vivesec-matrix-kit/src/scripts/spark/spark_install.py "
+                      "web-refresh", units[si.WEB_REFRESH_UNIT])
+        self.assertIn("OnUnitActiveSec=60s", units[si.WEB_REFRESH_TIMER])
+
+    def test_the_certificate_follows_a_new_address_once(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (tmp / "tls" / "ca").mkdir(parents=True)
+        with mock.patch.object(si, "lan_addresses", return_value=["192.168.0.50"]):
+            conf, _ = self.settings("MATRIX_WEB_PORT=9443\n")
+        with mock.patch.multiple(si, WEB_TLS=tmp / "tls", WEB_ADDRESSES=tmp / "addresses", WEB_PKI=tmp / "pki",
+                                 web_certificate=mock.DEFAULT, run=mock.DEFAULT, pem_fingerprint=mock.DEFAULT) as m:
+            (tmp / "addresses").write_text("192.168.0.161\n")
+            si.web_refresh(conf)
+            si.web_refresh(conf)  # the same addresses: nothing
+            self.assertEqual(m["web_certificate"].call_count, 1)
+            self.assertEqual((tmp / "addresses").read_text(), "192.168.0.50\n")
+            m["run"].assert_called_once_with("systemctl", "reload", si.WEB_UNIT, check=False)
+            (tmp / "tls" / "ca").rmdir()  # the vault is closed: wait
+            (tmp / "addresses").write_text("\n")
+            si.web_refresh(conf)
+            self.assertEqual(m["web_certificate"].call_count, 1)
+
+    def test_a_ca_made_for_other_addresses_gives_a_certificate_for_the_names(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for folder in ("ca", "server", "public"):
+            (tmp / "tls" / folder).mkdir(parents=True)
+        for name in ("server/server.crt", "server/server.key", "public/aibox-ca.cer"):
+            (tmp / "tls" / name).write_text(name)
+        with mock.patch.object(si, "lan_addresses", return_value=["10.9.0.2"]):
+            conf, _ = self.settings("MATRIX_WEB_PORT=9443\n")
+        tries = []
+
+        def tool(conf, command):
+            tries.append((command, conf["MATRIX_WEB_IPS"]))
+            return subprocess.CompletedProcess([], 0 if conf["MATRIX_WEB_IPS"] == [] else 1, "", "")
+        with mock.patch.multiple(si, WEB_TLS=tmp / "tls", WEB_PKI=tmp / "pki", WEB_PUBLIC=tmp / "public",
+                                 web_tls_tool=tool, log=mock.DEFAULT) as m:
+            si.web_certificate(conf)
+        self.assertEqual(tries, [("check", ["10.9.0.2"]), ("renew", ["10.9.0.2"]), ("renew", [])])
+        self.assertIn("cannot certify 10.9.0.2", m["log"].call_args[0][0])
+        self.assertEqual((tmp / "pki" / "server.crt").read_text(), "server/server.crt")
 
 
 class PartnerTest(unittest.TestCase):
@@ -859,6 +914,13 @@ class HostFirewallTest(unittest.TestCase):
             Path(tmp, "docker0").mkdir()
             self.assertEqual([str(n) for n in si.lan_networks(routes, Path(tmp))], ["10.9.0.0/24", "192.168.0.0/24"])
             self.assertEqual(si.lan_networks("", Path(tmp)), [])
+            listing = ("2: enP7s7    inet 192.168.0.223/24 brd 192.168.0.255 scope global dynamic enP7s7\\ valid\n"
+                       "3: wlP9s9    inet 192.168.0.20/25 scope global wlP9s9\n"
+                       "4: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\n"
+                       "5: enP2p1s0.7@enP2p1s0    inet 10.9.0.2/24 scope global enP2p1s0.7\n")
+            Path(tmp, "enP2p1s0.7").mkdir()  # a VLAN: its parent has the device, the link not
+            self.assertEqual(si.lan_addresses(listing, Path(tmp)), ["192.168.0.20", "192.168.0.223"])
+            self.assertEqual(si.lan_addresses("", Path(tmp)), [])
 
     def test_the_lan_set_follows_the_address_the_machine_has_now(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))

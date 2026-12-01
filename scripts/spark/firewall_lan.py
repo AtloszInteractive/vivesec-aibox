@@ -47,6 +47,30 @@ def lan_networks(routes=None, net_dir=Path("/sys/class/net")):
     return list(ipaddress.collapse_addresses(networks))
 
 
+def lan_addresses(listing=None, net_dir=Path("/sys/class/net")):
+    """The machine's own IPv4 addresses on the physical interfaces (as lan_networks picks them),
+    sorted: the addresses the web front answers to when MATRIX_WEB_IPS is unset."""
+    if listing is None:
+        try:
+            listing = run("ip", "-4", "-o", "address", "show", "scope", "global").stdout
+        except OSError:
+            listing = ""
+    found = set()
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or fields[2] != "inet":
+            continue
+        if not (Path(net_dir) / fields[1].split("@")[0] / "device").exists():
+            continue
+        try:
+            address = ipaddress.ip_interface(fields[3]).ip
+        except ValueError:
+            continue
+        if not address.is_loopback and not address.is_link_local:
+            found.add(address)
+    return [str(address) for address in sorted(found)]
+
+
 def set_commands(networks):
     text = "flush set %s %s\n" % (TABLE, LAN_SET)
     if networks:
