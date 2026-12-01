@@ -34,6 +34,7 @@ import os
 import random
 import re
 import shlex
+import shutil
 import socket
 import struct
 import sys
@@ -53,6 +54,9 @@ REPORT_BASE = "/var/log/vivesec-matrix-usb/deploy-"
 POLL_SECONDS = 5
 FOLLOW_HOURS = 12
 RECONNECT_MINUTES = 20
+# A file this big the box holds in the same size is not sent again (models and images, named by their
+# content); the stick's scripts and settings are small and always sent, an edit may keep their size.
+KEEP_SENT_FROM = 64 << 20
 # Lines of the box's log worth showing on the console; the whole log goes to the file.
 CONSOLE = re.compile(r"^(== \[|ERROR|WARNING|MATRIX_INSTALL|loading |\[\d\d:\d\d:\d\d\] "
                      r"(PHASE|ERROR|WARNING|MODEL_DOWNLOAD|MODEL_FETCHED|MODELS_READY|OLLAMA_MODEL|INSTANCE_CHECKS))")
@@ -77,10 +81,15 @@ class Kit:
         path = Path(path)
         if path.suffix.lower() == ".zip":
             target = Path(cache) / path.stem
-            if not (target / ".complete").is_file():
+            # Named by the zip's size and time: a zip packed again under the same name is unpacked again.
+            stamp = "%d %d" % (path.stat().st_size, path.stat().st_mtime_ns)
+            done = target / ".complete"
+            if not done.is_file() or done.read_text().strip() != stamp:
+                if target.exists():
+                    shutil.rmtree(target)
                 with zipfile.ZipFile(path) as archive:
                     archive.extractall(target)
-                (target / ".complete").write_text(str(path.stat().st_size))
+                done.write_text(stamp)
             path = target
         found = sorted(path.rglob("matrix-usb.sh"))
         if not found:
@@ -204,7 +213,7 @@ def upload(box, kit, remote, host):
     for path in kit.files:
         target = remote + "/" + path.relative_to(kit.folder).as_posix()
         size = path.stat().st_size
-        if box.remote_size(target) == size:
+        if size >= KEEP_SENT_FROM and box.remote_size(target) == size:
             continue  # sent by an earlier run (models and images are named by their content)
         if size > 256 << 20:
             say(host, "upload %s (%d MB)" % (path.name, size >> 20))

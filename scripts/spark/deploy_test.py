@@ -208,21 +208,33 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((row["result"], row["os_password"]), ("ok", "unchanged"))
         self.assertEqual(box.password, "factory")
 
-    def test_a_second_upload_sends_only_what_is_missing(self):
+    def test_a_second_upload_sends_the_small_files_again_and_keeps_the_big_ones(self):
         box = FakeBox(self)
         sent = deploy.upload(box, self.kit, "/var/tmp/matrix-usb-26.12.1.1", "h")
         self.assertEqual(sent, self.kit.size())
-        self.assertEqual(deploy.upload(box, self.kit, "/var/tmp/matrix-usb-26.12.1.1", "h"), 0)
+        big = (self.folder / "matrix-kit-26.12.1.1.tgz").stat().st_size
+        self.assertEqual(deploy.upload(box, self.kit, "/var/tmp/matrix-usb-26.12.1.1", "h"), self.kit.size())
+        with mock.patch.object(deploy, "KEEP_SENT_FROM", big):
+            self.assertEqual(deploy.upload(box, self.kit, "/var/tmp/matrix-usb-26.12.1.1", "h"),
+                             self.kit.size() - big)
 
     def test_a_zip_is_unpacked_once(self):
         archive = Path(self.tmp.name) / "matrix-usb-26.12.1.1.zip"
-        with zipfile.ZipFile(archive, "w") as handle:
-            for path in self.folder.rglob("*"):
-                handle.write(path, "matrix-usb-26.12.1.1/" + path.relative_to(self.folder).as_posix())
-        kit = deploy.Kit(archive, Path(self.tmp.name) / "cache")
+
+        def pack(script):
+            (self.folder / "matrix-usb.sh").write_text(script)
+            with zipfile.ZipFile(archive, "w") as handle:
+                for path in self.folder.rglob("*"):
+                    handle.write(path, "matrix-usb-26.12.1.1/" + path.relative_to(self.folder).as_posix())
+            return deploy.Kit(archive, Path(self.tmp.name) / "cache")
+        kit = pack("# one\n")
         self.assertEqual((kit.label, kit.offline), ("26.12.1.1", False))
         self.assertEqual(sorted(p.name for p in kit.files),
                          ["matrix-kit-26.12.1.1.tgz", "matrix-usb.sh", "matrix.conf", "usb_report.py"])
+        with mock.patch.object(deploy.zipfile, "ZipFile", side_effect=AssertionError("unpacked again")):
+            deploy.Kit(archive, Path(self.tmp.name) / "cache")
+        kit = pack("# two\n")  # packed again under the same name, the same size: unpacked again
+        self.assertEqual((kit.folder / "matrix-usb.sh").read_text(), "# two\n")
 
     def test_discovery_reads_mdns_answers_and_names_sparks(self):
         name = b"\x0e" + b"aitopatom-5b14" + b"\x05local\x00"
