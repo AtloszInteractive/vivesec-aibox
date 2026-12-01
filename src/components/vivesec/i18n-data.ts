@@ -4080,11 +4080,12 @@ const M: Record<string, Tri> = {
     "„admin“ macht den Benutzer zum Administrator.",
   ],
   Groups: ["Csoportok", "Grupper", "Gruppen"],
-  "Used in the permission rules as group:<name>.": [
-    "A jogosultsági szabályokban group:<név> formában használható.",
-    "Bruges i rettighedsreglerne som group:<navn>.",
-    "In den Berechtigungsregeln als group:<Name> verwendet.",
-  ],
+  "Used in the permission rules as group:<name>. Relationship-analysis records are visible only to the groups their profile names (bv: bv-orszagos, bv-intezet-<code>).":
+    [
+      "A jogosultsági szabályokban group:<név> formában használható. A kapcsolatelemzés rekordjait csak a profiljukban megnevezett csoportok látják (bv: bv-orszagos, bv-intezet-<kód>).",
+      "Bruges i rettighedsreglerne som group:<navn>. Poster i relationsanalysen er kun synlige for de grupper, deres profil nævner (bv: bv-orszagos, bv-intezet-<kode>).",
+      "In den Berechtigungsregeln als group:<Name> verwendet. Datensätze der Beziehungsanalyse sehen nur die Gruppen, die ihr Profil nennt (bv: bv-orszagos, bv-intezet-<Code>).",
+    ],
   "Initial password": ["Kezdő jelszó", "Startadgangskode", "Anfangspasswort"],
   Generate: ["Generálás", "Generér", "Erzeugen"],
   "The user must change it at the first sign-in": [

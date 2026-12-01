@@ -258,16 +258,16 @@ function UserDialog({
             lower
             onChange={setRoles}
           />
-          {(groups.length > 0 || users.some((u) => u.groups.length > 0)) && (
-            <TagPicker
-              label={tm("Groups")}
-              hint={tm("Used in the permission rules as group:<name>.")}
-              known={users.flatMap((u) => u.groups)}
-              selected={groups}
-              pattern={GROUP_PATTERN}
-              onChange={setGroups}
-            />
-          )}
+          <TagPicker
+            label={tm("Groups")}
+            hint={tm(
+              "Used in the permission rules as group:<name>. Relationship-analysis records are visible only to the groups their profile names (bv: bv-orszagos, bv-intezet-<code>).",
+            )}
+            known={users.flatMap((u) => u.groups)}
+            selected={groups}
+            pattern={GROUP_PATTERN}
+            onChange={setGroups}
+          />
         </div>
       )}
       {managed && (
@@ -473,7 +473,8 @@ export function UsersTab({
       (u) =>
         u.username.includes(needle) ||
         u.display_name.toLowerCase().includes(needle) ||
-        u.roles.some((r) => r.includes(needle)),
+        u.roles.some((r) => r.includes(needle)) ||
+        u.groups.some((g) => g.toLowerCase().includes(needle)),
     );
   }, [users, filter]);
 
@@ -534,6 +535,7 @@ export function UsersTab({
             <tr className="border-b border-ink/10">
               <th className="py-2 pr-2 font-medium">{tm("User")}</th>
               <th className="py-2 pr-2 font-medium">{tm("Roles")}</th>
+              <th className="py-2 pr-2 font-medium">{tm("Groups")}</th>
               <th className="py-2 pr-2 font-medium">{tm("Rooms")}</th>
               <th className="py-2 pr-2 font-medium">{tm("State")}</th>
               <th className="py-2 pr-2 font-medium">{tm("Last sign-in")}</th>
@@ -558,6 +560,9 @@ export function UsersTab({
                   </div>
                 </td>
                 <td className="py-2 pr-2 text-ink/80">{user.roles.join(", ") || "—"}</td>
+                <td className="max-w-[12rem] py-2 pr-2 text-ink/80">
+                  {user.groups.join(", ") || "—"}
+                </td>
                 <td className="max-w-[14rem] py-2 pr-2 text-ink/80">
                   {user.drives.map(roomName).join(", ") || "—"}
                 </td>
