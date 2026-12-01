@@ -44,6 +44,17 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("Ab3de-Fg4hj", shown)
         self.assertNotIn("Temp-Pass_1", shown)
 
+    def test_the_stick_passes_values_that_begin_with_a_dash(self):
+        # As matrix-usb.sh's write_report: --name=value, the note of a deploy is "--keep-os-password".
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(ur, "box_facts", return_value=FACTS), mock.patch.object(ur, "read", return_value=""), \
+                mock.patch.object(ur, "installed_version", return_value="26.12.1.1"), \
+                mock.patch.object(ur.sys, "stdout"):
+            ur.main(["write", "--dir=" + tmp, "--result=ok", "--started=%d" % time.time(), "--kit=26.12.1.1",
+                     "--previous=", "--admin-file=", "--os-user=", "--os-note=--keep-os-password"])
+            stored = json.loads((Path(tmp) / "result.json").read_text(encoding="utf-8"))
+        self.assertIn("--keep-os-password", json.dumps(stored))
+
     def test_a_failed_installation_names_the_step_and_keeps_the_password(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "install.log").write_text("== [10:00:01] models\nERROR: downloading failed: HTTP 404\n")

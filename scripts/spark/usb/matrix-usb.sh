@@ -201,11 +201,12 @@ stick_copy() {
 }
 
 write_report() {
-  REPORT_OS_PASSWORD="${OS_PASSWORD:-}" python3 "$HERE/usb_report.py" write --dir "$REPORT_DIR" --result "$1" \
-    --step "$STEP" --started "$STARTED" --kit "$KIT_LABEL" --previous "$PREVIOUS" \
-    --mode "$(offline && echo offline || echo online)" --models "$MODELS" --log "$LOG" \
-    --admin-file "$( [ "$ADMIN_CREATED" = 1 ] && echo "$ADMIN_FILE" )" --os-user "$OS_USER" \
-    --os-password-state "$OS_STATE" --os-note "$OS_NOTE"
+  # --name=value: a value may begin with "-" (the note "--keep-os-password").
+  REPORT_OS_PASSWORD="${OS_PASSWORD:-}" python3 "$HERE/usb_report.py" write --dir="$REPORT_DIR" --result="$1" \
+    --step="$STEP" --started="$STARTED" --kit="$KIT_LABEL" --previous="$PREVIOUS" \
+    --mode="$(offline && echo offline || echo online)" --models="$MODELS" --log="$LOG" \
+    --admin-file="$( [ "$ADMIN_CREATED" = 1 ] && echo "$ADMIN_FILE" )" --os-user="$OS_USER" \
+    --os-password-state="$OS_STATE" --os-note="$OS_NOTE"
 }
 
 rotate_os_password() {
