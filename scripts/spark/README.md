@@ -202,6 +202,17 @@ switcher of the tunnel and of the web front; empty: the UI's own names (the tile
 name is still to be agreed). The UI keeps its room, scope, conversations and
 drafts per app.
 
+On the Office AI tile (P8, below) the switcher reaches the same gateway through
+the paired Office AI adapter: it relays `/api/v1/ui/matrix/<path>` (the only route
+that tile's frame passes on) to the gateway as `/api/v1/matrix/<path>`, with the
+ViVeSecBox user and session and a forward key of its own (`tunnel-relay.key` in
+`secrets/`, `ADAPTER_MATRIX_RELAY_*` / `MATRIX_TUNNEL_RELAY_KEY_FILE`). The installer
+turns it on only with `MATRIX_TUNNEL_PKI=paired`, where the front trusts the same
+pairing the adapter's mutual TLS does; the gateway maps the user as for the Matrix
+tile, so the switch asks for no sign-in and gives no more than the local account.
+Office AI on that tile stays the paired adapter's own; it always offers its way
+back, and a refused relay falls back to it.
+
 Certificate of the front (`MATRIX_TUNNEL_PKI`):
 
 | Mode | Use |
@@ -483,6 +494,8 @@ over mutual TLS:
    but **no** `matrixApiPrefix`: the UI keeps calling `/api/v1/ui/<x>`. The
    ViVeSecBox relays nothing else of the page, so the readiness probe is
    `/api/v1/ui/status` there (not `/api/v1/status`, which is the box's own poll).
+   The app switcher reaches the Matrix AI under `/api/v1/ui/matrix/` (the relay
+   in "App switcher (P4)" above); the chosen app is kept in `office_tile_app`.
 
 The adapter serves those two files from `ADAPTER_UI_APP_DIR` only in paired mode and
 only over mutual TLS (404 elsewhere, 503 when the folder is broken); the bundle is the

@@ -478,6 +478,27 @@ class InstancesTest(unittest.TestCase):
         self.assertRaises(si.InstallError, self.settings, "ADAPTER_UI_VERSION=office\n")
         self.assertNotIn("ADAPTER_UI_VERSION", self.env_of(si.adapter_args(self.settings(), "k")))
 
+    def test_the_office_tile_reaches_the_matrix_only_when_the_front_trusts_the_pairing(self):
+        mount = "%s:/run/aibox-matrix/relay.key:ro" % si.relay_key()
+        with mock.patch.object(si, "OPT", Path(tempfile.gettempdir()) / "no-such-opt"):
+            conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + PAIRED)
+            adapter = si.adapter_args(conf, "k", conf["INSTANCES"][0])
+            self.assertNotIn("ADAPTER_MATRIX_RELAY_URL", self.env_of(adapter))
+            self.assertNotIn(mount, adapter)
+            self.assertNotIn("relay.key", si.gateway_unit(conf))
+            conf = self.settings("MATRIX_TUNNEL_PKI=paired\nMATRIX_INSTANCES=office\n", office=OFFICE + PAIRED)
+            adapter = si.adapter_args(conf, "k", conf["INSTANCES"][0])
+            env = self.env_of(adapter)
+            self.assertEqual((env["ADAPTER_MATRIX_RELAY_URL"], env["ADAPTER_MATRIX_RELAY_KEY_FILE"]),
+                             ("http://127.0.0.1:%d" % conf["MATRIX_GATEWAY_PORT"], "/run/aibox-matrix/relay.key"))
+            self.assertIn(mount, adapter)
+            self.assertNotIn("ADAPTER_MATRIX_RELAY_URL", self.env_of(si.adapter_args(conf, "k")))
+        unit = si.gateway_unit(conf)
+        self.assertIn("LoadCredential=relay.key:%s\n" % si.relay_key(), unit)
+        self.assertIn("Environment=MATRIX_TUNNEL_RELAY_KEY_FILE=%d/relay.key\n", unit)
+        self.assertRaises(si.InstallError, self.settings, "MATRIX_TUNNEL_PKI=paired\nMATRIX_INSTANCES=office\n",
+                          office=OFFICE + PAIRED + "ADAPTER_MATRIX_RELAY_URL=http://127.0.0.1:1\n")
+
     def test_core_installs_the_office_app_for_the_paired_adapter(self):
         error, adapter, installed = self.core_with_kit("MATRIX_UI_VERSION=office\n", kit_app={})
         self.assertIsNone(error)

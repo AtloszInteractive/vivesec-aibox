@@ -283,7 +283,7 @@ PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec
 # the services it talks to are wired.
 ADAPTER_OWNED = re.compile(
     r"^ADAPTER_(HOST|PORT|TLS[A-Z_]*|DISCOVERY[A-Z_]*|HTTP_SCOPE|INTEGRATION|IDENTITY_[A-Z_]+|DIRECTORY|"
-    r"WEB_IDENTITY_MODE|AUTH_URL|LINK_KEY_FILE|LOCAL_PREFIX|ENTITLEMENTS|UI_VERSION|"
+    r"WEB_IDENTITY_MODE|AUTH_URL|LINK_KEY_FILE|LOCAL_PREFIX|ENTITLEMENTS|UI_VERSION|MATRIX_RELAY_[A-Z_]+|"
     r"STORAGE_MODE|CLAMD|GPU_BROKER_PORT|GRAPH_ADMINS|TENANT_ID|DRIVE_PREFIX|ACL_RULES|"
     r"[A-Z_]*_DIR|[A-Z_]*_PATH|NUM_CTX|ANALYZE_NUM_CTX|GEN_MODEL)$")
 # Extra instances (MATRIX_INSTANCES): another app (e.g. the Office AI) with its own rag, adapter and ui
@@ -1595,6 +1595,7 @@ def machine_dirs(conf):
         os.chmod(path, mode)
     ensure_key(ROOT / "secrets" / "rag-api-key")
     ensure_key(ROOT / "secrets" / "tunnel-forward.key")
+    ensure_key(relay_key())
     models = ollama_models(conf["MATRIX_OLLAMA_URL"])
     name, digest = model_digest(models, conf["MATRIX_EMBED_MODEL"])
     write_file(EMBED_RECORD, json.dumps({"model": name, "digest": digest,
@@ -1638,6 +1639,17 @@ IDENTITY_AUDIENCE = "vivesec-aibox-adapter"
 LINK_KEY = "link.key"
 LOCAL_PREFIX = "/storage/local"
 ENTITLEMENTS_MOUNT = "/run/aibox-entitlements"
+RELAY_KEY_MOUNT = "/run/aibox-matrix/relay.key"
+
+
+def relay_key():
+    """The Matrix AI on the Office AI tile: the paired adapter relays /api/v1/ui/matrix/* to the
+    gateway with this key (adapter/matrix_relay.py), only when the tunnel front trusts the same pairing."""
+    return ROOT / "secrets" / "tunnel-relay.key"
+
+
+def matrix_relay_on(conf, instance):
+    return instance["integration"] == PAIRED and conf["MATRIX_TUNNEL_PKI"] == "paired"
 
 
 def auth_app_env(conf):
@@ -1763,6 +1775,11 @@ def adapter_args(conf, rag_key, instance=None):
         if (OPT / OFFICE_APP / "manifest.json").is_file():
             env["ADAPTER_UI_APP_DIR"] = UI_APP_MOUNT
             mounts += ["-v", "%s:%s:ro" % (OPT / OFFICE_APP, UI_APP_MOUNT)]
+        if matrix_relay_on(conf, instance):
+            # The tile's app switcher (P4): the Matrix AI through this adapter, as through the tunnel front.
+            env.update({"ADAPTER_MATRIX_RELAY_URL": "http://127.0.0.1:%d" % conf["MATRIX_GATEWAY_PORT"],
+                        "ADAPTER_MATRIX_RELAY_KEY_FILE": RELAY_KEY_MOUNT})
+            mounts += ["-v", "%s:%s:ro" % (relay_key(), RELAY_KEY_MOUNT)]
     if instance["id"] != MAIN and is_workspace(instance):
         # The Office AI (a further instance in workspace mode) runs its office agent (E30); an explicit
         # ADAPTER_OFFICE_AGENT=off in its configuration still turns it off. The Matrix is never touched.
@@ -2013,6 +2030,9 @@ def phase_core(conf):
         if instance["integration"] == PAIRED:
             seed_entitlements(instance)
             install_office_app(instance)
+        if matrix_relay_on(conf, instance):
+            # docker -v would make a missing key a folder.
+            ensure_key(relay_key())
         replace_container(container_name(instance, "rag"), "vivesec-rag:latest", rag_args(conf, rag_key, instance),
                           "http://127.0.0.1:%d/health" % instance["MATRIX_RAG_PORT"])
         replace_container(container_name(instance, "adapter"), "vivesec-adapter:latest",
@@ -2087,6 +2107,10 @@ def phase_gate(conf):
 
 def gateway_unit(conf):
     auth = ROOT / "auth"
+    relay = ""
+    if conf["MATRIX_TUNNEL_PKI"] == "paired":
+        relay = ("LoadCredential=relay.key:%s\nEnvironment=MATRIX_TUNNEL_RELAY_KEY_FILE=%%d/relay.key\n"
+                 % relay_key())
     return """[Unit]
 Description=Matrix AI tunnel gateway (ViVeSecBox tunnel -> standalone adapter)
 After=docker.service network-online.target
@@ -2096,7 +2120,7 @@ DynamicUser=yes
 LoadCredential=forward.key:{secrets}/tunnel-forward.key
 LoadCredential=service.key:{auth}/service.key
 LoadCredential=tunnel.key:{auth}/tunnel.key
-Environment=MATRIX_TUNNEL_PORT={gateway} MATRIX_ADAPTER_URL=http://127.0.0.1:{adapter} MATRIX_AUTH_URL=http://127.0.0.1:{auth_port}
+{relay}Environment=MATRIX_TUNNEL_PORT={gateway} MATRIX_ADAPTER_URL=http://127.0.0.1:{adapter} MATRIX_AUTH_URL=http://127.0.0.1:{auth_port}
 Environment=MATRIX_TUNNEL_FORWARD_KEY_FILE=%d/forward.key AUTH_SERVICE_KEY_FILE=%d/service.key AUTH_TUNNEL_KEY_FILE=%d/tunnel.key
 Environment=MATRIX_TUNNEL_APP_DIR={opt}/app
 Environment=MATRIX_TUNNEL_APPS={apps} MATRIX_TUNNEL_ROOM_CHOICE={rooms}
@@ -2113,7 +2137,7 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]
 WantedBy=multi-user.target
-""".format(secrets=ROOT / "secrets", auth=auth, gateway=conf["MATRIX_GATEWAY_PORT"],
+""".format(secrets=ROOT / "secrets", auth=auth, relay=relay, gateway=conf["MATRIX_GATEWAY_PORT"],
            adapter=conf["MATRIX_ADAPTER_PORT"], auth_port=conf["MATRIX_AUTH_PORT"], opt=OPT,
            apps=tunnel_apps(conf), rooms=conf["MATRIX_TUNNEL_ROOM_CHOICE"], labels=conf["MATRIX_APP_LABELS"])
 
@@ -2372,6 +2396,8 @@ def phase_tunnel(conf):
     shutil.copyfile(SRC / "matrix_tunnel" / "gateway.py", OPT / "matrix_tunnel" / "gateway.py")
     os.chmod(OPT / "matrix_tunnel" / "gateway.py", 0o644)
     install_app()
+    if conf["MATRIX_TUNNEL_PKI"] == "paired":
+        ensure_key(relay_key())
     write_file(UNIT_DIR / "vivesec-matrix-tunnel.service", gateway_unit(conf))
     run("systemctl", "daemon-reload")
     run("systemctl", "enable", "vivesec-matrix-tunnel.service")

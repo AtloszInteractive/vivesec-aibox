@@ -4,6 +4,10 @@
 // * Through the ViVeSecBox tunnel (the Matrix bootloader) the page asks the
 //   tunnel gateway for `apps`, and the choice is kept in local storage: the
 //   calls then go to `<matrix prefix>apps/<id>/...` instead of `<matrix prefix>...`.
+// * On the Office AI tile (its bootloader, no Matrix prefix) the page is the
+//   paired Office AI adapter's. That adapter relays `/api/v1/ui/matrix/*` to the
+//   same gateway (adapter/matrix_relay.py), so the other apps are reached there,
+//   with a choice of its own (both tiles share one origin).
 // * Behind the web front the `matrix_app` cookie picks the UI server, so the
 //   page is the one of that app; switching is a link to `/_app/<id>`.
 //
@@ -15,23 +19,51 @@ import { MAIN_APP, WEB_APP_COOKIE, type AppSwitch } from "@/lib/auth/protocol";
 
 const APP_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const TUNNEL_APP_KEY = "matrix_tunnel_app";
+const OFFICE_APP = "office";
+const OFFICE_TILE_KEY = "office_tile_app";
+const OFFICE_RELAY_PREFIX = "/api/v1/ui/matrix/";
 
+function frameFetcher(): typeof fetch | undefined {
+  return (globalThis as { frameSocketFetcher?: typeof fetch }).frameSocketFetcher;
+}
+
+/** The Office AI tile: its bootloader names no Matrix prefix. */
+function onOfficeTile(): boolean {
+  return (
+    __AIBOX_BOOT_APP__ === OFFICE_APP &&
+    Boolean(frameFetcher()) &&
+    !(globalThis as { matrixApiPrefix?: string }).matrixApiPrefix
+  );
+}
+
+/** Where the tunnel gateway answers: the Matrix prefix, or on the Office AI
+ *  tile its adapter's relay. */
 function tunnelPrefix(): string | undefined {
-  if (!(globalThis as { frameSocketFetcher?: unknown }).frameSocketFetcher) return undefined;
+  if (!frameFetcher()) return undefined;
+  if (onOfficeTile()) return OFFICE_RELAY_PREFIX;
   return (globalThis as { matrixApiPrefix?: string }).matrixApiPrefix || undefined;
 }
 
-/** True inside the Matrix bootloader, where the tunnel gateway does the switching. */
+/** True inside a ViVeSecBox bootloader, where the page keeps the choice. */
 export function viaTunnel(): boolean {
   return Boolean(tunnelPrefix());
 }
 
+function choiceKey(): string {
+  return onOfficeTile() ? OFFICE_TILE_KEY : TUNNEL_APP_KEY;
+}
+
+/** The app a tile opens without a choice: its own. */
+function tileApp(): string {
+  return onOfficeTile() ? OFFICE_APP : MAIN_APP;
+}
+
 function tunnelChoice(): string {
   try {
-    const saved = window.localStorage.getItem(TUNNEL_APP_KEY);
-    return saved && APP_RE.test(saved) ? saved : MAIN_APP;
+    const saved = window.localStorage.getItem(choiceKey());
+    return saved && APP_RE.test(saved) ? saved : tileApp();
   } catch {
-    return MAIN_APP;
+    return tileApp();
   }
 }
 
@@ -59,12 +91,13 @@ function webChoice(): string {
 }
 
 /** The app of this page (main outside the browser and without a choice). The
- *  Office AI tile build is always the office app: it shares its origin with the
- *  Matrix bootloader, so its stored room, scope and drafts must not mix. */
+ *  Office AI build is the office app unless its tile chose another: it shares
+ *  its origin with the Matrix bootloader, so its stored room, scope and drafts
+ *  must not mix. */
 export function currentApp(): string {
   if (typeof window === "undefined") return MAIN_APP;
   if (viaTunnel()) return tunnelChoice();
-  return __AIBOX_BOOT_APP__ === "office" ? "office" : webChoice();
+  return __AIBOX_BOOT_APP__ === OFFICE_APP ? OFFICE_APP : webChoice();
 }
 
 /** A storage key of this app: the plain key for main, so nothing stored
@@ -79,11 +112,13 @@ export function mainTunnelPrefix(): string | undefined {
   return tunnelPrefix();
 }
 
-/** The tunnel prefix of this page's app (undefined outside the tunnel). */
+/** The tunnel prefix of this page's app; undefined outside the tunnel and on
+ *  the Office AI tile showing its own app (its adapter's plain /api/v1/ui/). */
 export function appTunnelPrefix(): string | undefined {
   const base = tunnelPrefix();
   if (!base) return undefined;
   const app = tunnelChoice();
+  if (onOfficeTile() && app === OFFICE_APP) return undefined;
   return app === MAIN_APP ? base : `${base}apps/${app}/`;
 }
 
@@ -96,18 +131,18 @@ export function switchApp(app: string): void {
     return;
   }
   try {
-    if (app === MAIN_APP) window.localStorage.removeItem(TUNNEL_APP_KEY);
-    else window.localStorage.setItem(TUNNEL_APP_KEY, app);
+    if (app === tileApp()) window.localStorage.removeItem(choiceKey());
+    else window.localStorage.setItem(choiceKey(), app);
   } catch {
     return;
   }
   window.location.reload();
 }
 
-/** A stored tunnel choice the gateway no longer offers goes back to main. */
+/** A stored tunnel choice the gateway no longer offers goes back to the tile's app. */
 function forgetTunnelChoice(): void {
   try {
-    window.localStorage.removeItem(TUNNEL_APP_KEY);
+    window.localStorage.removeItem(choiceKey());
   } catch {
     // Nothing stored.
   }
@@ -128,7 +163,8 @@ function asSwitch(apps: unknown, labels: unknown): AppSwitch {
 
 /** The apps the user may switch to, or null (one app, no front, no storage).
  *  Through the tunnel a stored choice the gateway no longer offers (the user
- *  lost access) is dropped and the page reloads as main. */
+ *  lost access) is dropped and the page reloads as the tile's app. The Office
+ *  AI tile always offers its own app, so it never loses the way back. */
 export async function loadAppSwitch(): Promise<AppSwitch | null> {
   if (typeof window === "undefined") return null;
   const main = mainTunnelPrefix();
@@ -137,19 +173,30 @@ export async function loadAppSwitch(): Promise<AppSwitch | null> {
     if (!session.ok || !session.standalone || !session.authenticated) return null;
     return session.app_switch ? asSwitch(session.app_switch.apps, session.app_switch.labels) : null;
   }
-  const fetcher = (globalThis as { frameSocketFetcher?: typeof fetch }).frameSocketFetcher;
+  const fetcher = frameFetcher();
   if (!fetcher) return null;
+  const app = tunnelChoice();
+  const office = onOfficeTile();
+  const relayed = office && app !== OFFICE_APP;
   let found: AppSwitch;
   try {
     const res = await fetcher(`${main}apps`, { signal: AbortSignal.timeout(8000) });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      // No relay (any more) or the gateway refuses this user: the tile's own app.
+      if (relayed) {
+        forgetTunnelChoice();
+        window.location.reload();
+      }
+      return null;
+    }
     const body = (await res.json()) as { apps?: unknown; labels?: unknown };
     found = asSwitch(body.apps, body.labels);
   } catch {
-    return null;
+    if (!relayed || !canSwitch()) return null;
+    return { apps: [app, OFFICE_APP], labels: {} };
   }
-  const app = tunnelChoice();
-  if (app !== MAIN_APP && !found.apps.includes(app)) {
+  if (office && !found.apps.includes(OFFICE_APP)) found.apps.push(OFFICE_APP);
+  if (app !== tileApp() && !found.apps.includes(app)) {
     forgetTunnelChoice();
     window.location.reload();
     return null;

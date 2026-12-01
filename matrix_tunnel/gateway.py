@@ -46,6 +46,12 @@ the tunnel adds no new trust to it.
 The app files need the front's checks but no identity: they are the UI code,
 the same for everybody, and the bootloader loads them before anything else.
 
+The Office AI tile reaches the same routes through the paired Office AI adapter
+(adapter/matrix_relay.py: its `/api/v1/ui/matrix/<path>` over mutual TLS). That
+adapter marks its calls as the front does, with a forward key of its own
+(MATRIX_TUNNEL_RELAY_KEY_FILE; unset or unreadable: no relay, the front still
+works).
+
 The Matrix tunnel belongs to the main app: a user who is not a member of main
 gets no other app through it either (the tunnel refuses its main identity first).
 
@@ -63,6 +69,7 @@ A named room is used only when it is one of the user's rooms; else the first.
 
 Settings (environment): MATRIX_TUNNEL_HOST (loopback only, default 127.0.0.1),
 MATRIX_TUNNEL_PORT (18476), MATRIX_TUNNEL_FORWARD_KEY_FILE (required),
+MATRIX_TUNNEL_RELAY_KEY_FILE (empty: no Office AI tile relay),
 MATRIX_ADAPTER_URL (http://127.0.0.1:8088), MATRIX_AUTH_URL
 (http://127.0.0.1:8097), AUTH_SERVICE_KEY_FILE and AUTH_TUNNEL_KEY_FILE
 (required), MATRIX_TUNNEL_TIMEOUT_SECONDS (330), MATRIX_TUNNEL_APP_DIR (empty:
@@ -163,6 +170,15 @@ class Settings:
             if not files[name]:
                 raise ConfigError("%s is required" % name)
         self.forward_key = read_key(files["MATRIX_TUNNEL_FORWARD_KEY_FILE"], "forward key")
+        # The Office AI adapter's relay (adapter/matrix_relay.py): a forward key of its own.
+        # A broken one only turns that relay off; the tunnel front keeps working.
+        self.relay_key = None
+        relay_file = text("MATRIX_TUNNEL_RELAY_KEY_FILE")
+        if relay_file:
+            try:
+                self.relay_key = read_key(relay_file, "relay key")
+            except ConfigError as e:
+                sys.stderr.write("[tunnel] %s: no relay from the Office AI tile\n" % e)
         self.service_key = read_key(files["AUTH_SERVICE_KEY_FILE"], "auth service key")
         self.tunnel_key = read_key(files["AUTH_TUNNEL_KEY_FILE"], "auth tunnel key")
         self.app_dir = text("MATRIX_TUNNEL_APP_DIR")
@@ -444,8 +460,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _from_front(self):
         presented = (self.headers.get(FORWARD_KEY_HEADER) or "").strip().encode("utf-8")
-        return (bool(presented) and hmac.compare_digest(presented, self.server.settings.forward_key)
-                and self.headers.get(CLIENT_VERIFY_HEADER) == "SUCCESS")
+        settings = self.server.settings
+        known = hmac.compare_digest(presented, settings.forward_key)
+        if settings.relay_key is not None:
+            known = hmac.compare_digest(presented, settings.relay_key) or known
+        return bool(presented) and known and self.headers.get(CLIENT_VERIFY_HEADER) == "SUCCESS"
 
     def _handle(self):
         if not self._from_front():

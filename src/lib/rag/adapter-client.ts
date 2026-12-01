@@ -388,10 +388,11 @@ export function isEmbedded(): boolean {
   return Boolean((globalThis as { frameSocketFetcher?: unknown }).frameSocketFetcher);
 }
 
-/** True inside the Matrix bootloader: embedded, with its own tunnel prefix,
- *  through which the box's administration is reachable too. */
+/** True when the page talks to the Matrix tunnel gateway: inside the Matrix
+ *  bootloader, or on the Office AI tile showing another app through its
+ *  adapter's relay. The box's administration is reachable there too. */
 export function isMatrixEmbed(): boolean {
-  return isEmbedded() && Boolean((globalThis as { matrixApiPrefix?: string }).matrixApiPrefix);
+  return isEmbedded() && Boolean(appTunnelPrefix());
 }
 
 // Embedded, requests must travel through the ViVeSecBox frame socket rather than
@@ -414,7 +415,8 @@ const UI_PREFIX = "/api/v1/ui/";
  *  /api/v1/ui/ on the same ViVeSecBox); its bootloader names it. Another app of
  *  the box chosen in the switcher has its own place under it (P4). The Office AI
  *  tile (P8) has no prefix, and its frame relays only /api/v1/ui/*, so there the
- *  readiness probe goes to /api/v1/ui/status. */
+ *  readiness probe goes to /api/v1/ui/status; another app chosen on that tile
+ *  goes through its adapter's relay, /api/v1/ui/matrix/. */
 export function tunnelPath(input: string): string {
   const prefix = appTunnelPrefix();
   if (!prefix) {

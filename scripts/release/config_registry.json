@@ -1615,6 +1615,32 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_MATRIX_RELAY_URL",
+      "component": "adapter",
+      "category": "network",
+      "type": "url",
+      "default": "",
+      "allowed": "loopback http:// URL with a port (the Matrix tunnel gateway) or empty",
+      "fail_safe": "Empty, not http, not loopback or without a port (or no usable ADAPTER_MATRIX_RELAY_KEY_FILE): no relay, /api/v1/ui/matrix/* answers 404. Relays only in paired mode (ADAPTER_INTEGRATION=vivesecbox), only over mutual TLS, never for a VVS-User in the local namespace; VVS-Drive is not passed on.",
+      "impact": "App switcher on the Office AI tile (P4/P8): the paired adapter passes /api/v1/ui/matrix/<path> to the gateway as /api/v1/matrix/<path> with the ViVeSecBox identity headers, so the tile reaches the Matrix AI without a sign-in. The Spark installer sets it on the paired instance only when MATRIX_TUNNEL_PKI=paired.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_MATRIX_RELAY_KEY_FILE",
+      "component": "adapter",
+      "category": "security",
+      "type": "path",
+      "default": "",
+      "allowed": "file path with a key of 32 bytes or more, or empty",
+      "fail_safe": "Empty, unreadable or shorter than 32 bytes: no relay (404). The gateway accepts the key only when its MATRIX_TUNNEL_RELAY_KEY_FILE holds the same one.",
+      "impact": "The relay's forward key to the tunnel gateway (Spark: /var/lib/vivesec-matrix/secrets/tunnel-relay.key, mounted read-only). It vouches that the ViVeSecBox client certificate was verified, as the tunnel front's key does.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_TENANT_ID",
       "component": "adapter",
       "category": "scope",

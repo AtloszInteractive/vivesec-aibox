@@ -170,6 +170,7 @@ import investigation_export  # noqa: E402
 import jobstore  # noqa: E402
 import lifecycle  # noqa: E402
 import llm  # noqa: E402
+import matrix_relay  # noqa: E402
 import named_files  # noqa: E402
 import office_agent  # noqa: E402
 import office_task  # noqa: E402
@@ -494,6 +495,8 @@ LIFECYCLE = lifecycle.LifecycleStore.from_env()
 TWO_CHANNEL = TLS_ENABLED and integration.vivesecbox_surfaces(INTEGRATION)
 WEB_IDENTITY = identity.web_verifier(IDENTITY, two_channel=TWO_CHANNEL)
 LINK = authlink.AuthLink.from_env()
+# The Matrix AI on the Office AI tile (matrix_relay.py): paired, mutual TLS only.
+MATRIX_RELAY = matrix_relay.Relay.from_env()
 
 HTTP_SCOPE_FULL = "full"
 HTTP_SCOPE_PAIRING = "pairing"
@@ -3048,6 +3051,9 @@ class Handler(BaseHTTPRequestHandler):
         if (path + "/").startswith(ui_app.PREFIX):
             self._ui_app(path)
             return
+        if (path + "/").startswith(matrix_relay.PREFIX):
+            self._matrix_relay()
+            return
         if path == "/api/v1/ui/init":
             self._ui_init()
             return
@@ -3123,6 +3129,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path.startswith(CONTENT_PREFIX):
                 return self._content(path[len(CONTENT_PREFIX):])
+            if (path.rstrip("/") + "/").startswith(matrix_relay.PREFIX):
+                return self._matrix_relay()
             route = {
                 "/api/v1/status": self._status,
                 UI_STATUS_PATH: self._ui_status,
@@ -3266,6 +3274,33 @@ class Handler(BaseHTTPRequestHandler):
             self._send(status, {"ok": False, "error": "app not ready" if status == 503 else "not found"})
             return
         self._send_bytes(200, content_type, body, {"Cache-Control": cache})
+
+    def _matrix_relay(self):
+        """The Matrix AI's calls from the Office AI tile, relayed to the tunnel
+        gateway (matrix_relay.py). Only the paired ViVeSecBox over mutual TLS:
+        anywhere else, or without a relay, the path does not exist."""
+        if not (TWO_CHANNEL and self._is_mutual_tls() and MATRIX_RELAY.enabled):
+            self._read_body()
+            self._send(404, {"ok": False, "error": "Not found: %s" % self.path})
+            return
+        user = (self.headers.get("VVS-User") or "").strip()
+        if user.casefold().startswith(identity.LOCAL_USER_PREFIX):
+            self._read_body()
+            self._refuse_identity("a ViVeSecBox user in the local namespace")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > matrix_relay.MAX_BODY:
+            self._send(413 if length > 0 else 400, {"ok": False, "error": "bad request body"})
+            self.close_connection = True
+            return
+        body = self._read_body()
+        if len(body) > matrix_relay.MAX_BODY:
+            self._send(413, {"ok": False, "error": "request body too large"})
+            return
+        MATRIX_RELAY.forward(self, body)
 
     def _ui_init(self):
         # Accepted even without a drive so the app loads and can say so; every

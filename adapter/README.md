@@ -111,6 +111,16 @@ readiness probe there is `GET|POST /api/v1/ui/status`: the user's view of
 ViVeSecBox's presence poll. The office build (`__AIBOX_BOOT_APP__=office`) calls
 it; the Matrix and embed bundles keep calling `/api/v1/status`.
 
+The tile's app switcher (P4) reaches the Matrix AI through `matrix_relay.py`:
+`/api/v1/ui/matrix/<path>` goes to the Matrix tunnel gateway
+(`ADAPTER_MATRIX_RELAY_URL`, loopback only) as `/api/v1/matrix/<path>`, with the
+`VVS-User`, `VVS-Session` and `VVS-Permissions` of the call, the relay key
+(`ADAPTER_MATRIX_RELAY_KEY_FILE`) and the client certificate check marked
+passed. Only in paired mode and only over mutual TLS (`404` elsewhere and
+without the two settings); a `VVS-User` in the local namespace is refused and
+`VVS-Drive` stays here: the gateway picks the rooms of the mapped local account.
+The gateway being down answers `502`.
+
 When the app is not opened from a ViVeSecBox room that has a drive, the
 ViVeSecBox sends the bare drive prefix (`VVS-Drive: /storage/drives/`); its
 tile has no drive choice of its own. That is no drive, never "every drive

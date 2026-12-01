@@ -16,6 +16,7 @@ import gateway
 FORWARD_KEY = b"forward-key-0123456789abcdef0123456789"
 SERVICE_KEY = b"service-key-0123456789abcdef0123456789"
 TUNNEL_KEY = b"tunnel-key-0123456789abcdef01234567890"
+RELAY_KEY = b"relay-key-0123456789abcdef0123456789012"
 
 
 def serve(handler):
@@ -137,6 +138,24 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.call("/api/v1/matrix/query", b"{}", verify="FAILED:x")[0], 403)
         self.assertEqual(self.call("/api/v1/matrix/query", b"{}", verify=None)[0], 403)
         self.assertEqual((self.auth_calls, self.adapter_calls), ([], []))
+
+    def test_the_office_tile_relay_with_its_own_key_only(self):
+        relay = RELAY_KEY.decode()
+        self.assertEqual(self.call("/api/v1/matrix/query", b"{}", front=False,
+                                   X_Matrix_Forward_Key=relay)[0], 403)
+        path = os.path.join(os.path.dirname(self.env["AUTH_TUNNEL_KEY_FILE"]), "relay")
+        with open(path, "wb") as handle:
+            handle.write(RELAY_KEY + b"\n")
+        self.gateway.settings = gateway.Settings(dict(self.env, MATRIX_TUNNEL_RELAY_KEY_FILE=path))
+        self.assertEqual(self.call("/api/v1/matrix/query", b"{}", front=False,
+                                   X_Matrix_Forward_Key=relay)[0], 200)
+        self.assertEqual(self.call("/api/v1/matrix/query", b"{}", front=False, verify=None,
+                                   X_Matrix_Forward_Key=relay)[0], 403)
+        self.assertEqual(self.call("/api/v1/matrix/query", b"{}")[0], 200)
+        # A broken relay key only turns the relay off.
+        with unittest.mock.patch("sys.stderr", new_callable=io.StringIO):
+            settings = gateway.Settings(dict(self.env, MATRIX_TUNNEL_RELAY_KEY_FILE="/nonexistent/key"))
+        self.assertEqual((settings.relay_key, settings.forward_key), (None, FORWARD_KEY))
 
     def test_only_matrix_paths_are_relayed(self):
         for path in ("/api/v1/ui/query", "/api/v1/matrix/", "/api/v1/matrix/../admin/acl",
