@@ -26,6 +26,12 @@ Fail closed: while the volume is closed its mount point is immutable
 can write application data onto the plaintext disk: such a container fails to
 start and `unlock` starts it once the volume is mounted.
 
+A systemd path unit started before the volume opened watches the folder below
+the mount point (inotify sees no mount), so it never fires for a file written
+on the volume. `unlock` restarts the running ones named in AIBOX_VAULT_REARM
+once the volume is mounted (try-restart, no ordering: a path unit ordered after
+this unit is a boot cycle).
+
 Key slots (the role of each is recorded in a LUKS2 token of the header):
     unlock    AIBOX_VAULT_UNLOCK: passphrase (default; nothing stored, typed at
               `unlock`), usb (random key file on a removable stick, unattended
@@ -127,12 +133,16 @@ def settings(values=None):
     for c in containers:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", c):
             raise KitError("AIBOX_VAULT_CONTAINERS: bad name %r" % c)
+    rearm = (s.get("AIBOX_VAULT_REARM") or "").replace(",", " ").split()
+    for unit in rearm:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,95}\.path", unit):
+            raise KitError("AIBOX_VAULT_REARM: %r is not a path unit name" % unit)
     return {"device": device, "file": image, "size": (s.get("AIBOX_VAULT_SIZE") or "").strip(),
             "name": name, "mount": mount, "links": links, "unlock": mode, "unlock_note": mode_note,
             "keyfile": _abs_path(s.get("AIBOX_VAULT_KEYFILE") or "/etc/aibox/vault.key",
                                  "AIBOX_VAULT_KEYFILE"),
             "usb": usb, "usb_file": usb_file, "usb_wait": int(wait), "containers": containers,
-            "pbkdf": ["--pbkdf", "argon2id"]}
+            "rearm": rearm, "pbkdf": ["--pbkdf", "argon2id"]}
 
 
 def target(cfg):
@@ -777,6 +787,15 @@ def mount(cfg):
     os.makedirs(os.path.join(cfg["mount"], META_DIR), mode=0o700, exist_ok=True)
 
 
+def rearm_path_units(cfg):
+    """AIBOX_VAULT_REARM: watch the mounted volume now (see the module docstring).
+    --no-block: at boot this runs inside aibox-vault.service's own start job."""
+    if not cfg["rearm"]:
+        return
+    code, _, err = run(["systemctl", "--no-block", "try-restart"] + cfg["rearm"], check=False)
+    log(("REARMED " if not code else "WARNING rearm failed: %s; " % err.strip()[-200:]) + " ".join(cfg["rearm"]))
+
+
 def cmd_unlock(cfg, recovery=False, key_stdin=False, start=True, wait=0):
     kitlib.require_root()
     tgt = target(cfg)
@@ -795,6 +814,7 @@ def cmd_unlock(cfg, recovery=False, key_stdin=False, start=True, wait=0):
     bad = [link for link in link_state(cfg) if link["state"] != "linked"]
     for link in bad:
         log("WARNING link %s: %s (vault.py migrate)" % (link["path"], link["state"]))
+    rearm_path_units(cfg)
     if start:
         failed = start_containers(dependent_containers(cfg))
         if failed:

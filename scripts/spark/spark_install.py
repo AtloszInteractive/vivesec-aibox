@@ -143,6 +143,9 @@ VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.servi
 # Dokumentum AI's containers then die uncleanly). They are only stopped while the data moves.
 VAULT_TRIGGERS = ("vivesec-matrix-pki-sync.timer", "vivesec-matrix-updater-check.timer",
                   "vivesec-matrix-updater-request.path")
+# A path unit started at boot, before the volume opened, watches the folder below the mount point
+# and never sees the requests written on the volume: vault.py restarts it once mounted.
+VAULT_REARM = ("vivesec-matrix-updater-request.path",)
 VAULT_DROPIN = "vivesec-matrix-vault.conf"
 PARTNER_PKI = Path("/run/vivetech-vivesec-adapter/pki")
 PARTNER_ADAPTER_UNIT = "vivetech-vivesec-adapter.service"
@@ -1368,7 +1371,8 @@ def phase_preflight(conf):
 def vault_settings(conf):
     return {"AIBOX_VAULT_FILE": VAULT_IMAGE.as_posix(), "AIBOX_VAULT_SIZE": conf["MATRIX_VAULT_SIZE"],
             "AIBOX_VAULT_NAME": VAULT_NAME, "AIBOX_VAULT_MOUNT": VAULT_MOUNT.as_posix(),
-            "AIBOX_VAULT_LINKS": ROOT.as_posix(), "AIBOX_VAULT_UNLOCK": conf["MATRIX_VAULT_UNLOCK"]}
+            "AIBOX_VAULT_LINKS": ROOT.as_posix(), "AIBOX_VAULT_UNLOCK": conf["MATRIX_VAULT_UNLOCK"],
+            "AIBOX_VAULT_REARM": " ".join(VAULT_REARM)}
 
 
 def vault_conf_text(existing, values):

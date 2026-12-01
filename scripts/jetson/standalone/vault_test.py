@@ -90,6 +90,8 @@ class SettingsTest(unittest.TestCase):
             {"AIBOX_VAULT_USB_FILE": "../key"},
             {"AIBOX_VAULT_USB_WAIT": "x"},
             {"AIBOX_VAULT_CONTAINERS": "ok bad;name"},
+            {"AIBOX_VAULT_REARM": "vivesec-matrix-updater-request.service"},
+            {"AIBOX_VAULT_REARM": "--all.path"},
         ]
         for env in bad:
             with self.assertRaises(kitlib.KitError, msg=env):
@@ -239,6 +241,28 @@ class UnitTest(unittest.TestCase):
         self.assertIn("vault.py boot", text)
         self.assertIn("vault.py lock --shutdown", text)
         self.assertIn("RemainAfterExit=yes", text)
+
+
+class RearmTest(unittest.TestCase):
+    """A path unit watching the folder below the mount point is restarted once mounted."""
+
+    def unlock(self, values):
+        cfg = vault.settings(dict(values, AIBOX_VAULT_FILE="/var/lib/v.img"))
+        calls = []
+        with mock.patch.object(kitlib, "require_root"), \
+                mock.patch.object(vault, "is_open", return_value=True), \
+                mock.patch.object(vault, "mount", side_effect=lambda c: calls.append("mount")), \
+                mock.patch.object(vault, "link_state", return_value=[]), \
+                mock.patch.object(vault, "run", side_effect=lambda argv, **k: calls.append(argv) or (0, "", "")):
+            vault.cmd_unlock(cfg, start=False)
+        return calls
+
+    def test_named_path_units_are_restarted_after_the_mount(self):
+        calls = self.unlock({"AIBOX_VAULT_REARM": "a.path, b@x.path"})
+        self.assertEqual(calls, ["mount", ["systemctl", "--no-block", "try-restart", "a.path", "b@x.path"]])
+
+    def test_nothing_is_restarted_by_default(self):
+        self.assertEqual(self.unlock({}), ["mount"])
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cryptsetup"),

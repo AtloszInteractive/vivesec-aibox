@@ -5132,6 +5132,19 @@
       "internal": false
     },
     {
+      "name": "AIBOX_VAULT_REARM",
+      "component": "install",
+      "category": "storage",
+      "type": "list",
+      "default": "",
+      "allowed": "systemd .path unit names",
+      "fail_safe": "Empty: nothing is restarted. A name that is not a .path unit stops vault.py; a failed restart is only logged.",
+      "impact": "Path units restarted (try-restart) after unlock mounted the volume, so they watch the mounted folders; the Spark installer sets the updater request unit.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "AIBOX_BACKUP_TARGET",
       "component": "install",
       "category": "storage",

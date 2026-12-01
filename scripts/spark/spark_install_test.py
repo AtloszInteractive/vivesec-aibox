@@ -98,6 +98,7 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(text.count("AIBOX_VAULT_SIZE="), 1)
         self.assertIn("AIBOX_VAULT_SIZE=1T\n", text)
         self.assertIn("AIBOX_VAULT_LINKS=/var/lib/vivesec-matrix\n", text)
+        self.assertIn("AIBOX_VAULT_REARM=vivesec-matrix-updater-request.path\n", text)
         self.assertIn("Requires=aibox-vault.service", si.vault_dropin_text())
 
     def test_graph_is_off_unless_asked_and_unknown_values_fall_back(self):
