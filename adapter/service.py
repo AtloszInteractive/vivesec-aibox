@@ -74,6 +74,7 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     GET  /api/v1/ui/admin/update              (E07 updates.py: what the host updater offers and does)
     POST /api/v1/ui/admin/update/install      {version}  (approve the offered release; 202)
     POST /api/v1/ui/admin/update/rollback     {restore_data}  (back to the previous release; 202)
+    POST /api/v1/ui/admin/update/check        (check the channel now, at most once a minute; 202)
 
 The VVS-Drive header is urlsafe base64 of the UTF-8 drive path (corpus.py).
 The status response carries ui-ready / fs-ready / features so the ViVeSecBox
@@ -3226,6 +3227,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/company/extract/cancel": self._admin_company_extract_cancel,
                 "/api/v1/ui/admin/update/install": self._admin_update_install,
                 "/api/v1/ui/admin/update/rollback": self._admin_update_rollback,
+                "/api/v1/ui/admin/update/check": self._admin_update_check,
                 "/api/v1/ui/querylog": self._ui_querylog,
                 "/api/v1/ui/link/preview": self._link_preview,
                 "/api/v1/ui/link/confirm": self._link_confirm,
@@ -6203,6 +6205,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _admin_update_rollback(self):
         self._admin_update_request("rollback")
+
+    def _admin_update_check(self):
+        self._admin_update_request("check")
 
     def _admin_system(self, _query=""):
         """Virus scanner and definitions, the rules file, the box time."""

@@ -404,8 +404,12 @@ update took (`restore_data`, refused with `409 no_data_copy` when there is
 none); after a failed installation the previous version runs again already, so
 a plain rollback is refused then (`409 already_previous`) unless the box is
 broken or the installation was interrupted. The host updater puts the data copy
-back by itself when an installation that took one fails. Every approval goes to
-the event log (`update_install`, `update_rollback`).
+back by itself when an installation that took one fails. "Check now" asks the
+updater to check the channel (and download a new release) without waiting for
+its six-hourly timer; it is refused while the updater is off or installing
+(`409 check_unavailable`) and within a minute of the last check
+(`429 checked_recently`). Every request goes to
+the event log (`update_install`, `update_rollback`, `update_check`).
 
 ### Encrypted storage in standalone mode (E05, E27 S8)
 

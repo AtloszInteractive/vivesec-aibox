@@ -133,6 +133,8 @@ const ERROR_TEXT: Record<string, string> = {
   no_data_copy: "The last update took no data copy.",
   already_previous: "The previous version runs already.",
   updates_unavailable: "Updates are not set up on this AI Box.",
+  checked_recently: "The AI Box checked for updates a moment ago. Try again in a minute.",
+  check_unavailable: "No update check can run now.",
 };
 
 export function errorText(error: unknown, tm: Tm): string {

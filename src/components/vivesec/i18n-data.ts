@@ -4911,6 +4911,22 @@ const M: Record<string, Tri> = {
     "Venter på opdateringstjenesten…",
     "Warten auf den Updater…",
   ],
+  "Check now": ["Keresés most", "Søg nu", "Jetzt suchen"],
+  "Checking for updates…": [
+    "Frissítések keresése…",
+    "Søger efter opdateringer…",
+    "Suche nach Updates…",
+  ],
+  "The AI Box checked for updates a moment ago. Try again in a minute.": [
+    "Az AI Box az imént kereste a frissítéseket. Egy perc múlva próbálja újra.",
+    "AI Box søgte efter opdateringer for et øjeblik siden. Prøv igen om et minut.",
+    "Die AI Box hat gerade erst nach Updates gesucht. Versuchen Sie es in einer Minute erneut.",
+  ],
+  "No update check can run now.": [
+    "Most nem indítható frissítéskeresés.",
+    "Der kan ikke søges efter opdateringer lige nu.",
+    "Eine Update-Suche ist gerade nicht möglich.",
+  ],
   "Version {v} is ready to install.": [
     "A(z) {v} verzió telepíthető.",
     "Version {v} er klar til installation.",
@@ -5048,6 +5064,11 @@ const M: Record<string, Tri> = {
     "Visszaállítás kérve",
     "Tilbagerulning anmodet",
     "Zurücksetzen angefordert",
+  ],
+  "Update check requested": [
+    "Frissítéskeresés kérve",
+    "Opdateringssøgning anmodet",
+    "Update-Suche angefordert",
   ],
   "No access to this app": [
     "Nincs hozzáférése ehhez az alkalmazáshoz",

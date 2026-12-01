@@ -60,6 +60,7 @@ const EVENT_TEXT: Record<string, string> = {
   company_extract: "Company profile reading started",
   update_install: "Update approved",
   update_rollback: "Rollback requested",
+  update_check: "Update check requested",
 };
 
 const FAILURES = new Set([

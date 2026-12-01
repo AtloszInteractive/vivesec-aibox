@@ -2,7 +2,8 @@
 
 The host updater (matrix_updater/updater.py, root, outside the containers)
 downloads signed releases and writes its state to ADAPTER_UPDATES_DIR/state.json.
-An administrator approves an installation or a rollback here; the adapter only
+An administrator approves an installation or a rollback here, or asks for a
+check now instead of the next timer run; the adapter only
 writes ADAPTER_UPDATES_DIR/request.json, which a systemd path unit hands to the
 updater. The adapter never installs anything itself, and a request can only
 name a release the updater already verified and offered.
@@ -12,6 +13,7 @@ name a release the updater already verified and offered.
 The state file comes from another process: only known fields of known types
 reach the web UI, strings are cut to length.
 """
+import datetime
 import json
 import os
 import re
@@ -24,6 +26,8 @@ STEPS = ("verify", "snapshot", "load", "kit", "install", "data")
 LANGUAGES = ("en", "hu", "da", "de")
 # A request the updater has not picked up after this long is reported as stuck.
 STUCK_SECONDS = 120
+# "Check now" at most this often: every check asks the update server.
+CHECK_EVERY_SECONDS = 60
 
 
 class UpdateRefused(Exception):
@@ -43,6 +47,14 @@ def _version(value):
 
 def _label(value):
     return value if isinstance(value, str) and re.match(r"^[0-9A-Za-z.+-]{1,64}$", value) else None
+
+
+def _epoch(value):
+    """Seconds of the updater's ISO time (UTC offset included), None if unreadable."""
+    try:
+        return datetime.datetime.fromisoformat(value).timestamp() if isinstance(value, str) else None
+    except ValueError:
+        return None
 
 
 def clean_state(raw):
@@ -144,6 +156,13 @@ class UpdateChannel:
                     and state["status"] != "broken" and not state["interrupted"]):
                 raise UpdateRefused("already_previous")
             body = {"action": "rollback", "restore_data": bool(restore_data)}
+        elif action == "check":
+            if state["status"] in ("off", "installing", "rolling_back"):
+                raise UpdateRefused("check_unavailable")
+            checked = _epoch(state["checked_at"])
+            if checked is not None and 0 <= self.clock() - checked < CHECK_EVERY_SECONDS:
+                raise UpdateRefused("checked_recently", 429)
+            body = {"action": "check"}
         else:
             raise UpdateRefused("unknown_action", 400)
         body.update({"by": by, "at": int(self.clock())})

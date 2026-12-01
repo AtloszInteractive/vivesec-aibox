@@ -76,6 +76,25 @@ class UpdateChannelTest(unittest.TestCase):
         write_state(self.dir, status="broken", installed="26.10.1", last=last)
         self.assertEqual(self.channel.request("rollback", "admin")["action"], "rollback")
 
+    def test_check_now_once_a_minute_and_not_while_installing(self):
+        write_state(self.dir, status="current", checked_at="1970-01-01T00:16:00+00:00")  # 960 s
+        with self.assertRaises(updates.UpdateRefused) as refused:
+            self.channel.request("check", "admin")
+        self.assertEqual((refused.exception.code, refused.exception.status), ("checked_recently", 429))
+        self.now[0] += 60
+        self.assertEqual(self.channel.request("check", "admin")["action"], "check")
+        with self.assertRaises(updates.UpdateRefused) as refused:
+            self.channel.request("check", "admin")
+        self.assertEqual(refused.exception.code, "request_pending")
+        os.remove(os.path.join(self.dir, "request.json"))
+        for status in ("off", "installing", "rolling_back"):
+            write_state(self.dir, status=status)
+            with self.assertRaises(updates.UpdateRefused, msg=status) as refused:
+                self.channel.request("check", "admin")
+            self.assertEqual(refused.exception.code, "check_unavailable")
+        write_state(self.dir, status="never", checked_at="garbage")
+        self.assertEqual(self.channel.request("check", "admin")["action"], "check")
+
     def test_off_without_a_directory(self):
         channel = updates.UpdateChannel.from_env({"ADAPTER_UPDATES_DIR": " "})
         self.assertFalse(channel.enabled)

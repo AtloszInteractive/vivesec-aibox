@@ -5,10 +5,11 @@
 // polling and treats a lost connection during an installation as expected.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { History, RefreshCw, RotateCcw, ShieldAlert, Download } from "lucide-react";
+import { History, RefreshCw, RotateCcw, Search, ShieldAlert, Download } from "lucide-react";
 
 import {
   AdminError,
+  checkUpdate,
   installUpdate,
   readUpdate,
   rollbackUpdate,
@@ -19,7 +20,10 @@ import { useLang, type Lang } from "../i18n";
 import { Badge, Button, Card, Checkbox, Dialog, Notice, errorText, fill, formatTime } from "./ui";
 
 const POLL_MS = 5_000;
+// A "check now" is followed until the updater records the check, at most this long.
+const CHECK_WAIT_MS = 120_000;
 const ACTIVE = new Set(["downloading", "installing", "rolling_back"]);
+const NO_CHECK = new Set(["off", "installing", "rolling_back"]);
 
 const STEP_TEXT: Record<UpdateStep, string> = {
   verify: "Checking the downloaded files",
@@ -48,6 +52,8 @@ export function UpdatesTab() {
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<"install" | "rollback" | null>(null);
   const [restoreData, setRestoreData] = useState(false);
+  // The last check time when "check now" was asked, until it changes.
+  const [checking, setChecking] = useState<{ from: string | null } | null>(null);
   const last = useRef<UpdateState | null>(null);
 
   const load = useCallback(async () => {
@@ -73,8 +79,19 @@ export function UpdatesTab() {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (checking && state && state.checked_at !== checking.from) setChecking(null);
+  }, [checking, state]);
+  useEffect(() => {
+    if (!checking) return;
+    const timer = window.setTimeout(() => setChecking(null), CHECK_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [checking]);
+
   const polling =
-    restarting || (state !== null && (ACTIVE.has(state.status) || state.pending !== null));
+    restarting ||
+    checking !== null ||
+    (state !== null && (ACTIVE.has(state.status) || state.pending !== null));
   useEffect(() => {
     if (!polling) return;
     const timer = window.setInterval(() => void load(), POLL_MS);
@@ -89,12 +106,25 @@ export function UpdatesTab() {
       setState(res.update);
       last.current = res.update;
       setConfirm(null);
+      return true;
     } catch (err) {
       setError(errorText(err, tm));
+      return false;
     } finally {
       setBusy(false);
     }
   };
+
+  const checkNow = async () => {
+    const from = state?.checked_at ?? null;
+    if (await act(checkUpdate)) setChecking({ from });
+  };
+  const canCheck =
+    state !== null &&
+    !NO_CHECK.has(state.status) &&
+    !state.interrupted &&
+    !state.pending &&
+    !checking;
 
   const available = state?.available ?? null;
   const notes = available
@@ -133,10 +163,18 @@ export function UpdatesTab() {
         title={tm("Updates")}
         icon={<Download className="h-4 w-4" />}
         actions={
-          <Button busy={busy} onClick={() => void load()}>
-            <RefreshCw className="h-3.5 w-3.5" />
-            {tm("Refresh")}
-          </Button>
+          <div className="flex items-center gap-2">
+            {state !== null && (
+              <Button busy={busy} disabled={!canCheck} onClick={() => void checkNow()}>
+                <Search className="h-3.5 w-3.5" />
+                {tm("Check now")}
+              </Button>
+            )}
+            <Button busy={busy} onClick={() => void load()}>
+              <RefreshCw className="h-3.5 w-3.5" />
+              {tm("Refresh")}
+            </Button>
+          </div>
         }
       >
         {error && <Notice tone="error">{error}</Notice>}
@@ -213,6 +251,9 @@ export function UpdatesTab() {
                   "The AI Box needs attention: the previous version did not start either. Contact support.",
                 )}
               </Notice>
+            )}
+            {checking && !state.pending && state.status !== "downloading" && (
+              <Notice tone="ok">{tm("Checking for updates…")}</Notice>
             )}
             {state.pending && (
               <Notice tone={state.pending.stuck ? "error" : "warn"}>

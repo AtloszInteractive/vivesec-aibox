@@ -347,6 +347,19 @@ class UpdateChainTest(unittest.TestCase):
                          {"action": None, "version": None, "by": None})
         self.assertFalse((settings.share_dir / "request.json").exists())
 
+    def test_check_now_starts_the_timer_unit_and_installs_nothing(self):
+        settings = self.settings()
+        settings.share_dir.mkdir(parents=True)
+        host = FakeHost({})
+        state = self.request(settings, host, action="check")
+        self.assertEqual(host.commands, [["systemctl", "start", "--no-block", up.CHECK_UNIT]])
+        self.assertEqual((state["request"]["action"], state.get("error")), ("check", None))
+        self.assertEqual(host.installers, [])
+        self.assertFalse((settings.share_dir / "request.json").exists())
+        host.codes = []
+        host.run = lambda args, timeout=None: 1
+        self.assertIn("could not start", self.request(settings, host, action="check")["error"])
+
     @unittest.skipUnless(os.name == "posix", "symlink handling of the box")
     def test_links_in_the_shared_folder_are_not_followed(self):
         settings = self.settings()

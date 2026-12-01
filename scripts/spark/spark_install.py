@@ -3071,7 +3071,7 @@ Persistent=true
 WantedBy=timers.target
 """,
         "vivesec-matrix-updater-request.service": """[Unit]
-Description=Matrix AI update request of an administrator (install / roll back)
+Description=Matrix AI update request of an administrator (install / roll back / check now)
 After=docker.service
 
 [Service]

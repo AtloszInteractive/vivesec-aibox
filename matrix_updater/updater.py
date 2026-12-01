@@ -1,7 +1,8 @@
 """Matrix AI update client on the Spark host (E07 M4).
 
     python3 updater.py check      refresh the signed metadata, download a newer release
-    python3 updater.py request    act on the administrator's request (install / rollback)
+    python3 updater.py request    act on the administrator's request (install / roll back /
+                                  check now: starts the check unit instead of waiting for the timer)
     python3 updater.py status     print the state
     python3 updater.py bootstrap [--offline DIR] [--log FILE] KIT
                                   first installation from a release kit (USB stick); --offline:
@@ -220,6 +221,7 @@ def read_state(settings):
 # without following links; files are created under fresh random names.
 HARDENED = os.name == "posix"
 REQUEST_MAX = 4096
+CHECK_UNIT = "vivesec-matrix-updater-check.service"
 
 
 class SharedFolder:
@@ -864,7 +866,7 @@ def parse_request(raw):
     except (UnicodeDecodeError, ValueError):
         request = None
     request = request if isinstance(request, dict) else {}
-    action = request.get("action") if request.get("action") in ("install", "rollback") else None
+    action = request.get("action") if request.get("action") in ("install", "rollback", "check") else None
     version = request.get("version")
     version = version if isinstance(version, str) and RELEASE_VERSION.match(version) else None
     by = request.get("by")
@@ -891,6 +893,13 @@ def _handle_request(settings, host):
         logs.mkdir(parents=True, exist_ok=True)
         host = Host(logs / ("request-%s.log" % time.strftime("%Y%m%d-%H%M%S")))
     try:
+        if request["action"] == "check":
+            # The timer's own unit runs it (low priority, its time limit, the lock); --no-block: a
+            # download may take hours. Started while it runs already, it is not started again.
+            if host.run(["systemctl", "start", "--no-block", CHECK_UNIT], timeout=60):
+                raise UpdateError("could not start %s" % CHECK_UNIT)
+            save_state(settings, state)
+            return state
         if request["action"] == "install" and request["version"]:
             return install(settings, request["version"], host)
         if request["action"] == "rollback":

@@ -560,3 +560,6 @@ export const installUpdate = (version: string) =>
 
 export const rollbackUpdate = (restoreData: boolean) =>
   adapterAdmin<{ update: UpdateState }>("update/rollback", { restore_data: restoreData });
+
+/** Asks the host updater to check the update server now instead of at its next timer run. */
+export const checkUpdate = () => adapterAdmin<{ update: UpdateState }>("update/check", {});
