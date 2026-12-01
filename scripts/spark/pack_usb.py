@@ -57,17 +57,19 @@ Matrix AI {label} - telepito keszlet / installer kit ({mode})
 
 MAGYAR
 
-Mi kell hozza: DGX Spark (DGX OS){need_hu}, egy exFAT vagy ext4 pendrive
-(FAT32 nem jo: a nyelvi modell egyetlen, kb. 22 GB-os fajl).
+Mi kell hozza: DGX Spark (DGX OS){need_hu}, egy exFAT pendrive (FAT32 nem jo: a
+nyelvi modell egyetlen, kb. 22 GB-os fajl; ext4-en a RESULT.txt csak rootkent olvashato).
 
 A) Sok box a halozaton, laptoprol: deploy.py (scripts/spark/README.md).
 
 B) Pendrive-rol:
-1. Csomagold ki ezt a mappat a pendrive gyokerebe.
+1. A matrix-usb-{label} mappa TARTALMAT masold a pendrive gyokerebe (nem a mappat):
+   az autorun.sh es a matrix-usb.sh kozvetlenul a pendrive-on legyen.
 2. Dugd a pendrive-ot a Sparkba.
    - Monitorral: az asztal felajanlja az inditast (autorun.sh): "Futtatas",
      majd a terminalban a felhasznalo jelszava.
-   - Anelkul, terminalban:  sudo bash /media/$USER/<pendrive>/matrix-usb.sh install
+   - Ha nem ajanlja fel, vagy nincs monitor, terminalban (megkeresi a pendrive-ot):
+       sudo bash "$(ls /media/$USER/*/matrix-usb.sh /media/$USER/*/*/matrix-usb.sh 2>/dev/null | head -1)" install
    Mindent elvegez: hianyzo csomagok, modellek ({models_hu}), telepites,
    elso rendszergazda, a vegen uj jelszo a bejelentkezett felhasznalonak.
    Megszakadt letoltes utan futtasd ujra: ott folytatja.
@@ -77,17 +79,19 @@ B) Pendrive-rol:
 
 ENGLISH
 
-Needs: a DGX Spark (DGX OS){need_en}, an exFAT or ext4 stick (not FAT32: the
-generation model is one file of about 22 GB).
+Needs: a DGX Spark (DGX OS){need_en}, an exFAT stick (not FAT32: the generation
+model is one file of about 22 GB; on ext4 only root can read RESULT.txt).
 
 A) Many boxes on the network, from a laptop: deploy.py (scripts/spark/README.md).
 
 B) From the stick:
-1. Unpack this folder to the root of the stick.
+1. Copy the CONTENTS of the matrix-usb-{label} folder to the root of the stick (not the
+   folder): autorun.sh and matrix-usb.sh must be right on the stick.
 2. Plug the stick into the Spark.
    - With a screen: the desktop offers to start it (autorun.sh): "Run", then
      the user's password in the terminal.
-   - Without one, in a terminal:  sudo bash /media/$USER/<stick>/matrix-usb.sh install
+   - If it does not, or without a screen, in a terminal (it finds the stick):
+       sudo bash "$(ls /media/$USER/*/matrix-usb.sh /media/$USER/*/*/matrix-usb.sh 2>/dev/null | head -1)" install
    It does everything: missing packages, the models ({models_en}), the
    installation, the first administrator, and a new password for the user who
    ran it. After a broken download run it again: it continues.
