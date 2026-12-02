@@ -505,21 +505,43 @@ ViVeSecBox user (the token's `vvs_user` claim), that user's drives from
 (lifecycle) locks the linked account too. The document ACL judges a linked
 account as the ViVeSecBox user, an unlinked one only as itself; the
 administrator and store-writer roles are the local token's own. Only local
-accounts write the local rooms or administer the box; ACL rules are the
+accounts (and ViVeSecBox users with their local account, below) write the
+local rooms or administer the box; ACL rules are the
 ViVeSecBox's (`409 rules_managed_by_vivesecbox`). `GET /api/v1/ui/rooms`
 (web channel only, `404` elsewhere) lists what the caller reaches
 (`{"drives": [...], "vvs_user": ...}`); the gated web UI builds its room
 picker from it. An account that is not a member of this app gets a "no
 access" page instead.
 
-Linking (short code): the local user creates a code in the web UI (auth
-service); the ViVeSecBox user enters it in the embedded UI, which calls, over
-mTLS, `POST /api/v1/ui/link/preview` and `/confirm` with `{"code": "..."}`
-(`/status` needs no code). The adapter relays them to the auth service
-(`ADAPTER_AUTH_URL`, loopback only, key in `ADAPTER_LINK_KEY_FILE`) for the
+**The local account of a ViVeSecBox user** (like the Matrix's tunnel sign-in).
+On every mTLS request with a `VVS-User` the adapter asks the auth service
+(`POST /auth/link/account`, `ADAPTER_AUTH_URL`, loopback only, key in
+`ADAPTER_LINK_KEY_FILE`) for that user's local account in this app: the one
+the tunnel map names, created on first use with `AUTH_TUNNEL_AUTOCREATE`
+(`vvs-<hash>`), or, for the ViVeSecBox's owner (`VVS-Permissions: ...,owner`)
+with `AUTH_TUNNEL_OWNER_ADMIN`, made this app's administrator. The caller then
+acts with that account's rights: its rooms join the request scope, its roles
+are the administrator and store-writer roles (`user:local:<account>`,
+`role:<r>`; never the ViVeSecBox user's directory roles), and `/api/v1/ui/init`
+names it (`identity.account: {username, display_name, roles}`). The
+ViVeSecBox's drives, ws-fs, history and the document ACL stay the ViVeSecBox
+user's. A suspended, deleted or non-member account, or an auth service that
+cannot be asked, gives no local rights (fail closed). An administrator
+account manages the app's users over mTLS through
+`POST /api/v1/ui/auth/admin/<action>` (`users`, `users/create|update|delete|
+reset-totp|unlock|reset-password|unlink`, `events`, `system`; 64 KB body), which
+the adapter relays as the channel's user; the auth service checks the admin
+role in this app (`ADAPTER_IDENTITY_APP`).
+
+Linking (short code, only with `AUTH_LINK_CODES=on`; off by default): the
+local user creates a code in the web UI (auth service); the ViVeSecBox user
+enters it in the embedded UI, which calls, over mTLS,
+`POST /api/v1/ui/link/preview` and `/confirm` with `{"code": "..."}`
+(`/status` needs no code). The adapter relays them to the auth service for the
 channel's user only; errors keep the auth service's code (`invalid_code` 403,
-`too_many_attempts` 429, `already_linked` 409; `link_unavailable` 503). A
-linked ViVeSecBox user then also sees the account's local rooms, read-only.
+`too_many_attempts` 429, `already_linked` 409, `link_codes_off` 403;
+`link_unavailable` 503). A linked account replaces the automatic one in the
+tunnel map: the ViVeSecBox user then acts with it.
 
 **User lifecycle** (`lifecycle.py`). The ViVeSecBox reports directory events:
 

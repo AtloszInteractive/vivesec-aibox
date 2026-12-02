@@ -9,12 +9,14 @@
 // Inside the Matrix bootloader (E07b) both go through the ViVeSecBox frame
 // socket instead: /api/v1/matrix/auth/admin/<action> and /api/v1/matrix/admin/*,
 // which the tunnel gateway relays as the ViVeSecBox user's local account (for
-// another app chosen in the switcher: under /api/v1/matrix/apps/<id>/).
+// another app chosen in the switcher: under /api/v1/matrix/apps/<id>/). On the
+// tile of a paired box (the Office AI) the adapter relays them itself:
+// /api/v1/ui/auth/admin/<action> and /api/v1/ui/admin/*.
 // Both check the admin role themselves; this module only shapes the calls.
 
 import { appTunnelPrefix } from "@/lib/app-switch";
 import { frameRejection } from "@/lib/rag/frame-rejection";
-import { isMatrixEmbed, tunnelPath } from "@/lib/rag/adapter-client";
+import { isEmbedded, isMatrixEmbed, tunnelPath } from "@/lib/rag/adapter-client";
 import { followAuthSignal, gatePath, withCsrf } from "./client";
 
 export class AdminError extends Error {
@@ -61,9 +63,13 @@ async function call<T>(url: string, init: RequestInit): Promise<T> {
 }
 
 function authAdmin<T>(action: string, body: Record<string, unknown> = {}): Promise<T> {
+  // On a paired box's own tile the adapter relays the call for the ViVeSecBox
+  // user's local account (adapter/service.py _auth_admin).
   const url = isMatrixEmbed()
     ? `${appTunnelPrefix()}auth/admin/${action}`
-    : gatePath(`/auth/admin/${action}`);
+    : isEmbedded()
+      ? `/api/v1/ui/auth/admin/${action}`
+      : gatePath(`/auth/admin/${action}`);
   return call<T>(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

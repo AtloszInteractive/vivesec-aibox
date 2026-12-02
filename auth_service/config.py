@@ -95,9 +95,12 @@ class Settings:
         self.apps = list(dict.fromkeys(apps))
         self.paired_apps = [app for app in values.get("paired_apps") or () if app in self.apps
                             and app != MAIN_APP]
-        # The paired adapter's key for the link calls (/auth/link/preview, confirm, rooms).
+        # The paired adapter's key for the link calls (/auth/link/preview, confirm, rooms, account).
         self.link_key_file = values.get("link_key_file") or ""
         self.link_code_seconds = values.get("link_code_seconds", LINK_CODE_SECONDS)
+        # The link codes (/auth/link/start, preview, confirm); off: the ViVeSecBox
+        # user gets its account through /auth/link/account instead.
+        self.link_codes = values.get("link_codes", False) is True
 
     def app_audience(self, app):
         """The `aud` of an app's tokens: AUTH_JWT_AUDIENCE for main, with
@@ -175,6 +178,10 @@ class Settings:
         if owner not in ("on", "off"):
             warn("invalid AUTH_TUNNEL_OWNER_ADMIN=%r, using off" % owner)
         values["tunnel_owner_admin"] = owner == "on"
+        codes = text("AUTH_LINK_CODES", "off").lower()
+        if codes not in ("on", "off"):
+            warn("invalid AUTH_LINK_CODES=%r, using off" % codes)
+        values["link_codes"] = codes == "on"
         from auth import AuthError, normalize_drive  # auth imports this module
         drives = []
         for raw in _list(env.get("AUTH_TUNNEL_DEFAULT_DRIVES")):

@@ -34,10 +34,21 @@ class FakeLink:
     def __init__(self):
         self.calls = []
         self.error = None
+        self.accounts = {
+            "vvs-17": {"username": "anna", "display_name": "Anna", "roles": ["analyst"],
+                       "groups": ["team"], "drives": [TEAM + "/", BOARD + "/"]},
+            "boss": {"username": "vvs-b055", "display_name": "", "roles": ["admin"],
+                     "groups": [], "drives": [TEAM + "/"]},
+        }
+        self.admin_reply = (200, {"ok": True, "users": []})
 
-    def rooms(self, vvs_user):
-        self.calls.append(("rooms", vvs_user))
-        return [TEAM, BOARD] if vvs_user == "vvs-17" else []
+    def account(self, vvs_user, owner=False):
+        self.calls.append(("account", vvs_user, owner))
+        return dict(self.accounts.get(vvs_user) or authlink.NO_ACCOUNT)
+
+    def admin(self, action, vvs_user, body, client=""):
+        self.calls.append(("admin", action, vvs_user, body))
+        return self.admin_reply
 
     def status(self, vvs_user):
         self.calls.append(("status", vvs_user))
@@ -101,9 +112,12 @@ class ChannelHttpTest(StandaloneHttpCase):
                                                      if v is not None}, SECRET),
                 "X-Forwarded-Host": "box:9443"}
 
-    def box(self, user="vvs-17", drive=FINANCE):
+    def box(self, user="vvs-17", drive=FINANCE, permissions=None):
         self.mtls = True
-        return {"VVS-Drive": b64(drive + "/"), "VVS-User": user}
+        headers = {"VVS-Drive": b64(drive + "/"), "VVS-User": user}
+        if permissions is not None:
+            headers["VVS-Permissions"] = permissions
+        return headers
 
     def send(self, method, path, headers, body=None):
         headers = dict(headers)
@@ -168,8 +182,24 @@ class ChannelHttpTest(StandaloneHttpCase):
 
     def test_a_linked_vivesecbox_user_also_reads_the_local_rooms(self):
         self.assertEqual(sorted(self.scope_of(self.box())), [FINANCE, HR, TEAM])
-        self.assertEqual(self.link.calls, [("rooms", "vvs-17")])
+        self.assertEqual(self.link.calls, [("account", "vvs-17", False)])
         self.assertEqual(self.scope_of(self.box("lars")), [FINANCE])
+
+    def test_a_vivesecbox_user_acts_with_its_local_account(self):
+        status, body = self.send("GET", "/api/v1/ui/init", self.box(permissions="write, Owner"))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["user"], "vvs-17")
+        self.assertEqual(body["identity"]["account"],
+                         {"username": "anna", "display_name": "Anna", "roles": ["analyst"]})
+        self.assertEqual((body["identity"]["roles"], body["identity"]["groups"]),
+                         (["analyst"], ["team"]))
+        self.assertEqual(self.link.calls, [("account", "vvs-17", True)])
+        status, body = self.send("GET", "/api/v1/ui/init", self.box("lars"))
+        self.assertEqual((status, body["identity"]["account"]), (200, None))
+        # The web channel never asks: its caller is the local account itself.
+        self.link.calls.clear()
+        status, body = self.send("GET", "/api/v1/ui/init", self.web())
+        self.assertEqual((status, body["identity"]["account"], self.link.calls), (200, None, []))
 
     def test_vivesecbox_surfaces_need_mutual_tls_even_on_loopback(self):
         self.mtls = False
@@ -191,24 +221,78 @@ class ChannelHttpTest(StandaloneHttpCase):
         self.assertEqual(self.mirror.get(TEAM + "/x"), None)
 
     # -- the store -------------------------------------------------------------
-    def test_only_a_local_writer_changes_the_local_rooms(self):
+    def test_only_a_writer_account_changes_the_local_rooms(self):
         self.local_store.create_room("team")
         status, body = self.send("GET", "/api/v1/ui/store/info", self.web())
         self.assertEqual((status, body["writable"], body["rooms"]), (200, True, [TEAM]))
-        status, body = self.send("GET", "/api/v1/ui/store/info", self.box())
-        self.assertEqual((status, body["writable"], body["rooms"]), (200, False, [TEAM]))
-        upload = dict(self.box(), **{"X-Store-Path": TEAM + "/a.txt"})
-        self.assertEqual(self.request("POST", "/api/v1/ui/store/upload", b"hello", upload)[0], 403)
+        for user in ("vvs-17", "lars"):
+            status, body = self.send("GET", "/api/v1/ui/store/info", self.box(user))
+            self.assertEqual((status, body["writable"]), (200, False), user)
+            upload = dict(self.box(user), **{"X-Store-Path": TEAM + "/a.txt"})
+            self.assertEqual(self.request("POST", "/api/v1/ui/store/upload", b"hello", upload)[0],
+                             403, user)
+        status, body = self.send("GET", "/api/v1/ui/store/info", self.box("boss"))
+        self.assertEqual((status, body["writable"]), (200, True))
+        upload = dict(self.box("boss"), **{"X-Store-Path": TEAM + "/b.txt"})
+        self.assertEqual(self.request("POST", "/api/v1/ui/store/upload", b"hello", upload)[0], 202)
         upload = dict(self.web(), **{"X-Store-Path": TEAM + "/a.txt"})
         self.assertEqual(self.request("POST", "/api/v1/ui/store/upload", b"hello", upload)[0], 202)
 
+    def test_a_vivesecbox_user_without_an_account_gets_no_local_rights(self):
+        # The auth service cannot be asked: NO_ACCOUNT, fail closed.
+        self.link.accounts = {}
+        self.local_store.create_room("team")
+        self.assertEqual(self.scope_of(self.box("boss")), [FINANCE])
+        status, body = self.send("GET", "/api/v1/ui/store/info", self.box("boss"))
+        self.assertEqual((status, body["writable"]), (200, False))
+        self.assertEqual(self.send("GET", "/api/v1/ui/admin/rooms", self.box("boss"))[0], 404)
+
     # -- administration and linking --------------------------------------------
-    def test_only_a_local_admin_administers_the_box(self):
+    def test_only_an_admin_account_administers_the_box(self):
         self.assertEqual(self.send("GET", "/api/v1/ui/admin/rooms", self.web())[0], 200)
         self.assertEqual(self.send("GET", "/api/v1/ui/admin/rooms", self.web(roles=()))[0], 403)
-        self.assertEqual(self.send("GET", "/api/v1/ui/admin/rooms", self.box())[0], 404)
+        self.assertEqual(self.send("GET", "/api/v1/ui/admin/rooms", self.box())[0], 403)
+        self.assertEqual(self.send("GET", "/api/v1/ui/admin/rooms", self.box("lars"))[0], 404)
+        self.assertEqual(self.send("GET", "/api/v1/ui/admin/rooms", self.box("boss"))[0], 200)
         status, body = self.send("POST", "/api/v1/ui/admin/acl", self.web(), {"rules": {}})
         self.assertEqual((status, body["error"]), (409, "rules_managed_by_vivesecbox"))
+
+    def test_the_user_administration_is_relayed_for_the_channel_user_only(self):
+        status, body = self.send("POST", "/api/v1/ui/auth/admin/users/update", self.box("boss"),
+                                 {"username": "anna", "roles": ["analyst"], "vvs_user": "x",
+                                  "app": "main", "session": "s", "client": "c", "owner": True})
+        self.assertEqual((status, body), (200, {"ok": True, "users": []}))
+        self.assertEqual(self.link.calls[-1], ("admin", "users/update", "boss",
+                                               {"username": "anna", "roles": ["analyst"]}))
+        self.link.admin_reply = (403, {"ok": False, "error": "forbidden"})
+        status, body = self.send("POST", "/api/v1/ui/auth/admin/users", self.box(), {})
+        self.assertEqual((status, body["error"]), (403, "forbidden"))
+        calls = len(self.link.calls)
+        for path, headers in (("/api/v1/ui/auth/admin/users", self.web),
+                              ("/api/v1/ui/auth/admin/directory", lambda: self.box("boss")),
+                              ("/api/v1/ui/auth/admin/../link/rooms", lambda: self.box("boss"))):
+            self.assertEqual(self.send("POST", path, headers(), {})[0], 404, path)
+        self.assertEqual(self.send("POST", "/api/v1/ui/auth/admin/users", self.box("boss"),
+                                   {"x": "y" * 70000})[0], 413)
+        status, _, _ = self.request("POST", "/api/v1/ui/auth/admin/users", b"[1]",
+                                    dict(self.box("boss"), **{"Content-Type": "application/json"}))
+        self.assertEqual(status, 400)
+        self.assertEqual(self.send("POST", "/api/v1/ui/auth/admin/users",
+                                   self.box("Local:anna"), {})[0], 403)
+        self.assertNotIn("admin", [call[0] for call in self.link.calls[calls:]])
+
+    def test_an_admin_account_reads_documents_of_its_request_scope_only(self):
+        tpl = templates.TemplateStore(os.path.join(self.dir.name, "templates"))
+        for name, value in (("TEMPLATES", tpl), ("COMPANY", company_profile.CompanyProfile(tpl))):
+            patcher = patch.object(self.service, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for path in (TEAM + "/a.txt", HR + "/b.txt", FINANCE + "/c.txt", BOARD + "/d.txt"):
+            self.mirror.upsert(path, file=True, mtime=1, size=1)
+        status, body = self.send("GET", "/api/v1/ui/admin/company/documents", self.box("boss"))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(sorted(d["path"] for d in body["documents"]),
+                         [FINANCE + "/c.txt", TEAM + "/a.txt"])
 
     def test_a_local_admin_reads_documents_of_its_own_drives_only(self):
         tpl = templates.TemplateStore(os.path.join(self.dir.name, "templates"))

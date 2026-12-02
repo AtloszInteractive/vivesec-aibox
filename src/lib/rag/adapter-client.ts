@@ -646,7 +646,34 @@ export type SessionInfo = {
   user: string;
   name: string;
   roles: string[];
+  /** On the tile of a paired box: the local account the ViVeSecBox user acts
+   *  with (created on first use, like the Matrix's tunnel sign-in). */
+  account: EmbeddedAccount | null;
 };
+
+/** The box's local account the embedded page acts as. */
+export type EmbeddedAccount = { username: string; displayName: string; roles: string[] };
+
+function parseAccount(raw: unknown): EmbeddedAccount | null {
+  if (!raw || typeof raw !== "object") return null;
+  const a = raw as { username?: unknown; display_name?: unknown; roles?: unknown };
+  if (typeof a.username !== "string" || !a.username) return null;
+  return {
+    username: a.username,
+    displayName: typeof a.display_name === "string" ? a.display_name : "",
+    roles: Array.isArray(a.roles) ? a.roles.map(String) : [],
+  };
+}
+
+/** The local account of the embedded page: in the Matrix bootloader the
+ *  tunnel's (the session itself), on a paired box's tile the ViVeSecBox user's
+ *  account; null when the page has none (the ViVeSecBox's directory roles
+ *  never count as the box's). */
+export function embeddedAccount(s: SessionInfo): EmbeddedAccount | null {
+  if (s.account) return s.account;
+  if (isMatrixEmbed()) return { username: s.user, displayName: s.name, roles: s.roles };
+  return null;
+}
 
 let sessionRequest: Promise<SessionInfo> | null = null;
 
@@ -663,13 +690,14 @@ async function fetchSession(): Promise<SessionInfo> {
       );
     }
     const j = await safeJson(res);
-    const identity = (j.identity ?? {}) as { roles?: unknown; name?: unknown };
+    const identity = (j.identity ?? {}) as { roles?: unknown; name?: unknown; account?: unknown };
     return {
       drive: typeof j.drive === "string" ? j.drive : "",
       driveSelected: j.drive_selected !== false,
       user: typeof j.user === "string" ? j.user : "",
       name: typeof identity.name === "string" ? identity.name : "",
       roles: Array.isArray(identity.roles) ? identity.roles.map(String) : [],
+      account: parseAccount(identity.account),
     };
   } catch (err) {
     // A failed handshake must not be remembered: the box being unreachable at

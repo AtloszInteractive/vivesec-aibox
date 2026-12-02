@@ -281,8 +281,30 @@ roles and rooms into `main` once, at the first start.
 - The event log is per app: the events of that app, and the account-level
   ones of its members; main also sees those of unknown names.
 
-`AUTH_PAIRED_APPS` (`office`) names the app paired with a ViVeSecBox. There a
-local user can link its account to its own ViVeSecBox user:
+`AUTH_PAIRED_APPS` (`office`) names the app paired with a ViVeSecBox. Its
+adapter's mTLS channel (the tile on the ViVeSecBox) names the ViVeSecBox user
+of every request; that user gets the same local account the Matrix tunnel signs
+it in as, without a code:
+
+- `/auth/link/account {vvs_user, app, owner?}` answers the account the tunnel
+  map gives that identity, as the app sees it (`username`, `display_name`,
+  `roles`, `groups`, `drives`). An unmapped identity gets its `vvs-<hash>`
+  account like in the tunnel: with `AUTH_TUNNEL_AUTOCREATE` (its roles, no
+  rooms in the paired app) or, as the owner with `AUTH_TUNNEL_OWNER_ADMIN=on`,
+  role analyst plus admin in that app. The adapter adds the account's roles,
+  groups and rooms to the ViVeSecBox user (its drives stay the ViVeSecBox's).
+  A suspended, deleted or non-member account answers `username: null`.
+- An automatic `vvs-` account joins each app it reaches once (main: with the
+  default rooms), also when the other app created it; `auto_grants` remembers
+  this, so an app an administrator revoked is not given back. Accounts made
+  before this marker joined main; their earlier revokes stay.
+- The paired adapter makes `/auth/admin/<action>` calls of the paired app with
+  the link key alone and `{"vvs_user": ..., "app": "office"}`: the actor is
+  that identity's account, which must hold the admin role there (like the
+  tunnel gateway's admin calls; the directory calls stay main's).
+
+The link codes are off unless `AUTH_LINK_CODES=on` (`403 link_codes_off`).
+With them a local user can link its account to its own ViVeSecBox user:
 
 1. The local user asks for a code in the web UI: `/auth/link/start` (shown as
    `XXXX-XXXX`, valid `AUTH_LINK_CODE_SECONDS` = 10 minutes, one open code).
@@ -290,19 +312,22 @@ local user can link its account to its own ViVeSecBox user:
    channel). The paired adapter asks `/auth/link/preview` and shows whose
    account it is; after an explicit approval `/auth/link/confirm` makes the
    link and writes the tunnel map entry (`AUTH_TUNNEL_USERS_FILE`) unless an
-   administrator mapped that identity already. Wrong codes are throttled
-   (5 per ViVeSecBox user and 50 per box in 15 minutes).
+   administrator mapped that identity already. An entry pointing at the
+   identity's own `vvs-` account is replaced (and comes back when the link is
+   removed). Wrong codes are throttled (5 per ViVeSecBox user and 50 per box
+   in 15 minutes).
 3. The local user's tokens for that app then carry `vvs_user`: the adapter
    gives it that ViVeSecBox user's drives (its entitlements, read on every
    request). The adapter asks `/auth/link/rooms` for the linked user's local
    rooms and shows them to the ViVeSecBox user read-only.
 
-The preview, confirm and rooms calls take only the link key
+The preview, confirm, rooms and account calls take only the link key
 (`X-Auth-Link-Key`, `AUTH_LINK_KEY_FILE`, created by `manage.py init`); without
 a configured key they do not exist (404). The link holds only while the tunnel
-map agrees. The user removes it (`/auth/link/remove`) or an administrator does
-(`/auth/admin/users/unlink`); a password or 2FA reset, revoking the paired
-app and deletion remove it too. No call lets an administrator make a link.
+map agrees. The user removes it (`/auth/link/remove`, also with the codes off)
+or an administrator does (`/auth/admin/users/unlink`); a password or 2FA reset,
+revoking the paired app and deletion remove it too. No call lets an
+administrator make a link.
 
 ```bash
 docker exec -it vivesec-auth python /app/auth_service/manage.py grant anna --app office --role analyst

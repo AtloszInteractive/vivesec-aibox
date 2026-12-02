@@ -30,6 +30,7 @@ class AppsTestCase(AuthTestCase):
     def make(self, **overrides):
         overrides.setdefault("apps", ["office"])
         overrides.setdefault("paired_apps", ["office"])
+        overrides.setdefault("link_codes", True)
         return super().make(**overrides)
 
     def verifier(self, audience):
@@ -322,6 +323,146 @@ class TunnelAppTest(AppsTestCase):
         self.assertEqual(self.auth.me(session, "office")["apps"], ["office"])
 
 
+class AccountTest(AppsTestCase):
+    """The ViVeSecBox user of the paired app's mTLS channel gets the account
+    the tunnel signs it in as (like the Matrix AI), without a link code."""
+
+    def configure(self, **values):
+        values.setdefault("apps", ["office"])
+        values.setdefault("paired_apps", ["office"])
+        self.auth.settings = config.Settings(data_dir=self.dir, **values)
+
+    def granted(self, app):
+        return [e["username"] for e in self.auth.list_events(100, app=app)
+                if e["event"] in ("user_granted", "tunnel_user_created")]
+
+    def test_the_vivesecbox_user_gets_one_account_for_the_office_and_the_matrix(self):
+        self.configure(tunnel_autocreate="analyst", tunnel_default_drives=["/storage/drives/kozos/"])
+        account = self.auth.link_account(VVS_USER, "office")
+        name = tunnel.auto_username(VVS_USER)
+        self.assertEqual((account["username"], account["roles"], account["drives"]), (name, ["analyst"], []))
+        self.assertEqual(self.map(), {VVS_USER: name})
+        self.assertEqual(self.auth.link_account(VVS_USER, "office")["username"], name)
+        self.assertEqual(self.granted("office"), [name])
+        # The Matrix tunnel signs the same account in, which joins main with the default rooms.
+        main = self.auth.issue_tunnel_token(VVS_USER)
+        self.assertEqual((main["user"]["username"], main["apps"]), (name, ["main", "office"]))
+        self.assertEqual(self.auth.store.get_user(name)["drives"], ["/storage/drives/kozos/"])
+        self.assertIsNone(self.auth.store.link_of(vvs_user=VVS_USER))
+        # An administrator's revoke stays; suspending ends the rights of the account.
+        self.auth.revoke_user("cli", name, app="office")
+        for _ in range(2):
+            self.assertEqual(self.auth.link_account(VVS_USER, "office"),
+                             {"username": None, "roles": [], "groups": [], "drives": []})
+        self.auth.grant_user("cli", name, ["viewer"], app="office")
+        self.assertEqual(self.auth.link_account(VVS_USER, "office")["roles"], ["viewer"])
+        self.auth.update_user("cli", name, status="suspended", app="office", root=True)
+        self.assertIsNone(self.auth.link_account(VVS_USER, "office")["username"])
+        self.assertRefused("not_paired", 404, self.auth.link_account, VVS_USER, "main")
+        self.assertRefused("invalid_vvs_user", 400, self.auth.link_account, "../x", "office")
+
+    def test_an_account_the_administrator_mapped_keeps_its_own_rights(self):
+        self.configure(tunnel_autocreate="analyst")
+        self.office_user("anna", roles=("viewer",))
+        tunnel.write_map(self.auth.settings.tunnel_users_file, {VVS_USER: "anna"})
+        account = self.auth.link_account(VVS_USER, "office")
+        self.assertEqual((account["username"], account["roles"], account["drives"]),
+                         ("anna", ["viewer"], [OFFICE_DRIVE]))
+        self.auth.revoke_user("cli", "anna", app="office")
+        self.assertIsNone(self.auth.link_account(VVS_USER, "office")["username"])
+        self.assertEqual(self.granted("office"), ["anna"])  # the administrator's grant only
+
+    def test_without_autocreate_only_the_owner_gets_an_account_and_administers_the_office(self):
+        self.configure(tunnel_owner_admin=True)
+        self.assertIsNone(self.auth.link_account(OTHER_VVS, "office")["username"])
+        self.assertEqual(self.map(), {})
+        account = self.auth.link_account(VVS_USER, "office", owner=True)
+        self.assertEqual(account["roles"], ["admin", "analyst"])
+        name = account["username"]
+        self.assertEqual(self.auth.tunnel_admin_actor(VVS_USER, app="office"), name)
+        self.assertEqual(self.auth.store.user_grants(name), {"office": ["admin", "analyst"]})
+        # The owner in the Matrix tunnel: main joins it, with the admin role there too.
+        self.auth.issue_tunnel_token(VVS_USER, owner=True)
+        self.assertEqual(self.auth.store.user_grants(name)["main"], ["admin", "analyst"])
+        self.assertRefused("invalid_owner", 400, self.auth.link_account, VVS_USER, "office", owner="yes")
+        # Without AUTH_TUNNEL_OWNER_ADMIN the owner flag counts for nothing.
+        self.configure()
+        self.assertIsNone(self.auth.link_account(OTHER_VVS, "office", owner=True)["username"])
+
+    def test_the_owner_administers_only_the_app_it_comes_through(self):
+        self.configure(tunnel_owner_admin=True)
+        self.office_user("anna")
+        tunnel.write_map(self.auth.settings.tunnel_users_file, {VVS_USER: "anna"})
+        self.assertEqual(self.auth.link_account(VVS_USER, "office", owner=True)["roles"], ["admin", "analyst"])
+        self.assertEqual(self.auth.store.get_user("anna")["roles"], ["analyst"])
+
+    def test_automatic_users_made_before_the_markers_join_the_office_but_stay_revoked(self):
+        self.configure(tunnel_autocreate="analyst")
+        name = self.auth.issue_tunnel_token(VVS_USER)["user"]["username"]
+        other = self.auth.issue_tunnel_token(OTHER_VVS)["user"]["username"]
+        self.auth.grant_user("cli", other, ["analyst"], app="office")
+        self.auth.revoke_user("cli", other, app="office")
+        self.auth.store.revoke_grant(name, "main")
+        # An older service build kept no markers.
+        connection = sqlite3.connect(self.auth.settings.db_path)
+        with connection:
+            connection.execute("DELETE FROM auto_grants")
+            connection.execute("DELETE FROM meta WHERE key = 'auto_grants'")
+        connection.close()
+        self.auth.store.close()
+        self.auth.store = store_module.Store(self.auth.settings.db_path)
+        self.addCleanup(self.auth.store.close)
+        self.assertEqual(self.auth.link_account(VVS_USER, "office")["username"], name)
+        self.assertIsNone(self.auth.link_account(OTHER_VVS, "office")["username"])
+        self.assertRefused("tunnel_user_unknown", 403, self.auth.issue_tunnel_token, VVS_USER)
+
+    def test_a_deleted_automatic_user_stays_deleted(self):
+        self.configure(tunnel_autocreate="analyst")
+        name = self.auth.link_account(VVS_USER, "office")["username"]
+        self.auth.delete_user("cli", name, app="office", root=True)
+        self.assertIsNone(self.auth.link_account(VVS_USER, "office")["username"])
+        self.assertIsNone(self.auth.store.get_user(name))
+
+    def test_an_app_the_administrator_decided_is_never_joined_again(self):
+        self.configure(tunnel_autocreate="analyst")
+        name = self.auth.issue_tunnel_token(VVS_USER)["user"]["username"]
+        self.auth.grant_user("cli", name, ["viewer"], app="office")
+        self.auth.revoke_user("cli", name, app="office")
+        self.assertIsNone(self.auth.link_account(VVS_USER, "office")["username"])
+        # The other way round: an office account an administrator took out of main.
+        other = self.auth.link_account(OTHER_VVS, "office")["username"]
+        self.auth.grant_user("cli", other, ["analyst"], app="main")
+        self.auth.revoke_user("cli", other, app="main")
+        self.assertRefused("tunnel_user_unknown", 403, self.auth.issue_tunnel_token, OTHER_VVS)
+
+    def test_the_link_codes_are_off_by_default(self):
+        self.configure(tunnel_autocreate="analyst")
+        self.office_user("anna")
+        session = self.sign_in()[0]["session"]
+        for function, args in ((self.auth.link_start, (session, "office")),
+                               (self.auth.link_preview, (VVS_USER, "AAAA-AAAA", "office")),
+                               (self.auth.link_confirm, (VVS_USER, "AAAA-AAAA", "office"))):
+            self.assertRefused("link_codes_off", 403, function, *args)
+        self.auth.link_remove(session, "office")
+        self.assertFalse(config.Settings.from_env({}).link_codes)
+        self.assertTrue(config.Settings.from_env({"AUTH_LINK_CODES": "on"}).link_codes)
+        self.assertFalse(config.Settings.from_env({"AUTH_LINK_CODES": "yes"}, warn=lambda m: None).link_codes)
+
+    def test_a_code_link_replaces_the_automatic_account_and_gives_it_back(self):
+        self.configure(tunnel_autocreate="analyst", link_codes=True)
+        name = self.auth.link_account(VVS_USER, "office")["username"]
+        self.office_user("anna")
+        session = self.sign_in()[0]["session"]
+        code = self.auth.link_start(session, "office")["code"]
+        self.assertEqual(self.auth.link_preview(VVS_USER, code, "office")["username"], "anna")
+        self.auth.link_confirm(VVS_USER, code, "office")
+        self.assertEqual(self.map(), {VVS_USER: "anna"})
+        self.assertEqual(self.auth.link_account(VVS_USER, "office")["username"], "anna")
+        self.auth.link_remove(session, "office")
+        self.assertEqual(self.map(), {})
+        self.assertEqual(self.auth.link_account(VVS_USER, "office")["username"], name)
+
+
 class LinkServiceTest(AppsTestCase):
     def serve(self, link_key):
         server = service.AuthServer(("127.0.0.1", 0), self.auth, SERVICE_KEY, link_key=link_key)
@@ -356,3 +497,29 @@ class LinkServiceTest(AppsTestCase):
                                    {service.LINK_KEY_HEADER: LINK_KEY.decode()})[0], 401)
         base = self.serve(None)
         self.assertEqual(self.call(base, "/auth/link/rooms", body, {service.LINK_KEY_HEADER: "x"})[0], 404)
+
+    def test_the_paired_adapter_administers_the_office_for_the_owner_with_the_link_key(self):
+        self.auth.settings = config.Settings(data_dir=self.dir, apps=["office"], paired_apps=["office"],
+                                             tunnel_owner_admin=True)
+        self.office_user("anna")
+        base = self.serve(LINK_KEY)
+        link = {service.LINK_KEY_HEADER: LINK_KEY.decode()}
+        status, answer = self.call(base, "/auth/link/account",
+                                   {"vvs_user": VVS_USER, "app": "office", "owner": True}, link)
+        self.assertEqual((status, answer["roles"]), (200, ["admin", "analyst"]))
+        body = {"vvs_user": VVS_USER, "app": "office"}
+        status, answer = self.call(base, "/auth/admin/users", body, link)
+        self.assertEqual((status, [u["username"] for u in answer["users"]]),
+                         (200, ["anna", tunnel.auto_username(VVS_USER)]))
+        self.assertEqual(self.call(base, "/auth/admin/users", dict(body, app="main"), link)[1]["error"],
+                         "not_paired")
+        self.assertEqual(self.call(base, "/auth/admin/directory", body, link)[1]["error"], "forbidden")
+        self.assertEqual(self.call(base, "/auth/admin/users", dict(body, vvs_user=OTHER_VVS), link)[1]["error"],
+                         "tunnel_user_unknown")
+        self.assertEqual(self.call(base, "/auth/admin/users", body, {service.LINK_KEY_HEADER: "wrong"})[0], 401)
+        # With the service key the body's vvs_user is never read.
+        self.assertEqual(self.call(base, "/auth/admin/users", body,
+                                   dict(link, **{service.KEY_HEADER: SERVICE_KEY.decode()}))[1]["error"],
+                         "session_invalid")
+        base = self.serve(None)
+        self.assertEqual(self.call(base, "/auth/admin/users", body, link)[0], 404)

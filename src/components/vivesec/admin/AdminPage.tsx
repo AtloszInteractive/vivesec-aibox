@@ -32,9 +32,10 @@ import {
   type DirectoryInfo,
   type Room,
 } from "@/lib/auth/admin-client";
+import { currentApp } from "@/lib/app-switch";
 import { fetchGateSession, gatePath } from "@/lib/auth/client";
 import { ADMIN_ROLE, LOGIN_PATH } from "@/lib/auth/protocol";
-import { adapterSession } from "@/lib/rag/adapter-client";
+import { adapterSession, embeddedAccount } from "@/lib/rag/adapter-client";
 import { GateLogo, LanguagePicker } from "../AuthPages";
 import { ACCENT_TEXT } from "../brand";
 import { LanguageProvider, useLang } from "../i18n";
@@ -94,7 +95,9 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
     if (onClose) {
       void adapterSession()
         .then((s) => {
-          if (s.roles.includes(ADMIN_ROLE)) setGate({ state: "ready", me: s.user, app: "main" });
+          const account = embeddedAccount(s);
+          if (account?.roles.includes(ADMIN_ROLE))
+            setGate({ state: "ready", me: account.username, app: currentApp() });
           else onClose();
         })
         .catch(() => onClose());

@@ -1,14 +1,17 @@
 """The link between a ViVeSecBox user and a local account (P3).
 
-On a paired box the auth service keeps the links; the adapter only relays the
-ViVeSecBox user's half of the short-code flow (preview, confirm) and asks for
-the local rooms a linked ViVeSecBox user may read. The calls go to the auth
+On a paired box the auth service keeps the links; the adapter asks for the
+local account of the ViVeSecBox user of its mTLS channel (the one the tunnel
+signs it in as, created when it has none: its roles, groups and rooms here),
+relays that user's administration calls when the account is an administrator,
+and, with the link codes on, the ViVeSecBox user's half of the short-code flow
+(preview, confirm). The calls go to the auth
 service on loopback, authenticated with the link key (a file shared with the
 auth service only); the ViVeSecBox user is always the one the mutual-TLS
 channel asserted, never one from the request body.
 
 Stdlib only. A missing or invalid configuration disables the feature: the link
-endpoints answer 404 and no ViVeSecBox user gets local rooms.
+endpoints answer 404 and no ViVeSecBox user gets a local account.
 """
 import json
 import os
@@ -20,6 +23,9 @@ import urllib.request
 LINK_KEY_HEADER = "X-Auth-Link-Key"
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 MAX_RESPONSE_BYTES = 65536
+# An administrative answer lists every member of the app.
+MAX_ADMIN_RESPONSE_BYTES = 8 * 1024 * 1024
+NO_ACCOUNT = {"username": None, "display_name": "", "roles": [], "groups": [], "drives": []}
 
 
 class LinkError(Exception):
@@ -87,28 +93,41 @@ class AuthLink:
             raise LinkError(503, "link_unavailable")
         return key.decode("ascii", "replace")
 
-    def _call(self, path, vvs_user, **fields):
-        if not self.enabled:
-            raise LinkError(404, "not_found")
-        body = dict(fields, vvs_user=vvs_user, app=self.app, client="adapter")
+    def _post(self, path, body, limit=MAX_RESPONSE_BYTES):
+        """(HTTP status, JSON object or None) of one call; OSError and the like
+        when the auth service cannot be reached."""
         request = urllib.request.Request(
             self.url + path, data=json.dumps(body).encode("utf-8"), method="POST",
             headers={"Content-Type": "application/json", LINK_KEY_HEADER: self._key()})
         try:
             with self._opener.open(request, timeout=self.timeout) as response:
-                payload = json.loads(response.read(MAX_RESPONSE_BYTES).decode("utf-8"))
+                status, raw = response.status, response.read(limit)
         except urllib.error.HTTPError as e:
             try:
-                code = json.loads(e.read(MAX_RESPONSE_BYTES).decode("utf-8")).get("error")
-            except (ValueError, UnicodeDecodeError, AttributeError, OSError):
-                code = None
-            # The link key and the route are ours: their failures are the box's.
-            if e.code in (401, 404) or not isinstance(code, str):
-                raise LinkError(503, "link_unavailable")
-            raise LinkError(e.code, code)
-        except (OSError, ValueError, UnicodeDecodeError):
+                status, raw = e.code, e.read(limit)
+            except OSError:
+                status, raw = e.code, b""
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            payload = None
+        return status, payload if isinstance(payload, dict) else None
+
+    def _call(self, path, vvs_user, **fields):
+        if not self.enabled:
+            raise LinkError(404, "not_found")
+        body = dict(fields, vvs_user=vvs_user, app=self.app, client="adapter")
+        try:
+            status, payload = self._post(path, body)
+        except (OSError, ValueError):
             raise LinkError(503, "link_unavailable")
-        if not isinstance(payload, dict) or not payload.get("ok"):
+        if status != 200:
+            code = payload.get("error") if payload else None
+            # The link key and the route are ours: their failures are the box's.
+            if status in (401, 404) or not isinstance(code, str):
+                raise LinkError(503, "link_unavailable")
+            raise LinkError(status, code)
+        if not payload or not payload.get("ok"):
             raise LinkError(503, "link_unavailable")
         return payload
 
@@ -129,16 +148,44 @@ class AuthLink:
             return {"username": None, "display_name": ""}
         return self._account(payload)
 
-    def rooms(self, vvs_user):
-        """The local rooms of the account linked to `vvs_user`; [] when there is
-        no link or the auth service cannot be asked (fail closed)."""
+    def account(self, vvs_user, owner=False):
+        """The local account of `vvs_user` (the one the tunnel signs it in as,
+        created when it has none), with its roles, groups and rooms in this
+        app; NO_ACCOUNT when it has none or the auth service cannot be asked
+        (fail closed). `owner`: the ViVeSecBox marked the request as its
+        owner's."""
         try:
-            payload = self._call("/auth/link/rooms", vvs_user)
+            payload = self._call("/auth/link/account", vvs_user, owner=bool(owner))
         except LinkError as e:
             if e.status != 404:
-                _warn("local rooms of %r unavailable: %s" % (vvs_user, e.code))
-            return []
-        drives = payload.get("drives")
-        if not payload.get("username") or not isinstance(drives, list):
-            return []
-        return [d for d in drives if isinstance(d, str)]
+                _warn("account of %r unavailable: %s" % (vvs_user, e.code))
+            return dict(NO_ACCOUNT)
+        name = payload.get("username")
+        if not isinstance(name, str) or not name:
+            return dict(NO_ACCOUNT)
+
+        def strings(field):
+            value = payload.get(field)
+            return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+        display = payload.get("display_name")
+        return {"username": name, "display_name": display if isinstance(display, str) else "",
+                "roles": strings("roles"), "groups": strings("groups"), "drives": strings("drives")}
+
+    def admin(self, action, vvs_user, body, client=""):
+        """Relay one `/auth/admin/<action>` call of the app's administration
+        page for `vvs_user` (the auth service checks that its account holds
+        the admin role): (HTTP status, JSON answer)."""
+        if not self.enabled:
+            return 404, {"ok": False, "error": "not_found"}
+        body = dict(body, vvs_user=vvs_user, app=self.app, client=client or "adapter")
+        try:
+            status, payload = self._post("/auth/admin/" + action, body, MAX_ADMIN_RESPONSE_BYTES)
+        except LinkError as e:
+            return e.status, {"ok": False, "error": e.code}
+        except (OSError, ValueError):
+            return 503, {"ok": False, "error": "link_unavailable"}
+        if payload is None or (status in (401, 404) and payload.get("error") in ("link_key", "not_found")):
+            # The key and the route are ours: their failures are the box's.
+            return 503, {"ok": False, "error": "link_unavailable"}
+        return status, payload

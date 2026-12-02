@@ -4535,7 +4535,7 @@
       "default": "off",
       "allowed": "off, analyst",
       "fail_safe": "Anything else is off (with a warning): an unmapped ViVeSecBox user gets no token. A created user has no rooms, so it sees no document until an administrator gives it one; a user the administrator deleted or suspended stays refused; a broken tunnel map is never overwritten.",
-      "impact": "analyst: a ViVeSecBox user without a mapping gets its own local user on the first visit through the tunnel (vvs-<10 hex of the sha256 of its VVS-User>, role analyst, no rooms, no password) and the mapping is written. The Spark installer sets it from MATRIX_TUNNEL_AUTOCREATE (default analyst).",
+      "impact": "analyst: a ViVeSecBox user without a mapping gets its own local user on the first visit through the tunnel or the tile of the paired app (AUTH_PAIRED_APPS) (vvs-<10 hex of the sha256 of its VVS-User>, role analyst, no rooms, no password) and the mapping is written; the one account joins each app it reaches. The Spark installer sets it from MATRIX_TUNNEL_AUTOCREATE (default analyst).",
       "change": "restart",
       "secret": false,
       "internal": false,
@@ -4553,6 +4553,23 @@
       "allowed": "off, on",
       "fail_safe": "Anything else is off (with a warning): administrators come only from the user records (manage.py tunnel-map promote, the administration page). A user an administrator deleted or suspended stays refused, the owner too; a directory user's roles are never changed.",
       "impact": "on: a request the ViVeSecBox marks as its owner's (VVS-Permissions naming owner, passed on by the tunnel gateway) gets that identity a local user (created like AUTH_TUNNEL_AUTOCREATE, also when that is off) and the admin role, again on every visit. A former owner keeps the role until an administrator removes it. The Spark installer sets it from MATRIX_TUNNEL_OWNER_ADMIN (default on).",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "off",
+        "on"
+      ]
+    },
+    {
+      "name": "AUTH_LINK_CODES",
+      "component": "auth",
+      "category": "security",
+      "type": "enum",
+      "default": "off",
+      "allowed": "off, on",
+      "fail_safe": "Anything else is off (with a warning): /auth/link/start, preview and confirm answer 403 link_codes_off. Links made earlier stay until removed; a ViVeSecBox user of the paired app still gets its account from the tunnel map (AUTH_TUNNEL_AUTOCREATE, AUTH_TUNNEL_OWNER_ADMIN).",
+      "impact": "on: a local user may link its account to its own ViVeSecBox user with a one-time code typed in the paired app's tile; the link replaces the identity's automatic vvs- account in the tunnel map, unless an administrator mapped it already.",
       "change": "restart",
       "secret": false,
       "internal": false,

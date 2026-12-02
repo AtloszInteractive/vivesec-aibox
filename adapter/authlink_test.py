@@ -87,17 +87,46 @@ class AuthLinkTest(unittest.TestCase):
             self.link.preview("vvs-17", "ABCD-1234")
         self.assertEqual(caught.exception.status, 503)
 
-    def test_rooms_fail_closed(self):
-        FakeAuth.replies = {"/auth/link/rooms": (200, {
-            "ok": True, "username": "anna", "drives": ["/storage/local/team", 7]})}
-        self.assertEqual(self.link.rooms("vvs-17"), ["/storage/local/team"])
+    def test_the_account_fails_closed(self):
+        FakeAuth.replies = {"/auth/link/account": (200, {
+            "ok": True, "username": "anna", "display_name": "Anna", "roles": ["admin", 7],
+            "groups": "team", "drives": ["/storage/local/team", None]})}
+        self.assertEqual(self.link.account("vvs-17", owner=True),
+                         {"username": "anna", "display_name": "Anna", "roles": ["admin"],
+                          "groups": [], "drives": ["/storage/local/team"]})
+        self.assertEqual(FakeAuth.calls[-1][2], {"vvs_user": "vvs-17", "owner": True,
+                                                 "app": "office", "client": "adapter"})
+        for status, payload in ((200, {"ok": True, "username": None, "roles": ["admin"]}),
+                                (503, {"ok": False, "error": "tunnel_map_unusable"}),
+                                (404, {"ok": False, "error": "not_found"}),
+                                (200, b"<html>")):
+            FakeAuth.replies = {"/auth/link/account": (status, payload)}
+            self.assertEqual(self.link.account("vvs-17"), authlink.NO_ACCOUNT, status)
+        self.assertEqual(authlink.AuthLink(None, None, None).account("vvs-17"), authlink.NO_ACCOUNT)
+
+    def test_status_names_the_mapped_account(self):
+        FakeAuth.replies = {"/auth/link/rooms": (200, {"ok": True, "username": "anna",
+                                                       "drives": []})}
         self.assertEqual(self.link.status("vvs-17")["username"], "anna")
-        FakeAuth.replies = {"/auth/link/rooms": (200, {"ok": True, "username": None,
-                                                       "drives": ["/storage/local/team"]})}
-        self.assertEqual(self.link.rooms("vvs-17"), [])
+        FakeAuth.replies = {"/auth/link/rooms": (200, {"ok": True, "username": None})}
         self.assertEqual(self.link.status("vvs-17"), {"username": None, "display_name": ""})
-        FakeAuth.replies = {"/auth/link/rooms": (503, {"ok": False, "error": "tunnel_map_unusable"})}
-        self.assertEqual(self.link.rooms("vvs-17"), [])
+
+    def test_admin_calls_pass_the_answer_through_as_the_channel_user(self):
+        FakeAuth.replies = {"/auth/admin/users": (200, {"ok": True, "users": [{"username": "a"}]}),
+                            "/auth/admin/users/delete": (403, {"ok": False, "error": "forbidden"})}
+        self.assertEqual(self.link.admin("users", "vvs-17", {"vvs_user": "x", "app": "main"},
+                                         client="10.0.0.9"),
+                         (200, {"ok": True, "users": [{"username": "a"}]}))
+        self.assertEqual(FakeAuth.calls[-1][1:], (KEY, {"vvs_user": "vvs-17", "app": "office",
+                                                        "client": "10.0.0.9"}))
+        self.assertEqual(self.link.admin("users/delete", "vvs-17", {"username": "b"}),
+                         (403, {"ok": False, "error": "forbidden"}))
+        for status, payload in ((401, {"ok": False, "error": "link_key"}),
+                                (404, {"ok": False, "error": "not_found"}), (500, b"<html>")):
+            FakeAuth.replies = {"/auth/admin/users": (status, payload)}
+            self.assertEqual(self.link.admin("users", "vvs-17", {}),
+                             (503, {"ok": False, "error": "link_unavailable"}), status)
+        self.assertEqual(authlink.AuthLink(None, None, None).admin("users", "vvs-17", {})[0], 404)
 
 
 if __name__ == "__main__":

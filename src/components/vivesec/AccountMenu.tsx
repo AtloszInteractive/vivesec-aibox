@@ -13,6 +13,7 @@ import {
 } from "@/lib/auth/protocol";
 import {
   adapterSession,
+  embeddedAccount,
   isEmbedded,
   isMatrixEmbed,
   linkStatus,
@@ -32,11 +33,12 @@ const SHOW_ACCOUNT_LINKS = false;
 /**
  * The signed-in user of a standalone box, with password change and sign-out.
  * Renders nothing on a box in vivesecbox mode or in the ViVeSecBox embedding,
- * where the ViVeSecBox owns the login, with two exceptions: inside the Matrix
- * app an administrator gets the administration page, opened over the app; and
- * inside the AI of a paired box the ViVeSecBox user may link its local account.
- * On the web page of a paired box the local account may link itself too. Both
- * link entries are hidden while SHOW_ACCOUNT_LINKS is false.
+ * where the ViVeSecBox owns the login, with two exceptions: in the embedding an
+ * administrator account (the Matrix tunnel's, or on a paired box's tile the
+ * ViVeSecBox user's local account) gets the administration page, opened over
+ * the app; and inside the AI of a paired box the ViVeSecBox user may link its
+ * local account. On the web page of a paired box the local account may link
+ * itself too. Both link entries are hidden while SHOW_ACCOUNT_LINKS is false.
  */
 export function AccountMenu() {
   const { tm } = useLang();
@@ -78,8 +80,7 @@ export function AccountMenu() {
       if (!cancelled) setAttention(needsAttention(auth, adapter));
     };
     if (isEmbedded()) {
-      if (!isMatrixEmbed()) {
-        if (!SHOW_ACCOUNT_LINKS) return;
+      if (!isMatrixEmbed() && SHOW_ACCOUNT_LINKS) {
         // 404 everywhere but on the ViVeSecBox channel of a paired box.
         void linkStatus()
           .then((account) => {
@@ -90,15 +91,18 @@ export function AccountMenu() {
           cancelled = true;
         };
       }
+      // The Matrix tunnel's account, or on a paired box's tile the ViVeSecBox
+      // user's local account: an administrator gets the administration page.
       void adapterSession()
         .then(async (s) => {
-          if (cancelled || !s.roles.includes(ADMIN_ROLE)) return;
+          const account = embeddedAccount(s);
+          if (cancelled || !account?.roles.includes(ADMIN_ROLE)) return;
           setEmbedded(true);
           setUser({
-            username: s.user,
-            display_name: s.name,
+            username: account.username,
+            display_name: account.displayName || s.name,
             source: "local",
-            roles: s.roles,
+            roles: account.roles,
             drives: [],
           });
           await checkAttention();

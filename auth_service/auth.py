@@ -620,9 +620,12 @@ class Authenticator:
         (VVS-Permissions: owner); with AUTH_TUNNEL_OWNER_ADMIN=on that user is
         created when needed and holds the admin role on every visit.
         `app` (P4, none = main): the token is for that app. Only main creates
-        users or makes the owner an administrator; another app needs the mapped
-        user to be its member already. A paired app's token carries `vvs_user`
-        only when the user's own link names this very identity."""
+        users or makes the owner an administrator (the paired app does both on
+        its own channel, link_account); another app needs the mapped user to be
+        its member already. The identity's automatic account joins main once
+        (`_auto_join`), also when the paired app created it. A paired app's
+        token carries `vvs_user` only when the user's own link names this very
+        identity."""
         app = self._app(app)
         identity = tunnel.normalize_vvs_user(vvs_user)
         if identity is None:
@@ -651,6 +654,8 @@ class Authenticator:
             name = self.tunnel_user_for(identity, ("analyst",), client=client, limit=tunnel.MAX_ENTRIES)
         elif name is None and create and self.settings.tunnel_autocreate_roles is not None:
             name = self.tunnel_user_for(identity, self.settings.tunnel_autocreate_roles, client=client)
+        if name and (create or owner):
+            self._auto_join(name, identity, app, client, owner)
         user = self.store.get_user(name, app) if name else None
         if user is None or user["status"] != "active" or not (user["member"] or owner):
             reason = "not mapped" if name is None else ("no such user" if user is None else
@@ -670,18 +675,42 @@ class Authenticator:
                 raise AuthError("tunnel_user_unknown", 403)
         elif owner and ADMIN_ROLE not in user["roles"]:
             # A directory user's roles belong to AD and the group map.
-            now = self.clock()
-            self.store.update_user(user["username"], now, roles=sorted(set(user["roles"]) | {ADMIN_ROLE}))
-            self._event("tunnel_owner_admin", user["username"], actor="tunnel", client=client,
-                        detail="VVS-User %s: ViVeSecBox owner" % identity)
-            user = self.store.get_user(user["username"])
+            user = self._owner_admin(user, identity, app, client)
         return user
 
-    def tunnel_user_for(self, identity, roles, actor="tunnel", client="", limit=None):
+    def _owner_admin(self, user, identity, app, client):
+        """The ViVeSecBox owner holds the admin role in `app` (local users only)."""
+        now = self.clock()
+        self.store.update_user(user["username"], now, app=app,
+                               roles=sorted(set(user["roles"]) | {ADMIN_ROLE}))
+        self._event("tunnel_owner_admin", user["username"], actor="tunnel", client=client, app=app,
+                    detail="VVS-User %s: ViVeSecBox owner" % identity)
+        return self.store.get_user(user["username"], app)
+
+    def _auto_join(self, name, identity, app, client, owner=False):
+        """The automatic account of a ViVeSecBox identity (`vvs-<hash>`) joins
+        every app it reaches once: with the AUTH_TUNNEL_AUTOCREATE roles (the
+        owner: analyst), and in main the default rooms. An account an
+        administrator took out of an app stays out; a mapped account of another
+        name is the administrator's, never joined on its own."""
+        if name != tunnel.auto_username(identity):
+            return
+        roles = self.settings.tunnel_autocreate_roles
+        if roles is None and owner:
+            roles = ("analyst",)
+        if roles is None:
+            return
+        drives = list(self.settings.tunnel_default_drives) if app == MAIN_APP else []
+        if self.store.auto_join(name, app, list(roles), drives, self.clock()):
+            self._event("user_granted", name, actor="tunnel", client=client, app=app,
+                        detail="VVS-User %s, roles=%s" % (identity, ",".join(roles)))
+
+    def tunnel_user_for(self, identity, roles, actor="tunnel", client="", limit=None, app=MAIN_APP):
         """The local user of a ViVeSecBox identity, created and mapped when it has
-        none: `vvs-<hash>`, the given roles, the default rooms
-        (AUTH_TUNNEL_DEFAULT_DRIVES), no password (it signs in through the
-        tunnel only). None when the limit of such users is reached."""
+        none: `vvs-<hash>`, member of `app` with the given roles, in main the
+        default rooms (AUTH_TUNNEL_DEFAULT_DRIVES), no password (it signs in
+        through the ViVeSecBox only). None when the limit of such users is
+        reached."""
         limit = self.settings.tunnel_autocreate_max if limit is None else limit
         with self._tunnel_lock:
             mapping = self.tunnel_map.mapping()
@@ -695,12 +724,14 @@ class Authenticator:
                 return None
             name = tunnel.auto_username(identity)
             now = self.clock()
-            if self.store.insert_user(name, now, source=LOCAL, password_hash=None, must_change_password=False,
-                                      password_changed_at=now,
+            if self.store.insert_user(name, now, app=app, source=LOCAL, password_hash=None,
+                                      must_change_password=False, password_changed_at=now,
                                       display_name=normalize_display_name("ViVeSecBox " + identity),
                                       roles=_items(roles, ROLE_RE, "roles", True), groups=[],
-                                      drives=list(self.settings.tunnel_default_drives)):
-                self._event("tunnel_user_created", name, actor=actor, client=client,
+                                      drives=list(self.settings.tunnel_default_drives) if app == MAIN_APP
+                                      else []):
+                self.store.auto_join(name, app, (), (), now)  # the marker: it joined `app` now
+                self._event("tunnel_user_created", name, actor=actor, client=client, app=app,
                             detail="VVS-User %s, roles=%s" % (identity, ",".join(roles)))
             mapping[identity] = name
             tunnel.write_map(self.settings.tunnel_users_file, mapping)
@@ -853,7 +884,7 @@ class Authenticator:
         """Take `app` away from an account; the account and its other apps stay."""
         app = self._app(app)
         user = self._require_member(username, app)
-        if self.store.revoke_grant(user["username"], app, keep_admin=True) is None:
+        if self.store.revoke_grant(user["username"], app, keep_admin=True, now=self.clock()) is None:
             raise AuthError("last_admin", 409)
         if not self.store.user_grants(user["username"]):
             self.store.delete_user_sessions(user["username"])
@@ -932,9 +963,15 @@ class Authenticator:
                                       before, self._app(app))
 
     # -- ViVeSecBox link (paired apps) -------------------------------------------
+    def _link_codes(self):
+        if not self.settings.link_codes:
+            # 403, not 404: the paired adapter reads a 404 as "no link service".
+            raise AuthError("link_codes_off", 403)
+
     def link_start(self, session_secret, app, client=""):
         """A short code the signed-in user gives to their own ViVeSecBox user."""
         app = self._paired_app(app)
+        self._link_codes()
         session, user = self._session(session_secret, app)
         if user["must_change_password"]:
             raise AuthError("password_change_required", 403)
@@ -974,7 +1011,8 @@ class Authenticator:
             self._event("link_failed", app=app, detail="VVS-User %s: wrong or expired code" % identity)
             raise AuthError("invalid_code", 403)
         mapped = self.tunnel_map.username_for(identity)
-        if (mapped is not None and mapped != name) or self._active_link(name):
+        # The identity's own automatic account gives way to the account it links.
+        if mapped not in (None, name, tunnel.auto_username(identity)) or self._active_link(name):
             raise AuthError("already_linked", 409)
         if self.tunnel_map.problem:
             raise AuthError("tunnel_map_unusable", 503)
@@ -984,12 +1022,14 @@ class Authenticator:
         """Whose account a code belongs to, for the ViVeSecBox user to check
         before approving. The code stays valid."""
         app = self._paired_app(app)
+        self._link_codes()
         _identity, user = self._link_target(vvs_user, code, app)
         return {"username": user["username"], "display_name": user["display_name"]}
 
     def link_confirm(self, vvs_user, code, app, client=""):
         """The ViVeSecBox user approved: link it to the code's local user."""
         app = self._paired_app(app)
+        self._link_codes()
         with self._tunnel_lock:
             identity, user = self._link_target(vvs_user, code, app)
             name = user["username"]
@@ -999,7 +1039,10 @@ class Authenticator:
             self.store.delete_link(username=name)
             self.store.delete_link(vvs_user=identity)
             mapping = self.tunnel_map.mapping()
-            own_map = identity not in mapping
+            # The map entry of the identity's automatic account is replaced (and
+            # removed with the link); the account itself stays.
+            current = mapping.get(identity)
+            own_map = current is None or (current == tunnel.auto_username(identity) and current != name)
             if not self.store.add_link(identity, name, app, self.clock(), own_map):
                 raise AuthError("already_linked", 409)
             if own_map:
@@ -1022,6 +1065,48 @@ class Authenticator:
         if user is None or not user["member"] or user["status"] != "active":
             return {"username": None, "drives": []}
         return {"username": name, "display_name": user["display_name"], "drives": list(user["drives"])}
+
+    def link_account(self, vvs_user, app, owner=False, client=""):
+        """The local account of the ViVeSecBox user the paired adapter's mTLS
+        channel names, as `app` sees it -- the same account the tunnel signs it
+        in as (the tunnel map): created when it has none, like the Matrix's
+        tunnel sign-in does (AUTH_TUNNEL_AUTOCREATE, or the owner with
+        AUTH_TUNNEL_OWNER_ADMIN, who then holds the admin role in `app`). The
+        adapter adds the account's roles, groups and rooms to that caller.
+        A suspended, deleted or non-member account answers `username: None`."""
+        app = self._paired_app(app)
+        identity = tunnel.normalize_vvs_user(vvs_user)
+        if identity is None:
+            raise AuthError("invalid_vvs_user", 400)
+        if not isinstance(owner, bool):
+            raise AuthError("invalid_owner", 400)
+        owner = owner and self.settings.tunnel_owner_admin
+        none = {"username": None, "roles": [], "groups": [], "drives": []}
+        name = self.tunnel_map.username_for(identity)
+        if name is None and owner:
+            name = self.tunnel_user_for(identity, ("analyst",), client=client, limit=tunnel.MAX_ENTRIES,
+                                        app=app)
+        elif name is None and self.settings.tunnel_autocreate_roles is not None:
+            name = self.tunnel_user_for(identity, self.settings.tunnel_autocreate_roles, client=client,
+                                        app=app)
+        if name is None:
+            return none
+        self._auto_join(name, identity, app, client, owner)
+        user = self.store.get_user(name, app)
+        if user is None or user["status"] != "active" or not (user["member"] or owner):
+            return none
+        if user["source"] == DIRECTORY:
+            try:
+                user = self._directory_user(user, app)
+            except AuthError:
+                return none
+            if not user["member"]:
+                return none
+        elif owner and ADMIN_ROLE not in user["roles"]:
+            user = self._owner_admin(user, identity, app, client)
+        return {"username": user["username"], "display_name": user["display_name"],
+                "roles": list(user["roles"]), "groups": list(user["groups"]),
+                "drives": list(user["drives"])}
 
     # -- administration: the box and the directory (S7) -------------------------
     def system(self):

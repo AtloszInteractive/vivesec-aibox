@@ -7,6 +7,9 @@ lives in that app's grant (`app_grants`: roles and rooms); an account without a
 grant is not a member of the app. Schema 3 moved the roles and rooms of every
 existing user into the `main` grant once; `users.roles`/`users.drives` keep a
 copy of the `main` grant so an older service build still reads the same rights.
+`auto_grants` records each app an automatic ViVeSecBox account (`vvs-...`)
+joined on its own once, or an administrator granted or revoked, so an
+administrator's later revoke stays.
 
 Secrets that grant access (session and challenge tokens) are stored as SHA-256
 hashes only, so a copy of the database does not let anyone in. The TOTP
@@ -26,6 +29,8 @@ import threading
 SCHEMA_VERSION = 3
 ADMIN_ROLE = "admin"
 MAIN_APP = "main"
+# The accounts the ViVeSecBox tunnel creates (tunnel.AUTO_PREFIX).
+AUTO_PREFIX = "vvs-"
 # Columns added after version 1; an older database gets them on open.
 _ADDED_COLUMNS = (("users", "directory_dn", "TEXT"), ("users", "directory_synced_at", "REAL"),
                   ("events", "app", "TEXT NOT NULL DEFAULT ''"))
@@ -102,6 +107,12 @@ CREATE TABLE IF NOT EXISTS link_codes (
     app TEXT NOT NULL,
     expires_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS auto_grants (
+    username TEXT NOT NULL,
+    app TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (username, app)
+);
 """
 
 _LIST_FIELDS = {"groups": "user_groups"}
@@ -157,6 +168,18 @@ class Store:
                                    "created_at) SELECT username, ?, roles, drives, created_at FROM users",
                                    (MAIN_APP,))
                 self._conn.execute("INSERT INTO meta (key, value) VALUES ('app_grants', ?)", (MAIN_APP,))
+            # Once: the automatic ViVeSecBox users made before `auto_grants`
+            # joined main when created, and an app an administrator took from
+            # one stays taken (auto_join never undoes either).
+            if self._conn.execute("SELECT 1 FROM meta WHERE key = 'auto_grants'").fetchone() is None:
+                self._conn.execute("INSERT OR IGNORE INTO auto_grants (username, app, created_at) "
+                                   "SELECT username, ?, created_at FROM users WHERE username LIKE ?",
+                                   (MAIN_APP, AUTO_PREFIX + "%"))
+                self._conn.execute("INSERT OR IGNORE INTO auto_grants (username, app, created_at) "
+                                   "SELECT username, app, MIN(at) FROM events WHERE event = 'user_revoked' "
+                                   "AND app != '' AND username LIKE ? GROUP BY username, app",
+                                   (AUTO_PREFIX + "%",))
+                self._conn.execute("INSERT INTO meta (key, value) VALUES ('auto_grants', '1')")
             self._conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?)",
                                (str(SCHEMA_VERSION),))
 
@@ -231,7 +254,8 @@ class Store:
         return True
 
     def _put_grant(self, username, app, roles, drives, now):
-        """Create or change a grant (lock held). None keeps a list as it is."""
+        """Create or change a grant (lock held). None keeps a list as it is.
+        Marks the app as decided for `auto_join`."""
         current = self._conn.execute("SELECT roles, drives FROM app_grants WHERE username = ? AND app = ?",
                                      (username, app)).fetchone()
         roles = json.dumps(list(roles)) if roles is not None else (current["roles"] if current else "[]")
@@ -240,6 +264,8 @@ class Store:
                            "VALUES (?, ?, ?, ?, ?) ON CONFLICT (username, app) DO UPDATE SET "
                            "roles = excluded.roles, drives = excluded.drives",
                            (username, app, roles, drives, now))
+        self._conn.execute("INSERT OR IGNORE INTO auto_grants (username, app, created_at) VALUES (?, ?, ?)",
+                           (username, app, now))
         if app == MAIN_APP:
             self._conn.execute("UPDATE users SET roles = ?, drives = ? WHERE username = ?",
                                (roles, drives, username))
@@ -273,15 +299,17 @@ class Store:
                 self._put_grant(username, app, grant.get("roles"), grant.get("drives"), now)
             return True
 
-    def revoke_grant(self, username, app, keep_admin=False):
+    def revoke_grant(self, username, app, keep_admin=False, now=0.0):
         """Drop the account's grant of `app`: True, False (none), None (refused
-        by `keep_admin`)."""
+        by `keep_admin`). The app stays marked as decided for `auto_join`."""
         with self._lock, self._conn:
             if keep_admin and not self._keeps_an_admin(username, app, deleted=True):
                 return None
             if app == MAIN_APP:
                 self._conn.execute("UPDATE users SET roles = '[]', drives = '[]' WHERE username = ?",
                                    (username,))
+            self._conn.execute("INSERT OR IGNORE INTO auto_grants (username, app, created_at) VALUES (?, ?, ?)",
+                               (username, app, now))
             return self._conn.execute("DELETE FROM app_grants WHERE username = ? AND app = ?",
                                       (username, app)).rowcount == 1
 
@@ -318,9 +346,28 @@ class Store:
             if keep_admin and not all(self._keeps_an_admin(username, app, deleted=True)
                                       for app in self._grant_rows(username)):
                 return None
-            for table in ("sessions", "challenges", "app_grants", "link_codes", "vvs_links"):
+            for table in ("sessions", "challenges", "app_grants", "link_codes", "vvs_links", "auto_grants"):
                 self._conn.execute("DELETE FROM %s WHERE username = ?" % table, (username,))
             return self._conn.execute("DELETE FROM users WHERE username = ?", (username,)).rowcount == 1
+
+    def auto_join(self, username, app, roles, drives, now):
+        """Once per account and app: an account not yet a member of `app` joins
+        it with `roles` and `drives`. The marker is written either way, so a
+        grant an administrator revokes later is never given back. True when
+        the account joined now."""
+        with self._lock, self._conn:
+            if self._conn.execute("SELECT 1 FROM auto_grants WHERE username = ? AND app = ?",
+                                  (username, app)).fetchone() is not None:
+                return False
+            if self._conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone() is None:
+                return False
+            self._conn.execute("INSERT INTO auto_grants (username, app, created_at) VALUES (?, ?, ?)",
+                               (username, app, now))
+            if self._conn.execute("SELECT 1 FROM app_grants WHERE username = ? AND app = ?",
+                                  (username, app)).fetchone() is not None:
+                return False
+            self._put_grant(username, app, roles, drives, now)
+            return True
 
     def add_failure(self, username, threshold, lock_until):
         """Count one failed attempt; at `threshold` lock the account until

@@ -468,20 +468,32 @@ def _web_drives(caller):
     return drives
 
 
+def _vvs_account(caller):
+    """The local account behind a ViVeSecBox (mTLS) caller of a paired box --
+    the one the tunnel signs that user in as, created on first use like the
+    Matrix's tunnel sign-in -- with its roles, groups and rooms in this app;
+    None when it has none or the auth service cannot be asked (fail closed).
+    Asked once per request, never cached across requests."""
+    if not (TWO_CHANNEL and LINK.enabled) or caller is None or caller.local or not caller.user:
+        return None
+    account = getattr(caller, "account", False)
+    if account is False:
+        found = LINK.account(caller.user, getattr(caller, "vvs_owner", False))
+        account = found if found.get("username") else None
+        caller.account = account
+    return account
+
+
 def _linked_rooms(caller):
-    """The local rooms of the account a ViVeSecBox caller is linked to (read
-    only for it); asked from the auth service once per request."""
-    if not (TWO_CHANNEL and corpus.LOCAL_PREFIX and LINK.enabled) \
-            or caller is None or caller.local or not caller.user:
+    """The local rooms of the account behind a ViVeSecBox caller (_vvs_account)."""
+    if not corpus.LOCAL_PREFIX:
         return []
-    rooms = getattr(caller, "linked_rooms", None)
-    if rooms is None:
-        rooms = []
-        for raw in LINK.rooms(caller.user):
-            root = corpus.norm(raw)
-            if corpus.is_local(root) and root != corpus.LOCAL_PREFIX and root not in rooms:
-                rooms.append(root)
-        caller.linked_rooms = rooms
+    account = _vvs_account(caller)
+    rooms = []
+    for raw in (account or {}).get("drives") or ():
+        root = corpus.norm(raw)
+        if corpus.is_local(root) and root != corpus.LOCAL_PREFIX and root not in rooms:
+            rooms.append(root)
     return rooms
 
 
@@ -496,6 +508,17 @@ LIFECYCLE = lifecycle.LifecycleStore.from_env()
 TWO_CHANNEL = TLS_ENABLED and integration.vivesecbox_surfaces(INTEGRATION)
 WEB_IDENTITY = identity.web_verifier(IDENTITY, two_channel=TWO_CHANNEL)
 LINK = authlink.AuthLink.from_env()
+# The user administration a ViVeSecBox user with an administrator account may
+# reach over mTLS (Handler._auth_admin): the login gate's list
+# (src/lib/auth/gate.server.ts ADMIN_ACTIONS) without the directory, which
+# belongs to the main app.
+AUTH_ADMIN_PREFIX = "/api/v1/ui/auth/admin/"
+AUTH_ADMIN_ACTIONS = frozenset(("users", "users/create", "users/update", "users/delete",
+                                "users/reset-totp", "users/unlock", "users/reset-password",
+                                "users/unlink", "events", "system"))
+# Fields only the adapter sets on such a call.
+AUTH_ADMIN_RESERVED = ("session", "vvs_user", "vvs_session", "client", "app", "owner")
+MAX_AUTH_ADMIN_BODY = 64 * 1024
 # The Matrix AI on the Office AI tile (matrix_relay.py): paired, mutual TLS only.
 MATRIX_RELAY = matrix_relay.Relay.from_env()
 
@@ -574,10 +597,19 @@ def _acl_identity(caller):
 
 def _directory_info(caller):
     """Groups and roles of a caller for the UI and the role checks: a local
-    caller's are the application grants its verified token carries."""
+    caller's are the application grants its verified token carries; a
+    ViVeSecBox caller's also those of its local account (_vvs_account)."""
     if caller is not None and caller.local:
         return directory.DirectoryInfo(directory.SOURCE_TOKEN, caller.groups, caller.roles)
-    return DIRECTORY.lookup(caller)
+    info = DIRECTORY.lookup(caller)
+    account = _vvs_account(caller)
+    if account is None:
+        return info
+    groups, roles = list(account["groups"]), list(account["roles"])
+    if info is not None and info.error is None:
+        groups += [g for g in info.groups if g not in groups]
+        roles += [r for r in info.roles if r not in roles]
+    return directory.DirectoryInfo(directory.SOURCE_TOKEN, groups, roles)
 
 
 def _access_of(caller):
@@ -589,14 +621,25 @@ def _access_of(caller):
     return ACL.access_for(subject.user, subject.upn, DIRECTORY.lookup(subject))
 
 
+def _local_principals(user, roles):
+    principals = [acl.normalize_principal("user:%s" % user)]
+    principals += [acl.normalize_principal("role:%s" % role) for role in roles]
+    return acl.Access([p for p in principals if p], 0, True)
+
+
 def _app_access(caller):
     """The application-level principals of a caller (administrator, store
     writer). A local caller has its own: its user id and the roles of its
-    token, never the linked ViVeSecBox user's."""
+    token, never the linked ViVeSecBox user's. A ViVeSecBox caller with a local
+    account (_vvs_account) has that account's -- the same as on the web
+    channel, never the ViVeSecBox user's directory roles; without an account
+    its document access context, which the paired checks never let write or
+    administer."""
     if caller is not None and caller.local:
-        principals = [acl.normalize_principal("user:%s" % caller.user)]
-        principals += [acl.normalize_principal("role:%s" % role) for role in caller.roles]
-        return acl.Access([p for p in principals if p], 0, True)
+        return _local_principals(caller.user, caller.roles)
+    account = _vvs_account(caller)
+    if account is not None:
+        return _local_principals(identity.LOCAL_USER_PREFIX + account["username"], account["roles"])
     return _access_of(caller)
 
 
@@ -2959,6 +3002,12 @@ class Handler(BaseHTTPRequestHandler):
             # The ViVeSecBox speaks for its own users only: the local namespace
             # and the box's own rooms are not its to name.
             caller.vvs_user = None
+            # The owner mark (VVS-Permissions: write,owner) only asks the auth
+            # service to make the owner the app's administrator
+            # (AUTH_TUNNEL_OWNER_ADMIN); it grants nothing here.
+            caller.vvs_owner = "owner" in {
+                part.strip().lower()
+                for part in (self.headers.get("VVS-Permissions") or "").split(",")}
             if caller.user.casefold().startswith(identity.LOCAL_USER_PREFIX):
                 self._refuse_identity("a ViVeSecBox user in the local namespace")
                 return None
@@ -2993,7 +3042,7 @@ class Handler(BaseHTTPRequestHandler):
     def _app_access(self):
         """The caller's application principals (administrator, store writer)."""
         caller = getattr(self, "_caller", None)
-        if caller is not None and caller.local:
+        if caller is not None and (caller.local or _vvs_account(caller) is not None):
             return _app_access(caller)
         return self._access()
 
@@ -3005,11 +3054,17 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return caller.vvs_user if caller.local else (caller.user or None)
 
-    def _store_writer(self):
-        """Whether the caller may change the store. On a paired box only a
-        local account may: the ViVeSecBox's users read the linked rooms."""
+    def _local_rights(self):
+        """Whether the caller acts with the rights of a local account: a caller
+        of the web channel, or a ViVeSecBox user with its local account
+        (_vvs_account)."""
         caller = getattr(self, "_caller", None)
-        if INTEGRATION != integration.MODE_STANDALONE and (caller is None or not caller.local):
+        return caller is not None and (caller.local or _vvs_account(caller) is not None)
+
+    def _store_writer(self):
+        """Whether the caller may change the store. On a paired box only with
+        the rights of a local account (_local_rights) whose roles allow it."""
+        if INTEGRATION != integration.MODE_STANDALONE and not self._local_rights():
             return False
         return drivestore.may_write(STORE_WRITERS, self._app_access())
 
@@ -3132,6 +3187,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._content(path[len(CONTENT_PREFIX):])
             if (path.rstrip("/") + "/").startswith(matrix_relay.PREFIX):
                 return self._matrix_relay()
+            if path.startswith(AUTH_ADMIN_PREFIX):
+                return self._auth_admin(path[len(AUTH_ADMIN_PREFIX):])
             route = {
                 "/api/v1/status": self._status,
                 UI_STATUS_PATH: self._ui_status,
@@ -3316,6 +3373,7 @@ class Handler(BaseHTTPRequestHandler):
         caller = self._caller
         info = _directory_info(caller)
         self._access()
+        account = _vvs_account(caller)
         # The embedded UI cannot learn its drive any other way: the box injects
         # VVS-Drive as a header and the browser never sees it.
         self._send(200, {"ok": True, "accepted": True,
@@ -3329,7 +3387,13 @@ class Handler(BaseHTTPRequestHandler):
                                       "directory": {"source": info.source,
                                                     "error": info.error},
                                       "clearance": acl.level_name(self._access_ctx.clearance),
-                                      "acl": ACL.mode}})
+                                      "acl": ACL.mode,
+                                      # The local account a ViVeSecBox user acts
+                                      # with here (_vvs_account), None without.
+                                      "account": None if account is None else {
+                                          "username": account["username"],
+                                          "display_name": account["display_name"],
+                                          "roles": list(account["roles"])}}})
 
     # -- mTLS provisioning (HTTP-only bootstrap; spec sec 1) -----------------
     def _init_prepare(self):
@@ -4879,14 +4943,13 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
     def _is_graph_admin(self, user):
-        """Named in ADAPTER_GRAPH_ADMINS, or, on a standalone box, a caller whose
-        verified token carries the admin role (a ViVeSecBox user signed in through
-        the tunnel has a generated name that no list can name in advance)."""
+        """Named in ADAPTER_GRAPH_ADMINS, or, on a standalone box or with the
+        rights of a local account (_local_rights), a caller whose account holds
+        the admin role (a ViVeSecBox user signed in through the tunnel has a
+        generated name that no list can name in advance)."""
         if (user or "").casefold() in GRAPH_ADMINS:
             return True
-        caller = getattr(self, "_caller", None)
-        return ((INTEGRATION == integration.MODE_STANDALONE
-                 or (caller is not None and caller.local))
+        return ((INTEGRATION == integration.MODE_STANDALONE or self._local_rights())
                 and ADMIN_PRINCIPAL in self._app_access().principals)
 
     def _graph_admin(self, user):
@@ -6138,19 +6201,58 @@ class Handler(BaseHTTPRequestHandler):
     def _link_status(self):
         self._link_call("status")
 
+    def _auth_admin(self, action):
+        """The user administration of this app for a ViVeSecBox user whose local
+        account is an administrator here (the Office AI tile; the web channel
+        has the login gate, the Matrix the tunnel gateway). Relayed to the auth
+        service with the link key, as the mTLS channel's user; the auth service
+        checks the admin role in this app."""
+        if not (TWO_CHANNEL and LINK.enabled and self._is_mutual_tls()) \
+                or action not in AUTH_ADMIN_ACTIONS:
+            self._send(404, {"ok": False, "error": "not_found"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_AUTH_ADMIN_BODY or self.headers.get("Transfer-Encoding"):
+            self._send(413 if length > MAX_AUTH_ADMIN_BODY else 400,
+                       {"ok": False, "error": "bad_request"})
+            return
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        if not isinstance(body, dict):
+            self._send(400, {"ok": False, "error": "bad_request"})
+            return
+        caller = self._authenticate_optional_drive()
+        if caller is None:
+            return
+        if not caller.user:
+            self._send(403, {"ok": False, "error": "identity not accepted"})
+            return
+        for name in AUTH_ADMIN_RESERVED:
+            body.pop(name, None)
+        status, answer = LINK.admin(action, caller.user, body, client=self.client_address[0])
+        if status == 200 and action != "users" and action.startswith("users"):
+            sys.stderr.write("[adapter] auth admin: %s by %r\n" % (action, caller.user))
+        self._send(status, answer)
+
     # -- administration of a standalone box (E27 S7) -----------------------------
     def _admin_caller(self):
         """The administrator of this request, or None after the refusal.
-        A standalone box, or the web channel of a paired one (P3: a local
-        account; the ViVeSecBox administers its own users); no drive is needed,
-        the verified token must carry the admin role."""
+        A standalone box, or a paired one with the rights of a local account
+        (_local_rights: a caller of its web channel, or a ViVeSecBox user with
+        its local account; the ViVeSecBox administers its own users); no drive
+        is needed, the account must hold the admin role."""
         if INTEGRATION != integration.MODE_STANDALONE and not TWO_CHANNEL:
             self._send(404, {"ok": False, "error": "not available in this mode"})
             return None
         caller = self._authenticate_optional_drive()
         if caller is None:
             return None
-        if INTEGRATION != integration.MODE_STANDALONE and not caller.local:
+        if INTEGRATION != integration.MODE_STANDALONE and not self._local_rights():
             self._send(404, {"ok": False, "error": "not available in this mode"})
             return None
         if ADMIN_PRINCIPAL not in self._app_access().principals:
@@ -6158,15 +6260,26 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return caller
 
-    @staticmethod
-    def _admin_reach(caller):
+    def _admin_reach(self, caller):
         """The paths an administrator may read documents from: anything on a
         standalone box; on a paired one only the caller's own drives (its local
-        rooms and, once linked, its ViVeSecBox user's entitled drives). The
-        admin role of the local app never reaches the ViVeSecBox's other drives."""
+        rooms and, once linked, its ViVeSecBox user's entitled drives; for a
+        ViVeSecBox caller the drives of its request scope). The admin role of
+        the local app never reaches the ViVeSecBox's other drives."""
         if INTEGRATION == integration.MODE_STANDALONE:
             return lambda path: True
-        roots = set(_web_drives(caller))
+        if caller.local:
+            roots = set(_web_drives(caller))
+        else:
+            roots = set(_granted_drives(self.headers, caller.user, caller))
+            raw_drive = self.headers.get("VVS-Drive")
+            if raw_drive:
+                try:
+                    active = corpus.norm(corpus.decode_vvs_drive(raw_drive))
+                    corpus.corpus_id_of_drive(active)
+                    roots.add(active)
+                except ValueError:
+                    pass
         return lambda path: corpus.drive_root_of_path(path) in roots
 
     def _admin_event(self, action, caller, path, **detail):

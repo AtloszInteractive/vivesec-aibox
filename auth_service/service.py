@@ -37,6 +37,7 @@ status. Request bodies (passwords, codes, session secrets) are never logged.
   POST /auth/link/preview   {vvs_user, code, app}          -> username, display_name   (link key)
   POST /auth/link/confirm   {vvs_user, code, app, client?} -> username, display_name   (link key)
   POST /auth/link/rooms     {vvs_user, app}                -> username, drives         (link key)
+  POST /auth/link/account   {vvs_user, app, owner?, client?} -> username, display_name, roles, groups, drives (link key)
 
 Apps (P3): `app` names the app of the box the call is about (AUTH_APPS; none
 = main). Every `/auth/admin/*` call needs the admin role in that app and sees
@@ -56,10 +57,15 @@ A tunnel token for another app than main (P4: the app switcher in the tunnel)
 needs the mapped user to be a member of it; only main creates tunnel users.
 `apps`: the configured apps the account belongs to (the switcher's list).
 
-The `/auth/link/preview|confirm|rooms` calls take the link key
+The `/auth/link/preview|confirm|rooms|account` calls take the link key
 (`X-Auth-Link-Key`, AUTH_LINK_KEY_FILE) instead of the service key: their one
 caller is the paired adapter, on behalf of the ViVeSecBox user its mTLS
-channel names. Without the key file they do not exist.
+channel names. Without the key file they do not exist. `account` is that
+user's local account (the tunnel map; created like the tunnel does); the link
+codes (`start`, `preview`, `confirm`) answer `link_codes_off` (403) unless
+AUTH_LINK_CODES=on. The paired adapter makes the `/auth/admin/*` calls of a
+paired app with the link key alone and `{vvs_user, app, ...}`: the actor is
+that identity's account, which must hold the admin role in `app`.
 
 A directory user's login or session answers `directory_unavailable` (503)
 when Active Directory cannot be asked (E27 S6, `directory.py`); password,
@@ -92,13 +98,14 @@ REQUEST_TIMEOUT_SECONDS = 30
 
 
 def _admin(handler, main_only=False):
-    def route(authenticator, body, client, tunnel=False):
+    def route(authenticator, body, client, tunnel=False, link=False):
         # Through the tunnel gateway (both keys checked in do_POST) the caller is
         # the Matrix administrator its ViVeSecBox identity is mapped to; a
         # `session` in such a body is ignored, and a `vvs_user` in a web call is
-        # never read.
-        if tunnel:
-            app = authenticator._app(body.get("app"))
+        # never read. With the link key (the paired adapter, on behalf of the
+        # ViVeSecBox user of its mTLS channel) likewise, in a paired app only.
+        if tunnel or link:
+            app = authenticator._paired_app(body.get("app")) if link else authenticator._app(body.get("app"))
             actor = authenticator.tunnel_admin_actor(body.get("vvs_user"), client, app)
         else:
             app = authenticator._app(body.get("app"))
@@ -173,6 +180,8 @@ LINK_ROUTES = {
     "/auth/link/preview": lambda a, b, c: a.link_preview(b.get("vvs_user"), b.get("code"), b.get("app")),
     "/auth/link/confirm": lambda a, b, c: a.link_confirm(b.get("vvs_user"), b.get("code"), b.get("app"), c),
     "/auth/link/rooms": lambda a, b, c: a.link_rooms(b.get("vvs_user"), b.get("app")),
+    "/auth/link/account": lambda a, b, c: a.link_account(b.get("vvs_user"), b.get("app"),
+                                                         b.get("owner", False), c),
 }
 
 
@@ -224,7 +233,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         link_route = LINK_ROUTES.get(self.path)
-        if link_route is not None:
+        # An administrative call with the link key and without the service key
+        # is the paired adapter's (its ViVeSecBox user administers the app).
+        via_link = link_route is None and getattr(ROUTES.get(self.path), "admin", False) \
+            and self.headers.get(LINK_KEY_HEADER) is not None and self.headers.get(KEY_HEADER) is None
+        if link_route is not None or via_link:
             if self.server.link_key is None:
                 self._send(404, {"ok": False, "error": "not_found"})
                 return
@@ -252,6 +265,8 @@ class Handler(BaseHTTPRequestHandler):
         via_tunnel = False
         if link_route is not None:
             route = link_route
+        elif via_link:
+            route = ROUTES[self.path]
         elif self.path == TUNNEL_PATH:
             if self.server.tunnel_key is None:
                 self._send(404, {"ok": False, "error": "not_found"})
@@ -278,6 +293,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if via_tunnel:
                 result = route(self.server.authenticator, body, client, tunnel=True)
+            elif via_link:
+                result = route(self.server.authenticator, body, client, link=True)
             else:
                 result = route(self.server.authenticator, body, client)
         except auth.AuthError as e:
