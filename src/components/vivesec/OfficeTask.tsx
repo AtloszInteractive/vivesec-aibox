@@ -41,9 +41,12 @@ import {
   listDriveChildren,
   listScope,
   openDriveDocument,
+  refineOfficeTask,
   saveOfficeTask,
   startOfficeProposal,
   suggestOfficeTask,
+  type ChatProfile,
+  type OfficeOffer as OfficeOfferInfo,
   type OfficeProposal,
   type OfficeSaveResult,
   type OfficeTaskQuestion,
@@ -58,6 +61,7 @@ type Tm = (text: string) => string;
 /* ---------- Limits the box enforces (office_task.py); checked here only to
    keep the form from sending what would be refused anyway. ---------- */
 const MAX_ITEMS = 200;
+const MAX_QUERY = 4000;
 const MAX_PARAMS = 20;
 const MAX_PARAM_NAME = 64;
 const MAX_PARAM_VALUE = 1000;
@@ -90,12 +94,18 @@ export type OfficeContextValue = {
   drive: string;
   lang: Lang;
   conversationId: string | null;
+  /** The chat profile of the conversation: a task reads its history under it (R-M7). */
+  profile?: ChatProfile;
   /** A task was started (from the composer or a proposal): chat card + job. */
   onStarted: (sub: OfficeTaskSubmission, query: string) => void;
   /** An answered question continues in a new job: list it and open it. */
   onContinued: (sub: OfficeTaskSubmission, query: string) => void;
+  /** A result was refined (R-M9): the message and the new task go into the chat. */
+  onRefined: (sub: OfficeTaskSubmission, query: string) => void;
   /** A forced suggestion made a proposal: show it in the chat. */
   onProposal: (proposal: OfficeProposal) => void;
+  /** A proposal that stood instead of the answer was dismissed: answer it as chat. */
+  onDismissed: (query: string) => void;
   openTask: (jobId: string) => void;
   /** Open the composer's work pack with this request, for the files to be chosen. */
   openWorkPack: (query: string) => void;
@@ -109,7 +119,9 @@ const OfficeContext = createContext<OfficeContextValue>({
   conversationId: null,
   onStarted: () => {},
   onContinued: () => {},
+  onRefined: () => {},
   onProposal: () => {},
+  onDismissed: () => {},
   openTask: () => {},
   openWorkPack: () => {},
   onPurpose: () => {},
@@ -1034,6 +1046,49 @@ function QuestionForm({
   );
 }
 
+/** R-M9: a finished task's result refined with a new message, in the task's own view. */
+function RefineForm({
+  disabled,
+  onSend,
+}: {
+  disabled: boolean;
+  onSend: (text: string) => Promise<boolean>;
+}) {
+  const { tm } = useLang();
+  const [text, setText] = useState("");
+  const value = text.trim();
+  async function send() {
+    if (!value || disabled) return;
+    if (await onSend(value)) setText("");
+  }
+  return (
+    <div className="space-y-2 rounded-xl border border-ink/10 bg-ink/[0.04] p-3">
+      <div className="text-[12px] font-semibold text-ink">{tm("Refine the result")}</div>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            void send();
+          }
+        }}
+        disabled={disabled}
+        rows={3}
+        maxLength={MAX_QUERY}
+        placeholder={tm(
+          "What should change or be added? The task runs again on the same files, with the original request, the conversation and this result.",
+        )}
+        className="w-full resize-y rounded-md border border-ink/15 bg-shade/30 px-2 py-1.5 text-xs text-ink outline-none focus:border-ink/30"
+      />
+      <PrimaryButton onClick={() => void send()} disabled={disabled || !value}>
+        {disabled && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+        {tm("Refine")}
+      </PrimaryButton>
+    </div>
+  );
+}
+
 async function blobDownload(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -1133,6 +1188,7 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
   const { view, error, refresh } = useOfficeTask(jobId, ctx.drive);
   const { stopping, stop } = useStop(jobId, ctx.drive, refresh);
   const [answering, setAnswering] = useState(false);
+  const [refining, setRefining] = useState(false);
   const [approving, setApproving] = useState(false);
   const [saving, setSaving] = useState<"docx" | "xlsx" | null>(null);
   const [actionError, setActionError] = useState("");
@@ -1161,6 +1217,30 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
     Boolean(view.draft) &&
     (view.taskStatus === "done" || view.taskStatus === "partial");
   const paramEntries = Object.entries(view.params);
+  const finished = !live && view.status !== "queued" && view.status !== "running";
+
+  async function refine(text: string): Promise<boolean> {
+    setRefining(true);
+    setActionError("");
+    try {
+      const sub = await refineOfficeTask({
+        jobId,
+        query: text,
+        lang,
+        drive: ctx.drive || undefined,
+        profile: ctx.profile,
+      });
+      ctx.onRefined(sub, text);
+      return true;
+    } catch (err) {
+      if (isPurposeError(err)) ctx.onPurpose();
+      setActionError(officeErrorText(err, tm, ctx.drive));
+      refresh();
+      return false;
+    } finally {
+      setRefining(false);
+    }
+  }
 
   async function sendAnswers(answers: Record<string, string>) {
     setAnswering(true);
@@ -1215,6 +1295,40 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
           {tm("Task on files")}
         </div>
         <div className="text-[13px] text-ink">{view.query}</div>
+        {view.rootQuery && view.rootQuery !== view.query && (
+          <div className="text-[11.5px] text-ink/60">
+            {tm("Original request: {query}").replace("{query}", view.rootQuery)}
+          </div>
+        )}
+        {view.withContext && (
+          <div className="text-[11.5px] text-ink/60">
+            {tm("Read together with the conversation and the previous result.")}
+          </div>
+        )}
+        {(view.refines || view.refinedBy) && (
+          <div className="flex flex-wrap gap-2">
+            {view.refines && (
+              <button
+                type="button"
+                onClick={() => ctx.openTask(view.refines as string)}
+                className={BUTTON}
+              >
+                {tm("Open the earlier task")}
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {view.refinedBy && (
+              <button
+                type="button"
+                onClick={() => ctx.openTask(view.refinedBy as string)}
+                className={BUTTON}
+              >
+                {tm("Open the refined task")}
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
         {view.items.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
             {view.items.map((item) => (
@@ -1362,6 +1476,8 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
           )}
         </div>
       )}
+
+      {finished && !asking && <RefineForm key={jobId} disabled={refining} onSend={refine} />}
     </div>
   );
 }
@@ -1836,7 +1952,27 @@ export function TaskPreview({
 
 /* ---------- A8b: the proposal card and the offer under a chat answer ---------- */
 
-export function ProposalCard({ proposal }: { proposal: OfficeProposal }) {
+/** The folders and files a proposal starts with: a whole folder stays a folder
+ *  while all of its files are kept. */
+function proposalPick(proposal: OfficeProposal, selected: Set<string>) {
+  const folders: string[] = [];
+  const files: string[] = [];
+  for (const group of proposal.groups) {
+    const kept = group.files.filter((f) => selected.has(f));
+    if (group.whole && kept.length === group.files.length) folders.push(group.folder);
+    else files.push(...kept);
+  }
+  return { folders, files };
+}
+
+export function ProposalCard({
+  proposal,
+  answerOnDismiss = false,
+}: {
+  proposal: OfficeProposal;
+  /** The card stands instead of the answer (task mode): Dismiss asks for it. */
+  answerOnDismiss?: boolean;
+}) {
   const { tm, lang } = useLang();
   const ctx = useOffice();
   const [selected, setSelected] = useState<Set<string>>(() => new Set(proposal.files));
@@ -1870,13 +2006,7 @@ export function ProposalCard({ proposal }: { proposal: OfficeProposal }) {
   }
 
   async function start() {
-    const folders: string[] = [];
-    const files: string[] = [];
-    for (const group of proposal.groups) {
-      const kept = group.files.filter((f) => selected.has(f));
-      if (group.whole && kept.length === group.files.length) folders.push(group.folder);
-      else files.push(...kept);
-    }
+    const { folders, files } = proposalPick(proposal, selected);
     setState("busy");
     setError("");
     try {
@@ -1887,6 +2017,7 @@ export function ProposalCard({ proposal }: { proposal: OfficeProposal }) {
         params: paramsDict(params),
         lang,
         drive: ctx.drive || undefined,
+        profile: ctx.profile,
       });
       setState("started");
       ctx.onStarted(sub, proposal.query);
@@ -1903,6 +2034,8 @@ export function ProposalCard({ proposal }: { proposal: OfficeProposal }) {
     try {
       await dismissOfficeProposal(proposal.proposalId, ctx.drive || undefined);
       setState("dismissed");
+      // R-M3: dismissing is no dead end, the request gets its chat answer.
+      if (answerOnDismiss && proposal.query) ctx.onDismissed(proposal.query);
     } catch (err) {
       setError(officeErrorText(err, tm, ctx.drive));
       setState("open");
@@ -2044,14 +2177,22 @@ export function ProposalCard({ proposal }: { proposal: OfficeProposal }) {
   );
 }
 
-/** Under a chat answer the box was unsure about: offer to run it as a task. */
-export function OfficeOffer({ query, text: offerText }: { query: string; text?: string }) {
+/** Under a chat answer that may be a task (R-M3): offer to run it as one. A
+ *  task's offer has its proposal ready, started with one click; an unsure one
+ *  asks the box for the proposal first. */
+export function OfficeOffer({ query, offer }: { query: string; offer: OfficeOfferInfo }) {
   const { tm, lang } = useLang();
   const ctx = useOffice();
-  const [state, setState] = useState<"idle" | "busy" | "done">("idle");
-  if (!ctx.enabled || !query || state === "done") return null;
+  const [state, setState] = useState<"idle" | "busy" | "open" | "started" | "dismissed" | "done">(
+    "idle",
+  );
+  const [error, setError] = useState("");
+  const proposal = offer.proposal;
+  if (!ctx.enabled || !query || state === "done" || state === "dismissed") return null;
+  if (state === "open" && proposal) return <ProposalCard proposal={proposal} />;
+  const expired = !!proposal && proposal.expires !== null && Date.now() / 1000 > proposal.expires;
 
-  async function run() {
+  async function propose() {
     setState("busy");
     try {
       const res = await suggestOfficeTask({
@@ -2071,21 +2212,108 @@ export function OfficeOffer({ query, text: offerText }: { query: string; text?: 
     }
   }
 
+  async function start(ready: OfficeProposal) {
+    const { folders, files } = proposalPick(ready, new Set(ready.files));
+    setState("busy");
+    setError("");
+    try {
+      const sub = await startOfficeProposal({
+        proposalId: ready.proposalId,
+        folders,
+        files,
+        params: paramsDict(ready.params.map((p) => ({ name: p.name, value: p.value }))),
+        lang,
+        drive: ctx.drive || undefined,
+        profile: ctx.profile,
+      });
+      setState("started");
+      ctx.onStarted(sub, ready.query || query);
+    } catch (err) {
+      if (isPurposeError(err)) ctx.onPurpose();
+      setError(officeErrorText(err, tm, ctx.drive));
+      setState("idle");
+    }
+  }
+
+  async function dismiss(ready: OfficeProposal) {
+    setState("busy");
+    setError("");
+    try {
+      await dismissOfficeProposal(ready.proposalId, ctx.drive || undefined);
+      setState("dismissed");
+    } catch (err) {
+      setError(officeErrorText(err, tm, ctx.drive));
+      setState("idle");
+    }
+  }
+
+  const busy = state === "busy";
+  const names = proposal ? proposal.files.map(baseName) : [];
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-ink/10 bg-ink/[0.03] px-2.5 py-1.5 text-[12px]">
-      <Briefcase className="h-3.5 w-3.5 shrink-0" style={{ color: ACCENT_TEXT }} />
-      <span className="min-w-0 flex-1 text-ink/70">
-        {offerText || tm("Shall I run this as a task over whole files?")}
-      </span>
-      <button
-        type="button"
-        onClick={() => void run()}
-        disabled={state === "busy"}
-        className={BUTTON}
-      >
-        {state === "busy" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-        {tm("Run as a task")}
-      </button>
+    <div className="mt-2 space-y-1.5 rounded-lg border border-ink/10 bg-ink/[0.03] px-2.5 py-1.5 text-[12px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <Briefcase className="h-3.5 w-3.5 shrink-0" style={{ color: ACCENT_TEXT }} />
+        <span className="min-w-0 flex-1 text-ink/70">
+          {offer.text || tm("Shall I run this as a task over whole files?")}
+        </span>
+        {state === "started" ? (
+          <span className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-200">
+            <Check className="h-3.5 w-3.5" />
+            {tm("Started as a task.")}
+          </span>
+        ) : !proposal ? (
+          <button type="button" onClick={() => void propose()} disabled={busy} className={BUTTON}>
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {tm("Run as a task")}
+          </button>
+        ) : expired ? (
+          <span className="text-ink/55">{tm("This proposal has expired.")}</span>
+        ) : (
+          <>
+            {names.length > 0 ? (
+              <PrimaryButton onClick={() => void start(proposal)} disabled={busy}>
+                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {tm("Start the task")}
+              </PrimaryButton>
+            ) : (
+              <button
+                type="button"
+                onClick={() => ctx.openWorkPack(query)}
+                disabled={busy}
+                className={BUTTON}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                {tm("Choose folders and files")}
+              </button>
+            )}
+            {names.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setState("open")}
+                disabled={busy}
+                className={BUTTON}
+              >
+                {tm("Show the files")}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void dismiss(proposal)}
+              disabled={busy}
+              className={BUTTON}
+            >
+              {tm("Dismiss")}
+            </button>
+          </>
+        )}
+      </div>
+      {proposal && names.length > 0 && state !== "started" && !expired && (
+        <div className="truncate pl-5 text-[11px] text-ink/55" title={names.join(", ")}>
+          {tm("{n} files").replace("{n}", String(names.length))}: {names.slice(0, 3).join(", ")}
+          {names.length > 3 ? ", …" : ""}
+        </div>
+      )}
+      {error && <div className={NOTE_ERROR}>{error}</div>}
     </div>
   );
 }

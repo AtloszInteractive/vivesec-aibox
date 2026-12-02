@@ -44,6 +44,7 @@ import {
   adapterTaskDismiss,
   adapterTaskGet,
   adapterTaskProposal,
+  adapterTaskRefine,
   adapterTaskSave,
   adapterTaskStart,
   adapterTaskSubmit,
@@ -67,6 +68,7 @@ import {
   type AdapterApp,
   type ChatProfile,
   type ChatPolicy,
+  type OfficeOffer,
   type OfficeProposal,
   type OfficeSaveResult,
   type OfficeTaskSubmission,
@@ -80,6 +82,7 @@ export type {
   AdapterJobProgress,
   AdapterInvestigation,
   AdapterSuggestion,
+  OfficeOffer,
   OfficeProposal,
   OfficeProposalGroup,
   OfficeSaveResult,
@@ -169,7 +172,7 @@ export type RagAskResult = {
   /** E30 A8b: the message was taken as a task (a proposal turn). */
   officeProposal?: OfficeProposal;
   /** E30 A8b: the message may be a task; the UI offers to run it as one. */
-  officeOffer?: { kind: string; by?: string; text?: string };
+  officeOffer?: OfficeOffer;
   error?: string;
   backgroundJobId?: string;
 };
@@ -246,6 +249,10 @@ const askInput = z.object({
   // Persistent thread (F1); omitted = the default thread, i.e. the pre-thread
   // behaviour. Unknown ids answer 404.
   conversationId: z.string().optional(),
+  // E30 R-M3: the switch at the chat input (office agent only).
+  officeMode: z.enum(["chat", "task"]).optional(),
+  // false: no task recognition (the chat answer after a dismissed proposal).
+  suggest: z.boolean().optional(),
 });
 
 export async function askRag({
@@ -290,6 +297,8 @@ export async function askRag({
         files: data.files,
         drives: data.drives,
         conversationId: data.conversationId,
+        officeMode: data.officeMode,
+        suggest: data.suggest,
         topK: data.action ? undefined : 5,
       },
       onProgress,
@@ -456,6 +465,7 @@ export function submitOfficeTask(input: {
   lang?: string;
   drive?: string;
   conversationId?: string;
+  profile?: ChatProfile;
 }): Promise<OfficeTaskSubmission> {
   return adapterTaskSubmit({ ...input, lang: langName(input.lang) });
 }
@@ -470,6 +480,16 @@ export function answerOfficeTask(
   drive?: string,
 ): Promise<OfficeTaskSubmission> {
   return adapterTaskAnswer(jobId, answers, { drive });
+}
+
+export function refineOfficeTask(input: {
+  jobId: string;
+  query: string;
+  lang?: string;
+  drive?: string;
+  profile?: ChatProfile;
+}): Promise<OfficeTaskSubmission> {
+  return adapterTaskRefine({ ...input, lang: langName(input.lang) });
 }
 
 export function approveOfficeTask(jobId: string, drive?: string) {
@@ -505,6 +525,7 @@ export function startOfficeProposal(input: {
   params?: Record<string, string>;
   lang?: string;
   drive?: string;
+  profile?: ChatProfile;
 }): Promise<OfficeTaskSubmission> {
   return adapterTaskStart({ ...input, lang: langName(input.lang) });
 }

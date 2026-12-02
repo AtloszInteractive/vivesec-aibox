@@ -1751,7 +1751,27 @@ It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
   with the answers added to the parameters (`continues` / `answered_by` link the
   two), in the original scope narrowed to the caller's scope now (403
   `out_of_scope` when nothing of it is left). A task is answered once (409
-  `answered`); one without questions is 409 `no_question`.
+  `answered`); one without questions is 409 `no_question`. An answer in a narrower
+  scope than the original's runs without the conversation the original read.
+- **Follow-ups (R-M7)**: a task asked in a named conversation (`conversation_id`
+  with the chat's `profile` on `/ui/ask` `task`, `/ui/task/start`,
+  `/ui/task/refine`) reads, next to its request, the conversation's last messages,
+  its first request (`root_query`) and the result of the conversation's latest
+  finished task (`task_context.py`, fixed size limits). The history is the
+  caller's own thread only, validated like the chat's (user, entitled scope,
+  profile, drive selection; a thread narrower than the task is fine, a wider one
+  is not read), and a task result only when every file it read is inside the
+  request's scope and visible to the caller now (no protected record). The chat
+  of the same thread sees its finished tasks the same way, as earlier exchanges
+  (not written into the stored history). A request that works on the previous
+  result ("egészítsd ki az előző eredményt", "tedd táblázatba", "make it a file")
+  is proposed the previous task's files. The query log notes `follow_up` and
+  counts the files of the followed results among the task's `sources`.
+- **Refine (R-M9)**: `POST /api/v1/ui/task/refine {job_id, query[, profile]}`
+  runs a new task on a finished task's files and parameters, its request the
+  new message read with the original request, the conversation and this result
+  (`refines` / `refined_by` link the two). 409 `not_finished` while it runs,
+  403 `out_of_scope` when the caller can no longer see its files.
 - **Approve and save**: nothing is saved without
   `POST /api/v1/ui/task/approve {job_id}` (409 `not_approved`). Then
   `POST /api/v1/ui/task/save {job_id, format: "docx"|"xlsx"}` renders the draft
@@ -1877,22 +1897,45 @@ from cheap to expensive:
 3. no cue: a question, no model call.
 
 A model that is off or down, a failed call, a timeout or an unreadable reply is
-*uncertain*. A question or an uncertain message gets the chat answer as before;
-an uncertain one adds `office_offer: {kind, by, text}` (the client may offer to
-run it as a task, see `force` below). Recognition never stands in the way of the
-answer: any error in it gives the ordinary answer. `"suggest": false` in the ask
-body skips it.
+*uncertain*. Recognition never stands in the way of the answer: any error in it
+gives the ordinary answer. `"suggest": false` in the ask body skips it.
 
-A task gets no answer and runs nothing: the job's result is a proposal turn
+The user chooses with `office_mode` in the ask body (R-M3), a switch at the chat
+input:
+
+- `chat` (the default; anything else counts as `chat`): the message always gets
+  the chat answer, a chat message never becomes a task by itself. A task or an
+  uncertain message adds `office_offer: {kind, by, text}` under the answer; a
+  task's offer also carries its stored `proposal` (as `/ui/task/proposal` shows
+  it), so the client starts it with one click (**Start**); an uncertain one has
+  none and the client asks for it with `force` (see below).
+- `task`: the recognition is skipped (`by: "forced"`, no model call) and the
+  message is answered with a proposal, as below. The client that dismisses it
+  asks again with `"suggest": false` for the chat answer.
+
+In task mode the job's result is a proposal turn and nothing runs
 (`backend: "office agent (proposal)"`, `answer` the proposal card in the
 message's language, `office_proposal` the stored proposal). The card is the
 assistant turn of the conversation, so the history stays in order.
 
-The proposal is search only, never reading the documents: the files of the
+The files the message names (mirror matches) or the client picked are the
+proposal as they are, nothing added by a keyword (`basis: "named"`). A message
+that points back at the previous round's files ("only these files",
+"ugyanezekkel a fájlokkal", "dieselben Dateien", "de samme filer") without
+naming any gets them as they are (`basis: "previous"`): the newer of the
+conversation's latest task (the files it ran on) and its pending proposal. A
+folder the message names (a name with a digit or a separator such as
+`09_Irodai_sablonok`, or any name next to a folder word: "the Sales folder",
+"a Szerződések mappában") keeps the search inside it, and with nothing found
+there it goes whole (`basis: "folder"`).
+
+Otherwise (`basis: "search"`) the proposal is search only, never reading the
+documents: the files of the
 caller's scope (with its ACL; hidden files and the result folder never) whose
 names or folder names share the request's keywords, the source files of one
-content search (`/rag/search_context`, only passages the caller may see), the
-previous task's work pack in the conversation, and the files the message names.
+content search (`/rag/search_context`, only passages the caller may see), and the
+previous task's work pack in the conversation. A file type the task cannot read
+gets no weight from a keyword or a passage.
 A keyword weighs less the more folders of the scope it names something in (an
 idf over the folders), so a word common to the scope does not spread the
 proposal. When most of the weight is in one folder, or a folder holds at least

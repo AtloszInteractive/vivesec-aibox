@@ -175,6 +175,79 @@ class ProposeTest(unittest.TestCase):
         self.assertEqual((out["items"], out["files"]), ([], []))
         self.assertIn("shipments", s.card(out, "en", 7))
 
+    def test_a_named_folder_keeps_the_keyword_hits_inside_it(self):
+        files = self.FILES + [ROOT + "/arhiv/szamla_export_2025.xlsx",
+                              ROOT + "/arhiv/szamlak_regi.xlsx"]
+        out = s.propose("Összesítsd a számla bereket a hr mappából", [ROOT], files,
+                        content_paths=[ROOT + "/arhiv/szamlak_regi.xlsx"],
+                        within=[ROOT + "/hr"])
+        self.assertTrue(out["files"])
+        self.assertTrue(all(p.startswith(ROOT + "/hr/") for p in out["files"]), out)
+        self.assertEqual(out["basis"], s.FROM_FOLDER)
+
+    def test_a_named_folder_without_a_hit_goes_whole(self):
+        out = s.propose("Tabulate the shipments", [ROOT], self.FILES,
+                        within=[ROOT + "/szamlak/2026"])
+        self.assertEqual(out["items"], [ROOT + "/szamlak/2026"])
+        self.assertEqual(len(out["files"]), 3)
+
+    def test_a_keyword_or_passage_gives_no_weight_to_an_unreadable_type(self):
+        files = [ROOT + "/tipusok/szamla.png", ROOT + "/tipusok/szamla.mp4",
+                 ROOT + "/szamlak/szamla.xlsx"]
+        out = s.propose("szamla", [ROOT], files, content_paths=[ROOT + "/tipusok/szamla.png"])
+        self.assertEqual(out["files"], [ROOT + "/szamlak/szamla.xlsx"])
+
+
+class ExplicitTest(unittest.TestCase):
+    FOLDER = ROOT + "/tudaslap"
+    FILES = ["%s/tudaslap/f%02d.docx" % (ROOT, i) for i in range(23)] + [
+        ROOT + "/09_sablonok/minta.docx", ROOT + "/tudaslap/sub/x.xlsx"]
+
+    def test_the_named_files_are_the_proposal_not_their_folder(self):
+        named = self.FILES[:4]
+        out = s.explicit("Csak ezzel a 4 fájllal próbáld újra, készíts tudáslapot", named,
+                         self.FILES)
+        self.assertEqual((out["items"], out["files"], out["folders"]),
+                         (named, named, []))
+        self.assertEqual(out["groups"], [{"folder": self.FOLDER, "whole": False,
+                                          "files": named}])
+        self.assertEqual(out["basis"], s.FROM_NAMED)
+
+    def test_a_folder_goes_whole_and_its_own_files_are_not_repeated(self):
+        out = s.explicit("q", [self.FOLDER + "/sub", self.FOLDER + "/sub/x.xlsx",
+                               ROOT + "/09_sablonok/minta.docx"], self.FILES)
+        self.assertEqual(out["items"], [self.FOLDER + "/sub", ROOT + "/09_sablonok/minta.docx"])
+        self.assertEqual(out["files"], [ROOT + "/09_sablonok/minta.docx",
+                                        self.FOLDER + "/sub/x.xlsx"])
+        self.assertTrue(out["groups"][0]["whole"])
+
+    def test_unknown_items_are_dropped_and_the_limit_cuts(self):
+        out = s.explicit("q", ["/storage/drives/other/a.xlsx"], self.FILES)
+        self.assertEqual(out["files"], [])
+        out = s.explicit("q", [self.FOLDER], self.FILES, max_files=5, basis=s.FROM_PREVIOUS)
+        self.assertEqual((len(out["items"]), out["left_out"], out["folders"], out["basis"]),
+                         (5, 19, [], s.FROM_PREVIOUS))
+
+    def test_pointing_back_at_the_previous_files_in_four_languages(self):
+        for query in ("Csak ezzel a 4 fájllal próbáld újra", "Ugyanezekkel a fájlokkal számold ki",
+                      "Az előző fájlokból készíts táblázatot", "Retry with only these four files",
+                      "Use the same files for Q2", "Brug de samme filer igen",
+                      "Nur mit diesen zwei Dateien noch einmal"):
+            self.assertTrue(s.refers_back(query), query)
+        for query in ("Összesítsd a számlákat partnerenként", "Compare these totals by month",
+                      "ezen a héten mennyi volt a forgalom?", "Make a list of every file type"):
+            self.assertFalse(s.refers_back(query), query)
+
+    def test_a_follow_up_on_the_previous_result(self):
+        for query in ("Egészítsd ki az előző eredményt a Z csoporttal", "Tedd táblázatba",
+                      "Készítsd el fájlként", "a fenti táblázatot bontsd havonta",
+                      "Put the previous result in a table", "Make it a file",
+                      "Lav det som fil", "Ergänze die vorige Tabelle"):
+            self.assertTrue(s.refers_to_result(query), query)
+        for query in ("Összesítsd a számlákat partnerenként", "Számold ki a 2025-ös költséget",
+                      "Make a table of the invoices by month", "Mi az eredménye a Q3-nak?"):
+            self.assertFalse(s.refers_to_result(query), query)
+
 
 class CardTest(unittest.TestCase):
     PROPOSAL = {"items": [ROOT + "/q3"], "folders": [ROOT + "/q3"],

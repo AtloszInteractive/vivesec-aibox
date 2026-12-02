@@ -786,8 +786,12 @@ class Task:
 
     def __init__(self, request, store, description, texts=(), model=None, limits=None,
                  lang=None, params=None, cancel=None, clock=time.monotonic, methods=None,
-                 rules=True, ask=ASK_STOP, recipes=True):
+                 rules=True, ask=ASK_STOP, recipes=True, context=None, origin=None):
         self.request = str(request or "").strip()
+        # A follow-up (R-M7): the conversation and the previous result it refers
+        # to (task_context.build), and the request the conversation started with.
+        self.context = str(context or "").strip()
+        self.origin = str(origin or "").strip()
         self.store = store
         self.description = description
         self.sources = [(path, text) for path, text in texts if (text or "").strip()]
@@ -883,6 +887,8 @@ class Task:
         lines = ["REQUEST: %s" % self.request]
         if self.params:
             lines.append("PARAMETERS: %s" % json.dumps(self.params, ensure_ascii=False))
+        if self.context:
+            lines += ["", self.context]
         lines += ["", self.description]
         task_tables = [name for name in (self.rules_table, self.params_table) if name]
         if task_tables:
@@ -927,7 +933,7 @@ class Task:
         if item["source"] not in ("request", "document", "answer"):
             return item
         quote = office_extract.normalize(item["quote"] or "")
-        texts = [self.request, json.dumps(self.params, ensure_ascii=False)] + \
+        texts = [self.request, self.context, json.dumps(self.params, ensure_ascii=False)] + \
             [text for _, text in self.sources]
         found = len(quote) >= office_extract.MIN_QUOTE and \
             any(quote in office_extract.normalize(text) for text in texts)
@@ -1009,7 +1015,8 @@ class Task:
 
     def _corpus(self):
         """The texts a bound value must be written in."""
-        texts = [self.request, json.dumps(self.params, ensure_ascii=False), self.description]
+        texts = [self.request, self.context, json.dumps(self.params, ensure_ascii=False),
+                 self.description]
         texts += [text for _, text in self.sources]
         for entry in self.store.catalog():
             if entry["kind"] != "source":
@@ -1026,7 +1033,10 @@ class Task:
         cannot be read leaves their choice."""
         if self.chosen is not None:
             return self.chosen
-        suggested = self.library.match(self.request) if self.library else []
+        # A short follow-up ("put it in a table") names no method: the request
+        # the conversation started with does.
+        words = " ".join(text for text in (self.origin, self.request) if text)
+        suggested = self.library.match(words) if self.library else []
         self.chosen = list(suggested)
         if not self.library or all(method in suggested
                                    for method in self.library.methods.values()):
@@ -1036,6 +1046,8 @@ class Task:
         lines = ["REQUEST: %s" % self.request]
         if self.params:
             lines.append("PARAMETERS: %s" % json.dumps(self.params, ensure_ascii=False))
+        if self.context:
+            lines += ["", self.context]
         lines += ["", self.description]
         if self.sources:
             lines += ["", "DOCUMENTS: %s" % ", ".join(path for path, _ in self.sources)]

@@ -39,13 +39,17 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
                                               -> {job_id}
     POST /api/v1/ui/task/get | approve        {job_id}
     POST /api/v1/ui/task/answer               {job_id,answers}
+    POST /api/v1/ui/task/refine               {job_id,query[,profile]} -> {job_id}: the
+                                              result refined, read with the conversation
+                                              (R-M9)
     POST /api/v1/ui/task/save                 {job_id,format: docx|xlsx}
     POST /api/v1/ui/task/suggest              {query[,conversation_id,force,drives]} (A8b:
                                               recognition and a stored file proposal)
     POST /api/v1/ui/task/proposal | dismiss   {proposal_id}
     POST /api/v1/ui/task/start                {proposal_id[,folders,files,params]} -> {job_id}
-    A plain /ui/ask chat message may be answered with a proposal (office_proposal)
-    or, when unsure, with the chat answer and an offer (office_offer).
+    A plain /ui/ask chat message (office_mode: chat, the default) gets the chat
+    answer, with an offer (office_offer, a task's proposal in it) when it may be a
+    task; with office_mode: task it is answered with a proposal (office_proposal).
   Standalone file store (E27 S5, drivestore.py; 404 in vivesecbox mode):
     GET  /api/v1/ui/store/info                (limits, scan mode, may this caller write)
     POST /api/v1/ui/store/list                {path}  (stored + indexed entries, scope + ACL)
@@ -192,6 +196,7 @@ import scope  # noqa: E402
 import session  # noqa: E402
 import chat_policy
 import storage  # noqa: E402
+import task_context  # noqa: E402
 import task_report  # noqa: E402
 import templates  # noqa: E402
 import ui_app  # noqa: E402
@@ -1952,6 +1957,12 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     history = (SESSIONS.history(user, session_scope, conversation_id)
                if history_snapshot is None
                else [dict(turn) for turn in history_snapshot])
+    if action is None and conversation_id and _office_agent_on():
+        # R-M7: the thread's finished tasks are part of the conversation a
+        # chat follow-up ("put it in a table") reads; only the ones whose
+        # files this request may see.
+        history = task_context.merge(history, _conversation_tasks(
+            user, drive, conversation_id, req_scope, access))
     document = None
     # Conversational mode (plain asks only — quick actions are standalone
     # commands): a follow-up is rewritten into a self-contained retrieval
@@ -2332,18 +2343,21 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
     stage = lambda phase, done, total: JOBS.stage(user, drive, job_id, phase, done, total)
     request = job.get("request") or {}
     decision, record = None, None
+    task_mode = request.get("office_mode") == OFFICE_MODE_TASK
     if request.get("suggest") and action is None and _office_agent_on():
         # E30 A8b: is this chat message a task? Never in the way of the answer.
+        # In task mode the user said so: no recognition, the proposal is the turn.
         try:
             decision, record = _suggest(user, drive, query, req_scope, access,
-                                        request.get("conversation_id") or None, files)
+                                        request.get("conversation_id") or None, files,
+                                        force=task_mode)
         except Exception as e:  # noqa: BLE001
             sys.stderr.write("[adapter] task recognition failed: %s: %s\n"
                              % (type(e).__name__, e))
             decision, record = None, None
     log_kind = action or "ask"
     try:
-        if record is not None:
+        if record is not None and task_mode:
             log_kind = "task:suggest"
             code, payload = 200, _proposal_turn(
                 user, drive, query, lang, req_scope, request.get("profile", "grounded"),
@@ -2357,11 +2371,15 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
                                          request.get("conversation_id") or None,
                                          access=access, job_id=job_id, stage_callback=stage,
                                          thread_scope=request.get("thread_scope"))
-            if (decision or {}).get("kind") == office_suggest.UNCERTAIN \
+            # Chat mode (R-M3): the answer always comes; a task or an unsure
+            # message gets the offer under it, a task with its proposal ready.
+            if (decision or {}).get("kind") in (office_suggest.TASK, office_suggest.UNCERTAIN) \
                     and isinstance(payload, dict) and payload.get("ok"):
                 payload["office_offer"] = {
-                    "kind": office_suggest.UNCERTAIN, "by": decision["by"],
+                    "kind": decision["kind"], "by": decision["by"],
                     "text": office_suggest.text("offer", lang or llm.detect_lang(query))}
+                if record is not None:
+                    payload["office_offer"]["proposal"] = office_suggest.view(record)
     except llm.GenerationCancelled as e:
         code, payload = 499, {"ok": False, "error": str(e)}
     except RagError as e:
@@ -2515,6 +2533,11 @@ def _office_agent_on():
     return APP_MODE == APP_WORKSPACE and OFFICE_TASK["enabled"]
 
 
+# The switch at the chat input (R-M3): a chat message never becomes a task by
+# itself; in task mode it is proposed as one.
+OFFICE_MODE_CHAT, OFFICE_MODE_TASK = "chat", "task"
+
+
 def _task_source(request, items):
     """The file source of a task: the box's store for its local rooms, the
     ViVeSecBox drives over ws-fs in the name of the caller's ViVeSecBox user
@@ -2578,7 +2601,8 @@ def _task_worker(job_id, user, drive, cancel_event=None):
             request.get("query") or "", store, description, texts,
             model=office_task.SlotModel(slot, cancel_event, inner, on_call),
             limits=office_task.agent_limits(conf), lang=_task_lang(request),
-            params=request.get("params") or {}, cancel=cancel_event)
+            params=request.get("params") or {}, cancel=cancel_event,
+            context=request.get("context"), origin=request.get("root_query"))
         running.append(task)
         result = task.run()
         on_call()
@@ -2608,8 +2632,14 @@ def _task_worker(job_id, user, drive, cancel_event=None):
     finally:
         if store is not None:
             store.close()
+    summary = office_task.log_summary(payload, code, pack)
+    # Whether the task read the conversation, never what it read; the files of
+    # the results it followed count among its sources.
+    summary.update(follow_up=bool(request.get("context")), refines=request.get("refines"))
+    summary["sources"] = list(dict.fromkeys(list(summary.get("sources") or [])
+                                            + list(request.get("context_files") or [])))
     if not _log_query(user, drive, req_scope, "task", request.get("purpose") or {},
-                      request.get("query") or "", office_task.log_summary(payload, code, pack),
+                      request.get("query") or "", summary,
                       access=access) and code == 200:
         code, payload = 503, {"ok": False, "kind": office_task.KIND,
                               "error": "query log unavailable"}
@@ -2689,16 +2719,101 @@ def _suggest_content(query, req_scope, access):
 
 
 def _previous_task(user, drive, conversation_id):
-    """The request of the latest task of this conversation (the default thread
-    has none)."""
+    """The latest task job of this conversation (the default thread has none)."""
     if not conversation_id:
         return None
     for job in JOBS.list(user, drive):
         request = job.get("request") or {}
         if (request.get("kind") == office_task.KIND
                 and request.get("conversation_id") == conversation_id):
-            return request
+            return job
     return None
+
+
+def _previous_items(user, drive, conversation_id, job):
+    """The files of the conversation's previous round: the newer of its latest
+    task (what it ran on, as the user started it) and its pending proposal."""
+    pending = PROPOSALS.latest(user, drive, conversation_id)
+    if pending and (job is None or pending.get("created", 0) >= job.get("created", 0)):
+        return list(pending.get("items") or [])
+    return list(((job or {}).get("request") or {}).get("items") or [])
+
+
+def _task_sources(job):
+    """Every file a task's result can carry: the files it read (the requested
+    items when it read none) and the ones of the tasks it followed."""
+    request = job.get("request") or {}
+    pack = (job.get("result") or {}).get("pack") or {}
+    paths = [entry.get("path") for entry in pack.get("files") or [] if entry.get("path")]
+    if not paths:
+        paths = list(request.get("items") or [])
+    return paths + list(request.get("context_files") or [])
+
+
+def _task_visible(job, req_scope, access, protected_ok=False):
+    """May a task's result reach this request? Only when every file it can
+    carry is inside the request's scope and visible to the caller now: a
+    result never brings a wider scope's data into a narrower one. A protected
+    record's data stays out of other answers' context (E29) unless
+    `protected_ok` (the task's own refinement, logged with its sources)."""
+    check = _visible(access)
+    paths = _task_sources(job)
+    return bool(paths) and all(req_scope.contains_path(path) and check(path)
+                               and (protected_ok or not _protected_path(path))
+                               for path in paths)
+
+
+def _conversation_task_jobs(user, drive, conversation_id, req_scope, access):
+    """The caller's finished tasks of this conversation it may see, newest first."""
+    if not conversation_id:
+        return []
+    return [job for job in JOBS.list(user, drive)
+            if (job.get("request") or {}).get("kind") == office_task.KIND
+            and (job.get("request") or {}).get("conversation_id") == conversation_id
+            and job.get("finished") and _task_visible(job, req_scope, access)]
+
+
+def _conversation_tasks(user, drive, conversation_id, req_scope, access):
+    """The conversation's finished tasks as history turns (task_context)."""
+    return task_context.task_turns(
+        _conversation_task_jobs(user, drive, conversation_id, req_scope, access))
+
+
+def _follow_up(user, drive, query, req_scope, access, conversation_id, history,
+               continued=None):
+    """What a task takes from the conversation it is asked in (R-M7): {context,
+    root_query, context_files, follows}, {} when nothing. `history` is the
+    caller's validated thread (None: no thread the caller may read, so none of
+    its tasks either); `continued` the task the request refines (R-M9), else
+    the conversation's latest finished task the caller may see."""
+    jobs = (_conversation_task_jobs(user, drive, conversation_id, req_scope, access)
+            if history is not None else [])
+    turns = task_context.merge(history or [], task_context.task_turns(jobs))
+    # A proposal's turn is the request itself: it is not an earlier message.
+    while len(turns) >= 2 and turns[-2].get("role") == "user" and not turns[-1].get("task") \
+            and (turns[-2].get("content") or "").strip() == query.strip():
+        turns = turns[:-2]
+    previous = continued if continued is not None else (jobs[0] if jobs else None)
+    request = (previous or {}).get("request") or {}
+    root = task_context.origin_of(turns, request)
+    if root and root.strip() == query.strip():
+        root = None
+    shown = None
+    if previous is not None:
+        shown = {"query": request.get("query") or "", "text": task_context.job_text(previous),
+                 "job_id": previous.get("job_id")}
+    # The root stays with the chain; the block names it only when it is not
+    # the previous request itself.
+    named_root = root if root and root.strip() != (request.get("query") or "").strip() \
+        else None
+    context = task_context.build(turns, named_root, shown)
+    if not context:
+        return {}
+    files = []
+    for job in ([previous] if previous is not None else []) + jobs[:task_context.MAX_TASKS]:
+        files += _task_sources(job)
+    return {"context": context, "root_query": root, "context_files": sorted(set(files)),
+            "follows": previous.get("job_id") if previous is not None else None}
 
 
 def _suggest(user, drive, query, req_scope, access, conversation_id=None, files=None,
@@ -2706,13 +2821,16 @@ def _suggest(user, drive, query, req_scope, access, conversation_id=None, files=
     """Recognition and, for a task, the stored proposal: (decision, record),
     record None when the message is not taken for a task. `files` are the
     files the client picked for the message; `force` skips the recognition
-    (the user asked for a task)."""
+    (the user asked for a task). Picked or named files are the proposal as
+    they are; so are the previous round's files when the request points back
+    at them; a named folder keeps the search inside it (R-M6, R-M10)."""
     check = _visible(access)
     named = [corpus.norm(str(f)) for f in (files or []) if f]
     if not named:
         named = named_files.resolve(MIRROR, req_scope.drive_roots, query, visible=check)
     named = [path for path in named if req_scope.contains_path(path) and check(path)]
-    previous = _previous_task(user, drive, conversation_id)
+    job = _previous_task(user, drive, conversation_id)
+    previous = (job or {}).get("request")
     if force:
         decision = {"kind": office_suggest.TASK, "by": office_suggest.FORCED,
                     "cues": office_suggest.cues(query)}
@@ -2721,11 +2839,26 @@ def _suggest(user, drive, query, req_scope, access, conversation_id=None, files=
                                             SUGGEST_MODEL)
     if decision["kind"] != office_suggest.TASK:
         return decision, None
-    anchors = list((previous or {}).get("items") or []) + named
-    proposal = office_suggest.propose(
-        query, req_scope.drive_roots, _suggest_files(req_scope, access, named),
-        _suggest_content(query, req_scope, access), anchors,
-        max_files=min(OFFICE_TASK["max_files"], office_task.MAX_ITEMS))
+    max_files = min(OFFICE_TASK["max_files"], office_task.MAX_ITEMS)
+    back = []
+    if not named and (office_suggest.refers_back(query)
+                      or (job is not None and office_suggest.refers_to_result(query))):
+        back = [path for path in _previous_items(user, drive, conversation_id, job)
+                if req_scope.contains_path(path) and check(path)]
+    chosen = named or back
+    files = _suggest_files(req_scope, access, chosen)
+    proposal = None
+    if chosen:
+        proposal = office_suggest.explicit(
+            query, chosen, files, max_files,
+            office_suggest.FROM_NAMED if named else office_suggest.FROM_PREVIOUS)
+        if not proposal["files"]:
+            proposal = None
+    if proposal is None:
+        proposal = office_suggest.propose(
+            query, req_scope.drive_roots, files, _suggest_content(query, req_scope, access),
+            list((previous or {}).get("items") or []), max_files=max_files,
+            within=named_files.folders(query, req_scope.drive_roots, files))
     proposal.update(query=query, recognition=decision,
                     params=office_suggest.parameters(query))
     return decision, PROPOSALS.put(user, drive, proposal, conversation_id)
@@ -2774,6 +2907,7 @@ def _suggest_summary(decision, record):
             "cues": list(decision.get("cues") or []),
             "proposal_id": (record or {}).get("proposal_id"),
             "files": len((record or {}).get("files") or []),
+            "basis": (record or {}).get("basis"),
             "whole_folder": bool((record or {}).get("folders"))}
 
 
@@ -3223,6 +3357,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/save": self._save,
                 "/api/v1/ui/task/get": self._task_get,
                 "/api/v1/ui/task/answer": self._task_answer,
+                "/api/v1/ui/task/refine": self._task_refine,
                 "/api/v1/ui/task/approve": self._task_approve,
                 "/api/v1/ui/task/save": self._task_save,
                 "/api/v1/ui/task/suggest": self._task_suggest,
@@ -3771,8 +3906,12 @@ class Handler(BaseHTTPRequestHandler):
                    "access": self._access().to_dict(), "purpose": bound}
         if (_office_agent_on() and parsed[5] is None and origin == "chat"
                 and payload.get("suggest") is not False):
-            # E30 A8b: the worker may take the message for a task (a proposal).
+            # E30 A8b: the worker may take the message for a task. The user's
+            # switch: chat (the default, also for anything unknown) answers and
+            # may offer a task; task makes the proposal the turn (R-M3).
             request["suggest"] = True
+            request["office_mode"] = (OFFICE_MODE_TASK if payload.get("office_mode")
+                                      == OFFICE_MODE_TASK else OFFICE_MODE_CHAT)
         JOBS.create(job_id, user, drive, request)
         action, mode = parsed[5], parsed[6]
         heavy = action is not None and not (action == "search" and mode == "files")
@@ -4205,9 +4344,40 @@ class Handler(BaseHTTPRequestHandler):
         if bound is None:
             return
         request = self._task_request(query, items, params, payload.get("lang"), req_scope,
-                                     bound, self._link_id(payload))
+                                     bound, self._link_id(payload),
+                                     follow=self._task_follow(payload, user, drive, req_scope,
+                                                              query, self._link_id(payload)))
         code, body = self._task_queue(user, drive, request, req_scope)
         self._send(code, body)
+
+    def _thread_history(self, payload, user, req_scope, conversation_id):
+        """The caller's named thread a task is asked in, as the chat keeps it
+        (the body's `profile` picks the namespace), or None when it cannot be
+        had: no thread, an unknown thread or profile, or a thread built over
+        drives this request does not cover. History never reaches a narrower
+        scope, nor another user's or profile's request."""
+        if not conversation_id:
+            return None
+        try:
+            profile = chat_policy.resolve(payload.get("profile"))
+        except (PermissionError, ValueError):
+            return None
+        thread_scope = self._thread_scope(req_scope, profile)
+        selection = SESSIONS.selection(user, thread_scope, conversation_id)
+        if selection is None:
+            return None
+        if selection and not set(selection) <= set(req_scope.drive_roots):
+            return None
+        if not selection and req_scope.selection:
+            return None
+        return SESSIONS.history(user, thread_scope, conversation_id)
+
+    def _task_follow(self, payload, user, drive, req_scope, query, conversation_id,
+                     continued=None):
+        """The conversation a task follows (R-M7): see _follow_up."""
+        return _follow_up(user, drive, query, req_scope, self._access(), conversation_id,
+                          self._thread_history(payload, user, req_scope, conversation_id),
+                          continued)
 
     @staticmethod
     def _link_id(payload):
@@ -4220,7 +4390,7 @@ class Handler(BaseHTTPRequestHandler):
         return value
 
     def _task_request(self, query, items, params, lang, req_scope, bound,
-                      conversation_id=None, proposal_id=None):
+                      conversation_id=None, proposal_id=None, follow=None):
         request = {"kind": office_task.KIND, "query": query, "items": items, "params": params,
                    "lang": lang, "scope_drives": list(req_scope.drive_roots),
                    "access": self._access().to_dict(), "purpose": bound,
@@ -4229,6 +4399,9 @@ class Handler(BaseHTTPRequestHandler):
             request["conversation_id"] = conversation_id
         if proposal_id:
             request["proposal_id"] = proposal_id
+        for key, value in (follow or {}).items():
+            if value:
+                request[key] = value
         return request
 
     def _task_suggest(self):
@@ -4328,7 +4501,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         request = self._task_request(record.get("query") or "", items, params,
                                      payload.get("lang"), req_scope, bound,
-                                     record.get("conversation_id"), record["proposal_id"])
+                                     record.get("conversation_id"), record["proposal_id"],
+                                     follow=self._task_follow(
+                                         payload, user, drive, req_scope,
+                                         record.get("query") or "",
+                                         record.get("conversation_id")))
         with _TASK_LOCK:
             if PROPOSALS.get(user, drive, record["proposal_id"]) is None:
                 self._send(404, {"ok": False, "error": "unknown proposal_id"})
@@ -4442,6 +4619,12 @@ class Handler(BaseHTTPRequestHandler):
                        scope_drives=list(req_scope.drive_roots),
                        access=self._access().to_dict(), box_user=self._box_user(),
                        continues=job["job_id"])
+        if kept != list(original.get("scope_drives") or []) or not all(
+                req_scope.contains_path(path) and _visible(self._access())(path)
+                for path in original.get("context_files") or []):
+            # The conversation was read in a scope this one no longer covers.
+            for key in ("context", "root_query", "context_files", "follows"):
+                request.pop(key, None)
         with _TASK_LOCK:
             current = JOBS.get(user, drive, job["job_id"]) or {}
             if current.get("task_answered_by"):
@@ -4451,6 +4634,57 @@ class Handler(BaseHTTPRequestHandler):
             code, body = self._task_queue(user, drive, request, req_scope)
             if code == 202:
                 JOBS.update(user, drive, job["job_id"], task_answered_by=body["job_id"])
+        self._send(code, body)
+
+    def _task_refine(self):
+        """Refine a finished task's result (R-M9): a new task on the same files
+        and parameters, whose request is the caller's new message read with the
+        original request, the conversation and this task's result. The scope is
+        the original's narrowed to what the caller is entitled to now; a task
+        whose files the caller can no longer see is not refined."""
+        if self._locked_guard():
+            return
+        payload = self._read_json()
+        found = self._task_job(payload)
+        if found is None:
+            return
+        user, drive, job = found
+        if job.get("status") in ("queued", "running"):
+            self._send(409, {"ok": False, "error": "not_finished", "status": job.get("status")})
+            return
+        query = str(payload.get("query") or "").strip()
+        if not query:
+            self._send(400, {"ok": False, "error": "Missing 'query'"})
+            return
+        if len(query) > office_task.MAX_QUERY_CHARS:
+            self._send(400, {"ok": False, "error": "query_too_long"})
+            return
+        original = job.get("request") or {}
+        current = _resolve_scope(self.headers, user, drive, self._caller)
+        kept = [root for root in original.get("scope_drives") or []
+                if root in current.drive_roots]
+        req_scope = None
+        if kept:
+            req_scope = current if set(kept) == set(current.drive_roots) else current.narrow(kept)
+        if req_scope is None or not _task_visible(job, req_scope, self._access(),
+                                                  protected_ok=True):
+            self._send(403, {"ok": False, "error": "out_of_scope",
+                             "message": "the task's files are no longer in your scope"})
+            return
+        bound = self._purpose_for(payload)
+        if bound is None:
+            return
+        conversation_id = original.get("conversation_id")
+        request = self._task_request(
+            query, list(original.get("items") or []), dict(original.get("params") or {}),
+            payload.get("lang") or original.get("lang"), req_scope, bound, conversation_id,
+            follow=self._task_follow(payload, user, drive, req_scope, query, conversation_id,
+                                     continued=job))
+        request["refines"] = job["job_id"]
+        code, body = self._task_queue(user, drive, request, req_scope)
+        if code == 202:
+            JOBS.update(user, drive, job["job_id"], task_refined_by=body["job_id"])
+            body = dict(body, refines=job["job_id"])
         self._send(code, body)
 
     def _task_approve(self):

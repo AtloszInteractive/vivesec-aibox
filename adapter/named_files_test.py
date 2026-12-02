@@ -89,5 +89,40 @@ class NamedFilesTest(unittest.TestCase):
         self.assertEqual(len(named_files.resolve(m, [IMI], q)), named_files.MAX_FILES)
 
 
+class NamedFoldersTest(unittest.TestCase):
+    ROOT = "/storage/drives/cases"
+    FILES = [ROOT + "/01_Konyveles/UC02_hatas/valtozasok.xlsx",
+             ROOT + "/09_Irodai_sablonok/jegyzokonyv.docx",
+             ROOT + "/Sales/2026/riport.xlsx", ROOT + "/Szerződések/keret.docx"]
+
+    def folders(self, question):
+        return named_files.folders(question, [self.ROOT], self.FILES)
+
+    def test_a_distinctive_name_is_named_as_written_or_with_spaces(self):
+        self.assertEqual(self.folders("Foglald össze a 09_Irodai_sablonok-ban lévő fájlokat"),
+                         [self.ROOT + "/09_Irodai_sablonok"])
+        self.assertEqual(self.folders("tables from 09 irodai sablonok please"),
+                         [self.ROOT + "/09_Irodai_sablonok"])
+
+    def test_an_everyday_word_needs_a_folder_word_next_to_it(self):
+        self.assertEqual(self.folders("Make a sales report for 2026"), [])
+        self.assertEqual(self.folders("Make a report from the Sales folder"),
+                         [self.ROOT + "/Sales"])
+        self.assertEqual(self.folders("a szerzodesek mappában lévő keretek listája"),
+                         [self.ROOT + "/Szerződések"])
+
+    def test_the_innermost_named_folder_wins(self):
+        self.assertEqual(self.folders("a Sales mappa 2026 almappája"),
+                         [self.ROOT + "/Sales/2026"])
+
+    def test_a_named_file_does_not_name_its_folder(self):
+        self.assertEqual(self.folders("nézd meg a UC02_hatas_v2.xlsx fájlt"), [])
+        self.assertEqual(self.folders("a UC02_hatas mappa változásai"),
+                         [self.ROOT + "/01_Konyveles/UC02_hatas"])
+
+    def test_the_drive_root_is_never_a_named_folder(self):
+        self.assertEqual(self.folders("everything in cases folder"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

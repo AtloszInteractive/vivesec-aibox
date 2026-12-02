@@ -1,9 +1,11 @@
-"""E30 A8b over HTTP: a chat message taken for a task gets a proposal of files
-instead of an answer; the proposal is started (or changed, or dismissed) by
+"""E30 A8b over HTTP: a chat message taken for a task gets the answer and an
+offer with a proposal of files under it; in task mode (R-M3) the proposal is
+the answer. The proposal is started (or changed, or dismissed) by
 its owner and runs on the A8 task path. The classifier, the task model and the
 RAG are fakes: these tests say nothing about how well a real model sorts
 messages or how good a real proposal is."""
 import json
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -11,7 +13,8 @@ import gpu_gate
 import office_agent
 import office_suggest
 import office_task
-from office_task_http_test import CSV, TaskHttpCase
+from office_task_http_test import CSV, ONE, QUESTION as TASK_QUESTION, RoleModel, \
+    TaskHttpCase, group_plan
 from store_http_test import OTHER, ROOM
 
 TASK_QUERY = "Összesítsd a költséget csoportonként"
@@ -99,16 +102,17 @@ class SuggestSwitchTest(SuggestHttpCase):
 
 
 class SuggestChatTest(SuggestHttpCase):
-    def test_a_task_message_gets_a_proposal_and_nothing_runs(self):
-        status, body = self.chat(TASK_QUERY)
+    def test_a_task_message_in_task_mode_gets_a_proposal_and_nothing_runs(self):
+        status, body = self.chat(TASK_QUERY, office_mode="task")
         self.assertEqual((status, body["backend"]), (200, "office agent (proposal)"))
         proposal = body["office_proposal"]
         self.assertEqual(proposal["items"], [ROOM + "/q3"])
         self.assertEqual(proposal["files"], [ROOM + "/q3/koltseg.csv"])
-        self.assertEqual(proposal["recognition"]["by"], office_suggest.BY_MODEL)
+        self.assertEqual(proposal["recognition"]["by"], office_suggest.FORCED)
         self.assertIn("- koltseg.csv", body["answer"])
         self.assertIn("7", body["answer"])
-        self.assertEqual([c[1] for c in self.classifier.calls], ["task"])
+        # The user chose task mode: no classifier call.
+        self.assertEqual(self.classifier.calls, [])
         self.assertEqual(self.model.calls, [])
         kinds = [(job.get("request") or {}).get("kind")
                  for job in self.service.JOBS.list("anna", ROOM + "/")]
@@ -122,6 +126,50 @@ class SuggestChatTest(SuggestHttpCase):
         self.assertEqual(history[-2]["content"], TASK_QUERY)
         self.assertIn("- koltseg.csv", history[-1]["content"])
         self.wait(sent["job_id"])
+
+    def test_task_mode_proposes_even_a_plain_question(self):
+        status, body = self.chat("koltseg", office_mode="task")
+        self.assertEqual((status, body["office_proposal"]["recognition"]["by"]),
+                         (200, office_suggest.FORCED))
+        self.assertEqual(self.classifier.calls, [])
+
+    def test_in_chat_mode_a_task_message_is_answered_and_offered_as_a_task(self):
+        # R-M3: chat (the default, and anything unknown) never turns into a task.
+        for mode in (None, "chat", "TASK", "auto"):
+            body = {} if mode is None else {"office_mode": mode}
+            status, out = self.chat(TASK_QUERY, **body)
+            self.assertEqual(status, 200, out)
+            self.assertNotIn("office_proposal", out)
+            self.assertNotEqual(out["backend"], "office agent (proposal)")
+            offer = out["office_offer"]
+            self.assertEqual((offer["kind"], offer["by"], offer["text"]),
+                             (office_suggest.TASK, office_suggest.BY_MODEL,
+                              office_suggest.text("offer", "hu")))
+            # The proposal is ready under the answer: one click starts it.
+            self.assertEqual(offer["proposal"]["files"], [ROOM + "/q3/koltseg.csv"])
+        self.assertEqual([c[1] for c in self.classifier.calls], ["task"] * 4)
+        self.assertEqual(self.model.calls, [])
+        status, started = self.proposal("start", offer["proposal"]["proposal_id"])
+        self.assertEqual((status, started["kind"]), (202, office_task.KIND), started)
+        self.wait(started["job_id"])
+        # The answer is the assistant's turn, not a card.
+        status, sent = self.call("POST", "/api/v1/ui/ask", {"query": QUESTION})
+        history = self.service.JOBS.get("anna", ROOM + "/", sent["job_id"])["request"]["history"]
+        self.assertEqual(history[-2]["content"], TASK_QUERY)
+        self.assertNotIn("- koltseg.csv", history[-1]["content"])
+        self.wait(sent["job_id"])
+
+    def test_a_dismissed_task_mode_proposal_gets_its_chat_answer(self):
+        status, body = self.chat(TASK_QUERY, office_mode="task")
+        pid = body["office_proposal"]["proposal_id"]
+        self.assertEqual(self.proposal("dismiss", pid)[0], 200)
+        # What the client sends after Dismiss: the same request, as a chat answer.
+        status, body = self.chat(TASK_QUERY, suggest=False)
+        self.assertEqual(status, 200)
+        self.assertNotIn("office_proposal", body)
+        self.assertNotIn("office_offer", body)
+        self.assertNotEqual(body["backend"], "office agent (proposal)")
+        self.assertTrue(body["answer"].strip())
 
     def test_no_cue_no_model_call(self):
         status, body = self.chat(QUESTION)
@@ -315,6 +363,281 @@ class SuggestStartTest(SuggestHttpCase):
         status, body = self.suggest("And now only for X?")
         self.assertEqual(body["kind"], office_suggest.QUESTION)
         self.assertEqual(len(self.classifier.calls), calls)
+
+
+class SuggestChosenFilesTest(SuggestHttpCase):
+    """R-M6, R-M10: the files the user chose are the proposal, a keyword never
+    widens them; a named folder keeps the search inside it."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("koltseg_q3_b.csv", "koltseg_q3_c.csv"):
+            self.assertEqual(self.upload(ROOM + "/q3/" + name, CSV)[0], 202)
+        self.assertEqual(self.upload(ROOM + "/misc/koltseg_misc.csv", CSV)[0], 202)
+        self.worker.drain()
+
+    def test_named_files_are_the_proposal_not_their_whole_folder(self):
+        proposal = self.proposed(query="Összesítsd a költséget, csak a koltseg.csv és a "
+                                       "koltseg_q3_b.csv alapján")
+        self.assertEqual(proposal["recognition"]["by"], office_suggest.BY_NAMED)
+        self.assertEqual((proposal["items"], proposal["folders"], proposal["basis"]),
+                         ([ROOM + "/q3/koltseg.csv", ROOM + "/q3/koltseg_q3_b.csv"], [],
+                          office_suggest.FROM_NAMED))
+
+    def test_pointing_back_takes_the_previous_round_s_files(self):
+        pid = self.proposed(query="koltseg", force=True, conversation_id="c1")["proposal_id"]
+        chosen = [ROOM + "/q3/koltseg.csv", ROOM + "/q3/koltseg_q3_c.csv"]
+        status, body = self.proposal("start", pid, files=chosen)
+        self.assertEqual(status, 202, body)
+        self.wait(body["job_id"])
+        proposal = self.proposed(query="Ugyanezekkel a fájlokkal számold ki X-re",
+                                 conversation_id="c1")
+        self.assertEqual((proposal["items"], proposal["basis"]),
+                         (chosen, office_suggest.FROM_PREVIOUS))
+        # A pending proposal is the previous round too, when it is the newer one.
+        pending = self.proposed(query="koltseg_q3_b.csv osszesites", conversation_id="c1")
+        proposal = self.proposed(query="Tabulate the same files by group",
+                                 conversation_id="c1")
+        self.assertEqual(proposal["items"], pending["items"])
+        # Another conversation has no previous round: the search decides.
+        proposal = self.proposed(query="Tabulate the same files by group",
+                                 conversation_id="c2")
+        self.assertEqual(proposal["basis"], office_suggest.FROM_SEARCH)
+
+    def test_a_named_folder_keeps_the_keyword_hits_inside_it(self):
+        proposal = self.proposed(query="Összesítsd a koltseg fájlokat", force=True)
+        self.assertTrue(any(p.startswith(ROOM + "/q3/") for p in proposal["files"]))
+        proposal = self.proposed(query="Összesítsd a koltseg fájlokat a misc mappából",
+                                 force=True)
+        self.assertEqual(proposal["basis"], office_suggest.FROM_FOLDER)
+        self.assertTrue(proposal["files"])
+        self.assertTrue(all(p.startswith(ROOM + "/misc/") for p in proposal["files"]),
+                        proposal["files"])
+
+
+class PromptModel(RoleModel):
+    """The task model, every prompt kept."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.prompts = []
+
+    def __call__(self, system, user, *args, **kwargs):
+        self.prompts.append(user)
+        return super().__call__(system, user, *args, **kwargs)
+
+    def seen(self):
+        text = "\n".join(self.prompts)
+        self.prompts = []
+        return text
+
+
+class FollowUpTest(SuggestHttpCase):
+    """R-M7, R-M9, R-M10: a follow-up task reads the conversation and the
+    previous result; the result can be refined; a chat follow-up sees the
+    conversation's task results. Only the caller's own thread, and only results
+    whose files the request may see."""
+
+    def setUp(self):
+        super().setUp()
+        self.model = PromptModel(group_plan())
+        self.histories = []
+        generate = self.service.llm.generate
+
+        def capture(*args, **kwargs):
+            self.histories.append([dict(turn) for turn in kwargs.get("history") or []])
+            return generate(*args, **kwargs)
+
+        patcher = patch.object(self.service.llm, "generate", capture)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def thread(self, **who):
+        status, body = self.call("POST", "/api/v1/ui/conversations/create", {}, **who)
+        self.assertEqual(status, 200, body)
+        return body["conversation"]["id"]
+
+    def task_in(self, cid, query=TASK_QUERY, **who):
+        status, body = self.call("POST", "/api/v1/ui/ask",
+                                 {"query": query, "conversation_id": cid,
+                                  "task": {"folders": [ROOM + "/q3"]}}, **who)
+        self.assertEqual(status, 202, body)
+        self.assertEqual(self.wait(body["job_id"], **who)[1]["status"], "done")
+        return body["job_id"]
+
+    def test_a_task_in_a_conversation_reads_it_and_the_previous_result(self):
+        cid = self.thread()
+        self.chat("Mennyi volt a Q3 költsége?", conversation_id=cid, suggest=False)
+        first = self.task_in(cid)
+        prompts = self.model.seen()
+        self.assertIn("EARLIER MESSAGES", prompts)
+        self.assertIn("User: Mennyi volt a Q3 költsége?", prompts)
+        self.assertNotIn("PREVIOUS RESULT", prompts)
+        view = self.task("get", first)[1]
+        self.assertTrue(view["with_context"])
+        self.assertEqual(view["root_query"], "Mennyi volt a Q3 költsége?")
+        # The next task of the thread gets the first one's result as well.
+        second = self.task_in(cid, query="Tedd táblázatba X-re")
+        prompts = self.model.seen()
+        self.assertIn("ORIGINAL REQUEST: Mennyi volt a Q3 költsége?", prompts)
+        self.assertIn("PREVIOUS REQUEST: %s\nPREVIOUS RESULT:" % TASK_QUERY, prompts)
+        self.assertIn("X | 15\nY | 7", prompts)
+        view = self.task("get", second)[1]
+        self.assertEqual((view["follows"], view["query"]), (first, "Tedd táblázatba X-re"))
+        # A task outside the thread reads nothing of it.
+        self.assertEqual(self.task("get", self.task_in(None))[1]["with_context"], False)
+        self.assertNotIn("PREVIOUS RESULT", self.model.seen())
+
+    def test_another_thread_user_or_profile_gets_none_of_it(self):
+        cid = self.thread()
+        self.chat("Titkos előzmény", conversation_id=cid, suggest=False)
+        self.task_in(cid)
+        self.model.seen()
+        other = self.thread()
+        self.task_in(other)
+        self.assertNotIn("Titkos", self.model.seen())
+        # Another user naming the thread's id: no history, no result.
+        self.task_in(cid, user="bela")
+        seen = self.model.seen()
+        self.assertNotIn("Titkos", seen)
+        self.assertNotIn("PREVIOUS RESULT", seen)
+        # The other profile's namespace does not hold the thread: none of it.
+        with patch.dict("os.environ", {"ADAPTER_CHAT_POLICY": "selectable_hybrid"}):
+            status, body = self.call("POST", "/api/v1/ui/ask",
+                                     {"query": TASK_QUERY, "conversation_id": cid,
+                                      "profile": "grounded",
+                                      "task": {"folders": [ROOM + "/q3"]}})
+            self.wait(body["job_id"])
+        seen = self.model.seen()
+        self.assertNotIn("Titkos", seen)
+        self.assertNotIn("PREVIOUS RESULT", seen)
+
+    def test_a_chat_follow_up_sees_the_thread_s_task_result(self):
+        cid = self.thread()
+        self.task_in(cid)
+        status, body = self.chat("Tedd táblázatba az előző eredményt", conversation_id=cid,
+                                 suggest=False)
+        self.assertEqual(status, 200, body)
+        history = self.histories[-1]
+        self.assertEqual(history[-2]["content"], TASK_QUERY)
+        self.assertIn("X | 15", history[-1]["content"])
+        # Recorded history stays the chat's own: the task is not written into it.
+        turns = self.call("POST", "/api/v1/ui/conversations/get",
+                          {"conversation_id": cid})[1]["conversation"]["turns"]
+        self.assertFalse(any("X | 15" in turn["content"] for turn in turns))
+        # Another thread does not see it, nor does the thread once the file is hidden.
+        self.chat("Tedd táblázatba", conversation_id=self.thread(), suggest=False)
+        self.assertFalse(any("X | 15" in t["content"] for t in self.histories[-1]))
+        self.write_rules({"paths": {ROOM + "/q3/koltseg.csv": {"deny": ["user:anna"]}}})
+        self.chat("Tedd táblázatba", conversation_id=cid, suggest=False)
+        self.assertFalse(any("X | 15" in t["content"] for t in self.histories[-1]))
+
+    def test_a_narrower_thread_never_gets_a_wider_task_s_result(self):
+        both = (ROOM + "/", OTHER + "/")
+        self.assertEqual(self.upload(OTHER + "/q3/koltseg.csv", CSV, drives=both)[0], 202)
+        self.worker.drain()
+        status, body = self.call("POST", "/api/v1/ui/conversations/create",
+                                 {"drives": [ROOM]}, drives=both)
+        self.assertEqual(status, 200, body)
+        cid = body["conversation"]["id"]
+        status, sent = self.call("POST", "/api/v1/ui/ask",
+                                 {"query": TASK_QUERY, "conversation_id": cid,
+                                  "task": {"folders": [ROOM + "/q3", OTHER + "/q3"]}},
+                                 drives=both)
+        self.assertEqual(status, 202, sent)
+        self.wait(sent["job_id"], drives=both)
+        status, body = self.call("POST", "/api/v1/ui/ask",
+                                 {"query": "Tedd táblázatba", "conversation_id": cid,
+                                  "drives": [ROOM], "suggest": False}, drives=both)
+        self.assertEqual(status, 202, body)
+        self.wait(body["job_id"], drives=both)
+        self.assertFalse(any("X | 15" in t["content"] for t in self.histories[-1]))
+        # The narrow thread's own history may go into the wider task.
+        self.model.seen()
+        status, sent = self.call("POST", "/api/v1/ui/ask",
+                                 {"query": TASK_QUERY, "conversation_id": cid,
+                                  "task": {"folders": [ROOM + "/q3"]}}, drives=both)
+        self.wait(sent["job_id"], drives=both)
+        self.assertIn("User: Tedd táblázatba", self.model.seen())
+
+    def test_the_result_is_refined_with_the_request_and_its_result(self):
+        cid = self.thread()
+        first = self.task_in(cid)
+        self.model.seen()
+        status, body = self.task("refine", first, query="Egészítsd ki a Z csoporttal")
+        self.assertEqual((status, body["refines"]), (202, first), body)
+        refined = body["job_id"]
+        self.wait(refined)
+        prompts = self.model.seen()
+        self.assertIn("REQUEST: Egészítsd ki a Z csoporttal", prompts)
+        self.assertIn("PREVIOUS REQUEST: %s" % TASK_QUERY, prompts)
+        self.assertIn("X | 15", prompts)
+        view = self.task("get", refined)[1]
+        self.assertEqual((view["items"], view["refines"], view["root_query"]),
+                         ([ROOM + "/q3"], first, TASK_QUERY))
+        self.assertEqual(self.task("get", first)[1]["refined_by"], refined)
+        # A refinement of the refinement keeps the root of the chain.
+        status, body = self.task("refine", refined, query="Most kerekítve")
+        self.wait(body["job_id"])
+        prompts = self.model.seen()
+        self.assertIn("ORIGINAL REQUEST: %s" % TASK_QUERY, prompts)
+        self.assertIn("PREVIOUS REQUEST: Egészítsd ki a Z csoporttal", prompts)
+
+    def test_what_cannot_be_refined(self):
+        first = self.task_in(self.thread())
+        self.assertEqual(self.task("refine", first, query=" ")[0], 400)
+        self.assertEqual(self.task("refine", first, query="x" * 4001)[0], 400)
+        self.assertEqual(self.task("refine", first, query="x", user="bela")[0], 404)
+        self.model.hold = threading.Event()
+        self.addCleanup(self.model.hold.set)
+        running = self.task_in_background()
+        self.assertTrue(self.model.entered.wait(5))
+        self.assertEqual(self.task("refine", running, query="x")[1]["error"], "not_finished")
+        self.model.hold.set()
+        self.wait(running)
+        self.write_rules({"paths": {ROOM + "/q3/koltseg.csv": {"deny": ["user:anna"]}}})
+        status, body = self.task("refine", first, query="x")
+        self.assertEqual((status, body["error"]), (403, "out_of_scope"))
+
+    def task_in_background(self):
+        status, body = self.call("POST", "/api/v1/ui/ask",
+                                 {"query": TASK_QUERY, "task": {"folders": [ROOM + "/q3"]}})
+        self.assertEqual(status, 202, body)
+        return body["job_id"]
+
+    def test_an_answer_in_a_narrower_scope_leaves_the_conversation_out(self):
+        both = (ROOM + "/", OTHER + "/")
+        self.model = PromptModel(group_plan(questions=[TASK_QUESTION]), [ONE])
+        cid = self.thread(drives=both)
+        self.chat("Titkos előzmény", conversation_id=cid, suggest=False, drives=both)
+        status, sent = self.call("POST", "/api/v1/ui/ask",
+                                 {"query": TASK_QUERY, "conversation_id": cid,
+                                  "task": {"folders": [ROOM + "/q3"]}}, drives=both)
+        self.wait(sent["job_id"], drives=both)
+        self.assertIn("Titkos", self.model.seen())
+        for who, seen in ((both, True), ((ROOM + "/",), False)):
+            status, body = self.task("answer", sent["job_id"], answers={"csoport": "Y"},
+                                     drives=who)
+            self.assertEqual(status, 202, body)
+            self.wait(body["job_id"], drives=who)
+            self.assertEqual("Titkos" in self.model.seen(), seen)
+            self.service.JOBS.update("anna", ROOM + "/", sent["job_id"], task_answered_by=None)
+
+    def test_a_follow_up_on_the_result_is_proposed_the_previous_files(self):
+        self.assertEqual(self.upload(ROOM + "/misc/eredmeny.csv", CSV)[0], 202)
+        self.worker.drain()
+        pid = self.proposed(query="koltseg", force=True, conversation_id="c1")["proposal_id"]
+        status, body = self.proposal("start", pid)
+        self.wait(body["job_id"])
+        for query in ("Egészítsd ki az előző eredményt a Z csoporttal",
+                      "Tedd táblázatba", "Make it a file"):
+            proposal = self.proposed(query=query, force=True, conversation_id="c1")
+            self.assertEqual((proposal["items"], proposal["basis"]),
+                             ([ROOM + "/q3"], office_suggest.FROM_PREVIOUS), query)
+        # Without a previous task the words decide nothing.
+        proposal = self.proposed(query="Egészítsd ki az előző eredményt", force=True,
+                                 conversation_id="c2")
+        self.assertNotEqual(proposal["basis"], office_suggest.FROM_PREVIOUS)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@
   {"term": "minden", "why": "generic Hungarian function word (every) of the keyword stop list"},
   {"term": "nincs", "why": "generic Hungarian word (there is no) of the proposal card's text"},
   {"term": "dokumentumok", "why": "generic Hungarian word (documents) of the proposal card's text"},
+  {"term": "dokumentum", "why": "generic Hungarian word (document) of the words that point back at the previous files, beside document/Dokument"},
   {"term": "dátum", "why": "generic Hungarian word (date) of the recipes' column labels, beside date"},
   {"term": "tétel", "why": "generic Hungarian word (item) of the recipes' column labels, beside item"},
   {"term": "termék", "why": "generic Hungarian word (product) of the OEE recipe's column labels"},

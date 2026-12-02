@@ -53,6 +53,7 @@ import {
   downloadGenerated,
   openDriveDocument,
   submitOfficeTask,
+  type OfficeOffer as OfficeOfferInfo,
   type OfficeProposal,
   type OfficeTaskSubmission,
   type DriveInfo,
@@ -271,7 +272,7 @@ type LiveMeta = {
   /** Proactive chat: what the box noticed about the evidence. */
   observations?: string[];
   /** E30 A8b: the box offers to run the question as an office task. */
-  officeOffer?: { kind: string; by?: string; text?: string };
+  officeOffer?: OfficeOfferInfo;
 };
 
 type Message =
@@ -368,6 +369,8 @@ type Message =
       name: string;
       kind: "office_proposal";
       proposal: OfficeProposal;
+      /** It stands instead of the answer (task mode): Dismiss asks for the answer. */
+      answerOnDismiss?: boolean;
     }
   | {
       id: string;
@@ -522,6 +525,10 @@ type LiveExtras = {
   outcome?: string;
   /** An action set by the UI itself (the citation "Full analysis" button), not typed. */
   action?: LiveAction;
+  /** E30 R-M3: the office agent's chat/task switch at the input. */
+  officeMode?: "chat" | "task";
+  /** false: the box does not look at whether the message is a task. */
+  suggest?: boolean;
 };
 
 /* ---------- Guided dialogs (spec F1/F3/F5 "UX logic") ----------
@@ -973,6 +980,17 @@ function ViveSecAppInner() {
   const [workPack, setWorkPack] = useState<WorkPack>(EMPTY_PACK);
   const [taskParams, setTaskParams] = useState<ParamRow[]>([]);
   const [workPackOpen, setWorkPackOpen] = useState(false);
+  // R-M3: the switch at the input. Chat never turns into a task by itself (the
+  // box only offers one); task runs the message as a task.
+  const [officeMode, setOfficeMode] = useState<"chat" | "task">("chat");
+  function chooseOfficeMode(mode: "chat" | "task") {
+    setOfficeMode(mode);
+    if (mode === "chat") {
+      setWorkPackOpen(false);
+      setWorkPack(EMPTY_PACK);
+      setTaskParams([]);
+    }
+  }
   const [watchlist, setWatchlist] = useState(false);
   // Concept 5.2: the case reference / legal basis of this session's queries,
   // and whether the box requires one (/status app.purpose).
@@ -1529,6 +1547,7 @@ function ViveSecAppInner() {
         ts: base.ts,
         kind: "office_proposal",
         proposal: res.officeProposal,
+        answerOnDismiss: true,
       };
     }
     const plain: Message = {
@@ -2344,6 +2363,8 @@ function ViveSecAppInner() {
       files: extras?.files?.length ? extras.files : undefined,
       drives: selectedDrives.length ? selectedDrives : undefined,
       conversationId: threadId ?? undefined,
+      officeMode: extras?.officeMode,
+      suggest: extras?.suggest,
     };
     if (pane === "results" && jobsSupported === true) {
       try {
@@ -2533,17 +2554,15 @@ function ViveSecAppInner() {
       toast.error(tm("AI Box unreachable — no answer can be produced."));
       return;
     }
-    if (officeOn && workPackOpen && packSize(workPack) === 0) {
-      toast.error(tm("Choose at least one folder or file for the task."));
-      return;
-    }
     setInput("");
     setShowSlash(false);
     pushUser(v);
 
-    // E30 A8: with a work pack in the composer the message is a task on it.
-    if (officeOn && workPackOpen) {
-      void runOfficeTask(v);
+    // E30 R-M3: in task mode the message is a task: on the work pack when one
+    // is chosen (A8), else on the files the box proposes (A8b).
+    if (officeOn && officeMode === "task") {
+      if (packSize(workPack) > 0) void runOfficeTask(v);
+      else void runLive(v, { officeMode: "task" });
       return;
     }
 
@@ -2559,7 +2578,8 @@ function ViveSecAppInner() {
       startWizard(wk, rest, "chat");
       return;
     }
-    void runLive(v);
+    // Chat mode: the answer always comes; a task-like request is only offered.
+    void runLive(v, officeOn ? { officeMode: "chat" } : undefined);
   }
 
   /* ---------- E30 office agent ----------
@@ -2608,6 +2628,7 @@ function ViveSecAppInner() {
         lang,
         drive: drive || undefined,
         conversationId: threadId ?? undefined,
+        profile: chatProfile,
       });
       officeStarted(sub, v);
       setWorkPack(EMPTY_PACK);
@@ -2636,8 +2657,13 @@ function ViveSecAppInner() {
     drive,
     lang,
     conversationId,
+    profile: chatProfile,
     onStarted: officeStarted,
     onContinued: officeContinued,
+    onRefined: (sub, query) => {
+      pushUser(query);
+      officeStarted(sub, query);
+    },
     onProposal: (proposal) =>
       pushAi({
         id: uid(),
@@ -2647,11 +2673,16 @@ function ViveSecAppInner() {
         kind: "office_proposal",
         proposal,
       }),
+    onDismissed: (query) => {
+      if (boxState !== "online" || liveBusy) return;
+      void runLive(query, { suggest: false });
+    },
     openTask: (jobId) => {
       openJob(jobId);
       setMobilePane("results");
     },
     openWorkPack: (query) => {
+      setOfficeMode("task");
       setWorkPackOpen(true);
       putInComposer(query);
     },
@@ -3461,6 +3492,45 @@ function ViveSecAppInner() {
                 )}
 
                 <div className="mx-auto flex max-w-3xl items-end gap-2 rounded-2xl border border-ink/10 bg-surface-3 px-2 py-1.5 focus-within:border-ink/20 transition">
+                  {/* R-M3: chat or task, the user's choice. */}
+                  {officeOn && (
+                    <div
+                      role="radiogroup"
+                      aria-label={`${tm("Chat")} / ${tm("Task")}`}
+                      className="mb-1 flex shrink-0 rounded-lg border border-ink/10 p-0.5 text-[11px]"
+                    >
+                      {(["chat", "task"] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          role="radio"
+                          aria-checked={officeMode === mode}
+                          onClick={() => chooseOfficeMode(mode)}
+                          disabled={liveBusy || !!wizard}
+                          title={tm(
+                            mode === "chat"
+                              ? "Chat: the box answers, and offers to run a request as a task when it looks like one."
+                              : "Task: the request runs as a task on whole files. The box proposes the files, or you choose them.",
+                          )}
+                          className="flex h-7 items-center gap-1 rounded-md px-2 font-medium transition disabled:opacity-40"
+                          style={
+                            officeMode === mode
+                              ? { backgroundColor: ACCENT, color: ON_ACCENT }
+                              : { color: inkText(0.6) }
+                          }
+                        >
+                          {mode === "chat" ? (
+                            <MessageSquare className="h-3.5 w-3.5" />
+                          ) : (
+                            <Briefcase className="h-3.5 w-3.5" />
+                          )}
+                          <span className="hidden sm:inline">
+                            {tm(mode === "chat" ? "Chat" : "Task")}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <textarea
                     ref={textareaRef}
                     rows={1}
@@ -3488,8 +3558,12 @@ function ViveSecAppInner() {
                               ? tm("Answer the question above to continue.")
                               : liveBusy
                                 ? tm("The local model is thinking…")
-                                : officeOn && workPackOpen
-                                  ? tm("Write what the task should do with the chosen files…")
+                                : officeOn && officeMode === "task"
+                                  ? packSize(workPack) > 0
+                                    ? tm("Write what the task should do with the chosen files…")
+                                    : tm(
+                                        "Describe the task. The box proposes the files, or choose them yourself.",
+                                      )
                                   : t.inputPlaceholder
                     }
                     className="max-h-40 flex-1 resize-none bg-transparent py-2 text-sm text-ink placeholder:text-ink/40 outline-none disabled:cursor-not-allowed"
@@ -3497,14 +3571,17 @@ function ViveSecAppInner() {
                   {/* E30: a task on chosen folders and files (the work pack). */}
                   {officeOn && (
                     <button
-                      onClick={() => setWorkPackOpen((v) => !v)}
+                      onClick={() => {
+                        if (!workPackOpen) setOfficeMode("task");
+                        setWorkPackOpen((v) => !v);
+                      }}
                       className="relative grid h-9 w-9 place-items-center rounded-lg transition hover:bg-ink/10 disabled:opacity-40"
                       style={{ color: workPackOpen ? ACCENT_TEXT : inkText(0.6) }}
                       disabled={boxState !== "online" || liveBusy || !!wizard || noRoom || noDrive}
-                      title={tm("Task on files")}
+                      title={tm("Choose folders and files")}
                       aria-pressed={workPackOpen}
                     >
-                      <Briefcase className="h-4 w-4" />
+                      <FolderOpen className="h-4 w-4" />
                       {packSize(workPack) > 0 && (
                         <span
                           className="absolute -right-0.5 -top-0.5 rounded-full px-1 text-[9px] font-semibold"
@@ -5090,9 +5167,11 @@ function MessageView({
       )}
       {msg.kind === "file" && <FileInlineCard msg={msg} />}
       {msg.kind === "office_task" && <OfficeTaskCard jobId={msg.jobId} />}
-      {msg.kind === "office_proposal" && <ProposalCard proposal={msg.proposal} />}
+      {msg.kind === "office_proposal" && (
+        <ProposalCard proposal={msg.proposal} answerOnDismiss={msg.answerOnDismiss} />
+      )}
       {inChat && "officeOffer" in msg && msg.officeOffer && (
-        <OfficeOffer query={msg.question ?? ""} text={msg.officeOffer.text} />
+        <OfficeOffer query={msg.question ?? ""} offer={msg.officeOffer} />
       )}
       {msg.kind === "data" && (
         <DataInsightCard

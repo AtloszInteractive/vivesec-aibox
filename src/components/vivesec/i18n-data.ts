@@ -5510,6 +5510,34 @@ const M: Record<string, Tri> = {
     "Åbn den fortsatte opgave",
     "Fortgesetzte Aufgabe öffnen",
   ],
+  "Refine the result": ["Eredmény finomítása", "Finpuds resultatet", "Ergebnis verfeinern"],
+  "What should change or be added? The task runs again on the same files, with the original request, the conversation and this result.":
+    [
+      "Mi változzon, vagy mi kerüljön bele? A feladat ugyanazokon a fájlokon fut újra, az eredeti kéréssel, a beszélgetéssel és ezzel az eredménnyel együtt.",
+      "Hvad skal ændres eller tilføjes? Opgaven kører igen på de samme filer, med den oprindelige anmodning, samtalen og dette resultat.",
+      "Was soll sich ändern oder hinzukommen? Die Aufgabe läuft erneut auf denselben Dateien, mit der ursprünglichen Anfrage, der Unterhaltung und diesem Ergebnis.",
+    ],
+  Refine: ["Finomítás", "Finpuds", "Verfeinern"],
+  "Open the refined task": [
+    "A finomított feladat megnyitása",
+    "Åbn den finpudsede opgave",
+    "Verfeinerte Aufgabe öffnen",
+  ],
+  "Open the earlier task": [
+    "A korábbi feladat megnyitása",
+    "Åbn den tidligere opgave",
+    "Frühere Aufgabe öffnen",
+  ],
+  "Original request: {query}": [
+    "Eredeti kérés: {query}",
+    "Oprindelig anmodning: {query}",
+    "Ursprüngliche Anfrage: {query}",
+  ],
+  "Read together with the conversation and the previous result.": [
+    "A beszélgetéssel és az előző eredménnyel együtt értelmezve.",
+    "Læst sammen med samtalen og det forrige resultat.",
+    "Zusammen mit der Unterhaltung und dem vorigen Ergebnis gelesen.",
+  ],
   "Check the result above. It can be saved as DOCX or XLSX only after you approved it.": [
     "Ellenőrizze a fenti eredményt. DOCX-ként vagy XLSX-ként csak a jóváhagyása után menthető.",
     "Kontrollér resultatet ovenfor. Det kan kun gemmes som DOCX eller XLSX, efter du har godkendt det.",
@@ -5718,6 +5746,26 @@ const M: Record<string, Tri> = {
     "Skriv, hvad opgaven skal gøre med de valgte filer…",
     "Schreiben Sie, was die Aufgabe mit den gewählten Dateien tun soll…",
   ],
+  Chat: ["Chat", "Chat", "Chat"],
+  Task: ["Feladat", "Opgave", "Aufgabe"],
+  "Chat: the box answers, and offers to run a request as a task when it looks like one.": [
+    "Chat: a doboz válaszol, és ha a kérés feladatnak tűnik, felajánlja, hogy feladatként futtatja.",
+    "Chat: boksen svarer og tilbyder at køre en anmodning som en opgave, når den ligner en.",
+    "Chat: Die Box antwortet und bietet an, eine Anfrage als Aufgabe auszuführen, wenn sie wie eine aussieht.",
+  ],
+  "Task: the request runs as a task on whole files. The box proposes the files, or you choose them.":
+    [
+      "Feladat: a kérés feladatként fut, teljes fájlokon. A fájlokat a doboz javasolja, vagy Ön választja ki.",
+      "Opgave: anmodningen køres som en opgave på hele filer. Boksen foreslår filerne, eller du vælger dem.",
+      "Aufgabe: Die Anfrage läuft als Aufgabe über ganze Dateien. Die Box schlägt die Dateien vor, oder Sie wählen sie.",
+    ],
+  "Describe the task. The box proposes the files, or choose them yourself.": [
+    "Írja le a feladatot. A fájlokat a doboz javasolja, vagy válassza ki őket.",
+    "Beskriv opgaven. Boksen foreslår filerne, eller vælg dem selv.",
+    "Beschreiben Sie die Aufgabe. Die Box schlägt die Dateien vor, oder wählen Sie sie selbst.",
+  ],
+  "Show the files": ["Fájlok megtekintése", "Vis filerne", "Dateien anzeigen"],
+  "{n} files": ["{n} fájl", "{n} filer", "{n} Dateien"],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {

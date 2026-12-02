@@ -82,8 +82,27 @@ export type AdapterAnswer = {
   /** E30 A8b: the message was taken as a task; the stored proposal. */
   officeProposal?: OfficeProposal;
   /** E30 A8b: the message may be a task; the client may offer to run it. */
-  officeOffer?: { kind: string; by?: string; text?: string };
+  officeOffer?: OfficeOffer;
 };
+
+/** E30 A8b, R-M3: the offer under a chat answer; a task's comes with its proposal. */
+export type OfficeOffer = {
+  kind: string;
+  by?: string;
+  text?: string;
+  proposal?: OfficeProposal;
+};
+
+function readOffer(raw: unknown): OfficeOffer | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const v = raw as Record<string, unknown>;
+  return {
+    kind: str(v.kind),
+    by: str(v.by) || undefined,
+    text: str(v.text) || undefined,
+    proposal: readProposal(v.proposal) ?? undefined,
+  };
+}
 
 export type AdapterSuggestion = { label: string; question: string };
 
@@ -305,6 +324,10 @@ export type AdapterAskInput = {
   origin?: "chat" | "background";
   /** Persistent thread the exchange belongs to; absent = the default thread. */
   conversationId?: string;
+  /** E30 R-M3, the switch at the chat input: chat (default) or task. */
+  officeMode?: "chat" | "task";
+  /** false: the box does not look at whether the message is a task. */
+  suggest?: boolean;
 };
 
 /** List-view entry of a persistent conversation thread (F1). */
@@ -855,6 +878,8 @@ export async function adapterSubmitJob(input: AdapterAskInput): Promise<AdapterJ
       drives: input.drives?.length ? input.drives : undefined,
       origin: input.origin ?? "chat",
       conversation_id: input.conversationId || undefined,
+      office_mode: input.officeMode,
+      suggest: input.suggest === false ? false : undefined,
       ...purposeFields(),
     }),
     signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
@@ -896,10 +921,7 @@ function answerFromJson(j: Record<string, unknown>): AdapterAnswer {
     suggestions: suggestionsOf(j.suggestions),
     observations: observationsOf(j.observations),
     officeProposal: readProposal(j.office_proposal) ?? undefined,
-    officeOffer:
-      j.office_offer && typeof j.office_offer === "object"
-        ? (j.office_offer as { kind: string; by?: string; text?: string })
-        : undefined,
+    officeOffer: readOffer(j.office_offer),
   };
 }
 
@@ -2158,6 +2180,13 @@ export type OfficeTaskView = {
   params: Record<string, unknown>;
   continues: string | null;
   answeredBy: string | null;
+  /** R-M9: the task this one refines, and the task that refined this one. */
+  refines: string | null;
+  refinedBy: string | null;
+  /** R-M7: the earlier task whose result this one read, and the conversation's first request. */
+  follows: string | null;
+  rootQuery: string | null;
+  withContext: boolean;
   created: number | null;
   started: number | null;
   finished: number | null;
@@ -2247,6 +2276,11 @@ function readTaskView(v: Record<string, unknown>): OfficeTaskView {
     params: v.params && typeof v.params === "object" ? (v.params as Record<string, unknown>) : {},
     continues: strOrNull(v.continues),
     answeredBy: strOrNull(v.answered_by),
+    refines: strOrNull(v.refines),
+    refinedBy: strOrNull(v.refined_by),
+    follows: strOrNull(v.follows),
+    rootQuery: strOrNull(v.root_query),
+    withContext: v.with_context === true,
     created: numOrNull(v.created),
     started: numOrNull(v.started),
     finished: numOrNull(v.finished),
@@ -2334,6 +2368,8 @@ export type OfficeTaskInput = Scope & {
   params?: Record<string, string>;
   lang?: string;
   conversationId?: string;
+  /** The chat profile of the conversation: the box reads its history under it (R-M7). */
+  profile?: ChatProfile;
 };
 
 /** A task on a named work pack: /ui/ask with `task`. */
@@ -2349,6 +2385,7 @@ export async function adapterTaskSubmit(input: OfficeTaskInput): Promise<OfficeT
       },
       lang: input.lang,
       conversation_id: input.conversationId || undefined,
+      profile: input.profile,
       ...purposeFields(),
     },
     input,
@@ -2370,6 +2407,25 @@ export async function adapterTaskAnswer(
     "task/answer",
     { job_id: jobId, answers, ...purposeFields() },
     scope,
+  );
+  return readSubmission(body);
+}
+
+/** R-M9: a finished task's result refined with a new message; the box reads it with
+ *  the original request, the conversation and the result. */
+export async function adapterTaskRefine(
+  input: Scope & { jobId: string; query: string; lang?: string; profile?: ChatProfile },
+): Promise<OfficeTaskSubmission> {
+  const { body } = await officeCall(
+    "task/refine",
+    {
+      job_id: input.jobId,
+      query: input.query,
+      lang: input.lang,
+      profile: input.profile,
+      ...purposeFields(),
+    },
+    input,
   );
   return readSubmission(body);
 }
@@ -2446,6 +2502,7 @@ export async function adapterTaskStart(
     files: string[];
     params?: Record<string, string>;
     lang?: string;
+    profile?: ChatProfile;
   },
 ): Promise<OfficeTaskSubmission> {
   const { body } = await officeCall(
@@ -2456,6 +2513,7 @@ export async function adapterTaskStart(
       files: input.files,
       params: input.params && Object.keys(input.params).length ? input.params : undefined,
       lang: input.lang,
+      profile: input.profile,
       ...purposeFields(),
     },
     input,

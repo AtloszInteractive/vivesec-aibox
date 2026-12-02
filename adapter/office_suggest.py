@@ -16,14 +16,22 @@ Recognition goes from cheap to expensive (development plan 8.1):
 No cue, no model call: most questions cost nothing extra. A task is never
 started here: the answer is a proposal the user confirms (or changes) first.
 
-The proposal is search only, inside the caller's scope and ACL (plan 8.2):
+The files the request names (or the user picked) are the proposal as they
+are, and so are the previous round's files (the conversation's latest task or
+pending proposal) when the request points back at them ("only these files",
+"ugyanezekkel a fájlokkal") without naming any: a keyword never widens them
+(test report R-M6, R-M10). A folder the request names keeps the search inside
+it; with nothing found there, the folder is proposed whole.
+
+Otherwise the proposal is search only, inside the caller's scope and ACL (plan 8.2):
 the previous task's work pack in the conversation, the files whose names share
 the request's keywords, the source files of a content search. A keyword weighs
 less the more folders of the scope it names something in. Most of the weight
 in one folder, or a folder far ahead of every other one, makes the proposal
 that folder; otherwise the files with
 real weight are proposed, within the task's file limit, and the card says what
-was left out. No document content is read for it.
+was left out. A file type the task cannot read gets no weight from a keyword or
+a passage. No document content is read for it.
 
 The proposals live in memory (a restart forgets them), per user and drive, for
 a limited time; a new proposal in the same conversation replaces the earlier
@@ -39,12 +47,16 @@ import unicodedata
 import uuid
 
 import aggregate
+import workpack
 
 QUESTION, TASK, UNCERTAIN = "question", "task", "uncertain"
 KINDS = (QUESTION, TASK, UNCERTAIN)
 # How the decision was made (logged and measured).
 BY_NAMED, BY_MODEL, NO_CUE = "named_files", "model", "no_cue"
 MODEL_OFF, MODEL_FAILED, FORCED = "model_off", "model_failed", "forced"
+# Where the proposal's files come from: the request names them, the request
+# points back at the previous round's files, a named folder, or the search.
+FROM_NAMED, FROM_PREVIOUS, FROM_FOLDER, FROM_SEARCH = "named", "previous", "folder", "search"
 
 DEFAULT_MAX_PER_USER = 20
 DEFAULT_TTL = 7 * 86400.0
@@ -90,6 +102,52 @@ _DELIVERABLE = re.compile(
     r"|abgleich\w*|aufschl[uü]ssel\w*|erstelle\w*|berechne\w*|gleiche?\s+\w+\s+ab\b"
     r"|liste\s+alle\w*"
     r")", re.IGNORECASE)
+
+# The request points back at the files of the previous round: a demonstrative or
+# "same / previous" before a file word, at most two words between them ("ezzel a 4
+# fájllal", "the same two files"). Matched on folded text (no accents).
+_BACK = re.compile(
+    r"\b(?:"
+    # English
+    r"(?:these|those|the\s+same|same|the\s+previous|the\s+earlier|the\s+above)"
+    r"\s+(?:\S+\s+){0,2}?(?:files?|documents?|spreadsheets?|sheets?)\b"
+    # Hungarian
+    r"|(?:ezzel|ezekkel|ebbol|ezekbol|ezen|ezeken|ugyanezzel|ugyanezekkel|ugyanazzal"
+    r"|ugyanazokkal|ugyanebbol|ugyanezekbol|ugyanazokbol)"
+    r"\s+(?:\S+\s+){0,2}?(?:fajl|dokumentum|allomany|tablazat)\w*"
+    r"|(?:elozo|korabbi|fenti)\s+(?:\S+\s+){0,1}?(?:fajl|dokumentum|allomany)\w*"
+    # Danish
+    r"|(?:disse|de\s+samme|samme|de\s+forrige|ovenstaende)"
+    r"\s+(?:\S+\s+){0,2}?(?:filer|fil|dokument\w*|regneark\w*)\b"
+    # German
+    r"|(?:diese[nmrs]?|dieselben|denselben|gleichen|vorigen|vorherigen|obigen)"
+    r"\s+(?:\S+\s+){0,2}?(?:dateien|datei|dokument\w*|tabellen)\b"
+    r")")
+
+# The request works on the previous round's RESULT ("egészítsd ki az előző
+# eredményt", "tedd táblázatba", "make it a file"): a follow-up, whose files are
+# the ones the result was computed from (R-M7). Folded text, as _BACK.
+_RESULT_BACK = re.compile(
+    r"\b(?:"
+    # English
+    r"(?:the|that|this|your)\s+(?:previous|earlier|last|above)\s+"
+    r"(?:result|answer|table|calculation|list|report|output)s?\b"
+    r"|(?:complete|extend|supplement|refine)\s+(?:the|that|this|it)\b"
+    r"|(?:it|this|that)\s+(?:(?:as|into|in|to)\s+)?(?:an?\s+)?"
+    r"(?:file|table|spreadsheet|docx|xlsx|pptx)\b"
+    # Hungarian
+    r"|(?:elozo|korabbi|fenti|utolso|kapott)\s+(?:\S+\s+){0,1}?"
+    r"(?:eredmeny|valasz|tablazat|szamitas|lista|kimutatas|riport|jelentes)\w*"
+    r"|egeszitsd\s+ki|egeszitse\s+ki|tedd\s+(?:at\s+)?tablazatba|rendezd\s+tablazatba"
+    r"|fajlkent|fajlba"
+    # Danish
+    r"|(?:forrige|tidligere|ovenstaende|sidste)\s+(?:resultat|svar|tabel|beregning|liste)\w*"
+    r"|som\s+(?:en\s+)?fil\b|i\s+en\s+tabel\b"
+    # German
+    r"|(?:vorige|vorherige|obige|letzte)[nmrs]?\s+(?:ergebnis|antwort|tabelle|berechnung"
+    r"|liste)\w*"
+    r"|als\s+datei\b|in\s+eine\s+tabelle\b|erganze\w*"
+    r")")
 
 CLASSIFIER_SYSTEM = (
     "You sort one message sent to a document assistant. The assistant answers a question "
@@ -211,6 +269,18 @@ def cues(query):
     if _DELIVERABLE.search(query):
         found.append("deliverable")
     return found
+
+
+def refers_back(query):
+    """Does the request point back at the previous round's files ("only these
+    files", "ugyanezekkel a fájlokkal")?"""
+    return _BACK.search(fold(query)) is not None
+
+
+def refers_to_result(query):
+    """Does the request work on the previous round's result ("egészítsd ki az
+    előző eredményt", "tedd táblázatba", "make it a file")?"""
+    return _RESULT_BACK.search(fold(query)) is not None
 
 
 def parse_kind(reply):
@@ -419,17 +489,85 @@ def _relative(path, roots):
     return path
 
 
-def propose(query, roots, files, content_paths=(), anchors=(), max_files=100):
+def _empty(words, max_files, anchors, basis):
+    return {"items": [], "folders": [], "files": [], "groups": [], "left_out": 0,
+            "max_files": max_files, "keywords": words, "basis": basis,
+            "searched": {"names": bool(words), "content": True, "anchors": len(anchors)}}
+
+
+def explicit(query, items, files, max_files=100, basis=FROM_NAMED):
+    """The proposal of the files and folders the user chose (named in the
+    request, picked, or the previous round's): exactly those of `files` (the
+    scope's visible files), nothing added by a keyword. A folder is taken whole
+    with its subfolders; past `max_files` everything goes file by file and the
+    rest is left out."""
+    known = set(files)
+    singles, folders, taken = [], [], set()
+    for item in items or []:
+        base = str(item).rstrip("/")
+        if base in known:
+            if base not in taken:
+                singles.append(base)
+                taken.add(base)
+            continue
+        inside = sorted(p for p in files if p.startswith(base + "/"))
+        if inside and base not in (f for f, _ in folders):
+            folders.append((base, inside))
+    # A folder inside another chosen one, or a file inside a chosen folder, is
+    # already part of it.
+    folders = [(f, inside) for f, inside in folders
+               if not any(f.startswith(g + "/") for g, _ in folders)]
+    held = {p for _, inside in folders for p in inside}
+    singles = [p for p in singles if p not in held]
+    out = _empty(keywords(query), max_files, list(items or []), basis)
+    total = len(held) + len(singles)
+    if not total:
+        return out
+    if total <= max_files:
+        chosen = sorted(singles)
+        groups = {}
+        for path in chosen:
+            groups.setdefault(parent(path), []).append(path)
+        out.update(items=sorted(f for f, _ in folders) + chosen,
+                   folders=sorted(f for f, _ in folders),
+                   files=sorted(held | set(chosen)),
+                   groups=[{"folder": f, "whole": True, "files": inside}
+                           for f, inside in sorted(folders)]
+                   + [{"folder": f, "whole": False, "files": groups[f]}
+                      for f in sorted(groups)])
+        return out
+    every = singles + [p for _, inside in folders for p in inside if p not in taken]
+    chosen = sorted(every[:max_files])
+    groups = {}
+    for path in chosen:
+        groups.setdefault(parent(path), []).append(path)
+    out.update(items=chosen, files=chosen, left_out=len(every) - len(chosen),
+               groups=[{"folder": f, "whole": False, "files": groups[f]}
+                       for f in sorted(groups)])
+    return out
+
+
+def _readable(path):
+    return workpack.extension(path) in workpack.READABLE_EXTENSIONS
+
+
+def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, within=()):
     """The proposal from the search results, all of them already inside the
     caller's scope and visible to them: `files` every file of the scope,
     `content_paths` the content search's passages (one source path each, best
     first), `anchors` the folders and files the proposal starts from: the
-    previous task's work pack and the files the request names.
+    previous task's work pack. `within` are the folders the request names: the
+    search stays inside them, and with nothing found there they go whole.
 
-    {items, folders, files, groups, left_out, keywords, searched}: `items` go
-    into the task request as they are. A whole folder is taken with its
+    {items, folders, files, groups, left_out, keywords, searched, basis}: `items`
+    go into the task request as they are. A whole folder is taken with its
     subfolders, as the work pack takes it."""
     words = keywords(query)
+    bases = [str(item).rstrip("/") for item in within or []]
+    if bases:
+        inside_named = lambda path: any(path.startswith(b + "/") for b in bases)  # noqa: E731
+        files = [path for path in files if inside_named(path)]
+        content_paths = [path for path in content_paths if inside_named(path)]
     known = set(files)
     weight = {}
 
@@ -439,6 +577,8 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100):
 
     passages = {}
     for path in content_paths:
+        if not _readable(path):
+            continue
         passages[path] = passages.get(path, 0) + 1
         add(path, PASSAGE_WEIGHT / passages[path])
     names, under = {}, {}
@@ -455,6 +595,8 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100):
         hits.setdefault(parent(path), set()).update(found | under[parent(path)])
     rare = _rarity(hits, set(under))
     for path, found in names.items():
+        if not _readable(path):
+            continue
         add(path, NAME_WEIGHT * sum(rare[w] for w in found)
             + FOLDER_WEIGHT * sum(rare[w] for w in under[parent(path)]))
     for item in anchors:
@@ -462,10 +604,10 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100):
         for path in files:
             if path == base or path.startswith(base + "/"):
                 add(path, ANCHOR_WEIGHT)
-    out = {"items": [], "folders": [], "files": [], "groups": [], "left_out": 0,
-           "max_files": max_files, "keywords": words,
-           "searched": {"names": bool(words), "content": True, "anchors": len(anchors)}}
+    out = _empty(words, max_files, anchors, FROM_FOLDER if bases else FROM_SEARCH)
     if not weight:
+        if bases:
+            return explicit(query, bases, files, max_files, FROM_FOLDER)
         return out
     total = sum(weight.values())
     by_folder = {}
@@ -564,6 +706,18 @@ class ProposalStore:
                 return None
             return dict(record)
 
+    def latest(self, user, drive, conversation_id):
+        """The caller's pending proposal of this conversation (None: there is none)."""
+        if not conversation_id:
+            return None
+        with self._lock:
+            self._sweep(self.clock())
+            for record in self._items.values():
+                if (record["user"], record["drive"], record["conversation_id"]) \
+                        == (user, drive, conversation_id):
+                    return dict(record)
+        return None
+
     def take(self, user, drive, proposal_id):
         """Remove and return the caller's proposal (started or dismissed)."""
         with self._lock:
@@ -590,6 +744,6 @@ class ProposalStore:
 def view(record):
     """What the caller sees of a stored proposal."""
     keys = ("proposal_id", "conversation_id", "query", "items", "folders", "files", "groups",
-            "left_out", "max_files", "keywords", "searched", "params", "recognition", "created",
-            "expires")
+            "left_out", "max_files", "keywords", "searched", "basis", "params", "recognition",
+            "created", "expires")
     return dict({key: record.get(key) for key in keys}, ok=True)
