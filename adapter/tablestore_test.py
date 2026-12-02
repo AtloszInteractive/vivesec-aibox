@@ -56,6 +56,22 @@ class TableStoreTest(unittest.TestCase):
         self.assertEqual(self.store.catalog()[1]["kind"], "result")
         self.assertIn("TABLE koltseghelyek (3 rows; result)", self.store.schema_text())
 
+    def test_a_result_column_keeping_a_source_columns_name_gets_its_header(self):
+        self.store.query("SELECT koltseghely, sum(netto_devizaban) AS netto_devizaban, "
+                         "count(*) AS darab_db FROM szamlaexport_2026_10 GROUP BY 1",
+                         name="koltseg")
+        self.store.query("SELECT koltseghely, netto_devizaban AS \"Nettó, Ft\", darab_db "
+                         "FROM koltseg", name="vegso")
+        self.assertEqual(self.store.column_labels("vegso"), [
+            {"name": "koltseghely", "label": "Költséghely", "sourced": True},
+            {"name": "netto_ft", "label": "Nettó, Ft", "sourced": False},
+            {"name": "darab_db", "label": "darab_db", "sourced": False}])
+        self.assertEqual(self.store.column_labels("szamlaexport_2026_10")[3],
+                         {"name": "netto_devizaban", "label": "Nettó (devizában)",
+                          "sourced": True})
+        with self.assertRaisesRegex(TableError, "no such table"):
+            self.store.column_labels("nincs")
+
     def test_a_result_nothing_derives_from_can_be_dropped_and_redone(self):
         self.store.query("SELECT cikk FROM szamlaexport_2026_10", name="cikkek")
         self.store.query("SELECT count(*) AS n FROM cikkek", name="darab")

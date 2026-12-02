@@ -2078,6 +2078,11 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                              "include_debug": True})
         contexts = res.get("contexts", [])
     contexts = _visible_contexts(contexts, access)
+    if action is None and not source_paths and doc_target is None:
+        # Our own earlier outputs are not sources of a new question, unless the
+        # user named or selected one (then `source_paths` is set).
+        contexts = [c for c in contexts if not workpack.is_ai_output(
+            c.get("source_path") or "", OFFICE_TASK["result_folder"], req_scope.drive_roots)]
     if deep_note:
         # Last, so the passages are [#1]... (the model cited one off with the
         # note first) and the first source card is a document. No path to check.
@@ -2645,11 +2650,13 @@ def _suggest_chat(system, user):
 SUGGEST_MODEL = _suggest_chat
 
 
-def _suggest_files(req_scope, access):
+def _suggest_files(req_scope, access, named=()):
     """Every file of the scope the caller may see, without hidden and lock
-    files and the tasks' result folders: what a proposal can name."""
+    files and our own earlier outputs (the tasks' result folder, the box's
+    save folder) unless the user named them: what a proposal can name."""
     check = _visible(access)
     result_folder = OFFICE_TASK["result_folder"]
+    named = [corpus.norm(path).rstrip("/") for path in named]
     out = set()
     for root in req_scope.drive_roots:
         for meta in MIRROR.find(root, "", files_only=True, limit=office_suggest.SCAN_LIMIT,
@@ -2657,7 +2664,8 @@ def _suggest_files(req_scope, access):
             path = meta.get("path") or ""
             if (req_scope.contains_path(path) and not workpack.invalid(path)
                     and not workpack.is_hidden(path)
-                    and not workpack._in_result_folder(path, result_folder)):
+                    and (not workpack.is_ai_output(path, result_folder, req_scope.drive_roots)
+                         or any(workpack.under(path, item) for item in named))):
                 out.add(path)
     return sorted(out)
 
@@ -2715,7 +2723,7 @@ def _suggest(user, drive, query, req_scope, access, conversation_id=None, files=
         return decision, None
     anchors = list((previous or {}).get("items") or []) + named
     proposal = office_suggest.propose(
-        query, req_scope.drive_roots, _suggest_files(req_scope, access),
+        query, req_scope.drive_roots, _suggest_files(req_scope, access, named),
         _suggest_content(query, req_scope, access), anchors,
         max_files=min(OFFICE_TASK["max_files"], office_task.MAX_ITEMS))
     proposal.update(query=query, recognition=decision,
@@ -3837,6 +3845,7 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             jobs.append({"job_id": job.get("job_id"), "status": job.get("status"),
                          "kind": request.get("kind"),
+                         "task_status": (job.get("result") or {}).get("task_status"),
                          "action": request.get("action"), "query": request.get("query"),
                          "conversation_id": request.get("conversation_id"),
                          # A stopped analysis can be run again from the list (E10a).
@@ -4113,7 +4122,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             content, fmt = docgen.render(str(payload["text"]), requested,
                                          title=str(payload.get("title") or ""),
-                                         frame=TEMPLATES.docx_frame())
+                                         frame=TEMPLATES.docx_frame(),
+                                         lang=docgen.normalize_lang(payload.get("lang")),
+                                         answer=payload.get("kind") == "answer")
             name = docgen.with_extension(name, fmt)
         else:
             self._send(400, {"ok": False, "error": "Missing 'content_b64' or 'text'"})

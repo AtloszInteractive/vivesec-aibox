@@ -1883,8 +1883,9 @@ class Task:
                 continue
             entry = catalog.get(step["table"]) or {}
             table = self.store.table(step["table"])
-            columns = [column.get("original") or column["name"]
-                       for column in entry.get("columns") or []] or table["columns"]
+            labels = self.store.column_labels(step["table"]) if entry else []
+            columns = [label["label"] for label in labels] or table["columns"]
+            sourced = [label["sourced"] for label in labels] or [False] * len(columns)
             copy = None
             for record, output, source in computed:
                 pairing = _copy_of(table["rows"], source["rows"])
@@ -1905,6 +1906,8 @@ class Task:
                                "view_of": output["title"],
                                "columns": [spec[key]["label"] if key in spec else name
                                            for key, name in zip(keys, columns)],
+                               "sourced": [key not in spec and flag
+                                           for key, flag in zip(keys, sourced)],
                                "keys": keys,
                                "formats": [spec[key]["format"] if key in spec else None
                                            for key in keys],
@@ -1913,6 +1916,7 @@ class Task:
                 continue
             tables.append({"name": step["title"] or step["name"], "table": step["table"],
                            "origin": "plan", "step": step["name"], "columns": columns,
+                           "sourced": sourced,
                            "keys": list(table["columns"]), "formats": None,
                            "rows": table["rows"]})
         return tables

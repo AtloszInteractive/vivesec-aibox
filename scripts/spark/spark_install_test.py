@@ -252,6 +252,33 @@ class ContainerArgsTest(unittest.TestCase):
                          ("127.0.0.1", "127.0.0.1", "standalone"))
         self.assertNotIn("ADAPTER_DEMO_USER", env)
 
+    def test_the_adapter_runs_in_the_host_time_zone(self):
+        with mock.patch.object(si, "host_timezone", return_value="Europe/Budapest"):
+            self.assertEqual(self.env_of(si.adapter_args(self.conf, "k" * 64))["TZ"], "Europe/Budapest")
+        with mock.patch.object(si, "host_timezone", return_value=None):
+            self.assertNotIn("TZ", self.env_of(si.adapter_args(self.conf, "k" * 64)))
+
+    def test_the_host_time_zone_is_read_from_etc_and_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            etc = Path(tmp)
+            self.assertIsNone(si.host_timezone(etc))
+            for bad in ("../../etc/passwd", "Europe/Budapest; rm -rf /", "", "x" * 80):
+                (etc / "timezone").write_text(bad + "\n", encoding="utf-8")
+                self.assertIsNone(si.host_timezone(etc), bad)
+            (etc / "timezone").write_text("Europe/Budapest\n", encoding="utf-8")
+            self.assertEqual(si.host_timezone(etc), "Europe/Budapest")
+
+    @unittest.skipIf(os.name == "nt", "symlinks")
+    def test_the_host_time_zone_follows_the_localtime_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            zone = Path(tmp) / "zoneinfo" / "posix" / "America" / "Argentina" / "Cordoba"
+            zone.parent.mkdir(parents=True)
+            zone.write_bytes(b"TZif")
+            etc = Path(tmp) / "etc"
+            etc.mkdir()
+            (etc / "localtime").symlink_to(zone)
+            self.assertEqual(si.host_timezone(etc), "America/Argentina/Cordoba")
+
 
 OFFICE = "MATRIX_RAG_PORT=8190\nMATRIX_ADAPTER_PORT=8188\nMATRIX_UI_PORT=8180\nADAPTER_APP_MODE=workspace\n"
 PAIRED = "MATRIX_INTEGRATION=vivesecbox\nMATRIX_TLS_PORT=8189\n"

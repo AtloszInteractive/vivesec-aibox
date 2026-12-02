@@ -362,6 +362,8 @@ export type AdapterJobSummary = {
   progress_done?: number;
   progress_total?: number;
   cancel_requested?: boolean;
+  /** An office task's outcome once done: done, partial, question or empty. */
+  task_status?: string | null;
   queue_position?: number | null;
 };
 
@@ -1542,6 +1544,10 @@ export type AdapterSaveInput = {
   title?: string;
   drive?: string;
   user?: string;
+  /** UI language (en | hu | da | de): the PDF footer and the DOCX spelling language. */
+  lang?: string;
+  /** "answer": a chat answer, whose opening courtesy line the adapter drops. */
+  kind?: "answer";
 };
 
 export type AdapterSaveResult = {
@@ -1574,6 +1580,8 @@ export async function adapterSave(input: AdapterSaveInput): Promise<AdapterSaveR
       text: input.text,
       format: input.format,
       title: input.title,
+      lang: input.lang,
+      kind: input.kind,
     }),
     signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
   });

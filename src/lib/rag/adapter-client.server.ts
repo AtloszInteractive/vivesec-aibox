@@ -429,6 +429,10 @@ export type AdapterSaveInput = {
   title?: string;
   drive?: string;
   user?: string;
+  /** UI language (en | hu | da | de): the PDF footer and the DOCX spelling language. */
+  lang?: string;
+  /** "answer": a chat answer, whose opening courtesy line the adapter drops. */
+  kind?: "answer";
 };
 
 export type AdapterSaveResult = {
@@ -461,6 +465,8 @@ export async function adapterSave(input: AdapterSaveInput): Promise<AdapterSaveR
       text: input.text,
       format: input.format,
       title: input.title,
+      lang: input.lang,
+      kind: input.kind,
     }),
     signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
   });

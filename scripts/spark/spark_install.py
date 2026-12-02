@@ -1719,6 +1719,28 @@ def is_workspace(instance):
     return (instance["adapter_extra"].get("ADAPTER_APP_MODE") or "").strip().lower() in ("", "workspace")
 
 
+_ZONE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2}$")
+
+
+def host_timezone(etc=Path("/etc")):
+    """The host's IANA time zone ('Europe/Budapest'), or None. A container runs in UTC without
+    TZ, and the adapter names the files it saves by its local time (a result saved at 00:16 must
+    not say 23:16 of the day before)."""
+    names = []
+    try:
+        names.append((etc / "timezone").read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeDecodeError):
+        pass
+    target = os.path.realpath(str(etc / "localtime")).replace(os.sep, "/")
+    if "/zoneinfo/" in target:
+        name = target.split("/zoneinfo/", 1)[1]
+        names.append(name.split("/", 1)[1] if name.startswith(("posix/", "right/")) else name)
+    for name in names:
+        if len(name) <= 64 and _ZONE_NAME.match(name):
+            return name
+    return None
+
+
 def adapter_args(conf, rag_key, instance=None):
     instance = instance or main_instance(conf)
     data = instance_root(instance) / "adapter"
@@ -1747,6 +1769,10 @@ def adapter_args(conf, rag_key, instance=None):
         # Every model call goes through the machine's GPU gate (P5); there is no direct way to the Ollama.
         "OLLAMA_URL": gate_url(conf),
     }
+    zone = host_timezone()
+    if zone:
+        # Saved file names and the office agent's result names carry the host's local time.
+        env["TZ"] = zone
     if instance["id"] != MAIN:
         # The updater serves the first instance's adapter; empty: this one's update page says there is none.
         env["ADAPTER_UPDATES_DIR"] = ""

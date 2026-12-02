@@ -602,6 +602,8 @@ const saveInput = z.object({
   format: z.enum(["md", "txt", "pdf", "docx", "pptx"]).optional(),
   title: z.string().optional(),
   drive: z.string().optional(),
+  lang: z.string().max(16).optional(),
+  kind: z.literal("answer").optional(),
 });
 
 export async function saveToDrive({
@@ -616,6 +618,8 @@ export async function saveToDrive({
       format: data.format,
       title: data.title,
       drive: data.drive,
+      lang: data.lang,
+      kind: data.kind,
     });
     return {
       ok: res.ok,

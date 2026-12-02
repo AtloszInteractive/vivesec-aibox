@@ -195,6 +195,41 @@ class SuggestEndpointTest(SuggestHttpCase):
                                  drives=(ROOM + "/", OTHER + "/"))
         self.assertIn(OTHER + "/q3/koltseg_masik.csv", proposal["files"])
 
+    def test_earlier_ai_outputs_are_proposed_only_when_named(self):
+        saved = ROOM + "/ViveSec/2026-12/koltseg_heti_jelentes.csv"
+        self.assertEqual(self.upload(saved, CSV)[0], 202)
+        self.worker.drain()
+        proposal = self.proposed(query="koltseg heti jelentes", force=True)
+        self.assertNotIn(saved, proposal["files"])
+        proposal = self.proposed(query="koltseg_heti_jelentes.csv osszesites", force=True)
+        self.assertIn(saved, proposal["files"])
+
+    def test_chat_retrieval_leaves_earlier_ai_outputs_out(self):
+        real = self.service.rag_post_json
+        self.classifier.kind = office_suggest.QUESTION
+        saved = ROOM + "/ViveSec/2026-12/koltseg_heti_jelentes.csv"
+        seen = []
+
+        def rag(path, body):
+            if path == "/rag/search_context":
+                seen.append(body.get("source_paths"))
+                return {"contexts": [
+                    {"source_path": saved, "text": "old", "title": "t", "chunk_id": "a",
+                     "corpus_id": body["corpus_id"], "score": 1.0},
+                    {"source_path": ROOM + "/q3/koltseg.csv", "text": "data", "title": "t",
+                     "chunk_id": "b", "corpus_id": body["corpus_id"], "score": 0.9}]}
+            return real(path, body)
+
+        with patch.object(self.service, "rag_post_json", rag):
+            status, body = self.chat("Mennyi a koltseg a harmadik negyedevben?")
+            self.assertEqual(status, 200, body)
+            paths = [h.get("source_path") or h.get("path") for h in body.get("hits") or []]
+            self.assertNotIn(saved, paths)
+            self.assertIn(ROOM + "/q3/koltseg.csv", paths, body)
+            status, body = self.chat("Mennyi a koltseg a koltseg_heti_jelentes.csv szerint?")
+            paths = [h.get("source_path") or h.get("path") for h in body.get("hits") or []]
+            self.assertIn(saved, paths)
+
     def test_content_hits_outside_the_scope_or_hidden_are_dropped(self):
         real = self.service.rag_post_json
 

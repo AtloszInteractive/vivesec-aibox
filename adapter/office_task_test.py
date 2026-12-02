@@ -83,6 +83,20 @@ class ResultNameTest(unittest.TestCase):
         self.assertEqual(office_task.numbered("a b.docx", 3), "a b (3).docx")
 
 
+class OutcomeTest(unittest.TestCase):
+    def test_a_run_without_a_table_is_empty_whatever_the_engine_says(self):
+        table = [{"name": "t"}]
+        for status in (office_agent.DONE, office_agent.PARTIAL, office_agent.FAILED):
+            self.assertEqual(office_task.outcome({"status": status, "tables": []}),
+                             office_task.EMPTY)
+        self.assertEqual(office_task.outcome({"status": office_agent.DONE, "tables": table}),
+                         office_agent.DONE)
+        self.assertEqual(office_task.outcome({"status": office_agent.PARTIAL, "tables": table}),
+                         office_agent.PARTIAL)
+        self.assertEqual(office_task.outcome({"status": office_agent.QUESTION, "tables": []}),
+                         office_agent.QUESTION)
+
+
 class SlotModelTest(unittest.TestCase):
     def setUp(self):
         self.calls = []

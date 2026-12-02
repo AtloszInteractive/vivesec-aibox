@@ -288,6 +288,24 @@ spellings is refused, and nodes that set nothing are dropped. Room creation,
 deletion and rules changes are written to `events.jsonl` (`room_create`,
 `room_delete`, `acl_update`) with the administrator's name.
 
+### Saved documents (`/ui/save`)
+
+`POST /api/v1/ui/save {name, text, format: md|txt|pdf|docx|pptx, title?, lang?, kind?}`
+renders the markdown with `docgen.py` and stores it on the active drive.
+The PDF and the DOCX read headings (three levels), bullet and numbered lists,
+bold/italic/code runs, quotes, code blocks and pipe tables; the answer's
+"Adatkontroll & Audit Info" footer closes the document in small grey type on
+the same page. The DOCX uses Word's heading and list styles with real list
+numbering (`numbering.xml`). The PDF embeds DejaVu Sans as a Unicode subset
+(`pdffont.py`; the image installs `fonts-dejavu-core`), so ő/ű print and the
+text stays searchable; without the font files it falls back to the standard
+PDF fonts, where ő/ű may not show. `lang` (`en|hu|da|de`, the UI language,
+unknown: `en`) sets the PDF page footer ("Oldal 1 / 2") and the DOCX spelling
+language. `kind: "answer"` marks a saved chat answer: its first line goes when
+it is a single courtesy sentence ending in a colon ("Íme a kért
+összefoglaló:", "Here is the summary:") and more text follows; anything else
+stays.
+
 ### Organisation templates (E18, first step)
 
 `templates.py`; the **Templates** tab of the administration page.
@@ -1722,8 +1740,10 @@ It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
 - **Follow**: `POST /api/v1/ui/task/get {job_id}` returns the job's status, its
   stage, the role of the model call now (`progress_phase`), the plan's steps with
   their status, the queue position, and once finished the engine's `task_status`,
-  `text`, `questions`, `result`, `pack` and the `draft`. `/ui/jobs` lists tasks
-  with `kind: "office_task"`; `/ui/jobs/cancel` cancels a waiting or a running
+  `text`, `questions`, `result`, `pack` and the `draft`. `task_status` is `done`,
+  `partial`, `question`, or `empty` (no table came out, whatever the engine calls
+  the run). `/ui/jobs` lists tasks
+  with `kind: "office_task"` and their `task_status`; `/ui/jobs/cancel` cancels a waiting or a running
   task (a model call already running is finished first).
 - **Questions**: a task that stops at its questions (`task_status: "question"`)
   is continued with `POST /api/v1/ui/task/answer {job_id, answers}`: only the
@@ -1742,6 +1762,10 @@ It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
   (`ADAPTER_STORE_WRITERS`). On a ViVeSecBox drive it goes over the file channel
   like `/ui/save` (file name only). When the file cannot go there, the reply says
   why (`reason`) and the copy stays downloadable (`download`).
+- **Our own earlier outputs stay out.** The result folder and, on a ViVeSecBox drive,
+  the box's save folder (`ViveSec/<year>-<month>/` at the drive root,
+  `wsfs.BOX_SAVE_FOLDER`) are left out of task proposals, work packs and chat
+  retrieval, unless the user names or selects a file or folder in them.
 
 The work pack is built again when the task runs, inside the request's scope (the
 scope check runs again, so a path that left the scope fails the task), with the
@@ -1797,17 +1821,30 @@ model's text, and the number check of the editor's text is unchanged.
   has none. Numbers are right-aligned in the report language's format; header
   rows repeat on every page. Method, sources and the query trace go to the end
   (the trace is in the workbook only).
+- **Customer text** (R-M4): the main part is business text in the report's
+  language. The tables' origin (tested calculation or the task's own query),
+  why the task stopped (a fixed sentence per stop code) and the steps not
+  computed (by title; untitled ones counted) are in the appendix; the engine's
+  messages, step names and queries are on the trace sheet only. The editor is
+  told not to mention queries, identifiers or testing, and the engine's
+  snake_case names left in its text, the controls and the notes are replaced by
+  their titles and labels. A column with no value is left out of the Word
+  table (the workbook keeps it).
 - **Titles and labels**: a method's output spec gives each table its title and
   column labels in English plus `titles` / `labels` in Hungarian, Danish and
   German (`adapter/methods/*.json`, checked by `office_recipes`); the editor
   translates only the rest (the agent's own query tables, code values,
-  controls). When the editor leaves out more than half of the translations,
+  controls). A query column that keeps a source column's name shows the file's
+  header as written (`TableStore.column_labels`), untranslated; any other alias
+  goes to the editor to be written as words. When the editor leaves out more
+  than half of the translations,
   its one correction call asks for them (with the numbers, if any).
 - **Workbook**: an overview sheet first (title, status, request, summary, each
   table with its sheet and how the report shows it, parameters, controls), then
   one sheet per table with a frozen,
   filtered, shaded header, widths from the formatted content and the column
-  formats, and a trace sheet. `xlsx.build` writes this look only for sheets that
+  formats, and a trace sheet (the stop with the engine's message, each table's
+  origin, every step, check and query). `xlsx.build` writes this look only for sheets that
   ask for it (`look`, `row_styles`, `cells`); other workbooks (`/ui/save`, the
   graph's investigation export) are unchanged.
 

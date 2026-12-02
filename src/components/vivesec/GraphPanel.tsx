@@ -1329,6 +1329,7 @@ function DossierActions({ drive, node }: { drive: string; node: GraphNode }) {
         text: res.text,
         format: "docx",
         drive: drive || undefined,
+        lang,
       },
     });
     setBusy(null);

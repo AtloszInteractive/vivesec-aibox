@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useLang, type Lang } from "./i18n";
+import { formatDateTime } from "./date-format";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 import {
   AdapterError,
@@ -455,6 +456,22 @@ const PHASES: Record<string, string> = {
 export function officePhaseText(phase: string | null | undefined, tm: Tm): string | null {
   const text = phase ? PHASES[phase] : undefined;
   return text ? `${tm(text)}…` : null;
+}
+
+/** A finished task's outcome in one or two words, where it is not a plain
+ *  "Completed" (the job list, the panel header). */
+export function officeOutcomeText(taskStatus: string | null | undefined, tm: Tm): string | null {
+  switch (taskStatus) {
+    case "partial":
+      return tm("Partly ready");
+    case "question":
+      return tm("Has a question");
+    case "empty":
+    case "failed":
+      return tm("No result");
+    default:
+      return null;
+  }
 }
 
 /** One line of where a task stands. */
@@ -1312,7 +1329,7 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
                 {view.approved.at
                   ? tm("Approved at {time}.").replace(
                       "{time}",
-                      new Date(view.approved.at * 1000).toLocaleString(),
+                      formatDateTime(view.approved.at * 1000, lang),
                     )
                   : tm("Approved.")}
               </div>

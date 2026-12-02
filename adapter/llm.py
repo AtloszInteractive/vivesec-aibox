@@ -351,8 +351,59 @@ def _ollama_up(timeout=1.5):
         return False
 
 
+# With thinking off, a reasoning model still "thinks aloud" in the answer text
+# ("Wait, let me recheck...") when asked to calculate or verify.
+FINAL_ONLY_RULE = (
+    "Write only the final answer. Do the working silently; do not show drafts, "
+    "second thoughts or self-corrections (such as 'Wait', 'Let me recheck', "
+    "'Várjunk, nézzük újra') in the answer."
+)
+
+_THINK_BLOCK = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.S | re.I)
+_THINK_CLOSE = re.compile(r"</think(?:ing)?>", re.I)
+# Sentence openers that only announce a restart of the reasoning. Matched at
+# the start of a line, never inside a fenced block, a table, a list or a quote.
+_RESTART_OPENER = re.compile(
+    r"^(?:(?:várjunk|várj|hmm+|wait|hold on|warte|vent|moment mal)\s*[,.!…—-]"
+    r"|nézzük meg még egyszer|nézzük újra|számoljuk újra|ellenőrizzük újra"
+    r"|let me (?:re-?check|re-?calculate|re-?think|recount|double-?check)"
+    r"|let'?s (?:re-?check|re-?calculate|recount|double-?check)"
+    r"|actually, let me|vent lidt|lass mich (?:das )?noch einmal)"
+    r"[^\n]*?(?:[.!?…:](?=\s|$)|$)",
+    re.I)
+_MAX_RESTART_CHARS = 100
+
+
+def strip_reasoning(text):
+    """Remove the model's visible reasoning from a chat answer: <think> blocks
+    (a stray closing tag drops everything before it), then, as the smallest safe
+    post-filter, a short restart sentence ('Várjunk, nézzük újra.') at the start
+    of a line. The rest of the line, and every other line, stays verbatim."""
+    out = text or ""
+    if "think" in out.lower():
+        out = _THINK_BLOCK.sub("", out)
+        closing = list(_THINK_CLOSE.finditer(out))
+        if closing:
+            out = out[closing[-1].end():]
+        out = re.sub(r"<think(?:ing)?>.*\Z", "", out, flags=re.S | re.I)
+    lines, fenced = [], False
+    for line in out.split("\n"):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and line == line.lstrip() and line[:1].isalpha():
+            m = _RESTART_OPENER.match(line)
+            if m and len(m.group(0)) <= _MAX_RESTART_CHARS:
+                line = line[m.end():].lstrip()
+                if not line:
+                    continue
+                line = line[0].upper() + line[1:]
+        lines.append(line)
+    cleaned = "\n".join(lines).strip()
+    return cleaned if cleaned or not out.strip() else (text or "").strip()
+
+
 def _build_guard(lang, has_history=False):
-    rules = GROUNDING_RULES
+    rules = GROUNDING_RULES + "- " + FINAL_ONLY_RULE + "\n"
     if has_history:
         # Earlier assistant answers were themselves grounded (and gated), so
         # reusing them keeps the conversation coherent without opening a door
@@ -380,6 +431,7 @@ def _build_chat_guard(lang):
         "already appear in the conversation.\n"
         "- Keep the [#n] citation markers attached to the facts they support "
         "when you restate them.\n"
+        "- " + FINAL_ONLY_RULE + "\n"
     )
     if lang:
         rules += "- Always write the answer in %s.\n" % lang
@@ -747,7 +799,8 @@ def generate(question, contexts, lang=None, history=None, task=None,
             "Label calculations and assumptions explicitly; do not invent company inputs. "
             "For a general question, start with the answer itself, not a statement about documents. "
             "For a mixed request, answer BOTH parts: include the actual supplied company values "
-            "with citations, then the general explanation. A citation alone is not an answer."
+            "with citations, then the general explanation. A citation alone is not an answer. "
+            + FINAL_ONLY_RULE
         )
         if lang:
             system += " Always answer in %s." % lang
@@ -770,7 +823,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
         label = "ollama:" + GEN_MODEL + " (hybrid)"
         if ec and ed:
             label += " (%.1f tok/s)" % (ec / (ed / 1e9))
-        return content, label
+        return strip_reasoning(content), label
     conversational = bool(chat_only and history)
     if not contexts and not conversational:
         # No retrieved context -> never call the model, refuse deterministically.
@@ -793,7 +846,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
         label = "ollama:" + GEN_MODEL + " (chat)"
         if ec and ed:
             label += " (%.1f tok/s)" % (ec / (ed / 1e9))
-        return content, label
+        return strip_reasoning(content), label
 
     context_tagged, _ = build_context(contexts)
     system = persona_for(agent) + organisation_block() + "\n\n" + _build_guard(
@@ -827,6 +880,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
         raise
     except Exception as e:  # noqa: BLE001
         return None, "error: %s" % e
+    content = strip_reasoning(content)
     if task_block:
         content = _strip_trailing_refusal(content, lang)
     label = "ollama:" + GEN_MODEL

@@ -29,6 +29,10 @@ import struct
 import threading
 import time
 
+# The folder at a drive's root the ViVeSecBox files put-file results into
+# (`ViveSec/<year>-<month>/<name>`): the box chooses it, the reply carries the path.
+BOX_SAVE_FOLDER = "ViveSec"
+
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 OP_CONT = 0x0

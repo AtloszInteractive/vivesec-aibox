@@ -7,16 +7,21 @@ OOXML packages built with zipfile.
 
 Formats: 'md' (verbatim), 'txt' (markers stripped), 'pdf', 'docx', 'pptx'.
 
-PDF caveat carried over from demo-corpus/lib/writers.py: the standard-14 fonts
-use WinAnsi (cp1252), which has no Hungarian o-double-acute / u-double-acute.
-Those four characters are mapped onto cp1252's undefined code points and
-declared in a /Differences encoding, and the substitution happens at BYTE level
-because chr(0x8D).encode('cp1252') would itself become '?'.
+The PDF and the DOCX read the markdown into rich blocks (doc_blocks): three
+heading levels, bullet and numbered lists, bold/italic/code runs, quotes, code,
+pipe tables and the adapter's "Adatkontroll & Audit Info" footer, which closes
+the document in small grey type. The PDF sets the text in an embedded Unicode
+TrueType font (pdffont.py; the standard-14 fonts have no Hungarian o/u with
+double acute) and falls back to the standard-14 fonts without the font files.
+
+A saved chat answer (render(..., answer=True)) also loses its opening courtesy
+line ("Íme a kért összefoglaló:") under a careful rule (drop_preamble).
 """
 import re
-import textwrap
 import zipfile
 from xml.sax.saxutils import escape, quoteattr
+
+import pdffont
 
 FORMATS = ("md", "txt", "pdf", "docx", "pptx")
 # Formats rendered elsewhere (investigation_export.py) and only stored here as
@@ -147,6 +152,225 @@ def parse_blocks(text, tables=False):
 
 
 # ---------------------------------------------------------------------------
+# answer documents: markdown -> rich blocks for the PDF and the DOCX
+# ---------------------------------------------------------------------------
+
+LANGS = ("en", "hu", "da", "de")
+# The page footer's words, as task_report.py has them.
+PAGE_WORDS = {"en": "Page {page} of {pages}", "hu": "Oldal {page} / {pages}",
+              "da": "Side {page} af {pages}", "de": "Seite {page} von {pages}"}
+_LANG_TAGS = {"en": "en-GB", "hu": "hu-HU", "da": "da-DK", "de": "de-DE"}
+
+
+def normalize_lang(value):
+    """'HU' / 'hu-HU' -> 'hu'; unknown -> 'en'."""
+    name = str(value or "").strip().lower()[:2]
+    return name if name in LANGS else "en"
+
+
+_ESCAPED = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|>~])")
+_HIDDEN = re.compile("[\ue000-\ue07f]")
+_INLINE = re.compile(
+    r"`([^`]+)`"
+    r"|\*\*(?=\S)(.+?)(?<=\S)\*\*"
+    r"|__(?=\S)(.+?)(?<=\S)__"
+    r"|(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])"
+    r"|(?<![\w_])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w_])"
+    r"|\[([^\]\n]+)\]\(([^)\s]+)\)")
+
+
+def _with(style, mark):
+    if style == "code":
+        return style
+    return "".join(sorted(set(style) | {mark}))
+
+
+def _inline(text, style, out):
+    pos = 0
+    for match in _INLINE.finditer(text):
+        if match.start() > pos:
+            out.append((text[pos:match.start()], style))
+        code, bold, bold2, italic, italic2, label, url = match.groups()
+        if code is not None:
+            out.append((code, "code"))
+        elif bold is not None or bold2 is not None:
+            _inline(bold if bold is not None else bold2, _with(style, "b"), out)
+        elif italic is not None or italic2 is not None:
+            _inline(italic if italic is not None else italic2, _with(style, "i"), out)
+        else:
+            _inline(label, style, out)
+            if url != label:
+                out.append((" (%s)" % url, style))
+        pos = match.end()
+    if pos < len(text):
+        out.append((text[pos:], style))
+
+
+def inline_runs(text):
+    """Inline markdown -> [(text, style)]; style is '', 'b', 'i', 'bi' or
+    'code'. Links keep their address; backslash escapes are honoured."""
+    pieces = []
+    _inline(_ESCAPED.sub(lambda m: chr(0xE000 + ord(m.group(1))), text or ""), "", pieces)
+    runs = []
+    for piece, style in pieces:
+        piece = _HIDDEN.sub(lambda m: chr(ord(m.group(0)) - 0xE000), piece)
+        if not piece:
+            continue
+        if runs and runs[-1][1] == style:
+            runs[-1] = (runs[-1][0] + piece, style)
+        else:
+            runs.append((piece, style))
+    return runs
+
+
+def _merge_runs(runs):
+    out = []
+    for text, style in runs:
+        if out and out[-1][1] == style:
+            out[-1] = (out[-1][0] + text, style)
+        elif text:
+            out.append((text, style))
+    return out
+
+
+_FENCE = re.compile(r"^\s*(```|~~~)")
+_HEADING_LINE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
+_RULE_LINE = re.compile(r"^\s{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+_BULLET_LINE = re.compile(r"^([ \t]*)[-*+\u2022]\s+(.*)$")
+_ORDERED_LINE = re.compile(r"^([ \t]*)(\d{1,3})([.)])\s+(.*)$")
+_QUOTE_LINE = re.compile(r"^\s{0,3}>\s?(.*)$")
+_AUDIT_TITLE = re.compile(r"^\W*adatkontroll\b", re.I)
+
+
+def split_audit(text):
+    """(body, audit or None): the adapter's "Adatkontroll & Audit Info" footer
+    (after the answer's last rule line) as {'title', 'lines'}."""
+    lines = (text or "").split("\n")
+    for index in range(len(lines) - 1, -1, -1):
+        if not _RULE_LINE.match(lines[index]):
+            continue
+        rest = [line for line in lines[index + 1:] if line.strip()]
+        if not rest or not _AUDIT_TITLE.match(strip_markers(rest[0]).strip()):
+            break
+        title = strip_markers(rest[0]).strip().rstrip(":").strip()
+        items = [strip_markers(re.sub(r"^\s*[-*+\u2022]\s+", "", line)).strip() for line in rest[1:]]
+        return "\n".join(lines[:index]).rstrip(), {"title": title, "lines": items}
+    return text, None
+
+
+def doc_blocks(text):
+    """Markdown -> [{'kind': ...}] for the answer PDF and DOCX. Kinds:
+    heading (level 1-3, runs), para (runs), item (level 0-2, ordered, number,
+    label, runs), quote (runs), code (lines), table (header, rows, align),
+    rule, blank, and a closing audit (title, lines)."""
+    body, audit = split_audit((text or "").replace("\r\n", "\n").replace("\r", "\n"))
+    blocks = []
+    code = None
+    table = []
+
+    def add(block):
+        if block["kind"] == "blank" and (not blocks or blocks[-1]["kind"] == "blank"):
+            return
+        blocks.append(block)
+
+    for raw in body.split("\n"):
+        line = raw.rstrip().expandtabs(4)
+        if code is not None:
+            if _FENCE.match(line):
+                blocks.append({"kind": "code", "lines": code})
+                code = None
+            else:
+                code.append(line)
+            continue
+        stripped = line.strip()
+        is_row = stripped.startswith("|") and stripped.endswith("|") and len(stripped) > 1
+        if table and not is_row:
+            kind, value = _table_block(table)
+            add(dict(value, kind=kind))
+            table = []
+        if _FENCE.match(line):
+            code = []
+            continue
+        if is_row:
+            table.append(stripped)
+            continue
+        if not stripped:
+            add({"kind": "blank"})
+            continue
+        heading = _HEADING_LINE.match(line)
+        bullet = _BULLET_LINE.match(line)
+        ordered = _ORDERED_LINE.match(line)
+        quote = _QUOTE_LINE.match(line)
+        if heading:
+            if heading.group(2).strip():
+                add({"kind": "heading", "level": min(len(heading.group(1)), 3),
+                     "runs": inline_runs(heading.group(2).strip())})
+        elif _RULE_LINE.match(line):
+            add({"kind": "rule"})
+        elif bullet:
+            add({"kind": "item", "level": min(len(bullet.group(1)) // 2, 2), "ordered": False,
+                 "number": None, "label": "", "runs": inline_runs(bullet.group(2).strip())})
+        elif ordered:
+            add({"kind": "item", "level": min(len(ordered.group(1)) // 2, 2), "ordered": True,
+                 "number": int(ordered.group(2)), "label": ordered.group(2) + ordered.group(3),
+                 "runs": inline_runs(ordered.group(4).strip())})
+        elif quote:
+            add({"kind": "quote", "runs": inline_runs(quote.group(1).strip())})
+        elif line.startswith("  ") and blocks and blocks[-1]["kind"] == "item":
+            blocks[-1]["runs"] = _merge_runs(blocks[-1]["runs"] + [(" ", "")] +
+                                             inline_runs(stripped))
+        else:
+            add({"kind": "para", "runs": inline_runs(stripped)})
+    if code is not None:
+        blocks.append({"kind": "code", "lines": code})
+    if table:
+        kind, value = _table_block(table)
+        add(dict(value, kind=kind))
+    while blocks and blocks[0]["kind"] == "blank":
+        blocks.pop(0)
+    while blocks and blocks[-1]["kind"] == "blank":
+        blocks.pop()
+    if audit:
+        blocks.append({"kind": "audit", "title": audit["title"], "lines": audit["lines"]})
+    return blocks
+
+
+_COURTESY = (r"(?:term\u00e9szetesen|rendben|persze|sz\u00edvesen|\u00f6r\u00f6mmel|sure|certainly|"
+             r"of\s+course|absolutely|gerne|nat\u00fcrlich|selbstverst\u00e4ndlich|klar|sicher|"
+             r"selvf\u00f8lgelig|naturligvis|helt\s+sikkert)")
+_PREAMBLE = re.compile(
+    r"^(?:%s\s*[,!.]\s*)?(?P<lead>\u00edme|itt\s+(?:van|vannak|olvashat\u00f3k?|tal\u00e1lhat\u00f3k?|"
+    r"tal\u00e1lod|tal\u00e1lja|l\u00e1thatod|l\u00e1that\u00f3k?|k\u00f6vetkezik|k\u00f6vetkeznek)|"
+    r"az\s+al\u00e1bbiakban|al\u00e1bb|here\s+is|here['\u2019]s|here\s+are|below\s+(?:is|are)|"
+    r"the\s+following\s+(?:is|are)|hier\s+(?:ist|sind|finden\s+sie|die|der|das|eine?)|"
+    r"nachfolgend|im\s+folgenden|her\s+er|nedenfor|herunder)\b" % _COURTESY, re.I)
+
+
+def drop_preamble(text):
+    """The answer without its opening courtesy line ("Íme a kért összefoglaló:",
+    "Here is the summary:"). Careful on purpose: only a first line of one
+    sentence that ends with a colon, opens with such a phrase and is followed
+    by more text goes; anything else stays as it is."""
+    lines = (text or "").split("\n")
+    first = next((index for index, line in enumerate(lines) if line.strip()), None)
+    if first is None:
+        return text
+    line = lines[first].strip()
+    if (_HEADING_LINE.match(line) or _BULLET_LINE.match(line) or _ORDERED_LINE.match(line)
+            or _QUOTE_LINE.match(line) or line.startswith("|") or _FENCE.match(line)):
+        return text
+    plain = strip_markers(line).replace("**", "").strip()
+    if not plain.endswith(":") or len(plain) > 200:
+        return text
+    match = _PREAMBLE.match(plain)
+    if not match or re.search(r"[.!?]\s+\S", plain[match.start("lead"):]):
+        return text
+    if not any(rest.strip() for rest in lines[first + 1:]):
+        return text
+    return "\n".join(lines[first + 1:]).lstrip("\n")
+
+
+# ---------------------------------------------------------------------------
 # docx (minimal OOXML document)
 # ---------------------------------------------------------------------------
 
@@ -169,14 +393,6 @@ _DOCX_DOCUMENT_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
 <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>"""
-
-_DOCX_STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-<w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/><w:rPr><w:sz w:val="22"/></w:rPr></w:style>
-<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>
-<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="200" w:after="100"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style>
-</w:styles>"""
-
 
 def _docx_core(title):
     return (
@@ -268,30 +484,231 @@ def table_font_size(ncols):
     return None if ncols <= 6 else 18 if ncols <= 9 else 16
 
 
-def _docx_block(kind, value, styles):
-    if kind != "table":
-        return docx_paragraph(kind, value, styles)
-    ncols = max([len(value["header"] or [])] + [len(r) for r in value["rows"]])
-    align = value["align"] if value["align"] and any(value["align"]) else None
-    # An empty paragraph after it: two tables in a row would merge into one.
-    return docx_table(value["header"], value["rows"], align, table_font_size(ncols)) + "<w:p/>"
+def _xml_text(value):
+    return escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", value or ""))
 
 
-def render_docx(text, title="", frame=None):
+def _docx_rpr(style, color=None, size=None):
+    parts = []
+    if style == "code":
+        parts.append('<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/>')
+    else:
+        if "b" in style:
+            parts.append("<w:b/>")
+        if "i" in style:
+            parts.append("<w:i/>")
+    if color:
+        parts.append('<w:color w:val="%s"/>' % color)
+    if size:
+        parts.append('<w:sz w:val="%d"/><w:szCs w:val="%d"/>' % (size, size))
+    return "<w:rPr>%s</w:rPr>" % "".join(parts) if parts else ""
+
+
+def _docx_runs(runs, color=None, size=None):
+    return "".join('<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % (
+        _docx_rpr(style, color, size), _xml_text(text)) for text, style in runs if text)
+
+
+def _docx_ppr(style=None, keep=False, num=None, border=None, shade=None, spacing=None,
+              indent=None):
+    """A w:pPr in the schema's element order."""
+    parts = []
+    if style:
+        parts.append("<w:pStyle w:val=%s/>" % quoteattr(style))
+    if keep:
+        parts.append("<w:keepNext/>")
+    if num:
+        parts.append('<w:numPr><w:ilvl w:val="%d"/><w:numId w:val="%d"/></w:numPr>' % num)
+    if border:
+        parts.append('<w:pBdr><w:%s w:val="single" w:sz="6" w:space="%d" w:color="BFBFBF"/>'
+                     '</w:pBdr>' % border)
+    if shade:
+        parts.append('<w:shd w:val="clear" w:color="auto" w:fill="%s"/>' % shade)
+    if spacing:
+        parts.append("<w:spacing%s%s/>" % (
+            ' w:before="%d"' % spacing[0] if spacing[0] is not None else "",
+            ' w:after="%d"' % spacing[1] if spacing[1] is not None else ""))
+    if indent:
+        parts.append('<w:ind w:left="%d" w:hanging="%d"/>' % indent)
+    return "<w:pPr>%s</w:pPr>" % "".join(parts) if parts else ""
+
+
+class _Numbering:
+    """The answer document's list numbering: one bullet list (numId 1) and one
+    numbered list instance per run of consecutive numbers, starting at the
+    number the answer gave."""
+
+    def __init__(self):
+        self.lists = []
+        self.state = {}
+
+    def ordered(self, level, number):
+        last = self.state.get(level)
+        for deeper in [key for key in self.state if key > level]:
+            del self.state[deeper]
+        if last and number == last[1] + 1:
+            self.state[level] = (last[0], number)
+            return last[0]
+        num_id = 2 + len(self.lists)
+        self.lists.append((num_id, level, number))
+        self.state[level] = (num_id, number)
+        return num_id
+
+    def xml(self):
+        bullets = "".join(
+            '<w:lvl w:ilvl="%d"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText '
+            'w:val="%s"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="%d" w:hanging="360"/>'
+            '</w:pPr></w:lvl>' % (level, char, 360 * (level + 1))
+            for level, char in enumerate(("\u2022", "\u2013", "\u25aa")))
+        numbers = "".join(
+            '<w:lvl w:ilvl="%d"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText '
+            'w:val="%%%d."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="%d" w:hanging="360"/>'
+            '</w:pPr></w:lvl>' % (level, level + 1, 360 * (level + 1)) for level in range(3))
+        nums = "".join(
+            '<w:num w:numId="%d"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="%d">'
+            '<w:startOverride w:val="%d"/></w:lvlOverride></w:num>' % entry
+            for entry in self.lists)
+        return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:numbering xmlns:w="%s"><w:abstractNum w:abstractNumId="0"><w:multiLevelType '
+                'w:val="hybridMultilevel"/>%s</w:abstractNum><w:abstractNum w:abstractNumId="1">'
+                '<w:multiLevelType w:val="hybridMultilevel"/>%s</w:abstractNum><w:num w:numId="1">'
+                '<w:abstractNumId w:val="0"/></w:num>%s</w:numbering>'
+                % (_W_NS, bullets, numbers, nums))
+
+
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_ANSWER_STYLES = {"h1": "Heading1", "h2": "Heading2", "h3": "Heading3", "bullet": "ListBullet",
+                  "number": "ListNumber", "quote": "Quote"}
+_GREY = "7F7F7F"
+
+
+def _docx_item(block, styles, numbering):
+    level = block["level"]
+    if numbering is not None:
+        if block["ordered"]:
+            num = (level, numbering.ordered(level, block["number"]))
+            return "<w:p>%s%s</w:p>" % (_docx_ppr(styles["number"], num=num),
+                                        _docx_runs(block["runs"]))
+        num = (level, 1) if level else None
+        return "<w:p>%s%s</w:p>" % (_docx_ppr(styles["bullet"], num=num),
+                                    _docx_runs(block["runs"]))
+    if not block["ordered"] and styles.get("bullet"):
+        return "<w:p>%s%s</w:p>" % (_docx_ppr(styles["bullet"]), _docx_runs(block["runs"]))
+    label = block["label"] if block["ordered"] else ("\u2022", "\u2013", "\u2013")[level]
+    runs = _merge_runs([(label + " ", "")] + block["runs"])
+    return "<w:p>%s%s</w:p>" % (_docx_ppr(indent=(360 * (level + 1), 360)), _docx_runs(runs))
+
+
+def _docx_body(blocks, styles, numbering=None):
+    """The answer blocks as body XML. `numbering` is the document's own list
+    numbering (the built-in look) or None in an organisation's frame, whose
+    bullet style is used when it has one."""
+    out = []
+    for index, block in enumerate(blocks):
+        kind = block["kind"]
+        after = blocks[index + 1]["kind"] if index + 1 < len(blocks) else None
+        if kind == "heading":
+            style = styles.get("h%d" % block["level"]) or styles.get("h2")
+            out.append("<w:p>%s%s</w:p>" % (_docx_ppr(style, keep=True),
+                                            _docx_runs(block["runs"])))
+        elif kind == "para":
+            tight = (None, 0) if after == "para" else None
+            out.append("<w:p>%s%s</w:p>" % (_docx_ppr(spacing=tight), _docx_runs(block["runs"])))
+        elif kind == "item":
+            out.append(_docx_item(block, styles, numbering))
+        elif kind == "quote":
+            if numbering is not None:
+                out.append("<w:p>%s%s</w:p>" % (_docx_ppr(styles["quote"]),
+                                                _docx_runs(block["runs"])))
+            else:
+                runs = [(text, _with(style, "i")) for text, style in block["runs"]]
+                out.append("<w:p>%s%s</w:p>" % (_docx_ppr(indent=(567, 0)),
+                                                _docx_runs(runs, color="595959")))
+        elif kind == "code":
+            for line in block["lines"] or [""]:
+                out.append("<w:p>%s%s</w:p>" % (
+                    _docx_ppr(shade="F2F2F2", spacing=(0, 0)),
+                    _docx_runs([(line, "code")], size=18)))
+            out.append('<w:p>%s</w:p>' % _docx_ppr(spacing=(0, 60)))
+        elif kind == "table":
+            ncols = max([len(block["header"] or [])] + [len(row) for row in block["rows"]])
+            align = block["align"] if block["align"] and any(block["align"]) else None
+            # An empty paragraph after it: two tables in a row would merge into one.
+            out.append(docx_table(block["header"], block["rows"], align,
+                                  table_font_size(ncols)) + "<w:p/>")
+        elif kind == "rule":
+            out.append("<w:p>%s</w:p>" % _docx_ppr(border=("bottom", 1)))
+        elif kind == "audit":
+            out.append("<w:p>%s</w:p>" % _docx_ppr(keep=True, border=("bottom", 1),
+                                                     spacing=(120, 60)))
+            lines = block["lines"]
+            out.append("<w:p>%s%s</w:p>" % (_docx_ppr(keep=bool(lines), spacing=(0, 0)),
+                                            _docx_runs([(block["title"], "b")], _GREY, 16)))
+            for number, line in enumerate(lines):
+                out.append("<w:p>%s%s</w:p>" % (
+                    _docx_ppr(keep=number + 1 < len(lines), spacing=(0, 0)),
+                    _docx_runs([(line, "")], _GREY, 16)))
+    return "".join(out)
+
+
+def render_docx(text, title="", frame=None, lang="en"):
     """Markdown-ish text -> a portable .docx package (bytes). `frame` (a
     templates.DocxFrame) gives the organisation's styles, page setup, headers
-    and footers; without one the built-in look applies. Markdown pipe tables
-    become Word tables."""
-    blocks = parse_blocks(text, tables=True)
-    if title and not any(kind == "h1" for kind, _ in blocks):
-        blocks.insert(0, ("h1", title))
-    styles = frame.styles if frame is not None else None
-    body = "".join(_docx_block(kind, value, styles) for kind, value in blocks)
-    return docx_package(body, title, frame)
+    and footers; without one the built-in look applies: Calibri, three heading
+    levels, real bullet and numbered lists, the text marked in `lang` for the
+    spelling check. Markdown pipe tables become Word tables; the answer's audit
+    footer closes the document in small grey type."""
+    blocks = doc_blocks(text)
+    if title and not any(b["kind"] == "heading" and b["level"] == 1 for b in blocks):
+        blocks.insert(0, {"kind": "heading", "level": 1, "runs": [(title, "")]})
+    if frame is not None:
+        return frame.package(_docx_body(blocks, frame.styles), _docx_core(title))
+    numbering = _Numbering()
+    body = _docx_body(blocks, _ANSWER_STYLES, numbering)
+    return docx_package(body, title, numbering=numbering, lang=lang)
 
 
-def docx_package(body, title="", frame=None):
-    """A .docx of body XML (w:p and w:tbl elements), in `frame` when given."""
+_ANSWER_DOCX_STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" \
+w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang \
+w:val="%(lang)s" w:eastAsia="en-US" w:bidi="ar-SA"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>\
+<w:spacing w:after="120" w:line="264" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>\
+</w:style>
+<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name \
+w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/></w:style>
+<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/>\
+<w:uiPriority w:val="99"/><w:semiHidden/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar>\
+<w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/>\
+<w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn \
+w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/>\
+<w:spacing w:before="360" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/>\
+<w:color w:val="1F3864"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn \
+w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/>\
+<w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/>\
+<w:color w:val="2F5496"/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn \
+w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/>\
+<w:spacing w:before="200" w:after="60"/><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:b/>\
+<w:color w:val="2F5496"/><w:sz w:val="23"/><w:szCs w:val="23"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:basedOn \
+w:val="Normal"/><w:qFormat/><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>\
+<w:spacing w:after="60"/><w:contextualSpacing/></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:basedOn \
+w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="60"/><w:contextualSpacing/></w:pPr>\
+</w:style>
+<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/>\
+<w:qFormat/><w:pPr><w:pBdr><w:left w:val="single" w:sz="12" w:space="8" w:color="BFBFBF"/>\
+</w:pBdr><w:ind w:left="284"/></w:pPr><w:rPr><w:i/><w:color w:val="595959"/></w:rPr></w:style>
+</w:styles>"""
+
+
+def docx_package(body, title="", frame=None, numbering=None, lang="en"):
+    """A .docx of body XML (w:p and w:tbl elements), in `frame` when given;
+    `numbering` (a _Numbering) adds the list numbering part."""
     import io
 
     if frame is not None:
@@ -302,15 +719,28 @@ def docx_package(body, title="", frame=None):
         '<w:body>%s<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
         '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/>'
         '</w:sectPr></w:body></w:document>' % body)
+    types, rels = _DOCX_CONTENT_TYPES, _DOCX_DOCUMENT_RELS
+    if numbering is not None:
+        types = types.replace("</Types>", _NUMBERING_TYPE + "</Types>")
+        rels = rels.replace("</Relationships>", _NUMBERING_REL + "</Relationships>")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", _DOCX_CONTENT_TYPES)
+        z.writestr("[Content_Types].xml", types)
         z.writestr("_rels/.rels", _DOCX_RELS)
         z.writestr("docProps/core.xml", _docx_core(title))
-        z.writestr("word/_rels/document.xml.rels", _DOCX_DOCUMENT_RELS)
-        z.writestr("word/styles.xml", _DOCX_STYLES)
+        z.writestr("word/_rels/document.xml.rels", rels)
+        z.writestr("word/styles.xml", _ANSWER_DOCX_STYLES % {
+            "lang": _LANG_TAGS[normalize_lang(lang)]})
+        if numbering is not None:
+            z.writestr("word/numbering.xml", numbering.xml())
         z.writestr("word/document.xml", document)
     return buf.getvalue()
+
+
+_NUMBERING_TYPE = ('<Override PartName="/word/numbering.xml" ContentType="application/'
+                   'vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>\n')
+_NUMBERING_REL = ('<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/'
+                  'officeDocument/2006/relationships/numbering" Target="numbering.xml"/>\n')
 
 
 _CHART_RE = re.compile(r"^chart\s*[:\-\u2013]\s*(.+)$", re.I)
@@ -428,81 +858,334 @@ def parse_slides(text):
 # ---------------------------------------------------------------------------
 
 _PAGE_W, _PAGE_H = 595, 842  # A4 in points
-_MARGIN_X, _MARGIN_TOP = 56, 786
-_LEADING = 14
-_LINES_PER_PAGE = 50
-_WRAP = 92
-
-# cp1252 leaves 0x81/0x8D/0x8F/0x90 undefined -> reuse them for the Hungarian
-# double-acute letters and declare the mapping in the font encoding.
-_EXTRA_GLYPHS = {
-    "\u0150": (0x81, "Ohungarumlaut"),
-    "\u0151": (0x8D, "ohungarumlaut"),
-    "\u0170": (0x8F, "Uhungarumlaut"),
-    "\u0171": (0x90, "uhungarumlaut"),
-}
+_LEFT, _RIGHT = 56, 539
+_TOP, _BOTTOM = 786, 64
+_WIDTH = _RIGHT - _LEFT
+_FONT_RESOURCES = (("regular", b"F1"), ("bold", b"F2"), ("mono", b"F3"))
+# size, leading, space before, space after
+_HEADINGS = {1: (16, 21, 12, 6), 2: (13, 17, 10, 4), 3: (11, 15, 8, 3)}
+_BODY, _BODY_LEAD = 10, 14
+_CODE, _CODE_LEAD = 8.5, 11
+_SMALL, _SMALL_LEAD = 8, 10.5
+_GAP = 7
+_BULLETS = ("\u2022", "\u2013", "\u00b7")
 
 
-def _pdf_escape(text):
-    out = bytearray()
-    for char in text:
-        if char in _EXTRA_GLYPHS:
-            raw = bytes([_EXTRA_GLYPHS[char][0]])
-        else:
-            raw = char.encode("cp1252", "replace")
-        for byte in raw:
-            if byte in (0x28, 0x29, 0x5C):  # ( ) \
-                out.append(0x5C)
-            out.append(byte)
-    return bytes(out)
+def _face_key(style):
+    if style == "code":
+        return "mono"
+    return "bold" if "b" in style else "regular"
 
 
-def _layout_lines(blocks):
-    flowed = []
-    for kind, text in blocks:
-        if kind == "pagebreak":
-            flowed.append(("pagebreak", ""))
-            continue
-        if not text:
-            flowed.append(("", ""))
-            continue
-        width = 74 if kind in ("h1", "h2") else _WRAP
-        for line in textwrap.wrap(text, width=width) or [""]:
-            flowed.append((kind, line))
-        if kind in ("h1", "h2"):
-            flowed.append(("", ""))
-    pages = [[]]
-    for item in flowed:
-        if item[0] == "pagebreak" or len(pages[-1]) >= _LINES_PER_PAGE:
-            if pages[-1]:
-                pages.append([])
-            if item[0] == "pagebreak":
+def _wrap(runs, faces, size, width, bold=False):
+    """Lines of [(text, style, width)], each at most `width` points wide."""
+    lines, line, used = [], [], 0.0
+
+    def close():
+        while line and line[-1][0] == " ":
+            line.pop()
+        merged = []
+        for text, style, w in line:
+            if merged and merged[-1][1] == style:
+                merged[-1] = (merged[-1][0] + text, style, merged[-1][2] + w)
+            else:
+                merged.append((text, style, w))
+        lines.append(merged)
+
+    for text, style in runs:
+        if bold and style != "code":
+            style = _with(style, "b")
+        face = faces[_face_key(style)]
+        for piece in re.findall(r"\s+|\S+", text):
+            if piece.isspace():
+                if line:
+                    w = face.width(" ", size)
+                    line.append((" ", style, w))
+                    used += w
                 continue
-        pages[-1].append(item)
-    return [p for p in pages if p] or [[("", "")]]
+            w = face.width(piece, size)
+            if line and used + w > width:
+                close()
+                line, used = [], 0.0
+            if w > width:
+                chunk = ""
+                for char in piece:
+                    if chunk and face.width(chunk + char, size) > width:
+                        line.append((chunk, style, face.width(chunk, size)))
+                        close()
+                        line, chunk = [], ""
+                    chunk += char
+                piece, w = chunk, face.width(chunk, size)
+            line.append((piece, style, w))
+            used += w
+    if line or not lines:
+        close()
+    return lines
 
 
-def _pdf_page_stream(lines, page_no, total, footer):
-    parts = [b"BT\n"]
-    y = _MARGIN_TOP
-    for kind, text in lines:
-        if kind == "h1":
-            font, size = b"/F2", 15
-        elif kind == "h2":
-            font, size = b"/F2", 12
-        elif kind == "mono":
-            font, size = b"/F3", 9
+def _chars(text, face, size, width):
+    """A code line cut into pieces at most `width` wide, spaces kept."""
+    parts, chunk = [], ""
+    for char in text:
+        if chunk and face.width(chunk + char, size) > width:
+            parts.append(chunk)
+            chunk = ""
+        chunk += char
+    parts.append(chunk)
+    return parts
+
+
+def _unit(height, ops=(), before=0.0, keep=False, blank=False, header=None):
+    return {"h": height, "ops": list(ops), "before": before, "keep": keep, "blank": blank,
+            "header": header}
+
+
+def _text_ops(line, x, baseline, size, gray=0.0, italic=False):
+    ops = []
+    for text, style, width in line:
+        ops.append(("text", x, baseline, _face_key(style), size, text,
+                    italic or "i" in style, gray))
+        x += width
+    return ops
+
+
+def _text_units(runs, faces, size, lead, x, width, before=0.0, bold=False, gray=0.0,
+                italic=False, keep=False, label=None, label_x=None, bar=False):
+    units = []
+    for number, line in enumerate(_wrap(runs, faces, size, width, bold)):
+        baseline = lead * 0.76
+        ops = []
+        if number == 0 and label:
+            ops.append(("text", label_x, baseline, "regular", size, label, False, gray))
+        ops += _text_ops(line, x, baseline, size, gray, italic)
+        if bar:
+            ops.append(("line", _LEFT + 3, 0, _LEFT + 3, lead, 1.5, 0.75))
+        units.append(_unit(lead, ops, before if number == 0 else 0.0, keep))
+    return units
+
+
+def _table_units(block, faces):
+    header, rows = block["header"], block["rows"]
+    ncols = max([len(header or [])] + [len(row) for row in rows]) or 1
+    header = (list(header) + [""] * (ncols - len(header))) if header else None
+    rows = [list(row) + [""] * (ncols - len(row)) for row in rows]
+    align = list(block["align"] or [])
+    if not any(align):
+        align = ["right" if numeric_column([row[c] for row in rows]) else None
+                 for c in range(ncols)]
+    align += [None] * (ncols - len(align))
+    size, lead = (9, 12) if ncols <= 4 else (8, 10.5) if ncols <= 7 else (7, 9)
+    pad_x, pad_y = 3.0, 2.5
+    regular, bold = faces["regular"], faces["bold"]
+
+    def natural(text, face):
+        return face.width(text, size) + 2 * pad_x
+
+    def longest_word(text, face):
+        return max([face.width(word, size) for word in text.split()] or [0]) + 2 * pad_x
+
+    cells = ([(header, bold)] if header else []) + [(row, regular) for row in rows]
+    nat = [max(natural(row[c], face) for row, face in cells) for c in range(ncols)]
+    low = [min(max(longest_word(row[c], face) for row, face in cells), _WIDTH / 3)
+           for c in range(ncols)]
+    if sum(nat) <= _WIDTH:
+        widths = [value * _WIDTH / sum(nat) for value in nat]
+    elif sum(low) >= _WIDTH:
+        widths = [value * _WIDTH / sum(low) for value in low]
+    else:
+        flex = [n - m for n, m in zip(nat, low)]
+        spare = _WIDTH - sum(low)
+        widths = [m + spare * f / (sum(flex) or 1) for m, f in zip(low, flex)]
+
+    def row_unit(values, is_header, before=0.0, keep=False, repeat=None):
+        wrapped = [_wrap([(value, "b" if is_header else "")], faces, size,
+                         widths[c] - 2 * pad_x) for c, value in enumerate(values)]
+        height = max(len(lines) for lines in wrapped) * lead + 2 * pad_y
+        ops = []
+        x = _LEFT
+        for c, lines in enumerate(wrapped):
+            ops.append(("rect", x, 0, widths[c], height, 0.9 if is_header else None, 0.6))
+            for number, line in enumerate(lines):
+                used = sum(part[2] for part in line)
+                if align[c] == "right":
+                    start = x + widths[c] - pad_x - used
+                elif align[c] == "center":
+                    start = x + (widths[c] - used) / 2
+                else:
+                    start = x + pad_x
+                ops += _text_ops(line, start, pad_y + number * lead + lead * 0.76, size)
+            x += widths[c]
+        return _unit(height, ops, before, keep, header=repeat)
+
+    units = []
+    head = row_unit(header, True, before=6, keep=True) if header else None
+    if head:
+        units.append(head)
+    for index, row in enumerate(rows):
+        units.append(row_unit(row, False, before=0 if (head or index) else 6, repeat=head))
+    units.append(_unit(_GAP, blank=True))
+    return units
+
+
+def _label_widths(blocks, face):
+    """The widest label of each run of list items, per level, so the item texts
+    of one list line up ("9." and "10." alike)."""
+    widths, run = {}, []
+
+    def close():
+        widest = {}
+        for index, block in run:
+            label = block["label"] if block["ordered"] else _BULLETS[block["level"]]
+            widest[block["level"]] = max(widest.get(block["level"], 0.0),
+                                         face.width(label, _BODY))
+        for index, block in run:
+            widths[index] = widest[block["level"]]
+        run.clear()
+
+    for index, block in enumerate(blocks):
+        if block["kind"] == "item":
+            run.append((index, block))
+        elif block["kind"] != "blank" or not run:
+            close()
+    close()
+    return widths
+
+
+def _pdf_units(blocks, faces):
+    units = []
+    label_widths = _label_widths(blocks, faces["regular"])
+
+    def drop_blank():
+        while units and units[-1]["blank"]:
+            units.pop()
+
+    for index, block in enumerate(blocks):
+        kind = block["kind"]
+        if kind == "blank":
+            if units and not units[-1]["blank"]:
+                units.append(_unit(_GAP, blank=True))
+        elif kind == "heading":
+            drop_blank()
+            size, lead, before, after = _HEADINGS[block["level"]]
+            units += _text_units(block["runs"], faces, size, lead, _LEFT, _WIDTH, before,
+                                 bold=True, keep=True)
+            units.append(_unit(after, keep=True, blank=True))
+        elif kind == "para":
+            units += _text_units(block["runs"], faces, _BODY, _BODY_LEAD, _LEFT, _WIDTH)
+        elif kind == "item":
+            label_x = _LEFT + 16 * block["level"]
+            label = block["label"] if block["ordered"] else _BULLETS[block["level"]]
+            hang = max(14, label_widths[index] + 5)
+            units += _text_units(block["runs"], faces, _BODY, _BODY_LEAD, label_x + hang,
+                                 _RIGHT - label_x - hang, before=2, label=label,
+                                 label_x=label_x)
+        elif kind == "quote":
+            units += _text_units(block["runs"], faces, _BODY, _BODY_LEAD, _LEFT + 14,
+                                 _WIDTH - 14, gray=0.3, italic=True, bar=True)
+        elif kind == "code":
+            for number, line in enumerate(block["lines"] or [""]):
+                for part in _chars(line, faces["mono"], _CODE, _WIDTH - 12):
+                    ops = [("rect", _LEFT, 0, _WIDTH, _CODE_LEAD, 0.95, None),
+                           ("text", _LEFT + 6, _CODE_LEAD * 0.76, "mono", _CODE, part, False,
+                            0.0)]
+                    units.append(_unit(_CODE_LEAD, ops, 4 if number == 0 else 0))
+            units.append(_unit(4, blank=True))
+        elif kind == "table":
+            drop_blank()
+            units += _table_units(block, faces)
+        elif kind == "rule":
+            drop_blank()
+            units.append(_unit(14, [("line", _LEFT, 7, _RIGHT, 7, 0.6, 0.7)]))
+        elif kind == "audit":
+            drop_blank()
+            units.append(_unit(10, [("line", _LEFT, 5, _RIGHT, 5, 0.6, 0.7)], before=8,
+                               keep=True))
+            units += _text_units([(block["title"], "b")], faces, _SMALL, _SMALL_LEAD, _LEFT,
+                                 _WIDTH, gray=0.45, keep=bool(block["lines"]))
+            for line in block["lines"]:
+                units += _text_units([(line, "")], faces, _SMALL, _SMALL_LEAD, _LEFT, _WIDTH,
+                                     gray=0.45)
+    drop_blank()
+    return units
+
+
+def _shift(ops, top):
+    out = []
+    for op in ops:
+        if op[0] == "text":
+            out.append(op[:2] + (top - op[2],) + op[3:])
+        elif op[0] == "line":
+            out.append((op[0], op[1], top - op[2], op[3], top - op[4]) + op[5:])
         else:
-            font, size = b"/F1", 10
-        parts.append(b"%s %d Tf\n" % (font, size))
-        parts.append(b"1 0 0 1 %d %d Tm\n" % (_MARGIN_X, y))
-        parts.append(b"(%s) Tj\n" % _pdf_escape(text))
-        y -= _LEADING
-    parts.append(b"/F1 8 Tf\n1 0 0 1 %d %d Tm\n(%s) Tj\n"
-                 % (_MARGIN_X, 40,
-                    _pdf_escape("%s  |  page %d of %d" % (footer, page_no, total))))
-    parts.append(b"ET\n")
-    return b"".join(parts)
+            out.append((op[0], op[1], top - op[2]) + op[3:])
+    return out
+
+
+def _paginate(units):
+    """Pages of absolute drawing operations. A unit marked `keep` moves to the
+    next page with the unit after it; a table row's page repeats the header."""
+    pages, ops, y, fresh = [], [], _TOP, True
+    index = 0
+    while index < len(units):
+        unit = units[index]
+        if unit["blank"] and fresh:
+            index += 1
+            continue
+        before = 0 if fresh else unit["before"]
+        need = before + unit["h"]
+        if unit["keep"] and index + 1 < len(units):
+            need += units[index + 1]["before"] + units[index + 1]["h"]
+        if y - need < _BOTTOM and not fresh:
+            pages.append(ops)
+            ops, y, fresh = [], _TOP, True
+            if unit["header"]:
+                ops += _shift(unit["header"]["ops"], y)
+                y -= unit["header"]["h"]
+            continue
+        y -= before
+        ops += _shift(unit["ops"], y)
+        y -= unit["h"]
+        fresh = False
+        index += 1
+    pages.append(ops)
+    return pages
+
+
+def _num(value):
+    return ("%.2f" % value).rstrip("0").rstrip(".").encode("ascii")
+
+
+def _pdf_stream(ops, faces):
+    parts = []
+    in_text = False
+    for op in ops:
+        if op[0] == "text":
+            _, x, y, key, size, text, italic, gray = op
+            if not in_text:
+                parts.append(b"BT")
+                in_text = True
+            resource = dict(_FONT_RESOURCES)[key]
+            parts.append(b"/%s %s Tf %s g 1 0 %s 1 %s %s Tm %s Tj" % (
+                resource, _num(size), _num(gray), b"0.2" if italic else b"0", _num(x),
+                _num(y), faces[key].encode(text)))
+            continue
+        if in_text:
+            parts.append(b"ET")
+            in_text = False
+        if op[0] == "line":
+            _, x1, y1, x2, y2, width, gray = op
+            parts.append(b"q %s w %s G %s %s m %s %s l S Q" % (
+                _num(width), _num(gray), _num(x1), _num(y1), _num(x2), _num(y2)))
+        else:
+            _, x, top, width, height, fill, stroke = op
+            box = b"%s %s %s %s re" % (_num(x), _num(top - height), _num(width), _num(height))
+            if fill is not None:
+                parts.append(b"q %s g %s f Q" % (_num(fill), box))
+            if stroke is not None:
+                parts.append(b"q 0.5 w %s G %s S Q" % (_num(stroke), box))
+    if in_text:
+        parts.append(b"ET")
+    return b"\n".join(parts) + b"\n"
 
 
 def _build_pdf(objects):
@@ -521,42 +1204,50 @@ def _build_pdf(objects):
     return bytes(out)
 
 
-def render_pdf(text, title="", footer=""):
-    """Markdown-ish text -> a text-extractable A4 PDF (bytes)."""
-    blocks = parse_blocks(text)
+def render_pdf(text, title="", footer="", lang="en"):
+    """Markdown-ish text -> a text-extractable A4 PDF (bytes): headings,
+    bullet and numbered lists, quotes, code, ruled tables (the header repeated
+    on every page), the answer's audit footer in small grey type at the end,
+    and a footer line with the page number in `lang`. The text is set in an
+    embedded Unicode font (pdffont.py) when the system has one."""
+    blocks = doc_blocks(text)
     if title:
-        blocks = [("h1", title), ("", "")] + blocks
-    pages = _layout_lines(blocks)
+        blocks.insert(0, {"kind": "heading", "level": 1, "runs": [(title, "")]})
+    faces = pdffont.faces()
+    pages = _paginate(_pdf_units(blocks, faces))
     total = len(pages)
     footer = footer or title or "ViVeSec AI Box"
+    words = PAGE_WORDS[normalize_lang(lang)]
+    streams = []
+    for number, ops in enumerate(pages, start=1):
+        label = words.format(page=number, pages=total)
+        ops = ops + [("line", _LEFT, 52, _RIGHT, 52, 0.5, 0.8),
+                     ("text", _LEFT, 40, "regular", 8, footer, False, 0.45),
+                     ("text", _RIGHT - faces["regular"].width(label, 8), 40, "regular", 8,
+                      label, False, 0.45)]
+        streams.append(_pdf_stream(ops, faces))
 
-    n_pages = len(pages)
-    page_ids = list(range(3, 3 + n_pages))
-    content_ids = list(range(3 + n_pages, 3 + 2 * n_pages))
-    encoding_id = 3 + 2 * n_pages
-    font_ids = [encoding_id + 1, encoding_id + 2, encoding_id + 3]
+    page_ids = list(range(3, 3 + total))
+    content_ids = list(range(3 + total, 3 + 2 * total))
+    font_ids, next_id = {}, 3 + 2 * total
+    for key, _ in _FONT_RESOURCES:
+        font_ids[key] = next_id
+        next_id += faces[key].object_count
+    fonts = b" ".join(b"/%s %d 0 R" % (resource, font_ids[key])
+                      for key, resource in _FONT_RESOURCES)
 
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>"]
     kids = b" ".join(b"%d 0 R" % pid for pid in page_ids)
-    objects.append(b"<< /Type /Pages /Count %d /Kids [%s] >>" % (n_pages, kids))
-    for idx in range(n_pages):
+    objects.append(b"<< /Type /Pages /Count %d /Kids [%s] >>" % (total, kids))
+    for idx in range(total):
         objects.append(
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
-            b"/Resources << /Font << /F1 %d 0 R /F2 %d 0 R /F3 %d 0 R >> >> "
-            b"/Contents %d 0 R >>"
-            % (_PAGE_W, _PAGE_H, font_ids[0], font_ids[1], font_ids[2],
-               content_ids[idx]))
-    for idx, lines in enumerate(pages):
-        stream = _pdf_page_stream(lines, idx + 1, total, footer)
-        objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream
-                       + b"endstream")
-    differences = b" ".join(b"%d /%s" % (code, name.encode("ascii"))
-                            for code, name in sorted(_EXTRA_GLYPHS.values()))
-    objects.append(b"<< /Type /Encoding /BaseEncoding /WinAnsiEncoding "
-                   b"/Differences [%s] >>" % differences)
-    for base in (b"/Helvetica", b"/Helvetica-Bold", b"/Courier"):
-        objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont %s "
-                       b"/Encoding %d 0 R >>" % (base, encoding_id))
+            b"/Resources << /Font << %s >> >> /Contents %d 0 R >>"
+            % (_PAGE_W, _PAGE_H, fonts, content_ids[idx]))
+    for stream in streams:
+        objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"endstream")
+    for key, _ in _FONT_RESOURCES:
+        objects += faces[key].objects(font_ids[key])
     return _build_pdf(objects)
 
 
@@ -875,14 +1566,18 @@ def render_pptx(text, title=""):
     return buf.getvalue()
 
 
-def render(text, fmt, title="", frame=None):
+def render(text, fmt, title="", frame=None, lang="en", answer=False):
     """Text + format name -> (bytes, format). Unknown format falls back to md.
-    `frame` (the organisation's DOCX frame) applies to DOCX only."""
+    `frame` (the organisation's DOCX frame) applies to DOCX only; `lang` is the
+    language of the PDF footer and the DOCX spelling check. `answer` marks a
+    saved chat answer, whose opening courtesy line is dropped."""
     fmt = normalize_format(fmt) or "md"
+    if answer:
+        text = drop_preamble(text)
     if fmt == "pdf":
-        return render_pdf(text, title=title), fmt
+        return render_pdf(text, title=title, lang=lang), fmt
     if fmt == "docx":
-        return render_docx(text, title=title, frame=frame), fmt
+        return render_docx(text, title=title, frame=frame, lang=lang), fmt
     if fmt == "pptx":
         return render_pptx(text, title=title), fmt
     if fmt == "txt":

@@ -112,6 +112,7 @@ class OfficeAgentTest(StoreCase):
         self.assertEqual(result["tables"], [{
             "name": "Költséghelyek", "table": "osszesites", "origin": "plan",
             "step": "osszesites", "columns": ["Költséghely", "Összeg"],
+            "sourced": [True, True],
             "keys": ["koltseghely", "osszeg"], "formats": None,
             "rows": [["Gyártás", 150], ["Logisztika", 30]]}])
         self.assertEqual([(s["name"], s["status"], s["rows"]) for s in result["steps"]],
@@ -135,6 +136,20 @@ class OfficeAgentTest(StoreCase):
         self.assertEqual(result["sources"], {
             "tables": [{"table": "szamla", "rows": 4, "path": "szamla.xlsx", "sheet": None}],
             "documents": ["szabaly.docx"]})
+
+    def test_a_query_alias_naming_a_source_column_shows_the_files_header(self):
+        summary = ("SELECT koltseghely, round_half_up(sum(osszeg), 0) AS ossz_ft "
+                   "FROM tetelek GROUP BY koltseghely ORDER BY koltseghely")
+        model = ScriptedModel(
+            plan(step("tetelek", "unique rows"),
+                 step("osszesites", "sum per cost centre", uses=["tetelek"], output=True,
+                      title="Költséghelyek")),
+            sql(BASE), sql(summary))
+        result = self.run_task(model)
+        table = result["tables"][0]
+        self.assertEqual((table["columns"], table["sourced"], table["keys"]),
+                         (["Költséghely", "ossz_ft"], [True, False],
+                          ["koltseghely", "ossz_ft"]))
 
     def test_an_unusable_plan_is_asked_again_once(self):
         model = ScriptedModel("Here is my plan: first sum.",

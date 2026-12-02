@@ -153,8 +153,8 @@ class DescribeTest(unittest.TestCase):
         system, user = model.calls[0]["system"], model.calls[0]["user"]
         self.assertIn("Never write a table", system)
         self.assertIn("Hungarian", system)
-        self.assertIn('t1 "OEE by machine" (tested method oee v2; 2 rows; in the document: '
-                      'whole)', user)
+        self.assertIn('t1 "OEE by machine" (tested method "OEE by dimension"; 2 rows; in the '
+                      'document: whole)', user)
         self.assertIn("84,6%", user)
         self.assertIn("x1: OEE by machine", user)
 
@@ -166,13 +166,14 @@ class DescribeTest(unittest.TestCase):
         report = tr.describe(result, model)
         self.assertEqual(report["tables"][1]["view_of"], "OEE by machine")
         user = model.calls[0]["user"]
-        self.assertIn('t2 "Lines" (figures of tested method oee v2, in an order chosen for '
-                      'this task; 1 rows; in the document: whole)', user)
-        self.assertIn('t1 "OEE by machine" (tested method oee v2; 2 rows; in the document: '
-                      'in the workbook only)', user)
-        self.assertEqual(tr._origin_note(report["tables"][1], "hu", "1 sor"),
-                         "A(z) oee v2 tesztelt számítás számai, a feladathoz választott "
-                         "sorrendben; 1 sor.")
+        self.assertIn('t2 "Lines" (figures of tested method "OEE by dimension", in an order '
+                      'chosen for this task; 1 rows; in the document: whole)', user)
+        self.assertIn('t1 "OEE by machine" (tested method "OEE by dimension"; 2 rows; in the '
+                      'document: in the workbook only)', user)
+        self.assertNotIn(" oee ", user)
+        self.assertEqual(tr._origin_note(report["tables"][1], "hu", "1 sor", report),
+                         "A(z) OEE by dimension v2 tesztelt számítás számai, a feladathoz "
+                         "választott sorrendben; 1 sor.")
 
     def test_a_number_not_in_the_result_is_asked_again_then_its_sentence_removed(self):
         first = editor(summary="Az L1 OEE-je 84,6%. Az átlag 77,5%. Összesen 21 345 darab.",
@@ -315,10 +316,15 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(document.count('w:orient="landscape"'), 1)
         self.assertNotIn("folytatás", document)
         for text in ("Összefoglaló", "84,6%", "12\u00a0345", "480,50", "over limit",
-                     "A(z) oee v2 tesztelt számítás eredménye; 2 sor.",
-                     "nem tesztelt számítás", "nem teljesült: 2 sor sérti",
+                     "nem teljesült: 2 sor sérti",
                      "oee.xlsx, Data: 40 sor", "Módszer és források"):
             self.assertIn(text, document)
+        appendix = document.index("Módszer és források")
+        for text in ("OEE by machine: A(z) OEE by dimension v2 tesztelt számítás eredménye; "
+                     "2 sor.", "Lines: A feladathoz írt lekérdezés eredménye, nem tesztelt "
+                     "számítás; 1 sor.", "A táblák eredete"):
+            self.assertGreater(document.index(text), appendix, text)
+        self.assertNotIn("oee v2", document)
         self.assertLess(document.index("Megjegyzések"), document.index("Módszer és források"))
         self.assertIn("<w:pageBreakBefore/>", document)
         self.assertIn(b"Calibri", parts["word/styles.xml"])
@@ -471,8 +477,10 @@ class RenderTest(unittest.TestCase):
         self.assertIn('name="Nyomvonal"', workbook)
         overview = sheets["xl/worksheets/sheet1.xml"]
         for text in ("OEE 2025", "Az L1 sor OEE-je 84,6%, a cél 85%.", "Munkalap", "teljes",
-                     "a feladathoz írt lekérdezés, nem tesztelt", "nem teljesült: 2 sor sérti"):
+                     "nem teljesült: 2 sor sérti"):
             self.assertIn(text, overview)
+        self.assertNotIn("nem tesztelt", overview)
+        self.assertNotIn("Eredet", overview)
         try:
             import openpyxl
         except ImportError:
@@ -489,9 +497,96 @@ class RenderTest(unittest.TestCase):
         trace = [[cell.value for cell in row] for row in book["Nyomvonal"].iter_rows()]
         self.assertEqual(trace[0], ["Fajta", "Név", "Leírás", "Sorok", "Állapot", "Lekérdezés"])
         self.assertEqual([row[0] for row in trace[1:]],
-                         ["módszerlépés", "módszer-ellenőrzés", "feladatlépés",
-                          "feladatkontroll"])
-        self.assertEqual(trace[1][5], "SELECT 1")
+                         ["eredménytábla", "eredménytábla", "módszerlépés",
+                          "módszer-ellenőrzés", "feladatlépés", "feladatkontroll"])
+        self.assertEqual(trace[1][1:3], ["OEE by machine",
+                                         "tesztelt számítás: OEE by dimension"])
+        self.assertEqual(trace[2][2], "a feladathoz írt lekérdezés, nem tesztelt")
+        self.assertEqual(trace[3][5], "SELECT 1")
+
+
+def stopped_result():
+    """A partial task stopped by its time limit, a step without a title failed."""
+    result = fake_result(status="partial",
+                         error={"code": "time_limit",
+                                "message": "the time limit of 600 s was reached"})
+    result["steps"] = [
+        {"name": "napi_osszesites", "title": "Napi összesítés", "status": "done",
+         "sql": "SELECT koltseghely FROM src", "rows": 1},
+        {"name": "calc_daily_totals", "title": "", "status": "failed",
+         "error": "no such column: netto", "sql": "SELECT netto FROM src"},
+        {"name": "heti", "title": "Heti összesítés", "status": "skipped",
+         "error": "built on a step that failed: calc_daily_totals"}]
+    result["tables"][1] = {
+        "name": "Napi összesítés", "table": "napi_osszesites", "origin": "plan",
+        "step": "napi_osszesites", "columns": ["Költséghely", "net_koltes_ft"],
+        "sourced": [True, False], "keys": ["koltseghely", "net_koltes_ft"], "formats": None,
+        "rows": [["Gyártás", 3]]}
+    return result
+
+
+class CustomerTextTest(unittest.TestCase):
+    """R-M4: the report's main part is business text in the report's language; the
+    origin of the tables, the stop and the steps not computed are in the appendix and
+    on the trace sheet."""
+
+    def report(self, result):
+        items, _ = tr._translatables(tr._base(result, "hu"))
+        model = agent_test.ScriptedModel(editor(
+            summary="A `napi_osszesites` szerint a net_koltes_ft 3.",
+            translations={items.ids["net_koltes_ft"]: "Nettó költés (Ft)"}))
+        return tr.describe(result, model), model, items
+
+    def test_names_and_labels_read_as_words_and_a_files_header_is_kept(self):
+        report, model, items = self.report(stopped_result())
+        self.assertNotIn("Költséghely", items.ids)
+        self.assertEqual(report["tables"][1]["columns"], ["Költséghely", "Nettó költés (Ft)"])
+        self.assertEqual(report["summary"], "A Napi összesítés szerint a Nettó költés (Ft) 3.")
+        self.assertIn("never mention queries, SQL", model.calls[0]["system"])
+        self.assertIn("NOT COMPUTED:\n- Calc daily totals: no such column", model.calls[0]["user"])
+
+    def test_the_stop_and_the_steps_not_computed_are_in_the_appendix_only(self):
+        report, _, _ = self.report(stopped_result())
+        document = docx_xml(tr.render_docx(report, now=0))
+        appendix = document.index(">Módszer és források<")
+        main = document[:appendix]
+        self.assertIn("Az eredmény részleges", main)
+        for text in ("time limit", "no such column", "calc_daily_totals", "Calc daily",
+                     "nem tesztelt", "tesztelt számítás", "időkorlát", "Nem készült el"):
+            self.assertNotIn(text, main, text)
+        rest = document[appendix:]
+        for text in ("A leállás oka", "A feladat elérte az időkorlátot.", "Nem készült el",
+                     "Heti összesítés: kihagyva", "további 1 munkalépés", "A táblák eredete",
+                     "Napi összesítés: A feladathoz írt lekérdezés eredménye, nem tesztelt "
+                     "számítás; 1 sor."):
+            self.assertIn(text, rest, text)
+        for text in ("time limit", "no such column", "calc_daily_totals"):
+            self.assertNotIn(text, rest, text)
+        with zipfile.ZipFile(io.BytesIO(tr.render_xlsx(report, now=0))) as package:
+            overview = package.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            trace = package.read("xl/worksheets/sheet4.xml").decode("utf-8")
+        self.assertNotIn("time limit", overview)
+        self.assertNotIn("időkorlát", overview)
+        for text in ("leállás", "time_limit", "A feladat elérte az időkorlátot.",
+                     "the time limit of 600 s was reached", "no such column: netto",
+                     "SELECT netto FROM src", "eredménytábla"):
+            self.assertIn(text, trace, text)
+
+    def test_an_empty_column_is_left_out_of_the_docx_but_kept_in_the_workbook(self):
+        columns = ["Nap", "Darab"] + ["Üres %d" % i for i in range(10)] + ["Selejt"]
+        rows = [["H", 1203] + [None] * 10 + [24], ["K", 1100] + [""] * 10 + [None]]
+        result = fake_result(tables=[{"name": "Napi", "origin": "plan", "columns": columns,
+                                      "keys": ["c%d" % i for i in range(len(columns))],
+                                      "sourced": [True] * len(columns), "formats": None,
+                                      "rows": rows}])
+        report = tr.describe(result, agent_test.ScriptedModel(editor()))
+        self.assertEqual(tr.word_columns(report["tables"][0]), ([0, 1, 12], False))
+        document = docx_xml(tr.render_docx(report))
+        self.assertEqual(table_headers(document)[0], ["Nap", "Darab", "Selejt"])
+        self.assertNotIn("oszlopból", document)
+        self.assertNotIn('w:orient="landscape"', document)
+        with zipfile.ZipFile(io.BytesIO(tr.render_xlsx(report))) as package:
+            self.assertIn("Üres 9", package.read("xl/worksheets/sheet2.xml").decode("utf-8"))
 
 
 class AgentReportTest(unittest.TestCase):

@@ -5393,6 +5393,9 @@ const M: Record<string, Tri> = {
     "Die Aufgabe hat eine Frage an Sie.",
   ],
   "This whole folder": ["Az egész mappa", "Hele denne mappe", "Dieser ganze Ordner"],
+  "No result": ["Nincs eredmény", "Intet resultat", "Kein Ergebnis"],
+  "Partly ready": ["Részben kész", "Delvist klar", "Teilweise fertig"],
+  "Has a question": ["Kérdése van", "Har et spørgsmål", "Hat eine Frage"],
   "The folder could not be listed.": [
     "A mappa tartalmát nem sikerült lekérni.",
     "Mappen kunne ikke vises.",

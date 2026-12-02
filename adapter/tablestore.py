@@ -625,6 +625,36 @@ class TableStore:
                     stack.extend(entry["sources"])
             return [table for table in self._order if table in found]
 
+    def column_labels(self, name):
+        """[{name, label, sourced}] of a table's columns: a source column's header
+        as the file writes it; a result column that keeps the name of a column of
+        a table it read (a source, or an earlier result, followed back) gets that
+        column's label, sourced True; any other result column its alias as the
+        query wrote it."""
+        with self._lock:
+            if name not in self._tables:
+                raise TableError("no such table: %s" % name)
+            return [dict(column) for column in self._labels(name, set())]
+
+    def _labels(self, name, seen):
+        entry = self._tables.get(name)
+        if entry is None or name in seen:
+            return []
+        seen = seen | {name}
+        if entry["kind"] == "source":
+            return [{"name": column["name"], "label": column["original"].strip() or
+                     column["name"], "sourced": bool(column["original"].strip())}
+                    for column in entry["columns"]]
+        found = []
+        upstream = [self._labels(source, seen) for source in entry["sources"]]
+        for column in entry["columns"]:
+            match = next((label for labels in upstream for label in labels
+                          if label["name"] == column["name"] and label["sourced"]), None)
+            found.append(dict(match, name=column["name"]) if match else
+                         {"name": column["name"], "label": column["original"] or column["name"],
+                          "sourced": False})
+        return found
+
     def table(self, name):
         """{name, columns, rows} of a stored table, in its stored order."""
         with self._lock:

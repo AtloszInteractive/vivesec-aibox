@@ -168,6 +168,7 @@ import {
   isPurposeError,
   officeErrorText,
   officePhaseText,
+  officeOutcomeText,
   packSize,
   paramsDict,
   type OfficeContextValue,
@@ -2131,11 +2132,13 @@ function ViveSecAppInner() {
   function renderJobRow(job: BackgroundJob) {
     const running = job.status === "queued" || job.status === "running";
     const unseen = job.status === "done" && !job.seen_ts;
+    const outcome = job.status === "done" ? officeOutcomeText(job.task_status, tm) : null;
     const status = job.cancel_requested
       ? tm("Cancel requested")
       : job.status === "queued" && job.queue_position
         ? `${tm("Queued")} · ${job.queue_position}`
-        : tm(
+        : (outcome ??
+          tm(
             job.status === "running"
               ? "Running"
               : job.status === "done"
@@ -2145,7 +2148,7 @@ function ViveSecAppInner() {
                   : job.status === "interrupted"
                     ? "Interrupted"
                     : "Failed",
-          );
+          ));
     const jobStage =
       job.kind === "office_task"
         ? officePhaseText(job.progress_phase, tm)
@@ -2168,7 +2171,7 @@ function ViveSecAppInner() {
           <div className="grid h-7 w-7 shrink-0 place-items-center">
             {running ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-soft" />
-            ) : job.status === "done" ? (
+            ) : job.status === "done" && !outcome ? (
               <Check className="h-3.5 w-3.5 text-brand-soft" />
             ) : (
               <AlertTriangle className="h-3.5 w-3.5 text-amber-700 dark:text-amber-300" />
@@ -3633,7 +3636,14 @@ function ViveSecAppInner() {
                       </div>
                       <div className="text-[10.5px] text-ink/40">
                         {selectedJob?.kind === "office_task"
-                          ? tm("Task on files")
+                          ? [
+                              tm("Task on files"),
+                              selectedJob.status === "done"
+                                ? officeOutcomeText(selectedJob.task_status, tm)
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")
                           : tm("Completed")}
                       </div>
                     </div>
@@ -6064,6 +6074,7 @@ function SaveToDriveButton({
   formats = ["pdf", "docx", "md"],
   defaultFormat,
   title,
+  answer = false,
 }: {
   text: string;
   defaultName: string;
@@ -6072,8 +6083,10 @@ function SaveToDriveButton({
   formats?: SaveFormat[];
   defaultFormat?: SaveFormat;
   title?: string;
+  /** A chat answer: the adapter drops its opening courtesy line. */
+  answer?: boolean;
 }) {
-  const { tm } = useLang();
+  const { tm, lang } = useLang();
   const { drive } = useDrive();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState(defaultName);
@@ -6093,6 +6106,8 @@ function SaveToDriveButton({
           format: fmt,
           title,
           drive: drive || undefined,
+          lang,
+          kind: answer ? "answer" : undefined,
         },
       });
       if (!res.ok) throw new Error(res.error || "save failed");
@@ -6319,9 +6334,12 @@ function notifyGeneratedFilesChanged() {
 }
 
 /** Date-stamped default filename for a saved output (the adapter appends the
- *  extension of the chosen format). */
+ *  extension of the chosen format). The date is the local one: the ISO date of
+ *  the UTC clock was the day before between midnight and 1-2 am. */
 function saveName(prefix: string) {
-  return `${prefix}-${new Date().toISOString().slice(0, 10)}`;
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${prefix}-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 function SearchCard({
   msg,
@@ -6451,7 +6469,7 @@ function SearchCard({
           <ShieldCheck className="h-3 w-3" style={{ color: ACCENT_TEXT }} />
           {tm("Searched 100% locally on ViVeSecBox")}
         </span>
-        <SaveToDriveButton text={msg.answer} defaultName={saveName("ai-answer")} />
+        <SaveToDriveButton text={msg.answer} defaultName={saveName("ai-answer")} answer />
       </div>
       <InvestigationExport meta={msg} />
       {onAsk && <NextQuestions items={msg.suggestions} onAsk={onAsk} />}

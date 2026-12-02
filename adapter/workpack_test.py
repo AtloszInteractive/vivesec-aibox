@@ -94,9 +94,29 @@ class LocalTreeTest(unittest.TestCase):
     def test_absolute_result_folder_and_named_files(self):
         pack = self.build([ALPHA + "/task/prices.csv", ALPHA + "/task/sub",
                            ALPHA + "/task/prices.csv"], result_folder=ALPHA + "/task/sub")
-        self.assertEqual([f.path for f in pack.files], [ALPHA + "/task/prices.csv"])
-        self.assertEqual(pack.skipped, [{"path": ALPHA + "/task/sub/old.csv",
-                                         "reason": "result_folder"}])
+        self.assertEqual([f.path for f in pack.files],
+                         [ALPHA + "/task/prices.csv", ALPHA + "/task/sub/old.csv"])
+        pack = self.build([ALPHA + "/task"], result_folder=ALPHA + "/task/sub")
+        self.assertEqual(pack.skipped, [
+            {"path": ALPHA + "/task/.hidden.csv", "reason": "hidden"},
+            {"path": ALPHA + "/task/sub/old.csv", "reason": "result_folder"},
+            {"path": ALPHA + "/task/~$prices.csv", "reason": "hidden"}])
+
+    def test_the_box_save_folder_is_left_out_unless_named(self):
+        self.write("alpha/ViveSec/2026-12/napi.txt", "earlier output")
+        self.write("alpha/task/ViveSec/own.txt", "the user's own folder")
+        wide = self.build([ALPHA])
+        paths = [f.path for f in wide.files]
+        self.assertNotIn(ALPHA + "/ViveSec/2026-12/napi.txt", paths)
+        self.assertIn(ALPHA + "/task/ViveSec/own.txt", paths)
+        self.assertIn({"path": ALPHA + "/ViveSec/2026-12/napi.txt", "reason": "result_folder"},
+                      wide.skipped)
+        for item in (ALPHA + "/ViveSec", ALPHA + "/ViveSec/2026-12",
+                     ALPHA + "/ViveSec/2026-12/napi.txt"):
+            pack = self.build([item])
+            self.assertEqual([f.path for f in pack.files],
+                             [ALPHA + "/ViveSec/2026-12/napi.txt"], item)
+            self.assertEqual(pack.skipped, [])
 
     def test_other_drive_and_dot_dot_are_refused(self):
         with self.assertRaises(WorkPackError) as ctx:

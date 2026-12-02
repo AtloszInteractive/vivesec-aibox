@@ -308,10 +308,23 @@ def progress(task):
 
 # -- the job -------------------------------------------------------------------------
 
+EMPTY = "empty"
+
+
+def outcome(result):
+    """How a finished task ended, as the user sees it: the engine's status, but
+    "empty" for a run that left no table (even one the engine calls done)."""
+    status = result.get("status")
+    if status in (office_agent.DONE, office_agent.PARTIAL, office_agent.FAILED) \
+            and not result.get("tables"):
+        return EMPTY
+    return status
+
+
 def job_result(result, report, pack):
     """What a finished task keeps: the engine's result description, the
     report description (the draft) and the pack."""
-    return {"ok": True, "kind": KIND, "task_status": result.get("status"),
+    return {"ok": True, "kind": KIND, "task_status": outcome(result),
             "questions": open_questions(result), "text": result.get("text"),
             "result": result, "report": report, "pack": pack.as_dict()}
 

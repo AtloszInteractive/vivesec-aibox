@@ -32,15 +32,25 @@ sources) are written by the code in English, Hungarian, Danish or German.
 render_docx() writes a short management report (A7b): the title, the summary,
 the editor's sections with their tables, the notes, then an appendix with the
 method and the sources; page header, footer and page numbers (report_layout).
+The main part is business text in the report's language (R-M4): where a table
+comes from (a tested calculation or a query of the task's own), why the task
+stopped and the steps not computed are in the appendix, in the report's words;
+the engine's messages, step names and queries are on the workbook's trace sheet
+only. The engine's snake_case names left in the editor's text, the controls and
+the notes are replaced by their titles and labels (plain_names()). A plan table's
+column that keeps a source column's name shows the file's header (tablestore
+column_labels), never translated.
 Where a table goes is decided by a general rule (placements()): a detail table
 of a method (role "detail") and a tested table shown through a ranking of its
 own are in the workbook only; a table of more than WORD_ROWS rows is shown as an
 extract of EXTRACT_ROWS of its rows (the method's extract order, else the first
-rows); a table wider than DOCX_MAX_COLUMNS shows the method's brief columns, or
-else gets a landscape page, as does a table whose numbers would not fit across an
-upright page unbroken. The figures are always the stored rows' own.
-render_xlsx() writes an overview sheet, one sheet per table (every row, number
-formats, a frozen and filtered header) and a trace sheet with every query.
+rows); a column without a value is left out of the DOCX; a table wider than
+DOCX_MAX_COLUMNS shows the method's brief columns, or else gets a landscape page,
+as does a table whose numbers would not fit across an upright page unbroken. The
+figures are always the stored rows' own.
+render_xlsx() writes an overview sheet, one sheet per table (every row and column,
+number formats, a frozen and filtered header) and a trace sheet with the stop,
+the tables' origin and every query.
 
 The model is a callable `model(system, user, history=None, num_predict=None,
 timeout=None)` returning the reply text (or {"content", "tokens"}); without
@@ -87,6 +97,8 @@ FULL, EXTRACT, WORKBOOK, EMPTY = "full", "extract", "workbook", "empty"
 ROLE_DETAIL = "detail"
 
 DONE, PARTIAL, FAILED, QUESTION = "done", "partial", "failed", "question"
+STOP_CODES = ("model_error", "cancelled", "model_call_limit", "time_limit", "data_missing",
+              "plan_invalid", "check_failed")
 
 
 class ReportError(Exception):
@@ -116,8 +128,46 @@ TEXT = {
                         "A feladat válaszokra vár; még semmi sem készült el.",
                         "Opgaven venter på svar; intet er beregnet endnu.",
                         "Die Aufgabe wartet auf Antworten; noch wurde nichts berechnet."),
-    "stopped": ("Stopped: {message}", "Leállt: {message}", "Stoppet: {message}",
-                "Angehalten: {message}"),
+    "stop_reason": ("Why the task stopped", "A leállás oka", "Hvorfor opgaven stoppede",
+                    "Warum die Aufgabe angehalten wurde"),
+    "stop_model_error": ("The language model could not be reached.",
+                         "A nyelvi modell nem volt elérhető.",
+                         "Sprogmodellen kunne ikke nås.",
+                         "Das Sprachmodell war nicht erreichbar."),
+    "stop_cancelled": ("The task was cancelled.", "A feladatot megszakították.",
+                       "Opgaven blev annulleret.", "Die Aufgabe wurde abgebrochen."),
+    "stop_model_call_limit": ("The task reached its limit of model calls.",
+                              "A feladat elérte a modellhívások korlátját.",
+                              "Opgaven nåede sin grænse for modelkald.",
+                              "Die Aufgabe hat die Grenze der Modellaufrufe erreicht."),
+    "stop_time_limit": ("The task reached its time limit.", "A feladat elérte az időkorlátot.",
+                        "Opgaven nåede sin tidsgrænse.",
+                        "Die Aufgabe hat ihr Zeitlimit erreicht."),
+    "stop_data_missing": ("The selected files lack data the calculation needs.",
+                          "A kiválasztott fájlokból hiányoznak a számításhoz szükséges adatok.",
+                          "De valgte filer mangler data, som beregningen kræver.",
+                          "In den ausgewählten Dateien fehlen Daten, die die Berechnung "
+                          "braucht."),
+    "stop_plan_invalid": ("No usable calculation plan could be made.",
+                          "Nem készült használható számítási terv.",
+                          "Der kunne ikke laves en brugbar beregningsplan.",
+                          "Es konnte kein brauchbarer Berechnungsplan erstellt werden."),
+    "stop_check_failed": ("The controls found errors that could not be corrected.",
+                          "A kontrollok olyan hibát találtak, amelyet nem sikerült javítani.",
+                          "Kontrollerne fandt fejl, der ikke kunne rettes.",
+                          "Die Kontrollen fanden Fehler, die nicht behoben werden konnten."),
+    "stop_other": ("The task stopped before it finished.",
+                   "A feladat leállt, mielőtt elkészült.",
+                   "Opgaven stoppede, før den blev færdig.",
+                   "Die Aufgabe wurde vor dem Abschluss angehalten."),
+    "step_failed": ("not computed", "nem készült el", "ikke beregnet", "nicht berechnet"),
+    "step_skipped": ("skipped", "kihagyva", "sprunget over", "übersprungen"),
+    "internal_steps": ("{n} further working steps", "további {n} munkalépés",
+                       "{n} yderligere arbejdstrin", "{n} weitere Arbeitsschritte"),
+    "origins": ("Origin of the tables", "A táblák eredete", "Tabellernes oprindelse",
+                "Herkunft der Tabellen"),
+    "stop": ("stop", "leállás", "stop", "Abbruch"),
+    "result_table": ("result table", "eredménytábla", "resultattabel", "Ergebnistabelle"),
     "tables": ("Result tables", "Eredménytáblák", "Resultattabeller", "Ergebnistabellen"),
     "parameters": ("Parameters", "Paraméterek", "Parametre", "Parameter"),
     "controls": ("Controls", "Kontrollok", "Kontroller", "Kontrollen"),
@@ -245,7 +295,6 @@ TEXT = {
     "request": ("Request", "Kérés", "Anmodning", "Anfrage"),
     "created": ("Created", "Készült", "Oprettet", "Erstellt"),
     "sheet": ("Sheet", "Munkalap", "Ark", "Blatt"),
-    "origin": ("Origin", "Eredet", "Oprindelse", "Herkunft"),
     "in_document": ("In the document", "A dokumentumban", "I dokumentet", "Im Dokument"),
     "shown_full": ("whole", "teljes", "hele", "vollständig"),
     "shown_extract": ("extract", "kivonat", "uddrag", "Auszug"),
@@ -675,7 +724,9 @@ def _tables(result):
                  "step": table.get("step"), "table": table.get("table"),
                  "view_of": table.get("view_of"),
                  "keys": keys, "columns": list(columns),
+                 "sourced": [bool(flag) for flag in table.get("sourced") or []][:len(columns)],
                  "columns_source": list(columns), "formats": formats, "rows": rows}
+        entry["sourced"] += [False] * (len(columns) - len(entry["sourced"]))
         entry.update(_spec_fields(table, origin, keys, specs))
         tables.append(entry)
     return tables
@@ -784,6 +835,15 @@ def _methods(result):
     return methods
 
 
+def _method_title(report, method_id):
+    """A method's title (translated once describe() is done), else its id as words."""
+    for method in report.get("methods") or []:
+        if method.get("id") == method_id and method.get("title") and \
+                method["title"] != method_id:
+            return method["title"]
+    return pretty_label(str(method_id or ""))
+
+
 def _open_questions(result):
     found = []
     for question in result.get("questions") or []:
@@ -796,8 +856,13 @@ def _open_questions(result):
 
 def _not_computed(result):
     return [{"title": str(step.get("title") or step.get("name") or ""),
+             "titled": bool(step.get("title")), "name": str(step.get("name") or ""),
              "status": step.get("status"), "error": step.get("error")}
             for step in result.get("steps") or [] if step.get("status") != "done"]
+
+
+def _step_label(item):
+    return item["title"] if item.get("titled", True) else pretty_label(item["title"])
 
 
 def _base(result, lang):
@@ -811,6 +876,7 @@ def _base(result, lang):
         "status_line": phrase("status_" + (result.get("status") if result.get("status") in
                                          (DONE, PARTIAL, FAILED, QUESTION) else FAILED), lang),
         "stopped": (stop or {}).get("message") if isinstance(stop, dict) else None,
+        "stop_code": (stop or {}).get("code") if isinstance(stop, dict) else None,
         "parameters": [dict(row) for row in result.get("parameters") or []],
         "controls": _controls(result),
         "assumptions": [str(item) for item in plan.get("assumptions") or []],
@@ -839,9 +905,11 @@ def _translatables(report):
     for table in report["tables"]:
         wording = table.get("wording") or {}
         own = wording.get("labels") or []
+        sourced = table.get("sourced") or []
         refs["tables"].append((
             None if (wording.get("title") or {}).get(lang) else items.add(table["name"]),
-            [None if index < len(own) and own[index].get(lang) else items.add(label)
+            [None if (index < len(own) and own[index].get(lang)) or
+             (index < len(sourced) and sourced[index]) else items.add(label)
              for index, label in enumerate(table["columns"])]))
     for value in _code_values(report["tables"]):
         key = items.add(value.replace("_", " "))
@@ -885,10 +953,14 @@ def _apply_translations(report, items, refs, translations):
     for table, (title, labels) in zip(report["tables"], refs["tables"]):
         wording = table.get("wording") or {}
         own = wording.get("labels") or []
-        table["name"] = (wording.get("title") or {}).get(lang) or pick(title, table["name"])
+        sourced = table.get("sourced") or []
+        table["name"] = (wording.get("title") or {}).get(lang) or (
+            pick(title, table["name"]) if table["origin"] == "recipe"
+            else pretty_label(pick(title, table["name"])))
         table["columns"] = [
             (own[index].get(lang) if index < len(own) else None) or
-            column(key, label, table["origin"])
+            (label if index < len(sourced) and sourced[index] else
+             column(key, label, table["origin"]))
             for index, (key, label) in enumerate(zip(labels, table["columns"]))]
     report["codes"] = {value: pick(key, value.replace("_", " "))
                        for value, key in refs["codes"].items()}
@@ -928,6 +1000,9 @@ table: whole, as an extract of a few rows, or in the workbook only. A table you 
 is added at the end.
 - Plain text only: no markdown tables, no headings inside a text, paragraphs separated by a \
 blank line, bullet lines starting with "- ".
+- Write for a business reader: never mention queries, SQL, the engine, step names, table ids \
+or identifiers written with underscores, and never say whether a calculation is tested; name \
+a table by its title and a column by its label.
 TRANSLATE_RULE
 Reply with one JSON object only:
 {"title": "a short title", "summary": "two or three sentences", "sections": [{"heading": \
@@ -936,8 +1011,10 @@ Reply with one JSON object only:
 TRANSLATE_RULE = ("- Always add \"translations\": translate every item under TRANSLATE into "
                   "LANGUAGE, keyed by its id, short and literal, a single line each; they do "
                   "not count toward the length of the text, and the report shows them in its "
-                  "tables. Keep every number, unit, currency, identifier and name exactly as "
-                  "it is.")
+                  "tables. Keep every number, unit, currency, code and proper name exactly as "
+                  "it is. An item written as an identifier (words joined by underscores, "
+                  "accents left out) is a label: write it as words in LANGUAGE, with the "
+                  "accents and spelling of LANGUAGE.")
 
 
 def editor_system(lang):
@@ -976,19 +1053,19 @@ def editor_prompt(report, result, items):
                         if item["status"] == "assumed" else " (unanswered)")
             for item in report["open_questions"]]
     if report["not_computed"]:
-        lines += ["", "NOT COMPUTED:"] + ["- %s: %s" % (item["title"], item["error"] or
+        lines += ["", "NOT COMPUTED:"] + ["- %s: %s" % (_step_label(item), item["error"] or
                                                          item["status"])
                                           for item in report["not_computed"]]
     lines += ["", "TABLES (final; the code inserts them):"]
     placement = placements(report)
     for table in report["tables"]:
         if table["origin"] == "recipe":
-            origin = "tested method %s v%s" % (table["method"], table["version"])
+            origin = 'tested method "%s"' % _method_title(report, table["method"])
         elif table["origin"] == "recipe_view":
-            origin = ("figures of tested method %s v%s, in an order chosen for this task"
-                      % (table["method"], table["version"]))
+            origin = ('figures of tested method "%s", in an order chosen for this task'
+                      % _method_title(report, table["method"]))
         else:
-            origin = "query written for this task"
+            origin = "computed for this task"
         lines.append('%s "%s" (%s; %d rows; in the document: %s)' % (
             table["id"], table["name"], origin, len(table["rows"]),
             _shown_en(table, placement[table["id"]])))
@@ -1140,6 +1217,42 @@ def _missing_translations(report, items, translations):
     return missing if 2 * len(missing) > len(items.items) else []
 
 
+def plain_names(report, result):
+    """{identifier: words} for the engine's names an editor's text may hold: the
+    snake_case ids of the methods, steps, stored tables and columns, each by its
+    title or label in the report."""
+    names = {}
+
+    def add(name, words):
+        name = str(name or "")
+        if "_" in name and _ALIAS.match(name) and words and words != name:
+            names.setdefault(name, words)
+    for table in report["tables"]:
+        add(table.get("step"), table["name"])
+        add(table.get("table"), table["name"])
+        for key, label in zip(table.get("keys") or [], table["columns"]):
+            add(key, label)
+        for alias, label in zip(table.get("columns_source") or [], table["columns"]):
+            add(alias, label)
+    for method in report["methods"]:
+        add(method.get("id"), _method_title(report, method.get("id")))
+    for step in (result.get("steps") or []) + [
+            step for record in result.get("recipes") or [] for step in record.get("steps") or []]:
+        add(step.get("name"), str(step.get("title") or "") or pretty_label(str(step.get("name"))))
+    for control in result.get("controls") or []:
+        add(control.get("name"), pretty_label(str(control.get("name"))))
+    return names
+
+
+def replace_names(text, names):
+    """`text` with each whole identifier of `names` (with its backticks) as words."""
+    if not text or not names:
+        return text
+    pattern = re.compile(r"`?(?<![\w])(%s)(?![\w])`?" % "|".join(
+        re.escape(name) for name in sorted(names, key=len, reverse=True)))
+    return pattern.sub(lambda match: names[match.group(1)], text)
+
+
 def describe(result, model=None, lang=None, store=None, texts=()):
     """The report description of an office agent result (see the module doc).
     `store` (the task's tablestore) and `texts` ([(path, text)] of the documents) widen
@@ -1167,9 +1280,19 @@ def describe(result, model=None, lang=None, store=None, texts=()):
     report["editor"]["status"] = "written" if found is not None else \
         ("failed" if model is not None and result.get("status") != QUESTION else "none")
     _apply_translations(report, items, refs, translations)
+    names = plain_names(report, result)
+    for control in report["controls"]:
+        control["rule"] = replace_names(control["rule"], names)
+    for key in ("assumptions", "not_covered"):
+        report[key] = [replace_names(item, names) for item in report[key]]
+    for question in report["open_questions"]:
+        question["question"] = replace_names(question["question"], names)
     if found is not None:
-        report["title"] = found["title"]
-        report["summary"] = found["summary"]
+        report["title"] = replace_names(found["title"], names)
+        report["summary"] = replace_names(found["summary"], names)
+        for section in found["sections"]:
+            section["heading"] = replace_names(section["heading"], names)
+            section["text"] = replace_names(section["text"], names)
         report["sections"] = [section for section in found["sections"]
                               if section["heading"] or section["text"] or section["tables"]]
     if not report["title"]:
@@ -1202,11 +1325,18 @@ def _param_value(row, lang):
     return str(row.get("value_text") or "")
 
 
-def _origin_note(table, lang, rows):
+def _origin_note(table, lang, rows, report=None):
     if table["origin"] in ("recipe", "recipe_view"):
+        method = _method_title(report, table["method"]) if report is not None else \
+            table["method"]
         return phrase("origin_" + table["origin"].replace("recipe_", ""), lang,
-                      method=table["method"], version=table["version"], rows=rows)
+                      method=method, version=table["version"], rows=rows)
     return phrase("origin_plan", lang, rows=rows)
+
+
+def _stop_reason(report):
+    code = report.get("stop_code")
+    return phrase("stop_" + code if code in STOP_CODES else "stop_other", report["lang"])
 
 
 # -- where a table goes ------------------------------------------------------------------
@@ -1297,17 +1427,29 @@ def extract_rows(table):
     return list(range(min(EXTRACT_ROWS, len(rows)))), None
 
 
-def word_columns(table):
-    """(column indexes, landscape) of a table in the DOCX: every column up to
-    DOCX_MAX_COLUMNS; a wider table its method's brief columns, else a landscape
-    page with at most LANDSCAPE_MAX_COLUMNS columns."""
+def filled_columns(table):
+    """The indexes of the columns with a value in some row (every column of a table
+    without rows)."""
     count = len(table["columns"])
-    if count <= DOCX_MAX_COLUMNS:
-        return list(range(count)), False
-    brief = [index for index in table.get("brief") or [] if index < count]
+    if not table["rows"]:
+        return list(range(count))
+    return [index for index in range(count)
+            if any(index < len(row) and row[index] is not None and str(row[index]).strip()
+                   for row in table["rows"])]
+
+
+def word_columns(table):
+    """(column indexes, landscape) of a table in the DOCX: its columns with a value
+    (an empty column is in the XLSX only), up to DOCX_MAX_COLUMNS; a wider table
+    its method's brief columns, else a landscape page with at most
+    LANDSCAPE_MAX_COLUMNS columns."""
+    filled = filled_columns(table) or list(range(len(table["columns"])))
+    if len(filled) <= DOCX_MAX_COLUMNS:
+        return filled, False
+    brief = [index for index in table.get("brief") or [] if index in filled]
     if brief:
         return brief, len(brief) > DOCX_MAX_COLUMNS
-    return list(range(min(count, LANDSCAPE_MAX_COLUMNS))), True
+    return filled[:LANDSCAPE_MAX_COLUMNS], True
 
 
 # -- DOCX --------------------------------------------------------------------------------
@@ -1351,10 +1493,8 @@ def _docx_table(table, report, place, sheet, frame):
     lang = report["lang"]
     styles = frame.styles
     title = report_layout.paragraph(table["name"], style=styles.get("h2"), keep_next=True)
-    rows = phrase("rows", lang, n=len(table["rows"]))
     if place == EMPTY:
-        return title + report_layout.note(
-            "%s %s" % (phrase("no_rows", lang), _origin_note(table, lang, rows))), False
+        return title + report_layout.note(phrase("no_rows", lang)), False
     formats = column_formats(table, report["codes"])
     columns, landscape = word_columns(table)
     indexes, spec = extract_rows(table) if place == EXTRACT else \
@@ -1363,10 +1503,10 @@ def _docx_table(table, report, place, sheet, frame):
               for c in columns] for row in (table["rows"][index] for index in indexes)]
     align = ["right" if formats[c].startswith(("number:", "percent:")) else None
              for c in columns]
-    notes = [_origin_note(table, lang, rows)]
+    notes = []
     if place == EXTRACT:
         notes.append(_extract_note(table, spec, len(shown), lang))
-    if len(columns) < len(table["columns"]):
+    if len(columns) < len(filled_columns(table)):
         notes.append(phrase("columns_cut", lang, shown=len(columns), n=len(table["columns"]),
                             sheet=sheet))
     elif place == EXTRACT:
@@ -1377,7 +1517,8 @@ def _docx_table(table, report, place, sheet, frame):
         landscape = True  # its numbers would break across lines on an upright page
     grid = report_layout.table(header, shown, align, report_layout.text_width(frame, landscape),
                                themed=report_layout.has_theme(frame))
-    return title + grid + report_layout.note(" ".join(notes)), landscape
+    return title + grid + (report_layout.note(" ".join(notes)) if notes else
+                           report_layout.paragraph("")), landscape
 
 
 def _small_table(header, rows, align, frame):
@@ -1407,8 +1548,6 @@ def render_docx(report, frame=None, now=None):
                                 report_layout.title_style(frame) or styles.get("h1")))
     if report["status"] != DONE:
         add(report_layout.paragraph(report["status_line"]))
-    if report["stopped"]:
-        add(report_layout.paragraph(phrase("stopped", lang, message=report["stopped"])))
     if report["summary"]:
         add(docgen.docx_paragraph("h1", phrase("summary", lang), styles) +
             _paragraphs(report["summary"], styles))
@@ -1445,9 +1584,7 @@ def render_docx(report, frame=None, now=None):
              ("open_questions", [phrase("assumed", lang, question=item["question"],
                                       answer=item["answer"]) if item["status"] == "assumed"
                                  else item["question"] for item in report["open_questions"]]),
-             ("not_covered", report["not_covered"]),
-             ("not_computed", ["%s: %s" % (item["title"], item["error"] or item["status"])
-                               for item in report["not_computed"]]))
+             ("not_covered", report["not_covered"]))
     notes = [(key, items) for key, items in notes if items]
     if notes:
         add(docgen.docx_paragraph("h1", phrase("notes", lang), styles) + "".join(
@@ -1455,6 +1592,24 @@ def render_docx(report, frame=None, now=None):
             for key, items in notes))
     heading = phrase("appendix", lang)
     appendix = [report_layout.paragraph(report["status_line"])]
+    if report["stopped"] or report.get("stop_code"):
+        appendix.append(docgen.docx_paragraph("h2", phrase("stop_reason", lang), styles))
+        appendix.append(report_layout.paragraph(_stop_reason(report)))
+    if report["not_computed"]:
+        titled = [item for item in report["not_computed"] if item.get("titled", True)]
+        lines = ["%s: %s" % (item["title"], phrase(
+            "step_skipped" if item["status"] == "skipped" else "step_failed", lang))
+            for item in titled]
+        if len(titled) < len(report["not_computed"]):
+            lines.append(phrase("internal_steps", lang,
+                                n=len(report["not_computed"]) - len(titled)))
+        appendix.append(docgen.docx_paragraph("h2", phrase("not_computed", lang), styles))
+        appendix.append(_bullets(lines, styles))
+    if report["tables"]:
+        appendix.append(docgen.docx_paragraph("h2", phrase("origins", lang), styles))
+        appendix.append(_bullets(["%s: %s" % (table["name"], _origin_note(
+            table, lang, phrase("rows", lang, n=len(table["rows"])), report))
+            for table in report["tables"]], styles))
     if report["parameters"]:
         appendix.append(docgen.docx_paragraph("h2", phrase("parameters", lang), styles))
         appendix.append(_small_table(
@@ -1471,7 +1626,8 @@ def render_docx(report, frame=None, now=None):
                                     "task_control", lang), _control_state(control, lang)]
              for control in report["controls"]], [None, None, None], frame))
     for key, items in (("methods", [phrase("method_tested" if method["tested"] else
-                                           "method_guide", lang, title=method["title"],
+                                           "method_guide", lang,
+                                           title=_method_title(report, method["id"]),
                                            version=method["version"])
                                     for method in report["methods"]]),
                        ("sources", _source_lines(report))):
@@ -1504,9 +1660,12 @@ def _text_height(text, chars):
     return min(409, xlsx.ROW_HEIGHT * max(1, lines) + 3)
 
 
-def _origin_kind(table, lang):
-    return phrase({"recipe": "kind_recipe", "recipe_view": "kind_view"}.get(
+def _origin_kind(table, lang, report=None):
+    kind = phrase({"recipe": "kind_recipe", "recipe_view": "kind_view"}.get(
         table["origin"], "kind_plan"), lang)
+    if table["origin"] in ("recipe", "recipe_view") and report is not None:
+        return "%s: %s" % (kind, _method_title(report, table["method"]))
+    return kind
 
 
 def _overview(report, sheets, now):
@@ -1535,9 +1694,7 @@ def _overview(report, sheets, now):
 
     line([report["title"]], "title", 30)
     line([])
-    labelled(phrase("status", lang), report["status_line"] +
-             (" " + phrase("stopped", lang, message=report["stopped"])
-              if report["stopped"] else ""))
+    labelled(phrase("status", lang), report["status_line"])
     if report["request"]:
         labelled(phrase("request", lang), str(report["request"]))
     if report["summary"]:
@@ -1545,11 +1702,10 @@ def _overview(report, sheets, now):
     labelled(phrase("created", lang), time.strftime("%Y-%m-%d %H:%M", time.localtime(now)))
     line([])
     line([phrase("tables", lang)], "label")
-    line([phrase(key, lang) for key in ("name", "sheet", "row_count", "in_document",
-                                        "origin")], "head")
+    line([phrase(key, lang) for key in ("name", "sheet", "row_count", "in_document")], "head")
     for table in report["tables"]:
         line([table["name"], sheets[table["id"]], len(table["rows"]),
-              phrase("shown_" + place[table["id"]], lang), _origin_kind(table, lang)])
+              phrase("shown_" + place[table["id"]], lang)])
     if report["parameters"]:
         line([])
         line([phrase("parameters", lang)], "label")
@@ -1582,6 +1738,7 @@ def render_xlsx(report, now=None):
     number formats, a frozen and filtered header), then the trace with every query."""
     lang = report["lang"]
     names = sheet_names(report)
+    place = placements(report)
     sheets = [_overview(report, names, now)]
     for table in report["tables"]:
         formats = column_formats(table, report["codes"])
@@ -1594,6 +1751,13 @@ def render_xlsx(report, now=None):
                            for row in table["rows"]]})
     trace = [[phrase(key, lang) for key in ("kind", "name", "description", "row_count", "status",
                                           "query")]]
+    if report["stopped"] or report.get("stop_code"):
+        trace.append([phrase("stop", lang), report.get("stop_code"), _stop_reason(report), None,
+                      report["stopped"], None])
+    for table in report["tables"]:
+        trace.append([phrase("result_table", lang), table["name"],
+                      _origin_kind(table, lang, report), len(table["rows"]),
+                      phrase("shown_" + place[table["id"]], lang), None])
     for record in report["trace"]["recipes"]:
         for step in record["steps"]:
             trace.append([phrase("method_step", lang), step.get("name"),

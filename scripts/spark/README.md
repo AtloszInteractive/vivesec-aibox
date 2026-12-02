@@ -32,6 +32,11 @@ never mix in one index. The Ollama serves one request at a time
 (`OLLAMA_NUM_PARALLEL=1` on the Dokumentum AI side): Matrix answers wait while
 the other product generates, and the other way round.
 
+The adapters run in the host's time zone (`TZ` from `/etc/timezone` or the
+`/etc/localtime` link; none found: UTC), because the files they save carry the
+local date and time in their names. A box whose zone changes needs
+`--only core` (and `--instance <id>` for further instances) again.
+
 ### Own Ollama (`MATRIX_OLLAMA=own`)
 
 When the Dokumentum AI's Ollama is not there (a locked or retired partner

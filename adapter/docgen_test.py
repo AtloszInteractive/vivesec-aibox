@@ -10,15 +10,54 @@ import sys
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import docgen
+import pdffont
 
 _WNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 W = {"w": _WNS}
 W_T = "{%s}t" % _WNS
 W_VAL = "{%s}val" % _WNS
+
+
+def _standard_fonts():
+    """The PDF without font files: the standard-14 fallback."""
+    return mock.patch.object(pdffont, "FONT_DIRS", [])
+
+
+def _has_font_files():
+    return pdffont.embedded(pdffont.faces())
+
+
+def _stream(body):
+    head, _, rest = body.partition(b"stream\n")
+    data = rest[:rest.rindex(b"\nendstream")]
+    return zlib.decompress(data) if b"/FlateDecode" in head else data
+
+
+def pdf_text(pdf):
+    """The text of an embedded-font PDF, decoded through its ToUnicode maps
+    the way a viewer does for search and copy."""
+    objects = {int(number): body for number, body in
+               re.findall(rb"(\d+) 0 obj\n(.*?)\nendobj", pdf, re.S)}
+    maps = {}
+    for name, number in re.findall(rb"/(F\d) (\d+) 0 R", pdf):
+        unicode_ref = re.search(rb"/ToUnicode (\d+) 0 R", objects[int(number)])
+        cmap = _stream(objects[int(unicode_ref.group(1))])
+        maps[name] = {glyph: bytes.fromhex(code.decode()).decode("utf-16-be") for glyph, code
+                      in re.findall(rb"<([0-9A-F]{4})> <([0-9A-F]+)>", cmap)}
+    lines = []
+    for body in objects.values():
+        if b"stream\n" not in body or b"/Length1" in body or b"begincmap" in body:
+            continue
+        for font, operand in re.findall(rb"/(F\d) \S+ Tf [^\n]*?<([0-9A-F]*)> Tj", _stream(body)):
+            lines.append("".join(maps[font][operand[i:i + 4]]
+                                 for i in range(0, len(operand), 4)))
+    return "\n".join(lines)
 
 
 class FormatNameTest(unittest.TestCase):
@@ -64,6 +103,45 @@ class MarkdownParsingTest(unittest.TestCase):
         _, slides = docgen.parse_slides("just a paragraph")
         self.assertEqual(1, len(slides))
         self.assertEqual(["just a paragraph"], slides[0]["body"])
+
+
+class SavedAnswerTest(unittest.TestCase):
+    INTRO = "\u00cdme a k\u00e9rt \u00f6sszefoglal\u00f3:"
+
+    def test_the_opening_courtesy_line_is_dropped(self):
+        self.assertEqual("# C\u00edm\n- pont",
+                         docgen.drop_preamble(self.INTRO + "\n\n# C\u00edm\n- pont"))
+        self.assertEqual("Body", docgen.drop_preamble("Sure! Here is the summary:\n\nBody"))
+        self.assertEqual("Text", docgen.drop_preamble(
+            "\n**Hier ist die Zusammenfassung:**\nText"))
+        self.assertEqual("x", docgen.drop_preamble("Her er oversigten:\nx"))
+
+    def test_anything_that_may_be_content_stays(self):
+        for text in (
+                "A ViVeSecBox a k\u00f6vetkez\u0151 titkos\u00edt\u00e1si technol\u00f3gi\u00e1kat "
+                "haszn\u00e1lja:\n- AES",
+                self.INTRO,                                       # nothing after it
+                self.INTRO + "\n\n",
+                "\u00cdme az adatok. A r\u00e9szletek:\n- x",     # two sentences
+                "\u00cdme a k\u00e9rt \u00f6sszefoglal\u00f3.\n\nBody",  # no colon
+                "- \u00cdme a lista:\n- x",                       # a list item
+                "## \u00cdme a lista:\n- x",                      # a heading
+                "Body\n\n" + self.INTRO + "\n- x"):               # not the first line
+            self.assertEqual(text, docgen.drop_preamble(text))
+
+    def test_render_drops_it_only_for_a_saved_answer(self):
+        text = self.INTRO + "\n\nBody"
+        self.assertEqual(text, docgen.render(text, "md")[0].decode("utf-8"))
+        self.assertEqual("Body", docgen.render(text, "md", answer=True)[0].decode("utf-8"))
+        with _standard_fonts():
+            pdf, _ = docgen.render(text, "pdf", answer=True, lang="hu")
+        self.assertNotIn(b"(\xcdme", pdf)
+        self.assertIn(b"(Oldal 1 / 1)", pdf)
+        docx, _ = docgen.render(text, "docx", answer=True, lang="hu")
+        body = zipfile.ZipFile(io.BytesIO(docx)).read("word/document.xml").decode("utf-8")
+        self.assertNotIn("\u00cdme", body)
+        self.assertIn('w:val="hu-HU"', zipfile.ZipFile(io.BytesIO(docx))
+                      .read("word/styles.xml").decode("utf-8"))
 
 
 class ChartParsingTest(unittest.TestCase):
@@ -115,15 +193,58 @@ class PdfTest(unittest.TestCase):
         pdf = docgen.render_pdf("\n".join("line %d" % i for i in range(200)))
         self.assertIn(b"/Count 4", pdf)
 
-    def test_hungarian_double_acute_uses_the_differences_encoding(self):
-        pdf = docgen.render_pdf("k\u0151olaj \u0171rlap")
+    def test_without_font_files_double_acute_uses_the_differences_encoding(self):
+        with _standard_fonts():
+            pdf = docgen.render_pdf("k\u0151olaj \u0171rlap")
         self.assertIn(b"/Differences [", pdf)
         self.assertIn(b"ohungarumlaut", pdf)
         self.assertIn(bytes([0x8D]), pdf)  # not degraded to '?'
+        self.assertNotIn(b"/FontFile2", pdf)
 
     def test_parentheses_are_escaped(self):
-        pdf = docgen.render_pdf("total (net) 5")
+        with _standard_fonts():
+            pdf = docgen.render_pdf("total (net) 5")
         self.assertIn(b"total \\(net\\) 5", pdf)
+
+    @unittest.skipUnless(_has_font_files(), "no DejaVu fonts on this machine")
+    def test_an_embedded_unicode_font_keeps_every_hungarian_letter(self):
+        text = ("# Jegyz\u0151k\u00f6nyv\n\nFeny\u0151liget \u0170rlap \u0150r "
+                "\u00e1\u00e9\u00ed\u00f3\u00f6\u00fa\u00fc\u0171 **f\u0151 pont**")
+        pdf = docgen.render_pdf(text, lang="hu")
+        self.assertIn(b"/FontFile2", pdf)
+        self.assertIn(b"/Identity-H", pdf)
+        self.assertNotIn(b"/Differences", pdf)
+        extracted = pdf_text(pdf)
+        for word in ("Jegyz\u0151k\u00f6nyv", "Feny\u0151liget", "\u0170rlap", "\u0150r",
+                     "\u00e1\u00e9\u00ed\u00f3\u00f6\u00fa\u00fc\u0171", "f\u0151 pont",
+                     "Oldal 1 / 1"):
+            self.assertIn(word, extracted)
+
+    def test_the_footer_follows_the_language(self):
+        with _standard_fonts():
+            self.assertIn(b"(Oldal 1 / 1)", docgen.render_pdf("x", lang="hu"))
+            self.assertIn(b"(Seite 1 von 1)", docgen.render_pdf("x", lang="de-DE"))
+            self.assertIn(b"(Side 1 af 1)", docgen.render_pdf("x", lang="da"))
+            self.assertIn(b"(Page 1 of 1)", docgen.render_pdf("x", lang="xx"))
+
+    def test_markdown_markers_do_not_reach_the_pdf(self):
+        with _standard_fonts():
+            pdf = docgen.render_pdf("## Pontok\n\n* **els\u0151** pont\n* m\u00e1sodik `k\u00f3d`\n"
+                                    "1. egy")
+        self.assertNotIn(b"*", pdf)
+        self.assertNotIn(b"`", pdf)
+        self.assertNotIn(b"#", pdf)
+        self.assertIn(b"(\x95) Tj", pdf)  # the bullet sign, cp1252
+        self.assertIn(b"(1.) Tj", pdf)
+
+    def test_the_audit_block_closes_the_last_page(self):
+        text = ("V\u00e1lasz.\n\n---\n**Adatkontroll & Audit Info**\n* Profile: grounded\n"
+                "* Audit ID: abc123")
+        with _standard_fonts():
+            pdf = docgen.render_pdf(text, title="Chat")
+        self.assertIn(b"/Count 1", pdf)
+        self.assertIn(b"(Audit ID: abc123) Tj", pdf)
+        self.assertLess(pdf.index(b"(V\xe1lasz.) Tj"), pdf.index(b"(Audit ID: abc123) Tj"))
 
 
 class DocxTest(unittest.TestCase):
@@ -145,8 +266,46 @@ class DocxTest(unittest.TestCase):
         body = z.read("word/document.xml").decode("utf-8")
         self.assertIn('<w:pStyle w:val="Heading1"/>', body)
         self.assertIn('<w:pStyle w:val="Heading2"/>', body)
-        self.assertIn("\u2022 N\u00f6veked\u00e9s &lt; 5% &amp; stabil", body)
+        self.assertIn('<w:pStyle w:val="ListBullet"/></w:pPr><w:r><w:t xml:space="preserve">'
+                      "N\u00f6veked\u00e9s &lt; 5% &amp; stabil", body)
+        self.assertNotIn("\u2022", body)
         self.assertIn("Vezet\u0151i jelent\u00e9s", body)
+
+    def test_lists_use_word_numbering_and_markers_become_styles(self):
+        text = ("### R\u00e9szletek\n\n1. egy\n2. **kett\u0151**\n\nk\u00f6zte\n\n3. h\u00e1rom\n\n"
+                "- pont *d\u0151lt*\n  - al-pont\n\n1. \u00fajra\n\n7. h\u00e9t")
+        z = self._open(docgen.render_docx(text))
+        body = z.read("word/document.xml").decode("utf-8")
+        numbering = z.read("word/numbering.xml").decode("utf-8")
+        self.assertIn("word/numbering.xml", z.read("[Content_Types].xml").decode("utf-8"))
+        self.assertIn("numbering.xml", z.read("word/_rels/document.xml.rels").decode("utf-8"))
+        root = ET.fromstring(body)
+        styles = [p.find("w:pPr/w:pStyle", W).get(W_VAL) if p.find("w:pPr/w:pStyle", W)
+                  is not None else "" for p in root.iter("{%s}p" % _WNS)]
+        self.assertEqual(["Heading3", "ListNumber", "ListNumber", "", "ListNumber",
+                          "ListBullet", "ListBullet", "ListNumber", "ListNumber"], styles)
+        num_ids = [p.find("w:pPr/w:numPr/w:numId", W).get(W_VAL)
+                   for p in root.iter("{%s}p" % _WNS)
+                   if p.find("w:pPr/w:pStyle", W) is not None
+                   and p.find("w:pPr/w:pStyle", W).get(W_VAL) == "ListNumber"]
+        # "3." after "közte" continues the list; "1." and "7." start new ones.
+        self.assertEqual(1, len(set(num_ids[:3])))
+        self.assertEqual(3, len(set(num_ids)))
+        self.assertIn('<w:startOverride w:val="7"/>', numbering)
+        self.assertIn('<w:ilvl w:val="1"/>', body)
+        self.assertIn("<w:b/></w:rPr><w:t xml:space=\"preserve\">kett\u0151", body)
+        self.assertIn("<w:i/></w:rPr><w:t xml:space=\"preserve\">d\u0151lt", body)
+        self.assertNotIn("**", body)
+        self.assertNotIn("1. egy", body)
+
+    def test_the_audit_block_is_small_grey_text_at_the_end(self):
+        z = self._open(docgen.render_docx(
+            "V\u00e1lasz.\n\n---\n**Adatkontroll & Audit Info**\n* Audit ID: abc123"))
+        body = z.read("word/document.xml").decode("utf-8")
+        self.assertIn('<w:color w:val="7F7F7F"/><w:sz w:val="16"/><w:szCs w:val="16"/></w:rPr>'
+                      '<w:t xml:space="preserve">Audit ID: abc123', body)
+        self.assertNotIn("ListBullet", body)
+        self.assertLess(body.index("V\u00e1lasz."), body.index("Audit ID"))
 
     def test_title_is_added_when_text_has_no_main_heading(self):
         z = self._open(docgen.render_docx("body", title="Decision memo"))

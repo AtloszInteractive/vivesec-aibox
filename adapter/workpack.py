@@ -155,6 +155,26 @@ def _in_result_folder(path, result_folder):
     return any(part.casefold() == name for part in _segments(path)[:-1])
 
 
+def in_box_save_folder(path, drive_roots):
+    """Is `path` under the folder the ViVeSecBox files saved results into
+    (`wsfs.BOX_SAVE_FOLDER`), at the root of one of the drives? Only the top
+    level counts: a user's own folder of that name deeper down is theirs."""
+    folder = wsfs.BOX_SAVE_FOLDER.casefold()
+    for root in drive_roots or ():
+        base = corpus.norm(root).rstrip("/")
+        if path.startswith(base + "/"):
+            return path[len(base) + 1:].split("/")[0].casefold() == folder \
+                and "/" in path[len(base) + 1:]
+    return False
+
+
+def is_ai_output(path, result_folder, drive_roots=()):
+    """Our own earlier outputs: the task result folder and the box's save
+    folder. They are left out of proposals, work packs and chat retrieval
+    unless the user names or selects them."""
+    return _in_result_folder(path, result_folder) or in_box_save_folder(path, drive_roots)
+
+
 # -- sources -----------------------------------------------------------------------
 
 class ChannelSource:
@@ -562,8 +582,9 @@ def inventory(source, items, scope, visible=None, result_folder=None):
                                 [{"path": raw, "reason": "out_of_scope"}], 403)
         requested.append(path)
     entries, skipped, seen = [], [], set()
+    roots = getattr(scope, "drive_roots", ())
 
-    def take(entry):
+    def take(entry, named):
         path = entry["path"]
         if path in seen:
             return
@@ -572,23 +593,26 @@ def inventory(source, items, scope, visible=None, result_folder=None):
             return
         if is_hidden(path):
             skipped.append({"path": path, "reason": SKIP_HIDDEN})
-        elif _in_result_folder(path, result_folder):
+        elif not named and is_ai_output(path, result_folder, roots):
             skipped.append({"path": path, "reason": SKIP_RESULT_FOLDER})
         else:
             entries.append(entry)
 
     for path in requested:
+        # An output folder or file the user named is wanted; one met only
+        # while walking a wider folder is not.
+        named = is_ai_output(path + "/x", result_folder, roots)
         kind = source.kind(path)
         if kind == "file":
             entry = source.stat(path)
             if entry is None or not check(path):
                 missing.append({"path": path, "reason": "not-found"})
             else:
-                take(entry)
+                take(entry, True)
         elif kind == "folder" and check(path):
             for entry in source.list_files(path):
                 if under(entry["path"], path):
-                    take(entry)
+                    take(entry, named)
         else:
             missing.append({"path": path, "reason": "not-found"})
     if missing:

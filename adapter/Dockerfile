@@ -12,9 +12,11 @@ FROM python:3.11-slim-bookworm
 WORKDIR /app
 
 # The mTLS bootstrap (J2) shells out to the openssl CLI, which the slim image
-# does not ship (only libssl). Everything else stays pure stdlib / no pip.
+# does not ship (only libssl). The saved PDFs embed DejaVu Sans (docgen /
+# pdffont.py): the standard PDF fonts have no Hungarian o/u with double acute.
+# Everything else stays pure stdlib / no pip.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends openssl \
+ && apt-get install -y --no-install-recommends openssl fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/*
 
 # stdlib-only — just the adapter package.

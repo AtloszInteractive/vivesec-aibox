@@ -222,6 +222,7 @@ class TaskRunTest(TaskHttpCase):
         self.assertIsNone(view["approved"])
         status, jobs = self.call("GET", "/api/v1/ui/jobs")
         self.assertEqual([j["kind"] for j in jobs["jobs"]], [office_task.KIND])
+        self.assertEqual([j["task_status"] for j in jobs["jobs"]], [office_agent.DONE])
 
     def test_the_product_computes_what_the_engine_does_on_the_same_pack(self):
         job_id = self.finished()
