@@ -789,6 +789,10 @@ export type AdapterScope = {
   activeDrive: string;
   source: string;
   drives: AdapterScopeDrive[];
+  /** The box named no drive: the user may pick the active one (R-K5). */
+  choosable: boolean;
+  /** The active drive is the user's pick. */
+  chosen: boolean;
 };
 
 /**
@@ -801,7 +805,14 @@ export async function adapterScope(input?: {
 }): Promise<AdapterScope> {
   const drive = input?.drive ?? demoDrive();
   const user = input?.user ?? demoUser();
-  const empty: AdapterScope = { ok: false, activeDrive: drive, source: "", drives: [] };
+  const empty: AdapterScope = {
+    ok: false,
+    activeDrive: drive,
+    source: "",
+    drives: [],
+    choosable: false,
+    chosen: false,
+  };
   try {
     const res = await apiFetch(`${adapterUrl()}/api/v1/ui/scope`, {
       headers: vvsHeaders(drive, user),
@@ -819,10 +830,43 @@ export async function adapterScope(input?: {
         name: String(d.name ?? ""),
         active: Boolean(d.active),
       })),
+      choosable: j.choosable === true,
+      chosen: j.chosen === true,
     };
   } catch {
     return empty;
   }
+}
+
+/**
+ * POST /api/v1/ui/scope/active — the user picks the active drive when the box
+ * named none (R-K5); "" forgets the pick. The box keeps it per user and only
+ * accepts a drive it grants (403 otherwise, 409 when the box named a drive).
+ * In the body: the tile's frame socket passes no custom header.
+ */
+export async function adapterChooseActiveDrive(input: {
+  choice: string;
+  drive?: string;
+  user?: string;
+}): Promise<{ activeDrive: string; chosen: boolean }> {
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/scope/active`, {
+    method: "POST",
+    headers: vvsHeaders(input.drive ?? demoDrive(), input.user ?? demoUser()),
+    body: JSON.stringify({ drive: input.choice }),
+    signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
+  });
+  const j = await safeJson(res);
+  if (!res.ok) {
+    throw new AdapterError(
+      typeof j.error === "string" ? j.error : `ui/scope/active HTTP ${res.status}`,
+      res.status,
+      typeof j.error === "string" ? j.error : undefined,
+    );
+  }
+  return {
+    activeDrive: typeof j.active_drive === "string" ? j.active_drive : "",
+    chosen: j.chosen === true,
+  };
 }
 
 /**
@@ -2370,6 +2414,8 @@ export type OfficeTaskInput = Scope & {
   conversationId?: string;
   /** The chat profile of the conversation: the box reads its history under it (R-M7). */
   profile?: ChatProfile;
+  /** The search scope (R-K5); absent = every drive the box grants. */
+  drives?: string[];
 };
 
 /** A task on a named work pack: /ui/ask with `task`. */
@@ -2386,6 +2432,7 @@ export async function adapterTaskSubmit(input: OfficeTaskInput): Promise<OfficeT
       lang: input.lang,
       conversation_id: input.conversationId || undefined,
       profile: input.profile,
+      drives: input.drives?.length ? input.drives : undefined,
       ...purposeFields(),
     },
     input,
@@ -2470,7 +2517,13 @@ export async function adapterTaskSave(
 const TASK_SUGGEST_TIMEOUT_MS = 60_000;
 
 export async function adapterTaskSuggest(
-  input: Scope & { query: string; lang?: string; conversationId?: string; force?: boolean },
+  input: Scope & {
+    query: string;
+    lang?: string;
+    conversationId?: string;
+    force?: boolean;
+    drives?: string[];
+  },
 ): Promise<{ kind: string; proposal: OfficeProposal | null }> {
   const { body } = await officeCall(
     "task/suggest",
@@ -2479,6 +2532,7 @@ export async function adapterTaskSuggest(
       lang: input.lang,
       conversation_id: input.conversationId || undefined,
       force: input.force === true,
+      drives: input.drives?.length ? input.drives : undefined,
       ...purposeFields(),
     },
     input,
@@ -2503,6 +2557,7 @@ export async function adapterTaskStart(
     params?: Record<string, string>;
     lang?: string;
     profile?: ChatProfile;
+    drives?: string[];
   },
 ): Promise<OfficeTaskSubmission> {
   const { body } = await officeCall(
@@ -2514,6 +2569,7 @@ export async function adapterTaskStart(
       params: input.params && Object.keys(input.params).length ? input.params : undefined,
       lang: input.lang,
       profile: input.profile,
+      drives: input.drives?.length ? input.drives : undefined,
       ...purposeFields(),
     },
     input,

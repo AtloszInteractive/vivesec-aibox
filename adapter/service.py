@@ -46,7 +46,8 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/task/suggest              {query[,conversation_id,force,drives]} (A8b:
                                               recognition and a stored file proposal)
     POST /api/v1/ui/task/proposal | dismiss   {proposal_id}
-    POST /api/v1/ui/task/start                {proposal_id[,folders,files,params]} -> {job_id}
+    POST /api/v1/ui/task/start                {proposal_id[,folders,files,params,drives]}
+                                              -> {job_id}, never wider than the proposal's scope
     A plain /ui/ask chat message (office_mode: chat, the default) gets the chat
     answer, with an offer (office_offer, a task's proposal in it) when it may be a
     task; with office_mode: task it is answered with a proposal (office_proposal).
@@ -161,6 +162,7 @@ import discovery  # noqa: E402
 import docgen  # noqa: E402
 import dossier  # noqa: E402
 import drivestore  # noqa: E402
+import drive_choice  # noqa: E402
 import drive_probe  # noqa: E402
 import deep  # noqa: E402
 import factory_reset  # noqa: E402
@@ -373,8 +375,8 @@ _TOKEN_PATHS = {}
 
 # Read scope: which drives one request may search. Without the box header the
 # scope is the active VVS-Drive, so the default behaviour is the single-drive
-# one; the entitlements file exists so multi-drive can be exercised against a
-# ViVeSecBox that does not send the header yet.
+# one; the entitlements file grants drives by hand where the ViVeSecBox does
+# not send the header.
 ENTITLEMENTS = scope.Entitlements.from_env()
 SCOPE_ALL_DRIVES = (os.environ.get("ADAPTER_SCOPE_ALL_DRIVES", "").strip().lower()
                     in ("1", "on", "true", "yes"))
@@ -1194,6 +1196,8 @@ def _protected_entry(access, result):
 # Multi-turn conversation memory (spec sec 2.4 + ViVeSecBox team: keep the
 # user's conversation, spill to disk on inactivity, reload on return).
 SESSIONS = session.SessionManager.from_env()
+# The active drive a user picked when the ViVeSecBox named none (R-K5).
+DRIVE_CHOICES = drive_choice.DriveChoices.from_env()
 # Watchlist pilot (watch.py): off unless ADAPTER_WATCHLIST=on.
 WATCHLIST = watch.enabled_from_env()
 WATCHES = watch.WatchStore.from_env()
@@ -1554,6 +1558,10 @@ def factory_reset_action():
         SESSIONS.purge()
     except Exception as e:  # noqa: BLE001
         sys.stderr.write("[adapter] factory reset session purge failed: %s\n" % e)
+    try:
+        DRIVE_CHOICES.purge()
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[adapter] factory reset drive choice purge failed: %s\n" % e)
     try:
         JOBS.purge()
     except Exception as e:  # noqa: BLE001
@@ -2859,8 +2867,10 @@ def _suggest(user, drive, query, req_scope, access, conversation_id=None, files=
             query, req_scope.drive_roots, files, _suggest_content(query, req_scope, access),
             list((previous or {}).get("items") or []), max_files=max_files,
             within=named_files.folders(query, req_scope.drive_roots, files))
+    # The scope the proposal was made in: it starts in that, never a wider one (R-K5).
     proposal.update(query=query, recognition=decision,
-                    params=office_suggest.parameters(query))
+                    params=office_suggest.parameters(query),
+                    scope_drives=list(req_scope.drive_roots))
     return decision, PROPOSALS.put(user, drive, proposal, conversation_id)
 
 
@@ -3355,6 +3365,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/conversations/rename": self._conversations_rename,
                 "/api/v1/ui/conversations/delete": self._conversations_delete,
                 "/api/v1/ui/save": self._save,
+                "/api/v1/ui/scope/active": self._scope_active,
                 "/api/v1/ui/task/get": self._task_get,
                 "/api/v1/ui/task/answer": self._task_answer,
                 "/api/v1/ui/task/refine": self._task_refine,
@@ -4172,10 +4183,15 @@ class Handler(BaseHTTPRequestHandler):
         box hands a file over from in the user's name, drive_probe.py)
         becomes the active
         one and `self._drive_promoted` is set, so a generated file is not
-        delivered to a drive the user did not open. With nothing granted, the
+        delivered to a drive the user did not open. The drive the user picked
+        in the header (drive_choice.py) is active instead when it is still
+        granted -- checked here on every request -- and then
+        `self._drive_chosen` is set too. With nothing granted, the
         request is refused with 403 `no_drive` unless the caller only needs
         the identity (`need_drive=False`)."""
         self._drive_promoted = False
+        self._drive_chosen = False
+        self._drive_granted = []
         raw_drive = self.headers.get("VVS-Drive")
         if not raw_drive:
             self._send(400, {"ok": False, "error": "Missing VVS-Drive header"})
@@ -4193,8 +4209,11 @@ class Handler(BaseHTTPRequestHandler):
         if _no_drive(drive):
             granted = _granted_drives(self.headers, user, caller)
             if granted:
-                drive = granted[0]
+                chosen = drive_choice.pick(granted, DRIVE_CHOICES.get(drive_choice.key_of(caller)))
+                drive = chosen or granted[0]
                 self._drive_promoted = True
+                self._drive_chosen = chosen is not None
+                self._drive_granted = granted
             elif need_drive:
                 self._send(403, {"ok": False, "error": "no_drive"})
                 return None
@@ -4278,9 +4297,9 @@ class Handler(BaseHTTPRequestHandler):
         download = "%s?%s" % (FILES_DOWNLOAD_PATH,
                               urllib.parse.urlencode({"name": stored}))
         box_user = self._box_user()
-        if getattr(self, "_drive_promoted", False):
-            # The box named no drive: the active one was only picked from the
-            # granted list, so the copy stays here for download.
+        if getattr(self, "_drive_promoted", False) and not getattr(self, "_drive_chosen", False):
+            # The box named no drive and the user picked none: the active one
+            # was only taken from the granted list, so the copy stays here.
             return {"ok": True, "transferred": False, "stored": True,
                     "name": stored, "format": fmt, "size": len(content),
                     "reason": "no-drive", "download": download}
@@ -4496,6 +4515,9 @@ class Handler(BaseHTTPRequestHandler):
         req_scope = self._scope_for(user, drive, payload)
         if req_scope is None:
             return
+        req_scope = self._proposal_scope(req_scope, record)
+        if req_scope is None:
+            return
         bound = self._purpose_for(payload)
         if bound is None:
             return
@@ -4515,6 +4537,23 @@ class Handler(BaseHTTPRequestHandler):
                 PROPOSALS.take(user, drive, record["proposal_id"])
                 body = dict(body, proposal_id=record["proposal_id"])
         self._send(code, body)
+
+    def _proposal_scope(self, req_scope, record):
+        """The scope a proposal starts in (R-K5): the one it was made in (the
+        chat's), cut to what the caller is granted now, never a wider one. A
+        start that names a drive outside it is refused (403); one that names
+        none gets the proposal's own. Returns None after the refusal."""
+        allowed = record.get("scope_drives")
+        if allowed is None:
+            return req_scope
+        if all(root in allowed for root in req_scope.drive_roots):
+            return req_scope
+        kept = [root for root in req_scope.drive_roots if root in allowed]
+        if req_scope.selection or not kept:
+            self._send(403, {"ok": False, "error": "out_of_scope",
+                             "message": "outside the scope the proposal was made in"})
+            return None
+        return req_scope.narrow(kept)
 
     def _task_queue(self, user, drive, request, req_scope):
         """Check the named paths and queue the task: (code, body)."""
@@ -4885,6 +4924,10 @@ class Handler(BaseHTTPRequestHandler):
             "ok": True,
             "active_drive": resolved.active_root,
             "source": resolved.source,
+            # The box named no drive: the user may pick the active one among
+            # the drives below (POST /ui/scope/active); `chosen` once it did.
+            "choosable": self._drive_promoted,
+            "chosen": self._drive_chosen,
             # A room the ACL hides is not offered; the active drive always is,
             # it is where the ViVeSecBox put the user.
             "drives": [{"path": root,
@@ -4892,6 +4935,33 @@ class Handler(BaseHTTPRequestHandler):
                         "active": root == resolved.active_root}
                        for root in resolved.drive_roots
                        if root == resolved.active_root or visible(root)]})
+
+    def _scope_active(self):
+        """The user picks the active drive when the box named none (R-K5).
+        Only one of the drives granted to this request (and not hidden by the
+        ACL) is accepted; an empty `drive` forgets the choice. A request whose
+        drive the box named cannot be moved: 409 drive_fixed."""
+        vvs = self._read_vvs()
+        if vvs is None:
+            return
+        payload = self._read_json()
+        if not self._drive_promoted:
+            self._send(409, {"ok": False, "error": "drive_fixed"})
+            return
+        key = drive_choice.key_of(self._caller)
+        wanted = str(payload.get("drive") or "").strip()
+        if not wanted:
+            DRIVE_CHOICES.set(key, None)
+            active = self._drive_granted[0]
+        else:
+            active = drive_choice.pick(self._drive_granted, wanted)
+            if active is None or not _visible(self._access())(active):
+                self._send(403, {"ok": False, "error": "drive outside the request scope: %s"
+                                                       % wanted})
+                return
+            DRIVE_CHOICES.set(key, active)
+        self._send(200, {"ok": True, "active_drive": corpus.norm(active),
+                         "chosen": bool(wanted)})
 
     def _ui_children(self):
         """Folder listing for the UI (E03). Unlike the /index/get/children

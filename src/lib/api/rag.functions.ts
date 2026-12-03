@@ -36,6 +36,7 @@ import {
   adapterMarkJobSeen,
   adapterSave,
   adapterScope,
+  adapterChooseActiveDrive,
   adapterSpeak,
   adapterStatus,
   adapterSubmitJob,
@@ -464,6 +465,8 @@ export function submitOfficeTask(input: {
   params?: Record<string, string>;
   lang?: string;
   drive?: string;
+  /** The search scope (R-K5): narrows the drives the box grants. */
+  drives?: string[];
   conversationId?: string;
   profile?: ChatProfile;
 }): Promise<OfficeTaskSubmission> {
@@ -508,6 +511,8 @@ export function suggestOfficeTask(input: {
   query: string;
   lang?: string;
   drive?: string;
+  /** The search scope (R-K5): narrows the drives the box grants. */
+  drives?: string[];
   conversationId?: string;
   force?: boolean;
 }) {
@@ -525,6 +530,8 @@ export function startOfficeProposal(input: {
   params?: Record<string, string>;
   lang?: string;
   drive?: string;
+  /** The search scope (R-K5): narrows the drives the box grants. */
+  drives?: string[];
   profile?: ChatProfile;
 }): Promise<OfficeTaskSubmission> {
   return adapterTaskStart({ ...input, lang: langName(input.lang) });
@@ -735,17 +742,37 @@ export type DriveList = {
 };
 
 export type ScopeDrive = { path: string; name: string; active: boolean };
-export type ScopeInfo = { ok: boolean; activeDrive: string; drives: ScopeDrive[] };
+export type ScopeInfo = {
+  ok: boolean;
+  activeDrive: string;
+  drives: ScopeDrive[];
+  /** The box named no drive: the user may pick the active one (R-K5). */
+  choosable: boolean;
+  /** Where the box found the drives (box-probe: only drives with a synced file). */
+  source: string;
+};
 
 /** The drives this session may search. Server-resolved: the entitlement never
  *  reaches the browser, so a selection can only ever narrow this list. */
 export async function listScope(drive?: string): Promise<ScopeInfo> {
   try {
     const scope = await adapterScope({ drive });
-    return { ok: scope.ok, activeDrive: scope.activeDrive, drives: scope.drives };
+    return {
+      ok: scope.ok,
+      activeDrive: scope.activeDrive,
+      drives: scope.drives,
+      choosable: scope.choosable,
+      source: scope.source,
+    };
   } catch {
-    return { ok: false, activeDrive: drive ?? "", drives: [] };
+    return { ok: false, activeDrive: drive ?? "", drives: [], choosable: false, source: "" };
   }
+}
+
+/** The user's pick of the active drive (R-K5); "" goes back to the box's default.
+ *  Returns the active drive the box now uses. */
+export async function chooseActiveDrive(choice: string, drive?: string): Promise<string> {
+  return (await adapterChooseActiveDrive({ choice, drive })).activeDrive;
 }
 
 export async function listDrives(): Promise<DriveList> {

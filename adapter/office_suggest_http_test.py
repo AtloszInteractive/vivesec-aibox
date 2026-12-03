@@ -330,6 +330,48 @@ class SuggestStartTest(SuggestHttpCase):
                          ([ROOM + "/q3/koltseg.csv"], {"csoport": "X"}))
         self.wait(body["job_id"])
 
+    def test_a_proposal_starts_in_the_chat_s_scope_never_a_wider_one(self):
+        # R-K5, retest P2 (E02): "Run as a task" from a chat on one drive ran on
+        # files of every drive. The proposal keeps the scope it was made in.
+        both = (ROOM + "/", OTHER + "/")
+        self.assertEqual(self.upload(OTHER + "/q3/koltseg_masik.csv", CSV, drives=both)[0], 202)
+        self.worker.drain()
+
+        def start(pid, **body):
+            return self.call("POST", "/api/v1/ui/task/start", dict(body, proposal_id=pid),
+                             drives=both)
+
+        status, sent = self.call("POST", "/api/v1/ui/ask",
+                                 {"query": TASK_QUERY, "office_mode": "task", "drives": [ROOM]},
+                                 drives=both)
+        self.assertEqual(status, 202, sent)
+        status, answer = self.wait(sent["job_id"], drives=both)
+        chat_pid = answer["office_proposal"]["proposal_id"]
+        status, out = self.call("POST", "/api/v1/ui/task/suggest",
+                                {"query": "koltseg", "force": True, "drives": [ROOM],
+                                 "conversation_id": "offer"},
+                                drives=both)
+        self.assertEqual(status, 200, out)
+        offer = out["proposal"]
+        self.assertEqual(offer["files"], [ROOM + "/q3/koltseg.csv"])
+        for pid in (chat_pid, offer["proposal_id"]):
+            status, body = start(pid, drives=[ROOM, OTHER])
+            self.assertEqual((status, body["error"]), (403, "out_of_scope"))
+            status, body = start(pid, files=[OTHER + "/q3/koltseg_masik.csv"])
+            self.assertEqual((status, body["error"]), (403, "out_of_scope"))
+            status, body = start(pid)
+            self.assertEqual(status, 202, body)
+            job = self.service.JOBS.get("anna", ROOM + "/", body["job_id"])
+            self.assertEqual(job["request"]["scope_drives"], [ROOM])
+            self.wait(body["job_id"], drives=both)
+        # A proposal of every drive may still be started narrower.
+        pid = self.proposed(query="koltseg", force=True, drives=both)["proposal_id"]
+        status, body = start(pid, drives=[ROOM], files=[ROOM + "/q3/koltseg.csv"])
+        self.assertEqual(status, 202, body)
+        job = self.service.JOBS.get("anna", ROOM + "/", body["job_id"])
+        self.assertEqual(job["request"]["scope_drives"], [ROOM])
+        self.wait(body["job_id"], drives=both)
+
     def test_another_users_proposal_does_not_exist(self):
         pid = self.proposed()["proposal_id"]
         for route in ("proposal", "start", "dismiss"):

@@ -20,6 +20,7 @@ import {
   Folder,
   FolderOpen,
   Loader2,
+  MessageSquare,
   MinusCircle,
   Plus,
   Square,
@@ -30,6 +31,7 @@ import { toast } from "sonner";
 import { useLang, type Lang } from "./i18n";
 import { formatDateTime } from "./date-format";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
+import { DriveTag } from "./drive-scope";
 import {
   AdapterError,
   answerOfficeTask,
@@ -96,6 +98,8 @@ export type OfficeContextValue = {
   conversationId: string | null;
   /** The chat profile of the conversation: a task reads its history under it (R-M7). */
   profile?: ChatProfile;
+  /** The search scope (R-K5): the drives a suggestion and a task may use; absent = all granted. */
+  drives?: string[];
   /** A task was started (from the composer or a proposal): chat card + job. */
   onStarted: (sub: OfficeTaskSubmission, query: string) => void;
   /** An answered question continues in a new job: list it and open it. */
@@ -552,6 +556,8 @@ export function WorkPackPicker({
   onChange: (value: WorkPack) => void;
 }) {
   const { tm } = useLang();
+  // R-K5 3/2: every room the box grants, not only the search scope's; the
+  // task asks for the drives of its files and the box decides.
   const [rooms, setRooms] = useState<ScopeDrive[]>([]);
   const [room, setRoom] = useState("");
   const [current, setCurrent] = useState("");
@@ -819,13 +825,19 @@ export function WorkPackComposer({
   onPack,
   onParams,
   onClose,
+  fromChat = false,
+  onBackToChat,
 }: {
   drive: string;
   pack: WorkPack;
   params: ParamRow[];
   onPack: (pack: WorkPack) => void;
   onParams: (rows: ParamRow[]) => void;
+  /** Clears the selection and closes the panel. */
   onClose: () => void;
+  /** The chosen files turned the chat into a task (E64): say so, offer the way back. */
+  fromChat?: boolean;
+  onBackToChat?: () => void;
 }) {
   const { tm } = useLang();
   const [browsing, setBrowsing] = useState(packSize(pack) === 0);
@@ -850,11 +862,26 @@ export function WorkPackComposer({
           type="button"
           onClick={onClose}
           className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-ink/45 hover:bg-ink/10 hover:text-ink"
-          title={tm("Remove the work pack")}
+          title={tm("Clear the selection")}
+          aria-label={tm("Clear the selection")}
         >
           <X className="h-4 w-4" />
         </button>
       </div>
+      {fromChat && packSize(pack) > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-ink/10 bg-shade/20 px-2 py-1.5 text-[11.5px] text-ink/70">
+          <Briefcase className="h-3.5 w-3.5 shrink-0" style={{ color: ACCENT_TEXT }} />
+          <span className="min-w-0 flex-1">
+            {tm("Files are chosen, so the switch is on Task: your message runs as a task on them.")}
+          </span>
+          {onBackToChat && (
+            <button type="button" onClick={onBackToChat} className={BUTTON}>
+              <MessageSquare className="h-3.5 w-3.5" />
+              {tm("Back to chat")}
+            </button>
+          )}
+        </div>
+      )}
       {chosen.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {chosen.map((item) => (
@@ -869,6 +896,7 @@ export function WorkPackComposer({
                 <Folder className="h-3 w-3 shrink-0" style={{ color: ACCENT_TEXT }} />
               )}
               <span className="truncate">{relPath(item.path, drive)}</span>
+              <DriveTag path={item.path} />
               <button
                 type="button"
                 onClick={() =>
@@ -1339,6 +1367,7 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
               >
                 <Folder className="h-3 w-3 shrink-0" style={{ color: ACCENT_TEXT }} />
                 <span className="truncate">{relPath(item, ctx.drive)}</span>
+                <DriveTag path={item} />
               </span>
             ))}
           </div>
@@ -1493,13 +1522,13 @@ function PackNotes({ pack, drive }: { pack: NonNullable<OfficeTaskView["pack"]>;
       <ul className="mt-1 list-disc space-y-0.5 pl-4">
         {unreadable.map((f) => (
           <li key={f.path}>
-            {relPath(f.path, drive)}
+            {relPath(f.path, drive)} <DriveTag path={f.path} />
             {f.reason ? ` (${f.reason})` : ""}
           </li>
         ))}
         {pack.skipped.map((f) => (
           <li key={f.path}>
-            {relPath(f.path, drive)}
+            {relPath(f.path, drive)} <DriveTag path={f.path} />
             {f.reason ? ` (${tm(REASONS[f.reason] ?? f.reason)})` : ""}
           </li>
         ))}
@@ -2017,6 +2046,7 @@ export function ProposalCard({
         params: paramsDict(params),
         lang,
         drive: ctx.drive || undefined,
+        drives: ctx.drives,
         profile: ctx.profile,
       });
       setState("started");
@@ -2094,6 +2124,7 @@ export function ProposalCard({
                   <span className="truncate" title={group.folder}>
                     {relPath(group.folder, ctx.drive) || baseName(group.folder)}
                   </span>
+                  <DriveTag path={group.folder} />
                   {group.whole && (
                     <span className="shrink-0 text-[11px] font-normal text-ink/50">
                       {tm("the whole folder, {n} files").replace("{n}", String(group.files.length))}
@@ -2200,6 +2231,7 @@ export function OfficeOffer({ query, offer }: { query: string; offer: OfficeOffe
         force: true,
         lang,
         drive: ctx.drive || undefined,
+        drives: ctx.drives,
         conversationId: ctx.conversationId ?? undefined,
       });
       if (res.proposal) ctx.onProposal(res.proposal);
@@ -2224,6 +2256,7 @@ export function OfficeOffer({ query, offer }: { query: string; offer: OfficeOffe
         params: paramsDict(ready.params.map((p) => ({ name: p.name, value: p.value }))),
         lang,
         drive: ctx.drive || undefined,
+        drives: ctx.drives,
         profile: ctx.profile,
       });
       setState("started");

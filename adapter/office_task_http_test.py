@@ -182,6 +182,38 @@ class TaskScopeTest(TaskHttpCase):
         self.assertEqual(len(self.service.JOBS.list("anna", ROOM + "/")), 1)
         self.assertEqual([c[0] for c in self.model.calls].count("plan"), 1)
 
+    def test_a_pack_spans_the_granted_drives_the_client_names(self):
+        # R-K5 3/2: the panel picks files on several drives, the box decides the scope.
+        both = (ROOM + "/", OTHER + "/")
+        self.assertEqual(self.upload(OTHER + "/q3/koltseg.csv", CSV, drives=both)[0], 202)
+        self.worker.drain()
+
+        def ask(drives, folders=(ROOM + "/q3", OTHER + "/q3"), files=()):
+            body = {"query": QUERY, "task": {"folders": list(folders), "files": list(files)}}
+            if drives is not None:
+                body["drives"] = drives
+            return self.call("POST", "/api/v1/ui/ask", body, drives=both)
+
+        status, body = ask([ROOM, "/storage/drives/hr"])
+        self.assertEqual(status, 403, body)
+        status, body = ask([ROOM])
+        self.assertEqual((status, body["error"]), (403, "out_of_scope"))
+        for path in ("/etc/passwd", "/storage/local/cases/q3/koltseg.csv"):
+            status, body = ask([ROOM, OTHER], folders=(), files=[path])
+            self.assertEqual((status, body["error"]), (403, "out_of_scope"), path)
+        status, body = ask([ROOM, OTHER], folders=(), files=[OTHER + "/q3/../../cases/x.csv"])
+        self.assertEqual((status, body["error"]), (400, "invalid_path"))
+        self.assertEqual(self.service.JOBS.list("anna", ROOM + "/"), [])
+        status, body = ask([ROOM, OTHER])
+        self.assertEqual((status, body["files"]), (202, 2), body)
+        self.wait(body["job_id"], drives=both)
+        job = self.service.JOBS.get("anna", ROOM + "/", body["job_id"])
+        self.assertEqual(job["request"]["scope_drives"], [ROOM, OTHER])
+        self.assertEqual(sorted(f["path"] for f in job["result"]["pack"]["files"]),
+                         [ROOM + "/q3/koltseg.csv", OTHER + "/q3/koltseg.csv"])
+        # A job of the drive it was started on, not of the other drive.
+        self.assertEqual(self.service.JOBS.list("anna", OTHER + "/"), [])
+
     def test_a_missing_or_hidden_path_is_not_found(self):
         status, body = self.ask(folders=[ROOM + "/nincs"])
         self.assertEqual((status, body["error"]), (404, "missing"))

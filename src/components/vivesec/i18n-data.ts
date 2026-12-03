@@ -2373,7 +2373,26 @@ const M: Record<string, Tri> = {
   "Open File Explorer": ["Fájlkezelő megnyitása", "Åbn filstifinder", "Datei-Explorer öffnen"],
   "This folder is empty.": ["Ez a mappa üres.", "Denne mappe er tom.", "Dieser Ordner ist leer."],
   "Search in": ["Keresés itt", "Søg i", "Suchen in"],
-  "All drives": ["Összes drive", "Alle drev", "Alle Laufwerke"],
+  "All drives": ["Összes meghajtó", "Alle drev", "Alle Laufwerke"],
+  // R-K5: the active drive the user picks when the ViVeSecBox named none.
+  "Active drive": ["Aktív meghajtó", "Aktivt drev", "Aktives Laufwerk"],
+  "Choose a drive": ["Válasszon meghajtót", "Vælg et drev", "Laufwerk wählen"],
+  "Active drive: files are saved here and searched by default": [
+    "Aktív meghajtó: ide mentünk, és alapból itt keresünk",
+    "Aktivt drev: filer gemmes her, og der søges her som standard",
+    "Aktives Laufwerk: Dateien werden hier gespeichert und standardmäßig hier gesucht",
+  ],
+  "The active drive could not be changed.": [
+    "Az aktív meghajtót nem sikerült átváltani.",
+    "Det aktive drev kunne ikke skiftes.",
+    "Das aktive Laufwerk konnte nicht gewechselt werden.",
+  ],
+  "Only drives with at least one synced file are shown. A new or empty drive appears once a file on it has been synced.":
+    [
+      "Csak azok a meghajtók látszanak, amelyeken már van szinkronizált fájl. Egy új vagy üres meghajtó akkor jelenik meg, amint lesz rajta szinkronizált fájl.",
+      "Kun drev med mindst én synkroniseret fil vises. Et nyt eller tomt drev vises, så snart en fil på det er synkroniseret.",
+      "Es werden nur Laufwerke mit mindestens einer synchronisierten Datei angezeigt. Ein neues oder leeres Laufwerk erscheint, sobald eine Datei darauf synchronisiert wurde.",
+    ],
   "1 matching file in this drive": [
     "1 egyező fájl ebben a drive-ban",
     "1 matchende fil i dette drev",
@@ -5416,11 +5435,12 @@ const M: Record<string, Tri> = {
       "Opgaven læser hver valgt fil helt og beregner sit resultat ud fra dem. Skriv, hvad den skal gøre, og send.",
       "Die Aufgabe liest jede gewählte Datei vollständig und berechnet daraus ihr Ergebnis. Schreiben Sie, was sie tun soll, und senden Sie es ab.",
     ],
-  "Remove the work pack": [
-    "Munkacsomag eltávolítása",
-    "Fjern arbejdspakken",
-    "Arbeitspaket entfernen",
+  "Files are chosen, so the switch is on Task: your message runs as a task on them.": [
+    "Fájlokat választott ki, ezért a kapcsoló Feladaton áll: az üzenete feladatként fut rajtuk.",
+    "Der er valgt filer, så kontakten står på Opgave: din besked køres som en opgave på dem.",
+    "Es sind Dateien gewählt, daher steht der Schalter auf Aufgabe: Ihre Nachricht läuft als Aufgabe auf ihnen.",
   ],
+  "Back to chat": ["Vissza a chathez", "Tilbage til chat", "Zurück zum Chat"],
   "Hide the file list": ["Fájllista elrejtése", "Skjul fillisten", "Dateiliste ausblenden"],
   "Choose folders and files": [
     "Mappák és fájlok kiválasztása",

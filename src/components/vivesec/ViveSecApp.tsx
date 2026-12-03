@@ -40,6 +40,7 @@ import {
   listDriveFiles,
   listDrives,
   listScope,
+  chooseActiveDrive,
   sessionUser,
   listGeneratedFiles,
   listRagJobs,
@@ -177,6 +178,7 @@ import {
   type WorkPack,
 } from "./OfficeTask";
 import { ACCENT, ACCENT_TEXT, DANGER_TEXT, inkA, inkText, ON_ACCENT } from "./brand";
+import { DriveScopeProvider, DriveTag, useDriveLabel, type DriveScopeValue } from "./drive-scope";
 import { ThemeLogo, ThemeMenuItems } from "./ThemeControls";
 
 /* ---------- Types ---------- */
@@ -465,22 +467,112 @@ function useDrive() {
 /* Answer cards open the Relationships view on an investigation subgraph. */
 const GraphOpenContext = createContext<(view: GraphInvestigationView) => void>(() => {});
 
+/* The box probe (adapter drive_probe.py) confirms a drive only by a synced
+   file of it: an empty drive is not offered until it has one. */
+const DRIVE_PROBE_HINT =
+  "Only drives with at least one synced file are shown. A new or empty drive appears once a file on it has been synced.";
+
+/* R-K5: the ViVeSecBox named no drive and the user may reach several. The user
+   picks the active one (the box keeps it and accepts only a granted drive):
+   files are saved there, the file panel lists it, the default search covers it. */
+function ActiveDrivePicker({
+  drives,
+  active,
+  busy,
+  probed,
+  onChoose,
+}: {
+  drives: ScopeDrive[];
+  active: string;
+  busy: boolean;
+  /** The drives came from the box probe (DRIVE_PROBE_HINT). */
+  probed: boolean;
+  onChoose: (path: string) => void;
+}) {
+  const { tm } = useLang();
+  const [open, setOpen] = useState(false);
+  const current = drives.find((d) => d.path === active);
+  return (
+    <div className="relative min-w-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        disabled={busy}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        title={tm("Active drive: files are saved here and searched by default")}
+        className="inline-flex max-w-[14rem] items-center gap-1.5 rounded-full border border-ink/10 bg-ink/5 px-3 py-1.5 text-xs text-ink/80 transition hover:bg-ink/10 disabled:opacity-60"
+      >
+        {busy ? (
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+        ) : (
+          <Laptop className="h-3.5 w-3.5 shrink-0" style={{ color: ACCENT_TEXT }} />
+        )}
+        <span className="truncate">{current?.name || tm("Choose a drive")}</span>
+        <ChevronDown className="h-3 w-3 shrink-0 text-ink/50" />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className="absolute right-0 top-full z-50 mt-1 w-64 overflow-hidden rounded-lg border border-ink/10 shadow-xl"
+          style={{ backgroundColor: "var(--surface-3)" }}
+        >
+          <div className="border-b border-ink/5 px-3 py-1.5 text-[10px] uppercase tracking-wider text-ink/40">
+            {tm("Active drive")}
+          </div>
+          {drives.map((d) => (
+            <button
+              key={d.path}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onChoose(d.path);
+              }}
+              title={d.path}
+              className={`flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] transition hover:bg-ink/10 ${d.path === active ? "text-ink" : "text-ink/70"}`}
+            >
+              <Laptop
+                className="h-3.5 w-3.5 shrink-0"
+                style={{ color: d.path === active ? ACCENT_TEXT : inkText(0.4) }}
+              />
+              <span className="flex-1 truncate">{d.name}</span>
+              {d.path === active && (
+                <Check className="h-3.5 w-3.5" style={{ color: ACCENT_TEXT }} />
+              )}
+            </button>
+          ))}
+          {probed && (
+            <div className="border-t border-ink/5 px-3 py-2 text-[11px] leading-snug text-ink/55">
+              {tm(DRIVE_PROBE_HINT)}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AppContexts({
   drive,
+  driveScope,
   openGraph,
   office,
   children,
 }: {
   drive: string;
+  driveScope: DriveScopeValue;
   openGraph: (view: GraphInvestigationView) => void;
   office: OfficeContextValue;
   children: React.ReactNode;
 }) {
   return (
     <DriveContext.Provider value={{ drive }}>
-      <GraphOpenContext.Provider value={openGraph}>
-        <OfficeProvider value={office}>{children}</OfficeProvider>
-      </GraphOpenContext.Provider>
+      <DriveScopeProvider value={driveScope}>
+        <GraphOpenContext.Provider value={openGraph}>
+          <OfficeProvider value={office}>{children}</OfficeProvider>
+        </GraphOpenContext.Provider>
+      </DriveScopeProvider>
     </DriveContext.Provider>
   );
 }
@@ -758,6 +850,72 @@ function driveNameOf(path?: string): string {
   return parts[0] === "storage" && parts[1] === "drives" ? (parts[2] ?? "") : "";
 }
 
+/* R-K5: where questions, suggestions and tasks search. "active" (the default)
+   is the active drive alone, "all" every drive the box grants, "pick" the
+   listed ones. Kept per app in the browser. */
+type ScopeChoice = { mode: "active" | "all" | "pick"; drives: string[] };
+const SCOPE_KEY = "vivesec_scope_v2";
+// Before R-K5 an empty list here meant "every drive": that default is not kept.
+const OLD_SCOPE_KEY = "vivesec_scope";
+
+function readScopeChoice(): ScopeChoice {
+  const fallback: ScopeChoice = { mode: "active", drives: [] };
+  if (typeof window === "undefined") return fallback;
+  const store = window.localStorage;
+  const old = store.getItem(appKey(OLD_SCOPE_KEY));
+  if (old !== null) {
+    store.removeItem(appKey(OLD_SCOPE_KEY));
+    let migrated = fallback;
+    try {
+      const parsed: unknown = JSON.parse(old);
+      // A deliberate selection of drives is kept; the empty "all" is not.
+      if (Array.isArray(parsed) && parsed.length) {
+        migrated = { mode: "pick", drives: parsed.map(String) };
+      }
+    } catch {
+      // unreadable: the default
+    }
+    store.setItem(appKey(SCOPE_KEY), JSON.stringify(migrated));
+    return migrated;
+  }
+  try {
+    const parsed = JSON.parse(store.getItem(appKey(SCOPE_KEY)) ?? "null") as Partial<ScopeChoice>;
+    if (parsed?.mode === "all") return { mode: "all", drives: [] };
+    if (parsed?.mode === "pick" && Array.isArray(parsed.drives) && parsed.drives.length) {
+      return { mode: "pick", drives: parsed.drives.map(String) };
+    }
+  } catch {
+    // unreadable: the default
+  }
+  return fallback;
+}
+
+/** The scope choice matching a drive list: [] is every drive, the active
+ *  drive alone is the default, anything else a pick. */
+function choiceOf(drives: string[], activeRoot: string): ScopeChoice {
+  if (!drives.length) return { mode: "all", drives: [] };
+  if (drives.length === 1 && drives[0] === activeRoot) return { mode: "active", drives: [] };
+  return { mode: "pick", drives };
+}
+
+function saveScopeChoice(choice: ScopeChoice) {
+  window.localStorage.setItem(appKey(SCOPE_KEY), JSON.stringify(choice));
+}
+
+/** R-K5 3/2: the drives a task on a work pack asks for. The pack may hold files
+ *  of other granted drives: those join the search scope's drives, so the
+ *  conversation's history still reaches the task; the box checks every one.
+ *  Undefined (no narrowing) when the scope is every drive, as before. */
+function packDrives(pack: WorkPack, selected: string[], roots: string[]) {
+  if (!selected.length) return undefined;
+  const out = [...selected];
+  for (const path of [...pack.folders, ...pack.files]) {
+    const root = roots.find((r) => path === r || path.startsWith(`${r}/`));
+    if (root && !out.includes(root)) out.push(root);
+  }
+  return out;
+}
+
 function toDriveFile(
   f: { path: string; name: string; size: number | null; mtime: number | null },
   driveRoot: string,
@@ -983,13 +1141,38 @@ function ViveSecAppInner() {
   // R-M3: the switch at the input. Chat never turns into a task by itself (the
   // box only offers one); task runs the message as a task.
   const [officeMode, setOfficeMode] = useState<"chat" | "task">("chat");
+  // E64: chosen files turned a chat into a task; the switch shows it, and
+  // clearing the selection (or "Back to chat") puts the chat back.
+  const [packFromChat, setPackFromChat] = useState(false);
   function chooseOfficeMode(mode: "chat" | "task") {
     setOfficeMode(mode);
+    setPackFromChat(false);
     if (mode === "chat") {
       setWorkPackOpen(false);
       setWorkPack(EMPTY_PACK);
       setTaskParams([]);
     }
+  }
+  /** The work pack changed in the panel. Opening the panel changes nothing;
+   *  the first chosen file makes the message a task, visibly. */
+  function changeWorkPack(next: WorkPack) {
+    setWorkPack(next);
+    if (packSize(next) > 0) {
+      if (officeMode === "chat") {
+        setPackFromChat(true);
+        setOfficeMode("task");
+      }
+    } else if (packFromChat) {
+      setPackFromChat(false);
+      setOfficeMode("chat");
+    }
+  }
+  function clearWorkPack() {
+    setWorkPackOpen(false);
+    setWorkPack(EMPTY_PACK);
+    setTaskParams([]);
+    if (packFromChat) setOfficeMode("chat");
+    setPackFromChat(false);
   }
   const [watchlist, setWatchlist] = useState(false);
   // Concept 5.2: the case reference / legal basis of this session's queries,
@@ -1099,10 +1282,45 @@ function ViveSecAppInner() {
 
   /* ---------- Search scope (which drives the answer may draw from) --------
      The entitlement is resolved on the box and never reaches the browser, so
-     the UI can only narrow what /ui/scope reports. An empty selection means
-     "every entitled drive"; the adapter re-validates every request anyway. */
+     the UI can only narrow what /ui/scope reports; the adapter re-validates
+     every request anyway. R-K5: by default only the active drive is searched;
+     every drive ("all") or a set of them is a deliberate, remembered choice. */
   const [scopeDrives, setScopeDrives] = useState<ScopeDrive[]>([]);
-  const [selectedDrives, setSelectedDrives] = useState<string[]>([]);
+  // The scope of the drive on screen has been read (the drive it was read for).
+  const [scopeFor, setScopeFor] = useState("");
+  const [scopeChoice, setScopeChoice] = useState<ScopeChoice>({ mode: "active", drives: [] });
+  // The box named no drive: the user picks the active one in the header.
+  const [driveChoosable, setDriveChoosable] = useState(false);
+  // The drives came from the box probe: a drive without a synced file is not
+  // among them yet (it cannot be confirmed), which the UI says.
+  const [scopeProbed, setScopeProbed] = useState(false);
+  const [drivePicking, setDrivePicking] = useState(false);
+  const activeRoot = (drive || "").replace(/\/+$/, "");
+  /** The drives a request narrows to; [] = every drive the box grants (one
+   *  drive only, or "all" chosen). */
+  const selectedDrives = useMemo(() => {
+    if (scopeFor !== drive) return activeRoot ? [activeRoot] : [];
+    if (scopeDrives.length <= 1 || scopeChoice.mode === "all") return [];
+    if (scopeChoice.mode === "pick") {
+      const entitled = new Set(scopeDrives.map((d) => d.path));
+      const kept = scopeChoice.drives.filter((path) => entitled.has(path));
+      if (kept.length) return kept;
+    }
+    return activeRoot ? [activeRoot] : [];
+  }, [scopeFor, drive, scopeDrives, scopeChoice, activeRoot]);
+  const scopeMulti =
+    selectedDrives.length > 1 || (selectedDrives.length === 0 && scopeDrives.length > 1);
+  const driveScope = useMemo(
+    () => ({ drives: scopeDrives, active: activeRoot, multi: scopeMulti }),
+    [scopeDrives, activeRoot, scopeMulti],
+  );
+  // For the thread callbacks, which outlive a render.
+  const multiDriveRef = useRef(false);
+  const activeRootRef = useRef("");
+  useEffect(() => {
+    multiDriveRef.current = scopeDrives.length > 1;
+    activeRootRef.current = activeRoot;
+  }, [scopeDrives, activeRoot]);
 
   // The drive binding comes from the box (/ui/init). If the box was unreachable
   // when the page loaded, keep asking whenever it is reachable again: every
@@ -1135,14 +1353,7 @@ function ViveSecAppInner() {
   }, [drive, boxState]);
 
   useEffect(() => {
-    const saved = window.localStorage.getItem(appKey("vivesec_scope"));
-    if (!saved) return;
-    try {
-      const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed)) setSelectedDrives(parsed.map(String));
-    } catch {
-      window.localStorage.removeItem(appKey("vivesec_scope"));
-    }
+    setScopeChoice(readScopeChoice());
   }, []);
 
   useEffect(() => {
@@ -1151,19 +1362,37 @@ function ViveSecAppInner() {
     void listScope(drive).then((scope) => {
       if (cancelled) return;
       setScopeDrives(scope.drives);
-      // A grant can be withdrawn between sessions; drop anything stale so the
-      // box never has to answer 403 for a selection the UI still remembers.
-      const entitled = new Set(scope.drives.map((d) => d.path));
-      setSelectedDrives((current) => current.filter((path) => entitled.has(path)));
+      setDriveChoosable(scope.choosable);
+      setScopeProbed(scope.choosable && scope.source === "box-probe");
+      setScopeFor(drive);
     });
     return () => {
       cancelled = true;
     };
   }, [drive, boxState]);
 
-  useEffect(() => {
-    window.localStorage.setItem(appKey("vivesec_scope"), JSON.stringify(selectedDrives));
-  }, [selectedDrives]);
+  function rememberScopeChoice(next: ScopeChoice) {
+    setScopeChoice(next);
+    saveScopeChoice(next);
+  }
+
+  /** R-K5: the user picks the active drive when the box named none. The box
+   *  keeps the pick and accepts only a drive it grants; the answer is the
+   *  drive it now uses, which the whole screen follows. */
+  async function chooseDrive(path: string) {
+    if (path === activeRoot) return;
+    setDrivePicking(true);
+    try {
+      const active = await chooseActiveDrive(path, drive || undefined);
+      if (active) selectDrive(active, false);
+    } catch (error) {
+      toast.error(
+        `${tm("The active drive could not be changed.")}${error instanceof Error && error.message ? ` (${error.message})` : ""}`,
+      );
+    } finally {
+      setDrivePicking(false);
+    }
+  }
 
   /* ---------- File store (standalone box, E27 S5) ----------
      Only a box that keeps the files itself answers /ui/store/info; on a
@@ -1257,9 +1486,11 @@ function ViveSecAppInner() {
     };
   }, [driveSearch, drive, boxState, rememberFiles]);
 
-  function selectDrive(path: string) {
+  function selectDrive(path: string, demo = true) {
     setDrive(path);
-    if (typeof window !== "undefined") window.localStorage.setItem(appKey("vivesec_drive"), path);
+    if (demo && typeof window !== "undefined") {
+      window.localStorage.setItem(appKey("vivesec_drive"), path);
+    }
     setPreviewFile(null);
     setPreviewCitation(null);
     setDriveSearch("");
@@ -1941,6 +2172,12 @@ function ViveSecAppInner() {
     pendingThreadRef.current = null;
     setConversationId(null);
     setConversationDrives([]);
+    // E64: a new conversation starts as a chat, without the last selection.
+    setOfficeMode("chat");
+    setPackFromChat(false);
+    setWorkPackOpen(false);
+    setWorkPack(EMPTY_PACK);
+    setTaskParams([]);
     showConversation([]);
   }, [showConversation]);
 
@@ -1963,7 +2200,12 @@ function ViveSecAppInner() {
         // The box only continues a thread under the selection it was started with.
         const drives = conversation.drives ?? [];
         setConversationDrives(drives);
-        setSelectedDrives(drives);
+        // On a single-drive scope [] and the drive are the same scope.
+        if (multiDriveRef.current || drives.length) {
+          const choice = choiceOf(drives, activeRootRef.current);
+          setScopeChoice(choice);
+          saveScopeChoice(choice);
+        }
         showConversation(conversation.turns);
         void resumeChatJobs(id);
       } catch (error) {
@@ -2013,21 +2255,28 @@ function ViveSecAppInner() {
 
   /** A changed drive selection cannot continue the open thread (its history
    *  was built in another scope), so it starts a new conversation. */
-  function changeScopeSelection(next: string[]) {
-    setSelectedDrives(next);
+  function changeScopeSelection(next: ScopeChoice) {
+    rememberScopeChoice(next);
+    const effective =
+      next.mode === "all"
+        ? []
+        : next.mode === "pick"
+          ? next.drives
+          : activeRoot
+            ? [activeRoot]
+            : [];
     const key = (drives: string[]) => [...drives].sort().join("\u0000");
-    if (conversationId !== null && key(next) !== key(conversationDrives)) {
+    if (conversationId !== null && key(effective) !== key(conversationDrives)) {
       startDraft();
       toast.info(tm("The selected drives changed, so a new conversation was started."));
     }
   }
 
   function toggleScopeDrive(path: string) {
-    changeScopeSelection(
-      selectedDrives.includes(path)
-        ? selectedDrives.filter((p) => p !== path)
-        : [...selectedDrives, path],
-    );
+    const next = selectedDrives.includes(path)
+      ? selectedDrives.filter((p) => p !== path)
+      : [...selectedDrives, path];
+    changeScopeSelection(next.length ? choiceOf(next, activeRoot) : { mode: "active", drives: [] });
   }
 
   async function renameThread(id: string, title: string) {
@@ -2057,7 +2306,8 @@ function ViveSecAppInner() {
   // remembered id is only written back AFTER this ran, otherwise the initial
   // `conversationId === null` would erase it before it could be read.
   useEffect(() => {
-    if (!drive || boxState !== "online") return;
+    // After the scope: an old "every drive" thread is not reopened by itself (R-K5).
+    if (!drive || boxState !== "online" || scopeFor !== drive) return;
     let cancelled = false;
     const storageKey = appKey(`vivesec_conversation:${chatProfile}:${drive}`);
     // A thread still being created for the previous drive or profile must
@@ -2074,7 +2324,10 @@ function ViveSecAppInner() {
         if (restoredRef.current !== storageKey) {
           restoredRef.current = storageKey;
           const saved = window.localStorage.getItem(storageKey);
-          if (saved && saved !== "default" && list.some((c) => c.id === saved)) {
+          const reopen = (c: { id: string; drives?: string[] }) =>
+            c.id === saved &&
+            (scopeDrives.length <= 1 || !!c.drives?.length || scopeChoice.mode === "all");
+          if (saved && saved !== "default" && list.some(reopen)) {
             void openConversation(saved);
             return;
           }
@@ -2092,7 +2345,7 @@ function ViveSecAppInner() {
     };
     // openConversation/refreshConversations both derive from threadScope.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [drive, boxState, chatProfile]);
+  }, [drive, boxState, chatProfile, scopeFor]);
 
   useEffect(() => {
     if (!drive) return;
@@ -2627,6 +2880,11 @@ function ViveSecAppInner() {
         params: paramsDict(taskParams),
         lang,
         drive: drive || undefined,
+        drives: packDrives(
+          workPack,
+          selectedDrives,
+          scopeDrives.map((d) => d.path),
+        ),
         conversationId: threadId ?? undefined,
         profile: chatProfile,
       });
@@ -2634,6 +2892,7 @@ function ViveSecAppInner() {
       setWorkPack(EMPTY_PACK);
       setTaskParams([]);
       setWorkPackOpen(false);
+      setPackFromChat(false);
     } catch (err) {
       // The work pack stays in the composer, to be corrected and sent again.
       if (isPurposeError(err)) setPurposeDialog(true);
@@ -2655,6 +2914,7 @@ function ViveSecAppInner() {
   const officeContext: OfficeContextValue = {
     enabled: officeOn,
     drive,
+    drives: selectedDrives.length ? selectedDrives : undefined,
     lang,
     conversationId,
     profile: chatProfile,
@@ -2682,6 +2942,7 @@ function ViveSecAppInner() {
       setMobilePane("results");
     },
     openWorkPack: (query) => {
+      if (officeMode === "chat") setPackFromChat(true);
       setOfficeMode("task");
       setWorkPackOpen(true);
       putInComposer(query);
@@ -2928,7 +3189,12 @@ function ViveSecAppInner() {
 
   /* ---------- Render ---------- */
   return (
-    <AppContexts drive={drive} openGraph={openInvestigationGraph} office={officeContext}>
+    <AppContexts
+      drive={drive}
+      driveScope={driveScope}
+      openGraph={openInvestigationGraph}
+      office={officeContext}
+    >
       {/* One viewport, no page scroll: only the message list scrolls, so the
         composer and the quick actions stay put. dvh so the mobile URL bar
         cannot push the composer off-screen. */}
@@ -2968,6 +3234,15 @@ function ViveSecAppInner() {
                   <Network className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">{tm("Relationships")}</span>
                 </button>
+              )}
+              {driveChoosable && (scopeDrives.length > 1 || scopeProbed) && (
+                <ActiveDrivePicker
+                  drives={scopeDrives}
+                  active={activeRoot}
+                  busy={drivePicking}
+                  probed={scopeProbed}
+                  onChoose={(path) => void chooseDrive(path)}
+                />
               )}
               {storeAvailable && (
                 <button
@@ -3462,13 +3737,11 @@ function ViveSecAppInner() {
                       drive={drive}
                       pack={workPack}
                       params={taskParams}
-                      onPack={setWorkPack}
+                      onPack={changeWorkPack}
                       onParams={setTaskParams}
-                      onClose={() => {
-                        setWorkPackOpen(false);
-                        setWorkPack(EMPTY_PACK);
-                        setTaskParams([]);
-                      }}
+                      onClose={clearWorkPack}
+                      fromChat={packFromChat}
+                      onBackToChat={() => chooseOfficeMode("chat")}
                     />
                   </div>
                 )}
@@ -3571,10 +3844,7 @@ function ViveSecAppInner() {
                   {/* E30: a task on chosen folders and files (the work pack). */}
                   {officeOn && (
                     <button
-                      onClick={() => {
-                        if (!workPackOpen) setOfficeMode("task");
-                        setWorkPackOpen((v) => !v);
-                      }}
+                      onClick={() => setWorkPackOpen((v) => !v)}
                       className="relative grid h-9 w-9 place-items-center rounded-lg transition hover:bg-ink/10 disabled:opacity-40"
                       style={{ color: workPackOpen ? ACCENT_TEXT : inkText(0.6) }}
                       disabled={boxState !== "online" || liveBusy || !!wizard || noRoom || noDrive}
@@ -4104,7 +4374,8 @@ function ViveSecAppInner() {
                 scopeDrives={scopeDrives}
                 selectedDrives={selectedDrives}
                 onToggleScopeDrive={toggleScopeDrive}
-                onClearScope={() => changeScopeSelection([])}
+                onClearScope={() => changeScopeSelection({ mode: "all", drives: [] })}
+                scopeProbed={scopeProbed}
                 onInsertFile={(f) => {
                   setPickerOpen(false);
                   setMessages((m) => [
@@ -6442,10 +6713,12 @@ function SearchCard({
   // outgrew the answer itself and buried it.
   const visibleCitations = showAllSources ? msg.citations : msg.citations.slice(0, 1);
   const hiddenCount = msg.citations.length - visibleCitations.length;
-  // Which drive a passage came from only matters once an answer mixes several;
-  // on a single-drive box the badge would be noise on every card.
+  // Which drive a passage came from matters once the scope spans several
+  // drives or an answer mixes them; on a single-drive box it would be noise.
+  const driveLabel = useDriveLabel();
   const crossDrive =
     new Set(msg.citations.map((c) => driveNameOf(c.fileId)).filter(Boolean)).size > 1;
+  const citationDrive = (path: string) => driveLabel(path) || (crossDrive ? driveNameOf(path) : "");
   // The card icon already says "search"; repeating the "/search" prefix does not.
   const term = msg.query.replace(/^\/\w+\s*/, "").trim();
 
@@ -6472,6 +6745,7 @@ function SearchCard({
                 >
                   <Icon className={`h-3 w-3 shrink-0 ${fileTint(f.type).split(" ")[0]}`} />
                   <span className="truncate">{f.name}</span>
+                  <DriveTag path={f.id} />
                 </button>
               );
             })}
@@ -6503,9 +6777,9 @@ function SearchCard({
                         OCR {c.ocrQuality}%
                       </span>
                     )}
-                    {crossDrive && driveNameOf(c.fileId) && (
+                    {citationDrive(c.fileId) && (
                       <span className="ml-auto shrink-0 rounded-full border border-ink/10 bg-shade/30 px-1.5 py-0.5 text-[10px] text-ink/60">
-                        {driveNameOf(c.fileId)}
+                        {citationDrive(c.fileId)}
                       </span>
                     )}
                   </div>
@@ -7701,6 +7975,8 @@ function DrivePanel(props: {
   selectedDrives: string[];
   onToggleScopeDrive: (path: string) => void;
   onClearScope: () => void;
+  /** The drives came from the box probe (DRIVE_PROBE_HINT). */
+  scopeProbed?: boolean;
 }) {
   const {
     open,
@@ -7810,6 +8086,17 @@ function DrivePanel(props: {
                     )}
                   </div>
                 )}
+              </div>
+            ) : props.scopeDrives.length > 1 ? (
+              // Several drives in reach (R-K5): say which one is listed here.
+              <div
+                className="ml-2 inline-flex min-w-0 items-center gap-1.5 text-[12px] text-ink/80"
+                title={props.drive}
+              >
+                <Laptop className="h-3.5 w-3.5 shrink-0" style={{ color: ACCENT_TEXT }} />
+                <span className="truncate">
+                  {props.scopeDrives.find((d) => d.active)?.name || driveName || t.driveRoot}
+                </span>
               </div>
             ) : (
               <>
@@ -7981,6 +8268,11 @@ function DrivePanel(props: {
                   );
                 })}
               </div>
+            </div>
+          )}
+          {props.scopeProbed && (
+            <div className="border-t border-ink/5 px-3 py-1.5 text-[10.5px] leading-snug text-ink/50">
+              {tm(DRIVE_PROBE_HINT)}
             </div>
           )}
         </div>

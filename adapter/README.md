@@ -122,22 +122,40 @@ without the two settings); a `VVS-User` in the local namespace is refused and
 The gateway being down answers `502`.
 
 When the app is not opened from a ViVeSecBox room that has a drive, the
-ViVeSecBox sends the bare drive prefix (`VVS-Drive: /storage/drives/`); its
-tile has no drive choice of its own. That is no drive, never "every drive
+ViVeSecBox sends the bare drive prefix (`VVS-Drive: /storage/drives/`) and the
+user's drives in `VVS-Other-Drives` (observed on the Office AI tile,
+2026-12-03; opened from a drive it lists the bare prefix among the others,
+which is dropped without a warning). The bare prefix is no drive, never "every drive
 under the prefix". The adapter then takes the drives the caller is granted, in
 the usual scope order (`VVS-Other-Drives`, the entitlements file, a token, then
 the box probe below), and
 makes the first of them the active drive. The read scope is all of them, as it
-would be when opened from a room with that drive. A generated file is not
+would be when opened from a room with that drive (the UI narrows its requests
+to the active drive by default, R-K5). A generated file is not
 delivered to a drive the user did not open: it stays on the box for download
 (`reason: "no-drive"`). With nothing granted, `GET /api/v1/ui/init` still
 answers `200` with `drive_selected: false` and an empty `drive`, so the app
 loads and says so, and every drive-bound call answers `403 {"error":
 "no_drive"}`.
 
+The user may pick the active drive among the granted ones instead
+(`drive_choice.py`): `GET /api/v1/ui/scope` then reports `choosable: true` (and
+`chosen` once a choice applies), and `POST /api/v1/ui/scope/active {"drive":
+"<root>"}` stores the choice per user and channel (under
+`ADAPTER_SESSION_DIR/drive-choice/`; memory only without it). Only a granted
+drive the ACL does not hide is accepted (`403` otherwise), an empty `drive`
+forgets the choice, and a request whose drive the box named answers `409
+drive_fixed`. It is a preference, not a grant: every request takes it only
+while that drive is still granted, else the first granted drive is active as
+before, without an error. A drive the user picked receives the generated files
+over ws-fs like a drive the box named. The choice travels in a POST body
+because the tile's frame socket passes no custom header and drops the query of
+a GET.
+
 The box probe (`drive_probe.py`, `ADAPTER_SCOPE_BOX_PROBE`, on by default in
-`vivesecbox` integration) is the stand-in until the ViVeSecBox sends
-`VVS-Other-Drives` on the tile. Only for a bare `VVS-Drive`, and only when no
+`vivesecbox` integration) is the fallback for a tile request without
+`VVS-Other-Drives` (the tile sent none until late 2026-11; with the header it
+does not run). Only for a bare `VVS-Drive`, and only when no
 earlier source granted anything, the adapter asks the ViVeSecBox over ws-fs
 (`get-file`, in the user's name) for the smallest synced file (up to 16 MiB,
 at most three tries) of every synced drive. A drive is granted only when the
@@ -1789,7 +1807,11 @@ It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
 
 The work pack is built again when the task runs, inside the request's scope (the
 scope check runs again, so a path that left the scope fails the task), with the
-caller's ACL; the result folder is never part of a pack. Tasks run one at a time
+caller's ACL; the result folder is never part of a pack. A pack may name files of
+several granted drives (R-K5): the client's `drives` must cover them (it only
+narrows, a drive not granted is 403, a path outside it 403, `..` 400). The task
+is a job of the active drive (the drive the request came from): it is listed
+there, not under the other drives its files are on. Tasks run one at a time
 in their own queue. Every model call of a task waits for the heavy slot and holds
 it only for that call, so it is "task" work on the machine's GPU gate and an
 interactive chat goes first. Another user's task does not exist for the caller
@@ -1964,10 +1986,14 @@ They are only a suggestion: the client sends the kept or edited values with
   (`items`, `folders`, `files`, `groups`, `left_out`, `keywords`, `searched`,
   `params`, `recognition`, `created`, `expires`).
 - **Start**: `POST /api/v1/ui/task/start {proposal_id, folders?, files?, params?,
-  lang, purpose}` starts it as a task on the A8 path: with the files the caller
+  drives?, lang, purpose}` starts it as a task on the A8 path: with the files the caller
   kept or added, or the proposal's own when neither is given. The paths are
   checked against the caller's scope *now*, as for any task (403
-  `out_of_scope`, 404 hidden or missing). The reply is the A8 202 plus
+  `out_of_scope`, 404 hidden or missing). The scope is the one the proposal
+  was made in (the chat's `drives`), cut to what the caller is granted now,
+  never a wider one (R-K5): without `drives` the task gets the proposal's
+  scope, and `drives` naming a drive outside it is refused (403
+  `out_of_scope`). The reply is the A8 202 plus
   `proposal_id`; a proposal starts once.
 - **Dismiss**: `POST /api/v1/ui/task/dismiss {proposal_id}`.
 

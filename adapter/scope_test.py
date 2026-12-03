@@ -210,6 +210,22 @@ class ResolveRequestTest(unittest.TestCase):
                          (corpus.norm(FINANCE), corpus.norm(HR)))
         self.assertTrue(warnings)
 
+    def test_the_bare_prefix_in_the_header_is_dropped_quietly(self):
+        # The Office AI tile opened from a drive lists the box root among the
+        # other drives (2026-12-03): no drive, and not worth a warning.
+        warnings = []
+        roots, source = scope.granted_drives(
+            header_for("/storage/drives/", "/storage/drives/AIBOX Install/", HR),
+            on_warning=warnings.append)
+        self.assertEqual(roots, ["/storage/drives/AIBOX Install", corpus.norm(HR)])
+        self.assertEqual(source, scope.SOURCE_HEADER)
+        self.assertEqual(warnings, [])
+        roots, _ = scope.granted_drives(header_for("/storage/drives/", "/etc"),
+                                        on_warning=warnings.append)
+        self.assertEqual(roots, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("/etc", warnings[0])
+
     def test_entitlements_apply_only_without_a_header(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "entitlements.json")

@@ -1,7 +1,8 @@
 """Which drives a ViVeSecBox user reaches, asked from the box itself.
 
 Fallback scope source for a request whose `VVS-Drive` is the bare prefix and
-that carries no `VVS-Other-Drives` header (the Office AI tile, 2026-11). The
+that carries no `VVS-Other-Drives` header (the Office AI tile until late 2026-11;
+since then it sends the header, and the probe does not run). The
 box's `get-file` call (docs/aibox_patch_0902.md) returns a file only when the
 named user may reach a drive that contains it, so fetching one small synced
 file per drive in the user's name tells which drives are theirs.

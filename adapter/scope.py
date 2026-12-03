@@ -67,8 +67,9 @@ class Entitlements:
     """user -> drive roots, read from a JSON map (`ADAPTER_ENTITLEMENTS`).
 
     Shape: `{"lars.nygaard": ["/storage/drives/finance/"], "*": [...]}`. This
-    is the stand-in for the box header while the contract is being agreed, so
-    multi-drive retrieval can be exercised on a box that does not send it yet.
+    is the stand-in for the box header where the box does not send it (the
+    Jetson box, or an operator granting drives by hand), so multi-drive
+    retrieval can be exercised without it.
     The file is re-read when its mtime changes; an unreadable or malformed file
     grants nothing rather than keeping a stale grant.
     """
@@ -331,8 +332,13 @@ def granted_drives(other_drives_header=None, user="", entitlements=None,
         if known:
             candidates, source = known, SOURCE_ALL_DRIVES
     usable = []
+    bare = set(corpus.prefixes())
     for path in candidates:
         candidate = corpus.norm(path or "")
+        if candidate in bare:
+            # The box lists its bare root among the other drives when opened
+            # from a drive (Office AI tile, 2026-12): no drive, dropped quietly.
+            continue
         try:
             corpus.corpus_id_of_drive(candidate)
         except ValueError:

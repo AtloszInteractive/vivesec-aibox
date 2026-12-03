@@ -22,7 +22,7 @@ def vvs(path):
     return base64.urlsafe_b64encode(path.encode("utf-8")).decode("ascii")
 
 
-class NoDriveHttpTest(unittest.TestCase):
+class _AdapterServer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
@@ -71,6 +71,8 @@ class NoDriveHttpTest(unittest.TestCase):
         except urllib.error.HTTPError as error:
             return error.code, json.load(error)
 
+
+class NoDriveHttpTest(_AdapterServer):
     def test_the_handshake_loads_without_a_drive(self):
         for drive in (self.prefix + "/", self.prefix):
             status, body = self.call("/api/v1/ui/init", drive)
@@ -207,6 +209,163 @@ class NoDriveHttpTest(unittest.TestCase):
                                     other=[self.prefix + "/finance"])
         self.assertEqual(status, 200)
         self.assertIn(body["name"], [f.get("name") for f in listing["files"]])
+
+
+class DriveChoiceHttpTest(_AdapterServer):
+    """R-K5: the user picks the active drive among the granted ones when the
+    box named none; re-checked on every request, never widening."""
+
+    def setUp(self):
+        super().setUp()
+        choices = patch.object(self.service, "DRIVE_CHOICES",
+                               self.service.drive_choice.DriveChoices())
+        choices.start()
+        self.addCleanup(choices.stop)
+        self.finance, self.legal = self.prefix + "/finance", self.prefix + "/legal"
+        self.both = [self.finance, self.legal]
+
+    def choose(self, drive, other=None, bare=True):
+        return self.call("/api/v1/ui/scope/active", self.prefix + "/" if bare else drive,
+                         {"drive": drive}, other=self.both if other is None else other)
+
+    def scope(self, other=None):
+        return self.call("/api/v1/ui/scope", self.prefix + "/",
+                         other=self.both if other is None else other)
+
+    def test_the_chosen_drive_becomes_active(self):
+        status, body = self.scope()
+        self.assertEqual((body["active_drive"], body["choosable"], body["chosen"]),
+                         (self.finance, True, False))
+        status, body = self.choose(self.legal + "/")
+        self.assertEqual((status, body["active_drive"], body["chosen"]),
+                         (200, self.legal, True))
+        status, body = self.scope()
+        self.assertEqual((body["active_drive"], body["chosen"]), (self.legal, True))
+        self.assertEqual([d["path"] for d in body["drives"]], [self.legal, self.finance])
+        status, body = self.call("/api/v1/ui/init", self.prefix + "/", other=self.both)
+        self.assertEqual(body["drive"], self.legal)
+
+    def test_a_drive_not_granted_is_refused_and_not_stored(self):
+        status, body = self.choose(self.prefix + "/hr")
+        self.assertEqual(status, 403)
+        status, body = self.choose("/etc")
+        self.assertEqual(status, 403)
+        self.assertEqual(self.scope()[1]["active_drive"], self.finance)
+
+    def test_a_withdrawn_grant_falls_back_to_the_first_granted_drive(self):
+        self.assertEqual(self.choose(self.legal)[0], 200)
+        status, body = self.scope(other=[self.finance, self.prefix + "/hr"])
+        self.assertEqual(status, 200)
+        self.assertEqual((body["active_drive"], body["chosen"]), (self.finance, False))
+        self.assertEqual([d["path"] for d in body["drives"]],
+                         [self.finance, self.prefix + "/hr"])
+        # Granted again: the choice applies again, it was never widened.
+        self.assertEqual(self.scope()[1]["active_drive"], self.legal)
+
+    def test_a_drive_the_box_names_wins_and_cannot_be_moved(self):
+        self.assertEqual(self.choose(self.legal)[0], 200)
+        status, body = self.call("/api/v1/ui/scope", self.finance + "/", other=self.both)
+        self.assertEqual((body["active_drive"], body["choosable"]), (self.finance, False))
+        status, body = self.choose(self.legal, bare=False)
+        self.assertEqual((status, body["error"]), (409, "drive_fixed"))
+
+    def test_the_choice_is_per_user(self):
+        self.assertEqual(self.choose(self.legal)[0], 200)
+        other = patch.object(self.service.drive_choice, "key_of",
+                             side_effect=lambda caller: "vvs:someone-else")
+        with other:
+            self.assertEqual(self.scope()[1]["active_drive"], self.finance)
+
+    def test_an_empty_choice_forgets_it(self):
+        self.assertEqual(self.choose(self.legal)[0], 200)
+        status, body = self.choose("")
+        self.assertEqual((status, body["active_drive"], body["chosen"]),
+                         (200, self.finance, False))
+        self.assertEqual(self.scope()[1]["active_drive"], self.finance)
+
+    def test_nothing_granted_is_still_no_drive(self):
+        status, body = self.choose(self.legal, other=[])
+        self.assertEqual((status, body["error"]), (403, "no_drive"))
+
+    def test_the_tile_as_observed_on_the_dev_spark(self):
+        # 2026-12-03: the box sends the user's drives in VVS-Other-Drives; from
+        # a drive it lists the bare root among them. samplecompany and
+        # TesztMappa are synced but not the user's: never offered.
+        install, anigo, onedrive = (self.prefix + "/AIBOX Install", self.prefix + "/AniGo",
+                                    self.prefix + "/OneDrive")
+        probe = patch.object(self.service.WSFS, "get_file",
+                             side_effect=AssertionError("the probe must not run"))
+        probe.start()
+        self.addCleanup(probe.stop)
+        listed = [install + "/", anigo + "/", onedrive + "/"]
+        status, body = self.scope(other=listed)
+        self.assertEqual((status, body["source"], body["choosable"]), (200, "header", True))
+        self.assertEqual([d["path"] for d in body["drives"]], [install, anigo, onedrive])
+        self.assertEqual([d["name"] for d in body["drives"]], ["AIBOX Install", "AniGo", "OneDrive"])
+        for foreign in (self.prefix + "/samplecompany", self.prefix + "/TesztMappa"):
+            self.assertEqual(self.choose(foreign, other=listed)[0], 403)
+        self.assertEqual(self.choose(anigo, other=listed)[0], 200)
+        self.assertEqual(self.scope(other=listed)[1]["active_drive"], anigo)
+        from_drive = [self.prefix + "/", install + "/", onedrive + "/"]
+        status, body = self.call("/api/v1/ui/scope", anigo + "/", other=from_drive)
+        self.assertEqual((status, body["active_drive"], body["choosable"]), (200, anigo, False))
+        self.assertEqual(sorted(d["path"] for d in body["drives"]),
+                         sorted([install, anigo, onedrive]))
+        self.assertEqual(self.choose(install, other=from_drive, bare=False)[1]["error"],
+                         "drive_fixed")
+
+    def test_a_file_goes_to_the_chosen_drive(self):
+        sent = []
+
+        def put_file(user, drive, name, content, **_kw):
+            sent.append((user, drive, name))
+            return {"path": drive + "/ViveSec/" + name}
+
+        put = patch.object(self.service.WSFS, "put_file", side_effect=put_file)
+        put.start()
+        self.addCleanup(put.stop)
+        self.assertEqual(self.choose(self.legal)[0], 200)
+        status, body = self.call("/api/v1/ui/save", self.prefix + "/",
+                                 {"name": "memo", "text": "hello"}, other=self.both)
+        self.assertEqual(status, 200)
+        self.assertIs(body["transferred"], True)
+        self.assertEqual([(u, d) for u, d, _n in sent], [("u-root", self.legal)])
+
+    def test_the_conversation_namespace_follows_the_active_drive(self):
+        status, made = self.call("/api/v1/ui/conversations/create", self.prefix + "/",
+                                 {"drives": [self.finance]}, other=self.both)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.choose(self.legal)[0], 200)
+        status, listing = self.call("/api/v1/ui/conversations/list", self.prefix + "/",
+                                    {}, other=self.both)
+        self.assertEqual(status, 200)
+        self.assertNotIn(made["conversation"]["id"],
+                         [c["id"] for c in listing["conversations"]])
+        self.assertEqual(self.choose(self.finance)[0], 200)
+        status, listing = self.call("/api/v1/ui/conversations/list", self.prefix + "/",
+                                    {}, other=self.both)
+        self.assertIn(made["conversation"]["id"], [c["id"] for c in listing["conversations"]])
+
+
+class DriveChoiceStoreTest(unittest.TestCase):
+    def test_it_survives_a_restart_and_a_purge_forgets_it(self):
+        import drive_choice
+        with tempfile.TemporaryDirectory() as temp:
+            store = drive_choice.DriveChoices.from_env({"ADAPTER_SESSION_DIR": temp})
+            store.set("vvs:a", "/storage/drives/legal/")
+            again = drive_choice.DriveChoices.from_env({"ADAPTER_SESSION_DIR": temp})
+            self.assertEqual(again.get("vvs:a"), "/storage/drives/legal")
+            self.assertIsNone(again.get("local:a"))
+            again.purge()
+            self.assertIsNone(drive_choice.DriveChoices.from_env(
+                {"ADAPTER_SESSION_DIR": temp}).get("vvs:a"))
+
+    def test_pick_only_returns_a_granted_root(self):
+        import drive_choice
+        granted = ["/storage/drives/a", "/storage/drives/b"]
+        self.assertEqual(drive_choice.pick(granted, "/storage/drives/b/"), "/storage/drives/b")
+        self.assertIsNone(drive_choice.pick(granted, "/storage/drives/c"))
+        self.assertIsNone(drive_choice.pick(granted, ""))
 
 
 if __name__ == "__main__":
