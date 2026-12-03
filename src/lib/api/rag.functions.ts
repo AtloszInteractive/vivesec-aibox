@@ -839,14 +839,18 @@ function withinDrive(path: string, drive: string): boolean {
   return p === root || p.startsWith(root + "/");
 }
 
+/** One folder. `drive` is the active drive the request is made from; `root`
+ *  the granted drive being browsed (R-K5 3/3), the active one by default.
+ *  Browsing another drive never changes the active one. */
 export async function listDriveChildren({
   data,
 }: {
-  data: { drive?: string; path?: string };
+  data: { drive?: string; root?: string; path?: string };
 }): Promise<{ ok: boolean; entries: DriveEntryInfo[]; error?: string }> {
   const drive = data.drive ?? adapterDefaultDrive();
-  const path = (data.path || drive).replace(/\/+$/, "");
-  if (!withinDrive(path, drive)) {
+  const root = data.root || drive;
+  const path = (data.path || root).replace(/\/+$/, "");
+  if (!withinDrive(path, root)) {
     return { ok: false, entries: [], error: "path outside the drive" };
   }
   try {
@@ -869,10 +873,15 @@ export async function listDriveChildren({
 export async function listDriveFiles({
   data,
 }: {
-  data: { drive?: string; pattern?: string };
+  /** `drives` narrows the search to these granted drives; none = every one. */
+  data: { drive?: string; pattern?: string; drives?: string[] };
 }): Promise<{ ok: boolean; files: DriveFileInfo[]; truncated: boolean; error?: string }> {
   try {
-    const res = await adapterDriveFiles(data.drive ?? adapterDefaultDrive(), data.pattern ?? "");
+    const res = await adapterDriveFiles(
+      data.drive ?? adapterDefaultDrive(),
+      data.pattern ?? "",
+      data.drives,
+    );
     return {
       ok: true,
       truncated: res.truncated,

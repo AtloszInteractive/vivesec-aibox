@@ -1291,12 +1291,14 @@ export async function adapterChildren(path: string): Promise<MirrorEntry[]> {
 /**
  * Filename lookup under a drive, straight from the adapter's metadata mirror.
  * This is the `#search files:` quick action (spec F7 UX 2.A): deterministic, no
- * model involved, and scoped to the VVS-Drive header. An empty pattern lists
- * everything, capped by the adapter's ADAPTER_FILE_SEARCH_LIMIT.
+ * model involved, and over every drive in the request's scope unless `drives`
+ * narrows it (the adapter refuses a drive outside the scope with 403). An empty
+ * pattern lists everything, capped by the adapter's ADAPTER_FILE_SEARCH_LIMIT.
  */
 export async function adapterDriveFiles(
   drive: string,
   pattern = "",
+  drives?: string[],
 ): Promise<{ entries: MirrorEntry[]; truncated: boolean }> {
   const res = await apiFetch(`${adapterUrl()}/api/v1/ui/query`, {
     method: "POST",
@@ -1305,6 +1307,7 @@ export async function adapterDriveFiles(
       action: "search",
       mode: "files",
       query: `files:${pattern}`,
+      ...(drives?.length ? { drives } : {}),
       ...purposeFields(),
     }),
     signal: AbortSignal.timeout(FILES_TIMEOUT_MS),

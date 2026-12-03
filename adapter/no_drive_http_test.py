@@ -67,7 +67,10 @@ class _AdapterServer(unittest.TestCase):
             headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=5) as response:
-                return response.status, json.load(response)
+                raw = response.read()
+                if response.headers.get_content_type() != "application/json":
+                    return response.status, raw
+                return response.status, json.loads(raw)
         except urllib.error.HTTPError as error:
             return error.code, json.load(error)
 
@@ -345,6 +348,61 @@ class DriveChoiceHttpTest(_AdapterServer):
         status, listing = self.call("/api/v1/ui/conversations/list", self.prefix + "/",
                                     {}, other=self.both)
         self.assertIn(made["conversation"]["id"], [c["id"] for c in listing["conversations"]])
+
+    def test_another_granted_drive_is_browsed_without_moving_the_active_one(self):
+        # R-K5 3/3: the tile names one drive; the drive panel lists, searches
+        # and opens the other granted drives, never one outside the grant.
+        hr = self.prefix + "/hr"
+        mirror = self.service.MetaMirror()
+        for root in (self.finance, self.legal, hr):
+            mirror.upsert(root, file=False, mtime=None, size=None)
+            mirror.upsert(root + "/a.txt", file=True, mtime=1, size=5)
+        reads = []
+
+        def get_file(user, path, timeout=30.0):
+            reads.append(path)
+            return {"type": "get-file"}, b"hello"
+
+        for patcher in (patch.object(self.service, "MIRROR", mirror),
+                        patch.object(self.service.WSFS, "get_file", side_effect=get_file)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        named, other = self.finance + "/", [self.legal + "/"]
+
+        status, body = self.call("/api/v1/ui/files/children", named,
+                                 {"path": self.legal}, other=other)
+        self.assertEqual(status, 200)
+        self.assertEqual([e["path"] for e in body["entries"]], [self.legal + "/a.txt"])
+        for path in (hr, self.legal + "/../hr", "/etc"):
+            with self.subTest(path=path):
+                status, _ = self.call("/api/v1/ui/files/children", named,
+                                      {"path": path}, other=other)
+                self.assertEqual(status, 403)
+
+        def search(drives=None):
+            body = {"action": "search", "mode": "files", "query": "files:a.txt"}
+            if drives is not None:
+                body["drives"] = drives
+            return self.call("/api/v1/ui/query", named, body, other=other)
+
+        status, body = search([self.legal])
+        self.assertEqual(status, 200)
+        self.assertEqual([f["path"] for f in body["files"]], [self.legal + "/a.txt"])
+        status, body = search()
+        self.assertEqual(sorted(f["path"] for f in body["files"]),
+                         [self.finance + "/a.txt", self.legal + "/a.txt"])
+        self.assertEqual(search([hr])[0], 403)
+
+        status, _ = self.call("/api/v1/ui/file", named, {"path": self.legal + "/a.txt"},
+                              other=other)
+        self.assertEqual(status, 200)
+        for path in (hr + "/a.txt", self.legal + "/../hr/a.txt"):
+            with self.subTest(path=path):
+                status, _ = self.call("/api/v1/ui/file", named, {"path": path}, other=other)
+                self.assertEqual(status, 403)
+        self.assertEqual(reads, [self.legal + "/a.txt"])
+        status, body = self.call("/api/v1/ui/scope", named, other=other)
+        self.assertEqual((body["active_drive"], body["choosable"]), (self.finance, False))
 
 
 class DriveChoiceStoreTest(unittest.TestCase):

@@ -2403,6 +2403,23 @@ const M: Record<string, Tri> = {
     "matchende filer i dette drev",
     "passende Dateien in diesem Laufwerk",
   ],
+  // R-K5 3/3: the file panel browses and searches the drives under "Search in".
+  "Selected drives": ["Kiválasztott meghajtók", "Valgte drev", "Ausgewählte Laufwerke"],
+  "Search the selected drives": [
+    "Keresés a kiválasztott meghajtókon",
+    "Søg i de valgte drev",
+    "In den ausgewählten Laufwerken suchen",
+  ],
+  "1 matching file in the selected drives": [
+    "1 egyező fájl a kiválasztott meghajtókon",
+    "1 matchende fil i de valgte drev",
+    "1 passende Datei in den ausgewählten Laufwerken",
+  ],
+  "matching files in the selected drives": [
+    "egyező fájl a kiválasztott meghajtókon",
+    "matchende filer i de valgte drev",
+    "passende Dateien in den ausgewählten Laufwerken",
+  ],
   "first results only": [
     "csak az első találatok",
     "kun de første resultater",

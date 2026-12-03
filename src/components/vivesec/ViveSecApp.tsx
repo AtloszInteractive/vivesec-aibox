@@ -916,6 +916,10 @@ function packDrives(pack: WorkPack, selected: string[], roots: string[]) {
   return out;
 }
 
+/** A folder of the drive panel; at the common root of several browsed drives
+ *  (R-K5 3/3) each drive is one, marked when it is the active drive. */
+type BrowseFolder = { path: string; name: string; drive?: boolean; active?: boolean };
+
 function toDriveFile(
   f: { path: string; name: string; size: number | null; mtime: number | null },
   driveRoot: string,
@@ -982,7 +986,7 @@ function ViveSecAppInner() {
     },
   ]);
   const [files, setFiles] = useState<DriveFile[]>([]);
-  const [folders, setFolders] = useState<{ path: string; name: string }[]>([]);
+  const [folders, setFolders] = useState<BrowseFolder[]>([]);
   const [cwd, setCwd] = useState("");
   const [searchHits, setSearchHits] = useState<DriveFile[] | null>(null);
   const [searchTruncated, setSearchTruncated] = useState(false);
@@ -1296,6 +1300,7 @@ function ViveSecAppInner() {
   const [scopeProbed, setScopeProbed] = useState(false);
   const [drivePicking, setDrivePicking] = useState(false);
   const activeRoot = (drive || "").replace(/\/+$/, "");
+  const driveName = activeRoot.split("/").pop() ?? "";
   /** The drives a request narrows to; [] = every drive the box grants (one
    *  drive only, or "all" chosen). */
   const selectedDrives = useMemo(() => {
@@ -1422,14 +1427,60 @@ function ViveSecAppInner() {
     for (const f of list) fileIndexRef.current.set(f.id, f);
   }, []);
 
+  /** R-K5 3/3: the drives the file panel shows follow "Search in": the one
+   *  selected drive, or the selected ones ("all" = every granted drive) as
+   *  folders at a common root. Browsing never moves the active drive: every
+   *  request is still made from it, only the path points elsewhere, and the
+   *  box checks that path against the drives it grants. */
+  const browseKey = useMemo(() => {
+    if (scopeDrives.length <= 1) return activeRoot;
+    const picked = new Set(selectedDrives);
+    const shown = scopeDrives
+      .map((d) => d.path.replace(/\/+$/, ""))
+      .filter((path) => !picked.size || picked.has(path));
+    // The scope of a newly active drive is still on its way.
+    return shown.length ? shown.join("\u0000") : activeRoot;
+  }, [scopeDrives, selectedDrives, activeRoot]);
+  const browseDrives = useMemo(() => (browseKey ? browseKey.split("\u0000") : []), [browseKey]);
+  const browseMulti = browseDrives.length > 1;
+  const browseRootOf = useCallback(
+    (path: string) =>
+      browseDrives.find((root) => path === root || path.startsWith(`${root}/`)) ?? "",
+    [browseDrives],
+  );
+  const driveNameOf = useCallback(
+    (root: string) => {
+      if (scopeDrives.length <= 1 && root === activeRoot) return driveName;
+      const known = scopeDrives.find((d) => d.path.replace(/\/+$/, "") === root);
+      return known?.name || root.split("/").pop() || "";
+    },
+    [scopeDrives, activeRoot, driveName],
+  );
+  // Only the latest listing may fill the panel when folders are opened quickly.
+  const listingRef = useRef(0);
+  // The drive of the folder on screen; "" only at the common root of several.
+  const cwdRoot = browseRootOf(cwd) || (browseMulti ? "" : (browseDrives[0] ?? ""));
+  const browseLocations = useMemo<BrowseFolder[]>(
+    () =>
+      browseDrives.map((path) => ({
+        path,
+        name: driveNameOf(path),
+        drive: true,
+        active: path === activeRoot,
+      })),
+    [browseDrives, driveNameOf, activeRoot],
+  );
+
   const loadFolder = useCallback(
-    async (drivePath: string, folderPath?: string) => {
-      const root = drivePath.replace(/\/+$/, "");
+    async (rootPath: string, folderPath?: string) => {
+      const root = rootPath.replace(/\/+$/, "");
       const path = folderPath || root;
+      const ticket = ++listingRef.current;
       setFilesLoading(true);
       setFilesError("");
       try {
-        const res = await listDriveChildren({ data: { drive: drivePath, path } });
+        const res = await listDriveChildren({ data: { drive, root, path } });
+        if (ticket !== listingRef.current) return;
         if (!res.ok) throw new Error(res.error || "file listing failed");
         const rootSlash = root + "/";
         const nextFiles = res.entries
@@ -1445,22 +1496,52 @@ function ViveSecAppInner() {
         setFolders(nextFolders);
         setCwd(path);
       } catch (err) {
+        if (ticket !== listingRef.current) return;
         setFiles([]);
         setFolders([]);
         setFilesError(err instanceof Error ? err.message : "file listing failed");
       } finally {
-        setFilesLoading(false);
+        if (ticket === listingRef.current) setFilesLoading(false);
       }
     },
-    [rememberFiles],
+    [rememberFiles, drive],
   );
 
-  useEffect(() => {
-    if (!drive || boxState !== "online" || analyst) return;
-    void loadFolder(drive);
-  }, [drive, boxState, loadFolder, analyst]);
+  /** The common root of several browsed drives: each drive is a folder. */
+  const showDriveRoots = useCallback(() => {
+    ++listingRef.current;
+    setFilesLoading(false);
+    setFilesError("");
+    setFiles([]);
+    setFolders(browseLocations);
+    setCwd("");
+  }, [browseLocations]);
 
-  // Searching spans the whole drive, so it goes back to the box (`#search
+  /** Open a folder of the panel; "" is the common root of several drives. */
+  const openBrowseFolder = useCallback(
+    (path: string) => {
+      const root = browseRootOf(path);
+      if (!root) {
+        if (browseMulti) showDriveRoots();
+        else if (browseDrives[0]) void loadFolder(browseDrives[0]);
+        return;
+      }
+      void loadFolder(root, path);
+    },
+    [browseRootOf, browseMulti, browseDrives, showDriveRoots, loadFolder],
+  );
+  const openBrowseFolderRef = useRef(openBrowseFolder);
+  useEffect(() => {
+    openBrowseFolderRef.current = openBrowseFolder;
+  }, [openBrowseFolder]);
+
+  // A changed "Search in" (or drive) starts the panel at the top again.
+  useEffect(() => {
+    if (!drive || boxState !== "online" || analyst || !browseKey) return;
+    openBrowseFolderRef.current(browseKey.includes("\u0000") ? "" : browseKey);
+  }, [browseKey, drive, boxState, analyst]);
+
+  // Searching spans the selected drives, so it goes back to the box (`#search
   // files:`) instead of filtering the folder currently on screen.
   useEffect(() => {
     const term = driveSearch.trim();
@@ -1471,11 +1552,20 @@ function ViveSecAppInner() {
     }
     if (!drive || boxState !== "online") return;
     let cancelled = false;
+    // One granted drive: no narrowing, as before. Several: the selected ones
+    // (none = every granted drive); the active one until the scope is read.
+    const narrow =
+      selectedDrives.length && (scopeDrives.length > 1 || scopeFor !== drive)
+        ? selectedDrives
+        : undefined;
     const timer = setTimeout(async () => {
-      const res = await listDriveFiles({ data: { drive, pattern: term } });
+      const res = await listDriveFiles({ data: { drive, pattern: term, drives: narrow } });
       if (cancelled) return;
-      const rootSlash = drive.replace(/\/+$/, "") + "/";
-      const hits = res.ok ? res.files.map((f) => toDriveFile(f, rootSlash)) : [];
+      const hits = res.ok
+        ? res.files.map((f) =>
+            toDriveFile(f, (browseRootOf(f.path) || drive.replace(/\/+$/, "")) + "/"),
+          )
+        : [];
       rememberFiles(hits);
       setSearchHits(hits);
       setSearchTruncated(Boolean(res.truncated));
@@ -1484,7 +1574,16 @@ function ViveSecAppInner() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [driveSearch, drive, boxState, rememberFiles]);
+  }, [
+    driveSearch,
+    drive,
+    boxState,
+    rememberFiles,
+    scopeDrives,
+    scopeFor,
+    selectedDrives,
+    browseRootOf,
+  ]);
 
   function selectDrive(path: string, demo = true) {
     setDrive(path);
@@ -1495,8 +1594,6 @@ function ViveSecAppInner() {
     setPreviewCitation(null);
     setDriveSearch("");
   }
-
-  const driveName = (drive || "").replace(/\/+$/, "").split("/").pop() ?? "";
 
   /* ---------- Results column ---------- */
   const markResult = useCallback((id: string) => {
@@ -4362,15 +4459,19 @@ function ViveSecAppInner() {
                 onSelectDrive={selectDrive}
                 folders={folders}
                 cwd={cwd}
+                browseRoot={cwdRoot}
+                browseName={driveNameOf(cwdRoot)}
+                browseMulti={browseMulti}
+                browseLabel={selectedDrives.length ? tm("Selected drives") : tm("All drives")}
                 onOpenFolder={(p) => {
                   setDriveSearch("");
-                  void loadFolder(drive, p);
+                  openBrowseFolder(p);
                 }}
                 searching={searchHits !== null}
                 searchTruncated={searchTruncated}
                 loading={filesLoading}
                 error={filesError}
-                onRefresh={() => void loadFolder(drive, cwd)}
+                onRefresh={() => openBrowseFolder(cwd)}
                 scopeDrives={scopeDrives}
                 selectedDrives={selectedDrives}
                 onToggleScopeDrive={toggleScopeDrive}
@@ -4428,8 +4529,10 @@ function ViveSecAppInner() {
         <DriveExplorerModal
           files={filteredFiles}
           folders={folders}
-          drive={drive}
-          driveName={driveName}
+          drive={cwdRoot}
+          driveName={driveNameOf(cwdRoot)}
+          locations={browseMulti ? browseLocations : undefined}
+          locationsLabel={selectedDrives.length ? tm("Selected drives") : tm("All drives")}
           cwd={cwd}
           search={driveSearch}
           searching={searchHits !== null}
@@ -4437,8 +4540,8 @@ function ViveSecAppInner() {
           loading={filesLoading}
           error={filesError}
           onSearch={setDriveSearch}
-          onNavigate={(path) => void loadFolder(drive, path)}
-          onRefresh={() => void loadFolder(drive, cwd)}
+          onNavigate={openBrowseFolder}
+          onRefresh={() => openBrowseFolder(cwd)}
           onOpen={(file) => {
             setExplorerOpen(false);
             setPreviewFile(file);
@@ -4453,7 +4556,7 @@ function ViveSecAppInner() {
           drive={drive}
           onOpen={(path) => {
             setStoreOpen(false);
-            if (!analyst) void loadFolder(drive, cwd || undefined);
+            if (!analyst) openBrowseFolder(cwd);
             openFile(path);
             setViewerCitations([]);
             setViewerIndex(0);
@@ -4462,7 +4565,7 @@ function ViveSecAppInner() {
           onClose={() => {
             setStoreOpen(false);
             // Uploads and deletes may have changed the folder on screen.
-            if (!analyst) void loadFolder(drive, cwd || undefined);
+            if (!analyst) openBrowseFolder(cwd);
           }}
         />
       )}
@@ -7963,8 +8066,15 @@ function DrivePanel(props: {
   driveName: string;
   drivePicker: boolean;
   onSelectDrive: (path: string) => void;
-  folders: { path: string; name: string }[];
+  folders: BrowseFolder[];
   cwd: string;
+  /** R-K5 3/3: the drive of the folder on screen ("" at the common root of
+   *  several browsed drives), its name, whether several drives are browsed,
+   *  and the name of their common root. */
+  browseRoot: string;
+  browseName: string;
+  browseMulti: boolean;
+  browseLabel: string;
   onOpenFolder: (path: string) => void;
   searching: boolean;
   searchTruncated: boolean;
@@ -7994,13 +8104,20 @@ function DrivePanel(props: {
     searchSnippets = [],
   } = props;
   const { folders, cwd, onOpenFolder, searching, searchTruncated, drive } = props;
+  const { browseRoot, browseName, browseMulti, browseLabel } = props;
 
-  // Breadcrumb from the drive root down to the folder on screen.
-  const driveRoot = drive.replace(/\/+$/, "");
-  const crumbs = cwd.startsWith(driveRoot)
-    ? cwd.slice(driveRoot.length).split("/").filter(Boolean)
-    : [];
-  const parent = crumbs.length ? cwd.slice(0, cwd.lastIndexOf("/")) : "";
+  // Breadcrumb from the browsed drive's root down to the folder on screen;
+  // with several drives the common root comes first.
+  const crumbs =
+    browseRoot && cwd.startsWith(browseRoot)
+      ? cwd.slice(browseRoot.length).split("/").filter(Boolean)
+      : [];
+  const parent: string | null = crumbs.length
+    ? cwd.slice(0, cwd.lastIndexOf("/"))
+    : browseMulti && browseRoot
+      ? ""
+      : null;
+  const activeRoot = drive.replace(/\/+$/, "");
   const { drives, driveName, drivePicker, onSelectDrive, loading, error, onRefresh } = props;
   const { t, tm } = useLang();
   const [actionFor, setActionFor] = useState<string | null>(null);
@@ -8091,12 +8208,10 @@ function DrivePanel(props: {
               // Several drives in reach (R-K5): say which one is listed here.
               <div
                 className="ml-2 inline-flex min-w-0 items-center gap-1.5 text-[12px] text-ink/80"
-                title={props.drive}
+                title={browseRoot || undefined}
               >
                 <Laptop className="h-3.5 w-3.5 shrink-0" style={{ color: ACCENT_TEXT }} />
-                <span className="truncate">
-                  {props.scopeDrives.find((d) => d.active)?.name || driveName || t.driveRoot}
-                </span>
+                <span className="truncate">{browseRoot ? browseName : browseLabel}</span>
               </div>
             ) : (
               <>
@@ -8155,7 +8270,7 @@ function DrivePanel(props: {
                 }}
                 onFocus={() => setAutoOpen(true)}
                 onBlur={() => setTimeout(() => setAutoOpen(false), 180)}
-                placeholder={t.searchInDriveRoot}
+                placeholder={browseMulti ? tm("Search the selected drives") : t.searchInDriveRoot}
                 className="w-full rounded-md border border-ink/10 bg-surface-3 py-2 pl-7 pr-2 text-[12.5px] text-ink placeholder:text-ink/40 outline-none focus:border-ink/20"
               />
               {autoOpen &&
@@ -8179,7 +8294,8 @@ function DrivePanel(props: {
                               className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12.5px] hover:bg-ink/5"
                             >
                               <Icon className="h-3.5 w-3.5 text-ink/60" />
-                              <span className="truncate">{f.name}</span>
+                              <span className="min-w-0 flex-1 truncate">{f.name}</span>
+                              <DriveTag path={f.id} />
                             </button>
                           );
                         })}
@@ -8277,20 +8393,33 @@ function DrivePanel(props: {
           )}
         </div>
 
-        {/* Breadcrumb — hidden while searching, which spans the whole drive */}
+        {/* Breadcrumb — hidden while searching, which spans the selected drives */}
         {!searching && (
           <div className="flex items-center gap-1 border-b border-ink/5 px-3 py-1.5 text-[11.5px] text-ink/55">
-            <button
-              onClick={() => onOpenFolder(driveRoot)}
-              className={`rounded px-1.5 py-0.5 transition hover:bg-ink/10 ${crumbs.length ? "text-ink/70" : "text-ink"}`}
-            >
-              {props.driveName || t.driveRoot}
-            </button>
+            {browseMulti && (
+              <button
+                onClick={() => onOpenFolder("")}
+                className={`shrink-0 rounded px-1.5 py-0.5 transition hover:bg-ink/10 ${browseRoot ? "text-ink/70" : "text-ink"}`}
+              >
+                {browseLabel}
+              </button>
+            )}
+            {browseRoot && (
+              <span className="flex min-w-0 items-center gap-1">
+                {browseMulti && <ChevronRight className="h-3 w-3 shrink-0 text-ink/30" />}
+                <button
+                  onClick={() => onOpenFolder(browseRoot)}
+                  className={`truncate rounded px-1.5 py-0.5 transition hover:bg-ink/10 ${crumbs.length ? "text-ink/70" : "text-ink"}`}
+                >
+                  {browseName || t.driveRoot}
+                </button>
+              </span>
+            )}
             {crumbs.map((seg, i) => (
               <span key={seg + i} className="flex min-w-0 items-center gap-1">
                 <ChevronRight className="h-3 w-3 shrink-0 text-ink/30" />
                 <button
-                  onClick={() => onOpenFolder(`${driveRoot}/${crumbs.slice(0, i + 1).join("/")}`)}
+                  onClick={() => onOpenFolder(`${browseRoot}/${crumbs.slice(0, i + 1).join("/")}`)}
                   className={`truncate rounded px-1.5 py-0.5 transition hover:bg-ink/10 ${i === crumbs.length - 1 ? "text-ink" : "text-ink/70"}`}
                 >
                   {seg}
@@ -8302,9 +8431,13 @@ function DrivePanel(props: {
 
         {searching && (
           <div className="border-b border-ink/5 px-3 py-1.5 text-[11.5px] text-ink/55">
-            {files.length === 1
-              ? tm("1 matching file in this drive")
-              : `${files.length} ${tm("matching files in this drive")}`}
+            {browseMulti
+              ? files.length === 1
+                ? tm("1 matching file in the selected drives")
+                : `${files.length} ${tm("matching files in the selected drives")}`
+              : files.length === 1
+                ? tm("1 matching file in this drive")
+                : `${files.length} ${tm("matching files in this drive")}`}
             {searchTruncated && (
               <span className="ml-1 text-amber-700/80 dark:text-amber-300/80">
                 ({tm("first results only")})
@@ -8315,9 +8448,12 @@ function DrivePanel(props: {
 
         {/* File list */}
         <div className="vvs-scroll min-h-0 flex-1 overflow-y-auto p-2">
-          {!searching && <GeneratedFilesSection drive={drive} />}
+          {/* This session's generated files belong to the active drive. */}
+          {!searching && (!browseRoot || browseRoot === activeRoot) && (
+            <GeneratedFilesSection drive={drive} />
+          )}
 
-          {!searching && parent && !loading && (
+          {!searching && parent !== null && !loading && (
             <button
               onClick={() => onOpenFolder(parent)}
               className="mb-1 flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-ink/[0.04]"
@@ -8334,12 +8470,26 @@ function DrivePanel(props: {
               <button
                 key={d.path}
                 onClick={() => onOpenFolder(d.path)}
+                title={d.drive ? d.path : undefined}
                 className="mb-1 flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-ink/[0.04]"
               >
                 <div className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-sky-400/10">
-                  <Folder className="h-4 w-4 text-sky-700 dark:text-sky-300" />
+                  {d.drive ? (
+                    <Laptop className="h-4 w-4 text-sky-700 dark:text-sky-300" />
+                  ) : (
+                    <Folder className="h-4 w-4 text-sky-700 dark:text-sky-300" />
+                  )}
                 </div>
                 <div className="min-w-0 flex-1 truncate text-[13px] font-medium">{d.name}</div>
+                {d.active && (
+                  <span
+                    className="inline-flex shrink-0 items-center gap-1 text-[10.5px] text-ink/55"
+                    title={tm("Active drive: files are saved here and searched by default")}
+                  >
+                    <CircleDot className="h-2.5 w-2.5" style={{ color: ACCENT_TEXT }} />
+                    {tm("Active drive")}
+                  </span>
+                )}
                 <ChevronRight className="h-4 w-4 shrink-0 text-ink/30" />
               </button>
             ))}
@@ -8400,7 +8550,10 @@ function DrivePanel(props: {
                             <Icon className="h-4 w-4" />
                           </div>
                           <div className="min-w-0 flex-1">
-                            <div className="truncate text-[13px] font-medium">{f.name}</div>
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate text-[13px] font-medium">{f.name}</span>
+                              {searching && <DriveTag path={f.id} />}
+                            </div>
                             <div className="truncate text-[11px] text-ink/45">
                               {f.folder ? `${f.folder} · ` : ""}
                               {f.size} · {f.modified}
@@ -8464,6 +8617,7 @@ function DrivePanel(props: {
                     </div>
                     <div className="truncate text-[12.5px] font-medium">{f.name}</div>
                     <div className="mt-0.5 text-[10.5px] text-ink/45">{f.size}</div>
+                    {searching && <DriveTag path={f.id} className="mt-1 inline-block" />}
                   </button>
                 );
               })}
