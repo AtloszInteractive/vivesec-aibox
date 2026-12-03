@@ -80,30 +80,16 @@ const leftover = script.match(
 );
 if (leftover) fail(`asset references left in the script: ${[...new Set(leftover)].join(", ")}`);
 
-// The shell: the stylesheet becomes the same data: URL the script renders (so
-// hydration matches), and nothing in it may make the browser fetch the app.
-const styles = assets.filter((name) => name.endsWith(".css"));
-if (styles.length !== 1) fail(`expected one stylesheet, found ${styles.join(", ")}`);
-const styleUrl = inlined.get(styles[0]);
-if (!styleUrl) fail(`the script does not reference ${styles[0]}`);
-let linked = 0;
-html = html.replace(
-  /(<link rel="stylesheet" href=")[^"]*assets\/[^"]+\.css(")/g,
-  (_m, start, end) => {
-    linked += 1;
-    return start + styleUrl + end;
-  },
-);
-if (linked !== 1) fail(`expected one stylesheet link in the shell, found ${linked}`);
+// The shell: the CSS is a <style> element of its <head> (src/routes/__root.tsx).
 // The ViVeSec page allows inline styles but not data: stylesheets (style-src
-// 'self' 'unsafe-inline'): the same CSS also goes in as a <style> element. React
-// keeps the link for hydration and skips the extra element in <head>.
-const css = fs.readFileSync(path.join(assetsDir, styles[0]), "utf-8");
-if (/<\/style/i.test(css)) fail(`${styles[0]} contains "</style"`);
-html = html.replace(
-  /<link rel="stylesheet" href="data:text\/css/,
-  (link) => `<style>${css}</style>${link}`,
-);
+// 'self' 'unsafe-inline'), so neither the shell nor the script may link one, and
+// nothing in the shell may make the browser fetch the app.
+if (/<link[^>]*rel="stylesheet"/.test(html)) fail("the shell still links a stylesheet");
+if (assets.some((name) => name.endsWith(".css"))) {
+  fail("the build emitted a stylesheet file: the CSS must be inline in the script");
+}
+const styled = html.match(/<head>[\s\S]*?<\/head>/)?.[0] ?? "";
+if (!styled.includes("<style>")) fail("the shell has no inline stylesheet");
 const preloadLinks = html.match(/<link rel="modulepreload"[^>]*>/g) ?? [];
 html = html.replace(/<link rel="modulepreload"[^>]*>/g, "");
 // Route preloads in the dehydrated router state would be rendered as

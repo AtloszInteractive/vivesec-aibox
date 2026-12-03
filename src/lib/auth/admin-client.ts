@@ -450,6 +450,8 @@ export type Extraction = {
 
 export type CompanyState = {
   configured: boolean;
+  /** One profile for every AI app of the machine (ADAPTER_COMPANY_DIR). */
+  shared?: boolean;
   error: string | null;
   revision: number;
   facts: CompanyFact[];
@@ -469,6 +471,8 @@ export type FactHistoryEntry = {
   fact: string;
   before: CompanyFact | null;
   after: CompanyFact | null;
+  /** The app that made the change, in a shared profile. */
+  app?: string;
 };
 
 export type ProfileDocument = { path: string; name: string; room: string };
@@ -487,15 +491,15 @@ export const deleteFact = (base: number, id: string) =>
 export const restoreFact = (base: number, id: string, seq: number) =>
   adapterAdmin<CompanyState>("company/restore", { base, id, seq });
 
+// POST, not GET: inside the ViVeSecBox (tile, Matrix bootloader) the tunnel
+// drops the query string of a GET.
 export const readFactHistory = (id: string) =>
-  adapterAdmin<{ history: FactHistoryEntry[] }>(
-    `company/history?id=${encodeURIComponent(id)}`,
-  ).then((r) => r.history);
+  adapterAdmin<{ history: FactHistoryEntry[] }>("company/history", { id }).then((r) => r.history);
 
 export const listProfileDocuments = (query: string) =>
-  adapterAdmin<{ documents: ProfileDocument[]; truncated: boolean }>(
-    `company/documents?q=${encodeURIComponent(query)}`,
-  );
+  adapterAdmin<{ documents: ProfileDocument[]; truncated: boolean }>("company/documents", {
+    q: query,
+  });
 
 export const startExtraction = (paths: string[]) =>
   adapterAdmin<CompanyState>("company/extract", { paths });

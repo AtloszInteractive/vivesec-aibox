@@ -8,17 +8,25 @@ from session import session_key
 
 
 _TERMINAL = ("done", "error", "cancelled", "interrupted")
+_CACHE_MAX = 5000
 
 
 class JobStore:
     """Atomic JSON job store keyed by the (VVS-User, VVS-Drive) scope."""
 
-    def __init__(self, root=None, retention_days=7, max_per_user=50):
+    def __init__(self, root=None, retention_days=7, max_per_user=50,
+                 task_retention_days=30, task_max_per_user=500):
         self.root = root or None
+        # Chat questions and tasks have separate budgets: a flood of questions
+        # must not push the task results out of the list (R-K8).
         self.retention_seconds = max(0, float(retention_days)) * 86400
         self.max_per_user = max(1, int(max_per_user))
+        self.task_retention_seconds = max(0, float(task_retention_days)) * 86400
+        self.task_max_per_user = max(1, int(task_max_per_user))
         self._lock = threading.RLock()
         self._events = {}
+        # path -> (mtime_ns, size, job): list() re-parses a file only when it changed.
+        self._cache = {}
         if self.root:
             try:
                 os.makedirs(self.root, exist_ok=True)
@@ -34,6 +42,8 @@ class JobStore:
             root=(env.get("ADAPTER_JOBS_DIR", "") or "").strip() or None,
             retention_days=float(env.get("ADAPTER_JOB_RETENTION_DAYS", "7") or 7),
             max_per_user=int(env.get("ADAPTER_JOB_MAX_PER_USER", "50") or 50),
+            task_retention_days=float(env.get("ADAPTER_TASK_RETENTION_DAYS", "30") or 30),
+            task_max_per_user=int(env.get("ADAPTER_TASK_MAX_PER_USER", "500") or 500),
         )
 
     def enabled(self):
@@ -61,6 +71,36 @@ class JobStore:
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(job, handle, ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp, path)
+        self._remember(path, job)
+
+    def _remember(self, path, job):
+        if len(self._cache) >= _CACHE_MAX:
+            self._cache.clear()
+        try:
+            stat = os.stat(path)
+        except OSError:
+            self._cache.pop(path, None)
+            return
+        self._cache[path] = (stat.st_mtime_ns, stat.st_size, job)
+
+    def _read_cached(self, path):
+        """The job in a file; read-only for the caller. Unchanged files (same
+        mtime and size) come from memory, so a 3-second list poll does not parse
+        every stored job again."""
+        try:
+            stat = os.stat(path)
+        except OSError:
+            self._cache.pop(path, None)
+            return None
+        entry = self._cache.get(path)
+        if entry and entry[0] == stat.st_mtime_ns and entry[1] == stat.st_size:
+            return entry[2]
+        job = self._read(path)
+        if job is None:
+            self._cache.pop(path, None)
+        else:
+            self._remember(path, job)
+        return job
 
     @staticmethod
     def _read(path):
@@ -147,7 +187,12 @@ class JobStore:
         except OSError:
             return []
         with self._lock:
-            jobs = [self._read(path) for path in paths]
+            jobs = [self._read_cached(path) for path in paths]
+            listed = set(paths)
+            gone = [key for key in self._cache
+                    if os.path.dirname(key) == directory and key not in listed]
+            for key in gone:
+                del self._cache[key]
         jobs = [job for job in jobs if job and job.get("user") == (user or "")
                 and job.get("drive") == (drive or "")]
         jobs.sort(key=lambda job: job.get("created", 0), reverse=True)
@@ -218,6 +263,7 @@ class JobStore:
             if job.get("status") not in _TERMINAL:
                 return "active"
             os.remove(path)
+            self._cache.pop(path, None)
             self._events.pop(job_id, None)
             return "deleted"
 
@@ -239,7 +285,16 @@ class JobStore:
                         changed += 1
         return changed
 
+    @staticmethod
+    def is_task(job):
+        """A job started in the task list (origin background); chat questions and
+        jobs stored before the origin existed count as chat, like the list does."""
+        return ((job.get("request") or {}).get("origin") or "chat") == "background"
+
     def sweep(self):
+        """Drop finished jobs past their retention or beyond the per-user cap,
+        chat questions and tasks counted separately. A queued or running job is
+        never dropped, and does not use up a place of the cap."""
         if not self.root:
             return 0
         now = time.time()
@@ -251,23 +306,30 @@ class JobStore:
                     if not name.endswith(".json"):
                         continue
                     path = os.path.join(base, name)
-                    job = self._read(path)
+                    job = self._read_cached(path)
                     if not job:
                         continue
-                    by_user.setdefault(job.get("user", ""), []).append((path, job))
-            for jobs in by_user.values():
+                    kind = "task" if self.is_task(job) else "chat"
+                    by_user.setdefault((job.get("user", ""), kind), []).append((path, job))
+            for (_user, kind), jobs in by_user.items():
+                retention = self.task_retention_seconds if kind == "task" else self.retention_seconds
+                cap = self.task_max_per_user if kind == "task" else self.max_per_user
                 jobs.sort(key=lambda item: item[1].get("created", 0), reverse=True)
-                for index, (path, job) in enumerate(jobs):
-                    expired = (self.retention_seconds > 0
-                               and now - job.get("created", now) > self.retention_seconds)
-                    terminal = job.get("status") in _TERMINAL
-                    if terminal and (expired or index >= self.max_per_user):
-                        try:
-                            os.remove(path)
-                            self._events.pop(job.get("job_id"), None)
-                            removed += 1
-                        except OSError:
-                            pass
+                kept = 0
+                for path, job in jobs:
+                    if job.get("status") not in _TERMINAL:
+                        continue
+                    expired = retention > 0 and now - job.get("created", now) > retention
+                    if not expired and kept < cap:
+                        kept += 1
+                        continue
+                    try:
+                        os.remove(path)
+                        self._cache.pop(path, None)
+                        self._events.pop(job.get("job_id"), None)
+                        removed += 1
+                    except OSError:
+                        pass
         return removed
 
     def purge(self):
@@ -289,6 +351,7 @@ class JobStore:
                     except OSError:
                         pass
             self._events.clear()
+            self._cache.clear()
         return removed
 
     def stats(self):
@@ -298,4 +361,6 @@ class JobStore:
                 count += len([name for name in files if name.endswith(".json")])
         return {"enabled": bool(self.root), "jobs": count,
                 "retention_days": self.retention_seconds / 86400,
-                "max_per_user": self.max_per_user}
+                "max_per_user": self.max_per_user,
+                "task_retention_days": self.task_retention_seconds / 86400,
+                "task_max_per_user": self.task_max_per_user}

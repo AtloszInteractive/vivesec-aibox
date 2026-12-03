@@ -10,7 +10,8 @@ Formats: 'md' (verbatim), 'txt' (markers stripped), 'pdf', 'docx', 'pptx'.
 The PDF and the DOCX read the markdown into rich blocks (doc_blocks): three
 heading levels, bullet and numbered lists, bold/italic/code runs, quotes, code,
 pipe tables and the adapter's "Adatkontroll & Audit Info" footer, which closes
-the document in small grey type. The PDF sets the text in an embedded Unicode
+the document in small grey type (a saved chat answer leaves it out). A <br> the
+model writes is a line break; a paragraph bold as a whole is a heading. The PDF sets the text in an embedded Unicode
 TrueType font (pdffont.py; the standard-14 fonts have no Hungarian o/u with
 double acute) and falls back to the standard-14 fonts without the font files.
 
@@ -91,11 +92,25 @@ def strip_markers(text):
 
 
 _TABLE_RULE = re.compile(r"^\s*:?-{3,}:?\s*$")
+# An HTML line break the model writes into markdown (a signature block, a table cell).
+_BR = re.compile(r"<br\s*/?>", re.I)
 
 
 def table_cells(line):
-    """'| a | b |' -> ['a', 'b'] (markers stripped)."""
-    return [strip_markers(c.strip()) for c in line.strip()[1:-1].split("|")]
+    """'| a | b |' -> ['a', 'b'] (markers stripped; a <br> is a line break in the cell)."""
+    return [_BR.sub("\n", strip_markers(c.strip())).strip()
+            for c in line.strip()[1:-1].split("|")]
+
+
+def break_lines(text):
+    """The <br> of every line that is not a pipe-table row as a new line; a row keeps
+    its <br>, the cell breaks there (table_cells)."""
+    out = []
+    for line in (text or "").split("\n"):
+        stripped = line.strip()
+        out.append(line if stripped.startswith("|") and stripped.endswith("|")
+                   else _BR.sub("\n", line))
+    return "\n".join(out)
 
 
 def _rule_align(cell):
@@ -173,7 +188,7 @@ _HIDDEN = re.compile("[\ue000-\ue07f]")
 _INLINE = re.compile(
     r"`([^`]+)`"
     r"|\*\*(?=\S)(.+?)(?<=\S)\*\*"
-    r"|__(?=\S)(.+?)(?<=\S)__"
+    r"|__(?=[^\s_])(.+?)(?<=[^\s_])__"
     r"|(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])"
     r"|(?<![\w_])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w_])"
     r"|\[([^\]\n]+)\]\(([^)\s]+)\)")
@@ -235,7 +250,8 @@ def _merge_runs(runs):
 
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _HEADING_LINE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
-_RULE_LINE = re.compile(r"^\s{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+# "___" is a rule in markdown, but a line of underscores in an answer is a signature line.
+_RULE_LINE = re.compile(r"^\s{0,3}([-*])(?:[ \t]*\1){2,}[ \t]*$")
 _BULLET_LINE = re.compile(r"^([ \t]*)[-*+\u2022]\s+(.*)$")
 _ORDERED_LINE = re.compile(r"^([ \t]*)(\d{1,3})([.)])\s+(.*)$")
 _QUOTE_LINE = re.compile(r"^\s{0,3}>\s?(.*)$")
@@ -264,6 +280,7 @@ def doc_blocks(text):
     label, runs), quote (runs), code (lines), table (header, rows, align),
     rule, blank, and a closing audit (title, lines)."""
     body, audit = split_audit((text or "").replace("\r\n", "\n").replace("\r", "\n"))
+    body = break_lines(body)
     blocks = []
     code = None
     table = []
@@ -330,9 +347,30 @@ def doc_blocks(text):
         blocks.pop(0)
     while blocks and blocks[-1]["kind"] == "blank":
         blocks.pop()
+    _bold_headings(blocks)
     if audit:
         blocks.append({"kind": "audit", "title": audit["title"], "lines": audit["lines"]})
     return blocks
+
+
+MAX_BOLD_HEADING = 120
+
+
+def _bold_headings(blocks):
+    """A paragraph of one line that is bold as a whole ("**1. A szerződés tárgya**") is
+    the model's way of writing a heading: it becomes one, so the DOCX has heading styles
+    (navigation, table of contents). Level 1 when it opens the document, else 2."""
+    seen = False
+    for index, block in enumerate(blocks):
+        if block["kind"] == "para":
+            runs = [(text, style) for text, style in block["runs"] if text.strip()]
+            text = "".join(text for text, _ in block["runs"]).strip()
+            if runs and all("b" in style for _, style in runs) and \
+                    len(text) <= MAX_BOLD_HEADING:
+                blocks[index] = {"kind": "heading", "level": 2 if seen else 1,
+                                 "runs": [(text, "")]}
+        if block["kind"] != "blank":
+            seen = True
 
 
 _COURTESY = (r"(?:term\u00e9szetesen|rendben|persze|sz\u00edvesen|\u00f6r\u00f6mmel|sure|certainly|"
@@ -439,8 +477,10 @@ def _docx_cell(text, align, bold, size, shade):
         '<w:jc w:val="%s"/>' % align if align else "")
     rpr = "%s%s" % ("<w:b/>" if bold else "",
                     '<w:sz w:val="%d"/><w:szCs w:val="%d"/>' % (size, size) if size else "")
-    run = ('<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % (
-        "<w:rPr>%s</w:rPr>" % rpr if rpr else "", escape(text))) if text else ""
+    run = ('<w:r>%s%s</w:r>' % (
+        "<w:rPr>%s</w:rPr>" % rpr if rpr else "",
+        "<w:br/>".join('<w:t xml:space="preserve">%s</w:t>' % escape(part)
+                       for part in text.split("\n")))) if text else ""
     tcpr = '<w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="E7E6E6"/></w:tcPr>' if shade else ""
     return "<w:tc>%s<w:p>%s%s</w:p></w:tc>" % (tcpr, ppr, run)
 
@@ -898,6 +938,11 @@ def _wrap(runs, faces, size, width, bold=False):
         face = faces[_face_key(style)]
         for piece in re.findall(r"\s+|\S+", text):
             if piece.isspace():
+                if "\n" in piece:
+                    # a line break inside a table cell (<br>)
+                    close()
+                    line, used = [], 0.0
+                    continue
                 if line:
                     w = face.width(" ", size)
                     line.append((" ", style, w))
@@ -1570,16 +1615,19 @@ def render(text, fmt, title="", frame=None, lang="en", answer=False):
     """Text + format name -> (bytes, format). Unknown format falls back to md.
     `frame` (the organisation's DOCX frame) applies to DOCX only; `lang` is the
     language of the PDF footer and the DOCX spelling check. `answer` marks a
-    saved chat answer, whose opening courtesy line is dropped."""
+    saved chat answer, whose opening courtesy line is dropped, and whose
+    "Adatkontroll & Audit Info" footer stays on the screen only (R-Kö4: the saved
+    document is the customer's; the audit id is in the query log)."""
     fmt = normalize_format(fmt) or "md"
     if answer:
-        text = drop_preamble(text)
+        text = split_audit(drop_preamble(text).replace("\r\n", "\n"))[0]
     if fmt == "pdf":
         return render_pdf(text, title=title, lang=lang), fmt
     if fmt == "docx":
         return render_docx(text, title=title, frame=frame, lang=lang), fmt
     if fmt == "pptx":
-        return render_pptx(text, title=title), fmt
+        return render_pptx(break_lines(text), title=title), fmt
     if fmt == "txt":
-        return strip_markers(text or "").encode("utf-8"), fmt
+        # a table row's <br> has no line to break in plain text
+        return strip_markers(_BR.sub(" ", break_lines(text or ""))).encode("utf-8"), fmt
     return (text or "").encode("utf-8"), fmt

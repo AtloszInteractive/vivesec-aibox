@@ -443,6 +443,13 @@ const M: Record<string, Tri> = {
     "Befunde werden zusammengefasst",
   ],
   "Full analysis": ["Teljes elemzés", "Fuld analyse", "Vollständige Analyse"],
+  "Full analysis of the file": [
+    "A fájl teljes elemzése",
+    "Fuld analyse af filen",
+    "Vollständige Analyse der Datei",
+  ],
+  "Analyse file": ["Fájl elemzése", "Analysér filen", "Datei analysieren"],
+  "Audit ID": ["Audit-azonosító", "Audit-id", "Audit-ID"],
   "Resume analysis": ["Elemzés folytatása", "Genoptag analysen", "Analyse fortsetzen"],
   "Continues the analysis; the parts already read are not read again": [
     "Folytatja az elemzést; a már elolvasott részeket nem olvassa újra",
@@ -2455,6 +2462,7 @@ const M: Record<string, Tri> = {
     "Letzte Antwort vorlesen",
   ],
   "Stop reading": ["Felolvasás leállítása", "Stop oplæsningen", "Vorlesen stoppen"],
+  Send: ["Küldés", "Send", "Senden"],
   // ---- Relationship analysis (E26) ----
   Relationships: ["Kapcsolatok", "Relationer", "Beziehungen"],
   Explore: ["Felderítés", "Udforsk", "Erkunden"],
@@ -4704,6 +4712,18 @@ const M: Record<string, Tri> = {
     "Ingen dokumenter fundet.",
     "Keine Dokumente gefunden.",
   ],
+  "This app has no indexed document you may read. A reading uses the documents of this app only: the documents of another AI app are read on its own administration page.":
+    [
+      "Ebben az alkalmazásban nincs olyan indexelt dokumentum, amelyet olvashat. A beolvasás csak ennek az alkalmazásnak a dokumentumait használja: egy másik AI-alkalmazás dokumentumait annak saját adminisztrációs felületén lehet beolvasni.",
+      "Denne app har ingen indekserede dokumenter, som du må læse. En indlæsning bruger kun denne apps dokumenter: en anden AI-apps dokumenter indlæses på dens egen administrationsside.",
+      "Diese App hat kein indiziertes Dokument, das Sie lesen dürfen. Das Einlesen verwendet nur die Dokumente dieser App: Die Dokumente einer anderen KI-App werden auf deren eigener Verwaltungsseite eingelesen.",
+    ],
+  "Every AI app of this box (e.g. the Matrix AI and the Office AI) uses this one company profile: a change made here applies to all of them, and the administrator of each app may edit it.":
+    [
+      "A box minden AI-alkalmazása (pl. a Matrix AI és az Office AI) ezt az egy cégprofilt használja: az itt végzett módosítás mindegyikre érvényes, és bármelyik alkalmazás adminisztrátora szerkesztheti.",
+      "Alle AI-apps på denne boks (f.eks. Matrix AI og Office AI) bruger denne ene virksomhedsprofil: en ændring her gælder for dem alle, og administratoren af hver app kan redigere den.",
+      "Alle KI-Apps dieser Box (z. B. Matrix AI und Office AI) verwenden dieses eine Unternehmensprofil: Eine Änderung hier gilt für alle, und der Administrator jeder App kann es bearbeiten.",
+    ],
   "{n} of {m} documents selected": [
     "{n}/{m} dokumentum kiválasztva",
     "{n} af {m} dokumenter valgt",
@@ -5413,6 +5433,25 @@ const M: Record<string, Tri> = {
     "Besvaret: opgaven fortsætter som en ny kørsel.",
     "Beantwortet: Die Aufgabe läuft als neuer Durchlauf weiter.",
   ],
+  Answered: ["Megválaszolva", "Besvaret", "Beantwortet"],
+  "{title} – refinement": ["{title} – finomítás", "{title} – forfining", "{title} – Verfeinerung"],
+  "Add folders or files": [
+    "Mappák vagy fájlok hozzáadása",
+    "Tilføj mapper eller filer",
+    "Ordner oder Dateien hinzufügen",
+  ],
+  "Does the answer refer to a file the task did not read? Add it here: it joins the task's files.":
+    [
+      "A válasz olyan fájlra utal, amelyet a feladat nem olvasott? Itt hozzáadhatja: bekerül a feladat fájljai közé.",
+      "Henviser svaret til en fil, som opgaven ikke har læst? Tilføj den her: den kommer med blandt opgavens filer.",
+      "Bezieht sich die Antwort auf eine Datei, die die Aufgabe nicht gelesen hat? Fügen Sie sie hier hinzu: Sie wird zu den Dateien der Aufgabe hinzugefügt.",
+    ],
+  "The task's questions were answered {n} times, so it no longer stopped to ask: what was still open was computed with the assumed answer. Check the open questions in the result.":
+    [
+      "A feladat kérdéseire {n} alkalommal érkezett válasz, ezért már nem állt meg újabb kérdéssel: ami még nyitott maradt, azt a feltételezett válasszal számolta. Ellenőrizze az eredményben a nyitott kérdéseket.",
+      "Opgavens spørgsmål blev besvaret {n} gange, så den stoppede ikke for at spørge igen: det, der stadig var åbent, blev beregnet med det antagne svar. Kontrollér de åbne spørgsmål i resultatet.",
+      "Die Fragen der Aufgabe wurden {n}-mal beantwortet, daher hielt sie nicht erneut für eine Frage an: Was noch offen war, wurde mit der angenommenen Antwort berechnet. Prüfen Sie die offenen Fragen im Ergebnis.",
+    ],
   "Ready: check the result, then approve it.": [
     "Kész: ellenőrizze az eredményt, majd hagyja jóvá.",
     "Klar: kontrollér resultatet, og godkend det derefter.",
@@ -5803,6 +5842,53 @@ const M: Record<string, Tri> = {
   ],
   "Show the files": ["Fájlok megtekintése", "Vis filerne", "Dateien anzeigen"],
   "{n} files": ["{n} fájl", "{n} filer", "{n} Dateien"],
+  "ViVeSecBox File Explorer": [
+    "ViVeSecBox fájlkezelő",
+    "ViVeSecBox filstifinder",
+    "ViVeSecBox Datei-Explorer",
+  ],
+  "Air-gapped": ["Hálózattól elzárt", "Isoleret fra nettet", "Vom Netz getrennt"],
+  "Select all": ["Összes kijelölése", "Markér alle", "Alle auswählen"],
+  "Used in the permission rules as group:<name>.": [
+    "A jogosultsági szabályokban group:<név> formában használható.",
+    "Bruges i rettighedsreglerne som group:<navn>.",
+    "In den Berechtigungsregeln als group:<Name> verwendet.",
+  ],
+  "Clear selection": ["Kijelölés törlése", "Ryd markering", "Auswahl aufheben"],
+  View: ["Nézet", "Visning", "Ansicht"],
+  "Details pane": ["Részletek panel", "Detaljepanel", "Detailbereich"],
+  Type: ["Típus", "Type", "Typ"],
+  Location: ["Hely", "Placering", "Ort"],
+  Modified: ["Módosítva", "Ændret", "Geändert"],
+  "Select a file to view its details.": [
+    "Jelöljön ki egy fájlt a részletekhez.",
+    "Vælg en fil for at se detaljerne.",
+    "Wählen Sie eine Datei, um ihre Details zu sehen.",
+  ],
+  Compact: ["Kompakt", "Kompakt", "Kompakt"],
+  Grid: ["Rács", "Gitter", "Raster"],
+  Locations: ["Helyek", "Placeringer", "Orte"],
+  "items selected": ["elem kijelölve", "elementer markeret", "Elemente ausgewählt"],
+  folders: ["mappa", "mapper", "Ordner"],
+  "Close explorer": ["Fájlkezelő bezárása", "Luk filstifinder", "Explorer schließen"],
+  "Toggle navigation pane": [
+    "Navigációs panel ki- és bekapcsolása",
+    "Skift navigationsrude",
+    "Navigationsbereich umschalten",
+  ],
+  "Up one level": ["Egy szinttel feljebb", "Et niveau op", "Eine Ebene nach oben"],
+  Forward: ["Előre", "Frem", "Vorwärts"],
+  "Clear search": ["Keresés törlése", "Ryd søgning", "Suche löschen"],
+  "Search this drive": [
+    "Keresés ezen a meghajtón",
+    "Søg på dette drev",
+    "Dieses Laufwerk durchsuchen",
+  ],
+  "Searched locally on ViVeSecBox": [
+    "Helyben keresve a ViVeSecBoxon",
+    "Søgt lokalt på ViVeSecBox",
+    "Lokal auf der ViVeSecBox gesucht",
+  ],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {

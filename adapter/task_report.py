@@ -33,20 +33,27 @@ render_docx() writes a short management report (A7b): the title, the summary,
 the editor's sections with their tables, the notes, then an appendix with the
 method and the sources; page header, footer and page numbers (report_layout).
 The main part is business text in the report's language (R-M4): where a table
-comes from (a tested calculation or a query of the task's own), why the task
-stopped and the steps not computed are in the appendix, in the report's words;
-the engine's messages, step names and queries are on the workbook's trace sheet
-only. The engine's snake_case names left in the editor's text, the controls and
-the notes are replaced by their titles and labels (plain_names()). A plan table's
-column that keeps a source column's name shows the file's header (tablestore
-column_labels), never translated.
+comes from (a method or a calculation of the task's own, never worded as tested
+or untested), why the task stopped and the steps not computed are in the appendix,
+in the report's words; the engine's messages, step names and queries are on the
+workbook's trace sheet only. The engine's snake_case names left in the editor's
+text, the controls and the notes are replaced by their titles and labels
+(plain_names()), the editor's table ids ("(t1)") by the tables' titles. A plan
+table's column that keeps a source column's name shows the file's header
+(tablestore column_labels), never translated, unless the file writes it as an
+identifier (unit_price): that is translated like an alias. A parameter shows a
+label, a share as a percentage, no type word as its unit; an unverified one gets a
+worded assumption. A percent column holding percentage points (8 for 8%) is shown
+as it is (points:N), never multiplied by 100 again.
 Where a table goes is decided by a general rule (placements()): a detail table
 of a method (role "detail") and a tested table shown through a ranking of its
 own are in the workbook only; a table of more than WORD_ROWS rows is shown as an
 extract of EXTRACT_ROWS of its rows (the method's extract order, else the first
 rows); a column without a value is left out of the DOCX; a table wider than
 DOCX_MAX_COLUMNS shows the method's brief columns, or else gets a landscape page,
-as does a table whose numbers would not fit across an upright page unbroken. The
+as does a table whose numbers would not fit across an upright page unbroken; past
+LANDSCAPE_MAX_COLUMNS the columns with one value in every row go first, then
+middle ones, so the first and the last columns stay. The
 figures are always the stored rows' own.
 render_xlsx() writes an overview sheet, one sheet per table (every row and column,
 number formats, a frozen and filtered header) and a trace sheet with the stop,
@@ -178,39 +185,37 @@ TEXT = {
     "not_computed": ("Not computed", "Nem készült el", "Ikke beregnet", "Nicht berechnet"),
     "methods": ("Methods", "Módszerek", "Metoder", "Methoden"),
     "sources": ("Sources", "Források", "Kilder", "Quellen"),
-    "method_tested": ("{title} (v{version}): tested calculation, its figures are the "
-                      "method's own",
-                      "{title} (v{version}): tesztelt számítás, a számai a módszer sajátjai",
-                      "{title} (v{version}): testet beregning, tallene er metodens egne",
-                      "{title} (v{version}): getestete Berechnung, die Zahlen stammen aus der "
-                      "Methode selbst"),
-    "method_guide": ("{title} (v{version}): followed as a guide by queries written for this "
-                     "task",
-                     "{title} (v{version}): útmutatóként követve, a feladathoz írt "
-                     "lekérdezésekkel",
-                     "{title} (v{version}): fulgt som vejledning af forespørgsler skrevet til "
-                     "denne opgave",
-                     "{title} (v{version}): als Leitfaden befolgt, mit für diese Aufgabe "
-                     "geschriebenen Abfragen"),
-    "origin_recipe": ("Computed by the tested calculation {method} v{version}; {rows}.",
-                      "A(z) {method} v{version} tesztelt számítás eredménye; {rows}.",
-                      "Beregnet med den testede beregning {method} v{version}; {rows}.",
-                      "Berechnet mit der getesteten Berechnung {method} v{version}; {rows}."),
-    "origin_plan": ("Computed by a query written for this task, not a tested calculation; "
+    "method_tested": ("{title}: the figures follow this method",
+                      "{title}: a számok e módszer szerint készültek",
+                      "{title}: tallene følger denne metode",
+                      "{title}: die Zahlen folgen dieser Methode"),
+    "method_guide": ("{title}: followed as a guide",
+                     "{title}: útmutatóként követve",
+                     "{title}: fulgt som vejledning",
+                     "{title}: als Leitfaden befolgt"),
+    "origin_recipe": ("Computed with the method {method}; {rows}.",
+                      "A(z) {method} módszerrel számolva; {rows}.",
+                      "Beregnet med metoden {method}; {rows}.",
+                      "Mit der Methode {method} berechnet; {rows}."),
+    "origin_plan": ("Computed for this task; {rows}.",
+                    "A feladathoz összeállított számítás; {rows}.",
+                    "Beregnet til denne opgave; {rows}.",
+                    "Für diese Aufgabe berechnet; {rows}."),
+    "origin_view": ("The figures of the method {method}, in the order chosen for this task; "
                     "{rows}.",
-                    "A feladathoz írt lekérdezés eredménye, nem tesztelt számítás; {rows}.",
-                    "Beregnet med en forespørgsel skrevet til denne opgave, ikke en testet "
-                    "beregning; {rows}.",
-                    "Mit einer für diese Aufgabe geschriebenen Abfrage berechnet, keine "
-                    "getestete Berechnung; {rows}."),
-    "origin_view": ("The figures of the tested calculation {method} v{version}, in the order "
-                    "chosen for this task; {rows}.",
-                    "A(z) {method} v{version} tesztelt számítás számai, a feladathoz választott "
-                    "sorrendben; {rows}.",
-                    "Tallene fra den testede beregning {method} v{version}, i den rækkefølge, "
-                    "der er valgt til denne opgave; {rows}.",
-                    "Die Zahlen der getesteten Berechnung {method} v{version}, in der für diese "
-                    "Aufgabe gewählten Reihenfolge; {rows}."),
+                    "A(z) {method} módszer számai, a feladathoz választott sorrendben; {rows}.",
+                    "Tallene fra metoden {method}, i den rækkefølge, der er valgt til denne "
+                    "opgave; {rows}.",
+                    "Die Zahlen der Methode {method}, in der für diese Aufgabe gewählten "
+                    "Reihenfolge; {rows}."),
+    "unverified_param": ("{name}: the request and the documents do not state this value; it "
+                         "is assumed.",
+                         "{name}: ezt az értéket sem a kérés, sem a dokumentumok nem "
+                         "tartalmazzák, feltételezett érték.",
+                         "{name}: anmodningen og dokumenterne angiver ikke denne værdi; den er "
+                         "antaget.",
+                         "{name}: Anfrage und Dokumente nennen diesen Wert nicht; er ist "
+                         "angenommen."),
     "rows": ("{n} rows", "{n} sor", "{n} rækker", "{n} Zeilen"),
     "row_count": ("Rows", "Sorok", "Rækker", "Zeilen"),
     "summary": ("Summary", "Összefoglaló", "Resumé", "Zusammenfassung"),
@@ -301,14 +306,11 @@ TEXT = {
     "shown_workbook": ("workbook only", "csak a munkafüzetben", "kun i projektmappen",
                        "nur in der Arbeitsmappe"),
     "shown_empty": ("no rows", "nincs sora", "ingen rækker", "keine Zeilen"),
-    "kind_recipe": ("tested calculation", "tesztelt számítás", "testet beregning",
-                    "getestete Berechnung"),
-    "kind_view": ("tested calculation, own order", "tesztelt számítás, saját sorrend",
-                  "testet beregning, egen rækkefølge", "getestete Berechnung, eigene "
-                  "Reihenfolge"),
-    "kind_plan": ("query for this task, not tested", "a feladathoz írt lekérdezés, nem tesztelt",
-                  "forespørgsel til denne opgave, ikke testet",
-                  "Abfrage für diese Aufgabe, nicht getestet"),
+    "kind_recipe": ("method", "módszer", "metode", "Methode"),
+    "kind_view": ("method, own order", "módszer, saját sorrend", "metode, egen rækkefølge",
+                  "Methode, eigene Reihenfolge"),
+    "kind_plan": ("computed for this task", "a feladathoz összeállított számítás",
+                  "beregnet til denne opgave", "für diese Aufgabe berechnet"),
     "trace_note": ("Every step, its query and the engine's trace are in the XLSX workbook.",
                    "Minden lépés, a lekérdezése és a motor nyomvonala az XLSX munkafüzetben "
                    "van.",
@@ -343,6 +345,17 @@ TEXT = {
     "assumed": ("{question} Assumed answer: {answer}", "{question} Feltételezett válasz: "
                 "{answer}", "{question} Antaget svar: {answer}",
                 "{question} Angenommene Antwort: {answer}"),
+    "question_limit": (
+        "The task's questions were answered {n} times, so it no longer stopped to ask: what "
+        "was still open was computed with the assumed answer (see the open questions).",
+        "A feladat kérdéseire {n} alkalommal érkezett válasz, ezért már nem állt meg újabb "
+        "kérdéssel: ami még nyitott maradt, azt a feltételezett válasszal számolta (lásd a "
+        "nyitott kérdéseket).",
+        "Opgavens spørgsmål blev besvaret {n} gange, så den stoppede ikke for at spørge igen: "
+        "det, der stadig var åbent, blev beregnet med det antagne svar (se de åbne spørgsmål).",
+        "Die Fragen der Aufgabe wurden {n}-mal beantwortet, daher hielt sie nicht erneut für "
+        "eine Frage an: Was noch offen war, wurde mit der angenommenen Antwort berechnet "
+        "(siehe die offenen Fragen)."),
     "trace": ("Trace", "Nyomvonal", "Sporing", "Protokoll"),
     "table": ("table {table}", "{table} tábla", "tabel {table}", "Tabelle {table}"),
     "document": ("document", "dokumentum", "dokument", "Dokument"),
@@ -448,6 +461,9 @@ def display(value, fmt, lang, codes=None):
         if fmt.startswith("percent:"):
             body = number_text(value * 100, int(fmt[8:]), lang)
             return body + ("%" if lang in ("en", "hu") else "\u00a0%")
+        if fmt.startswith("points:"):
+            body = number_text(value, int(fmt[7:]), lang)
+            return body + ("%" if lang in ("en", "hu") else "\u00a0%")
         if fmt == "auto":
             return _auto_text(value, lang)
     return str(value)
@@ -461,6 +477,9 @@ def excel_format(fmt):
     if fmt.startswith("percent:"):
         decimals = int(fmt[8:])
         return "0" + ("." + "0" * decimals if decimals else "") + "%"
+    if fmt.startswith("points:"):
+        decimals = int(fmt[7:])
+        return "0" + ("." + "0" * decimals if decimals else "") + '"%"'
     return None
 
 
@@ -865,6 +884,41 @@ def _step_label(item):
     return item["title"] if item.get("titled", True) else pretty_label(item["title"])
 
 
+# office_agent.UNVERIFIED_NOTE, as the engine writes it into the plan's assumptions
+_UNVERIFIED = re.compile(r"^\w+: the value could not be found in the request or the "
+                         r"documents$")
+# Units that are a value's type rather than its unit, and the unit of a share.
+_TYPE_UNITS = frozenset(("date", "text", "string", "number", "integer", "int", "float",
+                         "bool", "boolean", "flag", "code", "none", "null"))
+_SHARE_UNITS = frozenset(("fraction", "ratio", "share", "fraction of 1", "decimal fraction"))
+
+
+def param_unit(row):
+    """The unit of a parameter as the report shows it: none for a type word ("date") or a
+    share, which is shown as a percentage."""
+    unit = str(row.get("unit") or "").strip()
+    folded = unit.lower()
+    return "" if folded in _TYPE_UNITS or folded in _SHARE_UNITS else unit
+
+
+def answer_text(value, lang):
+    """An assumed answer as the report writes it: a number in the report's format
+    (1500.0 -> "1 500"), never None."""
+    if _is_number(value):
+        return display(value, "auto", lang)
+    return "" if value is None else str(value)
+
+
+def param_value(row, lang):
+    """A parameter's value as the report shows it: a share as a percentage."""
+    value = row.get("value")
+    if _is_number(value):
+        if str(row.get("unit") or "").strip().lower() in _SHARE_UNITS:
+            return display(value, "percent:%d" % max(0, min(_decimals(value) - 2, 2)), lang)
+        return display(value, "auto", lang)
+    return str(row.get("value_text") or "")
+
+
 def _base(result, lang):
     plan = result.get("plan") or {}
     stop = result.get("error") or None
@@ -877,9 +931,12 @@ def _base(result, lang):
                                          (DONE, PARTIAL, FAILED, QUESTION) else FAILED), lang),
         "stopped": (stop or {}).get("message") if isinstance(stop, dict) else None,
         "stop_code": (stop or {}).get("code") if isinstance(stop, dict) else None,
-        "parameters": [dict(row) for row in result.get("parameters") or []],
+        "parameters": [dict(row, label=pretty_label(str(row.get("name") or "")))
+                       for row in result.get("parameters") or []],
         "controls": _controls(result),
-        "assumptions": [str(item) for item in plan.get("assumptions") or []],
+        # the engine's English note on an unverified parameter is worded by the code
+        "assumptions": [str(item) for item in plan.get("assumptions") or []
+                        if not _UNVERIFIED.match(str(item))],
         "not_covered": [str(item) for item in plan.get("not_covered") or []],
         "open_questions": _open_questions(result),
         "not_computed": _not_computed(result),
@@ -901,7 +958,7 @@ def _translatables(report):
     items = _Items()
     lang = report["lang"]
     refs = {"tables": [], "codes": {}, "controls": [], "assumptions": [], "not_covered": [],
-            "questions": [], "methods": []}
+            "questions": [], "methods": [], "parameters": []}
     for table in report["tables"]:
         wording = table.get("wording") or {}
         own = wording.get("labels") or []
@@ -909,7 +966,7 @@ def _translatables(report):
         refs["tables"].append((
             None if (wording.get("title") or {}).get(lang) else items.add(table["name"]),
             [None if (index < len(own) and own[index].get(lang)) or
-             (index < len(sourced) and sourced[index]) else items.add(label)
+             (_kept_header(sourced, index, label)) else items.add(label)
              for index, label in enumerate(table["columns"])]))
     for value in _code_values(report["tables"]):
         key = items.add(value.replace("_", " "))
@@ -920,7 +977,20 @@ def _translatables(report):
     refs["not_covered"] = [items.add(item) for item in report["not_covered"]]
     refs["questions"] = [items.add(item["question"]) for item in report["open_questions"]]
     refs["methods"] = [items.add(method["title"]) for method in report["methods"]]
+    refs["parameters"] = [(items.add(row.get("name")), items.add(param_unit(row)))
+                          for row in report["parameters"]]
     return items, refs
+
+
+def _identifier(label):
+    """Whether a header is written as an identifier (unit_price), not as words."""
+    return bool(_ALIAS.match(label or "")) and "_" in label
+
+
+def _kept_header(sourced, index, label):
+    """A source file's header is shown as the file writes it, unless the file writes it
+    as an identifier (a CSV export's unit_price): that is translated like an alias."""
+    return index < len(sourced) and bool(sourced[index]) and not _identifier(label)
 
 
 def _digits(value):
@@ -959,8 +1029,8 @@ def _apply_translations(report, items, refs, translations):
             else pretty_label(pick(title, table["name"])))
         table["columns"] = [
             (own[index].get(lang) if index < len(own) else None) or
-            (label if index < len(sourced) and sourced[index] else
-             column(key, label, table["origin"]))
+            (label if _kept_header(sourced, index, label) else
+             column(key, label, "plan" if _identifier(label) else table["origin"]))
             for index, (key, label) in enumerate(zip(labels, table["columns"]))]
     report["codes"] = {value: pick(key, value.replace("_", " "))
                        for value, key in refs["codes"].items()}
@@ -974,6 +1044,9 @@ def _apply_translations(report, items, refs, translations):
         question["question"] = pick(key, question["question"])
     for method, key in zip(report["methods"], refs["methods"]):
         method["title"] = pick(key, method["title"])
+    for row, (name_key, unit_key) in zip(report["parameters"], refs["parameters"]):
+        row["label"] = pretty_label(pick(name_key, row["label"]))
+        row["unit_label"] = pick(unit_key, param_unit(row))
 
 
 # -- the editor ------------------------------------------------------------------------
@@ -1001,8 +1074,10 @@ is added at the end.
 - Plain text only: no markdown tables, no headings inside a text, paragraphs separated by a \
 blank line, bullet lines starting with "- ".
 - Write for a business reader: never mention queries, SQL, the engine, step names, table ids \
-or identifiers written with underscores, and never say whether a calculation is tested; name \
-a table by its title and a column by its label.
+(t1), identifiers written with underscores, the "work pack" or a value written as None or \
+null, and never say whether a calculation is tested; name a table by its title, a column by \
+its label and the files as the selected files. Write a percentage rounded as the tables \
+show it.
 TRANSLATE_RULE
 Reply with one JSON object only:
 {"title": "a short title", "summary": "two or three sentences", "sections": [{"heading": \
@@ -1028,16 +1103,17 @@ def editor_prompt(report, result, items):
     lang = report["lang"]
     lines = ["REQUEST:", str(report["request"] or ""), "",
              "STATUS: %s" % report["status"]]
-    if report["stopped"]:
-        lines.append("STOPPED: %s" % report["stopped"])
+    if report["stopped"] or report.get("stop_code"):
+        lines.append("STOPPED: %s" % phrase(
+            "stop_" + report["stop_code"] if report.get("stop_code") in STOP_CODES
+            else "stop_other", "en"))
     if report["parameters"]:
         lines += ["", "PARAMETERS:"]
         for row in report["parameters"]:
-            value = row.get("value") if row.get("value") is not None else row.get("value_text")
-            shown = display(value, "auto", lang) if _is_number(value) else str(value)
-            lines.append("- %s = %s%s (%s)" % (row.get("name"), shown,
-                                              " " + row["unit"] if row.get("unit") else "",
-                                              row.get("source")))
+            unit = param_unit(row)
+            lines.append("- %s = %s%s (%s)" % (row.get("label") or row.get("name"),
+                                              param_value(row, lang),
+                                              " " + unit if unit else "", row.get("source")))
     if report["controls"]:
         lines += ["", "CONTROLS:"]
         for control in report["controls"]:
@@ -1049,13 +1125,19 @@ def editor_prompt(report, result, items):
             lines += ["", title + ":"] + ["- %s" % item for item in report[key]]
     if report["open_questions"]:
         lines += ["", "OPEN QUESTIONS:"] + [
-            "- %s%s" % (item["question"], " (assumed: %s)" % item["answer"]
+            "- %s%s" % (item["question"], " (assumed: %s)" % answer_text(item["answer"], lang)
                         if item["status"] == "assumed" else " (unanswered)")
             for item in report["open_questions"]]
     if report["not_computed"]:
-        lines += ["", "NOT COMPUTED:"] + ["- %s: %s" % (_step_label(item), item["error"] or
-                                                         item["status"])
-                                          for item in report["not_computed"]]
+        # Only the titled steps by name, never the engine's message (R-M4): the editor
+        # would carry a step name or an English error into the text.
+        titled = [item for item in report["not_computed"] if item.get("titled", True)]
+        lines += ["", "NOT COMPUTED:"] + ["- %s: %s" % (item["title"], "skipped" if
+                                                         item["status"] == "skipped" else
+                                                         "not computed") for item in titled]
+        if len(titled) < len(report["not_computed"]):
+            lines.append("- %d further working steps" % (len(report["not_computed"]) -
+                                                         len(titled)))
     lines += ["", "TABLES (final; the code inserts them):"]
     placement = placements(report)
     for table in report["tables"]:
@@ -1070,9 +1152,10 @@ def editor_prompt(report, result, items):
             table["id"], table["name"], origin, len(table["rows"]),
             _shown_en(table, placement[table["id"]])))
         lines.append("  columns: " + " | ".join(table["columns"]))
+        formats = column_formats(table)
         for row in table["rows"][:PROMPT_ROWS]:
             lines.append("  " + " | ".join(display(value, fmt, lang)
-                                           for value, fmt in zip(row, table["formats"])))
+                                           for value, fmt in zip(row, formats)))
         if len(table["rows"]) > PROMPT_ROWS:
             lines.append("  (%d more rows, not shown; all of them are in the report)"
                          % (len(table["rows"]) - PROMPT_ROWS))
@@ -1241,7 +1324,31 @@ def plain_names(report, result):
         add(step.get("name"), str(step.get("title") or "") or pretty_label(str(step.get("name"))))
     for control in result.get("controls") or []:
         add(control.get("name"), pretty_label(str(control.get("name"))))
+    for row in report.get("parameters") or []:
+        add(row.get("name"), row.get("label"))
     return names
+
+
+_TABLE_REF = re.compile(r"\s?\((t\d+(?:\s*,\s*t\d+)*)\)|(?<![\w-])(t\d+)(?![\w-])")
+_QUOTES = {"en": ("\u201c", "\u201d"), "hu": ("\u201e", "\u201d"), "da": ("\u00bb", "\u00ab"),
+           "de": ("\u201e", "\u201c")}
+
+
+def replace_table_refs(text, report):
+    """`text` without the editor's table ids: "(t1)" goes, a bare t1 is the table's title
+    in quotes. Words that only look like an id (t9 of no table) stay."""
+    if not text:
+        return text
+    titles = {table["id"]: table["name"] for table in report["tables"]}
+    left, right = _QUOTES[report["lang"]]
+
+    def swap(match):
+        if match.group(1):
+            ids = [part.strip() for part in match.group(1).split(",")]
+            return "" if all(key in titles for key in ids) else match.group(0)
+        key = match.group(2)
+        return "%s%s%s" % (left, titles[key], right) if key in titles else key
+    return _TABLE_REF.sub(swap, text)
 
 
 def replace_names(text, names):
@@ -1287,12 +1394,19 @@ def describe(result, model=None, lang=None, store=None, texts=()):
         report[key] = [replace_names(item, names) for item in report[key]]
     for question in report["open_questions"]:
         question["question"] = replace_names(question["question"], names)
+    if result.get("question_limit"):
+        report["assumptions"].insert(0, phrase("question_limit", lang,
+                                               n=int(result["question_limit"])))
+    report["assumptions"] += [phrase("unverified_param", lang, name=row["label"])
+                              for row in report["parameters"]
+                              if row.get("source") == "unverified"]
     if found is not None:
         report["title"] = replace_names(found["title"], names)
-        report["summary"] = replace_names(found["summary"], names)
+        report["summary"] = replace_table_refs(replace_names(found["summary"], names), report)
         for section in found["sections"]:
-            section["heading"] = replace_names(section["heading"], names)
-            section["text"] = replace_names(section["text"], names)
+            section["heading"] = replace_table_refs(replace_names(section["heading"], names),
+                                                    report)
+            section["text"] = replace_table_refs(replace_names(section["text"], names), report)
         report["sections"] = [section for section in found["sections"]
                               if section["heading"] or section["text"] or section["tables"]]
     if not report["title"]:
@@ -1302,7 +1416,41 @@ def describe(result, model=None, lang=None, store=None, texts=()):
     if rest:
         report["sections"].append({"heading": phrase("tables", lang), "text": "",
                                    "tables": rest})
+    _screen_texts(report)
     return report
+
+
+def _not_computed_lines(report):
+    """The steps not computed as the appendix lists them: a titled step by its title, the
+    rest only counted."""
+    lang = report["lang"]
+    titled = [item for item in report["not_computed"] if item.get("titled", True)]
+    lines = ["%s: %s" % (item["title"], phrase(
+        "step_skipped" if item["status"] == "skipped" else "step_failed", lang))
+        for item in titled]
+    if len(titled) < len(report["not_computed"]):
+        lines.append(phrase("internal_steps", lang, n=len(report["not_computed"]) - len(titled)))
+    return lines
+
+
+def _screen_texts(report):
+    """The worded texts the task panel shows as the DOCX does (R-M4): the stop reason,
+    each table's origin, each method's note, each parameter's value and the steps not
+    computed. The engine's own message stays under "stopped" for the trace."""
+    lang = report["lang"]
+    report["stop_line"] = _stop_reason(report) if report["stopped"] or \
+        report.get("stop_code") else ""
+    for table in report["tables"]:
+        table["origin_text"] = _origin_note(table, lang,
+                                            phrase("rows", lang, n=len(table["rows"])), report)
+    for method in report["methods"]:
+        method["note"] = phrase("method_tested" if method["tested"] else "method_guide", lang,
+                                title=_method_title(report, method["id"]),
+                                version=method["version"])
+    for row in report["parameters"]:
+        row["shown"] = param_value(row, lang)
+        row.setdefault("unit_label", param_unit(row))
+    report["not_computed_lines"] = _not_computed_lines(report)
 
 
 # -- rendering -------------------------------------------------------------------------
@@ -1316,13 +1464,6 @@ def _control_state(control, lang):
     if status == "skipped":
         return phrase("skipped", lang)
     return phrase("not_checked", lang)
-
-
-def _param_value(row, lang):
-    value = row.get("value")
-    if _is_number(value):
-        return display(value, "auto", lang)
-    return str(row.get("value_text") or "")
 
 
 def _origin_note(table, lang, rows, report=None):
@@ -1389,11 +1530,20 @@ def _decimals(value):
     return AUTO_DECIMALS
 
 
+def percent_points(values):
+    """Whether a percent column's numbers are percentage points already (8 for 8%), not
+    fractions (0.08): most of them are above 1.5. Such a column is shown as it is, never
+    multiplied by 100 again (8% must not read 800%)."""
+    numbers = [abs(value) for value in values if _is_number(value) and value]
+    return bool(numbers) and 2 * sum(1 for value in numbers if value > 1.5) > len(numbers)
+
+
 def column_formats(table, codes=None):
     """The display formats of a table, an "auto" number column given one number of
     decimals: as many as its values need, at most AUTO_DECIMALS, so a value never
     shows fewer digits than on its own. A task query's column passing a method's
-    codes on (see _code_columns) shows them as codes."""
+    codes on (see _code_columns) shows them as codes. A percent column holding
+    percentage points shows them with a % sign (points:N)."""
     coded = set(_code_columns(table, codes)) if codes and table.get("origin") != "recipe" \
         else set()
     found = []
@@ -1402,6 +1552,8 @@ def column_formats(table, codes=None):
                   if index < len(row) and _is_number(row[index])]
         if fmt == "auto" and values:
             fmt = "number:%d" % max(_decimals(value) for value in values)
+        elif fmt.startswith("percent:") and percent_points(values):
+            fmt = "points:" + fmt[8:]
         elif index in coded:
             fmt = "code"
         found.append(fmt)
@@ -1438,18 +1590,39 @@ def filled_columns(table):
                    for row in table["rows"])]
 
 
+def constant_columns(table, indexes):
+    """The columns of `indexes` with one and the same value in every row of a table of
+    more than one row (a currency, a unit, the period): they tell the reader nothing row by
+    row."""
+    rows = table["rows"]
+    if len(rows) < 2:
+        return []
+    return [index for index in indexes
+            if len({repr(row[index]) if index < len(row) else None for row in rows}) == 1]
+
+
 def word_columns(table):
     """(column indexes, landscape) of a table in the DOCX: its columns with a value
     (an empty column is in the XLSX only), up to DOCX_MAX_COLUMNS; a wider table
     its method's brief columns, else a landscape page with at most
-    LANDSCAPE_MAX_COLUMNS columns."""
+    LANDSCAPE_MAX_COLUMNS columns. When even that is too few, the columns with one
+    value in every row go first, then columns from the middle: a query lists its keys
+    first and its result last, so the first and the last columns stay (R-M4: the total
+    a table is about must not be the one left out)."""
     filled = filled_columns(table) or list(range(len(table["columns"])))
     if len(filled) <= DOCX_MAX_COLUMNS:
         return filled, False
     brief = [index for index in table.get("brief") or [] if index in filled]
     if brief:
         return brief, len(brief) > DOCX_MAX_COLUMNS
-    return filled[:LANDSCAPE_MAX_COLUMNS], True
+    if len(filled) <= LANDSCAPE_MAX_COLUMNS:
+        return filled, True
+    dropped = set(constant_columns(table, filled)[:len(filled) - LANDSCAPE_MAX_COLUMNS])
+    kept = [index for index in filled if index not in dropped]
+    if len(kept) > LANDSCAPE_MAX_COLUMNS:
+        head = (LANDSCAPE_MAX_COLUMNS + 1) // 2
+        kept = kept[:head] + kept[len(kept) - (LANDSCAPE_MAX_COLUMNS - head):]
+    return kept, True
 
 
 # -- DOCX --------------------------------------------------------------------------------
@@ -1501,7 +1674,7 @@ def _docx_table(table, report, place, sheet, frame):
         (range(len(table["rows"])), None)
     shown = [[display(row[c] if c < len(row) else None, formats[c], lang, report["codes"])
               for c in columns] for row in (table["rows"][index] for index in indexes)]
-    align = ["right" if formats[c].startswith(("number:", "percent:")) else None
+    align = ["right" if formats[c].startswith(("number:", "percent:", "points:")) else None
              for c in columns]
     notes = []
     if place == EXTRACT:
@@ -1526,14 +1699,21 @@ def _small_table(header, rows, align, frame):
                                themed=report_layout.has_theme(frame))
 
 
-def render_docx(report, frame=None, now=None):
+def local_time(now=None, offset=None):
+    """The struct_time of `now` (default: the current time) at a UTC offset in minutes,
+    else in the box's local time."""
+    now = time.time() if now is None else now
+    return time.gmtime(now + offset * 60) if offset is not None else time.localtime(now)
+
+
+def render_docx(report, frame=None, now=None, offset=None):
     """The report as a short .docx (bytes): see the module doc. `frame` is an
     organisation's templates.DocxFrame or None for the built-in look; `now` dates
-    the footer."""
+    the footer, at the caller's UTC `offset` (minutes) when given."""
     lang = report["lang"]
     frame = report_layout.dress(
         frame if frame is not None else report_layout.builtin_frame(lang), report["title"],
-        time.strftime("%Y-%m-%d", time.localtime(now)),
+        time.strftime("%Y-%m-%d", local_time(now, offset)),
         phrase("page", lang, page="{page}", pages="{pages}"))
     styles = frame.styles
     tables = {table["id"]: table for table in report["tables"]}
@@ -1582,7 +1762,8 @@ def render_docx(report, frame=None, now=None):
                       for table in in_workbook], styles))
     notes = (("assumptions", report["assumptions"]),
              ("open_questions", [phrase("assumed", lang, question=item["question"],
-                                      answer=item["answer"]) if item["status"] == "assumed"
+                                      answer=answer_text(item["answer"], lang))
+                                 if item["status"] == "assumed"
                                  else item["question"] for item in report["open_questions"]]),
              ("not_covered", report["not_covered"]))
     notes = [(key, items) for key, items in notes if items]
@@ -1596,15 +1777,8 @@ def render_docx(report, frame=None, now=None):
         appendix.append(docgen.docx_paragraph("h2", phrase("stop_reason", lang), styles))
         appendix.append(report_layout.paragraph(_stop_reason(report)))
     if report["not_computed"]:
-        titled = [item for item in report["not_computed"] if item.get("titled", True)]
-        lines = ["%s: %s" % (item["title"], phrase(
-            "step_skipped" if item["status"] == "skipped" else "step_failed", lang))
-            for item in titled]
-        if len(titled) < len(report["not_computed"]):
-            lines.append(phrase("internal_steps", lang,
-                                n=len(report["not_computed"]) - len(titled)))
         appendix.append(docgen.docx_paragraph("h2", phrase("not_computed", lang), styles))
-        appendix.append(_bullets(lines, styles))
+        appendix.append(_bullets(_not_computed_lines(report), styles))
     if report["tables"]:
         appendix.append(docgen.docx_paragraph("h2", phrase("origins", lang), styles))
         appendix.append(_bullets(["%s: %s" % (table["name"], _origin_note(
@@ -1614,7 +1788,8 @@ def render_docx(report, frame=None, now=None):
         appendix.append(docgen.docx_paragraph("h2", phrase("parameters", lang), styles))
         appendix.append(_small_table(
             [phrase(key, lang) for key in ("name", "value", "unit", "source")],
-            [[row.get("name"), _param_value(row, lang), row.get("unit") or "",
+            [[row.get("label") or row.get("name"), param_value(row, lang),
+              row.get("unit_label", param_unit(row)) or "",
               PARAM_SOURCES.get(row.get("source"), (row.get("source") or "",) * 4)[
                   LANGS.index(lang)]] for row in report["parameters"]],
             [None, "right", None, None], frame))
@@ -1668,7 +1843,7 @@ def _origin_kind(table, lang, report=None):
     return kind
 
 
-def _overview(report, sheets, now):
+def _overview(report, sheets, now, offset=None):
     """The overview sheet: the title, status, request, summary, the tables (where they
     are), the parameters and the controls."""
     lang = report["lang"]
@@ -1699,7 +1874,7 @@ def _overview(report, sheets, now):
         labelled(phrase("request", lang), str(report["request"]))
     if report["summary"]:
         labelled(phrase("summary", lang), report["summary"])
-    labelled(phrase("created", lang), time.strftime("%Y-%m-%d %H:%M", time.localtime(now)))
+    labelled(phrase("created", lang), time.strftime("%Y-%m-%d %H:%M", local_time(now, offset)))
     line([])
     line([phrase("tables", lang)], "label")
     line([phrase(key, lang) for key in ("name", "sheet", "row_count", "in_document")], "head")
@@ -1712,9 +1887,12 @@ def _overview(report, sheets, now):
         line([phrase(key, lang) for key in ("name", "value", "unit", "source")], "head")
         for row in report["parameters"]:
             value = row.get("value")
-            line([row.get("name"), value if _is_number(value) else str(row.get("value_text")
-                                                                       or ""),
-                  row.get("unit") or "",
+            share = _is_number(value) and \
+                str(row.get("unit") or "").strip().lower() in _SHARE_UNITS
+            line([row.get("label") or row.get("name"),
+                  param_value(row, lang) if share else
+                  value if _is_number(value) else str(row.get("value_text") or ""),
+                  row.get("unit_label", param_unit(row)) or "",
                   PARAM_SOURCES.get(row.get("source"), (row.get("source") or "",) * 4)[
                       LANGS.index(lang)]])
     if report["controls"]:
@@ -1733,13 +1911,13 @@ def _overview(report, sheets, now):
             "print": {"landscape": False, "fit_width": True}}
 
 
-def render_xlsx(report, now=None):
+def render_xlsx(report, now=None, offset=None):
     """The report as an .xlsx (bytes): the overview, one sheet per table (every row,
     number formats, a frozen and filtered header), then the trace with every query."""
     lang = report["lang"]
     names = sheet_names(report)
     place = placements(report)
-    sheets = [_overview(report, names, now)]
+    sheets = [_overview(report, names, now, offset)]
     for table in report["tables"]:
         formats = column_formats(table, report["codes"])
         sheets.append({"name": names[table["id"]], "look": True,

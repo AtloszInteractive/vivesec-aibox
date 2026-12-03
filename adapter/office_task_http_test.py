@@ -162,6 +162,26 @@ class TaskSwitchTest(TaskHttpCase):
             self.assertEqual(self.task("approve", job_id)[0], 403)
         self.assertEqual(self.task("get", job_id)[0], 200)
 
+    def test_the_chat_prompt_knows_the_box_only_in_the_office_app(self):
+        # R-M14: the office chat gets the box capabilities and its drives; Matrix does not.
+        seen = []
+
+        def generate(query, contexts, **kwargs):
+            seen.append(kwargs.get("office"))
+            return "ok", "fake"
+
+        def search(path, body):
+            return {"ok": True, "contexts": []}
+
+        with patch.object(self.service.llm, "generate", generate), \
+                patch.object(self.service, "rag_post_json", search):
+            status, _ = self.call("POST", "/api/v1/ui/query", {"query": "Mennyi a koltseg?"})
+            self.assertEqual(status, 200)
+            with patch.object(self.service, "APP_MODE", self.service.APP_ANALYST):
+                self.assertEqual(self.call("POST", "/api/v1/ui/query",
+                                           {"query": "Mennyi a koltseg?"})[0], 200)
+        self.assertEqual(seen, [{"drives": ["cases"]}, None])
+
     def test_an_ask_without_a_task_is_the_chat_as_before(self):
         with patch.object(self.service, "_job_worker", lambda *a: None):
             status, body = self.call("POST", "/api/v1/ui/ask", {"query": QUERY})
@@ -359,6 +379,108 @@ class TaskQuestionTest(TaskHttpCase):
         self.assertEqual(status, 202)
         self.wait(body["job_id"])
 
+    def test_an_answer_may_add_files_on_the_granted_drives(self):
+        # R-M13 (E42): the missing file is named with the answer; the box
+        # decides the scope, the client only names paths.
+        both = (ROOM + "/", OTHER + "/")
+        self.assertEqual(self.upload(OTHER + "/q3/koltseg.csv", CSV, drives=both)[0], 202)
+        self.worker.drain()
+        status, sent = self.call("POST", "/api/v1/ui/ask",
+                                 {"query": QUERY, "drives": [ROOM],
+                                  "task": {"folders": [ROOM + "/q3"]}}, drives=both)
+        self.assertEqual(status, 202, sent)
+        job_id = sent["job_id"]
+        self.wait(job_id, drives=both)
+        added = OTHER + "/q3/koltseg.csv"
+        for files, who, code, error in (
+                ([added], (ROOM + "/",), 403, "out_of_scope"),
+                (["/etc/passwd"], both, 403, "out_of_scope"),
+                (["/storage/drives/hr/x.csv"], both, 403, "out_of_scope"),
+                ([OTHER + "/q3/../../cases/x.csv"], both, 400, "invalid_path"),
+                ("x", both, 400, "invalid_task")):
+            status, body = self.task("answer", job_id, files=files, drives=who)
+            self.assertEqual((status, body["error"]), (code, error), files)
+        self.assertIsNone(self.task("get", job_id, drives=both)[1]["answered_by"])
+        status, body = self.task("answer", job_id, files=[added], drives=both)
+        self.assertEqual(status, 202, body)
+        follow = body["job_id"]
+        self.wait(follow, drives=both)
+        job = self.service.JOBS.get("anna", ROOM + "/", follow)
+        self.assertEqual(job["request"]["scope_drives"], [ROOM, OTHER])
+        self.assertEqual(job["request"]["items"], [ROOM + "/q3", added])
+        self.assertEqual(sorted(f["path"] for f in job["result"]["pack"]["files"]),
+                         [ROOM + "/q3/koltseg.csv", added])
+        view = self.task("get", follow, drives=both)[1]
+        self.assertEqual((view["added_items"], view["question_round"]), ([added], 1))
+        self.assertIn(added, job["request"]["answered"][-1]["answer"])
+
+
+class TaskQuestionRoundsTest(TaskHttpCase):
+    """R-M13: a task that asks again after every answer stops asking after
+    ADAPTER_TASK_QUESTION_ROUNDS answered rounds and computes with its defaults."""
+
+    def setUp(self):
+        super().setUp()
+        self.model = AskingModel()
+
+    def test_the_answers_reach_the_next_run_and_the_rounds_are_capped(self):
+        job_id = self.finished()
+        for round_ in (1, 2):
+            view = self.task("get", job_id)[1]
+            self.assertEqual(view["task_status"], office_agent.QUESTION, round_)
+            name = view["questions"][0]["name"]
+            status, body = self.task("answer", job_id, answers={name: "Y"})
+            self.assertEqual(status, 202, body)
+            previous, job_id = job_id, body["job_id"]
+            self.wait(job_id)
+            self.assertIn("- %s -> Y (parameter %s)" % (view["questions"][0]["question"], name),
+                          self.model.prompts[-1])
+            status, jobs = self.call("GET", "/api/v1/ui/jobs")
+            listed = {job["job_id"]: job for job in jobs["jobs"]}
+            self.assertEqual(listed[previous]["answered_by"], job_id)
+        view = self.task("get", job_id)[1]
+        self.assertEqual((view["task_status"], view["question_round"], view["question_limit"]),
+                         (office_agent.DONE, 2, 2))
+        self.assertEqual([q["status"] for q in view["result"]["questions"]], ["assumed"])
+        lang = view["draft"]["lang"]
+        self.assertEqual(view["draft"]["assumptions"][0],
+                         task_report.phrase("question_limit", lang, n=2))
+        self.assertEqual(self.task("answer", job_id, answers={"q3": "Y"})[1]["error"],
+                         "no_question")
+
+    def test_the_rounds_follow_the_setting(self):
+        conf = office_task.settings({"ADAPTER_OFFICE_AGENT": "on",
+                                     "ADAPTER_TASK_QUESTION_ROUNDS": "1"})
+        with patch.object(self.service, "OFFICE_TASK", conf):
+            job_id = self.finished()
+            name = self.task("get", job_id)[1]["questions"][0]["name"]
+            status, body = self.task("answer", job_id, answers={name: "Y"})
+            self.wait(body["job_id"])
+            self.assertEqual(self.task("get", body["job_id"])[1]["task_status"],
+                             office_agent.DONE)
+        for raw in ("0", "11", "x"):
+            self.assertEqual(office_task.settings({"ADAPTER_TASK_QUESTION_ROUNDS": raw})
+                             ["question_rounds"], office_task.DEFAULT_QUESTION_ROUNDS, raw)
+
+
+class AskingModel(RoleModel):
+    """A planner that asks a new question after every answer (UC16), under a
+    new name and in new words; every planner prompt is kept."""
+
+    def __init__(self):
+        super().__init__(None, [SUM])
+        self.prompts = []
+
+    def __call__(self, system, user, history=None, num_predict=None, timeout=None,
+                 sampling=None):
+        if system.startswith("You are the planner"):
+            self.prompts.append(user)
+            n = len(self.prompts)
+            self.plan = group_plan(questions=[{
+                "name": "q%d" % n, "question": "Hogyan kezeljük a hiányt (%d. kör)?" % n,
+                "default": "X"}])
+        return super().__call__(system, user, history, num_predict, timeout, sampling)
+
 
 class TaskSaveTest(TaskHttpCase):
     def saved_events(self):
@@ -371,6 +493,17 @@ class TaskSaveTest(TaskHttpCase):
         self.assertEqual((status, body["error"]), (409, "not_approved"))
         self.assertEqual(self.task("save", job_id, format="pdf")[0], 400)
         self.assertEqual(self.saved_events(), [])
+
+    def test_the_saved_name_has_the_callers_local_time(self):
+        # R-Kö2 (E57): the browser's UTC offset, whatever the container's TZ
+        job_id = self.finished()
+        self.task("approve", job_id)
+        before = time.time()
+        status, local = self.task("save", job_id, format="docx", utc_offset=-600)
+        self.assertEqual(status, 200, local)
+        stamps = {time.strftime("%Y-%m-%d %H%M", time.gmtime(moment - 600 * 60))
+                  for moment in (before, time.time())}
+        self.assertIn(local["name"][:15], stamps, local)
 
     def test_an_approved_result_goes_into_the_room_and_is_indexed(self):
         job_id = self.finished()

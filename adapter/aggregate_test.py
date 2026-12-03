@@ -92,6 +92,16 @@ class AnswerTest(unittest.TestCase):
         self.assertNotEqual("green", result["confidence"]["band"])
         self.assertIn("partial_count", result["confidence"]["degraded"])
 
+    def test_the_office_not_found_answer_gets_no_count_note(self):
+        # R-M14: the Office AI's "nothing relevant found" sentence is not a count.
+        not_found = llm.office_not_found("Hungarian", ["finance"])
+        with patch.object(self.service, "_office_agent_on", return_value=True), \
+                patch.object(llm, "_chat", return_value=(not_found, 0, 0)):
+            result = self.ask("H\u00e1ny h\u00edv\u00e1s volt 2026 j\u00falius\u00e1ban?")
+        self.assertIn("Kerestem itt: finance.", result["answer"])
+        self.assertNotIn("Sz\u00e1mol\u00e1si megjegyz\u00e9s", result["answer"])
+        self.assertNotIn("partial_count", result["confidence"]["degraded"])
+
     def test_a_question_that_counts_nothing_gets_no_note(self):
         result = self.ask("Mi t\u00f6rt\u00e9nt 2026-07-01-j\u00e9n?")
         self.assertNotIn("Sz\u00e1mol\u00e1si megjegyz\u00e9s", result["answer"])

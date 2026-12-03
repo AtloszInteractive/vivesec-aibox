@@ -30,12 +30,14 @@ FORMATS = ("docx", "xlsx")
 DEFAULT_RESULT_FOLDER = "agent_outputs"
 DEFAULT_QUEUE_MAX = 3
 DEFAULT_SUGGEST_SECONDS = 60.0
+DEFAULT_QUESTION_ROUNDS = 2
 MAX_ITEMS = 200
 MAX_QUERY_CHARS = 4000
 MAX_PARAMS = 20
 MAX_PARAM_NAME = 64
 MAX_PARAM_VALUE = 1000
 MAX_TITLE_CHARS = 60
+MAX_OFFSET_MINUTES = 14 * 60    # UTC-12:00 .. UTC+14:00
 _ON = ("on", "true", "1", "yes")
 _OFF = ("", "off", "false", "0", "no")
 _UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]+')
@@ -107,6 +109,9 @@ def settings(env=None):
         # A8b: the time the classifier call of a chat message may take.
         "suggest_seconds": _number(env, "ADAPTER_TASK_SUGGEST_SECONDS", DEFAULT_SUGGEST_SECONDS,
                                    5.0, 600.0, float),
+        # R-M13: after this many answered rounds a task no longer stops at a question.
+        "question_rounds": _number(env, "ADAPTER_TASK_QUESTION_ROUNDS", DEFAULT_QUESTION_ROUNDS,
+                                   1, 10),
     }
 
 
@@ -141,6 +146,14 @@ def parse_request(body):
     folders and files (drive-absolute paths) and the task's parameters."""
     if not isinstance(body, dict):
         raise RequestError("invalid_task", "'task' must be an object")
+    items = parse_items(body)
+    if not items:
+        raise RequestError("empty", "name at least one folder or file")
+    return items, parse_params(body.get("params"))
+
+
+def parse_items(body):
+    """The `folders` and `files` of a body as one list of paths, perhaps empty."""
     items = []
     for key in ("folders", "files"):
         value = body.get(key)
@@ -149,12 +162,10 @@ def parse_request(body):
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
             raise RequestError("invalid_task", "'%s' must be a list of paths" % key)
         items += [item.strip() for item in value if item.strip()]
-    if not items:
-        raise RequestError("empty", "name at least one folder or file")
     items = list(dict.fromkeys(items))
     if len(items) > MAX_ITEMS:
         raise RequestError("too_many_items", "at most %d folders and files" % MAX_ITEMS)
-    return items, parse_params(body.get("params"))
+    return items
 
 
 def parse_params(raw, allowed=None):
@@ -350,6 +361,10 @@ def view(job, queue_position=None):
             "query": request.get("query"), "items": list(request.get("items") or []),
             "params": dict(request.get("params") or {}), "continues": request.get("continues"),
             "answered_by": job.get("task_answered_by"),
+            "title": request.get("task_title"),
+            "question_round": int(request.get("question_round") or 0),
+            "question_limit": (result.get("result") or {}).get("question_limit"),
+            "added_items": list(request.get("added_items") or []),
             "refines": request.get("refines"), "refined_by": job.get("task_refined_by"),
             "follows": request.get("follows"), "root_query": request.get("root_query"),
             "with_context": bool(request.get("context")),
@@ -370,15 +385,34 @@ def view(job, queue_position=None):
 
 # -- the saved result ----------------------------------------------------------------
 
-def render(report, fmt, frame=None):
+def parse_offset(raw):
+    """The caller's UTC offset in minutes east of UTC (the browser's, R-Kö2), or None
+    for a missing or impossible value: then the box's own local time names the file."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        return None
+    try:
+        minutes = int(str(raw).strip())
+    except ValueError:
+        return None
+    return minutes if -MAX_OFFSET_MINUTES <= minutes <= MAX_OFFSET_MINUTES else None
+
+
+def local_time(now=None, offset=None):
+    """The struct_time of `now` at the caller's UTC offset, else at the box's local time
+    (TZ of the container; UTC when the installer set none)."""
+    return task_report.local_time(now, offset)
+
+
+def render(report, fmt, frame=None, offset=None):
     if fmt == "docx":
-        return task_report.render_docx(report, frame=frame)
-    return task_report.render_xlsx(report)
+        return task_report.render_docx(report, frame=frame, offset=offset)
+    return task_report.render_xlsx(report, offset=offset)
 
 
-def result_name(title, fmt, now=None):
-    """`YYYY-MM-DD HHMM <title>.<fmt>`: a plain file name, the title cut."""
-    stamp = time.strftime("%Y-%m-%d %H%M", time.localtime(now))
+def result_name(title, fmt, now=None, offset=None):
+    """`YYYY-MM-DD HHMM <title>.<fmt>`: a plain file name, the title cut; the time is the
+    caller's local time when the request gave its UTC offset."""
+    stamp = time.strftime("%Y-%m-%d %H%M", local_time(now, offset))
     short = " ".join(_UNSAFE_NAME.sub(" ", str(title or "")).split())[:MAX_TITLE_CHARS]
     short = short.rstrip(" .").lstrip(". ")
     name = "%s %s.%s" % (stamp, short or "result", fmt)

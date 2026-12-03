@@ -370,6 +370,8 @@ export type AdapterJobSummary = {
   kind?: string | null;
   action?: AdapterAction | null;
   query?: string;
+  /** Number of files the job was started on (the list); `files` comes with a single job. */
+  file_count?: number;
   files?: string[];
   /** Chat questions (?origin=chat): the thread the question was asked in. */
   conversation_id?: string | null;
@@ -387,6 +389,11 @@ export type AdapterJobSummary = {
   cancel_requested?: boolean;
   /** An office task's outcome once done: done, partial, question or empty. */
   task_status?: string | null;
+  /** R-M13: the run an answered question went on in (the list shows that one). */
+  answered_by?: string | null;
+  /** R-M13: a refinement's task title and the task it refines. */
+  title?: string | null;
+  refines?: string | null;
   queue_position?: number | null;
 };
 
@@ -1050,6 +1057,7 @@ export async function adapterGetJob(
       status: job.status as AdapterJobStatus,
       action: (request.action as AdapterAction | null | undefined) ?? null,
       query: request.query as string | undefined,
+      files: Array.isArray(request.files) ? (request.files as string[]) : undefined,
       created: job.created as number | undefined,
       started: job.started as number | null | undefined,
       finished: job.finished as number | null | undefined,
@@ -2227,6 +2235,13 @@ export type OfficeTaskView = {
   params: Record<string, unknown>;
   continues: string | null;
   answeredBy: string | null;
+  /** R-M13: the title of the task a refinement refines; the answered rounds so far,
+   *  the rounds after which it stopped asking (null: it did not), the files added
+   *  with the answers. */
+  title: string | null;
+  questionRound: number;
+  questionLimit: number | null;
+  addedItems: string[];
   /** R-M9: the task this one refines, and the task that refined this one. */
   refines: string | null;
   refinedBy: string | null;
@@ -2323,6 +2338,10 @@ function readTaskView(v: Record<string, unknown>): OfficeTaskView {
     params: v.params && typeof v.params === "object" ? (v.params as Record<string, unknown>) : {},
     continues: strOrNull(v.continues),
     answeredBy: strOrNull(v.answered_by),
+    title: strOrNull(v.title),
+    questionRound: numOrNull(v.question_round) ?? 0,
+    questionLimit: numOrNull(v.question_limit) || null,
+    addedItems: strList(v.added_items),
     refines: strOrNull(v.refines),
     refinedBy: strOrNull(v.refined_by),
     follows: strOrNull(v.follows),
@@ -2452,10 +2471,18 @@ export async function adapterTaskAnswer(
   jobId: string,
   answers: Record<string, string>,
   scope: Scope = {},
+  added?: { folders: string[]; files: string[] },
 ): Promise<OfficeTaskSubmission> {
   const { body } = await officeCall(
     "task/answer",
-    { job_id: jobId, answers, ...purposeFields() },
+    {
+      job_id: jobId,
+      answers,
+      // R-M13: files named with the answer; the box checks each against the caller's drives.
+      folders: added?.folders.length ? added.folders : undefined,
+      files: added?.files.length ? added.files : undefined,
+      ...purposeFields(),
+    },
     scope,
   );
   return readSubmission(body);
@@ -2495,10 +2522,12 @@ export async function adapterTaskSave(
   jobId: string,
   format: "docx" | "xlsx",
   scope: Scope = {},
+  utcOffset?: number,
 ): Promise<OfficeSaveResult> {
   const { body } = await officeCall(
     "task/save",
-    { job_id: jobId, format },
+    // R-Kö2: the browser's UTC offset (minutes east) names the file in its local time.
+    { job_id: jobId, format, utc_offset: utcOffset },
     scope,
     TASK_SAVE_TIMEOUT_MS,
   );

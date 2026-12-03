@@ -172,7 +172,7 @@ class DescribeTest(unittest.TestCase):
                       'document: in the workbook only)', user)
         self.assertNotIn(" oee ", user)
         self.assertEqual(tr._origin_note(report["tables"][1], "hu", "1 sor", report),
-                         "A(z) OEE by dimension v2 tesztelt számítás számai, a feladathoz "
+                         "A(z) OEE by dimension módszer számai, a feladathoz "
                          "választott sorrendben; 1 sor.")
 
     def test_a_number_not_in_the_result_is_asked_again_then_its_sentence_removed(self):
@@ -320,11 +320,12 @@ class RenderTest(unittest.TestCase):
                      "oee.xlsx, Data: 40 sor", "Módszer és források"):
             self.assertIn(text, document)
         appendix = document.index("Módszer és források")
-        for text in ("OEE by machine: A(z) OEE by dimension v2 tesztelt számítás eredménye; "
-                     "2 sor.", "Lines: A feladathoz írt lekérdezés eredménye, nem tesztelt "
-                     "számítás; 1 sor.", "A táblák eredete"):
+        for text in ("OEE by machine: A(z) OEE by dimension módszerrel számolva; "
+                     "2 sor.", "Lines: A feladathoz összeállított számítás; 1 sor.",
+                     "A táblák eredete"):
             self.assertGreater(document.index(text), appendix, text)
         self.assertNotIn("oee v2", document)
+        self.assertNotIn("tesztelt", document)
         self.assertLess(document.index("Megjegyzések"), document.index("Módszer és források"))
         self.assertIn("<w:pageBreakBefore/>", document)
         self.assertIn(b"Calibri", parts["word/styles.xml"])
@@ -499,9 +500,8 @@ class RenderTest(unittest.TestCase):
         self.assertEqual([row[0] for row in trace[1:]],
                          ["eredménytábla", "eredménytábla", "módszerlépés",
                           "módszer-ellenőrzés", "feladatlépés", "feladatkontroll"])
-        self.assertEqual(trace[1][1:3], ["OEE by machine",
-                                         "tesztelt számítás: OEE by dimension"])
-        self.assertEqual(trace[2][2], "a feladathoz írt lekérdezés, nem tesztelt")
+        self.assertEqual(trace[1][1:3], ["OEE by machine", "módszer: OEE by dimension"])
+        self.assertEqual(trace[2][2], "a feladathoz összeállított számítás")
         self.assertEqual(trace[3][5], "SELECT 1")
 
 
@@ -543,7 +543,12 @@ class CustomerTextTest(unittest.TestCase):
         self.assertEqual(report["tables"][1]["columns"], ["Költséghely", "Nettó költés (Ft)"])
         self.assertEqual(report["summary"], "A Napi összesítés szerint a Nettó költés (Ft) 3.")
         self.assertIn("never mention queries, SQL", model.calls[0]["system"])
-        self.assertIn("NOT COMPUTED:\n- Calc daily totals: no such column", model.calls[0]["user"])
+        prompt = model.calls[0]["user"]
+        self.assertIn("NOT COMPUTED:\n- Heti összesítés: skipped\n- 1 further working steps",
+                      prompt)
+        for text in ("Calc daily", "calc_daily_totals", "no such column", "600 s"):
+            self.assertNotIn(text, prompt, text)
+        self.assertIn("STOPPED: The task reached its time limit.", prompt)
 
     def test_the_stop_and_the_steps_not_computed_are_in_the_appendix_only(self):
         report, _, _ = self.report(stopped_result())
@@ -557,8 +562,7 @@ class CustomerTextTest(unittest.TestCase):
         rest = document[appendix:]
         for text in ("A leállás oka", "A feladat elérte az időkorlátot.", "Nem készült el",
                      "Heti összesítés: kihagyva", "további 1 munkalépés", "A táblák eredete",
-                     "Napi összesítés: A feladathoz írt lekérdezés eredménye, nem tesztelt "
-                     "számítás; 1 sor."):
+                     "Napi összesítés: A feladathoz összeállított számítás; 1 sor."):
             self.assertIn(text, rest, text)
         for text in ("time limit", "no such column", "calc_daily_totals"):
             self.assertNotIn(text, rest, text)
@@ -587,6 +591,109 @@ class CustomerTextTest(unittest.TestCase):
         self.assertNotIn('w:orient="landscape"', document)
         with zipfile.ZipFile(io.BytesIO(tr.render_xlsx(report))) as package:
             self.assertIn("Üres 9", package.read("xl/worksheets/sheet2.xml").decode("utf-8"))
+
+
+class SecondRetestTest(unittest.TestCase):
+    """R-M4, 2nd part (retest 2026-12-03, E07, E23, E30, E34, E55, E57): no tested/untested
+    wording, the engine's identifiers and English notes worded, percentages shown once,
+    the last column of a wide table kept."""
+
+    def test_percentage_points_are_never_multiplied_again(self):
+        table = {"origin": "recipe", "formats": ["percent:1", "percent:1"],
+                 "rows": [[8, 0.08], [5, 0.05], [12.5, 0.125]], "columns": ["a", "b"]}
+        formats = tr.column_formats(table)
+        self.assertEqual(formats, ["points:1", "percent:1"])
+        self.assertEqual(tr.display(8, formats[0], "hu"), "8,0%")
+        self.assertEqual(tr.display(0.08, formats[1], "hu"), "8,0%")
+        self.assertEqual(tr.display(8, formats[0], "de"), "8,0\u00a0%")
+        self.assertEqual(tr.excel_format(formats[0]), '0.0"%"')
+        result = fake_result(tables=[{"name": "Kedvezmény", "origin": "plan", "step": "k",
+                                      "columns": ["Tétel", "Kedvezmény"],
+                                      "keys": ["tetel", "kedvezmeny"], "sourced": [True, True],
+                                      "formats": [None, "percent:1"],
+                                      "rows": [["A", 8], ["B", 5]]}])
+        report = tr.describe(result, agent_test.ScriptedModel(editor(
+            sections=[{"heading": "", "text": "", "tables": ["t1"]}])))
+        document = docx_xml(tr.render_docx(report))
+        self.assertIn(">8,0%<", document)
+        self.assertNotIn("800", document)
+
+    def test_engine_names_notes_and_values_read_as_business_text(self):
+        result = fake_result(
+            parameters=[{"name": "annual_quantity", "value": 12000.0, "value_text": None,
+                         "unit": None, "source": "user"},
+                        {"name": "min_warranty_months", "value": 12, "value_text": None,
+                         "unit": "months", "source": "unverified"},
+                        {"name": "discount_share", "value": 0.15, "value_text": None,
+                         "unit": "fraction", "source": "document"},
+                        {"name": "offer_date", "value": None, "value_text": "2026-11-30",
+                         "unit": "date", "source": "request"}],
+            questions=[{"name": "fuvar", "question": "Mekkora a fuvardíj?", "status": "assumed",
+                        "default": 12000.0}],
+            tables=[{"name": "Ajánlatok", "origin": "plan", "step": "a",
+                     "columns": ["ajanlat_szam", "Tétel"], "keys": ["ajanlat_szam", "tetel"],
+                     "sourced": [True, True], "formats": None,
+                     "rows": [["AJ-01", "Szelep"]]}])
+        result["plan"]["assumptions"] = [office_agent.UNVERIFIED_NOTE % "min_warranty_months"]
+        items, _ = tr._translatables(tr._base(result, "hu"))
+        self.assertIn("ajanlat_szam", items.ids)
+        self.assertNotIn("Tétel", items.ids)
+        model = agent_test.ScriptedModel(editor(
+            summary="Az ajánlatokat (t1) összevetettük; a t1 tábla mutatja.",
+            sections=[{"heading": "", "text": "", "tables": ["t1"]}],
+            translations={items.ids["ajanlat_szam"]: "Ajánlatszám",
+                          items.ids["annual_quantity"]: "Éves mennyiség",
+                          items.ids["months"]: "hónap"}))
+        report = tr.describe(result, model)
+        self.assertEqual(report["tables"][0]["columns"], ["Ajánlatszám", "Tétel"])
+        self.assertEqual(report["summary"],
+                         "Az ajánlatokat összevetettük; a \u201eAjánlatok\u201d tábla mutatja.")
+        prompt = model.calls[0]["user"]
+        self.assertIn("- Annual quantity = 12\u00a0000 (user)", prompt)
+        self.assertIn("(assumed: 12\u00a0000)", prompt)
+        self.assertNotIn("12000.0", prompt)
+        document = docx_xml(tr.render_docx(report))
+        for text in ("Éves mennyiség", ">12\u00a0000<", ">hónap<", ">15%<",
+                     "Min warranty months: ezt az értéket sem a kérés, sem a dokumentumok "
+                     "nem tartalmazzák, feltételezett érték.",
+                     "Mekkora a fuvardíj? Feltételezett válasz: 12\u00a0000"):
+            self.assertIn(text, document, text)
+        for text in ("annual_quantity", "could not be found", "fraction", ">date<", "12000.0",
+                     "tesztelt", "None"):
+            self.assertNotIn(text, document, text)
+
+    def test_the_engine_note_on_an_unverified_parameter_is_the_one_recognised(self):
+        self.assertTrue(tr._UNVERIFIED.match(office_agent.UNVERIFIED_NOTE % "kuszob"))
+
+    def test_the_panel_gets_the_worded_texts_of_the_docx(self):
+        result = stopped_result()
+        result["parameters"].append({"name": "kedvezmeny", "value": 0.035, "unit": "fraction",
+                                     "source": "document"})
+        report = tr.describe(result)
+        self.assertEqual(report["stop_line"], "A feladat elérte az időkorlátot.")
+        self.assertEqual(report["not_computed_lines"],
+                         ["Heti összesítés: kihagyva", "további 1 munkalépés"])
+        self.assertEqual([table["origin_text"] for table in report["tables"]],
+                         ["A(z) OEE by dimension módszerrel számolva; 2 sor.",
+                          "A feladathoz összeállított számítás; 1 sor."])
+        self.assertEqual(report["methods"][0]["note"],
+                         "OEE by dimension: a számok e módszer szerint készültek")
+        self.assertEqual([(row["label"], row["shown"], row["unit_label"])
+                          for row in report["parameters"]],
+                         [("Target", "0,85", ""), ("Kedvezmeny", "3,5%", "")])
+
+    def test_a_too_wide_table_keeps_its_last_column(self):
+        columns = ["Oszlop %d" % i for i in range(17)]
+        rows = [[i * 10 + c for c in range(17)] for i in range(3)]
+        table = {"columns": columns, "rows": rows, "brief": None}
+        kept, landscape = tr.word_columns(table)
+        self.assertTrue(landscape)
+        self.assertEqual(len(kept), tr.LANDSCAPE_MAX_COLUMNS)
+        self.assertEqual((kept[0], kept[-1]), (0, 16))
+        rows = [row[:5] + ["HUF"] + row[6:] for row in rows]
+        kept, _ = tr.word_columns({"columns": columns, "rows": rows, "brief": None})
+        self.assertNotIn(5, kept)
+        self.assertEqual(kept, [c for c in range(17) if c != 5])
 
 
 class AgentReportTest(unittest.TestCase):

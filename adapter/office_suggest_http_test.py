@@ -618,9 +618,15 @@ class FollowUpTest(SuggestHttpCase):
         self.assertEqual((view["items"], view["refines"], view["root_query"]),
                          ([ROOM + "/q3"], first, TASK_QUERY))
         self.assertEqual(self.task("get", first)[1]["refined_by"], refined)
+        # R-M13: the list names the refinement after the task it refines.
+        listed = {job["job_id"]: job for job in self.call("GET", "/api/v1/ui/jobs")[1]["jobs"]}
+        self.assertEqual((listed[refined]["title"], listed[refined]["refines"]),
+                         (TASK_QUERY, first))
+        self.assertIsNone(listed[first]["title"])
         # A refinement of the refinement keeps the root of the chain.
         status, body = self.task("refine", refined, query="Most kerekítve")
         self.wait(body["job_id"])
+        self.assertEqual(self.task("get", body["job_id"])[1]["title"], TASK_QUERY)
         prompts = self.model.seen()
         self.assertIn("ORIGINAL REQUEST: %s" % TASK_QUERY, prompts)
         self.assertIn("PREVIOUS REQUEST: Egészítsd ki a Z csoporttal", prompts)

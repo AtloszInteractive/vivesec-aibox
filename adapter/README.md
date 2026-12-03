@@ -313,7 +313,11 @@ renders the markdown with `docgen.py` and stores it on the active drive.
 The PDF and the DOCX read headings (three levels), bullet and numbered lists,
 bold/italic/code runs, quotes, code blocks and pipe tables; the answer's
 "Adatkontroll & Audit Info" footer closes the document in small grey type on
-the same page. The DOCX uses Word's heading and list styles with real list
+the same page, except in a saved chat answer (`kind: "answer"`, R-Kö4): that
+footer is shown on the screen only (the audit id is in the query log). A `<br>`
+the model writes is a line break (in a table cell too), a paragraph bold as a
+whole is a heading (Heading 1 when it opens the document, else Heading 2), and
+a line of underscores is a signature line, not a rule. The DOCX uses Word's heading and list styles with real list
 numbering (`numbering.xml`). The PDF embeds DejaVu Sans as a Unicode subset
 (`pdffont.py`; the image installs `fonts-dejavu-core`), so ő/ű print and the
 text stays searchable; without the font files it falls back to the standard
@@ -407,6 +411,27 @@ profile_changed`) and `company/history.jsonl`. An unreadable profile gives no
 background and refuses changes. The organisation card of the first E18 step is
 taken over once, as public facts in effect, so its background stays.
 
+**One profile for several adapters (R-K7).** `ADAPTER_COMPANY_DIR` (default
+empty: the folder above, this adapter's own) names a folder of its own for
+`profile.json` and `history.jsonl`, which several adapters may share: on the
+Spark the installer mounts `/var/lib/vivesec-matrix/company` into every
+instance at `/company`, so the Matrix AI and the Office AI keep one profile,
+and the administrator of either app edits it on their own page (each app's
+admin role, each app's `events.jsonl`). A change holds a file lock (`.lock`)
+across the adapters, reads the profile afresh under it and checks the
+revision there, so a page of the other app that read an older revision gets
+`409 profile_changed`; every read notices a file the other adapter replaced.
+History entries carry the app that made the change (`app`:
+`ADAPTER_IDENTITY_APP`, else `main`). The response of `GET .../company` says
+`shared: true`. A reading of documents always runs on the calling adapter's
+own index and drives (within the administrator's reach and the ACL): the
+Matrix AI's page lists the Matrix's documents, the Office AI's page the
+Office AI's. `company_migrate.py <shared folder> <name>=<own folder> ...`
+takes the adapters' own profiles into the shared folder (the first one into
+an empty folder as it is; the others added, a fact in effect that differs
+from one in effect there as a draft; once per content, see `migrated.json`;
+the own folders are not touched).
+
 | Endpoint | What it does |
 | --- | --- |
 | `GET /api/v1/ui/admin/company` | The facts, the revision, the schema, the levels, the reading's status and the limits. |
@@ -414,8 +439,8 @@ taken over once, as public facts in effect, so its background stays.
 | `POST /api/v1/ui/admin/company/state {base, id, state}` | Approve (`effective`), expire, archive or reopen (`draft`). |
 | `POST /api/v1/ui/admin/company/delete {base, id}` | Drops a fact not in effect; its history stays. |
 | `POST /api/v1/ui/admin/company/restore {base, id, seq}` | A draft with the content of a history entry. |
-| `GET /api/v1/ui/admin/company/history?id=` | The history of a fact, newest first. |
-| `GET /api/v1/ui/admin/company/documents?q=` | Indexed files the administrator may read, filtered by name, sorted, at most 300 (`truncated` says when a search should narrow it). |
+| `GET /api/v1/ui/admin/company/history?id=` | The history of a fact, newest first. Also `POST {id}`: the ViVeSecBox tunnel drops a GET's query string. |
+| `GET /api/v1/ui/admin/company/documents?q=` | Indexed files of this adapter the administrator may read, filtered by name, sorted, at most 300 (`truncated` says when a search should narrow it). Also `POST {q}`. |
 | `POST /api/v1/ui/admin/company/extract {paths}` | Starts a reading (`409 busy` while one runs, `404` for a file the administrator cannot see). |
 | `POST /api/v1/ui/admin/company/extract/cancel` | Stops it; the proposals found so far stay. |
 
@@ -1728,9 +1753,12 @@ Tests: `analysis_checkpoint_test`, `analyze_full_test`
 On an analyst box (where quick actions are off) the analysis starts two ways:
 the planner's `analyze_document {file}` tool (first round, offered with
 `read_all`; the named file is resolved among the files the caller may see, and
-the analysis takes the heavy slot inside the plain ask), or the "Full analysis"
-button next to a cited document, which sends `action: "analyze"` with that file
--- the one action an analyst box accepts (any other is still 403). The button's
+the analysis takes the heavy slot inside the plain ask), or the "Analyse file"
+button next to a cited document (named "Full analysis" until E62), which sends
+`action: "analyze"` with that file
+-- the one action an analyst box accepts (any other is still 403). The template's
+English section headings are given to the model in the answer's language
+(`llm.TASK_HEADINGS`), so a Hungarian screen gets a Hungarian analysis. The button's
 analysis goes to the default thread like a quick action. Tests:
 `graph_integration_test` (`test_analyst_analyses_one_named_file_in_full`),
 `orchestrator_test`.
@@ -1764,13 +1792,24 @@ It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
   with `kind: "office_task"` and their `task_status`; `/ui/jobs/cancel` cancels a waiting or a running
   task (a model call already running is finished first).
 - **Questions**: a task that stops at its questions (`task_status: "question"`)
-  is continued with `POST /api/v1/ui/task/answer {job_id, answers}`: only the
+  is continued with `POST /api/v1/ui/task/answer {job_id, answers[, folders,
+  files]}`: only the
   open questions' names are accepted (400 `unknown_question`). A new task runs
   with the answers added to the parameters (`continues` / `answered_by` link the
   two), in the original scope narrowed to the caller's scope now (403
   `out_of_scope` when nothing of it is left). A task is answered once (409
   `answered`); one without questions is 409 `no_question`. An answer in a narrower
   scope than the original's runs without the conversation the original read.
+  R-M13: the answer may add folders and files (the missing file a question is
+  about); each must be on a drive the caller is granted now (403 `out_of_scope`,
+  400 `invalid_path`), and its drive joins the task's scope. The new run gets
+  every question answered so far with its words (`ANSWERED QUESTIONS`); a
+  question asked again in the same words takes the earlier answer. After
+  `ADAPTER_TASK_QUESTION_ROUNDS` answered rounds a run no longer stops at a
+  question: it computes with the assumed answers (`question_limit` in the result
+  and the view, a note at the top of the report's assumptions). `/ui/jobs`
+  carries `answered_by` (the UI lists one row per task, the latest run) and, for
+  a refinement, `title` (the refined task's request) and `refines`.
 - **Follow-ups (R-M7)**: a task asked in a named conversation (`conversation_id`
   with the chat's `profile` on `/ui/ask` `task`, `/ui/task/start`,
   `/ui/task/refine`) reads, next to its request, the conversation's last messages,
@@ -1792,12 +1831,16 @@ It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
   403 `out_of_scope` when the caller can no longer see its files.
 - **Approve and save**: nothing is saved without
   `POST /api/v1/ui/task/approve {job_id}` (409 `not_approved`). Then
-  `POST /api/v1/ui/task/save {job_id, format: "docx"|"xlsx"}` renders the draft
+  `POST /api/v1/ui/task/save {job_id, format: "docx"|"xlsx", utc_offset?}` renders the draft
   (DOCX in the organisation's frame, see `ADAPTER_TEMPLATES_DIR`). In a local room
   the file is uploaded as the caller's into `<room>/<ADAPTER_TASK_RESULT_FOLDER>/`
   (`YYYY-MM-DD HHMM <title>.<format>`, numbered `(2)`, `(3)` when taken), scanned
   and indexed like any upload; this needs the store writer right
-  (`ADAPTER_STORE_WRITERS`). On a ViVeSecBox drive it goes over the file channel
+  (`ADAPTER_STORE_WRITERS`). The time in the name (and the document's date) is the
+  caller's local time: `utc_offset` is the browser's offset in minutes east of UTC
+  (the UI sends it, R-Kö2); without it, or out of -840..840, the container's local
+  time is used, which is UTC unless `TZ` is set (the Spark installer sets the host's
+  zone; the Jetson kit sets none). On a ViVeSecBox drive it goes over the file channel
   like `/ui/save` (file name only). When the file cannot go there, the reply says
   why (`reason`) and the copy stays downloadable (`download`).
 - **Our own earlier outputs stay out.** The result folder and, on a ViVeSecBox drive,
@@ -1835,6 +1878,7 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_TASK_SQL_TIMEOUT` | `5.0` | Seconds one SQL query may run (0.5..120). |
 | `ADAPTER_TASK_QUEUE_MAX` | `3` | Tasks one user may have waiting (1..20). |
 | `ADAPTER_TASK_SUGGEST_SECONDS` | `60` | Seconds the task classifier call may take, waits included (5..600); past it the message is uncertain. |
+| `ADAPTER_TASK_QUESTION_ROUNDS` | `2` | Answered question rounds after which a task no longer stops at a question (1..10, R-M13); that run computes with the assumed answers and says so. |
 
 ### The task report: a short management report (A7b)
 
@@ -1851,8 +1895,9 @@ model's text, and the number check of the editor's text is unchanged.
   a note pointing to its sheet; anything else is shown whole.
 - **Width**: a table of more than 9 columns (`DOCX_MAX_COLUMNS`) shows the
   method's `brief` columns when it has them, else it gets a landscape section
-  (up to 16 columns; wider ones are in the workbook only, and the report says
-  so). A table whose numbers or words would break on an upright page also
+  (up to 16 columns; past that the columns with one value in every row go first,
+  then middle columns, so the first and the last -- usually the result -- stay;
+  every column is in the workbook, and the report says so). A table whose numbers or words would break on an upright page also
   turns landscape. Column widths follow the content: a number cell is never
   split, a text column wraps between words.
 - **Look** (`report_layout.py`): without an organisation template the built-in
@@ -1864,20 +1909,31 @@ model's text, and the number check of the editor's text is unchanged.
   rows repeat on every page. Method, sources and the query trace go to the end
   (the trace is in the workbook only).
 - **Customer text** (R-M4): the main part is business text in the report's
-  language. The tables' origin (tested calculation or the task's own query),
+  language. The tables' origin (a method, or computed for the task; never worded
+  as tested or untested, decision 2026-12-03),
   why the task stopped (a fixed sentence per stop code) and the steps not
   computed (by title; untitled ones counted) are in the appendix; the engine's
   messages, step names and queries are on the trace sheet only. The editor is
-  told not to mention queries, identifiers or testing, and the engine's
+  told not to mention queries, identifiers, table ids, the work pack or testing,
+  and sees neither the engine's stop message nor untitled step names; the engine's
   snake_case names left in its text, the controls and the notes are replaced by
-  their titles and labels. A column with no value is left out of the Word
+  their titles and labels, its table ids (`(t1)`) by the tables' titles. A
+  parameter shows a label (translated), a share (`unit: fraction`) as a
+  percentage and no type word (`date`) as its unit; an unverified one gets a
+  worded assumption instead of the engine's English note. A percent column whose
+  numbers are percentage points (8 for 8%) is shown as it is, never multiplied by
+  100 again; the table analyst keeps shares as fractions and lists the columns to
+  show as percentages (`"percent"`). The task panel shows the same worded texts
+  (`stop_line`, `origin_text`, method `note`, parameter `shown`,
+  `not_computed_lines`). A column with no value is left out of the Word
   table (the workbook keeps it).
 - **Titles and labels**: a method's output spec gives each table its title and
   column labels in English plus `titles` / `labels` in Hungarian, Danish and
   German (`adapter/methods/*.json`, checked by `office_recipes`); the editor
   translates only the rest (the agent's own query tables, code values,
   controls). A query column that keeps a source column's name shows the file's
-  header as written (`TableStore.column_labels`), untranslated; any other alias
+  header as written (`TableStore.column_labels`), untranslated, unless the file
+  writes it as an identifier (`unit_price` in a CSV export); any other alias
   goes to the editor to be written as words. When the editor leaves out more
   than half of the translations,
   its one correction call asks for them (with the numbers, if any).
@@ -2005,6 +2061,27 @@ is locked or deleted (lifecycle), and when the adapter restarts (it is kept in
 memory only). A user keeps at most 20 pending proposals; the oldest goes first.
 `conversation_id` on a task request (`/ui/ask` with `task`) links the task to its
 chat thread, so the next message there sees it as the previous task.
+
+**How long finished jobs are kept (R-K8).** Chat questions and the task list
+have separate budgets, counted per user across drives, so a run of chat
+questions never pushes a task result out. A job with `origin: "background"` is a
+task (office tasks, quick actions, person summaries); anything else, and a job
+stored before `origin` existed, counts as a chat question.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ADAPTER_TASK_RETENTION_DAYS` | `30` | Days a finished task is kept; `0` keeps it until the cap. |
+| `ADAPTER_TASK_MAX_PER_USER` | `500` | Finished tasks kept per user; the oldest go first. |
+| `ADAPTER_JOB_RETENTION_DAYS` | `7` | The same for finished chat questions. |
+| `ADAPTER_JOB_MAX_PER_USER` | `50` | The same cap for chat questions. |
+
+The sweep runs whenever a job is created and is deterministic: newest first, a
+job goes when it is past its retention or beyond the cap. A queued or running
+job is never removed and takes no place of the cap, so disk use is bounded by the
+two caps plus the queue. `/ui/jobs` returns every kept task; the UI shows the
+older ones in pages. Existing jobs need no migration: ones without `origin` are
+chat questions (7 days, cap 50) as before. Tasks already swept by the old single
+cap of 50 cannot be restored.
 
 An invalid number or folder name falls back to its default with a warning. Tests:
 `office_task_test`, `office_task_http_test` (over HTTP with a mocked model: scope,

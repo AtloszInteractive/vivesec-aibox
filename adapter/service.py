@@ -38,7 +38,8 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/ask                       {query,task:{folders,files,params}[,conversation_id]}
                                               -> {job_id}
     POST /api/v1/ui/task/get | approve        {job_id}
-    POST /api/v1/ui/task/answer               {job_id,answers}
+    POST /api/v1/ui/task/answer               {job_id,answers[,folders,files]} (R-M13: files
+                                              added on granted drives only)
     POST /api/v1/ui/task/refine               {job_id,query[,profile]} -> {job_id}: the
                                               result refined, read with the conversation
                                               (R-M9)
@@ -1001,7 +1002,8 @@ INVESTIGATION_XLSX = investigation_export.settings()
 TEMPLATES = templates.TemplateStore.from_env()
 # The company profile (E12): effective facts up to the caller's clearance are
 # the model's background, chosen per answer (_answer -> llm.organisation_for).
-COMPANY = company_profile.CompanyProfile(TEMPLATES)
+# ADAPTER_COMPANY_DIR: a folder the instances of one machine share (R-K7).
+COMPANY = company_profile.CompanyProfile.from_env(TEMPLATES)
 llm.ORGANISATION = lambda question, clearance: company_profile.prompt_block(
     COMPANY.facts(), question, clearance)
 
@@ -2137,6 +2139,10 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                      "chunk_id": c.get("chunk_id"),
                      "page_number": c.get("page_number"),
                      "score": c.get("score"), "snippet": snippet})
+    # The Office AI chat (R-M14): the drives it searched, named in its prompts and
+    # in its own "nothing relevant found" answer.
+    office_arg = ({"drives": [r.rstrip("/").rsplit("/", 1)[-1] for r in req_scope.drive_roots]}
+                  if _office_agent_on() else None)
     answer, backend = llm.generate(query, contexts, lang=lang, history=history,
                                    task=action or ("analyze" if analysing else None),
                                    params=params,
@@ -2145,6 +2151,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                    chat_only=chat_only, agent=agent,
                                    cancel_event=cancel_event,
                                    progress_callback=progress_callback,
+                                   **({"office": office_arg} if office_arg is not None else {}),
                                    **({"profile": profile} if profile == "hybrid" else {}))
     degenerate = (analysing and contexts and answer is not None
                   and len(answer.strip()) < ANALYZE_MIN_ANSWER_CHARS)
@@ -2174,11 +2181,13 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             conf["band"] = "red"
     # A count or total from the few passages a search returned is not the
     # count over the documents: said under the answer, never green.
+    not_answers = {llm.refusal(lang), confidence.standard_refusal(lang),
+                   _generation_incomplete_message(lang)}
+    if office_arg is not None:
+        not_answers.add(llm.office_not_found(lang, office_arg["drives"]))
     counting_note = None
     if (action is None and not analysing and deep_call is None and not chat_only
-            and (answer or "").strip() not in (llm.refusal(lang),
-                                               confidence.standard_refusal(lang),
-                                               _generation_incomplete_message(lang))
+            and (answer or "").strip() not in not_answers
             and aggregate.asks_for_count(query)
             and not aggregate.counted_by_graph(orchestrated[1] if orchestrated else None)):
         counting_note = aggregate.partial_note(contexts, lang)
@@ -2605,14 +2614,22 @@ def _task_worker(job_id, user, drive, cancel_event=None):
         description, texts = office_agent.pack_inputs(pack, store)
         if cancel_event.is_set():
             raise office_agent.AgentError("cancelled", "the task was cancelled")
+        # R-M13: past the answered rounds allowed, the task computes with the
+        # assumed answers instead of asking once more.
+        capped = int(request.get("question_round") or 0) >= conf["question_rounds"]
         task = office_agent.Task(
             request.get("query") or "", store, description, texts,
             model=office_task.SlotModel(slot, cancel_event, inner, on_call),
             limits=office_task.agent_limits(conf), lang=_task_lang(request),
             params=request.get("params") or {}, cancel=cancel_event,
-            context=request.get("context"), origin=request.get("root_query"))
+            context=request.get("context"), origin=request.get("root_query"),
+            answered=request.get("answered"),
+            ask=office_agent.ASK_ASSUME if capped else office_agent.ASK_STOP)
         running.append(task)
         result = task.run()
+        if capped and any(question.get("status") in ("open", "assumed")
+                          for question in result.get("questions") or []):
+            result["question_limit"] = int(request.get("question_round") or 0)
         on_call()
         report = None
         if not cancel_event.is_set() and result["status"] in (office_agent.DONE,
@@ -3436,6 +3453,9 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/company/restore": self._admin_company_restore,
                 "/api/v1/ui/admin/company/extract": self._admin_company_extract,
                 "/api/v1/ui/admin/company/extract/cancel": self._admin_company_extract_cancel,
+                # The tile and the Matrix bootloader drop a GET's query string.
+                "/api/v1/ui/admin/company/history": self._admin_company_history,
+                "/api/v1/ui/admin/company/documents": self._admin_company_documents,
                 "/api/v1/ui/admin/update/install": self._admin_update_install,
                 "/api/v1/ui/admin/update/rollback": self._admin_update_rollback,
                 "/api/v1/ui/admin/update/check": self._admin_update_check,
@@ -3997,9 +4017,16 @@ class Handler(BaseHTTPRequestHandler):
                          "kind": request.get("kind"),
                          "task_status": (job.get("result") or {}).get("task_status"),
                          "action": request.get("action"), "query": request.get("query"),
+                         # R-M13: a task answered goes on in `answered_by` (one row
+                         # per task in the list); a refinement shows its task's title.
+                         "answered_by": job.get("task_answered_by"),
+                         "title": request.get("task_title"),
+                         "refines": request.get("refines"),
                          "conversation_id": request.get("conversation_id"),
-                         # A stopped analysis can be run again from the list (E10a).
-                         "files": list(request.get("files") or []),
+                         # Only the count: a stopped analysis (E10a) takes its file
+                         # list from /ui/jobs/get when it is run again, so the
+                         # 3-second list poll stays small.
+                         "file_count": len(request.get("files") or []),
                          "created": job.get("created"), "started": job.get("started"),
                          "finished": job.get("finished"), "seen_ts": job.get("seen_ts"),
                          "error": job.get("error"),
@@ -4620,7 +4647,10 @@ class Handler(BaseHTTPRequestHandler):
     def _task_answer(self):
         """Answer the open questions of a task that stopped at them: a new task
         runs with the answers added to its parameters, in the scope of the
-        original narrowed to what the caller is entitled to now."""
+        original narrowed to what the caller is entitled to now. The answer may
+        add folders and files (R-M13): each must lie on a drive the caller is
+        granted now (403 otherwise), which then joins the task's scope. The
+        new run knows every question answered so far, with its words."""
         if self._locked_guard():
             return
         payload = self._read_json()
@@ -4633,13 +4663,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(409, {"ok": False, "error": "no_question",
                              "status": job.get("status")})
             return
-        names = [q.get("name") for q in office_task.open_questions(result)]
+        asked = office_task.open_questions(result)
+        names = [q.get("name") for q in asked]
         try:
             answers = office_task.parse_params(payload.get("answers"), allowed=names)
+            added = office_task.parse_items(payload)
         except office_task.RequestError as e:
             self._send(e.status, e.as_dict())
             return
-        if not answers:
+        if not answers and not added:
             self._send(400, {"ok": False, "error": "empty", "message": "no answer was given"})
             return
         original = job.get("request") or {}
@@ -4650,14 +4682,45 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, {"ok": False, "error": "out_of_scope",
                              "message": "the task's drives are no longer in your scope"})
             return
-        req_scope = current.narrow(kept)
+        extra = []
+        for path in added:
+            if workpack.invalid(path):
+                self._send(400, {"ok": False, "error": "invalid_path",
+                                 "message": "not a valid path: %r" % (path,),
+                                 "items": [{"path": path, "reason": "invalid"}]})
+                return
+            root = corpus.drive_root_of_path(corpus.norm(path))
+            if root is None or not current.contains_path(corpus.norm(path)):
+                self._send(403, {"ok": False, "error": "out_of_scope",
+                                 "message": "outside your scope: %s" % path,
+                                 "items": [{"path": path, "reason": "out_of_scope"}]})
+                return
+            if root not in kept and root not in extra:
+                extra.append(root)
+        req_scope = current.narrow(kept + extra)
         if PURPOSE["mode"] == "required" and not QUERY_LOG.available():
             self._send(503, {"ok": False, "error": "query log unavailable"})
             return
+        items = list(dict.fromkeys(list(original.get("items") or []) + added))
+        if len(items) > office_task.MAX_ITEMS:
+            self._send(400, {"ok": False, "error": "too_many_items",
+                             "message": "at most %d folders and files" % office_task.MAX_ITEMS})
+            return
+        answered = list(original.get("answered") or [])
+        answered += [{"name": q.get("name"), "question": q.get("question") or "",
+                      "answer": str(answers[q.get("name")])}
+                     for q in asked if q.get("name") in answers]
+        if added:
+            answered.append({"name": "", "question": "Files the user added with the answer",
+                             "answer": ", ".join(added)})
         request = dict(original, params=dict(original.get("params") or {}, **answers),
-                       scope_drives=list(req_scope.drive_roots),
+                       items=items, scope_drives=list(req_scope.drive_roots),
                        access=self._access().to_dict(), box_user=self._box_user(),
-                       continues=job["job_id"])
+                       continues=job["job_id"],
+                       answered=answered[-office_agent.MAX_ANSWERED:],
+                       question_round=int(original.get("question_round") or 0) + 1,
+                       added_items=list(dict.fromkeys(
+                           list(original.get("added_items") or []) + added)))
         if kept != list(original.get("scope_drives") or []) or not all(
                 req_scope.contains_path(path) and _visible(self._access())(path)
                 for path in original.get("context_files") or []):
@@ -4720,6 +4783,11 @@ class Handler(BaseHTTPRequestHandler):
             follow=self._task_follow(payload, user, drive, req_scope, query, conversation_id,
                                      continued=job))
         request["refines"] = job["job_id"]
+        # R-M13: the list names a refinement after the task it refines, not its message.
+        request["task_title"] = str(original.get("task_title") or original.get("query")
+                                    or "")[:office_task.MAX_QUERY_CHARS] or None
+        if original.get("answered"):
+            request["answered"] = list(original["answered"])
         code, body = self._task_queue(user, drive, request, req_scope)
         if code == 202:
             JOBS.update(user, drive, job["job_id"], task_refined_by=body["job_id"])
@@ -4784,9 +4852,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(409, {"ok": False, "error": "not_approved"})
             return
         report = (job.get("result") or {}).get("report") or {}
+        offset = office_task.parse_offset(payload.get("utc_offset"))
         content = office_task.render(report, fmt,
-                                     TEMPLATES.docx_frame() if fmt == "docx" else None)
-        name = office_task.result_name(report.get("title"), fmt)
+                                     TEMPLATES.docx_frame() if fmt == "docx" else None,
+                                     offset=offset)
+        name = office_task.result_name(report.get("title"), fmt, offset=offset)
         digest = hashlib.sha256(content).hexdigest()
         if not self._task_log(user, drive, job, "task:save",
                               {"ok": True, "format": fmt, "sha256": digest,
@@ -7010,7 +7080,8 @@ class Handler(BaseHTTPRequestHandler):
     # -- company profile (E12, company_profile.py) --------------------------------
     def _company_view(self):
         state = COMPANY.state()
-        return {"ok": True, "configured": COMPANY.configured, "error": state.get("error"),
+        return {"ok": True, "configured": COMPANY.configured, "shared": COMPANY.shared,
+                "error": state.get("error"),
                 "revision": state["revision"], "facts": state["facts"],
                 "schema": company_profile.schema(), "states": list(company_profile.STATES),
                 "levels": list(acl.LEVELS),
@@ -7090,20 +7161,28 @@ class Handler(BaseHTTPRequestHandler):
             return payload.get("id")
         self._company_change(work, "company_restore")
 
+    def _company_param(self, query, key):
+        """`key` of the query string, or of the JSON body of a POST."""
+        if self.command == "POST":
+            payload = self._read_json()
+            value = payload.get(key) if isinstance(payload, dict) else None
+            return value if isinstance(value, str) else None
+        return (urllib.parse.parse_qs(query or "").get(key) or [None])[0]
+
     def _admin_company_history(self, query=""):
         if self._admin_caller() is None:
             return
-        params = urllib.parse.parse_qs(query or "")
-        fact_id = (params.get("id") or [None])[0]
+        fact_id = self._company_param(query, "id")
         self._send(200, {"ok": True, "history": COMPANY.history(fact_id)})
 
     def _admin_company_documents(self, query=""):
-        """Indexed files this administrator may read, to pick for a reading."""
+        """Indexed files this administrator may read, to pick for a reading:
+        this adapter's own index (an instance reads its own drives), within
+        the administrator's reach and the ACL."""
         caller = self._admin_caller()
         if caller is None:
             return
-        params = urllib.parse.parse_qs(query or "")
-        needle = company_profile.fold((params.get("q") or [""])[0])
+        needle = company_profile.fold(self._company_param(query, "q") or "")
         visible = _visible(self._access())
         reach = self._admin_reach(caller)
         out = []
@@ -7390,6 +7469,8 @@ def main():
     else:
         print("  File store  :", "off (no ADAPTER_LOCAL_PREFIX)" if vivesecbox
               else "(disabled: ADAPTER_STORE_DIR empty)")
+    print("  Company     :", "%s (shared, as %s)" % (COMPANY.root, COMPANY.app) if COMPANY.shared
+          else (COMPANY._dir() or "off (no ADAPTER_TEMPLATES_DIR)"))
     _take_over_card()
     # SSDP/UPnP discovery so the ViVeSecBox finds us on the LAN (spec sec 2.5).
     responder = discovery.from_env(default_port=PORT, uuid_dir=PKI_DIR) if vivesecbox else None

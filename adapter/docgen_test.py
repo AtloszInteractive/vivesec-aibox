@@ -313,6 +313,42 @@ class DocxTest(unittest.TestCase):
         self.assertIn("Decision memo", body)
         self.assertIn("body", body)
 
+    def test_a_saved_answer_keeps_its_line_breaks_headings_and_signature_lines(self):
+        # E45: a contract draft written with bold lines, <br> and a signature table
+        text = ("**KERETSZERZ\u0150D\u00c9S**\n\n**1. A szerz\u0151d\u00e9s t\u00e1rgya**\n"
+                "A Sz\u00e1ll\u00edt\u00f3 ac\u00e9lt sz\u00e1ll\u00edt.<br>Hat\u00e1ly: 2027.\n\n"
+                "| Megrendel\u0151 | Sz\u00e1ll\u00edt\u00f3 |\n| --- | --- |\n"
+                "| ______________________<br>K\u00e9pvisel\u0151je | ____<br/>N\u00e9v |\n\n"
+                "______________________\n\n---\n**Adatkontroll & Audit Info:**\n"
+                "* **Confidence Score:** 84% (amber)\n* **Audit ID:** abc123")
+        blob, _ = docgen.render(text, "docx", title="ai-answer", lang="hu", answer=True)
+        body = self._open(blob).read("word/document.xml").decode("utf-8")
+        root = ET.fromstring(body)
+        styles = [p.find("w:pPr/w:pStyle", W).get(W_VAL) if p.find("w:pPr/w:pStyle", W)
+                  is not None else "" for p in root.iter("{%s}p" % _WNS)]
+        self.assertEqual(styles[:2], ["Heading1", "Heading2"])
+        for gone in ("&lt;br", "<br", "Adatkontroll", "Audit ID", "Confidence", "ai-answer"):
+            self.assertNotIn(gone, body, gone)
+        self.assertIn(">A Sz\u00e1ll\u00edt\u00f3 ac\u00e9lt sz\u00e1ll\u00edt.<", body)
+        self.assertIn(">Hat\u00e1ly: 2027.<", body)
+        self.assertIn("______________________</w:t><w:br/><w:t xml:space=\"preserve\">"
+                      "K\u00e9pvisel\u0151je", body)
+        self.assertIn(">______________________<", body)
+        self.assertNotIn("w:val=\"bottom\" w:sz", body.split("</w:tbl>")[-1])
+        with _standard_fonts():
+            pdf, _ = docgen.render(text, "pdf", lang="hu", answer=True)
+        self.assertNotIn(b"Audit ID", pdf)
+        self.assertNotIn(b"<br", pdf)
+        txt, _ = docgen.render(text, "txt", answer=True)
+        self.assertNotIn(b"<br", txt)
+        self.assertNotIn(b"Audit ID", txt)
+
+    def test_the_audit_block_stays_in_a_document_that_is_not_a_saved_answer(self):
+        blob, _ = docgen.render("V\u00e1lasz.\n\n---\n**Adatkontroll & Audit Info**\n"
+                                "* Audit ID: abc123", "docx")
+        self.assertIn("Audit ID: abc123",
+                      self._open(blob).read("word/document.xml").decode("utf-8"))
+
     def test_content_type_is_wordprocessingml(self):
         self.assertEqual(
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

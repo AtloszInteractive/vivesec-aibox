@@ -64,6 +64,7 @@ export function useVoice(opts: {
   const abortedRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
+  const utterRef = useRef<SpeechSynthesisUtterance | null>(null);
 
   // getUserMedia only exists in a secure context: https, or http on localhost.
   // A box demo served over http://<lan-ip>:8080 therefore has NO microphone at
@@ -155,6 +156,7 @@ export function useVoice(opts: {
   }, [stopRecording]);
 
   const stopSpeaking = useCallback(() => {
+    utterRef.current = null;
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current = null;
@@ -179,8 +181,14 @@ export function useVoice(opts: {
       }
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = BCP47[(code ?? "en").toLowerCase()] ?? "en-US";
-      utter.onend = () => setSpeaking(false);
-      utter.onerror = () => setSpeaking(false);
+      // A cancelled utterance reports its end late; it must not clear the
+      // speaking state of the one that replaced it.
+      utterRef.current = utter;
+      const ended = () => {
+        if (utterRef.current === utter) setSpeaking(false);
+      };
+      utter.onend = ended;
+      utter.onerror = ended;
       window.speechSynthesis.speak(utter);
     },
     [onError],

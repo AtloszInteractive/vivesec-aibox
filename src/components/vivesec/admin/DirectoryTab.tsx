@@ -283,7 +283,7 @@ export function DirectoryTab({
             >
               <TextField
                 label={tm("Group (distinguished name)")}
-                placeholder="CN=AIBox-Analysts,OU=Groups,DC=bv,DC=local"
+                placeholder="CN=AIBox-Users,OU=Groups,DC=example,DC=local"
                 value={group.dn}
                 onChange={(e) => {
                   const dn = e.target.value;

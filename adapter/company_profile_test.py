@@ -384,6 +384,173 @@ class CompanyHttpTest(StandaloneHttpCase):
                 time.sleep(0.05)
         self.assertEqual(len(self.company.facts()), 1)
 
+    def test_a_shared_profile_another_instance_changed(self):
+        shared = os.path.join(self.dir.name, "company")
+        mine = cp.CompanyProfile(self.tpl, shared, "office")
+        other = cp.CompanyProfile(templates.TemplateStore(os.path.join(self.dir.name, "m")),
+                                  shared, "main")
+        with patch.object(self.service, "COMPANY", mine):
+            status, body = self.send("GET", "/api/v1/ui/admin/company")
+            self.assertEqual((status, body["shared"], body["revision"]), (200, True, 0))
+            # The Matrix admin adds a fact: this page's revision is old now.
+            fid = other.save_fact(fact(), "anna", 0)["facts"][0]["id"]
+            status, body = self.send("POST", "/api/v1/ui/admin/company/state",
+                                     {"base": 0, "id": fid, "state": "effective"})
+            self.assertEqual((status, body["error"]), (409, "profile_changed"))
+            status, body = self.send("GET", "/api/v1/ui/admin/company")
+            self.assertEqual([f["id"] for f in body["facts"]], [fid])
+            status, body = self.send("POST", "/api/v1/ui/admin/company/state",
+                                     {"base": body["revision"], "id": fid, "state": "effective"})
+            self.assertEqual(status, 200, body)
+            # The query string does not survive the tile: the same in a POST body.
+            status, body = self.send("POST", "/api/v1/ui/admin/company/history", {"id": fid})
+            self.assertEqual([(h["action"], h["app"]) for h in body["history"]],
+                             [("state", "office"), ("create", "main")])
+            self.mirror.upsert(ROOM + "/szmsz.txt", file=True, mtime=1, size=1)
+            self.mirror.upsert(ROOM + "/a.txt", file=True, mtime=1, size=1)
+            status, body = self.send("POST", "/api/v1/ui/admin/company/documents", {"q": "SZMSZ"})
+            self.assertEqual([d["path"] for d in body["documents"]], [ROOM + "/szmsz.txt"])
+        self.assertEqual(other.facts()[0]["state"], "effective")
+        self.assertIn("Büntetés-végrehajtás", cp.prompt_block(other.facts(), today=TODAY))
+        self.assertEqual([e["action"] for e in self.store.tail_events()], ["company_state"])
+
+
+class SharedProfileTest(unittest.TestCase):
+    """R-K7: one profile for the instances of a machine (ADAPTER_COMPANY_DIR)."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = temp.name
+        self.shared = os.path.join(self.dir, "company")
+
+    def instance(self, name):
+        store = templates.TemplateStore(os.path.join(self.dir, name, "templates"))
+        return cp.CompanyProfile(store, self.shared, name)
+
+    def test_from_env(self):
+        store = templates.TemplateStore(os.path.join(self.dir, "t"))
+        own = cp.CompanyProfile.from_env(store, {"ADAPTER_COMPANY_DIR": " "})
+        self.assertEqual((own.shared, own._dir(), own.app),
+                         (False, os.path.join(self.dir, "t", "company"), None))
+        shared = cp.CompanyProfile.from_env(store, {"ADAPTER_COMPANY_DIR": self.shared,
+                                                    "ADAPTER_IDENTITY_APP": "office"})
+        self.assertEqual((shared.shared, shared._dir(), shared.app), (True, self.shared, "office"))
+        self.assertEqual(cp.CompanyProfile.from_env(store, {"ADAPTER_COMPANY_DIR": self.shared}).app,
+                         "main")
+        self.assertTrue(cp.CompanyProfile.from_env(templates.TemplateStore(""),
+                                                   {"ADAPTER_COMPANY_DIR": self.shared}).configured)
+
+    def test_both_instances_read_and_write_one_profile(self):
+        matrix, office = self.instance("main"), self.instance("office")
+        fid = matrix.save_fact(fact(), "anna", 0)["facts"][0]["id"]
+        self.assertEqual(office.state()["revision"], 1)
+        office.set_state(fid, "effective", "bela", 1)
+        # The other process's write is seen on the next read, not a cached copy.
+        self.assertEqual(matrix.facts()[0]["state"], "effective")
+        self.assertIn("Büntetés-végrehajtás", cp.prompt_block(office.facts(), today=TODAY))
+        with self.assertRaises(cp.ProfileConflict):
+            matrix.delete(fid, "anna", 1)
+        self.assertEqual([(h["action"], h["user"], h["app"]) for h in matrix.history()],
+                         [("state", "bela", "office"), ("create", "anna", "main")])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "main", "templates")))
+
+    def test_concurrent_changes_lose_nothing(self):
+        profiles = [self.instance("main"), self.instance("office")]
+        errors = []
+
+        def propose(profile, tag):
+            try:
+                for i in range(15):
+                    profile.add_proposals([(fact(group="terms", field="term",
+                                                 label="%s%d" % (tag, i), value="v"), None)],
+                                          tag)
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+
+        threads = [threading.Thread(target=propose, args=(p, p.app)) for p in profiles]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        state = profiles[0].state()
+        self.assertEqual((len(state["facts"]), state["revision"]), (30, 30))
+        with open(os.path.join(self.shared, "history.jsonl"), encoding="utf-8") as handle:
+            self.assertEqual(len(handle.readlines()), 30)
+
+    def own(self, name):
+        """An adapter's own profile, as before the shared folder."""
+        return cp.CompanyProfile(templates.TemplateStore(os.path.join(self.dir, name, "templates")))
+
+    def test_the_own_profiles_are_taken_into_the_shared_folder(self):
+        main = self.own("main")
+        name = main.save_fact(fact(value="Fenyőliget Kft."), "anna", 0)["facts"][0]["id"]
+        main.set_state(name, "effective", "anna", 1)
+        main.save_fact(fact(group="contact", field="email", value="info@f.hu"), "anna", 2)
+        office = self.own("office")
+        rival = office.save_fact(fact(value="Más Kft."), "bela", 0)["facts"][0]["id"]
+        office.set_state(rival, "effective", "bela", 1)
+        term = office.save_fact(fact(group="terms", field="term", label="MES", value="gyártás"),
+                                "bela", 2)["facts"][-1]["id"]
+        office.set_state(term, "effective", "bela", 3)
+        office.save_fact(fact(value="Fenyőliget Kft."), "bela", 4)
+        main_file = os.path.join(main._dir(), "profile.json")
+        with open(main_file, "rb") as handle:
+            main_bytes = handle.read()
+        shared = cp.CompanyProfile(None, self.shared)
+
+        taken = shared.merge_from(main._dir(), "main", now=5)
+        self.assertEqual(taken, {"source": "main", "added": 2, "drafts": 0, "skipped": 0})
+        # Into an empty folder as it was: ids, states, revision, history.
+        self.assertEqual([(f["id"], f["state"]) for f in shared.facts()],
+                         [(f["id"], f["state"]) for f in main.facts()])
+        self.assertGreater(shared.state()["revision"], main.state()["revision"])
+        self.assertEqual([h["action"] for h in shared.history(name)], ["import", "state", "create"])
+        self.assertEqual({h["app"] for h in shared.history()}, {"main"})
+
+        taken = shared.merge_from(office._dir(), "office", now=6)
+        self.assertEqual(taken, {"source": "office", "added": 2, "drafts": 1, "skipped": 1})
+        facts = {f["id"]: f for f in shared.facts()}
+        # The first instance's name stays in effect; the other comes as a draft to decide on.
+        self.assertEqual((facts[name]["state"], facts[rival]["state"], facts[term]["state"]),
+                         ("effective", "draft", "effective"))
+        self.assertEqual(sum(1 for f in facts.values() if f["value"] == "Fenyőliget Kft."), 1)
+        self.assertEqual([h["action"] for h in shared.history(rival)], ["import", "state", "create"])
+        self.assertEqual(shared.history(rival)[1]["app"], "office")
+
+        # Once per content: a rerun takes nothing; a change since is added.
+        self.assertIsNone(shared.merge_from(office._dir(), "office"))
+        self.assertIsNone(shared.merge_from(main._dir(), "main"))
+        office.save_fact(fact(group="contact", field="phone", value="+36 1 234"), "bela",
+                         office.state()["revision"])
+        self.assertEqual(shared.merge_from(office._dir(), "office")["added"], 1)
+        self.assertIsNone(shared.merge_from(os.path.join(self.dir, "none"), "x"))
+        with open(main_file, "rb") as handle:
+            self.assertEqual(handle.read(), main_bytes)
+        with open(os.path.join(self.shared, cp.MIGRATED), encoding="utf-8") as handle:
+            self.assertEqual(sorted(json.load(handle)), ["main", "office"])
+
+    def test_the_migration_tool(self):
+        import company_migrate
+        main = self.own("main")
+        main.save_fact(fact(), "anna", 0)
+        broken = os.path.join(self.dir, "broken")
+        os.makedirs(broken)
+        with open(os.path.join(broken, "profile.json"), "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        with patch("sys.stdout") as out:
+            self.assertEqual(company_migrate.main([self.shared, "main=" + main._dir(),
+                                                   "office=" + broken]), 1)
+            self.assertEqual(company_migrate.main([self.shared, "main=" + main._dir()]), 0)
+        printed = "".join(call.args[0] for call in out.write.call_args_list)
+        self.assertIn("main: 1 facts taken", printed)
+        self.assertIn("office: not taken", printed)
+        self.assertIn("main: nothing new", printed)
+        self.assertEqual(len(cp.CompanyProfile(None, self.shared).facts()), 1)
+        with patch("sys.stderr"):
+            self.assertEqual(company_migrate.main([self.shared]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

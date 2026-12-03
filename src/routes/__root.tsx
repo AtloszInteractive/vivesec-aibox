@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-router";
 
 import appCss from "../styles.css?url";
+import bootCss from "../styles.css?inline";
 import { THEME_INIT_SCRIPT } from "@/components/vivesec/theme";
 
 // Vite bakes the deploy prefix in at build time; keeps the PWA assets resolvable
@@ -99,10 +100,10 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { name: "apple-mobile-web-app-title", content: "ViVeSec" },
     ],
     links: [
-      {
-        rel: "stylesheet",
-        href: appCss,
-      },
+      // The Matrix and Office AI bundles carry their CSS in a <style> element
+      // (RootShell): a data: stylesheet link is refused by the ViVeSec page's
+      // Content-Security-Policy (style-src 'self' 'unsafe-inline').
+      ...(__AIBOX_BOOT_APP__ ? [] : [{ rel: "stylesheet", href: appCss }]),
       { rel: "manifest", href: `${BASE}manifest.webmanifest` },
       { rel: "apple-touch-icon", href: `${BASE}icons/apple-touch-icon.png` },
       { rel: "icon", type: "image/x-icon", href: `${BASE}favicon.ico` },
@@ -121,6 +122,10 @@ function RootShell({ children }: { children: React.ReactNode }) {
     <html lang="en" className="dark" suppressHydrationWarning>
       <head>
         <HeadContent />
+        {__AIBOX_BOOT_APP__ ? (
+          // The prerendered CSS and the client's differ only in minification.
+          <style suppressHydrationWarning dangerouslySetInnerHTML={{ __html: bootCss }} />
+        ) : null}
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body>

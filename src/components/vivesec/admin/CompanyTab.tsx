@@ -19,6 +19,7 @@ import {
   Trash2,
 } from "lucide-react";
 
+import { appLabel } from "@/lib/app-switch";
 import {
   AdminError,
   cancelExtraction,
@@ -387,7 +388,8 @@ function HistoryDialog({
                   )}
                 </span>
                 <span className="text-ink/50">
-                  {entry.user}, {formatTime(entry.ts, lang)}
+                  {entry.user}
+                  {entry.app ? ` (${appLabel(entry.app, {})})` : ""}, {formatTime(entry.ts, lang)}
                 </span>
               </div>
               {entry.action === "edit" && entry.before && entry.after ? (
@@ -540,7 +542,13 @@ function ReadingCard({
         />
         <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-ink/10 p-2">
           {documents?.length === 0 && (
-            <p className="text-xs text-ink/50">{tm("No documents found.")}</p>
+            <p className="text-xs text-ink/50">
+              {query.trim()
+                ? tm("No documents found.")
+                : tm(
+                    "This app has no indexed document you may read. A reading uses the documents of this app only: the documents of another AI app are read on its own administration page.",
+                  )}
+            </p>
           )}
           {documents?.map((doc) => (
             <Checkbox
@@ -727,6 +735,13 @@ export function CompanyTab() {
         <p className="mt-2 text-xs text-ink/80">
           {fill(tm("{n} in effect, {d} waiting for approval"), { n: effective, d: drafts.length })}
         </p>
+        {state.shared && (
+          <p className="mt-2 text-xs text-ink/65">
+            {tm(
+              "Every AI app of this box (e.g. the Matrix AI and the Office AI) uses this one company profile: a change made here applies to all of them, and the administrator of each app may edit it.",
+            )}
+          </p>
+        )}
       </Card>
       {!state.configured && (
         <Notice tone="warn">

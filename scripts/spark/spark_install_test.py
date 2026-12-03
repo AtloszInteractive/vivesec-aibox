@@ -244,7 +244,8 @@ class ContainerArgsTest(unittest.TestCase):
         self.assertEqual(env["ADAPTER_NUM_CTX"], "65536")
         self.assertEqual(env["OLLAMA_URL"], "http://127.0.0.1:8094")
         self.assertTrue(all(value.startswith("/data") for key, value in env.items()
-                            if key.endswith(("_DIR", "_PATH")) and key != "ADAPTER_DRIVE_PREFIX"))
+                            if key.endswith(("_DIR", "_PATH"))
+                            and key not in ("ADAPTER_DRIVE_PREFIX", "ADAPTER_COMPANY_DIR")))
 
     def test_ui_listens_on_loopback_only(self):
         env = self.env_of(si.ui_args(self.conf))
@@ -649,6 +650,74 @@ class InstancesTest(unittest.TestCase):
             self.assertEqual(len((root / "instances" / "office" / "secrets" / "rag-api-key").read_text().strip()), 64)
             self.assertEqual(sorted(p.name for p in (root / "instances" / "office").iterdir()),
                              ["adapter", "rag", "secrets"])
+
+
+class SharedCompanyProfileTest(unittest.TestCase):
+    """R-K7: the instances share one company profile; their own ones are taken into it."""
+
+    def settings(self, only=None):
+        conf = si.settings("MATRIX_INSTANCES=office\n", env={}, read_instance={"office": OFFICE + PAIRED}.get)[0]
+        if only:
+            conf["ONLY_INSTANCE"] = only
+        return conf
+
+    def mounts_of(self, args):
+        return [args[i + 1] for i, arg in enumerate(args) if arg == "-v"]
+
+    def test_every_adapter_mounts_the_one_folder(self):
+        conf = self.settings()
+        for instance in si.all_instances(conf):
+            args = si.adapter_args(conf, "k", instance)
+            self.assertIn("ADAPTER_COMPANY_DIR=/company", args)
+            self.assertIn("%s:/company" % (si.ROOT / "company"), self.mounts_of(args))
+        self.assertRaises(si.InstallError, si.settings, "ADAPTER_COMPANY_DIR=/tmp\n", {})
+
+    @staticmethod
+    def own_profile(root, value, fact_id):
+        folder = root / "adapter" / "templates" / "company"
+        folder.mkdir(parents=True)
+        fact = {"id": fact_id, "group": "legal", "field": "name", "label": "", "value": value,
+                "classification": "public", "state": "effective"}
+        (folder / "profile.json").write_text(json.dumps({"revision": 2, "facts": [fact]}), encoding="utf-8")
+        return folder / "profile.json"
+
+    def test_the_own_profiles_are_taken_in_once_the_matrix_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main = self.own_profile(root, "Fenyőliget Kft.", "a" * 16)
+            self.own_profile(root / "instances" / "office", "Más Kft.", "b" * 16)
+            before = main.read_bytes()
+            with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "log") as log:
+                # An --instance run of the Office AI still takes the Matrix's profile first.
+                si.prepare_company(self.settings(only="office"))
+                si.prepare_company(self.settings())
+            lines = [call.args[0] for call in log.call_args_list]
+            self.assertEqual(lines, ["COMPANY_PROFILE main: 1 facts taken (0 as drafts), 0 already there",
+                                     "COMPANY_PROFILE office: 1 facts taken (1 as drafts), 0 already there",
+                                     "COMPANY_PROFILE main: nothing new", "COMPANY_PROFILE office: nothing new"])
+            shared = json.loads((root / "company" / "profile.json").read_text(encoding="utf-8"))
+            self.assertEqual([(f["value"], f["state"]) for f in shared["facts"]],
+                             [("Fenyőliget Kft.", "effective"), ("Más Kft.", "draft")])
+            self.assertEqual(main.read_bytes(), before)
+            if os.name == "posix":
+                self.assertEqual((root / "company").stat().st_mode & 0o777, 0o700)
+
+    def test_no_own_profile_no_tool_and_a_bad_one_does_not_stop_the_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "run") as run:
+                si.prepare_company(self.settings())
+            run.assert_not_called()
+            self.assertTrue((root / "company").is_dir())
+            self.own_profile(root, "x", "c" * 16).write_text("{broken", encoding="utf-8")
+            with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "log") as log:
+                si.prepare_company(self.settings())
+            self.assertIn("COMPANY_PROFILE_WARN", log.call_args_list[-1].args[0])
+            self.assertFalse((root / "company" / "profile.json").exists())
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "company").write_text("not a folder")
+            with mock.patch.object(si, "ROOT", Path(tmp)):
+                self.assertRaisesRegex(si.InstallError, "not a folder", si.prepare_company, self.settings())
 
 
 class GpuGateConfigTest(unittest.TestCase):

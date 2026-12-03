@@ -244,7 +244,7 @@ class UpdateChainTest(unittest.TestCase):
     def test_the_data_copy_and_its_restore_cover_every_instance(self):
         self.release("26.11.1", snapshot=True)
         data = self.base / "data"
-        for folder in ("adapter", "instances/office/adapter", "instances/office/rag"):
+        for folder in ("adapter", "company", "instances/office/adapter", "instances/office/rag"):
             (data / folder).mkdir(parents=True)
             (data / folder / "meta.json").write_text("before " + folder)
         for folder, name in (("secrets", "rag-api-key"), ("entitlements", "entitlements.json")):
@@ -264,14 +264,15 @@ class UpdateChainTest(unittest.TestCase):
         self.assertEqual(started, list(reversed(stopped)))
         copy = Path(state["last"]["snapshot"])
         self.assertEqual(sorted(p.relative_to(copy).as_posix() for p in copy.rglob("meta.json")),
-                         ["adapter/meta.json", "instances/office/adapter/meta.json", "instances/office/rag/meta.json"])
+                         ["adapter/meta.json", "company/meta.json", "instances/office/adapter/meta.json",
+                          "instances/office/rag/meta.json"])
         self.assertFalse((copy / "instances" / "office" / "secrets").exists())
-        for folder in ("adapter", "instances/office/adapter", "instances/office/rag"):
+        for folder in ("adapter", "company", "instances/office/adapter", "instances/office/rag"):
             (data / folder / "meta.json").write_text("after")
         (data / "instances" / "office" / "entitlements" / "entitlements.json").write_text("granted since")
         state = self.request(settings, host, action="rollback", restore_data=True)
         self.assertEqual(state["status"], "current", state.get("error"))
-        for folder in ("adapter", "instances/office/adapter", "instances/office/rag"):
+        for folder in ("adapter", "company", "instances/office/adapter", "instances/office/rag"):
             self.assertEqual((data / folder / "meta.json").read_text(), "before " + folder)
         self.assertEqual((data / "instances" / "office" / "secrets" / "rag-api-key").read_text(), "kept")
         self.assertEqual((data / "instances" / "office" / "entitlements" / "entitlements.json").read_text(),

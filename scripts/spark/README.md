@@ -403,6 +403,21 @@ another app next to it (e.g. the Office AI), configured in
   off. The first instance (the Matrix) never gets it from the installer;
 - shared with the Matrix: the Ollama and its models (same model, same context size),
   the sign-in service and its accounts, ClamAV, the tunnel and the updater.
+- shared with the Matrix too: the **company profile** (R-K7). The core phase makes
+  `/var/lib/vivesec-matrix/company` (root, 0700) and mounts it into every adapter at
+  `/company` (`ADAPTER_COMPANY_DIR`); the administrator of either app edits it on their
+  own administration page, a change on an outdated page answers `409` (the page reloads),
+  and the history names the app. Before the adapters start, each instance's own profile
+  (`<instance>/adapter/templates/company/`) is taken in by the kit's
+  `adapter/company_migrate.py`, the Matrix's first: into an empty folder as it is, the
+  others added (a fact in effect that differs from the Matrix's comes as a draft to
+  decide on; facts already there are skipped). Every instance is taken, also on an
+  `--instance` run; a profile already taken with the same content is skipped, so a rerun
+  or `--resume` changes nothing. The own folders stay as they were (the previous release
+  still finds them after a rollback); an unreadable one is left out with a
+  `COMPANY_PROFILE_WARN` line. The other templates (Word frame, spreadsheet layout) stay
+  per instance. The updater's data copy includes the folder. A document reading for the
+  profile runs on the calling app's own documents.
 - its own app at the sign-in service (`AUTH_APPS`, the instance name): members, roles
   and rooms are per app, and a token of one app is refused by another app's adapter.
   An account of the Matrix reaches the instance only once it is granted:

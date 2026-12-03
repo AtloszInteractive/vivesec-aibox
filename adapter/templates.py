@@ -966,7 +966,8 @@ class TemplateStore:
 
 
 def _atomic_write(path, data):
-    temp = "%s.%d.tmp" % (path, os.getpid())
+    # Two containers may share a folder (the company profile) and a pid.
+    temp = "%s.%d.%s.tmp" % (path, os.getpid(), os.urandom(4).hex())
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(fd, "wb") as handle:

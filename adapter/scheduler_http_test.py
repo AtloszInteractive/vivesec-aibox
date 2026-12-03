@@ -113,6 +113,9 @@ class SchedulerHttpTest(unittest.TestCase):
                       if job["job_id"] == second["job_id"])
         self.assertEqual(queued["status"], "queued")
         self.assertEqual(queued["queue_position"], 1)
+        # The poll-sized list carries a file count, never the file list itself.
+        self.assertEqual(0, queued["file_count"])
+        self.assertNotIn("files", queued)
         self.assertNotIn(interactive["job_id"],
                          [job["job_id"] for job in listing["jobs"]])
         # A chat question is listed on its own, so a reloaded page can follow it.

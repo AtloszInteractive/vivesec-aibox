@@ -341,6 +341,25 @@ def refusal(lang):
     return _REFUSALS.get(lang or "", _REFUSALS["English"])
 
 
+# The headings of a task's structure in the other answer languages (the template is
+# English). Only the document analysis (E10a, the "Analyse file" button) so far.
+TASK_HEADINGS = {
+    "analyze": {
+        "Hungarian": "1. A dokumentum azonosítása (Cím | Típus | Dátum | Szerző vagy "
+                     "felelős); 2. Cél; 3. Fő tartalom; 4. Döntések, kötelezettségek és "
+                     "határidők (Tétel | Felelős | Határidő); 5. Kockázatok, hiányok és "
+                     "nyitott kérdések",
+        "Danish": "1. Dokumentets identitet (Titel | Type | Dato | Forfatter eller ejer); "
+                  "2. Formål; 3. Hovedindhold; 4. Beslutninger, forpligtelser og frister "
+                  "(Punkt | Ansvarlig | Dato); 5. Risici, mangler og åbne spørgsmål",
+        "German": "1. Dokumentidentität (Titel | Art | Datum | Verfasser oder "
+                  "Verantwortlicher); 2. Zweck; 3. Wesentlicher Inhalt; 4. Entscheidungen, "
+                  "Pflichten und Fristen (Punkt | Verantwortlich | Datum); 5. Risiken, Lücken "
+                  "und offene Fragen",
+    },
+}
+
+
 def _ollama_up(timeout=1.5):
     try:
         req = urllib.request.Request(OLLAMA_URL + "/api/tags")
@@ -358,6 +377,84 @@ FINAL_ONLY_RULE = (
     "second thoughts or self-corrections (such as 'Wait', 'Let me recheck', "
     "'Várjunk, nézzük újra') in the answer."
 )
+
+# The Office AI chat (R-M14): what the box itself can do, so the model points
+# to it instead of claiming it cannot make a file, and what to say when the
+# search found nothing. Not part of the Matrix AI prompts.
+OFFICE_CAPABILITIES = (
+    "ABOUT THIS APPLICATION (you are the chat of the Office AI on the user's own box):\n"
+    "- The user's files are on the box's drives; they never need to upload or paste "
+    "a file that is on a drive. Never ask the user to upload, attach or paste a file.\n"
+    "- Under every answer there is a 'Save to drive' button: it saves that answer as a "
+    "PDF, Word (DOCX) or Markdown file on the drive. When the user wants a document, "
+    "file, Word or PDF, write the content in the answer and tell them to use that "
+    "button. Never say that you cannot create or save a file, and never tell them to "
+    "copy the text into Word themselves.\n"
+    "- A question over many or whole files can be run as a task: the 'Run as a task' "
+    "button under the answer (or the Task mode switch above the input) reads the "
+    "complete files and saves the result.\n"
+    "- The user can select files in the file panel, or name them in the question, so "
+    "the answer is based on exactly those; the drive selector narrows the search to "
+    "chosen drives.\n"
+    "- You search only the retrieved passages (CONTEXT). When the passages do not "
+    "cover the question, do NOT say that the data, file or document does not exist or "
+    "that it is missing from the drive: say that the retrieved passages contain no "
+    "relevant detail, say where you searched, and suggest naming the file in the "
+    "question, selecting it in the file panel, or running it as a task. Make no claim "
+    "about what the file contains.\n"
+    "- Give one answer. Do not argue with yourself or list alternative readings "
+    "('However, in a stricter reading', 'If the question means'); choose the most "
+    "likely reading, state that assumption in one sentence, and answer.\n"
+)
+
+_OFFICE_NOT_FOUND = {
+    "Hungarian": (
+        "A keresés nem hozott a kérdéshez releváns részletet, ezért nem állítok róla semmit. "
+        "Ez nem azt jelenti, hogy az adat nem létezik. %s"
+        "Nevezd meg a fájlt a kérdésben, jelöld ki a fájlpanelen, vagy futtasd feladatként, "
+        "hogy a teljes fájlokat olvassam végig. Nem kell semmit feltöltened."),
+    "English": (
+        "The search found no relevant passage for this question, so I make no claim about "
+        "it. That does not mean the data does not exist. %s"
+        "Name the file in the question, select it in the file panel, or run it as a task so "
+        "the complete files are read. Nothing needs to be uploaded."),
+    "Danish": (
+        "Søgningen fandt ingen relevant passage til spørgsmålet, så jeg påstår intet om det. "
+        "Det betyder ikke, at data ikke findes. %s"
+        "Angiv filen i spørgsmålet, vælg den i filpanelet, eller kør den som opgave, så hele "
+        "filerne læses. Der skal ikke uploades noget."),
+    "German": (
+        "Die Suche hat zu dieser Frage keine relevante Stelle gefunden, daher stelle ich "
+        "keine Behauptung auf. Das heißt nicht, dass die Daten nicht existieren. %s"
+        "Nenne die Datei in der Frage, wähle sie im Dateipanel aus oder führe sie als Aufgabe "
+        "aus, damit die vollständigen Dateien gelesen werden. Es muss nichts hochgeladen werden."),
+}
+_OFFICE_SEARCHED = {
+    "Hungarian": "Kerestem itt: %s. ",
+    "English": "I searched: %s. ",
+    "Danish": "Jeg søgte i: %s. ",
+    "German": "Durchsucht wurde: %s. ",
+}
+
+
+def _searched(lang, drives):
+    names = [d for d in (drives or []) if d]
+    template = _OFFICE_SEARCHED.get(lang or "", _OFFICE_SEARCHED["English"])
+    return template % ", ".join(names) if names else ""
+
+
+def office_not_found(lang, drives=None):
+    """The no-context answer of the Office AI: no claim about the data, what was
+    searched and where, and how to point the box at the file."""
+    template = _OFFICE_NOT_FOUND.get(lang or "", _OFFICE_NOT_FOUND["English"])
+    return template % _searched(lang, drives)
+
+
+def office_block(drives=None):
+    """The capabilities section of an Office AI system prompt."""
+    scope = ("SEARCH SCOPE: %s\n" % ", ".join(drives)) if drives else ""
+    return "\n\n" + OFFICE_CAPABILITIES + scope
+
 
 _THINK_BLOCK = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.S | re.I)
 _THINK_CLOSE = re.compile(r"</think(?:ing)?>", re.I)
@@ -402,7 +499,7 @@ def strip_reasoning(text):
     return cleaned if cleaned or not out.strip() else (text or "").strip()
 
 
-def _build_guard(lang, has_history=False):
+def _build_guard(lang, has_history=False, office=None):
     rules = GROUNDING_RULES + "- " + FINAL_ONLY_RULE + "\n"
     if has_history:
         # Earlier assistant answers were themselves grounded (and gated), so
@@ -412,7 +509,13 @@ def _build_guard(lang, has_history=False):
                   "this conversation; any other fact must appear in CONTEXT.\n")
     where = ("neither in CONTEXT nor in your earlier answers"
              if has_history else "not in CONTEXT")
-    if lang:
+    if office is not None:
+        # The claim stays source-bound; only the wording of "not found" changes.
+        rules += ("- If the answer is %s, reply EXACTLY: '%s' and nothing else.\n"
+                  % (where, office_not_found(lang, office.get("drives"))))
+        if lang:
+            rules += "- Always write the answer in %s.\n" % lang
+    elif lang:
         rules += "- If the answer is %s, reply EXACTLY: '%s' and nothing else.\n" % (where, refusal(lang))
         rules += "- Always write the answer in %s.\n" % lang
     else:
@@ -733,7 +836,8 @@ def _read_stream(response, cancel_event=None, progress_callback=None):
 
 def generate(question, contexts, lang=None, history=None, task=None,
              params=None, num_ctx=None, chat_only=False, agent=None,
-             cancel_event=None, progress_callback=None, profile="grounded"):
+             cancel_event=None, progress_callback=None, profile="grounded",
+             office=None):
     """Return (answer, backend_label). answer is None when generation is off or
     Ollama is unreachable (caller still has the raw hits). 'history' is an
     optional list of prior {"role","content"} turns for multi-turn follow-ups;
@@ -746,7 +850,10 @@ def generate(question, contexts, lang=None, history=None, task=None,
     a turn that refers to the conversation itself (condense() detected it):
     it is answered from the history with a no-new-facts guard instead of the
     deterministic no-context refusal. 'agent' selects the persona (PERSONAS);
-    it shapes role and tone only, never the grounding."""
+    it shapes role and tone only, never the grounding. 'office' ({"drives":
+    [...]}) marks the Office AI chat: its prompts describe what the box can do and
+    an empty or insufficient search is answered without claiming the data is
+    absent; None (the Matrix AI) leaves the prompts unchanged."""
     lang = lang if lang is not None else ANSWER_LANG
     if GENERATE == "off":
         return None, "disabled"
@@ -805,6 +912,8 @@ def generate(question, contexts, lang=None, history=None, task=None,
         if lang:
             system += " Always answer in %s." % lang
         system += organisation_block()
+        if office is not None:
+            system += office_block(office.get("drives"))
         user = (
             "CURRENT REQUEST: %s\n\nDOCUMENTS (use only if relevant to this request):\n%s\n\n"
             "%s"
@@ -827,11 +936,15 @@ def generate(question, contexts, lang=None, history=None, task=None,
     conversational = bool(chat_only and history)
     if not contexts and not conversational:
         # No retrieved context -> never call the model, refuse deterministically.
+        if office is not None:
+            return office_not_found(lang, office.get("drives")), "no-context"
         return refusal(lang), "no-context"
     if GENERATE == "auto" and not _ollama_up():
         return None, "unavailable"
     if conversational:
         system = persona_for(agent) + organisation_block() + "\n\n" + _build_chat_guard(lang)
+        if office is not None:
+            system += office_block(office.get("drives"))
         try:
             chat_kwargs = {"history": history, "num_ctx": num_ctx}
             if cancel_event is not None:
@@ -850,8 +963,15 @@ def generate(question, contexts, lang=None, history=None, task=None,
 
     context_tagged, _ = build_context(contexts)
     system = persona_for(agent) + organisation_block() + "\n\n" + _build_guard(
-        lang, has_history=bool(history))
+        lang, has_history=bool(history), office=office)
+    if office is not None:
+        system += office_block(office.get("drives"))
     task_block = TASK_INSTRUCTIONS.get(task or "")
+    if task_block and task in TASK_HEADINGS and lang in TASK_HEADINGS[task]:
+        # The structure is written in English; an English heading pulls the whole answer
+        # into English (E62), so the headings are given in the answer's language.
+        task_block += ("\nWrite the section headings and field names in %s exactly as: %s."
+                       % (lang, TASK_HEADINGS[task][lang]))
     if task_block and params:
         # Payload keys are snake_case; the model reads the label, not the key.
         plines = ["- %s: %s" % (k.replace("_", " "), v)
@@ -882,22 +1002,25 @@ def generate(question, contexts, lang=None, history=None, task=None,
         return None, "error: %s" % e
     content = strip_reasoning(content)
     if task_block:
-        content = _strip_trailing_refusal(content, lang)
+        content = _strip_trailing_refusal(content, lang, office)
     label = "ollama:" + GEN_MODEL
     if ec and ed:
         label += " (%.1f tok/s)" % (ec / (ed / 1e9))
     return content, label
 
 
-def _strip_trailing_refusal(content, lang):
+def _strip_trailing_refusal(content, lang, office=None):
     """Structured tasks (report/summary/tracking) instruct the model to OMIT
     empty sections, but the guard's 'reply EXACTLY <refusal>' rule tempts it to
     append the refusal sentence after an otherwise grounded document. Strip
-    such trailing refusal lines; keep the refusal when it IS the whole answer."""
+    such trailing refusal lines; keep the refusal when it IS the whole answer.
+    The Office AI's own not-found sentence (`office`) is stripped the same way."""
     text = (content or "").strip()
     refusals = set(_REFUSALS.values())
     if lang:
         refusals.add(refusal(lang))
+    if office is not None:
+        refusals.add(office_not_found(lang, office.get("drives")))
     changed = True
     while changed:
         changed = False

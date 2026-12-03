@@ -40,22 +40,75 @@ export function splitAuditFooter(answer: string): { body: string; audit: string[
   };
 }
 
+/** One line of the audit footer as the screen shows it (E62): the confidence and the
+ *  profile have their own badges, the sources and the audit id get a label in the
+ *  screen's language, and the band message loses its internal "[degraded: …]" codes. */
+export type AuditLine = { kind: "sources" | "audit" | "note"; text: string };
+
+export function auditLines(lines: string[]): AuditLine[] {
+  const out: AuditLine[] = [];
+  for (const raw of lines) {
+    const line = raw.replace(/\*\*/g, "").trim();
+    if (!line || /^(confidence score|profile)\s*:/i.test(line)) continue;
+    const sources = /^(?:felhasznált források\s*\(sources\)|sources)\s*:\s*(.*)$/i.exec(line);
+    const audit = /^audit id\s*:\s*(.*)$/i.exec(line);
+    if (sources) out.push({ kind: "sources", text: sources[1] });
+    else if (audit) out.push({ kind: "audit", text: audit[1] });
+    else {
+      const note = line.replace(/\s*\[degraded:[^\]]*\]/i, "").trim();
+      if (note) out.push({ kind: "note", text: note });
+    }
+  }
+  return out;
+}
+
 /** One block of a plain answer: the few markdown forms the box writes. */
 export type AnswerBlock =
   | { kind: "text"; text: string }
   | { kind: "heading"; text: string }
   | { kind: "note"; text: string }
-  | { kind: "list"; items: { text: string; depth: number }[] };
+  | { kind: "list"; items: { text: string; depth: number }[] }
+  | { kind: "table"; head: string[]; rows: string[][] };
+
+/** The cells of one markdown table row ("| a | b |"), line breaks as spaces. */
+function tableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((c) => c.replace(/<br\s*\/?>/gi, " ").trim());
+}
+
+const TABLE_RULER = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
 /** A plain answer as blocks: "- " / "* " lists (indented items one level
- *  deeper), "> " notes (the box's own coverage and graph notes) and "#"
- *  headings. Any other line stays text with its line breaks; nothing is
- *  dropped, so the answer reads the same, just laid out. */
+ *  deeper), "> " notes (the box's own coverage and graph notes), "#"
+ *  headings and pipe tables (a header row, a "---" ruler, rows). Any other
+ *  line stays text with its line breaks; nothing is dropped, so the answer
+ *  reads the same, just laid out. */
 export function answerBlocks(body: string): AnswerBlock[] {
   const blocks: AnswerBlock[] = [];
-  for (const raw of body.split("\n")) {
-    const line = raw.trimEnd();
+  const lines = body.split("\n");
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n].trimEnd();
     const last = blocks[blocks.length - 1];
+    if (line.includes("|") && n + 1 < lines.length && line.trim().length > 1) {
+      const ruler = lines[n + 1];
+      const head = tableCells(line);
+      if (TABLE_RULER.test(ruler) && ruler.includes("|") && head.length >= 2) {
+        const rows: string[][] = [];
+        let m = n + 2;
+        while (m < lines.length && lines[m].includes("|") && lines[m].trim()) {
+          const cells = tableCells(lines[m]);
+          rows.push(head.map((_, i) => cells[i] ?? ""));
+          m++;
+        }
+        blocks.push({ kind: "table", head, rows });
+        n = m - 1;
+        continue;
+      }
+    }
     const item = /^(\s*)[-*•]\s+(.*)$/.exec(line);
     const note = /^\s*>\s?(.*)$/.exec(line);
     const heading = /^\s*#{1,4}\s+(.*)$/.exec(line);
@@ -76,7 +129,37 @@ export function answerBlocks(body: string): AnswerBlock[] {
   }
   return blocks
     .map((b) => (b.kind === "text" || b.kind === "note" ? { ...b, text: b.text.trim() } : b))
-    .filter((b) => b.kind === "list" || b.text.length > 0);
+    .filter((b) => b.kind === "list" || b.kind === "table" || b.text.length > 0);
+}
+
+/** An answer as the text to read out loud: the markdown signs left out, a
+ *  table read row by row ("Task: x. Owner: y.") and the box's "> " notes and
+ *  headings as plain sentences. */
+export function speakableText(body: string): string {
+  const plain = (s: string) =>
+    s
+      .replace(/\*\*|__|`/g, "")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/<br\s*\/?>/gi, ", ")
+      .trim();
+  const out: string[] = [];
+  for (const b of answerBlocks(body)) {
+    if (b.kind === "list") {
+      for (const item of b.items) out.push(plain(item.text));
+    } else if (b.kind === "table") {
+      for (const row of b.rows) {
+        out.push(
+          row
+            .map((cell, i) => (cell && b.head[i] ? `${plain(b.head[i])}: ${plain(cell)}.` : ""))
+            .filter(Boolean)
+            .join(" "),
+        );
+      }
+    } else {
+      out.push(plain(b.text));
+    }
+  }
+  return out.filter(Boolean).join("\n");
 }
 
 /** The value an ask-back option sends back: its name without the details in

@@ -161,6 +161,9 @@ class AnalyzeFullTest(unittest.TestCase):
         self.assertTrue(self.prompts[-1].endswith(
             "Write the whole answer in Hungarian, section headings and labels included; "
             "keep quoted text, names and numbers as they are written."))
+        # E62: the template's English headings, given in the answer's language
+        self.assertIn("Write the section headings and field names in Hungarian exactly as: "
+                      "1. A dokumentum azonosítása", self.prompts[-1])
 
     def test_switched_off_the_window_cuts_as_before(self):
         with patch.object(self.service, "ANALYZE_FULL", False), \

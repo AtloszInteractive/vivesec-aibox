@@ -102,10 +102,17 @@ export type OfficeContextValue = {
   drives?: string[];
   /** A task was started (from the composer or a proposal): chat card + job. */
   onStarted: (sub: OfficeTaskSubmission, query: string) => void;
-  /** An answered question continues in a new job: list it and open it. */
-  onContinued: (sub: OfficeTaskSubmission, query: string) => void;
-  /** A result was refined (R-M9): the message and the new task go into the chat. */
-  onRefined: (sub: OfficeTaskSubmission, query: string) => void;
+  /** An answered question continues in a new job: list it (in place of the
+   *  answered one, `continues`) and open it. */
+  onContinued: (
+    sub: OfficeTaskSubmission,
+    query: string,
+    title?: string,
+    continues?: string,
+  ) => void;
+  /** A result was refined (R-M9): the message and the new task go into the chat;
+   *  `title` is the refined task's own and `refines` its job (R-M13). */
+  onRefined: (sub: OfficeTaskSubmission, query: string, title?: string, refines?: string) => void;
   /** A forced suggestion made a proposal: show it in the chat. */
   onProposal: (proposal: OfficeProposal) => void;
   /** A proposal that stood instead of the answer was dismissed: answer it as chat. */
@@ -374,15 +381,84 @@ export function numberText(value: number, lang: string, minDecimals = 0) {
   return digits(m[1] === "-", m[2], (m[3] ?? "").padEnd(minDecimals, "0"), lang);
 }
 
-/** A share as a percent: the decimal point moved two places in the digits. */
-export function percentText(value: number, lang: string, minDecimals = 0) {
+/** Digits (whole + fraction) rounded half up to `decimals` places, as the DOCX does. */
+function roundedDigits(
+  negative: boolean,
+  whole: string,
+  fraction: string,
+  decimals: number,
+  lang: string,
+) {
+  if (fraction.length > decimals) {
+    const up = fraction.charCodeAt(decimals) >= 53; // "5" and above
+    let body = whole + fraction.slice(0, decimals);
+    if (up) {
+      const chars = body.split("");
+      let i = chars.length - 1;
+      while (i >= 0 && chars[i] === "9") chars[i--] = "0";
+      if (i >= 0) chars[i] = String(Number(chars[i]) + 1);
+      else chars.unshift("1");
+      body = chars.join("");
+    }
+    whole = body.slice(0, body.length - decimals) || "0";
+    fraction = body.slice(body.length - decimals);
+  }
+  whole = whole.replace(/^0+(?=\d)/, "");
+  fraction = fraction.padEnd(decimals, "0");
+  const zero = /^0*$/.test(whole + fraction);
+  return digits(negative && !zero, whole, fraction, lang);
+}
+
+/** A number rounded half up to `decimals` places (number:N). */
+export function fixedText(value: number, lang: string, decimals: number) {
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value));
+  if (!m) return String(value);
+  return roundedDigits(m[1] === "-", m[2], m[3] ?? "", decimals, lang);
+}
+
+const percentSign = (lang: string) => (lang === "en" || lang === "hu" ? "%" : "\u00a0%");
+
+/** A share as a percent: the decimal point moved two places in the digits, rounded half
+ *  up to `decimals` places (percent:N). */
+export function percentText(value: number, lang: string, decimals = 0) {
   const raw = String(value);
   const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(raw);
   if (!m) return raw;
   const fraction = (m[3] ?? "").padEnd(2, "0");
-  const whole = (m[2] + fraction.slice(0, 2)).replace(/^0+(?=\d)/, "");
-  const body = digits(m[1] === "-", whole, fraction.slice(2).padEnd(minDecimals, "0"), lang);
-  return body + (lang === "en" || lang === "hu" ? "%" : "\u00a0%");
+  return (
+    roundedDigits(m[1] === "-", m[2] + fraction.slice(0, 2), fraction.slice(2), decimals, lang) +
+    percentSign(lang)
+  );
+}
+
+const AUTO_DECIMALS = 4;
+
+function decimalsOf(value: number) {
+  for (let d = 0; d < AUTO_DECIMALS; d++) {
+    if (Math.abs(Number(value.toFixed(d)) - value) < 1e-9) return d;
+  }
+  return AUTO_DECIMALS;
+}
+
+/** The display formats of a table's columns, as task_report.column_formats: an "auto"
+ *  number column gets the decimals its values need (at most 4); a percent column holding
+ *  percentage points (8 for 8%) is shown as it is (points:N), never multiplied again. */
+export function columnFormats(formats: string[], rows: unknown[][], width: number): string[] {
+  return Array.from({ length: width }, (_, i) => {
+    const fmt = formats[i] || "auto";
+    const values = rows.map((row) => row[i]).filter(isNumber);
+    if (fmt === "auto" && values.length) {
+      return `number:${Math.max(...values.map(decimalsOf))}`;
+    }
+    const percent = /^percent:(\d)$/.exec(fmt);
+    if (percent) {
+      const shares = values.filter((v) => v !== 0).map(Math.abs);
+      if (shares.length && 2 * shares.filter((v) => v > 1.5).length > shares.length) {
+        return `points:${percent[1]}`;
+      }
+    }
+    return fmt;
+  });
 }
 
 function isNumber(value: unknown): value is number {
@@ -405,10 +481,15 @@ export function cellText(
   }
   if (format === "code") return codes[String(value)] ?? String(value);
   if (isNumber(value)) {
-    const fixed = /^(number|percent):(\d)$/.exec(format);
-    if (fixed?.[1] === "number") return numberText(value, lang, Number(fixed[2]));
+    const fixed = /^(number|percent|points):(\d)$/.exec(format);
+    if (fixed?.[1] === "number") return fixedText(value, lang, Number(fixed[2]));
     if (fixed?.[1] === "percent") return percentText(value, lang, Number(fixed[2]));
-    if (format === "auto") return numberText(value, lang);
+    if (fixed?.[1] === "points") {
+      return fixedText(value, lang, Number(fixed[2])) + percentSign(lang);
+    }
+    if (format === "auto") {
+      return fixedText(value, lang, Math.min(decimalsOf(value), AUTO_DECIMALS));
+    }
     return String(value);
   }
   if (typeof value === "object") return JSON.stringify(value);
@@ -476,7 +557,13 @@ export function officePhaseText(phase: string | null | undefined, tm: Tm): strin
 
 /** A finished task's outcome in one or two words, where it is not a plain
  *  "Completed" (the job list, the panel header). */
-export function officeOutcomeText(taskStatus: string | null | undefined, tm: Tm): string | null {
+export function officeOutcomeText(
+  taskStatus: string | null | undefined,
+  tm: Tm,
+  answered = false,
+): string | null {
+  // R-M13: an answered question is closed; the task goes on in a new run.
+  if (taskStatus === "question" && answered) return tm("Answered");
   switch (taskStatus) {
     case "partial":
       return tm("Partly ready");
@@ -488,6 +575,20 @@ export function officeOutcomeText(taskStatus: string | null | undefined, tm: Tm)
     default:
       return null;
   }
+}
+
+/** R-M13: a refinement is named after the task it refines. */
+export function refinementTitle(title: string, tm: Tm): string {
+  return tm("{title} – refinement").replace("{title}", title);
+}
+
+/** A job's line in the list: a refinement under its task's title, else its request. */
+export function officeJobLabel(
+  job: { query?: string | null; title?: string | null; refines?: string | null },
+  tm: Tm,
+): string {
+  if (job.refines && job.title) return refinementTitle(job.title, tm);
+  return job.query ?? "";
 }
 
 /** One line of where a task stands. */
@@ -999,14 +1100,20 @@ export function OfficeTaskCard({ jobId }: { jobId: string }) {
 
 function QuestionForm({
   questions,
+  drive,
   disabled,
   onSend,
 }: {
   questions: OfficeTaskQuestion[];
+  drive: string;
   disabled: boolean;
-  onSend: (answers: Record<string, string>) => void;
+  onSend: (answers: Record<string, string>, pack: WorkPack) => void;
 }) {
   const { tm } = useLang();
+  // R-M13: the answer may name the files the question is about (the box
+  // checks every path against the caller's drives).
+  const [pack, setPack] = useState<WorkPack>(EMPTY_PACK);
+  const [browsing, setBrowsing] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>(() =>
     Object.fromEntries(
       questions.map((q) => [
@@ -1020,6 +1127,10 @@ function QuestionForm({
       .map(([name, value]) => [name, value.trim()])
       .filter(([, value]) => value),
   );
+  const chosen = [
+    ...pack.folders.map((path) => ({ path, file: false })),
+    ...pack.files.map((path) => ({ path, file: true })),
+  ];
   return (
     <div className="space-y-3 rounded-xl border border-amber-300/40 bg-amber-400/10 p-3">
       <div className="text-[12px] font-semibold text-amber-900 dark:text-amber-50">
@@ -1063,9 +1174,59 @@ function QuestionForm({
           />
         </div>
       ))}
+      <div className="space-y-1.5">
+        <div className="text-[11px] text-ink/55">
+          {tm(
+            "Does the answer refer to a file the task did not read? Add it here: it joins the task's files.",
+          )}
+        </div>
+        {chosen.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {chosen.map((item) => (
+              <span
+                key={item.path}
+                className="inline-flex max-w-full items-center gap-1 rounded-full border border-ink/15 px-2 py-0.5 text-[11px]"
+                title={item.path}
+              >
+                {item.file ? (
+                  <FileText className="h-3 w-3 shrink-0 text-ink/50" />
+                ) : (
+                  <Folder className="h-3 w-3 shrink-0" style={{ color: ACCENT_TEXT }} />
+                )}
+                <span className="truncate">{relPath(item.path, drive)}</span>
+                <DriveTag path={item.path} />
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() =>
+                    setPack({
+                      folders: pack.folders.filter((p) => p !== item.path),
+                      files: pack.files.filter((p) => p !== item.path),
+                    })
+                  }
+                  className="text-ink/45 hover:text-ink"
+                  title={tm("Remove")}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => setBrowsing((v) => !v)}
+          disabled={disabled}
+          className={BUTTON}
+        >
+          <FolderOpen className="h-3.5 w-3.5" />
+          {browsing ? tm("Hide the file list") : tm("Add folders or files")}
+        </button>
+        {browsing && <WorkPackPicker drive={drive} value={pack} onChange={setPack} />}
+      </div>
       <PrimaryButton
-        onClick={() => onSend(filled)}
-        disabled={disabled || Object.keys(filled).length === 0}
+        onClick={() => onSend(filled, pack)}
+        disabled={disabled || (Object.keys(filled).length === 0 && packSize(pack) === 0)}
       >
         {disabled && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
         {tm("Send the answers")}
@@ -1258,7 +1419,7 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
         drive: ctx.drive || undefined,
         profile: ctx.profile,
       });
-      ctx.onRefined(sub, text);
+      ctx.onRefined(sub, text, view?.title || view?.query || undefined, jobId);
       return true;
     } catch (err) {
       if (isPurposeError(err)) ctx.onPurpose();
@@ -1270,12 +1431,12 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
     }
   }
 
-  async function sendAnswers(answers: Record<string, string>) {
+  async function sendAnswers(answers: Record<string, string>, pack: WorkPack) {
     setAnswering(true);
     setActionError("");
     try {
-      const sub = await answerOfficeTask(jobId, answers, ctx.drive || undefined);
-      ctx.onContinued(sub, view?.query ?? "");
+      const sub = await answerOfficeTask(jobId, answers, ctx.drive || undefined, pack);
+      ctx.onContinued(sub, view?.query ?? "", view?.title ?? undefined, jobId);
     } catch (err) {
       if (isPurposeError(err)) ctx.onPurpose();
       setActionError(officeErrorText(err, tm, ctx.drive));
@@ -1302,7 +1463,12 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
     setSaving(format);
     setActionError("");
     try {
-      const res = await saveOfficeTask(jobId, format, ctx.drive || undefined);
+      const res = await saveOfficeTask(
+        jobId,
+        format,
+        ctx.drive || undefined,
+        -new Date().getTimezoneOffset(),
+      );
       toast.success(
         res.transferred && res.path
           ? tm("Saved to {path}.").replace("{path}", relPath(res.path, ctx.drive))
@@ -1322,6 +1488,11 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
         <div className="text-[11px] font-semibold uppercase tracking-wide text-ink/40">
           {tm("Task on files")}
         </div>
+        {view.title && view.refines && (
+          <div className="text-[13px] font-semibold text-ink">
+            {refinementTitle(view.title, tm)}
+          </div>
+        )}
         <div className="text-[13px] text-ink">{view.query}</div>
         {view.rootQuery && view.rootQuery !== view.query && (
           <div className="text-[11.5px] text-ink/60">
@@ -1424,9 +1595,18 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
         <QuestionForm
           key={jobId}
           questions={openQuestions}
+          drive={ctx.drive}
           disabled={answering}
           onSend={sendAnswers}
         />
+      )}
+
+      {view.questionLimit && view.status === "done" && (
+        <div className="rounded-xl border border-amber-300/40 bg-amber-400/10 p-3 text-[12px] text-amber-900 dark:text-amber-50">
+          {tm(
+            "The task's questions were answered {n} times, so it no longer stopped to ask: what was still open was computed with the assumed answer. Check the open questions in the result.",
+          ).replace("{n}", String(view.questionLimit))}
+        </div>
       )}
 
       {actionError && <div className={NOTE_ERROR}>{actionError}</div>}
@@ -1609,39 +1789,22 @@ function PreviewTable({
 }) {
   const { tm } = useLang();
   const columns = Array.isArray(table.columns) ? table.columns.map(text) : [];
-  const formats = Array.isArray(table.formats) ? table.formats.map(text) : [];
   const rows = Array.isArray(table.rows) ? (table.rows.filter(Array.isArray) as unknown[][]) : [];
-  const shown = rows.slice(0, PREVIEW_ROWS);
-  const origin = text(table.origin) || "plan";
-  const untested = origin !== "recipe" && origin !== "recipe_view";
-  const numeric = formats.map(
-    (fmt, i) =>
-      fmt.startsWith("number:") ||
-      fmt.startsWith("percent:") ||
-      (fmt === "auto" && rows.some((row) => isNumber(row[i]))),
+  const formats = columnFormats(
+    Array.isArray(table.formats) ? table.formats.map(text) : [],
+    rows,
+    columns.length,
   );
-  const method = `${text(table.method)} v${text(table.version)}`;
+  const shown = rows.slice(0, PREVIEW_ROWS);
+  const numeric = formats.map((fmt) => /^(number|percent|points):/.test(fmt));
+  // R-M4: the origin as the report words it, never "tested" or "untested".
+  const origin = text(table.origin_text);
   return (
-    <div
-      className={`rounded-xl border p-2.5 ${
-        untested ? "border-amber-400/60 bg-amber-400/[0.07]" : "border-ink/10 bg-ink/[0.02]"
-      }`}
-    >
+    <div className="rounded-xl border border-ink/10 bg-ink/[0.02] p-2.5">
       <div className="mb-1.5 flex flex-wrap items-center gap-2">
         <div className="text-[12.5px] font-semibold text-ink">
           {text(table.name) || text(table.id)}
         </div>
-        {untested ? (
-          <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-400/20 px-2 py-0.5 text-[10.5px] font-semibold text-amber-900 dark:text-amber-50">
-            <AlertTriangle className="h-3 w-3" />
-            {tm("Untested calculation")}
-          </span>
-        ) : (
-          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-400/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-800 dark:text-emerald-100">
-            <Check className="h-3 w-3" />
-            {tm("Tested calculation")}
-          </span>
-        )}
       </div>
       <div className="max-h-[420px] overflow-auto rounded-lg border border-ink/10">
         <table className="w-full border-collapse text-[11.5px]">
@@ -1665,7 +1828,7 @@ function PreviewTable({
                     key={i}
                     className={`whitespace-nowrap border-b border-ink/5 px-2 py-0.5 tabular-nums ${numeric[i] ? "text-right" : "text-left"}`}
                   >
-                    {cellText(row[i], formats[i] || "auto", lang, codes)}
+                    {cellText(row[i], formats[i], lang, codes)}
                   </td>
                 ))}
               </tr>
@@ -1674,14 +1837,7 @@ function PreviewTable({
         </table>
       </div>
       <div className="mt-1.5 text-[11px] italic text-ink/55">
-        {untested
-          ? tm("Computed by a query written for this task, not a tested calculation.")
-          : origin === "recipe_view"
-            ? tm(
-                "The figures of the tested calculation {method}, in the order chosen for this task.",
-              ).replace("{method}", method)
-            : tm("Computed by the tested calculation {method}.").replace("{method}", method)}{" "}
-        {tm("{n} rows.").replace("{n}", String(rows.length))}
+        {origin || tm("{n} rows.").replace("{n}", String(rows.length))}
         {rows.length > shown.length &&
           ` ${tm("The preview shows the first {shown}; every row is in the XLSX workbook.").replace(
             "{shown}",
@@ -1771,7 +1927,7 @@ export function TaskPreview({
             {text(draft.status_line)}
           </div>
         )}
-        {text(draft.stopped) && <div className={NOTE_ERROR}>{text(draft.stopped)}</div>}
+        {text(draft.stop_line) && <div className={NOTE_ERROR}>{text(draft.stop_line)}</div>}
       </div>
 
       {text(draft.summary) && <Paragraphs value={text(draft.summary)} />}
@@ -1802,9 +1958,10 @@ export function TaskPreview({
           <ul className="space-y-0.5 text-[12px]">
             {parameters.map((p, i) => (
               <li key={i}>
-                <span className="font-medium">{text(p.name)}</span> ={" "}
-                {isNumber(p.value) ? numberText(p.value, lang) : text(p.value_text ?? p.value)}
-                {text(p.unit) && ` ${text(p.unit)}`}
+                <span className="font-medium">{text(p.label ?? p.name)}</span> ={" "}
+                {text(p.shown) ||
+                  (isNumber(p.value) ? numberText(p.value, lang) : text(p.value_text))}
+                {text(p.unit_label ?? p.unit) && ` ${text(p.unit_label ?? p.unit)}`}
                 {text(p.source) && (
                   <span className="text-ink/50">
                     {" "}
@@ -1847,11 +2004,11 @@ export function TaskPreview({
       {notComputed.length > 0 && (
         <PreviewSection title={tm("Not computed")}>
           <ul className="list-disc space-y-0.5 pl-5 text-[12px] text-rose-800 dark:text-rose-200">
-            {notComputed.map((n, i) => (
-              <li key={i}>
-                {text(n.title)}
-                {text(n.error) && <span className="text-ink/55"> — {text(n.error)}</span>}
-              </li>
+            {(Array.isArray(draft.not_computed_lines)
+              ? strs(draft.not_computed_lines)
+              : notComputed.filter((n) => n.titled !== false).map((n) => text(n.title))
+            ).map((line, i) => (
+              <li key={i}>{line}</li>
             ))}
           </ul>
         </PreviewSection>
@@ -1886,7 +2043,10 @@ export function TaskPreview({
                 {text(q.status) === "assumed" && text(q.answer) && (
                   <span className="text-ink/55">
                     {" "}
-                    {tm("Assumed answer: {answer}").replace("{answer}", text(q.answer))}
+                    {tm("Assumed answer: {answer}").replace(
+                      "{answer}",
+                      isNumber(q.answer) ? cellText(q.answer, "auto", lang) : text(q.answer),
+                    )}
                   </span>
                 )}
               </li>
@@ -1899,12 +2059,7 @@ export function TaskPreview({
         <PreviewSection title={tm("Methods")}>
           <ul className="list-disc space-y-0.5 pl-5 text-[12px]">
             {methods.map((m, i) => (
-              <li key={i}>
-                {text(m.title)} (v{text(m.version)}):{" "}
-                {m.tested
-                  ? tm("tested calculation, its figures are the method's own")
-                  : tm("followed as a guide by queries written for this task")}
-              </li>
+              <li key={i}>{text(m.note) || text(m.title)}</li>
             ))}
           </ul>
         </PreviewSection>

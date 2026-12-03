@@ -69,7 +69,8 @@ CHANNELS = ("stable", "pilot", "labor")
 VERSION = re.compile(r"^(\d{2})\.(\d{2})\.(\d{1,3})(?:\.(\d{1,4}))?(-dev\b.*)?$")
 AGENT_VERSION = "1"
 # What a data copy holds (below ROOT), and the containers stopped while it is taken.
-DATA_DIRS = ("adapter", "rag", "auth", "graph", "neo4j")
+# company: the company profile the instances share (spark_install.py prepare_company).
+DATA_DIRS = ("adapter", "rag", "auth", "graph", "neo4j", "company")
 # The further instances' data: ROOT/instances/<id>/<dir>, copied to <copy>/instances/<id>/<dir>.
 INSTANCES = "instances"
 INSTANCE_DATA_DIRS = ("adapter", "rag")

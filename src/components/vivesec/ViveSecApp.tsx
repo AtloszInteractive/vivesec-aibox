@@ -23,6 +23,8 @@ import {
   parseSummary,
   parseTracking,
   splitAuditFooter,
+  speakableText,
+  auditLines,
 } from "./live-parse";
 import {
   askRag,
@@ -171,6 +173,7 @@ import {
   officeErrorText,
   officePhaseText,
   officeOutcomeText,
+  officeJobLabel,
   packSize,
   paramsDict,
   type OfficeContextValue,
@@ -441,6 +444,9 @@ const BG = "var(--surface-2)";
 
 /** Staging delay before an assistant message appears (the "typing" beat). */
 const AI_REPLY_DELAY_MS = 350;
+// Finished jobs put back as result cards when the page loads: the recent ones only.
+const HYDRATE_RECENT_DAYS = 7;
+const HYDRATE_RECENT_MAX = 50;
 
 /** The box's answer when no room is bound to the request, and what the user reads instead. */
 const NO_ROOM_ERROR = /Missing VVS-Drive header/i;
@@ -1109,6 +1115,8 @@ function ViveSecAppInner() {
   const [jobFilter, setJobFilter] = useState<"all" | "active" | "new">("all");
   const [jobSearch, setJobSearch] = useState("");
   const [earlierJobsOpen, setEarlierJobsOpen] = useState(false);
+  // Older tasks are listed in pages: the box keeps hundreds of them.
+  const [earlierJobsShown, setEarlierJobsShown] = useState(30);
   // Deleting a result is irreversible, so the row asks once; a native confirm()
   // would belong to the embedding host and could not be localised.
   const [confirmDeleteJobId, setConfirmDeleteJobId] = useState<string | null>(null);
@@ -1614,8 +1622,17 @@ function ViveSecAppInner() {
   const activeBackgroundJobs = backgroundJobs.filter(
     (job) => job.status === "queued" || job.status === "running",
   ).length;
+  // R-M13: an answered task goes on in a new run; one row per task, the latest.
+  const supersededJobIds = useMemo(() => {
+    const listed = new Set(backgroundJobs.map((job) => job.job_id));
+    return new Set(
+      backgroundJobs
+        .filter((job) => job.answered_by && listed.has(job.answered_by))
+        .map((job) => job.job_id),
+    );
+  }, [backgroundJobs]);
   const unseenBackgroundJobs = backgroundJobs.filter(
-    (job) => job.status === "done" && !job.seen_ts,
+    (job) => job.status === "done" && !job.seen_ts && !supersededJobIds.has(job.job_id),
   ).length;
   // The results column is a master-detail view: either the list of runs, or a
   // single opened result. Job cards exist only in the detail view; cards from
@@ -1635,7 +1652,8 @@ function ViveSecAppInner() {
     const today: BackgroundJob[] = [];
     const earlier: BackgroundJob[] = [];
     for (const job of backgroundJobs) {
-      if (needle && !(job.query ?? "").toLowerCase().includes(needle)) continue;
+      if (supersededJobIds.has(job.job_id)) continue;
+      if (needle && !officeJobLabel(job, tm).toLowerCase().includes(needle)) continue;
       const running = job.status === "queued" || job.status === "running";
       if (jobFilter === "active" && !running) continue;
       if (jobFilter === "new" && !(job.status === "done" && !job.seen_ts)) continue;
@@ -1644,7 +1662,7 @@ function ViveSecAppInner() {
       else earlier.push(job);
     }
     return { active, today, earlier, total: active.length + today.length + earlier.length };
-  }, [backgroundJobs, jobFilter, jobSearch]);
+  }, [backgroundJobs, jobFilter, jobSearch, supersededJobIds, tm]);
   // Headings only help when there is more than one group to tell apart.
   const jobGroupHeadings =
     [jobGroups.active.length, jobGroups.today.length, jobGroups.earlier.length].filter(Boolean)
@@ -2019,6 +2037,44 @@ function ViveSecAppInner() {
     return Array.from(seen.values()).slice(0, 8);
   }
 
+  /** Puts a finished job back as a result card (once). */
+  async function hydrateJob(jobId: string, isDisposed: () => boolean = () => false) {
+    if (!drive || hydratedJobsRef.current.has(jobId)) return;
+    hydratedJobsRef.current.add(jobId);
+    try {
+      const restored = await getRagJob(jobId, drive);
+      if (isDisposed() || !restored.result?.ok) return;
+      const action = restored.job.action as LiveAction | undefined;
+      const label = restored.job.query || tm("Background result");
+      const fileHits =
+        action === "search" && restored.job.query
+          ? await searchFileNames(restored.job.query)
+          : undefined;
+      const messageId = `job-${jobId}`;
+      const message = buildLiveMessage(
+        messageId,
+        action,
+        label,
+        restored.result,
+        fileHits,
+        restored.job.query,
+      );
+      markResult(messageId);
+      setMessages((current) =>
+        current.some((item) => item.id === messageId) ? current : [...current, message],
+      );
+    } catch {
+      hydratedJobsRef.current.delete(jobId);
+    }
+  }
+
+  useEffect(() => {
+    if (!selectedJobId) return;
+    const job = backgroundJobs.find((item) => item.job_id === selectedJobId);
+    if (job && job.status === "done" && job.kind !== "office_task") void hydrateJob(job.job_id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedJobId]);
+
   useEffect(() => {
     if (!drive || boxState !== "online") return;
     let disposed = false;
@@ -2055,36 +2111,18 @@ function ViveSecAppInner() {
           current && listed.some((job) => job.job_id === current) ? current : null,
         );
         setJobsError("");
+        // The box keeps hundreds of finished jobs; only the recent ones come
+        // back as cards up front (what the 7-day / 50-job chat budget used to
+        // keep). An older one is loaded when it is opened.
+        const recentFrom = now - HYDRATE_RECENT_DAYS * 86400;
+        let hydrating = 0;
         for (const job of jobs) {
           if (job.status !== "done" || hydratedJobsRef.current.has(job.job_id)) continue;
           // An office task renders its own panel from /ui/task, not an answer card.
           if (job.kind === "office_task") continue;
-          hydratedJobsRef.current.add(job.job_id);
-          try {
-            const restored = await getRagJob(job.job_id, drive);
-            if (disposed || !restored.result?.ok) continue;
-            const action = restored.job.action as LiveAction | undefined;
-            const label = restored.job.query || tm("Background result");
-            const fileHits =
-              action === "search" && restored.job.query
-                ? await searchFileNames(restored.job.query)
-                : undefined;
-            const messageId = `job-${job.job_id}`;
-            const message = buildLiveMessage(
-              messageId,
-              action,
-              label,
-              restored.result,
-              fileHits,
-              restored.job.query,
-            );
-            markResult(messageId);
-            setMessages((current) =>
-              current.some((item) => item.id === messageId) ? current : [...current, message],
-            );
-          } catch {
-            hydratedJobsRef.current.delete(job.job_id);
-          }
+          if ((job.created ?? 0) < recentFrom || hydrating >= HYDRATE_RECENT_MAX) continue;
+          hydrating += 1;
+          await hydrateJob(job.job_id, () => disposed);
         }
       } catch (error) {
         if (disposed) return;
@@ -2501,7 +2539,10 @@ function ViveSecAppInner() {
   function renderJobRow(job: BackgroundJob) {
     const running = job.status === "queued" || job.status === "running";
     const unseen = job.status === "done" && !job.seen_ts;
-    const outcome = job.status === "done" ? officeOutcomeText(job.task_status, tm) : null;
+    const outcome =
+      job.status === "done"
+        ? officeOutcomeText(job.task_status, tm, Boolean(job.answered_by))
+        : null;
     const status = job.cancel_requested
       ? tm("Cancel requested")
       : job.status === "queued" && job.queue_position
@@ -2549,7 +2590,7 @@ function ViveSecAppInner() {
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <div className={`truncate text-[12px] ${unseen ? "text-ink" : "text-ink/80"}`}>
-                {job.query || tm("Background task")}
+                {officeJobLabel(job, tm) || tm("Background task")}
               </div>
               {unseen && (
                 <span
@@ -2588,7 +2629,7 @@ function ViveSecAppInner() {
         {!running &&
           job.status !== "done" &&
           job.action === "analyze" &&
-          job.files?.[0] &&
+          (job.file_count ?? 0) > 0 &&
           confirmDeleteJobId !== job.job_id && (
             <button
               onClick={() => resumeAnalysis(job)}
@@ -2872,8 +2913,13 @@ function ViveSecAppInner() {
       setPurposeDialog(true);
       return;
     }
-    if (boxState !== "online" || liveBusy || !job.files?.length) return;
-    void runLive(job.query ?? "", { files: job.files, action: "analyze" }, "results");
+    if (boxState !== "online" || liveBusy || !job.file_count) return;
+    void getRagJob(job.job_id, drive)
+      .then(({ job: full }) => {
+        if (!full.files?.length) return;
+        void runLive(job.query ?? "", { files: full.files, action: "analyze" }, "results");
+      })
+      .catch(() => undefined);
   }
 
   /** E10a from a cited document: the whole file, read and analysed in full. */
@@ -2887,7 +2933,7 @@ function ViveSecAppInner() {
       return;
     }
     if (liveBusy) return;
-    const text = `${tm("Full analysis")}: ${path.split("/").pop() ?? path}`;
+    const text = `${tm("Full analysis of the file")}: ${path.split("/").pop() ?? path}`;
     pushUser(text);
     void runLive(text, { files: [path], action: "analyze" });
   }
@@ -2936,7 +2982,7 @@ function ViveSecAppInner() {
      A task reads a work pack in full; the box checks every path, the scope and
      the parameters, runs the task as a job and keeps its draft. The chat holds
      a card that follows the job; the results column holds its panel. */
-  function officeStarted(sub: OfficeTaskSubmission, query: string) {
+  function officeStarted(sub: OfficeTaskSubmission, query: string, extra?: Partial<BackgroundJob>) {
     pushAi({
       id: uid(),
       role: "ai",
@@ -2945,12 +2991,17 @@ function ViveSecAppInner() {
       kind: "office_task",
       jobId: sub.jobId,
     });
-    officeContinued(sub, query);
+    officeContinued(sub, query, extra);
   }
 
   /** List the task's job at once (the next sync fills in the rest) and open it. */
-  function officeContinued(sub: OfficeTaskSubmission, query: string) {
+  function officeContinued(
+    sub: OfficeTaskSubmission,
+    query: string,
+    extra?: Partial<BackgroundJob>,
+  ) {
     const started: BackgroundJob = {
+      ...extra,
       job_id: sub.jobId,
       status: sub.status,
       kind: "office_task",
@@ -3015,11 +3066,19 @@ function ViveSecAppInner() {
     lang,
     conversationId,
     profile: chatProfile,
-    onStarted: officeStarted,
-    onContinued: officeContinued,
-    onRefined: (sub, query) => {
+    onStarted: (sub, query) => officeStarted(sub, query),
+    onContinued: (sub, query, title, continues) => {
+      // The answered run leaves the list at once, not at the next sync.
+      if (continues) {
+        setBackgroundJobs((jobs) =>
+          jobs.map((job) => (job.job_id === continues ? { ...job, answered_by: sub.jobId } : job)),
+        );
+      }
+      officeContinued(sub, query, { title });
+    },
+    onRefined: (sub, query, title, refines) => {
       pushUser(query);
-      officeStarted(sub, query);
+      officeStarted(sub, query, { title, refines });
     },
     onProposal: (proposal) =>
       pushAi({
@@ -3105,7 +3164,7 @@ function ViveSecAppInner() {
     for (let index = chatMessages.length - 1; index >= 0; index--) {
       const m = chatMessages[index] as Message & { kind?: string; text?: string; body?: string; raw?: string };
       if (m.role !== "ai") continue;
-      const body = splitAuditFooter(m.raw ?? m.text ?? m.body ?? "").body;
+      const body = speakableText(splitAuditFooter(m.raw ?? m.text ?? m.body ?? "").body);
       if (body.trim()) return body;
     }
     return "";
@@ -3569,7 +3628,7 @@ function ViveSecAppInner() {
                   className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-ink/10 bg-ink/[0.04] px-2.5 py-1 text-[11px] text-ink/70 transition hover:bg-ink/10 lg:hidden"
                 >
                   <LayoutTemplate className="h-3.5 w-3.5" style={{ color: ACCENT_TEXT }} />
-                  {tm("Results")}
+                  {tm(quickActions ? "Results" : "Tasks")}
                   {resultMessages.length + activeBackgroundJobs + unseenBackgroundJobs > 0 && (
                     <span
                       className="rounded-full px-1.5 text-[10px] font-semibold"
@@ -4002,6 +4061,8 @@ function ViveSecAppInner() {
                       }
                       className="grid h-9 w-9 place-items-center rounded-lg text-ink/60 transition hover:bg-ink/10"
                       title={voice.speaking ? tm("Stop reading") : tm("Read the last answer")}
+                      aria-label={voice.speaking ? tm("Stop reading") : tm("Read the last answer")}
+                      aria-pressed={voice.speaking}
                     >
                       {voice.speaking ? (
                         <VolumeX className="h-4 w-4" />
@@ -4018,7 +4079,8 @@ function ViveSecAppInner() {
                       color: input.trim() ? ON_ACCENT : inkText(0.6),
                     }}
                     disabled={!input.trim() || boxState !== "online" || liveBusy || !!wizard}
-                    title="Send"
+                    title={tm("Send")}
+                    aria-label={tm("Send")}
                   >
                     <Send className="h-4 w-4" />
                   </button>
@@ -4357,7 +4419,16 @@ function ViveSecAppInner() {
                                 )}
                                 {tm("Earlier")} · {jobGroups.earlier.length}
                               </button>
-                              {earlierJobsVisible && jobGroups.earlier.map(renderJobRow)}
+                              {earlierJobsVisible &&
+                                jobGroups.earlier.slice(0, earlierJobsShown).map(renderJobRow)}
+                              {earlierJobsVisible && jobGroups.earlier.length > earlierJobsShown && (
+                                <button
+                                  onClick={() => setEarlierJobsShown((n) => n + 30)}
+                                  className="w-full px-1 py-2 text-[11px] text-ink/50 transition hover:text-ink/80"
+                                >
+                                  {tm("Show more")} ({jobGroups.earlier.length - earlierJobsShown})
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
@@ -4420,7 +4491,7 @@ function ViveSecAppInner() {
                     disabled={boxState !== "online" || liveBusy || !!wizard}
                     onClick={() => analyzeDocument(previewFile)}
                   >
-                    <Zap className="h-3.5 w-3.5" /> Analyze with AI
+                    <Zap className="h-3.5 w-3.5" /> {tm("Analyze with AI")}
                   </button>
                 </div>
                 )}
@@ -4544,6 +4615,7 @@ function ViveSecAppInner() {
           onRefresh={() => openBrowseFolder(cwd)}
           onOpen={(file) => {
             setExplorerOpen(false);
+            setDriveOpen(true);
             setPreviewFile(file);
             setPreviewCitation(null);
             setViewerMode("side");
@@ -4855,26 +4927,15 @@ function PreferencesMenu() {
   const ref = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
-
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
-  }, [open]);
+  const closeMenu = useCallback(() => setOpen(false), []);
+  useDismiss(open, closeMenu, ref);
 
   return (
     <div
       ref={ref}
       className="relative"
       onKeyDown={(e) => {
-        if (e.key === "Escape" && open) {
-          e.stopPropagation();
-          setOpen(false);
-          trigger.current?.focus();
-        }
+        if (e.key === "Escape" && open) trigger.current?.focus();
       }}
     >
       <button
@@ -4893,7 +4954,6 @@ function PreferencesMenu() {
       <AnimatePresence>
         {open && (
           <>
-            <div className="fixed inset-0 z-40 bg-black/30" onClick={() => setOpen(false)} />
             <motion.div
               id={panelId}
               role="dialog"
@@ -5697,6 +5757,34 @@ function AnswerBody({ text, onChoose }: { text: string; onChoose?: (text: string
             </ul>
           );
         }
+        if (b.kind === "table") {
+          return (
+            <div key={i} className="overflow-x-auto rounded-lg border border-ink/10">
+              <table className="w-full border-collapse text-left text-[12.5px]">
+                <thead className="bg-ink/[0.05] text-ink">
+                  <tr>
+                    {b.head.map((cell, j) => (
+                      <th key={j} className="px-2.5 py-1.5 font-semibold">
+                        {renderInline(cell)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {b.rows.map((row, r) => (
+                    <tr key={r} className="border-t border-ink/10 align-top">
+                      {row.map((cell, j) => (
+                        <td key={j} className="px-2.5 py-1.5">
+                          {renderInline(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
         if (b.kind === "note") {
           return (
             <div
@@ -6010,8 +6098,12 @@ function LiveFooter({ meta }: { meta: LiveMeta }) {
       </div>
       {!!meta.audit?.length && (
         <ul className="mt-2 space-y-0.5 text-[11px] leading-relaxed text-ink/55">
-          {meta.audit.map((line, i) => (
-            <li key={i}>{renderInline(line)}</li>
+          {auditLines(meta.audit).map((line, i) => (
+            <li key={i}>
+              {line.kind === "sources" && `${tm("Sources")}: `}
+              {line.kind === "audit" && `${tm("Audit ID")}: `}
+              {renderInline(line.text)}
+            </li>
           ))}
         </ul>
       )}
@@ -6788,11 +6880,22 @@ function notifyGeneratedFilesChanged() {
 
 /** Date-stamped default filename for a saved output (the adapter appends the
  *  extension of the chosen format). The date is the local one: the ISO date of
- *  the UTC clock was the day before between midnight and 1-2 am. */
-function saveName(prefix: string) {
+ *  the UTC clock was the day before between midnight and 1-2 am. With a
+ *  `subject` (the question of an answer) the name starts with its first words
+ *  and carries the time, so two answers of a day do not meet under one name
+ *  (the ViVeSecBox would add a random suffix to the second). */
+function saveName(prefix: string, subject?: string) {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${prefix}-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const words = (subject ?? "")
+    .match(/[\p{L}\p{N}]+/gu)
+    ?.slice(0, 6)
+    .join("-")
+    .slice(0, 48);
+  return words
+    ? `${words}-${day}-${pad(now.getHours())}${pad(now.getMinutes())}`
+    : `${prefix}-${day}`;
 }
 function SearchCard({
   msg,
@@ -6899,7 +7002,7 @@ function SearchCard({
                     className="flex w-20 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-ink/10 bg-ink/[0.03] px-1.5 text-center text-[10.5px] leading-tight text-ink/65 transition hover:border-ink/20 hover:bg-ink/[0.06] hover:text-ink/90"
                   >
                     <FileSearch className="h-3.5 w-3.5" style={{ color: ACCENT_TEXT }} />
-                    {tm("Full analysis")}
+                    {tm("Analyse file")}
                   </button>
                 )}
               </div>
@@ -6925,7 +7028,11 @@ function SearchCard({
           <ShieldCheck className="h-3 w-3" style={{ color: ACCENT_TEXT }} />
           {tm("Searched 100% locally on ViVeSecBox")}
         </span>
-        <SaveToDriveButton text={msg.answer} defaultName={saveName("ai-answer")} answer />
+        <SaveToDriveButton
+          text={msg.answer}
+          defaultName={saveName("ai-answer", msg.question)}
+          answer
+        />
       </div>
       <InvestigationExport meta={msg} />
       {onAsk && <NextQuestions items={msg.suggestions} onAsk={onAsk} />}

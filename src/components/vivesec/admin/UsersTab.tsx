@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { KeyRound, Lock, Pencil, Plus, RefreshCw, Smartphone, Trash2, UserX } from "lucide-react";
 
+import { currentApp } from "@/lib/app-switch";
 import {
   createUser,
   deleteUser,
@@ -261,7 +262,9 @@ function UserDialog({
           <TagPicker
             label={tm("Groups")}
             hint={tm(
-              "Used in the permission rules as group:<name>. Relationship-analysis records are visible only to the groups their profile names (bv: bv-orszagos, bv-intezet-<code>).",
+              currentApp() === "office"
+                ? "Used in the permission rules as group:<name>."
+                : "Used in the permission rules as group:<name>. Relationship-analysis records are visible only to the groups their profile names (bv: bv-orszagos, bv-intezet-<code>).",
             )}
             known={users.flatMap((u) => u.groups)}
             selected={groups}

@@ -28,10 +28,20 @@ company/profile.json (facts + revision, written atomically, owner-only) and
 company/history.jsonl (every change with its before/after, append-only). A
 change names the revision it was made on; another change in between is a
 conflict. The organisation card of the first step is taken over once.
+
+ADAPTER_COMPANY_DIR names a folder of its own instead, which several adapters
+may share (R-K7: the Matrix AI and the Office AI on one Spark keep one
+profile). A change then holds a file lock (`.lock`) across the processes, reads
+the profile afresh under it and checks the revision there; every read notices
+a file the other process replaced. History entries carry the app that made
+the change (`app`). merge_from() takes an adapter's own profile into the
+shared folder (company_migrate.py, the Spark installer).
 Pure stdlib.
 """
+import contextlib
 import copy
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -39,6 +49,12 @@ import secrets
 import threading
 import time
 import unicodedata
+
+try:
+    import fcntl
+except ImportError:  # Windows (development): msvcrt below
+    fcntl = None
+    import msvcrt
 
 import acl
 import templates
@@ -262,20 +278,71 @@ def _now(now):
     return int(now if now is not None else time.time())
 
 
-class CompanyProfile:
-    """The facts and their history under `<templates folder>/company/`."""
+# How long a change waits for the other process's lock where the wait cannot block (Windows).
+LOCK_WAIT = 10.0
+MIGRATED = "migrated.json"
 
-    def __init__(self, store):
+
+@contextlib.contextmanager
+def _file_lock(path):
+    """An exclusive lock on `path` across processes (and containers sharing the folder)."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        else:
+            deadline = time.monotonic() + LOCK_WAIT
+            while True:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.02)
+        try:
+            yield
+        finally:
+            if fcntl is None:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)
+
+
+class CompanyProfile:
+    """The facts and their history under `<templates folder>/company/`, or
+    under `root` (ADAPTER_COMPANY_DIR), a folder several adapters may share."""
+
+    def __init__(self, store, root=None, app=None):
         self.store = store  # templates.TemplateStore (its folder, its org card)
+        self.root = root or None
+        self.app = app or None
         self._lock = threading.Lock()
         self._cache = (None, None)
 
+    @classmethod
+    def from_env(cls, store, env=None):
+        env = os.environ if env is None else env
+        root = (env.get("ADAPTER_COMPANY_DIR") or "").strip() or None
+        app = ((env.get("ADAPTER_IDENTITY_APP") or "").strip() or "main") if root else None
+        return cls(store, root, app)
+
+    @property
+    def shared(self):
+        return bool(self.root)
+
     @property
     def configured(self):
-        return self.store.configured
+        return bool(self._dir())
 
     def _dir(self):
-        return os.path.join(self.store.root, "company")
+        if self.root:
+            return self.root
+        if self.store is not None and self.store.root:
+            return os.path.join(self.store.root, "company")
+        return None
 
     def _path(self):
         return os.path.join(self._dir(), "profile.json")
@@ -283,11 +350,21 @@ class CompanyProfile:
     def _history_path(self):
         return os.path.join(self._dir(), "history.jsonl")
 
+    @contextlib.contextmanager
+    def _locked(self):
+        """This process's lock, then the folder's, held for one change."""
+        with self._lock:
+            os.makedirs(self._dir(), mode=0o700, exist_ok=True)
+            with _file_lock(os.path.join(self._dir(), ".lock")):
+                yield
+
     # -- reading -------------------------------------------------------------------
-    def state(self):
+    def state(self, fresh=False):
         """{revision, facts} (a copy); an unreadable file reads as empty with
-        `error` set, so the model gets no background rather than a wrong one."""
-        if not self.store.root:
+        `error` set, so the model gets no background rather than a wrong one.
+        A file replaced since the last read (by this or another process) is
+        read again; `fresh` reads it in any case."""
+        if not self._dir():
             return {"revision": 0, "facts": []}
         try:
             info = os.stat(self._path())
@@ -297,7 +374,7 @@ class CompanyProfile:
             return {"revision": 0, "facts": [], "error": "unreadable: %s" % e}
         key = (info.st_ino, info.st_mtime_ns, info.st_size)
         cached_key, cached = self._cache
-        if cached_key != key:
+        if fresh or cached_key != key:
             try:
                 with open(self._path(), encoding="utf-8") as handle:
                     data = json.load(handle)
@@ -334,7 +411,6 @@ class CompanyProfile:
 
     # -- writing -------------------------------------------------------------------
     def _write(self, state, events):
-        os.makedirs(self._dir(), mode=0o700, exist_ok=True)
         state["revision"] += 1
         data = (json.dumps(state, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
         templates._atomic_write(self._path(), data)
@@ -342,17 +418,19 @@ class CompanyProfile:
         fd = os.open(self._history_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as handle:
             for event in events:
-                handle.write(json.dumps(dict(event, revision=state["revision"]),
-                                        ensure_ascii=False) + "\n")
+                entry = dict(event, revision=state["revision"])
+                if self.app and "app" not in entry:
+                    entry["app"] = self.app
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
         return state
 
     def _change(self, base, work):
         """Run `work(state) -> events` on the current state when it is still at
         revision `base` (None: no check), and write it."""
-        if not self.store.root:
+        if not self._dir():
             raise templates.TemplateInvalid("templates_not_configured")
-        with self._lock:
-            state = self.state()
+        with self._locked():
+            state = self.state(fresh=True)
             if state.get("error"):
                 raise ProfileInvalid("the stored profile cannot be read")
             if base is not None and base != state["revision"]:
@@ -496,8 +574,8 @@ class CompanyProfile:
     def take_over_card(self, user="migration", now=None):
         """The organisation card of the first step (templates.py), taken over
         once as effective public facts (everyone got it before)."""
-        card = self.store.org_card() if self.store.root else None
-        if not card or os.path.exists(self._path()):
+        card = self.store.org_card() if self.store is not None and self.store.root else None
+        if not card or not self._dir() or os.path.exists(self._path()):
             return 0
         stamp = _now(now)
         items = []
@@ -510,7 +588,12 @@ class CompanyProfile:
             items.append({"group": "terms", "field": "term", "label": term.get("term"),
                           "value": term.get("meaning")})
 
+        taken = [0]
+
         def work(state):
+            # Another process (a shared folder) may have written the profile meanwhile.
+            if os.path.exists(self._path()):
+                return []
             events = []
             for raw in items:
                 try:
@@ -523,7 +606,84 @@ class CompanyProfile:
                 state["facts"].append(new)
                 events.append({"ts": stamp, "user": user, "action": "import",
                                "fact": new["id"], "before": None, "after": new})
+            taken[0] = len(events)
             return events
 
         self._change(None, work)
-        return len(items)
+        return taken[0]
+
+    # -- a shared folder -----------------------------------------------------------
+    def _read_migrated(self):
+        try:
+            with open(os.path.join(self._dir(), MIGRATED), encoding="utf-8") as handle:
+                data = json.load(handle)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def merge_from(self, source_dir, name, now=None):
+        """Take an adapter's own profile (`source_dir`: profile.json and
+        history.jsonl, e.g. <templates>/company) into this folder, once per
+        content of it (migrated.json). Into an empty profile it comes as it
+        is: ids, states and history. Otherwise it is added: a fact already here
+        (the same id, or the same item with the same value) is skipped; a fact
+        in effect whose item has another value in effect here comes as a
+        draft (the administrator decides); the rest keep their state. The
+        source folder is left as it is. Returns {source, added, drafts,
+        skipped}, or None when there was nothing (new) to take."""
+        path = os.path.join(source_dir, "profile.json")
+        try:
+            with open(path, "rb") as handle:
+                raw = handle.read()
+        except FileNotFoundError:
+            return None
+        digest = hashlib.sha256(raw).hexdigest()
+        source = CompanyProfile(None, source_dir)
+        src = source.state(fresh=True)
+        if src.get("error"):
+            raise ProfileInvalid("%s cannot be read: %s" % (path, src["error"]))
+        stamp = _now(now)
+        with self._locked():
+            migrated = self._read_migrated()
+            if (migrated.get(name) or {}).get("sha256") == digest:
+                return None
+            state = self.state(fresh=True)
+            if state.get("error"):
+                raise ProfileInvalid("the shared profile cannot be read")
+            whole = not state["facts"] and not os.path.exists(self._path())
+            before = list(state["facts"])
+            ids = {f["id"] for f in before}
+            added, drafts, skipped = [], 0, 0
+            for fact in src["facts"]:
+                if not whole and (fact["id"] in ids or any(
+                        same_item(f, fact) and fold(f["value"]) == fold(fact["value"])
+                        for f in before)):
+                    skipped += 1
+                    continue
+                new = dict(fact)
+                if not whole and new["state"] == "effective" and any(
+                        f["state"] == "effective" and same_item(f, new) for f in before):
+                    new.update(state="draft", replaces=None, updated_by="migration",
+                               updated_at=stamp)
+                    drafts += 1
+                state["facts"].append(new)
+                added.append(new)
+            if added:
+                taken = {f["id"] for f in added}
+                events = [dict(entry, app=entry.get("app") or name)
+                          for entry in reversed(source.history(limit=10 ** 9))
+                          if entry.get("fact") in taken]
+                for entry in events:
+                    entry.pop("seq", None)
+                events += [{"ts": stamp, "user": "migration", "action": "import",
+                            "fact": f["id"], "before": None, "after": f, "app": name}
+                           for f in added]
+                if whole:
+                    state["revision"] = max(state["revision"], src["revision"])
+                self._write(state, events)
+            migrated[name] = {"sha256": digest, "revision": src["revision"], "at": stamp,
+                              "added": len(added), "drafts": drafts, "skipped": skipped}
+            templates._atomic_write(os.path.join(self._dir(), MIGRATED),
+                                    (json.dumps(migrated, indent=1, sort_keys=True)
+                                     + "\n").encode("utf-8"))
+        return {"source": name, "added": len(added), "drafts": drafts, "skipped": skipped}

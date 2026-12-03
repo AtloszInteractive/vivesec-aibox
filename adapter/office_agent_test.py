@@ -137,6 +137,17 @@ class OfficeAgentTest(StoreCase):
             "tables": [{"table": "szamla", "rows": 4, "path": "szamla.xlsx", "sheet": None}],
             "documents": ["szabaly.docx"]})
 
+    def test_a_column_the_analyst_lists_under_percent_is_shown_as_a_percentage(self):
+        model = ScriptedModel(
+            plan(step("arany", "share per cost centre", output=True, title="Arány")),
+            json.dumps({"sql": "SELECT koltseghely, sum(osszeg) * 1.0 / 210 AS arany FROM "
+                               "szamla GROUP BY koltseghely", "percent": ["arany"]}))
+        result = self.run_task(model)
+        self.assertEqual(result["tables"][0]["formats"], [None, office_agent.PERCENT_FORMAT])
+        self.assertEqual(result["steps"][0]["percent"], ["arany"])
+        self.assertIn('"percent"', model.calls[1]["system"])
+        self.assertIn("never multiply it by 100", model.calls[1]["system"])
+
     def test_a_query_alias_naming_a_source_column_shows_the_files_header(self):
         summary = ("SELECT koltseghely, round_half_up(sum(osszeg), 0) AS ossz_ft "
                    "FROM tetelek GROUP BY koltseghely ORDER BY koltseghely")
@@ -659,6 +670,35 @@ class RuleSourcesTest(StoreCase):
                                ask="guess")
         self.assertEqual(result["status"], office_agent.QUESTION)
 
+    def test_an_answered_question_is_not_asked_again(self):
+        # R-M13: the earlier answers reach the planner with their words; a
+        # question asked again in the same words under another name takes the
+        # earlier answer instead of stopping the task once more.
+        again = {"name": "hiany_kezelese", "question": "Kihagyjuk a DUPLIKÁLT sort?!",
+                 "options": ["igen", "nem"], "default": "igen", "why": ""}
+        count = sql("SELECT value_text AS valasz FROM task_parameters "
+                    "WHERE name = 'hiany_kezelese'")
+        model = ScriptedModel(plan(step("valasz", output=True), questions=[again]), count)
+        answered = [{"name": "duplikalt", "question": "Kihagyjuk a duplikált sort?",
+                     "answer": "nem"}, {"name": "", "question": "", "answer": "x"}]
+        result = self.run_task(model, params={"duplikalt": "nem"}, answered=answered)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], [["nem"]])
+        self.assertEqual(result["questions"][0]["status"], "answered")
+        prompt = model.calls[0]["user"]
+        self.assertIn("ANSWERED QUESTIONS", prompt)
+        self.assertIn("- Kihagyjuk a duplikált sort? -> nem (parameter duplikalt)", prompt)
+        self.assertIn("never ask it again", model.calls[0]["system"])
+
+        # Another question still stops it.
+        self.store.close()
+        self.setUp()
+        other = dict(again, question="Melyik évet nézzük?")
+        result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
+                                                  questions=[other]), count),
+                               answered=answered)
+        self.assertEqual(result["status"], office_agent.QUESTION)
+
 
 def oee_binding(downtime="Stop min"):
     return json.dumps({"fits": True, "why": "OEE per line.", "inputs": {"records": [{
@@ -1042,6 +1082,30 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(parse_sql("SELECT 4"), "SELECT 4")
         with self.assertRaises(office_agent._BadReply):
             parse_sql('{"query": "SELECT 5"}')
+
+    def test_the_percent_columns_are_read_from_the_reply(self):
+        self.assertEqual(office_agent.parse_percent(
+            '{"sql": "SELECT 1", "percent": ["Kedvezmény", "arany", 3]}'),
+            ["kedvezmeny", "arany"])
+        for reply in ('{"sql": "SELECT 1"}', "SELECT 1", '{"sql": "x", "percent": "a"}'):
+            self.assertEqual(office_agent.parse_percent(reply), [], reply)
+
+    def test_an_empty_value_copied_from_the_data_reads_as_words(self):
+        self.assertEqual(office_agent.user_text(
+            "A fuvardíj `None`, a határidő = null (None).", "Hungarian"),
+            "A fuvardíj nincs adat, a határidő = nincs adat (nincs adat).")
+        self.assertEqual(office_agent.user_text("None of the offers is late.", "English"),
+                         "None of the offers is late.")
+
+    def test_the_boxs_name_for_the_files_of_a_task_is_not_shown_to_the_user(self):
+        user_text = office_agent.user_text
+        self.assertEqual(user_text("A munkapack egy másik fájljában van.", "Hungarian"),
+                         "A kiválasztott fájlok egy másik fájljában van.")
+        self.assertEqual(user_text("Not in the work pack.", "English"),
+                         "Not in the selected files.")
+        self.assertEqual(user_text("Work pack: see UC15.", "Danish"), "De valgte filer: see UC15.")
+        self.assertEqual(user_text("Packaging cost per workpackage", "English"),
+                         "Packaging cost per workpackage")
 
     def test_document_texts_stay_within_the_budget(self):
         block = texts_block([("a.docx", "x" * 50), ("b.pdf", "  "), ("c.pdf", "y" * 50),

@@ -481,8 +481,9 @@ export function answerOfficeTask(
   jobId: string,
   answers: Record<string, string>,
   drive?: string,
+  added?: { folders: string[]; files: string[] },
 ): Promise<OfficeTaskSubmission> {
-  return adapterTaskAnswer(jobId, answers, { drive });
+  return adapterTaskAnswer(jobId, answers, { drive }, added);
 }
 
 export function refineOfficeTask(input: {
@@ -503,8 +504,9 @@ export function saveOfficeTask(
   jobId: string,
   format: "docx" | "xlsx",
   drive?: string,
+  utcOffset?: number,
 ): Promise<OfficeSaveResult> {
-  return adapterTaskSave(jobId, format, { drive });
+  return adapterTaskSave(jobId, format, { drive }, utcOffset);
 }
 
 export function suggestOfficeTask(input: {

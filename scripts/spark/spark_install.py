@@ -309,6 +309,11 @@ UI_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 OFFICE_APP = "office-app"
 OFFICE_APP_KIND = "vivesec-office-app"
 UI_APP_MOUNT = "/ui-app"
+# The company profile every instance shares (R-K7): ROOT/company, in each adapter at this path
+# (ADAPTER_COMPANY_DIR). The instances' own profiles (templates/company) are taken into it once.
+COMPANY_DIR_NAME = "company"
+COMPANY_MOUNT = "/company"
+COMPANY_TOOL = SRC / "adapter" / "company_migrate.py"
 INSTANCE_KEYS = ("MATRIX_INTEGRATION", "MATRIX_GRAPH") + INSTANCE_PORT_KEYS + PAIRED_KEYS
 INTEGRATIONS = ("standalone", "vivesecbox")
 PAIRED = "vivesecbox"
@@ -1768,6 +1773,8 @@ def adapter_args(conf, rag_key, instance=None):
         "RAG_URL": "http://127.0.0.1:%d" % instance["MATRIX_RAG_PORT"], "RAG_API_KEY": rag_key,
         # Every model call goes through the machine's GPU gate (P5); there is no direct way to the Ollama.
         "OLLAMA_URL": gate_url(conf),
+        # One company profile for every instance; editable on each one's administration page.
+        "ADAPTER_COMPANY_DIR": COMPANY_MOUNT,
     }
     zone = host_timezone()
     if zone:
@@ -1780,6 +1787,7 @@ def adapter_args(conf, rag_key, instance=None):
         env.update({"ADAPTER_IDENTITY_AUDIENCE": "%s-%s" % (IDENTITY_AUDIENCE, instance["id"]),
                     "ADAPTER_IDENTITY_APP": instance["id"]})
     mounts = ["-v", "%s:/data" % data,
+              "-v", "%s:%s" % (ROOT / COMPANY_DIR_NAME, COMPANY_MOUNT),
               "-v", "%s/identity-hs256.key:/run/aibox-auth/identity-hs256.key:ro" % auth]
     if instance["integration"] == PAIRED:
         # Two channels (P3). The ViVeSecBox pairs over plain HTTP (init/*), then calls, syncs and serves
@@ -2046,6 +2054,7 @@ def phase_core(conf):
         if apps is None or missing:
             raise InstallError("the sign-in service does not serve %s yet: run the auth phase first (--only auth)"
                                % ", ".join(missing or extra))
+    prepare_company(conf)
     for instance in selected_instances(conf):
         root = instance_root(instance)
         if not (root / "secrets" / "rag-api-key").is_file():
@@ -2077,6 +2086,37 @@ def phase_core(conf):
         log("CORE_OK %srag=:%d adapter=:%d ui=127.0.0.1:%d%s" % (
             "" if instance["id"] == MAIN else "instance %s " % instance["id"], instance["MATRIX_RAG_PORT"],
             instance["MATRIX_ADAPTER_PORT"], instance["MATRIX_UI_PORT"], paired))
+
+
+def prepare_company(conf):
+    """The company profile the instances share (R-K7), before their adapters start: ROOT/company,
+    root-only. Each instance's own profile (templates/company in its adapter data) is taken in by
+    the kit's adapter/company_migrate.py, the first instance's first: into an empty folder as it is,
+    the others added (a fact in effect that differs from one already in effect comes as a draft).
+    Every instance is taken, also on an --instance run, so the Matrix's stays the leading one.
+    A profile already taken with the same content is skipped (a rerun or --resume changes nothing);
+    the own folders are left as they are, so the previous release still finds them."""
+    shared = ROOT / COMPANY_DIR_NAME
+    if shared.is_symlink() or (shared.exists() and not shared.is_dir()):
+        raise InstallError("%s is not a folder: the company profile cannot be kept there" % shared)
+    shared.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(shared, 0o700)
+    sources = []
+    for instance in all_instances(conf):
+        own = instance_root(instance) / "adapter" / "templates" / "company"
+        if (own / "profile.json").is_file():
+            sources.append("%s=%s" % (instance["id"], own))
+    if not sources:
+        return
+    result = run(sys.executable, "-B", str(COMPANY_TOOL), str(shared), *sources, check=False)
+    if result.returncode not in (0, 1):
+        raise InstallError("taking the company profiles into %s failed (%d)\n%s"
+                           % (shared, result.returncode, (result.stderr or result.stdout or "")[-2500:]))
+    for line in result.stdout.splitlines():
+        log("COMPANY_PROFILE " + line)
+    if result.returncode:
+        # Not fatal: that profile was not in use either (unreadable); its folder is kept for a fix and a rerun.
+        log("COMPANY_PROFILE_WARN a profile could not be read; it stays where it was")
 
 
 # ---------------------------------------------------------------- gpu gate

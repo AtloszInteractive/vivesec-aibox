@@ -1,6 +1,8 @@
 import contextlib
 import threading
+import time
 import unittest
+from unittest import mock
 
 import office_agent
 import office_task
@@ -81,6 +83,21 @@ class ResultNameTest(unittest.TestCase):
         self.assertEqual(len(long), len("2000-01-01 0000 ") + office_task.MAX_TITLE_CHARS + 5)
         self.assertEqual(office_task.numbered("a b.docx", 1), "a b.docx")
         self.assertEqual(office_task.numbered("a b.docx", 3), "a b (3).docx")
+
+    def test_the_time_is_the_callers_when_the_request_gives_its_offset(self):
+        # 2026-12-03 07:04 UTC, saved at 08:04 in Budapest (E57)
+        now = 1796281440
+        self.assertTrue(office_task.result_name("RFQ", "docx", now=now, offset=60)
+                        .startswith("2026-12-03 0804 RFQ"))
+        self.assertTrue(office_task.result_name("RFQ", "docx", now=now, offset=-300)
+                        .startswith("2026-12-03 0204 RFQ"))
+        for raw, expected in ((60, 60), ("-330", -330), (0, 0), (841, None), ("x", None),
+                              (None, None), (True, None), ([60], None)):
+            self.assertEqual(office_task.parse_offset(raw), expected, raw)
+        with mock.patch.object(time, "localtime", return_value=time.gmtime(now)) as local:
+            self.assertTrue(office_task.result_name("RFQ", "docx", now=now)
+                            .startswith("2026-12-03 0704"))
+        local.assert_called_once_with(now)
 
 
 class OutcomeTest(unittest.TestCase):

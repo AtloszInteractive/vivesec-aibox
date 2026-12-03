@@ -8,15 +8,11 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDot,
-  ClipboardPaste,
-  Copy,
   FileBarChart,
   FileCode,
   FileSpreadsheet,
   FileText,
   Folder,
-  FolderInput,
-  FolderPlus,
   Grid2x2,
   HardDrive,
   Info,
@@ -25,14 +21,10 @@ import {
   Loader2,
   Lock,
   Menu,
-  Pencil,
   RefreshCw,
   Rows3,
   Search,
-  Scissors,
   ShieldCheck,
-  Trash2,
-  Upload,
   X,
 } from "lucide-react";
 import { useLang } from "./i18n";
@@ -71,6 +63,13 @@ function iconFor(type: ExplorerFile["type"]) {
   if (type === "md") return FileCode;
   if (type === "txt") return FileBarChart;
   return FileText;
+}
+
+/** The type column shows the file's own extension: the viewer's coarse type
+ *  folds every format it does not know (a PPTX) into "txt". */
+function typeLabel(file: ExplorerFile) {
+  const dot = file.name.lastIndexOf(".");
+  return dot > 0 && dot < file.name.length - 1 ? file.name.slice(dot + 1).toUpperCase() : "—";
 }
 
 function tintFor(type: ExplorerFile["type"]) {
@@ -202,7 +201,6 @@ export function DriveExplorerModal({
   const allSelected = sortedFiles.length > 0 && sortedFiles.every((file) => selected.includes(file.id));
   const navButton = "grid h-8 w-8 shrink-0 place-items-center rounded-md text-ink/70 transition hover:bg-ink/10 disabled:opacity-30";
   const toolbarButton = "inline-flex shrink-0 items-center gap-1.5 rounded-md border border-ink/10 px-2.5 py-1.5 text-[11.5px] text-ink/75 transition hover:bg-ink/[0.07] disabled:cursor-not-allowed disabled:text-ink/30 disabled:hover:bg-transparent";
-  const unavailableTitle = tm("Requires file-management support from the AI Box");
 
   if (!mounted) return null;
 
@@ -257,32 +255,6 @@ export function DriveExplorerModal({
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto border-b border-ink/[0.07] px-3 py-2">
-          <button className={toolbarButton} disabled title={unavailableTitle}>
-            <FolderPlus className="h-3.5 w-3.5" /> {tm("New folder")}
-          </button>
-          <button className={toolbarButton} disabled title={unavailableTitle}>
-            <Upload className="h-3.5 w-3.5" /> {tm("Upload")}
-          </button>
-          <span className="h-5 w-px shrink-0 bg-ink/10" />
-          <button className={toolbarButton} disabled title={unavailableTitle}>
-            <Scissors className="h-3.5 w-3.5" /> {tm("Cut")}
-          </button>
-          <button className={toolbarButton} disabled title={unavailableTitle}>
-            <Copy className="h-3.5 w-3.5" /> {tm("Copy")}
-          </button>
-          <button className={toolbarButton} disabled title={unavailableTitle}>
-            <ClipboardPaste className="h-3.5 w-3.5" /> {tm("Paste")}
-          </button>
-          <button className={toolbarButton} disabled title={unavailableTitle}>
-            <FolderInput className="h-3.5 w-3.5" /> {tm("Move to")}
-          </button>
-          <button className={toolbarButton} disabled title={unavailableTitle}>
-            <Pencil className="h-3.5 w-3.5" /> {tm("Rename")}
-          </button>
-          <button className={toolbarButton} disabled title={unavailableTitle}>
-            <Trash2 className="h-3.5 w-3.5" /> {tm("Delete")}
-          </button>
-          <span className="h-5 w-px shrink-0 bg-ink/10" />
           <button className={toolbarButton} onClick={() => setSelected(allSelected ? [] : sortedFiles.map((file) => file.id))} disabled={!sortedFiles.length}>
             <Check className="h-3.5 w-3.5" /> {allSelected ? tm("Clear selection") : tm("Select all")}
           </button>
@@ -349,7 +321,7 @@ export function DriveExplorerModal({
                 {sortedFiles.map((file) => {
                   const Icon = iconFor(file.type);
                   const isSelected = selected.includes(file.id);
-                  return <button key={file.id} onClick={(event) => toggleFile(file.id, event.ctrlKey || event.metaKey)} onDoubleClick={() => onOpen(file)} className={`grid w-full grid-cols-[32px_minmax(220px,1fr)_130px_105px_150px] items-center rounded-md px-2 py-2 text-left text-[12px] ${isSelected ? "bg-brand-soft/10 ring-1 ring-inset ring-brand-soft/30" : "hover:bg-ink/4"}`}><span className={`grid h-4 w-4 place-items-center rounded border ${isSelected ? "border-brand bg-brand text-white" : "border-ink/20"}`}>{isSelected && <Check className="h-3 w-3" />}</span><span className="flex min-w-0 items-center gap-2"><span className={`grid h-8 w-8 shrink-0 place-items-center rounded-md ${tintFor(file.type)}`}><Icon className="h-4 w-4" /></span><span className="truncate font-medium">{file.name}</span>{searching && <DriveTag path={file.id} />}</span><span className="text-ink/50">{file.type.toUpperCase()}</span><span className="text-ink/50">{file.size}</span><span className="text-ink/50">{file.modified}</span></button>;
+                  return <button key={file.id} onClick={(event) => toggleFile(file.id, event.ctrlKey || event.metaKey)} onDoubleClick={() => onOpen(file)} className={`grid w-full grid-cols-[32px_minmax(220px,1fr)_130px_105px_150px] items-center rounded-md px-2 py-2 text-left text-[12px] ${isSelected ? "bg-brand-soft/10 ring-1 ring-inset ring-brand-soft/30" : "hover:bg-ink/4"}`}><span className={`grid h-4 w-4 place-items-center rounded border ${isSelected ? "border-brand bg-brand text-white" : "border-ink/20"}`}>{isSelected && <Check className="h-3 w-3" />}</span><span className="flex min-w-0 items-center gap-2"><span className={`grid h-8 w-8 shrink-0 place-items-center rounded-md ${tintFor(file.type)}`}><Icon className="h-4 w-4" /></span><span className="truncate font-medium">{file.name}</span>{searching && <DriveTag path={file.id} />}</span><span className="text-ink/50">{typeLabel(file)}</span><span className="text-ink/50">{file.size}</span><span className="text-ink/50">{file.modified}</span></button>;
                 })}
               </div>
             )}
@@ -362,7 +334,7 @@ export function DriveExplorerModal({
           {detailsOpen && (
             <aside className="hidden w-60 shrink-0 border-l border-ink/[0.07] p-4 md:block" style={{ backgroundColor: HEAD }}>
               <div className="mb-4 text-[10px] uppercase text-ink/35">{tm("Details")}</div>
-              {activeFile ? (() => { const Icon = iconFor(activeFile.type); return <div><span className={`mx-auto mb-3 grid h-14 w-14 place-items-center rounded-md ${tintFor(activeFile.type)}`}><Icon className="h-7 w-7" /></span><div className="wrap-break-word text-center text-[12.5px] font-medium">{activeFile.name}</div><dl className="mt-5 space-y-3 text-[11px]"><div><dt className="text-ink/35">{tm("Location")}</dt><dd className="mt-0.5 wrap-break-word text-ink/70">{activeFile.folder || driveName}</dd></div><div><dt className="text-ink/35">{tm("Type")}</dt><dd className="mt-0.5 text-ink/70">{activeFile.type.toUpperCase()}</dd></div><div><dt className="text-ink/35">{tm("Size")}</dt><dd className="mt-0.5 text-ink/70">{activeFile.size}</dd></div><div><dt className="text-ink/35">{tm("Modified")}</dt><dd className="mt-0.5 text-ink/70">{activeFile.modified}</dd></div></dl></div>; })() : <div className="text-[11.5px] leading-relaxed text-ink/40">{selected.length > 1 ? `${selected.length} ${tm("items selected")}` : tm("Select a file to view its details.")}</div>}
+              {activeFile ? (() => { const Icon = iconFor(activeFile.type); return <div><span className={`mx-auto mb-3 grid h-14 w-14 place-items-center rounded-md ${tintFor(activeFile.type)}`}><Icon className="h-7 w-7" /></span><div className="wrap-break-word text-center text-[12.5px] font-medium">{activeFile.name}</div><dl className="mt-5 space-y-3 text-[11px]"><div><dt className="text-ink/35">{tm("Location")}</dt><dd className="mt-0.5 wrap-break-word text-ink/70">{activeFile.folder || driveName}</dd></div><div><dt className="text-ink/35">{tm("Type")}</dt><dd className="mt-0.5 text-ink/70">{typeLabel(activeFile)}</dd></div><div><dt className="text-ink/35">{tm("Size")}</dt><dd className="mt-0.5 text-ink/70">{activeFile.size}</dd></div><div><dt className="text-ink/35">{tm("Modified")}</dt><dd className="mt-0.5 text-ink/70">{activeFile.modified}</dd></div></dl></div>; })() : <div className="text-[11.5px] leading-relaxed text-ink/40">{selected.length > 1 ? `${selected.length} ${tm("items selected")}` : tm("Select a file to view its details.")}</div>}
             </aside>
           )}
         </div>

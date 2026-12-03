@@ -263,8 +263,11 @@
     });
     copyAttributes(shell.documentElement, document.documentElement);
     copyAttributes(shell.body, document.body);
+    // React hydrates the head in order and takes the first elements it finds for
+    // its own: the shell goes in front of what the host page has in its head.
+    var headAnchor = document.head.firstChild;
     [].slice.call(shell.head.childNodes).forEach(function (node) {
-      document.head.appendChild(prepare(document.importNode(node, true)));
+      document.head.insertBefore(prepare(document.importNode(node, true)), headAnchor);
     });
     var anchor = document.body.firstChild;
     [].slice.call(shell.body.childNodes).forEach(function (node) {
