@@ -1229,9 +1229,16 @@ def fetch_release_models(conf, kit_tgz=None):
     log("MODELS_READY %s in %s" % (", ".join(pin["name"] for pin in pins), OLLAMA_INCOMING))
 
 
-def image_present(image_id):
-    result = run("docker", "image", "inspect", "-f", "{{.Id}}", image_id, check=False)
-    return result.returncode == 0 and result.stdout.strip() == image_id
+def release_image(name, image_id):
+    """The local id of a release image, None when it is not loaded. A release names an image by its
+    config digest, its id in Docker's classic image store only; the containerd image store gives it
+    another id, and the updater tags every image it loads <name>:id-<config digest> (release_tag)."""
+    for ref in (image_id, "%s:id-%s" % (name, image_id.split(":", 1)[1])):
+        result = run("docker", "image", "inspect", "-f", "{{.Id}}", ref, check=False)
+        local = result.stdout.strip() if result.returncode == 0 else ""
+        if local and (ref != image_id or local == image_id):
+            return local
+    return None
 
 
 # ---------------------------------------------------------------- phases
@@ -1264,7 +1271,7 @@ def phase_preflight(conf):
     if run("docker", "info", check=False).returncode:
         problems.append("docker does not answer")
     else:
-        missing = sorted(name for name, image_id in images.items() if not image_present(image_id))
+        missing = sorted(name for name, image_id in images.items() if not release_image(name, image_id))
         if missing:
             problems.append("release images not loaded: %s (the updater loads them, or docker load)"
                             % ", ".join(missing))
@@ -1539,9 +1546,10 @@ def phase_ollama(conf):
     images = kit_images(info)
     if OLLAMA_CONTAINER in images:
         # The images phase (later) tags :latest; the loaded image is there by its id already.
-        image = images[OLLAMA_CONTAINER]
-        if not image_present(image):
-            raise InstallError("release image %s (%s) is not loaded" % (OLLAMA_CONTAINER, image[:19]))
+        image = release_image(OLLAMA_CONTAINER, images[OLLAMA_CONTAINER])
+        if not image:
+            raise InstallError("release image %s (%s) is not loaded"
+                               % (OLLAMA_CONTAINER, images[OLLAMA_CONTAINER][:19]))
     else:
         image = conf["MATRIX_OLLAMA_IMAGE"]
         if run("docker", "image", "inspect", image, check=False).returncode:
@@ -1618,13 +1626,14 @@ def phase_images(conf):
     if images:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         for name, image_id in sorted(images.items()):
-            if not image_present(image_id):
+            local = release_image(name, image_id)
+            if not local:
                 raise InstallError("release image %s (%s) is not loaded" % (name, image_id[:19]))
             # The image :latest named before stays one docker tag away, as after a build.
             old = run("docker", "image", "inspect", "-f", "{{.Id}}", name + ":latest", check=False)
-            if old.returncode == 0 and old.stdout.strip() != image_id:
+            if old.returncode == 0 and old.stdout.strip() != local:
                 run("docker", "tag", name + ":latest", "%s:prev-%s" % (name, stamp))
-            run("docker", "tag", image_id, name + ":latest")
+            run("docker", "tag", local, name + ":latest")
         log("IMAGES_OK prebuilt %s" % " ".join(sorted(images)))
         return
     build = ROOT / "build"

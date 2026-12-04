@@ -35,12 +35,14 @@ PASSPHRASE = "correct horse battery staple"
 class FakeHost:
     """docker, cp and the installer as the updater sees them."""
 
-    def __init__(self, images, codes=None):
+    def __init__(self, images, codes=None, containerd=False):
         self.images = dict(images)
         self.codes = list(codes or [])
         self.commands, self.installers = [], []
         self.log_path = None
         self.on_install = None
+        # The containerd image store names a loaded image by its manifest digest, not the release's id.
+        self.containerd = containerd
 
     def run(self, args, timeout=None):
         args = [str(arg) for arg in args]
@@ -51,14 +53,22 @@ class FakeHost:
                 self.on_install()
             return self.codes.pop(0) if self.codes else 0
         self.commands.append(args)
-        if args[:2] == ["docker", "load"]:
-            name, image_id = Path(args[3]).read_text().split()[:2]
-            self.images[image_id] = image_id
-        elif args[:2] == ["docker", "tag"]:
+        if args[:2] == ["docker", "tag"]:
             self.images[args[3]] = self.images.get(args[2], args[2])
         elif args[0] == "cp":
             shutil.copytree(args[3], args[4])
         return 0
+
+    def load(self, path):
+        self.commands.append(["docker", "load", "-i", str(path)])
+        name, image_id = Path(path).read_text().split()[:2]
+        if self.containerd:
+            image_id = "sha256:" + hashlib.sha256(image_id.encode()).hexdigest()
+        self.images[image_id] = image_id
+        return [image_id]
+
+    def containerd_store(self):
+        return self.containerd
 
     def image_id(self, ref):
         return self.images.get(ref)
@@ -392,6 +402,21 @@ class UpdateChainTest(unittest.TestCase):
         with self.assertRaises(up.UpdateError):
             up.bootstrap(settings, tampered, FakeHost({}))
 
+    def test_a_first_installation_works_with_the_containerd_image_store(self):
+        self.release("26.11.1")
+        stick_kit = self.base / "release-26.11.1" / "matrix-kit.tgz"
+        settings = up.Settings({"MATRIX_UPDATE": "on", "MATRIX_UPDATE_URL": self.url,
+                                "MATRIX_UPDATE_CHANNEL": "stable"}, state_dir=self.base / "fresh",
+                               share_dir=self.base / "fresh-share", kit_dir=self.base / "fresh-kit",
+                               allow_http=True, root=self.base / "data")
+        host = FakeHost({}, containerd=True)
+        state = up.bootstrap(settings, stick_kit, host)
+        self.assertEqual((state["status"], state["installed"]), ("current", "26.11.1"), state.get("error"))
+        self.assertIn("vivesec-adapter:id-" + "a" * 64, host.images)
+        # Run again (as after a failed installer): the images loaded before are found by their tag.
+        up.bootstrap(settings, stick_kit, host)
+        self.assertEqual(len([c for c in host.commands if c[:2] == ["docker", "load"]]), 2)
+
     def offline_stick(self, version):
         """matrix-offline/ as pack_usb.py --offline writes it from the repository."""
         release = pack_usb.repo_release(self.repo, version)
@@ -450,7 +475,7 @@ class UpdateChainTest(unittest.TestCase):
 
     def test_a_newer_release_is_downloaded_and_offered_but_not_installed(self):
         self.release("26.11.1")
-        state = up.check(self.settings(), has_image=lambda image_id: image_id == ADAPTER_ID)
+        state = up.check(self.settings(), has_image=lambda image: image["id"] == ADAPTER_ID)
         self.assertEqual((state["status"], state["available"]["version"]), ("ready", "26.11.1"), state)
         files = state["available"]["files"]
         self.assertEqual(list(files["images"]), ["vivesec-graph"])  # the box has the adapter image already
@@ -521,6 +546,41 @@ class UpdateChainTest(unittest.TestCase):
         self.assertGreater(repo_tool.current(self.repo)[0].signed.version, before)
         self.assertGreater(expires, dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=13))
         self.assertEqual(up.check(self.settings(), has_image=lambda _: True)["status"], "ready")
+
+
+class ImageStoreTest(unittest.TestCase):
+    """A release names its images by config digest; Docker's containerd image store does not."""
+
+    def image_file(self, tmp, image_id):
+        path = Path(tmp) / "adapter.tar.zst"
+        path.write_text("vivesec-adapter %s 26.11.1\n" % image_id)
+        return path
+
+    def test_the_load_output_names_the_loaded_images(self):
+        ids = {"vivesec-adapter:release-1": "sha256:" + "m" * 64}
+        output = "Loaded image: vivesec-adapter:release-1\nLoaded image ID: %s\nnoise\n" % ADAPTER_ID
+        self.assertEqual(up.loaded_ids(output, ids.get), ["sha256:" + "m" * 64, ADAPTER_ID])
+        self.assertEqual(up.loaded_ids("Loaded image: gone:1\n", ids.get), [])
+
+    def test_the_containerd_store_finds_a_loaded_image_by_its_release_tag(self):
+        image = {"name": "vivesec-adapter", "id": ADAPTER_ID}
+        with tempfile.TemporaryDirectory() as tmp:
+            host = FakeHost({}, containerd=True)
+            up.load_image(host, image, self.image_file(tmp, ADAPTER_ID))
+        self.assertIsNone(host.image_id(ADAPTER_ID))
+        self.assertTrue(up.image_on_box(host.image_id, image))
+        self.assertEqual(up.release_tag(image), "vivesec-adapter:id-" + "a" * 64)
+
+    def test_the_classic_store_still_needs_the_release_id(self):
+        image = {"name": "vivesec-adapter", "id": ADAPTER_ID}
+        with tempfile.TemporaryDirectory() as tmp:
+            host = FakeHost({})
+            up.load_image(host, image, self.image_file(tmp, ADAPTER_ID))
+            self.assertTrue(up.image_on_box(host.image_id, image))
+            other = FakeHost({})
+            with self.assertRaisesRegex(up.UpdateError, "did not load"):
+                up.load_image(other, image, self.image_file(tmp, GRAPH_ID))
+        self.assertFalse(up.image_on_box(other.image_id, image))
 
 
 class VersionTest(unittest.TestCase):

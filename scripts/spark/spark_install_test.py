@@ -225,6 +225,23 @@ class ContainerArgsTest(unittest.TestCase):
         for bad in ({"name": "graph", "id": image_id}, {"name": "vivesec-graph", "id": "latest"}):
             self.assertRaises(si.InstallError, si.kit_images, {"images": [bad]})
 
+    def test_a_release_image_is_found_in_either_docker_image_store(self):
+        image_id, local = "sha256:" + "c" * 64, "sha256:" + "d" * 64
+
+        def store(images):
+            def fake_run(*args, **kwargs):
+                found = images.get(args[-1])
+                return subprocess.CompletedProcess(args, 0 if found else 1, (found or "") + "\n", "")
+            return mock.patch.object(si, "run", side_effect=fake_run)
+
+        with store({image_id: image_id}):
+            self.assertEqual(si.release_image("vivesec-graph", image_id), image_id)
+        # The containerd store: another id, the updater's tag names it.
+        with store({"vivesec-graph:id-" + "c" * 64: local}):
+            self.assertEqual(si.release_image("vivesec-graph", image_id), local)
+        with store({"vivesec-rag:id-" + "c" * 64: local}):
+            self.assertIsNone(si.release_image("vivesec-graph", image_id))
+
     def test_adapter_behaviour_comes_from_matrix_conf_but_not_its_wiring(self):
         text = "ADAPTER_APP_MODE=analyst\nADAPTER_CASE_REF_PATTERN='(?:19|20)\\d{2}/\\d{1,7}'\n"
         conf, _ = si.settings(text, env={"ADAPTER_APP_MODE": "full"})

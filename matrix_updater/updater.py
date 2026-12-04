@@ -193,10 +193,55 @@ def box_id(state_dir):
     return path.read_text().strip()
 
 
-def docker_has_image(image_id):
-    result = subprocess.run(("docker", "image", "inspect", "-f", "{{.Id}}", image_id),
-                            capture_output=True, text=True)
-    return result.returncode == 0 and result.stdout.strip() == image_id
+def docker_image_id(ref):
+    result = subprocess.run(("docker", "image", "inspect", "-f", "{{.Id}}", ref), capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def release_tag(image):
+    """The tag a loaded release image gets. A release names an image by its config digest, which
+    is its id only in Docker's classic image store; the containerd image store (a fresh Docker
+    29 install) names it by its manifest digest. spark_install.py finds the image by this tag too."""
+    return "%s:id-%s" % (image["name"], image["id"].split(":", 1)[1])
+
+
+def image_on_box(image_id, image):
+    """Whether the release image is on the box; `image_id` resolves a docker reference."""
+    return image_id(image["id"]) == image["id"] or image_id(release_tag(image)) is not None
+
+
+def docker_has_image(image):
+    return image_on_box(docker_image_id, image)
+
+
+def loaded_ids(output, image_id):
+    """The ids of the images a `docker load` output names."""
+    ids = []
+    for line in output.splitlines():
+        if line.startswith("Loaded image ID: "):
+            ids.append(line.split(": ", 1)[1].strip())
+        elif line.startswith("Loaded image: "):
+            ids.append(image_id(line.split(": ", 1)[1].strip()))
+    return list(dict.fromkeys(i for i in ids if i))
+
+
+def load_image(host, image, path):
+    """docker load of a release image file (TUF checked it). In the classic image store the image
+    must come back with the id the release names. The containerd store gives it another id, so
+    there the one image the file brought is taken as the release's. Either way it gets release_tag()."""
+    print("loading %s" % image["name"], flush=True)
+    loaded = host.load(path)
+    if loaded is None:
+        raise UpdateError("docker load of %s failed" % image["name"])
+    if image["id"] in loaded:
+        local = image["id"]
+    elif len(loaded) == 1 and host.containerd_store():
+        local = loaded[0]
+    else:
+        raise UpdateError("image %s did not load (expected %s, loaded %s)"
+                          % (image["name"], image["id"][:19], ", ".join(i[:19] for i in loaded) or "nothing"))
+    if host.run(["docker", "tag", local, release_tag(image)], timeout=60):
+        raise UpdateError("tagging image %s failed" % image["name"])
 
 
 def write_json(path, data, mode=0o644):
@@ -565,7 +610,7 @@ def _check(settings, has_image, fetch_models):
                           "%s needs %s or newer installed first" % (release["version"], release["min_from"])})
             save_state(settings, state)
             return state
-        needed = [image for image in release.get("images") or [] if not has_image(image["id"])]
+        needed = [image for image in release.get("images") or [] if not has_image(image)]
         offered["download_bytes"] = release["kit"]["length"] + sum(image["length"] for image in needed)
         state.update({"status": "downloading", "available": offered, "error": None})
         save_state(settings, state)
@@ -623,9 +668,25 @@ class Host:
             if self.log_path:
                 log.close()
 
+    def load(self, path):
+        """docker load; the ids of the images it loaded, None when it failed."""
+        args = ["docker", "load", "-i", str(path)]
+        try:
+            result = subprocess.run(args, capture_output=True, text=True, timeout=INSTALL_TIMEOUT)
+            code, output = result.returncode, result.stdout + result.stderr
+        except (OSError, subprocess.TimeoutExpired) as e:
+            code, output = 1, "FAILED %s\n" % e
+        if self.log_path:
+            with open(self.log_path, "a", encoding="utf-8") as log:
+                log.write("$ %s\n%s" % (" ".join(args), output))
+        return None if code else loaded_ids(output, self.image_id)
+
+    def containerd_store(self):
+        result = subprocess.run(("docker", "info", "-f", "{{json .DriverStatus}}"), capture_output=True, text=True)
+        return result.returncode == 0 and "io.containerd.snapshotter" in result.stdout
+
     def image_id(self, ref):
-        result = subprocess.run(("docker", "image", "inspect", "-f", "{{.Id}}", ref), capture_output=True, text=True)
-        return result.stdout.strip() if result.returncode == 0 else None
+        return docker_image_id(ref)
 
 
 def sha256_file(path):
@@ -787,10 +848,9 @@ def install(settings, version, host):
         last["snapshot"] = take_snapshot(settings, host, version, instance_ids)
     set_step(settings, state, "installing", "load")
     for name, path in sorted(files["images"].items()):
-        if host.run(["docker", "load", "-i", path]):
-            raise UpdateError("docker load of %s failed" % name)
+        load_image(host, by_name[name], path)
     for image in release["images"]:
-        if host.image_id(image["id"]) != image["id"]:
+        if not image_on_box(host.image_id, image):
             raise UpdateError("image %s (%s) is not on the box after loading" % (image["name"], image["id"][:19]))
     set_step(settings, state, "installing", "kit")
     unpack_kit(settings, files["kit"])
@@ -1011,12 +1071,10 @@ def bootstrap(settings, kit_tgz, host, offline=None):
             raise UpdateError("the kit on the stick is not the signed kit of %s" % version)
         set_step(settings, state, "installing", "load")
         for image in release["images"]:
-            if host.image_id(image["id"]) == image["id"]:
+            if image_on_box(host.image_id, image):
                 continue
             path = image_file(image)
-            print("loading %s" % image["name"], flush=True)
-            if host.run(["docker", "load", "-i", path]) or host.image_id(image["id"]) != image["id"]:
-                raise UpdateError("image %s did not load" % image["name"])
+            load_image(host, image, path)
             if offline is None:
                 Path(path).unlink(missing_ok=True)
     except (RepositoryError, DownloadError, OSError, KeyError, ValueError) as e:

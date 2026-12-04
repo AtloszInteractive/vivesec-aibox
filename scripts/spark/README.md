@@ -775,7 +775,10 @@ Each step is logged with its time (`== [10:00:05] models`):
    kit. Online it downloads the release's images from the channel (TUF); offline it
    checks `matrix-offline/targets.json` against the kit's root (its signatures; an
    expired one is only reported: an older stick), `release.json` against that metadata
-   and every image file against `release.json` before `docker load`. Only then is the
+   and every image file against `release.json` before `docker load`. A loaded image is tagged
+   `<name>:id-<config digest>`: Docker's containerd image store (a fresh Docker 29 install) gives
+   it another id than the config digest the release names, and the installer finds it by this tag.
+   Only then is the
    kit unpacked and every installer phase run; the `ollama` phase moves the models into
    place after checking each file against the kit's pins (neither the stick nor a
    download is trusted). The installer's output is in `installer.log` and in `install.log`.
