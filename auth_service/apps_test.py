@@ -322,6 +322,20 @@ class TunnelAppTest(AppsTestCase):
         self.auth.revoke_user("cli", "anna", app="main")
         self.assertEqual(self.auth.me(session, "office")["apps"], ["office"])
 
+    def test_the_admin_view_names_the_vivesecbox_users_mapped_to_an_account(self):
+        """R-A3: the administrator sees which ViVeSecBox users sign in as whom."""
+        self.office_user("anna")
+        self.office_user("bela")
+        tunnel.write_map(self.auth.settings.tunnel_users_file, {VVS_USER: "anna", OTHER_VVS: "anna"})
+        users = {u["username"]: u for u in self.auth.list_users("office")}
+        self.assertEqual(users["anna"]["vvs_users"], sorted([VVS_USER, OTHER_VVS]))
+        self.assertEqual(users["bela"]["vvs_users"], [])
+        updated = self.auth.update_user("cli", "bela", roles=["leader"], app="office")
+        self.assertEqual(updated["vvs_users"], [])
+        tunnel.write_map(self.auth.settings.tunnel_users_file, {VVS_USER: "bela"})
+        self.assertEqual({u["username"]: u["vvs_users"] for u in self.auth.list_users("office")},
+                         {"anna": [], "bela": [VVS_USER]})
+
 
 class AccountTest(AppsTestCase):
     """The ViVeSecBox user of the paired app's mTLS channel gets the account

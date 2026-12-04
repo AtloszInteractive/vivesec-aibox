@@ -10,6 +10,7 @@ import { UI_BUILD } from "@/lib/build-info";
 import { isEmbedded } from "@/lib/rag/adapter-client";
 
 const CHECK_INTERVAL_MS = 5 * 60_000;
+// auth/client.ts forgets these two on sign-in/out by their suffix: keep the names in step.
 const DRAFT_KEY = "vivesec.reloadDraft";
 
 /** Label of the bundle the server serves now; null when it cannot be told. */
@@ -65,23 +66,56 @@ export function useUiUpdateAvailable(recheckKey?: unknown): boolean {
   return available;
 }
 
-/** Reloads the page, carrying an unsent draft over to the new bundle. */
-export function reloadKeepingDraft(draft: string): void {
+/** Keeps the unsent draft of this tab (empty: forgets it). Session storage is
+ *  shared by the frames of one origin in a tab, so a draft survives the page
+ *  being reloaded and the ViVeSecBox redrawing its AI tab (R-Kö6). */
+export function keepDraft(draft: string): void {
   try {
     if (draft.trim()) sessionStorage.setItem(appKey(DRAFT_KEY), draft);
+    else sessionStorage.removeItem(appKey(DRAFT_KEY));
   } catch {
-    // Storage may be unavailable; the reload still has to happen.
+    // Storage may be unavailable; the draft then lives with the page only.
   }
+}
+
+/** Reloads the page, carrying an unsent draft over to the new bundle. */
+export function reloadKeepingDraft(draft: string): void {
+  keepDraft(draft);
   window.location.reload();
 }
 
-/** The draft saved by reloadKeepingDraft, removed once read. */
-export function takeReloadDraft(): string {
+/** The draft kept by keepDraft (it stays kept until the input changes). */
+export function keptDraft(): string {
   try {
-    const draft = sessionStorage.getItem(appKey(DRAFT_KEY)) ?? "";
-    sessionStorage.removeItem(appKey(DRAFT_KEY));
-    return draft;
+    return sessionStorage.getItem(appKey(DRAFT_KEY)) ?? "";
   } catch {
     return "";
+  }
+}
+
+const OPEN_JOB_KEY = "vivesec.openJob";
+
+/** Keeps the job open in the result column for `drive` (null: none open). */
+export function keepOpenJob(drive: string, jobId: string | null): void {
+  try {
+    if (jobId) sessionStorage.setItem(appKey(OPEN_JOB_KEY), JSON.stringify({ drive, jobId }));
+    else sessionStorage.removeItem(appKey(OPEN_JOB_KEY));
+  } catch {
+    // Not kept: after a reload the job list is shown instead.
+  }
+}
+
+/** The job kept open by keepOpenJob, with the drive it was open in. */
+export function keptOpenJob(): { drive: string; jobId: string } | null {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(appKey(OPEN_JOB_KEY)) ?? "null") as {
+      drive?: unknown;
+      jobId?: unknown;
+    } | null;
+    return kept && typeof kept.drive === "string" && typeof kept.jobId === "string" && kept.jobId
+      ? { drive: kept.drive, jobId: kept.jobId }
+      : null;
+  } catch {
+    return null;
   }
 }

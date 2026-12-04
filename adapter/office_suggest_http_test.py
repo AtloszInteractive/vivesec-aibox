@@ -372,6 +372,44 @@ class SuggestStartTest(SuggestHttpCase):
         self.assertEqual(job["request"]["scope_drives"], [ROOM])
         self.wait(body["job_id"], drives=both)
 
+    def test_a_reopened_conversation_gets_its_proposal_back_until_it_is_used(self):
+        # E59: the proposal is server-side; the turn carries its id, the
+        # conversation API says what became of it.
+        def turns(cid, **who):
+            status, body = self.call("POST", "/api/v1/ui/conversations/get",
+                                     {"conversation_id": cid}, **who)
+            self.assertEqual(status, 200, body)
+            return [t for t in body["conversation"]["turns"] if t.get("proposal_id")]
+
+        status, created = self.call("POST", "/api/v1/ui/conversations/create", {})
+        task_cid = created["conversation"]["id"]
+        status, created = self.call("POST", "/api/v1/ui/conversations/create", {})
+        chat_cid = created["conversation"]["id"]
+        status, body = self.chat(TASK_QUERY, office_mode="task", conversation_id=task_cid)
+        task_pid = body["office_proposal"]["proposal_id"]
+        status, body = self.chat(TASK_QUERY, conversation_id=chat_cid)
+        chat_pid = body["office_offer"]["proposal"]["proposal_id"]
+        for cid, pid, kind in ((task_cid, task_pid, "card"), (chat_cid, chat_pid, "offer")):
+            (turn,) = turns(cid)
+            self.assertEqual((turn["proposal_id"], turn["proposal_kind"]), (pid, kind))
+            self.assertEqual(turn["proposal_state"]["state"], "pending")
+            self.assertEqual(turn["proposal_state"]["proposal"]["files"],
+                             [ROOM + "/q3/koltseg.csv"])
+            # Another user does not get the state, nor the thread.
+            self.assertEqual(self.call("POST", "/api/v1/ui/conversations/get",
+                                       {"conversation_id": cid}, user="bela")[0], 404)
+        # Started (from the other tab): the second start is refused, the turn says so.
+        status, started = self.proposal("start", task_pid)
+        self.assertEqual(status, 202, started)
+        self.assertEqual(self.proposal("start", task_pid)[0], 404)
+        self.wait(started["job_id"])
+        state = turns(task_cid)[0]["proposal_state"]
+        self.assertEqual((state["state"], state["job_id"], state["query"]),
+                         ("started", started["job_id"], TASK_QUERY))
+        # Dismissed or expired: gone, with no files in the answer.
+        self.assertEqual(self.proposal("dismiss", chat_pid)[0], 200)
+        self.assertEqual(turns(chat_cid)[0]["proposal_state"], {"state": "expired"})
+
     def test_another_users_proposal_does_not_exist(self):
         pid = self.proposed()["proposal_id"]
         for route in ("proposal", "start", "dismiss"):

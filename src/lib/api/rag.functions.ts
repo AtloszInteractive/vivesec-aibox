@@ -65,6 +65,7 @@ import {
   type AdapterSuggestion,
   type AdapterJobStatus,
   type AdapterJobSummary,
+  type AdapterTaskEstimate,
   type AdapterJobProgress,
   type AdapterVoice,
   type AdapterApp,
@@ -83,6 +84,7 @@ export type {
   ChatProfile,
   ChatPolicy,
   AdapterJobProgress,
+  AdapterTaskEstimate,
   AdapterInvestigation,
   AdapterSuggestion,
   OfficeOffer,
@@ -183,6 +185,8 @@ export type RagAskResult = {
   officeProposal?: OfficeProposal;
   /** E30 A8b: the message may be a task; the UI offers to run it as one. */
   officeOffer?: OfficeOffer;
+  /** E59: a reopened conversation's proposal that is no longer pending. */
+  proposalNote?: { state: "started"; jobId: string; query: string } | { state: "expired" };
   /** E32 S6: the answer was written on this sample (a drive path). */
   sample?: string;
   error?: string;
@@ -629,7 +633,23 @@ export function conversationTurnResult(turn: ConversationTurn, pending = false):
     citations,
     refused: !turn.content.trim(),
     ...(pending && turn.clarify ? { clarify: true } : {}),
+    ...proposalOfTurn(turn),
   };
+}
+
+/** E59: a stored task proposal on a reopened turn. Pending: the card (the turn
+ *  is the proposal) or the offer under the answer comes back with its buttons;
+ *  otherwise a note says what became of it. The start runs on the box's own
+ *  checks, as for a live proposal. */
+function proposalOfTurn(turn: ConversationTurn): Partial<RagAskResult> {
+  const state = turn.proposalState;
+  if (!state) return {};
+  if (state.state === "pending") {
+    return turn.proposal_kind === "card"
+      ? { officeProposal: state.proposal }
+      : { officeOffer: { kind: "task", proposal: state.proposal } };
+  }
+  return { proposalNote: state };
 }
 
 // ---------------------------------------------------------------------------

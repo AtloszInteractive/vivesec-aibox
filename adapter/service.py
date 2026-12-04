@@ -208,6 +208,7 @@ import chat_policy
 import storage  # noqa: E402
 import task_context  # noqa: E402
 import task_report  # noqa: E402
+import task_estimate  # noqa: E402
 import template_library  # noqa: E402
 import templates  # noqa: E402
 import ui_app  # noqa: E402
@@ -2500,6 +2501,12 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
                     "text": office_suggest.text("offer", lang or llm.detect_lang(query))}
                 if record is not None:
                     payload["office_offer"]["proposal"] = office_suggest.view(record)
+                    conversation_id = request.get("conversation_id") or None
+                    if conversation_id:
+                        link_scope = request.get("thread_scope") or chat_policy.history_scope(
+                            req_scope.session_scope, request.get("profile", "grounded"))
+                        SESSIONS.link_proposal(user, link_scope, query, record["proposal_id"],
+                                               conversation_id)
     except llm.GenerationCancelled as e:
         code, payload = 499, {"ok": False, "error": str(e)}
     except RagError as e:
@@ -3086,6 +3093,38 @@ def _proposal_days():
     return PROPOSALS.ttl / 86400.0
 
 
+def _turn_proposals(user, drive, conversation_id, turns):
+    """What became of the task proposals a reopened conversation's turns carry
+    (E59): `proposal_state` on the turn, pending (the proposal as the card
+    shows it, to start from), started (the task) or expired (gone, dismissed
+    or never this conversation's). The start itself stays behind the same
+    checks as ever: the proposal's scope, the caller's drive, once."""
+    link = None if conversation_id in (None, "", conversations.DEFAULT_ID) else conversation_id
+    started = None
+    for turn in turns:
+        pid = turn.get("proposal_id")
+        if not pid:
+            continue
+        record = PROPOSALS.get(user, drive, pid)
+        if record is not None and record.get("conversation_id") == link:
+            turn["proposal_state"] = {"state": "pending",
+                                      "proposal": office_suggest.view(record)}
+            continue
+        if started is None:
+            started = {}
+            for job in JOBS.list(user, drive):
+                request = job.get("request") or {}
+                if request.get("kind") == office_task.KIND and request.get("proposal_id"):
+                    started[request["proposal_id"]] = job
+        job = started.get(pid)
+        if job is not None and (job.get("request") or {}).get("conversation_id") == link:
+            turn["proposal_state"] = {"state": "started", "job_id": job.get("job_id"),
+                                      "query": (job.get("request") or {}).get("query") or ""}
+        else:
+            turn["proposal_state"] = {"state": "expired"}
+    return turns
+
+
 def _proposal_turn(user, drive, query, lang, req_scope, profile, conversation_id,
                    thread_scope, agent, record):
     """The proposal as the chat's answer: the card is stored as the assistant's
@@ -3096,7 +3135,8 @@ def _proposal_turn(user, drive, query, lang, req_scope, profile, conversation_id
     lang = lang or llm.detect_lang(query) or None
     shown = office_suggest.card(record, lang, _proposal_days())
     stored = SESSIONS.record(user, session_scope, query, shown,
-                             conversation_id=conversation_id)
+                             conversation_id=conversation_id,
+                             proposal_id=record["proposal_id"])
     if stored == 1:
         _title_thread(user, session_scope, conversation_id, query, shown, lang)
     aid = confidence.audit_id(user, drive, query, shown)
@@ -4207,11 +4247,17 @@ class Handler(BaseHTTPRequestHandler):
         origin = (urllib.parse.parse_qs(query or "").get("origin") or ["background"])[0]
         origin = "chat" if origin == "chat" else "background"
         jobs = []
-        for job in JOBS.list(user, drive):
+        listed = JOBS.list(user, drive)
+        past = task_estimate.durations(listed) if origin == "background" else []
+        now = time.time()
+        for job in listed:
             request = job.get("request") or {}
             if (request.get("origin") or "chat") != origin:
                 continue
-            jobs.append({"job_id": job.get("job_id"), "status": job.get("status"),
+            position = _task_position(job, user, drive)
+            jobs.append({"estimate": task_estimate.estimate(job, position, past, now)
+                         if request.get("kind") == office_task.KIND else None,
+                         "job_id": job.get("job_id"), "status": job.get("status"),
                          "kind": request.get("kind"),
                          "task_status": (job.get("result") or {}).get("task_status"),
                          "action": request.get("action"), "query": request.get("query"),
@@ -4234,7 +4280,7 @@ class Handler(BaseHTTPRequestHandler):
                          "progress_done": job.get("progress_done", 0),
                          "progress_total": job.get("progress_total", 0),
                          "cancel_requested": bool(job.get("cancel_requested")),
-                         "queue_position": _task_position(job, user, drive)})
+                         "queue_position": position})
         self._send(200, {"ok": True, "jobs": jobs})
 
     def _jobs_get(self):
@@ -4361,10 +4407,15 @@ class Handler(BaseHTTPRequestHandler):
         owner = self._conversation_scope(payload)
         if owner is None:
             return
-        conversation = SESSIONS.get(owner[0], owner[1], self._conversation_id_of(payload))
+        conversation_id = self._conversation_id_of(payload)
+        conversation = SESSIONS.get(owner[0], owner[1], conversation_id)
         if conversation is None:
             self._send(404, {"ok": False, "error": "unknown conversation_id"})
             return
+        identity = self._read_vvs()
+        if identity is not None:
+            _turn_proposals(identity[0], identity[1], conversation["id"],
+                            conversation.get("turns") or [])
         self._send(200, {"ok": True, "conversation": conversation})
 
     def _conversations_rename(self):
@@ -4870,7 +4921,10 @@ class Handler(BaseHTTPRequestHandler):
         position = None
         if job.get("status") in ("queued", "running"):
             position = TASKS.position(job["job_id"], user, drive)
-        self._send(200, office_task.view(job, position))
+        view = office_task.view(job, position)
+        view["estimate"] = task_estimate.estimate(
+            job, position, task_estimate.durations(JOBS.list(user, drive)), time.time())
+        self._send(200, view)
 
     def _task_answer(self):
         """Answer the open questions of a task that stopped at them: a new task

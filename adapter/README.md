@@ -1868,6 +1868,14 @@ It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
   the run). `/ui/jobs` lists tasks
   with `kind: "office_task"` and their `task_status`; `/ui/jobs/cancel` cancels a waiting or a running
   task (a model call already running is finished first).
+- **Estimate (R-A1)**: `/ui/task/get` and the task rows of `/ui/jobs` carry
+  `estimate` for a queued or running task (`null` otherwise): `{known: true, low,
+  high, basis}` is a band in seconds, `basis` `steps` (the finished plan steps'
+  average, from the second finished step) or `history` (quartiles of the user's last
+  20 finished tasks, at least 2; for a queued task scaled by its queue position);
+  `{known: false, reason}` (`after_second_step`, `no_history`) means too little data,
+  and the UI then shows no number. Computed in `task_estimate.py` from stored
+  data only; it does not weigh the size of the work pack.
 - **Questions**: a task that stops at its questions (`task_status: "question"`)
   is continued with `POST /api/v1/ui/task/answer {job_id, answers[, folders,
   files]}`: only the

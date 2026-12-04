@@ -104,6 +104,8 @@ export type AdminUser = {
   last_login_at: number | null;
   directory_synced_at: number | null;
   sessions: number;
+  /** The ViVeSecBox users that sign in as this account (the box's tunnel map). */
+  vvs_users?: string[];
 };
 
 export type AuthEvent = {

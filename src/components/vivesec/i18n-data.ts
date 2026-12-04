@@ -4634,6 +4634,19 @@ const M: Record<string, Tri> = {
     "{name} wurde reaktiviert.",
   ],
   Reactivate: ["Újraaktiválás", "Genaktivér", "Reaktivieren"],
+  // ---- R-A3: the ViVeSecBox users of an account (the box's tunnel map) ----
+  "ViVeSecBox users signing in as this account: {users}": [
+    "Ezzel a fiókkal belépő ViVeSecBox-felhasználók: {users}",
+    "ViVeSecBox-brugere, der logger ind med denne konto: {users}",
+    "ViVeSecBox-Benutzer, die sich mit diesem Konto anmelden: {users}",
+  ],
+  "The box's operator changes which account a ViVeSecBox user signs in as (manage.py tunnel-map), not this page.":
+    [
+      "Azt, hogy egy ViVeSecBox-felhasználó melyik fiókkal lép be, a gép üzemeltetője módosítja (manage.py tunnel-map), nem ez az oldal.",
+      "Hvilken konto en ViVeSecBox-bruger logger ind med, ændres af boksens driftsansvarlige (manage.py tunnel-map), ikke på denne side.",
+      "Mit welchem Konto sich ein ViVeSecBox-Benutzer anmeldet, ändert der Betreiber der Box (manage.py tunnel-map), nicht diese Seite.",
+    ],
+  // ---- end of R-A3 ----
   // ---- Administration: organisation templates (E18) ----
   Templates: ["Sablonok", "Skabeloner", "Vorlagen"],
   "Page: {w} × {h} mm, {orientation}": [
@@ -5848,6 +5861,37 @@ const M: Record<string, Tri> = {
     "Venter i køen.",
     "Wartet in der Warteschlange.",
   ],
+  "Estimated time left: under 1 min": [
+    "Becsült hátralévő idő: 1 percnél kevesebb",
+    "Anslået tid tilbage: under 1 min",
+    "Geschätzte Restzeit: unter 1 Min.",
+  ],
+  "Estimated time left: about {n} min": [
+    "Becsült hátralévő idő: kb. {n} perc",
+    "Anslået tid tilbage: ca. {n} min",
+    "Geschätzte Restzeit: ca. {n} Min.",
+  ],
+  "Estimated time left: about {a}–{b} min": [
+    "Becsült hátralévő idő: kb. {a}–{b} perc",
+    "Anslået tid tilbage: ca. {a}–{b} min",
+    "Geschätzte Restzeit: ca. {a}–{b} Min.",
+  ],
+  "Estimate after the second step": [
+    "Becslés a második lépés után",
+    "Skøn efter andet trin",
+    "Schätzung nach dem zweiten Schritt",
+  ],
+  "Estimate after the first finished tasks": [
+    "Becslés az első befejezett feladatok után",
+    "Skøn efter de første afsluttede opgaver",
+    "Schätzung nach den ersten abgeschlossenen Aufgaben",
+  ],
+  "Task finished": ["Feladat befejeződött", "Opgaven er afsluttet", "Aufgabe beendet"],
+  "Notify me when a task finishes": [
+    "Értesítést kérek, ha egy feladat befejeződik",
+    "Giv mig besked, når en opgave er afsluttet",
+    "Benachrichtigen, wenn eine Aufgabe beendet ist",
+  ],
   "Step {done} of {total}.": [
     "{done}. lépés a(z) {total}-ből.",
     "Trin {done} af {total}.",
@@ -6184,6 +6228,8 @@ const M: Record<string, Tri> = {
     "Dieser Vorschlag ist abgelaufen.",
   ],
   "Start the task": ["Feladat indítása", "Start opgaven", "Aufgabe starten"],
+  "Open the task": ["Feladat megnyitása", "Åbn opgaven", "Aufgabe öffnen"],
+  "Open on the drive": ["Megnyitás a meghajtón", "Åbn på drevet", "Auf dem Laufwerk öffnen"],
   Dismiss: ["Elvetés", "Afvis", "Verwerfen"],
   "The box did not make a proposal for this request.": [
     "A doboz nem tett javaslatot erre a kérésre.",

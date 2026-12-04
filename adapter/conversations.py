@@ -273,11 +273,13 @@ class ConversationStore:
             return copy.deepcopy(record["turns"][-self.max_turns * 2:])
 
     def record(self, user, scope, question, answer, sources=None, conversation_id=None,
-               clarify=False):
+               clarify=False, proposal_id=None):
         """Append one exchange to a thread, trim the stored window, persist.
         A named thread must exist (create() first); the default thread is made
         on demand. `clarify` marks the answer as a question back (the UI shows
-        its options as buttons again when the thread is reopened). Returns the
+        its options as buttons again when the thread is reopened);
+        `proposal_id` links the answer to the task proposal it is (E59; the offer
+        under a chat answer is linked afterwards, link_proposal). Returns the
         number of exchanges now stored, or None when the thread is unknown."""
         with self._lock:
             key, record = self._get(user, scope, conversation_id, create=True)
@@ -290,6 +292,9 @@ class ConversationStore:
                 turn["sources"] = copy.deepcopy(sources[:8])
             if clarify:
                 turn["clarify"] = True
+            if proposal_id:
+                turn["proposal_id"] = str(proposal_id)
+                turn["proposal_kind"] = "card"
             record["turns"].append(turn)
             cap = self.max_stored_turns * 2
             if len(record["turns"]) > cap:
@@ -301,6 +306,22 @@ class ConversationStore:
             record["_ts"] = now
             self._persist(key, record)
             return len(record["turns"]) // 2
+
+    def link_proposal(self, user, scope, question, proposal_id, conversation_id=None):
+        """Link the thread's last answer to a task proposal made for `question`
+        (the offer under a chat answer). False when the last exchange is not
+        that question's answer (another message came in meanwhile)."""
+        with self._lock:
+            key, record = self._get(user, scope, conversation_id)
+            turns = (record or {}).get("turns") or []
+            if len(turns) < 2 or turns[-1].get("role") != "assistant" \
+                    or turns[-2].get("role") != "user" \
+                    or turns[-2].get("content") != (question or ""):
+                return False
+            turns[-1]["proposal_id"] = str(proposal_id)
+            turns[-1]["proposal_kind"] = "offer"
+            self._persist(key, record)
+            return True
 
     # -- public API: thread management ------------------------------------------------
     def exists(self, user, scope, conversation_id):

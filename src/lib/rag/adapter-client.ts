@@ -354,7 +354,29 @@ export type AdapterConversationTurn = {
   sources?: { chunk_id?: string | null; corpus_id?: string | null; source_path?: string | null }[];
   /** The assistant asked back (its options are chosen as the next message). */
   clarify?: boolean;
+  /** E59: the answer is (card) or carries (offer) a task proposal; its state when read. */
+  proposal_id?: string;
+  proposal_kind?: "card" | "offer";
+  proposalState?: AdapterProposalState;
 };
+
+export type AdapterProposalState =
+  | { state: "pending"; proposal: OfficeProposal }
+  | { state: "started"; jobId: string; query: string }
+  | { state: "expired" };
+
+function readProposalState(raw: unknown): AdapterProposalState | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const v = raw as Record<string, unknown>;
+  if (v.state === "pending") {
+    const proposal = readProposal(v.proposal);
+    return proposal ? { state: "pending", proposal } : { state: "expired" };
+  }
+  if (v.state === "started") {
+    return { state: "started", jobId: str(v.job_id), query: str(v.query) };
+  }
+  return { state: "expired" };
+}
 
 export type AdapterConversation = AdapterConversationSummary & {
   turns: AdapterConversationTurn[];
@@ -400,7 +422,13 @@ export type AdapterJobSummary = {
   title?: string | null;
   refines?: string | null;
   queue_position?: number | null;
+  /** R-A1: server-side estimate of the time left (a band in seconds), or why there is none. */
+  estimate?: AdapterTaskEstimate | null;
 };
+
+export type AdapterTaskEstimate =
+  | { known: true; low: number; high: number; basis: string }
+  | { known: false; reason: string };
 
 export type AdapterJobProgress = {
   phase: string | null;
@@ -1185,7 +1213,13 @@ export async function adapterGetConversation(
   if (status >= 400 || !body.conversation) {
     throw new AdapterError((body.error as string) ?? `conversations/get HTTP ${status}`, status);
   }
-  return body.conversation as AdapterConversation;
+  return {
+    ...(body.conversation as AdapterConversation),
+    turns: ((body.conversation as AdapterConversation).turns ?? []).map((turn) => {
+      const raw = (turn as { proposal_state?: unknown }).proposal_state;
+      return raw ? { ...turn, proposalState: readProposalState(raw) } : turn;
+    }),
+  };
 }
 
 export async function adapterRenameConversation(
@@ -2303,6 +2337,7 @@ export type OfficeTaskView = {
   steps: OfficeTaskStep[];
   cancelRequested: boolean;
   queuePosition: number | null;
+  estimate: AdapterTaskEstimate | null;
   questions: OfficeTaskQuestion[];
   text: string | null;
   draft: Record<string, unknown> | null;
@@ -2350,6 +2385,17 @@ type Scope = Pick<AdapterAskInput, "drive" | "user">;
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const strOrNull = (v: unknown) => (typeof v === "string" && v ? v : null);
 const numOrNull = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+function parseEstimate(v: unknown): AdapterTaskEstimate | null {
+  if (!v || typeof v !== "object") return null;
+  const e = v as Record<string, unknown>;
+  const low = numOrNull(e.low);
+  const high = numOrNull(e.high);
+  if (e.known === true && low !== null && high !== null) {
+    return { known: true, low, high, basis: str(e.basis) };
+  }
+  return e.known === false ? { known: false, reason: str(e.reason) } : null;
+}
 const strList = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
 const objList = <T>(v: unknown) =>
   (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : []) as T[];
@@ -2457,6 +2503,7 @@ function readTaskView(v: Record<string, unknown>): OfficeTaskView {
     steps: objList<OfficeTaskStep>(v.steps),
     cancelRequested: v.cancel_requested === true,
     queuePosition: numOrNull(v.queue_position),
+    estimate: parseEstimate(v.estimate),
     questions: objList<Record<string, unknown>>(v.questions)
       .filter((q) => typeof q.name === "string" && q.name)
       .map((q) => ({

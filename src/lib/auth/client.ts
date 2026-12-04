@@ -15,6 +15,25 @@ import {
   type LoginStep,
 } from "./protocol";
 
+// The tab's kept draft and open job (ui-update.ts, under an app prefix): a
+// sign-in or sign-out may change the account, and one account's unsent text
+// must not reach another. Matched by suffix to keep this module free of imports.
+const KEPT_SUFFIXES = ["vivesec.reloadDraft", "vivesec.openJob"];
+
+function forgetKeptState(): void {
+  if (!IS_BROWSER) return;
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key && KEPT_SUFFIXES.some((suffix) => key.endsWith(suffix))) {
+        sessionStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Storage unavailable: nothing was kept.
+  }
+}
+
 const IS_BROWSER = typeof window !== "undefined";
 
 function readCsrfCookie(): string {
@@ -101,8 +120,10 @@ export async function fetchGateSession(): Promise<GateSession | GateError> {
   }
 }
 
-export const gateLogin = (username: string, password: string) =>
-  post<LoginStep>("/auth/login", { username, password });
+export const gateLogin = (username: string, password: string) => {
+  forgetKeptState();
+  return post<LoginStep>("/auth/login", { username, password });
+};
 
 export const gateLoginCode = (code: string) =>
   post<{ ok: true; password_change_required: boolean }>("/auth/login/totp", { code });
@@ -110,7 +131,10 @@ export const gateLoginCode = (code: string) =>
 export const gateChangePassword = (current_password: string, new_password: string) =>
   post<{ ok: true }>("/auth/password", { current_password, new_password });
 
-export const gateLogout = () => post<{ ok: true }>("/auth/logout", {});
+export const gateLogout = () => {
+  forgetKeptState();
+  return post<{ ok: true }>("/auth/logout", {});
+};
 
 /** A code that links this account to its ViVeSecBox user (paired box). */
 export const gateLinkStart = () => post<LinkCode>("/auth/link/start", {});

@@ -63,6 +63,7 @@ import {
   startOfficeProposal,
   suggestOfficeTask,
   type ChatProfile,
+  type AdapterTaskEstimate,
   type OfficeOffer as OfficeOfferInfo,
   type OfficeProposal,
   type OfficeSaveResult,
@@ -627,6 +628,28 @@ export function officeJobLabel(
 ): string {
   if (job.refines && job.title) return refinementTitle(job.title, tm);
   return job.query ?? "";
+}
+
+/** R-A1: the box's estimate of the time left, as a band; no number when the
+ *  box had too little to go on, and then it says when there will be one. */
+export function estimateText(
+  estimate: AdapterTaskEstimate | null | undefined,
+  tm: Tm,
+): string | null {
+  if (!estimate) return null;
+  if (!estimate.known) {
+    return estimate.reason === "after_second_step"
+      ? tm("Estimate after the second step")
+      : tm("Estimate after the first finished tasks");
+  }
+  if (estimate.high <= 60) return tm("Estimated time left: under 1 min");
+  const low = Math.max(1, Math.round(estimate.low / 60));
+  const high = Math.max(low, Math.ceil(estimate.high / 60));
+  return low === high
+    ? tm("Estimated time left: about {n} min").replace("{n}", String(low))
+    : tm("Estimated time left: about {a}–{b} min")
+        .replace("{a}", String(low))
+        .replace("{b}", String(high));
 }
 
 /** One line of where a task stands. */
@@ -1706,6 +1729,9 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
             </button>
           )}
         </div>
+        {live && !view.cancelRequested && estimateText(view.estimate, tm) && (
+          <div className="mt-1 text-[11px] text-ink/50">{estimateText(view.estimate, tm)}</div>
+        )}
         {view.steps.length > 0 && (
           <ol className="mt-2 space-y-1">
             {view.steps.map((step, index) => (
@@ -2731,6 +2757,34 @@ export function OfficeOffer({
         </div>
       )}
       {error && <div className={NOTE_ERROR}>{error}</div>}
+    </div>
+  );
+}
+
+export type ProposalNoteInfo =
+  | { state: "started"; jobId: string; query: string }
+  | { state: "expired" };
+
+/** E59: what became of a proposal under a reopened conversation's answer. */
+export function ProposalNote({ note }: { note: ProposalNoteInfo }) {
+  const { tm } = useLang();
+  const ctx = useOffice();
+  if (!ctx.enabled) return null;
+  if (note.state === "expired") {
+    return <div className="mt-2 text-[12px] text-ink/55">{tm("This proposal has expired.")}</div>;
+  }
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px]">
+      <span className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-200">
+        <Check className="h-3.5 w-3.5" />
+        {tm("Started as a task.")}
+      </span>
+      {note.jobId && (
+        <button type="button" onClick={() => ctx.openTask(note.jobId)} className={BUTTON}>
+          {tm("Open the task")}
+          <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+      )}
     </div>
   );
 }

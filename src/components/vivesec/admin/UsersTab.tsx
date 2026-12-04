@@ -233,6 +233,19 @@ function UserDialog({
           )}
         </Notice>
       )}
+      {user?.vvs_users?.length ? (
+        <p className="text-xs text-ink/70">
+          {fill(tm("ViVeSecBox users signing in as this account: {users}"), {
+            users: user.vvs_users.join(", "),
+          })}
+          <br />
+          <span className="text-ink/50">
+            {tm(
+              "The box's operator changes which account a ViVeSecBox user signs in as (manage.py tunnel-map), not this page.",
+            )}
+          </span>
+        </p>
+      ) : null}
       <div className="grid gap-3 sm:grid-cols-2">
         <TextField
           label={tm("Username")}
@@ -477,7 +490,8 @@ export function UsersTab({
         u.username.includes(needle) ||
         u.display_name.toLowerCase().includes(needle) ||
         u.roles.some((r) => r.includes(needle)) ||
-        u.groups.some((g) => g.toLowerCase().includes(needle)),
+        u.groups.some((g) => g.toLowerCase().includes(needle)) ||
+        (u.vvs_users ?? []).some((v) => v.toLowerCase().includes(needle)),
     );
   }, [users, filter]);
 
@@ -556,11 +570,20 @@ export function UsersTab({
                   {user.display_name && (
                     <div className="text-[11px] text-ink/50">{user.display_name}</div>
                   )}
-                  <div className="mt-1">
+                  <div className="mt-1 flex flex-wrap gap-1">
                     <Badge tone={user.source === "ldap" ? "accent" : "neutral"}>
                       {user.source === "ldap" ? "Active Directory" : tm("Local")}
                     </Badge>
+                    {(user.vvs_users ?? []).length > 0 && <Badge tone="accent">ViVeSecBox</Badge>}
                   </div>
+                  {(user.vvs_users ?? []).length > 0 && (
+                    <div
+                      className="mt-0.5 max-w-[14rem] truncate text-[11px] text-ink/50"
+                      title={(user.vvs_users ?? []).join(", ")}
+                    >
+                      {(user.vvs_users ?? []).join(", ")}
+                    </div>
+                  )}
                 </td>
                 <td className="py-2 pr-2 text-ink/80">{user.roles.join(", ") || "—"}</td>
                 <td className="max-w-[12rem] py-2 pr-2 text-ink/80">

@@ -225,12 +225,14 @@ def session_user(user):
             "must_change_password": user["must_change_password"]}
 
 
-def admin_user(user, now, vvs_link=None):
-    """What an administrator sees about a user: never a secret."""
+def admin_user(user, now, vvs_link=None, vvs_users=()):
+    """What an administrator sees about a user: never a secret. `vvs_users`:
+    the ViVeSecBox identities the tunnel map signs in as this user."""
     return {"username": user["username"], "display_name": user["display_name"],
             "source": user["source"], "roles": list(user["roles"]),
             "groups": list(user["groups"]), "drives": list(user["drives"]),
             "apps": list(user.get("apps") or ()), "vvs_link": vvs_link,
+            "vvs_users": sorted(vvs_users),
             "status": user["status"], "totp_enrolled": bool(user["totp_secret"]),
             "must_change_password": user["must_change_password"],
             "locked": user["locked_until"] > now,
@@ -796,15 +798,26 @@ class Authenticator:
             raise AuthError("forbidden", 403)
         return user["username"]
 
-    def _admin_view(self, user, now):
-        return admin_user(user, now, self._active_link(user["username"]))
+    def _mapped_identities(self):
+        """{username: [VVS-User, ...]} of the tunnel map (who signs in as whom)."""
+        mapped = {}
+        for vvs_user, name in self.tunnel_map.mapping().items():
+            mapped.setdefault(name, []).append(vvs_user)
+        return mapped
+
+    def _admin_view(self, user, now, mapped=None):
+        if mapped is None:
+            mapped = self._mapped_identities()
+        return admin_user(user, now, self._active_link(user["username"]),
+                          mapped.get(user["username"], ()))
 
     def list_users(self, app=None):
         """The members of `app`, with their roles and rooms there."""
         app = self._app(app)
         now = self.clock()
         sessions = self.store.active_sessions(now, self.settings.session_idle_seconds)
-        return [dict(self._admin_view(user, now), sessions=sessions.get(user["username"], 0))
+        mapped = self._mapped_identities()
+        return [dict(self._admin_view(user, now, mapped), sessions=sessions.get(user["username"], 0))
                 for user in self.store.list_users(app)]
 
     def create_user(self, actor, username, password, display_name="", roles=(), groups=(),

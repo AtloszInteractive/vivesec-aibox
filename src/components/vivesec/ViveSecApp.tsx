@@ -9,6 +9,15 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import {
+  askSystemNotice,
+  canAskSystemNotice,
+  claimNotice,
+  isActiveJob,
+  needsAttention,
+  showSystemNotice,
+  systemNoticeAllowed,
+} from "./task-alerts";
 import { motion, AnimatePresence } from "framer-motion";
 import { LanguageProvider, useLang, LANGS, type Lang } from "./i18n";
 import { DataInsightCard } from "./DataInsightCard";
@@ -81,7 +90,14 @@ import {
   type GraphWatchCheck,
 } from "@/lib/api/graph.functions";
 import { UI_BUILD, versionDiffers, type BoxVersion } from "@/lib/build-info";
-import { reloadKeepingDraft, takeReloadDraft, useUiUpdateAvailable } from "@/lib/ui-update";
+import {
+  keepDraft,
+  keepOpenJob,
+  keptDraft,
+  keptOpenJob,
+  reloadKeepingDraft,
+  useUiUpdateAvailable,
+} from "@/lib/ui-update";
 import {
   AdapterGraphError,
   setRequestPurpose,
@@ -170,11 +186,14 @@ import {
   OfficeTaskCard,
   OfficeTaskPanel,
   ProposalCard,
+  ProposalNote,
+  type ProposalNoteInfo,
   WorkPackComposer,
   isPurposeError,
   officeErrorText,
   officePhaseText,
   officeOutcomeText,
+  estimateText,
   officeJobLabel,
   packSize,
   paramsDict,
@@ -284,6 +303,8 @@ type LiveMeta = {
   observations?: string[];
   /** E30 A8b: the box offers to run the question as an office task. */
   officeOffer?: OfficeOfferInfo;
+  /** E59: a reopened conversation's proposal that was started or has expired. */
+  proposalNote?: ProposalNoteInfo;
   /** E32 S6: the Office chat wrote this answer on this sample (a drive path). */
   sample?: string;
 };
@@ -475,7 +496,13 @@ const TEXT_VIEW_LIMIT = 400_000;
 /* ---------- Active drive ----------
    Cards deep in the tree (save buttons) need the drive that produced them; the
    drive is the ACL boundary, so it must travel with every adapter call. */
-const DriveContext = createContext<{ drive: string }>({ drive: "" });
+const DriveContext = createContext<{
+  drive: string;
+  /** R-Kö3: the open conversation's title (names a saved answer). */
+  conversationTitle?: string;
+  /** R-Kö3: show a file of the drive in the file panel. */
+  reveal?: (path: string) => void;
+}>({ drive: "" });
 function useDrive() {
   return useContext(DriveContext);
 }
@@ -574,16 +601,20 @@ function AppContexts({
   driveScope,
   openGraph,
   office,
+  conversationTitle,
+  reveal,
   children,
 }: {
   drive: string;
   driveScope: DriveScopeValue;
   openGraph: (view: GraphInvestigationView) => void;
   office: OfficeContextValue;
+  conversationTitle?: string;
+  reveal: (path: string) => void;
   children: React.ReactNode;
 }) {
   return (
-    <DriveContext.Provider value={{ drive }}>
+    <DriveContext.Provider value={{ drive, conversationTitle, reveal }}>
       <DriveScopeProvider value={driveScope}>
         <GraphOpenContext.Provider value={openGraph}>
           <OfficeProvider value={office}>{children}</OfficeProvider>
@@ -1133,6 +1164,7 @@ function ViveSecAppInner() {
   const [backgroundJobs, setBackgroundJobs] = useState<BackgroundJob[]>([]);
   // Non-null means the results column shows that one run instead of the list.
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const openJobReadRef = useRef(false);
   const [jobFilter, setJobFilter] = useState<"all" | "active" | "new">("all");
   const [jobSearch, setJobSearch] = useState("");
   const [earlierJobsOpen, setEarlierJobsOpen] = useState(false);
@@ -1297,9 +1329,19 @@ function ViveSecAppInner() {
     boxState === "online" ? (boxVersion?.release ?? "online") : boxState,
   );
   useEffect(() => {
-    const draft = takeReloadDraft();
+    const draft = keptDraft();
     if (draft) setInput((current) => current || draft);
   }, []);
+  // The unsent text outlives a reload and the ViVeSecBox redrawing its AI tab
+  // (R-Kö6). The first run is the empty input before the kept one is put back.
+  const draftKeptRef = useRef(false);
+  useEffect(() => {
+    if (!draftKeptRef.current) {
+      draftKeptRef.current = true;
+      return;
+    }
+    keepDraft(input);
+  }, [input]);
 
   /* ---------- Drive (the ACL boundary: one drive = one corpus) ----------
      In production the ViVeSecBox session pins the drive. The picker below is a
@@ -1661,8 +1703,54 @@ function ViveSecAppInner() {
     );
   }, [backgroundJobs]);
   const unseenBackgroundJobs = backgroundJobs.filter(
-    (job) => job.status === "done" && !job.seen_ts && !supersededJobIds.has(job.job_id),
+    (job) => needsAttention(job) && !supersededJobIds.has(job.job_id),
   ).length;
+  // R-A1: a job that ended while the user was elsewhere (another run open, or
+  // another browser tab) is announced once: a toast in the visible tab, the
+  // tab title when hidden, and the browser's notification only if allowed.
+  const jobStatusRef = useRef(new Map<string, string>());
+  const selectedJobIdRef = useRef<string | null>(null);
+  selectedJobIdRef.current = selectedJobId;
+  const [systemNoticeOffer, setSystemNoticeOffer] = useState(canAskSystemNotice);
+  useEffect(() => {
+    const before = jobStatusRef.current;
+    for (const job of backgroundJobs) {
+      const was = before.get(job.job_id);
+      before.set(job.job_id, job.status);
+      if (!was || !isActiveJob(was) || !needsAttention(job) || supersededJobIds.has(job.job_id)) {
+        continue;
+      }
+      const visible = document.visibilityState === "visible";
+      if (visible && selectedJobIdRef.current === job.job_id) continue;
+      const outcome =
+        job.status === "done"
+          ? (officeOutcomeText(job.task_status, tm, false) ?? tm("Completed"))
+          : tm(job.status === "interrupted" ? "Interrupted" : "Failed");
+      const label = officeJobLabel(job, tm) || tm("Background task");
+      if (visible && claimNotice("toast", job.job_id)) {
+        toast(tm("Task finished"), {
+          description: `${label} · ${outcome}`,
+          action: { label: tm("Open"), onClick: () => openJob(job.job_id) },
+        });
+      } else if (!visible && systemNoticeAllowed() && claimNotice("system", job.job_id)) {
+        showSystemNotice(tm("Task finished"), `${label} · ${outcome}`, job.job_id);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backgroundJobs]);
+  useEffect(() => {
+    const base = document.title.replace(/^\(\d+\) /, "");
+    const apply = () => {
+      document.title =
+        unseenBackgroundJobs > 0 && document.hidden ? `(${unseenBackgroundJobs}) ${base}` : base;
+    };
+    apply();
+    document.addEventListener("visibilitychange", apply);
+    return () => {
+      document.removeEventListener("visibilitychange", apply);
+      document.title = base;
+    };
+  }, [unseenBackgroundJobs]);
   // The results column is a master-detail view: either the list of runs, or a
   // single opened result. Job cards exist only in the detail view; cards from
   // foreground quick actions stay under the list.
@@ -1685,7 +1773,7 @@ function ViveSecAppInner() {
       if (needle && !officeJobLabel(job, tm).toLowerCase().includes(needle)) continue;
       const running = job.status === "queued" || job.status === "running";
       if (jobFilter === "active" && !running) continue;
-      if (jobFilter === "new" && !(job.status === "done" && !job.seen_ts)) continue;
+      if (jobFilter === "new" && !needsAttention(job)) continue;
       if (running) active.push(job);
       else if ((job.finished ?? job.created ?? 0) >= todayTs) today.push(job);
       else earlier.push(job);
@@ -1914,6 +2002,7 @@ function ViveSecAppInner() {
       suggestions: res.suggestions,
       observations: res.observations,
       officeOffer: res.officeOffer,
+      proposalNote: res.proposalNote,
       sample: res.sample,
     };
     // E30 A8b: the box took the message as a task and proposed the files.
@@ -2111,6 +2200,9 @@ function ViveSecAppInner() {
     if (!drive || boxState !== "online") return;
     let disposed = false;
     let syncing = false;
+    const kept = keptOpenJob();
+    let reopenJobId = kept && kept.drive === drive ? kept.jobId : null;
+    openJobReadRef.current = true;
 
     async function syncJobs() {
       if (syncing) return;
@@ -2138,10 +2230,16 @@ function ViveSecAppInner() {
         const listed = [...startedTasksRef.current.values(), ...jobs];
         setBackgroundJobs(listed);
         // The list stays the landing view; only a click opens a run. Keep the
-        // open one open, and fall back to the list if it disappeared.
+        // open one open, and fall back to the list if it disappeared. The run
+        // that was open before a reload (or a redraw of the ViVeSecBox tab,
+        // R-Kö6) opens again with the first listing that still has it.
+        const reopen =
+          reopenJobId && listed.some((job) => job.job_id === reopenJobId) ? reopenJobId : null;
+        reopenJobId = null;
         setSelectedJobId((current) =>
-          current && listed.some((job) => job.job_id === current) ? current : null,
+          current && listed.some((job) => job.job_id === current) ? current : reopen,
         );
+        if (reopen) setMobilePane("results");
         setJobsError("");
         // The box keeps hundreds of finished jobs; only the recent ones come
         // back as cards up front (what the 7-day / 50-job chat budget used to
@@ -2167,6 +2265,7 @@ function ViveSecAppInner() {
     }
 
     hydratedJobsRef.current.clear();
+    jobStatusRef.current.clear();
     jobsSupportedRef.current = null;
     setJobsSupported(null);
     setSelectedJobId(null);
@@ -2179,6 +2278,12 @@ function ViveSecAppInner() {
       window.clearInterval(timer);
     };
   }, [boxState, drive]);
+
+  // Which run is open, kept for the next load of the page. Written only once
+  // the job sync read the kept one, so the first empty state does not erase it.
+  useEffect(() => {
+    if (drive && openJobReadRef.current) keepOpenJob(drive, selectedJobId);
+  }, [drive, selectedJobId]);
 
   /* ---------- Conversation threads ----------
      The list is per (drive, chat profile), exactly as the box scopes it, so
@@ -2217,6 +2322,8 @@ function ViveSecAppInner() {
           undefined,
           "",
           conversationTurnResult(turn, index === turns.length - 1),
+          undefined,
+          turns[index - 1]?.role === "user" ? turns[index - 1].content : undefined,
         );
         restored.push(card.role === "system" ? card : { ...card, ts });
       }
@@ -2572,7 +2679,7 @@ function ViveSecAppInner() {
 
   function renderJobRow(job: BackgroundJob) {
     const running = job.status === "queued" || job.status === "running";
-    const unseen = job.status === "done" && !job.seen_ts;
+    const unseen = needsAttention(job);
     const outcome =
       job.status === "done"
         ? officeOutcomeText(job.task_status, tm, Boolean(job.answered_by))
@@ -2635,6 +2742,9 @@ function ViveSecAppInner() {
               )}
             </div>
             <div className="text-[10.5px] text-ink/40">{status}</div>
+            {running && job.kind === "office_task" && !job.cancel_requested && (
+              <div className="text-[10px] text-ink/40">{estimateText(job.estimate, tm)}</div>
+            )}
             {job.status === "running" && jobStage && (
               <div className="text-[10px] text-brand-soft/60">{jobStage}</div>
             )}
@@ -2742,6 +2852,12 @@ function ViveSecAppInner() {
     setViewerMode("side");
     setHighlightedFileId(f.id);
     setTimeout(() => setHighlightedFileId(null), 2200);
+  }
+
+  /** R-Kö3: a saved file in the file panel: its folder listed, the file previewed. */
+  function revealFile(path: string) {
+    if (!analyst) openBrowseFolder(path.slice(0, Math.max(0, path.lastIndexOf("/"))));
+    openFile(path);
   }
 
   async function runLive(v: string, extras?: LiveExtras, pane: "chat" | "results" = "chat") {
@@ -3402,6 +3518,10 @@ function ViveSecAppInner() {
       driveScope={driveScope}
       openGraph={openInvestigationGraph}
       office={officeContext}
+      conversationTitle={
+        conversationId ? conversations.find((c) => c.id === conversationId)?.title : undefined
+      }
+      reveal={revealFile}
     >
       {/* One viewport, no page scroll: only the message list scrolls, so the
         composer and the quick actions stay put. dvh so the mobile URL bar
@@ -4386,6 +4506,18 @@ function ViveSecAppInner() {
                           {jobGroups.total}
                         </span>
                       </div>
+                        {systemNoticeOffer && (
+                          <button
+                            onClick={() =>
+                              void askSystemNotice().then(() =>
+                                setSystemNoticeOffer(canAskSystemNotice()),
+                              )
+                            }
+                            className="mb-2 text-[10.5px] text-ink/50 underline-offset-2 hover:text-ink hover:underline"
+                          >
+                            {tm("Notify me when a task finishes")}
+                          </button>
+                        )}
                         {jobsError && (
                           <div className="mb-2 text-[11px] text-rose-700 dark:text-rose-300">
                             {NO_ROOM_ERROR.test(jobsError) ? tm(NO_ROOM_TEXT) : jobsError}
@@ -5671,6 +5803,9 @@ function MessageView({
           sample={"sample" in msg ? msg.sample : undefined}
         />
       )}
+      {inChat && "proposalNote" in msg && msg.proposalNote && (
+        <ProposalNote note={msg.proposalNote} />
+      )}
       {msg.kind === "data" && (
         <DataInsightCard
           insight={msg.insight}
@@ -6696,7 +6831,7 @@ function SaveToDriveButton({
   answer?: boolean;
 }) {
   const { tm, lang } = useLang();
-  const { drive } = useDrive();
+  const { drive, reveal } = useDrive();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState(defaultName);
   const [fmt, setFmt] = useState<SaveFormat>(defaultFormat ?? formats[0]);
@@ -6781,6 +6916,15 @@ function SaveToDriveButton({
               ? `${tm("Downloaded from the AI Box")}: ${result.name}`
               : `${tm("Saved to drive")}: ${result.path ?? result.name}`}
           </span>
+          {result.path && reveal && (
+            <button
+              type="button"
+              onClick={() => reveal(result.path as string)}
+              className="ml-1 shrink-0 rounded-full border border-ink/15 px-2 py-0.5 text-[10.5px] font-semibold text-ink/75 transition hover:border-ink/30 hover:text-ink"
+            >
+              {tm("Open on the drive")}
+            </button>
+          )}
         </div>
       )}
 
@@ -6948,18 +7092,29 @@ function notifyGeneratedFilesChanged() {
  *  `subject` (the question of an answer) the name starts with its first words
  *  and carries the time, so two answers of a day do not meet under one name
  *  (the ViVeSecBox would add a random suffix to the second). */
-function saveName(prefix: string, subject?: string) {
+function saveName(prefix: string, subject?: string, title?: string) {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const time = `${pad(now.getHours())}${pad(now.getMinutes())}`;
+  // The conversation's title names it like a task result (office_task.result_name):
+  // `YYYY-MM-DD HHMM <title>`, the title cut and free of forbidden characters.
+  const short = (title ?? "")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ")
+    .slice(0, 60)
+    .replace(/[ .]+$/, "")
+    .replace(/^[ .]+/, "");
+  if (short) return `${day} ${time} ${short}`;
   const words = (subject ?? "")
     .match(/[\p{L}\p{N}]+/gu)
     ?.slice(0, 6)
     .join("-")
     .slice(0, 48);
-  return words
-    ? `${words}-${day}-${pad(now.getHours())}${pad(now.getMinutes())}`
-    : `${prefix}-${day}`;
+  return words ? `${words}-${day}-${time}` : `${prefix}-${day}`;
 }
 function SearchCard({
   msg,
@@ -6978,6 +7133,7 @@ function SearchCard({
 }) {
   const { tm } = useLang();
   const office = useOffice();
+  const { conversationTitle } = useDrive();
   const { body: answerBody } = splitAuditFooter(msg.answer);
   const [showAllSources, setShowAllSources] = useState(false);
   // Only the best passage is shown up front: with 8-10 hits the evidence list
@@ -7131,7 +7287,7 @@ function SearchCard({
         </span>
         <SaveToDriveButton
           text={msg.answer}
-          defaultName={saveName("ai-answer", msg.question)}
+          defaultName={saveName("ai-answer", msg.question, conversationTitle)}
           formats={office.enabled ? ["pdf", "docx", "pptx", "md"] : undefined}
           answer
         />
