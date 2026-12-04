@@ -396,6 +396,11 @@ def footer(conf, citations, aid, lang=None):
     cited files (path basename + page when present)."""
     seen = []
     for c in citations or []:
+        if c.get("origin") == "company-profile":
+            label = c.get("title") or "Company profile"
+            if label not in seen:
+                seen.append(label)
+            continue
         path = (c.get("path") or "").rstrip("/")
         if not path and not c.get("chunk_id"):
             continue  # a system note (coverage, graph caveat), not a source

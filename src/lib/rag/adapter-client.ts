@@ -36,6 +36,9 @@ export type AdapterCitation = {
   snippet: string;
   /** E10b: mean OCR confidence (0-100) when the passage is recognised text. */
   ocr_quality?: number;
+  /** E32 S7: "company-profile" is the approved company fields, not a file. */
+  origin?: string;
+  title?: string | null;
 };
 
 export type AdapterHit = {
@@ -83,6 +86,8 @@ export type AdapterAnswer = {
   officeProposal?: OfficeProposal;
   /** E30 A8b: the message may be a task; the client may offer to run it. */
   officeOffer?: OfficeOffer;
+  /** E32 S6: the Office chat wrote the answer on this sample (a drive path). */
+  sample?: string;
 };
 
 /** E30 A8b, R-M3: the offer under a chat answer; a task's comes with its proposal. */
@@ -973,6 +978,7 @@ function answerFromJson(j: Record<string, unknown>): AdapterAnswer {
     observations: observationsOf(j.observations),
     officeProposal: readProposal(j.office_proposal) ?? undefined,
     officeOffer: readOffer(j.office_offer),
+    sample: strOrNull(j.sample) ?? undefined,
   };
 }
 
@@ -2205,6 +2211,41 @@ export type OfficeProposal = {
 };
 
 export type OfficeTaskStep = { name?: string; title?: string; status?: string };
+
+/** E32: the sample of a task: a file of the caller's drives, or a library template. */
+export type TaskSample = { path: string } | { library: string };
+/** E32 S4: the file a request without a sample suggests (the user confirms it). */
+export type SuggestedSample = { path: string; by: "name" | "folder" | "extension" | string };
+/** E32 S4: a notice of the filled sample: a stable `code` and the fields it names. */
+export type TemplateNotice = { code: string; [field: string]: unknown };
+/** E32 S4: the filled sample of a finished task (sample_fill.view). */
+export type OfficeTemplateResult = {
+  format: string;
+  status: "filled" | "fallback";
+  sample: {
+    source: string;
+    path?: string;
+    id?: string;
+    name: string;
+    sha256?: string;
+    size?: number;
+  } | null;
+  notices: TemplateNotice[];
+  controls: { name?: string; status?: string; [field: string]: unknown }[];
+  summary: Record<string, unknown>;
+};
+/** E32 S2: a library template the caller may choose as a sample. */
+export type LibraryTemplate = {
+  id: string;
+  name: string;
+  format: string;
+  template: boolean;
+  size: number | null;
+  uploadedAt: number | null;
+  notices: TemplateNotice[];
+  summary: Record<string, unknown>;
+  defaultMaster: boolean;
+};
 export type OfficeTaskQuestion = {
   name: string;
   question?: string;
@@ -2222,6 +2263,8 @@ export type OfficeTaskSave = {
   path?: string | null;
   transferred?: boolean;
   reason?: string | null;
+  /** E32: "template" (the filled sample) or "report" (the own report). */
+  output?: string;
 };
 
 /** The box's view of one task job (office_task.view). The draft is passed on
@@ -2270,12 +2313,21 @@ export type OfficeTaskView = {
   } | null;
   approved: { by?: string; at?: number } | null;
   saves: OfficeTaskSave[];
+  /** E32: the sample, whether the own report is wanted next to it, the box's
+   *  suggestion when none was named, the filled sample and what can be saved. */
+  sample: TaskSample | null;
+  withReport: boolean;
+  suggestedSample: SuggestedSample | null;
+  template: OfficeTemplateResult | null;
+  outputs: ("template" | "report")[];
 };
 
 export type OfficeTaskSubmission = AdapterJobSubmission & {
   files: number;
   skipped: number;
   proposalId?: string;
+  sample?: TaskSample | null;
+  suggestedSample?: SuggestedSample | null;
 };
 
 export type OfficeSaveResult = {
@@ -2289,6 +2341,8 @@ export type OfficeSaveResult = {
   download?: string;
   stored?: boolean;
   sha256?: string;
+  /** E32: which output was saved: the filled sample or the own report. */
+  output?: string;
 };
 
 type Scope = Pick<AdapterAskInput, "drive" | "user">;
@@ -2325,6 +2379,51 @@ function readProposal(raw: unknown): OfficeProposal | null {
       .filter((p) => typeof p.name === "string" && typeof p.value === "string")
       .map((p) => ({ name: str(p.name), value: str(p.value), quote: str(p.quote) || undefined })),
     expires: numOrNull(v.expires),
+  };
+}
+
+function readSample(raw: unknown): TaskSample | null {
+  if (!raw || typeof raw !== "object") return null;
+  const v = raw as Record<string, unknown>;
+  if (typeof v.library === "string" && v.library) return { library: v.library };
+  if (typeof v.path === "string" && v.path) return { path: v.path };
+  return null;
+}
+
+function readSuggested(raw: unknown): SuggestedSample | null {
+  if (!raw || typeof raw !== "object") return null;
+  const v = raw as Record<string, unknown>;
+  return typeof v.path === "string" && v.path ? { path: v.path, by: str(v.by) } : null;
+}
+
+function readNotices(raw: unknown): TemplateNotice[] {
+  return objList<Record<string, unknown>>(raw)
+    .filter((n) => typeof n.code === "string" && n.code)
+    .map((n) => n as TemplateNotice);
+}
+
+function readTemplateResult(raw: unknown): OfficeTemplateResult | null {
+  if (!raw || typeof raw !== "object") return null;
+  const v = raw as Record<string, unknown>;
+  const sample =
+    v.sample && typeof v.sample === "object" ? (v.sample as Record<string, unknown>) : null;
+  return {
+    format: str(v.format),
+    status: v.status === "filled" ? "filled" : "fallback",
+    sample: sample
+      ? {
+          source: str(sample.source),
+          path: strOrNull(sample.path) ?? undefined,
+          id: strOrNull(sample.id) ?? undefined,
+          name: str(sample.name),
+          sha256: strOrNull(sample.sha256) ?? undefined,
+          size: numOrNull(sample.size) ?? undefined,
+        }
+      : null,
+    notices: readNotices(v.notices),
+    controls: objList(v.controls),
+    summary:
+      v.summary && typeof v.summary === "object" ? (v.summary as Record<string, unknown>) : {},
   };
 }
 
@@ -2382,6 +2481,13 @@ function readTaskView(v: Record<string, unknown>): OfficeTaskView {
         ? (v.approved as { by?: string; at?: number })
         : null,
     saves: objList<OfficeTaskSave>(v.saves),
+    sample: readSample(v.sample),
+    withReport: v.with_report === true,
+    suggestedSample: readSuggested(v.suggested_sample),
+    template: readTemplateResult(v.template),
+    outputs: strList(v.outputs).filter(
+      (o): o is "template" | "report" => o === "template" || o === "report",
+    ),
   };
 }
 
@@ -2424,6 +2530,8 @@ function readSubmission(j: Record<string, unknown>): OfficeTaskSubmission {
     files: numOrNull(j.files) ?? 0,
     skipped: numOrNull(j.skipped) ?? 0,
     proposalId: str(j.proposal_id) || undefined,
+    sample: readSample(j.sample),
+    suggestedSample: readSuggested(j.suggested_sample),
   };
 }
 
@@ -2438,6 +2546,10 @@ export type OfficeTaskInput = Scope & {
   profile?: ChatProfile;
   /** The search scope (R-K5); absent = every drive the box grants. */
   drives?: string[];
+  /** E32: the file or library template the output follows (never data). */
+  sample?: TaskSample;
+  /** E32: the own report next to the filled sample (default off). */
+  withReport?: boolean;
 };
 
 /** A task on a named work pack: /ui/ask with `task`. */
@@ -2450,6 +2562,8 @@ export async function adapterTaskSubmit(input: OfficeTaskInput): Promise<OfficeT
         folders: input.folders.length ? input.folders : undefined,
         files: input.files.length ? input.files : undefined,
         params: input.params && Object.keys(input.params).length ? input.params : undefined,
+        sample: input.sample,
+        with_report: input.sample && input.withReport ? true : undefined,
       },
       lang: input.lang,
       conversation_id: input.conversationId || undefined,
@@ -2491,7 +2605,15 @@ export async function adapterTaskAnswer(
 /** R-M9: a finished task's result refined with a new message; the box reads it with
  *  the original request, the conversation and the result. */
 export async function adapterTaskRefine(
-  input: Scope & { jobId: string; query: string; lang?: string; profile?: ChatProfile },
+  input: Scope & {
+    jobId: string;
+    query: string;
+    lang?: string;
+    profile?: ChatProfile;
+    /** E32: undefined keeps the task's sample, null drops it, else names another. */
+    sample?: TaskSample | null;
+    withReport?: boolean;
+  },
 ): Promise<OfficeTaskSubmission> {
   const { body } = await officeCall(
     "task/refine",
@@ -2500,6 +2622,9 @@ export async function adapterTaskRefine(
       query: input.query,
       lang: input.lang,
       profile: input.profile,
+      // JSON drops `undefined` (keep) and sends `null` (drop the sample)
+      sample: input.sample,
+      with_report: input.withReport,
       ...purposeFields(),
     },
     input,
@@ -2520,14 +2645,15 @@ const TASK_SAVE_TIMEOUT_MS = 120_000;
 
 export async function adapterTaskSave(
   jobId: string,
-  format: "docx" | "xlsx",
+  format: "docx" | "xlsx" | "pptx" | undefined,
   scope: Scope = {},
   utcOffset?: number,
+  output?: "template" | "report",
 ): Promise<OfficeSaveResult> {
   const { body } = await officeCall(
     "task/save",
     // R-Kö2: the browser's UTC offset (minutes east) names the file in its local time.
-    { job_id: jobId, format, utc_offset: utcOffset },
+    { job_id: jobId, output, format, utc_offset: utcOffset },
     scope,
     TASK_SAVE_TIMEOUT_MS,
   );
@@ -2535,13 +2661,43 @@ export async function adapterTaskSave(
     ok: body.ok === true,
     transferred: body.transferred === true,
     name: str(body.name),
-    format: str(body.format) || format,
+    format: str(body.format) || format || "",
     size: numOrNull(body.size),
     path: str(body.path) || undefined,
     reason: str(body.reason) || undefined,
     download: str(body.download) || undefined,
     stored: body.stored === true,
     sha256: str(body.sha256) || undefined,
+    output: str(body.output) || output,
+  };
+}
+
+/** E32 S2: the library templates the caller may choose as a sample (the box
+ *  decides which: the Office AI all, the Matrix AI those of the scope's rooms). */
+export async function adapterTemplateLibrary(
+  scope: Scope & { drives?: string[] } = {},
+): Promise<{ configured: boolean; templates: LibraryTemplate[] }> {
+  const { body } = await officeCall(
+    "templates/library/list",
+    { drives: scope.drives?.length ? scope.drives : undefined },
+    scope,
+  );
+  return {
+    configured: body.configured === true,
+    templates: objList<Record<string, unknown>>(body.templates)
+      .filter((t) => typeof t.id === "string" && t.id)
+      .map((t) => ({
+        id: str(t.id),
+        name: str(t.name) || str(t.id),
+        format: str(t.format),
+        template: t.template === true,
+        size: numOrNull(t.size),
+        uploadedAt: numOrNull(t.uploaded_at),
+        notices: readNotices(t.notices),
+        summary:
+          t.summary && typeof t.summary === "object" ? (t.summary as Record<string, unknown>) : {},
+        defaultMaster: t.default_master === true,
+      })),
   };
 }
 
@@ -2590,6 +2746,9 @@ export async function adapterTaskStart(
     lang?: string;
     profile?: ChatProfile;
     drives?: string[];
+    /** E32: the sample the task follows (a chat answer on a sample brings it). */
+    sample?: TaskSample;
+    withReport?: boolean;
   },
 ): Promise<OfficeTaskSubmission> {
   const { body } = await officeCall(
@@ -2602,6 +2761,8 @@ export async function adapterTaskStart(
       lang: input.lang,
       profile: input.profile,
       drives: input.drives?.length ? input.drives : undefined,
+      sample: input.sample,
+      with_report: input.sample && input.withReport ? true : undefined,
       ...purposeFields(),
     },
     input,

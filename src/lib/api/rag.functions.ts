@@ -50,6 +50,7 @@ import {
   adapterTaskStart,
   adapterTaskSubmit,
   adapterTaskSuggest,
+  adapterTemplateLibrary,
   adapterTranscribe,
   AdapterError,
   AdapterJobContinuesError,
@@ -74,6 +75,7 @@ import {
   type OfficeSaveResult,
   type OfficeTaskSubmission,
   type OfficeTaskView,
+  type TaskSample,
 } from "../rag/adapter-client";
 import type { BoxVersion } from "../build-info";
 
@@ -93,6 +95,11 @@ export type {
   OfficeTaskStep,
   OfficeTaskSubmission,
   OfficeTaskView,
+  OfficeTemplateResult,
+  LibraryTemplate,
+  SuggestedSample,
+  TaskSample,
+  TemplateNotice,
 } from "../rag/adapter-client";
 export { AdapterError };
 
@@ -144,6 +151,8 @@ export type RagCitation = {
   snippet: string;
   /** Recognised (OCR) text and its quality, 0-100. */
   ocrQuality?: number;
+  /** "company-profile": the approved company fields (E32 S7), not a file. */
+  origin?: string;
 };
 
 export type RagAskResult = {
@@ -174,6 +183,8 @@ export type RagAskResult = {
   officeProposal?: OfficeProposal;
   /** E30 A8b: the message may be a task; the UI offers to run it as one. */
   officeOffer?: OfficeOffer;
+  /** E32 S6: the answer was written on this sample (a drive path). */
+  sample?: string;
   error?: string;
   backgroundJobId?: string;
 };
@@ -326,15 +337,16 @@ function ragResultFromAdapter(result: AdapterAnswer): RagAskResult {
   };
   if (!result.ok) return { ...empty, error: result.error ?? "adapter error" };
   const citations: RagCitation[] = result.citations.map((c) => ({
-      rank: c.ref,
-      source: c.path ?? c.chunk_id ?? "document",
-      fileId: c.path ?? undefined,
-      chunk: typeof c.page_number === "number" ? c.page_number : 0,
-      score: Math.round((c.score ?? 0) * 100),
-      label: sourceLabel(c.path),
-      snippet: c.snippet,
-      ...(typeof c.ocr_quality === "number" ? { ocrQuality: c.ocr_quality } : {}),
-    }));
+    rank: c.ref,
+    source: c.path ?? c.chunk_id ?? c.origin ?? "document",
+    fileId: c.path ?? undefined,
+    chunk: typeof c.page_number === "number" ? c.page_number : 0,
+    score: Math.round((c.score ?? 0) * 100),
+    label: c.origin ? (c.title ?? "") : sourceLabel(c.path),
+    snippet: c.snippet,
+    ...(c.origin ? { origin: c.origin } : {}),
+    ...(typeof c.ocr_quality === "number" ? { ocrQuality: c.ocr_quality } : {}),
+  }));
   const sources = Array.from(new Set(citations.map((c) => c.label)));
   const answer = result.answer?.trim() ? result.answer : (result.hits[0]?.snippet ?? "");
   const refused = !answer;
@@ -364,6 +376,7 @@ function ragResultFromAdapter(result: AdapterAnswer): RagAskResult {
     observations: result.observations,
     officeProposal: result.officeProposal,
     officeOffer: result.officeOffer,
+    sample: result.sample,
   };
 }
 
@@ -469,6 +482,9 @@ export function submitOfficeTask(input: {
   drives?: string[];
   conversationId?: string;
   profile?: ChatProfile;
+  /** E32: the file or library template the output follows; the own report next to it. */
+  sample?: TaskSample;
+  withReport?: boolean;
 }): Promise<OfficeTaskSubmission> {
   return adapterTaskSubmit({ ...input, lang: langName(input.lang) });
 }
@@ -492,6 +508,9 @@ export function refineOfficeTask(input: {
   lang?: string;
   drive?: string;
   profile?: ChatProfile;
+  /** undefined keeps the task's sample, null drops it, else names another. */
+  sample?: TaskSample | null;
+  withReport?: boolean;
 }): Promise<OfficeTaskSubmission> {
   return adapterTaskRefine({ ...input, lang: langName(input.lang) });
 }
@@ -502,11 +521,17 @@ export function approveOfficeTask(jobId: string, drive?: string) {
 
 export function saveOfficeTask(
   jobId: string,
-  format: "docx" | "xlsx",
+  format: "docx" | "xlsx" | "pptx" | undefined,
   drive?: string,
   utcOffset?: number,
+  output?: "template" | "report",
 ): Promise<OfficeSaveResult> {
-  return adapterTaskSave(jobId, format, { drive }, utcOffset);
+  return adapterTaskSave(jobId, format, { drive }, utcOffset, output);
+}
+
+/** The library templates the caller may choose as the sample of a task. */
+export function listTemplateLibrary(drive?: string, drives?: string[]) {
+  return adapterTemplateLibrary({ drive, drives });
 }
 
 export function suggestOfficeTask(input: {
@@ -535,6 +560,8 @@ export function startOfficeProposal(input: {
   /** The search scope (R-K5): narrows the drives the box grants. */
   drives?: string[];
   profile?: ChatProfile;
+  sample?: TaskSample;
+  withReport?: boolean;
 }): Promise<OfficeTaskSubmission> {
   return adapterTaskStart({ ...input, lang: langName(input.lang) });
 }

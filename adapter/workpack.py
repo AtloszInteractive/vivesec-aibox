@@ -63,6 +63,7 @@ UNREADABLE = "unreadable"
 # Why a listed file was left out of the pack.
 SKIP_HIDDEN = "hidden"
 SKIP_RESULT_FOLDER = "result_folder"
+SKIP_SAMPLE = "sample"          # the task's sample (E32): never data
 
 
 class WorkPackError(Exception):
@@ -556,7 +557,7 @@ def _table_notes(entry):
 
 # -- building ----------------------------------------------------------------------
 
-def inventory(source, items, scope, visible=None, result_folder=None):
+def inventory(source, items, scope, visible=None, result_folder=None, exclude=()):
     """The files of the named folders and files: (requested paths, entries,
     skipped), entries as {path, size, mtime}.
 
@@ -564,10 +565,12 @@ def inventory(source, items, scope, visible=None, result_folder=None):
     `scope` (anything with `contains_path`) refuses the whole request; a named
     path that does not exist or `visible` hides is reported as missing. Inside
     a folder, files `visible` hides are left out silently; dot and lock files
-    and the result folder are left out and reported."""
+    and the result folder are left out and reported, and so are the files of
+    `exclude` (the task's sample), wherever they are named."""
     if not items:
         raise WorkPackError("empty", "no folder or file was given", status=400)
     check = visible or (lambda _path: True)
+    excluded = {source.canonical(path) for path in exclude or () if not invalid(path)}
     requested, missing = [], []
     for raw in items:
         if invalid(raw):
@@ -591,7 +594,9 @@ def inventory(source, items, scope, visible=None, result_folder=None):
         seen.add(path)
         if not scope.contains_path(path) or not check(path):
             return
-        if is_hidden(path):
+        if path in excluded:
+            skipped.append({"path": path, "reason": SKIP_SAMPLE})
+        elif is_hidden(path):
             skipped.append({"path": path, "reason": SKIP_HIDDEN})
         elif not named and is_ai_output(path, result_folder, roots):
             skipped.append({"path": path, "reason": SKIP_RESULT_FOLDER})
@@ -624,17 +629,19 @@ def inventory(source, items, scope, visible=None, result_folder=None):
 
 
 def build(source, items, scope, extract, visible=None, result_folder=None, limits=None,
-          clock=time.monotonic):
+          clock=time.monotonic, exclude=()):
     """Inventory, limits, fetch and extraction: a WorkPack, or WorkPackError.
     Nothing is fetched before the limits are checked, and nothing is
-    returned unless every readable file came through."""
+    returned unless every readable file came through. The files of `exclude`
+    (the task's sample) are never part of the pack."""
     limits = limits or Limits()
     started = clock()
     if not source.available():
         raise WorkPackError("source_unavailable", "the file source (%s) is not available"
                             % source.name, status=503)
     try:
-        requested, entries, skipped = inventory(source, items, scope, visible, result_folder)
+        requested, entries, skipped = inventory(source, items, scope, visible, result_folder,
+                                                exclude)
     except SourceUnavailable as e:
         raise WorkPackError("source_unavailable", str(e), status=503)
     if not entries:
@@ -709,3 +716,54 @@ def _check_sizes(readable, limits):
     if total > limits.max_bytes:
         raise WorkPackError("too_large", "%d bytes, the limit is %d" % (total, limits.max_bytes),
                             status=413)
+
+
+# -- one named file (the task's sample, E32) ------------------------------------------
+
+def check_file(source, path, scope, visible=None):
+    """The canonical path of one named file, checked as a pack's files are:
+    invalid 400, outside `scope` 403, a folder 400 `not_a_file`, missing,
+    hidden or not visible to the caller 404 `missing`."""
+    if invalid(path):
+        raise WorkPackError("invalid_path", "not a valid path: %r" % (path,),
+                            [{"path": str(path), "reason": "invalid"}], 400)
+    check = visible or (lambda _path: True)
+    try:
+        canonical = source.canonical(path)
+        if canonical is not None and not invalid(canonical) and \
+                not scope.contains_path(canonical):
+            raise WorkPackError("out_of_scope", "outside the request scope: %s" % path,
+                                [{"path": path, "reason": "out_of_scope"}], 403)
+        kind = source.kind(canonical) if canonical is not None and not invalid(canonical) \
+            else None
+        if kind == "folder" and check(canonical):
+            raise WorkPackError("not_a_file", "not a file: %s" % path,
+                                [{"path": path, "reason": "folder"}], 400)
+        if kind != "file" or is_hidden(canonical) or not check(canonical) \
+                or source.stat(canonical) is None:
+            raise WorkPackError("missing", "the file does not exist: %s" % path,
+                                [{"path": path, "reason": "not-found"}], 404)
+    except SourceUnavailable as e:
+        raise WorkPackError("source_unavailable", str(e), status=503)
+    return canonical
+
+
+def fetch_file(source, path, scope, visible=None, max_bytes=DEFAULT_MAX_FILE_BYTES):
+    """(canonical path, bytes) of one named file after check_file; 413
+    `file_too_large` over `max_bytes`, 424 `missing` when it cannot be had."""
+    canonical = check_file(source, path, scope, visible)
+    try:
+        size = (source.stat(canonical) or {}).get("size")
+        if size is not None and size > max_bytes:
+            raise WorkPackError("file_too_large", "%s: over %d bytes" % (path, max_bytes),
+                                [{"path": path, "reason": "size"}], 413)
+        data = source.read(canonical)
+    except SourceUnavailable as e:
+        raise WorkPackError("source_unavailable", str(e), status=503)
+    except FileUnavailable as e:
+        raise WorkPackError("missing", "the file could not be fetched: %s" % path,
+                            [{"path": path, "reason": e.reason}], 424)
+    if len(data) > max_bytes:
+        raise WorkPackError("file_too_large", "%s: over %d bytes" % (path, max_bytes),
+                            [{"path": path, "reason": "size"}], 413)
+    return canonical, data

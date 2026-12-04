@@ -19,6 +19,7 @@ A saved chat answer (render(..., answer=True)) also loses its opening courtesy
 line ("Íme a kért összefoglaló:") under a careful rule (drop_preamble).
 """
 import re
+import sys
 import zipfile
 from xml.sax.saxutils import escape, quoteattr
 
@@ -1415,7 +1416,7 @@ def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None):
         body.append(
             "<a:p>%s<a:r><a:rPr lang=\"en-US\" sz=\"%d\"%s dirty=\"0\"/>"
             "<a:t>%s</a:t></a:r></a:p>"
-            % ("".join(props), size, ' b="1"' if bold else "", escape(text)))
+            % ("".join(props), size, ' b="1"' if bold else "", escape(_xml_clean(text))))
     if not body:
         body.append("<a:p/>")
     return (
@@ -1442,9 +1443,56 @@ def _pptx_rect(shape_id, name, x, y, cx, cy, color, alpha=None):
     )
 
 
+TABLE_ROW_EMU = 370840
+
+
+def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
+                head_fill="accent1", head_text="tx1"):
+    """A native table (a:tbl) of a header row and the rows -> (xml, its height).
+    `align[i]` "r" right-aligns column i; the header takes the theme's accent."""
+    columns = len(header)
+    width = cx // max(columns, 1)
+    line = ('<a:lnB w="6350"><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="25000"/>'
+            '<a:lumOff val="75000"/></a:schemeClr></a:solidFill></a:lnB>')
+
+    def cell(text, column, head):
+        right = ' algn="r"' if align and column < len(align) and align[column] == "r" else ""
+        color = ('<a:solidFill><a:schemeClr val="%s"/></a:solidFill>' % head_text) if head else ""
+        fill = ('<a:solidFill><a:schemeClr val="%s"/></a:solidFill>' % head_fill) if head else ""
+        return ('<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr%s/><a:r><a:rPr lang="en-US" '
+                'sz="%d"%s dirty="0">%s</a:rPr><a:t>%s</a:t></a:r></a:p></a:txBody>'
+                '<a:tcPr>%s%s</a:tcPr></a:tc>'
+                % (right, size, ' b="1"' if head else "", color, escape(_xml_clean(text)),
+                   "" if head else line, fill))
+
+    body = ['<a:tr h="%d">%s</a:tr>' % (TABLE_ROW_EMU, "".join(
+        cell(text, i, True) for i, text in enumerate(header)))]
+    for row in rows:
+        body.append('<a:tr h="%d">%s</a:tr>' % (TABLE_ROW_EMU, "".join(
+            cell(row[i] if i < len(row) else "", i, False) for i in range(columns))))
+    height = TABLE_ROW_EMU * (len(rows) + 1)
+    xml = ('<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="%d" name="%s"/>'
+           '<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/>'
+           '</p:nvGraphicFramePr><p:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></p:xfrm>'
+           '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">'
+           '<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>%s</a:tblGrid>%s</a:tbl>'
+           '</a:graphicData></a:graphic></p:graphicFrame>'
+           % (shape_id, escape(name), x, y, width * columns, height,
+              '<a:gridCol w="%d"/>' % width * columns, "".join(body)))
+    return xml, height
+
+
+_XML_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _xml_clean(text):
+    """Text without the characters XML cannot carry."""
+    return _XML_BAD.sub("", str(text if text is not None else ""))
+
+
 # Plot box for the optional bar chart, below the title and the bullet body.
-_CHART_X, _CHART_Y = 685800, 3000000
-_CHART_CX, _CHART_CY = _EMU_W - 1371600, 2100000
+_CHART_X_DEFAULT, _CHART_Y_DEFAULT = 685800, 3000000
+_CHART_CX_DEFAULT, _CHART_CY_DEFAULT = _EMU_W - 1371600, 2100000
 _CHART_ACCENT = "A6E22E"
 
 
@@ -1468,11 +1516,14 @@ def chart_scale(values):
     return min(0.0, lo), max(0.0, hi), False
 
 
-def _pptx_chart(chart, shape_id):
-    """Bars for the grounded figures on this slide -> (shapes, next id)."""
+def _pptx_chart(chart, shape_id, box=None):
+    """Bars for the grounded figures on this slide -> (shapes, next id). `box`
+    (x, y, cx, cy) is where the bars go (default: the built-in slide's)."""
     points = (chart or {}).get("points") or []
     if len(points) < 2:
         return [], shape_id
+    _CHART_X, _CHART_Y, _CHART_CX, _CHART_CY = box or (
+        _CHART_X_DEFAULT, _CHART_Y_DEFAULT, _CHART_CX_DEFAULT, _CHART_CY_DEFAULT)
     values = [p["value"] for p in points]
     floor, ceiling, zoomed = chart_scale(values)
     span = (ceiling - floor) or 1.0
@@ -1526,6 +1577,7 @@ def _pptx_chart(chart, shape_id):
 
 def _pptx_slide(slide):
     chart = slide.get("chart")
+    table = slide.get("table")
     shapes = [_pptx_textbox(2, "Title", 685800, 457200, _EMU_W - 1371600, 1143000,
                             [(slide.get("title") or "", 3200, True, False)])]
     paragraphs = []
@@ -1534,11 +1586,25 @@ def _pptx_slide(slide):
     for line in slide.get("body") or []:
         paragraphs.append((line, 1800 if not chart else 1400, False, False))
     body_cy = 1000000 if chart else _EMU_H - 2286000
-    shapes.append(_pptx_textbox(3, "Body", 685800, 1828800, _EMU_W - 1371600,
-                                body_cy, paragraphs))
+    next_id = 4
+    top = 1828800
+    if table:
+        body_cy = min(body_cy, 420000 * len(paragraphs))
+    if paragraphs or not table:
+        shapes.append(_pptx_textbox(3, "Body", 685800, top, _EMU_W - 1371600,
+                                    body_cy, paragraphs))
+        top += body_cy
     if chart:
         chart_shapes, _ = _pptx_chart(chart, 4)
         shapes.extend(chart_shapes)
+    if table:
+        xml, height = _pptx_table(next_id, "Table", 685800, top, _EMU_W - 1371600,
+                                  table["header"], table["rows"], table.get("align"))
+        shapes.append(xml)
+        if slide.get("note"):
+            shapes.append(_pptx_textbox(next_id + 1, "Note", 685800, top + height + 120000,
+                                        _EMU_W - 1371600, 380000, [(slide["note"], 1000, False,
+                                                                    False)]))
     return (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
         '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
@@ -1551,11 +1617,15 @@ def _pptx_slide(slide):
     )
 
 
-def render_pptx(text, title=""):
-    """Markdown-ish deck text -> a 16:9 .pptx package (bytes)."""
+def render_pptx(text, title="", slides=None):
+    """Markdown-ish deck text -> a 16:9 .pptx package (bytes). `slides` (the
+    shape parse_slides returns, plus an optional "table" and "note") replaces
+    the parse of `text`. At most ADAPTER_PPTX_MAX_SLIDES slides."""
     import io
+    import pptx_master
 
-    parsed_title, slides = parse_slides(text)
+    parsed_title, parsed = parse_slides(text) if slides is None else ("", slides)
+    slides = pptx_master.cap(parsed)[0]
     title = title or parsed_title or "Presentation"
 
     slide_ids = []
@@ -1611,10 +1681,12 @@ def render_pptx(text, title=""):
     return buf.getvalue()
 
 
-def render(text, fmt, title="", frame=None, lang="en", answer=False):
+def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None):
     """Text + format name -> (bytes, format). Unknown format falls back to md.
     `frame` (the organisation's DOCX frame) applies to DOCX only; `lang` is the
-    language of the PDF footer and the DOCX spelling check. `answer` marks a
+    language of the PDF footer and the DOCX spelling check. `master` (an
+    ooxml_guard.OoxmlPackage of a .pptx/.potx, E32 S5) is the slide master of a
+    PPTX; one that cannot carry the slides leaves the built-in look. `answer` marks a
     saved chat answer, whose opening courtesy line is dropped, and whose
     "Adatkontroll & Audit Info" footer stays on the screen only (R-Kö4: the saved
     document is the customer's; the audit id is in the query log)."""
@@ -1626,7 +1698,15 @@ def render(text, fmt, title="", frame=None, lang="en", answer=False):
     if fmt == "docx":
         return render_docx(text, title=title, frame=frame, lang=lang), fmt
     if fmt == "pptx":
-        return render_pptx(break_lines(text), title=title), fmt
+        text = break_lines(text)
+        if master is not None:
+            import pptx_master
+            parsed_title, slides = parse_slides(text)
+            try:
+                return pptx_master.build(master, slides, title or parsed_title, lang=lang), fmt
+            except pptx_master.FillError as e:
+                sys.stderr.write("[adapter] slide master not used: %s\n" % e)
+        return render_pptx(text, title=title), fmt
     if fmt == "txt":
         # a table row's <br> has no line to break in plain text
         return strip_markers(_BR.sub(" ", break_lines(text or ""))).encode("utf-8"), fmt

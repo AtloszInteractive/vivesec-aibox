@@ -61,6 +61,8 @@ class FakeRag:
         if path == "/index/upsert/file/check":
             if body["path"].endswith(".csv") and body["size"] > 1000:
                 return {"token": None, "reason": "too_large"}
+            if body["path"].endswith((".dotx", ".xltx", ".potx")):
+                return {"token": None, "reason": "unsupported_type"}
             return {"token": "tok-" + str(len(self.calls))}
         if path == "/index/drop/tree":
             return {"deleted_documents": 2}
@@ -318,6 +320,21 @@ class StoreHttpTest(StandaloneHttpCase):
         record = self.store.records()[0]
         self.assertEqual((record["status"], record["reason"]), ("stored", "too_large"))
         self.assertEqual(self.rag.paths("/index/upsert/file/content/tok-1"), [])
+
+    def test_an_office_template_is_taken_scanned_and_stored_unindexed(self):
+        for name in ("Minta.dotx", "Heti.xltx", "Arculat.potx"):
+            status, _ = self.upload(ROOM + "/" + name, b"PK template")
+            self.assertEqual(status, 202, name)
+        self.worker.drain()
+        records = self.store.records()
+        self.assertEqual({(r["status"], r["reason"]) for r in records},
+                         {("stored", "unsupported_type")})
+        self.assertEqual(self.rag.paths("/index/upsert/file/content/tok-1"), [])
+        status, _ = self.upload(ROOM + "/Virus.dotx", b"EICAR")
+        self.assertEqual(status, 202)
+        self.worker.drain()
+        self.assertIn("infected", [r["status"] for r in self.store.records()])
+        self.assertIsNone(self.store.kind(ROOM + "/Virus.dotx"))
 
     def test_mkdir_and_delete(self):
         status, body = self.call("POST", "/api/v1/ui/store/mkdir", {"path": ROOM + "/a/b"})

@@ -33,6 +33,21 @@ import { formatDateTime } from "./date-format";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 import { DriveTag } from "./drive-scope";
 import {
+  SampleOptions,
+  SampleSuggestion,
+  SampleSummary,
+  SampleToggle,
+  TemplateResultBox,
+} from "./OfficeSample";
+import {
+  canBeSample,
+  pathName,
+  predictSample,
+  sameSample,
+  sampleParam,
+  type SampleChoice,
+} from "./office-template";
+import {
   AdapterError,
   answerOfficeTask,
   approveOfficeTask,
@@ -56,6 +71,8 @@ import {
   type OfficeTaskSubmission,
   type OfficeTaskView,
   type ScopeDrive,
+  type SuggestedSample,
+  type TaskSample,
 } from "@/lib/api/rag.functions";
 
 type Tm = (text: string) => string;
@@ -113,8 +130,9 @@ export type OfficeContextValue = {
   /** A result was refined (R-M9): the message and the new task go into the chat;
    *  `title` is the refined task's own and `refines` its job (R-M13). */
   onRefined: (sub: OfficeTaskSubmission, query: string, title?: string, refines?: string) => void;
-  /** A forced suggestion made a proposal: show it in the chat. */
-  onProposal: (proposal: OfficeProposal) => void;
+  /** A forced suggestion made a proposal: show it in the chat (with the sample
+   *  the chat answer was written on, E32 S6). */
+  onProposal: (proposal: OfficeProposal, sample?: string) => void;
   /** A proposal that stood instead of the answer was dismissed: answer it as chat. */
   onDismissed: (query: string) => void;
   openTask: (jobId: string) => void;
@@ -209,6 +227,26 @@ function codeText(code: string, status: number | undefined, tm: Tm): string | nu
       return tm("Your access is locked.");
     case "query log unavailable":
       return tm("The box cannot log the request right now, so it does not run it.");
+    case "invalid_sample":
+      return tm("The sample is not valid: name one file or one library template.");
+    case "not_a_file":
+      return tm("The sample must be a file, not a folder.");
+    case "library_unavailable":
+      return tm("This box has no template library.");
+    case "template_not_visible":
+      return tm("You may not use this template.");
+    case "template_not_found":
+      return tm("The template was not found: it may have been removed from the library.");
+    case "library_unreadable":
+      return tm("The template library cannot be read right now. Try again later.");
+    case "output_unavailable":
+      return tm("This output was not made for the task: the filled sample or the own report.");
+    case "sample_changed":
+      return tm("The sample changed since the task ran. Run the task again.");
+    case "template_unavailable":
+      return tm(
+        "The sample can no longer be filled: it changed or no longer passes the safety check. Run the task again.",
+      );
     default:
       return null;
   }
@@ -928,6 +966,10 @@ export function WorkPackComposer({
   onClose,
   fromChat = false,
   onBackToChat,
+  sample,
+  onSample,
+  withReport,
+  onWithReport,
 }: {
   drive: string;
   pack: WorkPack;
@@ -939,14 +981,31 @@ export function WorkPackComposer({
   /** The chosen files turned the chat into a task (E64): say so, offer the way back. */
   fromChat?: boolean;
   onBackToChat?: () => void;
+  /** E32 S8b: the sample role (one chosen file or a library template; the rest is data). */
+  sample: SampleChoice | null;
+  onSample: (choice: SampleChoice | null) => void;
+  withReport: boolean;
+  onWithReport: (value: boolean) => void;
 }) {
   const { tm } = useLang();
+  const office = useOffice();
   const [browsing, setBrowsing] = useState(packSize(pack) === 0);
   const [showParams, setShowParams] = useState(params.length > 0);
+  const [declined, setDeclined] = useState<string | null>(null);
   const chosen = [
     ...pack.folders.map((path) => ({ path, file: false })),
     ...pack.files.map((path) => ({ path, file: true })),
   ];
+  const samplePath = sample?.kind === "path" ? sample.path : null;
+  // A sample that left the chosen files is no sample any more.
+  useEffect(() => {
+    if (samplePath && !pack.files.includes(samplePath)) onSample(null);
+  }, [samplePath, pack.files, onSample]);
+  const guess = !sample ? predictSample(pack.files) : null;
+  const dataMissing =
+    samplePath !== null &&
+    pack.folders.length === 0 &&
+    pack.files.every((path) => path === samplePath);
   return (
     <div className="mb-2 space-y-2 rounded-xl border border-ink/10 bg-ink/[0.04] p-2.5">
       <div className="flex items-center gap-2">
@@ -989,6 +1048,7 @@ export function WorkPackComposer({
             <span
               key={item.path}
               className="inline-flex max-w-full items-center gap-1 rounded-full border border-ink/15 px-2 py-0.5 text-[11px]"
+              style={samplePath === item.path ? { borderColor: ACCENT_TEXT } : undefined}
               title={item.path}
             >
               {item.file ? (
@@ -998,6 +1058,14 @@ export function WorkPackComposer({
               )}
               <span className="truncate">{relPath(item.path, drive)}</span>
               <DriveTag path={item.path} />
+              {item.file && canBeSample(item.path) && (
+                <SampleToggle
+                  active={samplePath === item.path}
+                  onClick={() =>
+                    onSample(samplePath === item.path ? null : { kind: "path", path: item.path })
+                  }
+                />
+              )}
               <button
                 type="button"
                 onClick={() =>
@@ -1015,6 +1083,17 @@ export function WorkPackComposer({
           ))}
         </div>
       )}
+      <SampleOptions
+        drive={drive}
+        drives={office.drives}
+        sample={sample}
+        onSample={onSample}
+        withReport={withReport}
+        onWithReport={onWithReport}
+        suggestion={guess && guess.path !== declined ? guess : null}
+        onDismissSuggestion={() => setDeclined(guess?.path ?? null)}
+        dataMissing={dataMissing}
+      />
       <div className="flex flex-wrap gap-2">
         <button type="button" onClick={() => setBrowsing((v) => !v)} className={BUTTON}>
           <FolderOpen className="h-3.5 w-3.5" />
@@ -1235,20 +1314,42 @@ function QuestionForm({
   );
 }
 
-/** R-M9: a finished task's result refined with a new message, in the task's own view. */
+/** R-M9: a finished task's result refined with a new message, in the task's own
+ *  view. E32: the sample may change with it (another one, none) and so may the
+ *  own report next to it; what is not touched stays as the task had it. */
 function RefineForm({
   disabled,
+  view,
   onSend,
 }: {
   disabled: boolean;
-  onSend: (text: string) => Promise<boolean>;
+  view: OfficeTaskView;
+  onSend: (
+    text: string,
+    change: { sample?: TaskSample | null; withReport?: boolean },
+  ) => Promise<boolean>;
 }) {
   const { tm } = useLang();
+  const ctx = useOffice();
   const [text, setText] = useState("");
+  const initial: SampleChoice | null = view.sample
+    ? "path" in view.sample
+      ? { kind: "path", path: view.sample.path }
+      : {
+          kind: "library",
+          id: view.sample.library,
+          name: view.template?.sample?.name || view.sample.library,
+        }
+    : null;
+  const [sample, setSample] = useState<SampleChoice | null>(initial);
+  const [withReport, setWithReport] = useState(view.withReport);
   const value = text.trim();
   async function send() {
     if (!value || disabled) return;
-    if (await onSend(value)) setText("");
+    const change: { sample?: TaskSample | null; withReport?: boolean } = {};
+    if (!sameSample(sample, initial)) change.sample = sampleParam(sample) ?? null;
+    if (sample && withReport !== view.withReport) change.withReport = withReport;
+    if (await onSend(value, change)) setText("");
   }
   return (
     <div className="space-y-2 rounded-xl border border-ink/10 bg-ink/[0.04] p-3">
@@ -1270,6 +1371,18 @@ function RefineForm({
         )}
         className="w-full resize-y rounded-md border border-ink/15 bg-shade/30 px-2 py-1.5 text-xs text-ink outline-none focus:border-ink/30"
       />
+      {(initial || ctx.enabled) && (
+        <SampleOptions
+          drive={ctx.drive}
+          drives={ctx.drives}
+          sample={sample}
+          onSample={setSample}
+          withReport={withReport}
+          onWithReport={setWithReport}
+          disabled={disabled}
+          compact
+        />
+      )}
       <PrimaryButton onClick={() => void send()} disabled={disabled || !value}>
         {disabled && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
         {tm("Refine")}
@@ -1379,7 +1492,8 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
   const [answering, setAnswering] = useState(false);
   const [refining, setRefining] = useState(false);
   const [approving, setApproving] = useState(false);
-  const [saving, setSaving] = useState<"docx" | "xlsx" | null>(null);
+  const [saving, setSaving] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const [actionError, setActionError] = useState("");
 
   if (!view) {
@@ -1407,8 +1521,16 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
     (view.taskStatus === "done" || view.taskStatus === "partial");
   const paramEntries = Object.entries(view.params);
   const finished = !live && view.status !== "queued" && view.status !== "running";
+  // E32: the filled sample is saved as the sample's own format; the own report
+  // only when it was asked for or when nothing was filled. A box that names no
+  // outputs (an older one) offers the report alone.
+  const filledSample = view.outputs.includes("template") && view.template?.status === "filled";
+  const reportSave = view.outputs.length === 0 || view.outputs.includes("report");
 
-  async function refine(text: string): Promise<boolean> {
+  async function refine(
+    text: string,
+    change: { sample?: TaskSample | null; withReport?: boolean } = {},
+  ): Promise<boolean> {
     setRefining(true);
     setActionError("");
     try {
@@ -1418,6 +1540,7 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
         lang,
         drive: ctx.drive || undefined,
         profile: ctx.profile,
+        ...change,
       });
       ctx.onRefined(sub, text, view?.title || view?.query || undefined, jobId);
       return true;
@@ -1429,6 +1552,13 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
     } finally {
       setRefining(false);
     }
+  }
+
+  /** The box's suggested sample, confirmed: the same request runs again with it. */
+  async function confirmSample(path: string) {
+    setConfirming(true);
+    await refine(view?.query ?? "", { sample: { path } });
+    setConfirming(false);
   }
 
   async function sendAnswers(answers: Record<string, string>, pack: WorkPack) {
@@ -1459,15 +1589,18 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
     }
   }
 
-  async function save(format: "docx" | "xlsx") {
-    setSaving(format);
+  async function save(output: "template" | "report", format?: "docx" | "xlsx" | "pptx") {
+    const busy = output === "template" ? "template" : (format ?? "docx");
+    setSaving(busy);
     setActionError("");
     try {
       const res = await saveOfficeTask(
         jobId,
-        format,
+        output === "template" ? undefined : format,
         ctx.drive || undefined,
         -new Date().getTimezoneOffset(),
+        // a box that told no outputs (an older one) saves the report as it always did
+        view?.outputs.length ? output : undefined,
       );
       toast.success(
         res.transferred && res.path
@@ -1549,6 +1682,12 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
             {paramEntries.map(([name, value]) => `${name} = ${String(value)}`).join(", ")}
           </div>
         )}
+        <SampleSummary
+          view={view}
+          canConfirm={finished && !asking}
+          confirming={confirming}
+          onConfirm={(path) => void confirmSample(path)}
+        />
       </div>
 
       <div className="rounded-xl border border-ink/10 bg-ink/[0.04] p-3">
@@ -1613,6 +1752,8 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
 
       {view.pack && <PackNotes pack={view.pack} drive={ctx.drive} />}
 
+      {view.template && <TemplateResultBox view={view} />}
+
       {view.draft && (
         <TaskPreview
           draft={view.draft}
@@ -1632,9 +1773,7 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
           {!view.approved ? (
             <>
               <div className="text-[12px] text-ink/70">
-                {tm(
-                  "Check the result above. It can be saved as DOCX or XLSX only after you approved it.",
-                )}
+                {tm("Check the result above. It can be saved only after you approved it.")}
               </div>
               <PrimaryButton onClick={() => void approve()} disabled={approving}>
                 {approving ? (
@@ -1656,23 +1795,54 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
                     )
                   : tm("Approved.")}
               </div>
-              <div className="flex flex-wrap gap-2">
-                <PrimaryButton onClick={() => void save("docx")} disabled={saving !== null}>
-                  {saving === "docx" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <FileText className="h-3.5 w-3.5" />
-                  )}
-                  {tm("Save as DOCX")}
-                </PrimaryButton>
-                <PrimaryButton onClick={() => void save("xlsx")} disabled={saving !== null}>
-                  {saving === "xlsx" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <FileSpreadsheet className="h-3.5 w-3.5" />
-                  )}
-                  {tm("Save as XLSX")}
-                </PrimaryButton>
+              <div className="space-y-2">
+                {filledSample && (
+                  <PrimaryButton onClick={() => void save("template")} disabled={saving !== null}>
+                    {saving === "template" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FileText className="h-3.5 w-3.5" />
+                    )}
+                    {tm("Save the filled sample ({format})").replace(
+                      "{format}",
+                      (view.template?.format ?? "").toUpperCase(),
+                    )}
+                  </PrimaryButton>
+                )}
+                {reportSave && (
+                  <div className="space-y-1.5">
+                    {filledSample && (
+                      <div className="text-[11.5px] text-ink/60">
+                        {tm("The task's own report, with the computation trail and the controls:")}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      {(["docx", "xlsx", "pptx"] as const).map((format) => {
+                        const Icon = format === "xlsx" ? FileSpreadsheet : FileText;
+                        const label =
+                          format === "docx"
+                            ? tm("Save as DOCX")
+                            : format === "xlsx"
+                              ? tm("Save as XLSX")
+                              : tm("Save as PPTX");
+                        return (
+                          <PrimaryButton
+                            key={format}
+                            onClick={() => void save("report", format)}
+                            disabled={saving !== null}
+                          >
+                            {saving === format ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Icon className="h-3.5 w-3.5" />
+                            )}
+                            {label}
+                          </PrimaryButton>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
               {view.saves.length > 0 && (
                 <div className="space-y-1.5 border-t border-ink/10 pt-2">
@@ -1686,7 +1856,9 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
         </div>
       )}
 
-      {finished && !asking && <RefineForm key={jobId} disabled={refining} onSend={refine} />}
+      {finished && !asking && (
+        <RefineForm key={jobId} disabled={refining} view={view} onSend={refine} />
+      )}
     </div>
   );
 }
@@ -1695,7 +1867,9 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
 function PackNotes({ pack, drive }: { pack: NonNullable<OfficeTaskView["pack"]>; drive: string }) {
   const { tm } = useLang();
   const unreadable = pack.files.filter((f) => f.status && f.status !== "ready");
-  if (!unreadable.length && !pack.skipped.length) return null;
+  // The sample is not data on purpose; the task's sample line says so (E32).
+  const skipped = pack.skipped.filter((f) => f.reason !== "sample");
+  if (!unreadable.length && !skipped.length) return null;
   return (
     <div className={NOTE_AMBER}>
       <div className="font-medium">{tm("Not read by the task")}</div>
@@ -1706,7 +1880,7 @@ function PackNotes({ pack, drive }: { pack: NonNullable<OfficeTaskView["pack"]>;
             {f.reason ? ` (${f.reason})` : ""}
           </li>
         ))}
-        {pack.skipped.map((f) => (
+        {skipped.map((f) => (
           <li key={f.path}>
             {relPath(f.path, drive)} <DriveTag path={f.path} />
             {f.reason ? ` (${tm(REASONS[f.reason] ?? f.reason)})` : ""}
@@ -2040,14 +2214,19 @@ export function TaskPreview({
             {questions.map((q, i) => (
               <li key={i}>
                 {text(q.question)}
-                {text(q.status) === "assumed" && text(q.answer) && (
-                  <span className="text-ink/55">
-                    {" "}
-                    {tm("Assumed answer: {answer}").replace(
-                      "{answer}",
-                      isNumber(q.answer) ? cellText(q.answer, "auto", lang) : text(q.answer),
-                    )}
-                  </span>
+                {text(q.kind) === "missing_input" ? (
+                  <span className="text-ink/55"> {tm("No source, left open")}</span>
+                ) : (
+                  text(q.status) === "assumed" &&
+                  text(q.answer) && (
+                    <span className="text-ink/55">
+                      {" "}
+                      {tm("Assumed answer: {answer}").replace(
+                        "{answer}",
+                        isNumber(q.answer) ? cellText(q.answer, "auto", lang) : text(q.answer),
+                      )}
+                    </span>
+                  )
                 )}
               </li>
             ))}
@@ -2152,10 +2331,13 @@ function proposalPick(proposal: OfficeProposal, selected: Set<string>) {
 export function ProposalCard({
   proposal,
   answerOnDismiss = false,
+  sample: initialSample,
 }: {
   proposal: OfficeProposal;
   /** The card stands instead of the answer (task mode): Dismiss asks for it. */
   answerOnDismiss?: boolean;
+  /** The sample the chat answer was written on (E32 S6): the task follows it too. */
+  sample?: string;
 }) {
   const { tm, lang } = useLang();
   const ctx = useOffice();
@@ -2163,10 +2345,19 @@ export function ProposalCard({
   const [params, setParams] = useState<ParamRow[]>(() =>
     proposal.params.map((p) => ({ name: p.name, value: p.value })),
   );
+  const [sample, setSample] = useState<SampleChoice | null>(
+    initialSample ? { kind: "path", path: initialSample } : null,
+  );
+  const [withReport, setWithReport] = useState(false);
+  const [declined, setDeclined] = useState<string | null>(null);
   const [state, setState] = useState<"open" | "busy" | "started" | "dismissed">("open");
   const [error, setError] = useState("");
   const expired = proposal.expires !== null && Date.now() / 1000 > proposal.expires;
   const closed = state === "started" || state === "dismissed" || expired;
+  const samplePath = sample?.kind === "path" ? sample.path : null;
+  const picked = [...selected];
+  const guess = !sample ? predictSample(picked) : null;
+  const dataMissing = samplePath !== null && picked.every((path) => path === samplePath);
 
   function toggle(path: string) {
     setSelected((current) => {
@@ -2203,6 +2394,8 @@ export function ProposalCard({
         drive: ctx.drive || undefined,
         drives: ctx.drives,
         profile: ctx.profile,
+        sample: sampleParam(sample),
+        withReport: sample ? withReport : undefined,
       });
       setState("started");
       ctx.onStarted(sub, proposal.query);
@@ -2301,6 +2494,15 @@ export function ProposalCard({
                       />
                       <FileText className="h-3 w-3 shrink-0 text-ink/45" />
                       <span className="truncate">{baseName(file)}</span>
+                      {canBeSample(file) && (
+                        <SampleToggle
+                          active={samplePath === file}
+                          disabled={closed || state === "busy"}
+                          onClick={() =>
+                            setSample(samplePath === file ? null : { kind: "path", path: file })
+                          }
+                        />
+                      )}
                     </label>
                   ))}
                 </div>
@@ -2324,6 +2526,18 @@ export function ProposalCard({
               disabled={closed || state === "busy"}
             />
           </div>
+          <SampleOptions
+            drive={ctx.drive}
+            drives={ctx.drives}
+            sample={sample}
+            onSample={setSample}
+            withReport={withReport}
+            onWithReport={setWithReport}
+            suggestion={guess && guess.path !== declined ? guess : null}
+            onDismissSuggestion={() => setDeclined(guess?.path ?? null)}
+            disabled={closed || state === "busy"}
+            dataMissing={dataMissing}
+          />
         </div>
       )}
 
@@ -2343,7 +2557,7 @@ export function ProposalCard({
           {!empty && (
             <PrimaryButton
               onClick={() => void start()}
-              disabled={state === "busy" || selected.size === 0}
+              disabled={state === "busy" || selected.size === 0 || dataMissing}
             >
               {state === "busy" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {tm("Start the task")}
@@ -2366,7 +2580,16 @@ export function ProposalCard({
 /** Under a chat answer that may be a task (R-M3): offer to run it as one. A
  *  task's offer has its proposal ready, started with one click; an unsure one
  *  asks the box for the proposal first. */
-export function OfficeOffer({ query, offer }: { query: string; offer: OfficeOfferInfo }) {
+export function OfficeOffer({
+  query,
+  offer,
+  sample,
+}: {
+  query: string;
+  offer: OfficeOfferInfo;
+  /** The sample the chat answer was written on (E32 S6): the task follows it. */
+  sample?: string;
+}) {
   const { tm, lang } = useLang();
   const ctx = useOffice();
   const [state, setState] = useState<"idle" | "busy" | "open" | "started" | "dismissed" | "done">(
@@ -2375,7 +2598,7 @@ export function OfficeOffer({ query, offer }: { query: string; offer: OfficeOffe
   const [error, setError] = useState("");
   const proposal = offer.proposal;
   if (!ctx.enabled || !query || state === "done" || state === "dismissed") return null;
-  if (state === "open" && proposal) return <ProposalCard proposal={proposal} />;
+  if (state === "open" && proposal) return <ProposalCard proposal={proposal} sample={sample} />;
   const expired = !!proposal && proposal.expires !== null && Date.now() / 1000 > proposal.expires;
 
   async function propose() {
@@ -2389,7 +2612,7 @@ export function OfficeOffer({ query, offer }: { query: string; offer: OfficeOffe
         drives: ctx.drives,
         conversationId: ctx.conversationId ?? undefined,
       });
-      if (res.proposal) ctx.onProposal(res.proposal);
+      if (res.proposal) ctx.onProposal(res.proposal, sample);
       else toast.error(tm("The box did not make a proposal for this request."));
       setState("done");
     } catch (err) {
@@ -2413,6 +2636,7 @@ export function OfficeOffer({ query, offer }: { query: string; offer: OfficeOffe
         drive: ctx.drive || undefined,
         drives: ctx.drives,
         profile: ctx.profile,
+        sample: sample ? { path: sample } : undefined,
       });
       setState("started");
       ctx.onStarted(sub, ready.query || query);
@@ -2499,6 +2723,11 @@ export function OfficeOffer({ query, offer }: { query: string; offer: OfficeOffe
         <div className="truncate pl-5 text-[11px] text-ink/55" title={names.join(", ")}>
           {tm("{n} files").replace("{n}", String(names.length))}: {names.slice(0, 3).join(", ")}
           {names.length > 3 ? ", …" : ""}
+        </div>
+      )}
+      {sample && state !== "started" && !expired && (
+        <div className="truncate pl-5 text-[11px] text-ink/55" title={sample}>
+          {tm("The result follows the sample {name}.").replace("{name}", pathName(sample))}
         </div>
       )}
       {error && <div className={NOTE_ERROR}>{error}</div>}

@@ -265,3 +265,39 @@ python usecase_eval.py suggest --out D:\eval\a8b-model ... --no-upload
 A felismerés modellhívása (osztályozó) csak akkor fut, ha az adapter éri a modellt; modell
 nélkül (`ADAPTER_GENERATE=off`) a jelzéses üzenet „uncertain”, a javaslat pontossága így is
 mérhető.
+
+## Sablon-mintakészlet (E32, S0)
+
+Szintetikus mintakészlet és pontozó a sablonkitöltéshez (R-M2, R-Kö5, R-M1). Kitalált cég
+(Északi Fény Logisztika Kft.), öt eset: napi jelentés (DOCX-minta + napi CSV + jegyzet), heti
+pénzügyi jelentés (XLSX képletekkel, három lap + a W48 adatai), jegyzőkönyv, szállítói
+szerződés (saját cégadatok, üres e-mail/telefon a cégprofilból, 10%-os kötbérplafon, két fél)
+és prezentáció a céges `.potx` mesteren. Esetenként `minta/` (az előző időszak kitöltött mintája
+vagy a céges sablon), `adat/` (az új időszak adatai), `etalon/` (az elvárt kimenet) és
+`case.json` (prompt, mód, állandók, régi és új értékek, cégadatok, fő számok); a gyökérben
+`company.json` (cégprofil-tények, a `company_profile.SCHEMA` kulcsaival).
+
+A fájlokat a szkript írja (stdlib, determinisztikus: minden futás ugyanazokat a bájtokat adja),
+a repóban nincsenek; az alapértelmezett kimenet, a `harness/template_out/` git-ignored.
+
+| Fájl | Szerep |
+|---|---|
+| `template_set.py` | a készlet generálása (`generate`), és az önellenőrzés (`selfcheck`): minden etalon a mintájához mérve tiszta |
+| `template_score.py` | egy eredményfájl pontozása az eset mintájához (és etalonjához) |
+| `template_set_test.py` | determinizmus, a zárt OOXML-ellenőrzőn (`adapter/ooxml_guard.py`) átmenő fájlok, tiszta etalonok, szivárgó és képlet nélküli rossz eredmények |
+
+```powershell
+python template_set.py generate                     # -> template_out/
+python template_set.py selfcheck --out C:\temp\tset
+python template_score.py --case template_out\heti_penzugyi --output eredmeny.xlsx [--json]
+```
+
+A pontozó mérőszámai: **szerkezet** (DOCX: a blokksor – címsor stílus szerint, bekezdés,
+felsorolás, tábla oszlopszámmal –, az ismétlődő felsorolás egy blokk; XLSX: a lapok sorrendben;
+PPTX: mester, téma, elrendezések, képek megmaradtak és a diák a minta elrendezésein), **képletek**
+(a minta képletcellái ugyanazzal a képlettel), **bemenő cellák** (a képletek által olvasott
+konstans cellák: hány változott, hány egyezik az etalonnal), **szivárgás** (`leaks`: a minta
+régi időszakának értékei a kimenetben; 0 kell), **állandók**, **új értékek**, **cégadatok**,
+kitöltetlen **helyőrzők**, XLSX-nél a **fő számok**. Tiszta az eredmény, ha semmi nem szivárog,
+a szerkezet 100%, és minden képlet, állandó, új érték és cégadat megvan. Az önellenőrzés a
+mintát önmagához is méri (szerkezet 100%). A valódi modellel mért pontszám az S9 dolga.

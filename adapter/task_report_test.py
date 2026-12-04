@@ -1,16 +1,25 @@
 import io
 import json
+import os
 import re
+import sys
 import unittest
 import zipfile
+from unittest.mock import patch
 from xml.dom import minidom
 
+import docgen
 import office_agent
 import office_agent_test as agent_test
+import ooxml_guard
+import pptx_master
 import report_layout
 import task_report as tr
 import templates
 from tablestore import TableStore
+
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "harness"))
+import template_set  # noqa: E402
 
 COLUMNS = ["Machine", "Plant", "Line", "Shift", "Availability", "Performance", "Quality",
            "OEE", "Good units", "Planned min", "Excluded"]
@@ -725,6 +734,88 @@ class AgentReportTest(unittest.TestCase):
         self.assertEqual(headers[0][0], "Gép")
         self.assertGreaterEqual(len(headers), 2)
         self.assertTrue(tr.render_xlsx(report).startswith(b"PK"))
+
+
+class PptxReportTest(unittest.TestCase):
+    """E32 S5: the report as a presentation, on the built-in look or on a company master."""
+
+    def report(self, result=None, **extra):
+        return tr.describe(result or fake_result(**extra), agent_test.ScriptedModel(editor()))
+
+    @staticmethod
+    def slides(data):
+        parts = package_parts(data)
+        names = sorted((n for n in parts if re.match(r"ppt/slides/slide\d+\.xml$", n)),
+                       key=lambda n: int(re.findall(r"\d+", n)[0]))
+        return [re.sub(r"<[^>]+>", "|", parts[n].decode("utf-8")) for n in names], parts
+
+    def master(self):
+        import ooxml_guard
+        raw = template_set.pptx([{"layout": "title", "title": "Q3 old", "lines": ["old"]}],
+                                "Master", template=True)
+        return ooxml_guard.check(raw, "pptx", name="master.potx")
+
+    def test_the_deck_has_a_cover_a_summary_the_sections_and_the_sources_last(self):
+        slides = tr.deck_slides(self.report())
+        self.assertEqual([s["title"] for s in slides],
+                         ["OEE 2025", "Összefoglaló", "Gépek", "OEE by machine", "Eredménytáblák",
+                          "Megjegyzések", "Források"])
+        self.assertTrue(slides[0]["cover"])
+        self.assertTrue(slides[-1]["final"])
+        self.assertEqual(slides[1]["bullets"], ["Az L1 sor OEE-je 84,6%, a cél 85%."])
+        table = slides[3]["table"]
+        self.assertEqual(table["header"], ["Machine", "Plant", "Line", "Good units",
+                                           "Planned min", "Excluded"])
+        self.assertEqual(table["rows"][0], ["over limit", "P1", "L1", "12\u00a0345", "480,50",
+                                            "igen"])
+        self.assertEqual(table["align"], [None, None, None, "r", "r", None])
+        self.assertIn("11 oszlopból 6 látható", slides[3]["note"])
+        self.assertEqual(slides[-1]["bullets"], ["oee.xlsx, Data: 40 sor", "rules.docx (dokumentum)"])
+
+    def test_a_long_table_is_an_extract_of_six_rows(self):
+        result = fake_result()
+        result["tables"][0]["rows"] = [["m%02d" % i, "P1", "L1", "A", 0.9, 0.9, 0.9, 0.5, i, 480, 0]
+                                       for i in range(25)]
+        slides = tr.deck_slides(self.report(result))
+        table = next(s for s in slides if s.get("table"))
+        self.assertEqual(len(table["table"]["rows"]), tr.DECK_ROWS)
+        self.assertIn("6 sor (25 sorból)", table["note"])
+        self.assertIn("munkafüzet", table["note"])
+
+    def test_the_figures_are_the_engines_and_the_cover_is_dated_at_the_callers_offset(self):
+        report = self.report()
+        data = tr.render_pptx(report, now=0, offset=-60)
+        slides, _ = self.slides(data)
+        self.assertIn("1969-12-31", slides[0])
+        self.assertIn("1970-01-01", self.slides(tr.render_pptx(report, now=0, offset=60))[0][0])
+        self.assertIn("12\u00a0345", "".join(slides))
+        self.assertIn("84,6%", "".join(slides))
+        ooxml_guard.check(data, "pptx", name="r.pptx")
+
+    def test_on_a_company_master_the_slides_use_its_layouts_and_not_the_samples_text(self):
+        data = tr.render_pptx(self.report(), master=self.master(), now=0)
+        slides, parts = self.slides(data)
+        self.assertEqual(len(slides), 7)
+        text = b"".join(parts.values())
+        self.assertNotIn(b"Q3 old", text)
+        self.assertIn(b'<p:ph type="ctrTitle"/>', parts["ppt/slides/slide1.xml"])
+        self.assertIn(b"ppt/media/logo.png", b" ".join(n.encode() for n in parts))
+        self.assertEqual(parts["ppt/slides/slide4.xml"].count(b"<a:tr "), 3)
+        package = ooxml_guard.check(data, "pptx", name="r.pptx")
+        self.assertFalse(package.template)
+
+    def test_a_master_without_a_usable_layout_leaves_the_builtin_look(self):
+        builtin = ooxml_guard.check(docgen.render_pptx("## A\n- b"), "pptx", name="a.pptx")
+        data = tr.render_pptx(self.report(), master=builtin, now=0)
+        slides, parts = self.slides(data)
+        self.assertEqual(len(slides), 7)
+        self.assertIn(b"ViVeSec", parts["ppt/theme/theme1.xml"])
+
+    def test_the_slide_limit_keeps_the_sources(self):
+        with patch.object(pptx_master, "SETTINGS", {"max_slides": 4}):
+            slides, _ = self.slides(tr.render_pptx(self.report(), now=0))
+        self.assertEqual(len(slides), 4)
+        self.assertIn("rules.docx", slides[-1])
 
 
 if __name__ == "__main__":

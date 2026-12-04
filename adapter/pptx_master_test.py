@@ -1,0 +1,238 @@
+"""pptx_master (E32 S5): a deck on the slide master of a company .potx/.pptx. The
+sample presentations are generated here (harness/template_set.py), none is kept
+in the repository."""
+import io
+import os
+import re
+import sys
+import tempfile
+import unittest
+import zipfile
+from unittest.mock import patch
+
+import docgen
+import ooxml_guard
+import pptx_master
+
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "harness"))
+import template_score  # noqa: E402
+import template_set  # noqa: E402
+
+P_NS = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+
+
+def unzip(raw):
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        return {name: z.read(name) for name in z.namelist()}
+
+
+def zipped(parts):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in parts.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def sample(template=True, slides=None):
+    slides = slides if slides is not None else [
+        {"layout": "title", "title": "Q3 2026 old results", "lines": ["old total 1245"]},
+        {"layout": "content", "title": "Old summary", "lines": ["old secret line"]}]
+    return template_set.pptx(slides, "Northern Light", template=template)
+
+
+DECK = [
+    {"cover": True, "title": "Q4 2026 sales", "body": ["Draft"]},
+    {"title": "Summary", "bullets": ["Total 1 042", "Best: West"]},
+    {"title": "Regions", "table": {"header": ["Region", "Total"],
+                                   "rows": [["West", "300"], ["East", "250"]],
+                                   "align": [None, "r"]}, "note": "Every row is in the workbook."},
+    {"title": "Trend", "bullets": ["Up"],
+     "chart": {"unit": "M", "points": [{"label": "Q3", "display": "10", "value": 10.0},
+                                       {"label": "Q4", "display": "12", "value": 12.0}]}},
+    {"title": "Sources", "bullets": ["sales.csv"], "final": True},
+]
+
+
+def build(deck=None, raw=None, **kwargs):
+    raw = raw or sample()
+    package = ooxml_guard.check(raw, "pptx", name="master.potx")
+    return pptx_master.build(package, deck if deck is not None else DECK, "Q4", **kwargs)
+
+
+class BuildTest(unittest.TestCase):
+    def setUp(self):
+        self.out = build()
+        self.parts = unzip(self.out)
+
+    def slide(self, number):
+        return self.parts["ppt/slides/slide%d.xml" % number].decode("utf-8")
+
+    def layout_of(self, number):
+        rels = self.parts["ppt/slides/_rels/slide%d.xml.rels" % number].decode()
+        return re.search(r'Target="\.\./slideLayouts/(slideLayout\d)\.xml"', rels).group(1)
+
+    def test_the_result_passes_the_closed_check_as_a_presentation(self):
+        package = ooxml_guard.check(self.out, "pptx", name="deck.pptx")
+        self.assertFalse(package.template)
+        self.assertEqual(len(package.slides()), 5)
+        self.assertEqual(ooxml_guard.check(self.out, "pptx").notices, [])
+
+    def test_a_potx_becomes_a_pptx_and_a_pptx_stays_one(self):
+        self.assertIn(b"presentationml.presentation.main+xml", self.parts["[Content_Types].xml"])
+        self.assertNotIn(b"template.main+xml", self.parts["[Content_Types].xml"])
+        again = build(raw=sample(template=False))
+        self.assertFalse(ooxml_guard.check(again, "pptx").template)
+
+    def test_the_master_the_layouts_the_theme_and_the_logo_stay(self):
+        original = unzip(sample())
+        for name in ("ppt/slideMasters/slideMaster1.xml", "ppt/theme/theme1.xml"):
+            self.assertEqual(self.parts[name], original[name])
+        self.assertEqual(self.parts["ppt/media/logo.png"], template_set.LOGO)
+        self.assertEqual(sum(1 for n in self.parts if n.startswith("ppt/slideLayouts/slide")), 3)
+
+    def test_the_samples_slides_do_not_stay(self):
+        text = b"".join(self.parts.values())
+        for gone in (b"old secret", b"Old summary", b"Q3 2026", b"old total"):
+            self.assertNotIn(gone, text)
+        self.assertEqual(sorted(n for n in self.parts if re.match(r"ppt/slides/slide\d+\.xml$", n)),
+                         ["ppt/slides/slide%d.xml" % i for i in range(1, 6)])
+
+    def test_the_slides_go_into_the_placeholders_of_their_layouts(self):
+        self.assertEqual([self.layout_of(n) for n in range(1, 6)],
+                         ["slideLayout1", "slideLayout2", "slideLayout3", "slideLayout2",
+                          "slideLayout2"])
+        cover = self.slide(1)
+        self.assertIn('<p:ph type="ctrTitle"/>', cover)
+        self.assertIn('<p:ph type="subTitle" idx="1"/>', cover)
+        self.assertIn("Q4 2026 sales", cover)
+        content = self.slide(2)
+        self.assertIn('<p:ph type="title"/>', content)
+        self.assertIn('<p:ph type="body" idx="1"/>', content)
+        self.assertIn("Total 1 042", content)
+        self.assertNotIn("<a:latin", content)       # the fonts are the master's
+        self.assertNotIn("srgbClr", content)
+
+    def test_a_table_is_a_native_table_under_the_title(self):
+        slide = self.slide(3)
+        self.assertEqual(slide.count("<a:tr "), 3)
+        self.assertEqual(slide.count("<a:gridCol "), 2)
+        self.assertIn("<a:t>West</a:t>", slide)
+        self.assertIn('algn="r"', slide)
+        self.assertIn("Every row is in the workbook.", slide)
+        self.assertIn('<p:ph type="title"/>', slide)
+        self.assertNotIn('type="body"', slide)
+
+    def test_a_chart_is_the_bars_of_the_built_in_look_below_the_bullets(self):
+        slide = self.slide(4)
+        self.assertIn('name="Bar 2"', slide)
+        self.assertIn("<a:t>Q4</a:t>", slide)
+        self.assertIn('type="body" idx="1"', slide)
+
+    def test_the_slides_fit_the_look_of_the_sample(self):
+        with tempfile.TemporaryDirectory() as folder:
+            template_set.generate(folder)
+            case = os.path.join(folder, "prezentacio")
+            path = os.path.join(case, "out.pptx")
+            with open(os.path.join(case, "minta", "Eszaki_Feny_arculat.potx"), "rb") as handle:
+                package = ooxml_guard.check(handle.read(), "pptx", name="a.potx")
+            with open(path, "wb") as handle:
+                handle.write(pptx_master.build(package, DECK, "Q4"))
+            score = template_score.score(case, path)
+        self.assertEqual(score["structure"], 100.0, score)
+        self.assertEqual(score["leaks"], [])
+
+    def test_the_presentation_lists_only_the_new_slides(self):
+        presentation = self.parts["ppt/presentation.xml"].decode()
+        self.assertEqual(presentation.count("<p:sldId "), 5)
+        self.assertLess(presentation.index("<p:sldMasterIdLst"),
+                        presentation.index("<p:sldIdLst"))
+        self.assertLess(presentation.index("<p:sldIdLst"), presentation.index("<p:sldSz"))
+        self.assertEqual(self.parts["ppt/_rels/presentation.xml.rels"].count(b"/slide\""), 5)
+
+
+class OtherPartsTest(unittest.TestCase):
+    def test_sections_the_thumbnail_and_the_samples_pictures_are_dropped(self):
+        parts = unzip(sample())
+        parts["ppt/presentation.xml"] = parts["ppt/presentation.xml"].replace(
+            b"</p:presentation>",
+            b'<p:extLst><p:ext uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}"><p14:sectionLst '
+            b'xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main">'
+            b'<p14:section name="Old" id="{1}"><p14:sldIdLst><p14:sldId id="256"/>'
+            b'</p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst></p:presentation>')
+        parts["ppt/media/old.png"] = template_set.LOGO[:-1] + b"\x82"
+        parts["ppt/slides/_rels/slide2.xml.rels"] = parts[
+            "ppt/slides/_rels/slide2.xml.rels"].replace(
+            b"</Relationships>", b'<Relationship Id="rId9" Type="http://schemas.openxmlformats'
+            b'.org/officeDocument/2006/relationships/image" Target="../media/old.png"/>'
+            b"</Relationships>")
+        parts["docProps/thumbnail.png"] = template_set.LOGO
+        parts["_rels/.rels"] = parts["_rels/.rels"].replace(
+            b"</Relationships>", b'<Relationship Id="rId9" Type="http://schemas.openxmlformats.'
+            b'org/package/2006/relationships/metadata/thumbnail" Target="docProps/thumbnail.png"/>'
+            b"</Relationships>")
+        raw = zipped(parts)
+        ooxml_guard.check(raw, "pptx", name="a.potx")
+        out = unzip(build(raw=raw))
+        self.assertNotIn("ppt/media/old.png", out)
+        self.assertNotIn("docProps/thumbnail.png", out)
+        self.assertIn("ppt/media/logo.png", out)
+        self.assertNotIn(b"sectionLst", out["ppt/presentation.xml"])
+        self.assertNotIn(b"thumbnail", out["_rels/.rels"])
+        self.assertIn(b"<Slides>5</Slides>", out["docProps/app.xml"])
+        self.assertIn(b"<dc:title>Q4</dc:title>", out["docProps/core.xml"])
+
+    def test_a_master_without_a_layout_with_a_title_and_a_body_is_refused(self):
+        raw = docgen.render_pptx("## One\n- a")
+        package = ooxml_guard.check(raw, "pptx", name="builtin.pptx")
+        with self.assertRaises(pptx_master.FillError) as caught:
+            pptx_master.build(package, DECK)
+        self.assertEqual(caught.exception.reason, "no_layout")
+
+    def test_a_layout_without_its_own_frame_takes_the_masters(self):
+        template = pptx_master.Template(ooxml_guard.check(sample(), "pptx", name="a.potx"))
+        self.assertEqual(template.content.body_frame, (609600, 1600200, 10972800, 4525963))
+        self.assertEqual(template.names(), ["Címdia", "Csak cím", "Cím és tartalom"])
+        self.assertEqual(template.head_text(), "lt1")
+
+
+class LimitsTest(unittest.TestCase):
+    def test_the_slide_limit_cuts_the_middle_and_keeps_the_cover_and_the_sources(self):
+        out = unzip(build(max_slides=3))
+        self.assertEqual(sorted(n for n in out if re.match(r"ppt/slides/slide\d+\.xml$", n)),
+                         ["ppt/slides/slide%d.xml" % i for i in range(1, 4)])
+        self.assertIn(b"Sources", out["ppt/slides/slide3.xml"])
+        self.assertIn(b"Q4 2026 sales", out["ppt/slides/slide1.xml"])
+
+    def test_the_limit_comes_from_the_environment_or_the_default(self):
+        self.assertEqual(pptx_master.settings({})["max_slides"], 30)
+        self.assertEqual(pptx_master.settings({"ADAPTER_PPTX_MAX_SLIDES": "12"})["max_slides"], 12)
+        for bad in ("0", "x", "-3", "99999"):
+            self.assertEqual(pptx_master.settings({"ADAPTER_PPTX_MAX_SLIDES": bad})["max_slides"],
+                             30, bad)
+        with patch.object(pptx_master, "SETTINGS", {"max_slides": 2}):
+            names = [n for n in unzip(build()) if re.match(r"ppt/slides/slide\d+\.xml$", n)]
+        self.assertEqual(len(names), 2)
+
+    def test_a_long_text_goes_on_over_more_slides(self):
+        deck = [{"cover": True, "title": "T"},
+                {"title": "Long", "bullets": ["line %d" % i for i in range(16)]}]
+        slides = pptx_master.split_slides(deck)
+        self.assertEqual([s.get("title") for s in slides], ["T", "Long (1/3)", "Long (2/3)",
+                                                            "Long (3/3)"])
+        self.assertEqual(sum(len(s.get("bullets") or []) for s in slides[1:]), 16)
+        out = unzip(build(deck))
+        self.assertIn(b"Long (3/3)", out["ppt/slides/slide4.xml"])
+
+    def test_the_builtin_look_takes_the_limit_and_the_tables_too(self):
+        with patch.object(pptx_master, "SETTINGS", {"max_slides": 2}):
+            raw = docgen.render_pptx("", "T", slides=DECK)
+        out = unzip(raw)
+        self.assertEqual(len([n for n in out if re.match(r"ppt/slides/slide\d+\.xml$", n)]), 2)
+        raw = docgen.render_pptx("", "T", slides=DECK)
+        self.assertIn(b"<a:tbl>", unzip(raw)["ppt/slides/slide3.xml"])
+        ooxml_guard.check(raw, "pptx", name="a.pptx")
+
+
+if __name__ == "__main__":
+    unittest.main()

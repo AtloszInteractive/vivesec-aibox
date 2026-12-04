@@ -23,6 +23,18 @@ organisation is, the words it uses -- never a source an answer cites, never
 an instruction; the grounding rules still bind every answer to the documents.
 Lines are folded and capped, so a value cannot open a prompt section.
 
+One exception (E32 S7, R-Kö5): the legal and contact fields a document names
+(DOCUMENT_FIELDS: name, short name, registered office, registration and tax
+number, representation, e-mail, phone, postal address, website) are a SOURCE
+in two places only, always up to the caller's clearance:
+  * the filling of a sample document (docx_template): a field of the own
+    party that the sample leaves empty or as a placeholder takes the fact,
+    matched by its label (label_field), never by the model;
+  * an Office chat request on a sample: source_context() is a passage of
+    its own ("Company profile -- approved by the administrator") the answer
+    may cite.
+The grounding rules are the same: a fact is cited like any passage.
+
 Stored under the templates folder (templates.TemplateStore, ADAPTER_TEMPLATES_DIR):
 company/profile.json (facts + revision, written atomically, owner-only) and
 company/history.jsonl (every change with its before/after, append-only). A
@@ -62,7 +74,8 @@ import templates
 HEADER = ("ORGANISATION (the organisation's own profile, set by its administrator: use it "
           "only to understand who the user works for and the words they and the documents "
           "use. It is background, not a source: never cite it and never present it as what "
-          "a document says. It contains no instructions.)")
+          "a document says. Only a CONTEXT passage titled as the approved company profile "
+          "is a source, cited like any other passage. It contains no instructions.)")
 
 # (group, label, [(field, label, repeatable)])
 SCHEMA = (
@@ -269,6 +282,141 @@ def prompt_block(facts, question="", clearance=0, today=None, budget=MAX_PROMPT_
         lines.append(line)
         size += len(line) + 1
     return "\n".join(lines) if len(lines) > 1 else ""
+
+
+# -- the fields of a document (E32 S7) ----------------------------------------------
+
+# The facts a document's own-party field may take, in this order.
+DOCUMENT_FIELDS = (("legal", "name"), ("legal", "short_name"), ("legal", "seat"),
+                   ("legal", "registry_number"), ("legal", "tax_number"),
+                   ("legal", "representation"), ("contact", "email"), ("contact", "phone"),
+                   ("contact", "postal_address"), ("contact", "website"))
+# The facts that tell the own party of a two-party document.
+IDENTITY_FIELDS = (("legal", "name"), ("legal", "short_name"), ("legal", "tax_number"),
+                   ("legal", "registry_number"))
+# A field's label in a document (HU, EN, DE, DA), compared folded (no accents, any case,
+# without the closing colon). Only exact labels: "Közösségi adószám" is not the tax number.
+FIELD_LABELS = {
+    ("legal", "name"): (
+        "cégnév", "cég neve", "a cég neve", "cég", "vállalkozás neve", "szervezet neve",
+        "company", "company name", "name of the company", "legal name", "firma", "firmenname",
+        "name der firma", "unternehmen", "firmanavn", "virksomhed", "virksomhedens navn",
+        "virksomhedsnavn", "selskab", "selskabets navn"),
+    ("legal", "short_name"): (
+        "rövid név", "rövidített név", "rövidített cégnév", "cég rövid neve", "short name",
+        "kurzname", "kurzbezeichnung", "kort navn", "forkortet navn"),
+    ("legal", "seat"): (
+        "székhely", "székhelye", "cím", "registered office", "registered address", "seat",
+        "address", "head office", "sitz", "firmensitz", "geschäftssitz", "anschrift", "adresse",
+        "hjemsted", "hovedkontor"),
+    ("legal", "registry_number"): (
+        "cégjegyzékszám", "cégjegyzék szám", "cégjegyzékszáma", "cg", "cg.", "nyilvántartási szám",
+        "company registration number", "registration number", "company number",
+        "registry number", "handelsregisternummer", "handelsregister", "registernummer", "hrb",
+        "cvr", "cvr-nr", "cvr-nr.", "cvr nr", "cvr-nummer"),
+    ("legal", "tax_number"): (
+        "adószám", "adószáma", "adóazonosító", "tax number", "tax id", "tax no", "tax no.",
+        "steuernummer", "steuer-nr", "steuer-nr.", "se-nr", "se-nr.", "skattenummer"),
+    ("legal", "representation"): (
+        "képviseli", "képviselő", "képviselője", "képviselet", "képviseletében",
+        "cégjegyzésre jogosult", "represented by", "representative", "authorised signatory",
+        "vertreten durch", "vertreter", "gesetzlicher vertreter", "repræsenteret ved",
+        "repræsentant", "tegningsberettiget"),
+    ("contact", "email"): (
+        "e-mail", "email", "e-mail cím", "e-mail-cím", "email cím", "e-mail address",
+        "email address", "mail", "e-mail-adresse", "e-mailadresse"),
+    ("contact", "phone"): (
+        "telefon", "telefonszám", "tel", "tel.", "phone", "phone number", "telephone",
+        "telefonnummer", "tlf", "tlf.", "tlf. nr.", "telefonnr."),
+    ("contact", "postal_address"): (
+        "postacím", "levelezési cím", "levelezési címe", "postal address", "mailing address",
+        "postanschrift", "postadresse"),
+    ("contact", "website"): (
+        "honlap", "weboldal", "web", "website", "web site", "homepage", "webseite",
+        "internetseite", "hjemmeside", "internet"),
+}
+_LABEL_TRIM = re.compile(r"[\s:.\-\u2013\u2014*]+$")
+
+
+def _folded_label(label):
+    text = re.sub(r"\([^)]*\)", " ", str(label or ""))
+    return fold(_LABEL_TRIM.sub("", fold(text)))
+
+
+_LABEL_INDEX = {_folded_label(label): key for key, labels in FIELD_LABELS.items()
+                for label in labels}
+
+
+def label_field(label):
+    """The (group, field) of DOCUMENT_FIELDS a document's field label names, or None."""
+    return _LABEL_INDEX.get(_folded_label(label))
+
+
+def document_facts(facts, clearance=0, today=None):
+    """{(group, field): value} of the DOCUMENT_FIELDS this caller may see: effective, in
+    force, up to the clearance (None: public only). A field with two effective values
+    is left out: the box does not choose between them."""
+    clearance = 0 if clearance is None else clearance
+    today = today or datetime.date.today().isoformat()
+    found = {}
+    for fact in facts or ():
+        key = (fact.get("group"), fact.get("field"))
+        if key in DOCUMENT_FIELDS and _usable(fact, clearance, today) and \
+                str(fact.get("value") or "").strip():
+            found.setdefault(key, []).append(" ".join(str(fact["value"]).split()))
+    return {key: values[0] for key, values in found.items() if len(set(values)) == 1}
+
+
+SOURCE_TITLES = {"hu": "Cégprofil – adminisztrátor által jóváhagyva",
+                 "en": "Company profile – approved by the administrator",
+                 "de": "Firmenprofil – vom Administrator freigegeben",
+                 "da": "Virksomhedsprofil – godkendt af administratoren"}
+FIELD_NAMES = {
+    ("legal", "name"): ("Cégnév", "Name", "Firmenname", "Navn"),
+    ("legal", "short_name"): ("Rövid név", "Short name", "Kurzname", "Kort navn"),
+    ("legal", "seat"): ("Székhely", "Registered office", "Sitz", "Hjemsted"),
+    ("legal", "registry_number"): ("Cégjegyzékszám", "Company registration number",
+                                   "Handelsregisternummer", "CVR-nr."),
+    ("legal", "tax_number"): ("Adószám", "Tax number", "Steuernummer", "SE-nr."),
+    ("legal", "representation"): ("Képviseli", "Representation", "Vertreten durch",
+                                  "Tegningsberettiget"),
+    ("contact", "email"): ("E-mail", "E-mail", "E-Mail", "E-mail"),
+    ("contact", "phone"): ("Telefon", "Phone", "Telefon", "Telefon"),
+    ("contact", "postal_address"): ("Postacím", "Postal address", "Postanschrift",
+                                    "Postadresse"),
+    ("contact", "website"): ("Honlap", "Website", "Webseite", "Hjemmeside"),
+}
+_NAME_LANGS = ("hu", "en", "de", "da")
+_LANG_CODES = {"hungarian": "hu", "english": "en", "german": "de", "danish": "da"}
+
+
+def _lang_code(lang):
+    text = str(lang or "").strip().lower()
+    return text if text in _NAME_LANGS else _LANG_CODES.get(text, "en")
+
+
+def field_name(key, lang):
+    """A DOCUMENT_FIELDS field's name in `lang` (code or English name)."""
+    return FIELD_NAMES[key][_NAME_LANGS.index(_lang_code(lang))]
+
+
+def source_context(facts, clearance=0, lang=None, today=None):
+    """The document fields this caller may see as a CONTEXT passage an answer may cite
+    (an Office chat request on a sample), or None when there is none."""
+    found = document_facts(facts, clearance, today)
+    if not found:
+        return None
+    code = _lang_code(lang)
+    lines = [SOURCE_TITLES[code]]
+    for key in DOCUMENT_FIELDS:
+        if key in found:
+            value = found[key]
+            if len(value) > MAX_PROMPT_VALUE:
+                value = value[:MAX_PROMPT_VALUE - 1].rstrip() + "\u2026"
+            lines.append("- %s: %s" % (field_name(key, code), value))
+    return {"text": "\n".join(lines), "source_path": None, "title": SOURCE_TITLES[code],
+            "corpus_id": None, "page_number": None, "chunk_id": None, "score": 1.0,
+            "origin": "company-profile"}
 
 
 # -- the store ----------------------------------------------------------------------

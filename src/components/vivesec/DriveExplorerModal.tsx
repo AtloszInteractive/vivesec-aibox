@@ -21,6 +21,7 @@ import {
   Loader2,
   Lock,
   Menu,
+  Presentation,
   RefreshCw,
   Rows3,
   Search,
@@ -38,7 +39,7 @@ const HEAD = "var(--surface-0)";
 export type ExplorerFile = {
   id: string;
   name: string;
-  type: "pdf" | "docx" | "xlsx" | "csv" | "md" | "txt";
+  type: "pdf" | "docx" | "xlsx" | "pptx" | "csv" | "md" | "txt";
   size: string;
   modified: string;
   folder?: string;
@@ -60,6 +61,7 @@ function sizeToBytes(value: string) {
 
 function iconFor(type: ExplorerFile["type"]) {
   if (type === "xlsx" || type === "csv") return FileSpreadsheet;
+  if (type === "pptx") return Presentation;
   if (type === "md") return FileCode;
   if (type === "txt") return FileBarChart;
   return FileText;
@@ -76,6 +78,7 @@ function tintFor(type: ExplorerFile["type"]) {
   if (type === "xlsx" || type === "csv")
     return "bg-emerald-400/10 text-emerald-700 dark:text-emerald-300";
   if (type === "docx") return "bg-sky-400/10 text-sky-700 dark:text-sky-300";
+  if (type === "pptx") return "bg-orange-400/10 text-orange-700 dark:text-orange-300";
   if (type === "md") return "bg-violet-400/10 text-violet-700 dark:text-violet-300";
   if (type === "txt") return "bg-amber-400/10 text-amber-700 dark:text-amber-300";
   return "bg-rose-400/10 text-rose-700 dark:text-rose-300";

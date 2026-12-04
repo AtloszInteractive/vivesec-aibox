@@ -341,6 +341,32 @@ def refusal(lang):
     return _REFUSALS.get(lang or "", _REFUSALS["English"])
 
 
+# E32 S6: the placeholder of a field a document written on a sample leaves to the
+# user (the DOCX filler writes it too, highlighted).
+FILL_MARKS = {"Hungarian": "[KITÖLTENDŐ]", "English": "[TO BE FILLED]",
+              "German": "[AUSZUFÜLLEN]", "Danish": "[UDFYLDES]"}
+
+# E32 S6: an Office chat request on a named or selected sample (service: the sample is
+# read whole). Only this task; the grounding rules stay as they are.
+SAMPLE_INSTRUCTION = (
+    "SAMPLE: the passages of %s are a SAMPLE, a document of the same kind filled for an "
+    "earlier period (or a template). When the request asks for a document like it, write "
+    "the new document in the sample's structure: the same title, headings, sections and "
+    "their order, the same tables and fields, and its fixed wording (the organisation's own "
+    "details, clauses, signature lines) word for word. The sample's period-bound values "
+    "(its dates, figures, names of other parties, decisions and events of the earlier "
+    "period) are never facts of the new document: take every new value from the other "
+    "passages, and where none gives it write %s instead of the sample's old value. A "
+    "passage titled as the approved company profile is a source for the organisation's own "
+    "details: cite it with its [#n] marker.")
+
+
+def sample_instruction(path, lang=None):
+    """The task block of a request on a sample; `path` as CONTEXT names its passages."""
+    return SAMPLE_INSTRUCTION % (str(path or "") or "the sample",
+                                 FILL_MARKS.get(lang or "", FILL_MARKS["English"]))
+
+
 # The headings of a task's structure in the other answer languages (the template is
 # English). Only the document analysis (E10a, the "Analyse file" button) so far.
 TASK_HEADINGS = {
@@ -386,13 +412,19 @@ OFFICE_CAPABILITIES = (
     "- The user's files are on the box's drives; they never need to upload or paste "
     "a file that is on a drive. Never ask the user to upload, attach or paste a file.\n"
     "- Under every answer there is a 'Save to drive' button: it saves that answer as a "
-    "PDF, Word (DOCX) or Markdown file on the drive. When the user wants a document, "
-    "file, Word or PDF, write the content in the answer and tell them to use that "
-    "button. Never say that you cannot create or save a file, and never tell them to "
-    "copy the text into Word themselves.\n"
+    "PDF, Word (DOCX), PowerPoint (PPTX) or Markdown file on the drive. When the user "
+    "wants a document, file, Word, PDF or PowerPoint, write the content in the answer "
+    "and tell them to use that button. Never say that you cannot create or save a "
+    "file, and never tell them to copy the text into Word themselves.\n"
+    "- A presentation is made the same way: each slide is a '## ' heading with its "
+    "bullet points under it, and the PPTX button turns those headings into slides. "
+    "Never say that you cannot make a presentation.\n"
     "- A question over many or whole files can be run as a task: the 'Run as a task' "
     "button under the answer (or the Task mode switch above the input) reads the "
-    "complete files and saves the result.\n"
+    "complete files and saves the result. A task's result can also be made in the "
+    "form of an earlier document or a company template: the user names that file (or "
+    "picks the template) as the sample, and the result is saved as a Word, Excel or "
+    "PowerPoint file like it.\n"
     "- The user can select files in the file panel, or name them in the question, so "
     "the answer is based on exactly those; the drive selector narrows the search to "
     "chosen drives.\n"
@@ -682,6 +714,9 @@ def build_context(contexts):
         })
         if quality is not None:
             citations[-1]["ocr_quality"] = quality
+        if c.get("origin") == "company-profile":
+            # not a file: the UI words it itself, the footer names it by its title
+            citations[-1].update(origin="company-profile", title=c.get("title"))
     return "\n\n".join(blocks), citations
 
 
@@ -837,7 +872,7 @@ def _read_stream(response, cancel_event=None, progress_callback=None):
 def generate(question, contexts, lang=None, history=None, task=None,
              params=None, num_ctx=None, chat_only=False, agent=None,
              cancel_event=None, progress_callback=None, profile="grounded",
-             office=None):
+             office=None, sample=None):
     """Return (answer, backend_label). answer is None when generation is off or
     Ollama is unreachable (caller still has the raw hits). 'history' is an
     optional list of prior {"role","content"} turns for multi-turn follow-ups;
@@ -853,7 +888,9 @@ def generate(question, contexts, lang=None, history=None, task=None,
     it shapes role and tone only, never the grounding. 'office' ({"drives":
     [...]}) marks the Office AI chat: its prompts describe what the box can do and
     an empty or insufficient search is answered without claiming the data is
-    absent; None (the Matrix AI) leaves the prompts unchanged."""
+    absent; None (the Matrix AI) leaves the prompts unchanged. 'sample' (the
+    path of a sample the Office chat read whole, E32 S6) adds the sample
+    instruction (SAMPLE_INSTRUCTION) as the task block of a grounded answer."""
     lang = lang if lang is not None else ANSWER_LANG
     if GENERATE == "off":
         return None, "disabled"
@@ -967,6 +1004,8 @@ def generate(question, contexts, lang=None, history=None, task=None,
     if office is not None:
         system += office_block(office.get("drives"))
     task_block = TASK_INSTRUCTIONS.get(task or "")
+    if sample and not task_block:
+        task_block = sample_instruction(sample, lang)
     if task_block and task in TASK_HEADINGS and lang in TASK_HEADINGS[task]:
         # The structure is written in English; an English heading pulls the whole answer
         # into English (E62), so the headings are given in the answer's language.

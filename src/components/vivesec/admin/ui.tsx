@@ -135,11 +135,45 @@ const ERROR_TEXT: Record<string, string> = {
   updates_unavailable: "Updates are not set up on this AI Box.",
   checked_recently: "The AI Box checked for updates a moment ago. Try again in a minute.",
   check_unavailable: "No update check can run now.",
+  library_not_configured:
+    "No template folder is configured on this AI Box (ADAPTER_TEMPLATES_DIR).",
+  library_full: "The template library is full. Delete a template first.",
+  name_exists: "A template with this name already exists.",
+  assignment_off: "This AI Box has no room assignment: every template is available to every user.",
+  library_unreadable: "The template library cannot be read.",
+  not_found: "The template no longer exists. Refresh the list.",
+  invalid_name: "This name is not allowed (empty, too long or with control characters).",
+  invalid_rooms: "A room is not valid. Choose the rooms from the list.",
+  invalid_content: "The file is empty or did not arrive correctly.",
+  invalid_id: "The template is not valid. Refresh the list.",
+  invalid_json: "The request could not be read. Try again.",
+  not_presentation: "Only a presentation (.pptx, .potx) can be the default slide master.",
+  not_pptx: "This is not a PowerPoint presentation or template (.pptx, .potx).",
+  not_ooxml: "This is not a Word, Excel or PowerPoint file.",
+  embedded_object:
+    "The file contains an embedded object (an embedded file, a chart with its own workbook). Remove it.",
+  external_data:
+    "The file takes data from outside itself (an external workbook, a data connection or a mail merge source). Remove such links.",
+  unsafe_formula:
+    "A formula can reach outside the file or run code (for example WEBSERVICE or DDE). Remove it.",
+  pivot: "The file contains a pivot table, which is not supported yet.",
+  revisions: "The file has tracked changes. Accept or reject them and save it again.",
+  comments: "The file has comments. Delete them and save it again.",
 };
 
-export function errorText(error: unknown, tm: Tm): string {
+// The template library takes Word, Excel and PowerPoint files whole, so a few
+// codes read differently than for the Word frame above.
+const LIBRARY_ERROR_TEXT: Record<string, string> = {
+  macros: "The file contains macros. Save it in a format without macros.",
+  unsupported_content:
+    "The file contains something the AI Box does not take over (an unknown part or a DTD).",
+  unsafe_field:
+    "A Word field can fetch content or run something (for example INCLUDETEXT or DDE). Only simple fields such as page numbers and dates are allowed.",
+};
+
+export function errorText(error: unknown, tm: Tm, library = false): string {
   if (error instanceof AdminError) {
-    const known = ERROR_TEXT[error.code];
+    const known = (library && LIBRARY_ERROR_TEXT[error.code]) || ERROR_TEXT[error.code];
     const text = known ? tm(known) : `${tm("The request failed.")} (${error.code})`;
     return error.detail ? `${text} ${error.detail}` : text;
   }

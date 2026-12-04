@@ -20,13 +20,14 @@ import time
 
 import drivestore
 import office_agent
+import sample_fill
 import scheduler
 import tablestore
 import task_report
 import workpack
 
 KIND = "office_task"
-FORMATS = ("docx", "xlsx")
+FORMATS = ("docx", "xlsx", "pptx")
 DEFAULT_RESULT_FOLDER = "agent_outputs"
 DEFAULT_QUEUE_MAX = 3
 DEFAULT_SUGGEST_SECONDS = 60.0
@@ -200,6 +201,80 @@ def open_questions(result):
             if question.get("status") == "open"]
 
 
+# -- the sample (E32) ----------------------------------------------------------------
+
+MAX_PATH_CHARS = 4096
+OUTPUT_TEMPLATE = "template"
+OUTPUT_REPORT = "report"
+
+
+def parse_template(body, base=None):
+    """The sample role of a task request: {"sample": {"path": <drive-absolute
+    file>} | {"library": <template id>}, "with_report": bool}, the keys a body
+    leaves out taken from `base` (a refinement keeps its task's). `sample:
+    null` drops it. A file is checked against the scope like the data and a
+    library template against the caller's rooms (see service._task_queue)."""
+    out = {key: value for key, value in (base or {}).items()
+           if key in ("sample", "with_report")}
+    if not isinstance(body, dict):
+        return out
+    if "sample" in body:
+        raw = body["sample"]
+        if raw is None:
+            out.pop("sample", None)
+        elif isinstance(raw, dict) and set(raw) == {"library"} and isinstance(raw["library"], str) \
+                and raw["library"].strip() and len(raw["library"]) <= MAX_PATH_CHARS:
+            out["sample"] = {"library": raw["library"].strip()}
+        elif isinstance(raw, dict) and set(raw) == {"path"} and isinstance(raw["path"], str) \
+                and raw["path"].strip() and len(raw["path"]) <= MAX_PATH_CHARS:
+            out["sample"] = {"path": raw["path"].strip()}
+        else:
+            raise RequestError("invalid_sample",
+                               "'sample' must be {\"path\": <file>} or {\"library\": <id>}")
+    if "with_report" in body:
+        if not isinstance(body["with_report"], bool):
+            raise RequestError("invalid_task", "'with_report' must be true or false")
+        out["with_report"] = body["with_report"]
+    return out
+
+
+def sample_path(request):
+    return ((request or {}).get("sample") or {}).get("path")
+
+
+def sample_library(request):
+    """The id of the library template a task names as its sample, or None."""
+    return ((request or {}).get("sample") or {}).get("library")
+
+
+def sample_label(request):
+    """What the log keeps of the sample: its path, or `library:<id>`."""
+    library = sample_library(request)
+    return sample_path(request) or ("library:%s" % library if library else None)
+
+
+def suggest_sample(request, pack=None):
+    """The sample the files of a task suggest (by name or folder), only for a
+    request that names none: a suggestion the user confirms (S8) by naming it."""
+    if sample_path(request) or sample_library(request):
+        return None
+    paths = [entry.get("path") for entry in (pack or {}).get("files") or []]
+    return sample_fill.suggest(paths) if paths else (request or {}).get("suggested_sample")
+
+
+def outputs(job):
+    """What a finished task can be saved as: the filled sample (when it was
+    filled), the own report (without a filled sample, or when asked for)."""
+    request = job.get("request") or {}
+    result = job.get("result") or {}
+    if not result.get("report"):
+        return []
+    fill = result.get("template") or {}
+    if fill.get("status") == sample_fill.FILLED:
+        return [OUTPUT_TEMPLATE] + ([OUTPUT_REPORT] if request.get("with_report") else [])
+    return [OUTPUT_REPORT]
+
+
 def check_scope(items, req_scope):
     """Every named path must be plain and inside the request's scope: one that
     is not refuses the whole request, before any source is asked about it."""
@@ -332,24 +407,33 @@ def outcome(result):
     return status
 
 
-def job_result(result, report, pack):
+def job_result(result, report, pack, fill=None):
     """What a finished task keeps: the engine's result description, the
-    report description (the draft) and the pack."""
-    return {"ok": True, "kind": KIND, "task_status": outcome(result),
-            "questions": open_questions(result), "text": result.get("text"),
-            "result": result, "report": report, "pack": pack.as_dict()}
+    report description (the draft), the pack and the fill of its sample."""
+    out = {"ok": True, "kind": KIND, "task_status": outcome(result),
+           "questions": open_questions(result), "text": result.get("text"),
+           "result": result, "report": report, "pack": pack.as_dict()}
+    if fill is not None:
+        out["template"] = fill
+    return out
 
 
-def log_summary(payload, code, pack=None):
-    """What the query log keeps of a task: never its text or figures."""
+def log_summary(payload, code, pack=None, sample=None):
+    """What the query log keeps of a task: never its text or figures. The
+    sample counts among the sources."""
     payload = payload if isinstance(payload, dict) else {}
     result = payload.get("result") or {}
-    return {"ok": bool(payload.get("ok")), "status": code,
-            "task_status": payload.get("task_status"),
-            "sources": [entry.path for entry in pack.files] if pack is not None else [],
-            "model_calls": len(result.get("model_calls") or []),
-            "questions": len(payload.get("questions") or []),
-            "error": payload.get("error")}
+    sources = [entry.path for entry in pack.files] if pack is not None else []
+    out = {"ok": bool(payload.get("ok")), "status": code,
+           "task_status": payload.get("task_status"),
+           "sources": sources + ([sample] if sample and sample not in sources else []),
+           "model_calls": len(result.get("model_calls") or []),
+           "questions": len(payload.get("questions") or []),
+           "error": payload.get("error")}
+    if sample:
+        fill = payload.get("template") or {}
+        out.update(sample=sample, template=fill.get("status"))
+    return out
 
 
 def view(job, queue_position=None):
@@ -380,7 +464,11 @@ def view(job, queue_position=None):
             "questions": list(result.get("questions") or []),
             "text": result.get("text"), "draft": result.get("report"),
             "result": result.get("result"), "pack": result.get("pack"),
-            "approved": job.get("task_approved"), "saves": list(job.get("task_saves") or [])}
+            "approved": job.get("task_approved"), "saves": list(job.get("task_saves") or []),
+            "sample": request.get("sample"), "with_report": bool(request.get("with_report")),
+            "suggested_sample": suggest_sample(request, result.get("pack")),
+            "template": sample_fill.view(result.get("template")),
+            "outputs": outputs(job)}
 
 
 # -- the saved result ----------------------------------------------------------------
@@ -403,9 +491,13 @@ def local_time(now=None, offset=None):
     return task_report.local_time(now, offset)
 
 
-def render(report, fmt, frame=None, offset=None):
+def render(report, fmt, frame=None, offset=None, master=None):
+    """The report as a file: DOCX on the organisation's frame, PPTX on the slide
+    master (the built-in look without one), else XLSX."""
     if fmt == "docx":
         return task_report.render_docx(report, frame=frame, offset=offset)
+    if fmt == "pptx":
+        return task_report.render_pptx(report, master=master, offset=offset)
     return task_report.render_xlsx(report, offset=offset)
 
 

@@ -384,10 +384,83 @@ async function adapterUpload<T>(endpoint: string, file: File): Promise<T> {
   });
 }
 
+/** A notice of the closed OOXML check the page tells the administrator about. */
+export type TemplateNotice = { code: string; detail?: string };
+
+/** The file as base64, read in the browser (no call stack limit on big files). */
+function fileBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => {
+      const url = String(reader.result);
+      resolve(url.slice(url.indexOf(",") + 1));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export const readTemplates = () => adapterAdmin<TemplatesState>("templates");
 
-export const uploadWordTemplate = (file: File) =>
-  adapterUpload<TemplatesState & { version: TemplateVersion }>("templates/docx", file);
+/** The ViVeSecBox tile relays no X- headers, so the name travels in the JSON body. */
+export const uploadWordTemplate = async (file: File) =>
+  adapterAdmin<TemplatesState & { version: TemplateVersion & { notices?: TemplateNotice[] } }>(
+    "templates/docx",
+    { name: file.name, content_b64: await fileBase64(file) },
+  );
+
+/* ------------------------------------------------------------------ template library (E32) */
+
+export type LibraryEntry = {
+  id: string;
+  name: string;
+  ext: string;
+  format: "docx" | "xlsx" | "pptx";
+  template: boolean;
+  size: number;
+  uploaded_by: string;
+  uploaded_at: number;
+  updated_by?: string;
+  updated_at?: number;
+  all_rooms: boolean;
+  rooms: string[];
+  default_master?: boolean;
+  notices: TemplateNotice[];
+  summary: { parts?: number; pictures?: number; sheets?: number; slides?: number };
+};
+
+export type LibraryState = {
+  configured: boolean;
+  error: string | null;
+  /** False in the Office AI: every template is for every user. */
+  assignment: boolean;
+  scan: string;
+  templates: LibraryEntry[];
+  extensions: string[];
+  limits: { max_bytes: number; max_templates: number; max_name: number; max_rooms: number };
+};
+
+const LIBRARY = "templates/library";
+
+export const readLibrary = () => adapterAdmin<LibraryState>(`${LIBRARY}/list`, {});
+
+export const uploadLibraryTemplate = async (file: File) =>
+  adapterAdmin<LibraryState & { template: LibraryEntry }>(`${LIBRARY}/upload`, {
+    name: file.name,
+    content_b64: await fileBase64(file),
+  });
+
+export const renameLibraryTemplate = (id: string, name: string) =>
+  adapterAdmin<LibraryState>(`${LIBRARY}/rename`, { id, name });
+
+export const deleteLibraryTemplate = (id: string) =>
+  adapterAdmin<LibraryState>(`${LIBRARY}/delete`, { id });
+
+export const assignLibraryTemplate = (id: string, allRooms: boolean, rooms: string[]) =>
+  adapterAdmin<LibraryState>(`${LIBRARY}/assign`, { id, all_rooms: allRooms, rooms });
+
+export const setDefaultMaster = (id: string | null) =>
+  adapterAdmin<LibraryState>(`${LIBRARY}/default`, { id });
 
 export const activateWordTemplate = (id: string | null) =>
   adapterAdmin<TemplatesState>("templates/docx/activate", { id });

@@ -455,6 +455,17 @@ def pack_inputs(pack, store):
     return pack.describe(store), texts
 
 
+SAMPLE_NOTE = ("\n\nSAMPLE FILE %s (the request's sample, found: it is not data; the box fills "
+               "it from your results afterwards).")
+
+
+def with_sample(description, name):
+    """The pack description with a line that names the request's sample (E32): it is left
+    out of the pack on purpose, and a planner that does not see it reports it as a
+    missing input."""
+    return description + SAMPLE_NOTE % ('"%s"' % str(name or "").rsplit("/", 1)[-1])
+
+
 def texts_block(texts, per_file=TEXT_FILE_CHARS, total=TEXT_TOTAL_CHARS):
     """The documents' text for the model, within a character budget; a cut
     text says so."""
@@ -868,7 +879,7 @@ class Task:
     def __init__(self, request, store, description, texts=(), model=None, limits=None,
                  lang=None, params=None, cancel=None, clock=time.monotonic, methods=None,
                  rules=True, ask=ASK_STOP, recipes=True, context=None, origin=None,
-                 answered=None):
+                 answered=None, sample=False):
         self.request = str(request or "").strip()
         # A follow-up (R-M7): the conversation and the previous result it refers
         # to (task_context.build), and the request the conversation started with.
@@ -891,6 +902,9 @@ class Task:
         self.library = methods or None
         self.rules = bool(rules)
         self.ask = ask if ask in (ASK_STOP, ASK_ASSUME) else ASK_STOP
+        # A task with a sample (E32): an input the pack lacks is an open point, not a stop.
+        self.sample = bool(sample)
+        self.assumed_inputs = []    # the open points of the needs no source holds
         self.recipes = bool(recipes)
         self.recipe_runs = []       # one record per recipe tried
         self.recipe_lines = []      # the computed tables, for every later prompt
@@ -1929,9 +1943,11 @@ class Task:
                      for step in self.plan["steps"]]
             self.plan["steps"] = steps
             missing = self._missing_inputs()
-            if missing:
+            if missing and not self.sample:
                 raise _Stop("data_missing", "the work pack lacks inputs the request needs: %s"
                             % "; ".join(missing))
+            if missing:
+                self._assume_missing(missing)
             if self._settle_parameters() and self.ask == ASK_STOP:
                 return self.result(steps)
             done, broken = [], set()
@@ -2040,6 +2056,20 @@ class Task:
                            "rows": table["rows"]})
         return tables
 
+    def _assume_missing(self, missing):
+        """The needs no source holds, of a task with a sample: each is an open point in the
+        questions (status `assumed`, kind `missing_input`), computed without; the filler
+        leaves what depends on them unfilled. No figure is made up for them."""
+        taken = {question["name"] for question in self.plan["questions"]}
+        for index, text in enumerate(missing, 1):
+            name = clean_name(text, "") or "input_%d" % index
+            while name in taken:
+                name += "_"
+            taken.add(name)
+            self.assumed_inputs.append({
+                "name": name, "question": str(text)[:600], "options": [], "default": None,
+                "why": "", "status": "assumed", "kind": "missing_input"})
+
     def _waiting(self):
         return self.ask == ASK_STOP and any(question.get("status") == "open"
                                             for question in self.questions)
@@ -2063,6 +2093,9 @@ class Task:
             lines += ["", "Open questions (computed with the assumed answer):"]
             lines += ["- %s -> %s" % (question["question"], question["default"])
                       for question in assumed]
+        if self.assumed_inputs:
+            lines += ["", "Not found in the files (computed without, left open):"]
+            lines += ["- %s" % question["question"] for question in self.assumed_inputs]
         if plan.get("not_covered"):
             lines += ["", "Not covered:"] + ["- %s" % item for item in plan["not_covered"]]
         missing = [step for step in steps if step["status"] != STEP_DONE]
@@ -2119,7 +2152,7 @@ class Task:
             "questions": [dict(question, **{
                 key: user_text(question.get(key), self.lang) for key in ("question", "why")},
                 options=[user_text(option, self.lang) for option in question.get("options") or []])
-                for question in self.questions],
+                for question in self.questions + self.assumed_inputs],
             "needs": list(plan.get("needs") or []),
             "controls": [{key: control.get(key) for key in
                           ("name", "rule", "uses", "sql", "status", "rows", "sample", "error")}

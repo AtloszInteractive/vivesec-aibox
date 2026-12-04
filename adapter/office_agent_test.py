@@ -413,6 +413,27 @@ class InputsAndControlsTest(StoreCase):
                 self.assertEqual([call["role"] for call in result["model_calls"]], ["plan"])
                 self.assertEqual({s["status"] for s in result["steps"]}, {"skipped"})
 
+    def test_a_need_no_source_holds_is_an_open_point_for_a_task_with_a_sample(self):
+        for sample in (True, False):
+            with self.subTest(sample=sample):
+                model = ScriptedModel(two_steps(needs=[
+                    {"data": "amount", "found": "szamla.osszeg"},
+                    {"data": "the quantity", "found": ""}]), sql(BASE), sql(SUMMARY))
+                result = self.run_task(model, sample=sample)
+                points = [q for q in result["questions"] if q.get("kind") == "missing_input"]
+                if not sample:
+                    self.assertEqual(result["error"]["code"], "data_missing")
+                    self.assertEqual(points, [])
+                    continue
+                self.assertEqual(result["status"], office_agent.DONE)
+                self.assertIsNone(result["error"])
+                self.assertEqual([(q["question"], q["status"], q["default"]) for q in points],
+                                 [("the quantity", "assumed", None)])
+                self.assertEqual(result["tables"][0]["rows"], [["Gyártás", 150], ["Logisztika", 30]])
+                self.assertIn("Not found in the files", result["text"])
+                self.assertEqual([c["role"] for c in result["model_calls"]],
+                                 ["plan", "sql", "sql"])
+
     def test_inputs_named_by_header_document_or_near_name_are_found(self):
         model = ScriptedModel(two_steps(needs=[
             {"data": "amount", "found": "szamla.Összeg (net)"},

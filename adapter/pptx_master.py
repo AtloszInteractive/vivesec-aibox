@@ -1,0 +1,521 @@
+"""The company slide master (E32, S5): a deck on the master of a .pptx/.potx.
+
+A presentation (a library template or the sample a task names) lends its slide
+master, layouts, theme and pictures (the logo); its own slides are not kept. The
+deck's slides go into the placeholders of the master's layouts by kind, so the
+fonts, colours and the logo come from the master:
+
+    cover        the layout with a ctrTitle (and a subTitle)
+    content      the layout with a title and a body placeholder
+    table        a title-only layout (else the content layout), the table as a
+                 native a:tbl of at most TABLE_COLUMNS x TABLE_ROWS cells (an
+                 extract, noted as such), under the title
+    chart        the content layout, the bars of docgen below the bullets
+
+A slide is a dict: {"title", "bullets": [..], "body": [..], "chart": {...},
+"table": {"header", "rows", "align"}, "note", "cover": bool, "final": bool}
+(docgen.parse_slides makes the first four). A text of too many lines goes on
+over more slides ("Title (2/3)"); at most ADAPTER_PPTX_MAX_SLIDES (default 30)
+slides are written, a "final" slide (the sources) being the last to go.
+
+build(package, slides, ...) -> the .pptx bytes: the package of the master (an
+ooxml_guard.OoxmlPackage) is rebuilt with the sample slides, their notes, their
+pictures, the thumbnail, the section list and the slide-show lists gone and the
+new slides in; the result passes ooxml_guard.check again. FillError(reason) when
+the master cannot carry a deck: no_layout (no layout with a title and a body),
+master_unsupported (a part whose XML prefixes cannot be kept), master_invalid
+(the result fails the closed check).
+
+The task's filler (sample_fill.FILLERS) is in this module too: prepare() makes
+the deck of the task's report (task_report.deck_slides) and write() builds it on
+the sample's master. Pure stdlib.
+"""
+import os
+import posixpath
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+import docgen
+import ooxml_guard
+import ooxml_write
+
+FORMAT = "pptx"
+P, A, R, PKG = ooxml_guard.P, ooxml_guard.A, ooxml_guard.R, ooxml_guard.PKG
+DEFAULT_MAX_SLIDES = 30
+MAX_SLIDES_LIMIT = 200
+TABLE_COLUMNS = 6
+TABLE_ROWS = 6
+LINES_PER_SLIDE = 7
+CHARS_PER_SLIDE = 700
+LANG_TAGS = {"en": "en-US", "hu": "hu-HU", "da": "da-DK", "de": "de-DE"}
+SLIDE_TYPE = ooxml_guard.OOXML + "presentationml.slide+xml"
+_SLIDE_RELS = ("slide", "viewProps")
+
+
+def _warn(message):
+    sys.stderr.write("[adapter] %s\n" % message)
+
+
+def settings(env=None):
+    """ADAPTER_PPTX_MAX_SLIDES (1..MAX_SLIDES_LIMIT, default 30; an invalid
+    value is the default)."""
+    env = os.environ if env is None else env
+    raw = (env.get("ADAPTER_PPTX_MAX_SLIDES") or "").strip()
+    count = DEFAULT_MAX_SLIDES
+    if raw:
+        try:
+            count = int(raw)
+        except ValueError:
+            count = None
+        if count is None or not 1 <= count <= MAX_SLIDES_LIMIT:
+            _warn("ADAPTER_PPTX_MAX_SLIDES=%r is not 1..%d -> %d"
+                  % (raw, MAX_SLIDES_LIMIT, DEFAULT_MAX_SLIDES))
+            count = DEFAULT_MAX_SLIDES
+    return {"max_slides": count}
+
+
+SETTINGS = settings()
+
+
+class FillError(Exception):
+    """The master cannot carry the deck: the task's own report instead."""
+
+    def __init__(self, reason, detail=""):
+        super().__init__("%s: %s" % (reason, detail) if detail else reason)
+        self.reason = reason
+        self.detail = detail
+
+
+# -- how many slides ---------------------------------------------------------------------
+
+def cap(slides, max_slides=None):
+    """(slides, how many were cut): at most `max_slides` (default
+    ADAPTER_PPTX_MAX_SLIDES); the last slide that is not "final" goes first,
+    the first slide stays."""
+    limit = max_slides or SETTINGS["max_slides"]
+    slides = list(slides)
+    cut = 0
+    while len(slides) > limit:
+        for index in range(len(slides) - 1, 0, -1):
+            if not slides[index].get("final"):
+                del slides[index]
+                cut += 1
+                break
+        else:
+            break
+    if len(slides) > limit:
+        cut += len(slides) - limit
+        slides = slides[:limit]
+    return slides, cut
+
+
+def _chunks(lines):
+    out, current, chars = [], [], 0
+    for line in lines:
+        if current and (len(current) >= LINES_PER_SLIDE or chars + len(line[1]) > CHARS_PER_SLIDE):
+            out.append(current)
+            current, chars = [], 0
+        current.append(line)
+        chars += len(line[1])
+    if current:
+        out.append(current)
+    return out
+
+
+def split_slides(slides):
+    """The slides with a text of too many lines or characters cut over more
+    slides, "Title (1/2)", "Title (2/2)"; a cover, a table and a chart slide
+    stay whole."""
+    out = []
+    for slide in slides:
+        if slide.get("cover") or slide.get("table") or slide.get("chart"):
+            out.append(slide)
+            continue
+        lines = [("b", text) for text in slide.get("bullets") or []] + \
+            [("p", text) for text in slide.get("body") or []]
+        chunks = _chunks(lines)
+        if len(chunks) <= 1:
+            out.append(slide)
+            continue
+        for number, chunk in enumerate(chunks, 1):
+            out.append(dict(slide, title="%s (%d/%d)" % (slide.get("title") or "", number,
+                                                         len(chunks)),
+                            bullets=[text for kind, text in chunk if kind == "b"],
+                            body=[text for kind, text in chunk if kind == "p"]))
+    return out
+
+
+# -- reading the master ------------------------------------------------------------------
+
+_TITLE_KINDS = ("title",)
+_BODY_KINDS = ("body", "obj")
+
+
+def _frame(shape):
+    xfrm = shape.find("{%s}spPr/{%s}xfrm" % (P, A))
+    if xfrm is None:
+        return None
+    off, ext = xfrm.find("{%s}off" % A), xfrm.find("{%s}ext" % A)
+    if off is None or ext is None:
+        return None
+    try:
+        frame = (int(off.get("x")), int(off.get("y")), int(ext.get("cx")), int(ext.get("cy")))
+    except (TypeError, ValueError):
+        return None
+    return frame if frame[2] > 0 and frame[3] > 0 else None
+
+
+def _placeholders(root):
+    found = []
+    for shape in root.iter("{%s}sp" % P):
+        ph = shape.find("{%s}nvSpPr/{%s}nvPr/{%s}ph" % (P, P, P))
+        if ph is not None:
+            found.append({"type": ph.get("type"), "kind": ph.get("type") or "obj",
+                          "idx": ph.get("idx"), "frame": _frame(shape)})
+    return found
+
+
+def _first(placeholders, kinds):
+    return next((ph for ph in placeholders if ph["kind"] in kinds), None)
+
+
+class Layout:
+    def __init__(self, part, root, placeholders, master_placeholders):
+        self.part = part
+        csld = root.find("{%s}cSld" % P)
+        self.name = (csld.get("name") if csld is not None else None) or posixpath.basename(part)
+        self.type = root.get("type")
+        self.ctr = _first(placeholders, ("ctrTitle",))
+        self.title = _first(placeholders, _TITLE_KINDS)
+        self.subtitle = _first(placeholders, ("subTitle",))
+        self.body = _first(placeholders, _BODY_KINDS)
+        master_title = _first(master_placeholders, _TITLE_KINDS)
+        master_body = _first(master_placeholders, _BODY_KINDS)
+        self.title_frame = ((self.title or self.ctr or {}).get("frame")
+                            or (master_title or {}).get("frame"))
+        self.body_frame = (self.body or {}).get("frame") or (master_body or {}).get("frame")
+
+    @property
+    def kind(self):
+        if self.ctr is not None:
+            return "cover"
+        if self.title is not None and self.body is not None:
+            return "content"
+        return "title_only" if self.title is not None else None
+
+
+def _pick(layouts, kind, preferred):
+    found = [layout for layout in layouts if layout.kind == kind]
+    return next((layout for layout in found if layout.type == preferred),
+                found[0] if found else None)
+
+
+class Template:
+    """The layouts a package's first usable master offers."""
+
+    def __init__(self, package):
+        if package.format != "pptx":
+            raise FillError("no_layout", "not a presentation")
+        self.package = package
+        sizes = package.xml(package.main).find("{%s}sldSz" % P)
+        try:
+            self.size = (int(sizes.get("cx")), int(sizes.get("cy")))
+        except (AttributeError, TypeError, ValueError):
+            self.size = (docgen._EMU_W, docgen._EMU_H)
+        for master in package.masters():
+            master_placeholders = _placeholders(package.xml(master))
+            layouts = []
+            for part in package.related(master, "slideLayout"):
+                root = package.xml(part)
+                layouts.append(Layout(part, root, _placeholders(root), master_placeholders))
+            self.content = _pick(layouts, "content", "obj")
+            if self.content is not None:
+                self.master = master
+                self.cover = _pick(layouts, "cover", "title")
+                self.title_only = _pick(layouts, "title_only", "titleOnly")
+                self.layouts = layouts
+                return
+        raise FillError("no_layout", "no layout with a title and a body")
+
+    def names(self):
+        return [layout.name for layout in (self.cover, self.title_only, self.content)
+                if layout is not None]
+
+    def area(self, layout):
+        """(x, y, cx, cy): where a table or a chart goes, in the body's place."""
+        frame = self.content.body_frame
+        if frame:
+            return frame
+        width, height = self.size
+        title = layout.title_frame or self.content.title_frame
+        if title:
+            x, y, cx, cy = title
+            top = y + cy + int(height * 0.03)
+            return x, top, cx, max(int(height * 0.92) - top, int(height * 0.3))
+        top = int(height * 0.28)
+        return int(width * 0.07), top, int(width * 0.86), int(height * 0.92) - top
+
+    def head_text(self):
+        """The colour of a table header's text: light on a dark accent, else dark."""
+        try:
+            for theme in self.package.related(self.master, "theme"):
+                accent = self.package.xml(theme).find(".//{%s}accent1" % A)
+                color = accent[0].get("val") or accent[0].get("lastClr")
+                red, green, blue = (int(color[i:i + 2], 16) for i in (0, 2, 4))
+                return "lt1" if 0.299 * red + 0.587 * green + 0.114 * blue < 150 else "dk1"
+        except (IndexError, TypeError, ValueError, KeyError, ET.ParseError):
+            pass
+        return "lt1"
+
+
+# -- the slides --------------------------------------------------------------------------
+
+def _para(text, lang, bullet=True, bold=False):
+    props = "" if bullet else '<a:pPr marL="0" indent="0"><a:buNone/></a:pPr>'
+    return ('<a:p>%s<a:r><a:rPr lang="%s"%s dirty="0"/><a:t>%s</a:t></a:r></a:p>'
+            % (props, lang, ' b="1"' if bold else "", docgen.escape(docgen._xml_clean(text))))
+
+
+def _placeholder(shape_id, name, ph, paragraphs, frame=None):
+    attrs = (' type="%s"' % ph["type"] if ph.get("type") else "") + \
+        (' idx="%s"' % ph["idx"] if ph.get("idx") is not None else "")
+    geometry = ('<a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm>' % frame
+                if frame else "")
+    return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name="%s"/><p:cNvSpPr><a:spLocks noGrp="1"/>'
+            '</p:cNvSpPr><p:nvPr><p:ph%s/></p:nvPr></p:nvSpPr><p:spPr>%s</p:spPr><p:txBody>'
+            '<a:bodyPr><a:normAutofit/></a:bodyPr><a:lstStyle/>%s</p:txBody></p:sp>'
+            % (shape_id, docgen.escape(name), attrs, geometry, "".join(paragraphs) or "<a:p/>"))
+
+
+def _slide_xml(slide, template, lang):
+    """(xml, layout) of one slide on the master's layouts."""
+    cover = slide.get("cover") and template.cover is not None
+    table, chart = slide.get("table"), slide.get("chart")
+    bullets, body = slide.get("bullets") or [], slide.get("body") or []
+    if cover:
+        layout = template.cover
+    elif table:
+        layout = template.title_only or template.content
+    elif not (bullets or body or chart):
+        layout = template.title_only or template.content
+    else:
+        layout = template.content
+    shapes = []
+    title_ph = layout.ctr if cover else layout.title
+    shapes.append(_placeholder(2, "Title", title_ph, [_para(slide.get("title") or "", lang,
+                                                           bullet=False)]))
+    next_id = 3
+    lines = [_para(text, lang) for text in bullets] + \
+        [_para(text, lang, bullet=False) for text in body]
+    area = template.area(layout) if (table or chart) else None
+    if cover:
+        if lines and layout.subtitle is not None:
+            shapes.append(_placeholder(next_id, "Subtitle", layout.subtitle,
+                                       [_para(text, lang, bullet=False)
+                                        for text in bullets + body]))
+            next_id += 1
+        elif lines:
+            frame = layout.title_frame or (0, 0, template.size[0], template.size[1] // 4)
+            shapes.append(docgen._pptx_textbox(
+                next_id, "Subtitle", frame[0], frame[1] + frame[3], frame[2], 600000,
+                [(text, 2000, False, False) for text in bullets + body]))
+            next_id += 1
+    elif lines and layout.body is not None:
+        frame = None
+        if chart and area:
+            frame = (area[0], area[1], area[2], int(area[3] * 0.4))
+        shapes.append(_placeholder(next_id, "Content", layout.body, lines, frame))
+        next_id += 1
+    if chart and area:
+        box = (area[0], area[1] + int(area[3] * 0.52), area[2], int(area[3] * 0.34))
+        bars, next_id = docgen._pptx_chart(chart, next_id, box)
+        shapes.extend(bars)
+    if table:
+        x, y, cx, _ = area
+        if lines and layout.body is None:
+            y += 420000 * len(lines)
+        size = 1200 if len(table["header"]) <= 4 else 1000
+        xml, height = docgen._pptx_table(next_id, "Table", x, y, cx, table["header"],
+                                         table["rows"], table.get("align"), size,
+                                         head_text=template.head_text())
+        shapes.append(xml)
+        next_id += 1
+        if slide.get("note"):
+            shapes.append(docgen._pptx_textbox(next_id, "Note", x, y + height + 120000, cx,
+                                               380000, [(slide["note"], 1000, False, False)]))
+    xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+           '<p:sld xmlns:a="%s" xmlns:r="%s" xmlns:p="%s"><p:cSld><p:spTree><p:nvGrpSpPr>'
+           '<p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>%s'
+           '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
+           % (A, R, P, "".join(shapes)))
+    return xml, layout
+
+
+# -- the package -------------------------------------------------------------------------
+
+def _reachable(package):
+    """The parts the master keeps: everything the package reaches without the
+    slides (and so without their notes and pictures), the view settings and the
+    thumbnail."""
+    keep, queue = set(), []
+    for rel in package.rels(""):
+        if not rel.external and rel.kind != "thumbnail":
+            queue.append(rel.target)
+    while queue:
+        part = queue.pop()
+        if part in keep:
+            continue
+        keep.add(part)
+        for rel in package.rels(part):
+            if rel.external or (part == package.main and rel.kind in _SLIDE_RELS):
+                continue
+            queue.append(rel.target)
+    return keep
+
+
+def _relationships(data, drop, add=()):
+    part = ooxml_write.parse(data)
+    for rel in list(part.root):
+        kind = (rel.get("Type") or "").rstrip("/").rsplit("/", 1)[-1]
+        if kind in drop:
+            part.root.remove(rel)
+    for rid, kind, target in add:
+        ET.SubElement(part.root, "{%s}Relationship" % PKG, {
+            "Id": rid, "Type": "%s/%s" % (ooxml_guard.REL.rstrip("/"), kind), "Target": target})
+    return ooxml_write.serialize(part)
+
+
+def _presentation(data, ids):
+    part = ooxml_write.parse(data)
+    root = part.root
+    for child in list(root):
+        local = child.tag.rsplit("}", 1)[-1]
+        if local in ("sldIdLst", "custShowLst"):
+            root.remove(child)
+        elif local == "extLst":
+            for ext in list(child):
+                if any(item.tag.endswith("}sectionLst") for item in ext.iter()):
+                    child.remove(ext)
+            if not len(child):
+                root.remove(child)
+    last = -1
+    for index, child in enumerate(list(root)):
+        if child.tag.rsplit("}", 1)[-1] in ("sldMasterIdLst", "notesMasterIdLst",
+                                            "handoutMasterIdLst"):
+            last = index
+    listing = ET.Element("{%s}sldIdLst" % P)
+    for number, rid in enumerate(ids):
+        ET.SubElement(listing, "{%s}sldId" % P, {"id": str(256 + number), "{%s}id" % R: rid})
+    root.insert(last + 1, listing)
+    return ooxml_write.serialize(part)
+
+
+def _content_types(data, removed, slides):
+    part = ooxml_write.parse(data)
+    gone = {name.lstrip("/").casefold() for name in removed} | {
+        name.lstrip("/").casefold() for name in slides}
+    for item in list(part.root):
+        if item.tag.endswith("}Override") and \
+                (item.get("PartName") or "").lstrip("/").casefold() in gone:
+            part.root.remove(item)
+    for name in slides:
+        ET.SubElement(part.root, "{%s}Override" % ooxml_guard.TYPES_NS,
+                      {"PartName": "/" + name, "ContentType": SLIDE_TYPE})
+    return ooxml_write.serialize(part)
+
+
+def _app(count):
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Properties xmlns="http://'
+            'schemas.openxmlformats.org/officeDocument/2006/extended-properties"><TotalTime>0'
+            '</TotalTime><Application>ViVeSec AI Box</Application><Slides>%d</Slides>'
+            '</Properties>' % count).encode("utf-8")
+
+
+def build(package, slides, title="", lang="en", max_slides=None):
+    """The deck `slides` on the master of `package` (an ooxml_guard.OoxmlPackage
+    of a .pptx/.potx): the .pptx bytes. FillError(reason), see the module."""
+    template = Template(package)
+    tag = LANG_TAGS.get(lang, "en-US")
+    slides, _ = cap(split_slides(slides), max_slides)
+    main = package.main
+    slides_dir = posixpath.join(posixpath.dirname(main), "slides")
+    keep = _reachable(package)
+    changes = {}
+    removed = []
+    for name in package.names():
+        if name not in keep:
+            changes[name] = None
+            removed.append(name)
+            rels_part = ooxml_guard.rels_name(name)
+            if package.has(rels_part):
+                changes[package._name(rels_part)] = None
+    names, ids, added = [], [], []
+    for number, slide in enumerate(slides, 1):
+        xml, layout = _slide_xml(slide, template, tag)
+        name = posixpath.join(slides_dir, "slide%d.xml" % number)
+        rels_name = posixpath.join(slides_dir, "_rels", "slide%d.xml.rels" % number)
+        target = posixpath.relpath(layout.part, slides_dir)
+        changes[name] = xml.encode("utf-8")
+        changes[rels_name] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="%s">'
+            '<Relationship Id="rId1" Type="%s/slideLayout" Target="%s"/></Relationships>'
+            % (PKG, ooxml_guard.REL.rstrip("/"), docgen.escape(target))).encode("utf-8")
+        names.append(name)
+        ids.append("rIdSlide%d" % number)
+        added.append(("rIdSlide%d" % number, "slide", posixpath.relpath(name, posixpath.dirname(
+            main))))
+    try:
+        changes[main] = _presentation(package.data(main), ids)
+        main_rels = ooxml_guard.rels_name(main)
+        changes[package._name(main_rels)] = _relationships(
+            package.data(main_rels), _SLIDE_RELS, added)
+        changes[package._name("_rels/.rels")] = _relationships(
+            package.data("_rels/.rels"), ("thumbnail",))
+        changes[package._name("[Content_Types].xml")] = _content_types(
+            package.data("[Content_Types].xml"), removed, names)
+    except (ooxml_write.XmlUnsupported, ET.ParseError, KeyError) as e:
+        raise FillError("master_unsupported", str(e)[:120])
+    for rel in package.rels(""):
+        if rel.kind == "core-properties" and not rel.external:
+            changes[rel.target] = docgen._pptx_core(title).encode("utf-8")
+        elif rel.kind == "extended-properties" and not rel.external:
+            changes[rel.target] = _app(len(slides))
+    try:
+        return package.rebuild(changes, document=True)
+    except ooxml_guard.OoxmlInvalid as e:
+        raise FillError("master_invalid", e.code)
+
+
+# -- the task's filler (sample_fill.FILLERS) ---------------------------------------------
+
+def _local(conf):
+    now = (conf or {}).get("now")
+    now = time.time() if now is None else now
+    offset = (conf or {}).get("offset")
+    return time.gmtime(now + offset * 60) if offset is not None else time.localtime(now)
+
+
+def prepare(package, inputs, model, conf):
+    """(plan, notices, controls, summary) of a sample presentation for a
+    finished task: the deck of the task's report. No model call: the report's
+    editor wrote the text, the engine's tables the figures."""
+    import task_report
+    report = getattr(inputs, "report", None)
+    if not report:
+        raise FillError("nothing_to_fill")
+    template = Template(package)
+    slides, cut = cap(split_slides(task_report.deck_slides(report)))
+    plan = {"slides": slides, "title": report.get("title") or "",
+            "lang": report.get("lang") or "en"}
+    write(package, plan, conf)      # the deck passes the closed check now, not at the save
+    notices = [{"code": "slides_cut", "count": cut}] if cut else []
+    return plan, notices, [], {"slides": len(slides), "layouts": template.names()}
+
+
+def write(package, plan, conf):
+    slides = [dict(slide) for slide in plan["slides"]]
+    if slides and slides[0].get("cover"):
+        slides[0]["body"] = list(slides[0].get("body") or []) + [
+            time.strftime("%Y-%m-%d", _local(conf))]
+    return build(package, slides, plan.get("title") or "", plan.get("lang") or "en")

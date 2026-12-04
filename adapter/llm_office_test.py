@@ -29,8 +29,10 @@ class OfficePromptTest(unittest.TestCase):
         ]
         for system in prompts:
             self.assertIn("Save to drive", system)
-            self.assertIn("PDF, Word (DOCX) or Markdown", system)
+            self.assertIn("PDF, Word (DOCX), PowerPoint (PPTX) or Markdown", system)
+            self.assertIn("Never say that you cannot make a presentation", system)
             self.assertIn("Run as a task", system)
+            self.assertIn("saved as a Word, Excel or PowerPoint file like it", system)
             self.assertIn("Never ask the user to upload", system)
             self.assertIn("SEARCH SCOPE: AI Use Case Teszt", system)
             self.assertIn("Give one answer", system)

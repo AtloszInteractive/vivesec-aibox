@@ -68,7 +68,12 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/admin/acl                 {rules, base}
     GET  /api/v1/ui/admin/events?limit=N      (the file store's event log)
     GET  /api/v1/ui/admin/templates           (E18 templates.py: DOCX frames, layout, card)
-    POST /api/v1/ui/admin/templates/docx      raw .docx/.dotx body, X-Template-Name
+    POST /api/v1/ui/admin/templates/docx      raw .docx/.dotx body, X-Template-Name;
+                                              or JSON {name, content_b64}
+    POST /api/v1/ui/admin/templates/library/list | upload | rename | assign | delete
+                                              (E32 S2 template_library.py, JSON bodies)
+    POST /api/v1/ui/admin/templates/library/default {id|null}  the default slide master (S5)
+    POST /api/v1/ui/templates/library/list    {drives?} the library templates the caller sees
     POST /api/v1/ui/admin/templates/docx/activate   {id|null}
     POST /api/v1/ui/admin/templates/docx/preview    {id?, text, title}
     POST /api/v1/ui/admin/templates/xlsx/read raw .xlsx body -> proposed layout
@@ -131,6 +136,7 @@ externally; this adapter is the only thing in front of it.
 """
 import json
 import base64
+import binascii
 import hashlib
 import io
 import ipaddress
@@ -194,6 +200,7 @@ import reprocess  # noqa: E402
 import reread  # noqa: E402
 import record_rag  # noqa: E402
 import provision  # noqa: E402
+import sample_fill  # noqa: E402
 import scheduler  # noqa: E402
 import scope  # noqa: E402
 import session  # noqa: E402
@@ -201,6 +208,7 @@ import chat_policy
 import storage  # noqa: E402
 import task_context  # noqa: E402
 import task_report  # noqa: E402
+import template_library  # noqa: E402
 import templates  # noqa: E402
 import ui_app  # noqa: E402
 import updates  # noqa: E402
@@ -1000,6 +1008,40 @@ INVESTIGATION_XLSX = investigation_export.settings()
 # generated Word file, the spreadsheet layout and the organisation card the
 # model gets as background. Empty ADAPTER_TEMPLATES_DIR: the built-in look.
 TEMPLATES = templates.TemplateStore.from_env()
+# The template library (E32 S2, template_library.py): Word, Excel and PowerPoint
+# templates for the tasks, per instance under ADAPTER_TEMPLATES_DIR/library.
+TEMPLATE_LIBRARY = template_library.TemplateLibrary.from_env()
+
+
+def library_rooms(scope_drives, access):
+    """The rooms whose library templates a caller sees: None in the Office AI
+    (every template, decision 12), else the scope's drive roots the ACL lets
+    the caller see."""
+    if _office_agent_on():
+        return None
+    if isinstance(access, dict):
+        access = acl.Access.from_dict(access)
+    if access is None:
+        return []
+    visible = _visible(access)
+    rooms = []
+    for raw in scope_drives or ():
+        root = corpus.norm(str(raw or ""))
+        if root and visible(root) and root not in rooms:
+            rooms.append(root)
+    return rooms
+
+
+def library_template(template_id, scope_drives, access):
+    """A library template for the task path (S4/S5/S6): (bytes,
+    ooxml_guard.OoxmlPackage, entry), checked again now, if the caller of
+    this scope may use it. `scope_drives` and `access` as a task request
+    holds them (request["scope_drives"], request["access"]).
+    template_library.LibraryError: not_found, not_visible, broken, a guard
+    code, library_not_configured / library_unreadable."""
+    return TEMPLATE_LIBRARY.fetch(template_id, library_rooms(scope_drives, access))
+
+
 # The company profile (E12): effective facts up to the caller's clearance are
 # the model's background, chosen per answer (_answer -> llm.organisation_for).
 # ADAPTER_COMPANY_DIR: a folder the instances of one machine share (R-K7).
@@ -1914,6 +1956,33 @@ def _read_document(chunks, document, query, lang, cancel_event, stage_callback, 
     return contexts[:1], contexts[1:], dict(info, kind="document")
 
 
+# E32 S6: a chat request written on a sample ("the same way", "based on the sample").
+_SAMPLE_REQUEST = re.compile(
+    r"\bugyan[ií]gy|\bugyan[uú]gy|\bmint[aá]\w*\s+(?:alapj[aá]n|szerint)|\bmint[aá]j[aá]ra"
+    r"|\bmint[aá]ra\b|\bsablon\w*\s+(?:alapj[aá]n|szerint)|\bsablonra\b"
+    r"|\bthe same way\b|\bsame (?:format|layout|structure)\b"
+    r"|\blike the (?:sample|template|example)\b"
+    r"|\b(?:based on|following|according to|as in) the (?:sample|template|example)\b"
+    r"|\b(?:nach|gem[aä](?:ß|ss)) (?:der |dem )?(?:vorlage|muster)\b"
+    r"|\bwie (?:die |das |der |im )?(?:vorlage|muster)\b|\bgenauso\b|\bauf die gleiche art\b"
+    r"|\b(?:efter|som|ligesom) (?:skabelonen|eksemplet|forl[aæ]gget)\b|\bp[aå] samme m[aå]de\b",
+    re.IGNORECASE)
+
+
+def _chat_sample(query, paths):
+    """The sample of an Office chat request among its named or selected files: the one
+    sample_fill.suggest takes for a sample by its name, folder or template type, else
+    the only Office document of a request written on a sample; None otherwise."""
+    named = [str(path) for path in paths or () if path]
+    found = sample_fill.suggest(named)
+    if found:
+        return found["path"]
+    if not _SAMPLE_REQUEST.search(query or ""):
+        return None
+    documents = [path for path in named if sample_fill.format_of(path)]
+    return documents[0] if len(documents) == 1 else None
+
+
 def _answer(*args, **kwargs):
     """_answer_turn with the company background chosen for this question and
     this caller's clearance, in this thread only."""
@@ -2067,6 +2136,12 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                     visible=_visible(access))
         doc_target = found[0] if found else None
     analysing = action == "analyze" or doc_target is not None
+    # E32 S6: an Office chat request on a sample (named, selected or suggested by its
+    # name) reads the sample whole, as an analysis reads its file; the other files are
+    # searched as before. The Matrix AI is unchanged.
+    chat_sample = None
+    if action is None and not analysing and source_paths and _office_agent_on():
+        chat_sample = _chat_sample(query, source_paths)
     if analysing:
         # ONE file, read whole: similarity retrieval would only return the parts
         # that match the question. Started as the analyze action (quick action
@@ -2081,6 +2156,24 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             slot=None if action == "analyze" else (job_id or uuid.uuid4().hex, user, drive),
             user=user)
         res = {"debug": {"retrieval": "whole-document"}}
+    elif chat_sample is not None:
+        contexts, document, deep_note, deep_info = _analyze_document(
+            chat_sample, req_scope, access, query, lang, cancel_event, stage_callback,
+            slot=(job_id or uuid.uuid4().hex, user, drive), user=user)
+        others = [path for path in source_paths if path != chat_sample]
+        # Only the sample named: no search (empty source_paths would search the scope).
+        searched = rag_post_json("/rag/search_context",
+                                 {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                                  "corpus_ids": list(req_scope.corpus_ids),
+                                  "question": retrieval_query, "top_k": top_k,
+                                  "max_context_tokens": MAX_CONTEXT_TOKENS,
+                                  "source_paths": others, "evidence_chunk_ids": [],
+                                  "access": access.as_rag(), "include_debug": True}) \
+            if others else {"contexts": []}
+        whole = corpus.norm(chat_sample)
+        contexts = contexts + [c for c in searched.get("contexts", [])
+                               if corpus.norm(c.get("source_path") or "") != whole]
+        res = {"debug": {"retrieval": "sample", "sample": chat_sample}}
     elif chat_only:
         contexts = []
     elif deep_call is not None:
@@ -2104,6 +2197,12 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         # user named or selected one (then `source_paths` is set).
         contexts = [c for c in contexts if not workpack.is_ai_output(
             c.get("source_path") or "", OFFICE_TASK["result_folder"], req_scope.drive_roots)]
+    if chat_sample is not None:
+        # E32 S7: the approved company fields this caller may see, a source the
+        # answer cites (not the background), on this path only.
+        company = company_profile.source_context(COMPANY.facts(), _clearance_of(access), lang)
+        if company is not None:
+            contexts = contexts + [company]
     if deep_note:
         # Last, so the passages are [#1]... (the model cited one off with the
         # note first) and the first source card is a document. No path to check.
@@ -2144,14 +2243,16 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     office_arg = ({"drives": [r.rstrip("/").rsplit("/", 1)[-1] for r in req_scope.drive_roots]}
                   if _office_agent_on() else None)
     answer, backend = llm.generate(query, contexts, lang=lang, history=history,
-                                   task=action or ("analyze" if analysing else None),
+                                   task=action or ("analyze" if analysing else (
+                                       "sample" if chat_sample is not None else None)),
                                    params=params,
-                                   num_ctx=ANALYZE_NUM_CTX if analysing
+                                   num_ctx=ANALYZE_NUM_CTX if analysing or chat_sample
                                    or deep_call is not None else None,
                                    chat_only=chat_only, agent=agent,
                                    cancel_event=cancel_event,
                                    progress_callback=progress_callback,
                                    **({"office": office_arg} if office_arg is not None else {}),
+                                   **({"sample": chat_sample} if chat_sample else {}),
                                    **({"profile": profile} if profile == "hybrid" else {}))
     degenerate = (analysing and contexts and answer is not None
                   and len(answer.strip()) < ANALYZE_MIN_ANSWER_CHARS)
@@ -2261,6 +2362,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         result["retrieval_query"] = retrieval_query
     if document is not None:
         result["document"] = document
+    if chat_sample is not None:
+        result["sample"] = chat_sample
     if graph_info is not None:
         result["graph"] = graph_info
     if orchestrated is not None and PROACTIVE:
@@ -2540,6 +2643,8 @@ def _summary_worker(job_id, user, drive, cancel_event=None):
 # (one task at a time). Each model call waits for the heavy slot and holds it only
 # for that call (office_task.SlotModel). Workspace mode only, off by default.
 OFFICE_TASK = office_task.settings()
+# E32: the filling of a task's sample (ADAPTER_TEMPLATE_FILL, ADAPTER_TEMPLATE_MAX_ROWS).
+TEMPLATE_FILL = sample_fill.settings()
 # The model of the tasks (the tests replace it).
 TASK_MODEL = office_agent.LlmModel
 # An answer to a task's question and the approval are decided under this lock.
@@ -2574,6 +2679,70 @@ def _task_lang(request):
     return _LANG_NAMES.get(str(request.get("lang") or "").strip().lower())
 
 
+def _task_sample(source, path, req_scope, access):
+    """(path, bytes) of a task's sample, checked like the data (scope, ACL,
+    hidden files); not read (None) when no filler takes it or filling is off."""
+    if not sample_fill.fillable(path, TEMPLATE_FILL):
+        return workpack.check_file(source, path, req_scope, _visible(access)), None
+    return workpack.fetch_file(source, path, req_scope, _visible(access),
+                               max_bytes=sample_fill.MAX_BYTES)
+
+
+def _task_fill(path, raw, result, store, texts, request, model, library=None, report=None,
+               access=None):
+    """The fill record of a finished task's sample (sample_fill); `library` the
+    meta of a library template (its `path` the extension it is read by); the company
+    profile's document fields up to the caller's clearance fill the own party's empty
+    fields."""
+    if raw is None:
+        return sample_fill.skipped(path, TEMPLATE_FILL, library)
+    company = company_profile.document_facts(COMPANY.facts(), _clearance_of(access))
+    inputs = sample_fill.Inputs(result, store, texts, request.get("query") or "",
+                                result.get("lang"), company=company, report=report)
+    return sample_fill.prepare(path, raw, inputs, model, TEMPLATE_FILL, library)
+
+# What a library template that cannot be used says to the caller (status, error).
+_LIBRARY_REFUSALS = {"not_found": (404, "template_not_found"),
+                     "not_visible": (403, "template_not_visible"),
+                     "library_not_configured": (400, "library_unavailable"),
+                     "library_unreadable": (503, "library_unreadable")}
+
+
+def _library_refusal(error):
+    """The WorkPackError of a library template the caller cannot name as a sample;
+    None for one that is broken (the task falls back to its own report)."""
+    found = _LIBRARY_REFUSALS.get(error.code)
+    if found is None:
+        return None
+    return workpack.WorkPackError(found[1], "the template library: %s" % error.code, [], found[0])
+
+
+def _task_library(library_id, request):
+    """(meta, path, bytes, problem) of a task's library template, with the caller's
+    rooms of the request now. WorkPackError for one the caller cannot use (404 not
+    found, 403 not visible); a broken one has no bytes and its `problem` code (the
+    own report then); bytes are None too when no filler reads its format or filling
+    is off. `meta`: id, name and the entry's notices; `path`: "t.<ext>"."""
+    rooms = library_rooms(request.get("scope_drives"), request.get("access"))
+    try:
+        entry = TEMPLATE_LIBRARY.find(library_id, rooms)
+    except template_library.LibraryError as e:
+        raise _library_refusal(e)
+    meta = {"id": entry["id"], "name": entry["name"], "notices": entry.get("notices") or []}
+    path = "t.%s" % entry["ext"]
+    if not sample_fill.fillable(path, TEMPLATE_FILL):
+        return meta, path, None, None
+    try:
+        raw, _, _ = library_template(library_id, request.get("scope_drives"),
+                                     request.get("access"))
+    except template_library.LibraryError as e:
+        refusal = _library_refusal(e)
+        if refusal is not None:
+            raise refusal
+        return meta, path, None, e.code
+    return meta, path, raw, None
+
+
 def _task_worker(job_id, user, drive, cancel_event=None):
     """One office agent task: the work pack is built again, inside the scope of
     the request, the engine runs on it and a finished task gets its report
@@ -2589,6 +2758,9 @@ def _task_worker(job_id, user, drive, cancel_event=None):
     access = acl.Access.from_dict(request.get("access")) or ACL.access_for(user, None, None)
     conf = OFFICE_TASK
     items = list(request.get("items") or [])
+    sample = office_task.sample_path(request)
+    library_id = office_task.sample_library(request)
+    named = items + ([sample] if sample else [])
     running = []
 
     def on_call():
@@ -2601,17 +2773,27 @@ def _task_worker(job_id, user, drive, cancel_event=None):
         return HEAVY_SCHEDULER.slot(job_id, user, drive)
 
     inner = TASK_MODEL()
-    pack, store, result = None, None, None
+    pack, store, result, fill, sample_raw = None, None, None, None, None
+    library, problem = None, None
     try:
         JOBS.stage(user, drive, job_id, "pack", 0, len(items))
-        office_task.check_scope(items, req_scope)
-        pack = workpack.build(_task_source(request, items), items, req_scope,
+        office_task.check_scope(named, req_scope)
+        source = _task_source(request, named)
+        pack = workpack.build(source, items, req_scope,
                               workpack.rag_extractor(rag_post_json), visible=_visible(access),
                               result_folder=conf["result_folder"],
-                              limits=office_task.pack_limits(conf))
+                              limits=office_task.pack_limits(conf),
+                              exclude=[sample] if sample else ())
+        if sample:
+            sample, sample_raw = _task_sample(source, sample, req_scope, access)
+        elif library_id:
+            library, sample, sample_raw, problem = _task_library(library_id, request)
         store = office_task.table_store(conf)
         pack.load(store)
         description, texts = office_agent.pack_inputs(pack, store)
+        if sample:
+            description = office_agent.with_sample(
+                description, library["name"] if library else sample)
         if cancel_event.is_set():
             raise office_agent.AgentError("cancelled", "the task was cancelled")
         # R-M13: past the answered rounds allowed, the task computes with the
@@ -2623,7 +2805,7 @@ def _task_worker(job_id, user, drive, cancel_event=None):
             limits=office_task.agent_limits(conf), lang=_task_lang(request),
             params=request.get("params") or {}, cancel=cancel_event,
             context=request.get("context"), origin=request.get("root_query"),
-            answered=request.get("answered"),
+            answered=request.get("answered"), sample=bool(sample),
             ask=office_agent.ASK_ASSUME if capped else office_agent.ASK_STOP)
         running.append(task)
         result = task.run()
@@ -2638,10 +2820,18 @@ def _task_worker(job_id, user, drive, cancel_event=None):
             report = task_report.describe(result, office_task.SlotModel(slot, cancel_event,
                                                                         inner),
                                           store=store, texts=texts)
+        if sample and report is not None and not cancel_event.is_set():
+            JOBS.stage(user, drive, job_id, "template", 0, 0)
+            if problem:
+                fill = sample_fill.broken(library, sample_fill.format_of(sample), problem)
+            else:
+                fill = _task_fill(sample, sample_raw, result, store, texts, request,
+                                  office_task.SlotModel(slot, cancel_event, inner),
+                                  library, report, access)
         if cancel_event.is_set():
             code, payload = 499, {"ok": False, "kind": office_task.KIND, "error": "cancelled"}
         else:
-            code, payload = 200, office_task.job_result(result, report, pack)
+            code, payload = 200, office_task.job_result(result, report, pack, fill)
     except office_agent.AgentError as e:
         if e.code == "cancelled" or cancel_event.is_set():
             code, payload = 499, {"ok": False, "kind": office_task.KIND, "error": "cancelled"}
@@ -2657,7 +2847,7 @@ def _task_worker(job_id, user, drive, cancel_event=None):
     finally:
         if store is not None:
             store.close()
-    summary = office_task.log_summary(payload, code, pack)
+    summary = office_task.log_summary(payload, code, pack, office_task.sample_label(request))
     # Whether the task read the conversation, never what it read; the files of
     # the results it followed count among its sources.
     summary.update(follow_up=bool(request.get("context")), refines=request.get("refines"))
@@ -2766,13 +2956,14 @@ def _previous_items(user, drive, conversation_id, job):
 
 def _task_sources(job):
     """Every file a task's result can carry: the files it read (the requested
-    items when it read none) and the ones of the tasks it followed."""
+    items when it read none), its sample and the ones of the tasks it followed."""
     request = job.get("request") or {}
     pack = (job.get("result") or {}).get("pack") or {}
     paths = [entry.get("path") for entry in pack.get("files") or [] if entry.get("path")]
     if not paths:
         paths = list(request.get("items") or [])
-    return paths + list(request.get("context_files") or [])
+    sample = office_task.sample_path(request)
+    return paths + ([sample] if sample else []) + list(request.get("context_files") or [])
 
 
 def _task_visible(job, req_scope, access, protected_ok=False):
@@ -3447,6 +3638,13 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/templates/docx/preview": self._admin_template_preview,
                 "/api/v1/ui/admin/templates/xlsx/read": self._admin_template_xlsx_read,
                 "/api/v1/ui/admin/templates/xlsx": self._admin_template_xlsx,
+                "/api/v1/ui/admin/templates/library/list": self._admin_library_list,
+                "/api/v1/ui/admin/templates/library/upload": self._admin_library_upload,
+                "/api/v1/ui/admin/templates/library/rename": self._admin_library_rename,
+                "/api/v1/ui/admin/templates/library/assign": self._admin_library_assign,
+                "/api/v1/ui/admin/templates/library/delete": self._admin_library_delete,
+                "/api/v1/ui/admin/templates/library/default": self._admin_library_default,
+                "/api/v1/ui/templates/library/list": self._library_list,
                 "/api/v1/ui/admin/company/fact": self._admin_company_fact,
                 "/api/v1/ui/admin/company/state": self._admin_company_state,
                 "/api/v1/ui/admin/company/delete": self._admin_company_delete,
@@ -4309,7 +4507,10 @@ class Handler(BaseHTTPRequestHandler):
                                          title=str(payload.get("title") or ""),
                                          frame=TEMPLATES.docx_frame(),
                                          lang=docgen.normalize_lang(payload.get("lang")),
-                                         answer=payload.get("kind") == "answer")
+                                         answer=payload.get("kind") == "answer",
+                                         master=self._default_master(user, drive)
+                                         if docgen.normalize_format(requested) == "pptx"
+                                         else None)
             name = docgen.with_extension(name, fmt)
         else:
             self._send(400, {"ok": False, "error": "Missing 'content_b64' or 'text'"})
@@ -4380,6 +4581,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             items, params = office_task.parse_request(payload.get("task"))
+            template = office_task.parse_template(payload.get("task"))
         except office_task.RequestError as e:
             self._send(e.status, e.as_dict())
             return
@@ -4392,7 +4594,8 @@ class Handler(BaseHTTPRequestHandler):
         request = self._task_request(query, items, params, payload.get("lang"), req_scope,
                                      bound, self._link_id(payload),
                                      follow=self._task_follow(payload, user, drive, req_scope,
-                                                              query, self._link_id(payload)))
+                                                              query, self._link_id(payload)),
+                                     template=template)
         code, body = self._task_queue(user, drive, request, req_scope)
         self._send(code, body)
 
@@ -4436,11 +4639,12 @@ class Handler(BaseHTTPRequestHandler):
         return value
 
     def _task_request(self, query, items, params, lang, req_scope, bound,
-                      conversation_id=None, proposal_id=None, follow=None):
+                      conversation_id=None, proposal_id=None, follow=None, template=None):
         request = {"kind": office_task.KIND, "query": query, "items": items, "params": params,
                    "lang": lang, "scope_drives": list(req_scope.drive_roots),
                    "access": self._access().to_dict(), "purpose": bound,
                    "box_user": self._box_user(), "origin": "background", "continues": None}
+        request.update(template or {})
         if conversation_id:
             request["conversation_id"] = conversation_id
         if proposal_id:
@@ -4536,6 +4740,7 @@ class Handler(BaseHTTPRequestHandler):
         chosen["params"] = payload.get("params")
         try:
             items, params = office_task.parse_request(chosen)
+            template = office_task.parse_template(payload)
         except office_task.RequestError as e:
             self._send(e.status, e.as_dict())
             return
@@ -4554,7 +4759,8 @@ class Handler(BaseHTTPRequestHandler):
                                      follow=self._task_follow(
                                          payload, user, drive, req_scope,
                                          record.get("query") or "",
-                                         record.get("conversation_id")))
+                                         record.get("conversation_id")),
+                                     template=template)
         with _TASK_LOCK:
             if PROPOSALS.get(user, drive, record["proposal_id"]) is None:
                 self._send(404, {"ok": False, "error": "unknown proposal_id"})
@@ -4583,18 +4789,36 @@ class Handler(BaseHTTPRequestHandler):
         return req_scope.narrow(kept)
 
     def _task_queue(self, user, drive, request, req_scope):
-        """Check the named paths and queue the task: (code, body)."""
+        """Check the named paths and the sample, and queue the task: (code, body).
+        A request without a sample gets the one its files suggest (not used)."""
         items = request["items"]
-        source = _task_source(request, items)
+        sample = office_task.sample_path(request)
+        named = items + ([sample] if sample else [])
+        source = _task_source(request, named)
+        visible = _visible(self._access())
         try:
-            office_task.check_scope(items, req_scope)
+            office_task.check_scope(named, req_scope)
             if not source.available():
                 raise workpack.WorkPackError("source_unavailable",
                                              "the file source (%s) is not available"
                                              % source.name, status=503)
             _, entries, skipped = workpack.inventory(
-                source, items, req_scope, visible=_visible(self._access()),
-                result_folder=OFFICE_TASK["result_folder"])
+                source, items, req_scope, visible=visible,
+                result_folder=OFFICE_TASK["result_folder"],
+                exclude=[sample] if sample else ())
+            if sample:
+                request["sample"] = {"path": workpack.check_file(source, sample, req_scope,
+                                                                 visible)}
+            elif office_task.sample_library(request):
+                try:
+                    TEMPLATE_LIBRARY.find(office_task.sample_library(request),
+                                          library_rooms(request.get("scope_drives"),
+                                                        request.get("access")))
+                except template_library.LibraryError as e:
+                    # find() reads no file: a broken template is found at the run and
+                    # falls back to the own report there, with a notice
+                    raise _library_refusal(e) or workpack.WorkPackError(
+                        "library_unavailable", "the template library: %s" % e.code, [], 400)
         except workpack.WorkPackError as e:
             return e.status, dict(e.as_dict(), ok=False)
         except workpack.SourceUnavailable as e:
@@ -4605,6 +4829,9 @@ class Handler(BaseHTTPRequestHandler):
             return 422, {"ok": False, "error": "empty",
                          "message": "the named folders hold no usable file",
                          "items": skipped[:workpack.MAX_LISTED]}
+        if not sample:
+            request["suggested_sample"] = sample_fill.suggest([entry["path"]
+                                                               for entry in entries])
         job_id = uuid.uuid4().hex
         JOBS.create(job_id, user, drive, request)
         try:
@@ -4615,7 +4842,8 @@ class Handler(BaseHTTPRequestHandler):
         return 202, {"ok": True, "kind": office_task.KIND, "job_id": job_id,
                      "status": "pending", "job_status": "queued", "queue_position": position,
                      "files": len(entries), "skipped": len(skipped),
-                     "continues": request.get("continues")}
+                     "continues": request.get("continues"), "sample": request.get("sample"),
+                     "suggested_sample": request.get("suggested_sample")}
 
     def _task_job(self, payload):
         """(user, drive, job) of the caller's task named by `job_id`, or None
@@ -4776,12 +5004,17 @@ class Handler(BaseHTTPRequestHandler):
         bound = self._purpose_for(payload)
         if bound is None:
             return
+        try:
+            template = office_task.parse_template(payload, base=original)
+        except office_task.RequestError as e:
+            self._send(e.status, e.as_dict())
+            return
         conversation_id = original.get("conversation_id")
         request = self._task_request(
             query, list(original.get("items") or []), dict(original.get("params") or {}),
             payload.get("lang") or original.get("lang"), req_scope, bound, conversation_id,
             follow=self._task_follow(payload, user, drive, req_scope, query, conversation_id,
-                                     continued=job))
+                                     continued=job), template=template)
         request["refines"] = job["job_id"]
         # R-M13: the list names a refinement after the task it refines, not its message.
         request["task_title"] = str(original.get("task_title") or original.get("query")
@@ -4833,10 +5066,13 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def _task_save(self):
-        """Save an approved task's result as DOCX or XLSX: into the local room
-        (store) the task was asked in, under the result folder, uploaded and
-        indexed like any upload; to a ViVeSecBox drive over the file channel.
-        When the file cannot go there, the stored copy stays downloadable."""
+        """Save an approved task's result: the filled sample (`output:
+        "template"`, the sample's format) or the own report as DOCX or XLSX
+        (`output: "report"`): into the local room (store) the task was asked in,
+        under the result folder, uploaded and indexed like any upload; to a
+        ViVeSecBox drive over the file channel. When the file cannot go there,
+        the stored copy stays downloadable. Without `output`, the filled sample
+        when there is one and the format does not ask for another."""
         if self._locked_guard():
             return
         payload = self._read_json()
@@ -4844,42 +5080,122 @@ class Handler(BaseHTTPRequestHandler):
         if found is None:
             return
         user, drive, job = found
-        fmt = str(payload.get("format") or "docx").strip().lower()
-        if fmt not in office_task.FORMATS:
-            self._send(400, {"ok": False, "error": "unsupported format: %s" % fmt})
+        available = office_task.outputs(job)
+        fill = (job.get("result") or {}).get("template") or {}
+        asked = str(payload.get("format") or "").strip().lower()
+        output = str(payload.get("output") or "").strip().lower()
+        if not output:
+            output = office_task.OUTPUT_TEMPLATE if (
+                office_task.OUTPUT_TEMPLATE in available
+                and asked in ("", fill.get("format"))) else office_task.OUTPUT_REPORT
+        fmt = fill.get("format") if output == office_task.OUTPUT_TEMPLATE else (asked or "docx")
+        if output not in (office_task.OUTPUT_TEMPLATE, office_task.OUTPUT_REPORT) or \
+                (output == office_task.OUTPUT_REPORT and fmt not in office_task.FORMATS) or \
+                (output == office_task.OUTPUT_TEMPLATE and asked not in ("", fmt)):
+            self._send(400, {"ok": False, "error": "unsupported format: %s" % (asked or output)})
             return
         if not job.get("task_approved"):
             self._send(409, {"ok": False, "error": "not_approved"})
             return
+        if available and output not in available:
+            self._send(409, {"ok": False, "error": "output_unavailable", "output": output,
+                             "outputs": available})
+            return
         report = (job.get("result") or {}).get("report") or {}
         offset = office_task.parse_offset(payload.get("utc_offset"))
-        content = office_task.render(report, fmt,
-                                     TEMPLATES.docx_frame() if fmt == "docx" else None,
-                                     offset=offset)
+        if output == office_task.OUTPUT_TEMPLATE:
+            content = self._task_filled(user, drive, job, fill, offset)
+            if content is None:
+                return
+        else:
+            content = office_task.render(report, fmt,
+                                         TEMPLATES.docx_frame() if fmt == "docx" else None,
+                                         offset=offset,
+                                         master=self._default_master(user, drive)
+                                         if fmt == "pptx" else None)
         name = office_task.result_name(report.get("title"), fmt, offset=offset)
         digest = hashlib.sha256(content).hexdigest()
         if not self._task_log(user, drive, job, "task:save",
-                              {"ok": True, "format": fmt, "sha256": digest,
+                              {"ok": True, "format": fmt, "output": output, "sha256": digest,
                                "size": len(content)}):
             return
         if _store_holds(corpus.norm(drive)):
             out = self._task_store_save(user, drive, job, name, content, fmt)
         else:
             out = self._deliver(user, drive, name, content, fmt)
-        out = dict(out, sha256=digest, job_id=job["job_id"])
-        entry = {"at": time.time(), "by": user, "format": fmt, "sha256": digest,
-                 "name": out.get("name"), "path": out.get("path"),
+        out = dict(out, sha256=digest, job_id=job["job_id"], output=output)
+        entry = {"at": time.time(), "by": user, "format": fmt, "output": output,
+                 "sha256": digest, "name": out.get("name"), "path": out.get("path"),
                  "transferred": bool(out.get("transferred")), "reason": out.get("reason")}
         with _TASK_LOCK:
             saves = (JOBS.get(user, drive, job["job_id"]) or {}).get("task_saves") or []
             JOBS.update(user, drive, job["job_id"], task_saves=saves + [entry])
         STORE.event("agent_result", user, out.get("path") or corpus.norm(drive),
-                    job=job["job_id"], format=fmt, sha256=digest,
+                    job=job["job_id"], format=fmt, output=output, sha256=digest,
                     transferred=entry["transferred"], reason=out.get("reason"),
                     upload=(out.get("upload") or {}).get("id"))
         sys.stderr.write("[adapter] office task %s saved by %s: %s %s\n" % (
             job["job_id"], user, fmt, out.get("path") or out.get("reason")))
         self._send(200, out)
+
+    def _task_filled(self, user, drive, job, fill, offset=None):
+        """The filled sample of a task (bytes), or None after the refusal. The
+        sample is read again with the caller's scope and ACL now (a sample the
+        caller can no longer see is not used, 403/404) and must be the file
+        the task ran on (409 `sample_changed`). `offset`: the caller's UTC
+        offset in minutes (dates a deck's cover)."""
+        request = job.get("request") or {}
+        current = _resolve_scope(self.headers, user, drive, self._caller)
+        kept = [root for root in request.get("scope_drives") or []
+                if root in current.drive_roots]
+        if not kept:
+            self._send(403, {"ok": False, "error": "out_of_scope",
+                             "message": "the task's drives are no longer in your scope"})
+            return None
+        req_scope = current if set(kept) == set(current.drive_roots) else current.narrow(kept)
+        conf = dict(TEMPLATE_FILL, offset=offset)
+        if (fill.get("sample") or {}).get("source") == "library":
+            return self._task_library_filled(job, fill, kept, conf)
+        path = (fill.get("sample") or {}).get("path") or office_task.sample_path(request)
+        source = _task_source(dict(request, box_user=self._box_user()), [path])
+        try:
+            _, raw = workpack.fetch_file(source, path, req_scope, _visible(self._access()),
+                                         max_bytes=sample_fill.MAX_BYTES)
+            return sample_fill.write(fill, raw, conf)
+        except workpack.WorkPackError as e:
+            self._send(e.status, dict(e.as_dict(), ok=False))
+        except sample_fill.SampleChanged as e:
+            self._send(409, {"ok": False, "error": "sample_changed", "message": str(e)})
+        except Exception as e:  # noqa: BLE001 -- the filler's or the guard's refusal
+            sys.stderr.write("[adapter] office task %s: the sample cannot be filled: %s\n"
+                             % (job["job_id"], e))
+            self._send(409, {"ok": False, "error": "template_unavailable",
+                             "reason": getattr(e, "reason", None) or getattr(e, "code", None)})
+        return None
+
+    def _task_library_filled(self, job, fill, scope_drives, conf):
+        """The filled library template of a task (bytes), or None after the
+        refusal: the template is read again with the caller's rooms now (gone: 404,
+        not visible any more: 403) and must be the stored file the task ran on (409
+        `sample_changed`)."""
+        try:
+            raw, _, _ = library_template(fill["sample"]["id"], scope_drives, self._access())
+            return sample_fill.write(fill, raw, conf)
+        except template_library.LibraryError as e:
+            refusal = _library_refusal(e)
+            if refusal is not None:
+                self._send(refusal.status, dict(refusal.as_dict(), ok=False))
+            else:
+                self._send(409, {"ok": False, "error": "template_unavailable",
+                                 "reason": e.code})
+        except sample_fill.SampleChanged as e:
+            self._send(409, {"ok": False, "error": "sample_changed", "message": str(e)})
+        except Exception as e:  # noqa: BLE001 -- the filler's or the guard's refusal
+            sys.stderr.write("[adapter] office task %s: the template cannot be filled: %s\n"
+                             % (job["job_id"], e))
+            self._send(409, {"ok": False, "error": "template_unavailable",
+                             "reason": getattr(e, "reason", None) or getattr(e, "code", None)})
+        return None
 
     def _task_store_save(self, user, drive, job, name, content, fmt):
         """A result into the caller's local room, `<room>/<result folder>/`, as
@@ -6967,11 +7283,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def _admin_template_docx(self):
         """A Word file whose frame becomes a new version (not yet active)."""
-        upload = self._template_upload()
-        if upload is None:
-            return
-        caller, raw = upload
-        name = urllib.parse.unquote(self.headers.get("X-Template-Name") or "", errors="replace")
+        if self._json_request():
+            # The ViVeSecBox tile relays no X- headers: the name comes in the body.
+            upload = self._json_upload(TEMPLATES.configured, "templates_not_configured",
+                                       templates.MAX_UPLOAD_BYTES)
+            if upload is None:
+                return
+            caller, raw, name = upload
+        else:
+            upload = self._template_upload()
+            if upload is None:
+                return
+            caller, raw = upload
+            name = urllib.parse.unquote(self.headers.get("X-Template-Name") or "",
+                                        errors="replace")
         refused = self._template_scan(raw)
         if refused:
             self._admin_event("template_rejected", caller, "templates/docx", reason=refused[1],
@@ -6990,8 +7315,91 @@ class Handler(BaseHTTPRequestHandler):
             self._send(503, {"ok": False, "error": "templates_unwritable"})
             return
         self._admin_event("template_upload", caller, "templates/docx", version=meta["id"],
-                          name=meta["name"], sha256=meta["sha256"])
+                          name=meta["name"], sha256=meta["sha256"],
+                          notices=[n["code"] for n in meta["notices"]] or None)
         self._send(200, dict(self._templates_view(), version=meta))
+
+    def _json_request(self):
+        return (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower() \
+            == "application/json"
+
+    def _read_json_within(self, limit):
+        """The JSON object of a body of at most `limit` bytes (Content-Length
+        or chunked), or None after the refusal: a larger body is not read."""
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            reader, parts, total = _ChunkedReader(self.rfile), [], 0
+            try:
+                while True:
+                    block = reader.read(65536)
+                    if not block:
+                        break
+                    total += len(block)
+                    if total > limit:
+                        self.close_connection = True
+                        self._send(413, {"ok": False, "error": "too_large"})
+                        return None
+                    parts.append(block)
+            except ValueError:
+                self.close_connection = True
+                self._send(400, {"ok": False, "error": "incomplete"})
+                return None
+            raw = b"".join(parts)
+        else:
+            try:
+                length = int(self.headers.get("Content-Length") or "")
+            except ValueError:
+                length = -1
+            if length < 0:
+                self.close_connection = True
+                self._send(411, {"ok": False, "error": "length_required"})
+                return None
+            if length > limit:
+                self._refuse_upload(413, {"ok": False, "error": "too_large"})
+                return None
+            raw = self.rfile.read(length) if length else b""
+            if len(raw) != length:
+                self.close_connection = True
+                self._send(400, {"ok": False, "error": "incomplete"})
+                return None
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+        except (UnicodeDecodeError, ValueError):
+            payload = None
+        if not isinstance(payload, dict):
+            self._send(400, {"ok": False, "error": "invalid_json"})
+            return None
+        return payload
+
+    def _json_upload(self, configured, not_configured, max_bytes, payload_out=None):
+        """(administrator, file bytes, name) of an upload sent as JSON
+        {name, content_b64, ...} -- what passes the ViVeSecBox tile, which
+        relays only Content-Type and Accept -- or None after the refusal.
+        `payload_out` (a dict) receives the other fields."""
+        caller = self._admin_caller()
+        if caller is None:
+            self.close_connection = True
+            return None
+        if not configured:
+            self._refuse_upload(409, {"ok": False, "error": not_configured})
+            return None
+        payload = self._read_json_within(max_bytes * 4 // 3 + 64 * 1024)
+        if payload is None:
+            return None
+        content = payload.get("content_b64")
+        try:
+            raw = base64.b64decode(content, validate=True) if isinstance(content, str) else b""
+        except (binascii.Error, ValueError):
+            raw = b""
+        if not raw:
+            self._send(400, {"ok": False, "error": "invalid_content"})
+            return None
+        if len(raw) > max_bytes:
+            self._send(413, {"ok": False, "error": "too_large"})
+            return None
+        if payload_out is not None:
+            payload_out.update(payload)
+        name = payload.get("name")
+        return caller, raw, name if isinstance(name, str) else ""
 
     def _admin_template_activate(self):
         caller = self._admin_caller()
@@ -7076,6 +7484,190 @@ class Handler(BaseHTTPRequestHandler):
             self._send(503, {"ok": False, "error": "templates_unwritable"})
             return False
         return True
+
+    # -- the template library (E32 S2, template_library.py) ----------------------
+    # Every parameter travels in a JSON POST body: the ViVeSecBox tile relays
+    # only Content-Type and Accept and drops a GET's query string.
+    def _library_view(self):
+        office = _office_agent_on()
+        entries, error = [], None
+        if TEMPLATE_LIBRARY.configured:
+            try:
+                entries = TEMPLATE_LIBRARY.entries()
+            except template_library.LibraryError as e:
+                error = e.code
+        return {"ok": True, "configured": TEMPLATE_LIBRARY.configured, "error": error,
+                # Office AI: no assignment, every template for every user (decision 12).
+                "assignment": not office, "scan": UPLOAD_SCAN, "templates": entries,
+                "extensions": list(template_library.EXTENSIONS),
+                "limits": {"max_bytes": template_library.MAX_BYTES,
+                           "max_templates": TEMPLATE_LIBRARY.max_templates,
+                           "max_name": template_library.MAX_NAME,
+                           "max_rooms": template_library.MAX_ROOMS}}
+
+    def _library_refusal(self, error):
+        code = "not_found" if error.code == "not_visible" else error.code
+        status = {"library_not_configured": 409, "library_full": 409, "name_exists": 409,
+                  "library_unreadable": 503, "not_found": 404, "too_large": 413,
+                  "invalid_name": 400, "invalid_rooms": 400}.get(code, 422)
+        self._send(status, {"ok": False, "error": code, "message": error.detail[:200]})
+
+    def _admin_library_list(self):
+        if self._admin_caller() is None:
+            return
+        self._read_json()
+        self._send(200, self._library_view())
+
+    def _admin_library_upload(self):
+        """{name, content_b64, all_rooms?, rooms?}: a template kept in the
+        library once clamd and the closed OOXML check let it through."""
+        fields = {}
+        upload = self._json_upload(TEMPLATE_LIBRARY.configured, "library_not_configured",
+                                   template_library.MAX_BYTES, fields)
+        if upload is None:
+            return
+        caller, raw, name = upload
+        if _office_agent_on():
+            all_rooms, rooms = True, []
+        else:
+            all_rooms = fields.get("all_rooms") is True
+            rooms = fields.get("rooms") if fields.get("rooms") is not None else []
+        sha256 = hashlib.sha256(raw).hexdigest()
+        refused = self._template_scan(raw)
+        if refused:
+            self._admin_event("template_rejected", caller, "templates/library",
+                              reason=refused[1], sha256=sha256)
+            self._send(refused[0], {"ok": False, "error": refused[1]})
+            return
+        try:
+            entry = TEMPLATE_LIBRARY.add(raw, name, caller.user, all_rooms, rooms)
+        except template_library.LibraryError as e:
+            self._admin_event("template_rejected", caller, "templates/library", reason=e.code,
+                              sha256=sha256)
+            self._library_refusal(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] template library: not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "templates_unwritable"})
+            return
+        self._admin_event("template_upload", caller, "templates/library", template=entry["id"],
+                          name=entry["name"], format=entry["format"], sha256=sha256,
+                          notices=[n["code"] for n in entry["notices"]] or None,
+                          all_rooms=entry["all_rooms"], rooms=entry["rooms"] or None)
+        self._send(200, dict(self._library_view(), template=entry))
+
+    def _library_change(self, event, work):
+        """One change of an entry by the administrator of this request:
+        `work(payload, user)` returns the entry; the answer is the library."""
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json()
+        if not isinstance(payload, dict):
+            raise ValueError("expected a JSON object")
+        if not isinstance(payload.get("id"), str):
+            self._send(400, {"ok": False, "error": "invalid_id"})
+            return
+        try:
+            entry = work(payload, caller.user)
+        except template_library.LibraryError as e:
+            self._library_refusal(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] template library: not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "templates_unwritable"})
+            return
+        if entry is None:
+            return
+        self._admin_event(event, caller, "templates/library", template=entry["id"],
+                          name=entry["name"], all_rooms=entry.get("all_rooms"),
+                          rooms=entry.get("rooms") or None)
+        self._send(200, dict(self._library_view(), template=entry))
+
+    def _admin_library_rename(self):
+        self._library_change("template_rename", lambda payload, user: TEMPLATE_LIBRARY.rename(
+            payload["id"], payload.get("name"), user))
+
+    def _admin_library_assign(self):
+        """{id, all_rooms, rooms}: Matrix AI only; the Office AI has none."""
+        def work(payload, user):
+            if _office_agent_on():
+                self._send(409, {"ok": False, "error": "assignment_off"})
+                return None
+            return TEMPLATE_LIBRARY.assign(payload["id"], payload.get("all_rooms") is True,
+                                           payload.get("rooms"), user)
+        self._library_change("template_assign", work)
+
+    def _admin_library_delete(self):
+        self._library_change("template_delete",
+                             lambda payload, _user: TEMPLATE_LIBRARY.delete(payload["id"]))
+
+    def _admin_library_default(self):
+        """{id | null}: the presentation (pptx/potx) that is the instance's default
+        slide master, or none (E32 S5)."""
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json()
+        if not isinstance(payload, dict):
+            raise ValueError("expected a JSON object")
+        template_id = payload.get("id")
+        if template_id is not None and not isinstance(template_id, str):
+            self._send(400, {"ok": False, "error": "invalid_id"})
+            return
+        try:
+            entry = TEMPLATE_LIBRARY.set_default(template_id, caller.user)
+        except template_library.LibraryError as e:
+            self._library_refusal(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] template library: not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "templates_unwritable"})
+            return
+        self._admin_event("template_default", caller, "templates/library",
+                          template=(entry or {}).get("id"), name=(entry or {}).get("name"))
+        self._send(200, dict(self._library_view(), template=entry))
+
+    def _default_master(self, user, drive):
+        """The package of the default slide master the caller sees, or None: the
+        built-in look (template_library.default_master)."""
+        try:
+            current = _resolve_scope(self.headers, user, drive, self._caller)
+            rooms = library_rooms(current.drive_roots, self._access())
+            found = TEMPLATE_LIBRARY.default_master(rooms)
+        except Exception as e:  # noqa: BLE001 -- a save never fails for the look of its slides
+            sys.stderr.write("[adapter] default slide master not used: %s\n" % e)
+            return None
+        return found[1] if found else None
+
+    def _library_list(self):
+        """{drives?}: the library templates the caller may choose, decided
+        here: the Office AI shows all of them, the Matrix AI those assigned to
+        a room of the caller's scope (or to every room); `drives` may only
+        narrow the scope."""
+        vvs = self._read_vvs(need_drive=False)
+        if vvs is None:
+            return
+        user, drive = vvs
+        payload = self._read_json()
+        payload = payload if isinstance(payload, dict) else {}
+        if not TEMPLATE_LIBRARY.configured:
+            self._send(200, {"ok": True, "configured": False, "templates": []})
+            return
+        if _office_agent_on() or _no_drive(drive):
+            drives = []
+        else:
+            req_scope = self._scope_for(user, drive, payload)
+            if req_scope is None:
+                return
+            drives = req_scope.drive_roots
+        try:
+            entries = TEMPLATE_LIBRARY.listing(library_rooms(drives, self._access()))
+        except template_library.LibraryError as e:
+            self._library_refusal(e)
+            return
+        self._send(200, {"ok": True, "configured": True,
+                         "templates": [template_library.public(e) for e in entries]})
 
     # -- company profile (E12, company_profile.py) --------------------------------
     def _company_view(self):

@@ -4,6 +4,436 @@ import type { Lang } from "./i18n";
    and AI agent output text. Keyed by the English source string. */
 type Tri = [hu: string, da: string, de: string];
 const M: Record<string, Tri> = {
+  // ---- E32 S8b: the sample of an office task ----
+  "Not the sample: use it as data": [
+    "Nem minta: adatként használja",
+    "Ikke skabelonen: brug den som data",
+    "Nicht die Vorlage: als Daten verwenden",
+  ],
+  "Use as the sample": ["Használja mintaként", "Brug som skabelon", "Als Vorlage verwenden"],
+  "{name} looks like a sample by its folder. Use it as the sample?": [
+    "A(z) {name} a mappája alapján mintának látszik. Használjam mintaként?",
+    "{name} ligner en skabelon ud fra sin mappe. Skal den bruges som skabelon?",
+    "{name} sieht nach seinem Ordner wie eine Vorlage aus. Als Vorlage verwenden?",
+  ],
+  "{name} is a template file. Use it as the sample?": [
+    "A(z) {name} sablonfájl. Használjam mintaként?",
+    "{name} er en skabelonfil. Skal den bruges som skabelon?",
+    "{name} ist eine Vorlagendatei. Als Vorlage verwenden?",
+  ],
+  "{name} looks like a sample by its name. Use it as the sample?": [
+    "A(z) {name} a neve alapján mintának látszik. Használjam mintaként?",
+    "{name} ligner en skabelon ud fra sit navn. Skal den bruges som skabelon?",
+    "{name} sieht nach seinem Namen wie eine Vorlage aus. Als Vorlage verwenden?",
+  ],
+  "No, it is data": ["Nem, adat", "Nej, det er data", "Nein, das sind Daten"],
+  "Remove the sample": ["Minta eltávolítása", "Fjern skabelonen", "Vorlage entfernen"],
+  "Template from the library": [
+    "Sablon a sablontárból",
+    "Skabelon fra skabelonbiblioteket",
+    "Vorlage aus der Vorlagenbibliothek",
+  ],
+  "Default master": ["Alapértelmezett mester", "Standardmaster", "Standardmaster"],
+  "The result follows this sample's structure and wording and is saved in its format. The sample itself is never used as data.":
+    [
+      "Az eredmény e minta szerkezetét és szövegezését követi, és a minta formátumában mentődik. Magát a mintát soha nem használja adatként.",
+      "Resultatet følger skabelonens struktur og ordlyd og gemmes i dens format. Selve skabelonen bruges aldrig som data.",
+      "Das Ergebnis folgt Aufbau und Wortlaut dieser Vorlage und wird in ihrem Format gespeichert. Die Vorlage selbst wird nie als Daten verwendet.",
+    ],
+  "Also make the task's own report": [
+    "A feladat saját riportja is",
+    "Lav også opgavens egen rapport",
+    "Auch den eigenen Bericht der Aufgabe erstellen",
+  ],
+  "The own report holds the computation trail and the controls. Off: only the filled sample is made.":
+    [
+      "A saját riport a számítás nyomvonalát és a kontrollokat tartalmazza. Kikapcsolva csak a kitöltött minta készül.",
+      "Den egen rapport indeholder beregningssporet og kontrollerne. Slået fra: kun den udfyldte skabelon laves.",
+      "Der eigene Bericht enthält den Rechenweg und die Kontrollen. Aus: Es wird nur die ausgefüllte Vorlage erstellt.",
+    ],
+  "Choose at least one data file besides the sample.": [
+    "Válasszon legalább egy adatfájlt a mintán kívül.",
+    "Vælg mindst én datafil ud over skabelonen.",
+    "Wählen Sie neben der Vorlage mindestens eine Datendatei.",
+  ],
+  "A sample gives the result's structure and wording.": [
+    "A minta adja az eredmény szerkezetét és szövegezését.",
+    "En skabelon giver resultatets struktur og ordlyd.",
+    "Eine Vorlage gibt dem Ergebnis Aufbau und Wortlaut.",
+  ],
+  "A sample gives the result's structure and wording. Mark one chosen file as the sample (the others stay data), or take a template from the library.":
+    [
+      "A minta adja az eredmény szerkezetét és szövegezését. Jelöljön meg egy kiválasztott fájlt mintának (a többi adat marad), vagy válasszon sablont a sablontárból.",
+      "En skabelon giver resultatets struktur og ordlyd. Markér én valgt fil som skabelon (de andre forbliver data), eller tag en skabelon fra biblioteket.",
+      "Eine Vorlage gibt dem Ergebnis Aufbau und Wortlaut. Markieren Sie eine gewählte Datei als Vorlage (die anderen bleiben Daten) oder nehmen Sie eine Vorlage aus der Bibliothek.",
+    ],
+  "A sample gives the result's structure and wording. Mark one chosen file as the sample; the others stay data.":
+    [
+      "A minta adja az eredmény szerkezetét és szövegezését. Jelöljön meg egy kiválasztott fájlt mintának; a többi adat marad.",
+      "En skabelon giver resultatets struktur og ordlyd. Markér én valgt fil som skabelon; de andre forbliver data.",
+      "Eine Vorlage gibt dem Ergebnis Aufbau und Wortlaut. Markieren Sie eine gewählte Datei als Vorlage; die anderen bleiben Daten.",
+    ],
+  "Sample: {name}": ["Minta: {name}", "Skabelon: {name}", "Vorlage: {name}"],
+  "with the own report": ["a saját riporttal", "med den egen rapport", "mit dem eigenen Bericht"],
+  "{filled} places filled, {unfilled} left open.": [
+    "{filled} hely kitöltve, {unfilled} nyitva hagyva.",
+    "{filled} steder udfyldt, {unfilled} efterladt åbne.",
+    "{filled} Stellen ausgefüllt, {unfilled} offen gelassen.",
+  ],
+  "{ranges} data ranges and {cells} input cells filled; {formulas} formulas kept.": [
+    "{ranges} adattartomány és {cells} bemenő cella kitöltve; {formulas} képlet megtartva.",
+    "{ranges} dataområder og {cells} inputceller udfyldt; {formulas} formler bevaret.",
+    "{ranges} Datenbereiche und {cells} Eingabezellen ausgefüllt; {formulas} Formeln beibehalten.",
+  ],
+  "{slides} slides on the layouts of the master.": [
+    "{slides} dia a mester elrendezésein.",
+    "{slides} slides på mesterens layouts.",
+    "{slides} Folien auf den Layouts des Masters.",
+  ],
+  "Filled sample: {name}": [
+    "Kitöltött minta: {name}",
+    "Udfyldt skabelon: {name}",
+    "Ausgefüllte Vorlage: {name}",
+  ],
+  "The sample {name} was not filled; the own report was made instead.": [
+    "A(z) {name} minta nem lett kitöltve; helyette a saját riport készült el.",
+    "Skabelonen {name} blev ikke udfyldt; i stedet blev den egen rapport lavet.",
+    "Die Vorlage {name} wurde nicht ausgefüllt; stattdessen wurde der eigene Bericht erstellt.",
+  ],
+  "From the template library.": [
+    "A sablontárból.",
+    "Fra skabelonbiblioteket.",
+    "Aus der Vorlagenbibliothek.",
+  ],
+  "From your files.": ["A saját fájlokból.", "Fra dine filer.", "Aus Ihren Dateien."],
+  "Values of the earlier period": [
+    "A korábbi időszak értékei",
+    "Værdier fra den tidligere periode",
+    "Werte des früheren Zeitraums",
+  ],
+  "Matches the task": [
+    "Egyezik a feladattal",
+    "Stemmer med opgaven",
+    "Stimmt mit der Aufgabe überein",
+  ],
+  "Differs from the task": [
+    "Eltér a feladattól",
+    "Afviger fra opgaven",
+    "Weicht von der Aufgabe ab",
+  ],
+  "Not computed here": ["Itt nem számolt", "Ikke beregnet her", "Hier nicht berechnet"],
+  Corrected: ["Javítva", "Rettet", "Korrigiert"],
+  "Filling a sample is switched off on this box, so the task made its own report.": [
+    "A minta kitöltése ki van kapcsolva ezen a boxon, ezért a feladat a saját riportját készítette el.",
+    "Udfyldning af skabeloner er slået fra på denne boks, så opgaven lavede sin egen rapport.",
+    "Das Ausfüllen von Vorlagen ist auf dieser Box ausgeschaltet, daher hat die Aufgabe ihren eigenen Bericht erstellt.",
+  ],
+  "A sample of this type ({format}) cannot be filled (only Word, Excel and PowerPoint), so the task made its own report.":
+    [
+      "Az ilyen típusú ({format}) minta nem tölthető ki (csak Word, Excel és PowerPoint), ezért a feladat a saját riportját készítette el.",
+      "En skabelon af denne type ({format}) kan ikke udfyldes (kun Word, Excel og PowerPoint), så opgaven lavede sin egen rapport.",
+      "Eine Vorlage dieses Typs ({format}) kann nicht ausgefüllt werden (nur Word, Excel und PowerPoint), daher hat die Aufgabe ihren eigenen Bericht erstellt.",
+    ],
+  "The sample did not pass the box's safety check ({reason}), so it was not used and the task made its own report.":
+    [
+      "A minta nem ment át a box biztonsági ellenőrzésén ({reason}), ezért nem lett felhasználva, és a feladat a saját riportját készítette el.",
+      "Skabelonen bestod ikke boksens sikkerhedskontrol ({reason}), så den blev ikke brugt, og opgaven lavede sin egen rapport.",
+      "Die Vorlage hat die Sicherheitsprüfung der Box nicht bestanden ({reason}); sie wurde nicht verwendet, und die Aufgabe hat ihren eigenen Bericht erstellt.",
+    ],
+  "The sample could not be filled ({reason}), so the task made its own report.": [
+    "A mintát nem sikerült kitölteni ({reason}), ezért a feladat a saját riportját készítette el.",
+    "Skabelonen kunne ikke udfyldes ({reason}), så opgaven lavede sin egen rapport.",
+    "Die Vorlage konnte nicht ausgefüllt werden ({reason}); daher hat die Aufgabe ihren eigenen Bericht erstellt.",
+  ],
+  "The sample could not be filled, so the task made its own report.": [
+    "A mintát nem sikerült kitölteni, ezért a feladat a saját riportját készítette el.",
+    "Skabelonen kunne ikke udfyldes, så opgaven lavede sin egen rapport.",
+    "Die Vorlage konnte nicht ausgefüllt werden; daher hat die Aufgabe ihren eigenen Bericht erstellt.",
+  ],
+  "Input cells left empty because the task has no value for them: {cells}.": [
+    "Üresen hagyott bemenő cellák, mert a feladatnak nincs hozzájuk értéke: {cells}.",
+    "Inputceller efterladt tomme, fordi opgaven ikke har nogen værdi til dem: {cells}.",
+    "Leer gelassene Eingabezellen, weil die Aufgabe keinen Wert dafür hat: {cells}.",
+  ],
+  "Columns left empty because the task has no matching data: {columns}.": [
+    "Üresen maradt oszlopok, mert a feladatnak nincs hozzájuk illő adata: {columns}.",
+    "Kolonner efterladt tomme, fordi opgaven ikke har passende data: {columns}.",
+    "Leer gelassene Spalten, weil die Aufgabe keine passenden Daten hat: {columns}.",
+  ],
+  "A data range of the sample stays empty: the task has no rows for it.": [
+    "A minta egyik adattartománya üres marad: a feladatnak nincs hozzá sora.",
+    "Et dataområde i skabelonen forbliver tomt: opgaven har ingen rækker til det.",
+    "Ein Datenbereich der Vorlage bleibt leer: Die Aufgabe hat keine Zeilen dafür.",
+  ],
+  "{count} formulas were not computed here; Excel calculates them when the file is opened.": [
+    "{count} képletet itt nem számoltunk ki; az Excel a fájl megnyitásakor számolja ki őket.",
+    "{count} formler blev ikke beregnet her; Excel beregner dem, når filen åbnes.",
+    "{count} Formeln wurden hier nicht berechnet; Excel berechnet sie beim Öffnen der Datei.",
+  ],
+  "A formula of the sample gives another figure than the task's own at: {cells}. Check them before using the file.":
+    [
+      "A minta képlete más számot ad, mint a feladat saját számítása itt: {cells}. A fájl használata előtt ellenőrizze őket.",
+      "En formel i skabelonen giver et andet tal end opgavens eget ved: {cells}. Kontrollér dem, før filen bruges.",
+      "Eine Formel der Vorlage ergibt eine andere Zahl als die der Aufgabe bei: {cells}. Prüfen Sie diese, bevor Sie die Datei verwenden.",
+    ],
+  "A value of the earlier period may still be in the document. Check it before using the file.": [
+    "A korábbi időszak egy értéke még a dokumentumban lehet. A fájl használata előtt ellenőrizze.",
+    "En værdi fra den tidligere periode kan stadig stå i dokumentet. Kontrollér det, før filen bruges.",
+    "Ein Wert des früheren Zeitraums könnte noch im Dokument stehen. Prüfen Sie das, bevor Sie die Datei verwenden.",
+  ],
+  "Left open for you to fill in, as no value was found: {slots}.": [
+    "Önnek kell kitöltenie, mert nem találtunk értéket: {slots}.",
+    "Efterladt åbne, så du kan udfylde dem, da der ikke blev fundet nogen værdi: {slots}.",
+    "Zum Ausfüllen offen gelassen, da kein Wert gefunden wurde: {slots}.",
+  ],
+  "A value of the earlier period was replaced by a placeholder, as the sources do not support it: {slots}.":
+    [
+      "A korábbi időszak egy értékét helyőrző váltotta fel, mert a források nem támasztják alá: {slots}.",
+      "En værdi fra den tidligere periode blev erstattet af en pladsholder, da kilderne ikke understøtter den: {slots}.",
+      "Ein Wert des früheren Zeitraums wurde durch einen Platzhalter ersetzt, da die Quellen ihn nicht belegen: {slots}.",
+    ],
+  "A name not found word for word in the sources or the company profile was left open: {slots}.": [
+    "Nyitva hagytam egy nevet, mert sem a forrásokban, sem a cégprofilban nem szerepel szó szerint: {slots}.",
+    "Et navn, der ikke findes ordret i kilderne eller virksomhedsprofilen, blev efterladt åbent: {slots}.",
+    "Ein Name, der weder in den Quellen noch im Firmenprofil wörtlich vorkommt, wurde offen gelassen: {slots}.",
+  ],
+  "No data was found in the files for these, so they were left open: {inputs}.": [
+    "Ezekhez nem találtam adatot a fájlokban, nyitva hagytam: {inputs}.",
+    "Der blev ikke fundet data om disse i filerne, så de blev efterladt åbne: {inputs}.",
+    "Dafür wurden in den Dateien keine Daten gefunden, daher blieben sie offen: {inputs}.",
+  ],
+  "From the company profile: {fields}.": [
+    "Cégprofilból: {fields}.",
+    "Fra virksomhedsprofilen: {fields}.",
+    "Aus dem Firmenprofil: {fields}.",
+  ],
+  "Not filled from the company profile, as it is not clear which party is yours: {fields}.": [
+    "Nem töltöttük ki a cégprofilból, mert nem egyértelmű, melyik fél az Öné: {fields}.",
+    "Ikke udfyldt fra virksomhedsprofilen, da det ikke er klart, hvilken part der er din: {fields}.",
+    "Nicht aus dem Firmenprofil ausgefüllt, da unklar ist, welche Partei die Ihre ist: {fields}.",
+  ],
+  "No rows for the repeated part: {repeats}.": [
+    "Nincs sor az ismétlődő részhez: {repeats}.",
+    "Ingen rækker til den gentagne del: {repeats}.",
+    "Keine Zeilen für den sich wiederholenden Teil: {repeats}.",
+  ],
+  "Slides cut to keep the deck within its limit: {count}.": [
+    "A korlát betartásához elhagyott diák: {count}.",
+    "Slides fjernet for at holde præsentationen inden for grænsen: {count}.",
+    "Zur Einhaltung der Grenze weggelassene Folien: {count}.",
+  ],
+  "The sample was linked to an external Word template. The box never follows such a link, so it was removed from the file.":
+    [
+      "A minta külső Word-sablonra hivatkozott. A box ilyen hivatkozást soha nem követ, ezért eltávolítottuk a fájlból.",
+      "Skabelonen var knyttet til en ekstern Word-skabelon. Boksen følger aldrig sådanne links, så linket blev fjernet fra filen.",
+      "Die Vorlage war mit einer externen Word-Vorlage verknüpft. Die Box folgt solchen Verknüpfungen nie, daher wurde sie aus der Datei entfernt.",
+    ],
+  "The sample is not valid: name one file or one library template.": [
+    "A minta érvénytelen: egy fájlt vagy egy sablontár-sablont nevezzen meg.",
+    "Skabelonen er ikke gyldig: angiv én fil eller én skabelon fra biblioteket.",
+    "Die Vorlage ist ungültig: Nennen Sie eine Datei oder eine Bibliotheksvorlage.",
+  ],
+  "The sample must be a file, not a folder.": [
+    "A minta fájl kell legyen, nem mappa.",
+    "Skabelonen skal være en fil, ikke en mappe.",
+    "Die Vorlage muss eine Datei sein, kein Ordner.",
+  ],
+  "This box has no template library.": [
+    "Ezen a boxon nincs sablontár.",
+    "Denne boks har intet skabelonbibliotek.",
+    "Diese Box hat keine Vorlagenbibliothek.",
+  ],
+  "You may not use this template.": [
+    "Ezt a sablont nem használhatja.",
+    "Du må ikke bruge denne skabelon.",
+    "Sie dürfen diese Vorlage nicht verwenden.",
+  ],
+  "The template was not found: it may have been removed from the library.": [
+    "A sablon nem található: lehet, hogy eltávolították a sablontárból.",
+    "Skabelonen blev ikke fundet: den kan være fjernet fra biblioteket.",
+    "Die Vorlage wurde nicht gefunden: Sie wurde möglicherweise aus der Bibliothek entfernt.",
+  ],
+  "The template library cannot be read right now. Try again later.": [
+    "A sablontár most nem olvasható. Próbálja újra később.",
+    "Skabelonbiblioteket kan ikke læses lige nu. Prøv igen senere.",
+    "Die Vorlagenbibliothek kann gerade nicht gelesen werden. Versuchen Sie es später erneut.",
+  ],
+  "This output was not made for the task: the filled sample or the own report.": [
+    "Ez a kimenet nem készült el a feladathoz: a kitöltött minta vagy a saját riport.",
+    "Dette output blev ikke lavet til opgaven: den udfyldte skabelon eller den egen rapport.",
+    "Diese Ausgabe wurde für die Aufgabe nicht erstellt: die ausgefüllte Vorlage oder der eigene Bericht.",
+  ],
+  "The sample changed since the task ran. Run the task again.": [
+    "A minta megváltozott a feladat futása óta. Futtassa újra a feladatot.",
+    "Skabelonen er ændret, siden opgaven kørte. Kør opgaven igen.",
+    "Die Vorlage hat sich seit dem Lauf der Aufgabe geändert. Führen Sie die Aufgabe erneut aus.",
+  ],
+  "The sample can no longer be filled: it changed or no longer passes the safety check. Run the task again.":
+    [
+      "A minta már nem tölthető ki: megváltozott, vagy már nem felel meg a biztonsági ellenőrzésnek. Futtassa újra a feladatot.",
+      "Skabelonen kan ikke længere udfyldes: den er ændret eller består ikke længere sikkerhedskontrollen. Kør opgaven igen.",
+      "Die Vorlage kann nicht mehr ausgefüllt werden: Sie wurde geändert oder besteht die Sicherheitsprüfung nicht mehr. Führen Sie die Aufgabe erneut aus.",
+    ],
+  "Check the result above. It can be saved only after you approved it.": [
+    "Ellenőrizze a fenti eredményt. Csak jóváhagyás után menthető.",
+    "Kontrollér resultatet ovenfor. Det kan kun gemmes, når du har godkendt det.",
+    "Prüfen Sie das Ergebnis oben. Es kann erst nach Ihrer Freigabe gespeichert werden.",
+  ],
+  "Save the filled sample ({format})": [
+    "Kitöltött minta mentése ({format})",
+    "Gem den udfyldte skabelon ({format})",
+    "Ausgefüllte Vorlage speichern ({format})",
+  ],
+  "The task's own report, with the computation trail and the controls:": [
+    "A feladat saját riportja a számítás nyomvonalával és a kontrollokkal:",
+    "Opgavens egen rapport med beregningssporet og kontrollerne:",
+    "Der eigene Bericht der Aufgabe mit Rechenweg und Kontrollen:",
+  ],
+  "Save as PPTX": ["Mentés PPTX-ként", "Gem som PPTX", "Als PPTX speichern"],
+  "The result follows the sample {name}.": [
+    "Az eredmény a(z) {name} mintát követi.",
+    "Resultatet følger skabelonen {name}.",
+    "Das Ergebnis folgt der Vorlage {name}.",
+  ],
+  "Based on the sample: {name}": [
+    "A minta alapján: {name}",
+    "Baseret på skabelonen: {name}",
+    "Auf Grundlage der Vorlage: {name}",
+  ],
+  "Company profile – approved by an administrator": [
+    "Cégprofil – adminisztrátor által jóváhagyva",
+    "Virksomhedsprofil – godkendt af en administrator",
+    "Firmenprofil – von einem Administrator freigegeben",
+  ],
+  "it contains macros": ["makrókat tartalmaz", "den indeholder makroer", "sie enthält Makros"],
+  "it contains embedded objects": [
+    "beágyazott objektumokat tartalmaz",
+    "den indeholder indlejrede objekter",
+    "sie enthält eingebettete Objekte",
+  ],
+  "it links to content outside the file": [
+    "a fájlon kívüli tartalomra hivatkozik",
+    "den linker til indhold uden for filen",
+    "sie verweist auf Inhalte außerhalb der Datei",
+  ],
+  "it refers to external data": [
+    "külső adatokra hivatkozik",
+    "den henviser til eksterne data",
+    "sie verweist auf externe Daten",
+  ],
+  "it has a formula that fetches or runs something": [
+    "olyan képlete van, amely valamit letölt vagy futtat",
+    "den har en formel, der henter eller kører noget",
+    "sie hat eine Formel, die etwas abruft oder ausführt",
+  ],
+  "it has a Word field that fetches or runs something": [
+    "olyan Word-mezője van, amely valamit letölt vagy futtat",
+    "den har et Word-felt, der henter eller kører noget",
+    "sie hat ein Word-Feld, das etwas abruft oder ausführt",
+  ],
+  "it has a pivot table": [
+    "kimutatást (pivot) tartalmaz",
+    "den indeholder en pivottabel",
+    "sie enthält eine Pivot-Tabelle",
+  ],
+  "it has tracked changes": [
+    "követett módosításokat tartalmaz",
+    "den indeholder sporede ændringer",
+    "sie enthält nachverfolgte Änderungen",
+  ],
+  "it has comments": [
+    "megjegyzéseket tartalmaz",
+    "den indeholder kommentarer",
+    "sie enthält Kommentare",
+  ],
+  "it has content the box does not read": [
+    "olyan tartalma van, amelyet a box nem olvas",
+    "den har indhold, som boksen ikke læser",
+    "sie hat Inhalte, die die Box nicht liest",
+  ],
+  "it has a picture of an unsupported type": [
+    "nem támogatott típusú képet tartalmaz",
+    "den har et billede af en ikke understøttet type",
+    "sie enthält ein Bild eines nicht unterstützten Typs",
+  ],
+  "its layout is not supported": [
+    "az elrendezése nem támogatott",
+    "dens layout understøttes ikke",
+    "ihr Layout wird nicht unterstützt",
+  ],
+  "it is damaged, gone or changed since it was stored": [
+    "sérült, eltűnt vagy megváltozott a tárolás óta",
+    "den er beskadiget, væk eller ændret, siden den blev gemt",
+    "sie ist beschädigt, verschwunden oder seit dem Speichern geändert",
+  ],
+  "it is too large": ["túl nagy", "den er for stor", "sie ist zu groß"],
+  "it cannot be used": [
+    "nem használható",
+    "den kan ikke bruges",
+    "sie kann nicht verwendet werden",
+  ],
+  "the sample has no variable place to fill": [
+    "a mintában nincs kitölthető változó hely",
+    "skabelonen har ingen variable steder at udfylde",
+    "die Vorlage hat keine variable Stelle zum Ausfüllen",
+  ],
+  "the box could not tell which places of the sample change": [
+    "a box nem tudta megállapítani, a minta mely helyei változnak",
+    "boksen kunne ikke afgøre, hvilke steder i skabelonen der ændres",
+    "die Box konnte nicht bestimmen, welche Stellen der Vorlage sich ändern",
+  ],
+  "the box could not work out the values for the sample": [
+    "a box nem tudta meghatározni a minta értékeit",
+    "boksen kunne ikke finde værdierne til skabelonen",
+    "die Box konnte die Werte für die Vorlage nicht ermitteln",
+  ],
+  "the sample's layout is not one the box can fill yet": [
+    "a minta elrendezését a box még nem tudja kitölteni",
+    "skabelonens layout kan boksen endnu ikke udfylde",
+    "das Layout der Vorlage kann die Box noch nicht ausfüllen",
+  ],
+  "a data range of the sample cannot be resized safely": [
+    "a minta egy adattartománya nem méretezhető át biztonságosan",
+    "et dataområde i skabelonen kan ikke ændres sikkert i størrelse",
+    "ein Datenbereich der Vorlage lässt sich nicht sicher in der Größe ändern",
+  ],
+  "a reference of the sample cannot be moved safely": [
+    "a minta egy hivatkozása nem helyezhető át biztonságosan",
+    "en reference i skabelonen kan ikke flyttes sikkert",
+    "ein Verweis der Vorlage lässt sich nicht sicher verschieben",
+  ],
+  "the box could not match the task's tables to the sample": [
+    "a box nem tudta a feladat tábláit a mintához rendelni",
+    "boksen kunne ikke matche opgavens tabeller med skabelonen",
+    "die Box konnte die Tabellen der Aufgabe nicht der Vorlage zuordnen",
+  ],
+  "the result has more rows than a sample may take": [
+    "az eredménynek több sora van, mint amennyit egy minta felvehet",
+    "resultatet har flere rækker, end en skabelon kan rumme",
+    "das Ergebnis hat mehr Zeilen, als eine Vorlage aufnehmen darf",
+  ],
+  "the sample changed while the task ran": [
+    "a minta megváltozott a feladat futása közben",
+    "skabelonen blev ændret, mens opgaven kørte",
+    "die Vorlage hat sich während des Laufs der Aufgabe geändert",
+  ],
+  "the presentation has no layout with a title and a body": [
+    "a prezentációban nincs cím- és szövegmezős elrendezés",
+    "præsentationen har intet layout med titel og brødtekst",
+    "die Präsentation hat kein Layout mit Titel und Textteil",
+  ],
+  "the presentation's master cannot be used as it is": [
+    "a prezentáció mestere nem használható ebben a formában",
+    "præsentationens master kan ikke bruges, som den er",
+    "der Master der Präsentation kann so nicht verwendet werden",
+  ],
+  "the presentation's master did not pass the safety check": [
+    "a prezentáció mestere nem ment át a biztonsági ellenőrzésen",
+    "præsentationens master bestod ikke sikkerhedskontrollen",
+    "der Master der Präsentation hat die Sicherheitsprüfung nicht bestanden",
+  ],
+  "the box gave up on it": ["a box feladta", "boksen opgav det", "die Box hat es aufgegeben"],
+  // ---- end of E32 S8b ----
   "Chat profile": ["Beszélgetési profil", "Chatprofil", "Chatprofil"],
   Grounded: ["Dokumentumalapú", "Dokumentbaseret", "Dokumentbasiert"],
   Hybrid: ["Hibrid", "Hybrid", "Hybrid"],
@@ -5695,6 +6125,11 @@ const M: Record<string, Tri> = {
     "Antaget svar: {answer}",
     "Angenommene Antwort: {answer}",
   ],
+  "No source, left open": [
+    "Nincs forrás, nyitva maradt",
+    "Ingen kilde, efterladt åben",
+    "Keine Quelle, offen gelassen",
+  ],
   Methods: ["Módszerek", "Metoder", "Methoden"],
   "tested calculation, its figures are the method's own": [
     "tesztelt számítás, a számai a módszer saját számai",
@@ -5889,6 +6324,219 @@ const M: Record<string, Tri> = {
     "Søgt lokalt på ViVeSecBox",
     "Lokal auf der ViVeSecBox gesucht",
   ],
+  // E32 S8a: the template library on the administration page.
+  "Template library": ["Sablontár", "Skabelonbibliotek", "Vorlagenbibliothek"],
+  "Upload a template": ["Sablon feltöltése", "Upload en skabelon", "Vorlage hochladen"],
+  "Word, Excel and PowerPoint templates (.docx, .dotx, .xlsx, .xltx, .pptx, .potx) that tasks fill and that give PowerPoint files their look. Every file is scanned and checked: files with macros, embedded objects or external links are refused.":
+    [
+      "Word-, Excel- és PowerPoint-sablonok (.docx, .dotx, .xlsx, .xltx, .pptx, .potx), amelyeket a feladatok kitöltenek, és amelyek a PowerPoint-fájlok megjelenését adják. Minden fájlt a rendszer átvizsgál és ellenőriz: a makrós, beágyazott objektumot vagy külső hivatkozást tartalmazó fájlokat elutasítja.",
+      "Word-, Excel- og PowerPoint-skabeloner (.docx, .dotx, .xlsx, .xltx, .pptx, .potx), som opgaverne udfylder, og som giver PowerPoint-filer deres udseende. Hver fil scannes og kontrolleres: filer med makroer, indlejrede objekter eller eksterne links afvises.",
+      "Word-, Excel- und PowerPoint-Vorlagen (.docx, .dotx, .xlsx, .xltx, .pptx, .potx), die Aufgaben ausfüllen und die PowerPoint-Dateien ihr Aussehen geben. Jede Datei wird geprüft und gescannt: Dateien mit Makros, eingebetteten Objekten oder externen Verknüpfungen werden abgelehnt.",
+    ],
+  "A new template is not visible in any room until you assign it to all rooms or to chosen rooms.":
+    [
+      "Az új sablon addig egyetlen szobában sem látszik, amíg hozzá nem rendeli az összes szobához vagy a kijelölt szobákhoz.",
+      "En ny skabelon er ikke synlig i noget rum, før du tildeler den til alle rum eller til udvalgte rum.",
+      "Eine neue Vorlage ist in keinem Raum sichtbar, bis Sie sie allen Räumen oder ausgewählten Räumen zuweisen.",
+    ],
+  "Every template is available to every signed-in user of this AI Box.": [
+    "Minden sablon elérhető az AI Box minden bejelentkezett felhasználójának.",
+    "Alle skabeloner er tilgængelige for alle loggede brugere af denne AI Box.",
+    "Jede Vorlage steht jedem angemeldeten Benutzer dieser AI Box zur Verfügung.",
+  ],
+  "Uploaded. It is not visible in any room until you assign it.": [
+    "Feltöltve. Addig egyetlen szobában sem látszik, amíg hozzá nem rendeli.",
+    "Uploadet. Den er ikke synlig i noget rum, før du tildeler den.",
+    "Hochgeladen. Sie ist in keinem Raum sichtbar, bis Sie sie zuweisen.",
+  ],
+  "Uploaded. It is available to every user of this AI Box.": [
+    "Feltöltve. Az AI Box minden felhasználója eléri.",
+    "Uploadet. Den er tilgængelig for alle brugere af denne AI Box.",
+    "Hochgeladen. Sie steht allen Benutzern dieser AI Box zur Verfügung.",
+  ],
+  "The file pointed to an external Word template (a file, network or web address). The AI Box never follows such a link, so the reference was removed from the stored copy.":
+    [
+      "A fájl külső Word-sablonra mutatott (fájl-, hálózati vagy webcím). Az AI Box az ilyen hivatkozást soha nem követi, ezért a hivatkozást eltávolítottuk a tárolt példányból.",
+      "Filen pegede på en ekstern Word-skabelon (en fil-, netværks- eller webadresse). AI Box følger aldrig et sådant link, så henvisningen er fjernet fra den gemte kopi.",
+      "Die Datei verwies auf eine externe Word-Vorlage (Datei-, Netzwerk- oder Webadresse). Die AI Box folgt einem solchen Verweis nie, daher wurde er aus der gespeicherten Kopie entfernt.",
+    ],
+  "The default slide master is the presentation that the Office chat's PowerPoint save and a task's own PowerPoint file use. Without one, the built-in look is used.":
+    [
+      "Az alapértelmezett dia-mester az a prezentáció, amelyet az Office chat PowerPoint-mentése és a feladat saját PowerPoint-fájlja használ. Nélküle a beépített megjelenés érvényes.",
+      "Standarddiasmasteren er den præsentation, som Office-chattens PowerPoint-gemning og en opgaves egen PowerPoint-fil bruger. Uden en bruges det indbyggede udseende.",
+      "Der Standard-Folienmaster ist die Präsentation, die das PowerPoint-Speichern des Office-Chats und die eigene PowerPoint-Datei einer Aufgabe verwenden. Ohne ihn gilt das integrierte Aussehen.",
+    ],
+  "No templates uploaded yet.": [
+    "Még nincs feltöltött sablon.",
+    "Der er endnu ingen uploadede skabeloner.",
+    "Noch keine Vorlagen hochgeladen.",
+  ],
+  "{n} slide(s)": ["{n} dia", "{n} dias", "{n} Folie(n)"],
+  "{n} sheet(s)": ["{n} munkalap", "{n} regneark", "{n} Tabellenblatt/-blätter"],
+  "{n} picture(s)": ["{n} kép", "{n} billede(r)", "{n} Bild(er)"],
+  "Passed the safety check (no macros, embedded objects or external links).": [
+    "Átment a biztonsági ellenőrzésen (nincs makró, beágyazott objektum vagy külső hivatkozás).",
+    "Bestod sikkerhedskontrollen (ingen makroer, indlejrede objekter eller eksterne links).",
+    "Sicherheitsprüfung bestanden (keine Makros, eingebetteten Objekte oder externen Verknüpfungen).",
+  ],
+  "Contains: {details}": ["Tartalma: {details}", "Indeholder: {details}", "Enthält: {details}"],
+  "All rooms": ["Minden szoba", "Alle rum", "Alle Räume"],
+  "Not assigned": ["Nincs hozzárendelve", "Ikke tildelt", "Nicht zugewiesen"],
+  "Default slide master": [
+    "Alapértelmezett dia-mester",
+    "Standarddiasmaster",
+    "Standard-Folienmaster",
+  ],
+  "Use as default master": [
+    "Legyen az alapértelmezett mester",
+    "Brug som standardmaster",
+    "Als Standardmaster verwenden",
+  ],
+  "Stop using as default master": [
+    "Ne legyen az alapértelmezett mester",
+    "Brug ikke længere som standardmaster",
+    "Nicht mehr als Standardmaster verwenden",
+  ],
+  "The built-in slide look is used again.": [
+    "Újra a beépített diamegjelenés érvényes.",
+    "Det indbyggede diasudseende bruges igen.",
+    "Es gilt wieder das integrierte Folienaussehen.",
+  ],
+  "This presentation is the default slide master now.": [
+    "Ez a prezentáció lett az alapértelmezett dia-mester.",
+    "Denne præsentation er nu standarddiasmaster.",
+    "Diese Präsentation ist jetzt der Standard-Folienmaster.",
+  ],
+  Assign: ["Hozzárendelés", "Tildel", "Zuweisen"],
+  Rename: ["Átnevezés", "Omdøb", "Umbenennen"],
+  "Rename the template": ["Sablon átnevezése", "Omdøb skabelonen", "Vorlage umbenennen"],
+  "Rooms of {name}": ["{name} szobái", "Rum for {name}", "Räume von {name}"],
+  "Users see the template when the files they work with are in one of its rooms. With no room chosen, nobody sees it.":
+    [
+      "A felhasználók akkor látják a sablont, ha a fájljaik a szobái egyikében vannak. Ha nincs szoba kijelölve, senki sem látja.",
+      "Brugerne ser skabelonen, når de filer, de arbejder med, ligger i et af dens rum. Er der ikke valgt noget rum, er den ikke synlig for nogen.",
+      "Benutzer sehen die Vorlage, wenn die Dateien, mit denen sie arbeiten, in einem ihrer Räume liegen. Ist kein Raum gewählt, sieht sie niemand.",
+    ],
+  "Delete the template?": ["Törlöd a sablont?", "Slet skabelonen?", "Vorlage löschen?"],
+  "Delete the template “{name}”? Tasks that name it can no longer use it.": [
+    "Törlöd a(z) „{name}” sablont? Az azt megnevező feladatok többé nem használhatják.",
+    "Slet skabelonen “{name}”? Opgaver, der nævner den, kan ikke længere bruge den.",
+    "Die Vorlage „{name}“ löschen? Aufgaben, die sie nennen, können sie nicht mehr verwenden.",
+  ],
+  // Error codes of the library and the closed file check.
+  "The template library is full. Delete a template first.": [
+    "A sablontár megtelt. Előbb töröljön egy sablont.",
+    "Skabelonbiblioteket er fuldt. Slet først en skabelon.",
+    "Die Vorlagenbibliothek ist voll. Löschen Sie zuerst eine Vorlage.",
+  ],
+  "A template with this name already exists.": [
+    "Már van ilyen nevű sablon.",
+    "Der findes allerede en skabelon med dette navn.",
+    "Eine Vorlage mit diesem Namen existiert bereits.",
+  ],
+  "This AI Box has no room assignment: every template is available to every user.": [
+    "Ezen az AI Boxon nincs szobákhoz rendelés: minden sablon minden felhasználónak elérhető.",
+    "Denne AI Box har ingen rumtildeling: alle skabeloner er tilgængelige for alle brugere.",
+    "Diese AI Box kennt keine Raumzuweisung: Jede Vorlage steht allen Benutzern zur Verfügung.",
+  ],
+  "The template library cannot be read.": [
+    "A sablontár nem olvasható.",
+    "Skabelonbiblioteket kan ikke læses.",
+    "Die Vorlagenbibliothek kann nicht gelesen werden.",
+  ],
+  "The template no longer exists. Refresh the list.": [
+    "A sablon már nem létezik. Frissítse a listát.",
+    "Skabelonen findes ikke længere. Opdater listen.",
+    "Die Vorlage existiert nicht mehr. Aktualisieren Sie die Liste.",
+  ],
+  "This name is not allowed (empty, too long or with control characters).": [
+    "Ez a név nem engedélyezett (üres, túl hosszú vagy vezérlőkaraktert tartalmaz).",
+    "Dette navn er ikke tilladt (tomt, for langt eller med kontroltegn).",
+    "Dieser Name ist nicht erlaubt (leer, zu lang oder mit Steuerzeichen).",
+  ],
+  "A room is not valid. Choose the rooms from the list.": [
+    "Egy szoba érvénytelen. Válassza ki a szobákat a listából.",
+    "Et rum er ugyldigt. Vælg rummene fra listen.",
+    "Ein Raum ist ungültig. Wählen Sie die Räume aus der Liste.",
+  ],
+  "The file is empty or did not arrive correctly.": [
+    "A fájl üres, vagy nem érkezett meg rendesen.",
+    "Filen er tom eller ankom ikke korrekt.",
+    "Die Datei ist leer oder nicht korrekt angekommen.",
+  ],
+  "The template is not valid. Refresh the list.": [
+    "A sablon érvénytelen. Frissítse a listát.",
+    "Skabelonen er ugyldig. Opdater listen.",
+    "Die Vorlage ist ungültig. Aktualisieren Sie die Liste.",
+  ],
+  "The request could not be read. Try again.": [
+    "A kérés nem olvasható. Próbálja újra.",
+    "Anmodningen kunne ikke læses. Prøv igen.",
+    "Die Anfrage konnte nicht gelesen werden. Versuchen Sie es erneut.",
+  ],
+  "Only a presentation (.pptx, .potx) can be the default slide master.": [
+    "Csak prezentáció (.pptx, .potx) lehet az alapértelmezett dia-mester.",
+    "Kun en præsentation (.pptx, .potx) kan være standarddiasmaster.",
+    "Nur eine Präsentation (.pptx, .potx) kann der Standard-Folienmaster sein.",
+  ],
+  "This is not a PowerPoint presentation or template (.pptx, .potx).": [
+    "Ez nem PowerPoint-prezentáció vagy -sablon (.pptx, .potx).",
+    "Dette er ikke en PowerPoint-præsentation eller -skabelon (.pptx, .potx).",
+    "Dies ist keine PowerPoint-Präsentation oder -Vorlage (.pptx, .potx).",
+  ],
+  "This is not a Word, Excel or PowerPoint file.": [
+    "Ez nem Word-, Excel- vagy PowerPoint-fájl.",
+    "Dette er ikke en Word-, Excel- eller PowerPoint-fil.",
+    "Dies ist keine Word-, Excel- oder PowerPoint-Datei.",
+  ],
+  "The file contains an embedded object (an embedded file, a chart with its own workbook). Remove it.":
+    [
+      "A fájl beágyazott objektumot tartalmaz (beágyazott fájlt, saját munkafüzetes diagramot). Távolítsa el.",
+      "Filen indeholder et indlejret objekt (en indlejret fil, et diagram med egen projektmappe). Fjern det.",
+      "Die Datei enthält ein eingebettetes Objekt (eine eingebettete Datei, ein Diagramm mit eigener Arbeitsmappe). Entfernen Sie es.",
+    ],
+  "The file takes data from outside itself (an external workbook, a data connection or a mail merge source). Remove such links.":
+    [
+      "A fájl magán kívülről vesz át adatot (külső munkafüzet, adatkapcsolat vagy körlevél-forrás). Távolítsa el az ilyen hivatkozásokat.",
+      "Filen henter data uden for sig selv (en ekstern projektmappe, en dataforbindelse eller en brevfletningskilde). Fjern sådanne links.",
+      "Die Datei bezieht Daten von außerhalb (eine externe Arbeitsmappe, eine Datenverbindung oder eine Serienbriefquelle). Entfernen Sie solche Verknüpfungen.",
+    ],
+  "A formula can reach outside the file or run code (for example WEBSERVICE or DDE). Remove it.": [
+    "Egy képlet kiléphet a fájlból vagy kódot futtathat (például WEBSERVICE vagy DDE). Távolítsa el.",
+    "En formel kan nå uden for filen eller køre kode (for eksempel WEBSERVICE eller DDE). Fjern den.",
+    "Eine Formel kann auf Inhalte außerhalb der Datei zugreifen oder Code ausführen (zum Beispiel WEBSERVICE oder DDE). Entfernen Sie sie.",
+  ],
+  "The file contains a pivot table, which is not supported yet.": [
+    "A fájl kimutatást (PivotTable) tartalmaz, amit még nem támogatunk.",
+    "Filen indeholder en pivottabel, som endnu ikke understøttes.",
+    "Die Datei enthält eine PivotTable, die noch nicht unterstützt wird.",
+  ],
+  "The file has tracked changes. Accept or reject them and save it again.": [
+    "A fájlban követett módosítások vannak. Fogadja el vagy utasítsa el őket, és mentse újra.",
+    "Filen har sporede ændringer. Accepter eller afvis dem, og gem filen igen.",
+    "Die Datei enthält nachverfolgte Änderungen. Nehmen Sie sie an oder lehnen Sie sie ab und speichern Sie die Datei erneut.",
+  ],
+  "The file has comments. Delete them and save it again.": [
+    "A fájlban megjegyzések vannak. Törölje őket, és mentse újra.",
+    "Filen har kommentarer. Slet dem, og gem filen igen.",
+    "Die Datei enthält Kommentare. Löschen Sie sie und speichern Sie die Datei erneut.",
+  ],
+  "The file contains macros. Save it in a format without macros.": [
+    "A fájl makrókat tartalmaz. Mentse makrómentes formátumban.",
+    "Filen indeholder makroer. Gem den i et format uden makroer.",
+    "Die Datei enthält Makros. Speichern Sie sie in einem Format ohne Makros.",
+  ],
+  "The file contains something the AI Box does not take over (an unknown part or a DTD).": [
+    "A fájl olyat tartalmaz, amit az AI Box nem vesz át (ismeretlen rész vagy DTD).",
+    "Filen indeholder noget, som AI Box ikke overtager (en ukendt del eller en DTD).",
+    "Die Datei enthält etwas, das die AI Box nicht übernimmt (ein unbekannter Teil oder eine DTD).",
+  ],
+  "A Word field can fetch content or run something (for example INCLUDETEXT or DDE). Only simple fields such as page numbers and dates are allowed.":
+    [
+      "Egy Word-mező tartalmat tölthet le vagy futtathat valamit (például INCLUDETEXT vagy DDE). Csak egyszerű mezők (például oldalszám, dátum) engedélyezettek.",
+      "Et Word-felt kan hente indhold eller køre noget (for eksempel INCLUDETEXT eller DDE). Kun enkle felter som sidetal og datoer er tilladt.",
+      "Ein Word-Feld kann Inhalte abrufen oder etwas ausführen (zum Beispiel INCLUDETEXT oder DDE). Erlaubt sind nur einfache Felder wie Seitenzahlen und Datumsangaben.",
+    ],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {

@@ -68,12 +68,14 @@ Stdlib only.
 import bisect
 import json
 import re
+import sys
 import time
 from decimal import ROUND_HALF_UP, Decimal
 
 from xml.sax.saxutils import escape
 
 import docgen
+import pptx_master
 import report_layout
 import templates
 import xlsx
@@ -345,6 +347,10 @@ TEXT = {
     "assumed": ("{question} Assumed answer: {answer}", "{question} Feltételezett válasz: "
                 "{answer}", "{question} Antaget svar: {answer}",
                 "{question} Angenommene Antwort: {answer}"),
+    "missing_input": ("{question} No source, left open.",
+                      "{question} Nincs forrás, nyitva maradt.",
+                      "{question} Ingen kilde, efterladt åben.",
+                      "{question} Keine Quelle, offen gelassen."),
     "question_limit": (
         "The task's questions were answered {n} times, so it no longer stopped to ask: what "
         "was still open was computed with the assumed answer (see the open questions).",
@@ -867,10 +873,23 @@ def _open_questions(result):
     found = []
     for question in result.get("questions") or []:
         if question.get("status") in ("open", "assumed"):
-            found.append({"question": str(question.get("question") or ""),
-                          "status": question.get("status"),
-                          "answer": question.get("default")})
+            item = {"question": str(question.get("question") or ""),
+                    "status": question.get("status"), "answer": question.get("default")}
+            if question.get("kind"):
+                item["kind"] = question["kind"]
+            found.append(item)
     return found
+
+
+def question_line(item, lang):
+    """An open question as the report's notes write it: an input no source holds (S9)
+    is left open, an assumed one says its answer."""
+    if item.get("kind") == "missing_input":
+        return phrase("missing_input", lang, question=item["question"])
+    if item["status"] == "assumed":
+        return phrase("assumed", lang, question=item["question"],
+                      answer=answer_text(item["answer"], lang))
+    return item["question"]
 
 
 def _not_computed(result):
@@ -1125,7 +1144,9 @@ def editor_prompt(report, result, items):
             lines += ["", title + ":"] + ["- %s" % item for item in report[key]]
     if report["open_questions"]:
         lines += ["", "OPEN QUESTIONS:"] + [
-            "- %s%s" % (item["question"], " (assumed: %s)" % answer_text(item["answer"], lang)
+            "- %s%s" % (item["question"], " (no source, left open)"
+                        if item.get("kind") == "missing_input" else
+                        " (assumed: %s)" % answer_text(item["answer"], lang)
                         if item["status"] == "assumed" else " (unanswered)")
             for item in report["open_questions"]]
     if report["not_computed"]:
@@ -1761,10 +1782,8 @@ def render_docx(report, frame=None, now=None, offset=None):
                              rows=phrase("rows", lang, n=len(table["rows"])))
                       for table in in_workbook], styles))
     notes = (("assumptions", report["assumptions"]),
-             ("open_questions", [phrase("assumed", lang, question=item["question"],
-                                      answer=answer_text(item["answer"], lang))
-                                 if item["status"] == "assumed"
-                                 else item["question"] for item in report["open_questions"]]),
+             ("open_questions", [question_line(item, lang)
+                                 for item in report["open_questions"]]),
              ("not_covered", report["not_covered"]))
     notes = [(key, items) for key, items in notes if items]
     if notes:
@@ -1956,3 +1975,118 @@ def render_xlsx(report, now=None, offset=None):
                    "widths": [16, 28, 50, 8, 16, 100],
                    "print": {"landscape": True, "fit_width": True}})
     return xlsx.workbook(sheets, title=report["title"], now=now)
+
+
+# -- PPTX --------------------------------------------------------------------------------
+
+DECK_COLUMNS = pptx_master.TABLE_COLUMNS
+DECK_ROWS = pptx_master.TABLE_ROWS
+
+
+def _deck_lines(value):
+    """The lines of an editor's text as slide lines: the markers, the list dashes and
+    the heading hashes off."""
+    lines = []
+    for raw in docgen.break_lines(str(value or "")).replace("\r\n", "\n").split("\n"):
+        line = docgen.strip_markers(raw.strip())
+        if line.startswith(("- ", "* ")):
+            line = line[2:].strip()
+        elif line.startswith("#"):
+            line = line.lstrip("#").strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _deck_table(table, report, place, sheet):
+    """(table, note) of a table's slide: at most DECK_COLUMNS columns (the first and the
+    last ones stay) and DECK_ROWS rows (the extract order of the method, else the first
+    rows), the values as the DOCX shows them; the note says what is left out."""
+    lang = report["lang"]
+    formats = column_formats(table, report["codes"])
+    columns = word_columns(table)[0]
+    if len(columns) > DECK_COLUMNS:
+        head = (DECK_COLUMNS + 1) // 2
+        columns = columns[:head] + columns[len(columns) - (DECK_COLUMNS - head):]
+    rows = table["rows"]
+    spec = None
+    indexes = list(range(len(rows)))
+    if len(rows) > DECK_ROWS:
+        indexes, spec = extract_rows(table)
+        indexes = indexes[:DECK_ROWS]
+    shown = [[display(rows[index][c] if c < len(rows[index]) else None, formats[c], lang,
+                      report["codes"]) for c in columns] for index in indexes]
+    notes = []
+    if len(indexes) < len(rows):
+        notes.append(_extract_note(table, spec, len(indexes), lang))
+    if len(columns) < len(filled_columns(table)):
+        notes.append(phrase("columns_cut", lang, shown=len(columns), n=len(table["columns"]),
+                            sheet=sheet))
+    elif len(indexes) < len(rows):
+        notes.append(phrase("every_row", lang, sheet=sheet))
+    return {"header": [table["columns"][c] for c in columns], "rows": shown,
+            "align": ["r" if formats[c].startswith(("number:", "percent:", "points:")) else None
+                      for c in columns]}, " ".join(notes)
+
+
+def _bullet_notes(report):
+    lang = report["lang"]
+    return list(report["assumptions"]) + [
+        question_line(item, lang) for item in report["open_questions"]] + \
+        list(report["not_covered"])
+
+
+def deck_slides(report):
+    """The report as slides (pptx_master's dicts): the cover, the summary, a slide per
+    section (its text, then each table as an extract of at most DECK_ROWS rows and
+    DECK_COLUMNS columns, "every row is on the sheet of the workbook"), the notes and the
+    sources, which stay last. The words are the report's (the editor's, the checked
+    ones), the figures the stored rows' own; the cover has no date (the writer adds it)."""
+    lang = report["lang"]
+    tables = {table["id"]: table for table in report["tables"]}
+    place = placements(report)
+    sheets = sheet_names(report)
+    slides = [{"cover": True, "title": report["title"],
+               "body": [report["status_line"]] if report["status"] != DONE else []}]
+    if report["summary"]:
+        slides.append({"title": phrase("summary", lang),
+                       "bullets": _deck_lines(report["summary"])})
+    for section in report["sections"]:
+        keys = [key for key in section["tables"] if key in tables]
+        shown = [key for key in keys if place[key] not in (WORKBOOK, EMPTY)]
+        lines = _deck_lines(section["text"]) + [phrase(
+            "in_workbook", lang, title=tables[key]["name"], sheet=sheets[key],
+            rows=phrase("rows", lang, n=len(tables[key]["rows"])))
+            for key in keys if place[key] == WORKBOOK]
+        if not (lines or shown):
+            continue
+        heading = section["heading"] or ""
+        if lines:
+            slides.append({"title": heading or phrase("result", lang), "bullets": lines})
+        for number, key in enumerate(shown):
+            grid, note = _deck_table(tables[key], report, place[key], sheets[key])
+            title = heading if heading and not lines and number == 0 else tables[key]["name"]
+            slides.append({"title": title, "table": grid, "note": note})
+    notes = _bullet_notes(report)
+    if notes:
+        slides.append({"title": phrase("notes", lang), "bullets": notes})
+    sources = _source_lines(report)
+    if sources:
+        slides.append({"title": phrase("sources", lang), "bullets": sources, "final": True})
+    return slides
+
+
+def render_pptx(report, master=None, now=None, offset=None):
+    """The report as a presentation (bytes): deck_slides() on the slide master of
+    `master` (an ooxml_guard.OoxmlPackage of a .pptx/.potx), or, without one or when
+    it cannot carry the slides, on the built-in look (docgen.render_pptx). The cover
+    carries the date, at the caller's UTC `offset` (minutes) when given."""
+    slides = deck_slides(report)
+    slides[0]["body"] = slides[0]["body"] + [time.strftime("%Y-%m-%d", local_time(now, offset))]
+    if master is not None:
+        try:
+            return pptx_master.build(master, slides, report["title"], lang=report["lang"])
+        except pptx_master.FillError as e:
+            sys.stderr.write("[adapter] slide master not used: %s\n" % e)
+    return docgen.render_pptx("", report["title"],
+                              slides=pptx_master.cap(pptx_master.split_slides(slides))[0])

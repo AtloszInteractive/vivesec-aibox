@@ -309,7 +309,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
             />
           )}
           {tab === "company" && <CompanyTab />}
-          {tab === "templates" && <TemplatesTab />}
+          {tab === "templates" && <TemplatesTab rooms={rooms} />}
           {tab === "events" && <EventsTab />}
           {tab === "updates" && <UpdatesTab />}
         </main>

@@ -270,7 +270,7 @@ store.
 | `ADAPTER_CLAMD` | `127.0.0.1:3310` | clamd, loopback `host:port` or `unix:/path`; anything else counts as unreachable. |
 | `ADAPTER_CLAMD_TIMEOUT` | `120` | Seconds to wait for one clamd answer. |
 | `ADAPTER_UPLOAD_MAX_BYTES` | `20971520` | Largest upload (20 MiB, the RAG's `RAG_MAX_FILE_BYTES`); raise both together. Keep nginx (`AIBOX_HTTPS_MAX_BODY`) and clamd (`AIBOX_CLAMAV_MAX_MB`) at or above it. |
-| `ADAPTER_UPLOAD_EXTENSIONS` | indexable types | Allowed extensions, or `*`. |
+| `ADAPTER_UPLOAD_EXTENSIONS` | indexable types and Office templates | Allowed extensions, or `*`. The default also takes `.dotx`, `.xltx`, `.potx` (scanned and stored, not indexed), so a task can use one as its sample. |
 | `ADAPTER_STORE_WRITERS` | `role:admin` | Principals that may upload, create folders and delete. |
 
 The clamd container is `scripts/jetson/standalone/clamav_deploy.py`. By
@@ -326,7 +326,9 @@ unknown: `en`) sets the PDF page footer ("Oldal 1 / 2") and the DOCX spelling
 language. `kind: "answer"` marks a saved chat answer: its first line goes when
 it is a single courtesy sentence ending in a colon ("Íme a kért
 összefoglaló:", "Here is the summary:") and more text follows; anything else
-stays.
+stays. A PPTX has one slide per `## ` heading on the built-in look, or on the
+library's default slide master when an administrator set one (see "Slide master
+and PowerPoint (E32, S5)").
 
 ### Organisation templates (E18, first step)
 
@@ -343,7 +345,7 @@ else uploads vanish with the container. The endpoints follow the administration 
 | Endpoint | What it does |
 | --- | --- |
 | `GET /api/v1/ui/admin/templates` | The Word frames (versions, the active one), the spreadsheet layout, the known columns and the limits. |
-| `POST /api/v1/ui/admin/templates/docx` | Raw `.docx`/`.dotx` body (at most 10 MiB, `X-Template-Name` percent-encoded). Scanned by clamd as `ADAPTER_UPLOAD_SCAN` says, then the frame is taken and stored as a new, **inactive** version (the newest 10 and the active one are kept). |
+| `POST /api/v1/ui/admin/templates/docx` | Raw `.docx`/`.dotx` body (at most 10 MiB, `X-Template-Name` percent-encoded), or -- what passes the ViVeSecBox tile, which relays no `X-` headers -- `Content-Type: application/json` `{name, content_b64}`. Scanned by clamd as `ADAPTER_UPLOAD_SCAN` says, then the frame is taken and stored as a new, **inactive** version (the newest 10 and the active one are kept). The answer's `version.notices` tells what the frame dropped (`attached_template_removed`). |
 | `POST /api/v1/ui/admin/templates/docx/activate {id\|null}` | Every DOCX the box writes from now on (`/ui/save`, the graph dossier) uses this frame; `null` is the built-in look. |
 | `POST /api/v1/ui/admin/templates/docx/preview {id?, text, title}` | A sample DOCX in a version's frame (default: the active one), base64 JSON. |
 | `POST /api/v1/ui/admin/templates/xlsx/read` | Raw `.xlsx` body: the first row with text on the first sheet, each header matched to a column of the investigation export (its labels in the four languages and a few common variants), widths kept. Only read, never stored. |
@@ -371,6 +373,72 @@ Uploads, refusals, activations and saves are written to `events.jsonl`
 `template_layout`). On a ViVeSecBox-integrated box there is no administration
 page; a frame already in `ADAPTER_TEMPLATES_DIR` still applies.
 
+**The closed OOXML check (E32).** `ooxml_guard.py` checks a whole Word, Excel
+or PowerPoint package (`.docx/.dotx`, `.xlsx/.xltx`, `.pptx/.potx`): every
+template and sample the box fills, and every file it writes by filling one
+(`OoxmlPackage.rebuild` checks its output again). Part types come from a
+whitelist per format; the package is refused as a whole, never cleaned, with a
+stable code (`ooxml_guard.CODES`, for the audit and the page): `macros` (VBA,
+macro-enabled types and names, Excel 4 macro sheets, ActiveX and form
+controls, ribbon customisation, PowerPoint program actions), `embedded_object`
+(OLE, embedded packages, altChunk), `linked_content` (any external
+relationship but an http/https/mailto hyperlink, an attached template, file or
+UNC paths), `external_data` (external workbook links, data connections, query
+tables, formulas pointing at another file, mail merge sources),
+`unsafe_formula` (DDE, `WEBSERVICE`, `IMAGE`, `RTD`, `CALL`, `REGISTER`,
+add-in and VBA functions), `unsafe_field` (Word fields that fetch or run:
+`INCLUDETEXT`, `INCLUDEPICTURE`, `LINK`, `DDE`, `DATABASE`, `MACROBUTTON` ...),
+`pivot`, `revisions` and `comments` (first round), `unsupported_content` (an
+unknown part type, a DTD), `picture_type`, `unsupported_layout`, `broken`
+(also two zip entries whose names differ only in case) and `too_large` (20 MiB
+packed, 2000 entries, 32 MiB a part, 128 MiB unpacked). The Word frame above
+reads its few parts with the same readers and keeps its own codes.
+One thing passes but never stays: Word's external attached template (the
+`attachedTemplate` relationship of `word/settings.xml` to a `file://`, UNC or
+http(s) target). The box never follows it; `OoxmlPackage.notices` names it
+(`attached_template_removed`, with the target for the log) so the user can be
+told, and `rebuild()` and `stored_copy()` (the copy a library keeps) drop the
+relationship and the settings' `w:attachedTemplate`. The Word frame never
+takes the settings, so it drops it anyway and only reports it
+(`DocxFrame.notices`).
+
+**The template library (E32).** `template_library.py`: Word, Excel and
+PowerPoint templates (`.docx/.dotx`, `.xlsx/.xltx`, `.pptx/.potx`) an
+administrator uploads for the tasks to fill, kept per instance (not shared
+like the company profile) under `<ADAPTER_TEMPLATES_DIR>/library`
+(`index.json` and one file per template, written atomically); empty
+`ADAPTER_TEMPLATES_DIR` turns it off (`409 library_not_configured`). At most
+`ADAPTER_TEMPLATE_LIBRARY_MAX` templates (default 50, `409 library_full`);
+one file at most 20 MiB (the closed check's limit). Every parameter travels in
+a JSON POST body, because the ViVeSecBox tile relays only `Content-Type` and
+`Accept` and drops a GET's query string. The administrator endpoints follow
+the administration rules above:
+
+| Endpoint | What it does |
+| --- | --- |
+| `POST /api/v1/ui/admin/templates/library/list {}` | The library: `templates` (each `{id, name, ext, format, template, size, uploaded_size, sha256, uploaded_sha256, uploaded_by, uploaded_at, updated_by?, updated_at?, all_rooms, rooms, notices, summary}`), `assignment` (false in the Office AI), `scan`, `extensions`, `limits {max_bytes, max_templates, max_name, max_rooms}`, `error` (`library_unreadable`). |
+| `POST .../library/upload {name, content_b64, all_rooms?, rooms?}` | Scanned by clamd (`ADAPTER_UPLOAD_SCAN`), then `ooxml_guard.stored_copy()`: refused as a whole with the guard's code (`422`), or kept without Word's external attached template, the entry's `notices` telling so (`attached_template_removed`). `name` is the file name; its extension names the format. The answer is the library plus `template`. |
+| `POST .../library/rename {id, name}` | A new display name (at most 120 characters, unique ignoring case: `409 name_exists`). |
+| `POST .../library/assign {id, all_rooms, rooms}` | Matrix AI: every room, or the chosen rooms (drive roots as the scope names them, `/storage/drives/<name>` or a local room root; `400 invalid_rooms`). The Office AI has no assignment: `409 assignment_off`, and the upload ignores the fields. A new template is assigned to no room until `all_rooms` or `rooms` is given. |
+| `POST .../library/delete {id}` | Removes the entry and its file. |
+| `POST .../library/default {id \| null}` | The presentation (`pptx`/`potx`) that is the instance's default slide master (S5), or none; at most one. `422 not_presentation`, `404 not_found`. The entries carry `default_master`. |
+
+Uploads, refusals and changes go to `events.jsonl` (`template_upload` with the
+notices, `template_rejected` with the reason, `template_rename`,
+`template_assign`, `template_delete`, `template_default`; path `templates/library`).
+
+`POST /api/v1/ui/templates/library/list {drives?}` is the user's list
+(`{id, name, format, template, size, uploaded_at, notices, summary,
+default_master}`),
+decided on the server: in the Office AI (`ADAPTER_OFFICE_AGENT` on, decision
+12) every template for every signed-in user; in the Matrix AI those assigned
+to every room or to a room of the caller's scope that the ACL lets it see --
+`drives` may only narrow the scope, a caller without a room sees none. A
+template never grants access to data. The task path takes a template with
+`service.library_template(id, request["scope_drives"], request["access"])`:
+the same decision, the stored copy's hash and the closed check again, else
+`LibraryError` (`not_found`, `not_visible`, `broken`, a guard code).
+
 ### Company profile (E12)
 
 `company_profile.py`, `company_extract.py`; the **Company profile** tab of the
@@ -387,6 +455,15 @@ and a state: `draft` -> `effective` -> `expired` | `archived`.
   follow them and still bind every answer to the cited documents; a fact is
   never cited. Line breaks are folded and values capped, so a fact cannot open
   a prompt section of its own.
+* **A source for a document's own fields (E32 S7).** The legal and contact
+  fields a document names (`DOCUMENT_FIELDS`: name, short name, registered
+  office, registration and tax number, representation, e-mail, phone, postal
+  address, website) are a source in two places only, up to the caller's
+  clearance and only facts in effect: the filling of a Word sample (an empty
+  field of the own party, matched by its label, see "The sample of a task")
+  and an Office chat request on a sample, where they are a passage of their own
+  ("Cégprofil – adminisztrátor által jóváhagyva", `origin: company-profile`)
+  the answer may cite. Everywhere else they stay background.
 * **Up to the caller's clearance.** Each answer gets only the facts whose
   classification its caller may read (all levels when the ACL is not
   enforced); prompts built outside an answer get public facts only. Within
@@ -1831,8 +1908,10 @@ It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
   403 `out_of_scope` when the caller can no longer see its files.
 - **Approve and save**: nothing is saved without
   `POST /api/v1/ui/task/approve {job_id}` (409 `not_approved`). Then
-  `POST /api/v1/ui/task/save {job_id, format: "docx"|"xlsx", utc_offset?}` renders the draft
-  (DOCX in the organisation's frame, see `ADAPTER_TEMPLATES_DIR`). In a local room
+  `POST /api/v1/ui/task/save {job_id, format: "docx"|"xlsx"|"pptx", utc_offset?}` renders the draft
+  (DOCX in the organisation's frame, see `ADAPTER_TEMPLATES_DIR`; PPTX on the default slide
+  master when the library has one, else the built-in look; a task with a filled sample
+  saves that, see "The sample of a task" below). In a local room
   the file is uploaded as the caller's into `<room>/<ADAPTER_TASK_RESULT_FOLDER>/`
   (`YYYY-MM-DD HHMM <title>.<format>`, numbered `(2)`, `(3)` when taken), scanned
   and indexed like any upload; this needs the store writer right
@@ -1879,6 +1958,210 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_TASK_QUEUE_MAX` | `3` | Tasks one user may have waiting (1..20). |
 | `ADAPTER_TASK_SUGGEST_SECONDS` | `60` | Seconds the task classifier call may take, waits included (5..600); past it the message is uncertain. |
 | `ADAPTER_TASK_QUESTION_ROUNDS` | `2` | Answered question rounds after which a task no longer stops at a question (1..10, R-M13); that run computes with the assumed answers and says so. |
+| `ADAPTER_TEMPLATE_FILL` | `on` | E32: fill a task's named sample (`task.sample`) in its own format; `off` (or an unknown value, with a warning) saves the own report with the notice `template_fill_off`. |
+| `ADAPTER_TEMPLATE_MAX_ROWS` | `5000` | Rows one data range of a filled sample workbook may get (1..100000); a longer engine table falls back to the own report (`too_many_rows`). |
+| `ADAPTER_PPTX_MAX_SLIDES` | `30` | Slides of one presentation the adapter writes (1..200; E32 S5): a saved chat answer, or a task's result as PPTX; a longer deck is cut (the cover and the sources slide stay, the notice `slides_cut` says how many went). |
+
+### The sample of a task (E32, S4)
+
+A task may name one file as its **sample**: a document of an earlier period,
+or a template of the library (S2, see "Slide master and PowerPoint" below).
+The sample gives the output's
+structure, constant text, form and formulas; it is **never data**.
+
+- **Request**: `task.sample = {"path": <drive-absolute file>}` or
+  `{"library": <template id>}` on `/ui/ask`, the
+  same `sample` at the top of `/ui/task/start` and `/ui/task/refine` (a
+  refinement keeps its task's sample unless the body names another, `null`
+  drops it), and `with_report: true` for the own report next to it (default
+  off). Any other shape is 400 `invalid_sample`. Every parameter travels
+  in the POST body (the tile's frame socket drops a GET's query).
+- **Checks**: the sample goes through the scope and ACL checks of the data
+  (`workpack.check_file`): 400 `invalid_path`, 403 `out_of_scope` (another
+  drive only inside the server's scope), 404 `missing` for a missing, hidden or
+  not visible file, 400 `not_a_file` for a folder; again when the task runs
+  and when the filled file is saved. It is logged among the task's
+  `sources` (query log `sample`, `template`).
+- **Not data**: the work pack skips it wherever it is named (`skipped`
+  reason `sample`); it is never extracted or loaded into the table engine.
+  The planner is told which file it is (`office_agent.with_sample`).
+- **No stop on a missing input**: for a task with a sample, a planner's need no
+  source holds does not stop the task (`data_missing`, as without a sample): the
+  task computes without it and lists it in the result's `questions` (status
+  `assumed`, `kind: "missing_input"`, no answer); the filler is told, leaves
+  what needs it unfilled (no value is made up) and adds the notice
+  `assumed_input` with the names. The task's own report (and its notes) writes
+  such a point as "no source, left open", not as an assumed answer (the report
+  description's `open_questions` keep its `kind`).
+- **Suggestion**: a request that names no sample gets `suggested_sample`
+  (`{path, by: name|folder|extension}`) in the 202 reply and the task view, from
+  the files' names and folders (sablon, minta, template, Vorlage, skabelon; any
+  case, accents ignored; `.xltx/.dotx/.potx`). It is used only when a later
+  request names it (the user confirms it, S8).
+- **Filling** (`sample_fill.py`, per format; XLSX: `xlsx_template.py`, DOCX:
+  `docx_template.py` below, PPTX: `pptx_master.py`):
+  when the task is done, one model call (one correction) maps the engine's
+  tables to the sample's data ranges and input cells; the code checks tables,
+  columns, rows and types, and numbers only come from the engine. Only those
+  cells change; a range with more or fewer rows moves the references to its
+  end (formulas, names, tables, conditional formats, validations, filters,
+  chart series) or, when that is not sure, gives up. The formulas' cached
+  values are computed again (stdlib evaluator: arithmetic, cross-sheet
+  references, SUM, AVERAGE, MIN, MAX, COUNT, ROUND, ABS, IF; the rest is left
+  to Excel: `fullCalcOnLoad`, no calcChain), chart caches and the old period's
+  unused shared strings are dropped. `checks` compare a formula with the
+  engine's figure (`controls`: passed, failed, not_computed); a difference is
+  listed, never overwritten. The output passes the closed OOXML check again.
+- **Result**: `template` in the task view (`format`, `status: filled |
+  fallback`, `sample {source: folder|library, path (folder), id (library),
+  name, sha256, size}`, `notices`, `controls`,
+  `summary`) and `outputs` (`["template"]`, plus `"report"` with
+  `with_report`; `["report"]` when nothing was filled). The notices have
+  stable codes: `template_fill_off`, `template_unsupported_format`,
+  `template_invalid` (`reason`: the guard's code, or `broken` for a library
+  file that is gone or changed), `template_fallback`
+  (`reason`: layout_unsupported, range_not_resizable,
+  reference_not_rewritable, mapping_failed, too_many_rows, nothing_to_fill,
+  and for a presentation no_layout, master_unsupported, master_invalid),
+  `template_fill_failed`, `input_cleared`, `column_cleared`, `range_empty`,
+  `formulas_not_computed`, `control_failed`, `slides_cut` (`count`),
+  `assumed_input` (`inputs`),
+  `attached_template_removed` (a library template's own, first in the list).
+  A fallback saves the own report.
+- **Save**: `POST /api/v1/ui/task/save {job_id, output: "template"|"report",
+  format?, utc_offset?}`; without `output` the filled sample when there is one
+  (and `format` does not ask for another). The filled file has the sample's
+  format and the usual name (`YYYY-MM-DD HHMM <title>.xlsx`); the sample is
+  read again and must be the file the task ran on (409 `sample_changed`); 409
+  `output_unavailable` for the own report not asked for. The model calls of
+  the mapping are task work on the GPU gate, like the engine's.
+
+**A Word sample (E32 S6, S7; `docx_template.py`).**
+
+- **Analysis** (no model): the body's blocks in order (headings, paragraphs,
+  list items, tables, rows, cells) with stable ids, and the explicit slots:
+  `{{name}}`, `[KITÖLTENDŐ]` (`[TO BE FILLED]`, `[AUSZUFÜLLEN]`, `[UDFYLDES]`),
+  `[…]`, `[NAME IN CAPITALS]`, a blank line (`____`, `.....`, a lone `…`), an
+  empty table cell under a header, a content control with a tag or title, a
+  legacy text form field; also in the headers and footers. Each slot's label
+  is the text before it (`Adószám:`), the field's name, or the column header.
+- **Marking** (a filled sample; not for a template with `{{…}}` or content
+  controls): one model call (one correction) names, by id, the places of the
+  earlier period (dates, figures, names of other parties, sentences of the
+  period) and the tables and lists that repeat per record; the model writes no
+  text here. The code adds the places with the same text as a marked one or
+  holding one of its dates, and keeps every place holding an approved company
+  fact (the sample's own data stay word for word).
+- **Company fields** (no model): an empty slot whose label names a company
+  field (HU, EN, DE, DA labels; `company_profile.label_field`) takes the fact
+  in effect up to the caller's clearance. In a two-party document (parties
+  told by `Megrendelő:`, `Szállító:`, `Customer:`, `Lieferant:` … paragraphs or
+  table columns) only the party whose name, tax or registration number is the
+  profile's; when none or both are, nothing is filled from the profile
+  (`company_party_uncertain`).
+- **Filling**: one model call (one correction) gives each slot a value: a
+  text, an engine cell (`{table, column, row}`, written as the report writes
+  it, the percentage rule included) or a parameter; a repeating table its rows
+  (an engine table with columns matched, or rows), a repeating list its items
+  (a numbered list keeps its numbering). A figure must come from the task or
+  its sources, a date from the request or the sources; text the user reads
+  goes through `office_agent.user_text`.
+- **Writing**: a copy of the sample package; a slot's text is replaced in
+  place in the formatting of the first run it replaces, a repeat's rows and
+  items are copies of its first one; the length is the sample's. A slot
+  without a value gets the placeholder highlighted; a blank line nobody
+  filled stays (a signature line holds no old value).
+- **Invariant**: a new value holding an old value of the sample the sources do
+  not support is replaced by the placeholder (`old_value_removed`); the
+  control `old_values` (`passed`, `corrected`, `failed`) says whether an old
+  value is still in the document. The company profile's approved facts are not
+  old values.
+- **Names** (S10): a name is never made up. A place of a name -- its label
+  names a party, a name or a signer (`Megrendelő`, `Szállító`, `Cégnév`,
+  `Képviseli`, `Aláíró`, `Név`, `Customer`, `Name`, `Vertreter` …), or its old
+  value was a company's name (words before a company form: Kft., Zrt., Bt.,
+  Nyrt., Kkt., GmbH, AG, A/S, ApS, Ltd, Inc. …) or a person's (two to four
+  capitalised words, a role after) -- and a repeating table's column of names
+  take a new value only when the request, the parameters, the source documents,
+  the engine tables or the company fields the caller may see hold it word for
+  word (any case, spacing and punctuation). In any new text, each company name
+  must be found there too. Otherwise the placeholder (`name_not_found`, and
+  `slot_unfilled`). Only the texts the model wrote are checked: an engine cell,
+  an engine table's rows or a parameter are sources themselves. No extra model
+  call: checked after the fill, like the old values.
+- **Notices** (`fields`/`slots`/`repeats`: the document's labels):
+  `slot_unfilled`, `old_value_removed`, `name_not_found`, `company_filled`
+  ("from the company profile: E-mail"), `company_party_uncertain`,
+  `repeat_empty`, `control_failed`; `summary` holds `filled`, `unfilled`,
+  `blanks_kept`,
+  `repeats` (rows per repeat), `places`, `marked` and `company` (`[{field,
+  label}]`). Fallback reasons: `nothing_to_fill`, `marking_failed`,
+  `fill_failed`, `layout_unsupported`, `too_many_rows`, `sample_changed`.
+
+**A sample in the Office chat (E32 S6).** When an Office chat request names
+or selects a file that is a sample by its name or folder (the suggestion
+above), or is written on a sample ("ugyanígy", "a minta alapján", "like the
+template", "nach der Vorlage", "efter skabelonen" …) with one Office document
+among its files, the sample is read **whole** (as the analysis reads its
+file), the other named files are searched as before, and the answer is
+written in the sample's structure (`llm.SAMPLE_INSTRUCTION`; the grounded
+answer path, its rules unchanged; a missing value is `[KITÖLTENDŐ]`). The
+company profile's document fields the caller may see are a passage of their
+own the answer may cite. The answer carries `sample: <path>`. The profile's
+passage is a citation with `path: null`, `origin: "company-profile"` and its
+`title` ("Cégprofil – adminisztrátor által jóváhagyva", in the request's
+language); the footer's source list names it by that title. The Matrix AI is
+unchanged. The chat answer is not checked for names the way a filled Word
+document is (S10): the grounded path checks its figures only, and the sample
+itself is one of its passages, so a name "found in the passages" may be the
+sample's old one.
+
+### Slide master and PowerPoint (E32, S5)
+
+- **A library template as the sample.** `task.sample = {"library": <id>}`:
+  the caller's rooms decide, as for the template list (the Office AI: every
+  template). At the request: 404 `template_not_found`, 403
+  `template_not_visible`, 400 `library_unavailable` (no library),
+  503 `library_unreadable`; the same again when the task runs and when the
+  filled file is saved (there 404/403 too). A template whose stored file is
+  gone, changed or no longer passes the closed check does not refuse the task:
+  it falls back to the own report with `template_invalid` (`reason` `broken` or
+  the guard's code). The task's sample in the record is `{source: "library", id,
+  name}`, the query log's source `library:<id>`; the entry's own notices
+  (`attached_template_removed`) lead the record's. Every format uses this path
+  (a Word template, S6, with no change here).
+- **Company slide master** (`pptx_master.py`, stdlib): a `.pptx`/`.potx` lends
+  its master, layouts, theme and pictures (the logo); its own slides, their
+  notes and pictures, the thumbnail and the section list are not kept. The
+  slides go into the placeholders of its layouts by kind: the cover on the
+  layout with a `ctrTitle`/`subTitle`, text on the layout with a title and a
+  body, a table on a title-only layout; the font, colour and logo come from the
+  master. A table is a native `a:tbl` of at most 6 columns and 6 rows (the first
+  and last columns stay; the note says what is left out and that the whole
+  table is on the sheet of the workbook), a chart the bars of `docgen`. A long
+  text goes on over more slides (`Title (2/3)`). `ADAPTER_PPTX_MAX_SLIDES`
+  (default 30) caps the deck. The output is a `.pptx` (a `.potx` turns into
+  one) and passes the closed check again.
+- **Task result as PPTX.** `office_task.FORMATS` has `pptx`: the own report as
+  `/ui/task/save {output: "report", format: "pptx"}` (cover with the date at the
+  caller's `utc_offset`, the summary, a slide per section, the main tables as an
+  extract, the notes, the sources last), and a `.pptx`/`.potx` sample (a file
+  or a library template) is filled with the same slides on its own master
+  (`template.format` `pptx`, `summary {slides, layouts}`; no model call: the
+  text is the report editor's, already number-checked, the figures the
+  engine's). A master without a layout with a title and a body, or one whose XML
+  prefixes cannot be kept, falls back to the own report
+  (`template_fallback`, `no_layout` / `master_unsupported` / `master_invalid`).
+- **Default master.** An administrator marks one presentation of the library
+  as the instance's default master: `POST /api/v1/ui/admin/templates/library/default
+  {id | null}` (admin only; 422 `not_presentation` for another format, 404
+  `not_found`; audit `template_default`; the library list's entries and the
+  user list carry `default_master`). When there is one, the PPTX of a saved
+  chat answer (`/ui/save`, `format: pptx`) and the own report as PPTX use its
+  master, for a caller who sees that template (the Matrix AI: a template of
+  one of the caller's rooms; the Office AI: everyone); a master that is gone
+  or fails the check leaves the built-in look. **Without a default master
+  nothing changes: the Matrix AI and the Office AI keep the built-in look.**
 
 ### The task report: a short management report (A7b)
 

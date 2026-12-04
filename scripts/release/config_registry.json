@@ -1617,6 +1617,19 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_TEMPLATE_LIBRARY_MAX",
+      "component": "adapter",
+      "category": "files",
+      "type": "int",
+      "default": "50",
+      "allowed": "1-500",
+      "fail_safe": "Empty, non-numeric or out of range gives the default 50; an upload over the count is refused (409 library_full) and nothing is stored.",
+      "impact": "How many templates the template library (E32, <ADAPTER_TEMPLATES_DIR>/library, per instance) may hold. The size of one file is limited by the closed OOXML check (20 MiB packed).",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_COMPANY_DIR",
       "component": "adapter",
       "category": "files",
@@ -4780,7 +4793,7 @@
       "type": "list",
       "default": "",
       "allowed": "comma-separated extensions (.pdf, docx, ...) or *",
-      "fail_safe": "Empty means the indexable types: the RAG text, office and PDF formats plus the images OCR reads. * accepts any file (not indexable ones are stored only). Other types are refused (415).",
+      "fail_safe": "Empty means the indexable types: the RAG text, office and PDF formats plus the images OCR reads, and the Office templates (.dotx, .xltx, .potx; stored and scanned, not indexed). * accepts any file (not indexable ones are stored only). Other types are refused (415).",
       "impact": "Which file types may be uploaded in standalone mode.",
       "change": "restart",
       "secret": false,
@@ -4942,6 +4955,49 @@
       "allowed": "1..10 (answered rounds)",
       "fail_safe": "Out of range or not a number falls back to 2 with a warning. A task never asks without limit: past the rounds it computes with the assumed answers and says so in its result.",
       "impact": "R-M13: how many times the user answers an office task's questions before the next run no longer stops at a question. That run computes with the planner's assumed answers, lists what stayed open, and its report and panel say that the questions were answered this many times.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_TEMPLATE_FILL",
+      "component": "adapter",
+      "category": "jobs",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Unset is on; off/false/0/no is off; any other value is off with a warning. Off, a task that names a sample saves the task's own report, with the notice template_fill_off in its result; the sample is still checked against the scope and never loaded as data.",
+      "impact": "E32 (R-M2): an office task may name one file as its sample (`task.sample`); when the task is done, the sample is filled with its results in the sample's own format (XLSX now: sheets, formulas, formatting kept, only the input cells and data ranges change; one model call maps them). A sample that cannot be filled for sure falls back to the own report with a notice.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "ADAPTER_TEMPLATE_MAX_ROWS",
+      "component": "adapter",
+      "category": "limits",
+      "type": "int",
+      "default": "5000",
+      "allowed": "1..100000 (rows of one data range)",
+      "fail_safe": "Out of range or not a number falls back to 5000 with a warning. An engine table longer than this is not written into a sample: the task saves its own report, with the notice template_fallback (too_many_rows).",
+      "impact": "E32: the most rows one data range of a filled sample workbook may get.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_PPTX_MAX_SLIDES",
+      "component": "adapter",
+      "category": "limits",
+      "type": "int",
+      "default": "30",
+      "allowed": "1..200 (slides of one presentation)",
+      "fail_safe": "Out of range or not a number falls back to 30 with a warning. A deck of more slides is cut: the first slide and the sources slide stay, the last slides before them go (a task's result carries the notice slides_cut with the count); a saved chat answer is cut silently.",
+      "impact": "E32 (R-M1): the most slides of a presentation the adapter writes: a saved chat answer or a task's result as PPTX, on the built-in look or on a company slide master. A long text goes on over more slides, which count too.",
       "change": "restart",
       "secret": false,
       "internal": false

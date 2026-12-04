@@ -8,6 +8,7 @@ import csv
 import io
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -15,18 +16,28 @@ import unittest
 import zipfile
 from unittest.mock import patch
 
+import company_profile
 import gpu_gate
 import jobstore
 import office_agent
 import office_task
+import ooxml_guard
+import sample_fill
 import scheduler
 import scope
 import task_report
+import templates
+import template_library
 import workpack
 from office_agent_test import plan, sql, step
 from store_http_test import OTHER, ROOM, FakeRag, StandaloneHttpCase
 from tablestore import TableStore
 from task_report_test import editor
+from template_library_test import attached_word
+
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "harness"))
+import template_score  # noqa: E402
+import template_set  # noqa: E402
 
 QUERY = "Add ossze a teteleket csoportonkent."
 CSV = b"Tetel,Csoport,Osszeg\nA,X,10\nB,X,5\nC,Y,7\n"
@@ -149,6 +160,75 @@ class TaskHttpCase(StandaloneHttpCase):
     def task(self, route, job_id, **body):
         who = {key: body.pop(key) for key in ("user", "drive", "drives") if key in body}
         return self.call("POST", "/api/v1/ui/task/" + route, dict(body, job_id=job_id), **who)
+
+
+class ChatAnswerPptxSaveTest(TaskHttpCase):
+    """S3: the Office chat's answer is saved as a presentation, as it is as a Word file."""
+    ANSWER = ("\u00cdme a k\u00e9rt prezent\u00e1ci\u00f3:\n\n## C\u00e9lok\n- Gyorsabb \u00fczem\n\n"
+              "## L\u00e9p\u00e9sek\n- Bevezet\u00e9s\n\n---\n**Adatkontroll & Audit Info:**\n"
+              "* **Audit ID:** abc123")
+
+    def save(self, fmt):
+        kept = {}
+
+        def keep(user, drive, name, content):
+            kept.update(name=name, content=content)
+            return name
+
+        with patch.object(self.service.FILES, "save", side_effect=keep):
+            status, body = self.call("POST", "/api/v1/ui/save", {
+                "name": "answer", "text": self.ANSWER, "format": fmt, "kind": "answer",
+                "lang": "hu"})
+        return status, body, kept
+
+    def test_a_chat_answer_is_saved_as_slides_in_office_mode(self):
+        status, body, kept = self.save("pptx")
+        self.assertEqual((status, body["format"], body["name"]), (200, "pptx", "answer.pptx"), body)
+        z = zipfile.ZipFile(io.BytesIO(kept["content"]))
+        self.assertIsNone(z.testzip())
+        slides = [n for n in z.namelist() if n.endswith(".xml") and n.startswith("ppt/slides/slide")]
+        self.assertEqual(2, len(slides))
+        text = "".join(z.read(n).decode("utf-8") for n in slides)
+        self.assertIn("<a:t>C\u00e9lok</a:t>", text)
+        for gone in ("\u00cdme a k\u00e9rt", "Audit", "Adatkontroll"):
+            self.assertNotIn(gone, text)
+
+    def test_the_other_formats_are_still_offered(self):
+        for fmt in ("docx", "pdf", "md"):
+            self.assertEqual(self.save(fmt)[0], 200, fmt)
+
+    def slide_parts(self, kept):
+        z = zipfile.ZipFile(io.BytesIO(kept["content"]))
+        return z, "".join(z.read(n).decode("utf-8") for n in sorted(z.namelist())
+                          if n.startswith("ppt/slides/slide"))
+
+    def test_the_default_slide_master_of_the_library_carries_the_slides(self):
+        library = template_library.TemplateLibrary(os.path.join(self.dir.name, "templates"))
+        potx = template_set.pptx([{"layout": "title", "title": "Q3 old", "lines": ["old"]}],
+                                 "Master", template=True)
+        entry = library.add(potx, "Arculat.potx", "admin", all_rooms=True)
+        hidden = library.add(potx, "Rejtett.potx", "admin", rooms=[OTHER])
+        with patch.object(self.service, "TEMPLATE_LIBRARY", library):
+            z, plain = self.slide_parts(self.save("pptx")[2])
+            self.assertNotIn("ppt/media/logo.png", z.namelist())
+            library.set_default(entry["id"], "admin")
+            status, body, kept = self.save("pptx")
+            self.assertEqual((status, body["format"]), (200, "pptx"))
+            z, mastered = self.slide_parts(kept)
+            self.assertEqual(z.read("ppt/media/logo.png"), template_set.LOGO)
+            self.assertIn('<p:ph type="body" idx="1"/>', mastered)
+            self.assertIn("C\u00e9lok", mastered)
+            self.assertNotIn("Q3 old", b"".join(z.read(n) for n in z.namelist()).decode(
+                "utf-8", "ignore"))
+            self.assertEqual(self.save("docx")[0], 200)
+            # a master the caller does not see (Matrix AI: another room's) is not used
+            library.set_default(hidden["id"], "admin")
+            with patch.object(self.service, "library_rooms", lambda drives, access: [ROOM]):
+                z, other = self.slide_parts(self.save("pptx")[2])
+            self.assertNotIn("ppt/media/logo.png", z.namelist())
+            self.assertEqual(other, plain)
+            library.set_default(None, "admin")
+            self.assertEqual(self.slide_parts(self.save("pptx")[2])[1], plain)
 
 
 class TaskSwitchTest(TaskHttpCase):
@@ -590,6 +670,646 @@ class TaskSaveTest(TaskHttpCase):
                          [(ROOM, False), (ROOM + "/x.docx", True)])
         self.assertEqual([s["transferred"] for s in self.task("get", job_id)[1]["saves"]],
                          [False, True])
+
+
+SAMPLE = ROOM + "/heti/minta/Heti_penzugyi_jelentes_W47.xlsx"
+DATA = ROOM + "/heti/adat/W48_adatok.csv"
+WEEK_SQL = sql('SELECT sum(bevetel) AS "Bevétel", sum(koltseg) AS "Költség" FROM w48_adatok')
+MAPPING = {"ranges": [{"range": "r1", "table": "w48_adatok", "columns": {
+    "A": "datum", "C": "bevetel", "D": "koltseg", "E": "rendelesek"}}],
+    "cells": [{"cell": "Paraméterek!B1", "text": "2026-W48"},
+              {"cell": "Paraméterek!B2", "keep": True}],
+    "checks": [{"cell": "Összesítő!B5", "table": "t1", "column": "Bevétel", "row": 1},
+               {"cell": "Összesítő!B6", "table": "t1", "column": "Költség", "row": 1}]}
+
+
+class Unsupported(Exception):
+    status = 415
+
+
+def unzip(raw):
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        return {name: z.read(name) for name in z.namelist()}
+
+
+class SampleRag(TaskRag):
+    """The extractor reads CSV only: anything else is unsupported (415)."""
+
+    def post_json(self, path, body):
+        if path == "/rag/extract_document" and not body["path"].endswith(".csv"):
+            self.calls.append((path, body["path"]))
+            raise Unsupported("not a CSV")
+        return super().post_json(path, body)
+
+
+class FillModel(RoleModel):
+    """The task's model and the template mapper (its replies in `mappings`)."""
+
+    def __init__(self):
+        super().__init__(plan(step("het", "weekly totals", uses=["w48_adatok"], output=True,
+                                   title="Heti összesítő")), [WEEK_SQL], title="Heti jelentés")
+        self.mappings = [MAPPING]
+
+    def __call__(self, system, user, history=None, num_predict=None, timeout=None,
+                 sampling=None):
+        if system.startswith("You fill a spreadsheet template"):
+            self.calls.append(("template", gpu_gate.current_class()))
+            done = sum(1 for call in self.calls if call[0] == "template")
+            return json.dumps(self.mappings[min(done, len(self.mappings)) - 1],
+                              ensure_ascii=False)
+        return super().__call__(system, user, history, num_predict, timeout, sampling)
+
+
+class TaskSampleTest(TaskHttpCase):
+    """E32 S4: a task's sample is checked like its data, never loaded as data,
+    and filled when the task is done; the own report only on request."""
+
+    def setUp(self):
+        super().setUp()
+        self.files = template_set.build_set()
+        etalon = template_score.read_xlsx({name: data for name, data in unzip(self.files[
+            "heti_penzugyi/etalon/Heti_penzugyi_jelentes_W48.xlsx"]).items()})
+        daily = etalon["cells"]["Napi adatok"]
+        lines = ["Dátum,Bevétel,Költség,Rendelések"] + [
+            "2026-11-%02d,%d,%d,%d" % (23 + i, daily["C%d" % r]["v"], daily["D%d" % r]["v"],
+                                       daily["E%d" % r]["v"]) for i, r in enumerate(range(2, 9))]
+        self.rag = SampleRag()
+        self.model = FillModel()
+        for name, value in (("rag_post_json", self.rag.post_json),
+                            ("rag_post_raw", self.rag.post_raw),
+                            ("TEMPLATE_FILL", sample_fill.settings({}))):
+            patcher = patch.object(self.service, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.sample = self.files["heti_penzugyi/minta/Heti_penzugyi_jelentes_W47.xlsx"]
+        for path, data in ((SAMPLE, self.sample), (DATA, ("\n".join(lines) + "\n").encode())):
+            self.assertEqual(self.upload(path, data)[0], 202)
+        self.worker.drain()
+
+    def ask_sample(self, sample=SAMPLE, folders=(), files=(DATA,), **extra):
+        who = {key: extra.pop(key) for key in ("drives",) if key in extra}
+        task = dict({"folders": list(folders), "files": list(files)}, **extra)
+        if sample is not None:
+            task["sample"] = sample if isinstance(sample, dict) else {"path": sample}
+        return self.call("POST", "/api/v1/ui/ask", {"query": "Töltsd ki a W48 adataival",
+                                                    "task": task}, **who)
+
+    def run_sample(self, **kwargs):
+        status, body = self.ask_sample(**kwargs)
+        self.assertEqual(status, 202, body)
+        self.wait(body["job_id"])
+        return body, self.task("get", body["job_id"])[1]
+
+    def extracted(self):
+        return [call[1] for call in self.rag.calls
+                if isinstance(call, tuple) and call[0] == "/rag/extract_document"]
+
+    def score(self, content):
+        with tempfile.TemporaryDirectory() as folder:
+            template_set.generate(folder)
+            path = os.path.join(folder, "out.xlsx")
+            with open(path, "wb") as handle:
+                handle.write(content)
+            return template_score.score(os.path.join(folder, "heti_penzugyi"), path)
+
+    def test_the_sample_is_filled_and_saved_in_its_own_format(self):
+        body, view = self.run_sample(folders=[ROOM + "/heti"], files=())
+        self.assertEqual((body["sample"], body["files"], body["skipped"]),
+                         ({"path": SAMPLE}, 1, 1))
+        self.assertEqual([f["path"] for f in view["pack"]["files"]], [DATA])
+        self.assertEqual(view["pack"]["skipped"], [{"path": SAMPLE, "reason": "sample"}])
+        self.assertEqual(self.extracted(), ["W48_adatok.csv"])
+        template = view["template"]
+        self.assertEqual((template["status"], template["format"], template["sample"]["path"]),
+                         ("filled", "xlsx", SAMPLE))
+        self.assertNotIn("plan", template)
+        self.assertEqual([c["status"] for c in template["controls"]], ["passed", "passed"])
+        self.assertEqual((view["outputs"], view["with_report"], view["suggested_sample"]),
+                         (["template"], False, None))
+        self.assertEqual([c for c in self.model.calls if c[0] == "template"],
+                         [("template", "task")])
+        job_id = body["job_id"]
+        self.assertEqual(self.task("save", job_id)[1]["error"], "not_approved")
+        self.task("approve", job_id)
+        status, saved = self.task("save", job_id, output="report", format="docx")
+        self.assertEqual((status, saved["error"]), (409, "output_unavailable"))
+        status, saved = self.task("save", job_id, utc_offset=60)
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(saved["output"], "template")
+        self.assertRegex(saved["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d{4} "
+                                        r"Heti jelentés\.xlsx$" % ROOM)
+        self.worker.drain()
+        score = self.score(self.store.read_bytes(saved["path"]))
+        self.assertTrue(template_score.clean(score), template_score.summary_line(score))
+        self.assertEqual((score["formulas"]["percent"], score["leaks"]), (100.0, []))
+        self.assertEqual(score["input_cells"]["as_etalon"], score["input_cells"]["total"])
+        self.assertEqual([(s["output"], s["format"]) for s in self.task("get", job_id)[1]
+                          ["saves"]], [("template", "xlsx")])
+
+    def test_the_planner_is_told_the_sample_is_left_out_on_purpose(self):
+        seen, inner = [], self.model
+
+        def spy(system, user, history=None, num_predict=None, timeout=None, sampling=None):
+            seen.append(user)
+            return inner(system, user, history, num_predict, timeout, sampling)
+
+        self.model = spy
+        self.run_sample()
+        planner = [user for user in seen if "SAMPLE FILE " in user]
+        self.assertTrue(planner)
+        self.assertIn('SAMPLE FILE "%s" (the request\'s sample' % SAMPLE.rsplit("/", 1)[-1],
+                      planner[0])
+        seen.clear()
+        self.run_sample(sample=None)
+        self.assertFalse([user for user in seen if "SAMPLE FILE " in user])
+
+    def test_a_need_no_source_holds_does_not_stop_a_task_with_a_sample(self):
+        self.model.plan = plan(step("het", "weekly totals", uses=["w48_adatok"], output=True,
+                                    title="Heti összesítő"),
+                               needs=[{"data": "a W47-es minta szerkezete", "found": ""}])
+        _, view = self.run_sample()
+        self.assertEqual(view["task_status"], "done")
+        point = [q for q in view["result"]["questions"] if q.get("kind") == "missing_input"]
+        self.assertEqual([(q["question"], q["status"]) for q in point],
+                         [("a W47-es minta szerkezete", "assumed")])
+        template = view["template"]
+        self.assertEqual(template["status"], "filled")
+        self.assertIn({"code": "assumed_input", "inputs": ["a W47-es minta szerkezete"]},
+                      template["notices"])
+        self.assertEqual(office_task.open_questions({"questions": view["result"]["questions"]}),
+                         [])
+        # The task's own report leaves it open, it does not write an empty assumed answer.
+        draft = view["draft"]
+        self.assertEqual([(q["kind"], q["answer"]) for q in draft["open_questions"]],
+                         [("missing_input", None)])
+        self.assertEqual(task_report.question_line(draft["open_questions"][0], "hu"),
+                         "%s Nincs forrás, nyitva maradt." % draft["open_questions"][0]
+                         ["question"])
+
+    def test_without_a_sample_the_same_need_still_stops_the_task(self):
+        self.model.plan = plan(step("het", "weekly totals", uses=["w48_adatok"], output=True,
+                                    title="Heti összesítő"),
+                               needs=[{"data": "a W47-es minta szerkezete", "found": ""}])
+        body, view = self.run_sample(sample=None)
+        self.assertNotEqual(view.get("task_status"), "done")
+        self.assertIn("lacks inputs", json.dumps(view))
+        self.assertFalse([q for q in view.get("questions") or []
+                          if q.get("kind") == "missing_input"])
+
+    def test_the_own_report_comes_only_on_request(self):
+        body, view = self.run_sample(with_report=True)
+        self.assertEqual(view["outputs"], ["template", "report"])
+        job_id = body["job_id"]
+        self.task("approve", job_id)
+        status, saved = self.task("save", job_id, format="docx")
+        self.assertEqual((status, saved["output"]), (200, "report"))
+        self.assertTrue(saved["path"].endswith(".docx"))
+        self.assertEqual(self.task("save", job_id, output="template", format="docx")[0], 400)
+        self.assertEqual(self.task("save", job_id, format="xlsx")[1]["output"], "template")
+
+    def test_a_sample_is_checked_like_the_data(self):
+        both = (ROOM + "/", OTHER + "/")
+        self.assertEqual(self.upload(OTHER + "/minta.xlsx", self.sample, drives=both)[0], 202)
+        self.worker.drain()
+        for sample, code, error in (
+                (OTHER + "/minta.xlsx", 403, "out_of_scope"),
+                ("/storage/drives/hr/minta.xlsx", 403, "out_of_scope"),
+                (ROOM + "/heti/../../other/minta.xlsx", 400, "invalid_path"),
+                (ROOM + "/heti/nincs.xlsx", 404, "missing"),
+                (ROOM + "/heti/minta", 400, "not_a_file"),
+                ({"path": 5}, 400, "invalid_sample")):
+            status, body = self.ask_sample(sample)
+            self.assertEqual((status, body.get("error")), (code, error), sample)
+        self.write_rules({"paths": {SAMPLE: {"deny": ["user:anna"]}}})
+        status, body = self.ask_sample()
+        self.assertEqual((status, body["error"]), (404, "missing"))
+        self.assertEqual(self.service.JOBS.list("anna", ROOM + "/"), [])
+        self.write_rules({})
+        status, body = self.ask_sample(OTHER + "/minta.xlsx", drives=both)
+        self.assertEqual(status, 202, body)
+        self.wait(body["job_id"], drives=both)
+        self.assertEqual(self.task("get", body["job_id"], drives=both)[1]["template"]["status"],
+                         "filled")
+
+    def test_a_sample_the_caller_lost_is_not_saved(self):
+        body, _ = self.run_sample()
+        job_id = body["job_id"]
+        self.task("approve", job_id)
+        self.write_rules({"paths": {SAMPLE: {"deny": ["user:anna"]}}})
+        self.assertEqual(self.task("save", job_id)[0], 404)
+        self.write_rules({})
+        self.assertEqual(self.upload(SAMPLE, self.sample + b"\0", overwrite=True)[0], 202)
+        self.worker.drain()
+        status, saved = self.task("save", job_id)
+        self.assertEqual((status, saved["error"]), (409, "sample_changed"))
+
+    def test_the_files_suggest_a_sample_that_is_used_only_when_named(self):
+        body, view = self.run_sample(sample=None, folders=[ROOM + "/heti"], files=())
+        suggested = {"path": SAMPLE, "by": "folder"}
+        self.assertEqual((body["suggested_sample"], view["suggested_sample"]),
+                         (suggested, suggested))
+        self.assertEqual((view["sample"], view["template"], view["outputs"]),
+                         (None, None, ["report"]))
+        self.assertIn("Heti_penzugyi_jelentes_W47.xlsx", self.extracted())
+        self.assertNotIn("template", [c[0] for c in self.model.calls])
+        status, refined = self.task("refine", body["job_id"], query="A mintával",
+                                    sample={"path": SAMPLE})
+        self.assertEqual(status, 202, refined)
+        self.wait(refined["job_id"])
+        view = self.task("get", refined["job_id"])[1]
+        self.assertEqual((view["sample"], view["template"]["status"]),
+                         ({"path": SAMPLE}, "filled"))
+
+    def test_what_is_not_filled_falls_back_to_the_report_with_a_notice(self):
+        with patch.object(self.service, "TEMPLATE_FILL",
+                          sample_fill.settings({"ADAPTER_TEMPLATE_FILL": "off"})):
+            body, view = self.run_sample()
+        self.assertEqual((view["template"]["status"], view["template"]["notices"],
+                          view["outputs"]), ("fallback", [{"code": "template_fill_off"}],
+                                             ["report"]))
+        self.model.mappings = [{"ranges": []}]
+        body, view = self.run_sample()
+        self.assertEqual(view["template"]["notices"], [{"code": "template_fallback",
+                                                        "reason": "mapping_failed"}])
+        self.task("approve", body["job_id"])
+        status, saved = self.task("save", body["job_id"], format="xlsx")
+        self.assertEqual((status, saved["output"]), (200, "report"))
+
+    # -- a template of the library as the sample (E32 S5) ------------------------------
+
+    def library(self, **kwargs):
+        library = template_library.TemplateLibrary(os.path.join(self.dir.name, "templates"))
+        patcher = patch.object(self.service, "TEMPLATE_LIBRARY", library)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return library
+
+    def test_a_library_template_is_filled_and_saved_like_a_sample_of_the_folder(self):
+        library = self.library()
+        entry = library.add(self.sample, "Heti minta.xlsx", "admin", all_rooms=True)
+        logged = []
+        original = self.service._log_query
+
+        def spy(*args, **kwargs):
+            logged.append(args[6])
+            return original(*args, **kwargs)
+
+        with patch.object(self.service, "_log_query", spy):
+            body, view = self.run_sample(sample={"library": entry["id"]}, folders=())
+        self.assertEqual((body["sample"], view["sample"]), ({"library": entry["id"]},) * 2)
+        self.assertEqual([f["path"] for f in view["pack"]["files"]], [DATA])
+        template = view["template"]
+        self.assertEqual((template["status"], template["format"]), ("filled", "xlsx"))
+        self.assertEqual((template["sample"]["source"], template["sample"]["id"],
+                          template["sample"]["name"], template["sample"]["path"]),
+                         ("library", entry["id"], "Heti minta.xlsx", None))
+        self.assertEqual((view["outputs"], view["suggested_sample"]), (["template"], None))
+        self.assertEqual(logged[-1]["sample"], "library:%s" % entry["id"])
+        self.assertIn("library:%s" % entry["id"], logged[-1]["sources"])
+        self.assertEqual(logged[-1]["template"], "filled")
+        job_id = body["job_id"]
+        self.task("approve", job_id)
+        status, saved = self.task("save", job_id)
+        self.assertEqual((status, saved["output"]), (200, "template"), saved)
+        self.worker.drain()
+        score = self.score(self.store.read_bytes(saved["path"]))
+        self.assertTrue(template_score.clean(score), template_score.summary_line(score))
+        # a task that is refined keeps naming the template
+        status, refined = self.task("refine", job_id, query="Ugyanaz")
+        self.assertEqual(status, 202, refined)
+        self.wait(refined["job_id"])
+        self.assertEqual(self.task("get", refined["job_id"])[1]["sample"], {"library": entry["id"]})
+
+    def test_a_library_template_the_caller_cannot_name_is_refused_like_a_sample(self):
+        library = self.library()
+        mine = library.add(self.sample, "Mine.xlsx", "admin", rooms=[ROOM])
+        theirs = library.add(self.sample, "Theirs.xlsx", "admin", rooms=[OTHER])
+        with patch.object(self.service, "library_rooms", lambda drives, access: [ROOM]):
+            for sample, code, error in (
+                    ({"library": "0" * 24}, 404, "template_not_found"),
+                    ({"library": "t1"}, 404, "template_not_found"),
+                    ({"library": theirs["id"]}, 403, "template_not_visible")):
+                status, body = self.ask_sample(sample)
+                self.assertEqual((status, body.get("error")), (code, error), sample)
+            self.assertEqual(self.service.JOBS.list("anna", ROOM + "/"), [])
+            body, view = self.run_sample(sample={"library": mine["id"]})
+            self.assertEqual(view["template"]["status"], "filled")
+            self.task("approve", body["job_id"])
+            # the caller lost the room, or the template is gone, by the save
+            with patch.object(self.service, "library_rooms", lambda drives, access: [OTHER]):
+                status, saved = self.task("save", body["job_id"])
+            self.assertEqual((status, saved["error"]), (403, "template_not_visible"))
+            library.delete(mine["id"])
+            status, saved = self.task("save", body["job_id"])
+            self.assertEqual((status, saved["error"]), (404, "template_not_found"))
+        with patch.object(self.service, "TEMPLATE_LIBRARY",
+                          template_library.TemplateLibrary("")):
+            status, body = self.ask_sample({"library": "0" * 24})
+            self.assertEqual((status, body["error"]), (400, "library_unavailable"))
+
+    def test_a_broken_library_template_falls_back_to_the_own_report_with_a_notice(self):
+        library = self.library()
+        entry = library.add(self.sample, "Heti minta.xlsx", "admin", all_rooms=True)
+        path = os.path.join(self.dir.name, "templates", "library",
+                            "%s.%s" % (entry["id"], entry["ext"]))
+        with open(path, "wb") as handle:
+            handle.write(b"no longer a workbook")
+        body, view = self.run_sample(sample={"library": entry["id"]})
+        template = view["template"]
+        self.assertEqual((template["status"], template["notices"], view["outputs"]),
+                         ("fallback", [{"code": "template_invalid", "reason": "broken"}],
+                          ["report"]))
+        self.assertEqual(template["sample"]["source"], "library")
+        self.assertNotIn("template", [c[0] for c in self.model.calls])
+        self.task("approve", body["job_id"])
+        status, saved = self.task("save", body["job_id"], format="xlsx")
+        self.assertEqual((status, saved["output"]), (200, "report"))
+
+    def test_the_notices_of_the_library_entry_come_with_the_record(self):
+        library = self.library()
+        entry = library.add(attached_word(), "Arculat.dotx", "admin", all_rooms=True)
+        self.assertEqual([n["code"] for n in entry["notices"]], ["attached_template_removed"])
+        body, view = self.run_sample(sample={"library": entry["id"]})
+        template = view["template"]
+        # the library entry's notice leads, the Word filler's own follow
+        codes = [n["code"] for n in template["notices"]]
+        self.assertEqual(codes[0], "attached_template_removed")
+        self.assertNotIn("template_unsupported_format", codes)
+        self.assertEqual((template["format"], template["sample"]["source"]),
+                         ("docx", "library"))
+
+    def test_a_library_file_that_is_not_the_one_the_task_ran_on_is_not_saved(self):
+        library = self.library()
+        entry = library.add(self.sample, "Heti minta.xlsx", "admin", all_rooms=True)
+        body, _ = self.run_sample(sample={"library": entry["id"]})
+        self.task("approve", body["job_id"])
+        with patch.object(self.service, "library_template",
+                          lambda *args: (self.sample + b"\0", None, entry)):
+            status, saved = self.task("save", body["job_id"])
+        self.assertEqual((status, saved["error"]), (409, "sample_changed"))
+
+
+class PresentationModel(RoleModel):
+    """The model of the presentation case: the sales per region and the editor's text."""
+
+    def __init__(self, region_sql, text):
+        super().__init__(plan(step("regiok", "sum per region", uses=["ertekesites_2026q4"],
+                                   output=True, title="Régiók")), [region_sql])
+        self.text = text
+
+    def __call__(self, system, user, history=None, num_predict=None, timeout=None,
+                 sampling=None):
+        if not system.startswith(("You choose", "You are the planner",
+                                  "You are the table analyst")):
+            self.calls.append(("other", gpu_gate.current_class()))
+            return self.text
+        return super().__call__(system, user, history, num_predict, timeout, sampling)
+
+
+class TaskPresentationTest(TaskHttpCase):
+    """E32 S5: the presentation case of the synthetic set, end to end with a mocked model: the
+    task's result as slides on the company .potx (a folder's or the library's), template_score
+    sees it clean. The text is the mock's: a real model's quality is measured in S9."""
+
+    def setUp(self):
+        super().setUp()
+        self.files = template_set.build_set()
+        case = json.loads(self.files["prezentacio/case.json"])
+        self.case = case
+        self.csv = self.files["prezentacio/adat/ertekesites_2026Q4.csv"]
+        rows = list(csv.reader(io.StringIO(self.csv.decode("utf-8")), delimiter=";"))
+        totals = {row[0]: sum(int(v) for v in row[1:]) for row in rows[1:]}
+        self.total = sum(totals.values())
+        best = max(totals, key=totals.get)
+        text = editor(
+            title="Q4 2026 értékesítési eredmények",
+            summary="%s – Q4 árbevétel összesen: %d millió Ft. A legerősebb régió: %s."
+                    % (template_set.NAME, self.total, best),
+            sections=[{"heading": "Régiók", "text": "A régiók összesítése.", "tables": ["t1"]}])
+        # the sheet is in million HUF; the engine's table in HUF, so that "1939 millió Ft"
+        # in the text is the number check's 1 939 000 000 (it reads the scale word)
+        region = sql('SELECT "Régió", "Összesen" FROM ('
+                     'SELECT regio AS "Régió", (oktober + november + december) * 1000000 '
+                     'AS "Összesen", 0 AS o FROM ertekesites_2026q4 UNION ALL '
+                     "SELECT 'Összes', sum(oktober + november + december) * 1000000, 1 "
+                     'FROM ertekesites_2026q4) ORDER BY o, "Régió"')
+        self.model = PresentationModel(region, text)
+        self.rag = TaskRag()
+        for name, value in (("rag_post_json", self.rag.post_json),
+                            ("rag_post_raw", self.rag.post_raw),
+                            ("TASK_MODEL", lambda: self.model),
+                            ("TEMPLATE_FILL", sample_fill.settings({}))):
+            patcher = patch.object(self.service, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.assertEqual(self.upload(ROOM + "/q4/ertekesites_2026Q4.csv",
+                                     self.csv.replace(b";", b","))[0], 202)
+        self.potx = self.files["prezentacio/minta/Eszaki_Feny_arculat.potx"]
+        self.worker.drain()
+
+    def run_deck(self, sample, **extra):
+        task = {"folders": [ROOM + "/q4"], "sample": sample}
+        task.update(extra)
+        status, body = self.call("POST", "/api/v1/ui/ask", {
+            "query": "Készíts prezentációt a Q4 2026 értékesítésről a céges arculati sablonon.",
+            "task": task})
+        self.assertEqual(status, 202, body)
+        self.wait(body["job_id"])
+        return body["job_id"], self.task("get", body["job_id"])[1]
+
+    def score(self, content):
+        with tempfile.TemporaryDirectory() as folder:
+            template_set.generate(folder)
+            path = os.path.join(folder, "prezentacio", "out.pptx")
+            with open(path, "wb") as handle:
+                handle.write(content)
+            return template_score.score(os.path.join(folder, "prezentacio"), path)
+
+    def save_deck(self, job_id, **kwargs):
+        self.task("approve", job_id)
+        status, saved = self.task("save", job_id, utc_offset=60, **kwargs)
+        self.assertEqual(status, 200, saved)
+        self.worker.drain()
+        return saved, self.store.read_bytes(saved["path"])
+
+    def check_deck(self, content):
+        package = ooxml_guard.check(content, "pptx", name="deck.pptx")
+        self.assertFalse(package.template)
+        score = self.score(content)
+        self.assertTrue(template_score.clean(score), template_score.summary_line(score))
+        self.assertEqual((score["structure"], score["leaks"]), (100.0, []))
+        return package
+
+    def test_the_result_is_a_deck_on_the_company_master_of_a_presentation_in_the_folder(self):
+        # the box's file store takes no .potx (drivestore.DEFAULT_EXTENSIONS): the same
+        # master as a .pptx; a .potx of a ViVeSecBox drive reads the same way
+        path = ROOM + "/q4/minta/Eszaki_Feny_arculat.pptx"
+        master = ooxml_guard.check(self.potx, "pptx", name="a.potx")
+        pptx = master.rebuild(document=True)
+        self.assertEqual(self.upload(path, pptx)[0], 202)
+        self.worker.drain()
+        job_id, view = self.run_deck({"path": path})
+        template = view["template"]
+        self.assertEqual((template["status"], template["format"], view["outputs"]),
+                         ("filled", "pptx", ["template"]))
+        self.assertEqual(template["sample"]["source"], "folder")
+        self.assertEqual(template["summary"]["layouts"],
+                         ["Címdia", "Csak cím", "Cím és tartalom"])
+        saved, content = self.save_deck(job_id)
+        self.assertRegex(saved["path"], r"\.pptx$")
+        package = self.check_deck(content)
+        self.assertEqual(len(package.slides()), template["summary"]["slides"])
+        self.assertEqual(view["result"]["status"], "done")
+
+    def test_the_same_deck_comes_from_a_library_template(self):
+        library = template_library.TemplateLibrary(os.path.join(self.dir.name, "templates"))
+        with patch.object(self.service, "TEMPLATE_LIBRARY", library):
+            entry = library.add(self.potx, "Eszaki_Feny_arculat.potx", "admin", all_rooms=True)
+            job_id, view = self.run_deck({"library": entry["id"]})
+            self.assertEqual((view["template"]["status"], view["template"]["sample"]["source"]),
+                             ("filled", "library"))
+            saved, content = self.save_deck(job_id)
+            self.check_deck(content)
+            text = zipfile.ZipFile(io.BytesIO(content)).read("ppt/slides/slide1.xml").decode()
+            self.assertIn("Q4 2026", text)
+
+    def test_the_own_report_as_a_deck_uses_the_default_master_only_when_there_is_one(self):
+        library = template_library.TemplateLibrary(os.path.join(self.dir.name, "templates"))
+        with patch.object(self.service, "TEMPLATE_LIBRARY", library):
+            job_id, view = self.run_deck(None)
+            self.assertEqual((view["template"], view["outputs"]), (None, ["report"]))
+            self.task("approve", job_id)
+            status, plain = self.task("save", job_id, format="pptx", utc_offset=0)
+            self.assertEqual((status, plain["output"]), (200, "report"), plain)
+            self.worker.drain()
+            builtin = self.store.read_bytes(plain["path"])
+            self.assertNotIn("ppt/media/logo.png", zipfile.ZipFile(io.BytesIO(builtin)).namelist())
+            ooxml_guard.check(builtin, "pptx", name="r.pptx")
+            entry = library.add(self.potx, "Eszaki_Feny_arculat.potx", "admin", all_rooms=True)
+            library.set_default(entry["id"], "admin")
+            status, mastered = self.task("save", job_id, format="pptx", utc_offset=0)
+            self.assertEqual(status, 200, mastered)
+            self.worker.drain()
+            content = self.store.read_bytes(mastered["path"])
+            self.check_deck(content)
+            self.assertEqual(self.task("save", job_id, format="docx")[0], 200)
+
+
+DOCX_SAMPLE = ROOM + "/napi/minta/Napi_jelentes_minta_2026-12-02.docx"
+CONTRACT = ROOM + "/napi/minta/Szallitoi_keretszerzodes_minta.docx"
+DAILY = ROOM + "/napi/adat/napi.csv"
+DAILY_SQL = json.dumps({"sql": (
+    "SELECT count(*) AS osszes, sum(statusz = 'kiszallitva') AS kiszallitva, "
+    "sum(statusz = 'kesik') AS keses, sum(statusz = 'reklamacio') AS reklamacio, "
+    "1.0 * sum(statusz = 'kiszallitva') / count(*) AS arany, sum(tomeg_kg) AS tomeg "
+    "FROM napi"), "percent": ["arany"]})
+
+
+class DocxFillModel(RoleModel):
+    """The task's model, the marker and the filler of a Word sample."""
+
+    def __init__(self, marking, filling):
+        super().__init__(plan(step("napi", "daily figures", uses=["napi"], output=True,
+                                   title="Napi mutatók")), [DAILY_SQL], title="Napi jelentés")
+        self.marking = marking
+        self.filling = filling
+
+    def __call__(self, system, user, history=None, num_predict=None, timeout=None,
+                 sampling=None):
+        for role, reply in (("You read a Word document", "marking"),
+                            ("You fill a Word document", "filling")):
+            if system.startswith(role):
+                self.calls.append((reply, gpu_gate.current_class()))
+                return json.dumps(getattr(self, reply), ensure_ascii=False)
+        return super().__call__(system, user, history, num_predict, timeout, sampling)
+
+
+class TaskDocxSampleTest(TaskHttpCase):
+    """E32 S6/S7: a Word sample is filled when the task is done, in the sample's
+    structure; the own party's empty fields take the company profile's facts up to
+    the caller's clearance."""
+
+    def setUp(self):
+        super().setUp()
+        self.files = template_set.build_set()
+        rows = list(csv.reader(io.StringIO(self.files[
+            "napi_jelentes/adat/napi_rendelesek_2026-12-03.csv"].decode("utf-8")),
+            delimiter=";"))
+        self.kpis = json.loads(self.files["napi_jelentes/case.json"].decode("utf-8"))["kpis"]
+        self.company = company_profile.CompanyProfile(templates.TemplateStore(
+            os.path.join(self.dir.name, "templates")))
+        for field, value, level in (("name", template_set.NAME, "public"),
+                                    ("email", "info@eszakifeny.example", "public"),
+                                    ("phone", "+36 1 555 0100", "confidential")):
+            group = "legal" if field == "name" else "contact"
+            state = self.company.save_fact({"group": group, "field": field, "value": value,
+                                            "classification": level}, "admin",
+                                           self.company.state()["revision"])
+            self.company.set_state(state["facts"][-1]["id"], "effective", "admin",
+                                   self.company.state()["revision"])
+        for name, value in (("TEMPLATE_FILL", sample_fill.settings({})),
+                            ("COMPANY", self.company)):
+            patcher = patch.object(self.service, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        data = "\n".join(",".join(row) for row in rows) + "\n"
+        for path, raw in ((DOCX_SAMPLE, self.files[
+                "napi_jelentes/minta/Napi_jelentes_minta_2026-12-02.docx"]),
+                          (CONTRACT, self.files[
+                              "szallitoi_szerzodes/minta/Szallitoi_keretszerzodes_minta.docx"]),
+                          (DAILY, data.encode("utf-8"))):
+            self.assertEqual(self.upload(path, raw)[0], 202)
+        self.worker.drain()
+
+    def run_task(self, sample, marking, filling):
+        self.model = DocxFillModel(marking, filling)
+        status, body = self.call("POST", "/api/v1/ui/ask", {
+            "query": "Készítsd el a 2026. december 3-i napi jelentést a minta szerint.",
+            "task": {"folders": [], "files": [DAILY], "sample": {"path": sample}}})
+        self.assertEqual(status, 202, body)
+        self.wait(body["job_id"])
+        return body["job_id"], self.task("get", body["job_id"])[1]
+
+    def test_the_daily_report_comes_in_the_samples_form(self):
+        def cell(column):
+            return {"table": "t1", "column": column, "row": 1}
+
+        marking = {"variable": ["f2", "f6", "f8", "f10", "f12", "f14", "f16", "f18"],
+                   "repeat": []}
+        filling = {"slots": {"f2": "2026. december 3.", "f6": cell("osszes"),
+                             "f8": cell("kiszallitva"), "f10": cell("keses"),
+                             "f12": cell("reklamacio"), "f14": cell("arany"),
+                             "f16": "%s kg" % template_set.hu_int(self.kpis["weight_kg"]),
+                             "f18": "A rámpán karbantartás volt."}}
+        job_id, view = self.run_task(DOCX_SAMPLE, marking, filling)
+        template = view["template"]
+        self.assertEqual((template["status"], template["format"], view["outputs"]),
+                         ("filled", "docx", ["template"]), template)
+        self.assertEqual([c[0] for c in self.model.calls if c[0] in ("marking", "filling")],
+                         ["marking", "filling"])
+        self.assertTrue(all(c[1] == "task" for c in self.model.calls
+                            if c[0] in ("marking", "filling")))
+        self.task("approve", job_id)
+        status, saved = self.task("save", job_id)
+        self.assertEqual((status, saved["output"]), (200, "template"), saved)
+        self.assertTrue(saved["path"].endswith(".docx"))
+        self.worker.drain()
+        with tempfile.TemporaryDirectory() as folder:
+            template_set.generate(folder)
+            path = os.path.join(folder, "out.docx")
+            with open(path, "wb") as handle:
+                handle.write(self.store.read_bytes(saved["path"]))
+            score = template_score.score(os.path.join(folder, "napi_jelentes"), path)
+        self.assertTrue(template_score.clean(score), template_score.summary_line(score))
+        self.assertEqual(score["blocks"]["output"], score["blocks"]["sample"])
+
+    def test_the_own_party_takes_the_profile_up_to_the_callers_clearance(self):
+        _, view = self.run_task(CONTRACT, {"variable": [], "repeat": []}, {"slots": {}})
+        notices = view["template"]["notices"]
+        self.assertIn({"code": "company_filled", "fields": ["E-mail"]}, notices)
+        self.assertIn({"code": "slot_unfilled", "slots": ["Telefon"]}, notices)
+        self.assertEqual(view["template"]["summary"]["company"],
+                         [{"field": "contact.email", "label": "E-mail"}])
 
 
 if __name__ == "__main__":

@@ -159,8 +159,10 @@ import {
   RotateCcw,
   FolderOpen,
   Briefcase,
+  Building2,
 } from "lucide-react";
 import { GraphPanel, type GraphSource } from "./GraphPanel";
+import { pathName, sampleParam, type SampleChoice } from "./office-template";
 import {
   EMPTY_PACK,
   OfficeOffer,
@@ -179,9 +181,11 @@ import {
   type OfficeContextValue,
   type ParamRow,
   type WorkPack,
+  useOffice,
 } from "./OfficeTask";
 import { ACCENT, ACCENT_TEXT, DANGER_TEXT, inkA, inkText, ON_ACCENT } from "./brand";
 import { DriveScopeProvider, DriveTag, useDriveLabel, type DriveScopeValue } from "./drive-scope";
+import { asksForPresentation } from "./presentation-request";
 import { ThemeLogo, ThemeMenuItems } from "./ThemeControls";
 
 /* ---------- Types ---------- */
@@ -195,7 +199,7 @@ type SlashCmd =
   | "/presentation"
   | "/data";
 
-type DriveFileType = "pdf" | "docx" | "xlsx" | "csv" | "md" | "txt";
+type DriveFileType = "pdf" | "docx" | "xlsx" | "pptx" | "csv" | "md" | "txt";
 
 type DriveFile = {
   /** The ViVeSecBox path — also the citation's fileId, so the two line up. */
@@ -231,6 +235,8 @@ type Citation = {
   score?: number;
   /** Recognised (OCR) text: its quality, 0-100. */
   ocrQuality?: number;
+  /** "company-profile": the approved company fields (E32 S7), not a file. */
+  origin?: string;
 };
 
 /** A file whose NAME matches the search term (spec F7 2.A), shown alongside
@@ -278,6 +284,8 @@ type LiveMeta = {
   observations?: string[];
   /** E30 A8b: the box offers to run the question as an office task. */
   officeOffer?: OfficeOfferInfo;
+  /** E32 S6: the Office chat wrote this answer on this sample (a drive path). */
+  sample?: string;
 };
 
 type Message =
@@ -376,6 +384,8 @@ type Message =
       proposal: OfficeProposal;
       /** It stands instead of the answer (task mode): Dismiss asks for the answer. */
       answerOnDismiss?: boolean;
+      /** The sample the chat answer was written on (E32 S6). */
+      sample?: string;
     }
   | {
       id: string;
@@ -799,6 +809,8 @@ const fileIcon = (t: DriveFile["type"]) => {
       return FileSpreadsheet;
     case "docx":
       return FileText;
+    case "pptx":
+      return Presentation;
     case "md":
       return FileCode;
     default:
@@ -815,6 +827,8 @@ const fileTint = (t: DriveFile["type"]) => {
       return "text-emerald-700 dark:text-emerald-400 bg-emerald-400/10";
     case "docx":
       return "text-sky-700 dark:text-sky-400 bg-sky-400/10";
+    case "pptx":
+      return "text-orange-700 dark:text-orange-400 bg-orange-400/10";
     case "md":
       return "text-violet-700 dark:text-violet-400 bg-violet-400/10";
     default:
@@ -824,10 +838,17 @@ const fileTint = (t: DriveFile["type"]) => {
 
 /* ---------- Real drive files (adapter metadata mirror) ---------- */
 
-const FILE_TYPES: DriveFileType[] = ["pdf", "docx", "xlsx", "csv", "md", "txt"];
+const FILE_TYPES: DriveFileType[] = ["pdf", "docx", "xlsx", "pptx", "csv", "md", "txt"];
+// An Office template is shown as the document type it makes (E32).
+const TEMPLATE_TYPES: Record<string, DriveFileType> = {
+  dotx: "docx",
+  xltx: "xlsx",
+  potx: "pptx",
+};
 
 function fileTypeOf(name: string): DriveFileType {
   const ext = (name.split(".").pop() ?? "").toLowerCase();
+  if (TEMPLATE_TYPES[ext]) return TEMPLATE_TYPES[ext];
   return (FILE_TYPES as string[]).includes(ext) ? (ext as DriveFileType) : "txt";
 }
 
@@ -1149,6 +1170,9 @@ function ViveSecAppInner() {
   const quickActions = !analyst && !officeOn;
   const [workPack, setWorkPack] = useState<WorkPack>(EMPTY_PACK);
   const [taskParams, setTaskParams] = useState<ParamRow[]>([]);
+  // E32 S8b: the sample role of the work pack (one chosen file or a library template).
+  const [taskSample, setTaskSample] = useState<SampleChoice | null>(null);
+  const [taskWithReport, setTaskWithReport] = useState(false);
   const [workPackOpen, setWorkPackOpen] = useState(false);
   // R-M3: the switch at the input. Chat never turns into a task by itself (the
   // box only offers one); task runs the message as a task.
@@ -1156,13 +1180,18 @@ function ViveSecAppInner() {
   // E64: chosen files turned a chat into a task; the switch shows it, and
   // clearing the selection (or "Back to chat") puts the chat back.
   const [packFromChat, setPackFromChat] = useState(false);
+  function resetTaskRole() {
+    setTaskParams([]);
+    setTaskSample(null);
+    setTaskWithReport(false);
+  }
   function chooseOfficeMode(mode: "chat" | "task") {
     setOfficeMode(mode);
     setPackFromChat(false);
     if (mode === "chat") {
       setWorkPackOpen(false);
       setWorkPack(EMPTY_PACK);
-      setTaskParams([]);
+      resetTaskRole();
     }
   }
   /** The work pack changed in the panel. Opening the panel changes nothing;
@@ -1182,7 +1211,7 @@ function ViveSecAppInner() {
   function clearWorkPack() {
     setWorkPackOpen(false);
     setWorkPack(EMPTY_PACK);
-    setTaskParams([]);
+    resetTaskRole();
     if (packFromChat) setOfficeMode("chat");
     setPackFromChat(false);
   }
@@ -1857,13 +1886,15 @@ function ViveSecAppInner() {
   ): Message {
     const citations: Citation[] = res.citations.map((c) => ({
       rank: c.rank,
-      fileId: c.fileId || c.source,
+      // the company profile is not a file: it has no path to open
+      fileId: c.origin ? "" : c.fileId || c.source,
       page: typeof c.chunk === "number" ? c.chunk : 0,
       label: c.label,
       snippet: c.snippet,
       score: c.score,
       terms: [],
       ocrQuality: c.ocrQuality,
+      origin: c.origin,
     }));
     const { body, audit } = splitAuditFooter(res.answer);
     const base = {
@@ -1883,6 +1914,7 @@ function ViveSecAppInner() {
       suggestions: res.suggestions,
       observations: res.observations,
       officeOffer: res.officeOffer,
+      sample: res.sample,
     };
     // E30 A8b: the box took the message as a task and proposed the files.
     if (res.officeProposal) {
@@ -2313,6 +2345,8 @@ function ViveSecAppInner() {
     setWorkPackOpen(false);
     setWorkPack(EMPTY_PACK);
     setTaskParams([]);
+    setTaskSample(null);
+    setTaskWithReport(false);
     showConversation([]);
   }, [showConversation]);
 
@@ -2975,6 +3009,11 @@ function ViveSecAppInner() {
       return;
     }
     // Chat mode: the answer always comes; a task-like request is only offered.
+    // The other quick actions stay off here; a presentation request gets the deck.
+    if (officeOn && asksForPresentation(v)) {
+      void runLive(v, { action: "presentation" });
+      return;
+    }
     void runLive(v, officeOn ? { officeMode: "chat" } : undefined);
   }
 
@@ -3018,13 +3057,21 @@ function ViveSecAppInner() {
   }
 
   async function runOfficeTask(v: string) {
+    // The sample is never data: it leaves the files the task reads (the box
+    // also skips it wherever it is named).
+    const samplePath = taskSample?.kind === "path" ? taskSample.path : null;
+    const dataFiles = workPack.files.filter((path) => path !== samplePath);
+    if (samplePath && !dataFiles.length && !workPack.folders.length) {
+      toast.error(tm("Choose at least one data file besides the sample."));
+      return;
+    }
     setLiveBusy(true);
     try {
       const threadId = await threadForQuestion();
       const sub = await submitOfficeTask({
         query: v,
         folders: workPack.folders,
-        files: workPack.files,
+        files: dataFiles,
         params: paramsDict(taskParams),
         lang,
         drive: drive || undefined,
@@ -3035,10 +3082,12 @@ function ViveSecAppInner() {
         ),
         conversationId: threadId ?? undefined,
         profile: chatProfile,
+        sample: sampleParam(taskSample),
+        withReport: taskSample ? taskWithReport : undefined,
       });
       officeStarted(sub, v);
       setWorkPack(EMPTY_PACK);
-      setTaskParams([]);
+      resetTaskRole();
       setWorkPackOpen(false);
       setPackFromChat(false);
     } catch (err) {
@@ -3080,7 +3129,7 @@ function ViveSecAppInner() {
       pushUser(query);
       officeStarted(sub, query, { title, refines });
     },
-    onProposal: (proposal) =>
+    onProposal: (proposal, sample) =>
       pushAi({
         id: uid(),
         role: "ai",
@@ -3088,6 +3137,7 @@ function ViveSecAppInner() {
         ts: nowTs(),
         kind: "office_proposal",
         proposal,
+        sample,
       }),
     onDismissed: (query) => {
       if (boxState !== "online" || liveBusy) return;
@@ -3292,11 +3342,13 @@ function ViveSecAppInner() {
 
   /* ---------- Citation click ---------- */
   function openCitation(c: Citation, siblings?: Citation[]) {
+    if (c.origin) return; // the company profile is not a file to open
     const f = resolveFile(c.fileId);
     setDriveOpen(true);
     setHighlightedFileId(f.id);
     setPreviewFile(f);
     setPreviewCitation(c);
+    siblings = siblings?.filter((s) => !s.origin);
     if (siblings && siblings.length) {
       setViewerCitations(siblings);
       setViewerIndex(
@@ -3898,6 +3950,10 @@ function ViveSecAppInner() {
                       onClose={clearWorkPack}
                       fromChat={packFromChat}
                       onBackToChat={() => chooseOfficeMode("chat")}
+                      sample={taskSample}
+                      onSample={setTaskSample}
+                      withReport={taskWithReport}
+                      onWithReport={setTaskWithReport}
                     />
                   </div>
                 )}
@@ -5602,10 +5658,18 @@ function MessageView({
       {msg.kind === "file" && <FileInlineCard msg={msg} />}
       {msg.kind === "office_task" && <OfficeTaskCard jobId={msg.jobId} />}
       {msg.kind === "office_proposal" && (
-        <ProposalCard proposal={msg.proposal} answerOnDismiss={msg.answerOnDismiss} />
+        <ProposalCard
+          proposal={msg.proposal}
+          answerOnDismiss={msg.answerOnDismiss}
+          sample={msg.sample}
+        />
       )}
       {inChat && "officeOffer" in msg && msg.officeOffer && (
-        <OfficeOffer query={msg.question ?? ""} offer={msg.officeOffer} />
+        <OfficeOffer
+          query={msg.question ?? ""}
+          offer={msg.officeOffer}
+          sample={"sample" in msg ? msg.sample : undefined}
+        />
       )}
       {msg.kind === "data" && (
         <DataInsightCard
@@ -6913,6 +6977,7 @@ function SearchCard({
   showQuery: boolean;
 }) {
   const { tm } = useLang();
+  const office = useOffice();
   const { body: answerBody } = splitAuditFooter(msg.answer);
   const [showAllSources, setShowAllSources] = useState(false);
   // Only the best passage is shown up front: with 8-10 hits the evidence list
@@ -6923,7 +6988,12 @@ function SearchCard({
   // drives or an answer mixes them; on a single-drive box it would be noise.
   const driveLabel = useDriveLabel();
   const crossDrive =
-    new Set(msg.citations.map((c) => driveNameOf(c.fileId)).filter(Boolean)).size > 1;
+    new Set(
+      msg.citations
+        .filter((c) => c.fileId)
+        .map((c) => driveNameOf(c.fileId))
+        .filter(Boolean),
+    ).size > 1;
   const citationDrive = (path: string) => driveLabel(path) || (crossDrive ? driveNameOf(path) : "");
   // The card icon already says "search"; repeating the "/search" prefix does not.
   const term = msg.query.replace(/^\/\w+\s*/, "").trim();
@@ -6958,6 +7028,17 @@ function SearchCard({
           </div>
         </div>
       )}
+      {msg.sample && (
+        <div
+          className="mb-2 inline-flex max-w-full items-center gap-1.5 rounded-full border border-ink/10 bg-ink/[0.04] px-2 py-0.5 text-[11px] text-ink/65"
+          title={msg.sample}
+        >
+          <LayoutTemplate className="h-3 w-3 shrink-0" style={{ color: ACCENT_TEXT }} />
+          <span className="truncate">
+            {tm("Based on the sample: {name}").replace("{name}", pathName(msg.sample))}
+          </span>
+        </div>
+      )}
       <AnswerBody text={answerBody} onChoose={msg.clarify ? onAsk : undefined} />
       <Observations items={msg.observations} />
       {msg.citations.length > 0 && (
@@ -6965,48 +7046,68 @@ function SearchCard({
           <div
             className={`space-y-2 ${showAllSources && msg.citations.length > 4 ? "vvs-scroll max-h-72 overflow-y-auto pr-1" : ""}`}
           >
-            {visibleCitations.map((c, i) => (
-              <div key={i} className="flex items-stretch gap-1.5">
-                <button
-                  onClick={() => onCitation(c, msg.citations)}
-                  className="group min-w-0 flex-1 rounded-xl border border-ink/10 bg-ink/[0.03] p-2.5 text-left transition hover:border-ink/20 hover:bg-ink/[0.06]"
+            {visibleCitations.map((c, i) =>
+              c.origin === "company-profile" ? (
+                <div
+                  key={i}
+                  className="rounded-xl border border-ink/10 bg-ink/[0.03] p-2.5 text-left"
                 >
                   <div className="flex items-center gap-1.5 text-[11.5px]">
-                    <FileText className="h-3 w-3 text-rose-700 dark:text-rose-400" />
+                    <Building2 className="h-3 w-3" style={{ color: ACCENT_TEXT }} />
                     {c.rank && <span className="shrink-0 text-ink/55">[#{c.rank}]</span>}
-                    <span className="truncate font-medium text-ink/85">{c.label}</span>
-                    {typeof c.ocrQuality === "number" && (
-                      <span
-                        title={tm("Recognised text (OCR) — may contain recognition errors")}
-                        className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] ${c.ocrQuality < 70 ? "border-amber-300/40 text-amber-800/90 dark:text-amber-200/90" : "border-ink/15 text-ink/60"}`}
-                      >
-                        OCR {c.ocrQuality}%
-                      </span>
-                    )}
-                    {citationDrive(c.fileId) && (
-                      <span className="ml-auto shrink-0 rounded-full border border-ink/10 bg-shade/30 px-1.5 py-0.5 text-[10px] text-ink/60">
-                        {citationDrive(c.fileId)}
-                      </span>
-                    )}
+                    <span className="truncate font-medium text-ink/85">
+                      {tm("Company profile – approved by an administrator")}
+                    </span>
                   </div>
                   {c.snippet && (
                     <div className="mt-1.5 line-clamp-2 text-[12px] leading-relaxed text-ink/65">
-                      <HighlightedText text={c.snippet} terms={c.terms ?? []} />
+                      {c.snippet}
                     </div>
                   )}
-                </button>
-                {onAnalyze && c.fileId.startsWith("/") && (
+                </div>
+              ) : (
+                <div key={i} className="flex items-stretch gap-1.5">
                   <button
-                    onClick={() => onAnalyze(c.fileId)}
-                    title={tm("Read and analyse this whole document (may take minutes)")}
-                    className="flex w-20 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-ink/10 bg-ink/[0.03] px-1.5 text-center text-[10.5px] leading-tight text-ink/65 transition hover:border-ink/20 hover:bg-ink/[0.06] hover:text-ink/90"
+                    onClick={() => onCitation(c, msg.citations)}
+                    className="group min-w-0 flex-1 rounded-xl border border-ink/10 bg-ink/[0.03] p-2.5 text-left transition hover:border-ink/20 hover:bg-ink/[0.06]"
                   >
-                    <FileSearch className="h-3.5 w-3.5" style={{ color: ACCENT_TEXT }} />
-                    {tm("Analyse file")}
+                    <div className="flex items-center gap-1.5 text-[11.5px]">
+                      <FileText className="h-3 w-3 text-rose-700 dark:text-rose-400" />
+                      {c.rank && <span className="shrink-0 text-ink/55">[#{c.rank}]</span>}
+                      <span className="truncate font-medium text-ink/85">{c.label}</span>
+                      {typeof c.ocrQuality === "number" && (
+                        <span
+                          title={tm("Recognised text (OCR) — may contain recognition errors")}
+                          className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] ${c.ocrQuality < 70 ? "border-amber-300/40 text-amber-800/90 dark:text-amber-200/90" : "border-ink/15 text-ink/60"}`}
+                        >
+                          OCR {c.ocrQuality}%
+                        </span>
+                      )}
+                      {citationDrive(c.fileId) && (
+                        <span className="ml-auto shrink-0 rounded-full border border-ink/10 bg-shade/30 px-1.5 py-0.5 text-[10px] text-ink/60">
+                          {citationDrive(c.fileId)}
+                        </span>
+                      )}
+                    </div>
+                    {c.snippet && (
+                      <div className="mt-1.5 line-clamp-2 text-[12px] leading-relaxed text-ink/65">
+                        <HighlightedText text={c.snippet} terms={c.terms ?? []} />
+                      </div>
+                    )}
                   </button>
-                )}
-              </div>
-            ))}
+                  {onAnalyze && c.fileId.startsWith("/") && (
+                    <button
+                      onClick={() => onAnalyze(c.fileId)}
+                      title={tm("Read and analyse this whole document (may take minutes)")}
+                      className="flex w-20 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-ink/10 bg-ink/[0.03] px-1.5 text-center text-[10.5px] leading-tight text-ink/65 transition hover:border-ink/20 hover:bg-ink/[0.06] hover:text-ink/90"
+                    >
+                      <FileSearch className="h-3.5 w-3.5" style={{ color: ACCENT_TEXT }} />
+                      {tm("Analyse file")}
+                    </button>
+                  )}
+                </div>
+              ),
+            )}
           </div>
           {msg.citations.length > 1 && (
             <button
@@ -7031,6 +7132,7 @@ function SearchCard({
         <SaveToDriveButton
           text={msg.answer}
           defaultName={saveName("ai-answer", msg.question)}
+          formats={office.enabled ? ["pdf", "docx", "pptx", "md"] : undefined}
           answer
         />
       </div>

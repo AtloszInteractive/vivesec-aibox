@@ -472,6 +472,87 @@ class PptxTest(unittest.TestCase):
                          z.read("ppt/slides/slide1.xml").decode())
 
 
+class PptxAnswerTest(unittest.TestCase):
+    ANSWER = ("\u00cdme a k\u00e9rt prezent\u00e1ci\u00f3:\n\n## \u00dczleti helyzet\n"
+              "- A bev\u00e9tel 12 M Ft\n\n## K\u00f6vetkez\u0151 l\u00e9p\u00e9sek\n"
+              "- Szerz\u0151d\u00e9s\u00edr\u00e1s\n\n---\n**Adatkontroll & Audit Info:**\n"
+              "* **Confidence Score:** 84% (amber)\n* **Audit ID:** abc123")
+
+    def _slides(self, blob):
+        z = zipfile.ZipFile(io.BytesIO(blob))
+        self.assertIsNone(z.testzip())
+        return z, sorted(n for n in z.namelist()
+                         if re.fullmatch(r"ppt/slides/slide\d+\.xml", n))
+
+    def test_a_saved_office_answer_becomes_one_slide_per_heading(self):
+        blob, fmt = docgen.render(self.ANSWER, "pptx", title="ai-answer", answer=True)
+        self.assertEqual("pptx", fmt)
+        z, slides = self._slides(blob)
+        self.assertEqual(2, len(slides))
+        first = z.read(slides[0]).decode("utf-8")
+        self.assertIn("<a:t>\u00dczleti helyzet</a:t>", first)
+        self.assertIn("<a:t>A bev\u00e9tel 12 M Ft</a:t>", first)
+
+    def test_the_courtesy_line_and_the_audit_block_stay_out_of_the_deck(self):
+        blob, _ = docgen.render(self.ANSWER, "pptx", answer=True)
+        z, slides = self._slides(blob)
+        text = "".join(z.read(n).decode("utf-8") for n in slides)
+        for gone in ("\u00cdme a k\u00e9rt", "Adatkontroll", "Audit ID", "Confidence"):
+            self.assertNotIn(gone, text, gone)
+
+    def test_without_the_answer_flag_the_audit_block_is_kept(self):
+        blob, _ = docgen.render(self.ANSWER, "pptx")
+        z, slides = self._slides(blob)
+        self.assertIn("Audit ID", "".join(z.read(n).decode("utf-8") for n in slides))
+
+
+class PptxMasterRenderTest(unittest.TestCase):
+    """E32 S5: a saved answer on a company slide master; without one nothing changes."""
+    ANSWER = PptxAnswerTest.ANSWER
+
+    @staticmethod
+    def master():
+        sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "harness"))
+        import ooxml_guard
+        import template_set
+        raw = template_set.pptx([{"layout": "title", "title": "Q3 old", "lines": ["old"]}],
+                                "Master", template=True)
+        return ooxml_guard.check(raw, "pptx", name="master.potx"), template_set.LOGO
+
+    def test_the_answer_goes_on_the_masters_layouts_with_its_logo(self):
+        master, logo = self.master()
+        blob, fmt = docgen.render(self.ANSWER, "pptx", answer=True, master=master)
+        self.assertEqual("pptx", fmt)
+        z = zipfile.ZipFile(io.BytesIO(blob))
+        self.assertEqual(logo, z.read("ppt/media/logo.png"))
+        slides = sorted(n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n))
+        self.assertEqual(2, len(slides))
+        first = z.read(slides[0]).decode("utf-8")
+        self.assertIn('<p:ph type="body" idx="1"/>', first)
+        self.assertIn("A bev\u00e9tel 12 M Ft", first)
+        everything = b"".join(z.read(n) for n in z.namelist())
+        for gone in (b"Q3 old", b"Audit ID", "\u00cdme a k\u00e9rt".encode()):
+            self.assertNotIn(gone, everything)
+
+    def test_without_a_master_the_look_is_the_same_as_before(self):
+        plain, _ = docgen.render(self.ANSWER, "pptx", answer=True)
+        again, _ = docgen.render(self.ANSWER, "pptx", answer=True, master=None)
+        self.assertEqual(plain, again)
+        self.assertFalse(any(n.startswith("ppt/media")
+                             for n in zipfile.ZipFile(io.BytesIO(plain)).namelist()))
+
+    def test_a_master_that_cannot_carry_slides_leaves_the_builtin_look(self):
+        import ooxml_guard
+        builtin = ooxml_guard.check(docgen.render_pptx("## A\n- b"), "pptx", name="a.pptx")
+        plain, _ = docgen.render(self.ANSWER, "pptx", answer=True)
+        blob, _ = docgen.render(self.ANSWER, "pptx", answer=True, master=builtin)
+        self.assertEqual(plain, blob)
+
+    def test_other_formats_ignore_a_master(self):
+        master, _ = self.master()
+        self.assertEqual(docgen.render("# T\n\nbody", "md", master=master)[0], b"# T\n\nbody")
+
+
 class RenderTest(unittest.TestCase):
     def test_md_is_verbatim_and_txt_is_stripped(self):
         blob, fmt = docgen.render("**hi** there", "md")

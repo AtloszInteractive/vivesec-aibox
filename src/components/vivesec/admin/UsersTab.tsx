@@ -106,7 +106,7 @@ type Editing =
   | { kind: "password"; user: AdminUser }
   | { kind: "confirm"; user: AdminUser; action: "delete" | "totp" | "suspend" };
 
-function RoomPicker({
+export function RoomPicker({
   rooms,
   selected,
   onChange,

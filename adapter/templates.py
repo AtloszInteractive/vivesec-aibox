@@ -24,6 +24,11 @@ relationships are written anew. Only the frame is stored, itself as a .docx
 that passes the same checks again whenever it is read; a stored frame that no
 longer does gives the built-in look. The sample spreadsheet is read for its
 header row only and not kept. Pure stdlib.
+
+The package reading and the checks it shares with every other OOXML input
+(limits, XML without DTD, relationships, links, fields, pictures) are in
+ooxml_guard.py; the frame takes a few parts of a package and checks those,
+ooxml_guard.check() the whole package.
 """
 import hashlib
 import io
@@ -34,11 +39,10 @@ import re
 import sys
 import threading
 import time
-import urllib.parse
-import xml.etree.ElementTree as ET
 import zipfile
-import zlib
 from xml.sax.saxutils import escape, quoteattr
+
+import ooxml_guard
 
 DEFAULT_DIR = "/data/adapter/templates"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -51,34 +55,21 @@ MAX_HEADER_COLUMNS = 40
 MAX_HEADER_TEXT = 80
 MAX_HEADER_ROWS = 20
 
-W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-A = "http://schemas.openxmlformats.org/drawingml/2006/main"
-S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-PKG = "http://schemas.openxmlformats.org/package/2006/relationships"
-TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
-REL = R + "/"
-_OOXML = "application/vnd.openxmlformats-officedocument."
+W, R, A, S = ooxml_guard.W, ooxml_guard.R, ooxml_guard.A, ooxml_guard.S
+PKG, TYPES_NS, REL = ooxml_guard.PKG, ooxml_guard.TYPES_NS, ooxml_guard.REL
+_OOXML = ooxml_guard.OOXML
 DOCUMENT_TYPE = _OOXML + "wordprocessingml.document.main+xml"
 MAIN_TYPES = (DOCUMENT_TYPE, _OOXML + "wordprocessingml.template.main+xml")
-CORE_TYPE = "application/vnd.openxmlformats-package.core-properties+xml"
+CORE_TYPE = ooxml_guard.CORE_TYPE
 PART_TYPES = {"styles": _OOXML + "wordprocessingml.styles+xml",
               "settings": _OOXML + "wordprocessingml.settings+xml",
               "numbering": _OOXML + "wordprocessingml.numbering+xml",
               "header": _OOXML + "wordprocessingml.header+xml",
               "footer": _OOXML + "wordprocessingml.footer+xml",
               "theme": _OOXML + "theme+xml"}
-PICTURE_TYPES = {"png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif",
-                 "bmp": "image/bmp", "tiff": "image/tiff", "emf": "image/x-emf",
-                 "wmf": "image/x-wmf", "svg": "image/svg+xml"}
-_PICTURE_EXT = {"jpg": "jpeg", "tif": "tiff"}
-# Fields a header or footer may hold: page numbers, dates, document properties.
-# Any other (INCLUDEPICTURE, INCLUDETEXT, LINK, DDE, DATABASE ...) may fetch
-# from elsewhere when the fields are updated.
-SAFE_FIELDS = frozenset((
-    "", "=", "PAGE", "NUMPAGES", "SECTIONPAGES", "SECTION", "DATE", "TIME", "CREATEDATE",
-    "SAVEDATE", "PRINTDATE", "TITLE", "SUBJECT", "AUTHOR", "KEYWORDS", "COMMENTS",
-    "LASTSAVEDBY", "FILENAME", "STYLEREF", "DOCPROPERTY", "REVNUM", "IF", "HYPERLINK"))
+PICTURE_TYPES = ooxml_guard.PICTURE_TYPES
+_PICTURE_EXT = ooxml_guard.PICTURE_EXT
+SAFE_FIELDS = ooxml_guard.SAFE_FIELDS
 # A4 portrait with 2 cm margins: the built-in look, and what a template
 # without its own page setup gets.
 DEFAULT_PAGE = {"w": 11906, "h": 16838, "orient": None, "top": 1134, "right": 1134,
@@ -87,248 +78,49 @@ _MARGINS = ("top", "right", "bottom", "left", "header", "footer", "gutter")
 # (key, built-in name, outline level, size in half-points, space before/after)
 _HEADINGS = (("h1", "heading 1", 0, 32, 240, 120), ("h2", "heading 2", 1, 26, 200, 100))
 _XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-_RID = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]{0,63}$")
-_LINK = re.compile(r"^(?:https?://|mailto:)[^\s\"<>]{1,2000}$", re.I)
+_LINK = ooxml_guard.LINK
 _MEASURE = re.compile(r"^(-?\d+(?:\.\d+)?)(mm|cm|in|pt|pc|pi)?$")
 _UNITS = {None: 1.0, "mm": 1440 / 25.4, "cm": 1440 / 2.54, "in": 1440.0, "pt": 20.0,
           "pc": 240.0, "pi": 240.0}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_SVG_BAD = re.compile(r"<script|<foreignobject|@import|javascript:|\son[a-z]+\s*=")
-_SVG_LINK = re.compile(r"""(?:href|src)\s*=\s*["']\s*(?!#|data:image/)""")
-_SVG_URL = re.compile(r"""url\(\s*["']?\s*(?!#|data:image/)""")
 _VERSION_ID = re.compile(r"^[0-9a-f]{24}$")
 _CELL_REF = re.compile(r"^([A-Z]{1,3})\d*$")
 
-
-class TemplateInvalid(ValueError):
-    """An upload that cannot be used; `code` names the reason for the page."""
-
-    def __init__(self, code, detail=""):
-        detail = str(detail)[:200]
-        super().__init__("%s (%s)" % (code, detail) if detail else code)
-        self.code = code
-        self.detail = detail
-
-
-def _q(ns, name):
-    return "{%s}%s" % (ns, name)
+# An upload that cannot be used; `code` names the reason for the page. The
+# codes of the whole-package check (ooxml_guard.CODES) are the same kind.
+TemplateInvalid = ooxml_guard.OoxmlInvalid
+_q = ooxml_guard.q
 
 
 def _w(name):
     return _q(W, name)
 
 
-# -- reading an OOXML package --------------------------------------------------------
+# -- reading an OOXML package (ooxml_guard) -------------------------------------------
 
 
-class _Package:
-    """An OOXML zip read with limits. Part names match without case, as OPC
-    wants, so two parts that differ only in case make the package unusable."""
-
-    def __init__(self, raw, kind):
-        if not isinstance(raw, (bytes, bytearray)) or not raw:
-            raise TemplateInvalid("not_" + kind)
-        if len(raw) > MAX_UPLOAD_BYTES:
-            raise TemplateInvalid("too_large")
-        try:
-            self.zip = zipfile.ZipFile(io.BytesIO(bytes(raw)))
-            infos = self.zip.infolist()
-        except (zipfile.BadZipFile, zipfile.LargeZipFile, ValueError, OSError):
-            raise TemplateInvalid("not_" + kind)
-        if len(infos) > MAX_ENTRIES:
-            raise TemplateInvalid("too_large", "%d parts" % len(infos))
-        self.parts = {}
-        for info in infos:
-            key = info.filename.casefold()
-            if key in self.parts:
-                raise TemplateInvalid("broken", "part %s twice" % info.filename)
-            self.parts[key] = info
-        self.total = 0
-
-    def names(self):
-        return [info.filename for info in self.parts.values()]
-
-    def read(self, name):
-        info = self.parts.get(name.casefold())
-        if info is None:
-            return None
-        if info.file_size > MAX_PART_BYTES or self.total + info.file_size > MAX_TOTAL_BYTES:
-            raise TemplateInvalid("too_large", name)
-        try:
-            with self.zip.open(info) as handle:
-                data = handle.read(MAX_PART_BYTES + 1)
-        except (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error, EOFError,
-                OSError, ValueError):
-            raise TemplateInvalid("broken", name)
-        if len(data) > MAX_PART_BYTES:
-            raise TemplateInvalid("too_large", name)
-        self.total += len(data)
-        return data
-
-    def need(self, name):
-        data = self.read(name)
-        if data is None:
-            raise TemplateInvalid("broken", "%s is missing" % name)
-        return data
+def _Package(raw, kind):
+    """An OOXML zip read with the limits of a template upload."""
+    return ooxml_guard.Package(raw, kind, ooxml_guard.Limits(
+        MAX_UPLOAD_BYTES, MAX_ENTRIES, MAX_PART_BYTES, MAX_TOTAL_BYTES))
 
 
-def _xml(data, what):
-    """One XML part. A DTD (entity expansion, external entities) or anything
-    but UTF-8 refuses the upload."""
-    body = data[3:] if data[:3] == b"\xef\xbb\xbf" else data
-    if body.lstrip()[:1] != b"<":
-        raise TemplateInvalid("broken", what)
-    if b"<!DOCTYPE" in body or b"<!ENTITY" in body:
-        raise TemplateInvalid("unsupported_content", "%s: DTD" % what)
-    try:
-        return ET.fromstring(body)
-    except ET.ParseError:
-        raise TemplateInvalid("broken", what)
-
-
-def _content_types(pkg, kind):
-    data = pkg.read("[Content_Types].xml")
-    if data is None:
-        raise TemplateInvalid("not_" + kind)
-    root = _xml(data, "[Content_Types].xml")
-    defaults = {(e.get("Extension") or "").casefold(): e.get("ContentType") or ""
-                for e in root.iter(_q(TYPES_NS, "Default"))}
-    overrides = {(e.get("PartName") or "").lstrip("/").casefold(): e.get("ContentType") or ""
-                 for e in root.iter(_q(TYPES_NS, "Override"))}
-    return defaults, overrides
-
-
-def _type_of(name, types):
-    defaults, overrides = types
-    return overrides.get(name.casefold()) or defaults.get(
-        posixpath.splitext(name)[1][1:].casefold(), "")
-
-
-def _rels_name(part):
-    folder, base = posixpath.split(part)
-    return posixpath.join(folder, "_rels", base + ".rels")
-
-
-def _rels(pkg, part):
-    """{Id: (Type, Target, external)} of one part ("" is the package itself)."""
-    name = _rels_name(part)
-    data = pkg.read(name)
-    if data is None:
-        return {}
-    out = {}
-    for rel in _xml(data, name).iter(_q(PKG, "Relationship")):
-        rid, kind, target = rel.get("Id"), rel.get("Type"), rel.get("Target")
-        if not rid or not _RID.match(rid) or not kind or target is None or rid in out:
-            raise TemplateInvalid("broken", name)
-        out[rid] = (kind, target, (rel.get("TargetMode") or "Internal") == "External")
-    return out
-
-
-def _resolve(part, target):
-    """The package part an internal relationship of `part` points at."""
-    path = urllib.parse.unquote(target or "")
-    if not path or any(c in path for c in "\\:?#\x00"):
-        raise TemplateInvalid("unsupported_layout", (target or "")[:80])
-    path = path[1:] if path.startswith("/") else posixpath.join(posixpath.dirname(part), path)
-    path = posixpath.normpath(path)
-    if path in (".", "..") or path.startswith(("../", "/")):
-        raise TemplateInvalid("unsupported_layout", target[:80])
-    return path
-
-
-def _single(rels, part, kind, required=False):
-    found = [(target, external) for rel_type, target, external in rels.values()
-             if rel_type == REL + kind]
-    if len(found) > 1:
-        raise TemplateInvalid("broken", "%s twice" % kind)
-    if not found:
-        if required:
-            raise TemplateInvalid("unsupported_layout", "no %s" % kind)
-        return None
-    target, external = found[0]
-    if external:
-        raise TemplateInvalid("linked_content", kind)
-    return _resolve(part, target)
+_xml = ooxml_guard.xml
+_content_types = ooxml_guard.content_types
+_type_of = ooxml_guard.type_of
+_rels_name = ooxml_guard.rels_name
+_rels = ooxml_guard.rels
+_resolve = ooxml_guard.resolve
+_single = ooxml_guard.single
+_no_links = ooxml_guard.no_links
+_check_fields = ooxml_guard.check_fields  # SAFE_FIELDS: a header or footer
+_picture_ok = ooxml_guard.picture_ok
 
 
 def _on(element):
     """A Word on/off element: present and not switched off."""
     return element is not None and (element.get(_w("val")) or "true").casefold() \
         not in ("0", "false", "off")
-
-
-def _no_links(root, what):
-    """No picture or object pulled in by an attribute (VML src/href, a file or
-    network path), which no relationship would show."""
-    for element in root.iter():
-        for key, value in element.attrib.items():
-            local = key.rsplit("}", 1)[-1].casefold()
-            text = (value or "").strip().casefold()
-            if (local in ("href", "src") and text and not text.startswith("#")) \
-                    or text.startswith(("file:", "\\\\")):
-                raise TemplateInvalid("linked_content", "%s: %s" % (what, local))
-
-
-def _check_fields(root, what):
-    """Every field of a header or footer must be a SAFE_FIELDS one. A field's
-    instruction may be spread over several runs, and fields nest."""
-    open_fields = []
-
-    def check(instruction):
-        words = instruction.split()
-        word = words[0].upper() if words else ""
-        if word.startswith("="):
-            word = "="
-        if word not in SAFE_FIELDS:
-            raise TemplateInvalid("unsafe_field", "%s: %s" % (what, word[:40]))
-
-    for element in root.iter():
-        if element.tag == _w("fldSimple"):
-            check(element.get(_w("instr")) or "")
-        elif element.tag == _w("fldChar"):
-            kind = element.get(_w("fldCharType"))
-            if kind == "begin":
-                open_fields.append([])
-            elif kind == "end" and open_fields:
-                check("".join(open_fields.pop()))
-        elif element.tag in (_w("instrText"), _w("delInstrText")):
-            if open_fields:
-                open_fields[-1].append(element.text or "")
-            else:
-                check(element.text or "")
-    for parts in open_fields:
-        check("".join(parts))
-
-
-def _svg_ok(data):
-    try:
-        text = data.decode("utf-8-sig").casefold()
-    except UnicodeDecodeError:
-        return False
-    if _SVG_BAD.search(text) or _SVG_LINK.search(text) or _SVG_URL.search(text):
-        raise TemplateInvalid("linked_content", "svg picture")
-    return _xml(data, "svg picture").tag in ("svg", "{http://www.w3.org/2000/svg}svg")
-
-
-def _picture_ok(ext, data):
-    """The picture is what its name says (magic bytes)."""
-    if ext == "png":
-        return data.startswith(b"\x89PNG\r\n\x1a\n")
-    if ext == "jpeg":
-        return data.startswith(b"\xff\xd8\xff")
-    if ext == "gif":
-        return data[:6] in (b"GIF87a", b"GIF89a")
-    if ext == "bmp":
-        return data.startswith(b"BM")
-    if ext == "tiff":
-        return data[:4] in (b"II*\x00", b"MM\x00*")
-    if ext == "emf":
-        return data[40:44] == b" EMF"
-    if ext == "wmf":
-        return data[:4] in (b"\xd7\xcd\xc6\x9a", b"\x01\x00\x09\x00", b"\x02\x00\x09\x00")
-    if ext == "svg":
-        return _svg_ok(data)
-    return False
 
 
 def _twips(element, name, low, high, default):
@@ -367,6 +159,9 @@ class DocxFrame:
         self.compat = 15
         self.styles = {"h1": "Heading1", "h2": "Heading2", "bullet": None}
         self.summary = {}
+        # The frame writes settings of its own, so Word's external attached
+        # template never comes along; this tells the user it was there.
+        self.notices = []
         self._media = {}      # source part -> canonical part name
 
     # -- reading -----------------------------------------------------------------------
@@ -615,6 +410,19 @@ def _relationships(entries, part):
     return (_XML_HEAD + '<Relationships xmlns="%s">%s</Relationships>') % (PKG, "".join(items))
 
 
+def _attached_template(pkg, settings):
+    """ooxml_guard's notice of the settings' external attached template. The
+    frame does not take the settings' relationships, so one it cannot read
+    changes nothing."""
+    try:
+        relations = _rels(pkg, settings)
+    except TemplateInvalid:
+        return []
+    return [{"code": "attached_template_removed", "detail": ooxml_guard.loggable(target, 120)}
+            for kind, target, external in relations.values()
+            if external and kind == REL + "attachedTemplate"]
+
+
 def read_docx_frame(raw):
     """The frame of a Word document or template (bytes), or TemplateInvalid."""
     pkg = _Package(raw, "docx")
@@ -653,6 +461,8 @@ def read_docx_frame(raw):
         frame.doc_parts.append(("numbering", "word/numbering.xml"))
     source = _single(rels, main, "settings")
     data = pkg.read(source) if source else None
+    if data is not None:
+        frame.notices = _attached_template(pkg, source)
     if data is not None:
         settings = _xml(data, source)
         frame.even_odd = _on(settings.find(_w("evenAndOddHeaders")))
@@ -874,13 +684,16 @@ class TemplateStore:
         active); its metadata, or TemplateInvalid."""
         self._require()
         frame = read_docx_frame(raw)
+        # What the frame drops and the administrator is told (the stored
+        # frame no longer holds it).
+        notices = list(frame.notices)
         stored = frame.package("", frame_core("ViVeSec AI Box template"))
         frame = read_docx_frame(stored)
         version = hashlib.sha256(stored).hexdigest()[:24]
         meta = {"id": version, "name": _file_name(name), "size": len(raw),
                 "sha256": hashlib.sha256(raw).hexdigest(), "uploaded_by": user,
                 "uploaded_at": int(now if now is not None else time.time()),
-                "summary": frame.summary}
+                "summary": frame.summary, "notices": notices}
         with self._lock:
             state = self.state()
             os.makedirs(os.path.join(self.root, "docx"), mode=0o700, exist_ok=True)

@@ -9,28 +9,67 @@ import {
   Download,
   FileSpreadsheet,
   FileText,
+  Library,
+  Pencil,
   Plus,
   RefreshCw,
+  Star,
   Trash2,
   Upload,
+  Users,
 } from "lucide-react";
 
 import {
+  AdminError,
   activateWordTemplate,
+  assignLibraryTemplate,
+  deleteLibraryTemplate,
   previewWordTemplate,
+  readLibrary,
   readSampleSheet,
   readTemplates,
+  renameLibraryTemplate,
   saveLayout,
+  setDefaultMaster,
+  uploadLibraryTemplate,
   uploadWordTemplate,
   type FrameSummary,
   type LayoutColumn,
+  type LibraryEntry,
+  type LibraryState,
+  type Room,
+  type TemplateNotice,
   type TemplatesState,
 } from "@/lib/auth/admin-client";
 import { useLang } from "../i18n";
-import { Badge, Button, Card, Notice, errorText, fill, formatTime, type Tm } from "./ui";
+import {
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  Dialog,
+  Notice,
+  TextField,
+  errorText,
+  fill,
+  formatTime,
+  roomName,
+  type Tm,
+} from "./ui";
+import { RoomPicker } from "./UsersTab";
 
 type Busy = string | null;
-type Feedback = { tone: "ok" | "error"; text: string } | null;
+type Feedback = { tone: "ok" | "error"; text: string; warn?: string[] } | null;
+
+/** What the administrator is told about a notice of the closed check. */
+function noticeText(notice: TemplateNotice, tm: Tm): string {
+  if (notice.code === "attached_template_removed") {
+    return tm(
+      "The file pointed to an external Word template (a file, network or web address). The AI Box never follows such a link, so the reference was removed from the stored copy.",
+    );
+  }
+  return notice.code;
+}
 
 function downloadFile(name: string, contentType: string, base64: string) {
   const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
@@ -74,6 +113,19 @@ function FilePicker({
         {children}
       </Button>
     </>
+  );
+}
+
+function FeedbackNotice({ feedback }: { feedback: NonNullable<Feedback> }) {
+  return (
+    <div className="space-y-2">
+      <Notice tone={feedback.tone}>{feedback.text}</Notice>
+      {feedback.warn?.map((line) => (
+        <Notice key={line} tone="warn">
+          {line}
+        </Notice>
+      ))}
+    </div>
   );
 }
 
@@ -173,10 +225,12 @@ function WordTemplateCard({
             disabled={!state.configured}
             onFile={(file) =>
               void act("upload", async () => {
-                onState(await uploadWordTemplate(file));
+                const answer = await uploadWordTemplate(file);
+                onState(answer);
                 setFeedback({
                   tone: "ok",
                   text: tm("Uploaded. Download the sample to check it, then activate it."),
+                  warn: (answer.version?.notices ?? []).map((n) => noticeText(n, tm)),
                 });
               })
             }
@@ -191,7 +245,7 @@ function WordTemplateCard({
           "A Word document or template (.docx, .dotx) gives its styles, fonts, page setup, headers and footers (with the logo) to every Word file the AI Box writes. Its text is not used. Files with macros, embedded objects or linked content are refused.",
         )}
       </p>
-      {feedback && <Notice tone={feedback.tone}>{feedback.text}</Notice>}
+      {feedback && <FeedbackNotice feedback={feedback} />}
       <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
         <span className="text-ink/55">{tm("In use")}:</span>
         {active ? (
@@ -512,24 +566,383 @@ function SpreadsheetCard({
   );
 }
 
+/* ------------------------------------------------------------------ template library (E32) */
+
+const FORMAT_NAME: Record<LibraryEntry["format"], string> = {
+  docx: "Word",
+  xlsx: "Excel",
+  pptx: "PowerPoint",
+};
+
+function sizeText(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/** The guard's counts, each phrase translated on its own and then joined. */
+function guardText(entry: LibraryEntry, tm: Tm): string[] {
+  const parts: string[] = [];
+  const { slides, sheets, pictures } = entry.summary;
+  if (entry.format === "pptx" && slides) parts.push(fill(tm("{n} slide(s)"), { n: slides }));
+  if (entry.format === "xlsx" && sheets) parts.push(fill(tm("{n} sheet(s)"), { n: sheets }));
+  if (pictures) parts.push(fill(tm("{n} picture(s)"), { n: pictures }));
+  const lines = [tm("Passed the safety check (no macros, embedded objects or external links).")];
+  if (parts.length) lines.push(fill(tm("Contains: {details}"), { details: parts.join(", ") }));
+  return lines;
+}
+
+type LibraryDialog =
+  | { kind: "rename"; entry: LibraryEntry }
+  | { kind: "assign"; entry: LibraryEntry }
+  | { kind: "delete"; entry: LibraryEntry };
+
+function LibraryCard({
+  library,
+  rooms,
+  onLibrary,
+}: {
+  library: LibraryState;
+  rooms: Room[];
+  onLibrary: (library: LibraryState) => void;
+}) {
+  const { tm, lang } = useLang();
+  const [busy, setBusy] = useState<Busy>(null);
+  const [feedback, setFeedback] = useState<Feedback>(null);
+  const [dialog, setDialog] = useState<LibraryDialog | null>(null);
+  const [name, setName] = useState("");
+  const [allRooms, setAllRooms] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const { assignment, templates, limits } = library;
+  const full = templates.length >= limits.max_templates;
+  const hasPresentation = templates.some((t) => t.format === "pptx");
+
+  async function act(key: string, work: () => Promise<void>) {
+    setBusy(key);
+    setFeedback(null);
+    try {
+      await work();
+    } catch (err) {
+      setFeedback({ tone: "error", text: errorText(err, tm, true) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  // The dialog stays open on an error, which shows inside it.
+  async function actInDialog(key: string, work: () => Promise<void>) {
+    setBusy(key);
+    setFeedback(null);
+    try {
+      await work();
+      setDialog(null);
+    } catch (err) {
+      setFeedback({ tone: "error", text: errorText(err, tm, true) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function open(next: LibraryDialog) {
+    setFeedback(null);
+    setName(next.entry.name);
+    setAllRooms(next.entry.all_rooms);
+    setPicked(next.entry.rooms);
+    setDialog(next);
+  }
+
+  const assigned = (entry: LibraryEntry) =>
+    entry.all_rooms ? (
+      <Badge tone="ok">{tm("All rooms")}</Badge>
+    ) : entry.rooms.length ? (
+      entry.rooms.map((room) => <Badge key={room}>{roomName(room)}</Badge>)
+    ) : (
+      <Badge tone="warn">{tm("Not assigned")}</Badge>
+    );
+
+  return (
+    <Card
+      title={tm("Template library")}
+      icon={<Library className="h-4 w-4" />}
+      actions={
+        <FilePicker
+          accept={library.extensions.map((ext) => `.${ext}`).join(",")}
+          busy={busy === "upload"}
+          disabled={!library.configured || full}
+          onFile={(file) =>
+            void act("upload", async () => {
+              const answer = await uploadLibraryTemplate(file);
+              onLibrary(answer);
+              setFeedback({
+                tone: "ok",
+                text: assignment
+                  ? tm("Uploaded. It is not visible in any room until you assign it.")
+                  : tm("Uploaded. It is available to every user of this AI Box."),
+                warn: (answer.template?.notices ?? []).map((n) => noticeText(n, tm)),
+              });
+            })
+          }
+        >
+          {tm("Upload a template")}
+        </FilePicker>
+      }
+    >
+      <p className="mb-2 text-xs text-ink/65">
+        {tm(
+          "Word, Excel and PowerPoint templates (.docx, .dotx, .xlsx, .xltx, .pptx, .potx) that tasks fill and that give PowerPoint files their look. Every file is scanned and checked: files with macros, embedded objects or external links are refused.",
+        )}
+      </p>
+      <p className="mb-3 text-xs text-ink/65">
+        {assignment
+          ? tm(
+              "A new template is not visible in any room until you assign it to all rooms or to chosen rooms.",
+            )
+          : tm("Every template is available to every signed-in user of this AI Box.")}
+      </p>
+      {library.error && (
+        <div className="mb-3">
+          <Notice tone="error">{errorText(new AdminError(library.error, 503), tm, true)}</Notice>
+        </div>
+      )}
+      {!dialog && feedback && <FeedbackNotice feedback={feedback} />}
+      {hasPresentation && (
+        <p className="mt-3 text-xs text-ink/65">
+          {tm(
+            "The default slide master is the presentation that the Office chat's PowerPoint save and a task's own PowerPoint file use. Without one, the built-in look is used.",
+          )}
+        </p>
+      )}
+      {library.configured && templates.length === 0 && !library.error && (
+        <p className="mt-3 text-xs text-ink/55">{tm("No templates uploaded yet.")}</p>
+      )}
+      {templates.length > 0 && (
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full min-w-[760px] text-left text-xs">
+            <thead className="text-[11px] text-ink/50">
+              <tr className="border-b border-ink/10">
+                <th className="py-2 pr-2 font-medium">{tm("Name")}</th>
+                <th className="py-2 pr-2 font-medium">{tm("Format")}</th>
+                <th className="py-2 pr-2 font-medium">{tm("Uploaded")}</th>
+                {assignment && <th className="py-2 pr-2 font-medium">{tm("Rooms")}</th>}
+                <th className="py-2 font-medium" />
+              </tr>
+            </thead>
+            <tbody>
+              {templates.map((entry) => (
+                <tr key={entry.id} className="border-b border-ink/5 align-top">
+                  <td className="py-1.5 pr-2 text-ink/90">
+                    <div className="break-all">{entry.name}</div>
+                    {entry.default_master && (
+                      <div className="mt-1">
+                        <Badge tone="accent">
+                          <Star className="mr-1 h-3 w-3" />
+                          {tm("Default slide master")}
+                        </Badge>
+                      </div>
+                    )}
+                    <div className="mt-1 space-y-0.5 text-ink/60">
+                      {guardText(entry, tm).map((line) => (
+                        <div key={line}>{line}</div>
+                      ))}
+                    </div>
+                    {entry.notices.length > 0 && (
+                      <div className="mt-1.5 space-y-1">
+                        {entry.notices.map((n) => (
+                          <Notice key={n.code} tone="warn">
+                            {noticeText(n, tm)}
+                          </Notice>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap py-1.5 pr-2 text-ink/70">
+                    {FORMAT_NAME[entry.format]} (.{entry.ext})
+                    <br />
+                    {sizeText(entry.size)}
+                  </td>
+                  <td className="whitespace-nowrap py-1.5 pr-2 text-ink/60">
+                    {formatTime(entry.uploaded_at, lang)}
+                    <br />
+                    {entry.uploaded_by}
+                  </td>
+                  {assignment && (
+                    <td className="py-1.5 pr-2">
+                      <div className="flex flex-wrap gap-1">{assigned(entry)}</div>
+                    </td>
+                  )}
+                  <td className="py-1.5">
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      {entry.format === "pptx" && (
+                        <Button
+                          busy={busy === `default-${entry.id}`}
+                          onClick={() =>
+                            void act(`default-${entry.id}`, async () => {
+                              onLibrary(
+                                await setDefaultMaster(entry.default_master ? null : entry.id),
+                              );
+                              setFeedback({
+                                tone: "ok",
+                                text: entry.default_master
+                                  ? tm("The built-in slide look is used again.")
+                                  : tm("This presentation is the default slide master now."),
+                              });
+                            })
+                          }
+                        >
+                          <Star className="h-3.5 w-3.5" />
+                          {entry.default_master
+                            ? tm("Stop using as default master")
+                            : tm("Use as default master")}
+                        </Button>
+                      )}
+                      {assignment && (
+                        <Button onClick={() => open({ kind: "assign", entry })}>
+                          <Users className="h-3.5 w-3.5" />
+                          {tm("Assign")}
+                        </Button>
+                      )}
+                      <Button onClick={() => open({ kind: "rename", entry })}>
+                        <Pencil className="h-3.5 w-3.5" />
+                        {tm("Rename")}
+                      </Button>
+                      <Button kind="danger" onClick={() => open({ kind: "delete", entry })}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {tm("Delete")}
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {full && (
+        <div className="mt-3">
+          <Notice tone="warn">{errorText(new AdminError("library_full", 409), tm, true)}</Notice>
+        </div>
+      )}
+
+      {dialog?.kind === "rename" && (
+        <Dialog
+          title={tm("Rename the template")}
+          onClose={() => setDialog(null)}
+          footer={
+            <>
+              <Button onClick={() => setDialog(null)}>{tm("Cancel")}</Button>
+              <Button
+                kind="primary"
+                busy={busy === "rename"}
+                disabled={!name.trim()}
+                onClick={() =>
+                  void actInDialog("rename", async () => {
+                    onLibrary(await renameLibraryTemplate(dialog.entry.id, name.trim()));
+                  })
+                }
+              >
+                {tm("Save")}
+              </Button>
+            </>
+          }
+        >
+          <TextField
+            label={tm("Name")}
+            value={name}
+            maxLength={limits.max_name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          {feedback && <Notice tone={feedback.tone}>{feedback.text}</Notice>}
+        </Dialog>
+      )}
+
+      {dialog?.kind === "assign" && (
+        <Dialog
+          title={fill(tm("Rooms of {name}"), { name: dialog.entry.name })}
+          onClose={() => setDialog(null)}
+          footer={
+            <>
+              <Button onClick={() => setDialog(null)}>{tm("Cancel")}</Button>
+              <Button
+                kind="primary"
+                busy={busy === "assign"}
+                onClick={() =>
+                  void actInDialog("assign", async () => {
+                    onLibrary(
+                      await assignLibraryTemplate(
+                        dialog.entry.id,
+                        allRooms,
+                        allRooms ? [] : picked,
+                      ),
+                    );
+                  })
+                }
+              >
+                {tm("Save")}
+              </Button>
+            </>
+          }
+        >
+          <p className="text-xs text-ink/65">
+            {tm(
+              "Users see the template when the files they work with are in one of its rooms. With no room chosen, nobody sees it.",
+            )}
+          </p>
+          <Checkbox label={tm("All rooms")} checked={allRooms} onChange={setAllRooms} />
+          {!allRooms && <RoomPicker rooms={rooms} selected={picked} onChange={setPicked} />}
+          {feedback && <Notice tone={feedback.tone}>{feedback.text}</Notice>}
+        </Dialog>
+      )}
+
+      {dialog?.kind === "delete" && (
+        <Dialog
+          title={tm("Delete the template?")}
+          onClose={() => setDialog(null)}
+          footer={
+            <>
+              <Button onClick={() => setDialog(null)}>{tm("Cancel")}</Button>
+              <Button
+                kind="danger"
+                busy={busy === "delete"}
+                onClick={() =>
+                  void actInDialog("delete", async () => {
+                    onLibrary(await deleteLibraryTemplate(dialog.entry.id));
+                  })
+                }
+              >
+                {tm("Delete")}
+              </Button>
+            </>
+          }
+        >
+          <p className="text-xs text-ink/80">
+            {fill(tm("Delete the template “{name}”? Tasks that name it can no longer use it."), {
+              name: dialog.entry.name,
+            })}
+          </p>
+          {feedback && <Notice tone={feedback.tone}>{feedback.text}</Notice>}
+        </Dialog>
+      )}
+    </Card>
+  );
+}
+
 /* ------------------------------------------------------------------ the tab */
 
-export function TemplatesTab() {
+export function TemplatesTab({ rooms }: { rooms: Room[] }) {
   const { tm } = useLang();
   const [state, setState] = useState<TemplatesState | null>(null);
+  const [library, setLibrary] = useState<LibraryState | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     setBusy(true);
-    try {
-      setState(await readTemplates());
-      setError("");
-    } catch (err) {
-      setError(errorText(err, tm));
-    } finally {
-      setBusy(false);
-    }
+    const [templates, lib] = await Promise.allSettled([readTemplates(), readLibrary()]);
+    if (templates.status === "fulfilled") setState(templates.value);
+    if (lib.status === "fulfilled") setLibrary(lib.value);
+    const failed =
+      templates.status === "rejected" ? templates : lib.status === "rejected" ? lib : null;
+    setError(failed ? errorText(failed.reason, tm) : "");
+    setBusy(false);
   }, [tm]);
 
   useEffect(() => {
@@ -559,10 +972,12 @@ export function TemplatesTab() {
       )}
       {state && (
         <>
+          {library && <LibraryCard library={library} rooms={rooms} onLibrary={setLibrary} />}
           <WordTemplateCard state={state} onState={setState} />
           <SpreadsheetCard state={state} onState={setState} />
         </>
       )}
+      {!state && library && <LibraryCard library={library} rooms={rooms} onLibrary={setLibrary} />}
     </div>
   );
 }

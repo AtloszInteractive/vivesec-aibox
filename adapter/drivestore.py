@@ -53,6 +53,9 @@ DEFAULT_EXTENSIONS = (
     ".yaml", ".yml", ".ini", ".xml",
     ".pdf", ".docx", ".pptx", ".ppt", ".xls", ".html", ".htm", ".rtf",
     ".xlsx", ".xlsm",
+    # Office templates (E32): stored and scanned, never indexed (the RAG does not
+    # read them); a task reads one as its sample through the closed OOXML check.
+    ".dotx", ".xltx", ".potx",
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp",
 )
 DEFAULT_WRITERS = ("role:admin",)

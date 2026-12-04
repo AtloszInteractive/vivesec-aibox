@@ -72,6 +72,47 @@ class RequestTest(unittest.TestCase):
             office_task.parse_params({"masik": "x"}, allowed=["ev"])
         self.assertEqual(caught.exception.code, "unknown_question")
 
+    def test_the_sample_role_and_the_report_switch(self):
+        parse = office_task.parse_template
+        self.assertEqual(parse({"files": ["/a/x"]}), {})
+        self.assertEqual(parse({"sample": {"path": " /a/m.xlsx "}, "with_report": True}),
+                         {"sample": {"path": "/a/m.xlsx"}, "with_report": True})
+        base = {"sample": {"path": "/a/m.xlsx"}, "with_report": True, "items": ["/a"]}
+        self.assertEqual(parse({}, base), {"sample": {"path": "/a/m.xlsx"}, "with_report": True})
+        self.assertEqual(parse({"sample": None, "with_report": False}, base),
+                         {"with_report": False})
+        self.assertEqual(parse({"sample": {"library": " abc "}}), {"sample": {"library": "abc"}})
+        self.assertEqual(parse({"sample": {"path": "/a/m.xlsx"}}, {"sample": {"library": "abc"}}),
+                         {"sample": {"path": "/a/m.xlsx"}})
+        for body, code in (({"sample": "/a/m.xlsx"}, "invalid_sample"),
+                           ({"sample": {"path": ""}}, "invalid_sample"),
+                           ({"sample": {"path": "/a", "x": 1}}, "invalid_sample"),
+                           ({"sample": {"library": ""}}, "invalid_sample"),
+                           ({"sample": {"library": 5}}, "invalid_sample"),
+                           ({"sample": {"library": "id", "path": "/a"}}, "invalid_sample"),
+                           ({"with_report": "yes"}, "invalid_task")):
+            with self.assertRaises(office_task.RequestError) as caught:
+                parse(body)
+            self.assertEqual(caught.exception.code, code, body)
+
+    def test_the_outputs_and_the_log_of_a_task_with_a_sample(self):
+        job = {"request": {"sample": {"path": "/a/m.xlsx"}},
+               "result": {"report": {"title": "x"}, "template": {"status": "filled"}}}
+        self.assertEqual(office_task.outputs(job), ["template"])
+        job["request"]["with_report"] = True
+        self.assertEqual(office_task.outputs(job), ["template", "report"])
+        job["result"]["template"]["status"] = "fallback"
+        self.assertEqual(office_task.outputs(job), ["report"])
+        self.assertEqual(office_task.outputs({"request": {}, "result": {}}), [])
+        summary = office_task.log_summary({"ok": True, "template": {"status": "filled"}}, 200,
+                                          sample="/a/m.xlsx")
+        self.assertEqual((summary["sources"], summary["sample"], summary["template"]),
+                         (["/a/m.xlsx"], "/a/m.xlsx", "filled"))
+        self.assertEqual(office_task.sample_label({"sample": {"library": "abc"}}), "library:abc")
+        self.assertEqual(office_task.sample_label({"sample": {"path": "/a/m.xlsx"}}), "/a/m.xlsx")
+        self.assertIsNone(office_task.suggest_sample({"sample": {"library": "abc"}},
+                                                     {"files": [{"path": "/a/minta.xlsx"}]}))
+
 
 class ResultNameTest(unittest.TestCase):
     def test_the_name_is_the_time_and_the_cut_title(self):
