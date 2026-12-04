@@ -1,0 +1,498 @@
+"""The outline of a task's deck (E32b, B3): the presentation follows the slides the user asked for.
+
+A task's PPTX (the own report's, or a pptx/potx sample filled) is made of the report's own
+structure: cover, summary, a slide per section, tables, sources. When the request lists the
+slides ("1. dia: Q4 2026 értékesítési áttekintés, 2. dia: ..."; "Slide 1: ...", "Folie 1: ...",
+or a numbered or bulleted list after a word that says slides), or a source file of the task is
+the outline (vázlat, outline, Gliederung, udkast: found by its name, else marked by the model),
+the deck follows it instead: the slides in its order and under its titles.
+
+    wants(query, sample)       whether the task asks for a deck at all
+    from_request(query)        the outline of the request's own text, or None
+    from_text(text)            the outline of a document's text, or None
+    pick_file(query, texts, model)
+                               the path of the source that is the outline (by its name, the
+                               model choosing between several or when no name tells)
+    plan(report, result, query, texts, model, ...)
+                               the deck record `report["deck"]`, or None (the report's own
+                               deck then): one model call fills the slides
+
+The record: {"version", "source": "request" | <path>, "title", "company", "slides": [{"title",
+"cover", "bullets": [..], "table": <report table id> | None}]}. task_report.deck_slides turns it
+into slides. The model writes the content of each slide from the report and the sources; the
+titles are the outline's. A figure of a bullet that no table, source or request holds is
+replaced by the placeholder of the language ([KITÖLTENDŐ]), never kept. A model that fails
+leaves the report's own deck: nothing is invented. Pure stdlib.
+"""
+import re
+import sys
+import unicodedata
+
+import llm
+import pptx_master
+import task_report
+
+VERSION = 1
+ATTEMPTS = 2
+NUM_PREDICT = 4096
+TIMEOUT = 600.0
+MAX_TITLE = 160
+MAX_BULLET = 300
+MAX_BULLETS = 14
+MAX_FILE_CHARS = 8000
+MAX_PICK_FILES = 40
+MIN_SLIDES = 2
+
+_SLIDE = r"(?:dia|dias|slide|folie|diapositiva)"
+_MARK_NUMBER_FIRST = re.compile(
+    r"(?<![\w.])(\d{1,2})\s*[.)]?\s*" + _SLIDE + r"\b\s*[:.\-\u2013\u2014)]?", re.I)
+_MARK_WORD_FIRST = re.compile(
+    r"(?<!\w)" + _SLIDE + r"\s*(\d{1,2})\s*[:.\-\u2013\u2014)]", re.I)
+_ITEM = re.compile(r"^\s*(?:(\d{1,2})[.)]|[-*\u2022\u2013])\s+(\S.*?)\s*$")
+_HEADING = re.compile(r"^(#{1,3})\s+(\S.*?)\s*#*\s*$")
+_DECK_WORD = re.compile(r"\b(?:dia\b|diak|dias\b|slide|folie|prezent|presentation|prasent|"
+                        r"praesent|deck\b|powerpoint|pptx\b)")
+_OUTLINE_WORDS = ("vazlat", "outline", "gliederung", "disposition", "udkast", "skitse",
+                  "storyboard")
+_COVER_WORDS = ("cimdia", "cimlap", "cim dia", "cover", "title slide", "titelfolie",
+                "titelseite", "titelblad", "forside", "titeldias")
+_CONTENT_WORDS = ("osszefoglalo", "summary", "agenda", "tartalom", "napirend",
+                  "zusammenfassung", "inhalt", "indhold", "oversigt", "executive")
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÖŐÚÜŰ])")
+_QUOTES = "\"'\u201e\u201c\u201d\u00bb\u00ab"
+
+
+def _warn(message):
+    sys.stderr.write("[adapter] %s\n" % message)
+
+
+def _fold(text):
+    flat = unicodedata.normalize("NFKD", str(text or ""))
+    return "".join(ch for ch in flat if not unicodedata.combining(ch)).casefold()
+
+
+def mark_text(lang):
+    """The placeholder of a figure no source holds, in the report's language."""
+    return llm.FILL_MARKS.get(task_report.LANG_NAMES.get(lang, "English"),
+                              llm.FILL_MARKS["English"])
+
+
+# -- the outline ----------------------------------------------------------------------------
+
+def _clean(text):
+    text = str(text or "").strip().strip(" \t,;").strip()
+    text = text.rstrip(".").strip()
+    text = text.strip(_QUOTES).strip()
+    return re.sub(r"^[\s:\u2013\u2014-]+", "", text)
+
+
+def _slide(text, hint=""):
+    """{"title", "hint", "cover"} of an outline entry "Title: what it holds"."""
+    text = _clean(text)
+    split = re.search(r":\s", text)
+    title, hint_text = (text[:split.start()], text[split.end():]) if split else (text, "")
+    title = _clean(title) or text
+    title = title[:1].upper() + title[1:]
+    extra = " ".join(part for part in (_clean(hint_text), hint) if part)
+    return {"title": title[:MAX_TITLE], "hint": extra.strip()[:400], "cover": False}
+
+
+def _is_content(title):
+    return _fold(title).startswith(_CONTENT_WORDS)
+
+
+def _finish(slides):
+    """The entries as an outline: the first slide is the cover (its title empty when it only
+    says "title slide"), unless it plainly is a content slide."""
+    slides = [slide for slide in slides if slide["title"]]
+    if len(slides) < MIN_SLIDES:
+        return None
+    first = slides[0]
+    folded = _fold(first["title"])
+    if any(folded == word or folded.startswith(word) for word in _COVER_WORDS):
+        first["cover"], first["title"] = True, ""
+    elif not _is_content(first["title"]):
+        first["cover"] = True
+    return slides
+
+
+def _consecutive(numbers):
+    return len(numbers) >= MIN_SLIDES and numbers[0] in (0, 1) and \
+        numbers == list(range(numbers[0], numbers[0] + len(numbers)))
+
+
+def _markers(text):
+    """The outline of "1. dia: A, 2. dia: B" / "Slide 1: A; Slide 2: B" markers, or None."""
+    slides, numbers = [], []
+    for line in str(text or "").replace("\r\n", "\n").split("\n"):
+        found = sorted(
+            [(m.start(), m.end(), int(m.group(1)))
+             for pattern in (_MARK_NUMBER_FIRST, _MARK_WORD_FIRST)
+             for m in pattern.finditer(line)])
+        merged = []
+        for item in found:
+            if not merged or item[0] >= merged[-1][1]:
+                merged.append(item)
+        for index, (_, end, number) in enumerate(merged):
+            stop = merged[index + 1][0] if index + 1 < len(merged) else len(line)
+            segment = line[end:stop]
+            if index + 1 == len(merged):
+                segment = _SENTENCE.split(segment.strip())[0]
+            numbers.append(number)
+            slides.append(_slide(segment))
+        if not merged and slides and _ITEM.match(line) and not _ITEM.match(line).group(1):
+            slides[-1]["hint"] = (slides[-1]["hint"] + " " + _ITEM.match(line).group(2)).strip()
+    return _finish(slides) if _consecutive(numbers) else None
+
+
+def _runs(lines):
+    run = []
+    for index, line in enumerate(lines):
+        if _ITEM.match(line):
+            run.append(index)
+        elif run:
+            yield run
+            run = []
+    if run:
+        yield run
+
+
+def _list(text, cue_required):
+    """The outline of a numbered or bulleted list; in a request only one that a word about
+    slides leads in."""
+    lines = str(text or "").replace("\r\n", "\n").split("\n")
+    for run in _runs(lines):
+        items = [_ITEM.match(lines[index]) for index in run]
+        if cue_required:
+            before = _fold("\n".join(lines[:run[0]])[-400:])
+            if not _DECK_WORD.search(before):
+                continue
+        numbered = [int(item.group(1)) for item in items if item.group(1)]
+        if numbered:
+            if not _consecutive(numbered):
+                continue
+            slides = []
+            for item in items:
+                if item.group(1):
+                    slides.append(_slide(item.group(2)))
+                elif slides:
+                    slides[-1]["hint"] = (slides[-1]["hint"] + " " + item.group(2)).strip()
+        else:
+            slides = [_slide(item.group(2)) for item in items]
+        found = _finish(slides)
+        if found:
+            return found
+    return None
+
+
+def _headings(text):
+    lines = str(text or "").replace("\r\n", "\n").split("\n")
+    marked = [(len(m.group(1)), m.group(2), index) for index, line in enumerate(lines)
+              for m in [_HEADING.match(line)] if m]
+    for level in (2, 1, 3):
+        chosen = [item for item in marked if item[0] == level]
+        if len(chosen) < MIN_SLIDES:
+            continue
+        slides = []
+        for position, (_, title, index) in enumerate(chosen):
+            stop = chosen[position + 1][2] if position + 1 < len(chosen) else len(lines)
+            body = " ".join(line.strip(" -*\u2022") for line in lines[index + 1:stop]
+                            if line.strip() and not _HEADING.match(line))
+            slides.append(_slide(title, body))
+        return _finish(slides)
+    return None
+
+
+def from_request(query):
+    """The slides the request lists, in order: {"title", "hint", "cover"} each, or None."""
+    return _markers(query) or _list(query, True)
+
+
+def from_text(text):
+    """The slides a document's text lists: markers, a numbered or bulleted list, headings."""
+    return _markers(text) or _list(text, False) or _headings(text)
+
+
+def wants(query, sample=None):
+    """Whether the task asks for a presentation: its words (dia, slide, Folie, prezentáció,
+    Präsentation, deck, PowerPoint...), or its sample is a .pptx/.potx."""
+    if str(sample or "").lower().rsplit(".", 1)[-1] in ("pptx", "potx"):
+        return True
+    return bool(_DECK_WORD.search(_fold(query)))
+
+
+# -- the outline file -----------------------------------------------------------------------
+
+def _named(path):
+    stem = str(path).rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    words = [word for word in re.split(r"[^a-z0-9]+", _fold(stem)) if word]
+    return any(word.startswith(key) for word in words for key in _OUTLINE_WORDS)
+
+
+def _ask(model, system, user, check):
+    """One call and one correction: check(data) -> (result, errors); the last usable
+    result, None when there was none."""
+    message, history, result = user, None, None
+    for _ in range(ATTEMPTS):
+        reply = model(system, message, history=history, num_predict=NUM_PREDICT,
+                      timeout=TIMEOUT)
+        content = reply.get("content") if isinstance(reply, dict) else reply
+        history = [{"role": "user", "content": user},
+                   {"role": "assistant", "content": content}]
+        try:
+            data = task_report._json_object(content)
+        except task_report.ReportError as e:
+            message = "Your reply could not be used: %s. Reply with the whole JSON object." % e
+            continue
+        result, errors = check(data)
+        if not errors:
+            return result
+        message = ("These parts of your reply cannot be used: %s. Reply with the whole JSON "
+                   "object again." % "; ".join(errors[:20]))
+    return result
+
+
+PICK_SYSTEM = (
+    "You choose the OUTLINE of a presentation: the document, among the listed files, that lists "
+    "the slides to make (their order and titles). Data files (tables, figures) and earlier "
+    "reports are not outlines. Reply with one JSON object only: {\"outline\": \"<path of the "
+    "file>\"}, or {\"outline\": null} when none of the files is the outline.")
+
+
+def pick_file(query, texts, model):
+    """The path of the source that is the task's outline, or None. A file named as an outline
+    is it; several of them, or none while the request speaks of an outline, are the model's
+    to mark (one call). `texts`: [(path, text)] of the task's documents."""
+    texts = [(path, text) for path, text in texts or () if str(text or "").strip()]
+    if not texts:
+        return None
+    named = [item for item in texts if _named(item[0])]
+    if len(named) == 1:
+        return named[0][0]
+    if named:
+        asked = _fold(query)
+        mentioned = [item for item in named
+                     if _fold(item[0].rsplit("/", 1)[-1]) in asked
+                     or _fold(item[0].rsplit("/", 1)[-1].rsplit(".", 1)[0]) in asked]
+        if len(mentioned) == 1:
+            return mentioned[0][0]
+        choices = named
+    elif any(word in _fold(query) for word in _OUTLINE_WORDS):
+        choices = texts
+    else:
+        return None
+    choices = choices[:MAX_PICK_FILES]
+    paths = {path.casefold(): path for path, _ in choices}
+    lines = ["REQUEST:", str(query or "")[:2000], "", "FILES:"]
+    for path, text in choices:
+        lines.append("- %s: %s" % (path, " ".join(str(text).split())[:200]))
+
+    def check(data):
+        value = data.get("outline")
+        if value is None:
+            return "", []
+        found = paths.get(str(value).strip().casefold())
+        if found is None:
+            return None, ["%r is not one of the listed files" % (value,)]
+        return found, []
+
+    return _ask(model, PICK_SYSTEM, "\n".join(lines), check) or None
+
+
+# -- the content ----------------------------------------------------------------------------
+
+FILL_SYSTEM = """You fill the slides of a presentation from a finished report. The OUTLINE says \
+which slides to make, in which order and under which titles: follow it exactly, one entry per \
+outline slide. Write the content of each slide from the REPORT and the SOURCES only.
+
+Reply with one JSON object only:
+{"title": "<deck title>", "company": "<organisation name>", "slides": [{"n": 1, "title": "<slide \
+title>", "bullets": ["..."], "table": "t1"}]}
+
+Rules:
+- Write in %(language)s. Short bullets: at most 7 per slide, each under 120 characters, plain text.
+- Every figure (number, amount, percentage) in a bullet must be one of the report's tables, the \
+sources or the request, written as there. Never calculate, estimate or invent a figure; where the \
+slide needs a figure you do not have, write %(mark)s in its place.
+- "table": the id of one of the report's TABLES to show on the slide, only where the outline asks \
+for a table or the figures of one; otherwise null. Never invent an id.
+- The first outline slide is the cover: no bullets; "title" is the deck's title only when the \
+outline gives it none; "company" is the organisation the deck is for only when the request or the \
+COMPANY line names it, else null.
+- "title" of the other slides: keep the outline's title%(titles)s.
+"""
+
+
+def _prompt(report, query, outline, outline_text, company, texts):
+    import office_agent
+    lines = ["REQUEST:", str(query or "")[:3000], ""]
+    if company:
+        lines += ["COMPANY: %s" % company, ""]
+    if outline:
+        lines.append("OUTLINE (fixed):")
+        for number, slide in enumerate(outline, 1):
+            lines.append("%d. %s%s%s" % (number, slide["title"] or "(cover)",
+                                         " - " + slide["hint"] if slide["hint"] else "",
+                                         " [cover]" if slide["cover"] else ""))
+    else:
+        lines += ["OUTLINE DOCUMENT (list its slides, in order, under its titles):",
+                  outline_text[:MAX_FILE_CHARS]]
+    lines += ["", "REPORT: %s" % report.get("title", "")]
+    if report.get("summary"):
+        lines += ["Summary: %s" % report["summary"]]
+    for section in report.get("sections") or []:
+        if section.get("heading") or section.get("text"):
+            lines.append("Section %s: %s" % (section.get("heading") or "", section.get("text")))
+    lines += ["", "TABLES (the code inserts them; you only name one):"]
+    for table in report.get("tables") or []:
+        lines.append('%s "%s" (%d rows)' % (table["id"], table["name"], len(table["rows"])))
+        lines.append("  columns: " + " | ".join(table["columns"]))
+        formats = task_report.column_formats(table)
+        for row in table["rows"][:task_report.PROMPT_ROWS]:
+            lines.append("  " + " | ".join(
+                task_report.display(value, fmt, report["lang"])
+                for value, fmt in zip(row, formats)))
+        if len(table["rows"]) > task_report.PROMPT_ROWS:
+            lines.append("  (%d more rows)" % (len(table["rows"]) - task_report.PROMPT_ROWS))
+    if not report.get("tables"):
+        lines.append("(none)")
+    block = office_agent.texts_block(texts)
+    if block:
+        lines += ["", "SOURCES:", block]
+    return "\n".join(lines)
+
+
+def _scale_stated(scale, units):
+    """Whether a scale word of that size (million, ezer, ...) is written in `units`."""
+    words = re.findall(r"[^\W\d_]+\.?", units)
+    return any(pattern.match(word) for pattern, factor in task_report._SCALES
+               if factor == scale for word in words)
+
+
+def _bullets(value, grounding, mark, units=""):
+    """The bullets with every ungrounded figure replaced by the placeholder. "2 117 millió
+    Ft" is grounded when the table holds 2 117 and the request, the outline or a table
+    says "millió": a sheet in millions is read as the sheet states it."""
+    out = []
+    for item in value if isinstance(value, list) else []:
+        for line in task_report._deck_lines(item if isinstance(item, str) else ""):
+            bad = [(start, end) for start, end, _, body, scale in task_report.numbers_in(line)
+                   if not grounding.has(body, scale)
+                   and not (scale != 1.0 and grounding.has(body)
+                            and _scale_stated(scale, units))]
+            for start, end in reversed(bad):
+                line = line[:start] + mark + line[end:]
+            out.append(line[:MAX_BULLET])
+    return out[:MAX_BULLETS]
+
+
+def _fill(report, query, outline, outline_text, company, texts, grounding, model):
+    """The checked slide entries of the model: [{"title", "bullets", "table"}] (one per
+    outline slide when there is an outline), title and company of the deck."""
+    lang = report["lang"]
+    mark = mark_text(lang)
+    tables = {table["id"] for table in report.get("tables") or []}
+    units = " ".join([str(query or ""), outline_text] + [
+        " ".join([str(table["name"])] + [str(column) for column in table["columns"]])
+        for table in report.get("tables") or []])
+    system = FILL_SYSTEM % {
+        "language": task_report.LANG_NAMES.get(lang, "English"), "mark": mark,
+        "titles": "" if outline else " (list the outline document's own titles)"}
+
+    def check(data):
+        entries = data.get("slides")
+        if not isinstance(entries, list) or not entries:
+            return None, ["\"slides\" is not a list of slides"]
+        slides = []
+        for entry in entries:
+            entry = entry if isinstance(entry, dict) else {}
+            table = entry.get("table")
+            slides.append({
+                "title": task_report._plain(entry.get("title"), MAX_TITLE).replace("\n", " "),
+                "bullets": _bullets(entry.get("bullets"), grounding, mark, units),
+                "table": table if isinstance(table, str) and table in tables else None})
+        if not outline and not any(slide["title"] for slide in slides):
+            return None, ["the slides have no titles"]
+        head = task_report._plain(data.get("title"), MAX_TITLE).replace("\n", " ")
+        name = data.get("company")
+        return {"slides": slides, "title": head,
+                "company": name.strip()[:MAX_TITLE] if isinstance(name, str) else ""}, []
+
+    return _ask(model, system, _prompt(report, query, outline, outline_text, company, texts),
+                check)
+
+
+def company_name(facts):
+    """The visible name of the company profile ({(group, field): value},
+    company_profile.document_facts): its short name, else its name."""
+    facts = facts or {}
+    return facts.get(("legal", "short_name")) or facts.get(("legal", "name")) or ""
+
+
+def _named_in(name, *texts):
+    folded = _fold(name)
+    return bool(folded) and any(folded in _fold(text) for text in texts)
+
+
+def plan(report, result, query, texts, model, company=None, store=None, sample=None):
+    """The deck record for `report["deck"]`, or None: no outline, no model, an unusable
+    reply (the report's own deck then). `company`: the company profile's document facts the
+    caller may see. A cancelled model call (its error's code "cancelled") goes up."""
+    try:
+        return _plan(report, result, query, texts, model, company, store, sample)
+    except Exception as e:  # noqa: BLE001 -- the task keeps the report's own deck
+        if getattr(e, "code", None) == "cancelled":
+            raise
+        _warn("deck outline not used: %s: %s" % (type(e).__name__, e))
+        return None
+
+
+def _plan(report, result, query, texts, model, company, store, sample):
+    if model is None or not wants(query, sample):
+        return None
+    outline, outline_text, source = from_request(query), "", "request"
+    if not outline:
+        path = pick_file(query, texts, model)
+        if not path:
+            return None
+        outline_text = dict(texts).get(path) or ""
+        outline, source = from_text(outline_text), path
+    if outline:
+        outline = outline[:pptx_master.SETTINGS["max_slides"]]
+    grounding = task_report.grounding_of(result, store, texts)
+    grounding.add_text(query)
+    grounding.add_text(outline_text)
+    name = company_name(company)
+    found = _fill(report, query, outline, outline_text, name, texts, grounding, model)
+    if not found:
+        return None
+    mark = mark_text(report["lang"])
+    entries = found["slides"]
+    if outline:
+        entries = [entries[index] if index < len(entries) else
+                   {"title": "", "bullets": [], "table": None} for index in range(len(outline))]
+        titles = [slide["title"] for slide in outline]
+        covers = [slide["cover"] for slide in outline]
+    else:
+        entries = entries[:pptx_master.SETTINGS["max_slides"]]
+        titles = [entry["title"] for entry in entries]
+        covers = [index == 0 and not _is_content(entry["title"])
+                  for index, entry in enumerate(entries)]
+    deck_title = found["title"] or report.get("title") or ""
+    company_line = name or (found["company"] if _named_in(found["company"], query,
+                                                          outline_text) else "")
+    slides = []
+    for entry, title, cover in zip(entries, titles, covers):
+        if cover:
+            slides.append({"title": title or entry["title"] or deck_title, "cover": True,
+                           "bullets": [], "table": None})
+            continue
+        bullets = entry["bullets"]
+        if not bullets and not entry["table"]:
+            bullets = [mark]
+        slides.append({"title": title or entry["title"] or deck_title, "cover": False,
+                       "bullets": bullets, "table": entry["table"]})
+    if not slides:
+        return None
+    return {"version": VERSION, "source": source, "title": slides[0]["title"] if covers[0]
+            else deck_title, "company": company_line, "slides": slides}

@@ -49,6 +49,8 @@ COMPANY = {
                 "website": "https://eszakifeny.example"},
 }
 NAME = COMPANY["legal"]["name"]
+# a deck's cover shows the profile's visible name: the short one (deck_outline.company_name)
+SHORT_NAME = COMPANY["legal"]["short_name"]
 
 OOXML = "application/vnd.openxmlformats-officedocument."
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -519,7 +521,8 @@ def _orders(rng, day, total, late, complaints, prefix):
              rng.choice(drivers)) for n, s in enumerate(status)]
     return rows, {"total": total, "delivered": total - late - complaints, "late": late,
                   "complaints": complaints, "rate": (total - late - complaints) / total,
-                  "weight": sum(r[3] for r in rows), "day": day}
+                  # "Szállított tömeg": the weight of the delivered orders only
+                  "weight": sum(r[3] for r in rows if r[2] == "kiszallitva"), "day": day}
 
 
 FOOTER = "%s – belső használatra" % NAME
@@ -585,28 +588,41 @@ def _week(rng, start, low, high):
     return rows
 
 
-def _weekly_book(week, rows, target=0.25):
+def _weekly_book(week, rows, target=0.25, total_row=False):
+    """The weekly workbook; `total_row`: an "Összesen" row below the days, which
+    the summary reads (the variant whose rows move when the days differ)."""
     revenue = sum(r["revenue"] for r in rows)
     cost = sum(r["cost"] for r in rows)
     profit = revenue - cost
     margin = profit / revenue if revenue else 0
+    last = len(rows) + 1
     data = {"A1": ("Dátum", "bold"), "B1": ("Nap", "bold"), "C1": ("Bevétel (Ft)", "bold"),
             "D1": ("Költség (Ft)", "bold"), "E1": ("Rendelések", "bold")}
     for i, r in enumerate(rows, 2):
         data.update({"A%d" % i: (excel_serial(r["date"]), "date"), "B%d" % i: r["day"],
                      "C%d" % i: (r["revenue"], "int"), "D%d" % i: (r["cost"], "int"),
                      "E%d" % i: r["orders"]})
+    orders = sum(r["orders"] for r in rows)
+    if total_row:
+        total = last + 1
+        data.update({"A%d" % total: ("Összesen", "bold"),
+                     "C%d" % total: (F("SUM(C2:C%d)" % last, revenue), "int"),
+                     "D%d" % total: (F("SUM(D2:D%d)" % last, cost), "int"),
+                     "E%d" % total: F("SUM(E2:E%d)" % last, orders)})
+        sums = ["'Napi adatok'!%s%d" % (col, total) for col in "CDE"]
+    else:
+        sums = ["SUM('Napi adatok'!%s2:%s%d)" % (col, col, last) for col in "CDE"]
     summary = {
         "A1": ("Heti pénzügyi jelentés – %s" % NAME, "bold"),
         "A2": "Hét:", "B2": F("Paraméterek!B1", week),
         "A4": ("Mutató", "bold"), "B4": ("Érték", "bold"),
-        "A5": "Bevétel", "B5": (F("SUM('Napi adatok'!C2:C8)", revenue), "int"),
-        "A6": "Költség", "B6": (F("SUM('Napi adatok'!D2:D8)", cost), "int"),
+        "A5": "Bevétel", "B5": (F(sums[0], revenue), "int"),
+        "A6": "Költség", "B6": (F(sums[1], cost), "int"),
         "A7": "Eredmény", "B7": (F("B5-B6", profit), "int"),
         "A8": "Árrés", "B8": (F("IF(B5=0,0,B7/B5)", margin), "pct"),
         "A9": "Átlagos napi bevétel",
-        "B9": (F("AVERAGE('Napi adatok'!C2:C8)", revenue / 7), "int"),
-        "A10": "Rendelések", "B10": F("SUM('Napi adatok'!E2:E8)", sum(r["orders"] for r in rows)),
+        "B9": (F("AVERAGE('Napi adatok'!C2:C%d)" % last, revenue / len(rows)), "int"),
+        "A10": "Rendelések", "B10": F(sums[2], orders),
         "A11": "Árrés-cél teljesült", "B11": F('IF(B8>=Paraméterek!B2,"Igen","Nem")',
                                                "Igen" if margin >= target else "Nem"),
     }
@@ -615,18 +631,38 @@ def _weekly_book(week, rows, target=0.25):
     blob = xlsx([{"name": "Összesítő", "widths": [28, 16], "cells": summary},
                  {"name": "Napi adatok", "widths": [12, 12, 14, 14, 12], "cells": data},
                  {"name": "Paraméterek", "widths": [14, 12], "cells": params}],
-                names=[("Heti_bevetel", "'Napi adatok'!$C$2:$C$8")],
+                names=[("Heti_bevetel", "'Napi adatok'!$C$2:$C$%d" % last)],
                 title="Heti pénzügyi jelentés")
     kpis = {"revenue": revenue, "cost": cost, "profit": profit, "margin": round(margin, 6),
-            "avg_daily_revenue": round(revenue / 7, 6)}
+            "avg_daily_revenue": round(revenue / len(rows), 6)}
     return blob, kpis
 
 
 def weekly_finance(rng):
     old_rows = _week(rng, dt.date(2026, 11, 16), 1_200_000, 2_400_000)
     new_rows = _week(rng, dt.date(2026, 11, 23), 1_300_000, 2_600_000)
-    old_book, old = _weekly_book("2026-W47", old_rows)
-    new_book, new = _weekly_book("2026-W48", new_rows)
+    return _weekly_case(old_rows, new_rows)
+
+
+def weekly_finance_total(_rng):
+    """E32b B2: the weekly workbook with an "Összesen" row below the days; the sample
+    week has 5 days, the new one 7, so the range grows by 2 rows and the total row
+    moves down. Own random stream: the other cases' bytes do not depend on it."""
+    rng = random.Random(SEED + 32)
+    old_rows = _week(rng, dt.date(2026, 11, 16), 1_200_000, 2_400_000)[:5]
+    new_rows = _week(rng, dt.date(2026, 11, 23), 1_300_000, 2_600_000)
+    files, case = _weekly_case(old_rows, new_rows, total_row=True)
+    case.update(
+        title="Heti pénzügyi jelentés Összesen sorral (5 napos minta, 7 napos új hét)",
+        constants=case["constants"] + ["Összesen"],
+        # the output's formulas and input cells are compared with the etalon's, whose rows moved
+        formulas_vs="etalon")
+    return files, case
+
+
+def _weekly_case(old_rows, new_rows, total_row=False):
+    old_book, old = _weekly_book("2026-W47", old_rows, total_row=total_row)
+    new_book, new = _weekly_book("2026-W48", new_rows, total_row=total_row)
     data = xlsx([{"name": "W48", "widths": [12, 14, 14, 12], "cells": dict(
         {"A1": "Dátum", "B1": "Bevétel", "C1": "Költség", "D1": "Rendelések"},
         **{k: v for i, r in enumerate(new_rows, 2) for k, v in (
@@ -790,6 +826,16 @@ def supplier_contract(rng):
 
 
 def presentation(rng):
+    return _presentation(rng, outline_in_request=False)
+
+
+def presentation_request(_rng):
+    """E32b B3: the same deck, but the outline is in the request, not in a file.
+    Own random stream: the other cases' bytes do not depend on it."""
+    return _presentation(random.Random(SEED + 33), outline_in_request=True)
+
+
+def _presentation(rng, outline_in_request):
     regions = ("Budapest", "Nyugat-Dunántúl", "Észak-Alföld", "Dél-Dunántúl")
     months = ("október", "november", "december")
     sales = [(region, [rng.randrange(80, 260) for _ in months]) for region in regions]
@@ -802,7 +848,7 @@ def presentation(rng):
         [region] + [str(v) for v in values] + [str(sum(values))] for region, values in sales]
     slides = [
         {"layout": "title", "title": "Q4 2026 értékesítési eredmények",
-         "lines": ["%s – vezetői összefoglaló" % NAME]},
+         "lines": ["%s – vezetői összefoglaló" % SHORT_NAME]},
         {"layout": "content", "title": "Összefoglaló",
          "lines": ["Q4 árbevétel összesen: %d millió Ft" % total,
                    "Legerősebb régió: %s" % best,
@@ -814,31 +860,44 @@ def presentation(rng):
     outline = ("Q4 2026 értékesítési prezentáció a vezetőségnek.\n1. címdia\n2. összefoglaló: "
                "összes árbevétel, legerősebb régió, decemberi csúcs\n3. régiók havi táblája\n"
                "4. források\n")
+    prompt = ("Készíts prezentációt a Q4 értékesítésről a vázlat szerint, a céges "
+              "arculati sablonon.")
+    if outline_in_request:
+        slides[3]["lines"] = ["ertekesites_2026Q4.csv"]
+        prompt = ("Készíts prezentációt a Q4 értékesítésről a céges arculati sablonon, a "
+                  "vezetőségnek. 1. dia: Q4 2026 értékesítési eredmények; 2. dia: Összefoglaló: "
+                  "összes árbevétel, legerősebb régió, decemberi csúcs; 3. dia: Régiók havi "
+                  "árbevétele (millió Ft); 4. dia: Források.")
     files = {
         "minta/Eszaki_Feny_arculat.potx": pptx(template_slides, "Északi Fény arculat",
                                                template=True),
         "adat/ertekesites_2026Q4.csv": _csv(("regio",) + months,
                                             [(r,) + tuple(v) for r, v in sales]),
-        "adat/prezentacio_vazlat.txt": outline.encode("utf-8"),
         "etalon/Ertekesitesi_prezentacio_2026Q4.pptx": pptx(slides, "Q4 2026 értékesítés"),
     }
+    data = ["adat/ertekesites_2026Q4.csv"]
+    if not outline_in_request:
+        files["adat/prezentacio_vazlat.txt"] = outline.encode("utf-8")
+        data.append("adat/prezentacio_vazlat.txt")
     case = {
-        "title": "Prezentáció a céges .potx mesteren", "mode": "task", "format": "pptx",
-        "sample": "minta/Eszaki_Feny_arculat.potx",
-        "data": ["adat/ertekesites_2026Q4.csv", "adat/prezentacio_vazlat.txt"],
-        "etalon": "etalon/Ertekesitesi_prezentacio_2026Q4.pptx",
-        "prompt": "Készíts prezentációt a Q4 értékesítésről a vázlat szerint, a céges "
-                  "arculati sablonon.",
+        "title": "Prezentáció a céges .potx mesteren"
+                 + (" (a vázlat a kérésben)" if outline_in_request else ""),
+        "mode": "task", "format": "pptx",
+        "sample": "minta/Eszaki_Feny_arculat.potx", "data": data,
+        "etalon": "etalon/Ertekesitesi_prezentacio_2026Q4.pptx", "prompt": prompt,
         "constants": [], "old_values": ["Q3 2026", "%d millió Ft" % old_total],
-        "new_values": ["Q4 2026", "%d millió Ft" % total, best],
-        "company": [NAME], "kpis": {"total_million_huf": total, "best_region": best},
+        "new_values": ["Q4 2026", str(total), best],
+        "company": [SHORT_NAME], "kpis": {"total_million_huf": total, "best_region": best},
     }
+    if outline_in_request:
+        case["slide_titles"] = [s["title"] for s in slides]
     return files, case
 
 
 CASES = (("napi_jelentes", daily_report), ("heti_penzugyi", weekly_finance),
          ("jegyzokonyv", minutes), ("szallitoi_szerzodes", supplier_contract),
-         ("prezentacio", presentation))
+         ("prezentacio", presentation), ("heti_penzugyi_osszesen", weekly_finance_total),
+         ("prezentacio_kereses", presentation_request))
 
 
 def build_set():

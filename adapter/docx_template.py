@@ -187,6 +187,16 @@ TOTAL_WORDS = frozenset(company_profile.fold(word) for word in (
 SEQUENCE_WORDS = frozenset(company_profile.fold(word) for word in (
     "sorszám", "ssz", "ssz.", "sor", "no", "no.", "nr", "nr.", "#", "lfd. nr.", "løbenr.",
     "nummer", "number"))
+# B1: the header of a label/value table: its first column (KEY) or, with two columns, its
+# second (VALUE). Item headers ("Megnevezés", "Item", "Bezeichnung") are not here: an
+# item table repeats per record.
+KEY_HEADERS = frozenset(company_profile.fold(word) for word in (
+    "mutató", "mutatók", "mutatószám", "kulcsmutató", "kpi", "jellemző", "paraméter", "adat",
+    "indicator", "indicators", "metric", "metrics", "measure", "key figure", "key figures",
+    "parameter", "kennzahl", "kennzahlen", "kennziffer", "merkmal", "nøgletal", "indikator"))
+VALUE_HEADERS = frozenset(company_profile.fold(word) for word in (
+    "érték", "értéke", "value", "wert", "værdi"))
+MAX_KEY_LABEL = 80
 
 # S10: the words of a label naming a party, a name or a signer (folded), with ROLE_WORDS.
 NAME_WORDS = frozenset(company_profile.fold(word) for word in (
@@ -397,6 +407,7 @@ class Table:
         self.header = []
         self.data = []              # indexes of the data rows (0-based)
         self.repeatable = False
+        self.keyvalue = False       # a label/value table: its first column stays
         self.width = 0
 
     def label(self):
@@ -762,17 +773,63 @@ class Doc:
             if number == 1:
                 table.header = [" ".join("".join(p.text for p in paras).split())
                                 for _, paras in cells]
+        if self._keyvalue(table):
+            self._key_places(table)
         self._cells(table)
-        self._repeatable(table)
+        if not table.keyvalue:
+            self._repeatable(table)
         return table
 
-    def _cell_label(self, cell):
+    def _cell_label(self, cell, keyvalue=None):
         table, row, col = cell
         header = table.header[col - 1] if col - 1 < len(table.header) else ""
         first = ""
         if row > 1 and col > 1 and row - 1 < len(table.cells) and table.cells[row - 1]:
             first = " ".join("".join(p.text for p in table.cells[row - 1][0][1]).split())
+        if (table.keyvalue if keyvalue is None else keyvalue) and first:
+            # the row's label names a value; a header names it only among more columns
+            parts = (first, header) if len(table.header) > 2 else (first,)
+            return " \u2013 ".join(text for text in parts if text)[:120]
         return " \u2013 ".join(text for text in (header, first) if text)[:120]
+
+    def _keyvalue(self, table):
+        """A label/value table (B1): a header naming its labels ("Mutató", "KPI") or, with
+        two columns, its values ("Érték", "Value"), and under it at least two rows of the
+        same width, each led by a distinct label (words, no date, no slot)."""
+        if len(table.cells) < 3 or len({len(cells) for cells in table.cells}) != 1:
+            return False
+        header = [company_profile.fold(text).strip(" :") for text in table.header]
+        if len(header) < 2 or not (header[0] in KEY_HEADERS or
+                                   len(header) == 2 and header[1] in VALUE_HEADERS):
+            return False
+        labels = set()
+        for cells in table.cells[1:]:
+            paras = cells[0][1]
+            text = " ".join("".join(p.text for p in paras).split())
+            if any(p.slots for p in paras) or not _HAS_WORD.search(text) or dates(text) \
+                    or len(text) > MAX_KEY_LABEL or company_profile.fold(text) in labels:
+                return False
+            labels.add(company_profile.fold(text))
+        table.keyvalue = True
+        return True
+
+    def _key_places(self, table):
+        """The labels of a label/value table are constant: no place of the first column;
+        the value places and slots are named by their row's label."""
+        kept = []
+        for slot in self.candidates:
+            cell = slot.para.cell if slot.para is not None else None
+            if cell is not None and cell[0] is table:
+                if cell[2] == 1:
+                    continue
+                slot.label = self._cell_label(cell)
+            kept.append(slot)
+        self.candidates = kept
+        for slot in self.slots:
+            cell = slot.para.cell if slot.para is not None else None
+            if cell is not None and cell[0] is table and cell[2] > 1 and \
+                    slot.label == self._cell_label(cell, keyvalue=False):
+                slot.label = self._cell_label(cell)
 
     def _cells(self, table):
         """Empty cells under a header are slots."""
@@ -983,7 +1040,9 @@ def outline(doc, show):
             line = "TABLE %s (%d rows; header: %s%s)" % (
                 table.id, len(table.rows), " | ".join('"%s"' % _shown(h, 60)
                                                       for h in table.header),
-                "; data rows may repeat" if table.repeatable else "")
+                "; data rows may repeat" if table.repeatable else
+                "; label | value: the labels of the first column stay" if table.keyvalue
+                else "")
             rows = []
             for number, cells in enumerate(table.cells[1:], 2):
                 rows.append("  row %d: %s" % (number, " | ".join(
@@ -1383,12 +1442,38 @@ def _repeat_columns(table):
     return ["column %d" % (index + 1) for index in range(len(template))]
 
 
+_BARE_NUMBER = re.compile(r"^[-+]?\d(?:[\d \u00a0\u202f.,]*\d)?$")
+_OLD_FIGURE = re.compile(r"^(?P<pre>[€$£][ \u00a0]?)?[-+]?\d(?:[\d \u00a0\u202f.,]*\d)?"
+                         r"(?P<post>[ \u00a0\u202f]?(?:%|[^\W\d_]{1,4}\.?(?:/[^\W\d_]{1,4})?))?$")
+
+
+def with_unit(text, old):
+    """B1: a bare number from an engine cell or a parameter in the unit of the place's old
+    figure ("22 089 kg" -> "23 017 kg", "93,7%" -> "95,5%"). A fraction is not made a
+    percentage here (the engine's percent format does that): it stays as it is."""
+    found = _OLD_FIGURE.match((old or "").strip())
+    if not found or not (found.group("pre") or found.group("post")) or \
+            not _BARE_NUMBER.match(text or ""):
+        return text
+    post = found.group("post") or ""
+    if post.strip() == "%":
+        try:
+            value = float(re.sub(r"[ \u00a0\u202f]", "", text).replace(",", "."))
+        except ValueError:
+            return text
+        if 0 < abs(value) <= 1:
+            return text
+    return (found.group("pre") or "") + text + post
+
+
 def check_fill(data, doc, ask, repeats, inputs, sources, lang, conf):
     values = Values()
     replies = data.get("slots") if isinstance(data.get("slots"), dict) else {}
     for slot in ask:
         try:
             found = _text_value(replies.get(slot.id), inputs, lang)
+            if found is not None and "text" not in found[1]:
+                found = (with_unit(found[0], slot.old), found[1])
             if found is not None:
                 text = _checked_text(found[0], slot.old, sources, lang)
                 if text.strip():
@@ -1989,6 +2074,61 @@ def apply(package, plan, conf=None):
 
 
 # -- the filler interface (sample_fill) ----------------------------------------------------
+
+ASK_CHARS = 1500
+
+
+def asks(package):
+    """What the sample asks for, for the task's planner (B1): the labels of its
+    label/value tables, the columns of its other tables (not a parties' table), the
+    labels of its "Label: value" paragraphs holding a figure, its slots (not a company
+    field or a name). Never a value of the sample."""
+    doc = analyze(package)
+    out = []
+
+    def add(text):
+        text = _shown(text, 400)
+        if text and text not in out:
+            out.append(text)
+
+    for kind, block in doc.outline:
+        if kind == "table":
+            first = next((paras[0] for cells in block.cells[1:2] for _, paras in cells[:1]
+                          if paras), None)
+            where = ' under "%s"' % _shown(first.heading, 60) if first is not None and \
+                first.heading else ""
+            if block.keyvalue:
+                add("table%s, a value per label: %s" % (where, "; ".join(
+                    " ".join("".join(p.text for p in cells[0][1]).split())
+                    for cells in block.cells[1:])))
+            elif any(block.header) and not any(
+                    company_profile.fold(text.strip(" :")) in ROLE_WORDS
+                    for text in block.header):
+                add("table%s%s, columns: %s" % (
+                    where, ", a row per record" if block.repeatable else "",
+                    " | ".join(text for text in block.header if text)))
+            continue
+        if block.kind.startswith("h"):
+            continue
+        for slot in block.slots:
+            # the company profile and the sources fill these; they are no figures
+            if company_profile.label_field(slot.label) is None and not name_place(slot.label):
+                add(slot.name())
+        match = _LABELLED.match(block.text)
+        value = match.group("value") if match else ""
+        if match and not block.slots and re.search(r"\d", value) and not dates(value) and \
+                len(re.findall(r"[^\W\d_]", value)) <= 4 and \
+                company_profile.label_field(match.group("label")) is None and \
+                not name_place(match.group("label")):
+            add(match.group("label").strip())
+    lines, size = [], 0
+    for text in out:
+        size += len(text) + 2
+        if size > ASK_CHARS:
+            break
+        lines.append(text)
+    return lines
+
 
 def write(package, plan, conf):
     return apply(package, plan, conf)[0]

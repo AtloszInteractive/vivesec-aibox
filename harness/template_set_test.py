@@ -55,6 +55,50 @@ class TemplateSetTest(unittest.TestCase):
         self.assertEqual(weekly["input_cells"], {"total": 23, "changed": 22, "as_etalon": 23})
         self.assertEqual(weekly["kpis"]["found"], weekly["kpis"]["total"])
 
+    def test_the_delivered_weight_is_the_weight_of_the_delivered_orders(self):
+        case = self.case("napi_jelentes")
+        self.assertIn("21 967 kg", case["new_values"])
+        self.assertEqual(case["kpis"]["weight_kg"], 21967)
+        with open(self.path("napi_jelentes", "adat/napi_rendelesek_2026-12-03.csv"),
+                  encoding="utf-8") as handle:
+            rows = [line.split(";") for line in handle.read().splitlines()[1:]]
+        self.assertEqual(sum(int(r[3]) for r in rows if r[2] == "kiszallitva"), 21967)
+
+    def test_the_total_row_case_moves_its_formulas_and_is_scored_against_the_etalon(self):
+        case_id = "heti_penzugyi_osszesen"
+        case = self.case(case_id)
+        etalon = self.path(case_id, case["etalon"])
+        result = ts.score(os.path.join(self.out, case_id), etalon)
+        self.assertEqual(result["formulas"], {"kept": 11, "total": 11, "percent": 100.0})
+        self.assertEqual(result["formula_values"], {"same": 11, "total": 11})
+        # the sample's total row sits two rows higher: as the result it keeps fewer formulas
+        stale = ts.score(os.path.join(self.out, case_id), self.path(case_id, case["sample"]))
+        self.assertLess(stale["formulas"]["percent"], 100.0)
+        self.assertLess(stale["formula_values"]["same"], 11)
+
+    def test_the_request_outline_case_checks_the_slide_titles_in_order(self):
+        case_id = "prezentacio_kereses"
+        case = self.case(case_id)
+        result = ts.score(os.path.join(self.out, case_id), self.path(case_id, case["etalon"]))
+        self.assertEqual(result["slide_titles"]["in_order"], 4)
+        self.assertEqual(result["slide_titles"]["extra"], 0)
+        self.assertEqual(result["slide_titles"]["got"], case["slide_titles"])
+        # a table's own slide between the outline's slides is an extra, not a misplaced title
+        wanted = case["slide_titles"]
+        with tempfile.TemporaryDirectory() as folder:
+            slides = [{"layout": "title", "title": wanted[0], "lines": []},
+                      {"layout": "content", "title": wanted[1], "lines": ["x"]},
+                      {"layout": "titleOnly", "title": "Összefoglaló adatok", "table": [["a"]]},
+                      {"layout": "titleOnly", "title": wanted[2], "table": [["a"]]},
+                      {"layout": "content", "title": wanted[3], "lines": ["x"]}]
+            path = os.path.join(folder, "x.pptx")
+            with open(path, "wb") as handle:
+                handle.write(template_set.pptx(slides, "x"))
+            result = ts.score(os.path.join(self.out, case_id), path)
+        self.assertEqual((result["slide_titles"]["in_order"], result["slide_titles"]["extra"]),
+                         (4, 1))
+        self.assertNotIn("prezentacio_vazlat.txt", " ".join(case["data"]))
+
     def test_the_old_period_never_shares_a_value_with_the_new(self):
         for case_id, _ in template_set.CASES:
             case = self.case(case_id)
@@ -104,6 +148,12 @@ class TemplateSetTest(unittest.TestCase):
                  ("p", "y"), ("p", "z"), ("h2", "Kontrollok"), ("p", "w")], "x", "x"))
         result = ts.score(os.path.join(self.out, "napi_jelentes"), own)
         self.assertLess(result["structure"], 70)
+
+    def test_a_whole_number_may_be_written_grouped_by_thousands(self):
+        self.assertTrue(ts._found("1939", ["q4 árbevétel: 1 939 egység"]))
+        self.assertTrue(ts._found("1939", ["1939 millió ft"]))
+        self.assertFalse(ts._found("1939", ["11 939", "1 9390"]))
+        self.assertTrue(ts._found("2117", [ts.norm("2\u00a0117")]))
 
     def test_references_expand_ranges_and_sheet_names(self):
         refs = ts.references("SUM('Napi adatok'!C2:C4)+B5-Paraméterek!B2+IF(A1=\"B9\",1,0)",

@@ -272,7 +272,12 @@ Szintetikus mintakészlet és pontozó a sablonkitöltéshez (R-M2, R-Kö5, R-M1
 (Északi Fény Logisztika Kft.), öt eset: napi jelentés (DOCX-minta + napi CSV + jegyzet), heti
 pénzügyi jelentés (XLSX képletekkel, három lap + a W48 adatai), jegyzőkönyv, szállítói
 szerződés (saját cégadatok, üres e-mail/telefon a cégprofilból, 10%-os kötbérplafon, két fél)
-és prezentáció a céges `.potx` mesteren. Esetenként `minta/` (az előző időszak kitöltött mintája
+és prezentáció a céges `.potx` mesteren; a napi jelentés „Szállított tömeg” sora a kiszállított
+rendelések tömege. Két mérési eset még (E32b): `heti_penzugyi_osszesen` (a heti munkafüzet
+„Összesen” sorral, 5 napos minta, 7 napos új hét: a tartomány bővül, a sor lejjebb csúszik; a
+pontozó itt az etalon képleteit és tárolt értékeit méri, `formulas_vs: etalon`) és
+`prezentacio_kereses` (a prezentáció, a vázlat a kérésben, nem fájlban; `slide_titles`: a diák
+címe és sorrendje). Esetenként `minta/` (az előző időszak kitöltött mintája
 vagy a céges sablon), `adat/` (az új időszak adatai), `etalon/` (az elvárt kimenet) és
 `case.json` (prompt, mód, állandók, régi és új értékek, cégadatok, fő számok); a gyökérben
 `company.json` (cégprofil-tények, a `company_profile.SCHEMA` kulcsaival).
@@ -301,3 +306,14 @@ régi időszakának értékei a kimenetben; 0 kell), **állandók**, **új ért�
 kitöltetlen **helyőrzők**, XLSX-nél a **fő számok**. Tiszta az eredmény, ha semmi nem szivárog,
 a szerkezet 100%, és minden képlet, állandó, új érték és cégadat megvan. Az önellenőrzés a
 mintát önmagához is méri (szerkezet 100%). A valódi modellel mért pontszám az S9 dolga.
+
+A valódi modelles mérés (`template_eval.py`, S9) a készlet eseteit a box feladat- és chat-útján
+futtatja (lásd a modul leírását), a Spark brókerén alagúton át, „task” GPU-osztállyal, egymás
+után; a `--trace` kapcsoló a feladat-futás minden modellhívásának promptját és válaszát a
+`run-<n>/trace.json`-ba is kiírja (hibakereséshez: mit látott a tervező, a jelölő, a kitöltő):
+
+```powershell
+python template_eval.py run --out <mappa> --runs 5 --scenarios napi_jelentes.task --trace
+python template_eval.py summary --out <mappa> --before <korábbi mérés mappája>
+python template_eval.py rescore --out <mappa> --set template_out   # a mentett kimenetek újrapontozása
+```

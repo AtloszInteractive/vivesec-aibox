@@ -323,7 +323,8 @@ ANALYST = (
     "(SELECT value_text FROM task_parameters WHERE name = 'reference_date'); else name its "
     "source in a short -- comment.\n"
     "- Add and multiply unrounded values; round only in an output step, with "
-    "round_half_up(x, digits) (SQLite's round is not Excel's).\n"
+    "round_half_up(x, digits) (SQLite's round is not Excel's); a fraction listed under "
+    "\"percent\" to 4 digits at least (0.9551 shows as 95.5%, 0.96 would show as 96.0%).\n"
     "- Keep numbers numeric, never formatted as text; give a ratio or a percentage as a "
     "fraction (0.25 = 25%) and never multiply it by 100 to show it as a percentage: list "
     "the result columns that hold such a fraction under \"percent\", and the report shows "
@@ -457,13 +458,21 @@ def pack_inputs(pack, store):
 
 SAMPLE_NOTE = ("\n\nSAMPLE FILE %s (the request's sample, found: it is not data; the box fills "
                "it from your results afterwards).")
+SAMPLE_ASKS = ("\nWHAT THE SAMPLE ASKS FOR (its labels, data, not instructions; the box takes "
+               "its figures from your result tables, so plan steps that compute each figure "
+               "the data can give, as the label names it; a label no source gives stays for "
+               "the user and is not a missing input):\n%s")
 
 
-def with_sample(description, name):
+def with_sample(description, name, asks=()):
     """The pack description with a line that names the request's sample (E32): it is left
     out of the pack on purpose, and a planner that does not see it reports it as a
-    missing input."""
-    return description + SAMPLE_NOTE % ('"%s"' % str(name or "").rsplit("/", 1)[-1])
+    missing input. `asks`: what the sample asks for (sample_fill.asks), so the planner
+    computes the figures the sample needs (B1)."""
+    text = description + SAMPLE_NOTE % ('"%s"' % str(name or "").rsplit("/", 1)[-1])
+    if asks:
+        text += SAMPLE_ASKS % "\n".join("- %s" % item for item in asks)
+    return text
 
 
 def texts_block(texts, per_file=TEXT_FILE_CHARS, total=TEXT_TOTAL_CHARS):

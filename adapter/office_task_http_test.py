@@ -1084,7 +1084,7 @@ class TaskPresentationTest(TaskHttpCase):
         text = editor(
             title="Q4 2026 értékesítési eredmények",
             summary="%s – Q4 árbevétel összesen: %d millió Ft. A legerősebb régió: %s."
-                    % (template_set.NAME, self.total, best),
+                    % (template_set.SHORT_NAME, self.total, best),
             sections=[{"heading": "Régiók", "text": "A régiók összesítése.", "tables": ["t1"]}])
         # the sheet is in million HUF; the engine's table in HUF, so that "1939 millió Ft"
         # in the text is the number check's 1 939 000 000 (it reads the scale word)
@@ -1201,7 +1201,8 @@ DAILY = ROOM + "/napi/adat/napi.csv"
 DAILY_SQL = json.dumps({"sql": (
     "SELECT count(*) AS osszes, sum(statusz = 'kiszallitva') AS kiszallitva, "
     "sum(statusz = 'kesik') AS keses, sum(statusz = 'reklamacio') AS reklamacio, "
-    "1.0 * sum(statusz = 'kiszallitva') / count(*) AS arany, sum(tomeg_kg) AS tomeg "
+    "1.0 * sum(statusz = 'kiszallitva') / count(*) AS arany, "
+    "sum(CASE WHEN statusz = 'kiszallitva' THEN tomeg_kg ELSE 0 END) AS tomeg "
     "FROM napi"), "percent": ["arany"]})
 
 
@@ -1213,9 +1214,11 @@ class DocxFillModel(RoleModel):
                                    title="Napi mutatók")), [DAILY_SQL], title="Napi jelentés")
         self.marking = marking
         self.filling = filling
+        self.users = []
 
     def __call__(self, system, user, history=None, num_predict=None, timeout=None,
                  sampling=None):
+        self.users.append(user)
         for role, reply in (("You read a Word document", "marking"),
                             ("You fill a Word document", "filling")):
             if system.startswith(role):
@@ -1302,6 +1305,17 @@ class TaskDocxSampleTest(TaskHttpCase):
             score = template_score.score(os.path.join(folder, "napi_jelentes"), path)
         self.assertTrue(template_score.clean(score), template_score.summary_line(score))
         self.assertEqual(score["blocks"]["output"], score["blocks"]["sample"])
+
+    def test_the_planner_reads_what_the_sample_asks_for(self):
+        self.run_task(DOCX_SAMPLE, {"variable": [], "repeat": []}, {"slots": {}})
+        planner = [user for user in self.model.users if "SAMPLE FILE " in user]
+        self.assertTrue(planner)
+        self.assertIn("WHAT THE SAMPLE ASKS FOR", planner[0])
+        self.assertIn("a value per label: Összes rendelés; Kiszállítva; Késésben; Reklamáció; "
+                      "Kiszállítási arány; Szállított tömeg", planner[0])
+        # its labels only: no value of the earlier period
+        self.assertNotIn("22 089", planner[0])
+        self.assertNotIn("M0-s", planner[0])
 
     def test_the_own_party_takes_the_profile_up_to_the_callers_clearance(self):
         _, view = self.run_task(CONTRACT, {"variable": [], "repeat": []}, {"slots": {}})

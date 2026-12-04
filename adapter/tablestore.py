@@ -39,6 +39,8 @@ MAX_SQL_LENGTH = 20000
 MAX_VALUE_LENGTH = 10 * 1024 * 1024
 MAX_NAME_LENGTH = 48
 ROW_COLUMN = "_row"
+MAX_LISTED_VALUES = 12       # a source text column with this many values or fewer lists them
+LISTED_VALUE_CHARS = 40
 
 # SQLite keywords (https://sqlite.org/lang_keywords.html): a cleaned name that
 # collides with one gets a trailing underscore, so it never needs quoting.
@@ -690,7 +692,28 @@ class TableStore:
                 if sample_rows:
                     for row in self.table(name)["rows"][:sample_rows]:
                         lines.append("  " + repr(tuple(row)))
+                    if entry["kind"] == "source" and entry["rows"] > sample_rows:
+                        lines += self._value_lines(name, entry)
             return "\n".join(lines)
+
+    def _value_lines(self, name, entry):
+        """B1: the values of a source table's text column with few of them (a status, a
+        type, a site), so that a query filters on the values the data holds and not on
+        the ones the sample rows happen to show."""
+        out = []
+        for column in entry["columns"]:
+            if column["type"] != "text":
+                continue
+            found = [row[0] for row in self._con.execute(
+                "SELECT %s FROM %s WHERE %s IS NOT NULL AND %s <> '' GROUP BY %s "
+                "ORDER BY count(*) DESC, %s LIMIT %d" % (
+                    (column["name"], name) + (column["name"],) * 4 + (MAX_LISTED_VALUES + 1,)))]
+            if not 1 < len(found) <= MAX_LISTED_VALUES or len(found) >= entry["rows"] or \
+                    any(len(str(value)) > LISTED_VALUE_CHARS for value in found):
+                continue
+            out.append("  values of %s: %s" % (column["name"], ", ".join(
+                repr(value) for value in found)))
+        return out
 
     def trace(self):
         """Every query in order: seq, sql, name, seconds, rows, sources, error."""

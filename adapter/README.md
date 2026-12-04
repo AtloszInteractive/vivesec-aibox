@@ -1846,7 +1846,10 @@ A task over named folders and files (a work pack): the engine (`office_agent.py`
 reads the pack's tables into an in-memory SQL store (`workpack.py`,
 `tablestore.py`), plans the task, computes its figures with SQL (tested recipes of
 the method library where one fits) and answers with a result description; a
-finished task gets a report description, the draft (`task_report.py`). The
+finished task gets a report description, the draft (`task_report.py`). The model
+sees each table's columns, a few sample rows and, for a source table's text
+column with at most 12 values (a status, a type, a site), the values it holds, so
+that a query filters on what the data holds, not on what the sample rows show. The
 adapter runs it as a background job (`office_task.py`, `service._task_worker`).
 It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
 `ADAPTER_OFFICE_AGENT=on` only; otherwise every call below is 403
@@ -1992,7 +1995,12 @@ structure, constant text, form and formulas; it is **never data**.
   `sources` (query log `sample`, `template`).
 - **Not data**: the work pack skips it wherever it is named (`skipped`
   reason `sample`); it is never extracted or loaded into the table engine.
-  The planner is told which file it is (`office_agent.with_sample`).
+  The planner is told which file it is (`office_agent.with_sample`) and what
+  it asks for (`sample_fill.asks`; a Word sample's labels: the labels of a
+  label/value table, the columns of its other tables, the labels of its
+  `Label: figure` paragraphs and its slots, without company fields, names or
+  any value of the earlier period), so that it computes each figure the
+  sample needs; a label no source gives is not a missing input.
 - **No stop on a missing input**: for a task with a sample, a planner's need no
   source holds does not stop the task (`data_missing`, as without a sample): the
   task computes without it and lists it in the result's `questions` (status
@@ -2011,9 +2019,21 @@ structure, constant text, form and formulas; it is **never data**.
   when the task is done, one model call (one correction) maps the engine's
   tables to the sample's data ranges and input cells; the code checks tables,
   columns, rows and types, and numbers only come from the engine. Only those
-  cells change; a range with more or fewer rows moves the references to its
-  end (formulas, names, tables, conditional formats, validations, filters,
-  chart series) or, when that is not sure, gives up. The formulas' cached
+  cells change; a range with more or fewer rows inserts or deletes whole rows
+  at its end, as Excel does (new rows formatted as the last one): what is
+  below moves (a total row, notes, merged cells, row heights, hidden rows,
+  tables, page breaks, drawings) and every reference follows (formulas on all
+  sheets, names and the print area, tables, conditional formats, validations,
+  filters, hyperlinks, chart series: one ending with the range's last row
+  follows it, one across it grows or shrinks, one below moves); a formula
+  going on row by row beside the range continues in the new rows. The reply
+  may name a data range by its id or by its coordinates (`Sheet!A2:E6`) and
+  an engine table by its id or its unique title. When that
+  is not sure it gives up (INDIRECT/OFFSET, a reference into deleted rows,
+  an array formula or merged cell across the moved rows, a formula column
+  without a row pattern, content beside deleted rows, ranges side by side).
+  The print area and the other built-in names (`_xlnm.*`) do not make input
+  cells. The formulas' cached
   values are computed again (stdlib evaluator: arithmetic, cross-sheet
   references, SUM, AVERAGE, MIN, MAX, COUNT, ROUND, ABS, IF; the rest is left
   to Excel: `fullCalcOnLoad`, no calcChain), chart caches and the old period's
@@ -2053,6 +2073,13 @@ structure, constant text, form and formulas; it is **never data**.
   empty table cell under a header, a content control with a tag or title, a
   legacy text form field; also in the headers and footers. Each slot's label
   is the text before it (`Adószám:`), the field's name, or the column header.
+  A **label/value table** (a header naming its labels -- `Mutató`, `KPI`,
+  `Metric`, `Kennzahl`, `Nøgletal` … -- or, with two columns, its values --
+  `Érték`, `Value`, `Wert`, `Værdi` --, and at least two rows each led by a
+  distinct label that is no date and no slot) never repeats: its first
+  column's labels stay word for word and only its value cells are places,
+  named by their row's label (`Reklamáció`; with more value columns
+  `Bevétel – Q4`). Every other table keeps the repeating-table behaviour.
 - **Marking** (a filled sample; not for a template with `{{…}}` or content
   controls): one model call (one correction) names, by id, the places of the
   earlier period (dates, figures, names of other parties, sentences of the
@@ -2071,7 +2098,11 @@ structure, constant text, form and formulas; it is **never data**.
   text, an engine cell (`{table, column, row}`, written as the report writes
   it, the percentage rule included) or a parameter; a repeating table its rows
   (an engine table with columns matched, or rows), a repeating list its items
-  (a numbered list keeps its numbering). A figure must come from the task or
+  (a numbered list keeps its numbering). A bare number from an engine cell or
+  a parameter takes the unit of the place's old figure (`22 089 kg` →
+  `23 017 kg`, `93,7%` → `95,5%`; a fraction is not made a percentage there).
+  The prompt shows a result table of up to 20 rows whole (a source table its
+  first 5). A figure must come from the task or
   its sources, a date from the request or the sources; text the user reads
   goes through `office_agent.user_text`.
 - **Writing**: a copy of the sample package; a slot's text is replaced in
@@ -2160,6 +2191,26 @@ sample's old one.
   engine's). A master without a layout with a title and a body, or one whose XML
   prefixes cannot be kept, falls back to the own report
   (`template_fallback`, `no_layout` / `master_unsupported` / `master_invalid`).
+- **A deck on the requested outline** (E32b, `deck_outline.py`). When the request
+  lists the slides (`1. dia: ..., 2. dia: ...`, `Slide 1: ...`, `Folie 1: ...`,
+  `Dias 1: ...`, or a numbered/bulleted list after a word about slides), or a
+  source file of the task is the outline (a name with vázlat, outline, Gliederung,
+  disposition, udkast, skitse or storyboard; among several, or when only the request
+  speaks of an outline, one model call marks it), the PPTX follows it instead of the
+  report's structure: the slides in its order and under its titles, the first one
+  the cover (the requested title, else the model's or the report's; the company
+  profile's visible name, else the organisation the request names), each slide's
+  content written from the report and the sources in one more model call, a table
+  slide by a report table id (the rows are the engine's). A figure of a bullet that
+  no table, source or request holds is replaced by the language's placeholder
+  (`[KITÖLTENDŐ]`; "2 117 millió Ft" counts as held when a table holds 2 117 and the
+  request, the outline or a table says "millió"), an empty slide is one placeholder
+  bullet. The limits stay:
+  `ADAPTER_PPTX_MAX_SLIDES`, 7 lines / 700 characters a slide (the rest goes on
+  the next slide, `Title (2/3)`). The deck is planned once when the task finishes
+  (`report.deck`), so the own report as PPTX and a pptx/potx sample both use it;
+  without an outline, or when the model's reply is unusable, the report's own
+  deck is unchanged. The chat's PPTX (`##` headings) is not touched.
 - **Default master.** An administrator marks one presentation of the library
   as the instance's default master: `POST /api/v1/ui/admin/templates/library/default
   {id | null}` (admin only; 422 `not_presentation` for another format, 404

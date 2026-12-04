@@ -45,6 +45,7 @@ import template_score
 
 import company_profile  # noqa: E402
 import confidence  # noqa: E402
+import deck_outline  # noqa: E402
 import gpu_gate  # noqa: E402
 import office_task  # noqa: E402
 import ooxml_guard  # noqa: E402
@@ -68,6 +69,9 @@ SCENARIOS = (
     ("heti_penzugyi", "task", "sablonkövetés 2, Excel 2", "mindkettő >= 4, képletek 100%"),
     ("szallitoi_szerzodes", "task", "-", "cégadatok átvéve"),
     ("prezentacio", "task", "0 (nem volt)", "szerkezet >= 4, megnyílik"),
+    ("heti_penzugyi_osszesen", "task", "-", "mindkettő >= 4, képletek 100%, Összesen a bővült "
+     "tartományra"),
+    ("prezentacio_kereses", "task", "-", "a vázlat diái sorrendben, megnyílik"),
     ("jegyzokonyv", "chat", "5", "marad 5"),
     ("szallitoi_szerzodes", "chat", "4 (cégadat nélkül)", "cégadatok átvéve"),
 )
@@ -83,14 +87,19 @@ def scenario_id(case, path):
 class Metered:
     """The agent's model with its calls counted and timed, by phase."""
 
-    def __init__(self, inner=None):
+    def __init__(self, inner=None, trace=False):
         self.inner = inner or office_agent.LlmModel()
         self.phase = "agent"
         self.calls = []
+        self.trace = [] if trace else None   # --trace: the prompts and replies, by call
 
     def __call__(self, *args, **kwargs):
         started = time.monotonic()
         call = {"phase": self.phase}
+        if self.trace is not None:
+            system, user = (list(args) + [None, None])[:2]
+            self.trace.append({"phase": self.phase, "system": system, "user": user,
+                               "history": kwargs.get("history"), "reply": None})
         try:
             reply = self.inner(*args, **kwargs)
         except Exception as e:  # noqa: BLE001 -- recorded, then the caller's
@@ -101,6 +110,8 @@ class Metered:
         call.update(seconds=round(time.monotonic() - started, 2),
                     tokens=(reply or {}).get("tokens") if isinstance(reply, dict) else None)
         self.calls.append(call)
+        if self.trace is not None:
+            self.trace[-1]["reply"] = reply.get("content") if isinstance(reply, dict) else reply
         return reply
 
 
@@ -154,7 +165,8 @@ def run_task(set_dir, case_id, facts, model=None, limits=None):
         pack.load(store)
         description, texts = office_agent.pack_inputs(pack, store)
         if case.get("sample"):
-            description = office_agent.with_sample(description, sample)
+            description = office_agent.with_sample(
+                description, sample, sample_fill.asks(sample, raw, sample_fill.settings({})))
         record["seconds"]["pack"] = round(time.monotonic() - started, 2)
         record["pack"] = {"files": [f.path for f in pack.files], "skipped": pack.as_dict()["skipped"]}
 
@@ -182,6 +194,17 @@ def run_task(set_dir, case_id, facts, model=None, limits=None):
         metered.phase = "report"
         report = task_report.describe(result, metered, store=store, texts=texts)
         record["seconds"]["report"] = round(time.monotonic() - begun, 2)
+
+        # B3: a deck follows the slides the request or an outline file lists (service._task_worker)
+        begun = time.monotonic()
+        metered.phase = "deck"
+        deck = deck_outline.plan(report, result, case["prompt"], texts, metered,
+                                 company=company_profile.document_facts(facts, 0), store=store,
+                                 sample=sample)
+        if deck:
+            report["deck"] = deck
+        record["deck"] = bool(deck)
+        record["seconds"]["deck"] = round(time.monotonic() - begun, 2)
 
         begun = time.monotonic()
         metered.phase = "fill"
@@ -423,15 +446,19 @@ def _write(path, value):
         handle.write("\n")
 
 
-def run_scenario(set_dir, out, case_id, path, run, facts, num_ctx):
-    """One run of a scenario, written under out/<scenario>/run-<n>/; returns its record."""
+def run_scenario(set_dir, out, case_id, path, run, facts, num_ctx, trace=False):
+    """One run of a scenario, written under out/<scenario>/run-<n>/; returns its record.
+    `trace`: a task run's prompts and replies go to trace.json too."""
     sid = scenario_id(case_id, path)
     folder = os.path.join(out, sid, "run-%d" % run)
     case_dir = os.path.join(set_dir, case_id)
     case = template_score.load_case(case_dir)
     with gpu_gate.work_class("task"):
         if path == "task":
-            record = run_task(set_dir, case_id, facts)
+            metered = Metered(trace=trace)
+            record = run_task(set_dir, case_id, facts, model=metered)
+            if trace:
+                _write(os.path.join(folder, "trace.json"), metered.trace)
         else:
             record = run_chat(set_dir, case_id, facts, num_ctx)
     record.update(scenario=sid, case=case_id, path=path, run=run)
@@ -491,7 +518,8 @@ def cmd_run(args):
         for run in range(1, args.runs + 1):
             sys.stderr.write("[template] %s run %d/%d ...\n" % (scenario_id(case_id, path), run,
                                                                 args.runs))
-            record = run_scenario(args.set, out, case_id, path, run, facts, model["num_ctx"])
+            record = run_scenario(args.set, out, case_id, path, run, facts, model["num_ctx"],
+                                  trace=args.trace)
             sys.stderr.write("[template] %s run %d: %s, %d model calls, %.0f s\n" % (
                 record["scenario"], run, one_line(record), record["model"]["calls"],
                 record["seconds"].get("total") or 0))
@@ -670,6 +698,13 @@ def summary_markdown(records, setup=None, opens=None, previous=None):
                     notes.append("hiányzik (%s): %s" % (key, ", ".join(map(str, score[key]["missing"]))))
             if record.get("pages"):
                 notes.append("oldalszám: %s" % record["pages"])
+            if score.get("formula_values"):
+                notes.append("képletek értéke az etalonnal egyezik: %d/%d" % (
+                    score["formula_values"]["same"], score["formula_values"]["total"]))
+            if score.get("slide_titles"):
+                notes.append("diacímek sorrendben: %d/%d, többlet dia: %d (%s)" % (
+                    score["slide_titles"]["in_order"], score["slide_titles"]["total"],
+                    score["slide_titles"]["extra"], " | ".join(score["slide_titles"]["got"])))
             if notes:
                 lines.append("")
                 lines.append("- futás %d: %s" % (record["run"], "; ".join(notes)))
@@ -701,6 +736,31 @@ def cmd_summary(args):
         load_records(out), setup, opens,
         load_records(previous) if os.path.isdir(previous) else None))
     sys.stderr.write("[template] summary: %s\n" % os.path.join(out, "summary.md"))
+    return 0
+
+
+def cmd_rescore(args):
+    """Scores the saved outputs again against the case of --set (an etalon or a pattern
+    changed since the run): the score, grade and clean of every run.json are rewritten."""
+    out = _out_dir(args.out)
+    count = 0
+    for root, dirs, names in os.walk(out):
+        dirs[:] = [name for name in dirs if not name.startswith("_")]
+        if "run.json" not in names:
+            continue
+        path = os.path.join(root, "run.json")
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        target = os.path.join(out, record["file"]) if record.get("file") else None
+        if not target or not os.path.exists(target):
+            continue
+        record["score"] = template_score.score(os.path.join(args.set, record["case"]), target)
+        record["grade"] = grade(record["score"], record.get("guard_ok", True))
+        record["clean"] = template_score.clean(record["score"])
+        _write(path, record)
+        count += 1
+    sys.stderr.write("[template] %d runs scored again\n" % count)
+    cmd_summary(args)
     return 0
 
 
@@ -736,6 +796,8 @@ def main(argv=None):
     run.add_argument("--num-ctx", type=int, default=65536, help="the box's num_ctx")
     run.add_argument("--think", default="off")
     run.add_argument("--temperature", type=float)
+    run.add_argument("--trace", action="store_true",
+                     help="a task run's prompts and replies to run-<n>/trace.json")
     run.set_defaults(run=cmd_run)
     convert = sub.add_parser("convert", help="open every output in LibreOffice (docker)")
     convert.add_argument("--out", required=True)
@@ -745,6 +807,11 @@ def main(argv=None):
     summary.add_argument("--before", help="the earlier runs to compare with "
                                           "(default <out>/_elozo_v1)")
     summary.set_defaults(run=cmd_summary)
+    rescore = sub.add_parser("rescore", help="score the saved outputs again, then the summary")
+    rescore.add_argument("--set", default=DEFAULT_SET, help="the generated set (template_set.py)")
+    rescore.add_argument("--out", required=True)
+    rescore.add_argument("--before", help="the earlier runs to compare with")
+    rescore.set_defaults(run=cmd_rescore)
     args = parser.parse_args(argv)
     return args.run(args)
 

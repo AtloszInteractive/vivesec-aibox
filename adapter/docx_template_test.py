@@ -343,6 +343,73 @@ class FilledSampleTest(unittest.TestCase):
         self.assertEqual(caught.exception.reason, "too_many_rows")
 
 
+# -- a label/value table (B1) --------------------------------------------------------------
+
+class KeyValueTest(unittest.TestCase):
+    def analyze(self, rows):
+        return dt.analyze(ooxml_guard.check(document(table(rows)), "docx"))
+
+    def test_a_label_value_table_keeps_its_labels_and_names_its_values(self):
+        doc = self.analyze([["Mutató", "Érték"], ["Bevétel", "1 200 Ft"], ["Árrés", "21%"],
+                            ["Megjegyzés", ""]])
+        table_ = doc.tables["t1"]
+        self.assertEqual((table_.keyvalue, table_.repeatable), (True, False))
+        self.assertIsNone(doc.repeat("t1"))
+        self.assertEqual([(c.label, c.old) for c in doc.candidates],
+                         [("Bevétel", "1 200 Ft"), ("Árrés", "21%")])
+        self.assertEqual([(s.kind, s.label) for s in doc.slots], [("cell", "Megjegyzés")])
+        self.assertIn("label | value: the labels of the first column stay",
+                      dt.outline(doc, doc.candidates))
+        # with more value columns the header names the column too
+        doc = self.analyze([["KPI", "Q3", "Q4"], ["Bevétel", "1 100", "1 200"],
+                            ["Árrés", "20%", "21%"]])
+        self.assertEqual([c.label for c in doc.candidates],
+                         ["Bevétel \u2013 Q3", "Bevétel \u2013 Q4", "Árrés \u2013 Q3",
+                          "Árrés \u2013 Q4"])
+
+    def test_other_tables_still_repeat(self):
+        for rows in ([["Tétel", "Mennyiség"], ["Raklap", "120"], ["Doboz", "75"]],
+                     [["Mutató", "Érték"], ["Raklap", "120"], ["Raklap", "75"]],
+                     [["Mutató", "Érték"], ["2026. november 2.", "120"], ["Doboz", "75"]],
+                     [["Mutató", "Érték"], ["Raklap", "120"]]):
+            doc = self.analyze(rows)
+            self.assertFalse(doc.tables["t1"].keyvalue, rows)
+            self.assertTrue(doc.tables["t1"].repeatable, rows)
+
+    def test_a_short_result_table_is_shown_whole(self):
+        # the measurement's KPI rows as a label | value result: its 6th row was cut
+        rows = [["Mutató %d" % n, n] for n in range(1, 7)]
+        shown = sample_fill.EngineTable("t1", "Fő mutatók", "result", ["m", "e"], ["m", "e"],
+                                        None, rows).describe()
+        self.assertIn("('Mutató 6', 6)", shown)
+        self.assertNotIn("more rows", shown)
+        source = sample_fill.EngineTable("napi", "napi", "source", ["m", "e"], ["m", "e"], None,
+                                         rows * 5).describe()
+        self.assertIn("... 25 more rows", source)
+
+    def test_a_bare_figure_takes_the_old_unit(self):
+        for text, old, expected in (
+                ("23\u00a0017", "22 089 kg", "23\u00a0017 kg"), ("95,5", "93,7%", "95,5%"),
+                ("0,955", "93,7%", "0,955"), ("1 340", "€ 1 200", "€ 1 340"),
+                ("3 990", "3 980 Ft/db", "3 990 Ft/db"), ("156", "142", "156"),
+                ("156 db", "142 kg", "156 db"), ("2026", "2026. december 2.", "2026"),
+                ("Q4", "12 kg", "Q4")):
+            self.assertEqual(dt.with_unit(text, old), expected, (text, old))
+
+    def test_the_planner_is_told_the_labels_never_the_values(self):
+        spec = case("napi_jelentes")
+        asks = dt.asks(ooxml_guard.check(SET["napi_jelentes/" + spec["sample"]], "docx"))
+        self.assertEqual(asks, ['table under "Fő mutatók", a value per label: Összes rendelés; '
+                                'Kiszállítva; Késésben; Reklamáció; Kiszállítási arány; '
+                                'Szállított tömeg'])
+        contract = case("szallitoi_szerzodes")
+        self.assertEqual(sample_fill.asks(
+            "/r/a.docx", SET["szallitoi_szerzodes/" + contract["sample"]], CONF), ["Kelt"])
+        self.assertEqual(sample_fill.asks("/r/a.docx", b"not a zip", CONF), [])
+        self.assertEqual(sample_fill.asks("/r/a.docx", SET["napi_jelentes/" + spec["sample"]],
+                                          dict(CONF, enabled=False)), [])
+
+
 # -- company data (S7) ---------------------------------------------------------------------
 
 def facts(**levels):
@@ -595,6 +662,48 @@ class SyntheticCaseTest(unittest.TestCase):
         self.assertEqual(result["blocks"]["output"], result["blocks"]["sample"])
         self.assertEqual(parts(content)["word/document.xml"].count("<w:tr>"), 7)
         self.assertIn("%s kg" % template_set.hu_int(kpis["weight_kg"]), texts(content))
+
+    def test_the_daily_reports_kpi_table_keeps_its_labels(self):
+        """The measurement's run (B1): the model took the label/value table for a
+        repeating one and gave labelled rows; the labels were old cells, so they went."""
+        kpis = case("napi_jelentes")["kpis"]
+        engine = {"name": "Napi összesítés",
+                  "columns": ["total_orders", "delivered", "late", "complaints", "rate",
+                              "total_weight_kg"],
+                  "keys": ["total_orders", "delivered", "late", "complaints", "rate",
+                           "total_weight_kg"],
+                  "formats": ["integer"] * 4 + ["percent:1", "integer"],
+                  "rows": [[kpis["total"], kpis["delivered"], kpis["late"], kpis["complaints"],
+                            kpis["delivered"] / kpis["total"], kpis["weight_kg"]]]}
+        note = SET["napi_jelentes/adat/jegyzet_2026-12-03.txt"].decode("utf-8").strip()
+        places = ["f2", "f6", "f8", "f10", "f12", "f14", "f16", "f18"]
+        as_repeat = {"variable": ["f2", "f18"], "repeat": ["t1"]}
+        marking = {"variable": places, "repeat": []}
+        filling = {"slots": dict({"f2": "2026. december 3.", "f18": note}, **{
+            place: {"table": "t1", "column": column, "row": 1} for place, column in zip(
+                places[1:-1], engine["keys"])})}
+        spec = case("napi_jelentes")
+        raw = SET["napi_jelentes/%s" % spec["sample"]]
+        model = Model(as_repeat, marking, filling)
+        record = sample_fill.prepare("/r/" + spec["sample"], raw, inputs(
+            spec["prompt"], [engine], [("/r/jegyzet.txt", note)]), model, CONF)
+        record = json.loads(json.dumps(record))
+        content = sample_fill.write(record, raw, CONF)
+        self.check_clean("napi_jelentes", content, record)
+        self.assertNotIn("[f5]", model.calls[0][1])
+        self.assertIn("'t1' is not a table or list that may repeat", model.calls[1][1])
+        prompt = model.calls[2][1]
+        self.assertIn('f12 "Reklamáció" in "Fő mutatók": old value \u00ab2\u00bb', prompt)
+        self.assertIn('f16 "Szállított tömeg" in "Fő mutatók"', prompt)
+        self.assertNotIn("REPEATING", prompt)
+        found = texts(content)
+        rows = found[found.index("Mutató"):found.index("Megjegyzés")]
+        # a bare engine figure takes the unit of the place's old figure
+        self.assertEqual(rows, ["Mutató", "Érték", "Összes rendelés", "156", "Kiszállítva",
+                                "149", "Késésben", "4", "Reklamáció", "3",
+                                "Kiszállítási arány", "95,5%", "Szállított tömeg",
+                                "%s kg" % template_set.hu_int(kpis["weight_kg"]).replace(
+                                    " ", "\u00a0")])
 
     def test_the_minutes_repeat_the_agenda_and_the_decisions(self):
         marking = {"variable": ["f3", "f5", "f18"], "repeat": ["L1", "t1"]}

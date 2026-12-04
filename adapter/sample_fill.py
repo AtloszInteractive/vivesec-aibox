@@ -12,6 +12,8 @@ engine's results fill it. This module is what every format shares:
     prepare(...)       one model call (or two) and a checked plan: the fill record
     write(fill, raw)   the filled file from the plan, the sample read again
     skipped(...)       the record of a sample that is not filled (and why)
+    asks(path, raw, conf)
+                       what the sample asks for (its labels), for the task's planner
 
 The fill record (JSON, kept with the job; the page reads all but `plan`):
 
@@ -56,6 +58,7 @@ DEFAULT_MAX_ROWS = 5000
 MAX_ROWS_LIMIT = 100000
 MAX_BYTES = ooxml_guard.LIMITS.max_bytes     # a sample larger than this is not read
 PROMPT_ROWS = 5
+RESULT_PROMPT_ROWS = 20      # a result table this short is shown whole (B1: a KPI table)
 FILLERS = {"xlsx": "xlsx_template", "docx": "docx_template", "pptx": "pptx_master"}
 EXTENSIONS = {"docx": "docx", "dotx": "docx", "xlsx": "xlsx", "xltx": "xlsx", "pptx": "pptx",
               "potx": "pptx"}
@@ -187,7 +190,12 @@ class EngineTable:
     def values(self, index):
         return [row[index] if index < len(row) else None for row in self.rows]
 
-    def describe(self, rows=PROMPT_ROWS):
+    def describe(self, rows=None):
+        """The table for a filler's prompt: its columns and first rows (a result table
+        of up to RESULT_PROMPT_ROWS rows whole: a row it hides is a value no place gets)."""
+        if rows is None:
+            rows = len(self.rows) if self.origin == "result" and \
+                len(self.rows) <= RESULT_PROMPT_ROWS else PROMPT_ROWS
         origin = "result of the task" if self.origin == "result" else \
             "source table of %s" % self.path if self.path else "source table"
         columns = ", ".join('%s "%s"%s' % (key, label, " (%s)" % fmt if fmt else "")
@@ -256,7 +264,10 @@ class Inputs:
         for table in self.tables:
             if table.id.casefold() == name.casefold():
                 return table
-        return None
+        # a model that names the table by its title (`t2 "W48 Napi Bontás"`) means that table
+        titled = [table for table in self.tables
+                  if name and str(table.title or "").strip().casefold() == name.casefold()]
+        return titled[0] if len(titled) == 1 else None
 
     @property
     def params(self):
@@ -342,6 +353,23 @@ def prepare(path, raw, inputs, model, conf, library=None):
 
 
 ASSUMED = "assumed_input"
+
+
+def asks(path, raw, conf):
+    """What a sample asks for, for the task's planner (B1): its filler's asks(package)
+    (labels and columns, never a value of the sample); [] when no filler reads it, the
+    filler has none, or the sample does not pass the closed check."""
+    if raw is None or not fillable(path, conf):
+        return []
+    filler = _filler(format_of(path))
+    if not hasattr(filler, "asks"):
+        return []
+    try:
+        return list(filler.asks(ooxml_guard.check(raw, kind=format_of(path), name=path)))
+    except Exception as e:  # noqa: BLE001 -- the planner goes on without them
+        if not isinstance(e, (ooxml_guard.OoxmlInvalid, filler.FillError)):
+            _warn("the labels of sample %s: %s: %s" % (path, type(e).__name__, e))
+        return []
 
 
 def assumed_notice(inputs):

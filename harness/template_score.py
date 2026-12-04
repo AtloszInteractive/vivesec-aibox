@@ -10,7 +10,9 @@ What it measures, the result against the case's sample (minta/):
                   XLSX: the sheets in order, in %;
                   PPTX: master, theme, layouts and pictures of the sample kept,
                   and the slides on the sample's layouts, in %
-    formulas      XLSX: the sample's formula cells kept with the same formula
+    formulas      XLSX: the sample's formula cells kept with the same formula (a case
+                  with `formulas_vs: etalon`, whose rows move: the etalon's formula
+                  cells, with their cached values compared too: `formula_values`)
     input_cells   XLSX: the constant cells the sample's formulas read (the input
                   cells): how many changed, and how many equal the etalon
     leaks         the sample's old variable values (case.json old_values) still
@@ -96,7 +98,13 @@ def norm(text):
 
 
 def _found(value, texts):
-    pattern = re.compile(r"(?<!\w)" + re.escape(norm(value)) + r"(?!\w)")
+    needle = norm(value)
+    pattern = re.escape(needle)
+    if re.fullmatch(r"\d{4,}", needle):
+        # a whole number is as good written grouped by thousands: 1939 = 1 939
+        grouped = re.sub(r"(?<=\d)(?=(?:\d{3})+$)", " ", needle)
+        pattern = "(?:%s|%s)" % (pattern, re.escape(grouped))
+    pattern = re.compile(r"(?<!\w)" + pattern + r"(?!\w)")
     return any(pattern.search(t) for t in texts)
 
 
@@ -194,13 +202,24 @@ def read_pptx(files):
                 media.add(hashlib.sha256(files[target]).hexdigest())
             elif kind == "theme" and target in files:
                 theme = _xml(files, target).get("name")
-    slide_layouts, texts = [], []
+    slide_layouts, texts, titles = [], [], []
     for slide in slides:
         layout = next((t for k, t in _rels(files, slide).values() if k == "slideLayout"), None)
         slide_layouts.append(layouts.get(layout))
-        texts.extend(_paragraph_text(p) for p in _xml(files, slide).iter(A + "p"))
+        root = _xml(files, slide)
+        paragraphs = [_paragraph_text(p) for p in root.iter(A + "p")]
+        texts.extend(paragraphs)
+        titles.append(_slide_title(root) or (paragraphs[0] if paragraphs else ""))
     return {"slides": slides, "layouts": sorted(set(layouts.values())), "media": media,
-            "theme": theme, "slide_layouts": slide_layouts, "texts": texts}
+            "theme": theme, "slide_layouts": slide_layouts, "texts": texts, "titles": titles}
+
+
+def _slide_title(root):
+    for shape in root.iter(P + "sp"):
+        ph = shape.find("%snvSpPr/%snvPr/%sph" % (P, P, P))
+        if ph is not None and ph.get("type") in ("title", "ctrTitle"):
+            return " ".join(_paragraph_text(p) for p in shape.iter(A + "p")).strip()
+    return ""
 
 
 READERS = {"docx": read_docx, "xlsx": read_xlsx, "pptx": read_pptx}
@@ -332,8 +351,25 @@ def score(case_dir, output_path, etalon_path=None):
         result["blocks"] = {"sample": len(sample["blocks"]), "output": len(output["blocks"])}
     elif fmt == "pptx":
         result["slides"] = len(output["slides"])
+        wanted = case.get("slide_titles")
+        if wanted:
+            # the outline's titles must come in order; slides between them are extras
+            # (a slide's table goes on a slide of its own), counted apart
+            titles, at, hits = [norm(t) for t in output["titles"]], 0, 0
+            for want in wanted:
+                for index in range(at, len(titles)):
+                    if titles[index] == norm(want):
+                        hits, at = hits + 1, index + 1
+                        break
+            result["slide_titles"] = {"in_order": hits, "total": len(wanted),
+                                      "extra": max(0, len(titles) - hits),
+                                      "got": output["titles"]}
     else:
-        formulas = {(s, r): " ".join(c["f"].split()) for s, t in sample["cells"].items()
+        against = case.get("formulas_vs") == "etalon"
+        etalon_path = etalon_path or os.path.join(case_dir, *case["etalon"].split("/"))
+        etalon = read(_files(etalon_path)) if os.path.exists(etalon_path) else None
+        base = etalon if against and etalon else sample
+        formulas = {(s, r): " ".join(c["f"].split()) for s, t in base["cells"].items()
                     for r, c in t.items() if c["f"] is not None}
         kept = sum(1 for (s, r), f in formulas.items()
                    if (output["cells"].get(s, {}).get(r) or {}).get("f") is not None
@@ -341,13 +377,17 @@ def score(case_dir, output_path, etalon_path=None):
         result["formulas"] = {"kept": kept, "total": len(formulas),
                               "percent": round(100.0 * kept / len(formulas), 1) if formulas
                               else 100.0}
-        inputs = input_cells(sample)
+        if against and etalon:
+            # the cached values of the formula cells: the stored result is the right one
+            same = sum(1 for (s, r) in formulas if _same(
+                (etalon["cells"][s][r])["v"], (output["cells"].get(s, {}).get(r) or {}).get("v")))
+            result["formula_values"] = {"same": same, "total": len(formulas)}
+        inputs = input_cells(base)
         changed = sum(1 for s, r in inputs if not _same(
-            sample["cells"][s][r]["v"], (output["cells"].get(s, {}).get(r) or {}).get("v")))
+            (sample["cells"].get(s, {}).get(r) or {}).get("v"),
+            (output["cells"].get(s, {}).get(r) or {}).get("v")))
         cells = {"total": len(inputs), "changed": changed}
-        etalon_path = etalon_path or os.path.join(case_dir, *case["etalon"].split("/"))
-        if os.path.exists(etalon_path):
-            etalon = read(_files(etalon_path))
+        if etalon:
             cells["as_etalon"] = sum(1 for s, r in inputs if _same(
                 (etalon["cells"].get(s, {}).get(r) or {}).get("v"),
                 (output["cells"].get(s, {}).get(r) or {}).get("v")))
@@ -370,10 +410,17 @@ def summary_line(result):
     parts = ["structure %.1f%%" % result["structure"], "leaks %d" % len(result["leaks"])]
     if "formulas" in result:
         parts.append("formulas %d/%d" % (result["formulas"]["kept"], result["formulas"]["total"]))
+        if "formula_values" in result:
+            parts.append("formula values %d/%d as etalon" % (result["formula_values"]["same"],
+                                                              result["formula_values"]["total"]))
         cells = result["input_cells"]
         parts.append("input cells %d/%d changed" % (cells["changed"], cells["total"]))
         if "as_etalon" in cells:
             parts.append("%d/%d as etalon" % (cells["as_etalon"], cells["total"]))
+    if "slide_titles" in result:
+        parts.append("slide titles %d/%d in order, %d extra slides" % (
+            result["slide_titles"]["in_order"], result["slide_titles"]["total"],
+            result["slide_titles"]["extra"]))
     for key in ("constants", "new_values", "company"):
         if result[key]["total"]:
             parts.append("%s %d/%d" % (key, result[key]["found"], result[key]["total"]))

@@ -2036,12 +2036,55 @@ def _bullet_notes(report):
         list(report["not_covered"])
 
 
+def _outline_slides(report):
+    """The slides of the report's `deck` record: a table the slide names is shown as the
+    other decks' tables are (a slide with bullets and a table is two slides, the bullets
+    first, as a text and a table of a section are); a figure's words are the model's, the
+    rows the stored ones."""
+    lang = report["lang"]
+    deck = report["deck"]
+    tables = {table["id"]: table for table in report["tables"]}
+    place = placements(report)
+    sheets = sheet_names(report)
+    slides = []
+    for item in deck.get("slides") or []:
+        title = str(item.get("title") or "")
+        if item.get("cover"):
+            body = [deck["company"]] if deck.get("company") else []
+            if report["status"] != DONE:
+                body.append(report["status_line"])
+            slides.append({"cover": True, "title": title or report["title"], "body": body})
+            continue
+        key = item.get("table") if item.get("table") in tables else None
+        lines = [str(line) for line in item.get("bullets") or []]
+        if key and place[key] == WORKBOOK:
+            lines.append(phrase("in_workbook", lang, title=tables[key]["name"],
+                                sheet=sheets[key],
+                                rows=phrase("rows", lang, n=len(tables[key]["rows"]))))
+            key = None
+        if key and place[key] == EMPTY:
+            key = None
+        if lines or not key:
+            slides.append({"title": title, "bullets": lines})
+        if key:
+            grid, note = _deck_table(tables[key], report, place[key], sheets[key])
+            slides.append({"title": tables[key]["name"] if lines else title, "table": grid,
+                           "note": note})
+    return slides
+
+
 def deck_slides(report):
     """The report as slides (pptx_master's dicts): the cover, the summary, a slide per
     section (its text, then each table as an extract of at most DECK_ROWS rows and
     DECK_COLUMNS columns, "every row is on the sheet of the workbook"), the notes and the
     sources, which stay last. The words are the report's (the editor's, the checked
-    ones), the figures the stored rows' own; the cover has no date (the writer adds it)."""
+    ones), the figures the stored rows' own; the cover has no date (the writer adds it).
+    A report with a `deck` (deck_outline: the slides the request or its outline file asked
+    for) gets those slides instead, in their order and under their titles."""
+    if report.get("deck"):
+        slides = _outline_slides(report)
+        if slides:
+            return slides
     lang = report["lang"]
     tables = {table["id"]: table for table in report["tables"]}
     place = placements(report)

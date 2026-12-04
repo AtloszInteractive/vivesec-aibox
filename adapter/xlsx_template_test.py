@@ -228,6 +228,60 @@ def mapped(rows_count, start=100):
         reply, data
 
 
+def total_book(c4="B4*2", e4=None, e4_array=False, merges=("A7:B7",), sum_rows=(), names=()):
+    """A data range (rows 2-4) with an "Összesen" row (row height 24), a hidden
+    average row and a merged note below it; beside it a formula per row (C:
+    B*2, D: a running total); a filter, two conditional formats, a
+    validation, a print area, a page break and a chart; a summary sheet
+    reading the total row and a span across it."""
+    def row(number, items, attrs=""):
+        return '<row r="%d"%s>%s</row>' % (number, attrs, "".join(items))
+
+    row4 = [c("A4", 4, t="s"), c("B4", 30, s=2), c("C4", 60, f=c4),
+            c("D4", 60, f="SUM($B$2:B4)")]
+    row5 = [c("A5", 5, t="s", s=1), c("B5", 60, f="SUM(B2:B4)", s=2),
+            c("C5", 120, f="SUM(C2:C4)")]
+    if e4 is not None:
+        row4.append(c("E4", e4))
+    if e4_array:
+        row4.append('<c r="E4"><f t="array" ref="E4:E5">B4:B5*2</f><v>60</v></c>')
+        row5.append('<c r="E5"><v>120</v></c>')
+    data = "<sheetData>%s</sheetData>" % "".join((
+        row(1, [c("A1", 0, t="s"), c("B1", 1, t="s")]),
+        row(2, [c("A2", 2, t="s"), c("B2", 10, s=2), c("C2", 20, f="B2*2"),
+                c("D2", 10, f="SUM($B$2:B2)")]),
+        row(3, [c("A3", 3, t="s"), c("B3", 20, s=2), c("C3", 40, f="B3*2"),
+                c("D3", 30, f="SUM($B$2:B3)")]),
+        row(4, row4, ' ht="18" customHeight="1"'),
+        row(5, row5, ' ht="24" customHeight="1"'),
+        row(6, [c("A6", 6, t="s"), c("B6", 20, f="AVERAGE(B2:B4)")], ' hidden="1"'),
+        row(7, [c("A7", 8, t="s")])))
+    data += ('<autoFilter ref="A1:B4"/><mergeCells count="%d">%s</mergeCells>'
+             '<conditionalFormatting sqref="B2:B4"><cfRule type="expression" priority="1">'
+             '<formula>B2&gt;AVERAGE($B$2:$B$4)</formula></cfRule></conditionalFormatting>'
+             '<conditionalFormatting sqref="A5:D5"><cfRule type="expression" priority="2">'
+             '<formula>$B5&gt;0</formula></cfRule></conditionalFormatting>'
+             '<dataValidations count="1"><dataValidation type="decimal" sqref="B2:B4">'
+             '<formula1>0</formula1></dataValidation></dataValidations>'
+             '<rowBreaks count="1" manualBreakCount="1"><brk id="7" max="16383" man="1"/>'
+             '</rowBreaks><drawing r:id="rId1"/>') % (
+        len(merges), "".join('<mergeCell ref="%s"/>' % ref for ref in merges))
+    summary = rows((1, [c("A1", 5, t="s"), c("B1", 60, f="Data!B5")]),
+                   (2, [c("B2", 60, f="MAX(Data!B2:B5)")]),
+                   (3, [c("A3", 7, t="s"), c("B3", 10, f="Data!B2")]),
+                   (4, [c("A4", 8, t="s"), c("B4", 9, t="s")]),
+                   (5, [c("B5", "W47", f="B4", t="str")]), *sum_rows)
+    return workbook(
+        [("Data", data), ("Sum", summary)], STRINGS,
+        names=[("Vals", "Data!$B$2:$B$4", None), ("_xlnm.Print_Area", "Data!$A$1:$D$7", 0)]
+        + list(names),
+        parts=[("xl/drawings/drawing1.xml", DML + "drawing+xml", DRAWING),
+               ("xl/drawings/_rels/drawing1.xml.rels", "application/vnd.openxmlformats-package."
+                "relationships+xml", _rels([("rId1", REL + "chart", "../charts/chart1.xml")])),
+               ("xl/charts/chart1.xml", DML + "drawingml.chart+xml", CHART)],
+        sheet_rels={1: [("rId1", REL + "drawing", "../drawings/drawing1.xml")]})
+
+
 def fill(raw, reply, inputs, conf=CONF):
     package = ooxml_guard.check(raw, "xlsx", "minta.xlsx")
     plan, notices, controls, summary = xt.prepare(package, inputs, Model(reply), conf)
@@ -382,29 +436,45 @@ class FillTest(unittest.TestCase):
         self.assertEqual([(c["status"], c["template_value"]) for c in controls],
                          [("passed", float(sum(row[1] for row in data)))])
 
-    def test_fewer_rows_shrink_the_references_and_empty_the_rest(self):
+    def test_a_reply_may_name_the_range_by_its_coordinates_and_the_table_by_its_title(self):
+        # E32b measurement: models copy "Data, rows 2-4" as Data!A2:B4 and write `t1 "Total"`
+        # as "Total"; each names one range or table, so the reply is usable as it is.
+        for name in ("Data!A2:B4", "'Data'!$A$2:$B$4", "data!a1:b4", "R1"):
+            (store, inputs), reply, data = mapped(3)
+            self.addCleanup(store.close)
+            reply["ranges"][0]["range"] = name
+            reply["checks"][0]["table"] = "Total"
+            out, plan, notices, controls = fill(full_book(), reply, inputs)
+            self.assertEqual(notices, [], name)
+            self.assertEqual([c["status"] for c in controls], ["passed"], name)
+            self.assertEqual(cells(out)["cells"]["Data"]["B4"]["v"], float(data[2][1]), name)
+        (store, inputs), reply, _ = mapped(3)
+        self.addCleanup(store.close)
+        reply["ranges"][0]["range"] = "Data!A2:B9"
+        with self.assertRaises(xt.FillError):
+            fill(full_book(), reply, inputs)
+
+    def test_fewer_rows_shrink_the_references_and_delete_the_rest(self):
         (store, inputs), reply, data = mapped(2)
         self.addCleanup(store.close)
         out, plan, notices, controls = fill(full_book(), reply, inputs)
         book = cells(out)
         self.assertEqual(book["cells"]["Sum"]["B1"]["f"], "SUM(Data!B2:B3)")
         self.assertEqual(book["names"]["Vals"], "Data!$B$2:$B$3")
-        self.assertEqual(book["cells"]["Data"]["B4"]["v"], None)
-        self.assertEqual(book["cells"]["Data"]["A4"]["v"], None)
+        self.assertNotIn("B4", book["cells"]["Data"])
+        self.assertNotIn("A4", book["cells"]["Data"])
         self.assertIn('<autoFilter ref="A1:B3"/>', unzip(out)["xl/worksheets/sheet1.xml"])
         sst = unzip(out)["xl/sharedStrings.xml"]
         for old in ("hétfő", "kedd", "szerda", "W47"):
             self.assertNotIn(old, sst)
 
     def test_what_cannot_be_moved_for_sure_gives_up(self):
-        below = [(7, [c("A7", 5, t="s"), c("B7", 60, f="SUM(B2:B4)")])]
-        cases = ((full_book(below=below), 6, "range_not_resizable"),
-                 (full_book(merge='<mergeCells count="1"><mergeCell ref="A6:B6"/></mergeCells>'),
-                  6, "range_not_resizable"),
-                 (full_book(summary_rows=[(6, [c("B6", 30, f="Data!B4")])]), 2,
+        cases = ((full_book(summary_rows=[(6, [c("B6", 30, f="Data!B4")])]), 2,
                   "reference_not_rewritable"),
-                 (full_book(summary_rows=[(6, [c("B6", 0, f="Data!B6")])]), 6,
-                  "reference_not_rewritable"))
+                 (full_book(summary_rows=[(6, [c("B6", 30, f="SUM(Data!F2:F4)")])]), 6,
+                  "reference_not_rewritable"),
+                 (full_book(merge='<mergeCells count="1"><mergeCell ref="A4:B4"/></mergeCells>'),
+                  6, "range_not_resizable"))
         for raw, count, reason in cases:
             (store, inputs), reply, _ = mapped(count)
             self.addCleanup(store.close)
@@ -413,7 +483,7 @@ class FillTest(unittest.TestCase):
             self.assertEqual(caught.exception.reason, reason)
         (store, inputs), reply, _ = mapped(3)
         self.addCleanup(store.close)
-        fill(full_book(below=below), reply, inputs)    # the same number of rows fits
+        fill(cases[0][0], reply, inputs)    # the same number of rows moves nothing
 
     def test_a_table_grows_with_its_calculated_column(self):
         table = HEAD + ('<table xmlns="%s" id="1" name="Tbl" displayName="Tbl" ref="A1:C3">'
@@ -542,6 +612,175 @@ class FillTest(unittest.TestCase):
         with self.assertRaises(xt.FillError) as caught:
             xt.write(ooxml_guard.check(full_book(), "xlsx"), plan, CONF)
         self.assertEqual(caught.exception.reason, "sample_changed")
+
+
+class RowInsertTest(unittest.TestCase):
+    """E32b: rows inserted or deleted at a range's end; what is below moves."""
+
+    def test_a_total_row_below_moves_down_and_everything_follows(self):
+        (store, inputs), reply, data = mapped(6)
+        self.addCleanup(store.close)
+        reply = dict(reply, checks=reply["checks"] + [
+            {"cell": "Data!B5", "table": "t1", "column": "total", "row": 1}])
+        out, _, notices, controls = fill(total_book(), reply, inputs)
+        total = float(sum(row[1] for row in data))
+        book = cells(out)
+        sheet, summary = book["cells"]["Data"], book["cells"]["Sum"]
+        self.assertEqual([sheet["B%d" % r]["v"] for r in range(2, 8)],
+                         [float(row[1]) for row in data])
+        self.assertEqual([(sheet["C%d" % r]["f"], sheet["C%d" % r]["v"]) for r in (5, 7)],
+                         [("B5*2", 206.0), ("B7*2", 210.0)])
+        self.assertEqual([sheet["D%d" % r]["f"] for r in (4, 5, 7)],
+                         ["SUM($B$2:B4)", "SUM($B$2:B5)", "SUM($B$2:B7)"])
+        self.assertEqual(sheet["D7"]["v"], total)
+        self.assertEqual((sheet["A8"]["v"], sheet["B8"], sheet["C8"]["f"]),
+                         ("Összesen", {"f": "SUM(B2:B7)", "v": total}, "SUM(C2:C7)"))
+        self.assertEqual(sheet["B9"], {"f": "AVERAGE(B2:B7)", "v": total / 6})
+        self.assertEqual(sheet["A10"]["v"], "Cím")
+        self.assertEqual(summary["B1"], {"f": "Data!B8", "v": total})
+        self.assertEqual(summary["B2"], {"f": "MAX(Data!B2:B8)", "v": total})
+        self.assertEqual(summary["B3"]["f"], "Data!B2")
+        self.assertEqual(book["names"]["Vals"], "Data!$B$2:$B$7")
+        self.assertEqual(book["names"]["_xlnm.Print_Area"], "Data!$A$1:$D$10")
+        xml = unzip(out)["xl/worksheets/sheet1.xml"]
+        for fragment in ('<row r="5" ht="18" customHeight="1">', '<c r="B7" s="2"><v>105</v>',
+                         '<row r="8" ht="24" customHeight="1">', '<row r="9" hidden="1">',
+                         '<autoFilter ref="A1:B7"/>', '<mergeCell ref="A10:B10"/>',
+                         'sqref="B2:B7"', "B2&gt;AVERAGE($B$2:$B$7)", 'sqref="A8:D8"',
+                         '$B8&gt;0', 'dataValidation type="decimal" sqref="B2:B7"',
+                         '<brk id="10"'):
+            self.assertIn(fragment, xml)
+        parts = unzip(out)
+        self.assertIn("<c:f>Data!$B$2:$B$7</c:f>", parts["xl/charts/chart1.xml"])
+        self.assertIn("<xdr:row>13</xdr:row>", parts["xl/drawings/drawing1.xml"])
+        self.assertEqual([(c["cell"], c["status"]) for c in controls],
+                         [("Sum!B1", "passed"), ("Data!B8", "passed")])
+        self.assertNotIn("formulas_not_computed", [n["code"] for n in notices])
+
+    def test_fewer_rows_delete_rows_and_the_total_row_moves_up(self):
+        (store, inputs), reply, data = mapped(2)
+        self.addCleanup(store.close)
+        out, _, _, controls = fill(total_book(), reply, inputs)
+        book = cells(out)
+        sheet, summary = book["cells"]["Data"], book["cells"]["Sum"]
+        self.assertEqual((sheet["A4"]["v"], sheet["B4"]), ("Összesen",
+                                                           {"f": "SUM(B2:B3)", "v": 201.0}))
+        self.assertEqual((sheet["C3"]["f"], sheet["D3"]["f"], sheet["C4"]["f"]),
+                         ("B3*2", "SUM($B$2:B3)", "SUM(C2:C3)"))
+        self.assertEqual(sheet["B5"]["f"], "AVERAGE(B2:B3)")
+        self.assertEqual(sheet["A6"]["v"], "Cím")
+        self.assertEqual(summary["B1"], {"f": "Data!B4", "v": 201.0})
+        self.assertEqual(summary["B2"]["f"], "MAX(Data!B2:B4)")
+        self.assertEqual(book["names"]["_xlnm.Print_Area"], "Data!$A$1:$D$6")
+        xml = unzip(out)["xl/worksheets/sheet1.xml"]
+        for fragment in ('<row r="4" ht="24" customHeight="1">', '<row r="5" hidden="1">',
+                         '<mergeCell ref="A6:B6"/>', 'sqref="A4:D4"', '<brk id="6"',
+                         'dataValidation type="decimal" sqref="B2:B3"'):
+            self.assertIn(fragment, xml)
+        self.assertIn("<xdr:row>9</xdr:row>", unzip(out)["xl/drawings/drawing1.xml"])
+        self.assertNotIn("szerda", unzip(out)["xl/sharedStrings.xml"])
+        self.assertEqual([c["status"] for c in controls], ["passed"])
+
+    def test_a_table_with_a_totals_row_grows_over_what_is_below(self):
+        table = HEAD + ('<table xmlns="%s" id="1" name="Tbl" displayName="Tbl" ref="A1:C4" '
+                        'totalsRowCount="1"><autoFilter ref="A1:C3"/><tableColumns count="3">'
+                        '<tableColumn id="1" name="Tétel" totalsRowLabel="Összesen"/>'
+                        '<tableColumn id="2" name="Db" totalsRowFunction="sum"/><tableColumn '
+                        'id="3" name="Dupla"><calculatedColumnFormula>Tbl[[#This Row],[Db]]*2'
+                        '</calculatedColumnFormula></tableColumn></tableColumns></table>' % S)
+        raw = workbook([
+            ("T", rows((1, [c("A1", 0, t="s"), c("B1", 1, t="s"), c("C1", 2, t="s")]),
+                       (2, [c("A2", 3, t="s"), c("B2", 5), c("C2", 10, f="B2*2")]),
+                       (3, [c("A3", 4, t="s"), c("B3", 6), c("C3", 12, f="B3*2")]),
+                       (4, [c("A4", 5, t="s"), c("B4", 11, f="SUBTOTAL(109,Tbl[Db])")]),
+                       (6, [c("A6", 6, t="s")]))
+             + '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>'),
+            ("Sum", rows((1, [c("A1", 11, f="T!B4")])))],
+            ["Tétel", "Db", "Dupla", "a", "b", "Összesen", "Megjegyzés"],
+            parts=[("xl/tables/table1.xml", SM + "table+xml", table)],
+            sheet_rels={1: [("rId1", REL + "table", "../tables/table1.xml")]})
+        store, inputs = engine({"tetelek": (["Név", "Darab"], [["x", 1], ["y", 2], ["z", 3],
+                                                              ["w", 4]])})
+        self.addCleanup(store.close)
+        reply = {"ranges": [{"range": "r1", "table": "tetelek",
+                             "columns": {"A": "nev", "B": "darab"}}], "cells": []}
+        out, _, _, _ = fill(raw, reply, inputs)
+        book = cells(out)["cells"]
+        self.assertEqual([book["T"]["C%d" % r]["f"] for r in range(2, 6)],
+                         ["B2*2", "B3*2", "B4*2", "B5*2"])
+        self.assertEqual((book["T"]["A6"]["v"], book["T"]["B6"]["f"], book["T"]["A8"]["v"]),
+                         ("Összesen", "SUBTOTAL(109,Tbl[Db])", "Megjegyzés"))
+        self.assertEqual(book["Sum"]["A1"]["f"], "T!B6")
+        table_xml = unzip(out)["xl/tables/table1.xml"]
+        self.assertIn('ref="A1:C6"', table_xml)
+        self.assertIn('<autoFilter ref="A1:C5"/>', table_xml)
+
+    def test_what_cannot_be_moved_for_sure_falls_back(self):
+        cases = (
+            ("indirect", total_book(sum_rows=[(9, [c("B9", 10, f='INDIRECT("Data!B2")')])]), 6,
+             "reference_not_rewritable"),
+            ("offset", total_book(names=[("Dyn", "OFFSET(Data!$B$2,0,0,3,1)", None)]), 2,
+             "reference_not_rewritable"),
+            ("into deleted rows", total_book(sum_rows=[(9, [c("B9", 30, f="Data!D4")])]), 2,
+             "reference_not_rewritable"),
+            ("merged across", total_book(merges=("A4:A5",)), 6, "range_not_resizable"),
+            ("merged in the last row", total_book(merges=("A7:B7", "A4:B4")), 6,
+             "range_not_resizable"),
+            ("formula column without a pattern", total_book(c4="B4*3"), 6,
+             "range_not_resizable"),
+            ("beside the deleted rows", total_book(e4=7), 2, "range_not_resizable"),
+            ("array formula", total_book(e4_array=True), 6, "range_not_resizable"))
+        for name, raw, count, reason in cases:
+            (store, inputs), reply, _ = mapped(count)
+            self.addCleanup(store.close)
+            with self.assertRaises(xt.FillError, msg=name) as caught:
+                fill(raw, reply, inputs)
+            self.assertEqual(caught.exception.reason, reason, name)
+        (store, inputs), reply, _ = mapped(3)
+        self.addCleanup(store.close)
+        fill(cases[0][1], reply, inputs)       # no row moves: nothing to rewrite
+        (store, inputs), reply, _ = mapped(6)
+        self.addCleanup(store.close)
+        record = sample_fill.prepare("/d/m.xlsx", cases[0][1], inputs, Model(reply), CONF)
+        self.assertEqual((record["status"], record["notices"]),
+                         ("fallback", [{"code": "template_fallback",
+                                        "reason": "reference_not_rewritable"}]))
+
+    def test_the_weekly_case_with_a_total_row_grows_and_shrinks(self):
+        rng = template_set.random.Random(7)
+        old = template_set._week(rng, template_set.dt.date(2026, 11, 16), 1_200_000, 2_400_000)
+        new = template_set._week(rng, template_set.dt.date(2026, 11, 23), 1_300_000, 2_600_000)
+        for old_days, new_days in ((5, 7), (7, 5)):
+            raw, _ = template_set._weekly_book("2026-W47", old[:old_days], total_row=True)
+            days = new[:new_days]
+            data = [[r["date"].isoformat(), r["revenue"], r["cost"], r["orders"]] for r in days]
+            revenue = sum(r["revenue"] for r in days)
+            result = [{"name": "Heti", "table": "q", "columns": ["Bevétel"],
+                       "keys": ["bevetel"], "rows": [[revenue]]}]
+            store, inputs = engine({"w48": (["Dátum", "Bevétel", "Költség", "Rendelések"],
+                                            data)}, result, request="Töltsd ki a W48 adataival")
+            self.addCleanup(store.close)
+            reply = {"ranges": [{"range": "r1", "table": "w48", "columns": {
+                "A": "datum", "C": "bevetel", "D": "koltseg", "E": "Rendelések"}}],
+                "cells": [{"cell": "Paraméterek!B1", "text": "2026-W48"},
+                          {"cell": "Paraméterek!B2", "keep": True}],
+                "checks": [{"cell": "Összesítő!B5", "table": "t1", "column": "Bevétel",
+                            "row": 1}]}
+            out, _, _, controls = fill(raw, reply, inputs)
+            book = cells(out)["cells"]
+            total, last = new_days + 2, new_days + 1
+            daily, summary = book["Napi adatok"], book["Összesítő"]
+            self.assertEqual(daily["A%d" % total]["v"], "Összesen")
+            self.assertEqual(daily["C%d" % total], {"f": "SUM(C2:C%d)" % last,
+                                                     "v": float(revenue)})
+            self.assertEqual(summary["B5"], {"f": "'Napi adatok'!C%d" % total,
+                                             "v": float(revenue)})
+            self.assertEqual(summary["B9"]["f"], "AVERAGE('Napi adatok'!C2:C%d)" % last)
+            self.assertAlmostEqual(summary["B9"]["v"], revenue / new_days)
+            self.assertEqual(cells(out)["names"]["Heti_bevetel"],
+                             "'Napi adatok'!$C$2:$C$%d" % last)
+            self.assertEqual([c["status"] for c in controls], ["passed"])
+            self.assertNotIn("A%d" % (total + 1), daily)
 
 
 class SampleFillTest(unittest.TestCase):

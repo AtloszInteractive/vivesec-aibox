@@ -8,6 +8,7 @@ import zipfile
 from unittest.mock import patch
 from xml.dom import minidom
 
+import deck_outline
 import docgen
 import office_agent
 import office_agent_test as agent_test
@@ -734,6 +735,201 @@ class AgentReportTest(unittest.TestCase):
         self.assertEqual(headers[0][0], "Gép")
         self.assertGreaterEqual(len(headers), 2)
         self.assertTrue(tr.render_xlsx(report).startswith(b"PK"))
+
+
+class DeckOutlineTest(unittest.TestCase):
+    """E32b B3: the deck follows the slides the request or an outline file lists. The
+    model is scripted: these tests say nothing about a real model's content."""
+
+    REQUEST = ("Készíts prezentációt a Q4 értékesítésről: 1. dia: Q4 2026 értékesítési "
+               "áttekintés, 2. dia: Összefoglaló, 3. dia: Régiók havi táblája, 4. dia: Források.")
+    COMPANY = {("legal", "name"): "Északi Fény Kft."}
+
+    def report(self):
+        return tr.describe(fake_result(), agent_test.ScriptedModel(editor()))
+
+    @staticmethod
+    def fill(*slides, **extra):
+        data = {"title": "", "company": None, "slides": [
+            dict({"n": index, "title": "", "bullets": [], "table": None}, **slide)
+            for index, slide in enumerate(slides, 1)]}
+        data.update(extra)
+        return json.dumps(data, ensure_ascii=False)
+
+    def plan(self, query, *replies, texts=(), company=None, sample=None):
+        model = agent_test.ScriptedModel(*replies)
+        report = self.report()
+        deck = deck_outline.plan(report, fake_result(), query, list(texts), model,
+                                 company=company, sample=sample)
+        return report, deck, model
+
+    def test_the_request_lists_the_slides_in_every_language(self):
+        titles = lambda text: [s["title"] for s in deck_outline.from_request(text)]  # noqa: E731
+        self.assertEqual(titles(self.REQUEST), ["Q4 2026 értékesítési áttekintés",
+                                                "Összefoglaló", "Régiók havi táblája",
+                                                "Források"])
+        self.assertEqual(titles("Create a deck. Slide 1: Q4 2026 sales overview; "
+                                "Slide 2: Regions; Slide 3: Sources"),
+                         ["Q4 2026 sales overview", "Regions", "Sources"])
+        self.assertEqual(titles("Erstelle eine Präsentation: Folie 1: Q4 Übersicht, "
+                                "Folie 2: Regionen"), ["Q4 Übersicht", "Regionen"])
+        self.assertEqual(titles("Lav en præsentation.\n1. dias: Overblik\n2. dias: Regioner"),
+                         ["Overblik", "Regioner"])
+        listed = deck_outline.from_request(
+            "Készíts diákat a Q4-ről:\n1. Q4 2026 áttekintés\n2. Régiók: a havi tábla\n3. Források")
+        self.assertEqual([s["title"] for s in listed],
+                         ["Q4 2026 áttekintés", "Régiók", "Források"])
+        self.assertEqual(listed[1]["hint"], "a havi tábla")
+        self.assertTrue(listed[0]["cover"] and not listed[1]["cover"])
+
+    def test_a_list_without_a_word_about_slides_and_a_single_slide_are_not_an_outline(self):
+        self.assertIsNone(deck_outline.from_request(
+            "Számold ki a Q4 értékesítést.\n1. régiónként\n2. havonta"))
+        self.assertIsNone(deck_outline.from_request("Készíts prezentációt. 1. dia: Q4 áttekintés"))
+        self.assertIsNone(deck_outline.from_request("Készíts prezentációt a Q4 értékesítésről."))
+
+    def test_the_deck_follows_the_request_and_fills_the_slides_from_the_report(self):
+        report, deck, model = self.plan(
+            self.REQUEST,
+            self.fill({}, {"bullets": ["Az L1 sor OEE-je 84,6%.", "Árbevétel 99 999 Ft"]},
+                      {"table": "t1"}, {"bullets": ["oee.xlsx"]}),
+            company=self.COMPANY)
+        self.assertEqual(len(model.calls), 1)
+        self.assertIn("1. Q4 2026 értékesítési áttekintés [cover]", model.calls[0]["user"])
+        report["deck"] = deck
+        slides = tr.deck_slides(report)
+        self.assertEqual([s["title"] for s in slides],
+                         ["Q4 2026 értékesítési áttekintés", "Összefoglaló",
+                          "Régiók havi táblája", "Források"])
+        self.assertTrue(slides[0]["cover"])
+        self.assertEqual(slides[0]["body"], ["Északi Fény Kft."])
+        self.assertEqual(slides[1]["bullets"], ["Az L1 sor OEE-je 84,6%.",
+                                                "Árbevétel [KITÖLTENDŐ] Ft"])
+        self.assertEqual(slides[2]["table"]["rows"][0][0], "over limit")
+        self.assertEqual(slides[3]["bullets"], ["oee.xlsx"])
+
+    def test_a_figure_in_millions_is_grounded_when_the_request_says_millions(self):
+        # E32b measurement: a sheet in million HUF, "2 117 millió Ft" read as 2.1 billion
+        bullets = {"bullets": ["Az L1 sor OEE-je 84,6 millió Ft.", "Árbevétel 99 999 millió Ft"]}
+        stated = self.REQUEST + " Az összegek millió Ft-ban értendők."
+        _, deck, _ = self.plan(stated, self.fill({}, bullets, {}, {}))
+        self.assertEqual(deck["slides"][1]["bullets"], ["Az L1 sor OEE-je 84,6 millió Ft.",
+                                                        "Árbevétel [KITÖLTENDŐ] millió Ft"])
+        _, deck, _ = self.plan(self.REQUEST, self.fill({}, bullets, {}, {}))
+        self.assertEqual(deck["slides"][1]["bullets"], ["Az L1 sor OEE-je [KITÖLTENDŐ] millió Ft.",
+                                                        "Árbevétel [KITÖLTENDŐ] millió Ft"])
+
+    def test_a_slide_with_bullets_and_a_table_is_two_slides_and_an_empty_one_is_a_placeholder(self):
+        report, deck, _ = self.plan(
+            self.REQUEST,
+            self.fill({}, {"bullets": ["Két gép."], "table": "t1"}, {"table": "t9"}))
+        report["deck"] = deck
+        slides = tr.deck_slides(report)
+        self.assertEqual([s["title"] for s in slides],
+                         ["Q4 2026 értékesítési áttekintés", "Összefoglaló", "OEE by machine",
+                          "Régiók havi táblája", "Források"])
+        self.assertEqual(slides[3]["bullets"], ["[KITÖLTENDŐ]"])
+        self.assertEqual(slides[4]["bullets"], ["[KITÖLTENDŐ]"])
+
+    def test_the_company_comes_from_the_profile_else_the_request_never_from_nowhere(self):
+        named = "Készíts prezentációt az Északi Fény Kft.-nek. 1. dia: Áttekintés, 2. dia: Régiók"
+        reply = self.fill({}, {"bullets": ["x"]}, company="Északi Fény Kft.")
+        _, deck, _ = self.plan(named, reply)
+        self.assertEqual(deck["company"], "Északi Fény Kft.")
+        _, deck, _ = self.plan(self.REQUEST, self.fill({}, {"bullets": ["x"]},
+                                                       company="Kitalált Zrt."))
+        self.assertEqual(deck["company"], "")
+
+    def test_an_english_request_and_an_unusable_reply(self):
+        english = "Make slides. Slide 1: Q4 2026 sales overview, Slide 2: Regions"
+        _, deck, model = self.plan(english, "not json", "still not json")
+        self.assertIsNone(deck)
+        self.assertEqual(len(model.calls), 2)
+        report, deck, _ = self.plan(english, self.fill({}, {"bullets": ["Two machines."]}))
+        report["deck"] = deck
+        self.assertEqual([s["title"] for s in tr.deck_slides(report)],
+                         ["Q4 2026 sales overview", "Regions"])
+
+    def test_without_an_outline_the_deck_is_the_reports_own_and_no_model_is_asked(self):
+        report, deck, model = self.plan("Készíts prezentációt a Q4 értékesítésről.")
+        self.assertIsNone(deck)
+        self.assertEqual(model.calls, [])
+        self.assertEqual([s["title"] for s in tr.deck_slides(report)],
+                         ["OEE 2025", "Összefoglaló", "Gépek", "OEE by machine",
+                          "Eredménytáblák", "Megjegyzések", "Források"])
+        _, deck, model = self.plan("OEE gépenként 2025-ben.")                  # not a deck task
+        self.assertIsNone(deck)
+        self.assertEqual(model.calls, [])
+
+    def test_an_outline_file_named_so_is_read_without_asking_which(self):
+        texts = [("/r/adat.csv", "regio,okt\nBudapest,10"),
+                 ("/r/prezentacio_vazlat.txt",
+                  "Q4 értékesítési prezentáció.\n1. címdia\n2. összefoglaló: árbevétel\n"
+                  "3. régiók táblája\n4. források\n")]
+        report, deck, model = self.plan(
+            "Készíts prezentációt a vázlat szerint.",
+            self.fill({"title": "Q4 értékesítés"}, {"bullets": ["Két gép."]}, {"table": "t1"},
+                      {"bullets": ["oee.xlsx"]}, company="Északi Fény Kft."), texts=texts)
+        self.assertEqual(len(model.calls), 1)
+        self.assertEqual(deck["source"], "/r/prezentacio_vazlat.txt")
+        self.assertEqual([s["title"] for s in deck["slides"]],
+                         ["Q4 értékesítés", "Összefoglaló", "Régiók táblája", "Források"])
+        self.assertTrue(deck["slides"][0]["cover"])
+
+    def test_the_model_marks_the_outline_among_several_files_or_none(self):
+        texts = [("/r/vazlat_1.txt", "régi"), ("/r/vazlat_2.txt", "1. A\n2. B"),
+                 ("/r/adat.txt", "x")]
+        marked = json.dumps({"outline": "/r/vazlat_2.txt"})
+        _, deck, model = self.plan("Prezentáció a vázlat szerint.", marked,
+                                   self.fill({}, {"bullets": ["x"]}), texts=texts)
+        self.assertEqual(deck["source"], "/r/vazlat_2.txt")
+        self.assertIn("vazlat_1.txt", model.calls[0]["user"])
+        self.assertNotIn("adat.txt", model.calls[0]["user"].split("FILES:")[1])
+        plain = [("/r/jegyzet.txt", "1. A\n2. B"), ("/r/adat.txt", "x")]
+        _, deck, model = self.plan("Prezentáció a vázlat szerint.",
+                                   json.dumps({"outline": None}), texts=plain)
+        self.assertIsNone(deck)
+        _, deck, _ = self.plan("Prezentáció a vázlat szerint.",
+                               json.dumps({"outline": "/r/nincs.txt"}),
+                               json.dumps({"outline": "/r/nincs.txt"}), texts=plain)
+        self.assertIsNone(deck)
+        _, deck, model = self.plan("Prezentáció az adatokból.", texts=plain)     # no word
+        self.assertIsNone(deck)
+        self.assertEqual(model.calls, [])
+
+    def test_an_outline_document_without_a_list_is_read_by_the_model(self):
+        texts = [("/r/vazlat.txt", "Nyisd meg az áttekintéssel, majd a régiókat mutasd.")]
+        report, deck, _ = self.plan(
+            "Prezentáció a vázlatból.",
+            self.fill({"title": "Áttekintés"}, {"title": "Régiók", "bullets": ["Két gép."]}),
+            texts=texts)
+        self.assertEqual([s["title"] for s in deck["slides"]], ["Áttekintés", "Régiók"])
+
+    def test_the_slide_limit_and_the_lines_per_slide_stay(self):
+        query = "Slides: " + ", ".join("Slide %d: T%d" % (n, n) for n in range(1, 7))
+        many = [{"bullets": ["pont %d" % n for n in range(9)]}] * 6
+        report, deck, _ = self.plan(query, self.fill(*many))
+        report["deck"] = deck
+        with patch.object(pptx_master, "SETTINGS", {"max_slides": 4}):
+            slides, _ = PptxReportTest.slides(tr.render_pptx(report, now=0))
+        self.assertEqual(len(slides), 4)
+        long_slide, _ = pptx_master.cap(pptx_master.split_slides(tr.deck_slides(report)),
+                                        max_slides=40)
+        self.assertEqual([s["title"] for s in long_slide][1:3], ["T2 (1/2)", "T2 (2/2)"])
+        self.assertTrue(all(len(s.get("bullets") or []) <= pptx_master.LINES_PER_SLIDE
+                            for s in long_slide))
+
+    def test_the_outline_is_the_deck_of_the_company_master_too(self):
+        report, deck, _ = self.plan(self.REQUEST, self.fill(
+            {}, {"bullets": ["Két gép."]}, {"table": "t1"}, {"bullets": ["oee.xlsx"]}),
+            company=self.COMPANY)
+        report["deck"] = deck
+        master = PptxReportTest.master(self)
+        slides, parts = PptxReportTest.slides(tr.render_pptx(report, master=master, now=0))
+        self.assertEqual(len(slides), 4)
+        self.assertIn("Q4 2026 értékesítési áttekintés", slides[0])
+        self.assertIn("Északi Fény Kft.", slides[0])
+        self.assertIn(b'<p:ph type="ctrTitle"/>', parts["ppt/slides/slide1.xml"])
 
 
 class PptxReportTest(unittest.TestCase):

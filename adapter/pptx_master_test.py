@@ -2,6 +2,7 @@
 sample presentations are generated here (harness/template_set.py), none is kept
 in the repository."""
 import io
+import json
 import os
 import re
 import sys
@@ -10,9 +11,12 @@ import unittest
 import zipfile
 from unittest.mock import patch
 
+import deck_outline
 import docgen
 import ooxml_guard
 import pptx_master
+import sample_fill
+import task_report
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "harness"))
 import template_score  # noqa: E402
@@ -232,6 +236,74 @@ class LimitsTest(unittest.TestCase):
         raw = docgen.render_pptx("", "T", slides=DECK)
         self.assertIn(b"<a:tbl>", unzip(raw)["ppt/slides/slide3.xml"])
         ooxml_guard.check(raw, "pptx", name="a.pptx")
+
+
+class OutlineCaseTest(unittest.TestCase):
+    """E32b B3: the synthetic presentation case (harness/template_set.py) on its outline
+    file; the model is scripted, so this says nothing about a real model's content."""
+
+    def test_the_deck_follows_the_outline_file_on_the_company_master(self):
+        with tempfile.TemporaryDirectory() as out:
+            template_set.generate(out)
+            case_dir = os.path.join(out, "prezentacio")
+            case = template_score.load_case(case_dir)
+
+            def read(name):
+                with open(os.path.join(case_dir, *name.split("/")), "rb") as handle:
+                    return handle.read()
+            sample_raw = read(case["sample"])
+            texts = [(name, read(name).decode("utf-8")) for name in case["data"]]
+            rows = [line.split(";") for line in texts[0][1].strip().splitlines()[1:]]
+            total = sum(int(v) for row in rows for v in row[1:])
+            best = max(rows, key=lambda row: sum(int(v) for v in row[1:]))[0]
+            result = {
+                "status": "done", "lang": "Hungarian", "request": case["prompt"],
+                "tables": [
+                    {"name": "Régiók havi árbevétele (millió Ft)", "origin": "plan",
+                     "columns": ["Régió", "Október", "November", "December"],
+                     "keys": ["regio", "okt", "nov", "dec"], "formats": None,
+                     "rows": [[row[0]] + [int(v) for v in row[1:]] for row in rows]},
+                    {"name": "Összesen", "origin": "plan", "columns": ["Mutató", "Érték"],
+                     "keys": ["m", "v"], "formats": None,
+                     "rows": [["Q4 árbevétel összesen", total * 1000000],
+                              ["Legerősebb régió", best]]}],
+                "sources": {"tables": [], "documents": []}}
+            report = task_report.describe(result)
+            reply = {"title": "Q4 2026 értékesítési eredmények", "company": None, "slides": [
+                {"n": 1, "title": "", "bullets": [], "table": None},
+                {"n": 2, "title": "", "table": None, "bullets": [
+                    "Q4 árbevétel összesen: %d millió Ft" % total,
+                    "Legerősebb régió: %s" % best, "Csúcs: 99 999 millió Ft"]},
+                {"n": 3, "title": "", "bullets": [], "table": "t1"},
+                {"n": 4, "title": "", "bullets": ["ertekesites_2026Q4.csv"], "table": None}]}
+            calls = []
+
+            def model(system, user, history=None, num_predict=None, timeout=None):
+                calls.append(user)
+                return json.dumps(reply, ensure_ascii=False)
+            deck = deck_outline.plan(report, result, case["prompt"], texts, model,
+                                     company={("legal", "name"): template_set.NAME,
+                                              ("legal", "short_name"): template_set.SHORT_NAME},
+                                     sample=case["sample"])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(deck["source"], "adat/prezentacio_vazlat.txt")
+            report["deck"] = deck
+            conf = {"enabled": True, "max_rows": 5000}
+            inputs = sample_fill.Inputs(result, None, texts, case["prompt"], "Hungarian",
+                                        company={}, report=report)
+            record = sample_fill.prepare("/r/" + case["sample"], sample_raw, inputs, None, conf)
+            self.assertEqual(record["status"], sample_fill.FILLED, record["notices"])
+            raw = sample_fill.write(record, sample_raw, conf)
+            path = os.path.join(out, "result.pptx")
+            with open(path, "wb") as handle:
+                handle.write(raw)
+            score = template_score.score(case_dir, path)
+            self.assertEqual(score["structure"], 100.0)
+            self.assertEqual(score["leaks"], [])
+            self.assertEqual(score["new_values"]["missing"], [])
+            self.assertEqual(score["company"]["missing"], [])
+            self.assertEqual(score["slides"], 4)
+            self.assertEqual(score["placeholders"], 1)      # the ungrounded figure of slide 2
 
 
 if __name__ == "__main__":

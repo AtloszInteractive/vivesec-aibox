@@ -56,6 +56,18 @@ class TableStoreTest(unittest.TestCase):
         self.assertEqual(self.store.catalog()[1]["kind"], "result")
         self.assertIn("TABLE koltseghelyek (3 rows; result)", self.store.schema_text())
 
+    def test_a_source_text_column_with_few_values_lists_them(self):
+        statuses = ["kiszallitva"] * 6 + ["kesik", "reklamacio"]
+        self.store.load("napi", ["azonosito", "statusz", "tomeg"],
+                        [["R%d" % n, status, 100 + n] for n, status in enumerate(statuses)])
+        text = self.store.schema_text(["napi"], sample_rows=3)
+        # the sample rows show "kiszallitva" only; the query must know the rest
+        self.assertIn("  values of statusz: 'kiszallitva', 'kesik', 'reklamacio'", text)
+        self.assertNotIn("values of azonosito", text)
+        self.assertNotIn("values of", self.store.schema_text(["napi"], sample_rows=0))
+        self.store.query("SELECT statusz, count(*) AS n FROM napi GROUP BY 1", name="r")
+        self.assertNotIn("values of", self.store.schema_text(["r"], sample_rows=1))
+
     def test_a_result_column_keeping_a_source_columns_name_gets_its_header(self):
         self.store.query("SELECT koltseghely, sum(netto_devizaban) AS netto_devizaban, "
                          "count(*) AS darab_db FROM szamlaexport_2026_10 GROUP BY 1",

@@ -3,6 +3,7 @@ grade and the summary. They say nothing about a real model's answers."""
 import json
 import os
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -104,6 +105,25 @@ class MeteredTest(unittest.TestCase):
         summary = te.calls_summary(model.calls)
         self.assertEqual((summary["calls"], summary["errors"]), (2, 1))
         self.assertEqual(sorted(summary["phases"]), ["agent", "fill"])
+        self.assertIsNone(model.trace)
+
+    def test_a_trace_keeps_the_prompts_and_replies(self):
+        replies = [{"content": "{\"a\": 1}"}, RuntimeError("down")]
+
+        def inner(*args, **kwargs):
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        model = te.Metered(inner, trace=True)
+        model("rendszer", "kérés", history=None)
+        model.phase = "fill"
+        with self.assertRaises(RuntimeError):
+            model("rendszer 2", "kérés 2", history=[{"role": "user", "content": "x"}])
+        self.assertEqual([(t["phase"], t["system"], t["user"], t["reply"]) for t in model.trace],
+                         [("agent", "rendszer", "kérés", "{\"a\": 1}"),
+                          ("fill", "rendszer 2", "kérés 2", None)])
 
 
 class RunChatTest(unittest.TestCase):
@@ -180,6 +200,24 @@ class RunTaskTest(unittest.TestCase):
         self.assertIsNone(record["output"])
         self.assertTrue(record["error"])
 
+    def test_the_deck_the_outline_plans_goes_into_the_report(self):
+        seen = {}
+
+        def prepare(sample, raw, inputs, model, conf):
+            seen["report"] = inputs.report
+            return {"status": "fallback", "plan": None, "sample": {}, "notices": [],
+                    "format": "docx", "controls": [], "summary": {}}
+        with mock.patch.object(te.deck_outline, "plan", return_value={"slides": [1]}) as plan, \
+                mock.patch.object(te.office_agent, "Task", self.fake_task("done")), \
+                mock.patch.object(te.task_report, "describe", return_value={"title": "R"}), \
+                mock.patch.object(te.sample_fill, "prepare", prepare), \
+                mock.patch.object(te.office_task, "render", return_value=b"x"):
+            record = te.run_task(SET, "napi_jelentes", FACTS)
+        self.assertEqual(seen["report"]["deck"], {"slides": [1]})
+        self.assertTrue(record["deck"])
+        self.assertEqual(plan.call_args.kwargs["sample"].rsplit("/", 1)[-1],
+                         "Napi_jelentes_minta_2026-12-02.docx")
+
     def test_the_data_folder_alone_is_the_pack_and_the_sample_stays_out(self):
         record = self.run_task(fill={"status": "fallback", "plan": None, "sample": {},
                                      "notices": [], "format": "docx", "controls": [],
@@ -237,6 +275,24 @@ class RunScenarioAndSummaryTest(unittest.TestCase):
         self.assertIn("| napi_jelentes.task | 1 | sablonkövetés 1 |", text)
         self.assertIn("## napi_jelentes.task", text)
         self.assertNotIn("jegyzokonyv.chat", text)
+
+    def test_rescore_rewrites_the_scores_of_the_saved_runs(self):
+        case_dir = os.path.join(SET, "napi_jelentes")
+        with open(os.path.join(case_dir, "etalon", "Napi_jelentes_2026-12-03.docx"), "rb") as h:
+            etalon = h.read()
+        with tempfile.TemporaryDirectory() as out:
+            folder = os.path.join(out, "napi_jelentes.task", "run-1")
+            os.makedirs(folder)
+            with open(os.path.join(folder, "output.docx"), "wb") as handle:
+                handle.write(etalon)
+            record = {"scenario": "napi_jelentes.task", "case": "napi_jelentes", "run": 1,
+                      "file": "napi_jelentes.task/run-1/output.docx", "score": None, "grade": 1,
+                      "guard_ok": True, "seconds": {"total": 1.0},
+                      "model": {"calls": 1, "seconds": 1.0, "phases": {}, "errors": 0}}
+            te._write(os.path.join(folder, "run.json"), record)
+            te.cmd_rescore(types.SimpleNamespace(out=out, set=SET, before=None))
+            (run,) = te.load_records(out)
+            self.assertEqual((run["grade"], run["clean"]), (5, True))
 
     def test_the_output_must_lie_outside_the_repository_or_under_docs(self):
         with self.assertRaises(SystemExit):

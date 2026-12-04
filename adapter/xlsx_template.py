@@ -18,12 +18,21 @@ compute from those.
    code checks the tables, columns, rows and types; numbers only ever come
    from the engine.
 3. Writing (apply): only the input cells and the data ranges change. Fewer or
-   more rows move the end of every reference to a range's last row (formulas,
-   names, tables, conditional formats, validations, auto filters, chart
-   series); a calculated column of a range is continued. What cannot be moved
-   for sure -- a cell below a growing range, a merged cell, a reference into
-   the moved rows, a formula beside the rows -- gives up (FillError, the
-   task's own report instead). The formulas' cached values are cleared and
+   more rows insert or delete whole rows at the range's end, as Excel does
+   (the new rows formatted as the range's last row): what is below moves
+   (a total row, notes, merged cells, row heights and hidden rows, tables,
+   page breaks, drawings), and every reference of the workbook follows --
+   formulas on every sheet, names (print area too), tables, conditional
+   formats, validations, auto filters, hyperlinks, chart series: one ending
+   with the range's last row follows it, one across it grows or shrinks,
+   one below moves. A formula going on row by row beside or in the range
+   (B2*2, a running total) goes on in the new rows. What cannot be moved for
+   sure gives up (FillError, the task's own report instead): INDIRECT or
+   OFFSET anywhere, a reference into deleted rows or ending with the range
+   beside it, an array formula or a merged cell across the moved rows or in
+   the range's last row, a formula column that does not go on row by row,
+   content beside deleted rows, ranges side by side. The formulas' cached
+   values are cleared and
    computed again where xlsx_formula can (the rest is computed by Excel on
    opening: calcChain dropped, fullCalcOnLoad set); the charts' cached values
    are dropped; the shared strings keep only what the cells use. No old value
@@ -218,12 +227,11 @@ class Sheet:
         row_el = self.rows.get(number)
         if row_el is not None:
             return row_el
-        row_el = self.data.makeelement(_q("row"), {})
+        row_el = self.data.makeelement(_q("row"), {"r": str(number)})
         if like is not None:
             for key, value in like.attrib.items():
                 if key not in ("r", "spans"):
                     row_el.set(key, value)
-        row_el.set("r", str(number))
         position = sum(1 for other in self.rows if other < number)
         self.data.insert(position, row_el)
         self.rows[number] = row_el
@@ -494,8 +502,11 @@ def _locations(book):
             elif local == "f" and el.tag != _q("f"):
                 out.append(Location("ext", sheet.name, el, sheet.part))
     for part in book.charts:
-        for el in book.part(part).root.iter(_q("f", C_NS)):
-            out.append(Location("chart", None, el, part))
+        # c:f of the series, and the 2012 extensions' (c15:f of data label
+        # ranges, c15:sqref of filtered series)
+        for el in book.part(part).root.iter():
+            if el.tag.rsplit("}", 1)[-1] in ("f", "sqref") and (el.text or "").strip():
+                out.append(Location("chart", None, el, part))
     return out
 
 
@@ -585,6 +596,9 @@ def analyze(book):
                     _key(sheet.name, cell.col, cell.row), e))
     for location in _locations(book):
         found.locations.append(location)
+        if location.kind == "name" and \
+                (location.el.get("name") or "").casefold().startswith("_xlnm."):
+            continue    # print area and titles, filter ranges: layout, not computation
         try:
             found.refs += [(location.sheet, token.value)
                            for token in xf.tokens(location.el.text or "")
@@ -882,6 +896,28 @@ class Mapping:
         self.sources = {}       # key -> where the value came from
 
 
+def _find_block(blocks, ref):
+    """The data range a reply names: by its id, or by its coordinates (`Napi adatok!A2:E6`,
+    with or without the header row), as a model copies them from the range's description."""
+    text = str(ref or "").strip()
+    if text in blocks:
+        return blocks[text]
+    for block_id, block in blocks.items():
+        if block_id.casefold() == text.casefold():
+            return block
+    match = re.match(r"^'?(.+?)'?!\$?([A-Za-z]{1,3})\$?(\d+):\$?([A-Za-z]{1,3})\$?(\d+)$", text)
+    if not match:
+        return None
+    sheet, c1, r1, c2, r2 = match.groups()
+    sheet = sheet.replace("''", "'").casefold()
+    found = [block for block in blocks.values()
+             if block.sheet.name.casefold() == sheet
+             and (xf.col_number(c1.upper()), xf.col_number(c2.upper())) == (block.cols[0],
+                                                                           block.cols[-1])
+             and (int(r1), int(r2)) in ((block.top, block.bottom), (block.first, block.last))]
+    return found[0] if len(found) == 1 else None
+
+
 def check_reply(data, found, inputs, conf):
     """The mapping of a reply and its problems (empty: usable)."""
     book = found.book
@@ -890,7 +926,7 @@ def check_reply(data, found, inputs, conf):
     for item in data.get("ranges") if isinstance(data.get("ranges"), list) else []:
         if not isinstance(item, dict):
             continue
-        block = blocks.get(str(item.get("range") or "").strip())
+        block = _find_block(blocks, item.get("range"))
         if block is None:
             errors.append("unknown range %r" % item.get("range"))
             continue
@@ -1092,132 +1128,242 @@ class _Resize:
         self.new_bottom = block.top + self.rows - 1
         self.delta = self.new_bottom - block.bottom
 
-    @property
-    def zone(self):
-        """The rows that change between data and empty."""
-        if self.delta > 0:
-            return self.block.bottom + 1, self.new_bottom
-        return self.new_bottom + 1, self.block.bottom
+
+XDR_NS = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+# Worksheet elements pointing at rows in ways not moved here: a sheet with one
+# keeps its rows.
+_FIXED = ("scenarios", "cellWatches", "smartTags", "customSheetViews", "webPublishItems",
+          "dataConsolidate", "legacyDrawing")
+# The relationships a sheet whose rows move may have (vmlDrawing: header and
+# footer pictures; a sheet's legacyDrawing is in _FIXED).
+_SHEET_RELS = frozenset(("table", "drawing", "printerSettings", "hyperlink", "image",
+                         "vmlDrawing"))
+# Functions that reach cells through text or computed offsets: their
+# references cannot be moved for sure.
+_DYNAMIC = frozenset(("INDIRECT", "OFFSET"))
 
 
-def _check_resizes(book, resizes):
-    """Gives up when a range cannot get its new number of rows for sure."""
-    for resize in resizes:
-        block, sheet = resize.block, resize.block.sheet
-        if resize.delta == 0:
-            continue
-        if resize.new_bottom > xf.MAX_ROW:
-            raise FillError("range_not_resizable", "past the last row")
-        low, high = resize.zone
-        c1, c2 = block.cols[0], block.cols[-1]
-        if resize.delta > 0:
-            for (col, row), cell in sheet.cells.items():
-                if low <= row <= high + (block.table.totals if block.table else 0) and \
-                        c1 <= col <= c2 and (cell.value is not None or cell.ftype is not None):
-                    raise FillError("range_not_resizable", "%s is in the way" % _key(
-                        sheet.name, col, row))
-        for (col, row), cell in sheet.cells.items():
-            if block.top <= row <= max(block.bottom, resize.new_bottom) and \
-                    not c1 <= col <= c2 and cell.ftype is not None:
-                raise FillError("range_not_resizable", "a formula beside the rows at %s"
-                                % _key(sheet.name, col, row))
-            if cell.ftype in ("array", "data_table", "part") and \
-                    block.top <= row <= max(block.bottom, resize.new_bottom) and c1 <= col <= c2:
-                raise FillError("range_not_resizable", "an array formula in the rows")
-        if any(kind == "dataTable" for kind, *_ in sheet.ranges):
-            raise FillError("range_not_resizable", "a data table on the sheet")
-        root = sheet.xml.root
-        for tag in ("mergeCell", "hyperlink"):
-            for el in root.iter(_q(tag)):
-                area = _area(el.get("ref"))
-                if area and not (area[2] < c1 or area[0] > c2 or area[3] < low
-                                 or area[1] > high):
-                    raise FillError("range_not_resizable", "a %s at %s" % (tag, el.get("ref")))
-        for table in book.tables:
-            if table.sheet is sheet and table is not block.table and not (
-                    table.c2 < c1 or table.c1 > c2 or table.r2 < low or table.r1 > high):
-                raise FillError("range_not_resizable", "table %s is in the way" % table.name)
+class _Shift:
+    """Whole rows inserted below a range's last row (delta > 0) or the range's
+    last rows deleted (delta < 0), as Excel inserts and deletes rows. The
+    rows below move by delta; a span ending with the range's last row
+    follows it, one across it grows or shrinks."""
+
+    def __init__(self, resize):
+        block = resize.block
+        self.block = block
+        self.sheet = block.sheet
+        self.top = block.top
+        self.bottom = block.bottom
+        self.delta = resize.delta
+        self.low = resize.new_bottom + 1        # the first deleted row (delta < 0)
+        self.continued = set(block.formula_cols)
+        for (col, row), cell in block.sheet.cells.items():
+            if row == block.bottom and col not in block.cols and \
+                    cell.ftype in ("normal", "shared"):
+                self.continued.add(col)
+
+    def gone(self, row):
+        return self.delta < 0 and self.low <= row <= self.bottom
+
+    def row(self, row):
+        """The new number of a row; None for a deleted one."""
+        if self.gone(row):
+            return None
+        return row + self.delta if row > self.bottom else row
+
+    def follows(self, c1, c2):
+        block = self.block
+        return not (c2 < block.cols[0] or c1 > block.cols[-1]) or \
+            any(c1 <= col <= c2 for col in self.continued)
+
+    def span(self, r1, r2, cols=None, follow=True):
+        """The new rows of r1..r2 (r1 <= r2), or None when they cannot be
+        moved for sure. `follow` off: a row-relative reference of a formula
+        in the rows, which ends where Excel's insertion leaves it."""
+        b, d = self.bottom, self.delta
+        if r1 > b:
+            return r1 + d, r2 + d
+        if self.gone(r1):
+            return None
+        if r2 > b:
+            return r1, r2 + d
+        if r2 < b:
+            return None if self.gone(r2) else (r1, r2)
+        if d < 0:
+            return r1, self.low - 1
+        if r1 == r2 or not follow:
+            return r1, r2
+        if cols is not None and not self.follows(*cols):
+            return None     # beside the range: Excel would not grow it, the range would
+        return r1, r2 + d
 
 
-def _rewriter(book, resizes):
-    """change(ref, sheet name) for xf.rewrite: a reference ending at a moved
-    range's last row follows it; one into the rows that change gives up."""
-    moving = [resize for resize in resizes if resize.delta]
-
-    def change(ref, context):
+def _changer(book, shift):
+    """change(ref, sheet name, per_row) for xf.rewrite."""
+    def change(ref, context, per_row=False):
         if ref.kind == "cols":
             return None
         name = ref.sheet if ref.sheet is not None else context
         if name is None:
             raise FillError("reference_not_rewritable", "%s without a sheet" % ref.text())
-        sheet = book.sheet(name)
-        for resize in moving:
-            block = resize.block
-            if sheet is not block.sheet:
-                continue
-            r1, r2 = sorted(ref.rows)
-            low, high = resize.zone
-            if ref.kind == "rows":
-                if not (r2 < low or r1 > high):
-                    raise FillError("reference_not_rewritable", ref.text())
-                continue
-            c1, c2 = sorted(ref.cols)
-            inside = not (c2 < block.cols[0] or c1 > block.cols[-1])
-            if ref.kind == "area" and r2 == block.bottom and r1 < r2:
-                if not inside:
-                    raise FillError("reference_not_rewritable",
-                                    "%s ends with the range beside it" % ref.text())
-                if r1 > resize.new_bottom:
-                    raise FillError("reference_not_rewritable", ref.text())
-                if ref.r2 >= ref.r1:
-                    return ref.copy(r2=resize.new_bottom)
-                return ref.copy(r1=resize.new_bottom)
-            if not inside or r2 < low or r1 > high:
-                continue
-            if ref.kind == "area" and r1 <= block.top and r2 > block.bottom and \
-                    (resize.delta < 0 or r2 >= resize.new_bottom):
-                continue
-            raise FillError("reference_not_rewritable", ref.text())
-        return None
+        if book.sheet(name) is not shift.sheet:
+            return None
+        what = ref.text() if ref.sheet is not None else "%s!%s" % (xf.quote(name), ref.text())
+        if ref.kind == "cell":
+            row = shift.row(ref.r1)
+            if row is None:
+                raise FillError("reference_not_rewritable", "%s is in the deleted rows" % what)
+            if row > xf.MAX_ROW:
+                raise FillError("reference_not_rewritable", "%s moves off the sheet" % what)
+            return None if row == ref.r1 else ref.copy(r1=row, r2=row)
+        lo, hi = sorted(ref.rows)
+        end_absolute = ref.absolute[3] if ref.r2 >= ref.r1 else ref.absolute[1]
+        cols = tuple(sorted(ref.cols)) if ref.kind == "area" else None
+        new = shift.span(lo, hi, cols, follow=not per_row or end_absolute)
+        if new is None:
+            raise FillError("reference_not_rewritable", what)
+        if new == (lo, hi):
+            return None
+        if new[1] > xf.MAX_ROW:
+            raise FillError("reference_not_rewritable", "%s moves off the sheet" % what)
+        if ref.r1 <= ref.r2:
+            return ref.copy(r1=new[0], r2=new[1])
+        return ref.copy(r1=new[1], r2=new[0])
 
     return change
 
 
-def _rewrite_text(text, change, context):
+def _rewrite_text(text, change, context, per_row=False):
     try:
-        return xf.rewrite(text, lambda ref: change(ref, context))
+        return xf.rewrite(text, lambda ref: change(ref, context, per_row))
     except xf.Unsupported as e:
         raise FillError("reference_not_rewritable", str(e))
 
 
-def _rewrite_areas(text, change, context):
-    """A space-separated list of areas (sqref, ref) with its references moved."""
+def _rewrite_areas(text, shift, what):
+    """A space-separated list of areas (sqref, ref) of the moving sheet, moved."""
     out = []
     for part in str(text or "").split():
         area = _area(part)
         if area is None:
-            raise FillError("reference_not_rewritable", part)
+            raise FillError("reference_not_rewritable", "%s %s" % (what, part))
         c1, r1, c2, r2 = area
-        kind = "cell" if (c1, r1) == (c2, r2) else "area"
-        ref = xf.Ref(None, kind, c1, r1, c2, r2, (False,) * 4)
-        new = change(ref, context)
-        out.append(_area_text(new.c1, min(new.r1, new.r2), new.c2, max(new.r1, new.r2))
-                   if new is not None else part)
+        new = shift.span(r1, r2, (c1, c2))
+        if new is None or new[1] > xf.MAX_ROW:
+            raise FillError("reference_not_rewritable", "%s %s" % (what, part))
+        out.append(part if new == (r1, r2) else _area_text(c1, new[0], c2, new[1]))
     return " ".join(out)
 
 
-def _move_references(book, found, resizes):
-    if not any(resize.delta for resize in resizes):
+def _move_fixed(text, shift, what, block_cols=None):
+    """A merged cell or a hyperlink: it moves with the rows below, never
+    grows or shrinks; across the moved rows it gives up, and so does a
+    merged cell in the range's last row (the new rows would lack it)."""
+    area = _area(text)
+    if area is None:
+        raise FillError("range_not_resizable", "%s %s" % (what, text))
+    c1, r1, c2, r2 = area
+    b, d = shift.bottom, shift.delta
+    if r1 > b:
+        return _area_text(c1, r1 + d, c2, r2 + d)
+    if r2 > b or (d < 0 and r2 >= shift.low) or (
+            d > 0 and block_cols and r2 == b and not (c2 < block_cols[0] or c1 > block_cols[-1])):
+        raise FillError("range_not_resizable", "a %s at %s" % (what, text))
+    return text
+
+
+def _arrays(sheet):
+    """(cell, its <f>, (c1, r1, c2, r2)) of each array formula of a sheet."""
+    for cell in sheet.cells.values():
+        if cell.ftype != "array":
+            continue
+        f = cell.el.find(_q("f"))
+        area = _area(f.get("ref")) if f is not None and f.get("ref") else None
+        yield cell, f, area or (cell.col, cell.row, cell.col, cell.row)
+
+
+def _formula_texts(book, found):
+    """(where, formula) of every formula of the workbook."""
+    for sheet in book.sheets:
+        for cell in sheet.cells.values():
+            if cell.formula is not None:
+                yield _key(sheet.name, cell.col, cell.row), cell.formula
+    for location in found.locations:
+        yield location.part, location.el.text or ""
+    for table in book.tables:
+        for el in table.xml.root.iter():
+            if el.tag in (_q("calculatedColumnFormula"), _q("totalsRowFormula")):
+                yield table.part, el.text or ""
+
+
+def _check_moving(book, found, resizes):
+    """Gives up before any row moves when the workbook cannot follow for sure."""
+    moving = [resize for resize in resizes if resize.delta]
+    if not moving:
         return
     for location in found.locations:
         if not location.readable:
             raise FillError("reference_not_rewritable", "a formula of %s" % location.part)
-    change = _rewriter(book, resizes)
-    for sheet in book.sheets:
-        for cell in list(sheet.cells.values()):
-            if cell.formula is None:
+    for where, text in _formula_texts(book, found):
+        try:
+            names = {token.value for token in xf.tokens(text) if token.kind == "func"}
+        except xf.Unsupported as e:
+            raise FillError("reference_not_rewritable", "%s: %s" % (where, e))
+        dynamic = sorted(names & _DYNAMIC)
+        if dynamic:
+            raise FillError("reference_not_rewritable", "%s: %s" % (where, dynamic[0]))
+    for resize in moving:
+        block = resize.block
+        if resize.new_bottom > xf.MAX_ROW:
+            raise FillError("range_not_resizable", "past the last row")
+        for other in resizes:
+            if other.block is not block and other.block.sheet is block.sheet and not (
+                    other.block.last < block.first or other.block.first > block.last):
+                raise FillError("range_not_resizable", "two data ranges side by side")
+
+
+def _check_shift(book, shift):
+    """Gives up when the rows of one range cannot move for sure."""
+    sheet, block, b, d = shift.sheet, shift.block, shift.bottom, shift.delta
+    root = sheet.xml.root
+    for name in _FIXED:
+        if root.find(_q(name)) is not None:
+            raise FillError("range_not_resizable", "%s on the sheet" % name)
+    for rel in book.pkg.rels(sheet.part):
+        if not rel.external and rel.kind not in _SHEET_RELS:
+            raise FillError("range_not_resizable", "a %s of the sheet" % rel.kind)
+    if d > 0 and sheet.rows and max(sheet.rows) + d > xf.MAX_ROW:
+        raise FillError("range_not_resizable", "past the last row")
+    if any(cell.ftype == "data_table" for cell in sheet.cells.values()):
+        raise FillError("range_not_resizable", "a data table on the sheet")
+    for cell, _, (c1, r1, c2, r2) in _arrays(sheet):
+        if not (r2 < shift.top or r1 > b):
+            raise FillError("range_not_resizable", "an array formula at %s" % _key(
+                sheet.name, cell.col, cell.row))
+    if d < 0:
+        for (col, row), cell in sheet.cells.items():
+            if not shift.gone(row) or col in block.cols:
                 continue
-            new = _rewrite_text(cell.formula, change, sheet.name)
+            if (cell.ftype is None and cell.value is not None) or \
+                    (cell.ftype is not None and col not in shift.continued):
+                raise FillError("range_not_resizable", "%s beside the deleted rows" % _key(
+                    sheet.name, col, row))
+
+
+def _move_rows(book, found, shift):
+    """Every reference of the workbook to the moving rows rewritten, then the
+    rows themselves moved (inserted rows made after the range's last row)."""
+    _check_shift(book, shift)
+    change = _changer(book, shift)
+    sheet, b, d = shift.sheet, shift.bottom, shift.delta
+    for other in book.sheets:
+        for cell in list(other.cells.values()):
+            if cell.formula is None or (other is sheet and shift.gone(cell.row)):
+                continue
+            per_row = other is sheet and shift.top <= cell.row <= b and \
+                cell.col in shift.continued
+            new = _rewrite_text(cell.formula, change, other.name, per_row)
             f = cell.el.find(_q("f"))
             if cell.ftype == "shared":
                 for key in ("t", "si", "ref"):
@@ -1227,49 +1373,188 @@ def _move_references(book, found, resizes):
             elif new != cell.formula:
                 f.text = new
             cell.formula = new
-        root = sheet.xml.root
-        for el in root.iter():
-            if el.tag in (_q("conditionalFormatting"), _q("dataValidation"),
-                          _q("ignoredError"), _q("protectedRange")) and el.get("sqref"):
-                el.set("sqref", _rewrite_areas(el.get("sqref"), change, sheet.name))
-            elif el.tag == _q("autoFilter") and el.get("ref"):
-                el.set("ref", _rewrite_areas(el.get("ref"), change, sheet.name))
-            elif el.tag == _q("sqref", XM_NS) and el.text:
-                el.text = _rewrite_areas(el.text, change, sheet.name)
+        for el in other.xml.root.iter(_q("hyperlink")):
+            if el.get("location"):
+                el.set("location", _rewrite_text(el.get("location"), change, other.name))
+        for part in book.pkg.related(other.part, "drawing"):
+            for el in book.part(part).root.iter():
+                if el.get("textlink"):
+                    new = _rewrite_text(el.get("textlink"), change, other.name)
+                    if new != el.get("textlink"):
+                        el.set("textlink", new)
+                        book.changed.add(part)
     for location in found.locations:
         new = _rewrite_text(location.el.text or "", change, location.sheet)
         if new != (location.el.text or ""):
             location.el.text = new
             book.changed.add(location.part)
-    for resize in resizes:
-        table = resize.block.table
-        if table is None or not resize.delta:
-            continue
+    for table in book.tables:
         root = table.xml.root
-        end = resize.new_bottom + table.totals
-        root.set("ref", _area_text(table.c1, table.r1, table.c2, end))
-        for el in root.iter(_q("autoFilter")):
-            area = _area(el.get("ref"))
-            if area:
-                el.set("ref", _area_text(area[0], area[1], area[2], resize.new_bottom))
+        for el in root.iter():
+            if el.tag in (_q("calculatedColumnFormula"), _q("totalsRowFormula")) and el.text:
+                new = _rewrite_text(el.text, change, table.sheet.name,
+                                    table is shift.block.table)
+                if new != el.text:
+                    el.text = new
+                    book.changed.add(table.part)
+        if table.sheet is not sheet:
+            continue
+        root.set("ref", _rewrite_areas(root.get("ref"), shift, "table %s" % table.name))
+        for el in root.iter():
+            if el.tag in (_q("autoFilter"), _q("sortState")) and el.get("ref"):
+                el.set("ref", _rewrite_areas(el.get("ref"), shift, "table %s" % table.name))
+        table.c1, table.r1, table.c2, table.r2 = _area(root.get("ref"))
         book.changed.add(table.part)
+    _move_sheet_parts(book, shift)
+    _move_cells(shift)
+    if d > 0:
+        _insert_rows(book, shift)
 
 
-def _fill_block(book, block, resize, entry):
+def _move_sheet_parts(book, shift):
+    """The ranges, merged cells, links, page breaks, array formulas and
+    drawing anchors of the moving sheet."""
+    sheet, b, d = shift.sheet, shift.bottom, shift.delta
+    root = sheet.xml.root
+    for el in root.iter():
+        tag = el.tag
+        local = tag.rsplit("}", 1)[-1]
+        if tag in (_q("conditionalFormatting"), _q("dataValidation"), _q("ignoredError"),
+                   _q("protectedRange")) and el.get("sqref"):
+            el.set("sqref", _rewrite_areas(el.get("sqref"), shift, local))
+        elif tag in (_q("autoFilter"), _q("sortState")) and el.get("ref"):
+            el.set("ref", _rewrite_areas(el.get("ref"), shift, local))
+        elif tag == _q("sqref", XM_NS) and el.text:
+            el.text = _rewrite_areas(el.text, shift, local)
+        elif tag == _q("mergeCell") and el.get("ref"):
+            el.set("ref", _move_fixed(el.get("ref"), shift, "merged cell",
+                                      shift.block.cols))
+        elif tag == _q("hyperlink") and el.get("ref"):
+            el.set("ref", _move_fixed(el.get("ref"), shift, "hyperlink"))
+    breaks = root.find(_q("rowBreaks"))
+    for el in (breaks.findall(_q("brk")) if breaks is not None else []):
+        row = int(el.get("id") or 0)
+        if row >= b:
+            el.set("id", str(row + d))
+        elif shift.gone(row):
+            raise FillError("range_not_resizable", "a page break in the deleted rows")
+    for cell, f, (c1, r1, c2, r2) in _arrays(sheet):
+        if r1 > b and f.get("ref"):
+            f.set("ref", _area_text(c1, r1 + d, c2, r2 + d))
+    for part in book.pkg.related(sheet.part, "drawing"):
+        for anchor in list(book.part(part).root):
+            local = anchor.tag.rsplit("}", 1)[-1]
+            edit = anchor.get("editAs") or "twoCell"
+            if local not in ("twoCellAnchor", "oneCellAnchor") or edit == "absolute":
+                continue
+            start, end = anchor.find(_q("from", XDR_NS)), anchor.find(_q("to", XDR_NS))
+            moved = _move_marker(start, shift)
+            if end is not None:
+                if local == "oneCellAnchor" or edit == "oneCell":
+                    row = end.find(_q("row", XDR_NS))
+                    if row is not None and moved:
+                        row.text = str(int(row.text) + moved)
+                else:
+                    _move_marker(end, shift)
+        book.changed.add(part)
+
+
+def _move_marker(marker, shift):
+    """A drawing anchor's from/to moved with its row (into a deleted row: to
+    the row after them); how many rows it moved."""
+    row_el = marker.find(_q("row", XDR_NS)) if marker is not None else None
+    if row_el is None or not (row_el.text or "").strip().isdigit():
+        return 0
+    row = int(row_el.text) + 1
+    new = shift.row(row)
+    if new is None:
+        new = shift.low
+        offset = marker.find(_q("rowOff", XDR_NS))
+        if offset is not None:
+            offset.text = "0"
+    row_el.text = str(new - 1)
+    return new - row
+
+
+def _move_cells(shift):
+    """The sheet's rows below the range renumbered; deleted rows removed."""
+    sheet, b, d = shift.sheet, shift.bottom, shift.delta
+    if d < 0:
+        for number in [number for number in sheet.rows if shift.gone(number)]:
+            sheet.data.remove(sheet.rows.pop(number))
+        for key in [key for key in sheet.cells if shift.gone(key[1])]:
+            del sheet.cells[key]
+    rows = {}
+    for number, row_el in sorted(sheet.rows.items()):
+        if number > b:
+            number += d
+            row_el.set("r", str(number))
+            for c_el in row_el.findall(_q("c")):
+                col = xf.parse_cell(c_el.get("r"))[0]
+                c_el.set("r", xf.cell_name(col, number))
+        rows[number] = row_el
+    sheet.rows = rows
+    cells = {}
+    for (col, row), cell in sheet.cells.items():
+        if row > b:
+            row += d
+            cell.row = row
+        cells[(col, row)] = cell
+    sheet.cells = cells
+
+
+def _insert_rows(book, shift):
+    """The inserted rows, formatted as the range's last row; a column whose
+    formulas go on row by row goes on in them."""
+    sheet, b, d = shift.sheet, shift.bottom, shift.delta
+    like = sheet.rows.get(b)
+    sources = sorted(((col, cell) for (col, row), cell in sheet.cells.items() if row == b),
+                     key=lambda item: item[0])
+    formulas = {}
+    for col in sorted(shift.continued):
+        source = sheet.cell(col, b)
+        if source is None or source.formula is None:
+            continue
+        if source.ftype != "normal":
+            raise FillError("range_not_resizable", "the formula at %s" % _key(
+                sheet.name, col, b))
+        if b > shift.top:
+            above = sheet.cell(col, b - 1)
+            try:
+                expected = xf.shift(above.formula, 1, 0) if above is not None and \
+                    above.formula is not None else None
+            except xf.Unsupported:
+                expected = None
+            if expected != source.formula:
+                raise FillError("range_not_resizable", "the formulas of column %s do not go "
+                                "on row by row" % xf.col_letters(col))
+        formulas[col] = source.formula
+    for offset in range(1, d + 1):
+        row = b + offset
+        row_el = sheet.row_el(row, like)
+        for key in ("hidden", "collapsed"):
+            row_el.attrib.pop(key, None)
+        for col, source in sources:
+            if col in formulas:
+                cell = sheet.make_cell(col, row, source.style, like)
+                try:
+                    _set_formula(cell, xf.shift(formulas[col], offset, 0))
+                except xf.Unsupported as e:
+                    raise FillError("range_not_resizable", str(e))
+            elif source.style:
+                sheet.make_cell(col, row, source.style, like)
+
+
+def _fill_block(book, block, resize, entry, styles):
+    """The range's rows get the plan's values; `styles` are its last row's
+    cell styles as the sample has them."""
     sheet = block.sheet
     values = {xf.col_number(letter): column for letter, column in entry["values"].items()}
-    like_row = sheet.rows.get(block.bottom)
-    styles = {col: (sheet.cell(col, block.bottom).style if sheet.cell(col, block.bottom)
-                    else 0) for col in block.cols}
+    like_row = sheet.rows.get(block.top)
     for offset in range(resize.rows):
         row = block.top + offset
         for col in block.cols:
             if col in block.formula_cols:
-                if row > block.bottom:
-                    source = sheet.cell(col, block.bottom)
-                    cell = sheet.make_cell(col, row, styles[col], like_row)
-                    if source is not None and source.formula is not None:
-                        _set_formula(cell, xf.shift(source.formula, row - block.bottom, 0))
                 continue
             column = values.get(col)
             value = column[offset] if column is not None and offset < len(column) else None
@@ -1277,13 +1562,8 @@ def _fill_block(book, block, resize, entry):
             if cell is None and value is None:
                 continue
             if cell is None:
-                cell = sheet.make_cell(col, row, styles[col], like_row)
+                cell = sheet.make_cell(col, row, styles.get(col, 0), like_row)
             _set_value(book, cell, value)
-    for row in range(resize.new_bottom + 1, block.bottom + 1):
-        for col in block.cols:
-            cell = sheet.cell(col, row)
-            if cell is not None:
-                _set_value(book, cell, None)
 
 
 def _evaluate(book):
@@ -1346,10 +1626,32 @@ def _same(computed, expected):
     return computed == expected
 
 
-def _controls(book, plan, evaluator):
+def _places(book, keys):
+    """{key: (sheet, cell)} of the cells at "Sheet!A1" keys, to find them
+    again after rows moved."""
+    out = {}
+    for key in keys:
+        where = parse_key(book, key)
+        cell = where[0].cell(where[1], where[2]) if where else None
+        if cell is not None:
+            out[key] = (where[0], cell)
+    return out
+
+
+def _now(place):
+    """(sheet, col, row) of a cell of _places now; None when it was deleted."""
+    if place is None:
+        return None
+    sheet, cell = place
+    if sheet.cells.get((cell.col, cell.row)) is not cell:
+        return None
+    return sheet, cell.col, cell.row
+
+
+def _controls(book, plan, evaluator, places):
     out = []
     for check in plan.get("checks") or []:
-        where = parse_key(book, check["cell"])
+        where = _now(places.get(check["cell"]))
         status, computed = "not_computed", None
         if where is not None:
             try:
@@ -1361,7 +1663,8 @@ def _controls(book, plan, evaluator):
                     computed = str(computed)
                 status = "passed" if _same(computed, check["value"]) else "failed"
         label = _label_left(where[0], where[1], where[2]) if where else None
-        out.append({"cell": check["cell"], "label": label, "template_value": computed,
+        cell = _key(where[0].name, where[1], where[2]) if where else check["cell"]
+        out.append({"cell": cell, "label": label, "template_value": computed,
                     "engine_value": check["value"], "source": check.get("source"),
                     "status": status})
     return out
@@ -1477,11 +1780,23 @@ def apply(package, plan, conf=None):
         resizes.append((_Resize(block, int(entry.get("rows") or 0)), entry))
     if len(resizes) != len(found.blocks):
         raise FillError("sample_changed", "the data ranges differ")
-    _check_resizes(book, [resize for resize, _ in resizes])
-    _move_references(book, found, [resize for resize, _ in resizes])
+    inputs = {key: (sheet, cell) for key, sheet, cell in found.inputs}
+    for key in plan.get("cells") or {}:
+        if key not in inputs:
+            raise FillError("sample_changed", "input cell %s" % key)
+    places = _places(book, [check["cell"] for check in plan.get("checks") or []])
+    _check_moving(book, found, [resize for resize, _ in resizes])
     notices = []
+    # From the lowest range of a sheet up: a range's moves leave the rows above it.
+    for resize, entry in sorted(resizes, key=lambda item: (item[0].block.sheet.index,
+                                                           -item[0].block.bottom)):
+        block = resize.block
+        styles = {col: block.sheet.cell(col, block.bottom).style
+                  for col in block.cols if block.sheet.cell(col, block.bottom)}
+        if resize.delta:
+            _move_rows(book, found, _Shift(resize))
+        _fill_block(book, block, resize, entry, styles)
     for resize, entry in resizes:
-        _fill_block(book, resize.block, resize, entry)
         left = [xf.col_letters(col) for col in resize.block.cols
                 if col not in resize.block.formula_cols and xf.col_letters(col) not in
                 entry["values"] and resize.block.kinds.get(col) != "empty"]
@@ -1490,17 +1805,19 @@ def apply(package, plan, conf=None):
                             "columns": left})
         if not entry.get("rows"):
             notices.append({"code": "range_empty", "range": resize.block.id})
-    inputs = {key: (sheet, cell) for key, sheet, cell in found.inputs}
     for key, spec in (plan.get("cells") or {}).items():
-        if key not in inputs:
-            raise FillError("sample_changed", "input cell %s" % key)
         if spec.get("keep"):
             continue
         _set_value(book, inputs[key][1], spec.get("value") if "value" in spec else None)
+    moved = {}
+    for key, (sheet, cell) in inputs.items():
+        now = _key(sheet.name, cell.col, cell.row)
+        if now != key:
+            moved[key] = now
     done, missed, evaluator = _evaluate(book)
     if missed:
         notices.append({"code": "formulas_not_computed", "count": missed})
-    controls = _controls(book, plan, evaluator)
+    controls = _controls(book, plan, evaluator, places)
     failed = [control["cell"] for control in controls if control["status"] == "failed"]
     if failed:
         notices.append({"code": "control_failed", "cells": failed})
@@ -1521,7 +1838,8 @@ def apply(package, plan, conf=None):
                "input_cells": len(found.inputs),
                "rows": {resize.block.id: resize.rows for resize, _ in resizes},
                "formulas": done + missed, "computed": done}
-    return content, {"notices": notices, "controls": controls, "summary": summary}
+    return content, {"notices": notices, "controls": controls, "summary": summary,
+                     "moved": moved}
 
 
 # -- the filler interface (sample_fill) --------------------------------------------------
@@ -1535,6 +1853,10 @@ def prepare(package, inputs, model, conf):
     mapping, notices = map_template(found, inputs, model, conf)
     plan = build_plan(found, mapping)
     _, done = apply(package, plan, conf)
+    moved = done["moved"]
+    for notice in notices:
+        if notice.get("code") == "input_cleared":
+            notice["cells"] = [moved.get(key, key) for key in notice["cells"]]
     return plan, notices + done["notices"], done["controls"], done["summary"]
 
 

@@ -164,6 +164,7 @@ import clamd  # noqa: E402
 import confidence  # noqa: E402
 import conversations  # noqa: E402
 import corpus  # noqa: E402
+import deck_outline  # noqa: E402
 import directory  # noqa: E402
 import discovery  # noqa: E402
 import docgen  # noqa: E402
@@ -2800,7 +2801,8 @@ def _task_worker(job_id, user, drive, cancel_event=None):
         description, texts = office_agent.pack_inputs(pack, store)
         if sample:
             description = office_agent.with_sample(
-                description, library["name"] if library else sample)
+                description, library["name"] if library else sample,
+                sample_fill.asks(sample, sample_raw, TEMPLATE_FILL))
         if cancel_event.is_set():
             raise office_agent.AgentError("cancelled", "the task was cancelled")
         # R-M13: past the answered rounds allowed, the task computes with the
@@ -2827,6 +2829,15 @@ def _task_worker(job_id, user, drive, cancel_event=None):
             report = task_report.describe(result, office_task.SlotModel(slot, cancel_event,
                                                                         inner),
                                           store=store, texts=texts)
+            # B3: a deck follows the slides the request or an outline file lists.
+            deck = deck_outline.plan(
+                report, result, request.get("query") or "", texts,
+                office_task.SlotModel(slot, cancel_event, inner),
+                company=company_profile.document_facts(COMPANY.facts(),
+                                                       _clearance_of(access)),
+                store=store, sample=sample)
+            if deck:
+                report["deck"] = deck
         if sample and report is not None and not cancel_event.is_set():
             JOBS.stage(user, drive, job_id, "template", 0, 0)
             if problem:
