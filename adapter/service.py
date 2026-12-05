@@ -197,6 +197,7 @@ import llm  # noqa: E402
 import matrix_relay  # noqa: E402
 import named_files  # noqa: E402
 import chat_focus  # noqa: E402
+import office_grounding  # noqa: E402
 import office_agent  # noqa: E402
 import office_batch  # noqa: E402
 import office_inventory  # noqa: E402
@@ -2399,7 +2400,22 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                  for r in req_scope.drive_roots]}
         if office_focus and office_focus.get("folders"):
             office_arg["folders"] = list(office_focus["folders"])
-    answer, backend = llm.generate(query, contexts, lang=lang, history=history,
+    # R-K11: on the hybrid profile, a question about the box, its products, the
+    # company or its documents (or a security or product attribute) is answered
+    # from the documents only, never filled in from general knowledge.
+    gen_profile = profile
+    gen_history = history
+    office_bound = None
+    if office_arg is not None and action is None and profile == "hybrid":
+        office_bound = office_grounding.reason(
+            query if retrieval_query == query else "%s\n%s" % (query, retrieval_query),
+            _office_own_names(),
+            pointed=bool(source_paths) or (office_focus or {}).get("basis") in (
+                chat_focus.BASIS_NAMED, chat_focus.BASIS_CODE, chat_focus.BASIS_FOLDER))
+        if office_bound:
+            gen_profile = "grounded"
+            gen_history = office_grounding.sourced_history(history)
+    answer, backend = llm.generate(query, contexts, lang=lang, history=gen_history,
                                    task=action or ("analyze" if analysing else (
                                        "sample" if chat_sample is not None else (
                                            "review" if review_plan is not None else None))),
@@ -2412,11 +2428,23 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                    progress_callback=progress_callback,
                                    **({"office": office_arg} if office_arg is not None else {}),
                                    **({"sample": chat_sample} if chat_sample else {}),
-                                   **({"profile": profile} if profile == "hybrid" else {}))
+                                   **({"profile": gen_profile} if gen_profile == "hybrid" else {}))
     office_lang = lang if lang is not None else llm.ANSWER_LANG
     office_text = (llm.office_not_found(office_lang, office_arg["drives"],
                                         office_arg.get("folders"))
                    if office_arg is not None else None)
+    office_general = False
+    if office_arg is not None and action is None and gen_profile == "hybrid" and answer:
+        cited = set(re.findall(r"\[#(\d+)\]", answer)) & {
+            str(position) for position in range(1, len(contexts) + 1)}
+        if not cited and office_grounding.admits_missing(answer):
+            # R-K11: the model took it for a document question the passages do not
+            # cover: no general-knowledge fill, the box says where it searched.
+            sys.stderr.write("[adapter] office chat: unsourced hybrid answer replaced\n")
+            answer = office_text
+            backend = (backend or "") + " (unsourced answer replaced)"
+        elif not cited:
+            office_general = True
     office_hint = None
     if office_arg is not None and action is None and answer:
         # R-K9: the files are on the drive: a request to upload, attach or paste
@@ -2444,7 +2472,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     scored = None if office_text is not None and (answer or "").strip() == office_text \
         else answer
     conf = confidence.score(contexts, scored, question=query, history=history,
-                            conversational=chat_only) if profile == "grounded" else None
+                            conversational=chat_only) if gen_profile == "grounded" else None
     if scored and conf and conf["suppress"]:
         # Spec: detected hallucination (ungrounded figure) -> the defensive
         # standard response replaces the fabricated text.
@@ -2482,7 +2510,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                 conf["band"] = confidence.AMBER
             conf["degraded"] = list(conf.get("degraded") or []) + ["partial_count"]
     _, citations = llm.build_context(contexts)
-    if profile == "hybrid" and answer:
+    if gen_profile == "hybrid" and answer:
         valid_refs = {str(citation["ref"]) for citation in citations}
         answer = re.sub(r"\[#(\d+)\]", lambda match: match.group(0)
                         if match.group(1) in valid_refs else "", answer)
@@ -2521,6 +2549,9 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         display = display + "\n\n> " + counting_note
     if display and office_hint:
         display = display + "\n\n> " + office_hint
+    if display and office_general and (answer or "").strip() != (office_text or "").strip():
+        # R-K11: general knowledge, said as such under the answer.
+        display = display + "\n\n> " + office_grounding.general_note(office_lang)
     if display:
         display = display + "\n\n" + (confidence.footer(conf, citations, aid, lang)
                 if conf is not None else
@@ -2570,6 +2601,11 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         result["full_review"] = review_info
     if office_focus is not None:
         result["office_focus"] = office_focus
+    if office_bound:
+        # R-K11: why a hybrid chat question was answered from the documents only.
+        result["office_source_bound"] = office_bound
+    if office_general and (answer or "").strip() != (office_text or "").strip():
+        result["office_general"] = True
     if office_arg is not None and action is None and (
             office_hint is not None or (answer or "").strip() in (
                 office_text, llm.office_not_found(lang, office_arg["drives"],
@@ -2886,6 +2922,22 @@ _TASK_LOCK = threading.Lock()
 
 def _office_agent_on():
     return APP_MODE == APP_WORKSPACE and OFFICE_TASK["enabled"]
+
+
+def _office_own_names():
+    """R-K11: the names that make an Office chat question one about the user's own
+    company (only to route it to the documents, never shown): the company profile's
+    effective name and short name, and ADAPTER_OFFICE_OWN_TERMS."""
+    names = office_grounding.own_terms()
+    try:
+        facts = COMPANY.facts()
+    except Exception:  # noqa: BLE001 -- an unreadable profile adds no name
+        facts = []
+    for fact in facts or ():
+        if (fact.get("group"), fact.get("field")) in (("legal", "name"), ("legal", "short_name")) \
+                and fact.get("state") == "effective" and str(fact.get("value") or "").strip():
+            names.append(str(fact["value"]))
+    return names
 
 
 # The switch at the chat input (R-M3): a chat message never becomes a task by
@@ -3853,7 +3905,7 @@ def _office_chat_contexts(query, question, top_k, req_scope, access, source_path
                              "corpus_ids": list(req_scope.corpus_ids),
                              "question": text, "top_k": k, "max_context_tokens": tokens,
                              "source_paths": list(paths or []), "evidence_chunk_ids": [],
-                             "access": access.as_rag()})
+                             "access": access.as_rag(), **chat_focus.SEARCH_OPTIONS})
         return _visible_contexts(res.get("contexts") or [], access)
 
     named = [str(path) for path in source_paths or () if path]

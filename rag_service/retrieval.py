@@ -9,6 +9,35 @@ def terms(question, limit=32):
     return list(dict.fromkeys(re.findall(r"[^\W_]{2,}", normalized)))[:limit]
 
 
+# -- word stems for the keyword search (R-K11) ----------------------------------
+# Hungarian (and German, Danish) words carry their endings: "titkosítással",
+# "vivesecboxon", "jelszót" never equal the document's "titkosítást",
+# "ViVeSecBox", "jelszavamat", so an exact keyword search misses the passage the
+# question is about. A caller that asks for stems (the Office chat) gets each
+# longer word as a prefix: the word without its last STEM_CUT characters, at
+# least STEM_MIN - 1 kept. No dictionary, no language guess: deterministic.
+STEM_MIN = 6
+STEM_CUT = 4
+
+
+def stem(term):
+    """(text, prefix): the keyword a term searches with."""
+    if len(term) < STEM_MIN:
+        return term, False
+    return term[:max(STEM_MIN - 1, len(term) - STEM_CUT)], True
+
+
+def stems(question, limit=32):
+    """The question's keywords as (text, prefix) pairs, without repeats."""
+    return list(dict.fromkeys(stem(term) for term in terms(question, limit)))
+
+
+def stem_matches(key, words):
+    """Does one keyword (stem()) match a chunk's set of terms()?"""
+    text, prefix = key
+    return any(word.startswith(text) for word in words) if prefix else text in words
+
+
 def match_source(path, sources):
     normalized = (path or "").replace("\\", "/").casefold()
     return not sources or any(

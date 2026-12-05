@@ -322,6 +322,28 @@ python usecase_eval.py chat --out D:\eval\chat-market --csv --distractors --all
 python usecase_eval.py chat --out D:\eval\chat-saved --csv --distractors --saved --all
 ```
 
+**Termék-GYIK a chatben (R-K11).** A `faq` egy szintetikus viszonteladói csomagot épít
+(egy technikai GYIK sok rövid kérdés–válasz párral, mellette termékleírás, viszonteladói
+kézikönyv, versenytárs-összehasonlítás, demó-forgatókönyv, informatikai szabályzat és zaj;
+a valódi csomag szövege nincs benne), a RAG saját tárával indexeli (fallback-beágyazás), és
+15 rövid termékkérdést tesz fel úgy, ahogy az Office chat: `found` (a választ hordozó
+részlet a modellhez kerül), `pair` (a GYIK kérdése és válasza egy részletben), `route`
+(`sources`: a grounded út; `general`: a hybrid út, ahol általános tudás pótolhatja a hiányt;
+`refused`: nincs részlet, a box „nem találtam” szövege), `unsourced` (nincs meg a részlet,
+és az út `general`). Hat általános kérdésen azt is, hogy hybrid marad-e. `--folder` a
+csomag gyökérmappája (alapértelmezés: `Vivesec`, mint a tesztelőnél – a box mentési
+mappájának neve), `--saved` egy korábban elmentett, kitalált választ tesz a mentési
+mappába, `--code` egy másik forrásfát mér (egy régebbi commit `git archive`-ja: annak
+rag_service-e, poc-ja és adaptere, a saját visszakeresésével és útválasztásával; ha nincs
+benne `office_grounding`, minden kérdés hybrid, mint a Sparkon a `locked_hybrid`-del).
+Kimenet: `faq-summary.json` és `.md`.
+
+```powershell
+python usecase_eval.py faq --out D:\eval\faq-new
+python usecase_eval.py faq --out D:\eval\faq-35 --code D:\eval\code-cd5f91f
+python usecase_eval.py faq --out D:\eval\faq-35-tudastar --code D:\eval\code-cd5f91f --folder Tudastar
+```
+
 ## Sablon-mintakészlet (E32, S0)
 
 Szintetikus mintakészlet és pontozó a sablonkitöltéshez (R-M2, R-Kö5, R-M1). Kitalált cég

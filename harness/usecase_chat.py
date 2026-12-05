@@ -69,11 +69,11 @@ class Search:
         self.store = store
         self.calls = 0
 
-    def __call__(self, question, top_k, max_tokens, source_paths=None):
+    def __call__(self, question, top_k, max_tokens, source_paths=None, **options):
         self.calls += 1
         contexts, _ = self.store.search_context(CORPUS, question, top_k=top_k,
                                                 max_context_tokens=max_tokens,
-                                                source_paths=source_paths or None)
+                                                source_paths=source_paths or None, **options)
         return contexts
 
 
@@ -111,8 +111,10 @@ def new_retrieve(question, paths, search, mirror, headers=None):
     files = [p for p in paths if not workpack.is_ai_output(p, RESULT_FOLDER, [DRIVE])]
     keep = lambda path: bool(named) or not workpack.is_ai_output(  # noqa: E731
         path or "", RESULT_FOLDER, [DRIVE])
-    contexts, info = chat_focus.retrieve(question, search, TOP_K, MAX_TOKENS, files, [DRIVE],
-                                         named=named, keep=keep, headers=headers)
+    options = dict(getattr(chat_focus, "SEARCH_OPTIONS", {}))
+    contexts, info = chat_focus.retrieve(
+        question, lambda q, k, t, p: search(q, k, t, p, **options), TOP_K, MAX_TOKENS, files,
+        [DRIVE], named=named, keep=keep, headers=headers)
     return contexts, info
 
 

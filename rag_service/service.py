@@ -19,6 +19,8 @@ Contract summary:
             POST /index/records                    (E29: tagged records below a folder)
   delete    POST /index/drop/tree
   retrieval POST /rag/search_context
+            ({"lexical_stems": true}: the keyword search by word stems, R-K11;
+            the Office chat asks for it, otherwise exact words as before)
             POST /rag/document_context
             POST /rag/scope_stats                  (E03: per-caller counts)
             POST /rag/table_headers                (R-M6: sheet names and column labels
@@ -433,6 +435,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(400, key + " must be a bounded list of nonempty strings")
                 options[key] = value
         options["access"] = self._access(body)
+        if body.get("lexical_stems"):
+            options["lexical_stems"] = True
         contexts, debug = STORE.search_context(scope, question, top_k, max_tokens, **options)
         out = {"contexts": contexts}
         if body.get("include_debug"):

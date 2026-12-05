@@ -481,6 +481,18 @@ OFFICE_CAPABILITIES = (
     "likely reading, state that assumption in one sentence, and answer.\n"
 )
 
+# R-K11: the Office chat on the hybrid profile. The box routes the questions it
+# recognises to the documents before the model is called (office_grounding);
+# this rule covers the rest.
+OFFICE_HYBRID_RULE = (
+    "GENERAL KNOWLEDGE LIMIT: facts about this box, the ViVeSec products, the user's "
+    "company, its products and its documents (security, encryption, passwords and their "
+    "recovery, backup, access, licences, prices, warranty, features) come ONLY from "
+    "DOCUMENTS with their [#n] markers. When DOCUMENTS do not cover such a question, say "
+    "that the search found no relevant passage and where you searched, and do not answer "
+    "it from general knowledge, not even as 'usually' or 'typically'.\n"
+)
+
 _OFFICE_NOT_FOUND = {
     "Hungarian": (
         "A keresés nem hozott a kérdéshez releváns részletet, ezért nem állítok róla semmit. "
@@ -1131,6 +1143,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
         system += organisation_block()
         if office is not None:
             system += office_block(office.get("drives"), office.get("folders"))
+            system += "\n" + OFFICE_HYBRID_RULE
         user = (
             "CURRENT REQUEST: %s\n\nDOCUMENTS (use only if relevant to this request):\n%s\n\n"
             "%s"

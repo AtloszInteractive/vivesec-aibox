@@ -694,7 +694,7 @@ class RagStore:
 
     def search_context(self, corpus_id, question, top_k=3, max_context_tokens=4000,
                        corpus_ids=None, source_paths=None, evidence_chunk_ids=None,
-                       access=None):
+                       access=None, lexical_stems=False):
         scope = normalize_corpus_ids(corpus_id, corpus_ids)
         if not scope or not question or top_k <= 0:
             return [], {"chunk_hits_count": 0, "estimated_tokens": 0}
@@ -726,11 +726,13 @@ class RagStore:
         dense = above[:pool_size]
         # Further dense hits only feed spreading (retrieval.spread), not the ranking.
         further = above[pool_size:wide_size]
-        query_terms = set(retrieval.terms(question))
+        query_terms = set(retrieval.stems(question) if lexical_stems
+                          else ((term, False) for term in retrieval.terms(question)))
         frequencies = {}
         matches = {}
         for score, doc, chunk in candidates:
-            matched = query_terms.intersection(retrieval.terms(chunk["text"], limit=None))
+            words = set(retrieval.terms(chunk["text"], limit=None))
+            matched = {key for key in query_terms if retrieval.stem_matches(key, words)}
             matches[chunk["chunk_id"]] = matched
             for term in matched:
                 frequencies[term] = frequencies.get(term, 0) + 1

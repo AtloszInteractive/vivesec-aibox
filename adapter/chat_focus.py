@@ -42,6 +42,9 @@ MAX_BATCHES = 5
 # The wide search of a question that names nothing.
 POOL_K = 20
 POOL_TOKENS = 16000
+# R-K11: what the chat's searches ask the RAG for besides the question: the
+# keyword search by word stems ("vivesecboxon" finds "ViVeSecBox").
+SEARCH_OPTIONS = {"lexical_stems": True}
 
 BASIS_NAMED, BASIS_CODE, BASIS_FOLDER = "named", "code", "folder"
 BASIS_FOCUS, BASIS_SEARCH = "focus", "search"

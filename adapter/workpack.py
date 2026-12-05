@@ -31,6 +31,7 @@ them come with the adapter integration (A8).
 """
 import base64
 import os
+import re
 import stat
 import time
 
@@ -156,17 +157,37 @@ def _in_result_folder(path, result_folder):
     return any(part.casefold() == name for part in _segments(path)[:-1])
 
 
-def in_box_save_folder(path, drive_roots):
-    """Is `path` under the folder the ViVeSecBox files saved results into
-    (`wsfs.BOX_SAVE_FOLDER`), at the root of one of the drives? Only the top
-    level counts: a user's own folder of that name deeper down is theirs."""
+_SAVE_PERIOD = re.compile(r"^\d{4}(?:-\d{1,2})?$")
+
+
+def _box_save_parts(path, drive_roots):
+    """The segments of `path` below its drive root when it lies in the drive's
+    top-level folder named `wsfs.BOX_SAVE_FOLDER`, else None."""
     folder = wsfs.BOX_SAVE_FOLDER.casefold()
     for root in drive_roots or ():
         base = corpus.norm(root).rstrip("/")
         if path.startswith(base + "/"):
-            return path[len(base) + 1:].split("/")[0].casefold() == folder \
-                and "/" in path[len(base) + 1:]
-    return False
+            parts = path[len(base) + 1:].split("/")
+            return parts if parts[0].casefold() == folder else None
+    return None
+
+
+def in_box_save_folder(path, drive_roots):
+    """Is `path` a file the ViVeSecBox saved for us: under the box's save folder
+    (`wsfs.BOX_SAVE_FOLDER`) at the root of one of the drives, in a period folder
+    the box names (`ViveSec/2026-12/<name>`, `ViveSec/2026/07/<name>`)? Only the
+    top level counts: a user's own folder of that name deeper down is theirs, and
+    so is a top-level folder of that name the user filled ("Vivesec/GYIK.docx",
+    a reseller pack, R-K11): its files are sources."""
+    parts = _box_save_parts(path, drive_roots)
+    return bool(parts) and len(parts) >= 3 and bool(_SAVE_PERIOD.match(parts[1]))
+
+
+def names_box_save_folder(path, drive_roots):
+    """Does a path the user named point into the box's save folder: the folder
+    itself, a period folder of it, or a file the box saved?"""
+    parts = _box_save_parts(path, drive_roots)
+    return bool(parts) and (len(parts) == 1 or bool(_SAVE_PERIOD.match(parts[1])))
 
 
 def is_ai_output(path, result_folder, drive_roots=()):
@@ -639,7 +660,8 @@ def inventory(source, items, scope, visible=None, result_folder=None, exclude=()
     for path in requested:
         # An output folder or file the user named is wanted; one met only
         # while walking a wider folder is not.
-        named = is_ai_output(path + "/x", result_folder, roots)
+        named = (_in_result_folder(path + "/x", result_folder)
+                 or names_box_save_folder(path, roots))
         kind = source.kind(path)
         if kind == "file":
             entry = source.stat(path)
