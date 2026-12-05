@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import { Toaster } from "@/components/ui/sonner";
 import {
   askSystemNotice,
   canAskSystemNotice,
@@ -25,6 +26,7 @@ import { getDataInsightCopy } from "./data-insight";
 import { DriveExplorerModal } from "./DriveExplorerModal";
 import {
   answerBlocks,
+  inlineSpans,
   optionValue,
   parseMemoTitle,
   parseReport,
@@ -1034,6 +1036,9 @@ export function ViveSecApp() {
   return (
     <LanguageProvider>
       <ViveSecAppInner />
+      {/* The app's toasts (a finished task, a save, an error) were sent to nobody: no
+          Toaster was mounted. One here serves every build (web, tile, Matrix, Office). */}
+      <Toaster position="bottom-left" closeButton />
     </LanguageProvider>
   );
 }
@@ -1722,7 +1727,25 @@ function ViveSecAppInner() {
   const jobStatusRef = useRef(new Map<string, string>());
   const selectedJobIdRef = useRef<string | null>(null);
   selectedJobIdRef.current = selectedJobId;
+  const backgroundJobsRef = useRef(backgroundJobs);
+  backgroundJobsRef.current = backgroundJobs;
+  // Jobs that ended while this page was hidden: announced when the user returns.
+  const missedJobsRef = useRef(new Set<string>());
   const [systemNoticeOffer, setSystemNoticeOffer] = useState(canAskSystemNotice);
+  const announceJob = (job: BackgroundJob) => {
+    const outcome =
+      job.status === "done"
+        ? (officeOutcomeText(job.task_status, tm, false) ?? tm("Completed"))
+        : tm(job.status === "interrupted" ? "Interrupted" : "Failed");
+    const label = officeJobLabel(job, tm) || tm("Background task");
+    toast(tm("Task finished"), {
+      description: `${label} · ${outcome}`,
+      duration: 15_000,
+      action: { label: tm("Open"), onClick: () => openJob(job.job_id) },
+    });
+  };
+  const announceJobRef = useRef(announceJob);
+  announceJobRef.current = announceJob;
   useEffect(() => {
     const before = jobStatusRef.current;
     for (const job of backgroundJobs) {
@@ -1733,22 +1756,40 @@ function ViveSecAppInner() {
       }
       const visible = document.visibilityState === "visible";
       if (visible && selectedJobIdRef.current === job.job_id) continue;
-      const outcome =
-        job.status === "done"
-          ? (officeOutcomeText(job.task_status, tm, false) ?? tm("Completed"))
-          : tm(job.status === "interrupted" ? "Interrupted" : "Failed");
-      const label = officeJobLabel(job, tm) || tm("Background task");
-      if (visible && claimNotice("toast", job.job_id)) {
-        toast(tm("Task finished"), {
-          description: `${label} · ${outcome}`,
-          action: { label: tm("Open"), onClick: () => openJob(job.job_id) },
-        });
-      } else if (!visible && systemNoticeAllowed() && claimNotice("system", job.job_id)) {
-        showSystemNotice(tm("Task finished"), `${label} · ${outcome}`, job.job_id);
+      if (visible) {
+        if (claimNotice("toast", job.job_id)) announceJob(job);
+        continue;
+      }
+      if (systemNoticeAllowed() && claimNotice("system", job.job_id)) {
+        const outcome =
+          job.status === "done"
+            ? (officeOutcomeText(job.task_status, tm, false) ?? tm("Completed"))
+            : tm(job.status === "interrupted" ? "Interrupted" : "Failed");
+        showSystemNotice(
+          tm("Task finished"),
+          `${officeJobLabel(job, tm) || tm("Background task")} · ${outcome}`,
+          job.job_id,
+        );
+      } else {
+        missedJobsRef.current.add(job.job_id);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backgroundJobs]);
+  useEffect(() => {
+    const back = () => {
+      if (document.visibilityState !== "visible") return;
+      for (const id of [...missedJobsRef.current]) {
+        missedJobsRef.current.delete(id);
+        const job = backgroundJobsRef.current.find((item) => item.job_id === id);
+        if (job && needsAttention(job) && selectedJobIdRef.current !== id && claimNotice("toast", id)) {
+          announceJobRef.current(job);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  }, []);
   useEffect(() => {
     const base = document.title.replace(/^\(\d+\) /, "");
     const apply = () => {
@@ -5936,15 +5977,19 @@ function ThinkingBubble({
 }
 
 function renderInline(text: string) {
-  // Bold **x**
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((p, i) =>
-    p.startsWith("**") && p.endsWith("**") ? (
+  return inlineSpans(text).map((s, i) =>
+    s.kind === "bold" ? (
       <strong key={i} className="font-semibold text-ink">
-        {p.slice(2, -2)}
+        {s.text}
       </strong>
+    ) : s.kind === "italic" ? (
+      <em key={i}>{s.text}</em>
+    ) : s.kind === "code" ? (
+      <code key={i} className="rounded bg-ink/10 px-1 py-px font-mono text-[0.92em]">
+        {s.text}
+      </code>
     ) : (
-      <span key={i}>{p}</span>
+      <span key={i}>{s.text}</span>
     ),
   );
 }
@@ -7125,16 +7170,22 @@ function saveName(prefix: string, subject?: string, title?: string) {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const time = `${pad(now.getHours())}${pad(now.getMinutes())}`;
+  const time = `${pad(now.getHours())}-${pad(now.getMinutes())}`;
   // The conversation's title names it like a task result (office_task.result_name):
-  // `YYYY-MM-DD HHMM <title>`, the title cut and free of forbidden characters.
-  const short = (title ?? "")
+  // `YYYY-MM-DD HH-MM <title>` (a bare "2023" would read as a year), the title cut
+  // at a word end and free of forbidden characters.
+  const cleaned = (title ?? "")
     // eslint-disable-next-line no-control-regex
     .replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, " ")
     .split(/\s+/)
     .filter(Boolean)
-    .join(" ")
-    .slice(0, 60)
+    .join(" ");
+  const space = cleaned.slice(0, 60).lastIndexOf(" ");
+  const short = (
+    cleaned.length <= 60 || cleaned[60] === " " || space < 30
+      ? cleaned.slice(0, 60)
+      : cleaned.slice(0, space)
+  )
     .replace(/[ .]+$/, "")
     .replace(/^[ .]+/, "");
   if (short) return `${day} ${time} ${short}`;

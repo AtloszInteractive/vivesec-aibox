@@ -1983,7 +1983,7 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
               <li key={step.name ?? index} className="flex items-start gap-2 text-[12px]">
                 <span className="mt-0.5">{stepIcon(step.status)}</span>
                 <span className={step.status === "done" ? "text-ink/80" : "text-ink/60"}>
-                  {step.title || step.name}
+                  {step.title || tm("Step {n}").replace("{n}", String(index + 1))}
                 </span>
               </li>
             ))}

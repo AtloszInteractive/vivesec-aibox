@@ -132,6 +132,44 @@ export function answerBlocks(body: string): AnswerBlock[] {
     .filter((b) => b.kind === "list" || b.kind === "table" || b.text.length > 0);
 }
 
+/** One run of inline text: plain, bold, italic or code. */
+export type InlineSpan = { kind: "text" | "bold" | "italic" | "code"; text: string };
+
+const INLINE_MARKS =
+  /\*\*([^*]+)\*\*|`([^`]+)`|__([^_]+)__|\*([^*\s](?:[^*]*[^*\s])?)\*|_([^_\s](?:[^_]*[^_\s])?)_/g;
+const WORD = /[\p{L}\p{N}_]/u;
+
+/** The inline markdown the box's answers use (`**bold**`, `*italic*`, `` `code` ``,
+ *  `__bold__`, `_italic_`) as spans, with the signs left out. Single `*` / `_` and
+ *  `__` only count at a word edge, so "2*3", "snake_case" and "UC04__partner" stay
+ *  as written. */
+export function inlineSpans(text: string): InlineSpan[] {
+  const spans: InlineSpan[] = [];
+  let from = 0;
+  INLINE_MARKS.lastIndex = 0;
+  for (let m = INLINE_MARKS.exec(text); m; m = INLINE_MARKS.exec(text)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    const mark = m[0].startsWith("**") || m[0].startsWith("__") ? m[0].slice(0, 2) : m[0][0];
+    if (mark === "__" || mark === "_" || mark === "*") {
+      const before = start > 0 ? text[start - 1] : "";
+      const after = end < text.length ? text[end] : "";
+      const edge = (c: string) => !c || !(WORD.test(c) || c === mark[0]);
+      if (!edge(before) || !edge(after)) {
+        INLINE_MARKS.lastIndex = start + 1;
+        continue;
+      }
+    }
+    if (start > from) spans.push({ kind: "text", text: text.slice(from, start) });
+    if (mark === "**" || mark === "__") spans.push({ kind: "bold", text: m[1] ?? m[3] });
+    else if (mark === "`") spans.push({ kind: "code", text: m[2] });
+    else spans.push({ kind: "italic", text: m[4] ?? m[5] });
+    from = end;
+  }
+  if (from < text.length) spans.push({ kind: "text", text: text.slice(from) });
+  return spans;
+}
+
 /** An answer as the text to read out loud: the markdown signs left out, a
  *  table read row by row ("Task: x. Owner: y.") and the box's "> " notes and
  *  headings as plain sentences. */
