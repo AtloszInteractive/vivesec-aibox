@@ -138,6 +138,22 @@
   ],
   "ui": {
     "graph_label": {"en": "Relationships", "hu": "Kapcsolatok", "da": "Relationer", "de": "Beziehungen"},
+    "copresence_subtypes": ["inmate"],
+    "planner_examples": {
+      "find_pattern": "who visited the inmates placed in a given cell = start {kind: the visitors' kind}, steps [{relation: the visit relation, kind: the inmates' kind}, {relation: the placement relation, name: the cell}]",
+      "person_chain": "the other inmates who share a named person's contacts = start {name: the person}, steps [{relation: the contact relation, kind: person}, {relation: the contact relation, kind: the inmates' kind}]",
+      "count_entity": "the most visited inmate = relation: the visit relation, kind: the inmates' kind; the cell with the most inmates = relation: the placement relation, kind: the cells' kind, other_kind: the inmates' kind",
+      "count_other": "who visited a given person most often = name: that person",
+      "count_period": "visits per month",
+      "sequence": "an incident within 30 days after a visit = first: the visit relation, then: the involvement relation, within_days: 30, kind: the visited side's kind",
+      "relation_words": "a contact, a visit, a call",
+      "identifier_chain": "who uses a number and whose contacts they are = start {name: the number}, steps [{relation: the use relation}, {relation: the contact relation, kind: the inmates' kind}]",
+      "kind_words": "inmates, a visitor, cells, incidents",
+      "two_part": "who did X most, and who visited them",
+      "investigate_chain": "their contacts, the other inmates those contacts belong to, the people sharing an incident with them, and so on",
+      "investigate_people": "inmates",
+      "investigate_levels": "a person's contacts, or the holders of a number = 1; the other inmates those contacts belong to, or the people sharing an event with the person = 2; their contacts = 3; the further inmates of those = 4"
+    },
     "starters": [
       {"id": "person_relations", "needs": [],
        "label": {"en": "Relations of a person", "hu": "Egy személy kapcsolatai", "da": "En persons relationer", "de": "Beziehungen einer Person"},

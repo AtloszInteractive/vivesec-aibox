@@ -85,6 +85,42 @@ function adapterAdmin<T>(endpoint: string, body?: Record<string, unknown>): Prom
   });
 }
 
+/* ------------------------------------------- questions from the documents (E34) */
+
+/** One generated question; `text` is null when a document it was drawn from is
+ *  no longer visible to this administrator (`withheld`). */
+export type AdminDocQuestion = {
+  id: string;
+  hidden: boolean;
+  sources: number;
+  withheld: boolean;
+  text: Record<"en" | "hu" | "da" | "de", string> | null;
+};
+
+export type AdminDocQuestionDrive = {
+  drive: string;
+  name: string;
+  status: "ok" | "empty" | "failed" | "none";
+  generated_at: number | null;
+  error?: string | null;
+  pending: boolean;
+  questions: AdminDocQuestion[];
+};
+
+export type AdminDocQuestions = {
+  enabled: boolean;
+  quiet_seconds: number;
+  drives: AdminDocQuestionDrive[];
+};
+
+export const listDocQuestions = () => adapterAdmin<AdminDocQuestions>("questions/list", {});
+
+export const hideDocQuestion = (drive: string, id: string, hidden: boolean) =>
+  adapterAdmin<{ ok: boolean }>("questions/hide", { drive, id, hidden });
+
+export const regenerateDocQuestions = (drive: string) =>
+  adapterAdmin<{ ok: boolean }>("questions/regenerate", { drive });
+
 /* ------------------------------------------------------------------ types */
 
 export type AdminUser = {

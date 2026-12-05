@@ -19,6 +19,7 @@ import starters
 
 BV_PROFILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir,
                           "graph_service", "profiles", "bv.json")
+GENERIC_PROFILE = os.path.join(os.path.dirname(BV_PROFILE), "generic.json")
 # What the Matrix UI offered before E33 (ViveSecApp STARTERS and their translations).
 BV_BEFORE = {
     "en": [("Relations of a person", "Who is directly related to: "),
@@ -108,19 +109,58 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(["informants", "x"], [s["id"] for s in starters.build(
             member, "en", {"PROVIDED_INFO"})["starters"]])
 
+    def test_ranking_is_opt_in_and_puts_the_most_data_first(self):
+        items = [starter("a"), starter("b", ["VISITED"]), starter("c", ["USES"]), starter("d")]
+        counts = {"VISITED": 2, "USES": 9}
+        # Without the switch (the BV profile): the profile's own order.
+        self.assertEqual(["a", "b", "c", "d"], [s["id"] for s in starters.build(
+            profile(items), "en", set(counts), counts)["starters"]])
+        self.assertEqual(["c", "b", "a", "d"], [s["id"] for s in starters.build(
+            profile(items, rank_starters=True), "en", set(counts), counts)["starters"]])
+
+    def test_subject_queries_and_the_visible_pick(self):
+        prof = dict(profile([dict(starter("a", ["USES"]), subject="person"),
+                             dict(starter("b"), subject="product"),
+                             dict(starter("c"), subject="nonsense"), starter("d")]),
+                    entity_subtypes=[{"id": "product", "type": "object"}])
+        queries = starters.subject_queries(prof, prof["ui"]["starters"])
+        self.assertEqual([(["a"], {"focus": {"types": ["person"]}, "group_by": "focus",
+                                   "limit": 5, "relations": ["USES"]}),
+                          (["b"], {"focus": {"subtypes": ["product"]}, "group_by": "focus",
+                                   "limit": 5})], queries)
+        res = {"rows": [{"node": {"label": "Hidden Person"}, "samples": [
+                    {"evidence": [{"doc_id": "d1"}]}]},
+                        {"node": {"label": "Seen\u202e Person\n"}, "samples": [
+                            {"evidence": [{"doc_id": "d1"}, {"doc_id": "d2"}]}]}],
+               "documents": {"d1": {"source_path": "/drives/hr/x"},
+                             "d2": {"source_path": "/drives/finance/y"}}}
+        visible = lambda path: path.startswith("/drives/finance/")  # noqa: E731
+        self.assertEqual("Seen Person", starters.pick_subject(res, visible))
+        self.assertIsNone(starters.pick_subject(res, lambda path: False))
+        self.assertIsNone(starters.pick_subject({"rows": [{"node": {"label": "x" * 81},
+                                                           "samples": []}]}, visible))
+        out = starters.build(prof, "en", {"USES"}, {"USES": 1}, {"a": "Seen Person"})
+        self.assertEqual([("a", "Seen Person"), ("b", None), ("c", None), ("d", None)],
+                         [(s["id"], s.get("subject")) for s in out["starters"]])
+
 
 class Graph:
     """The graph service as the endpoint sees it: relation counts per type."""
 
-    def __init__(self, enabled=True, counts=None, fail=False):
+    def __init__(self, enabled=True, counts=None, fail=False, subjects=None):
         self.enabled, self.counts, self.fail, self.calls = enabled, counts or {}, fail, []
+        self.subjects = subjects or {}
 
     def post(self, path, body, timeout=None):
         import graph
         self.calls.append((path, body))
         if self.fail:
             raise graph.GraphError(503, {"ok": False, "error": "away"})
-        assert path == "/query/aggregate" and body["group_by"] == "relation"
+        assert path == "/query/aggregate"
+        if body["group_by"] == "focus":
+            kind = (body["focus"].get("types") or body["focus"].get("subtypes"))[0]
+            return self.subjects.get(kind) or {"rows": [], "documents": {}}
+        assert body["group_by"] == "relation"
         return {"rows": [{"key": r, "count": self.counts[r]} for r in body["relations"]
                          if self.counts.get(r)]}
 
@@ -199,6 +239,33 @@ class StartersHttpTest(unittest.TestCase):
                                    prof=bv)
         self.assertNotIn("shared_cell", [s["id"] for s in out["starters"]])
         self.assertIn("visitors_period", [s["id"] for s in out["starters"]])
+
+    @unittest.skipUnless(os.path.exists(GENERIC_PROFILE), "needs graph_service/ next to adapter/")
+    def test_generic_ranks_and_names_a_visible_starting_entity(self):
+        with open(GENERIC_PROFILE, encoding="utf-8") as f:
+            generic = json.load(f)
+        seen = "/storage/drives/finance/a.pdf"
+        mock = Graph(counts={"WORKS_FOR": 1, "USES": 7, "PARTICIPATED_IN": 3}, subjects={
+            # The top person rests only on a document of another drive: skipped.
+            "person": {"rows": [
+                {"node": {"label": "Outside Olga"}, "samples": [{"evidence": [{"doc_id": "x"}]}]},
+                {"node": {"label": "Anna Berg"}, "samples": [{"evidence": [{"doc_id": "s"}]}]}],
+                "documents": {"x": {"source_path": "/storage/drives/hr/b.pdf"},
+                              "s": {"source_path": seen}}},
+            "event": {"rows": [{"node": {"label": "Board meeting"},
+                                "samples": [{"evidence": [{"doc_id": "x"}]}]}],
+                      "documents": {"x": {"source_path": "/storage/drives/hr/b.pdf"}}}})
+        status, out = self.request({"lang": "en"}, mock, prof=generic)
+        self.assertEqual((200, "profile"), (status, out["source"]), out)
+        self.assertEqual(["shared_identifier", "event_participants", "organisation_members",
+                          "entity_connections", "timeline", "common_connections"],
+                         [s["id"] for s in out["starters"]])
+        subjects = {s["id"]: s.get("subject") for s in out["starters"]}
+        self.assertEqual({"shared_identifier": "Anna Berg", "event_participants": None,
+                          "organisation_members": None, "entity_connections": "Anna Berg",
+                          "timeline": "Anna Berg", "common_connections": None}, subjects)
+        focus = [body for _, body in mock.calls if body["group_by"] == "focus"]
+        self.assertTrue(focus and all(body["corpus_ids"] and "access" in body for body in focus))
 
     def test_a_failed_count_offers_no_question_that_needs_data(self):
         prof = profile([starter("a"), starter("b", ["VISITED"])])

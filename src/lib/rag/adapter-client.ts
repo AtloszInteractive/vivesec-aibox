@@ -2789,8 +2789,9 @@ export async function adapterTaskSave(
   };
 }
 
-/** E33: a typical question of a fresh chat; profile texts come translated. */
-export type ChatStarter = { id: string; label: string; template: string };
+/** E33: a typical question of a fresh chat; profile texts come translated.
+ *  E34: `subject`, an entity of the caller's scope to start from. */
+export type ChatStarter = { id: string; label: string; template: string; subject?: string };
 
 export type ChatStarters = {
   /** The relationship view's name from the domain profile; null: the default. */
@@ -2798,7 +2799,12 @@ export type ChatStarters = {
   starters: ChatStarter[];
   source: "profile" | "documents";
   graph: boolean;
+  /** E34 F3b: questions the box generated from the documents of the scope's
+   *  drives (model output, sanitised by the box; shown as plain text). */
+  docQuestions: DocQuestion[];
 };
+
+export type DocQuestion = { id: string; drive: string; question: string };
 
 /** The typical questions for the caller's scope, in `lang` (a code: "hu"). A
  *  POST: the tile drops a GET's query string. */
@@ -2814,10 +2820,18 @@ export async function adapterStarters(
   return {
     graphLabel: str(body.graph_label) || null,
     starters: objList<Record<string, unknown>>(body.starters)
-      .map((s) => ({ id: str(s.id), label: str(s.label), template: str(s.template) }))
+      .map((s) => ({
+        id: str(s.id),
+        label: str(s.label),
+        template: str(s.template),
+        subject: str(s.subject) || undefined,
+      }))
       .filter((s) => s.id && s.label && s.template),
     source: body.source === "profile" ? "profile" : "documents",
     graph: body.graph === true,
+    docQuestions: objList<Record<string, unknown>>(body.doc_questions)
+      .map((q) => ({ id: str(q.id), drive: str(q.drive), question: str(q.question) }))
+      .filter((q) => q.id && q.question),
   };
 }
 

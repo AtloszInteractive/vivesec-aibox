@@ -132,9 +132,15 @@ export function ProfileSuggestions({
     setRows((current) => current.map((r) => (r.key === key ? { ...r, ...change } : r)));
   const setLabel = (row: Row, lang: (typeof LANGS)[number], value: string) =>
     update(row.key, { labels: { ...(row.labels ?? { en: "" }), [lang]: value } as GraphLabel });
+  const setTemplate = (row: Row, lang: (typeof LANGS)[number], value: string) =>
+    update(row.key, {
+      template: { ...(row.template ?? { en: "" }), [lang]: value } as GraphLabel,
+    });
 
   function changeText(c: GraphProfileChange): string {
     if (c.change === "relation") return fill(tm("New relation type: {id}"), { id: c.relation });
+    if (c.change === "starter")
+      return fill(tm("New typical question: {name}"), { name: c.starter });
     if (c.change === "synonyms")
       return fill(tm("{relation}: new words {words}"), {
         relation: relationName(c.relation),
@@ -153,6 +159,9 @@ export function ProfileSuggestions({
       <p className="text-[11px] text-ink/60">
         {tm(
           "Links the extraction could only label because no relation type fitted, and identifiers no pattern knows, counted over the documents you may see. Accept what fits; nothing changes until you save the new version.",
+        )}{" "}
+        {tm(
+          "Relation types with data but no typical question yet get a suggested question, without names or numbers.",
         )}
       </p>
       <button className={button} disabled={busy !== null} onClick={() => void load()}>
@@ -219,10 +228,21 @@ export function ProfileSuggestions({
                   className="h-3.5 w-3.5 accent-[#8C49E9]"
                 />
                 <span className="font-medium">
-                  {row.kind === "relation" ? `“${row.label}”` : row.shape}
-                </span>
-                <span className="text-[11px] text-ink/50">
                   {row.kind === "relation"
+                    ? `“${row.label}”`
+                    : row.kind === "starter"
+                      ? `“${label(row.labels)}”`
+                      : row.shape}
+                </span>
+                {row.kind === "starter" && (
+                  <span className="text-[11px] text-ink/50">
+                    {fill(tm("Typical question for: {relation}"), {
+                      relation: relationName(row.relation),
+                    })}
+                  </span>
+                )}
+                <span className="text-[11px] text-ink/50">
+                  {row.kind !== "identifier"
                     ? fill(tm("{n} links in {m} documents"), {
                         n: row.support.relations ?? 0,
                         m: row.support.documents,
@@ -244,7 +264,43 @@ export function ProfileSuggestions({
                   {row.source === "model" ? tm("suggested by the model") : tm("to be named")}
                 </span>
               </div>
-              {row.accepted && (
+              {row.accepted && row.kind === "starter" && (
+                <div className="mt-2 space-y-1">
+                  <span className="block text-[10px] text-ink/50">{tm("Button text")}</span>
+                  <div className="grid grid-cols-2 gap-1 md:grid-cols-4">
+                    {LANGS.map((lang) => (
+                      <label key={lang} className="block">
+                        <span className="mb-0.5 block text-[10px] uppercase text-ink/50">
+                          {lang}
+                        </span>
+                        <input
+                          value={row.labels?.[lang] ?? ""}
+                          onChange={(e) => setLabel(row, lang, e.target.value)}
+                          className={input}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <span className="block text-[10px] text-ink/50">
+                    {tm("Question put into the input box")}
+                  </span>
+                  <div className="grid grid-cols-2 gap-1 md:grid-cols-4">
+                    {LANGS.map((lang) => (
+                      <label key={lang} className="block">
+                        <span className="mb-0.5 block text-[10px] uppercase text-ink/50">
+                          {lang}
+                        </span>
+                        <input
+                          value={row.template?.[lang] ?? ""}
+                          onChange={(e) => setTemplate(row, lang, e.target.value)}
+                          className={input}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {row.accepted && row.kind !== "starter" && (
                 <div className="mt-2 grid gap-2 md:grid-cols-2">
                   <label className="block">
                     <span className="mb-0.5 block text-[10px] text-ink/50">{tm("What to do")}</span>

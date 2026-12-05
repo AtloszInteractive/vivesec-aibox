@@ -172,6 +172,74 @@ class ApplyTest(unittest.TestCase):
             ps.apply(PROFILE, [])
 
 
+class StarterTest(unittest.TestCase):
+    """E34 F5: typical questions for relation types with data but no question."""
+
+    def store(self, n=6, docs=2, rel="CALLED"):
+        s = MemoryGraphStore()
+        for d in range(docs):
+            doc_id = "q%d" % d
+            entities, mentions, relations = [], [], []
+            for i in range(n):
+                a, b = "%s-a%d" % (doc_id, i), "%s-b%d" % (doc_id, i)
+                entities += [Entity(a, "person", "", "Kovács Gábor"),
+                             Entity(b, "identifier", "", "+36 70 111 22%02d" % i)]
+                mentions += [Mention(a + "m", doc_id, a, "Kovács Gábor"),
+                             Mention(b + "m", doc_id, b, "+36 70")]
+                relations.append(Relation("%s-r%d" % (doc_id, i), rel, a, b, evidence=[
+                    Evidence(doc_id, "Kovács Gábor hívta")]))
+            s.put_document(Document(doc_id, "c1", "/a/%s.pdf" % doc_id, profile=CURRENT),
+                           entities, mentions, relations)
+        return s.view(Scope(["c1"], BELA))
+
+    def test_a_question_for_a_used_type_without_one_and_no_names_in_it(self):
+        answer = {"labels": [], "identifiers": [], "starters": [
+            {"n": 0, "label": {"en": "Calls of a person", "hu": "Kovács Gábor hívásai",
+                               "da": "Opkald 2026", "de": "Anrufe einer Person"},
+             "template": {"en": "Whom did this person call", "hu": "Kiket hívott: ",
+                          "da": "Hvem ringede: ", "de": "Wen rief an: "}}]}
+        llm = FakeLLM(answer)
+        out = ps.suggest(self.store(), PROFILE, llm)
+        starter = next(i for i in out["items"] if i["kind"] == "starter")
+        self.assertEqual(("called", ["CALLED"], "model", {"relations": 12, "documents": 2}),
+                         (starter["id"], starter["needs"], starter["source"], starter["support"]))
+        self.assertEqual("Whom did this person call: ", starter["template"]["en"])
+        # A name of the view or a number in a language: that language takes the rule's text.
+        called = next(r for r in PROFILE["relation_types"] if r["id"] == "CALLED")
+        self.assertEqual(called["label"]["hu"], starter["labels"]["hu"])
+        self.assertEqual(called["label"]["da"], starter["labels"]["da"])
+        self.assertEqual("Anrufe einer Person", starter["labels"]["de"])
+        # The model saw the type and its ends, never a name or a value.
+        self.assertIn("CALLED", llm.calls[0][1])
+        for absent in ("Kovács", "+36"):
+            self.assertNotIn(absent, llm.calls[0][1])
+            self.assertNotIn(absent, json.dumps(out, ensure_ascii=False))
+        profile, changes = ps.apply(PROFILE, [starter])
+        self.assertEqual([{"change": "starter", "starter": "called"}], changes)
+        added = profile["ui"]["starters"][-1]
+        self.assertEqual(("called", ["CALLED"], starter["template"]),
+                         (added["id"], added["needs"], added["template"]))
+        self.assertEqual(domain_profile.validate(json.loads(json.dumps(profile))), profile)
+
+    def test_without_the_model_the_rule_wording_and_no_question_for_little_data(self):
+        out = ps.suggest(self.store(), PROFILE)
+        starter = next(i for i in out["items"] if i["kind"] == "starter")
+        self.assertEqual("rule", starter["source"])
+        self.assertTrue(starter["template"]["en"].endswith(": "))
+        self.assertFalse(any(i["kind"] == "starter"
+                             for i in ps.suggest(self.store(n=2), PROFILE)["items"]))
+        self.assertFalse(any(i["kind"] == "starter"
+                             for i in ps.suggest(self.store(docs=1), PROFILE)["items"]))
+        # A type a question already needs (USES: shared phone) gets none.
+        self.assertFalse(any(i["kind"] == "starter"
+                             for i in ps.suggest(self.store(rel="USES"), PROFILE)["items"]))
+        bad = dict(next(i for i in out["items"] if i["kind"] == "starter"))
+        for item in (dict(bad, needs=["NOPE"]), dict(bad, id="shared_phone"),
+                     dict(bad, labels={"hu": "x"})):
+            with self.assertRaises(domain_profile.ProfileError, msg=item):
+                ps.apply(PROFILE, [item])
+
+
 class ServiceTest(unittest.TestCase):
     def test_endpoints(self):
         state = service.State(build_store(), PROFILE)

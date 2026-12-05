@@ -40,6 +40,7 @@ import {
   ENTITY_TYPES,
   LANGS,
   NORMALIZERS,
+  PLANNER_EXAMPLE_KEYS,
   SCOPED_TYPES,
   changes,
   fieldMessage,
@@ -177,6 +178,7 @@ export function ProfileEditor({
       const top = path?.list ?? path?.field.split(".")[0] ?? "";
       if (
         ADVANCED_FIELDS.includes(top) ||
+        path?.field.startsWith("ui.planner_examples") ||
         (path?.list === "relation_types" && /subtypes/.test(path.field))
       )
         setAdvanced(true);
@@ -830,6 +832,33 @@ export function ProfileEditor({
                   />
                   <FieldError text={errorAt("ui.starters", index, "needs")} />
                 </div>
+                <div className="mt-2">
+                  <FieldLabel text={tm("Suggest a starting entity of this kind")} />
+                  <select
+                    value={s.subject ?? ""}
+                    onChange={(e) =>
+                      update((d) => {
+                        const item = (d.ui?.starters ?? [])[index];
+                        if (e.target.value) item.subject = e.target.value;
+                        else delete item.subject;
+                      })
+                    }
+                    className={input}
+                  >
+                    <option value="">{tm("None")}</option>
+                    {ENTITY_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {tm(TYPE_NAME[t])}
+                      </option>
+                    ))}
+                    {subtypes.map((k) => (
+                      <option key={k.id} value={k.id}>
+                        {name(k.label, k.id)}
+                      </option>
+                    ))}
+                  </select>
+                  <FieldError text={errorAt("ui.starters", index, "subject")} />
+                </div>
               </ItemRow>
             );
           })}
@@ -849,6 +878,15 @@ export function ProfileEditor({
           <Plus className="h-3.5 w-3.5" />
           {tm("Add a question")}
         </button>
+        <div className="mt-2">
+          <Toggle
+            checked={ui.rank_starters === true}
+            label={tm(
+              "Order the questions by the data behind them in the user's scope (otherwise in this order)",
+            )}
+            onChange={(v) => update((d) => ((d.ui ??= {}).rank_starters = v))}
+          />
+        </div>
         <div className="mt-3 grid gap-3 md:grid-cols-2">
           <div>
             <FieldLabel text={tm("Example of a shared place in suggestions (e.g. cell)")} />
@@ -859,6 +897,20 @@ export function ProfileEditor({
               error={errorAt(undefined, undefined, "ui.copresence_hint")}
               onChange={(v) => update((d) => ((d.ui ??= {}).copresence_hint = v))}
             />
+            <div className="mt-2">
+              <FieldLabel
+                text={tm("Offer “who was in the same place at the same time” for these kinds")}
+              />
+              <Chips
+                options={[
+                  ...ENTITY_TYPES.map((t) => ({ value: t, label: tm(TYPE_NAME[t]) })),
+                  ...subtypes.map((k) => ({ value: k.id, label: name(k.label, k.id) })),
+                ]}
+                value={ui.copresence_subtypes ?? []}
+                onChange={(v) => update((d) => ((d.ui ??= {}).copresence_subtypes = v))}
+              />
+              <FieldError text={errorAt(undefined, undefined, "ui.copresence_subtypes")} />
+            </div>
           </div>
           <div>
             <FieldLabel text={tm("Kind of protected data in notes (e.g. informant)")} />
@@ -1018,11 +1070,21 @@ function visibleField(path: FieldPath, advanced: boolean): boolean {
       path.list,
     );
   }
-  if (["name", "ui.graph_label", "ui.copresence_hint", "ui.protected_hint"].includes(path.field))
+  if (
+    [
+      "name",
+      "ui.graph_label",
+      "ui.copresence_hint",
+      "ui.protected_hint",
+      "ui.copresence_subtypes",
+      "ui.rank_starters",
+    ].includes(path.field)
+  )
     return true;
   return (
     advanced &&
-    ["cooccurrence", "resolution", "structured_sources"].includes(path.field.split(".")[0])
+    (["cooccurrence", "resolution", "structured_sources"].includes(path.field.split(".")[0]) ||
+      path.field.startsWith("ui.planner_examples"))
   );
 }
 
@@ -1550,6 +1612,13 @@ function Advanced({
         </div>
         <FieldError text={errorAt("cooccurrence")} />
       </div>
+      <PlannerExamples
+        value={draft.ui?.planner_examples ?? {}}
+        errorAt={errorAt}
+        onChange={(examples) =>
+          onChange({ ui: { ...(draft.ui ?? {}), planner_examples: examples } })
+        }
+      />
       <JsonPart
         title={tm("Rules for merging the same entity")}
         value={draft.resolution ?? {}}
@@ -1571,6 +1640,63 @@ function Advanced({
           if (v && typeof v === "object" && !Array.isArray(v)) onReplace(v as GraphProfile);
         }}
       />
+    </div>
+  );
+}
+
+const EXAMPLE_TEXT: Record<(typeof PLANNER_EXAMPLE_KEYS)[number], string> = {
+  find_pattern: "A chain of links",
+  person_chain: "A chain through a person's contacts",
+  count_entity: "A ranking of the most linked",
+  count_other: "What is linked to one entity most often",
+  count_period: "A count over time",
+  sequence: "One event after another",
+  relation_words: "Words for kinds of links",
+  identifier_chain: "A chain that starts from an identifier",
+  kind_words: "Role or category words (never names)",
+  two_part: "A question whose second part needs the first answer",
+  investigate_chain: "The chain an investigation follows",
+  investigate_people: "The further people an investigation reaches",
+  investigate_levels: "The levels of an investigation",
+};
+
+/** E34 F4: the examples the analyst planner is taught with, one English line
+ *  each; an empty one takes the box's neutral example. */
+function PlannerExamples({
+  value,
+  errorAt,
+  onChange,
+}: {
+  value: Record<string, string>;
+  errorAt: (field: string) => string | null;
+  onChange: (value: Record<string, string>) => void;
+}) {
+  const { tm } = useLang();
+  return (
+    <div>
+      <div className="text-[11px] font-medium text-ink/70">
+        {tm("Examples of the question planner")}
+      </div>
+      <p className="text-[10px] text-ink/45">
+        {tm(
+          "English examples the model gets when it plans how to answer a question about the graph, in this industry's words. Empty: a neutral example. A change alters how questions are planned: try the typical questions after saving.",
+        )}
+      </p>
+      <div className="mt-1 space-y-1.5">
+        {PLANNER_EXAMPLE_KEYS.map((key) => (
+          <div key={key}>
+            <FieldLabel text={tm(EXAMPLE_TEXT[key])} />
+            <textarea
+              value={value[key] ?? ""}
+              rows={2}
+              spellCheck={false}
+              onChange={(e) => onChange({ ...value, [key]: e.target.value.replace(/\n/g, " ") })}
+              className={input}
+            />
+            <FieldError text={errorAt(`ui.planner_examples.${key}`)} />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

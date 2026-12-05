@@ -3778,6 +3778,36 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_DOC_QUESTIONS",
+      "component": "adapter",
+      "category": "chat",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Anything but on (an unknown value too) turns it off: no model call, no question shown. A failed run keeps the previous questions; questions whose documents are no longer visible to the caller are never shown.",
+      "impact": "Questions from the documents (E34 F3b, doc_questions.py): after documents of a drive are indexed, one background model call per drive makes 4-6 typical questions in EN/HU/DA/DE from the names and excerpts of the documents every user of the drive may see; shown beside the profile's questions as 'Based on your documents'. Default on: at most one call per drive per hour, only after an index event and a quiet period, in the heavy slot as 'background' work on the GPU gate (chats and tasks go first).",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "ADAPTER_DOC_QUESTIONS_QUIET_SECONDS",
+      "component": "adapter",
+      "category": "limits",
+      "type": "int",
+      "default": "900",
+      "allowed": "60..86400",
+      "fail_safe": "Non-integer values fall back to 900; values outside 60..86400 are clamped.",
+      "impact": "How long a drive must be without index events before its document questions are made again (debounce: a bulk upload or sync costs one model call, not one per file).",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_PERSON_SUMMARY_MAX_PERSONS",
       "component": "adapter",
       "category": "limits",

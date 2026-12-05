@@ -89,34 +89,27 @@ PLANNER = (
     "- most_connected {kind}: the entities with the most links of any relation; for "
     "\"the most\" of one relation use count\n"
     "- find_pattern {start: {kind?, name?}, steps: [{relation?, kind?, name?}], from?, "
-    "to?}: chains of up to 3 links, e.g. who visited the inmates placed in a given cell "
-    "= start {kind: the visitors' kind}, steps [{relation: the visit relation, kind: "
-    "the inmates' kind}, {relation: the placement relation, name: the cell}]{person_chain}\n"
+    "to?}: chains of up to 3 links, e.g. {ex:find_pattern}{person_chain}\n"
     "- count {relation?, kind?, name?, other_kind?, group_by, from?, to?}: counts links "
     "and ranks the groups. kind/name pick the side being counted, other_kind the linked "
-    "side. group_by entity ranks the kind/name side (the most visited inmate = relation: "
-    "the visit relation, kind: the inmates' kind; the cell with the most inmates = "
-        "relation: the placement relation, kind: the cells' kind, other_kind: the inmates' "
-        "kind); other ranks what is "
-    "linked to them (who visited a given person most often = name: that person); "
-    "month or year counts over time (visits per month); relation ranks the relation "
+    "side. group_by entity ranks the kind/name side ({ex:count_entity}); other ranks what is "
+    "linked to them ({ex:count_other}); "
+    "month or year counts over time ({ex:count_period}); relation ranks the relation "
     "types (which kinds of links are most common); other_kind ranks the linked kinds\n"
     "- sequence {first, then, within_days, kind?, name?, from?, to?}: where a `then` "
     "relation of an entity follows its `first` relation within the given number of days "
     "(first and then are relation ids; kind is the entity both relations belong to), "
-    "e.g. an incident within 30 days after a visit = first: the visit relation, then: "
-    "the involvement relation, within_days: 30, kind: the visited side's kind\n"
+    "e.g. {ex:sequence}\n"
     "{investigate}"
     "{deep}"
-    "Relations: pick the one whose label or [also] words fit the user's word (a contact, "
-    "a visit, a call); a generic relation is never the answer to a named kind of link. "
+    "Relations: pick the one whose label or [also] words fit the user's word "
+    "({ex:relation_words}); a generic relation is never the answer to a named kind of link. "
     "common needs two named entities: for the people of a kind linked to one named "
     "entity through something, use find_pattern. "
     "Identifiers and addresses (a phone number, account number, e-mail address, registry "
     "or ID number, street address) are names like any other: relations {entity: it} "
-    "shows who holds it, and find_pattern may start from it (who uses a number and whose "
-    "contacts they are = start {name: the number}, steps [{relation: the use relation}, "
-    "{relation: the contact relation, kind: the inmates' kind}]). {chain_rule}find_pattern "
+    "shows who holds it, and find_pattern may start from it "
+    "({ex:identifier_chain}). {chain_rule}find_pattern "
     "returns only complete chains: when the message asks for each level of a chain (a "
     "person's contacts, the other people those contacts are linked to, then their "
     "contacts), add one find_pattern per level (1, 2 and 3 steps), not only the longest. "
@@ -131,13 +124,13 @@ PLANNER = (
     '{"action": "clarify", "question": "<one short question to the user>"}\n'
     '{"action": "chat"} -- only when the message is about the conversation itself '
     "(summarise that, thanks, rephrase).\n"
-    "Rules: at most 4 calls per reply. A role, category or type word (inmates, a "
-    "visitor, cells, incidents) is a kind id, never a name: name, entity, a and b are "
+    "Rules: at most 4 calls per reply. A role, category or type word ({ex:kind_words}) "
+    "is a kind id, never a name: name, entity, a and b are "
     "only for specific named people, places or things. Set more: true only when you "
     "must see the results before choosing further calls (first find who or what "
     "matches, then look into them, e.g. the top of a count, then relations or "
     "find_pattern with that name); a request whose second part is about the answer "
-    "to its first part (who did X most, and who visited them) always needs more: "
+    "to its first part ({ex:two_part}) always needs more: "
     "true. You then get RESULTS SO FAR and reply with new "
     'calls or {"action": "done"}; never repeat a call. Resolve pronouns and follow-ups '
     "from the conversation. "
@@ -155,14 +148,10 @@ PLANNER = (
 # The find_pattern example for a person's contact chain; with the investigation
 # offered, that chain is investigate's (the planner took the example over the
 # tool and lost levels: BV P-1.2.2).
-PERSON_CHAIN_EXAMPLE = (
-    "; the other inmates who share a named person's contacts = start {name: the person}, "
-    "steps [{relation: the contact relation, kind: person}, {relation: the contact "
-    "relation, kind: the inmates' kind}]")
+PERSON_CHAIN_EXAMPLE = "; {ex:person_chain}"
 INVESTIGATE_CHAIN_RULE = (
     "A chain that starts from a named person or registry number along contacts or shared "
-    "incidents (their contacts, the other inmates those contacts belong to, the people "
-    "sharing an incident with them, and so on) is ONE investigate call with the levels "
+    "incidents ({ex:investigate_chain}) is ONE investigate call with the levels "
     "it needs, never find_pattern, relations or common. Other chains: ")
 
 DEEP_TOOL = (
@@ -184,14 +173,13 @@ DEEP_TOOL = (
 INVESTIGATE_TOOL = (
     "- investigate {start, levels?}: the investigation of one starting point -- a person "
     "(name or registry number) or an identifier (phone number, address, e-mail, account "
-    "number) -- level by level through %s, as a table of every person reached: level, "
+    "number) -- level by level through {links}, as a table of every person reached: level, "
     "role, registry number, phone, address, e-mail and the path that links them. Use it, "
     "instead of relations or find_pattern chains, whenever the message asks about the "
-    "contacts of a person or identifier, the further people (inmates) reached through "
+    "contacts of a person or identifier, the further people ({ex:investigate_people}) "
+    "reached through "
     "them, or several levels of such a chain. levels: how many links deep the message "
-    "goes from the start (a person's contacts, or the holders of a number = 1; the other "
-    "inmates those contacts belong to, or the people sharing an event with the person = 2; "
-    "their contacts = 3; the further inmates of those = 4); default 2. One call per "
+    "goes from the start ({ex:investigate_levels}); default 2. One call per "
     "starting point covers every level of its chain: no other call is needed for it, and "
     "more stays false.\n"
 )
@@ -200,6 +188,68 @@ INVESTIGATE_SHARED_ARG = (
     "e-mail addresses or addresses as well (people who share one are linked through it, "
     "never as the same person); otherwise leave it out."
 )
+
+# E34 F4: the planner's examples come from the domain profile (ui.planner_examples,
+# one English text per key; the BV profile holds the wording the planner had
+# before, byte for byte). A key the profile lacks takes the neutral one here.
+PLANNER_EXAMPLE_KEYS = (
+    "find_pattern", "person_chain", "count_entity", "count_other", "count_period",
+    "sequence", "relation_words", "identifier_chain", "kind_words", "two_part",
+    "investigate_chain", "investigate_people", "investigate_levels")
+NEUTRAL_EXAMPLES = {
+    "find_pattern": "who works for the organisations that took part in a given event = start "
+                    "{kind: person}, steps [{relation: the employment relation, kind: "
+                    "organization}, {relation: the participation relation, name: the event}]",
+    "person_chain": "the other people who share a named person's contacts = start {name: the "
+                    "person}, steps [{relation: the contact relation, kind: person}, "
+                    "{relation: the contact relation, kind: person}]",
+    "count_entity": "the most contacted person = relation: the contact relation, kind: person; "
+                    "the organisation with the most members = relation: the membership "
+                    "relation, kind: organization, other_kind: person",
+    "count_other": "who contacted a given person most often = name: that person",
+    "count_period": "meetings per month",
+    "sequence": "an event within 30 days after a meeting = first: the meeting relation, then: "
+                "the participation relation, within_days: 30, kind: person",
+    "relation_words": "a contact, a meeting, a call",
+    "identifier_chain": "who uses a number and whose contacts they are = start {name: the "
+                        "number}, steps [{relation: the use relation}, {relation: the contact "
+                        "relation, kind: person}]",
+    "kind_words": "employees, a customer, sites, events",
+    "two_part": "who did X most, and who contacted them",
+    "investigate_chain": "their contacts, the other people those contacts are linked to, the "
+                         "people sharing an event with them, and so on",
+    "investigate_people": "contacts of contacts",
+    "investigate_levels": "a person's contacts, or the holders of a number = 1; the other "
+                          "people those contacts are linked to, or the people sharing an "
+                          "event with the person = 2; their contacts = 3; the further people "
+                          "linked to those = 4",
+}
+_PLACEHOLDER = re.compile(r"\{(ex:[a-z_]+|vocabulary|investigate|person_chain|chain_rule|"
+                          r"deep|links)\}")
+
+
+def planner_examples(prof):
+    """The planner's examples: the profile's ui.planner_examples per key, else
+    the neutral ones (no profile, no block, an empty or missing key)."""
+    own = ((prof or {}).get("ui") or {}).get("planner_examples")
+    own = own if isinstance(own, dict) else {}
+    out = {}
+    for key in PLANNER_EXAMPLE_KEYS:
+        text = own.get(key)
+        out[key] = text if isinstance(text, str) and text.strip() else NEUTRAL_EXAMPLES[key]
+    return out
+
+
+def _fill(template, values):
+    """One pass over the placeholders: a text put in is never read again (an
+    example or a label holding "{deep}" stays as it is)."""
+    return _PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), template)
+
+
+def _example_values(examples):
+    examples = examples or planner_examples(None)
+    return {"ex:" + key: examples.get(key) or NEUTRAL_EXAMPLES[key]
+            for key in PLANNER_EXAMPLE_KEYS}
 
 _TEXT = {
     "ambiguous": {
@@ -644,7 +694,8 @@ def investigate_tool(prof, config, lang=None):
     parts = ["%s (%s)" % (rid, labels.get(rid, rid)) for rid in config["relations"]]
     parts += ["people sharing a %s (%s) link to the same entity" % (rid, labels.get(rid, rid))
               for rid in config["via"]]
-    line = INVESTIGATE_TOOL % " and ".join(parts)
+    line = _fill(INVESTIGATE_TOOL, dict(_example_values(planner_examples(prof)),
+                                        links=" and ".join(parts)))
     if config.get("shared_contact") == "ask":
         line = line.rstrip("\n") + INVESTIGATE_SHARED_ARG + "\n"
     return line
@@ -771,18 +822,21 @@ def parse_plan(text):
             "more": data.get("more") is True}
 
 
-def plan(question, history, lang=None, vocab="", results="", deep=False, investigate=""):
+def plan(question, history, lang=None, vocab="", results="", deep=False, investigate="",
+         examples=None):
     """One planning call; None when the model is off, fails or answers nonsense
     (the caller then keeps the plain document + graph-facts path). `deep` offers
     the full-reading tool (first round only); `investigate` is the planner's line
-    for the investigation tool (investigate_tool), "" when it is not offered."""
+    for the investigation tool (investigate_tool), "" when it is not offered.
+    `examples`: planner_examples(profile); None: the neutral ones."""
     if llm.GENERATE == "off":
         return None
-    system = PLANNER.replace("{vocabulary}", vocab).replace(
-        "{investigate}", investigate or "").replace(
-        "{person_chain}", "" if investigate else PERSON_CHAIN_EXAMPLE).replace(
-        "{chain_rule}", INVESTIGATE_CHAIN_RULE if investigate else "").replace(
-        "{deep}", DEEP_TOOL if deep else "") + (
+    values = _example_values(examples)
+    system = _fill(PLANNER, dict(
+        values, vocabulary=vocab, investigate=investigate or "",
+        person_chain="" if investigate else _fill(PERSON_CHAIN_EXAMPLE, values),
+        chain_rule=_fill(INVESTIGATE_CHAIN_RULE, values) if investigate else "",
+        deep=DEEP_TOOL if deep else "")) + (
         " Write any question to the user in %s." % lang if lang else "") + \
         llm.organisation_block()
     convo = _transcript(history)

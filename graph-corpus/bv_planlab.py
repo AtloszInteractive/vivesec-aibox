@@ -32,12 +32,16 @@ class Graph:
 def main():
     data = json.load(open(sys.argv[1], encoding="utf-8"))
     only = set(sys.argv[2:])
-    vocab = orchestrator.vocabulary(orchestrator.profile(Graph()), "Hungarian")
+    prof = orchestrator.profile(Graph())
+    vocab = orchestrator.vocabulary(prof, "Hungarian")
+    # E34: the planner's examples come from the profile, as in the adapter.
+    examples = orchestrator.planner_examples(prof)
     for q in data["questions"]:
         if (only and q["id"] not in only) or not q.get("reference_plan"):
             continue
         started = time.time()
-        plan = orchestrator.plan(q["question"], [], "Hungarian", vocab, deep=True)
+        plan = orchestrator.plan(q["question"], [], "Hungarian", vocab, deep=True,
+                                 examples=examples)
         print("== %s (%.0fs) more=%s" % (q["id"], time.time() - started, (plan or {}).get("more")))
         for call in (plan or {}).get("calls") or []:
             print("   %s %s" % (call["tool"], json.dumps(call["args"], ensure_ascii=False)))

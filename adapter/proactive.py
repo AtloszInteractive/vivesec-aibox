@@ -208,6 +208,16 @@ def _hinted(key, run, code, **values):
     return _t(key + "_hint", code, hint=hint, **values)
 
 
+def _copresence_kind(run, node):
+    """E34: the profile's ui.copresence_subtypes name the entity kinds (types or
+    subtypes) whose being at the same place at the same time is worth asking
+    about (BV: the inmates); none listed, none offered."""
+    kinds = ((getattr(run, "_profile", None) or {}).get("ui") or {}).get("copresence_subtypes")
+    if not isinstance(kinds, list) or not kinds:
+        return False
+    return node.get("subtype") in kinds or node.get("type") in kinds
+
+
 def _fold(text):
     import unicodedata
     return "".join(c for c in unicodedata.normalize("NFD", str(text or "").casefold())
@@ -279,7 +289,7 @@ def suggestions(run, query, turns=0, code=None):
                 add(key, a=a, b=b)
     for node in nodes[:2]:
         kinds = list(BY_TYPE.get(node.get("type"), []))
-        if node.get("subtype") == "inmate":
+        if _copresence_kind(run, node):
             kinds.insert(2, "copresence")
         done = _done(run, node["label"])
         for key in kinds:

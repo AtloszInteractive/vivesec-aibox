@@ -15,6 +15,7 @@ import {
   FileText,
   Gauge,
   Loader2,
+  MessageSquareText,
   Network,
   ScrollText,
   Users,
@@ -45,6 +46,7 @@ import { CompanyTab } from "./CompanyTab";
 import { DirectoryTab } from "./DirectoryTab";
 import { EventsTab } from "./EventsTab";
 import { OverviewTab } from "./OverviewTab";
+import { QuestionsTab } from "./QuestionsTab";
 import { RoomsTab } from "./RoomsTab";
 import { needsAttention } from "./status";
 import { TemplatesTab } from "./TemplatesTab";
@@ -59,6 +61,7 @@ type Tab =
   | "directory"
   | "company"
   | "templates"
+  | "questions"
   | "events"
   | "updates";
 
@@ -195,6 +198,11 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
       : []),
     { id: "company", label: tm("Company profile"), icon: <Building2 className="h-4 w-4" /> },
     { id: "templates", label: tm("Templates"), icon: <FileText className="h-4 w-4" /> },
+    {
+      id: "questions",
+      label: tm("Questions from the documents"),
+      icon: <MessageSquareText className="h-4 w-4" />,
+    },
     { id: "events", label: tm("Event log"), icon: <ScrollText className="h-4 w-4" /> },
     { id: "updates", label: tm("Updates"), icon: <Download className="h-4 w-4" /> },
   ];
@@ -310,6 +318,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
           )}
           {tab === "company" && <CompanyTab />}
           {tab === "templates" && <TemplatesTab rooms={rooms} />}
+          {tab === "questions" && <QuestionsTab />}
           {tab === "events" && <EventsTab />}
           {tab === "updates" && <UpdatesTab />}
         </main>

@@ -14,12 +14,23 @@ not offered (fail closed: unknown data counts as none). Without a profile, or
 when no question is left, the general document questions are offered.
 
 Profile texts are returned as they are; the UI shows them without translating.
+
+E34, both opt-in per profile (the BV profile keeps its fixed order and texts):
+`ui.rank_starters` puts the questions whose relation types have the most data
+in the caller's scope first (`counts`, from the same per-request count), and a
+question's `subject` (an entity kind) gets the most linked entity of that kind
+in the caller's scope as a starting point (`subjects`, looked up per request by
+the caller, never stored).
 """
+import unicodedata
 
 LANGS = ("en", "hu", "da", "de")
 _NAMES = {"english": "en", "hungarian": "hu", "magyar": "hu", "danish": "da", "dansk": "da",
           "german": "de", "deutsch": "de"}
 MAX_STARTERS = 12
+# Subject lookups per request (each is one graph aggregate in the caller's scope).
+MAX_SUBJECTS = 4
+MAX_SUBJECT_LABEL = 80
 
 DOCUMENT_STARTERS = [
     {"id": "summarise",
@@ -78,25 +89,93 @@ def needed(profile) -> set:
     return out
 
 
-def _render(items, code):
+def _render(items, code, subjects=None):
     out = []
     for s in items:
         label, template = _text(s.get("label"), code), _text(s.get("template"), code)
         if s.get("id") and label and template:
-            out.append({"id": s["id"], "label": label, "template": template})
+            entry = {"id": s["id"], "label": label, "template": template}
+            if (subjects or {}).get(s["id"]):
+                entry["subject"] = subjects[s["id"]]
+            out.append(entry)
     return out[:MAX_STARTERS]
 
 
-def build(profile, code, present) -> dict:
+def _score(starter, counts):
+    """Data-backed questions first, the most data first; the others keep their order."""
+    needs = starter.get("needs") or []
+    if not needs:
+        return (1, 0)
+    return (0, -sum(int((counts or {}).get(n) or 0) for n in needs))
+
+
+def shown(profile, present):
+    """The profile's questions whose needs all have data (fail closed)."""
+    ui = (profile or {}).get("ui") or {}
+    rel_ids = {r.get("id") for r in (profile or {}).get("relation_types") or []}
+    have = set(present or ()) & rel_ids
+    return [s for s in ui.get("starters") or []
+            if isinstance(s, dict) and set(s.get("needs") or []) <= have]
+
+
+ENTITY_TYPES = ("person", "organization", "place", "identifier", "event", "object")
+
+
+def subject_queries(profile, items):
+    """[(starter ids, aggregate body part)] for the questions that name a
+    `subject` kind: the most linked entity of that kind (over the question's
+    relation types, else any) in the caller's scope. At most MAX_SUBJECTS."""
+    kinds = {s["id"] for s in (profile or {}).get("entity_subtypes") or [] if s.get("id")}
+    groups = {}
+    for s in items:
+        kind = s.get("subject")
+        if not isinstance(kind, str) or not (kind in ENTITY_TYPES or kind in kinds):
+            continue
+        needs = tuple(sorted(n for n in s.get("needs") or [] if isinstance(n, str)))
+        groups.setdefault((kind, needs), []).append(s["id"])
+    out = []
+    for (kind, needs), ids in list(groups.items())[:MAX_SUBJECTS]:
+        body = {"focus": {"types": [kind]} if kind in ENTITY_TYPES else {"subtypes": [kind]},
+                "group_by": "focus", "limit": 5}
+        if needs:
+            body["relations"] = list(needs)
+        out.append((ids, body))
+    return out
+
+
+def clean_label(text):
+    """An entity label fit for a button: one line, no control characters, capped."""
+    text = "".join(" " if unicodedata.category(c).startswith(("C", "Z")) else c
+                   for c in str(text or ""))
+    text = " ".join(text.split())
+    return text if len(text) <= MAX_SUBJECT_LABEL else ""
+
+
+def pick_subject(res, visible):
+    """The label of the first ranked entity one of whose sample links rests on a
+    document `visible(path)` allows (the graph's ACL copy may lag), else None."""
+    docs = (res or {}).get("documents") or {}
+    for row in (res or {}).get("rows") or []:
+        node = row.get("node") or {}
+        label = clean_label(node.get("label") or row.get("label"))
+        if not label:
+            continue
+        for edge in row.get("samples") or []:
+            if any(visible((docs.get(ev.get("doc_id")) or {}).get("source_path") or "")
+                   for ev in edge.get("evidence") or [] if isinstance(ev, dict)):
+                return label
+    return None
+
+
+def build(profile, code, present, counts=None, subjects=None) -> dict:
     ui = (profile or {}).get("ui") or {}
     label = _text(ui.get("graph_label"), code) or None
     if profile:
-        rel_ids = {r.get("id") for r in profile.get("relation_types") or []}
-        have = set(present or ()) & rel_ids
-        items = [s for s in ui.get("starters") or []
-                 if isinstance(s, dict) and set(s.get("needs") or []) <= have]
-        shown = _render(items, code)
-        if shown:
-            return {"graph_label": label, "starters": shown, "source": "profile"}
+        items = shown(profile, present)
+        if ui.get("rank_starters") is True:
+            items = sorted(items, key=lambda s: _score(s, counts))
+        rendered = _render(items, code, subjects)
+        if rendered:
+            return {"graph_label": label, "starters": rendered, "source": "profile"}
     return {"graph_label": label, "starters": _render(DOCUMENT_STARTERS, code),
             "source": "documents"}

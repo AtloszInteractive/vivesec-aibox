@@ -91,6 +91,7 @@ export type {
   AdapterSuggestion,
   ChatStarter,
   ChatStarters as ChatStartersInfo,
+  DocQuestion,
   OfficeCoverage,
   OfficeOffer,
   OfficeProposal,

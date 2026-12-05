@@ -61,6 +61,9 @@ const EVENT_TEXT: Record<string, string> = {
   update_install: "Update approved",
   update_rollback: "Rollback requested",
   update_check: "Update check requested",
+  questions_hide: "Generated question hidden",
+  questions_show: "Generated question shown again",
+  questions_regenerate: "Questions of a room made again",
 };
 
 const FAILURES = new Set([

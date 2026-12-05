@@ -29,6 +29,22 @@ export const BUILTIN_RELATIONS = new Set(["RELATED_TO", "CO_MENTIONED"]);
 export const SCOPED_TYPES: GraphEntityType[] = ["place", "organization"];
 export const NORMALIZERS = ["none", "digits", "upper", "lower", "nospace_upper", "phone_hu"];
 export const CO_WINDOWS = ["sentence", "paragraph", "document"];
+/** E34: the analyst planner's example slots (domain_profile PLANNER_EXAMPLE_KEYS). */
+export const PLANNER_EXAMPLE_KEYS = [
+  "find_pattern",
+  "person_chain",
+  "count_entity",
+  "count_other",
+  "count_period",
+  "sequence",
+  "relation_words",
+  "identifier_chain",
+  "kind_words",
+  "two_part",
+  "investigate_chain",
+  "investigate_people",
+  "investigate_levels",
+] as const;
 
 const LOWER_ID = /^[a-z][a-z0-9_]{0,40}$/;
 const UPPER_ID = /^[A-Z][A-Z0-9_]{1,40}$/;
@@ -120,11 +136,25 @@ export function toPayload(draft: GraphProfile, saved: GraphProfile): GraphProfil
       if (Object.keys(text).length) next[key] = text;
     }
     if (ui.starters) {
-      next.starters = ui.starters.map((s) => ({
-        ...s,
-        label: cleanLabel(s.label),
-        template: cleanLabel(s.template),
-      }));
+      next.starters = ui.starters.map((s) => {
+        const item: GraphStarter = {
+          ...s,
+          label: cleanLabel(s.label),
+          template: cleanLabel(s.template),
+        };
+        if (!item.subject) delete item.subject;
+        return item;
+      });
+    }
+    if (typeof ui.rank_starters === "boolean") next.rank_starters = ui.rank_starters;
+    if (ui.copresence_subtypes) next.copresence_subtypes = [...ui.copresence_subtypes];
+    if (ui.planner_examples) {
+      const examples: Record<string, string> = {};
+      for (const key of PLANNER_EXAMPLE_KEYS) {
+        const text = (ui.planner_examples[key] ?? "").replace(/\s+/g, " ").trim();
+        if (text) examples[key] = text;
+      }
+      next.planner_examples = examples;
     }
     out.ui = next;
   }
@@ -215,11 +245,17 @@ export function changes(saved: GraphProfile, next: GraphProfile, code: LangCode)
   const order = (s?: GraphStarter[]) => (s ?? []).map((x) => x.id).join(",");
   if (!starterChanges.length && order(ui0.starters) !== order(ui1.starters))
     out.push({ text: "Order of the typical questions" });
+  if (Boolean(ui0.rank_starters) !== Boolean(ui1.rank_starters))
+    out.push({ text: "Typical questions ordered by the data behind them" });
   if (
     stable(ui0.copresence_hint ?? {}) !== stable(ui1.copresence_hint ?? {}) ||
     stable(ui0.protected_hint ?? {}) !== stable(ui1.protected_hint ?? {})
   )
     out.push({ text: "Hints of the suggested questions" });
+  if (stable(ui0.copresence_subtypes ?? []) !== stable(ui1.copresence_subtypes ?? []))
+    out.push({ text: "Kinds offered the same-place question" });
+  if (stable(ui0.planner_examples ?? {}) !== stable(ui1.planner_examples ?? {}))
+    out.push({ text: "Examples of the question planner" });
   for (const [key, text] of [
     ["resolution", "Rules for merging the same entity"],
     ["cooccurrence", "Mentioned together: window and limit"],
@@ -268,6 +304,9 @@ export function parseField(path: string | undefined): FieldPath | null {
 export function fieldMessage(field: string, status: number): string {
   if (status === 409 || field === "version")
     return "Someone saved the profile meanwhile. Reload it and make your changes again.";
+  if (field.startsWith("ui.planner_examples")) return "One line of at most 600 characters.";
+  if (field === "ui.copresence_subtypes" || field.split(".").pop() === "subject")
+    return "Only entity types or kinds of this profile.";
   const last = field.split(".").pop() ?? field;
   if (last === "label" || last === "name" || last === "template" || /_hint$|graph_label/.test(last))
     return "An English text is required (at most 300 characters in the questions).";
@@ -325,6 +364,8 @@ export function usesOfKind(profile: GraphProfile, id: string): string[] {
   for (const s of profile.entity_subtypes) if (s.within?.includes(id)) out.push(s.id);
   for (const r of profile.relation_types)
     if (r.from_subtypes?.includes(id) || r.to_subtypes?.includes(id)) out.push(r.id);
+  for (const s of profile.ui?.starters ?? []) if (s.subject === id) out.push(s.id);
+  if (profile.ui?.copresence_subtypes?.includes(id)) out.push("ui.copresence_subtypes");
   return out;
 }
 

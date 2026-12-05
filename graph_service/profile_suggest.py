@@ -21,6 +21,13 @@ the documents the caller may see, these show what the profile lacks.
              saved here: the administrator saves it (/profile/set), and the
              documents are read with it when they are processed again.
 
+E34 F5: a typed relation type with data in the caller's view that no typical
+question of the profile needs yet gets a suggested question (kind `starter`):
+the model writes its button text and template in the four languages from the
+type's label and end kinds only; without it, or when a text it gives holds a
+digit, an address, markup or the name of an entity the view shows, the rule
+wording built from the type's own labels is used.
+
 Data minimisation: an item carries labels, counts and entity kinds, never a
 quote, a name or an identifier value. The identifier examples the model is
 shown stay on the box.
@@ -58,6 +65,12 @@ MIN_END_SHARE = 0.1
 MIN_FIT = 0.5
 SUGGEST_MAX_TOKENS = 6144
 GENERIC = ("RELATED_TO", "CO_MENTIONED")
+# E34 F5: a typical question is suggested for a relation type with at least this
+# many links in this many documents that no question of the profile needs yet.
+MIN_STARTER_LINKS = 5
+MAX_STARTER_ITEMS = 4
+MAX_STARTER_TEXT = 120
+MAX_NAME_CHECK = 20000
 _REL_ID = re.compile(r"^[A-Z][A-Z0-9_]{1,40}$")
 _ID = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
 _VALUE = re.compile(r"\+?[0-9A-Z](?:[0-9A-Z./\-]|(?<=\d) (?=\d))*[0-9A-Z]")
@@ -189,6 +202,106 @@ def identifier_groups(view, profile: dict, limit: int = MAX_IDENTIFIERS) -> tupl
     return out, scanned, cut
 
 
+# -- typical questions (E34 F5) ---------------------------------------------------------
+
+def starter_groups(view, profile: dict, limit: int = MAX_RELATIONS) -> list[dict]:
+    """[{relation, links, documents}] of the typed, unprotected relation types with
+    data in the view that no typical question of the profile needs yet, the most
+    used first, as many as the profile has room for."""
+    ui = profile.get("ui") or {}
+    have = ui.get("starters") or []
+    room = min(MAX_STARTER_ITEMS, domain_profile.MAX_STARTERS - len(have))
+    if room <= 0:
+        return []
+    covered = {n for s in have for n in s.get("needs") or []}
+    specs = {r["id"]: r for r in profile["relation_types"]
+             if r["id"] not in GENERIC and r["id"] not in covered and not r.get("protected")}
+    if not specs:
+        return []
+    links, docs = Counter(), {}
+    for n, edge in enumerate(view.edges(types=tuple(specs))):
+        if n >= limit:
+            break
+        if edge["type"] in specs:
+            links[edge["type"]] += 1
+            docs.setdefault(edge["type"], set()).update(ev["doc_id"] for ev in edge["evidence"])
+    out = [{"relation": specs[rid], "links": count, "documents": len(docs[rid])}
+           for rid, count in links.items()
+           if count >= MIN_STARTER_LINKS and len(docs[rid]) >= MIN_DOCUMENTS]
+    out.sort(key=lambda g: (-g["links"], g["relation"]["id"]))
+    return out[:room]
+
+
+# The rule's wording when the model gives none: the relation type's own label.
+STARTER_RULE = {
+    "label": {"en": "%s", "hu": "%s", "da": "%s", "de": "%s"},
+    "template": {"en": "Show the links of the kind \u201c%s\u201d for: ",
+                 "hu": "Mutasd meg az ilyen kapcsolatokat (%s): ",
+                 "da": "Vis forbindelserne af typen \u201d%s\u201d for: ",
+                 "de": "Zeige die Verbindungen der Art \u201e%s\u201c von: "},
+}
+_NOT_IN_STARTER = re.compile(r"[\d@<>{}\[\]`|\\]|://|www\.")
+
+
+def entity_names(view, limit: int = MAX_NAME_CHECK) -> set[str]:
+    """The folded labels of the entities the view shows: a suggested text that
+    holds one is dropped (data minimisation: a question names no one)."""
+    out = set()
+    for n, node in enumerate(view.nodes()):
+        if n >= limit:
+            break
+        key = label_key(node.get("label"))
+        if len(key) >= 4:
+            out.add(key)
+    return out
+
+
+def _starter_text(raw, names: set[str], template: bool) -> str | None:
+    """One language of a suggested question, or None: one line, short, no digit,
+    address, markup or entity name of the view; a template ends in ": "."""
+    if not isinstance(raw, str):
+        return None
+    text = " ".join(raw.split())
+    if template:
+        text = text.rstrip(" :") + ": " if text else ""
+    if not text.strip(" :") or len(text) > MAX_STARTER_TEXT or _NOT_IN_STARTER.search(text):
+        return None
+    folded = " %s " % label_key(text)
+    if any(" %s " % name in folded for name in names):
+        return None
+    return text
+
+
+def _starter_item(group: dict, entry: dict, taken: set[str], names: set[str]) -> dict:
+    spec = group["relation"]
+    rule = {}
+    for part in ("label", "template"):
+        rule[part] = {lang: STARTER_RULE[part][lang] % (spec["label"].get(lang)
+                                                        or spec["label"]["en"])
+                      for lang in domain_profile.LANGS}
+    texts, source = {}, "rule"
+    model = {part: entry.get(part) if isinstance(entry.get(part), dict) else {}
+             for part in ("label", "template")}
+    if _starter_text(model["label"].get("en"), names, False) \
+            and _starter_text(model["template"].get("en"), names, True):
+        source = "model"
+    for part in ("label", "template"):
+        texts[part] = {}
+        for lang in domain_profile.LANGS:
+            mine = _starter_text(model[part].get(lang), names, part == "template") \
+                if source == "model" else None
+            texts[part][lang] = mine or rule[part][lang]
+    sid = base = re.sub(r"[^a-z0-9]+", "_", spec["id"].lower()).strip("_")[:36] or "question"
+    n = 2
+    while sid in taken:
+        sid, n = "%s_%d" % (base, n), n + 1
+    taken.add(sid)
+    return {"key": "starter:" + spec["id"], "kind": "starter", "action": "new", "id": sid,
+            "relation": spec["id"], "needs": [spec["id"]], "label": texts["label"]["en"],
+            "labels": texts["label"], "template": texts["template"], "source": source,
+            "support": {"relations": group["links"], "documents": group["documents"]}}
+
+
 # -- ids and ends -------------------------------------------------------------------
 
 def relation_id(label: str, taken) -> str:
@@ -252,15 +365,20 @@ SCHEMA = {"type": "object", "properties": {
     "identifiers": {"type": "array", "items": {"type": "object", "properties": {
         "n": {"type": "integer"}, "action": {"type": "string", "enum": ["existing", "new", "ignore"]},
         "subtype": {"type": "string"}, "id": {"type": "string"}, "label": _LABEL_SCHEMA},
-        "required": ["n", "action"]}}},
+        "required": ["n", "action"]}},
+    "starters": {"type": "array", "items": {"type": "object", "properties": {
+        "n": {"type": "integer"}, "label": _LABEL_SCHEMA, "template": _LABEL_SCHEMA},
+        "required": ["n", "label", "template"]}}},
     "required": ["labels", "identifiers"]}
 
 
-def _system_prompt(profile: dict) -> str:
+def _system_prompt(profile: dict, with_starters: bool = False) -> str:
     relations = "\n".join(relation_line(r) for r in profile["relation_types"]
                           if r["id"] not in GENERIC)
     subtypes = "\n".join("- %s: %s" % (s["id"], s["label"]["en"])
                          for s in profile["entity_subtypes"] if s["type"] == "identifier")
+    starters = "\n".join("- %s / %s" % (s["label"]["en"], s["template"]["en"].strip())
+                         for s in (profile.get("ui") or {}).get("starters") or [])
     return (
         "You keep the vocabulary of a knowledge graph built from an organisation's documents. "
         "Where no relation type fitted, the extractor kept a link with its own short label. "
@@ -281,18 +399,31 @@ def _system_prompt(profile: dict) -> str:
         "and a short label in English, Hungarian, Danish and German;\n"
         "- ignore: not an identifier (a date, a time, a room or page number, part of a "
         "sentence).\n"
-        "Identifier subtypes:\n" + (subtypes or "(none)") + "\n"
+        "Identifier subtypes:\n" + (subtypes or "(none)") + "\n" + (
+            "For each STARTER relation type write one typical question a user may start a chat "
+            "with about that kind of link: `label`, a short button text, and `template`, the "
+            "beginning of the question ending with \": \" so the user adds a name, each in "
+            "English, Hungarian, Danish and German, in the style of the existing questions. "
+            "Never a name, a number or an example value.\n"
+            "Existing questions:\n" + (starters or "(none)") + "\n" if with_starters else "") +
         "Answer for every n given. Return JSON only.")
 
 
-def _ask(llm, profile: dict, labels: list[dict], identifiers: list[dict]) -> dict:
+def _ask(llm, profile: dict, labels: list[dict], identifiers: list[dict],
+         starters: list[dict] = ()) -> dict:
     user = json.dumps({
         "labels": [{"n": i, "label": g["label"], "variants": g["variants"][:5],
                     "between": ", ".join("%s -> %s" % (e["from"], e["to"]) for e in g["ends"][:3])}
                    for i, g in enumerate(labels)],
         "identifiers": [{"n": i, "shape": g["shape"], "examples": g["_examples"]}
-                        for i, g in enumerate(identifiers)]}, ensure_ascii=False)
-    return llm.json_call(_system_prompt(profile), user, SCHEMA, max_tokens=SUGGEST_MAX_TOKENS)
+                        for i, g in enumerate(identifiers)],
+        "starters": [{"n": i, "relation": g["relation"]["id"],
+                      "label": g["relation"]["label"]["en"],
+                      "between": "%s -> %s" % ("/".join(g["relation"]["from"]),
+                                               "/".join(g["relation"]["to"]))}
+                     for i, g in enumerate(starters)]}, ensure_ascii=False)
+    return llm.json_call(_system_prompt(profile, bool(starters)), user, SCHEMA,
+                         max_tokens=SUGGEST_MAX_TOKENS)
 
 
 # -- suggest ------------------------------------------------------------------------
@@ -340,10 +471,12 @@ def suggest(view, profile: dict, llm=None) -> dict:
                                         "documents": len(g["documents"])},
                             "_examples": sorted(g["values"])[:5]})
 
+    starter_found = starter_groups(view, profile)
+
     answer, model = {}, "off" if llm is None else "used"
-    if llm is not None and (labels or identifiers):
+    if llm is not None and (labels or identifiers or starter_found):
         try:
-            answer = _ask(llm, profile, labels, identifiers)
+            answer = _ask(llm, profile, labels, identifiers, starter_found)
         except Exception as e:  # noqa: BLE001 -- any model failure leaves the rule defaults
             sys.stderr.write("[graph] profile suggestions without the model: %s\n" % e)
             model = "failed"
@@ -391,7 +524,14 @@ def suggest(view, profile: dict, llm=None) -> dict:
     for item in already + labels + identifiers:
         item.pop("_ends", None)
         item.pop("_examples", None)
-    return {"items": labels + identifiers, "known": already, "model": model,
+    starters = []
+    if starter_found:
+        names = entity_names(view)
+        starter_by_n = _numbered(answer, "starters")
+        taken_starters = {s["id"] for s in (profile.get("ui") or {}).get("starters") or []}
+        starters = [_starter_item(g, starter_by_n.get(n, {}), taken_starters, names)
+                    for n, g in enumerate(starter_found)]
+    return {"items": labels + identifiers + starters, "known": already, "model": model,
             "profile": {"id": profile["id"], "version": profile["version"]},
             "scanned": {"relations": rel_scanned, "identifiers": id_scanned,
                         "cut": rel_cut or id_cut}}
@@ -483,6 +623,25 @@ def apply(profile: dict, items) -> tuple[dict, list[dict]]:
                 "id": pid, "subtype": sid, "label": dict(subtypes[sid]["label"]), "regex": regex,
                 "normalize": item.get("normalize") or "none"})
             changes.append({"change": "pattern", "subtype": sid, "new_subtype": action == "new"})
+        elif kind == "starter" and action == "new":
+            ui = out.setdefault("ui", {})
+            list_ = ui.setdefault("starters", [])
+            sid = item.get("id")
+            if not isinstance(sid, str) or not _ID.match(sid) or sid in {s["id"] for s in list_}:
+                raise ProfileError("%s: the id must be a new lowercase identifier" % where)
+            needs = item.get("needs")
+            if not isinstance(needs, list) or not needs or any(n not in rels for n in needs):
+                raise ProfileError("%s: needs must name relation types of the profile" % where)
+            texts = {}
+            for part, source in (("label", item.get("labels")), ("template", item.get("template"))):
+                if not isinstance(source, dict) or not isinstance(source.get("en"), str) \
+                        or not source["en"].strip():
+                    raise ProfileError("%s needs at least an English %s" % (where, part))
+                texts[part] = {lang: source[lang] for lang in domain_profile.LANGS
+                               if isinstance(source.get(lang), str) and source[lang].strip()}
+            list_.append({"id": sid, "label": texts["label"], "template": texts["template"],
+                          "needs": list(needs)})
+            changes.append({"change": "starter", "starter": sid})
         elif action in ("ignore", "known"):
             continue
         else:

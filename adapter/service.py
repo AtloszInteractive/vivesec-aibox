@@ -167,6 +167,7 @@ import corpus  # noqa: E402
 import deck_outline  # noqa: E402
 import directory  # noqa: E402
 import discovery  # noqa: E402
+import doc_questions  # noqa: E402
 import docgen  # noqa: E402
 import dossier  # noqa: E402
 import drivestore  # noqa: E402
@@ -1343,6 +1344,7 @@ def _store_index(path):
         _acl_changed(path)
     if out.get("doc_id"):
         GRAPH_FORWARD.file(path, corpus_id, out["doc_id"], data)
+        _doc_questions_touch(path)
     return {"status": drivestore.INDEXED, "chunks": out.get("chunks")}
 
 
@@ -1354,6 +1356,7 @@ def _store_unindex(path):
                                              "path": path, "keep_exact": False})
     MIRROR.drop_tree(path, False)
     GRAPH_FORWARD.drop_tree(path, corpus_id, False)
+    _doc_questions_touch(path)
     return res
 
 
@@ -1620,6 +1623,10 @@ def factory_reset_action():
         DRIVE_CHOICES.purge()
     except Exception as e:  # noqa: BLE001
         sys.stderr.write("[adapter] factory reset drive choice purge failed: %s\n" % e)
+    try:
+        DOC_QUESTIONS.purge()
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[adapter] factory reset doc question purge failed: %s\n" % e)
     try:
         JOBS.purge()
     except Exception as e:  # noqa: BLE001
@@ -2153,8 +2160,9 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                                       INVESTIGATE_ANSWER_ROWS,
                                                       INVESTIGATE_SHARED_CONTACT)
         investigate_line = orchestrator.investigate_tool(domain, investigate, lang)
+        examples = orchestrator.planner_examples(domain)
         planned = orchestrator.plan(query, history, lang, vocab, deep=DEEP_READ,
-                                    investigate=investigate_line)
+                                    investigate=investigate_line, examples=examples)
     deep_call = None
     doc_call = None
     if planned is not None and planned["action"] == "tools":
@@ -2192,7 +2200,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                     run, planned,
                     lambda results: orchestrator.plan(query, history, lang, vocab, results,
                                                       deep=False,
-                                                      investigate=investigate_line))
+                                                      investigate=investigate_line,
+                                                      examples=examples))
             except orchestrator.Clarify as e:
                 return _clarify_result(user, drive, query, e.question, req_scope,
                                        session_scope, profile, conversation_id, agent, lang)
@@ -2653,6 +2662,149 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
 
 HEAVY_SCHEDULER = scheduler.HeavyScheduler(
     _job_worker, max_queued_per_user=JOB_QUEUE_MAX)
+
+
+# -- questions from a drive's documents (E34 F3b, doc_questions.py) ---------------
+DOC_QUESTIONS_SETTINGS = doc_questions.settings()
+DOC_QUESTIONS = doc_questions.Store.from_env()
+DOC_QUESTIONS_DUE = doc_questions.Debouncer(DOC_QUESTIONS_SETTINGS["quiet_seconds"])
+# The heavy scheduler's "user" of these jobs (its queue cap throttles a burst).
+DOC_QUESTIONS_USER = "~doc-questions"
+DOC_QUESTIONS_TICK = 30
+
+
+def _doc_questions_touch(path):
+    """An index event under `path`: its drive's questions are made again once quiet."""
+    if not DOC_QUESTIONS_SETTINGS["enabled"]:
+        return
+    root = corpus.drive_root_of_path(path or "")
+    if root:
+        DOC_QUESTIONS_DUE.touch(root)
+
+
+def _open_to_drive(path, cache=None):
+    """Whether EVERY user who may reach the drive sees `path`: what a question
+    drawn from it may name. The baseline caller holds only `everyone`, the box's
+    default (lowest) clearance and no known membership; on top of that no deny of
+    any principal (a user deny hides it from that user). Protected records never."""
+    if not path or "/~protected/" in path:
+        return False
+    baseline = ACL.access_for(None, None, None)
+    if not baseline.enforced:
+        return True
+    effective = ACL.effective(path, MIRROR.acl_of, cache)
+    return not effective.deny and acl.decide(effective, baseline)[0]
+
+
+def _doc_questions_vocabulary():
+    """The profile's kinds and links as a non-member sees them, or ""."""
+    if not GRAPH.enabled:
+        return ""
+    try:
+        prof = orchestrator.for_caller(orchestrator.profile(GRAPH),
+                                       ACL.access_for(None, None, None).as_rag())
+    except graph.GraphError:
+        return ""
+    return doc_questions.vocabulary(prof)
+
+
+def _doc_questions_docs(drive):
+    """(documents shown with an excerpt, further names) of the drive: only those
+    open to every user of it, newest first."""
+    cache = {}
+    metas = [m for m in MIRROR.find(drive, "", files_only=True, limit=5000,
+                                    visible=lambda p: _open_to_drive(p, cache))
+             if not workpack.is_hidden(m.get("path") or "")]
+    metas.sort(key=lambda m: (-(m.get("mtime") or 0), m.get("path") or ""))
+    baseline = ACL.access_for(None, None, None)
+    corpus_id = corpus.corpus_id_of_path(drive)
+    docs = []
+    for meta in metas[:doc_questions.MAX_EXCERPTS]:
+        path = meta["path"]
+        try:
+            res = rag_post_json("/rag/document_context", {
+                "corpus_id": corpus_id, "tenant_id": TENANT_ID, "source_path": path,
+                "max_context_tokens": doc_questions.EXCERPT_TOKENS,
+                "access": baseline.as_rag()})
+        except (RagError, OSError, ValueError) as e:
+            sys.stderr.write("[adapter] doc questions: excerpt failed: %s\n" % e)
+            continue
+        contexts = [c for c in res.get("contexts") or []
+                    if corpus.norm(c.get("source_path") or "") == path]
+        text = doc_questions.excerpt(contexts)
+        if text:
+            docs.append({"path": path, "title": path.rsplit("/", 1)[-1], "excerpt": text})
+    shown = {d["path"] for d in docs}
+    titles = [m["path"].rsplit("/", 1)[-1] for m in metas if m["path"] not in shown]
+    return docs, titles[:doc_questions.MAX_TITLES]
+
+
+def _doc_questions_model(system, user):
+    """The one generation call: JSON, and "background" work on the machine GPU
+    gate (P5), which lets chats and tasks go first."""
+    if llm.GENERATE == "off" or (llm.GENERATE == "auto" and not llm._ollama_up()):
+        raise RuntimeError("model generation is not available")
+    num_predict = doc_questions.NUM_PREDICT
+    if llm.THINK in ("on", "true", "1"):
+        num_predict += office_agent.THINK_NUM_PREDICT
+    with gpu_gate.work_class("background"):
+        content, _, _ = llm._chat(system, user, timeout=doc_questions.TIMEOUT, stream=False,
+                                  num_predict=num_predict,
+                                  response_format=doc_questions.SCHEMA)
+    return content
+
+
+# The generation's model (the tests replace it).
+DOC_QUESTIONS_MODEL = _doc_questions_model
+
+
+def _doc_questions_worker(drive, cancel_event=None):
+    """One drive's questions, made in the heavy slot. A failure keeps the
+    previous questions; no open document leaves none."""
+    ran = True
+    try:
+        if cancel_event is not None and cancel_event.is_set():
+            ran = False
+            return
+        docs, titles = _doc_questions_docs(drive)
+        if not docs:
+            DOC_QUESTIONS.put(drive, [], "empty")
+            return
+        system, user = doc_questions.prompt(docs, titles, _doc_questions_vocabulary())
+        questions = doc_questions.parse(DOC_QUESTIONS_MODEL(system, user), docs)
+        DOC_QUESTIONS.put(drive, questions, "ok" if questions else "empty")
+        sys.stderr.write("[adapter] doc questions: %d for a drive from %d documents\n"
+                         % (len(questions), len(docs)))
+    except Exception as e:  # noqa: BLE001
+        DOC_QUESTIONS.fail(drive, e)
+        sys.stderr.write("[adapter] doc questions failed: %s\n" % e)
+    finally:
+        DOC_QUESTIONS_DUE.done(drive, ran)
+
+
+def _doc_questions_submit(drive):
+    try:
+        HEAVY_SCHEDULER.submit(uuid.uuid4().hex, DOC_QUESTIONS_USER, drive, (drive,),
+                               worker=_doc_questions_worker)
+        return True
+    except scheduler.QueueFull:
+        DOC_QUESTIONS_DUE.done(drive, ran=False)
+        DOC_QUESTIONS_DUE.touch(drive)  # the next quiet period tries again
+        return False
+
+
+def _doc_questions_tick():
+    for drive in DOC_QUESTIONS_DUE.due():
+        _doc_questions_submit(drive)
+
+
+def _doc_questions_loop():
+    while True:
+        time.sleep(DOC_QUESTIONS_TICK)
+        try:
+            _doc_questions_tick()
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("[adapter] doc questions tick failed: %s\n" % e)
 
 
 def _rebuild_investigation(req_scope, access, start, levels, lang, shared_contact=False):
@@ -4137,6 +4289,9 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/update/install": self._admin_update_install,
                 "/api/v1/ui/admin/update/rollback": self._admin_update_rollback,
                 "/api/v1/ui/admin/update/check": self._admin_update_check,
+                "/api/v1/ui/admin/questions/list": self._admin_questions_list,
+                "/api/v1/ui/admin/questions/hide": self._admin_questions_hide,
+                "/api/v1/ui/admin/questions/regenerate": self._admin_questions_regenerate,
                 "/api/v1/ui/querylog": self._ui_querylog,
                 "/api/v1/ui/link/preview": self._link_preview,
                 "/api/v1/ui/link/confirm": self._link_confirm,
@@ -4414,6 +4569,7 @@ class Handler(BaseHTTPRequestHandler):
         if pending is not None and res.get("doc_id"):
             GRAPH_FORWARD.file(pending[0], corpus.corpus_id_of_path(pending[0]),
                                res["doc_id"], raw)
+            _doc_questions_touch(pending[0])
         self._send(200, {"ok": True, "chunks": res.get("chunks"),
                          "doc_id": res.get("doc_id"), "pages": res.get("pages")})
 
@@ -4432,6 +4588,7 @@ class Handler(BaseHTTPRequestHandler):
                              "path": path, "keep_exact": keep_exact})
         MIRROR.drop_tree(path, keep_exact)
         GRAPH_FORWARD.drop_tree(path, corpus_id, keep_exact)
+        _doc_questions_touch(path)
         self._send(200, {"ok": True, "removed": res.get("deleted_documents", 0),
                          "deleted_pages": res.get("deleted_pages", 0),
                          "deleted_chunks": res.get("deleted_chunks", 0)})
@@ -6157,9 +6314,10 @@ class Handler(BaseHTTPRequestHandler):
         if req_scope is None:
             return
         code = starters.lang_code(payload.get("lang"), DEFAULT_LANG_CODE)
-        prof, present = None, set()
+        prof, present, counts, subjects = None, set(), {}, {}
         if GRAPH.enabled:
             access = self._access()
+            scope_body = {"corpus_ids": list(req_scope.corpus_ids), "access": access.as_rag()}
             try:
                 # The profile is box-wide (cached briefly); the caller's view of it is not.
                 prof = orchestrator.for_caller(orchestrator.profile(GRAPH), access.as_rag())
@@ -6168,16 +6326,57 @@ class Handler(BaseHTTPRequestHandler):
             needs = sorted(starters.needed(prof))[:20]
             if prof and needs:
                 try:
-                    res = GRAPH.post("/query/aggregate", {
-                        "corpus_ids": list(req_scope.corpus_ids), "access": access.as_rag(),
-                        "relations": needs, "group_by": "relation", "limit": len(needs)},
+                    res = GRAPH.post("/query/aggregate", dict(
+                        scope_body, relations=needs, group_by="relation", limit=len(needs)),
                         timeout=STARTERS_TIMEOUT)
-                    present = {row.get("key") for row in res.get("rows") or []
-                               if (row.get("count") or 0) > 0}
+                    counts = {row.get("key"): row.get("count") or 0
+                              for row in res.get("rows") or [] if (row.get("count") or 0) > 0}
+                    present = set(counts)
                 except graph.GraphError as e:
                     sys.stderr.write("[adapter] starters: relation count failed: %s\n" % e)
-        self._send(200, dict(starters.build(prof, code, present), ok=True, lang=code,
-                             graph=GRAPH.enabled))
+            if prof:
+                # E34: a starting entity for the questions that name a kind, from the
+                # caller's own scope, looked up now and never kept.
+                check = _visible(access)
+                visible = lambda path: req_scope.contains_path(path) and check(path)  # noqa: E731
+                for ids, body in starters.subject_queries(
+                        prof, starters.shown(prof, present)[:starters.MAX_STARTERS]):
+                    try:
+                        res = GRAPH.post("/query/aggregate", dict(scope_body, **body),
+                                         timeout=STARTERS_TIMEOUT)
+                    except graph.GraphError as e:
+                        sys.stderr.write("[adapter] starters: subject lookup failed: %s\n" % e)
+                        continue
+                    label = starters.pick_subject(res, visible)
+                    if label:
+                        subjects.update((i, label) for i in ids)
+        out = dict(starters.build(prof, code, present, counts, subjects), ok=True, lang=code,
+                   graph=GRAPH.enabled, doc_questions=self._doc_questions_offered(req_scope, code))
+        self._send(200, out)
+
+    def _doc_questions_offered(self, req_scope, code):
+        """E34 F3b: the questions generated from the documents of the scope's
+        drives, each only while every document it was drawn from is indexed and
+        visible to this caller now. A drive never generated is queued (once it is
+        quiet), so a box that had documents before gets them too."""
+        if not DOC_QUESTIONS_SETTINGS["enabled"]:
+            return []
+        records = []
+        for root in req_scope.drive_roots:
+            record = DOC_QUESTIONS.get(root)
+            if record is None:
+                if MIRROR.find(root, "", files_only=True, limit=1):
+                    DOC_QUESTIONS_DUE.touch(root, renew=False)
+                continue
+            records.append(record)
+        if not records:
+            return []
+        check = _visible(self._access())
+
+        def ok(path):
+            return ("/~protected/" not in path and req_scope.contains_path(path)
+                    and MIRROR.get(path) is not None and check(path))
+        return doc_questions.offered(records, code, ok)
 
     def _graph_post(self, path, body):
         """The graph's answer, or None after relaying its error."""
@@ -8287,6 +8486,90 @@ class Handler(BaseHTTPRequestHandler):
         _take_over_card()
         self._send(200, self._company_view())
 
+    # -- questions from the documents (E34 F5, doc_questions.py) ------------------
+    def _admin_question_drives(self, caller):
+        """The drives (rooms) this administrator may reach that hold documents or
+        generated questions."""
+        reach = self._admin_reach(caller)
+        roots = set(DOC_QUESTIONS.drives())
+        for prefix in corpus.prefixes():
+            roots.update(corpus.norm(entry.get("path") or "")
+                         for entry in MIRROR.get_children(prefix) if not entry.get("file"))
+        return sorted(r for r in roots if r and corpus.drive_root_of_path(r) == r and reach(r))
+
+    def _admin_questions_list(self):
+        """Every generated question of the reachable drives, hidden ones too. A
+        question's text is shown only while every document it was drawn from is
+        indexed and visible to this administrator; else it is `withheld`."""
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        reach, check = self._admin_reach(caller), _visible(self._access())
+        drives = []
+        for root in self._admin_question_drives(caller):
+            record = DOC_QUESTIONS.get(root) or {}
+            hidden = set(record.get("hidden") or ())
+            items = []
+            for q in record.get("questions") or []:
+                shown = all(reach(p) and MIRROR.get(p) is not None and check(p)
+                            and "/~protected/" not in p for p in q.get("sources") or ())
+                items.append({"id": q["id"], "hidden": q["id"] in hidden,
+                              "sources": len(q.get("sources") or ()),
+                              "withheld": not shown, "text": q["text"] if shown else None})
+            drives.append({"drive": root, "name": root.rsplit("/", 1)[-1],
+                           "status": record.get("status") or "none",
+                           "generated_at": record.get("generated_at"),
+                           "error": record.get("error"),
+                           "pending": DOC_QUESTIONS_DUE.busy(root), "questions": items})
+        self._send(200, {"ok": True, "enabled": DOC_QUESTIONS_SETTINGS["enabled"],
+                         "quiet_seconds": DOC_QUESTIONS_SETTINGS["quiet_seconds"],
+                         "drives": drives})
+
+    def _admin_question_drive(self, caller, payload):
+        """The drive a hide or regenerate names, if this administrator reaches it."""
+        drive = corpus.norm(str(payload.get("drive") or "").strip())
+        if not drive or drive not in self._admin_question_drives(caller):
+            self._send(404, {"ok": False, "error": "unknown drive"})
+            return None
+        return drive
+
+    def _admin_questions_hide(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json()
+        drive = self._admin_question_drive(caller, payload)
+        if drive is None:
+            return
+        hidden = payload.get("hidden", True)
+        if not isinstance(hidden, bool):
+            self._send(400, {"ok": False, "error": "hidden must be true or false"})
+            return
+        if not DOC_QUESTIONS.set_hidden(drive, str(payload.get("id") or ""), hidden):
+            self._send(404, {"ok": False, "error": "unknown question"})
+            return
+        self._admin_event("questions_hide" if hidden else "questions_show", caller, drive,
+                          question=str(payload.get("id")))
+        self._send(200, {"ok": True})
+
+    def _admin_questions_regenerate(self):
+        """One drive's questions made again now (without the quiet period)."""
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        if not DOC_QUESTIONS_SETTINGS["enabled"]:
+            self._send(409, {"ok": False, "error": "questions from the documents are off"})
+            return
+        drive = self._admin_question_drive(caller, self._read_json())
+        if drive is None:
+            return
+        if not DOC_QUESTIONS_DUE.force(drive):
+            self._send(409, {"ok": False, "error": "already running"})
+            return
+        _doc_questions_tick()
+        self._admin_event("questions_regenerate", caller, drive)
+        self._send(202, {"ok": True, "queued": True})
+
     def _admin_company_fact(self):
         def work(payload, user, base):
             fact = payload.get("fact")
@@ -8655,6 +8938,11 @@ def main():
         threading.Thread(target=_watchdog_loop, daemon=True).start()
     threading.Thread(target=_maintenance_loop, daemon=True).start()
     threading.Thread(target=_acl_loop, daemon=True).start()
+    if DOC_QUESTIONS_SETTINGS["enabled"]:
+        threading.Thread(target=_doc_questions_loop, daemon=True).start()
+    print("  Questions   :", "from documents on (quiet %ds, %s)" % (
+        DOC_QUESTIONS_SETTINGS["quiet_seconds"], DOC_QUESTIONS.root or "in-memory")
+        if DOC_QUESTIONS_SETTINGS["enabled"] else "from documents off")
     broker_port = int(os.environ.get("ADAPTER_GPU_BROKER_PORT", "0") or 0)
     if broker_port:
         gpu_gate.start_broker(gpu_gate.GATE, llm.OLLAMA_URL, broker_port)

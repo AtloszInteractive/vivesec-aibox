@@ -164,13 +164,25 @@ class ProfileHintTest(unittest.TestCase):
                           proactive.observations(protected, "Nagy Éva", code=code))
 
     def test_without_a_hint_the_texts_stay_neutral(self):
-        inmate = run([{"tool": "relations", "args": {"entity": "Kovács Péter"}}], ui={})
+        inmate = run([{"tool": "relations", "args": {"entity": "Kovács Péter"}}],
+                     ui={"copresence_subtypes": ["inmate"]})
         got = [s["question"] for s in proactive.suggestions(inmate, "x", code="en")]
         self.assertIn("Who was in the same place at the same time as Kovács Péter?", got)
         self.assertEqual("The answer includes protected data: only those entitled may see it; "
                          "do not pass it on.",
                          proactive.observations(self.protected_run({}), "Nagy Éva", code="en")[0])
         self.assertFalse(any("zárk" in q or "cell" in q for q in got))
+
+    def test_the_profile_names_who_gets_the_copresence_question(self):
+        # E34: no longer tied to the inmate subtype; none listed, none offered.
+        for ui, offered in (({}, False), ({"copresence_subtypes": ["visitor"]}, False),
+                            ({"copresence_subtypes": ["person"]}, True),
+                            ({"copresence_subtypes": ["visitor", "inmate"]}, True)):
+            inmate = run([{"tool": "relations", "args": {"entity": "Kovács Péter"}}], ui=ui)
+            got = [s["question"] for s in proactive.suggestions(inmate, "x", code="en")]
+            self.assertEqual(offered, any(q.startswith("Who was in the same place") for q in got),
+                             ui)
+        self.assertEqual(["inmate"], self.ui["copresence_subtypes"])
 
 
 if __name__ == "__main__":

@@ -343,7 +343,7 @@ def validate(raw: dict) -> dict:
     if sources:
         out["structured_sources"] = sources
     if raw.get("ui") is not None:
-        out["ui"] = _ui(raw["ui"], rel_ids)
+        out["ui"] = _ui(raw["ui"], rel_ids, subtypes)
     # An older extraction version holds only while the extraction rules are the
     # ones it was recorded with: a profile file edited by hand (or any other
     # change of the rules) falls back to its own version, so documents turn stale.
@@ -357,6 +357,18 @@ def validate(raw: dict) -> dict:
 # -- what the UI shows for this industry (E33) ---------------------------------------
 
 UI_TEXTS = ("graph_label", "copresence_hint", "protected_hint")
+UI_FLAGS = ("rank_starters",)
+# Added after a saved profile may already hold a `ui` block: when its block lacks
+# one of them, the bundled template of the same id lends it (with_template_ui).
+UI_LATER_KEYS = ("rank_starters", "planner_examples", "copresence_subtypes")
+# E34 F4: the analyst planner's examples (adapter orchestrator.PLANNER_EXAMPLE_KEYS),
+# English, one line each; a key left out takes the adapter's neutral example.
+PLANNER_EXAMPLE_KEYS = (
+    "find_pattern", "person_chain", "count_entity", "count_other", "count_period",
+    "sequence", "relation_words", "identifier_chain", "kind_words", "two_part",
+    "investigate_chain", "investigate_people", "investigate_levels")
+MAX_EXAMPLE = 600
+MAX_COPRESENCE_KINDS = 20
 MAX_STARTERS = 12
 MAX_NEEDS = 5
 MAX_UI_TEXT = 300
@@ -373,16 +385,50 @@ def _ui_text(raw, where):
     return dict(raw)
 
 
-def _ui(raw, rel_ids) -> dict:
+def _planner_examples(raw) -> dict:
+    """{key: one English line}; an empty text is left out (the neutral one applies)."""
+    if not isinstance(raw, dict):
+        raise ProfileError("ui.planner_examples must be an object")
+    _keys(raw, PLANNER_EXAMPLE_KEYS, "ui.planner_examples")
+    out = {}
+    for key, text in raw.items():
+        where = "ui.planner_examples.%s" % key
+        if not isinstance(text, str) or len(text) > MAX_EXAMPLE or any(
+                unicodedata.category(c).startswith("C") for c in text):
+            raise ProfileError("%s must be one line of at most %d characters"
+                               % (where, MAX_EXAMPLE))
+        if text.strip():
+            out[key] = text
+    return out
+
+
+def _ui(raw, rel_ids, kinds=()) -> dict:
     """The optional `ui` block: the name of the relationship view, the typical
     questions a fresh chat offers (each shown only where the relation types it
     `needs` exist) and the hints put into the proactive texts. Presentation
-    only: never part of the extraction rules."""
-    _keys(raw, UI_TEXTS + ("starters",), "ui")
+    only: never part of the extraction rules. E34: `rank_starters` orders the
+    questions by the data behind them in the caller's scope, and a question's
+    `subject` (an entity type or subtype id, of `kinds`) asks for a starting
+    entity of that kind."""
+    _keys(raw, UI_TEXTS + UI_FLAGS + ("starters", "planner_examples", "copresence_subtypes"),
+          "ui")
     out = {}
     for key in UI_TEXTS:
         if raw.get(key) is not None:
             out[key] = _ui_text(raw[key], "ui." + key)
+    for key in UI_FLAGS:
+        if key in raw:
+            out[key] = _flag(raw, key, "ui")
+    if raw.get("planner_examples") is not None:
+        out["planner_examples"] = _planner_examples(raw["planner_examples"])
+    if raw.get("copresence_subtypes") is not None:
+        value = raw["copresence_subtypes"]
+        if not isinstance(value, list) or len(value) > MAX_COPRESENCE_KINDS or any(
+                not isinstance(k, str) or (k not in CORE_TYPES and k not in kinds)
+                for k in value):
+            raise ProfileError("ui.copresence_subtypes must list at most %d entity types or "
+                               "subtypes of the profile" % MAX_COPRESENCE_KINDS)
+        out["copresence_subtypes"] = list(dict.fromkeys(value))
     starters = raw.get("starters")
     if starters is not None:
         if not isinstance(starters, list) or len(starters) > MAX_STARTERS:
@@ -391,7 +437,7 @@ def _ui(raw, rel_ids) -> dict:
         out["starters"] = []
         for i, s in enumerate(starters):
             where = "ui.starters[%d]" % i
-            _keys(s, ("id", "label", "template", "needs"), where)
+            _keys(s, ("id", "label", "template", "needs", "subject"), where)
             if not isinstance(s.get("id"), str) or not _ID.match(s["id"]) or s["id"] in seen:
                 raise ProfileError("%s.id must be a unique lowercase identifier" % where)
             seen.add(s["id"])
@@ -400,10 +446,15 @@ def _ui(raw, rel_ids) -> dict:
                     or any(n not in rel_ids for n in needs):
                 raise ProfileError("%s.needs must list at most %d relation types of the profile"
                                    % (where, MAX_NEEDS))
-            out["starters"].append({"id": s["id"], "label": _ui_text(s.get("label"),
-                                                                     where + ".label"),
-                                    "template": _ui_text(s.get("template"), where + ".template"),
-                                    "needs": list(dict.fromkeys(needs))})
+            item = {"id": s["id"], "label": _ui_text(s.get("label"), where + ".label"),
+                    "template": _ui_text(s.get("template"), where + ".template"),
+                    "needs": list(dict.fromkeys(needs))}
+            if s.get("subject") is not None:
+                if s["subject"] not in CORE_TYPES and s["subject"] not in kinds:
+                    raise ProfileError("%s.subject must be an entity type or subtype of the "
+                                       "profile" % where)
+                item["subject"] = s["subject"]
+            out["starters"].append(item)
     return out
 
 
@@ -411,22 +462,35 @@ def with_template_ui(profile: dict) -> dict:
     """A profile without a `ui` block takes the one of the bundled template of the
     same id (a profile an administrator saved before E33 has none), keeping only
     the questions whose relation types it still has. An explicit block, even an
-    empty one, stays as it is."""
-    if "ui" in profile:
-        return profile
+    empty one, stays as it is, except that a key added later (UI_LATER_KEYS) it
+    does not hold at all comes from the template too."""
     path = os.path.join(PROFILES_DIR, "%s.json" % profile.get("id"))
     if not _ID.match(str(profile.get("id") or "")) or not os.path.exists(path):
+        return profile
+    if "ui" in profile and (not isinstance(profile["ui"], dict) or not profile["ui"]
+                            or all(k in profile["ui"] for k in UI_LATER_KEYS)):
         return profile
     with open(path, encoding="utf-8") as f:
         ui = (json.load(f) or {}).get("ui")
     if not isinstance(ui, dict):
         return profile
     rel_ids = {r["id"] for r in profile.get("relation_types") or []}
-    if isinstance(ui.get("starters"), list):
+    kinds = {s["id"] for s in profile.get("entity_subtypes") or [] if isinstance(s, dict)}
+    if "ui" in profile:
+        merged = dict(profile["ui"])
+        for key in UI_LATER_KEYS:
+            if key not in merged and key in ui:
+                merged[key] = ui[key]
+        ui = merged
+    elif isinstance(ui.get("starters"), list):
         ui = dict(ui, starters=[s for s in ui["starters"] if isinstance(s, dict)
-                                and set(s.get("needs") or []) <= rel_ids])
+                                and set(s.get("needs") or []) <= rel_ids
+                                and s.get("subject") in (None, *CORE_TYPES, *kinds)])
+    if isinstance(ui.get("copresence_subtypes"), list):
+        ui = dict(ui, copresence_subtypes=[k for k in ui["copresence_subtypes"]
+                                           if k in CORE_TYPES or k in kinds])
     try:
-        return dict(profile, ui=_ui(ui, rel_ids))
+        return dict(profile, ui=_ui(ui, rel_ids, kinds))
     except ProfileError:
         return profile
 

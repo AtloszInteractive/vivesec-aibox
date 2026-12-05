@@ -109,14 +109,27 @@ export type GraphIdentifierPattern = {
   regex: string;
   normalize: string;
 };
-/** E33: one typical question of a fresh chat. */
-export type GraphStarter = { id: string; label: GraphLabel; template: GraphLabel; needs: string[] };
+/** E33: one typical question of a fresh chat. E34: `subject` (an entity type or
+ *  subtype id) asks the box for a starting entity of that kind. */
+export type GraphStarter = {
+  id: string;
+  label: GraphLabel;
+  template: GraphLabel;
+  needs: string[];
+  subject?: string;
+};
 /** E33: what the UI shows for this industry. */
 export type GraphProfileUi = {
   graph_label?: GraphLabel;
   starters?: GraphStarter[];
+  /** E34: the questions with the most data in the user's scope first. */
+  rank_starters?: boolean;
   copresence_hint?: GraphLabel;
   protected_hint?: GraphLabel;
+  /** E34: the entity kinds offered the "same place at the same time" question. */
+  copresence_subtypes?: string[];
+  /** E34: the analyst planner's examples, one English line per key. */
+  planner_examples?: Record<string, string>;
 };
 export type GraphProfile = {
   id: string;
@@ -147,7 +160,8 @@ export type GraphProfileSaved = {
  *  edit it before applying. Never carries a quote, a name or a value. */
 export type GraphSuggestion = {
   key: string;
-  kind: "relation" | "identifier";
+  /** E34 F5: `starter`, a typical question for a relation type with data. */
+  kind: "relation" | "identifier" | "starter";
   action: "new" | "synonym" | "ignore" | "known" | "existing";
   source?: "model" | "rule";
   // relation
@@ -160,6 +174,9 @@ export type GraphSuggestion = {
   to?: GraphEntityType[];
   fit?: number;
   ends?: { from: GraphEntityType; to: GraphEntityType; count: number }[];
+  // starter: labels is the button text, template the question
+  template?: GraphLabel;
+  needs?: string[];
   // identifier
   shape?: string;
   regex?: string;
@@ -184,7 +201,8 @@ export type GraphProfileSuggestions = {
 export type GraphProfileChange =
   | { change: "relation"; relation: string }
   | { change: "synonyms"; relation: string; added: string[] }
-  | { change: "pattern"; subtype: string; new_subtype: boolean };
+  | { change: "pattern"; subtype: string; new_subtype: boolean }
+  | { change: "starter"; starter: string };
 
 /** What the caller's visible documents say of one side of a review pair. */
 export type GraphReviewSide = {

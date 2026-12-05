@@ -1,4 +1,5 @@
 import copy
+import json
 import os
 import sys
 import unittest
@@ -191,6 +192,73 @@ class UiBlockTest(unittest.TestCase):
         self.assertEqual({}, domain_profile.with_template_ui(dict(saved, ui={}))["ui"])
         self.assertNotIn("ui", domain_profile.with_template_ui(dict(saved, id="custom")))
         self.assertNotIn("ui", domain_profile.with_template_ui(dict(saved, id="../bv")))
+
+    def test_ranking_and_subjects_are_opt_in_and_checked(self):
+        # E34: the BV profile keeps its fixed order; the neutral ones rank.
+        self.assertNotIn("rank_starters", domain_profile.load("bv")["ui"])
+        for name in ("generic", "manufacturing"):
+            ui = domain_profile.load(name)["ui"]
+            self.assertIs(True, ui["rank_starters"], name)
+            self.assertTrue(any(s.get("subject") for s in ui["starters"]), name)
+        self.assertFalse(any("subject" in s for s in domain_profile.load("bv")["ui"]["starters"]))
+        for ui in ({"rank_starters": "yes"},
+                   {"starters": [{"id": "a", "label": {"en": "a"}, "template": {"en": "a"},
+                                  "subject": "spaceship"}]}):
+            raw = self._raw()
+            raw["ui"] = ui
+            with self.assertRaises(domain_profile.ProfileError, msg=ui):
+                domain_profile.validate(raw)
+        raw = self._raw()
+        raw["ui"] = {"starters": [{"id": "a", "label": {"en": "a"}, "template": {"en": "a"},
+                                   "subject": "inmate"},
+                                  {"id": "b", "label": {"en": "b"}, "template": {"en": "b"},
+                                   "subject": "person"}]}
+        self.assertEqual(["inmate", "person"],
+                         [s["subject"] for s in domain_profile.validate(raw)["ui"]["starters"]])
+
+    def test_a_saved_ui_block_takes_the_later_keys_of_its_template(self):
+        p = domain_profile.load("generic")
+        older = dict(p, ui={k: v for k, v in p["ui"].items() if k != "rank_starters"})
+        self.assertIs(True, domain_profile.with_template_ui(older)["ui"]["rank_starters"])
+        # An explicit choice stays.
+        off = dict(p, ui=dict(p["ui"], rank_starters=False))
+        self.assertIs(False, domain_profile.with_template_ui(off)["ui"]["rank_starters"])
+        # E34 F4: a BV profile saved with an E33 block keeps planning as before.
+        bv = domain_profile.load("bv")
+        e33 = dict(bv, ui={k: v for k, v in bv["ui"].items()
+                           if k not in ("planner_examples", "copresence_subtypes")})
+        self.assertEqual(bv["ui"], domain_profile.with_template_ui(e33)["ui"])
+        # A kind the saved profile dropped leaves the lent list.
+        fewer = dict(e33, entity_subtypes=[s for s in bv["entity_subtypes"]
+                                           if s["id"] != "inmate"])
+        self.assertEqual([], domain_profile.with_template_ui(fewer)["ui"]["copresence_subtypes"])
+
+    def test_planner_examples_and_copresence_kinds_are_checked(self):
+        bv = domain_profile.load("bv")["ui"]
+        self.assertEqual(set(domain_profile.PLANNER_EXAMPLE_KEYS), set(bv["planner_examples"]))
+        self.assertEqual(["inmate"], bv["copresence_subtypes"])
+        for name in ("generic", "manufacturing"):
+            ui = domain_profile.load(name)["ui"]
+            self.assertNotIn("copresence_subtypes", ui)
+            text = json.dumps(ui["planner_examples"]).casefold()
+            for word in ("inmate", "cell", "visit"):
+                self.assertNotIn(word, text, name)
+        for ui in ({"planner_examples": []}, {"planner_examples": {"secret_key": "x"}},
+                   {"planner_examples": {"two_part": "line one\nline two"}},
+                   {"planner_examples": {"two_part": "x" * 601}},
+                   {"planner_examples": {"two_part": 3}},
+                   {"copresence_subtypes": "inmate"}, {"copresence_subtypes": ["warden"]}):
+            raw = self._raw()
+            raw["ui"] = ui
+            with self.assertRaises(domain_profile.ProfileError, msg=ui) as caught:
+                domain_profile.validate(raw)
+            self.assertTrue(domain_profile.error_field(str(caught.exception)).startswith("ui."))
+        raw = self._raw()
+        raw["ui"] = {"planner_examples": {"two_part": "  ", "count_period": "visits a month"},
+                     "copresence_subtypes": ["person", "inmate", "person"]}
+        ui = domain_profile.validate(raw)["ui"]
+        self.assertEqual({"count_period": "visits a month"}, ui["planner_examples"])
+        self.assertEqual(["person", "inmate"], ui["copresence_subtypes"])
 
     def test_a_validation_message_names_its_field(self):
         cases = {

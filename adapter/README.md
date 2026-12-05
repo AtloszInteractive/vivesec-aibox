@@ -1127,7 +1127,8 @@ as well (the planner's namesake note, also in `caveat`).
 **Proactive chat** (`proactive.py`, `ADAPTER_PROACTIVE`, default `on`): an
 answer the planner built with graph tools also carries `suggestions` (at most 4
 `{label, question}`: the timeline, direct relations, shared identifiers, a
-two-level investigation or the cell-mates of the entities the message named,
+two-level investigation or who was at the same place at the same time as the
+entities the message named (the kinds the profile lists),
 the path and common relations of two named people, a year or direct relations
 only when the result was cut, a summary from the third exchange; never what was
 just asked) and `observations` (at most 4 sentences about the evidence: informant
@@ -1140,7 +1141,9 @@ answer's, else `ADAPTER_DEFAULT_LANG` (`hu|en|da|de`, default `en`). The
 industry's words come from the domain profile's `ui` block (E33):
 `copresence_hint` ("pl. zárkában" in `bv`) and `protected_hint` ("informátori")
 go into the co-presence question and the protected-data observation; without
-them both are said neutrally.
+them both are said neutrally. Which entities get the co-presence question at
+all is the profile's `ui.copresence_subtypes` (E34 F4: entity types or
+subtypes; `bv`: `inmate`); none listed, none offered.
 
 **Typical questions and the view's name (E33, `starters.py`)**: `POST
 /api/v1/ui/starters {lang, drives?}` (POST: the tile drops a GET's query
@@ -1158,6 +1161,67 @@ questions (summary, deadlines, comparison, a topic) in the four languages.
 `/status` `app.graph` says whether the box has relationship analysis; the UI
 hides the view and its button without it. Tests: `starters_test` (BV's texts
 byte for byte against the real `graph_service/profiles/bv.json`).
+
+Data-driven order and starting entity (E34 F3a, opt-in per profile; `bv.json`
+keeps its fixed order and has neither): with `ui.rank_starters: true` the
+questions whose relation types have the most links in the caller's scope come
+first (the same per-request count; questions that need no data keep their order
+after them). A question with a `subject` (an entity type or subtype id) gets
+`subject: "<label>"`: the most linked entity of that kind in the caller's scope
+(over the question's relation types, else any), one more `/query/aggregate`
+(`group_by: focus`, the caller's corpora and access) per distinct kind, at most
+four per request, never stored. An entity is taken only when one of its sample
+links rests on a document the adapter's own ACL check lets the caller see; its
+control and format characters are blanked and a label over 80 characters is
+dropped. The UI puts `template + subject` into the input box.
+
+Questions from the documents (E34 F3b, `doc_questions.py`;
+`ADAPTER_DOC_QUESTIONS`, default `on`; `ADAPTER_DOC_QUESTIONS_QUIET_SECONDS`,
+default 900): after a document of a drive (room) is indexed or removed (an
+upload, a reread, the ViVeSecBox sync), the drive waits for a quiet period,
+then one job in the heavy scheduler makes 4-6 questions in EN/HU/DA/DE with one
+model call (`background` class on the GPU gate, JSON), at most once an hour per
+drive. `/ui/starters` returns them as `doc_questions: [{id, drive, question}]`
+beside the profile's questions; the UI marks them "Based on your documents" and
+puts a clicked one into the input box. A drive in the scope that was never
+generated is queued by the request itself (once it is quiet).
+
+- **What the model reads**: only documents every user of the drive may see --
+  no allow list (unless it holds `everyone`), no deny of any principal, a
+  classification within the box's default clearance, no protected record
+  (`_open_to_drive`); names and ~300-token excerpts read from the RAG as a
+  caller with no rights of its own, newest first (8 excerpts, 40 further
+  names). The profile's kinds and links (no protected relation) steer it.
+- **Per request**: a question names the documents it was drawn from (one the
+  model does not attribute counts as drawn from all it was shown). It is
+  offered only while every one of them is still in the mirror, in the caller's
+  scope and visible to the caller under the ACL now; only for the drives of the
+  caller's scope. Nothing is stored per user.
+- **Output**: one line, 10-160 characters, ending in "?", no control or format
+  characters; a link, an e-mail address, markup or instruction wording drops
+  it. The texts are data: shown as plain text, they only fill the input box.
+- Stored in `ADAPTER_SESSION_DIR/doc-questions/` (one file per drive, removed by
+  the factory reset); a failed run keeps the previous questions. Tests:
+  `doc_questions_test`.
+- **Administration** (E34 F5, the admin page's "Questions from the documents"
+  tab; `_admin_caller` rights, the drives `_admin_reach` allows): `POST
+  /api/v1/ui/admin/questions/list {}` -> every reachable room with its status,
+  time, failure and questions (hidden ones too; a question drawn from a document
+  this administrator may not see comes `withheld`, without text);
+  `.../questions/hide {drive, id, hidden}` hides or shows one (it stays hidden
+  when generated again); `.../questions/regenerate {drive}` makes the room's
+  questions now, without the quiet period and the hourly limit (409 while one
+  runs or when the feature is off). Both are written to the event log.
+
+Suggested typical questions (E34 F5, graph `profile_suggest.py`): the profile
+suggestions also offer a typical question (`kind: starter`) for each typed
+relation type with at least 5 links in 2 documents of the administrator's view
+that no question of the profile needs yet (at most 4, within the 12-question
+limit). The model gets only the type's id, label and end kinds; a text it
+returns with a digit, an address, markup or the name of any entity of the view
+is replaced by the rule wording made from the type's own labels. Accepted and
+edited, it goes into `ui.starters` of the next profile version like the other
+suggestions.
 
 **Watchlist pilot** (`watch.py`, `ADAPTER_WATCHLIST`, default `off`; only `on`
 enables it): an analyst marks a graph entity (`POST /api/v1/ui/graph/watch/add
@@ -1185,7 +1249,16 @@ and the general ones: `find_pattern` = chains of up to 3 typed links,
 relation / linked kind, `sequence` = one relation followed by another within N
 days), a standalone document search, or a question back to the user. The
 planner gets the active domain profile's kinds and relations (cached 60 s), so
-the same tools serve any customer profile. With `"more": true` the planner sees
+the same tools serve any customer profile. Its worked examples come from the
+profile too (E34 F4, `ui.planner_examples`: one English line per slot --
+`find_pattern`, `person_chain`, `count_entity`, `count_other`, `count_period`,
+`sequence`, `relation_words`, `identifier_chain`, `kind_words`, `two_part`,
+`investigate_chain`, `investigate_people`, `investigate_levels`); a slot the
+profile leaves out takes the neutral example of `orchestrator.NEUTRAL_EXAMPLES`
+(also without a profile). `bv.json` holds the texts the planner had before,
+so the BV prompt is the same byte for byte (`planner_examples_test` compares
+it with the old constants); a BV profile saved before E34 takes them from the
+template. With `"more": true` the planner sees
 a summary of the results (rankings with their top lines) and may add calls, at
 most 3 rounds; a call already run is not repeated, and a round of repeats ends
 the planning. The adapter runs
