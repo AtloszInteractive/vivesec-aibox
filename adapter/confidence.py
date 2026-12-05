@@ -87,11 +87,17 @@ def _lang_key(lang):
     return "en"
 
 _NUM_RE = re.compile(r"\d[\d  ,.:/-]*\d|\d")
+# Separators of a list inside one digit run: "2026-10-12, 2026-10-20", "PO-2618: 29",
+# "300 / 2026-10-12", columns apart by several spaces. A comma or colon followed by a
+# space is never a thousands or decimal mark, so each side is a figure of its own.
+_NUM_SPLIT_RE = re.compile(r"\s*[,:/]\s+|\s+[,:/]\s*|\s{2,}")
 _CIT_RE = re.compile(r"\[#\d+\]")
 # Structural numbering APPARATUS instructed by the task templates (numbered
 # sections, "Slide N:" outlines). These are format, not facts — they must not
 # trip the number-grounding proxy (same principle as citation markers).
 _ENUM_RE = re.compile(r"(?m)^[\s>#*+-]*\d+[.):]\s")
+# The number of a markdown heading, sub-levels included ("### 6.2. Határidő").
+_HEADING_NUM_RE = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]*\d+(?:\.\d+)*\.?(?=\s)")
 _SLIDE_RE = re.compile(r"(?i)\bslide\s+\d+\s*[:.]")
 _WORD_RE = re.compile(r"[^\W\d_]{4,}", re.UNICODE)
 # A field the task template filled with '?' (CONTEXT does not say): "Date: ?",
@@ -103,9 +109,10 @@ def _numbers(text):
     """Digit-groups normalized to bare digit strings ('4,2' -> '42')."""
     out = set()
     for m in _NUM_RE.finditer(text or ""):
-        digits = re.sub(r"\D", "", m.group(0))
-        if digits:
-            out.add(digits)
+        for part in _NUM_SPLIT_RE.split(m.group(0)):
+            digits = re.sub(r"\D", "", part)
+            if digits:
+                out.add(digits)
     return out
 
 
@@ -212,6 +219,7 @@ def _adherence(answer, contexts, question, history=None):
     caller replaces the answer with the defensive reply.
     Returns (points, ungrounded_numbers)."""
     cleaned = _CIT_RE.sub(" ", answer or "")
+    cleaned = _HEADING_NUM_RE.sub(" ", cleaned)
     cleaned = _ENUM_RE.sub(" ", cleaned)
     cleaned = _SLIDE_RE.sub(" ", cleaned)
     need = _numbers(cleaned)
@@ -257,6 +265,7 @@ def _token_probability(answer, contexts, question, history=None):
     context, the question or a prior grounded answer. Spec thresholds kept:
     >=0.90 -> 10 | 0.75-0.89 -> 5 | <0.75 -> 0."""
     cleaned = _CIT_RE.sub(" ", answer or "")
+    cleaned = _HEADING_NUM_RE.sub(" ", cleaned)
     cleaned = _ENUM_RE.sub(" ", cleaned)
     cleaned = _SLIDE_RE.sub(" ", cleaned)
     tokens = set(w.lower() for w in _WORD_RE.findall(cleaned)) | _numbers(cleaned)
