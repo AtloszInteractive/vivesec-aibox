@@ -639,6 +639,8 @@ export type UpdateState = {
   step: UpdateStep | null;
   step_at: string | null;
   interrupted: boolean;
+  /** The further instances (e.g. the Office AI) one release updates together with this one. */
+  instances?: string[];
   available: {
     version: string;
     label: string | null;

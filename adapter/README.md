@@ -656,7 +656,9 @@ namespaces. A lifecycle `deleted` event and a factory reset remove profiles.
 The host updater (`matrix_updater/updater.py`, root, outside the containers)
 downloads signed releases (TUF) and writes its state into
 `ADAPTER_UPDATES_DIR` (default empty: no updater, the page says so; the Spark
-installer sets `/data/updates`). `updates.py` shows that state to an
+installer sets `/data/updates` for every instance: each adapter has its own folder,
+and one release updates them all; the state's `instances` names the further ones and
+the page says so). `updates.py` shows that state to an
 administrator, reduced to known fields, and turns an approval into
 `request.json` in the same folder; a systemd path unit hands it to the updater.
 The adapter installs nothing itself, and it accepts only the release the
@@ -667,7 +669,7 @@ update took (`restore_data`, refused with `409 no_data_copy` when there is
 none); after a failed installation the previous version runs again already, so
 a plain rollback is refused then (`409 already_previous`) unless the box is
 broken or the installation was interrupted. The host updater puts the data copy
-back by itself when an installation that took one fails. "Check now" asks the
+back by itself when an installation that took one fails. "Check for updates" asks the
 updater to check the channel (and download a new release) without waiting for
 its six-hourly timer; it is refused while the updater is off or installing
 (`409 check_unavailable`) and within a minute of the last check

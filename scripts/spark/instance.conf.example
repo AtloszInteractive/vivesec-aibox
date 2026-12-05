@@ -4,7 +4,8 @@
 # from matrix.conf (its ADAPTER_* lines are the first instance's), and the environment
 # does not override it. Anything unclear stops the installation.
 # Updates (matrix.conf MATRIX_UPDATE) include this instance: its data copy is
-# instances/<name>/adapter and rag; the approval is on the Matrix's administration page.
+# instances/<name>/adapter and rag; its own administration page shows and approves updates
+# (its update folder: instances/<name>/adapter/updates).
 
 # standalone (default): local accounts of the machine's sign-in service (granted with
 # manage.py grant NAME --app <name>).

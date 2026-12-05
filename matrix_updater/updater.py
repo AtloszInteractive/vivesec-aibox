@@ -15,7 +15,10 @@ version than the installed one and the installed one is at least the release's
 release kit pins (own Ollama) are downloaded with them, by the installed installer,
 and the release is offered only once everything is on the box. Nothing is
 installed until an administrator approves it in the web UI: the adapter writes
-`/data/updates/request.json`, a systemd path unit runs `request`.
+`/data/updates/request.json`, a systemd path unit runs `request`. Every instance's
+adapter (the Matrix, and e.g. the Office AI) has its own such folder in its data
+folder (instances/<id>/adapter/updates); one request is acted on at a time, and
+requests written meanwhile (on another instance's page) are dropped, not queued.
 
 Installing: the downloaded files are hashed again, the data is copied aside
 when the release says its format changes (`compat.snapshot`), the images are
@@ -31,9 +34,9 @@ shared services' folders and each instance's adapter and rag folders
 (instances/<id>/{adapter,rag}); an instance's secrets and entitlements stay as
 they are.
 
-The state goes to STATE_DIR/state.json and, without local paths, to the
+The state goes to STATE_DIR/state.json and, without local paths, to every
 adapter's data directory (`/data/updates/state.json` inside the container) for
-the administration page.
+the administration pages; `instances` there names the further instances.
 
 Settings come from /etc/vivesec-matrix/matrix.conf:
     MATRIX_UPDATE           on | off (default off; anything else -> off)
@@ -74,6 +77,8 @@ DATA_DIRS = ("adapter", "rag", "auth", "graph", "neo4j", "company")
 # The further instances' data: ROOT/instances/<id>/<dir>, copied to <copy>/instances/<id>/<dir>.
 INSTANCES = "instances"
 INSTANCE_DATA_DIRS = ("adapter", "rag")
+# The first instance (the Matrix) in a request's record; never a further instance's name.
+MAIN_INSTANCE = "main"
 # As the installer names them (spark_install.py instance_names).
 INSTANCE_ID = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 RESERVED_INSTANCE_IDS = ("main", "prev", "all")
@@ -169,6 +174,23 @@ class Settings:
     def instance_ids(self):
         """The further instances; UpdateError when matrix.conf names one badly (the installer would stop)."""
         return instance_names(self.instances_raw)
+
+    def share_dirs(self):
+        """(instance, folder) of every adapter's shared folder: the Matrix's, then each further instance's
+        `updates` in its own adapter data folder (instances/<id>/adapter, its /data). An instance whose
+        data folder is not there yet, or a bad MATRIX_INSTANCES, leaves only the Matrix's."""
+        if self.share_dir is None:
+            return []
+        dirs = [(MAIN_INSTANCE, self.share_dir)]
+        try:
+            ids = self.instance_ids()
+        except UpdateError:
+            ids = []
+        for name in ids:
+            data = self.root / INSTANCES / name / "adapter"
+            if data.is_dir() and not data.is_symlink():
+                dirs.append((name, data / "updates"))
+        return dirs
 
     @classmethod
     def load(cls):
@@ -313,11 +335,12 @@ class SharedFolder:
         os.replace(temp, name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
 
     def take(self, name):
-        """Read and remove a small regular file; None when there is none."""
+        """Read and remove a small regular file: (its bytes, its modification time), None when there is none."""
         if not HARDENED:
             path = self.path / name
             try:
                 data = path.read_bytes()
+                mtime = path.stat().st_mtime
             except FileNotFoundError:
                 return None
             path.unlink()
@@ -333,8 +356,10 @@ class SharedFolder:
                     pass
                 raise UpdateError("%s is not a plain file: %s" % (name, e))
             try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
                     raise UpdateError("%s is not a plain file" % name)
+                mtime = info.st_mtime
                 data = os.read(fd, REQUEST_MAX + 1)
             finally:
                 os.close(fd)
@@ -350,21 +375,25 @@ class SharedFolder:
                         pass
         if len(data) > REQUEST_MAX:
             raise UpdateError("%s is too large" % name)
-        return data
+        return data, mtime
 
 
 def save_state(settings, state):
     write_json(settings.state_dir / "state.json", state, 0o600)
-    if settings.share_dir is not None:
+    dirs = settings.share_dirs()
+    if dirs:
         public = dict(state)
         if isinstance(public.get("available"), dict):
             public["available"] = {key: value for key, value in public["available"].items() if key != "files"}
-        try:
-            with SharedFolder(settings.share_dir) as shared:
-                shared.write("state.json", public)
-        except (OSError, UpdateError) as e:
-            # The private state is saved; only the administration page misses it.
-            print("updater: the shared state was not written: %s" % e, file=sys.stderr)
+        # Every adapter shows the same state: one release updates them all, the page says so.
+        public["instances"] = [name for name, _ in dirs if name != MAIN_INSTANCE]
+        for name, folder in dirs:
+            try:
+                with SharedFolder(folder) as shared:
+                    shared.write("state.json", public)
+            except (OSError, UpdateError) as e:
+                # The private state is saved; only that administration page misses it.
+                print("updater: the shared state was not written for %s: %s" % (name, e), file=sys.stderr)
 
 
 # Every address but the last one gets this long to connect before the next one is tried.
@@ -935,20 +964,47 @@ def parse_request(raw):
     return {"action": action, "version": version, "by": by, "restore_data": request.get("restore_data") is True}
 
 
+def take_requests(settings):
+    """Every adapter's request, removed from its folder: [(mtime, instance, raw)], the oldest first.
+    A folder that cannot be read is reported in `problems` and left for the next run."""
+    found, problems = [], []
+    for name, folder in settings.share_dirs():
+        try:
+            with SharedFolder(folder) as shared:
+                taken = shared.take("request.json")
+        except (OSError, UpdateError) as e:
+            problems.append("%s: %s" % (name, e))
+            continue
+        if taken is not None:
+            found.append((taken[1], name, taken[0]))
+    # The Matrix first on a tie: the order is the updater's, not what an adapter wrote.
+    found.sort(key=lambda item: (item[0], item[1] != MAIN_INSTANCE))
+    return found, problems
+
+
+def drop_requests(settings, why):
+    """Requests written while another one was being handled are not acted on: each administrator
+    approved them against a state that is gone. The page shows the new state; they may ask again."""
+    for _, name, _ in take_requests(settings)[0]:
+        print("updater: the request of %s was dropped (%s)" % (name, why), flush=True)
+
+
 def _handle_request(settings, host):
     state = read_state(settings)
-    try:
-        with SharedFolder(settings.share_dir) as shared:
-            raw = shared.take("request.json")
-    except (OSError, UpdateError) as e:
-        state.update({"request": {"action": None, "at": utcnow()}, "error": "UpdateError: %s" % e})
+    requests, problems = take_requests(settings)
+    if problems and not requests:
+        state.update({"request": {"action": None, "at": utcnow()},
+                      "error": "UpdateError: %s" % "; ".join(problems)})
         save_state(settings, state)
         return state
-    if raw is None:
+    if not requests:
         return state
+    _, instance, raw = requests[0]
+    for _, name, _ in requests[1:]:
+        print("updater: the request of %s was dropped (the one of %s came first)" % (name, instance), flush=True)
     request = parse_request(raw)
     state["request"] = {"action": request["action"], "version": request["version"], "by": request["by"],
-                        "restore_data": request["restore_data"], "at": utcnow()}
+                        "instance": instance, "restore_data": request["restore_data"], "at": utcnow()}
     if host is None:
         logs = settings.state_dir / "logs"
         logs.mkdir(parents=True, exist_ok=True)
@@ -962,7 +1018,11 @@ def _handle_request(settings, host):
             save_state(settings, state)
             return state
         if request["action"] == "install" and request["version"]:
-            return install(settings, request["version"], host)
+            # install() starts from the saved state: the request (who, from which instance) is kept in it.
+            save_state(settings, state)
+            state = install(settings, request["version"], host)
+            drop_requests(settings, "written while %s was installed" % request["version"])
+            return state
         if request["action"] == "rollback":
             if state.get("status") not in ("current", "failed", "broken") or not state.get("last"):
                 raise UpdateError("nothing to roll back in state %s" % state.get("status"))
@@ -971,6 +1031,7 @@ def _handle_request(settings, host):
             state.pop("interrupted", None)
             state.update({"status": "current", "error": None, "step": None})
             save_state(settings, state)
+            drop_requests(settings, "written while going back")
             return state
         raise UpdateError("unknown request")
     except (UpdateError, OSError, ValueError, KeyError, AttributeError, TypeError) as e:
@@ -979,6 +1040,8 @@ def _handle_request(settings, host):
             state["status"] = "failed"
         state.update({"error": "%s: %s" % (type(e).__name__, e), "step": None})
         save_state(settings, state)
+        if request["action"] in ("install", "rollback"):
+            drop_requests(settings, "written while a %s was handled" % request["action"])
         return state
 
 

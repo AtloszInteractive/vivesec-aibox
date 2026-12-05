@@ -1705,6 +1705,8 @@ def phase_dirs(conf):
             os.chmod(path, mode)
         ensure_key(root / "secrets" / "rag-api-key")
         log("DIRS_OK instance %s %s" % (instance["id"], root))
+    if not any(instance["id"] == MAIN for instance in selected):
+        watch_instance_updates(conf)
 
 
 def machine_dirs(conf):
@@ -1901,8 +1903,8 @@ def adapter_args(conf, rag_key, instance=None):
         # Saved file names and the office agent's result names carry the host's local time.
         env["TZ"] = zone
     if instance["id"] != MAIN:
-        # The updater serves the first instance's adapter; empty: this one's update page says there is none.
-        env["ADAPTER_UPDATES_DIR"] = ""
+        # Its own update folder in its own data folder (/data/updates); the updater watches every
+        # instance's and one release updates them all (phase_updater).
         # Its own app of the sign-in service: a token of the Matrix (or of another instance) is not valid here.
         env.update({"ADAPTER_IDENTITY_AUDIENCE": "%s-%s" % (IDENTITY_AUDIENCE, instance["id"]),
                     "ADAPTER_IDENTITY_APP": instance["id"]})
@@ -3223,11 +3225,15 @@ def verify_web(conf, check):
 
 UPDATER_DIR = OPT / "updater"
 UPDATER_LIB = UPDATER_DIR / "lib"
-UPDATER_SHARE = ROOT / "adapter" / "updates"
 UPDATER_UNITS = ("vivesec-matrix-updater-check.timer", "vivesec-matrix-updater-request.path")
 
 
-def updater_units():
+def updater_shares(conf):
+    """Every instance's update folder: its adapter's /data/updates, in that instance's data folder."""
+    return [instance_root(instance) / "adapter" / "updates" for instance in all_instances(conf)]
+
+
+def updater_units(conf):
     """systemd units of the updater: a check timer and the approval path unit.
     The updater runs from the installed kit, so an update brings its new code."""
     # -S: not even the host's dist-packages (boto3, an older pyOpenSSL) are
@@ -3270,29 +3276,47 @@ Type=oneshot
 TimeoutStartSec=24h
 """ % (environment, command),
         "vivesec-matrix-updater-request.path": """[Unit]
-Description=Matrix AI update requests from the administration page
+Description=Matrix AI update requests from the administration pages
 
 [Path]
-PathExists=%s/request.json
-MakeDirectory=yes
+%sMakeDirectory=yes
 DirectoryMode=0755
 
 [Install]
 WantedBy=multi-user.target
-""" % UPDATER_SHARE.as_posix(),
+""" % "".join("PathExists=%s/request.json\n" % share.as_posix() for share in updater_shares(conf)),
     }
 
 
-def phase_updater(conf):
+def prepare_update_share(share):
     # The adapter container (root) may have put anything here; a link is replaced, never followed.
-    if UPDATER_SHARE.is_symlink() or (UPDATER_SHARE.exists() and not UPDATER_SHARE.is_dir()):
-        UPDATER_SHARE.unlink()
-    UPDATER_SHARE.mkdir(parents=True, exist_ok=True)
-    fd = os.open(UPDATER_SHARE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    if share.is_symlink() or (share.exists() and not share.is_dir()):
+        share.unlink()
+    share.mkdir(parents=True, exist_ok=True)
+    fd = os.open(share, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fchmod(fd, 0o755)
     finally:
         os.close(fd)
+
+
+def watch_instance_updates(conf):
+    """After `--instance`: the path unit watches the new instance's update folder too (else its
+    page's request would wait for the next full installation). Nothing when the updater is not set up."""
+    path_unit = UNIT_DIR / "vivesec-matrix-updater-request.path"
+    if conf["MATRIX_UPDATE"] == "off" or not path_unit.is_file():
+        return
+    for share in updater_shares(conf):
+        prepare_update_share(share)
+    write_file(path_unit, updater_units(conf)["vivesec-matrix-updater-request.path"])
+    run("systemctl", "daemon-reload")
+    run("systemctl", "restart", "vivesec-matrix-updater-request.path")
+    log("UPDATER_WATCH %s" % " ".join(share.as_posix() for share in updater_shares(conf)))
+
+
+def phase_updater(conf):
+    for share in updater_shares(conf):
+        prepare_update_share(share)
     if conf["MATRIX_UPDATE"] == "off":
         for unit in UPDATER_UNITS:
             run("systemctl", "disable", "--now", unit, check=False)
@@ -3321,7 +3345,7 @@ def phase_updater(conf):
     if UPDATER_LIB.exists():
         os.replace(UPDATER_LIB, UPDATER_DIR / "lib.prev")
     os.replace(staged, UPDATER_LIB)
-    for name, text in updater_units().items():
+    for name, text in updater_units(conf).items():
         write_file(UNIT_DIR / name, text)
     run("systemctl", "daemon-reload")
     for unit in UPDATER_UNITS:

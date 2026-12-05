@@ -5811,6 +5811,11 @@ const M: Record<string, Tri> = {
     "Opdateringer er ikke sat op på denne AI Box.",
     "Updates sind auf dieser AI Box nicht eingerichtet.",
   ],
+  "An update installs the Matrix AI and the Office AI together; both restart while it runs.": [
+    "Egy frissítés együtt telepíti a Matrix AI-t és az Office AI-t; közben mindkettő újraindul.",
+    "En opdatering installerer Matrix AI og Office AI sammen; begge genstarter undervejs.",
+    "Ein Update installiert Matrix AI und Office AI gemeinsam; beide starten dabei neu.",
+  ],
   "Installed version": ["Telepített verzió", "Installeret version", "Installierte Version"],
   Channel: ["Csatorna", "Kanal", "Kanal"],
   "Last check": ["Utolsó ellenőrzés", "Seneste kontrol", "Letzte Prüfung"],
@@ -5861,7 +5866,7 @@ const M: Record<string, Tri> = {
     "Venter på opdateringstjenesten…",
     "Warten auf den Updater…",
   ],
-  "Check now": ["Keresés most", "Søg nu", "Jetzt suchen"],
+  "Check for updates": ["Frissítés keresése", "Søg efter opdateringer", "Nach Updates suchen"],
   "Checking for updates…": [
     "Frissítések keresése…",
     "Søger efter opdateringer…",

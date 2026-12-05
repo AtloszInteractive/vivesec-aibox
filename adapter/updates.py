@@ -65,6 +65,10 @@ def clean_state(raw):
            "checked_at": _text(raw.get("checked_at"), 40), "error": _text(raw.get("error"), 500),
            "step": raw.get("step") if raw.get("step") in STEPS else None, "step_at": _text(raw.get("step_at"), 40),
            "interrupted": raw.get("interrupted") is True,
+           # The further instances one release updates with this one (the page says so).
+           "instances": [name for name in raw.get("instances") or [] if isinstance(name, str)
+                         and re.match(r"^[a-z][a-z0-9]{1,15}$", name)][:16]
+           if isinstance(raw.get("instances"), list) else [],
            "available": None, "last": None, "history": []}
     available = raw.get("available")
     if isinstance(available, dict) and _version(available.get("version")):
