@@ -22,20 +22,31 @@ def _capture(**kwargs):
 class OfficePromptTest(unittest.TestCase):
     def test_every_office_prompt_knows_the_box_and_its_scope(self):
         prompts = [
-            _capture(office=OFFICE, lang="Hungarian"),
-            _capture(office=OFFICE, profile="hybrid"),
-            _capture(office=OFFICE, contexts=[], chat_only=True,
-                     history=[{"role": "user", "content": "a"}]),
+            (_capture(office=OFFICE, lang="Hungarian"), "Futtatás feladatként"),
+            (_capture(office=OFFICE, profile="hybrid"), "Run as a task"),
+            (_capture(office=OFFICE, contexts=[], chat_only=True,
+                      history=[{"role": "user", "content": "a"}]), "Run as a task"),
         ]
-        for system in prompts:
+        for system, button in prompts:
             self.assertIn("Save to drive", system)
             self.assertIn("PDF, Word (DOCX), PowerPoint (PPTX) or Markdown", system)
             self.assertIn("Never say that you cannot make a presentation", system)
-            self.assertIn("Run as a task", system)
+            self.assertIn("the '%s' button under the answer" % button, system)
             self.assertIn("saved as a Word, Excel or PowerPoint file like it", system)
             self.assertIn("Never ask the user to upload", system)
             self.assertIn("SEARCH SCOPE: AI Use Case Teszt", system)
             self.assertIn("Give one answer", system)
+
+    def test_the_task_button_is_named_in_the_answer_language(self):
+        # labels as the UI shows them (i18n-data.ts "Run as a task")
+        for lang, label in (("English", "Run as a task"), ("Danish", "Kør som opgave"),
+                            ("German", "Als Aufgabe ausführen")):
+            with mock.patch.object(llm, "PROMPT_PROFILE", "strict"):
+                system = _capture(office=OFFICE, lang=lang)
+            self.assertIn("the '%s' button under the answer" % label, system)
+            self.assertIn("point to the '%s' button" % label, system)
+            if lang != "English":
+                self.assertNotIn("Run as a task", system)
 
     def test_matrix_prompts_are_unchanged(self):
         for system in (_capture(lang="Hungarian"), _capture(profile="hybrid"),
@@ -165,7 +176,8 @@ class AnswerGuardTest(unittest.TestCase):
                 llm.generate("q", CTX, lang="Hungarian", office=OFFICE)
                 llm.generate("q", CTX, lang="Hungarian", office=OFFICE, task="report")
         self.assertNotIn("compute nothing yourself", users[0])
-        self.assertTrue(users[1].endswith(llm.STRICT_CHAT_TAIL + llm.STRICT_OFFICE_TAIL))
+        self.assertTrue(users[1].endswith(
+            llm.STRICT_CHAT_TAIL + llm.STRICT_OFFICE_TAIL % "Futtatás feladatként"))
         self.assertNotIn("compute nothing yourself", users[2])
         with mock.patch.object(llm, "PROMPT_PROFILE", "strict"):
             chat = _capture(office=OFFICE, lang="Hungarian")
@@ -174,7 +186,9 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertIn("in Hungarian, in the Latin alphabet", chat)
         self.assertIn("never write them in the answer", chat)
         self.assertIn("stay under about 350 words", chat)
-        self.assertIn("Run as a task' button, which computes it", chat)
+        self.assertIn("'Futtatás feladatként' button, which computes it", chat)
+        self.assertNotIn("Run as a task", chat)
+        self.assertNotIn("Run as a task", task)
         self.assertIn("Latin alphabet", task)
         self.assertNotIn("350 words", task)
         self.assertIn("350 words", hybrid)

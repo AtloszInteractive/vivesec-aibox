@@ -101,7 +101,8 @@ tables hold it, with a note among the plan's assumptions.
 Spark installer sets it from `GEN_MODELS`: qwen4:35b-a3b): the answer's language and the
 Latin alphabet spelt out; the prompt's labels never in the answer; for a chat answer
 (no task structure) a short answer (about 350 words) that does not calculate (the
-figures as the passages write them; a calculation is pointed to "Run as a task"; not on
+figures as the passages write them; a calculation is pointed to "Run as a task", named
+as the UI labels it in the answer's language; not on
 the hybrid profile; both repeated at the end of the user message of a grounded chat
 answer, where the model heeds them); for the task engine's planner and analyst, column aliases and
 labels in correctly spelt words of the request's language. `standard` (the default, and

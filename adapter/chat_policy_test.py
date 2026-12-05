@@ -179,6 +179,21 @@ class ChatPolicyTest(unittest.TestCase):
         self.assertEqual("English", llm.detect_lang("Who visited a cell?"))
         self.assertEqual("German", llm.detect_lang("Wer hat die Zelle besucht?"))
 
+    def test_a_hungarian_name_does_not_make_a_foreign_question_hungarian(self):
+        self.assertEqual("English", llm.detect_lang("What did the Győr office report?"))
+        self.assertEqual("English", llm.detect_lang(
+            "What is the status of a contract with Kővári Kft.?"))
+        self.assertEqual("German", llm.detect_lang("Was hat das Büro in Győr berichtet?"))
+        self.assertEqual("Danish", llm.detect_lang("Hvad er status for kontoret i Győr?"))
+        # Hungarian stays Hungarian: a name alone, few function words, the shared 'a'/'is'
+        self.assertEqual("Hungarian", llm.detect_lang("Győr?"))
+        self.assertEqual("Hungarian", llm.detect_lang("Mi történt Győrben?"))
+        self.assertEqual("Hungarian", llm.detect_lang("Győr is szerepel a listán?"))
+        self.assertEqual("Hungarian", llm.detect_lang("Mennyi volt a győri iroda bevétele?"))
+        self.assertEqual("Hungarian", llm.detect_lang(
+            "Mennyi volt a gyori iroda bevetele a masodik negyedevben?"))
+        self.assertEqual("Danish", llm.detect_lang("Hvilket anlæg havde flest indgreb?"))
+
 
 class ProfilePipelineTest(unittest.TestCase):
     @classmethod
