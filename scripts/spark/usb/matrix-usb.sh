@@ -73,8 +73,8 @@ ensure_tools() {
   command -v nft >/dev/null 2>&1 || [ -x /usr/sbin/nft ] || packages+=(nftables)
   [ ${#packages[@]} -eq 0 ] && return
   echo "== ${packages[*]}"
-  # The packaged nginx service would take port 80, which belongs to the Dokumentum AI:
-  # the tunnel front runs its own instance.
+  # The packaged nginx service would take port 80, which belongs to the paired instance
+  # (or, on a box that still carries it, the Dokumentum AI): the tunnel front runs its own instance.
   systemctl mask nginx.service
   if offline; then
     debs=("$OFFLINE_DIR"/debs/*.deb)
