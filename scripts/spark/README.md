@@ -977,7 +977,10 @@ Each profile also sets `ADAPTER_NUM_PREDICT` (`num_predict`, 2048 for both). qwe
 Chinese characters into Hungarian answers, copies the prompt's labels and writes long chat
 answers (A/B, 2026-12-05): `strict` adds the prompt rules against these
 (`adapter/README.md`, "Answer guards and the prompt profile"); the output guards run on
-every model. An `ADAPTER_PROMPT_PROFILE` or `ADAPTER_NUM_PREDICT` line in matrix.conf wins.
+every model. qwen4's profile also sets `ADAPTER_CHAT_TOP_K=10` (`chat_top_k`): its Office
+chat answers from 10 passages instead of the UI's 5 (measured 2026-12-05; qwen3.6 keeps 5).
+An `ADAPTER_PROMPT_PROFILE`, `ADAPTER_NUM_PREDICT` or `ADAPTER_CHAT_TOP_K` line in
+matrix.conf wins.
 
 qwen4 has named thinking levels: its `/api/show` lists `thinking.values`
 `[false, low, medium, high, xhigh, max]`, default `high`. Measured on the dev Spark
