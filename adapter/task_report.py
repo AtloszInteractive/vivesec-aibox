@@ -2371,7 +2371,6 @@ def render_xlsx(report, now=None, offset=None):
 # -- PPTX --------------------------------------------------------------------------------
 
 DECK_COLUMNS = pptx_master.TABLE_COLUMNS
-DECK_ROWS = pptx_master.TABLE_ROWS
 DECK_OUTLINE_ROWS = 60      # a table the outline names goes on over slides up to this many rows
 
 
@@ -2392,10 +2391,11 @@ def _deck_lines(value):
 
 def _deck_table(table, report, place, sheet, whole=False):
     """(table, note) of a table's slide: at most DECK_COLUMNS columns (the first and the
-    last ones stay) and DECK_ROWS rows (the extract order of the method, else the first
-    rows), the values as the DOCX shows them; the note says what is left out. `whole`
-    (a table the deck outline names): every row up to DECK_OUTLINE_ROWS, which
-    pptx_master puts on as many slides as they need."""
+    last ones stay) and the rows the DOCX shows (`place`): every row of a FULL table, the
+    EXTRACT_ROWS rows of an EXTRACT (the extract order of the method, else the first
+    rows); the values as the DOCX shows them; the note says what is left out. `whole`
+    (a table the deck outline names): every row up to DECK_OUTLINE_ROWS. pptx_master
+    puts the rows on as many slides as they need."""
     lang = report["lang"]
     formats = column_formats(table, report["codes"])
     columns = word_columns(table)[0]
@@ -2407,9 +2407,8 @@ def _deck_table(table, report, place, sheet, whole=False):
     indexes = list(range(len(rows)))
     if whole and len(rows) > DECK_OUTLINE_ROWS:
         indexes = indexes[:DECK_OUTLINE_ROWS]
-    elif not whole and len(rows) > DECK_ROWS:
+    elif not whole and place == EXTRACT:
         indexes, spec = extract_rows(table)
-        indexes = indexes[:DECK_ROWS]
     shown = [[display(rows[index][c] if c < len(rows[index]) else None, formats[c], lang,
                       report["codes"]) for c in columns] for index in indexes]
     notes = []
@@ -2470,9 +2469,11 @@ def _outline_slides(report):
 
 def deck_slides(report):
     """The report as slides (pptx_master's dicts): the cover, the summary, a slide per
-    section (its text, then each table as an extract of at most DECK_ROWS rows and
-    DECK_COLUMNS columns, "every row is on the sheet of the workbook"), the notes and the
-    sources, which stay last. The words are the report's (the editor's, the checked
+    section (its text with its first table below it, its other tables on a slide each
+    under their names; a table at most DECK_COLUMNS columns and the rows the DOCX shows,
+    an extract saying "every row is on the sheet of the workbook"; pptx_master carries
+    rows that do not fit over to continuation slides), the notes and the sources, which
+    stay last. The words are the report's (the editor's, the checked
     ones), the figures the stored rows' own; the cover has no date (the writer adds it).
     A report with a `deck` (deck_outline: the slides the request or its outline file asked
     for) gets those slides instead, in their order and under their titles."""
@@ -2500,12 +2501,15 @@ def deck_slides(report):
         if not (lines or shown):
             continue
         heading = section["heading"] or ""
-        if lines:
+        if not shown:
             slides.append({"title": heading or phrase("result", lang), "bullets": lines})
         for number, key in enumerate(shown):
             grid, note = _deck_table(tables[key], report, place[key], sheets[key])
-            title = heading if heading and not lines and number == 0 else tables[key]["name"]
-            slides.append({"title": title, "table": grid, "note": note})
+            if number:
+                slides.append({"title": tables[key]["name"], "table": grid, "note": note})
+                continue
+            title = heading or (phrase("result", lang) if lines else tables[key]["name"])
+            slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
     notes = _bullet_notes(report)
     if notes:
         slides.append({"title": phrase("notes", lang), "bullets": notes})

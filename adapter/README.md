@@ -2612,9 +2612,10 @@ sample's old one.
   layout with a `ctrTitle`/`subTitle`, text on the layout with a title and a
   body, a table on a title-only layout; the font, colour and logo come from the
   master. A table is a native `a:tbl` of at most 6 columns (the first and last
-  columns stay); the report's own deck shows at most 6 rows (an extract; the
-  note says what is left out and that the whole table is on the sheet of the
-  workbook), a chart the bars of `docgen`. **A slide of text and a table is one
+  columns stay); the report's own deck shows the rows the DOCX shows: a table of
+  at most 20 rows whole, a longer one as the DOCX's 10-row extract (the method's
+  extract order; the note says what is left out and that the whole table is on
+  the sheet of the workbook), a chart the bars of `docgen`. **A slide of text and a table is one
   slide**: the text on top (16 pt, in the layout's body placeholder, sized to
   the text), the table below it, in the largest type of 12/11/10 pt at which
   its rows fit. A table whose rows do not fit goes on over more slides
@@ -2631,8 +2632,9 @@ sample's old one.
   `.pptx` (a `.potx` turns into one) and passes the closed check again.
 - **Task result as PPTX.** `office_task.FORMATS` has `pptx`: the own report as
   `/ui/task/save {output: "report", format: "pptx"}` (cover with the date at the
-  caller's `utc_offset`, the summary, a slide per section, the main tables as an
-  extract, the notes, the sources last), and a `.pptx`/`.potx` sample (a file
+  caller's `utc_offset`, the summary, a slide per section with its text and its
+  first table below it, the section's other tables on a slide each under their
+  names, the notes, the sources last), and a `.pptx`/`.potx` sample (a file
   or a library template) is filled with the same slides on its own master
   (`template.format` `pptx`, `summary {slides, layouts}`; no model call: the
   text is the report editor's, already number-checked, the figures the

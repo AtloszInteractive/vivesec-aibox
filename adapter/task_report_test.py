@@ -930,7 +930,7 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertIsNone(deck)
         self.assertEqual(model.calls, [])
         self.assertEqual([s["title"] for s in tr.deck_slides(report)],
-                         ["OEE 2025", "Összefoglaló", "Gépek", "OEE by machine",
+                         ["OEE 2025", "Összefoglaló", "Gépek",
                           "Eredménytáblák", "Megjegyzések", "Források"])
         _, deck, model = self.plan("OEE gépenként 2025-ben.")                  # not a deck task
         self.assertIsNone(deck)
@@ -1029,29 +1029,66 @@ class PptxReportTest(unittest.TestCase):
     def test_the_deck_has_a_cover_a_summary_the_sections_and_the_sources_last(self):
         slides = tr.deck_slides(self.report())
         self.assertEqual([s["title"] for s in slides],
-                         ["OEE 2025", "Összefoglaló", "Gépek", "OEE by machine", "Eredménytáblák",
+                         ["OEE 2025", "Összefoglaló", "Gépek", "Eredménytáblák",
                           "Megjegyzések", "Források"])
         self.assertTrue(slides[0]["cover"])
         self.assertTrue(slides[-1]["final"])
         self.assertEqual(slides[1]["bullets"], ["Az L1 sor OEE-je 84,6%, a cél 85%."])
-        table = slides[3]["table"]
+        # the section's text and its table are one slide
+        self.assertEqual(slides[2]["bullets"], ["A tábla 2 gépet mutat."])
+        table = slides[2]["table"]
         self.assertEqual(table["header"], ["Machine", "Plant", "Line", "Good units",
                                            "Planned min", "Excluded"])
         self.assertEqual(table["rows"][0], ["over limit", "P1", "L1", "12\u00a0345", "480,50",
                                             "igen"])
         self.assertEqual(table["align"], [None, None, None, "r", "r", None])
-        self.assertIn("11 oszlopból 6 látható", slides[3]["note"])
+        self.assertIn("11 oszlopból 6 látható", slides[2]["note"])
         self.assertEqual(slides[-1]["bullets"], ["oee.xlsx, Data: 40 sor", "rules.docx (dokumentum)"])
 
-    def test_a_long_table_is_an_extract_of_six_rows(self):
+    @staticmethod
+    def machines(count):
         result = fake_result()
         result["tables"][0]["rows"] = [["m%02d" % i, "P1", "L1", "A", 0.9, 0.9, 0.9, 0.5, i, 480, 0]
-                                       for i in range(25)]
-        slides = tr.deck_slides(self.report(result))
-        table = next(s for s in slides if s.get("table"))
-        self.assertEqual(len(table["table"]["rows"]), tr.DECK_ROWS)
-        self.assertIn("6 sor (25 sorból)", table["note"])
-        self.assertIn("munkafüzet", table["note"])
+                                       for i in range(count)]
+        return result
+
+    def test_a_table_the_docx_shows_whole_is_whole_and_goes_on_over_slides(self):
+        # 17/3: a 12-row table lost two regions to a 6-row extract
+        slides = tr.deck_slides(self.report(self.machines(tr.WORD_ROWS)))
+        slide = next(s for s in slides if s.get("table"))
+        self.assertEqual(slide["title"], "Gépek")
+        self.assertEqual(slide["bullets"], ["A tábla 2 gépet mutat."])
+        self.assertEqual(len(slide["table"]["rows"]), tr.WORD_ROWS)
+        self.assertNotIn("sorból", slide["note"])
+        pages = [s for s in pptx_master.split_slides(slides) if s["title"].startswith("Gépek")]
+        self.assertGreater(len(pages), 1)
+        self.assertEqual(pages[0]["bullets"], ["A tábla 2 gépet mutat."])
+        self.assertEqual(sum(len(s["table"]["rows"]) for s in pages if s.get("table")),
+                         tr.WORD_ROWS)
+        self.assertEqual(pages[-1]["title"], "Gépek (%d/%d)" % (len(pages), len(pages)))
+
+    def test_a_table_the_docx_extracts_is_the_same_extract(self):
+        slides = tr.deck_slides(self.report(self.machines(tr.WORD_ROWS + 5)))
+        slide = next(s for s in slides if s.get("table"))
+        self.assertEqual(slide["bullets"], ["A tábla 2 gépet mutat."])
+        self.assertEqual(len(slide["table"]["rows"]), tr.EXTRACT_ROWS)
+        self.assertIn("10 sor (25 sorból)", slide["note"])
+        self.assertIn("munkafüzet", slide["note"])
+
+    def test_the_other_tables_of_a_section_are_on_slides_of_their_own(self):
+        sections = [{"heading": "Gépek", "text": "A tábla 2 gépet mutat.",
+                     "tables": ["t1", "t2"]}]
+        report = tr.describe(fake_result(), agent_test.ScriptedModel(editor(sections=sections)))
+        slides = tr.deck_slides(report)
+        self.assertEqual([s["title"] for s in slides],
+                         ["OEE 2025", "Összefoglaló", "Gépek", "Lines", "Megjegyzések",
+                          "Források"])
+        self.assertEqual(slides[2]["table"]["rows"][0][0], "over limit")
+        self.assertNotIn("bullets", slides[3])
+        self.assertEqual(slides[3]["table"]["rows"], [["L1", "3"]])
+        untitled = [{"heading": "", "text": "", "tables": ["t1"]}]
+        report = tr.describe(fake_result(), agent_test.ScriptedModel(editor(sections=untitled)))
+        self.assertIn("OEE by machine", [s["title"] for s in tr.deck_slides(report)])
 
     def test_the_figures_are_the_engines_and_the_cover_is_dated_at_the_callers_offset(self):
         report = self.report()
@@ -1066,12 +1103,13 @@ class PptxReportTest(unittest.TestCase):
     def test_on_a_company_master_the_slides_use_its_layouts_and_not_the_samples_text(self):
         data = tr.render_pptx(self.report(), master=self.master(), now=0)
         slides, parts = self.slides(data)
-        self.assertEqual(len(slides), 7)
+        self.assertEqual(len(slides), 6)
         text = b"".join(parts.values())
         self.assertNotIn(b"Q3 old", text)
         self.assertIn(b'<p:ph type="ctrTitle"/>', parts["ppt/slides/slide1.xml"])
         self.assertIn(b"ppt/media/logo.png", b" ".join(n.encode() for n in parts))
-        self.assertEqual(parts["ppt/slides/slide4.xml"].count(b"<a:tr "), 3)
+        self.assertEqual(parts["ppt/slides/slide3.xml"].count(b"<a:tr "), 3)
+        self.assertIn("A tábla 2 gépet mutat.", slides[2])
         package = ooxml_guard.check(data, "pptx", name="r.pptx")
         self.assertFalse(package.template)
 
@@ -1079,7 +1117,7 @@ class PptxReportTest(unittest.TestCase):
         builtin = ooxml_guard.check(docgen.render_pptx("## A\n- b"), "pptx", name="a.pptx")
         data = tr.render_pptx(self.report(), master=builtin, now=0)
         slides, parts = self.slides(data)
-        self.assertEqual(len(slides), 7)
+        self.assertEqual(len(slides), 6)
         self.assertIn(b"ViVeSec", parts["ppt/theme/theme1.xml"])
 
     def test_the_slide_limit_keeps_the_sources(self):
