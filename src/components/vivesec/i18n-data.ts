@@ -4,6 +4,266 @@ import type { Lang } from "./i18n";
    and AI agent output text. Keyed by the English source string. */
 type Tri = [hu: string, da: string, de: string];
 const M: Record<string, Tri> = {
+  // ---- F2 (R-M12): scheduled tasks ----
+  "Weekly on {days}, ready by {time}": [
+    "Hetente: {days}, kész: {time}",
+    "Ugentligt: {days}, klar kl. {time}",
+    "Wöchentlich: {days}, fertig um {time}",
+  ],
+  "On the last day of each month, ready by {time}": [
+    "Minden hónap utolsó napján, kész: {time}",
+    "Den sidste dag i hver måned, klar kl. {time}",
+    "Am letzten Tag jedes Monats, fertig um {time}",
+  ],
+  "Monthly on day {day}, ready by {time}": [
+    "Havonta, a hónap {day}. napján, kész: {time}",
+    "Månedligt den {day}., klar kl. {time}",
+    "Monatlich am {day}., fertig um {time}",
+  ],
+  "Monday to Friday, ready by {time}": [
+    "Hétfőtől péntekig, kész: {time}",
+    "Mandag til fredag, klar kl. {time}",
+    "Montag bis Freitag, fertig um {time}",
+  ],
+  "Every day, ready by {time}": [
+    "Minden nap, kész: {time}",
+    "Hver dag, klar kl. {time}",
+    "Jeden Tag, fertig um {time}",
+  ],
+  "the box was off at the time": [
+    "a box akkor ki volt kapcsolva",
+    "boksen var slukket på det tidspunkt",
+    "die Box war zu der Zeit ausgeschaltet",
+  ],
+  "the previous run was still going": [
+    "az előző futás még tartott",
+    "den forrige kørsel var stadig i gang",
+    "der vorherige Lauf lief noch",
+  ],
+  "you no longer have access to a drive of the task": [
+    "már nincs hozzáférése a feladat egyik meghajtójához",
+    "du har ikke længere adgang til et af opgavens drev",
+    "Sie haben keinen Zugriff mehr auf ein Laufwerk der Aufgabe",
+  ],
+  "your access is locked": [
+    "a hozzáférése zárolva van",
+    "din adgang er spærret",
+    "Ihr Zugang ist gesperrt",
+  ],
+  "the files could not be reached": [
+    "a fájlok nem voltak elérhetők",
+    "filerne kunne ikke nås",
+    "die Dateien waren nicht erreichbar",
+  ],
+  "too many tasks were waiting": [
+    "túl sok feladat várakozott",
+    "for mange opgaver ventede",
+    "zu viele Aufgaben warteten",
+  ],
+  "paused by you": ["Ön szüneteltette", "sat på pause af dig", "von Ihnen pausiert"],
+  "unknown reason": ["ismeretlen ok", "ukendt årsag", "unbekannter Grund"],
+  "Scheduled task completed and saved: {path}": [
+    "Az ütemezett feladat elkészült és mentve: {path}",
+    "Den planlagte opgave er færdig og gemt: {path}",
+    "Die geplante Aufgabe ist fertig und gespeichert: {path}",
+  ],
+  "Scheduled task completed and saved.": [
+    "Az ütemezett feladat elkészült és mentve.",
+    "Den planlagte opgave er færdig og gemt.",
+    "Die geplante Aufgabe ist fertig und gespeichert.",
+  ],
+  "Scheduled task completed, but it could not be saved to the drive: download it.": [
+    "Az ütemezett feladat elkészült, de nem került a meghajtóra: töltse le.",
+    "Den planlagte opgave er færdig, men kunne ikke gemmes på drevet: download den.",
+    "Die geplante Aufgabe ist fertig, konnte aber nicht auf dem Laufwerk gespeichert werden: Laden Sie sie herunter.",
+  ],
+  "Scheduled task: partial result, review and approve it.": [
+    "Ütemezett feladat: részeredmény, nézze át és hagyja jóvá.",
+    "Planlagt opgave: delvist resultat, gennemgå og godkend det.",
+    "Geplante Aufgabe: Teilergebnis, bitte prüfen und freigeben.",
+  ],
+  "The scheduled task asked a question: answer it and it continues.": [
+    "Az ütemezett feladat kérdést tett fel: válaszoljon, és a futás folytatódik.",
+    "Den planlagte opgave har stillet et spørgsmål: svar, så fortsætter den.",
+    "Die geplante Aufgabe hat eine Frage gestellt: Antworten Sie, dann läuft sie weiter.",
+  ],
+  "Scheduled task completed, but it was not saved: open it to save it.": [
+    "Az ütemezett feladat elkészült, de nem lett mentve: nyissa meg a mentéshez.",
+    "Den planlagte opgave er færdig, men blev ikke gemt: åbn den for at gemme den.",
+    "Die geplante Aufgabe ist fertig, wurde aber nicht gespeichert: Öffnen Sie sie zum Speichern.",
+  ],
+  "The scheduled task did not run {n} times: {reason}.": [
+    "Az ütemezett feladat {n} alkalommal nem futott: {reason}.",
+    "Den planlagte opgave kørte ikke {n} gange: {reason}.",
+    "Die geplante Aufgabe lief {n}-mal nicht: {reason}.",
+  ],
+  "The scheduled task did not run: {reason}.": [
+    "Az ütemezett feladat nem futott: {reason}.",
+    "Den planlagte opgave kørte ikke: {reason}.",
+    "Die geplante Aufgabe lief nicht: {reason}.",
+  ],
+  "The scheduled task was interrupted (the box restarted).": [
+    "Az ütemezett feladat megszakadt (a box újraindult).",
+    "Den planlagte opgave blev afbrudt (boksen genstartede).",
+    "Die geplante Aufgabe wurde unterbrochen (die Box wurde neu gestartet).",
+  ],
+  "The scheduled task did not complete.": [
+    "Az ütemezett feladat nem készült el.",
+    "Den planlagte opgave blev ikke færdig.",
+    "Die geplante Aufgabe wurde nicht fertig.",
+  ],
+  "Completed late ({time})": [
+    "Késve készült el ({time})",
+    "Færdig for sent ({time})",
+    "Verspätet fertig ({time})",
+  ],
+  "Scheduling is available only in the Office AI opened from the ViVeSecBox for now.": [
+    "Ütemezni egyelőre csak a ViVeSecBoxból megnyitott Office AI-ban lehet.",
+    "Planlægning er indtil videre kun mulig i Office AI åbnet fra ViVeSecBox.",
+    "Die Planung ist vorerst nur in der aus der ViVeSecBox geöffneten Office AI möglich.",
+  ],
+  "Scheduling is not switched on on this box.": [
+    "Az ütemezés ezen a boxon nincs bekapcsolva.",
+    "Planlægning er ikke slået til på denne boks.",
+    "Die Planung ist auf dieser Box nicht eingeschaltet.",
+  ],
+  "Approve the result before scheduling the task.": [
+    "Az ütemezés előtt hagyja jóvá az eredményt.",
+    "Godkend resultatet, før du planlægger opgaven.",
+    "Geben Sie das Ergebnis frei, bevor Sie die Aufgabe planen.",
+  ],
+  "The schedule is not valid: check the days and the time.": [
+    "Az ütemezés nem érvényes: ellenőrizze a napokat és az időpontot.",
+    "Planen er ikke gyldig: kontrollér dagene og tidspunktet.",
+    "Der Zeitplan ist ungültig: Prüfen Sie die Tage und die Uhrzeit.",
+  ],
+  "A drive of the task is outside the rooms you may use.": [
+    "A feladat egyik meghajtója kívül esik az Ön által használható termeken.",
+    "Et af opgavens drev ligger uden for de rum, du må bruge.",
+    "Ein Laufwerk der Aufgabe liegt außerhalb der Räume, die Sie nutzen dürfen.",
+  ],
+  "You have reached the number of schedules allowed on this box.": [
+    "Elérte az ezen a boxon engedélyezett ütemezések számát.",
+    "Du har nået det antal planer, der er tilladt på denne boks.",
+    "Sie haben die auf dieser Box erlaubte Anzahl von Zeitplänen erreicht.",
+  ],
+  "The schedule was not found: it may have been deleted.": [
+    "Az ütemezés nem található: lehet, hogy törölték.",
+    "Planen blev ikke fundet: den er muligvis slettet.",
+    "Der Zeitplan wurde nicht gefunden: Er wurde möglicherweise gelöscht.",
+  ],
+  "Task scheduled": ["Feladat ütemezve", "Opgave planlagt", "Aufgabe geplant"],
+  "The next result is ready by {time} (time of the box).": [
+    "A következő eredmény elkészül: {time} (a box ideje).",
+    "Næste resultat er klar kl. {time} (boksens tid).",
+    "Das nächste Ergebnis ist fertig um {time} (Zeit der Box).",
+  ],
+  "Schedule…": ["Ütemezés…", "Planlæg…", "Planen…"],
+  "Schedule the task": ["A feladat ütemezése", "Planlæg opgaven", "Aufgabe planen"],
+  Repeat: ["Ismétlés", "Gentag", "Wiederholen"],
+  Daily: ["Naponta", "Dagligt", "Täglich"],
+  Weekly: ["Hetente", "Ugentligt", "Wöchentlich"],
+  Monthly: ["Havonta", "Månedligt", "Monatlich"],
+  "Only on weekdays (Monday to Friday)": [
+    "Csak hétköznap (hétfőtől péntekig)",
+    "Kun på hverdage (mandag til fredag)",
+    "Nur an Werktagen (Montag bis Freitag)",
+  ],
+  "Day of the month": ["A hónap napja", "Dag i måneden", "Tag des Monats"],
+  "Last day of the month": [
+    "A hónap utolsó napja",
+    "Månedens sidste dag",
+    "Letzter Tag des Monats",
+  ],
+  "Ready by": ["Kész legyen", "Klar kl.", "Fertig um"],
+  "time of the box ({zone})": [
+    "a box ideje ({zone})",
+    "boksens tid ({zone})",
+    "Zeit der Box ({zone})",
+  ],
+  "The box starts the task earlier, at about {time}.": [
+    "A box korábban, kb. {time}-kor indítja a feladatot.",
+    "Boksen starter opgaven tidligere, ca. kl. {time}.",
+    "Die Box startet die Aufgabe früher, gegen {time}.",
+  ],
+  "During the working day the run waits in line with the other tasks: an early-morning time is better.":
+    [
+      "Napközben a futás a többi feladattal együtt sorban áll: jobb egy kora reggeli időpont.",
+      "I arbejdstiden venter kørslen i kø med de andre opgaver: et tidligt morgentidspunkt er bedre.",
+      "Tagsüber wartet der Lauf mit den anderen Aufgaben in der Warteschlange: Eine frühe Morgenzeit ist besser.",
+    ],
+  "Choose a time in steps of 5 minutes.": [
+    "Az időpontot 5 perces lépésben válassza.",
+    "Vælg et tidspunkt i trin på 5 minutter.",
+    "Wählen Sie eine Uhrzeit in 5-Minuten-Schritten.",
+  ],
+  "Save as": ["Mentés formája", "Gem som", "Speichern als"],
+  "The filled sample ({format})": [
+    "A kitöltött minta ({format})",
+    "Den udfyldte skabelon ({format})",
+    "Die ausgefüllte Vorlage ({format})",
+  ],
+  "Report as DOCX": ["Jelentés DOCX-ként", "Rapport som DOCX", "Bericht als DOCX"],
+  "Report as XLSX": ["Jelentés XLSX-ként", "Rapport som XLSX", "Bericht als XLSX"],
+  "Report as PPTX": ["Jelentés PPTX-ként", "Rapport som PPTX", "Bericht als PPTX"],
+  "The request that runs": ["A futó kérés", "Anmodningen, der køres", "Die ausgeführte Anfrage"],
+  "A week, month or quarter named in the request moves with each run and keeps its distance from the run's day; words like 'last week' are read from the run's day.":
+    [
+      "A kérésben megnevezett hét, hónap vagy negyedév minden futással eltolódik, és megtartja a távolságát a futás napjától; az olyan szavakat, mint a „múlt hét”, a futás napjától értelmezi.",
+      "En uge, måned eller et kvartal nævnt i anmodningen flyttes med hver kørsel og bevarer afstanden til kørselsdagen; ord som »sidste uge« læses ud fra kørselsdagen.",
+      "Eine in der Anfrage genannte Woche, ein Monat oder ein Quartal verschiebt sich mit jedem Lauf und behält den Abstand zum Tag des Laufs; Wörter wie „letzte Woche“ werden vom Tag des Laufs aus gelesen.",
+    ],
+  "Only a complete result is saved automatically, marked 'Scheduled run, without human approval'. A partial result waits for your approval; a question or an error only shows in the task list.":
+    [
+      "Csak a hibátlan (Kész) eredményt menti automatikusan, „Ütemezett futás, emberi jóváhagyás nélkül” jelöléssel. A részeredmény az Ön jóváhagyására vár; a kérdés vagy a hiba csak a feladatlistában jelenik meg.",
+      "Kun et fuldstændigt resultat gemmes automatisk, mærket »Planlagt kørsel, uden menneskelig godkendelse«. Et delvist resultat venter på din godkendelse; et spørgsmål eller en fejl vises kun i opgavelisten.",
+      "Nur ein vollständiges Ergebnis wird automatisch gespeichert, gekennzeichnet mit „Geplanter Lauf, ohne menschliche Freigabe“. Ein Teilergebnis wartet auf Ihre Freigabe; eine Frage oder ein Fehler erscheint nur in der Aufgabenliste.",
+    ],
+  "Each run reads the folders as they are then and checks your access again; without access to a drive the schedule pauses.":
+    [
+      "Minden futás a mappák akkori tartalmát olvassa, és újra ellenőrzi a hozzáférését; egy meghajtóhoz való jog nélkül az ütemezés szünetel.",
+      "Hver kørsel læser mapperne, som de er på det tidspunkt, og kontrollerer din adgang igen; uden adgang til et drev sættes planen på pause.",
+      "Jeder Lauf liest die Ordner so, wie sie dann sind, und prüft Ihren Zugriff erneut; ohne Zugriff auf ein Laufwerk wird der Zeitplan pausiert.",
+    ],
+  Schedule: ["Ütemezés", "Planlæg", "Planen"],
+  "Last run: saved": [
+    "Legutóbbi futás: mentve",
+    "Sidste kørsel: gemt",
+    "Letzter Lauf: gespeichert",
+  ],
+  "Paused: {reason}": ["Szünetel: {reason}", "På pause: {reason}", "Pausiert: {reason}"],
+  "Next result ready by {time}, starts at about {start}": [
+    "Következő eredmény: {time}, indulás kb. {start}",
+    "Næste resultat klar {time}, starter ca. {start}",
+    "Nächstes Ergebnis fertig {time}, Start gegen {start}",
+  ],
+  "Resume the schedule": ["Ütemezés folytatása", "Genoptag planen", "Zeitplan fortsetzen"],
+  "Pause the schedule": ["Ütemezés szüneteltetése", "Sæt planen på pause", "Zeitplan pausieren"],
+  "Delete the schedule": ["Ütemezés törlése", "Slet planen", "Zeitplan löschen"],
+  Schedules: ["Ütemezések", "Planer", "Zeitpläne"],
+  "Times are the box's time ({zone}).": [
+    "Az időpontok a box idejében értendők ({zone}).",
+    "Tidspunkterne er boksens tid ({zone}).",
+    "Die Zeiten sind die Zeit der Box ({zone}).",
+  ],
+  "Saved by the schedule at {time}, without human approval.": [
+    "Az ütemezés mentette ekkor: {time}, emberi jóváhagyás nélkül.",
+    "Gemt af planen {time}, uden menneskelig godkendelse.",
+    "Vom Zeitplan gespeichert am {time}, ohne menschliche Freigabe.",
+  ],
+  "Scheduled task run": ["Ütemezett futás", "Planlagt kørsel", "Geplanter Lauf"],
+  "Scheduled task": ["Ütemezett feladat", "Planlagt opgave", "Geplante Aufgabe"],
+  "Did not run: {reason}": [
+    "Nem futott: {reason}",
+    "Kørte ikke: {reason}",
+    "Nicht gelaufen: {reason}",
+  ],
+  Scheduled: ["Ütemezett", "Planlagt", "Geplant"],
+  "Ready: the schedule saved it without human approval.": [
+    "Kész: az ütemezés emberi jóváhagyás nélkül mentette.",
+    "Klar: planen gemte det uden menneskelig godkendelse.",
+    "Fertig: Der Zeitplan hat es ohne menschliche Freigabe gespeichert.",
+  ],
   // ---- F1 (R-M11): the user's own profile in the settings menu ----
   "My profile": ["Saját profil", "Min profil", "Mein Profil"],
   "Edit my profile": ["Profil szerkesztése", "Rediger min profil", "Profil bearbeiten"],

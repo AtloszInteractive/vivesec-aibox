@@ -19,6 +19,8 @@ import {
   showSystemNotice,
   systemNoticeAllowed,
 } from "./task-alerts";
+import { ScheduleList } from "./OfficeSchedule";
+import { scheduleOutcomeText, skipReasonText } from "./schedule-text";
 import { motion, AnimatePresence } from "framer-motion";
 import { LanguageProvider, useLang, LANGS, type Lang } from "./i18n";
 import { DataInsightCard } from "./DataInsightCard";
@@ -1746,19 +1748,44 @@ function ViveSecAppInner() {
         ? (officeOutcomeText(job.task_status, tm, false) ?? tm("Completed"))
         : tm(job.status === "interrupted" ? "Interrupted" : "Failed");
     const label = officeJobLabel(job, tm) || tm("Background task");
-    toast(tm("Task finished"), {
-      description: `${label} · ${outcome}`,
+    // F2: a scheduled run says how it ended (saved where, waits for approval, did not run).
+    const scheduled = job.schedule
+      ? scheduleOutcomeText(
+          job.schedule,
+          tm,
+          job.schedule.path ? job.schedule.path.split("/").slice(-2).join("/") : undefined,
+        )
+      : null;
+    toast(scheduled ? tm("Scheduled task") : tm("Task finished"), {
+      description: `${label} · ${scheduled ?? outcome}`,
       duration: 15_000,
       action: { label: tm("Open"), onClick: () => openJob(job.job_id) },
     });
   };
   const announceJobRef = useRef(announceJob);
   announceJobRef.current = announceJob;
+  // F2: the runs the box made while nobody looked; changes the schedule list too.
+  const scheduleRefreshKey = backgroundJobs
+    .filter((job) => job.schedule_id && !isActiveJob(job.status))
+    .map((job) => job.job_id)
+    .join(",");
   useEffect(() => {
     const before = jobStatusRef.current;
     for (const job of backgroundJobs) {
       const was = before.get(job.job_id);
       before.set(job.job_id, job.status);
+      if (
+        !was &&
+        job.schedule_id &&
+        needsAttention(job) &&
+        document.visibilityState === "visible" &&
+        selectedJobIdRef.current !== job.job_id &&
+        (job.finished ?? 0) > Date.now() / 1000 - 7 * 86400
+      ) {
+        // A scheduled run that ended while the user was away: told once, at the next visit.
+        if (claimNotice("toast", job.job_id)) announceJob(job);
+        continue;
+      }
       if (!was || !isActiveJob(was) || !needsAttention(job) || supersededJobIds.has(job.job_id)) {
         continue;
       }
@@ -2750,7 +2777,9 @@ function ViveSecAppInner() {
         : null;
     const status = job.cancel_requested
       ? tm("Cancel requested")
-      : job.status === "queued" && job.queue_position
+      : job.schedule?.outcome === "skipped"
+        ? tm("Did not run: {reason}").replace("{reason}", skipReasonText(job.schedule.reason, tm))
+        : job.status === "queued" && job.queue_position
         ? `${tm("Queued")} · ${job.queue_position}`
         : (outcome ??
           tm(
@@ -2797,6 +2826,11 @@ function ViveSecAppInner() {
               <div className={`truncate text-[12px] ${unseen ? "text-ink" : "text-ink/80"}`}>
                 {officeJobLabel(job, tm) || tm("Background task")}
               </div>
+              {job.schedule_id && (
+                <span className="shrink-0 rounded-full border border-ink/15 px-1.5 text-[9.5px] uppercase tracking-wide text-ink/50">
+                  {tm("Scheduled")}
+                </span>
+              )}
               {unseen && (
                 <span
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -2806,6 +2840,15 @@ function ViveSecAppInner() {
               )}
             </div>
             <div className="text-[10.5px] text-ink/40">{status}</div>
+            {job.schedule && job.schedule.outcome !== "skipped" && !running && (
+              <div className="text-[10px] text-ink/40">
+                {scheduleOutcomeText(
+                  job.schedule,
+                  tm,
+                  job.schedule.path ? job.schedule.path.split("/").slice(-2).join("/") : undefined,
+                )}
+              </div>
+            )}
             {running && job.kind === "office_task" && !job.cancel_requested && (
               <div className="text-[10px] text-ink/40">{estimateText(job.estimate, tm)}</div>
             )}
@@ -4580,6 +4623,13 @@ function ViveSecAppInner() {
                   </div>
                 ) : (
                 <div className="mx-auto flex max-w-2xl flex-col gap-5">
+                  {officeOn && drive && (
+                    <ScheduleList
+                      drive={drive}
+                      refreshKey={scheduleRefreshKey}
+                      onOpenTask={openJob}
+                    />
+                  )}
                   {(backgroundJobs.length > 0 || jobsError || jobsSupported === false) && (
                     <div className="border-b border-ink/10 pb-3">
                       <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase text-ink/45">
