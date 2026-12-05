@@ -56,7 +56,7 @@ class ScheduleHttpCase(TaskHttpCase):
         return job_id
 
     def schedule(self, route, **body):
-        who = {key: body.pop(key) for key in ("user", "drive") if key in body}
+        who = {key: body.pop(key) for key in ("user", "drive", "drives") if key in body}
         return self.call("POST", "/api/v1/ui/task/schedule/" + route, body, **who)
 
     def create(self, job_id, recurrence_rule=DAILY, **body):
@@ -322,6 +322,167 @@ class ScheduleRequestTest(ScheduleHttpCase):
                          QUERY + "\n\nAdditional instructions:\n- Csak az X csoport.")
         for key in ("context", "follows", "context_files", "refines", "conversation_id"):
             self.assertNotIn(key, record["request"])
+
+
+class ScheduleRoundTwoTest(ScheduleHttpCase):
+    """F2 2nd round: run now, edit, a target drive of the caller's choice, the
+    preview of the next request, and "Run and schedule" on a proposal."""
+
+    def test_run_now_saves_by_the_same_rules_and_keeps_the_deadline(self):
+        job_id = self.approved()
+        view = self.create(job_id)
+        sid = view["schedule_id"]
+        status, body = self.schedule("run", schedule_id=sid)
+        self.assertEqual(status, 202, body)
+        self.wait(body["job_id"])
+        run = self.service.JOBS.get("anna", ROOM, body["job_id"])
+        self.assertTrue(run["request"]["schedule_manual"])
+        self.assertEqual((run["schedule_run"]["outcome"], run["schedule_run"]["late"],
+                          run["schedule_run"]["manual"]), ("saved", False, True))
+        record = self.service.SCHEDULES.get("anna", ROOM, sid)
+        self.assertEqual(record["next_due"], view["next_due"])
+        self.assertEqual(self.schedule("run", schedule_id=sid, user="bela")[0], 404)
+
+    def test_run_now_without_the_drive_pauses(self):
+        sid = self.create(self.approved())["schedule_id"]
+        self.grant({"anna": [OTHER]})
+        status, body = self.schedule("run", schedule_id=sid)
+        self.assertEqual((status, body["error"], body["paused"]), (403, "out_of_scope", True))
+        self.assertEqual(body["schedule"]["state"], "paused")
+        self.grant({"anna": [ROOM]})
+        with patch.object(self.service, "_schedule_granted",
+                          side_effect=drive_probe.ChannelDown("no channel")):
+            status, body = self.schedule("run", schedule_id=sid)
+        self.assertEqual((status, body["error"]), (503, "source_unavailable"))
+
+    def test_edit_the_rule_the_output_and_the_target(self):
+        both = (ROOM + "/", OTHER + "/")
+        self.assertEqual(self.upload(OTHER + "/x.txt", drives=both)[0], 202)
+        self.worker.drain()
+        sid = self.create(self.approved())["schedule_id"]
+        status, body = self.schedule("update", schedule_id=sid,
+                                     recurrence={"freq": "monthly", "time": "06:30",
+                                                 "day": "last"}, format="xlsx")
+        self.assertEqual(status, 200, body)
+        view = body["schedule"]
+        due = datetime.datetime.fromtimestamp(view["next_due"], self.service.BOX_TZ)
+        self.assertEqual(due.strftime("%H:%M"), "06:30")
+        self.assertEqual((due + datetime.timedelta(days=1)).day, 1)
+        self.assertEqual((view["output"], view["format"]), ("report", "xlsx"))
+        self.assertEqual(self.schedule("update", schedule_id=sid,
+                                       recurrence={"freq": "daily", "time": "06:31"})[0], 400)
+        self.assertEqual(self.schedule("update", schedule_id=sid)[0], 400)
+        # a target outside the caller's scope now is refused
+        status, body = self.schedule("update", schedule_id=sid, target=OTHER)
+        self.assertEqual((status, body["error"]), (403, "out_of_scope"))
+        status, body = self.schedule("update", schedule_id=sid, target=OTHER, drives=both)
+        self.assertEqual((status, body["schedule"]["target"]), (200, OTHER))
+        # the run reads only the task's drive and saves to the target while granted
+        self.grant({"anna": [ROOM, OTHER]})
+        run = self.run_now(sid)[2]
+        self.assertEqual(run["request"]["scope_drives"], [ROOM])
+        saved = run["task_saves"][0]
+        self.assertTrue(saved["path"].startswith(OTHER + "/agent_outputs/"), saved)
+        self.grant({"anna": [ROOM]})
+        done, record, _ = self.run_now(sid)
+        self.assertEqual((done, record["paused_reason"]), ([(sid, "pause")], "out_of_scope"))
+
+    def test_create_with_a_target_the_caller_is_granted(self):
+        job_id = self.approved()
+        status, body = self.task("schedule/create", job_id, recurrence=DAILY, target=OTHER)
+        self.assertEqual((status, body["error"]), (403, "out_of_scope"))
+        status, body = self.task("schedule/create", job_id, recurrence=DAILY, target=OTHER,
+                                 drives=(ROOM + "/", OTHER + "/"))
+        self.assertEqual((status, body["schedule"]["target"]), (200, OTHER))
+
+    def test_the_preview_shows_the_next_request(self):
+        status, body = self.call("POST", "/api/v1/ui/ask", {
+            "query": "Add ossze a teteleket a 2026-W48 hetre.",
+            "task": {"folders": [ROOM + "/q3"]}})
+        self.wait(body["job_id"])
+        rule = {"freq": "weekly", "time": "07:00", "days": [0]}
+        status, preview = self.schedule("preview", job_id=body["job_id"], recurrence=rule)
+        self.assertEqual(status, 200, preview)
+        due = datetime.datetime.fromtimestamp(preview["next_due"], self.service.BOX_TZ)
+        made = datetime.datetime.now(self.service.BOX_TZ)
+        weeks = (due.date() - (made.date() - datetime.timedelta(days=made.weekday()))).days // 7
+        if weeks:
+            self.assertNotIn("2026-W48", preview["query"])
+            self.assertEqual(preview["shifts"][0][0], "2026-W48")
+        self.assertEqual(preview["run_date"], due.strftime("%Y-%m-%d"))
+        self.assertLess(preview["next_start"], preview["next_due"])
+        self.task("approve", body["job_id"])
+        sid = self.create(body["job_id"], rule)["schedule_id"]
+        status, again = self.schedule("preview", schedule_id=sid)
+        self.assertEqual((status, again["query"]), (200, preview["query"]))
+        self.assertEqual(self.schedule("preview", schedule_id=sid, user="bela")[0], 404)
+        self.assertEqual(self.schedule("preview")[0], 400)
+
+    def proposal(self):
+        return self.service.PROPOSALS.put("anna", ROOM + "/", {
+            "query": QUERY, "items": [ROOM + "/q3/koltseg.csv"]})["proposal_id"]
+
+    def test_run_and_schedule_waits_for_the_first_approval(self):
+        pid = self.proposal()
+        status, preview = self.schedule("preview", proposal_id=pid, recurrence=DAILY)
+        self.assertEqual((status, preview["query"]), (200, QUERY))
+        status, body = self.call("POST", "/api/v1/ui/task/start", {
+            "proposal_id": pid, "schedule": {"recurrence": DAILY, "format": "xlsx"}})
+        self.assertEqual(status, 202, body)
+        self.assertIsNone(body["schedule_error"])
+        sid = body["schedule"]["schedule_id"]
+        self.assertEqual(body["schedule"]["state"], "awaiting_approval")
+        self.wait(body["job_id"])
+        # waiting: it does not run, cannot be resumed, but can be changed
+        self.assertEqual(self.schedule("run", schedule_id=sid)[1]["error"], "awaiting_approval")
+        self.assertEqual(self.schedule("update", schedule_id=sid, state="active")[0], 409)
+        status, changed = self.schedule("update", schedule_id=sid,
+                                        recurrence={"freq": "daily", "time": "06:00"})
+        self.assertEqual((status, changed["schedule"]["next_due"]), (200, None))
+        status, approved = self.task("approve", body["job_id"])
+        self.assertEqual(status, 200, approved)
+        [view] = approved["schedules"]
+        self.assertIsNone(view["error"])
+        self.assertEqual((view["state"], view["format"], view["recurrence"]["time"]),
+                         ("active", "xlsx", "06:00"))
+        record = self.service.SCHEDULES.get("anna", ROOM, sid)
+        self.assertEqual(record["request"]["query"], QUERY)
+        self.assertEqual(record["job_id"], body["job_id"])
+        # approving again switches nothing more
+        self.assertNotIn("schedules", self.task("approve", body["job_id"])[1])
+
+    def test_run_and_schedule_is_refused_like_a_schedule(self):
+        pid = self.proposal()
+        status, body = self.call("POST", "/api/v1/ui/task/start", {
+            "proposal_id": pid, "schedule": {"recurrence": {"freq": "daily", "time": "7"}}})
+        self.assertEqual((status, body["error"]), (400, "invalid_recurrence"))
+        status, body = self.call("POST", "/api/v1/ui/task/start", {
+            "proposal_id": pid, "schedule": {"recurrence": DAILY, "target": OTHER}})
+        self.assertEqual((status, body["error"]), (403, "out_of_scope"))
+        with patch.object(self.service, "_schedule_caller_ok", self.real_caller_ok):
+            status, body = self.call("POST", "/api/v1/ui/task/start", {
+                "proposal_id": pid, "schedule": {"recurrence": DAILY}})
+        self.assertEqual((status, body["error"]), (403, "schedule_unsupported"))
+        # nothing was started: the proposal is still there
+        self.assertIsNotNone(self.service.PROPOSALS.get("anna", ROOM + "/", pid))
+
+    def test_an_answered_question_switches_the_schedule_on(self):
+        self.model.plan = json.dumps(dict(json.loads(self.model.plan), questions=[
+            {"name": "hatar", "question": "Mi a hatar?", "options": [], "default": None,
+             "why": ""}]))
+        pid = self.proposal()
+        status, body = self.call("POST", "/api/v1/ui/task/start", {
+            "proposal_id": pid, "schedule": {"recurrence": DAILY}})
+        self.assertEqual(status, 202, body)
+        self.wait(body["job_id"])
+        sid = body["schedule"]["schedule_id"]
+        self.model.plan = json.dumps(dict(json.loads(self.model.plan), questions=[]))
+        status, answer = self.task("answer", body["job_id"], answers={"hatar": "100"})
+        self.assertEqual(status, 202, answer)
+        self.wait(answer["job_id"])
+        status, approved = self.task("approve", answer["job_id"])
+        self.assertEqual((status, approved["schedules"][0]["schedule_id"]), (200, sid))
+        self.assertEqual(self.service.SCHEDULES.get("anna", ROOM, sid)["state"], "active")
 
 
 if __name__ == "__main__":

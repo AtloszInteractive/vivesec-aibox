@@ -31,12 +31,16 @@ Stdlib only.
 import os
 import statistics
 import sys
+import threading
 import time
 
 import recurrence
 
 STATE_ACTIVE = "active"
 STATE_PAUSED = "paused"
+# Asked with a proposal's start ("Run and schedule"): it switches on when the
+# first result is approved; the runner leaves it alone until then.
+STATE_AWAITING = "awaiting_approval"
 LAUNCHED, RETRY, SKIP, PAUSE = "queued", "retry", "skip", "pause"
 # Why a run did not happen (the skipped job's `reason`, the paused schedule's).
 MISSED = "missed"
@@ -123,17 +127,19 @@ class Runner:
     """`hooks` does the box's work:
 
     - `job_status(record)`: the status of the record's pending job, None when gone;
-    - `launch(record, due, catchup)`: (LAUNCHED, job_id), (RETRY, reason),
-      (SKIP, reason) or (PAUSE, reason);
+    - `launch(record, due, catchup, manual=False)`: (LAUNCHED, job_id), (RETRY, reason),
+      (SKIP, reason) or (PAUSE, reason); `manual`: "Run now", `due` is now;
     - `skipped(record, due, reason, count)`: the list entry of runs that did not happen.
     """
 
-    def __init__(self, store, hooks, conf, tz, clock=time.time):
+    def __init__(self, store, hooks, conf, tz, clock=time.time, lock=None):
         self.store = store
         self.hooks = hooks
         self.conf = conf
         self.tz = tz
         self.clock = clock
+        # A round and a "Run now" never decide on the same schedule at once.
+        self._lock = lock or threading.RLock()
 
     def _catchup(self):
         return float(self.conf["catchup_hours"]) * 3600
@@ -151,6 +157,39 @@ class Runner:
 
     def tick(self):
         """One round over every schedule; returns what it did, for the tests."""
+        with self._lock:
+            return self._round()
+
+    def run_now(self, user, drive, schedule_id):
+        """Run a schedule at once ("Run now") by the rules of a run on time: the
+        box checks its scope again, a lost drive or a locked user pauses it, and
+        only a complete result is saved. Its next deadline stays. (LAUNCHED,
+        job_id), (OVERLAP, job_id) while its previous run is still going, what
+        `hooks.launch` said otherwise, or None when there is no such schedule."""
+        with self._lock:
+            now = self.clock()
+            record = self.store.get(user, drive, schedule_id)
+            if record is None:
+                return None
+            if record.get("state") == STATE_AWAITING:
+                return SKIP, STATE_AWAITING
+            self._settle(record, now)
+            if record.get("pending"):
+                return OVERLAP, record["pending"].get("job_id")
+            kind, value = self.hooks.launch(record, now, False, manual=True)
+            if kind == LAUNCHED:
+                # `again`: a run now that a restart interrupts is not run once more
+                self._update(record, pending={"job_id": value, "due": now, "again": True,
+                                              "manual": True}, launched=now)
+            elif kind == PAUSE:
+                self.hooks.skipped(record, now, value, 1)
+                self._update(record, state=STATE_PAUSED, paused_reason=value,
+                             retry_reason=None, retry_at=None,
+                             last={"outcome": "skipped", "reason": value, "due": now,
+                                   "at": now, "manual": True})
+            return kind, value
+
+    def _round(self):
         now = self.clock()
         done = []
         records = self.store.all()

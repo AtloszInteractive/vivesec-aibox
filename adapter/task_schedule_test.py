@@ -30,11 +30,12 @@ class Hooks:
     def job_status(self, record):
         return self.status.get(record["pending"]["job_id"])
 
-    def launch(self, record, due, catchup):
+    def launch(self, record, due, catchup, manual=False):
         if self.answer:
             return self.answer
         job_id = "job%d" % (len(self.launched) + 1)
-        self.launched.append((record["schedule_id"], local(due), catchup))
+        self.launched.append((record["schedule_id"], local(due), catchup) +
+                             (("manual",) if manual else ()))
         self.status[job_id] = "queued"
         return task_schedule.LAUNCHED, job_id
 
@@ -185,6 +186,55 @@ class RestartTest(RunnerCase):
         self.assertIsNone(record["pending"])
         self.assertEqual(record["last"]["outcome"], "interrupted")
         self.assertEqual(len(hooks.launched), 1)
+
+
+class RunNowTest(RunnerCase):
+    def test_run_now_keeps_the_next_deadline(self):
+        self.add({"freq": "daily", "time": "07:00"})
+        self.now = ts("2026-12-07 05:10")
+        self.assertEqual(self.runner.run_now("anna", DRIVE, "a" * 32),
+                         (task_schedule.LAUNCHED, "job1"))
+        self.assertEqual(self.hooks.launched, [("a" * 32, "2026-12-07 05:10", False, "manual")])
+        record = self.record()
+        self.assertEqual(local(record["next_due"]), "2026-12-07 07:00")
+        self.assertTrue(record["pending"]["manual"])
+        # while it goes on: not twice
+        self.assertEqual(self.runner.run_now("anna", DRIVE, "a" * 32),
+                         (task_schedule.OVERLAP, "job1"))
+        self.hooks.status["job1"] = "done"
+        self.assertEqual(self.at("2026-12-07 06:45"), [("a" * 32, "queued")])
+        self.assertEqual(self.hooks.launched[-1], ("a" * 32, "2026-12-07 07:00", False))
+
+    def test_a_run_now_still_going_skips_the_run_on_time(self):
+        self.add({"freq": "daily", "time": "07:00"})
+        self.runner.run_now("anna", DRIVE, "a" * 32)
+        self.hooks.status["job1"] = "running"
+        self.assertEqual(self.at("2026-12-07 06:45"), [("a" * 32, "overlap")])
+
+    def test_a_lost_drive_pauses_without_moving_the_deadline(self):
+        self.add({"freq": "daily", "time": "07:00"})
+        self.hooks.answer = (task_schedule.PAUSE, task_schedule.OUT_OF_SCOPE)
+        self.assertEqual(self.runner.run_now("anna", DRIVE, "a" * 32),
+                         (task_schedule.PAUSE, task_schedule.OUT_OF_SCOPE))
+        record = self.record()
+        self.assertEqual((record["state"], record["paused_reason"], local(record["next_due"])),
+                         ("paused", "out_of_scope", "2026-12-07 07:00"))
+        self.assertEqual(self.hooks.skips, [("a" * 32, "2026-12-07 05:00", "out_of_scope", 1)])
+
+    def test_an_unavailable_source_changes_nothing(self):
+        self.add({"freq": "daily", "time": "07:00"})
+        self.hooks.answer = (task_schedule.RETRY, task_schedule.SOURCE_UNAVAILABLE)
+        self.assertEqual(self.runner.run_now("anna", DRIVE, "a" * 32)[0], task_schedule.RETRY)
+        record = self.record()
+        self.assertEqual((record["state"], record.get("retry_reason")), ("active", None))
+
+    def test_a_schedule_waiting_for_approval_does_not_run(self):
+        self.add({"freq": "daily", "time": "07:00"}, state=task_schedule.STATE_AWAITING,
+                 next_due=None)
+        self.assertEqual(self.runner.run_now("anna", DRIVE, "a" * 32),
+                         (task_schedule.SKIP, task_schedule.STATE_AWAITING))
+        self.assertEqual(self.at("2026-12-07 06:50"), [])
+        self.assertIsNone(self.runner.run_now("anna", DRIVE, "b" * 32))
 
 
 class SettingsTest(unittest.TestCase):
