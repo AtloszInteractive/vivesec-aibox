@@ -1263,11 +1263,25 @@
       "default": "512",
       "allowed": "0 or positive Ollama num_predict (not enforced)",
       "fail_safe": "Unset or empty uses the code default; non-integer values raise ValueError and abort startup/import.",
-      "impact": "Maximum generated tokens for adapter answers; 0 omits option.",
+      "impact": "Maximum generated tokens for adapter answers; 0 omits option. An answer that reaches it ends at its last complete line with a note that it was cut, and its confidence is at most amber. The Spark installer sets it from the generation model's profile (GEN_MODELS num_predict, 2048).",
       "change": "restart",
       "secret": false,
       "internal": false,
       "image_default": "2048"
+    },
+    {
+      "name": "ADAPTER_PROMPT_PROFILE",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": "standard",
+      "values": ["standard", "strict"],
+      "allowed": "standard, strict",
+      "fail_safe": "Unset, empty or unknown: standard (the prompts as measured on qwen3.6).",
+      "impact": "The generation model's extra prompt rules. strict: the answer's language and the Latin alphabet spelt out, the prompt's labels (CONTEXT) kept out of the answer, a short chat answer that does not calculate, task table labels in the request's language. The Spark installer sets it from the model's profile (GEN_MODELS prompt_profile; qwen4:35b-a3b strict). The output guards (foreign script asked again then marked, labels worded, a cut answer noted) run on every profile.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
     },
     {
       "name": "ADAPTER_PKI_DIR",

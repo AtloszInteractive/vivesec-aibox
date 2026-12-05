@@ -162,6 +162,42 @@ class OfficeAgentTest(StoreCase):
                          (["Költséghely", "ossz_ft"], [True, False],
                           ["koltseghely", "ossz_ft"]))
 
+    def test_a_foreign_script_the_model_wrote_into_a_table_is_marked(self):
+        self.store.load("partner", ["Név"], [["\u5317\u4eac Kft."]], source={"file": "p.xlsx"})
+        query = ("SELECT koltseghely, 'Össz\u5408\u8ba1' AS jel, "
+                 "(SELECT nev FROM partner) AS partner FROM szamla GROUP BY koltseghely "
+                 "ORDER BY koltseghely")
+        result = self.run_task(ScriptedModel(
+            plan(step("osszesites", output=True, title="Összesítés\u5408\u8ba1")), sql(query)))
+        table = result["tables"][0]
+        self.assertEqual((table["name"], table["columns"]),
+                         ("Összesítés […]", ["Költséghely", "jel", "partner"]))
+        self.assertEqual(table["rows"][0], ["Gyártás", "Össz […]", "\u5317\u4eac Kft."])
+        self.assertIn("3, nem a válasz nyelvén írt részt kihagytam",
+                      result["plan"]["assumptions"][-1])
+
+    def test_the_strict_profile_asks_for_labels_in_the_request_language(self):
+        for profile, expected in (("standard", False), ("strict", True)):
+            model = ScriptedModel(plan(step("osszesites", output=True)),
+                                  sql("SELECT count(*) AS n FROM szamla"))
+            with mock.patch.object(llm, "PROMPT_PROFILE", profile):
+                self.run_task(model)
+            for call in model.calls:
+                self.assertEqual("LANGUAGE OF THE TABLES" in call["system"], expected, profile)
+                self.assertEqual("correctly spelt word of Hungarian" in call["system"], expected)
+
+    def test_a_plan_cut_at_the_budget_is_asked_afresh_for_a_shorter_one(self):
+        cut = {"content": '{"summary": "Költség", "steps": [{"name": "a", "task": "',
+               "tokens": office_agent.PLAN_NUM_PREDICT}
+        model = ScriptedModel(cut, plan(step("osszesites", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        retry = model.calls[1]
+        self.assertIsNone(retry["history"])
+        self.assertTrue(retry["user"].startswith(model.calls[0]["user"]))
+        self.assertIn("LAST PLAN WAS CUT OFF", retry["user"])
+
     def test_an_unusable_plan_is_asked_again_once(self):
         model = ScriptedModel("Here is my plan: first sum.",
                               plan(step("osszesites", output=True)),

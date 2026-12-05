@@ -107,6 +107,19 @@ class AnswerTest(unittest.TestCase):
         self.assertNotIn("Sz\u00e1mol\u00e1si megjegyz\u00e9s", result["answer"])
         self.assertNotIn("partial_count", result["confidence"]["degraded"])
 
+    def test_an_answer_cut_at_the_length_limit_is_never_green(self):
+        # Not about counting: the same answer path, the guards of llm._guarded_answer.
+        def cut(system, user, **kwargs):
+            llm._LAST_CALL.done_reason = "length"
+            return "J\u00falius 1-j\u00e9n 4 h\u00edv\u00e1s volt [#1]. A m\u00e1sodik nap", 0, 0
+
+        with patch.object(llm, "_chat", cut):
+            result = self.ask("Mi t\u00f6rt\u00e9nt 2026-07-01-j\u00e9n?")
+        self.assertIn("hosszkorl\u00e1t miatt itt megszakadt", result["answer"])
+        self.assertNotIn("A m\u00e1sodik nap", result["answer"])
+        self.assertNotEqual("green", result["confidence"]["band"])
+        self.assertIn("cut_answer", result["confidence"]["degraded"])
+
 
 if __name__ == "__main__":
     unittest.main()

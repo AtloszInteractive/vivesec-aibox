@@ -1246,6 +1246,8 @@ class ModelSwapTest(unittest.TestCase):
             env = self.env_of(si.adapter_args(conf, "k"))
             self.assertEqual(env["ADAPTER_THINK"], "off")
             self.assertNotIn("ADAPTER_THINK_LEVEL", env)
+            self.assertEqual((env["ADAPTER_NUM_PREDICT"], env["ADAPTER_PROMPT_PROFILE"]),
+                             ("2048", "standard"))
             self.assertEqual(si.think_levels(conf), set())
 
     def test_qwen4_brings_its_ollama_and_thinking_level_and_matrix_conf_wins(self):
@@ -1254,12 +1256,15 @@ class ModelSwapTest(unittest.TestCase):
         env = self.env_of(si.adapter_args(conf, "k"))
         # Measured: qwen4 turns thinking off with think:false; "off" is no level of it.
         self.assertEqual((env["ADAPTER_GEN_MODEL"], env["ADAPTER_THINK"]), ("qwen4:35b-a3b", "off"))
+        self.assertEqual(env["ADAPTER_PROMPT_PROFILE"], "strict")
         self.assertNotIn("ADAPTER_THINK_LEVEL", env)
         self.assertEqual(si.think_levels(conf), set())
         conf, _ = si.settings("MATRIX_GEN_MODEL=qwen4:35b-a3b\nMATRIX_OLLAMA_IMAGE=ollama/ollama:0.41.0\n"
-                              "MATRIX_NUM_CTX=32768\nADAPTER_THINK_LEVEL=low\n", env={})
+                              "MATRIX_NUM_CTX=32768\nADAPTER_THINK_LEVEL=low\n"
+                              "ADAPTER_PROMPT_PROFILE=standard\n", env={})
         self.assertEqual((conf["MATRIX_OLLAMA_IMAGE"], conf["MATRIX_NUM_CTX"]), ("ollama/ollama:0.41.0", "32768"))
         self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_THINK_LEVEL"], "low")
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_PROMPT_PROFILE"], "standard")
         self.assertEqual(si.think_levels(conf), {"low"})
 
     def test_an_ollama_too_old_for_the_model_is_named(self):

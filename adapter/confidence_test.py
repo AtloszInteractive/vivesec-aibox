@@ -45,5 +45,35 @@ class UnfilledFieldsTest(unittest.TestCase):
         self.assertIn("unfilled_fields", c["degraded"])
 
 
+class NumberGroundingTest(unittest.TestCase):
+    """Figures listed one after another are figures of their own; a heading's number is
+    format. A figure the answer worked out itself is still not grounded."""
+
+    TEXT = "Shipped 2026-10-12 and 2026-10-20. PO-2618 holds 29 items, 90 days notice."
+
+    def adherence(self, answer):
+        return confidence._adherence(answer, [ctx(self.TEXT)], "dates?")
+
+    def test_a_list_of_grounded_figures_is_grounded(self):
+        for answer in ("Days: 2026-10-12, 2026-10-20 [#1].", "PO-2618: 29 items [#1].",
+                       "Notice from 2026-10-12, 90 days [#1].", "2026-10-12 / 2026-10-20",
+                       "### 6.2. Deadlines\nDays: 2026-10-12, 2026-10-20 [#1]."):
+            self.assertEqual(self.adherence(answer), (25, []), answer)
+
+    def test_a_figure_of_its_own_still_fails(self):
+        self.assertEqual(self.adherence("Days: 2026-10-12, 2026-10-28 [#1].")[1], ["20261028"])
+        self.assertEqual(self.adherence("2618: 58 items")[1], ["58"])
+
+    def test_a_named_day_of_the_source_may_be_written_as_an_iso_date(self):
+        sources = [ctx("Erdős G.: december 5-ig demó, december 20-ig ajánlat. Január 15-ig "
+                       "döntenek."), dict(ctx("x"), source_path="/d/atirat_2026-11-18.docx")]
+        answer = "| 2026-12-05 | demó |\n| 2026-12-20 | ajánlat |\n| 2027-01-15 | döntés |"
+        # the day and the year are in the sources; 2027 is not, so that date stays ungrounded
+        self.assertEqual(confidence._adherence(answer, sources, "")[1], ["20270115"])
+        self.assertEqual(confidence._adherence("2026-12-06", sources, "")[1], ["20261206"])
+        self.assertEqual(confidence._adherence("5. Dezember 2026: 2026-12-05",
+                                               [ctx("Frist: 5. Dezember 2026")], "")[1], [])
+
+
 if __name__ == "__main__":
     unittest.main()

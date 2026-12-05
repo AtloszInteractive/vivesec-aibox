@@ -22,6 +22,7 @@ import unicodedata
 import urllib.request
 
 import gpu_gate
+import answer_guard
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 GEN_MODEL = os.environ.get("ADAPTER_GEN_MODEL", "qwen2.5:14b")
@@ -37,6 +38,17 @@ TEMPERATURE = float(os.environ.get("ADAPTER_TEMPERATURE", "0.2") or 0)
 # "" = omit the field (pre-thinking models); "off" = think:false (qwen3.x —
 # without it the reply lands in the thinking field and content comes back empty).
 THINK = os.environ.get("ADAPTER_THINK", "").lower()
+# The prompt rules a generation model needs on top of the common ones: "standard" (the
+# prompts as they are, tuned on qwen3.6) or "strict" (the answer's language and script
+# spelt out, the prompt's labels kept out of the answer, a short chat answer that does
+# not calculate; tables labelled in the request's language). The installer sets it from
+# the model's profile (GEN_MODELS); anything else is "standard", the measured behaviour.
+PROMPT_PROFILE = "strict" if (os.environ.get("ADAPTER_PROMPT_PROFILE", "") or "").strip() \
+    .lower() == "strict" else "standard"
+
+
+def strict():
+    return PROMPT_PROFILE == "strict"
 
 
 def _think_level(raw):
@@ -460,6 +472,49 @@ FINAL_ONLY_RULE = (
     "'Várjunk, nézzük újra') in the answer."
 )
 
+# ADAPTER_PROMPT_PROFILE=strict: what a model that mixes scripts, quotes the prompt's labels
+# and writes long, self-computed chat answers (qwen4, A/B 2026-12-05) is told on top.
+STRICT_LANGUAGE_RULE = (
+    "- Write every word of the answer in %s, in the Latin alphabet: never Chinese, Japanese, "
+    "Korean, Cyrillic or any other writing system, not even one character; only a quotation "
+    "copied verbatim from the passages keeps its own script.\n")
+STRICT_LABEL_RULE = (
+    "- CONTEXT, DOCUMENTS, CURRENT REQUEST, QUESTION and SEARCH NOTES are labels of this "
+    "prompt, not words for the user: never write them in the answer; call the material "
+    "'the retrieved passages', in the language of the answer.\n")
+STRICT_BRIEF_RULE = (
+    "- Be brief: lead with the direct answer in one or two sentences, then only the points or "
+    "rows that carry it (at most 8 bullets or one compact table). Do not restate the "
+    "passages, add no section the question did not ask for, and stop when the question is "
+    "answered: stay under about 350 words.\n")
+STRICT_NO_CALCULATION_RULE = (
+    "- Do not calculate in this answer: no sums, differences, percentages, averages, ratios "
+    "or derived dates of your own. Give the figures as the passages write them, with their "
+    "[#n]; when the question needs a calculation, say so in one sentence%s.\n")
+_OFFICE_CALCULATION = (" and point to the 'Run as a task' button, which computes it from the "
+                       "complete files and checks it")
+STRICT_CHAT_TAIL = (
+    "\nKeep the answer short (at most about 350 words; a table of the rows that matter, not of "
+    "every row) and compute nothing yourself: no new dates, totals, differences or "
+    "percentages, only figures copied from CONTEXT.")
+STRICT_OFFICE_TAIL = (" A request for a whole package, report or calculation is answered with its "
+                      "key facts and the 'Run as a task' suggestion.")
+
+
+def strict_rules(lang, chat=False, office=None, calculation=True):
+    """The rules of ADAPTER_PROMPT_PROFILE=strict ("" on the standard profile): the answer's
+    language and script and the prompt's labels; for a chat answer (no task structure) a
+    short answer, and no figure of its own (`calculation`, not on the hybrid profile)."""
+    if not strict():
+        return ""
+    rules = STRICT_LANGUAGE_RULE % (lang or "the language of the question") + STRICT_LABEL_RULE
+    if chat:
+        rules += STRICT_BRIEF_RULE
+        if calculation:
+            rules += STRICT_NO_CALCULATION_RULE % (_OFFICE_CALCULATION if office is not None
+                                                   else "")
+    return rules
+
 # The Office AI chat (R-M14): what the box itself can do, so the model points
 # to it instead of claiming it cannot make a file, and what to say when the
 # search found nothing. Not part of the Matrix AI prompts.
@@ -743,7 +798,7 @@ def strip_reasoning(text):
     return cleaned if cleaned or not out.strip() else (text or "").strip()
 
 
-def _build_guard(lang, has_history=False, office=None):
+def _build_guard(lang, has_history=False, office=None, chat=False):
     rules = GROUNDING_RULES + "- " + FINAL_ONLY_RULE + "\n"
     if has_history:
         # Earlier assistant answers were themselves grounded (and gated), so
@@ -764,7 +819,7 @@ def _build_guard(lang, has_history=False, office=None):
         rules += "- Always write the answer in %s.\n" % lang
     else:
         rules += "- If the answer is %s, say plainly that the documents do not contain it.\n" % where
-    return rules
+    return rules + strict_rules(lang, chat=chat, office=office)
 
 
 # Guard for pure conversation turns (no retrieval): the material is the
@@ -782,7 +837,7 @@ def _build_chat_guard(lang):
     )
     if lang:
         rules += "- Always write the answer in %s.\n" % lang
-    return rules
+    return rules + strict_rules(lang)
 
 
 _CHAT_ONLY_MARKER = "CHAT_ONLY"
@@ -955,6 +1010,62 @@ def _chat(system, user, history=None, timeout=600, num_ctx=None,
                           progress_callback, stream, num_predict, response_format)
 
 
+# Why the last model call of this thread stopped (Ollama's done_reason: "stop", or
+# "length" at the num_predict budget); None when it is not known.
+_LAST_CALL = threading.local()
+
+
+def last_done_reason():
+    return getattr(_LAST_CALL, "done_reason", None)
+
+
+# The backend label of an answer the guards changed (service: never a green band).
+FOREIGN_LABEL = "(foreign script marked)"
+RETRIED_LABEL = "(foreign script: asked again)"
+CUT_LABEL = "(cut at the length limit)"
+
+
+def _guarded_answer(call, lang, question, contexts=None, history=None):
+    """(content, eval_count, eval_duration, labels) of one answer: `call(extra_system)` asks
+    the model. The visible reasoning goes (strip_reasoning); a run of a foreign writing
+    system the sources do not hold gets one more call with the language rule, and what is
+    still left is marked (answer_guard); the prompt's labels are worded for the user; an
+    answer the model stopped at its token budget ends at a complete line, with a note."""
+    _LAST_CALL.done_reason = None
+    content, ec, ed = call(None)
+    cut = last_done_reason() == "length"
+    content = strip_reasoning(content)
+    labels, notes = [], []
+    script_lang = lang or detect_lang(question) or ""
+    allowed = answer_guard.allowed_text(question, contexts, history)
+    if content and answer_guard.checked(script_lang, question) and \
+            answer_guard.has_foreign(content, allowed):
+        sys.stderr.write("[adapter] answer: foreign script, asked again\n")
+        _LAST_CALL.done_reason = None
+        try:
+            again, ec2, ed2 = call(answer_guard.retry_rule(script_lang))
+        except GenerationCancelled:
+            raise
+        except Exception as e:  # noqa: BLE001 -- the first answer is marked instead
+            sys.stderr.write("[adapter] answer: second call failed: %s\n" % e)
+            again = None
+        if again and again.strip():
+            content, ec, ed = strip_reasoning(again), ec2, ed2
+            cut = last_done_reason() == "length"
+            labels.append(RETRIED_LABEL)
+        content, marked = answer_guard.mark_foreign(content, allowed)
+        if marked:
+            labels.append(FOREIGN_LABEL)
+            notes.append(answer_guard.foreign_note(script_lang, marked))
+    content, _ = answer_guard.replace_internal(content, script_lang or "English", allowed)
+    if cut and content:
+        content = answer_guard.trim_cut(content, script_lang)
+        labels.append(CUT_LABEL)
+    if notes and content:
+        content += "\n\n" + "\n".join("_%s_" % note for note in notes)
+    return content, ec, ed, labels
+
+
 def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
                cancel_event=None, progress_callback=None, stream=None, num_predict=None,
                response_format=None, sampling=None):
@@ -1010,6 +1121,7 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
     message = out.get("message") or {}
     content = (message.get("content") or "").strip()
     thinking = (message.get("thinking") or "").strip()
+    _LAST_CALL.done_reason = out.get("done_reason")
     if not content and thinking:
         # Reasoning models spend num_predict on `thinking` first; if the budget
         # runs out there the answer is empty. Fail loudly -- the callers fall
@@ -1070,7 +1182,7 @@ def _read_stream(response, cancel_event=None, progress_callback=None):
             if thinking:
                 thinking_parts.append(thinking)
                 chars += len(thinking)
-            final.update({k: chunk[k] for k in ("eval_count", "eval_duration")
+            final.update({k: chunk[k] for k in ("eval_count", "eval_duration", "done_reason")
                           if k in chunk})
             if progress_callback is not None:
                 progress_callback(chars, final.get("eval_count"))
@@ -1162,6 +1274,9 @@ def generate(question, contexts, lang=None, history=None, task=None,
         )
         if lang:
             system += " Always answer in %s." % lang
+        hybrid_rules = strict_rules(lang, chat=True, office=office, calculation=False)
+        if hybrid_rules:
+            system += "\n" + hybrid_rules
         system += organisation_block()
         if office is not None:
             system += office_block(office.get("drives"), office.get("folders"))
@@ -1173,10 +1288,14 @@ def generate(question, contexts, lang=None, history=None, task=None,
             "and do not discuss their availability. For company-specific claims, use relevant evidence "
             "or state what is missing."
         ) % (question, context_tagged or "(none)", search_notes(contexts))
+
+        def hybrid_call(extra):
+            return _chat(system + ("\n\n" + extra if extra else ""), user, history=history,
+                         num_ctx=num_ctx, cancel_event=cancel_event,
+                         progress_callback=progress_callback)
         try:
-            content, ec, ed = _chat(system, user, history=history, num_ctx=num_ctx,
-                                    cancel_event=cancel_event,
-                                    progress_callback=progress_callback)
+            content, ec, ed, guards = _guarded_answer(hybrid_call, lang, question, contexts,
+                                                      history)
         except GenerationCancelled:
             raise
         except Exception as e:
@@ -1184,7 +1303,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
         label = "ollama:" + GEN_MODEL + " (hybrid)"
         if ec and ed:
             label += " (%.1f tok/s)" % (ec / (ed / 1e9))
-        return strip_reasoning(content), label
+        return content, " ".join([label] + guards)
     conversational = bool(chat_only and history)
     if not contexts and not conversational:
         # No retrieved context -> never call the model, refuse deterministically.
@@ -1193,17 +1312,20 @@ def generate(question, contexts, lang=None, history=None, task=None,
         return refusal(lang), "no-context"
     if GENERATE == "auto" and not _ollama_up():
         return None, "unavailable"
+    chat_kwargs = {"history": history, "num_ctx": num_ctx}
+    if cancel_event is not None:
+        chat_kwargs["cancel_event"] = cancel_event
+    if progress_callback is not None:
+        chat_kwargs["progress_callback"] = progress_callback
     if conversational:
         system = persona_for(agent) + organisation_block() + "\n\n" + _build_chat_guard(lang)
         if office is not None:
             system += office_block(office.get("drives"), office.get("folders"))
+
+        def chat_call(extra):
+            return _chat(system + ("\n\n" + extra if extra else ""), question, **chat_kwargs)
         try:
-            chat_kwargs = {"history": history, "num_ctx": num_ctx}
-            if cancel_event is not None:
-                chat_kwargs["cancel_event"] = cancel_event
-            if progress_callback is not None:
-                chat_kwargs["progress_callback"] = progress_callback
-            content, ec, ed = _chat(system, question, **chat_kwargs)
+            content, ec, ed, guards = _guarded_answer(chat_call, lang, question, None, history)
         except GenerationCancelled:
             raise
         except Exception as e:  # noqa: BLE001
@@ -1211,16 +1333,16 @@ def generate(question, contexts, lang=None, history=None, task=None,
         label = "ollama:" + GEN_MODEL + " (chat)"
         if ec and ed:
             label += " (%.1f tok/s)" % (ec / (ed / 1e9))
-        return strip_reasoning(content), label
+        return content, " ".join([label] + guards)
 
     context_tagged, _ = build_context(contexts)
-    system = persona_for(agent) + organisation_block() + "\n\n" + _build_guard(
-        lang, has_history=bool(history), office=office)
-    if office is not None:
-        system += office_block(office.get("drives"), office.get("folders"))
     task_block = TASK_INSTRUCTIONS.get(task or "")
     if sample and not task_block:
         task_block = sample_instruction(sample, lang)
+    system = persona_for(agent) + organisation_block() + "\n\n" + _build_guard(
+        lang, has_history=bool(history), office=office, chat=not task_block)
+    if office is not None:
+        system += office_block(office.get("drives"), office.get("folders"))
     if task_block and task in TASK_HEADINGS and lang in TASK_HEADINGS[task]:
         # The structure is written in English; an English heading pulls the whole answer
         # into English (E62), so the headings are given in the answer's language.
@@ -1243,24 +1365,24 @@ def generate(question, contexts, lang=None, history=None, task=None,
         # notes otherwise pull the whole answer into English.
         user += ("\nWrite the whole answer in %s, section headings and labels included; "
                  "keep quoted text, names and numbers as they are written." % lang)
+    if strict() and not task_block:
+        # A model that writes long, self-computed answers reads the system rules as a
+        # suggestion; repeated last, they hold.
+        user += STRICT_CHAT_TAIL + (STRICT_OFFICE_TAIL if office is not None else "")
+    def answer_call(extra):
+        return _chat(system + ("\n\n" + extra if extra else ""), user, **chat_kwargs)
     try:
-        chat_kwargs = {"history": history, "num_ctx": num_ctx}
-        if cancel_event is not None:
-            chat_kwargs["cancel_event"] = cancel_event
-        if progress_callback is not None:
-            chat_kwargs["progress_callback"] = progress_callback
-        content, ec, ed = _chat(system, user, **chat_kwargs)
+        content, ec, ed, guards = _guarded_answer(answer_call, lang, question, contexts, history)
     except GenerationCancelled:
         raise
     except Exception as e:  # noqa: BLE001
         return None, "error: %s" % e
-    content = strip_reasoning(content)
     if task_block:
         content = _strip_trailing_refusal(content, lang, office)
     label = "ollama:" + GEN_MODEL
     if ec and ed:
         label += " (%.1f tok/s)" % (ec / (ed / 1e9))
-    return content, label
+    return content, " ".join([label] + guards)
 
 
 def _strip_trailing_refusal(content, lang, office=None):
