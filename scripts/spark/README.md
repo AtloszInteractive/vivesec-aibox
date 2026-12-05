@@ -968,10 +968,16 @@ The generation model is one setting, `MATRIX_GEN_MODEL` of the build Spark. The
 installer knows what each model needs (`GEN_MODELS` in `spark_install.py`); a model
 it does not know runs with qwen3.6's settings, so add a new one there first:
 
-| `MATRIX_GEN_MODEL` | Ollama image (default of `MATRIX_OLLAMA_IMAGE`) | `MATRIX_NUM_CTX` default | thinking |
-| --- | --- | --- | --- |
-| `qwen3.6:35b` (today) | `ollama/ollama:0.40.18` | 65536 | `ADAPTER_THINK=off` (`think: false`) |
-| `qwen4:35b-a3b` (on trial) | `ollama/ollama:0.40.21` (the oldest that runs it) | 65536 | `ADAPTER_THINK=off` (`think: false`) |
+| `MATRIX_GEN_MODEL` | Ollama image (default of `MATRIX_OLLAMA_IMAGE`) | `MATRIX_NUM_CTX` default | thinking | prompt rules |
+| --- | --- | --- | --- | --- |
+| `qwen3.6:35b` (today) | `ollama/ollama:0.40.18` | 65536 | `ADAPTER_THINK=off` (`think: false`) | `ADAPTER_PROMPT_PROFILE=standard` |
+| `qwen4:35b-a3b` (on trial) | `ollama/ollama:0.40.21` (the oldest that runs it) | 65536 | `ADAPTER_THINK=off` (`think: false`) | `ADAPTER_PROMPT_PROFILE=strict` |
+
+Each profile also sets `ADAPTER_NUM_PREDICT` (`num_predict`, 2048 for both). qwen4 mixes
+Chinese characters into Hungarian answers, copies the prompt's labels and writes long chat
+answers (A/B, 2026-12-05): `strict` adds the prompt rules against these
+(`adapter/README.md`, "Answer guards and the prompt profile"); the output guards run on
+every model. An `ADAPTER_PROMPT_PROFILE` or `ADAPTER_NUM_PREDICT` line in matrix.conf wins.
 
 qwen4 has named thinking levels: its `/api/show` lists `thinking.values`
 `[false, low, medium, high, xhigh, max]`, default `high`. Measured on the dev Spark

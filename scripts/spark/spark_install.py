@@ -258,15 +258,20 @@ DEFAULTS = {
 # listed runs with GEN_MODEL_BASE, the settings of qwen3.6:35b. ollama_image and num_ctx are defaults
 # (MATRIX_OLLAMA_IMAGE and MATRIX_NUM_CTX in matrix.conf win); think and think_level become
 # ADAPTER_THINK and ADAPTER_THINK_LEVEL (and GRAPH_LLM_THINK_LEVEL; matrix.conf ADAPTER_* lines win);
-# min_ollama is the oldest Ollama that runs the model.
+# min_ollama is the oldest Ollama that runs the model; num_predict and prompt_profile become
+# ADAPTER_NUM_PREDICT (the chat answer's token budget) and ADAPTER_PROMPT_PROFILE (the model's
+# extra prompt rules: "standard" or "strict", adapter/README.md).
 GEN_MODEL_BASE = {"ollama_image": DEFAULTS["MATRIX_OLLAMA_IMAGE"], "min_ollama": "",
-                  "num_ctx": DEFAULTS["MATRIX_NUM_CTX"], "think": "off", "think_level": ""}
+                  "num_ctx": DEFAULTS["MATRIX_NUM_CTX"], "think": "off", "think_level": "",
+                  "num_predict": "2048", "prompt_profile": "standard"}
 GEN_MODELS = {
     "qwen3.6:35b": {},
     # On trial (A/B measurement 2026-12-05): /api/show thinking.values [false, low, medium, high,
     # xhigh, max], default high. think:false turns it off (empty thinking); the string "off" is no
-    # level of it and gets high, so no think_level.
-    "qwen4:35b-a3b": {"ollama_image": "ollama/ollama:0.40.21", "min_ollama": "0.40.21"},
+    # level of it and gets high, so no think_level. It mixes Chinese characters into Hungarian
+    # answers, writes the prompt's labels and long chat answers: the strict prompt rules.
+    "qwen4:35b-a3b": {"ollama_image": "ollama/ollama:0.40.21", "min_ollama": "0.40.21",
+                      "prompt_profile": "strict"},
 }
 OLLAMA_RELEASE_IMAGE = re.compile(r"^(?:docker\.io/)?ollama/ollama:v?(\d+)\.(\d+)\.(\d+)(?:@sha256:[0-9a-f]{64})?$")
 OLLAMA_MODES = ("shared", "own")
@@ -1867,7 +1872,8 @@ def adapter_args(conf, rag_key, instance=None):
         "ADAPTER_QUERY_LOG_DIR": "/data/querylog", "ADAPTER_UPDATES_DIR": "/data/updates",
         "ADAPTER_CLAMD": "127.0.0.1:%d" % conf["MATRIX_CLAMAV_PORT"],
         "ADAPTER_CHAT_POLICY": "locked_hybrid", "ADAPTER_GEN_MODEL": conf["MATRIX_GEN_MODEL"],
-        "ADAPTER_GENERATE": "auto", "ADAPTER_THINK": profile["think"], "ADAPTER_NUM_PREDICT": "2048",
+        "ADAPTER_GENERATE": "auto", "ADAPTER_THINK": profile["think"],
+        "ADAPTER_NUM_PREDICT": profile["num_predict"], "ADAPTER_PROMPT_PROFILE": profile["prompt_profile"],
         # The shared Ollama keeps one context size loaded; asking for another reloads the model.
         "ADAPTER_NUM_CTX": conf["MATRIX_NUM_CTX"], "ADAPTER_ANALYZE_NUM_CTX": conf["MATRIX_NUM_CTX"],
         "ADAPTER_ANALYZE_MAX_CONTEXT_TOKENS": "60000", "ADAPTER_ANALYZE_MAX_CHARS": "100000",
