@@ -20,7 +20,9 @@ What the runner decides here, with the box's work behind `hooks`:
 - the user lost a drive of the task, or is locked: the run is skipped and the
   schedule paused (`hooks.launch` says so);
 - a run the adapter's restart interrupted runs once more while its deadline is
-  within the catch-up window.
+  within the catch-up window;
+- a complete result the file channel could not take (kept for download) is sent
+  to its drive again once the channel is back (`redeliver`), for at most 24 hours.
 
 The decisions are written to the store before the next one is taken, so a
 restarted adapter goes on from the records. Nothing here runs a task, reads a
@@ -56,6 +58,13 @@ RETRY_SECONDS = 600.0
 PLAN_WINDOW = 24 * 3600.0
 HISTORY = 20
 TICK_SECONDS = 30.0
+# A scheduled result the file channel could not take (stored, downloadable) is sent
+# to its drive again once the channel is back: for at most this long after the run,
+# this many tries, one try per this many seconds.
+REDELIVER_SECONDS = 24 * 3600.0
+REDELIVER_ATTEMPTS = 12
+REDELIVER_BACKOFF = 300.0
+SAVED, GAVE_UP = "saved", "gave_up"
 _ON = ("on", "true", "1", "yes")
 _OFF = ("off", "false", "0", "no")
 
@@ -129,7 +138,13 @@ class Runner:
     - `job_status(record)`: the status of the record's pending job, None when gone;
     - `launch(record, due, catchup, manual=False)`: (LAUNCHED, job_id), (RETRY, reason),
       (SKIP, reason) or (PAUSE, reason); `manual`: "Run now", `due` is now;
-    - `skipped(record, due, reason, count)`: the list entry of runs that did not happen.
+    - `skipped(record, due, reason, count)`: the list entry of runs that did not happen;
+    - `channel_ready()`: whether the file channel to the ViVeSecBox is up (fs_ready);
+    - `redeliver(record, item)`: send one stored result (`item` of the record's
+      `redeliver` list) to its drive again, its rights checked now: (SAVED, path),
+      (RETRY, reason) or (GAVE_UP, reason);
+    - `redelivered(record, item, kind, value)`: write the outcome of a try (or of
+      giving up) to the run's job.
     """
 
     def __init__(self, store, hooks, conf, tz, clock=time.time, lock=None):
@@ -285,3 +300,54 @@ class Runner:
                                              "due": due, "at": now})
             return PAUSE
         return self._skip(record, due, value, now)
+
+    def redeliver(self):
+        """One round of sending stored results to their drive again (the file channel
+        was down when their run saved them). A result waits while the channel is
+        down; once it is up, it is tried at most every REDELIVER_BACKOFF seconds,
+        REDELIVER_ATTEMPTS times within REDELIVER_SECONDS of its run, then given up
+        (it stays downloadable). The tries run outside the round's lock, so a slow
+        channel never holds up "Run now". Returns [(schedule id, job id, kind)]."""
+        now = self.clock()
+        done, due = [], []
+        with self._lock:
+            for record in self.store.all():
+                items = [item for item in record.get("redeliver") or []
+                         if isinstance(item, dict) and item.get("job_id")]
+                if not items:
+                    continue
+                keep = []
+                for item in items:
+                    expired = now - float(item.get("since") or 0) > REDELIVER_SECONDS
+                    if expired or int(item.get("attempts") or 0) >= REDELIVER_ATTEMPTS:
+                        self.hooks.redelivered(record, item, GAVE_UP,
+                                               "expired" if expired else "attempts")
+                        done.append((record["schedule_id"], item["job_id"], GAVE_UP))
+                        continue
+                    keep.append(item)
+                    if now >= float(item.get("next_at") or 0):
+                        due.append((record, item))
+                if len(keep) != len(items):
+                    self._update(record, redeliver=keep)
+        if not due or not self.hooks.channel_ready():
+            return done
+        for record, item in due:
+            tried = dict(item, attempts=int(item.get("attempts") or 0) + 1,
+                         next_at=now + REDELIVER_BACKOFF, tried=now)
+            try:
+                kind, value = self.hooks.redeliver(record, tried)
+            except Exception as e:  # noqa: BLE001 -- one result never stops the others
+                _warn("redelivery of %s failed: %s" % (item["job_id"], e))
+                kind, value = RETRY, "error"
+            with self._lock:
+                fresh = self.store.get(record["user"], record["drive"], record["schedule_id"])
+                if fresh is None:
+                    continue
+                items = [other for other in fresh.get("redeliver") or []
+                         if isinstance(other, dict) and other.get("job_id") != item["job_id"]]
+                if kind == RETRY:
+                    items.append(tried)
+                self._update(fresh, redeliver=items)
+                self.hooks.redelivered(fresh, tried, kind, value)
+            done.append((record["schedule_id"], item["job_id"], kind))
+        return done

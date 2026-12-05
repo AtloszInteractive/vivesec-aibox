@@ -2491,6 +2491,15 @@ export type OfficeScheduleRun = {
   late?: boolean;
   finished?: number;
   count?: number;
+  /** A result stored because the file channel was down: sent to the drive again
+   *  when it is back (`gave_up` set when the box stopped trying). */
+  redeliver?: {
+    stored?: string;
+    target?: string;
+    attempts?: number;
+    gave_up?: string;
+    saved_at?: number;
+  } | null;
 };
 
 export type OfficeScheduleRule = {

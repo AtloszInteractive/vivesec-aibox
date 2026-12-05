@@ -237,6 +237,93 @@ class RunNowTest(RunnerCase):
         self.assertIsNone(self.runner.run_now("anna", DRIVE, "b" * 32))
 
 
+class RedeliverHooks(Hooks):
+    def __init__(self):
+        super().__init__()
+        self.ready = False
+        self.answers = []
+        self.tries, self.outcomes = [], []
+
+    def channel_ready(self):
+        return self.ready
+
+    def redeliver(self, record, item):
+        self.tries.append((item["job_id"], item["attempts"]))
+        return self.answers.pop(0) if self.answers else (task_schedule.RETRY, "no-channel")
+
+    def redelivered(self, record, item, kind, value):
+        self.outcomes.append((item["job_id"], kind, value))
+
+
+class RedeliverTest(RunnerCase):
+    def setUp(self):
+        super().setUp()
+        self.hooks = RedeliverHooks()
+        self.runner = task_schedule.Runner(self.store, self.hooks, CONF, TZ,
+                                           clock=lambda: self.now)
+        self.add({"freq": "daily", "time": "07:00"}, redeliver=[
+            {"job_id": "job1", "stored": "r.docx", "target": DRIVE, "attempts": 0,
+             "since": self.now, "next_at": self.now + 60}])
+
+    def waiting(self):
+        return [(item["job_id"], item["attempts"]) for item in self.record()["redeliver"]]
+
+    def test_it_waits_for_the_channel_then_tries_with_a_pause_until_it_is_saved(self):
+        self.assertEqual(self.runner.redeliver(), [])  # its first try is a minute later
+        self.now += 120
+        self.assertEqual(self.runner.redeliver(), [])  # the channel is down: no try counts
+        self.assertEqual((self.hooks.tries, self.waiting()), ([], [("job1", 0)]))
+        self.hooks.ready = True
+        self.assertEqual(self.runner.redeliver(), [("a" * 32, "job1", "retry")])
+        self.assertEqual(self.waiting(), [("job1", 1)])
+        self.now += 60
+        self.assertEqual(self.runner.redeliver(), [])  # not again within the pause
+        self.now += task_schedule.REDELIVER_BACKOFF
+        self.hooks.answers = [(task_schedule.SAVED, DRIVE + "/ViveSec/r.docx")]
+        self.assertEqual(self.runner.redeliver(), [("a" * 32, "job1", "saved")])
+        self.assertEqual(self.waiting(), [])
+        self.assertEqual(self.hooks.tries, [("job1", 1), ("job1", 2)])
+        self.assertEqual(self.hooks.outcomes[-1], ("job1", "saved", DRIVE + "/ViveSec/r.docx"))
+
+    def test_a_refusal_ends_it(self):
+        self.now += 120
+        self.hooks.ready = True
+        self.hooks.answers = [(task_schedule.GAVE_UP, "out_of_scope")]
+        self.assertEqual(self.runner.redeliver(), [("a" * 32, "job1", "gave_up")])
+        self.assertEqual((self.waiting(), self.hooks.outcomes),
+                         ([], [("job1", "gave_up", "out_of_scope")]))
+
+    def test_it_gives_up_after_a_day_or_the_last_try(self):
+        self.hooks.ready = True
+        for _ in range(task_schedule.REDELIVER_ATTEMPTS):
+            self.now += task_schedule.REDELIVER_BACKOFF
+            self.runner.redeliver()
+        self.assertEqual(self.waiting(), [("job1", task_schedule.REDELIVER_ATTEMPTS)])
+        self.now += task_schedule.REDELIVER_BACKOFF
+        self.assertEqual(self.runner.redeliver(), [("a" * 32, "job1", "gave_up")])
+        self.assertEqual(self.hooks.outcomes[-1], ("job1", "gave_up", "attempts"))
+        self.assertEqual(len(self.hooks.tries), task_schedule.REDELIVER_ATTEMPTS)
+        # a day after the run, with the channel down all the time
+        self.store.update("anna", DRIVE, "a" * 32, redeliver=[
+            {"job_id": "job2", "stored": "s.docx", "target": DRIVE, "attempts": 0,
+             "since": self.now}])
+        self.hooks.ready = False
+        self.now += task_schedule.REDELIVER_SECONDS + 1
+        self.assertEqual(self.runner.redeliver(), [("a" * 32, "job2", "gave_up")])
+        self.assertEqual(self.hooks.outcomes[-1], ("job2", "gave_up", "expired"))
+
+    def test_a_deleted_schedule_is_not_written_again(self):
+        self.now += 120
+        self.hooks.ready = True
+
+        def delete_meanwhile(record, item):
+            self.store.delete("anna", DRIVE, "a" * 32)
+            return task_schedule.SAVED, "x"
+        self.hooks.redeliver = delete_meanwhile
+        self.assertEqual(self.runner.redeliver(), [])
+        self.assertIsNone(self.record())
+
+
 class SettingsTest(unittest.TestCase):
     def test_invalid_values_fall_back(self):
         self.assertEqual(task_schedule.settings({}), CONF)

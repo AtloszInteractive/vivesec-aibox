@@ -1133,6 +1133,46 @@ class Authenticator:
                 "roles": list(user["roles"]), "groups": list(user["groups"]),
                 "drives": list(user["drives"])}
 
+    def link_principal(self, username, app):
+        """A local account of `app` as a scheduled run needs it, without a session or
+        a token: its state (`active`, `suspended`; `revoked` when it is no member of
+        the app any more or the directory no longer lets it in), and while active its
+        roles, groups, rooms and linked ViVeSecBox user -- what its next token would
+        carry. Only the paired adapter asks (link key). An unknown name is 404
+        `user_not_found` (deleted); the directory being unreachable past its grace
+        is 503, never a grant."""
+        app = self._paired_app(app)
+        name = normalize_username(username)
+        if not name:
+            raise AuthError("invalid_username", 400)
+        user = self.store.get_user(name, app)
+        if user is None:
+            raise AuthError("user_not_found", 404)
+        state = "active"
+        if user["status"] != "active":
+            state = "suspended"
+        elif not user["member"]:
+            state = "revoked"
+        elif user["source"] == DIRECTORY:
+            try:
+                user = self._directory_user(user, app)
+            except AuthError as e:
+                if e.status == 503:
+                    raise
+                state = "revoked"
+            else:
+                if user is None:
+                    raise AuthError("user_not_found", 404)
+                if user["status"] != "active" or not user["member"]:
+                    state = "revoked"
+        if state != "active":
+            return {"username": name, "state": state, "roles": [], "groups": [], "drives": [],
+                    "vvs_user": None}
+        return {"username": user["username"], "state": state,
+                "display_name": user["display_name"], "roles": list(user["roles"]),
+                "groups": list(user["groups"]), "drives": list(user["drives"]),
+                "vvs_user": self._active_link(user["username"])}
+
     # -- administration: the box and the directory (S7) -------------------------
     def system(self):
         """What the administration page shows about this service: the box's

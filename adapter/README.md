@@ -2212,8 +2212,17 @@ A finished and **approved** task can run again by itself (`recurrence.py`,
   folders', its sample's, the target) no longer granted, or a locked user, pauses
   the schedule and lists the skipped run; an unreachable box or a full queue is
   tried again every 10 minutes until the deadline, then listed as skipped. The ACL
-  is the user's now (directory lookup). First round: ViVeSecBox users only; a web
-  account gets 403 `schedule_unsupported` (its rooms come only from its token).
+  is the user's now (directory lookup). A web (local) account of a paired box
+  (`TWO_CHANNEL` with `ADAPTER_AUTH_URL` + `ADAPTER_LINK_KEY_FILE`) may schedule
+  too: at every run the adapter asks the auth service for the account
+  (`POST /auth/link/principal`, link key, loopback; no session or token) and
+  grants what its web channel would give it now (`_web_drives`: its rooms and
+  its linked ViVeSecBox user's entitled drives, no box probe); its roles are the
+  account's (ACL, store writer), its file channel user the ViVeSecBox user it is
+  linked to now. A suspended, revoked or deleted account pauses the schedule
+  (`user_locked`); an auth service that cannot answer is tried again
+  (`lifecycle_unavailable`). Without the link (or in standalone mode) a web
+  account gets 403 `schedule_unsupported`.
 - **Save rule** (D1): only a complete result (`done`, no open question) is saved,
   as the schedule's output and format (default: the last manual save), to its
   target (default: where it was last saved), as `/ui/task/save` does; the run
@@ -2221,7 +2230,13 @@ A finished and **approved** task can run again by itself (`recurrence.py`,
   `task:save`, and the report's file the line "Scheduled run, without human
   approval (date)" in its language. A partial result waits for the manual
   approval; a question, a failure or a skipped run is only shown. When the file
-  cannot reach the drive the copy stays downloadable.
+  cannot reach the drive the copy stays downloadable; when the channel was down
+  (`no-channel`) the run's `schedule.redeliver {stored, target, attempts}` marks it
+  and the runner's round sends it again once the channel is up (`fs_ready` with a
+  connected ws-fs): in the user's name, with the user's lock and the target's
+  right checked again (lost: given up, `gave_up`), at most every 5 minutes, 12
+  tries within 24 hours of the run. On success the run and its save turn `saved`
+  with the drive path and the stored copy is deleted.
 - **Runs**: ordinary tasks of the task queue (one at a time, the GPU gate's task
   class), listed with `schedule_id` and `schedule` `{outcome: saved | stored |
   partial | question | failed | not_saved | skipped, reason, path, late, due}`;

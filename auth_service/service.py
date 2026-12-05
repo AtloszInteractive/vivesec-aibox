@@ -38,6 +38,7 @@ status. Request bodies (passwords, codes, session secrets) are never logged.
   POST /auth/link/confirm   {vvs_user, code, app, client?} -> username, display_name   (link key)
   POST /auth/link/rooms     {vvs_user, app}                -> username, drives         (link key)
   POST /auth/link/account   {vvs_user, app, owner?, client?} -> username, display_name, roles, groups, drives (link key)
+  POST /auth/link/principal {username, app}                -> username, state, roles, groups, drives, vvs_user (link key)
 
 Apps (P3): `app` names the app of the box the call is about (AUTH_APPS; none
 = main). Every `/auth/admin/*` call needs the admin role in that app and sees
@@ -57,13 +58,15 @@ A tunnel token for another app than main (P4: the app switcher in the tunnel)
 needs the mapped user to be a member of it; only main creates tunnel users.
 `apps`: the configured apps the account belongs to (the switcher's list).
 
-The `/auth/link/preview|confirm|rooms|account` calls take the link key
+The `/auth/link/preview|confirm|rooms|account|principal` calls take the link key
 (`X-Auth-Link-Key`, AUTH_LINK_KEY_FILE) instead of the service key: their one
 caller is the paired adapter, on behalf of the ViVeSecBox user its mTLS
 channel names. Without the key file they do not exist. `account` is that
 user's local account (the tunnel map; created like the tunnel does); the link
 codes (`start`, `preview`, `confirm`) answer `link_codes_off` (403) unless
-AUTH_LINK_CODES=on. The paired adapter makes the `/auth/admin/*` calls of a
+AUTH_LINK_CODES=on. `principal` is a local account's state, roles and rooms in
+the paired app without a session: the adapter checks a web account's scheduled
+task with it at every run (unknown: 404 `user_not_found`). The paired adapter makes the `/auth/admin/*` calls of a
 paired app with the link key alone and `{vvs_user, app, ...}`: the actor is
 that identity's account, which must hold the admin role in `app`.
 
@@ -182,6 +185,7 @@ LINK_ROUTES = {
     "/auth/link/rooms": lambda a, b, c: a.link_rooms(b.get("vvs_user"), b.get("app")),
     "/auth/link/account": lambda a, b, c: a.link_account(b.get("vvs_user"), b.get("app"),
                                                          b.get("owner", False), c),
+    "/auth/link/principal": lambda a, b, c: a.link_principal(b.get("username"), b.get("app")),
 }
 
 

@@ -3445,11 +3445,29 @@ def _schedule_on():
 
 
 def _schedule_caller_ok(caller):
-    """Who may schedule in the first round: a ViVeSecBox user (the tile), whose drives
-    the box can confirm without a live request. A web account's rooms come only from
-    its sign-in token, so it cannot be checked again at night (second round)."""
-    return INTEGRATION != integration.MODE_STANDALONE and caller is not None \
-        and not caller.local and bool(caller.user)
+    """Who may schedule: a ViVeSecBox user (the tile), whose drives the box can
+    confirm without a live request, and on a paired box a web (local) account, whose
+    state, roles and rooms the auth service answers without a session
+    (/auth/link/principal, the link key). Standalone mode has no such call."""
+    if caller is None or not caller.user:
+        return False
+    if caller.local:
+        return TWO_CHANNEL and LINK.enabled
+    return INTEGRATION != integration.MODE_STANDALONE
+
+
+def _schedule_is_local(record):
+    """Whether a schedule belongs to a web (local) account: its user is in the local
+    namespace, which a ViVeSecBox user can never name (_authenticate)."""
+    return str(record.get("user") or "").casefold().startswith(identity.LOCAL_USER_PREFIX)
+
+
+def _schedule_principal(record):
+    """The web account of a local schedule as the auth service knows it now
+    (authlink.AuthLink.principal); authlink.LinkError when it cannot answer."""
+    if not (TWO_CHANNEL and LINK.enabled):
+        raise authlink.LinkError(503, "link_unavailable")
+    return LINK.principal(str(record["user"])[len(identity.LOCAL_USER_PREFIX):])
 
 
 def _schedule_query(user, drive, job):
@@ -3489,11 +3507,18 @@ def _schedule_roots(record, target=True):
     return [root for root in dict.fromkeys(roots) if root]
 
 
-def _schedule_granted(record):
+def _schedule_granted(record, principal=None):
     """The drives the schedule's user is granted now, without a request: the
     entitlements file, the box's fresh answer (drive_probe, never cached; asked only
     for drives the file does not grant) and the local rooms of the linked account.
+    A web account's (`principal`, _schedule_principal): what its web channel would
+    give it now (_web_drives) -- its rooms and its linked ViVeSecBox user's
+    entitled drives, never the box probe, which its requests do not get either.
     drive_probe.ChannelDown when the box cannot be asked."""
+    if _schedule_is_local(record):
+        if not principal or principal.get("state") != "active":
+            return set()
+        return set(_web_drives(_schedule_caller(record, principal)))
     request = record.get("request") or {}
     box_user = request.get("box_user") or record.get("user")
     needed = [corpus.norm(root) for root in request.get("scope_drives") or []]
@@ -3523,8 +3548,18 @@ def _schedule_granted(record):
     return granted
 
 
-def _schedule_caller(record):
+def _schedule_caller(record, principal=None):
+    """Whom a run acts as. A web account's identity is built from `principal` (its
+    state now, _schedule_principal): its roles, groups, rooms and linked ViVeSecBox
+    user, as its next token would carry them; without one it has no rights."""
     request = record.get("request") or {}
+    if _schedule_is_local(record):
+        account = principal if (principal or {}).get("state") == "active" else {}
+        rooms = tuple(raw for raw in account.get("drives") or ()
+                      if corpus.is_local(corpus.norm(str(raw or ""))))
+        return identity.Identity(record["user"], identity.SOURCE_TOKEN,
+                                 groups=account.get("groups"), roles=account.get("roles"),
+                                 drives=rooms, vvs_user=account.get("vvs_user"), local=True)
     return identity.Identity(request.get("box_user") or record.get("user"),
                              identity.SOURCE_HEADER, upn=record.get("upn"))
 
@@ -3563,14 +3598,24 @@ def _schedule_launch(record, due, catchup, manual=False):
     `manual`: "Run now", `due` is now (the periods move to today)."""
     user, drive, sid = record["user"], record["drive"], record["schedule_id"]
     template = record.get("request") or {}
-    caller = _schedule_caller(record)
+    principal = None
+    if _schedule_is_local(record):
+        try:
+            principal = _schedule_principal(record)
+        except authlink.LinkError:
+            return task_schedule.RETRY, "lifecycle_unavailable"
+        if principal.get("state") != "active":
+            sys.stderr.write("[adapter] schedule %s of %s: the account is %s -> paused\n"
+                             % (sid, user, principal.get("state")))
+            return task_schedule.PAUSE, task_schedule.USER_LOCKED
+    caller = _schedule_caller(record, principal)
     state = _user_locked(user, *caller.keys())
     if state == "unavailable":
         return task_schedule.RETRY, "lifecycle_unavailable"
     if state:
         return task_schedule.PAUSE, task_schedule.USER_LOCKED
     try:
-        granted = _schedule_granted(record)
+        granted = _schedule_granted(record, principal)
     except drive_probe.ChannelDown:
         return task_schedule.RETRY, task_schedule.SOURCE_UNAVAILABLE
     kept = [root for root in template.get("scope_drives") or [] if corpus.norm(root) in granted]
@@ -3589,6 +3634,9 @@ def _schedule_launch(record, due, catchup, manual=False):
                    schedule_catchup=bool(catchup), schedule_shift=[list(p) for p in shifts],
                    schedule_note=_schedule_note(due), schedule_target=target,
                    schedule_manual=bool(manual))
+    if principal is not None:
+        # the ViVeSecBox user the account is linked to now, not when it was scheduled
+        request["box_user"] = caller.vvs_user
     named = list(request.get("items") or []) + ([office_task.sample_path(request)]
                                                 if office_task.sample_path(request) else [])
     if not _task_source(request, named).available():
@@ -3646,8 +3694,134 @@ class _ScheduleHooks:
     def skipped(record, due, reason, count):
         _schedule_skipped(record, due, reason, count)
 
+    @staticmethod
+    def channel_ready():
+        return _redeliver_channel_ready()
+
+    @staticmethod
+    def redeliver(record, item):
+        return _schedule_redeliver(record, item)
+
+    @staticmethod
+    def redelivered(record, item, kind, value):
+        _schedule_redelivered(record, item, kind, value)
+
+
+def _redeliver_channel_ready():
+    """fs_ready with a connected file channel: the box is unlocked, present, and the
+    ViVeSecBox holds the ws-fs channel."""
+    if STORAGE.is_locked() or _PRESENCE_LOST[0]:
+        return False
+    connected = getattr(WSFS, "connected", None)
+    return bool(connected()) if callable(connected) else False
+
+
+def _schedule_redeliver(record, item):
+    """Send a scheduled run's stored result to its ViVeSecBox drive again, in the name
+    of the schedule's user, with its rights checked now as at a launch: a locked
+    user or a target no longer granted gives up (the copy stays for download), an
+    unanswered check or a down channel tries again. (kind, value) for the runner."""
+    user, drive = record["user"], record["drive"]
+    try:
+        job = JOBS.get(user, drive, item["job_id"])
+    except ValueError:
+        job = None
+    if job is None:
+        return task_schedule.GAVE_UP, "job_gone"
+    stored = str(item.get("stored") or "")
+    content = FILES.get(user, drive, stored) if stored else None
+    if content is None:
+        return task_schedule.GAVE_UP, "stored_gone"
+    principal = None
+    if _schedule_is_local(record):
+        try:
+            principal = _schedule_principal(record)
+        except authlink.LinkError:
+            return task_schedule.RETRY, "lifecycle_unavailable"
+        if principal.get("state") != "active":
+            return task_schedule.GAVE_UP, task_schedule.USER_LOCKED
+    caller = _schedule_caller(record, principal)
+    state = _user_locked(user, *caller.keys())
+    if state == "unavailable":
+        return task_schedule.RETRY, "lifecycle_unavailable"
+    if state:
+        return task_schedule.GAVE_UP, task_schedule.USER_LOCKED
+    target = corpus.norm(str(item.get("target") or ""))
+    try:
+        granted = _schedule_granted(dict(record, target=target), principal)
+    except drive_probe.ChannelDown:
+        return task_schedule.RETRY, task_schedule.SOURCE_UNAVAILABLE
+    if not target or corpus.is_local(target) or target not in granted:
+        sys.stderr.write("[adapter] schedule %s of %s: the target of run %s is no longer "
+                         "granted -> not sent again\n"
+                         % (record["schedule_id"], user, item["job_id"]))
+        return task_schedule.GAVE_UP, task_schedule.OUT_OF_SCOPE
+    if principal is not None:
+        box_user = caller.vvs_user
+    else:
+        box_user = (job.get("request") or {}).get("box_user") or \
+            (record.get("request") or {}).get("box_user") or user
+    if not box_user:
+        return task_schedule.GAVE_UP, "no-channel"
+    try:
+        reply = _put_to_drive(box_user, target, stored, content)
+    except wsfs.ChannelError:
+        return task_schedule.RETRY, "no-channel"
+    if reply.get("path"):
+        FILES.delete(user, drive, stored)
+        return task_schedule.SAVED, reply["path"]
+    return task_schedule.GAVE_UP, reply.get("error") or "unknown"
+
+
+def _schedule_redelivered(record, item, kind, value):
+    """Write a try of sending a stored result again into its run's job: on success
+    the run and its save turn `saved` (the list shows where); `redeliver` keeps the
+    tries and why it was given up."""
+    user, drive, job_id = record["user"], record["drive"], item["job_id"]
+    try:
+        job = JOBS.get(user, drive, job_id)
+    except ValueError:
+        job = None
+    if job is None:
+        return
+    now = time.time()
+    run = dict(job.get("schedule_run") or {})
+    redeliver = dict(run.get("redeliver") or {}, stored=item.get("stored"),
+                     target=item.get("target"), attempts=int(item.get("attempts") or 0))
+    changes = {}
+    if kind == task_schedule.SAVED:
+        redeliver.update(saved_at=now, last_error=None)
+        run.update(outcome="saved", path=value, reason=None)
+        saves, entry = [], None
+        for save in job.get("task_saves") or []:
+            if entry is None and save.get("schedule_id") and not save.get("transferred") \
+                    and save.get("name") == item.get("stored"):
+                save = entry = dict(save, transferred=True, path=value, reason=None,
+                                    redelivered=now)
+            saves.append(save)
+        changes["task_saves"] = saves
+        if entry is not None:
+            _save_event(user, drive, job, {"path": value}, entry)
+        sys.stderr.write("[adapter] schedule %s of %s: run %s sent to the drive (try %d)\n"
+                         % (record["schedule_id"], user, job_id, redeliver["attempts"]))
+    elif kind == task_schedule.GAVE_UP:
+        redeliver["gave_up"] = value
+        sys.stderr.write("[adapter] schedule %s of %s: run %s not sent again: %s\n"
+                         % (record["schedule_id"], user, job_id, value))
+    else:
+        redeliver["last_error"] = value
+    run["redeliver"] = redeliver
+    JOBS.update(user, drive, job_id, schedule_run=run, **changes)
+    last = record.get("last") or {}
+    if last.get("job_id") == job_id:
+        SCHEDULES.update(user, drive, record["schedule_id"],
+                         last=dict(last, outcome=run.get("outcome"), path=run.get("path"),
+                                   reason=run.get("reason"), redeliver=redeliver))
+
 
 _SCHEDULE_LOCK = threading.RLock()
+# A stored result's first try to its drive again: after the run's job is written.
+REDELIVER_FIRST_DELAY = 60.0
 
 
 def _schedule_runner():
@@ -3665,6 +3839,10 @@ def _schedule_loop():
             _schedule_runner().tick()
         except Exception as e:  # noqa: BLE001 -- the loop must keep running
             sys.stderr.write("[adapter] schedule round failed: %s\n" % e)
+        try:
+            _schedule_runner().redeliver()
+        except Exception as e:  # noqa: BLE001 -- the loop must keep running
+            sys.stderr.write("[adapter] schedule redelivery round failed: %s\n" % e)
 
 
 def _schedule_notes(report, request):
@@ -3685,10 +3863,26 @@ def _schedule_notes(report, request):
 
 def _schedule_writer(caller):
     """Whether a scheduled run may write into a local room: the rights of the linked
-    local account, as /ui/task/save checks them."""
-    if INTEGRATION != integration.MODE_STANDALONE and _vvs_account(caller) is None:
+    local account (or of the web account itself), as /ui/task/save checks them."""
+    if not caller.local and INTEGRATION != integration.MODE_STANDALONE \
+            and _vvs_account(caller) is None:
         return False
     return drivestore.may_write(STORE_WRITERS, _app_access(caller))
+
+
+def _schedule_may_write(record):
+    """Whether a run's result may be written into a local room when it is saved: a
+    web account is asked again, and one that cannot be confirmed active writes
+    nothing (its result stays for download)."""
+    principal = None
+    if _schedule_is_local(record):
+        try:
+            principal = _schedule_principal(record)
+        except authlink.LinkError:
+            return False
+        if principal.get("state") != "active":
+            return False
+    return _schedule_writer(_schedule_caller(record, principal))
 
 
 def _box_offset(moment):
@@ -3735,7 +3929,7 @@ def _schedule_save(user, drive, job, record, req_scope, access):
     notice = task_report.phrase("scheduled_notice",
                                 task_report.report_lang(report.get("lang")),
                                 date=recurrence.local_text(now, BOX_TZ))
-    caller = _schedule_caller(record)
+    writer = _schedule_may_write(record)
     box_user = request.get("box_user")
     content = _task_content(job, output, fmt, None, req_scope, access, box_user,
                             lambda: _schedule_master(req_scope, access), notice=notice)
@@ -3751,17 +3945,21 @@ def _schedule_save(user, drive, job, record, req_scope, access):
         # the target was checked at the launch (a granted drive), not only the drives read
         save_scope = req_scope if req_scope.contains_root(target) else \
             scope.rebuild(drive, list(req_scope.drive_roots) + [target])
-        out = _store_save(user, drive, target, name, content, fmt, _schedule_writer(caller),
+        out = _store_save(user, drive, target, name, content, fmt, writer,
                           save_scope, access)
     else:
         out = _deliver_file(user, drive, name, content, fmt, box_user, False, target)
     entry = _save_entry(user, out, fmt, output, digest, schedule_id=sid)
     _save_event(user, drive, job, out, entry)
     STORE.event("agent_approve", user, corpus.norm(drive), job=job["job_id"], schedule=sid)
+    done = {"outcome": "saved" if out.get("transferred") else "stored",
+            "path": out.get("path"), "reason": out.get("reason"), "format": fmt}
+    if not out.get("transferred") and out.get("reason") == "no-channel" and box_user \
+            and not _store_holds(target) and not corpus.is_local(target):
+        # the channel was down: sent again when it is back (_schedule_redeliver)
+        done["redeliver"] = {"stored": out.get("name"), "target": target, "attempts": 0}
     return ({"task_approved": {"by": user, "at": now, "schedule_id": sid},
-             "task_saves": [entry]},
-            {"outcome": "saved" if out.get("transferred") else "stored",
-             "path": out.get("path"), "reason": out.get("reason"), "format": fmt})
+             "task_saves": [entry]}, done)
 
 
 def _schedule_finished(user, drive, job_id, request, code, payload, req_scope, access):
@@ -3806,8 +4004,15 @@ def _schedule_finished(user, drive, job_id, request, code, payload, req_scope, a
         durations = list(record.get("durations") or [])
         if code == 200 and isinstance(started, (int, float)) and now > started:
             durations = (durations + [round(now - started, 1)])[-task_schedule.HISTORY:]
-        SCHEDULES.update(user, drive, sid, durations=durations,
-                         last=dict(info, job_id=job_id, at=now))
+        changes = {"durations": durations, "last": dict(info, job_id=job_id, at=now)}
+        with _SCHEDULE_LOCK:
+            if info.get("redeliver"):
+                fresh = SCHEDULES.get(user, drive, sid) or record
+                # first try a minute later: the job's save is written after this
+                changes["redeliver"] = list(fresh.get("redeliver") or []) + [dict(
+                    info["redeliver"], job_id=job_id, since=now,
+                    next_at=now + REDELIVER_FIRST_DELAY)]
+            SCHEDULES.update(user, drive, sid, **changes)
     return extra
 
 
@@ -4486,9 +4691,7 @@ def _deliver_file(user, drive, name, content, fmt, box_user, promoted, target=No
         # deliver to, the stored copy is offered for download.
         return dict(kept, reason="no-channel")
     try:
-        reply = WSFS.put_file(box_user, corpus.norm(target), stored, content,
-                              retries=PUTFILE_RETRIES, retry_delay=PUTFILE_RETRY_DELAY,
-                              timeout=PUTFILE_TIMEOUT) or {}
+        reply = _put_to_drive(box_user, target, stored, content)
     except wsfs.ChannelError:
         return dict(kept, reason="no-channel")
     if reply.get("path"):
@@ -4497,6 +4700,14 @@ def _deliver_file(user, drive, name, content, fmt, box_user, promoted, target=No
         return {"ok": True, "transferred": True, "name": stored,
                 "format": fmt, "size": len(content), "path": reply["path"]}
     return dict(kept, reason=reply.get("error") or "unknown")
+
+
+def _put_to_drive(box_user, target, name, content):
+    """put-file of `name` to the ViVeSecBox drive `target` in the name of `box_user`:
+    the box's reply; wsfs.ChannelError without a channel."""
+    return WSFS.put_file(box_user, corpus.norm(target), name, content,
+                         retries=PUTFILE_RETRIES, retry_delay=PUTFILE_RETRY_DELAY,
+                         timeout=PUTFILE_TIMEOUT) or {}
 
 
 def _store_save(user, drive, target, name, content, fmt, writer, req_scope, access):
