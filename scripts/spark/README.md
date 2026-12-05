@@ -1,7 +1,11 @@
 # Matrix AI on a DGX Spark (E07 M1)
 
-Installs the Matrix AI (this repository's standalone stack) on a DGX Spark that
-already runs the Dokumentum AI, and connects it to the ViVeSecBox proxy tunnel.
+Installs the AI Box stack on a DGX Spark: the Matrix AI (this repository's
+standalone stack, reached through the ViVeSecBox proxy tunnel) and further app
+instances such as the paired Office AI (below). The Spark is ours: the partner's
+Dokumentum AI that used to run next to it has been retired. The installer still
+supports a box that carries it (`MATRIX_PARTNER=present`, the default, and the
+shared Ollama), described under "Next to the Dokumentum AI".
 Plan and open questions: `docs/hu/ViVeSec_AIBox_Matrix_Telepito_Frissites_Terv_20261120.md`
 (local only).
 
@@ -11,11 +15,15 @@ ViVeSecBox ──mTLS──▶ :7476 tunnel front (nginx) ──▶ 127.0.0.1:18
                                                                │
                                                                └──▶ auth :8097 /auth/tunnel/token (mapped users only)
                                                                          /auth/admin/* (mapped administrators only)
-adapter ──▶ rag :8090 ──▶ shared Ollama 127.0.0.1:11434 (Dokumentum AI, read-only)
-adapter ──▶ clamav :3310          ui :8080 (loopback: admin over an SSH tunnel)
+ViVeSecBox ──▶ :80 pairing, :443 mTLS ──▶ paired instance (Office AI) adapter
+adapter ──▶ rag :8090 ──▶ own Ollama 127.0.0.1:11435 (vivesec-ollama; MATRIX_OLLAMA=own)
+adapter ──▶ GPU gate :8094 (model_gate) ──▶ the same Ollama (generation)
+adapter ──▶ clamav :3310          ui :8080 (loopback; the web front on :8443 serves every instance)
 ```
 
-## Sharing the box
+## Next to the Dokumentum AI
+
+On a box where the Dokumentum AI still runs (`MATRIX_PARTNER=present`):
 
 | The Dokumentum AI owns | The Matrix uses |
 | --- | --- |
@@ -1043,9 +1051,7 @@ build Spark; its `MATRIX_UPDATE_URL` points at the `-dev` prefix):
 The USB stick needs nothing extra: `pack_usb.py --models` and `matrix-usb.sh` take the
 models the release kit pins.
 
-Check on the dev Spark before a release that brings Ollama 0.40.21+ (the probe
-container `vivesec-ollama-proba` on 127.0.0.1:11535 is the measurement's: read only,
-never restart it):
+Check on the dev Spark before a release that brings Ollama 0.40.21+:
 
 - `vivesec-ollama` on the new image finds the GPU (the `ollama` phase checks
   `library=cuda`) and loads with `OLLAMA_CONTEXT_LENGTH=65536`;
@@ -1057,7 +1063,8 @@ never restart it):
   If the vectors differ, the release needs `--reindex`;
 - `curl -s http://127.0.0.1:<port>/api/show -d '{"model":"qwen4:35b-a3b"}'` lists
   `false` under `thinking.values`, and a chat with `"think": false` returns no thinking;
-- qwen4 with bge-m3 and the Dokumentum AI's model fits in the 128 GB; with
+- qwen4 with bge-m3 fits in the 128 GB (with the Dokumentum AI's model too, on a box
+  that still carries it); with
   `MATRIX_GRAPH=on` the extraction's JSON format (`format: <schema>`) works.
 
 ## Tests

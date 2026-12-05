@@ -200,7 +200,7 @@ form. Connection settings and the service account password stay shell-only.
 
 ## Sign-in through the ViVeSecBox tunnel (Matrix on a Spark, E07)
 
-On a DGX Spark shared with the Dokumentum AI the box is not paired, but the
+The Matrix AI on a DGX Spark is not paired with the ViVeSecBox, but the
 ViVeSecBox embeds the UI and relays its calls under `/api/v1/matrix/`. The
 tunnel gateway (`matrix_tunnel/gateway.py`, see `scripts/spark/README.md`)
 accepts them only after the tunnel front verified the ViVeSecBox client
