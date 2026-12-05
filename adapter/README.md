@@ -2325,7 +2325,16 @@ structure, constant text, form and formulas; it is **never data**.
   to Excel: `fullCalcOnLoad`, no calcChain), chart caches and the old period's
   unused shared strings are dropped. `checks` compare a formula with the
   engine's figure (`controls`: passed, failed, not_computed); a difference is
-  listed, never overwritten. The output passes the closed OOXML check again.
+  listed, never overwritten. A text outside the data rows that names the
+  earlier period (R-M17, `period_text.py`: a week "47. hét", "2026-W47", "KW
+  47"; a date or a range "11.16–11.22", "2026.11.16."; a month; a quarter
+  "Q4", "4. negyedév") is written for the new period in the same form
+  ("48. hét (11.23–11.29)": the dates move with the week): the period the
+  request names, else the one the dates written into the data ranges (or the
+  result tables' dates) fall in; a text input cell the mapping keeps or fills
+  is checked the same way. When the new period cannot be told, the cell is
+  the placeholder (`period_unfilled`); the earlier period never stays
+  (`period_updated` lists the rewritten cells). The output passes the closed OOXML check again.
 - **Result**: `template` in the task view (`format`, `status: filled |
   fallback`, `sample {source: folder|library, path (folder), id (library),
   name, sha256, size}`, `notices`, `controls`,
@@ -2339,7 +2348,8 @@ structure, constant text, form and formulas; it is **never data**.
   and for a presentation no_layout, master_unsupported, master_invalid),
   `template_fill_failed`, `input_cleared`, `column_cleared`, `range_empty`,
   `formulas_not_computed`, `control_failed`, `slides_cut` (`count`),
-  `assumed_input` (`inputs`),
+  `assumed_input` (`inputs`), `period_updated`, `period_unfilled` (`cells`),
+  `kept_from_sample` (`slots`),
   `attached_template_removed` (a library template's own, first in the list).
   A fallback saves the own report.
 - **Save**: `POST /api/v1/ui/task/save {job_id, output: "template"|"report",
@@ -2365,14 +2375,29 @@ structure, constant text, form and formulas; it is **never data**.
   distinct label that is no date and no slot) never repeats: its first
   column's labels stay word for word and only its value cells are places,
   named by their row's label (`Reklamáció`; with more value columns
-  `Bevétel – Q4`). Every other table keeps the repeating-table behaviour.
+  `Bevétel – Q4`). A table of three or more columns without such a header is
+  one too when every value cell is a figure, the figures of a row share a unit
+  and the rows differ in it (`Létszám | 12 fő | 11 fő`, `Rendelés | 80 db |
+  76 db`; R-M18); an item table's units go by column, so it still repeats.
+  A table of one row of values under a header of labels that name the owner,
+  the maker or a name (`Cégnév | Készítette | Dátum`) is a form: its cells
+  are places named by their header, it never repeats. Every other table keeps the repeating-table behaviour.
+  The planner's asks give a label's unit (`Szállított tömeg (kg)`), and a
+  count's (`fő`, `db`, `pcs`, `Stk.` …) as "a count or total: never an
+  average".
 - **Marking** (a filled sample; not for a template with `{{…}}` or content
   controls): one model call (one correction) names, by id, the places of the
   earlier period (dates, figures, names of other parties, sentences of the
   period) and the tables and lists that repeat per record; the model writes no
   text here. The code adds the places with the same text as a marked one or
   holding one of its dates, and keeps every place holding an approved company
-  fact (the sample's own data stay word for word).
+  fact (the sample's own data stay word for word). In a document of one party
+  (no `Megrendelő:`/`Szállító:` …) a place whose label names a company field
+  (`Cégnév`, `Adószám`, `Székhely`, `E-mail` …) or the maker (`Készítette`,
+  `Prepared by`, `Erstellt von`, `Udarbejdet af`) is the owner's constant
+  even when the model marks it and the profile holds no fact in effect
+  (R-M18; notice `kept_from_sample`): no name is made up for it, and the
+  sample's own text is not an old value.
 - **Company fields** (no model): an empty slot whose label names a company
   field (HU, EN, DE, DA labels; `company_profile.label_field`) takes the fact
   in effect up to the caller's clearance. In a two-party document (parties
@@ -2497,6 +2522,24 @@ sample's old one.
   (`report.deck`), so the own report as PPTX and a pptx/potx sample both use it;
   without an outline, or when the model's reply is unusable, the report's own
   deck is unchanged. The chat's PPTX (`##` headings) is not touched.
+- **A text with nothing to calculate** (R-M16, `prose_task.py`). A task that
+  asks for a presentation (the deck words above, or a pptx/potx sample) or a
+  text document (Word, docx, összefoglaló, summary, levél, jegyzőkönyv,
+  leírás …; a Word sample is the sample filler's) tells the planner that the box writes the
+  text itself: a plan without steps is then a valid answer (no retries, no
+  "the task produced no result"). When the engine computed nothing for it --
+  no step, or every step done without a row while the planner listed a part
+  of the request as not covered -- one model call (one correction) writes the
+  report's title, summary and sections from the documents' text
+  (`task_report.describe_prose`; the report's status line says nothing was
+  calculated); a sentence holding a number no source or the request holds is
+  removed. The deck then follows the request's or the outline file's slides
+  as above, else the report's own deck; the Word file is the report. The
+  result is `done` with `prose: true`. Without documents with text, or
+  without a usable reply, the task is `empty` with the stop `no_text`: never
+  "done" without an output. A failed step, a question or a model/limit stop
+  keeps the engine's result; a calculation request (no such words) is
+  unchanged.
 - **Default master.** An administrator marks one presentation of the library
   as the instance's default master: `POST /api/v1/ui/admin/templates/library/default
   {id | null}` (admin only; 422 `not_presentation` for another format, 404

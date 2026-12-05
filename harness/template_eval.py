@@ -49,6 +49,7 @@ import deck_outline  # noqa: E402
 import gpu_gate  # noqa: E402
 import office_task  # noqa: E402
 import ooxml_guard  # noqa: E402
+import prose_task  # noqa: E402
 import sample_fill  # noqa: E402
 import scope  # noqa: E402
 import workpack  # noqa: E402
@@ -185,7 +186,8 @@ def run_task(set_dir, case_id, facts, model=None, limits=None, answer=False):
             task = office_agent.Task(case["prompt"], store, description, texts, model=metered,
                                      limits=limits or office_agent.Limits(), lang=lang,
                                      params=dict(params), ask=ask, sample=True,
-                                     answered=list(answered) or None)
+                                     answered=list(answered) or None,
+                                     prose=bool(prose_task.wants(case["prompt"], sample)))
             result = task.run()
             record["seconds"]["agent"] = round(time.monotonic() - begun, 2)
             if not (answer and result["status"] == office_agent.QUESTION):
@@ -208,13 +210,23 @@ def run_task(set_dir, case_id, facts, model=None, limits=None, answer=False):
         record["tables"] = [{"name": t.get("name"), "rows": len(t.get("rows") or [])}
                             for t in result.get("tables") or []]
         record["text"] = result.get("text")
-        if result["status"] not in (office_agent.DONE, office_agent.PARTIAL):
+        # R-M16: nothing to calculate: the text is written from the documents (as the box)
+        prose = prose_task.wants(case["prompt"], sample) and prose_task.applies(result)
+        if not prose and result["status"] not in (office_agent.DONE, office_agent.PARTIAL):
             record["error"] = (result.get("error") or {}).get("message") or result["status"]
             return record
 
         begun = time.monotonic()
         metered.phase = "report"
-        report = task_report.describe(result, metered, store=store, texts=texts)
+        if prose:
+            report = prose_task.finish(result, metered, texts, store=store)
+            record["prose"] = result.get("prose")
+            record["status"] = result["status"]
+            if result["status"] != office_agent.DONE:
+                record["error"] = result["error"]["message"]
+                return record
+        else:
+            report = task_report.describe(result, metered, store=store, texts=texts)
         record["seconds"]["report"] = round(time.monotonic() - begun, 2)
 
         # B3: a deck follows the slides the request or an outline file lists (service._task_worker)

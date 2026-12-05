@@ -478,6 +478,23 @@ const M: Record<string, Tri> = {
     "Et dataområde i skabelonen forbliver tomt: opgaven har ingen rækker til det.",
     "Ein Datenbereich der Vorlage bleibt leer: Die Aufgabe hat keine Zeilen dafür.",
   ],
+  "The period named in the sample's texts was changed to the new one: {cells}.": [
+    "A minta szövegeiben szereplő időszak az újra módosult: {cells}.",
+    "Perioden i skabelonens tekster blev ændret til den nye: {cells}.",
+    "Der in den Texten der Vorlage genannte Zeitraum wurde auf den neuen geändert: {cells}.",
+  ],
+  "Kept word for word from the sample, as it is your own organisation's data or its maker: {slots}. Check it if it changed.":
+    [
+      "A mintából szó szerint megmaradt, mert a saját szervezet adata vagy a készítője: {slots}. Ellenőrizze, ha változott.",
+      "Bevaret ordret fra skabelonen, da det er jeres egen organisations data eller dens udarbejder: {slots}. Kontrollér det, hvis det er ændret.",
+      "Wörtlich aus der Vorlage übernommen, da es Daten Ihrer eigenen Organisation oder deren Ersteller sind: {slots}. Prüfen Sie es, falls es sich geändert hat.",
+    ],
+  "The new period could not be told from the request or the data, so the earlier period's text was left open: {cells}.":
+    [
+      "Az új időszak sem a kérésből, sem az adatokból nem volt egyértelmű, ezért a korábbi időszak szövege kitöltendő maradt: {cells}.",
+      "Den nye periode kunne ikke udledes af anmodningen eller dataene, så den tidligere periodes tekst blev efterladt åben: {cells}.",
+      "Der neue Zeitraum ließ sich weder aus der Anfrage noch aus den Daten ermitteln, daher blieb der Text des früheren Zeitraums offen: {cells}.",
+    ],
   "{count} formulas were not computed here; Excel calculates them when the file is opened.": [
     "{count} képletet itt nem számoltunk ki; az Excel a fájl megnyitásakor számolja ki őket.",
     "{count} formler blev ikke beregnet her; Excel beregner dem, når filen åbnes.",

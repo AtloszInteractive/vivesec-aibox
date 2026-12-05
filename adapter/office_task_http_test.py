@@ -8,6 +8,7 @@ import csv
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -1217,6 +1218,184 @@ class TaskPresentationTest(TaskHttpCase):
             self.assertEqual(self.task("save", job_id, format="docx")[0], 200)
 
 
+SHEET = ROOM + "/termek/FL-Konzol_termekadatlap.txt"
+SHEET_TEXT = ("FL-Konzol termékadatlap\nTípus: FL-200 fali konzol\nTeherbírás: 45 kg\n"
+              "Anyag: porszórt acél\nMéret: 300 x 200 mm\nGarancia: 5 év\n"
+              "Kapcsolat: info@pelda.hu\n")
+OUTLINE = ROOM + "/termek/prezentacio_vazlat.txt"
+FIVE_SLIDES = ("Készíts PowerPoint prezentációt az FL-Konzol termékadatlapból ebben a "
+               "sorrendben: 1. dia: Címdia, 2. dia: Termékáttekintés, 3. dia: Műszaki adatok, "
+               "4. dia: Előnyök, 5. dia: Kapcsolat.")
+
+
+class ProseRag(TaskRag):
+    """TaskRag that reads a .txt as text, without tables."""
+
+    def post_json(self, path, body):
+        if path == "/rag/extract_document" and body["path"].endswith(".txt"):
+            self.calls.append((path, body["path"]))
+            return {"ok": True, "document": {
+                "text": base64.b64decode(body["content_b64"]).decode("utf-8"),
+                "truncated": False, "warnings": [], "tables": []}}
+        return super().post_json(path, body)
+
+
+class ProseModel:
+    """R-M16: a planner with nothing to compute, the writer of the text and the deck's
+    filler; every system prompt is kept."""
+
+    def __init__(self, plan_reply, writer, deck=None, sql_reply=None):
+        self.plan, self.writer, self.deck, self.sql = plan_reply, writer, deck, sql_reply
+        self.calls = []
+
+    def __call__(self, system, user, history=None, num_predict=None, timeout=None,
+                 sampling=None):
+        role = ("plan" if system.startswith("You are the planner") else
+                "sql" if system.startswith("You are the table analyst") else
+                "prose" if system.startswith("You write a short document") else
+                "deck" if system.startswith("You fill the slides") else
+                "outline" if system.startswith("You choose the OUTLINE") else
+                "select" if system.startswith("You choose") else "other")
+        self.calls.append({"role": role, "system": system, "user": user})
+        if role == "select":
+            return json.dumps({"methods": [], "why": "none fits"})
+        replies = {"plan": self.plan, "prose": self.writer, "deck": self.deck,
+                   "sql": self.sql}
+        found = replies.get(role)
+        return found if found is not None else "{}"
+
+    def roles(self):
+        return [call["role"] for call in self.calls]
+
+
+def prose_text(**extra):
+    data = {"title": "FL-Konzol", "summary": "Az FL-200 fali konzol teherbírása 45 kg.",
+            "sections": [{"heading": "Műszaki adatok",
+                          "text": "- Anyag: porszórt acél\n- Ára 99 999 Ft"}]}
+    data.update(extra)
+    return json.dumps(data, ensure_ascii=False)
+
+
+def deck_fill(*slides):
+    return json.dumps({"title": "", "company": None, "slides": [
+        dict({"n": index, "title": "", "bullets": [], "table": None}, **slide)
+        for index, slide in enumerate(slides, 1)]}, ensure_ascii=False)
+
+
+class TaskProseTest(TaskHttpCase):
+    """R-M16: a presentation or a document with nothing to calculate is written from the
+    source's text (the engine's plan is empty), its figures only the source's; a planner that
+    finds no task of its own never makes a "done" task without output. The model is scripted:
+    nothing here measures a real model's text."""
+
+    def setUp(self):
+        super().setUp()
+        self.rag = ProseRag()
+        patcher = patch.object(self.service, "rag_post_json", self.rag.post_json)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.assertEqual(self.upload(SHEET, SHEET_TEXT.encode("utf-8"))[0], 202)
+        self.worker.drain()
+
+    def run_task(self, query, files=(SHEET,)):
+        status, body = self.call("POST", "/api/v1/ui/ask", {
+            "query": query, "task": {"folders": [], "files": list(files)}})
+        self.assertEqual(status, 202, body)
+        self.wait(body["job_id"])
+        return body["job_id"], self.task("get", body["job_id"])[1]
+
+    def saved(self, job_id, fmt):
+        self.task("approve", job_id)
+        status, saved = self.task("save", job_id, format=fmt, utc_offset=0)
+        self.assertEqual(status, 200, saved)
+        self.worker.drain()
+        return self.store.read_bytes(saved["path"])
+
+    @staticmethod
+    def slide_texts(content):
+        z = zipfile.ZipFile(io.BytesIO(content))
+        names = sorted((n for n in z.namelist() if n.startswith("ppt/slides/slide")
+                        and n.endswith(".xml")), key=lambda n: int(n[16:-4]))
+        return ["|".join(part for part in re.findall(r"<a:t>([^<]*)</a:t>", z.read(n).decode())
+                         if part) for n in names]
+
+    def test_a_deck_on_the_requested_five_slides_from_one_product_sheet(self):
+        self.model = ProseModel(
+            plan(steps=[]), prose_text(),
+            deck_fill({}, {"bullets": ["Fali konzol porszórt acélból"]},
+                      {"bullets": ["Teherbírás: 45 kg", "Tömeg: 3,7 kg"]},
+                      {"bullets": ["Garancia: 5 év"]}, {"bullets": ["info@pelda.hu"]}))
+        job_id, view = self.run_task(FIVE_SLIDES)
+        self.assertEqual((view["task_status"], view["outputs"]), ("done", ["report"]), view)
+        self.assertEqual(self.model.roles().count("plan"), 1)
+        planner = [c for c in self.model.calls if c["role"] == "plan"][0]["system"]
+        self.assertIn("THE BOX WRITES THE TEXT", planner)
+        self.assertNotIn("sql", self.model.roles())
+        self.assertTrue(view["result"]["prose"])
+        self.assertEqual(view["draft"]["status_line"],
+                         task_report.phrase("status_prose", view["draft"]["lang"]))
+        slides = self.slide_texts(self.saved(job_id, "pptx"))
+        self.assertEqual(len(slides), 5)
+        for slide, title in zip(slides[1:], ("Termékáttekintés", "Műszaki adatok", "Előnyök",
+                                             "Kapcsolat")):
+            self.assertTrue(slide.startswith(title), slide)
+        self.assertIn("Teherbírás: 45 kg", slides[2])
+        self.assertIn("Tömeg: [KITÖLTENDŐ] kg", slides[2])     # 3,7 is in no source
+        self.assertNotIn("3,7", "".join(slides))
+
+    def test_an_outline_file_with_a_planner_that_finds_no_task_of_its_own(self):
+        outline = "FL-Konzol bemutató\n1. Címdia\n2. Áttekintés\n3. Adatok\n4. Kapcsolat\n"
+        self.assertEqual(self.upload(OUTLINE, outline.encode("utf-8"))[0], 202)
+        self.worker.drain()
+        # the .34's planner: a step without rows, the presentation "not my task"
+        self.model = ProseModel(
+            plan(step("semmi", "nothing", uses=[], output=True, title="Semmi"),
+                 not_covered=["A PPTX elkészítése nem az én feladatom: nincs adatlekérdezés."]),
+            prose_text(),
+            deck_fill({}, {"bullets": ["FL-200 fali konzol"]}, {"bullets": ["45 kg"]},
+                      {"bullets": ["info@pelda.hu"]}),
+            sql_reply=sql("SELECT 1 AS x WHERE 0"))
+        job_id, view = self.run_task("Készíts prezentációt a vázlat szerint a termékadatlapból.",
+                                     files=(SHEET, OUTLINE))
+        self.assertEqual(view["task_status"], "done", view)
+        self.assertEqual(view["draft"]["deck"]["source"], OUTLINE)
+        self.assertEqual(view["draft"]["not_covered"], [])
+        slides = self.slide_texts(self.saved(job_id, "pptx"))
+        self.assertEqual(len(slides), 4)
+        self.assertTrue(slides[2].startswith("Adatok"))
+
+    def test_no_usable_text_is_never_done(self):
+        self.model = ProseModel(
+            plan(steps=[], not_covered=["A PPTX nem az én feladatom."]), "nem json")
+        job_id, view = self.run_task(FIVE_SLIDES)
+        self.assertEqual((view["task_status"], view["outputs"]), ("empty", []), view)
+        self.assertEqual(self.model.roles().count("prose"), 2)
+        draft = view["draft"]
+        self.assertEqual(draft["stop_line"], task_report.phrase("stop_no_text", draft["lang"]))
+        self.assertEqual(self.task("approve", job_id)[1]["error"], "no_draft")
+
+    def test_a_word_summary_of_the_product_sheet(self):
+        self.model = ProseModel(plan(steps=[]), prose_text())
+        job_id, view = self.run_task("Írj összefoglalót a termékadatlapból Word-be.")
+        self.assertEqual(view["task_status"], "done", view)
+        draft = view["draft"]
+        self.assertEqual(draft["sections"][0]["text"], "- Anyag: porszórt acél")
+        self.assertEqual(draft["number_check"]["removed"], ["- Ára 99 999 Ft"])
+        writer = [c for c in self.model.calls if c["role"] == "prose"][0]
+        self.assertIn("Teherbírás: 45 kg", writer["user"])
+        text = zipfile.ZipFile(io.BytesIO(self.saved(job_id, "docx"))).read(
+            "word/document.xml").decode("utf-8")
+        self.assertIn("porszórt acél", text)
+        self.assertNotIn("99 999", text)
+
+    def test_a_calculation_with_an_empty_plan_still_has_no_result(self):
+        self.model = ProseModel(plan(steps=[]), prose_text())
+        job_id, view = self.run_task("Add össze a teherbírásokat.")
+        self.assertEqual(view["task_status"], "empty")
+        self.assertNotIn("prose", self.model.roles())
+        self.assertEqual(self.model.roles().count("plan"), office_agent.PLAN_ATTEMPTS)
+
+
 DOCX_SAMPLE = ROOM + "/napi/minta/Napi_jelentes_minta_2026-12-02.docx"
 CONTRACT = ROOM + "/napi/minta/Szallitoi_keretszerzodes_minta.docx"
 DAILY = ROOM + "/napi/adat/napi.csv"
@@ -1334,7 +1513,7 @@ class TaskDocxSampleTest(TaskHttpCase):
         self.assertTrue(planner)
         self.assertIn("WHAT THE SAMPLE ASKS FOR", planner[0])
         self.assertIn("a value per label: Összes rendelés; Kiszállítva; Késésben; Reklamáció; "
-                      "Kiszállítási arány; Szállított tömeg", planner[0])
+                      "Kiszállítási arány (%); Szállított tömeg (kg)", planner[0])
         # its labels only: no value of the earlier period
         self.assertNotIn("22 089", planner[0])
         self.assertNotIn("M0-s", planner[0])

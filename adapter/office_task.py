@@ -21,6 +21,7 @@ import time
 import drivestore
 import office_agent
 import office_batch
+import prose_task
 import sample_fill
 import scheduler
 import tablestore
@@ -421,10 +422,14 @@ EMPTY = "empty"
 
 def outcome(result):
     """How a finished task ended, as the user sees it: the engine's status, but
-    "empty" for a run that left no table (even one the engine calls done)."""
+    "empty" for a run that left no table (even one the engine calls done) unless its
+    text was written from the documents (R-M16, prose_task), and for a text that could
+    not be written."""
     status = result.get("status")
+    if result.get("prose") == prose_task.PROSE_FAILED:
+        return EMPTY
     if status in (office_agent.DONE, office_agent.PARTIAL, office_agent.FAILED) \
-            and not result.get("tables"):
+            and not result.get("tables") and result.get("prose") is not True:
         return EMPTY
     return status
 
