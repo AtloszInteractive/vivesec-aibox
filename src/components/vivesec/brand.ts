@@ -40,7 +40,7 @@ export const LOGO_FILE_RATIO = 1 / 0.903;
 export const LOGO_ASPECT = 148 / 512;
 
 /** The product's name inside the ViVeSec app, where its logo would show twice
- *  (the Matrix build, `npm run build:matrix`). A working name for now. */
-export const MATRIX_NAME = "VIVEMATRIX";
+ *  (the Matrix build, `npm run build:matrix`). */
+export const MATRIX_NAME = "MATRIX AI";
 /** The same for the Office AI build on the ViVeSecBox tile (`npm run build:office`). */
 export const OFFICE_NAME = "OFFICE AI";
