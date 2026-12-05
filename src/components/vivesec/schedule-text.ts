@@ -57,6 +57,8 @@ export function skipReasonText(reason: string | null | undefined, tm: Tm): strin
       return tm("your access is locked");
     case "source_unavailable":
       return tm("the files could not be reached");
+    case "lifecycle_unavailable":
+      return tm("your access could not be checked");
     case "queue_full":
       return tm("too many tasks were waiting");
     case "user":
@@ -79,7 +81,11 @@ export function scheduleOutcomeText(
         ? tm("Scheduled task completed and saved: {path}").replace("{path}", path)
         : tm("Scheduled task completed and saved.");
     case "stored":
-      return tm("Scheduled task completed, but it could not be saved to the drive: download it.");
+      return run.redeliver && !run.redeliver.gave_up
+        ? tm(
+            "Scheduled task completed; the drive could not be reached, so the box sends it there when the connection is back. You can also download it.",
+          )
+        : tm("Scheduled task completed, but it could not be saved to the drive: download it.");
     case "partial":
       return tm("Scheduled task: partial result, review and approve it.");
     case "question":

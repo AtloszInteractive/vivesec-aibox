@@ -127,8 +127,9 @@ export function scheduleErrorText(err: unknown, tm: Tm): string {
     case "queue_full":
       return tm("Too many tasks are waiting: try again later.");
     case "source_unavailable":
-    case "lifecycle_unavailable":
       return tm("The files cannot be reached right now: try again later.");
+    case "lifecycle_unavailable":
+      return tm("Your access cannot be checked right now: try again later.");
     default:
       break;
   }

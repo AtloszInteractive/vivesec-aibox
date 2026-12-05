@@ -26,6 +26,9 @@ MAX_RESPONSE_BYTES = 65536
 # An administrative answer lists every member of the app.
 MAX_ADMIN_RESPONSE_BYTES = 8 * 1024 * 1024
 NO_ACCOUNT = {"username": None, "display_name": "", "roles": [], "groups": [], "drives": []}
+PRINCIPAL_STATES = ("active", "suspended", "revoked")
+DELETED_PRINCIPAL = {"state": "deleted", "username": None, "roles": [], "groups": [], "drives": [],
+                     "vvs_user": None}
 
 
 class LinkError(Exception):
@@ -171,6 +174,39 @@ class AuthLink:
         display = payload.get("display_name")
         return {"username": name, "display_name": display if isinstance(display, str) else "",
                 "roles": strings("roles"), "groups": strings("groups"), "drives": strings("drives")}
+
+    def principal(self, username):
+        """A local account of this app as a scheduled run needs it, without a session
+        (/auth/link/principal): {"state", "username", "roles", "groups", "drives",
+        "vvs_user"}. `state` is `active`, `suspended`, `revoked` or `deleted` (the
+        auth service does not know the name); only an active account carries rights.
+        LinkError(503) when the auth service cannot answer: never a grant."""
+        if not self.enabled:
+            raise LinkError(404, "not_found")
+        try:
+            status, payload = self._post("/auth/link/principal",
+                                         {"username": username, "app": self.app,
+                                          "client": "adapter"})
+        except (OSError, ValueError):
+            raise LinkError(503, "link_unavailable")
+        if status == 404 and payload is not None and payload.get("error") == "user_not_found":
+            return dict(DELETED_PRINCIPAL, username=username)
+        if status != 200 or not payload or not payload.get("ok"):
+            raise LinkError(503, "link_unavailable")
+        state = payload.get("state")
+        if state not in PRINCIPAL_STATES:
+            raise LinkError(503, "link_unavailable")
+        if state != "active":
+            return dict(DELETED_PRINCIPAL, username=username, state=state)
+
+        def strings(field):
+            value = payload.get(field)
+            return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+        linked = payload.get("vvs_user")
+        return {"state": state, "username": username, "roles": strings("roles"),
+                "groups": strings("groups"), "drives": strings("drives"),
+                "vvs_user": linked if isinstance(linked, str) and linked else None}
 
     def admin(self, action, vvs_user, body, client=""):
         """Relay one `/auth/admin/<action>` call of the app's administration

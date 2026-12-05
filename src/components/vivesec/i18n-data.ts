@@ -55,6 +55,11 @@ const M: Record<string, Tri> = {
     "filerne kunne ikke nås",
     "die Dateien waren nicht erreichbar",
   ],
+  "your access could not be checked": [
+    "a hozzáférését nem lehetett ellenőrizni",
+    "din adgang kunne ikke kontrolleres",
+    "Ihr Zugang konnte nicht geprüft werden",
+  ],
   "too many tasks were waiting": [
     "túl sok feladat várakozott",
     "for mange opgaver ventede",
@@ -77,6 +82,12 @@ const M: Record<string, Tri> = {
     "Den planlagte opgave er færdig, men kunne ikke gemmes på drevet: download den.",
     "Die geplante Aufgabe ist fertig, konnte aber nicht auf dem Laufwerk gespeichert werden: Laden Sie sie herunter.",
   ],
+  "Scheduled task completed; the drive could not be reached, so the box sends it there when the connection is back. You can also download it.":
+    [
+      "Az ütemezett feladat elkészült; a meghajtó nem volt elérhető, ezért a box odaküldi, amint helyreáll a kapcsolat. Addig is letöltheti.",
+      "Den planlagte opgave er færdig; drevet kunne ikke nås, så boksen sender den dertil, når forbindelsen er tilbage. Du kan også downloade den.",
+      "Die geplante Aufgabe ist fertig; das Laufwerk war nicht erreichbar, daher sendet die Box sie dorthin, sobald die Verbindung wieder steht. Sie können sie auch herunterladen.",
+    ],
   "Scheduled task: partial result, review and approve it.": [
     "Ütemezett feladat: részeredmény, nézze át és hagyja jóvá.",
     "Planlagt opgave: delvist resultat, gennemgå og godkend det.",
@@ -289,6 +300,11 @@ const M: Record<string, Tri> = {
     "A fájlok most nem érhetők el: próbálja újra később.",
     "Filerne kan ikke nås lige nu: prøv igen senere.",
     "Die Dateien sind gerade nicht erreichbar: Versuchen Sie es später erneut.",
+  ],
+  "Your access cannot be checked right now: try again later.": [
+    "A hozzáférését most nem lehet ellenőrizni: próbálja újra később.",
+    "Din adgang kan ikke kontrolleres lige nu: prøv igen senere.",
+    "Ihr Zugang kann gerade nicht geprüft werden: Versuchen Sie es später erneut.",
   ],
   "The filled sample": ["A kitöltött minta", "Den udfyldte skabelon", "Die ausgefüllte Vorlage"],
   "Save to": ["Mentés ide", "Gem i", "Speichern in"],
