@@ -385,7 +385,9 @@ class ServiceReviewTest(StandaloneHttpCase):
     def test_a_plain_question_keeps_the_top_k_search(self):
         result, stages = self.ask(PLAIN_Q)
         self.assertEqual(self.read(), [])
-        self.assertEqual([body["top_k"] for body in self.searches()], [5])
+        # R-K9: the Office chat's wider search, then the top k of the files it picks.
+        self.assertEqual([body["top_k"] for body in self.searches()][-1], 5)
+        self.assertEqual(result["retrieval_debug"]["retrieval"], "office-focus")
         self.assertEqual(self.model.calls, [])
         self.assertIsNone(self.seen.get("task"))
         self.assertNotIn("full_review", result)
@@ -397,7 +399,11 @@ class ServiceReviewTest(StandaloneHttpCase):
                 self.calls.clear()
                 result, _ = self.ask(office=office, **review)
                 self.assertEqual(self.read(), [])
-                self.assertEqual(len(self.searches()), 1)
+                tops = [body["top_k"] for body in self.searches()]
+                if office:
+                    self.assertEqual(tops[-1], 5)
+                else:
+                    self.assertEqual(tops, [5])
                 self.assertNotIn("full_review", result)
         self.assertEqual(self.model.calls, [])
 

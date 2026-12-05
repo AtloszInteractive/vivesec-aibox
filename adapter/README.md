@@ -2075,7 +2075,8 @@ total, a list, all of something) and its files are read whole instead
   `full_review` `{kind, basis (named|folder|scope|anchored), files, pool, reviewed,
   relevant, unreadable, not_read, limit, calls, partial, offer, seconds}` and
   `retrieval_debug.retrieval: "full-review"`.
-- Any other question keeps the top-k search unchanged, and so does the Matrix AI.
+- Any other question takes the Office chat's retrieval (R-K9, below), and the
+  Matrix AI keeps the top-k search unchanged.
   The coverage note carries the counts of files, so a count of files is grounded;
   a total the model adds up is in no passage, and the grounding check
   (`confidence.py`) treats it as any ungrounded figure (it may replace the answer
@@ -2088,6 +2089,52 @@ total, a list, all of something) and its files are read whole instead
 | `ADAPTER_FULL_REVIEW_ANCHOR_FILES` | `8` | Files read above the file limit (1..50). |
 | `ADAPTER_FULL_REVIEW_MAX_CALLS` | `40` | Model calls of the map step (1..400). |
 | `ADAPTER_FULL_REVIEW_MAX_SECONDS` | `600` | Seconds of reading (30..3600), the wait for the heavy slot not included. |
+
+### The Office chat's retrieval (R-K9)
+
+A plain Office chat question (`ADAPTER_OFFICE_AGENT` on, no quick action, no
+full review, no sample, no follow-up evidence) no longer takes the best five
+passages of the whole scope. `chat_focus.retrieve`, deterministic, inside the
+server-side scope and the caller's access (`service._office_chat_contexts`):
+
+- **Named or selected files**: searched as before.
+- **A code or a folder the question writes**: a code ("UC11", "UC 3", "K-1042")
+  that is the code group of files (`UC11__karbantartas.xlsx`, `K-1042_panasz.pdf`)
+  or the code of a folder (`UC11_Gyartas/`), or a folder name
+  (`named_files.folders`), narrows the search to those files; the search runs in
+  batches of 20 files (the RAG's `source_paths` limit, at most 5 batches, merged
+  by score, then path), a larger set is cut from one wider search. Nothing found
+  there is answered as not found, never from another folder's files. Periods
+  (W46, Q1, H2), years, versions and standards (ISO 13485) are not codes.
+- **Otherwise**: one wider search (20 passages, 16000 tokens); our own earlier
+  outputs (the task result folder, the box's save folder) go **before** the cut,
+  so saved answers to the same question no longer leave the context empty; the
+  task proposal's weighing (`office_suggest.propose`: names, folders, table
+  headers, period and those passages, by unit, R-M6) picks the files and the
+  top-k search runs on them. With no pick, the wider search's best passages go.
+- The reply carries `office_focus` `{basis (named|code|folder|focus|search),
+  folders, codes, units}` and `retrieval_debug.retrieval: "office-focus"`.
+- **Not found**: the box's own answer (`llm.office_not_found`, EN/HU/DA/DE) names
+  the drives and, for a narrowed search, the folders (at most 5), and suggests
+  naming or selecting the file or running a task. It is not scored as a model
+  claim (folder names hold digits).
+- **No upload request**: when the scope holds a readable file, the sentences of a
+  model answer asking the user to upload, attach, paste or send a file
+  (`llm.strip_upload_requests`, EN/HU/DA/DE; a request form with a file or
+  content word, never a sentence with a `[#n]` citation, a table row, a quote, a
+  code block or a negation) are taken out; a note under the answer says where the
+  box searched and what to do instead (`llm.office_hint`), and an answer that was
+  only such a request becomes the not-found answer.
+- **Task offer**: a not-found answer, or one the filter changed, gets the task
+  offer in chat mode (`office_offer`, `kind: "uncertain"`, `by: "not_found"`),
+  not after a "Dismiss" (`suggest: false`).
+- **Dismiss**: a proposal card is not an answer: the card and its question are
+  left out of the conversation the rewrite and the answer read, so the question
+  asked again after "Dismiss" is answered as asked.
+
+No new variable. The Matrix AI is unchanged. Measured without a box by
+`harness/usecase_eval.py chat` (fallback embedding; the real embedding's ranking
+decides the absolute figures).
 
 ### The sample of a task (E32, S4)
 

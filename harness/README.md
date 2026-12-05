@@ -98,13 +98,14 @@ mert a mentett válaszok idéznek a tesztdokumentumokból.
 | `usecase_set.py` | a készlet beolvasása az index-munkafüzetből: tesztprompt, forrásfájlok, etalontáblák, kulcsellenőrzések (`openpyxl` kell hozzá) |
 | `usecase_score.py` | pontozás: etalontáblák sorai és cellái érték szerint (a számcellák külön), kulcsellenőrzések fogódzói |
 | `usecase_box.py` | az önálló box felülete: feltöltés a tárba, indexelés megvárása, kérdés külön beszélgetésben, törlés |
-| `usecase_eval.py` | belépési pont: `list`, `score`, `run`, `report`, `pack`, `engine`, `engine-report`, `leaks`, `suggest`, `select` |
+| `usecase_eval.py` | belépési pont: `list`, `score`, `run`, `report`, `pack`, `engine`, `engine-report`, `leaks`, `suggest`, `select`, `chat` |
 | `usecase_pack.py` | az office agent munkacsomagja (A3, `adapter/workpack.py`) a use case-ekre, box nélkül |
 | `usecase_engine.py` | az office agent (A4–A5, `adapter/office_agent.py`) a munkacsomagokon, egy modellszerverrel; a G1/G2 mérés |
 | `usecase_variant.py` | egy eset változatai (átnevezett, átfogalmazott, hiányzó adat) egy helyi spec alapján |
 | `usecase_leaks.py` | szivárgás-ellenőrzés: a készletek nevei és értékei nem lehetnek a módszertárban és a promptokban |
 | `usecase_suggest.py` | a mappa nélküli feladat (E30 A8b) javaslatának mérése önálló boxon: a javaslat pontossága és a feladattá váló sima kérdések |
 | `usecase_select.py` | a javaslat fájlválasztása box, modell és GPU nélkül (R-M6 / P3): a teszt meghajtójához hasonló szoba folyamaton belül, a RAG saját tárával |
+| `usecase_chat.py` | az Office chat visszakeresése ugyanazon a szobán, az R-K9 előtt és után (K2): melyik eset fájljaiból jönnének a részletek |
 | `usecase_leaks_allow.json` | a szivárgás-ellenőrzés engedélylistája: általános szavak, mindegyik indoklással |
 | `usecase_holdout.json` | a félretett esetek: ezekre nem hangolunk, a `run`/`engine` csak `--holdout`-tal méri őket |
 
@@ -291,6 +292,25 @@ a repón kívül vagy a `docs/` alatt legyen.
 python usecase_eval.py select --out D:\eval\select-market --layout market --csv --distractors
 python usecase_eval.py select --out D:\eval\select-old --suggest-module D:\eval\office_suggest_old.py
 python usecase_eval.py select --out D:\eval\select-holdout --holdout
+```
+
+**Chat-visszakeresés box nélkül (K2 / R-K9).** A `chat` ugyanezen a szobán (`select`
+elrendezései, `--csv`, `--distractors`) az Office chat visszakeresését méri: minden eset
+tesztpromptja kétszer megy át (ahogy írva van, és az eset kódjával az elején: „UC11: …”),
+két úton: `old` (az R-K9 előtti út: megnevezett fájlok, egy top-5 keresés 4000 tokenen,
+utána a saját korábbi kimenetek kiszűrése) és `new` (az adapter `chat_focus.retrieve`
+útja). Esetenként: a modellhez kerülő részletek közül a saját forrásfájlokból jövők aránya,
+és a kimenet: `own` (csak a saját fájlokból), `mixed` (sajátból és más esetéből), `wrong`
+(más esetéből, sajátból nem), `empty` (nincs részlet). `--saved` minden eset etalonját a
+box mentési mappájába (`ViveSec/2026-12/`) teszi, mintha a tesztelő korábban elmentette
+volna a választ; `--all` a félretett esetekkel együtt mér. A végén külön tábla a tesztelő
+eseteiről (v1-UC03, v1-UC11, v1-UC19, v2-UC03). Kimenet: `<eset>.chat.json`,
+`chat-summary.json` és `.md` (fájlneveket idéz: `--out` a repón kívül vagy a `docs/`
+alatt). A beágyazás itt sem a boxé.
+
+```powershell
+python usecase_eval.py chat --out D:\eval\chat-market --csv --distractors --all
+python usecase_eval.py chat --out D:\eval\chat-saved --csv --distractors --saved --all
 ```
 
 ## Sablon-mintakészlet (E32, S0)
