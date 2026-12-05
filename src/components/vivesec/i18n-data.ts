@@ -760,6 +760,18 @@ const M: Record<string, Tri> = {
     "Der er endnu ingen gemte samtaler.",
     "Noch keine gespeicherten Unterhaltungen.",
   ],
+  // R-K10: conversations and tasks kept with other drives.
+  "{n} earlier conversations used drives that are not available here, so they are not listed.": [
+    "{n} korábbi beszélgetés olyan meghajtókat használt, amelyek itt nem érhetők el, ezért nem látszik.",
+    "{n} tidligere samtaler brugte drev, der ikke er tilgængelige her, så de vises ikke.",
+    "{n} frühere Unterhaltungen nutzten Laufwerke, die hier nicht verfügbar sind, und werden daher nicht angezeigt.",
+  ],
+  "{n} more tasks were started on another drive ({drives}). They are listed when that drive is the active one.":
+    [
+      "További {n} feladat másik meghajtón indult ({drives}). Akkor látszanak, amikor az az aktív meghajtó.",
+      "{n} opgaver mere blev startet på et andet drev ({drives}). De vises, når det drev er det aktive.",
+      "{n} weitere Aufgaben wurden auf einem anderen Laufwerk gestartet ({drives}). Sie werden angezeigt, wenn dieses Laufwerk das aktive ist.",
+    ],
   turns: ["kör", "runder", "Runden"],
   "Delete this conversation? This cannot be undone.": [
     "Törlöd ezt a beszélgetést? A művelet nem vonható vissza.",

@@ -35,6 +35,24 @@ class ConversationStoreTest(unittest.TestCase):
         return ConversationStore(**options)
 
     # -- default thread == legacy session file --------------------------------
+    def test_namespaces_are_owned_by_the_name_they_hash_to(self):
+        # R-K10: the owner of a namespace is believed only when (user, scope)
+        # hashes to its directory; roots are kept once recorded.
+        made = self.store.create("u1", "scope-a", title="t")
+        self.store.create("u2", "scope-b", title="t")
+        self.assertEqual([("scope-a", None)], self.store.namespaces("u1"))
+        self.store.remember_roots("u1", "scope-a", ["/r1", "/r2"])
+        key = session.session_key("u1", "scope-a")
+        path = os.path.join(self.store.conversations_dir, key, conversations.SCOPE_FILE)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"user": "u2", "scope": "scope-a", "roots": ["/x"]}, handle)
+        fresh = self.make()
+        self.assertEqual([("scope-a", None)], fresh.namespaces("u1"))
+        self.assertEqual([("scope-b", None)], fresh.namespaces("u2"))
+        fresh.remember_roots("u1", "scope-a", ["/r1"])
+        self.assertEqual([("scope-a", ["/r1"])], self.make().namespaces("u1"))
+        self.assertEqual("t", fresh.get("u1", "scope-a", made["id"])["title"])
+
     def test_default_thread_is_the_legacy_session_file(self):
         self.store.record("u1", "scope-a", "Q1", "A1")
         legacy = os.path.join(self.tmp.name, session.session_key("u1", "scope-a") + ".json")

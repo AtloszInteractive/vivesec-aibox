@@ -153,5 +153,56 @@ class ListCacheTest(unittest.TestCase):
         self.assertEqual({}, self.store._cache)
 
 
+class DriveSpellingTest(unittest.TestCase):
+    """R-K10: the box names a drive `/storage/drives/x/`, a drive the adapter
+    picked from the granted list is `/storage/drives/x`. The task list must be
+    the same whichever way the tile was opened, also for jobs stored earlier."""
+
+    DRIVE = "/storage/drives/samplecompany"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.store = jobstore.JobStore(root=self._tmp.name)
+
+    def legacy(self, job_id, user="u", drive=DRIVE + "/"):
+        """A job as an earlier build stored it: under the raw spelling."""
+        directory = os.path.join(self._tmp.name, jobstore.session_key(user, drive))
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, job_id + ".json"), "w", encoding="utf-8") as handle:
+            json.dump({"job_id": job_id, "user": user, "drive": drive, "status": "done",
+                       "created": time.time(), "request": {"origin": "background"}}, handle)
+        return directory
+
+    def test_both_spellings_reach_the_same_jobs(self):
+        self.store.create("new", "u", self.DRIVE + "/", {"origin": "background"})
+        for spelling in (self.DRIVE, self.DRIVE + "/"):
+            self.assertEqual(["new"], [j["job_id"] for j in self.store.list("u", spelling)])
+            self.assertIsNotNone(self.store.get("u", spelling, "new"))
+        self.assertEqual(self.DRIVE, self.store.get("u", self.DRIVE + "/", "new")["drive"])
+
+    def test_jobs_of_the_old_spelling_are_adopted_once(self):
+        old = self.legacy("old")
+        self.assertEqual(["old"], [j["job_id"] for j in self.store.list("u", self.DRIVE)])
+        self.assertFalse(os.path.exists(old))
+        job = self.store.get("u", self.DRIVE + "/", "old")
+        self.assertEqual((job["drive"], job["status"]), (self.DRIVE, "done"))
+        self.assertIsNotNone(self.store.update("u", self.DRIVE, "old", seen_ts=1.0))
+        self.assertEqual(["old"], [j["job_id"] for j in self.store.list("u", self.DRIVE + "/")])
+
+    def test_another_users_or_drives_job_is_not_adopted(self):
+        old = self.legacy("theirs", user="u")
+        with open(os.path.join(old, "theirs.json"), encoding="utf-8") as handle:
+            job = json.load(handle)
+        job["drive"] = "/storage/drives/other/"
+        with open(os.path.join(old, "theirs.json"), "w", encoding="utf-8") as handle:
+            json.dump(job, handle)
+        self.assertEqual([], self.store.list("u", self.DRIVE))
+        self.assertTrue(os.path.exists(os.path.join(old, "theirs.json")))
+        self.legacy("x", user="someone-else")
+        self.assertEqual([], self.store.list("u", self.DRIVE))
+        self.assertEqual(["x"], [j["job_id"] for j in self.store.list("someone-else", self.DRIVE)])
+
+
 if __name__ == "__main__":
     unittest.main()

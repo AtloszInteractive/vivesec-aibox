@@ -1053,10 +1053,23 @@ export async function adapterPollJob(
   };
 }
 
+/** The caller's tasks kept under its other granted drives (R-K10). */
+export type AdapterTasksElsewhere = { drive: string; count: number }[];
+
 export async function adapterListJobs(
   scope: Pick<AdapterAskInput, "drive" | "user"> = {},
   origin: "background" | "chat" = "background",
 ): Promise<AdapterJobSummary[] | null> {
+  const page = await adapterJobsPage(scope, origin);
+  return page ? page.jobs : null;
+}
+
+/** The job list with the drives that hold the caller's other tasks; null when
+ *  the box has no job store. */
+export async function adapterJobsPage(
+  scope: Pick<AdapterAskInput, "drive" | "user"> = {},
+  origin: "background" | "chat" = "background",
+): Promise<{ jobs: AdapterJobSummary[]; elsewhere: AdapterTasksElsewhere } | null> {
   const { headers } = jobScope(scope);
   const query = origin === "chat" ? "?origin=chat" : "";
   const res = await apiFetch(`${adapterUrl()}/api/v1/ui/jobs${query}`, { headers });
@@ -1069,7 +1082,12 @@ export async function adapterListJobs(
   }
   if (!res.ok)
     throw new AdapterError((body.error as string) ?? `ui/jobs HTTP ${res.status}`, res.status);
-  return Array.isArray(body.jobs) ? (body.jobs as AdapterJobSummary[]) : [];
+  const elsewhere = Array.isArray(body.elsewhere)
+    ? (body.elsewhere as Record<string, unknown>[])
+        .filter((item) => typeof item.drive === "string" && typeof item.count === "number")
+        .map((item) => ({ drive: item.drive as string, count: item.count as number }))
+    : [];
+  return { jobs: Array.isArray(body.jobs) ? (body.jobs as AdapterJobSummary[]) : [], elsewhere };
 }
 
 export async function adapterGetJob(
@@ -1178,6 +1196,15 @@ async function conversationCall(
 export async function adapterListConversations(
   scope: ConversationScope = {},
 ): Promise<AdapterConversationSummary[] | null> {
+  const page = await adapterConversationsPage(scope);
+  return page ? page.conversations : null;
+}
+
+/** The thread list and how many of the caller's threads stay hidden here
+ *  because they were built over drives this scope does not cover (R-K10). */
+export async function adapterConversationsPage(
+  scope: ConversationScope = {},
+): Promise<{ conversations: AdapterConversationSummary[]; hidden: number } | null> {
   const { status, body } = await conversationCall("list", {}, scope);
   if (status === 404 && typeof body.error === "string" && body.error.startsWith("Not found")) {
     return null;
@@ -1185,9 +1212,12 @@ export async function adapterListConversations(
   if (status >= 400) {
     throw new AdapterError((body.error as string) ?? `conversations/list HTTP ${status}`, status);
   }
-  return Array.isArray(body.conversations)
-    ? (body.conversations as AdapterConversationSummary[])
-    : [];
+  return {
+    conversations: Array.isArray(body.conversations)
+      ? (body.conversations as AdapterConversationSummary[])
+      : [],
+    hidden: typeof body.hidden === "number" ? body.hidden : 0,
+  };
 }
 
 export async function adapterCreateConversation(

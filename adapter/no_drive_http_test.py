@@ -334,20 +334,89 @@ class DriveChoiceHttpTest(_AdapterServer):
         self.assertIs(body["transferred"], True)
         self.assertEqual([(u, d) for u, d, _n in sent], [("u-root", self.legal)])
 
-    def test_the_conversation_namespace_follows_the_active_drive(self):
-        status, made = self.call("/api/v1/ui/conversations/create", self.prefix + "/",
-                                 {"drives": [self.finance]}, other=self.both)
+    def threads(self, drive=None, other=None, body=None):
+        status, listing = self.call("/api/v1/ui/conversations/list",
+                                    drive or self.prefix + "/", body or {},
+                                    other=self.both if other is None else other)
+        self.assertEqual(status, 200)
+        return {c["id"]: c["drives"] for c in listing["conversations"]}, listing["hidden"]
+
+    def test_a_thread_outlives_a_change_of_the_active_drive(self):
+        # R-K10: the namespace is the entitled scope, active drive first; a
+        # changed active drive must not hide the threads (it did up to .35).
+        status, narrowed = self.call("/api/v1/ui/conversations/create", self.prefix + "/",
+                                     {"drives": [self.finance]}, other=self.both)
+        self.assertEqual(status, 200)
+        status, whole = self.call("/api/v1/ui/conversations/create", self.prefix + "/",
+                                  {}, other=self.both)
         self.assertEqual(status, 200)
         self.assertEqual(self.choose(self.legal)[0], 200)
-        status, listing = self.call("/api/v1/ui/conversations/list", self.prefix + "/",
-                                    {}, other=self.both)
+        listed, _ = self.threads()
+        self.assertEqual(listed[narrowed["conversation"]["id"]], [self.finance])
+        self.assertEqual(listed[whole["conversation"]["id"]], [])
+        status, got = self.call("/api/v1/ui/conversations/get", self.prefix + "/",
+                                {"conversation_id": narrowed["conversation"]["id"]},
+                                other=self.both)
+        self.assertEqual((status, got["conversation"]["drives"]), (200, [self.finance]))
+
+    def test_threads_of_an_earlier_scope_show_only_within_it(self):
+        # Opened from the finance drive alone (an earlier day), then from the
+        # root with finance and legal granted, then from legal alone.
+        status, made = self.call("/api/v1/ui/conversations/create", self.finance + "/", {},
+                                 other=[])
         self.assertEqual(status, 200)
-        self.assertNotIn(made["conversation"]["id"],
-                         [c["id"] for c in listing["conversations"]])
-        self.assertEqual(self.choose(self.finance)[0], 200)
-        status, listing = self.call("/api/v1/ui/conversations/list", self.prefix + "/",
-                                    {}, other=self.both)
-        self.assertIn(made["conversation"]["id"], [c["id"] for c in listing["conversations"]])
+        cid = made["conversation"]["id"]
+        listed, _ = self.threads()
+        self.assertEqual(listed[cid], [self.finance])
+        status, body = self.call("/api/v1/ui/ask", self.prefix + "/",
+                                 {"query": "x", "conversation_id": cid}, other=self.both)
+        self.assertEqual((status, body["error"], body["drives"]),
+                         (409, "conversation_scope_mismatch", [self.finance]))
+        listed, hidden = self.threads(self.legal + "/", other=[])
+        self.assertNotIn(cid, listed)
+        self.assertGreaterEqual(hidden, 1)
+        for path in ("get", "rename", "delete"):
+            status, _ = self.call("/api/v1/ui/conversations/" + path, self.legal + "/",
+                                  {"conversation_id": cid, "title": "t"}, other=[])
+            self.assertEqual(status, 404)
+        status, body = self.call("/api/v1/ui/ask", self.legal + "/",
+                                 {"query": "x", "conversation_id": cid}, other=[])
+        self.assertEqual(status, 404)
+        status, body = self.call("/api/v1/ui/conversations/rename", self.prefix + "/",
+                                 {"conversation_id": cid, "title": "Q4"}, other=self.both)
+        self.assertEqual((status, body["title"]), (200, "Q4"))
+
+    def test_a_namespace_an_earlier_build_wrote_is_recovered_once(self):
+        hr = self.prefix + "/hr"
+        written = self.service.scope.hashed_session_scope((self.legal, self.finance))
+        legacy = self.service.chat_policy.history_scope(
+            written, self.service.chat_policy.resolve(None))
+        made = self.service.SESSIONS.create("u-root", legacy, title="old")
+        directory = os.path.join(self.service.SESSIONS.conversations_dir,
+                                 self.service.conversations.scope_key("u-root", legacy))
+        self.assertFalse(os.path.exists(
+            os.path.join(directory, self.service.conversations.SCOPE_FILE)))
+        listed, _ = self.threads(other=[self.finance, hr])
+        self.assertNotIn(made["id"], listed)
+        listed, _ = self.threads(other=[hr, self.finance, self.legal])
+        self.assertEqual(listed[made["id"]], [self.finance, self.legal])
+        with open(os.path.join(directory, self.service.conversations.SCOPE_FILE),
+                  encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["roots"], [self.legal, self.finance])
+        listed, _ = self.threads(other=[hr, self.finance, self.legal])
+        self.assertEqual(listed[made["id"]], [self.finance, self.legal])
+
+    def test_the_task_list_names_the_drives_holding_other_tasks(self):
+        self.service.JOBS.create("elsewhere-task", "u-root", self.legal + "/",
+                                 {"origin": "background"})
+        self.service.JOBS.update("u-root", self.legal, "elsewhere-task", status="done")
+        status, body = self.call("/api/v1/ui/jobs", self.finance + "/", other=self.both)
+        self.assertEqual(status, 200)
+        self.assertIn({"drive": self.legal, "count": 1}, body["elsewhere"])
+        status, body = self.call("/api/v1/ui/jobs", self.finance + "/", other=[])
+        self.assertEqual(body["elsewhere"], [])
+        status, body = self.call("/api/v1/ui/jobs", self.legal, other=self.both)
+        self.assertIn("elsewhere-task", [job["job_id"] for job in body["jobs"]])
 
     def test_another_granted_drive_is_browsed_without_moving_the_active_one(self):
         # R-K5 3/3: the tile names one drive; the drive panel lists, searches
@@ -403,6 +472,39 @@ class DriveChoiceHttpTest(_AdapterServer):
         self.assertEqual(reads, [self.legal + "/a.txt"])
         status, body = self.call("/api/v1/ui/scope", named, other=other)
         self.assertEqual((body["active_drive"], body["choosable"]), (self.finance, False))
+
+    def test_the_embedded_viewer_gets_another_drives_file_as_json(self):
+        # R-M15: embedded, the UI asks for `encode: "base64"` and reads JSON;
+        # the adapter answered raw bytes ("Invalid encoded document response").
+        pdf = b"%PDF-1.4\n\x00\xff\xfe binary \x80\n%%EOF"
+        reads = []
+
+        def get_file(user, path, timeout=30.0):
+            reads.append(path)
+            return {"type": "get-file"}, pdf
+
+        mirror = self.service.MetaMirror()
+        mirror.upsert(self.legal + "/r.pdf", file=True, mtime=1, size=len(pdf))
+        for patcher in (patch.object(self.service, "MIRROR", mirror),
+                        patch.object(self.service.WSFS, "get_file", side_effect=get_file)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        named, other = self.finance + "/", [self.legal + "/"]
+        status, body = self.call("/api/v1/ui/file", named,
+                                 {"path": self.legal + "/r.pdf", "encode": "base64"},
+                                 other=other)
+        self.assertEqual(status, 200)
+        self.assertEqual((body["ok"], body["name"], body["content_type"], body["size"]),
+                         (True, "r.pdf", "application/pdf", len(pdf)))
+        self.assertEqual(base64.b64decode(body["content_b64"]), pdf)
+        status, raw = self.call("/api/v1/ui/file", named, {"path": self.legal + "/r.pdf"},
+                                other=other)
+        self.assertEqual((status, raw), (200, pdf))
+        status, body = self.call("/api/v1/ui/file", named,
+                                 {"path": self.prefix + "/hr/r.pdf", "encode": "base64"},
+                                 other=other)
+        self.assertEqual((status, body["ok"]), (403, False))
+        self.assertEqual(reads, [self.legal + "/r.pdf"] * 2)
 
 
 class DriveChoiceStoreTest(unittest.TestCase):

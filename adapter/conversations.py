@@ -44,6 +44,8 @@ import time
 import uuid
 
 DEFAULT_ID = "default"
+# Next to a namespace's threads: its owner, scope string and drive roots (R-K10).
+SCOPE_FILE = "scope.json"
 TITLE_MAX_CHARS = 120
 _FALLBACK_TITLE_CHARS = 60
 _ID_RE = re.compile(r"^[0-9a-f]{8,32}$")
@@ -91,6 +93,7 @@ class ConversationStore:
         self.max_per_scope = max(1, int(max_per_scope))
         self._clock = clock
         self._mem = {}  # (key, conversation_id) -> record (+ "_ts" idle stamp)
+        self._meta = {}  # namespace key -> {"user", "scope"[, "roots"]}
         self._lock = threading.RLock()
         for directory in (self.spill_dir, self.conversations_dir):
             if directory:
@@ -417,6 +420,71 @@ class ConversationStore:
                 "turn_count": len(record.get("turns") or []) // 2,
                 "turns": copy.deepcopy(record.get("turns") or [])}
 
+    # -- namespaces (R-K10) ------------------------------------------------------------
+    def _namespace_meta(self, key):
+        """Owner and scope string of a namespace directory: from its SCOPE_FILE,
+        or for one an earlier build wrote, from any of its threads. Only an
+        owner whose (user, scope) hashes to the directory name is believed."""
+        cached = self._meta.get(key)
+        if cached is not None:
+            return cached
+        directory = self._scope_dir(key)
+        meta = self._read_json(os.path.join(directory, SCOPE_FILE))
+        if not isinstance(meta, dict) or scope_key(meta.get("user"), meta.get("scope")) != key:
+            meta = None
+            for cid in self._index_read(key):
+                data = self._read_json(self._path(key, cid)) if valid_id(cid) else None
+                if isinstance(data, dict) and \
+                        scope_key(data.get("user"), data.get("drive")) == key:
+                    meta = {"user": data.get("user") or "", "scope": data.get("drive") or ""}
+                    break
+        if meta is not None:
+            meta = {"user": meta.get("user") or "", "scope": meta.get("scope") or "",
+                    "roots": [str(r) for r in meta.get("roots") or []] or None}
+            self._meta[key] = meta
+        return meta
+
+    def namespaces(self, user):
+        """(scope, roots) of every thread namespace of `user` on disk; roots is
+        None where they were never recorded (remember_roots)."""
+        if not self.conversations_dir:
+            return []
+        with self._lock:
+            try:
+                names = sorted(os.listdir(self.conversations_dir))
+            except OSError:
+                return []
+            out = []
+            for key in names:
+                if not os.path.isdir(os.path.join(self.conversations_dir, key)):
+                    continue
+                meta = self._namespace_meta(key)
+                if meta and meta["user"] == (user or ""):
+                    out.append((meta["scope"], meta["roots"]))
+            return out
+
+    def remember_roots(self, user, scope, roots):
+        """Record the drive roots a namespace stands for, so its threads can be
+        shown under another scope later. Written once per change; a namespace
+        without threads on disk is left alone."""
+        if not self.conversations_dir:
+            return
+        roots = [str(r) for r in roots or []]
+        key = scope_key(user, scope)
+        with self._lock:
+            directory = self._scope_dir(key)
+            if not roots or not os.path.isdir(directory):
+                return
+            meta = self._meta.get(key)
+            if meta is not None and meta.get("roots") == roots:
+                return
+            meta = {"user": user or "", "scope": scope or "", "roots": roots}
+            try:
+                self._write_json(os.path.join(directory, SCOPE_FILE), meta)
+            except OSError:
+                return
+            self._meta[key] = meta
+
     # -- housekeeping -----------------------------------------------------------------
     def sweep(self):
         """Evict threads idle longer than idle_seconds from memory; their disk
@@ -469,6 +537,7 @@ class ConversationStore:
         every thread (factory reset). Returns files removed."""
         with self._lock:
             self._mem.clear()
+            self._meta.clear()
             removed = 0
             if self.spill_dir and os.path.isdir(self.spill_dir):
                 for name in os.listdir(self.spill_dir):
@@ -484,7 +553,8 @@ class ConversationStore:
                     if not os.path.isdir(path):
                         continue
                     removed += sum(1 for entry in os.listdir(path)
-                                   if entry.endswith(".json") and entry != "index.json")
+                                   if entry.endswith(".json")
+                                   and entry not in ("index.json", SCOPE_FILE))
                     shutil.rmtree(path, ignore_errors=True)
             return removed
 
