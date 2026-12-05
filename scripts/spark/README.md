@@ -899,7 +899,9 @@ sudo python3 pack_release.py --version 26.11.1.1 --out /var/tmp/matrix-26.11.1.1
 `YY.MM.N` is a release (stable channel) and needs a kit built at the release
 tag; `YY.MM.N.B` is a pilot or labor build. The build Spark runs its own Ollama
 (`MATRIX_OLLAMA=own`) with `MATRIX_GEN_MODEL` and `MATRIX_EMBED_MODEL`:
-pack_release.py pins them in the release kit and stops without them. A release never goes back to an
+pack_release.py pins them in the release kit and stops without them, names
+`MATRIX_GEN_MODEL` as the release's generation model and ships the build Spark's
+`MATRIX_OLLAMA_IMAGE` (Model swap, below). A release never goes back to an
 older version, and `--min-from` names the oldest version it may be installed
 over. `--data-copy` makes the updater copy the data aside before installing
 (services stopped meanwhile); a rollback may put it back.
@@ -959,6 +961,90 @@ from the installation after the one that brought it. The kit in
 `/opt/vivesec-matrix-kit` must be the one that installed what runs: a rollback
 runs its installer. After installing a development kit by hand, put that kit
 there (keep the release kit aside) before the next update.
+
+## Model swap (`MATRIX_GEN_MODEL`)
+
+The generation model is one setting, `MATRIX_GEN_MODEL` of the build Spark. The
+installer knows what each model needs (`GEN_MODELS` in `spark_install.py`); a model
+it does not know runs with qwen3.6's settings, so add a new one there first:
+
+| `MATRIX_GEN_MODEL` | Ollama image (default of `MATRIX_OLLAMA_IMAGE`) | `MATRIX_NUM_CTX` default | thinking |
+| --- | --- | --- | --- |
+| `qwen3.6:35b` (today) | `ollama/ollama:0.40.18` | 65536 | `ADAPTER_THINK=off` (`think: false`) |
+| `qwen4:35b-a3b` (on trial) | `ollama/ollama:0.40.21` (the oldest that runs it) | 65536 | `ADAPTER_THINK_LEVEL=off` (`think: "off"`), also `GRAPH_LLM_THINK_LEVEL` |
+
+qwen4 has named thinking levels (xhigh, high = its default, low, off). Ollama
+applies a level name exactly when the model's `/api/show` lists it in
+`thinking.values`; any other name gets the default level (high: slow, and the
+answer budget goes to reasoning). What `think: false` selects for such a model is
+Ollama's choice ("no thinking", or the lowest level where the model cannot turn it
+off), so the installer sends the exact name, and its `verify` phase
+fails when the model does not offer it. `MATRIX_OLLAMA_IMAGE` and `MATRIX_NUM_CTX`
+in matrix.conf, and `ADAPTER_THINK`/`ADAPTER_THINK_LEVEL` lines (an empty
+`ADAPTER_THINK_LEVEL=` sends `think: false` again), override these defaults.
+
+With the own Ollama the release decides: `KIT.json` names its generation model
+(`generation_model`) and every box runs that one, whatever its matrix.conf says (the
+installer logs a warning when they differ). An update switches the model, and a
+rollback, whose installer is the previous kit's, brings back that kit's model and
+Ollama image. The installer never deletes a model, so the previous model stays on
+the box (qwen3.6 22 GB + qwen4 36 GB). A kit from before this change (its
+`KIT.json` has no `generation_model`) has an installer that reads `MATRIX_GEN_MODEL`
+from matrix.conf. With
+`MATRIX_OLLAMA=shared` matrix.conf decides, and the Dokumentum AI's Ollama must
+already hold the model at a version that runs it (we never pull there).
+
+From the decision to the trial on the dev Spark (192.168.0.161, which is also the
+build Spark; its `MATRIX_UPDATE_URL` points at the `-dev` prefix):
+
+1. Before the release, run the checks at the end of this section on the dev Spark.
+   If qwen4's `thinking.values` do not contain `off`, change its
+   `think_level` in `GEN_MODELS` and commit. Set `"generation"` in
+   `scripts/release/compatibility.json` (E01) in the same commit.
+2. Build Spark, `/etc/vivesec-matrix/matrix.conf`: `MATRIX_GEN_MODEL=qwen4:35b-a3b`.
+   Leave `MATRIX_OLLAMA_IMAGE` unset (it follows the model), or set it to
+   `ollama/ollama:0.40.21` or newer. An older `ollama/ollama:X.Y.Z` stops the `ollama`
+   phase and pack_release.py.
+3. From an unpacked build kit of that commit (`pack_kit.py`):
+   `sudo python3 spark_install.py --only ollama`. It replaces `vivesec-ollama` with
+   the new image and pulls qwen4 (36 GB) next to qwen3.6. The adapters keep asking
+   for qwen3.6 until the release, so this step tests qwen3.6 and bge-m3 on the new
+   Ollama.
+4. `sudo python3 pack_release.py --version YY.MM.N.B --out ... --notes-file ...`: the
+   log line `RELEASE_PACKED` names `generation model qwen4:35b-a3b` and
+   `Ollama ollama/ollama:0.40.21`.
+5. Publish it to the pilot channel and upload it to the `-dev` prefix only (Updates,
+   above). The boxes on the shared prefix are not offered it.
+6. On the dev Spark: the Updates tab offers it (the model is already in place),
+   approve. `verify` must pass `qwen4:35b-a3b offers the thinking level off`; the
+   adapters run with `ADAPTER_GEN_MODEL=qwen4:35b-a3b`, `ADAPTER_THINK_LEVEL=off`.
+   Try the Office AI and the Matrix.
+7. Going back: roll back on the Updates tab. If the previous kit is from before this
+   change (no `generation_model`), set `MATRIX_GEN_MODEL=qwen3.6:35b` in matrix.conf
+   first: its installer reads the model from there.
+8. Later, when no release that a box could roll back to pins qwen3.6 any more:
+   `sudo docker exec vivesec-ollama ollama rm qwen3.6:35b` on own-Ollama boxes (22 GB).
+   Never on the shared Ollama.
+
+The USB stick needs nothing extra: `pack_usb.py --models` and `matrix-usb.sh` take the
+models the release kit pins.
+
+Check on the dev Spark before a release that brings Ollama 0.40.21+ (the probe
+container `vivesec-ollama-proba` on 127.0.0.1:11535 is the measurement's: read only,
+never restart it):
+
+- `vivesec-ollama` on the new image finds the GPU (the `ollama` phase checks
+  `library=cuda`) and loads with `OLLAMA_CONTEXT_LENGTH=65536`;
+- qwen3.6 with `think: false` still answers in `content` with an empty `thinking`
+  (otherwise the adapter reports `ThinkingBudgetExhausted`), at about the same speed
+  (`model_gate/measure.py`);
+- bge-m3 gives the same vectors as on 0.40.18 for a few fixed texts (cosine ≥ 0.9999):
+  the index was built on 0.40.18, and the installer compares only the model digest.
+  If the vectors differ, the release needs `--reindex`;
+- `curl -s http://127.0.0.1:<port>/api/show -d '{"model":"qwen4:35b-a3b"}'` lists
+  `off` under `thinking.values`, and a chat with `"think": "off"` returns no thinking;
+- qwen4 with bge-m3 and the Dokumentum AI's model fits in the 128 GB; with
+  `MATRIX_GRAPH=on` the extraction's JSON format (`format: <schema>`) works.
 
 ## Tests
 

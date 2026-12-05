@@ -37,6 +37,18 @@ TEMPERATURE = float(os.environ.get("ADAPTER_TEMPERATURE", "0.2") or 0)
 # "" = omit the field (pre-thinking models); "off" = think:false (qwen3.x —
 # without it the reply lands in the thinking field and content comes back empty).
 THINK = os.environ.get("ADAPTER_THINK", "").lower()
+
+
+def _think_level(raw):
+    level = (raw or "").strip().lower()
+    return level if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", level) else ""
+
+
+# A named thinking level for models that have levels instead of on/off (e.g.
+# qwen4: xhigh, high, low, off): sent as think:"<level>" in place of ADAPTER_THINK.
+# Ollama applies a name its /api/show "thinking.values" lists; any other name
+# gets the model's default level. Empty or malformed: ADAPTER_THINK applies.
+THINK_LEVEL = _think_level(os.environ.get("ADAPTER_THINK_LEVEL", ""))
 # Conversational mode: rewrite follow-ups into standalone retrieval queries and
 # let pure conversation turns (rephrase/summarize what you said) be answered
 # from the session history. "off" restores the old one-shot behaviour.
@@ -46,6 +58,14 @@ CONDENSE_TIMEOUT = float(os.environ.get("ADAPTER_CONDENSE_TIMEOUT", "60") or 60)
 
 class ThinkingBudgetExhausted(RuntimeError):
     """The model spent its whole num_predict budget on reasoning."""
+
+
+def thinking_on():
+    """The model reasons before it answers (ADAPTER_THINK=on, or a thinking level
+    other than off): the reasoning needs a num_predict budget of its own."""
+    if THINK_LEVEL:
+        return THINK_LEVEL not in ("off", "none")
+    return THINK in ("on", "true", "1")
 
 
 class GenerationCancelled(RuntimeError):
@@ -963,7 +983,9 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
     }
     if response_format:
         payload["format"] = response_format
-    if THINK in ("off", "false", "0"):
+    if THINK_LEVEL:
+        payload["think"] = THINK_LEVEL
+    elif THINK in ("off", "false", "0"):
         payload["think"] = False
     elif THINK in ("on", "true", "1"):
         payload["think"] = True

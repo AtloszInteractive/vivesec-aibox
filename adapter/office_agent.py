@@ -503,7 +503,7 @@ class LlmModel:
                  sampling=None):
         if llm.GENERATE == "off":
             raise AgentError("model_off", "model generation is switched off")
-        if num_predict and llm.THINK in ("on", "true", "1"):
+        if num_predict and llm.thinking_on():
             num_predict += THINK_NUM_PREDICT
         with self.gate.background():
             content, tokens, _ = llm._chat_call(system, user, history,

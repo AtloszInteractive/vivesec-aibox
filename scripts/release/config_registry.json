@@ -1731,6 +1731,19 @@
       "image_default": "off"
     },
     {
+      "name": "ADAPTER_THINK_LEVEL",
+      "component": "adapter",
+      "category": "generation",
+      "type": "string",
+      "default": null,
+      "allowed": "empty | a thinking level name the model lists in /api/show thinking.values (lowercase letters, digits, _ -; e.g. off, low, high)",
+      "fail_safe": "Empty or malformed: ADAPTER_THINK applies. A name the model does not list gets the model's default level from Ollama; the Spark installer's verify phase fails then.",
+      "impact": "For models with named thinking levels (qwen4: xhigh, high, low, off): sent as think:\"<level>\" in place of ADAPTER_THINK. A level other than off gives the reasoning a token budget of its own, as ADAPTER_THINK=on. The Spark installer sets it from the generation model (MATRIX_GEN_MODEL); unset for qwen3.6.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_TITLE_TIMEOUT",
       "component": "adapter",
       "category": "chat",
@@ -2992,6 +3005,19 @@
         "on",
         "off"
       ]
+    },
+    {
+      "name": "GRAPH_LLM_THINK_LEVEL",
+      "component": "graph",
+      "category": "model",
+      "type": "string",
+      "default": null,
+      "allowed": "empty | a thinking level name the model lists in /api/show thinking.values",
+      "fail_safe": "Empty or malformed: GRAPH_LLM_THINK applies. A name the model does not list gets the model's default level from Ollama.",
+      "impact": "For models with named thinking levels (qwen4): sent as think:\"<level>\" in place of GRAPH_LLM_THINK (Ollama API only). The Spark installer sets it from the generation model (MATRIX_GEN_MODEL).",
+      "change": "restart",
+      "secret": false,
+      "internal": false
     },
     {
       "name": "GRAPH_EXTRACT_COMPACT",
@@ -5655,8 +5681,8 @@
       "type": "string",
       "default": "ollama/ollama:0.40.18",
       "allowed": "an image reference (name[:tag][@sha256:...])",
-      "fail_safe": "Not an image reference stops the installation.",
-      "impact": "The image of the own Ollama (MATRIX_OLLAMA=own). A release kit brings it as a public image.",
+      "fail_safe": "Not an image reference stops the installation. An ollama/ollama:X.Y.Z older than the generation model needs (qwen4:35b-a3b: 0.40.21) stops the ollama phase and pack_release.py.",
+      "impact": "The image of the own Ollama (MATRIX_OLLAMA=own). Unset, it follows MATRIX_GEN_MODEL (qwen3.6:35b: ollama/ollama:0.40.18, qwen4:35b-a3b: ollama/ollama:0.40.21). A release kit brings the build Spark's as an image; a box's own setting applies to build kits only.",
       "change": "install",
       "secret": false,
       "internal": false
@@ -5681,8 +5707,8 @@
       "type": "string",
       "default": "qwen3.6:35b",
       "allowed": "an Ollama model name",
-      "fail_safe": "The verify phase fails when the Ollama does not list it.",
-      "impact": "The generation model of every instance (ADAPTER_GEN_MODEL). A release pins it with its digest (pack_release.py); the USB stick brings it for an own Ollama.",
+      "fail_safe": "The verify phase fails when the Ollama does not list it, or does not offer the thinking level the model's settings send. A model the installer does not know runs with qwen3.6:35b's settings.",
+      "impact": "The generation model of every instance (ADAPTER_GEN_MODEL), with its own settings (spark_install.py GEN_MODELS: Ollama image, context size, thinking). A release pins it with its digest (pack_release.py) and names it as its generation model: with the own Ollama a release kit's generation model runs whatever a box's matrix.conf says, so updates and rollbacks switch it (scripts/spark/README.md, Model swap); with the shared Ollama matrix.conf decides. The USB stick brings it for an own Ollama.",
       "change": "install",
       "secret": false,
       "internal": false
@@ -5708,7 +5734,7 @@
       "default": "65536",
       "allowed": "a positive number of tokens",
       "fail_safe": "Not a number stops the installation.",
-      "impact": "The context size of the generation calls. With a shared Ollama keep it equal to the Dokumentum AI's OLLAMA_CONTEXT_LENGTH, or the 22 GB model reloads on every switch between the two products.",
+      "impact": "The context size of the generation calls. Unset, it follows MATRIX_GEN_MODEL (65536 for the known models). With a shared Ollama keep it equal to the Dokumentum AI's OLLAMA_CONTEXT_LENGTH, or the 22 GB model reloads on every switch between the two products.",
       "change": "install",
       "secret": false,
       "internal": false

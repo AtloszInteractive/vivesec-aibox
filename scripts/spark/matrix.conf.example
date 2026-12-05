@@ -23,12 +23,16 @@
 # Anything else stops the installation. Back to shared removes the container, keeps the models.
 #MATRIX_OLLAMA=shared
 MATRIX_OLLAMA_URL=http://127.0.0.1:11434
+# Unset: the one MATRIX_GEN_MODEL needs. A release kit brings its own.
 #MATRIX_OLLAMA_IMAGE=ollama/ollama:0.40.18
 # Where a release's pinned models come from when neither the box nor the stick holds them
 # (own only): registry (default) downloads them from the registry the model is named after,
 # resumable; http(s)://host/path a copy of a stick's matrix-models/ folder on a web server;
 # off only from the stick. Every file is checked against the signed kit's pins first.
 #MATRIX_MODEL_SOURCE=registry
+# The generation model brings its own Ollama image, context size and thinking setting
+# (README "Model swap"; qwen4:35b-a3b needs ollama/ollama:0.40.21+). With the own Ollama a
+# release kit's generation model runs whatever this says; a build kit and a shared Ollama use this.
 MATRIX_GEN_MODEL=qwen3.6:35b
 MATRIX_EMBED_MODEL=bge-m3
 # Shared: keep equal to the Dokumentum AI's OLLAMA_CONTEXT_LENGTH: another size

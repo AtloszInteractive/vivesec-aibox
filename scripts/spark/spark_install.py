@@ -254,6 +254,19 @@ DEFAULTS = {
     "MATRIX_WEB_DNS": "",
     "MATRIX_WEB_IPS": "",
 }
+# The generation models the installer knows and what each needs (README "Model swap"). A model not
+# listed runs with GEN_MODEL_BASE, the settings of qwen3.6:35b. ollama_image and num_ctx are defaults
+# (MATRIX_OLLAMA_IMAGE and MATRIX_NUM_CTX in matrix.conf win); think and think_level become
+# ADAPTER_THINK and ADAPTER_THINK_LEVEL (and GRAPH_LLM_THINK_LEVEL; matrix.conf ADAPTER_* lines win);
+# min_ollama is the oldest Ollama that runs the model.
+GEN_MODEL_BASE = {"ollama_image": DEFAULTS["MATRIX_OLLAMA_IMAGE"], "min_ollama": "",
+                  "num_ctx": DEFAULTS["MATRIX_NUM_CTX"], "think": "off", "think_level": ""}
+GEN_MODELS = {
+    "qwen3.6:35b": {},
+    # On trial (A/B measurement, 2026-12): thinking levels xhigh, high (its default), low, off.
+    "qwen4:35b-a3b": {"ollama_image": "ollama/ollama:0.40.21", "min_ollama": "0.40.21", "think_level": "off"},
+}
+OLLAMA_RELEASE_IMAGE = re.compile(r"^(?:docker\.io/)?ollama/ollama:v?(\d+)\.(\d+)\.(\d+)(?:@sha256:[0-9a-f]{64})?$")
 OLLAMA_MODES = ("shared", "own")
 WEB_PKI_MODES = ("own", "files")
 DNS_NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
@@ -478,6 +491,8 @@ def settings(conf_text="", env=None, read_instance=None):
     values.update({key: value for key, value in from_file.items() if key.startswith("MATRIX_")})
     values.update({key: value for key, value in env.items() if key.startswith("MATRIX_")})
     values["ADAPTER_EXTRA"] = adapter_extra
+    values["EXPLICIT"] = frozenset(key for key in list(from_file) + list(env) if key.startswith("MATRIX_"))
+    apply_gen_model(values)
     warnings = []
     values["MATRIX_PARTNER"] = values["MATRIX_PARTNER"].strip().lower()
     if values["MATRIX_PARTNER"] not in PARTNER_MODES:
@@ -713,9 +728,80 @@ def read_instance_file(name):
     return path.read_text(encoding="utf-8") if path.is_file() else None
 
 
+def gen_model_profile(name):
+    """What the generation model needs (GEN_MODELS), over GEN_MODEL_BASE."""
+    return dict(GEN_MODEL_BASE, **GEN_MODELS.get(name, {}))
+
+
+def apply_gen_model(values):
+    """The generation model's own defaults for the Ollama image and the context size, where
+    matrix.conf (or the environment) does not set them."""
+    values["MATRIX_GEN_MODEL"] = values["MATRIX_GEN_MODEL"].strip()
+    profile = gen_model_profile(values["MATRIX_GEN_MODEL"])
+    for key, field in (("MATRIX_OLLAMA_IMAGE", "ollama_image"), ("MATRIX_NUM_CTX", "num_ctx")):
+        if key not in values.get("EXPLICIT", ()):
+            values[key] = profile[field]
+
+
+def ollama_image_problem(model, image):
+    """Why `image` cannot run `model`: an ollama/ollama:X.Y.Z older than the model's min_ollama.
+    An image without a version tag is not judged here; that Ollama itself refuses the model."""
+    need = gen_model_profile(model)["min_ollama"]
+    match = OLLAMA_RELEASE_IMAGE.match(image)
+    if not need or not match or tuple(map(int, match.groups())) >= tuple(map(int, need.split("."))):
+        return None
+    return "%s needs Ollama %s or newer, the image is %s (MATRIX_OLLAMA_IMAGE)" % (model, need, image)
+
+
+def release_gen_model(conf, info):
+    """With the own Ollama a release kit decides the generation model: the one it was packed with
+    (KIT.json generation_model, pack_release.py), whatever matrix.conf says. An update switches the
+    model and a rollback (the previous kit) brings the previous one back. A shared Ollama, a kit
+    without generation_model (a build kit, release kits packed before this): matrix.conf's. Returns
+    a warning when it differs from matrix.conf."""
+    model = info.get("generation_model")
+    if not model or conf["MATRIX_OLLAMA"] != "own" or model == conf["MATRIX_GEN_MODEL"]:
+        return None
+    if model not in [pin["name"] for pin in kit_models(info)]:
+        raise InstallError("KIT.json names the generation model %r but does not pin it" % (model,))
+    warning = ("MATRIX_GEN_MODEL=%s: this release runs %s (with the own Ollama the release kit decides "
+               "the generation model)" % (conf["MATRIX_GEN_MODEL"], model))
+    conf["MATRIX_GEN_MODEL"] = model
+    apply_gen_model(conf)
+    return warning
+
+
+def think_levels(conf):
+    """The thinking levels the adapters of this machine send (ADAPTER_THINK_LEVEL), by the model's
+    profile or an instance's ADAPTER_* lines."""
+    default = gen_model_profile(conf["MATRIX_GEN_MODEL"])["think_level"]
+    levels = set()
+    for instance in all_instances(conf):
+        level = instance["adapter_extra"].get("ADAPTER_THINK_LEVEL", default).strip().lower()
+        if level:
+            levels.add(level)
+    return levels
+
+
+def model_think_values(url, model):
+    """The thinking controls a model offers (/api/show "thinking.values"); None when it says none."""
+    status, body = http_status(url + "/api/show", method="POST", timeout=30,
+                               headers={"Content-Type": "application/json"},
+                               body=json.dumps({"model": model}).encode())
+    try:
+        values = (json.loads(body or b"{}").get("thinking") or {}).get("values") if status == 200 else None
+    except (ValueError, AttributeError):
+        values = None
+    return values if isinstance(values, list) else None
+
+
 def load_settings():
     text = CONF_FILE.read_text(encoding="utf-8") if CONF_FILE.is_file() else ""
     values, warnings = settings(text, read_instance=read_instance_file)
+    if (KIT / "KIT.json").is_file():
+        warning = release_gen_model(values, kit_info())
+        if warning:
+            warnings.append(warning)
     for warning in warnings:
         log("WARNING " + warning)
     return values
@@ -1552,6 +1638,9 @@ def phase_ollama(conf):
                                % (OLLAMA_CONTAINER, images[OLLAMA_CONTAINER][:19]))
     else:
         image = conf["MATRIX_OLLAMA_IMAGE"]
+        problem = ollama_image_problem(conf["MATRIX_GEN_MODEL"], image)
+        if problem:
+            raise InstallError(problem)
         if run("docker", "image", "inspect", image, check=False).returncode:
             run("docker", "pull", "-q", image)
     url = conf["MATRIX_OLLAMA_URL"]
@@ -1759,6 +1848,7 @@ def adapter_args(conf, rag_key, instance=None):
     instance = instance or main_instance(conf)
     data = instance_root(instance) / "adapter"
     auth = ROOT / "auth"
+    profile = gen_model_profile(conf["MATRIX_GEN_MODEL"])
     env = {
         "ADAPTER_HOST": "127.0.0.1", "ADAPTER_PORT": str(instance["MATRIX_ADAPTER_PORT"]),
         "ADAPTER_TLS": "off", "ADAPTER_DISCOVERY": "off", "ADAPTER_STORAGE_MODE": "off",
@@ -1775,7 +1865,7 @@ def adapter_args(conf, rag_key, instance=None):
         "ADAPTER_QUERY_LOG_DIR": "/data/querylog", "ADAPTER_UPDATES_DIR": "/data/updates",
         "ADAPTER_CLAMD": "127.0.0.1:%d" % conf["MATRIX_CLAMAV_PORT"],
         "ADAPTER_CHAT_POLICY": "locked_hybrid", "ADAPTER_GEN_MODEL": conf["MATRIX_GEN_MODEL"],
-        "ADAPTER_GENERATE": "auto", "ADAPTER_THINK": "off", "ADAPTER_NUM_PREDICT": "2048",
+        "ADAPTER_GENERATE": "auto", "ADAPTER_THINK": profile["think"], "ADAPTER_NUM_PREDICT": "2048",
         # The shared Ollama keeps one context size loaded; asking for another reloads the model.
         "ADAPTER_NUM_CTX": conf["MATRIX_NUM_CTX"], "ADAPTER_ANALYZE_NUM_CTX": conf["MATRIX_NUM_CTX"],
         "ADAPTER_ANALYZE_MAX_CONTEXT_TOKENS": "60000", "ADAPTER_ANALYZE_MAX_CHARS": "100000",
@@ -1785,6 +1875,8 @@ def adapter_args(conf, rag_key, instance=None):
         # One company profile for every instance; editable on each one's administration page.
         "ADAPTER_COMPANY_DIR": COMPANY_MOUNT,
     }
+    if profile["think_level"]:
+        env["ADAPTER_THINK_LEVEL"] = profile["think_level"]
     zone = host_timezone()
     if zone:
         # Saved file names and the office agent's result names carry the host's local time.
@@ -2004,6 +2096,9 @@ def phase_graph(conf):
            "GRAPH_PROFILE_PATH": "/data/graph/profile.json", "GRAPH_REVIEW_PATH": "/data/graph/review.jsonl",
            "GRAPH_INGEST": "on", "GRAPH_LLM_URL": "http://127.0.0.1:%d" % conf["MATRIX_BROKER_PORT"],
            "GRAPH_LLM_MODEL": conf["MATRIX_GEN_MODEL"], "GRAPH_LLM_NUM_CTX": conf["MATRIX_NUM_CTX"]}
+    level = gen_model_profile(conf["MATRIX_GEN_MODEL"])["think_level"]
+    if level:
+        env["GRAPH_LLM_THINK_LEVEL"] = level
     if conf["MATRIX_GRAPH_PROFILE"]:
         env["GRAPH_PROFILE"] = conf["MATRIX_GRAPH_PROFILE"]
     args = ["-v", "%s:/data/graph" % (ROOT / "graph"),
@@ -3307,6 +3402,13 @@ def phase_verify(conf):
     check("GPU gate refuses model management (/api/pull)", status == 404, status)
     check("%s Ollama lists %s and %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_GEN_MODEL"], conf["MATRIX_EMBED_MODEL"]),
           all(model_digest(models, conf[key])[0] for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL")))
+    levels = think_levels(conf)
+    if levels:
+        # An unknown level name gets the model's default level (qwen4: high), not an error.
+        offered = model_think_values(conf["MATRIX_OLLAMA_URL"], conf["MATRIX_GEN_MODEL"]) or []
+        for level in sorted(levels):
+            check("%s offers the thinking level %s" % (conf["MATRIX_GEN_MODEL"], level), level in offered,
+                  offered)
     if conf["MATRIX_TUNNEL_PKI"] == "partner-dev" and not unit_active(PARTNER_ADAPTER_UNIT):
         # The front follows the Dokumentum AI pairing and stays closed without it (pki-sync):
         # the Matrix itself is installed, only the ViVeSecBox cannot reach it now.
