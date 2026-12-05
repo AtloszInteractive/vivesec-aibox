@@ -508,6 +508,22 @@ TEXT = {
         "Nur diese Dateitypen der Auswahl wurden gelesen: {types}."),
     "table": ("table {table}", "{table} tábla", "tabel {table}", "Tabelle {table}"),
     "document": ("document", "dokumentum", "dokument", "Dokument"),
+    # F2 (R-M12): a scheduled run, and the mark of a file saved without approval
+    "scheduled_notice": (
+        "Scheduled run, without human approval ({date})",
+        "Ütemezett futás, emberi jóváhagyás nélkül ({date})",
+        "Planlagt kørsel, uden menneskelig godkendelse ({date})",
+        "Geplanter Lauf, ohne menschliche Freigabe ({date})"),
+    "scheduled_run": (
+        "Scheduled run on {date} (time zone of the box: {zone}).",
+        "Ütemezett futás: {date} (a box időzónája: {zone}).",
+        "Planlagt kørsel den {date} (boksens tidszone: {zone}).",
+        "Geplanter Lauf am {date} (Zeitzone der Box: {zone})."),
+    "scheduled_shift": (
+        "The periods of the request were moved to the run: {shifts}.",
+        "A kérés időszakai a futáshoz igazítva: {shifts}.",
+        "Anmodningens perioder er flyttet til kørslen: {shifts}.",
+        "Die Zeiträume der Anfrage wurden an den Lauf angepasst: {shifts}."),
 }
 
 PARAM_SOURCES = {
@@ -1992,6 +2008,8 @@ def render_docx(report, frame=None, now=None, offset=None):
 
     add(report_layout.paragraph(report["title"], style=styles.get("title") or
                                 report_layout.title_style(frame) or styles.get("h1")))
+    if report.get("notice"):
+        add(report_layout.paragraph(report["notice"]))
     if report["status"] != DONE:
         add(report_layout.paragraph(report["status_line"]))
     if report["summary"]:
@@ -2132,6 +2150,8 @@ def _overview(report, sheets, now, offset=None):
         cells["B%d" % number] = "wrap"
 
     line([report["title"]], "title", 30)
+    if report.get("notice"):
+        line([report["notice"]])
     line([])
     labelled(phrase("status", lang), report["status_line"])
     if report["request"]:
@@ -2335,7 +2355,8 @@ def deck_slides(report):
     place = placements(report)
     sheets = sheet_names(report)
     slides = [{"cover": True, "title": report["title"],
-               "body": [report["status_line"]] if report["status"] != DONE else []}]
+               "body": ([report["notice"]] if report.get("notice") else [])
+               + ([report["status_line"]] if report["status"] != DONE else [])}]
     if report["summary"]:
         slides.append({"title": phrase("summary", lang),
                        "bullets": _deck_lines(report["summary"])})

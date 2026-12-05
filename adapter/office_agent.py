@@ -195,6 +195,9 @@ UNVERIFIED_NOTE = "%s: the value could not be found in the request or the docume
 
 ASK_STOP = "stop"
 ASK_ASSUME = "assume"
+# A scheduled run (F2): nobody is there to answer, so a question with a default is
+# assumed; one without a default still stops the run.
+ASK_UNATTENDED = "unattended"
 
 DONE = "done"
 PARTIAL = "partial"
@@ -989,7 +992,7 @@ class Task:
             methods = office_methods.default_library()
         self.library = methods or None
         self.rules = bool(rules)
-        self.ask = ask if ask in (ASK_STOP, ASK_ASSUME) else ASK_STOP
+        self.ask = ask if ask in (ASK_STOP, ASK_ASSUME, ASK_UNATTENDED) else ASK_STOP
         # A task with a sample (E32): an input the pack lacks is an open point, not a stop.
         self.sample = bool(sample)
         self.assumed_inputs = []    # the open points of the needs no source holds
@@ -1185,7 +1188,7 @@ class Task:
                              "unit": None, "source": "user", "quote": None})
                 question["status"] = "answered"
                 continue
-            if self.ask == ASK_ASSUME and question["default"] not in (None, ""):
+            if self.ask in (ASK_ASSUME, ASK_UNATTENDED) and question["default"] not in (None, ""):
                 number, text = _scalar(question["default"])
                 names.add(question["name"])
                 rows.append({"name": question["name"], "value": number, "value_text": text,
@@ -1198,7 +1201,7 @@ class Task:
         # the recipes' questions (K1: a recipe left out goes on to the plan) stay
         self.questions = [question for question in self.questions
                           if question not in self.plan["questions"]] + self.plan["questions"]
-        if rows and not (self.ask == ASK_STOP and open_questions):
+        if rows and not self._stops_at(open_questions):
             try:
                 entry = self.store.load(PARAMS_TABLE, PARAM_COLUMNS,
                                         [[row[column] for column in PARAM_COLUMNS]
@@ -1433,7 +1436,7 @@ class Task:
                 "options": [], "default": None, "why": "method %s v%d: %s" % (
                     method.id, method.version, meaning), "status": "open"})
         answered = {clean_name(str(key), "") for key in self.params}
-        if self.ask == ASK_STOP and not all(item["name"] in answered for item in questions):
+        if self.ask != ASK_ASSUME and not all(item["name"] in answered for item in questions):
             self.questions += [item for item in questions if item["name"] not in answered]
             return
         for item in questions:
@@ -2109,7 +2112,7 @@ class Task:
                 self._assume_missing(missing)
                 if not self.sample:
                     self.missing += missing
-            if self._settle_parameters() and self.ask == ASK_STOP:
+            if self._stops_at(self._settle_parameters()):
                 return self.result(steps)
             done, broken = [], set()
             for step in steps:
@@ -2361,8 +2364,15 @@ class Task:
                 "why": "", "status": "assumed", "kind": "missing_input"})
             self.missing_lines.append(self.assumed_inputs[-1]["question"])
 
+    def _stops_at(self, questions):
+        """Whether the plan's questions stop the run: any of them when asking, only
+        those left open (no default) when unattended, none when assuming."""
+        if self.ask == ASK_UNATTENDED:
+            return any(question.get("status") == "open" for question in questions)
+        return self.ask == ASK_STOP and bool(questions)
+
     def _waiting(self):
-        return self.ask == ASK_STOP and any(question.get("status") == "open"
+        return self.ask != ASK_ASSUME and any(question.get("status") == "open"
                                             for question in self.questions)
 
     def _text(self, steps):

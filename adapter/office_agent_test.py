@@ -759,6 +759,25 @@ class RuleSourcesTest(StoreCase):
         self.assertEqual(result["parameters"][0]["source"], "default")
         self.assertIn("Open questions (computed with the assumed answer):", result["text"])
 
+    def test_an_unattended_run_assumes_a_default_and_stops_without_one(self):
+        # F2: a scheduled run has nobody to ask
+        with_default = {"name": "duplikalt", "question": "Kihagyjuk a duplikált sort?",
+                        "options": ["igen", "nem"], "default": "igen", "why": ""}
+        count = sql("SELECT value_text AS valasz FROM task_parameters WHERE name = 'duplikalt'")
+        result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
+                                                  questions=[with_default]), count),
+                               ask=office_agent.ASK_UNATTENDED)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["questions"][0]["status"], "assumed")
+        self.store.close()
+        self.setUp()
+        without = dict(with_default, name="hatar", question="Mi a határ?", default=None)
+        result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
+                                                  questions=[with_default, without]), count),
+                               ask=office_agent.ASK_UNATTENDED)
+        self.assertEqual(result["status"], office_agent.QUESTION)
+        self.assertEqual([q["status"] for q in result["questions"]], ["assumed", "open"])
+
     def test_an_unknown_ask_mode_stops_at_a_question(self):
         question = {"name": "x", "question": "Melyik?", "default": "a"}
         result = self.run_task(ScriptedModel(plan(step("a", output=True), questions=[question])),
