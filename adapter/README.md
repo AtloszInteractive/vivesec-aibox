@@ -2744,7 +2744,12 @@ model's text, and the number check of the editor's text is unchanged.
   column labels in English plus `titles` / `labels` in Hungarian, Danish and
   German (`adapter/methods/*.json`, checked by `office_recipes`); the editor
   translates only the rest (the agent's own query tables, code values,
-  controls). A query column that keeps a source column's name shows the file's
+  controls). The engine's result tables already carry the wording of the
+  request's language (the Runner's `lang`; English where the method has none),
+  so the sample fill and the harness see the same labels as the report. A
+  parameter shown in a label keeps its value (a period, a currency); a choice
+  parameter's `choice_labels` word its choice per language (the OEE time unit:
+  "Tervezett idő (perc)"). A query column that keeps a source column's name shows the file's
   header as written (`TableStore.column_labels`), untranslated, unless the file
   writes it as an identifier (`unit_price` in a CSV export); any other alias
   goes to the editor to be written as words. When the editor leaves out more

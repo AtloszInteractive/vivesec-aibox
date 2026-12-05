@@ -876,13 +876,16 @@ def grounding_of(result, store=None, texts=()):
 # -- the description -------------------------------------------------------------------
 
 def _specs(result):
-    """The output specs of the recipes, by stored table and by (method, title)."""
+    """The output specs of the recipes, by stored table and by (method, title); a title is
+    the output's English one or its wording in a report language (a result's `view_of`
+    names it in the request's language)."""
     by_table, by_title = {}, {}
     for record in result.get("recipes") or []:
         for output in record.get("outputs") or []:
             if isinstance(output, dict):
                 by_table.setdefault(output.get("table"), output)
-                by_title.setdefault((record.get("method"), output.get("title")), output)
+                for title in [output.get("title")] + list((output.get("titles") or {}).values()):
+                    by_title.setdefault((record.get("method"), title), output)
     return by_table, by_title
 
 

@@ -4,7 +4,8 @@ import unittest
 
 import office_methods
 from office_recipes import (BindingError, Corpus, RecipeError, Run, binding_feedback,
-                            binding_gaps, checks_feedback, parse, parse_binding, review_prompt)
+                            binding_gaps, checks_feedback, localized, parse, parse_binding,
+                            review_prompt)
 from tablestore import TableStore
 
 LIBRARY = office_methods.load()
@@ -150,6 +151,39 @@ class OeeTest(StoreCase):
         self.assertEqual(found.parameters, {"time_unit": "minutes",
                                             "cycle_time_unit": "seconds"})
         self.assertEqual(found.record()["moved"], ["cycles", "time_unit", "cycle_time_unit"])
+
+    def test_the_labels_and_the_unit_follow_the_request_language(self):
+        # UC10 (K1): a Hungarian request showed "Total pieces" and "(minutes)"
+        self.load_minutes_and_seconds()
+        done = run("oee", self.store, self.binding_a(), "OEE by line")
+        by_machine = done.outputs()[0]
+        keys = [column["name"] for column in by_machine["columns"]]
+
+        def shown(lang):
+            title, labels = localized(by_machine, lang)
+            return title, dict(zip(keys, labels))
+        title, labels = shown("Hungarian")
+        self.assertEqual(title, "OEE gép szerint")
+        self.assertEqual((labels["total"], labels["planned"], labels["loss"]),
+                         ("Összes darab", "Tervezett idő (perc)", "Veszteség (perc)"))
+        self.assertEqual(shown("de")[1]["planned"], "Geplante Zeit (Minuten)")
+        title, labels = shown("English")
+        self.assertEqual((title, labels["total"], labels["planned"]),
+                         ("OEE by machine", "Total pieces", "Planned time (minutes)"))
+        # a language the method has no wording in reads as English
+        self.assertEqual(shown("the language of the request")[1]["total"], "Total pieces")
+
+    def test_choice_labels_must_word_known_choices(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "methods", "oee.json")
+        with open(path, encoding="utf-8") as handle:
+            method = json.load(handle)["recipe"]
+        for wording in ({"days": {"hu": "nap"}}, {"minutes": {"fr": "minutes"}},
+                        {"minutes": {"hu": ""}}, ["perc"]):
+            with self.subTest(wording=wording):
+                broken = json.loads(json.dumps(method))
+                broken["parameters"][0]["choice_labels"] = wording
+                with self.assertRaises(RecipeError):
+                    parse(broken)
 
 
     def test_parameters_and_groupings_are_checked(self):
@@ -340,6 +374,12 @@ class VarianceBridgeTest(StoreCase):
         # the method's own wording of the other languages, the parameters filled in
         self.assertEqual(columns["amount_1"]["labels"]["hu"], "Összeg 2025-01 (EUR)")
         self.assertEqual(outputs[0]["titles"]["de"], "Abweichungsbrücke je Artikel")
+        # UC07 (K1): a Hungarian request shows the Hungarian wording, not "Amount 2025-01"
+        title, labels = localized(outputs[0], "Hungarian")
+        labels = dict(zip([column["name"] for column in outputs[0]["columns"]], labels))
+        self.assertEqual((title, labels["amount_1"], labels["amount_2"]),
+                         ("Eltéréshíd tételenként", "Összeg 2025-01 (EUR)",
+                          "Összeg 2025-02 (EUR)"))
         self.assertEqual([(o["role"], bool(o["extract"])) for o in outputs],
                          [("detail", True), ("detail", False), ("main", False),
                           ("main", False)])

@@ -42,7 +42,9 @@ Recipe fields (in the method's JSON, under "recipe"):
                 {name, meaning, type (text, number or date), required,
                 decisive};
                 at_least [{roles, count}] asks for that many of the roles bound
-    parameters  [{name, meaning, type, required, choices?, default?}]
+    parameters  [{name, meaning, type, required, choices?, choice_labels?, default?}];
+                choice_labels {choice: {hu, da, de}} words a choice that a title
+                or label shows (a unit) in the other report languages
     groupings   {meaning, max, dimensions: {name: {columns, role, labels?}}}: the
                 binder chooses the breakdowns; a step with per_grouping runs
                 once for each, {keys} standing for the grouping's columns;
@@ -337,9 +339,21 @@ class Recipe:
         if choices is not None and (not isinstance(choices, list) or not choices or
                                     not all(isinstance(c, str) and c for c in choices)):
             raise RecipeError("%s: choices of %s must be texts" % (origin, name))
+        wording = item.get("choice_labels") or {}
+        if not isinstance(wording, dict) or (wording and not choices) or any(
+                choice not in choices or not isinstance(labels, dict) or any(
+                    lang not in LABEL_LANGS or not isinstance(value, str) or
+                    not value.strip() or len(value) > MAX_LABEL
+                    for lang, value in labels.items())
+                for choice, labels in wording.items()):
+            raise RecipeError("%s: choice_labels of %s must name its choices, each with short "
+                              "texts keyed by %s" % (origin, name, ", ".join(LABEL_LANGS)))
         parameter = {"name": name, "type": kind,
                      "meaning": _text(item.get("meaning"), "parameter %s" % name, origin),
-                     "required": item.get("required") is True, "choices": choices}
+                     "required": item.get("required") is True, "choices": choices,
+                     "choice_labels": {choice: {lang: value.strip()
+                                                for lang, value in labels.items()}
+                                       for choice, labels in wording.items()}}
         if "default" in item:
             parameter["default"] = item["default"]
         return parameter
@@ -977,6 +991,14 @@ class Run:
         catalog = {entry["name"]: entry for entry in self.store.catalog()}
         dimensions = (self.recipe.groupings or {}).get("dimensions") or {}
         parameters = self.binding.parameters
+        worded = {parameter["name"]: parameter.get("choice_labels") or {}
+                  for parameter in self.recipe.parameters}
+
+        def values(lang):
+            """The parameters as a title or label in `lang` shows them."""
+            return {name: (worded.get(name, {}).get(value) or {}).get(lang, value)
+                    if isinstance(value, str) else value
+                    for name, value in parameters.items()}
         found = []
         for record in self.steps:
             spec = specs.get(record.get("step"))
@@ -991,10 +1013,10 @@ class Run:
                     ((dimensions.get(name) or {}).get("labels") or {}).get(lang) or
                     name.replace("_", " ") for name in grouping or [])
             title = _label(spec["title"], parameters, grouping_text())
-            titles = {lang: _label(text, parameters, grouping_text(lang))
+            titles = {lang: _label(text, values(lang), grouping_text(lang))
                       for lang, text in (spec.get("titles") or {}).items()}
             columns = [dict(column, label=_label(column["label"], parameters),
-                            labels={lang: _label(text, parameters)
+                            labels={lang: _label(text, values(lang))
                                     for lang, text in (column.get("labels") or {}).items()})
                        for column in spec["columns"] if column["name"] in present]
             names = {column["name"] for column in columns}
@@ -1007,6 +1029,25 @@ class Run:
                               "by") in names else None,
                           "columns": columns})
         return found
+
+
+_LANG_NAMES = {"hungarian": "hu", "danish": "da", "german": "de"}
+
+
+def label_lang(value):
+    """'hu', 'da' or 'de' of a language code or name (the Runner's "Hungarian"); '' for
+    English or a language the recipes have no wording in."""
+    text = str(value or "").strip().lower()
+    return text if text in LABEL_LANGS else _LANG_NAMES.get(text, "")
+
+
+def localized(output, lang):
+    """(title, [column labels]) of an output of Run.outputs() in the language `lang` (a
+    code or a name): the method's own wording, English where it has none."""
+    lang = label_lang(lang)
+    title = (output.get("titles") or {}).get(lang) or output["title"]
+    return title, [(column.get("labels") or {}).get(lang) or column["label"]
+                   for column in output["columns"]]
 
 
 def checks_feedback(run):

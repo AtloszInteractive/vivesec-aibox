@@ -876,8 +876,9 @@ class RecipeTest(unittest.TestCase):
     def run_task(self, model, **kwargs):
         # one method: nothing for the selector to choose (see test_the_selector_...)
         kwargs.setdefault("methods", shipped("oee"))
+        kwargs.setdefault("lang", "Hungarian")
         return office_agent.run(self.REQUEST, self.store, "WORK PACK: shifts.xlsx", (),
-                                model=model, lang="Hungarian", rules=False, **kwargs)
+                                model=model, rules=False, **kwargs)
 
     def test_a_corrected_binding_runs_the_recipe_and_the_plan_builds_on_its_tables(self):
         output = plan(step("oee_sorok", uses=["oee_by_machine"], output=True, title="OEE"))
@@ -912,9 +913,10 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("COMPUTED BY METHOD oee v2", analyst["user"])
         self.assertNotIn("SQL hints:", analyst["user"])
         self.assertEqual([method["id"] for method in result["methods"]], ["oee"])
-        # the recipe's output comes first, taken by the code; the plan's is built on it
+        # the recipe's output comes first, taken by the code, in the method's own Hungarian
+        # wording; the plan's is built on it
         self.assertEqual([(t["name"], t["origin"]) for t in result["tables"]],
-                         [("OEE by machine", "recipe"), ("Excluded records", "recipe"),
+                         [("OEE gép szerint", "recipe"), ("Kizárt rekordok", "recipe"),
                           ("OEE", "plan")])
         # 900 * 20 s / 480 min; the selection of the rows is a new output, not a copy
         self.assertEqual(result["tables"][2]["rows"], [["L1", 0.625]])
@@ -934,17 +936,17 @@ class RecipeTest(unittest.TestCase):
                 by_machine = result["tables"][0]
                 if not ranked:
                     self.assertEqual([(t["name"], t["origin"]) for t in result["tables"]],
-                                     [("OEE by machine", "recipe"),
-                                      ("Excluded records", "recipe")])
+                                     [("OEE gép szerint", "recipe"),
+                                      ("Kizárt rekordok", "recipe")])
                     self.assertEqual(result["copies_left_out"],
                                      [{"step": "oee_sorok", "title": "OEE",
-                                       "copy_of": "OEE by machine"}])
+                                       "copy_of": "OEE gép szerint"}])
                     continue
                 self.assertEqual(result["copies_left_out"], [])
                 view = result["tables"][2]
                 self.assertEqual((view["name"], view["origin"], view["method"], view["step"],
                                   view["view_of"]),
-                                 ("OEE", "recipe_view", "oee", "oee_sorok", "OEE by machine"))
+                                 ("OEE", "recipe_view", "oee", "oee_sorok", "OEE gép szerint"))
                 # the plan's columns and order, the recipe's unrounded figures and labels
                 self.assertEqual(view["keys"], ["oee", "machine"])
                 labels = dict(zip(by_machine["keys"], by_machine["columns"]))
@@ -987,14 +989,23 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(by_machine["keys"], [name for name in by_machine["keys"]
                                               if name in stored["columns"]])
         self.assertEqual(by_machine["keys"][:3], ["machine", "record_count", "planned"])
-        self.assertEqual(by_machine["columns"][:3], ["Machine", "Records",
-                                                     "Planned time (minutes)"])
+        # the labels in the request's language, the unit parameter worded in it too
+        self.assertEqual(by_machine["columns"][:3], ["Gép", "Rekordok",
+                                                     "Tervezett idő (perc)"])
         self.assertEqual(by_machine["formats"][by_machine["keys"].index("oee")], "percent:1")
         index = [stored["columns"].index(name) for name in by_machine["keys"]]
         self.assertEqual(by_machine["rows"], [[row[i] for i in index] for row in stored["rows"]])
         self.assertEqual(len(by_machine["rows"]), 2)
         self.assertAlmostEqual(by_machine["rows"][1][by_machine["keys"].index("oee")], 5 / 6)
         self.assertEqual(excluded["rows"], [])
+
+        # an English request keeps the method's English wording
+        self.store.close()
+        self.setUp()
+        result = self.run_task(ScriptedModel(oee_binding(), oee_binding(), plan(
+            needs=[{"data": "OEE", "found": "oee_by_machine.oee"}])), lang="English")
+        self.assertEqual((result["tables"][0]["name"], result["tables"][0]["columns"][:3]),
+                         ("OEE by machine", ["Machine", "Records", "Planned time (minutes)"]))
 
     def test_a_plan_with_no_steps_is_refused_without_a_recipes_output(self):
         model = ScriptedModel(json.dumps({"fits": False}), plan(), plan())

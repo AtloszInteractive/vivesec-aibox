@@ -2296,6 +2296,13 @@ class Task:
         tables = []
         computed = []
         self.copies = []
+        lang = office_recipes.label_lang(self.lang)
+
+        def worded(output):
+            """The title and {column: label} of a recipe's output in the request's language."""
+            title, labels = office_recipes.localized(output, lang)
+            return title, {column["name"]: label
+                           for column, label in zip(output["columns"], labels)}
         for record, output in self._recipe_outputs():
             try:
                 table = self.store.table(output["table"])
@@ -2304,11 +2311,12 @@ class Task:
             computed.append((record, output, table))
             index = {name: position for position, name in enumerate(table["columns"])}
             columns = [column for column in output["columns"] if column["name"] in index]
-            tables.append({"name": output["title"], "table": output["table"],
+            title, labels = worded(output)
+            tables.append({"name": title, "table": output["table"],
                            "origin": "recipe", "method": record["method"],
                            "version": record["version"], "step": output["step"],
                            "grouping": output.get("grouping"),
-                           "columns": [column["label"] for column in columns],
+                           "columns": [labels[column["name"]] for column in columns],
                            "keys": [column["name"] for column in columns],
                            "formats": [column["format"] for column in columns],
                            "rows": [[row[index[column["name"]]] for column in columns]
@@ -2330,17 +2338,18 @@ class Task:
                     break
             if copy and copy[3][1] == sorted(copy[3][1]):
                 self.copies.append({"step": step["name"], "title": step["title"],
-                                    "copy_of": copy[1]["title"]})
+                                    "copy_of": worded(copy[1])[0]})
                 continue
             if copy:
                 record, output, source, (choice, order) = copy
                 spec = {column["name"]: column for column in output["columns"]}
+                title, labels = worded(output)
                 keys = [source["columns"][index] for index in choice]
                 tables.append({"name": step["title"] or step["name"], "table": step["table"],
                                "origin": "recipe_view", "method": record["method"],
                                "version": record["version"], "step": step["name"],
-                               "view_of": output["title"],
-                               "columns": [spec[key]["label"] if key in spec else name
+                               "view_of": title,
+                               "columns": [labels[key] if key in spec else name
                                            for key, name in zip(keys, columns)],
                                "sourced": [key not in spec and flag
                                            for key, flag in zip(keys, sourced)],

@@ -185,6 +185,19 @@ class DescribeTest(unittest.TestCase):
                          "A(z) OEE by dimension módszer számai, a feladathoz "
                          "választott sorrendben; 1 sor.")
 
+    def test_a_ranking_of_a_recipe_table_named_in_the_request_language_keeps_its_spec(self):
+        # the Runner names a recipe's table and its views in the request's language
+        result = fake_result(recipes=[dict(fake_result()["recipes"][0],
+                                           outputs=oee_outputs())])
+        result["tables"][0]["name"] = "OEE gépenként"
+        result["tables"][1].update(origin="recipe_view", method="oee", version=2,
+                                   view_of="OEE gépenként", keys=["k0", "count"])
+        report = tr.describe(result, None)
+        view = report["tables"][1]
+        self.assertEqual(view["wording"]["labels"][0], {"hu": "Gép"})
+        self.assertEqual(view["columns"][0], "Gép")
+        self.assertEqual(tr.placements(report)[report["tables"][0]["id"]], tr.WORKBOOK)
+
     def test_a_number_not_in_the_result_is_asked_again_then_its_sentence_removed(self):
         first = editor(summary="Az L1 OEE-je 84,6%. Az átlag 77,5%. Összesen 21 345 darab.",
                        sections=[{"heading": "Gépek", "text": "Szerinte 999 hiba volt.",
