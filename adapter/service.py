@@ -188,6 +188,7 @@ import lifecycle  # noqa: E402
 import llm  # noqa: E402
 import matrix_relay  # noqa: E402
 import named_files  # noqa: E402
+import chat_focus  # noqa: E402
 import office_agent  # noqa: E402
 import office_batch  # noqa: E402
 import office_inventory  # noqa: E402
@@ -2122,6 +2123,10 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         # files this request may see.
         history = task_context.merge(history, _conversation_tasks(
             user, drive, conversation_id, req_scope, access))
+    if action is None and _office_agent_on():
+        # R-K9: a proposal card is not an answer: the question asked again after
+        # its "Dismiss" is answered as asked, not from the card (T04).
+        history = _without_cards(history)
     document = None
     # Conversational mode (plain asks only — quick actions are standalone
     # commands): a follow-up is rewritten into a self-contained retrieval
@@ -2231,6 +2236,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             and planned is None and FULL_REVIEW["enabled"] and llm.GENERATE != "off"
             and _office_agent_on()):
         review_plan = _review_plan(query, req_scope, access, source_paths, retrieval_query)
+    office_focus = None
     if analysing:
         # ONE file, read whole: similarity retrieval would only return the parts
         # that match the question. Started as the analyze action (quick action
@@ -2277,16 +2283,21 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             deep_call["args"], query, lang, req_scope, access, job_id or uuid.uuid4().hex,
             user, drive, cancel_event, stage_callback)
     else:
-        res = rag_post_json("/rag/search_context",
-                            {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
-                             "corpus_ids": list(req_scope.corpus_ids),
-                             "question": retrieval_query, "top_k": top_k,
-                             "max_context_tokens": MAX_CONTEXT_TOKENS,
-                             "source_paths": source_paths,
-                             "evidence_chunk_ids": evidence_ids,
-                             "access": access.as_rag(),
-                             "include_debug": True})
-        contexts = res.get("contexts", [])
+        if action is None and not evidence_ids and _office_agent_on():
+            contexts, office_focus = _office_chat_contexts(
+                query, retrieval_query, top_k, req_scope, access, source_paths)
+            res = {"debug": {"retrieval": "office-focus", **office_focus}}
+        else:
+            res = rag_post_json("/rag/search_context",
+                                {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                                 "corpus_ids": list(req_scope.corpus_ids),
+                                 "question": retrieval_query, "top_k": top_k,
+                                 "max_context_tokens": MAX_CONTEXT_TOKENS,
+                                 "source_paths": source_paths,
+                                 "evidence_chunk_ids": evidence_ids,
+                                 "access": access.as_rag(),
+                                 "include_debug": True})
+            contexts = res.get("contexts", [])
     contexts = _visible_contexts(contexts, access)
     if action is None and not source_paths and doc_target is None:
         # Our own earlier outputs are not sources of a new question, unless the
@@ -2335,9 +2346,14 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                      "page_number": c.get("page_number"),
                      "score": c.get("score"), "snippet": snippet})
     # The Office AI chat (R-M14): the drives it searched, named in its prompts and
-    # in its own "nothing relevant found" answer.
-    office_arg = ({"drives": [r.rstrip("/").rsplit("/", 1)[-1] for r in req_scope.drive_roots]}
-                  if _office_agent_on() else None)
+    # in its own "nothing relevant found" answer; R-K9: and the folders of a
+    # search narrowed to the files the question points to.
+    office_arg = None
+    if _office_agent_on():
+        office_arg = {"drives": [r.rstrip("/").rsplit("/", 1)[-1]
+                                 for r in req_scope.drive_roots]}
+        if office_focus and office_focus.get("folders"):
+            office_arg["folders"] = list(office_focus["folders"])
     answer, backend = llm.generate(query, contexts, lang=lang, history=history,
                                    task=action or ("analyze" if analysing else (
                                        "sample" if chat_sample is not None else (
@@ -2352,6 +2368,24 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                    **({"office": office_arg} if office_arg is not None else {}),
                                    **({"sample": chat_sample} if chat_sample else {}),
                                    **({"profile": profile} if profile == "hybrid" else {}))
+    office_lang = lang if lang is not None else llm.ANSWER_LANG
+    office_text = (llm.office_not_found(office_lang, office_arg["drives"],
+                                        office_arg.get("folders"))
+                   if office_arg is not None else None)
+    office_hint = None
+    if office_arg is not None and action is None and answer:
+        # R-K9: the files are on the drive: a request to upload, attach or paste
+        # one goes, and the box says where it searched and what to do instead.
+        cleaned, removed = llm.strip_upload_requests(answer)
+        if removed and _scope_readable(req_scope, access):
+            sys.stderr.write("[adapter] office chat: %d upload request(s) removed\n" % removed)
+            if cleaned.strip():
+                answer = cleaned
+                office_hint = llm.office_hint(office_lang, office_arg["drives"],
+                                              office_arg.get("folders"))
+            else:
+                answer = office_text
+            backend = (backend or "") + " (upload request removed)"
     degenerate = (analysing and contexts and answer is not None
                   and len(answer.strip()) < ANALYZE_MIN_ANSWER_CHARS)
     if degenerate:
@@ -2360,9 +2394,13 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                             document.get("chunks_total"), answer[:200]))
         answer = _analyze_too_large_message(document, lang)
         backend = (backend or "") + " (did not fit the context window)"
-    conf = confidence.score(contexts, answer, question=query, history=history,
+    # The box's own not-found text names drives and folders ("03_Medtech"): no
+    # claim of the model to check against the passages.
+    scored = None if office_text is not None and (answer or "").strip() == office_text \
+        else answer
+    conf = confidence.score(contexts, scored, question=query, history=history,
                             conversational=chat_only) if profile == "grounded" else None
-    if answer and conf and conf["suppress"]:
+    if scored and conf and conf["suppress"]:
         # Spec: detected hallucination (ungrounded figure) -> the defensive
         # standard response replaces the fabricated text.
         bad = (conf["components"].get("context_adherence") or {}).get("ungrounded")
@@ -2383,7 +2421,9 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     not_answers = {llm.refusal(lang), confidence.standard_refusal(lang),
                    _generation_incomplete_message(lang)}
     if office_arg is not None:
-        not_answers.add(llm.office_not_found(lang, office_arg["drives"]))
+        not_answers.add(llm.office_not_found(lang, office_arg["drives"],
+                                             office_arg.get("folders")))
+        not_answers.add(office_text)
     counting_note = None
     if (action is None and not analysing and deep_call is None and review_plan is None
             and not chat_only
@@ -2434,6 +2474,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             "> " + line for line in deep_note[0]["text"].split("\n") if line.strip())
     if display and counting_note:
         display = display + "\n\n> " + counting_note
+    if display and office_hint:
+        display = display + "\n\n> " + office_hint
     if display:
         display = display + "\n\n" + (confidence.footer(conf, citations, aid, lang)
                 if conf is not None else
@@ -2481,6 +2523,15 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         result["deep"] = deep_info
     if review_info is not None:
         result["full_review"] = review_info
+    if office_focus is not None:
+        result["office_focus"] = office_focus
+    if office_arg is not None and action is None and (
+            office_hint is not None or (answer or "").strip() in (
+                office_text, llm.office_not_found(lang, office_arg["drives"],
+                                                  office_arg.get("folders")))):
+        # R-K9: nothing relevant found, or an upload request taken out: the task
+        # (which reads the complete files) is offered under the answer.
+        result["office_weak"] = True
     if conversation_id:
         result["conversation_id"] = conversation_id
     # Keep the trace so a later /ui/feedback rating can be stored WITH what the
@@ -2626,6 +2677,13 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
                     and "office_offer" not in payload and request.get("suggest")):
                 payload["office_offer"] = {
                     "kind": office_suggest.UNCERTAIN, "by": "full_review",
+                    "text": office_suggest.text("offer", lang or llm.detect_lang(query))}
+            # R-K9: the search found nothing relevant (or the answer asked for an
+            # upload): the task reads the complete files; not after a "Dismiss".
+            if (isinstance(payload, dict) and payload.get("office_weak") and payload.get("ok")
+                    and "office_offer" not in payload and request.get("suggest")):
+                payload["office_offer"] = {
+                    "kind": office_suggest.UNCERTAIN, "by": "not_found",
                     "text": office_suggest.text("offer", lang or llm.detect_lang(query))}
     except llm.GenerationCancelled as e:
         code, payload = 499, {"ok": False, "error": str(e)}
@@ -3277,6 +3335,55 @@ def _suggest_headers(req_scope, access, files):
         if path in known and isinstance(headers, str) and headers:
             out[path] = headers
     return out
+
+
+def _without_cards(history):
+    """The conversation without its proposal cards (R-K9): a card is the box's
+    offer of a task, not an answer; its question goes with it."""
+    out = []
+    for turn in history or []:
+        if turn.get("role") == "assistant" and turn.get("proposal_kind") == "card":
+            if out and out[-1].get("role") == "user":
+                out.pop()
+            continue
+        out.append(turn)
+    return out
+
+
+def _scope_readable(req_scope, access):
+    """Does the caller's scope hold a file the box can read (R-K9)? Then the
+    Office chat never asks for an upload."""
+    return any(workpack.extension(path) in workpack.READABLE_EXTENSIONS
+               for path in _suggest_files(req_scope, access))
+
+
+def _office_chat_contexts(query, question, top_k, req_scope, access, source_paths):
+    """The passages of an Office chat question (R-K9, chat_focus.retrieve): the
+    named or selected files; else the files the question points to by a code
+    ("UC11") or a folder name; else the files the proposal's weighing picks from
+    a wider search, our own outputs taken out before the cut. Everything inside
+    the caller's scope and access. Returns (contexts, info)."""
+    result_folder = OFFICE_TASK["result_folder"]
+    roots = list(req_scope.drive_roots)
+
+    def search(text, k, tokens, paths):
+        res = rag_post_json("/rag/search_context",
+                            {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
+                             "corpus_ids": list(req_scope.corpus_ids),
+                             "question": text, "top_k": k, "max_context_tokens": tokens,
+                             "source_paths": list(paths or []), "evidence_chunk_ids": [],
+                             "access": access.as_rag()})
+        return _visible_contexts(res.get("contexts") or [], access)
+
+    named = [str(path) for path in source_paths or () if path]
+    files = [] if named else _suggest_files(req_scope, access)
+    keep = (lambda path: True) if named else (lambda path: not workpack.is_ai_output(
+        path or "", result_folder, roots))
+    naming = query if question == query else "%s\n%s" % (query, question)
+    return chat_focus.retrieve(question, search, top_k, MAX_CONTEXT_TOKENS, files, roots,
+                               named=named, keep=keep,
+                               headers=lambda: _suggest_headers(req_scope, access, files),
+                               naming=naming)
 
 
 def _previous_task(user, drive, conversation_id):

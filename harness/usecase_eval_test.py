@@ -832,6 +832,44 @@ class SelectTest(unittest.TestCase):
                           score["missed"]), (0.5, 0.5, 1, ["/a/y"]))
 
 
+class ChatTest(unittest.TestCase):
+    """The Office chat's retrieval measured in process (K2 / R-K9): the old and
+    the new path on the same room, the outcome per case."""
+
+    setUp = SelectTest.setUp
+    source = SelectTest.source
+
+    def test_the_measurement_compares_the_old_and_the_new_retrieval(self):
+        import usecase_chat
+        written = {}
+        with mock.patch.object(self.select, "markets", return_value={"UC01": "Gyártás",
+                                                                     "UC02": "Pénzügy"}), \
+                mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            code = usecase_chat.measure(self.cases, "out",
+                                        lambda path, value: written.update({path: value}),
+                                        layout="market", as_csv=True)
+        self.assertEqual(code, 0)
+        record = written[os.path.join("out", "v1-UC01.chat.json")]
+        coded = record["new/coded"]
+        self.assertEqual((coded["outcome"], coded["basis"], coded["foreign"]), ("own", "code", 0))
+        self.assertTrue(all("/UC01__" in path for path in coded["files"]))
+        summary = written[os.path.join("out", "chat-summary.json")]
+        self.assertEqual(set(summary["totals"]), {"old/plain", "old/coded", "new/plain",
+                                                  "new/coded"})
+        self.assertIn("Wrong case", written[os.path.join("out", "chat-summary.md")])
+
+    def test_the_outcomes(self):
+        import usecase_chat
+        expected = {"a": ["/d/a1", "/d/a2"], "b": ["/d/b1"]}
+        owners = usecase_chat.owner_of(expected)
+        for files, outcome in ((["/d/a1", "/d/a2"], "own"), (["/d/a1", "/d/b1"], "mixed"),
+                               (["/d/b1"], "wrong"), ([], "empty"), (["/d/x"], "other")):
+            row = usecase_chat.score("a", "plain", [{"source_path": p} for p in files],
+                                     expected, owners, {})
+            self.assertEqual(row["outcome"], outcome)
+        self.assertEqual(usecase_chat.totals([row])["other"], 1)
+
+
 class HoldoutTest(unittest.TestCase):
     def cases(self, args):
         cases = [usecase_set.UseCase("v2", uc, uc, "p") for uc in ("UC01", "UC02", "UC03")]

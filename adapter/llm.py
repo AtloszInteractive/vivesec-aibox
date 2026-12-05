@@ -18,6 +18,7 @@ import re
 import socket
 import sys
 import threading
+import unicodedata
 import urllib.request
 
 import gpu_gate
@@ -480,24 +481,162 @@ _OFFICE_SEARCHED = {
     "Danish": "Jeg søgte i: %s. ",
     "German": "Durchsucht wurde: %s. ",
 }
+# R-K9: the folders a narrowed search ran in, after the drives.
+_OFFICE_FOLDERS = {
+    "Hungarian": "%s (mappa: %s)",
+    "English": "%s (folder: %s)",
+    "Danish": "%s (mappe: %s)",
+    "German": "%s (Ordner: %s)",
+}
+_MAX_NAMED_FOLDERS = 5
 
 
-def _searched(lang, drives):
+def _searched(lang, drives, folders=None):
     names = [d for d in (drives or []) if d]
     template = _OFFICE_SEARCHED.get(lang or "", _OFFICE_SEARCHED["English"])
-    return template % ", ".join(names) if names else ""
+    if not names:
+        return ""
+    where = ", ".join(names)
+    shown = [f for f in (folders or []) if f][:_MAX_NAMED_FOLDERS]
+    if shown:
+        more = len([f for f in folders if f]) - len(shown)
+        where = _OFFICE_FOLDERS.get(lang or "", _OFFICE_FOLDERS["English"]) % (
+            where, ", ".join(shown) + (" …" if more > 0 else ""))
+    return template % where
 
 
-def office_not_found(lang, drives=None):
+def office_not_found(lang, drives=None, folders=None):
     """The no-context answer of the Office AI: no claim about the data, what was
-    searched and where, and how to point the box at the file."""
+    searched and where (the drives, and the folders of a narrowed search), and
+    how to point the box at the file."""
     template = _OFFICE_NOT_FOUND.get(lang or "", _OFFICE_NOT_FOUND["English"])
-    return template % _searched(lang, drives)
+    return template % _searched(lang, drives, folders)
 
 
-def office_block(drives=None):
-    """The capabilities section of an Office AI system prompt."""
+# R-K9: said under an Office chat answer the upload filter changed.
+_OFFICE_HINT = {
+    "Hungarian": (
+        "A fájlok a meghajtón vannak, semmit nem kell feltöltened vagy bemásolnod. %s"
+        "Ha nem ebből kellett volna válaszolnom, nevezd meg a fájlt vagy a mappát a "
+        "kérdésben, jelöld ki a fájlpanelen, vagy futtasd feladatként, hogy a teljes "
+        "fájlokat olvassam végig."),
+    "English": (
+        "The files are on the drive; nothing needs to be uploaded or pasted. %s"
+        "If this is not where the answer is, name the file or the folder in the question, "
+        "select it in the file panel, or run it as a task so the complete files are read."),
+    "Danish": (
+        "Filerne ligger på drevet; der skal ikke uploades eller indsættes noget. %s"
+        "Hvis svaret ikke findes her, så angiv filen eller mappen i spørgsmålet, vælg den i "
+        "filpanelet, eller kør den som opgave, så hele filerne læses."),
+    "German": (
+        "Die Dateien liegen auf dem Laufwerk; es muss nichts hochgeladen oder eingefügt "
+        "werden. %s"
+        "Wenn die Antwort nicht hier steht, nenne die Datei oder den Ordner in der Frage, "
+        "wähle sie im Dateipanel aus oder führe sie als Aufgabe aus, damit die "
+        "vollständigen Dateien gelesen werden."),
+}
+
+
+def office_hint(lang, drives=None, folders=None):
+    """What the Office chat says instead of asking for an upload (R-K9)."""
+    template = _OFFICE_HINT.get(lang or "", _OFFICE_HINT["English"])
+    return template % _searched(lang, drives, folders)
+
+
+# R-K9: a sentence of a model answer asking the user to upload, attach, paste or
+# send a file or its content (HU, EN, DA, DE; matched on the accent-folded text):
+# a request form addressed to the user, with a file or content word, no [#n]
+# citation (a cited sentence is the documents' own text) and no negation.
+_UPLOAD_REQUEST = re.compile(
+    r"(?:"
+    # Hungarian
+    r"\bmasol(?:d|ja|j|jon|jatok|nad|na|hatod|hatja|nod)\b|\bbemasol\w*"
+    r"|\billess(?:z|ze|zen|zetek)\b|\billeszd\b|\bbeilleszt(?:ed|ened|ene|eni|heted)\b"
+    r"|\btolts(?:d|e|on|etek)?\s+fel\b|\bfel\s+(?:tudod|tudja|tudnad|tudna)\s+tolteni\b"
+    r"|\bfeltolt(?:od|ened|ene|heted|heti|sd|se)\b"
+    r"|\bcsatol(?:d|ja|j|jon|nad|na|hatod|hatja|nod)\b"
+    r"|\bkuld(?:d|je|ened|ene|heted|jed)\b|\boszd?\s+meg\b|\bossza\s+meg\b"
+    r"|\b(?:be|fel)\s+kell(?:ene)?\s+(?:masol|illeszt|tolt)\w*"
+    # English
+    r"|^(?:please\s+)?(?:paste|upload|attach|share|send|provide|copy)\b"
+    r"|\b(?:please|could you|can you|would you|if you(?: can| could)?|you (?:can|could|may|"
+    r"need to|should|will need to|would need to|have to))\s+(?:\w+\s+){0,2}"
+    r"(?:paste|upload|attach|share|send|provide|copy)\b"
+    # German
+    r"|\b(?:lade|laden sie|ladet)\b[^.!?\n]{0,40}\bhoch\b|\bhochzuladen\b"
+    r"|\b(?:fuge|fugen sie|fugt)\b[^.!?\n]{0,40}\bein\b|\beinzufugen\b"
+    r"|\b(?:hange|hangen sie)\b[^.!?\n]{0,40}\ban\b|\banzuhangen\b"
+    r"|\b(?:sende|senden sie|schick|schicken sie)\b"
+    r"|\bbitte\b[^.!?\n]{0,40}\b(?:hochladen|einfugen|anhangen|senden|schicken)\b"
+    # Danish
+    r"|\b(?:upload|uploade|vedh(?:æ|ae)ft|inds(?:æ|ae)t|kopier)\b"
+    r"|\b(?:venligst|kan du|du kan|hvis du)\b[^.!?\n]{0,40}\b(?:uploade?|vedh(?:æ|ae)fte?|"
+    r"inds(?:æ|ae)tte?|kopiere?|sende?)\b"
+    r")", re.IGNORECASE | re.MULTILINE)
+_UPLOAD_OBJECT = re.compile(
+    r"\b(?:fajl\w*|dokumentum\w*|tartalm\w*|szoveg\w*|tablazat\w*|excel\w*|pdf\w*|word\w*"
+    r"|ide|chat\w*|beszelgetes\w*|adat\w*"
+    r"|files?|documents?|contents?|text|tables?|spreadsheets?|here|data"
+    r"|datei\w*|dokument\w*|inhalt\w*|tabelle\w*|hier|daten"
+    r"|fil(?:en|er|erne)?|indhold\w*|tekst\w*|tabel\w*|her)\b", re.IGNORECASE)
+# The same sentence saying that nothing has to be uploaded is not a request.
+_UPLOAD_NEGATED = re.compile(
+    r"\b(?:nem kell|nincs szukseg|semmit nem kell|no need|nothing needs|(?:do not|don't|never) "
+    r"need|need not|muss nichts|mussen nichts|nicht notig|skal ikke|beh(?:ø|o)ver ikke)\b",
+    re.IGNORECASE)
+_SENTENCE = re.compile(r"[^.!?\n]+(?:[.!?]+|$)")
+
+
+def _fold_text(value):
+    value = unicodedata.normalize("NFKD", value or "")
+    return "".join(ch for ch in value if not unicodedata.combining(ch))
+
+
+def strip_upload_requests(text):
+    """(text, removed): the Office chat answer without its sentences asking the
+    user to upload, attach, paste or send a file (R-K9). Tables, quotes, list
+    items' content and code blocks stay verbatim: only running text is checked,
+    sentence by sentence."""
+    if not text:
+        return text, 0
+    removed = 0
+    lines, fenced = [], False
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            fenced = not fenced
+        if fenced or stripped.startswith(("```", "|", ">")) or not stripped:
+            lines.append(line)
+            continue
+        kept = []
+        for match in _SENTENCE.finditer(line):
+            sentence = match.group(0)
+            folded = _fold_text(sentence).strip()
+            if ("[#" not in sentence
+                    and _UPLOAD_REQUEST.search(folded.lstrip("-*+0123456789.) "))
+                    and _UPLOAD_OBJECT.search(folded)
+                    and not _UPLOAD_NEGATED.search(folded)):
+                removed += 1
+                continue
+            kept.append(sentence)
+        rest = "".join(kept).strip()
+        if not rest and stripped:
+            continue
+        lead = line[:len(line) - len(line.lstrip())]
+        bullet = re.match(r"^\s*(?:[-*+]|\d+[.)])\s+", line)
+        if bullet and not re.match(r"^(?:[-*+]|\d+[.)])\s+", rest):
+            rest = bullet.group(0).strip() + " " + rest
+        lines.append(lead + rest)
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return out, removed
+
+
+def office_block(drives=None, folders=None):
+    """The capabilities section of an Office AI system prompt; `folders` the
+    folders a narrowed search ran in (R-K9)."""
     scope = ("SEARCH SCOPE: %s\n" % ", ".join(drives)) if drives else ""
+    if drives and folders:
+        scope += "SEARCHED FOLDERS: %s\n" % ", ".join(folders[:_MAX_NAMED_FOLDERS])
     return "\n\n" + OFFICE_CAPABILITIES + scope
 
 
@@ -557,7 +696,7 @@ def _build_guard(lang, has_history=False, office=None):
     if office is not None:
         # The claim stays source-bound; only the wording of "not found" changes.
         rules += ("- If the answer is %s, reply EXACTLY: '%s' and nothing else.\n"
-                  % (where, office_not_found(lang, office.get("drives"))))
+                  % (where, office_not_found(lang, office.get("drives"), office.get("folders"))))
         if lang:
             rules += "- Always write the answer in %s.\n" % lang
     elif lang:
@@ -963,7 +1102,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
             system += " Always answer in %s." % lang
         system += organisation_block()
         if office is not None:
-            system += office_block(office.get("drives"))
+            system += office_block(office.get("drives"), office.get("folders"))
         user = (
             "CURRENT REQUEST: %s\n\nDOCUMENTS (use only if relevant to this request):\n%s\n\n"
             "%s"
@@ -987,14 +1126,14 @@ def generate(question, contexts, lang=None, history=None, task=None,
     if not contexts and not conversational:
         # No retrieved context -> never call the model, refuse deterministically.
         if office is not None:
-            return office_not_found(lang, office.get("drives")), "no-context"
+            return office_not_found(lang, office.get("drives"), office.get("folders")), "no-context"
         return refusal(lang), "no-context"
     if GENERATE == "auto" and not _ollama_up():
         return None, "unavailable"
     if conversational:
         system = persona_for(agent) + organisation_block() + "\n\n" + _build_chat_guard(lang)
         if office is not None:
-            system += office_block(office.get("drives"))
+            system += office_block(office.get("drives"), office.get("folders"))
         try:
             chat_kwargs = {"history": history, "num_ctx": num_ctx}
             if cancel_event is not None:
@@ -1015,7 +1154,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
     system = persona_for(agent) + organisation_block() + "\n\n" + _build_guard(
         lang, has_history=bool(history), office=office)
     if office is not None:
-        system += office_block(office.get("drives"))
+        system += office_block(office.get("drives"), office.get("folders"))
     task_block = TASK_INSTRUCTIONS.get(task or "")
     if sample and not task_block:
         task_block = sample_instruction(sample, lang)
@@ -1072,7 +1211,7 @@ def _strip_trailing_refusal(content, lang, office=None):
     if lang:
         refusals.add(refusal(lang))
     if office is not None:
-        refusals.add(office_not_found(lang, office.get("drives")))
+        refusals.add(office_not_found(lang, office.get("drives"), office.get("folders")))
     changed = True
     while changed:
         changed = False
