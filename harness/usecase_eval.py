@@ -500,6 +500,13 @@ def cmd_chat(args) -> int:
                                 args.saved, args.base, setup, tuple(args.versions))
 
 
+def cmd_faq(args) -> int:
+    import faq_chat
+    out = _out_dir(args.out)
+    return faq_chat.measure(out, _write, args.code, args.saved, {"note": args.note or "-"},
+                            args.folder)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Agent use case evaluation")
     parser.add_argument("--base", default=usecase_set.DEFAULT_BASE,
@@ -660,6 +667,19 @@ def main(argv=None) -> int:
     chat.add_argument("--all", action="store_true", help="every case, held out or not")
     chat.add_argument("--note", help="a line for the summary")
     chat.set_defaults(run=cmd_chat)
+
+    faq = commands.add_parser("faq", help="the Office chat on a synthetic product FAQ: "
+                                          "retrieval and the general-knowledge route, no "
+                                          "box, no model (R-K11)")
+    faq.add_argument("--out", required=True)
+    faq.add_argument("--code", help="the source tree to measure (an older commit's git "
+                                    "archive; default: this tree)")
+    faq.add_argument("--saved", action="store_true",
+                     help="a saved earlier chat answer in the box's save folder")
+    faq.add_argument("--folder", default="Vivesec",
+                     help="the top-level folder of the reseller pack (the tester's: Vivesec)")
+    faq.add_argument("--note", help="a line for the summary")
+    faq.set_defaults(run=cmd_faq)
 
     args = parser.parse_args(argv)
     return args.run(args)

@@ -118,6 +118,25 @@ class LocalTreeTest(unittest.TestCase):
                              [ALPHA + "/ViveSec/2026-12/napi.txt"], item)
             self.assertEqual(pack.skipped, [])
 
+    def test_a_top_level_pack_named_like_the_save_folder_is_a_source(self):
+        # R-K11: the tester's reseller pack sat in "Vivesec/" at the drive root;
+        # only the period folders the box saves into are our own outputs.
+        self.write("alpha/Vivesec/ViVeSec_GYIK_technikai.txt", "AES-SIV")
+        self.write("alpha/Vivesec/Termek/leiras.txt", "termékleírás")
+        self.write("alpha/ViveSec/2026-12/napi.txt", "earlier output")
+        self.write("alpha/ViveSec/2026/07/memo.txt", "earlier output")
+        paths = [f.path for f in self.build([ALPHA]).files]
+        self.assertIn(ALPHA + "/Vivesec/ViVeSec_GYIK_technikai.txt", paths)
+        self.assertIn(ALPHA + "/Vivesec/Termek/leiras.txt", paths)
+        self.assertNotIn(ALPHA + "/ViveSec/2026-12/napi.txt", paths)
+        self.assertNotIn(ALPHA + "/ViveSec/2026/07/memo.txt", paths)
+        for path, own in ((ALPHA + "/Vivesec/ViVeSec_GYIK_technikai.txt", False),
+                          (ALPHA + "/ViveSec/2026-12/napi.txt", True),
+                          (ALPHA + "/vivesec/2026-1/x.docx", True),
+                          (ALPHA + "/ViveSec/Archiv/2026-12/x.docx", False),
+                          (ALPHA + "/ViveSec/2026-12", False)):
+            self.assertEqual(workpack.in_box_save_folder(path, [ALPHA]), own, path)
+
     def test_other_drive_and_dot_dot_are_refused(self):
         with self.assertRaises(WorkPackError) as ctx:
             self.build([ALPHA + "/task", BETA + "/task"])

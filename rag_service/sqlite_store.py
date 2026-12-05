@@ -869,7 +869,7 @@ class SqliteVecStore:
 
     def search_context(self, corpus_id, question, top_k=3, max_context_tokens=4000,
                        corpus_ids=None, source_paths=None, evidence_chunk_ids=None,
-                       access=None):
+                       access=None, lexical_stems=False):
         scope = normalize_corpus_ids(corpus_id, corpus_ids)
         if not scope:
             return [], {"chunk_hits_count": 0, "estimated_tokens": 0}
@@ -981,7 +981,13 @@ class SqliteVecStore:
             lexical = []
             if query_terms:
                 scope_expression = " OR ".join('"' + cid.replace('"', '""') + '"' for cid in scope)
-                text_expression = " OR ".join('"' + term + '"' for term in query_terms)
+                if lexical_stems:
+                    # R-K11: an inflected word finds its stem's other forms.
+                    text_expression = " OR ".join(
+                        '"%s"%s' % (text, "*" if prefix else "")
+                        for text, prefix in retrieval.stems(question))
+                else:
+                    text_expression = " OR ".join('"' + term + '"' for term in query_terms)
                 expression = "corpus_id:(" + scope_expression + ") AND text:(" + text_expression + ")"
                 lexical = [row[0] for row in self._conn.execute(
                     "SELECT c.chunk_id FROM chunk_text_fts "

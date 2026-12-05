@@ -875,7 +875,10 @@ and `allow_switch`. `/api/v1/ui/query` and `/api/v1/ui/ask` accept optional
 invalid values return 400; plain-chat requests for a profile other than the
 locked deployment default return 403. Explicit or parsed quick actions always resolve to grounded,
 including slash actions launched from the chat UI. The existing `mode` field
-still means search `files`/`text`, not chat profile.
+still means search `files`/`text`, not chat profile. In the Office AI chat, a
+hybrid question about the box, its products, the company or its documents is
+answered on the grounded path, and an uncited hybrid answer is marked as general
+knowledge (R-K11, "Source-bound questions in the hybrid Office chat" below).
 
 Grounded retains the previous generation and confidence rules. Hybrid answers
 general questions from general knowledge by default, without requiring the user
@@ -2063,7 +2066,10 @@ reason.
 - **Our own earlier outputs stay out.** The result folder and, on a ViVeSecBox drive,
   the box's save folder (`ViveSec/<year>-<month>/` at the drive root,
   `wsfs.BOX_SAVE_FOLDER`) are left out of task proposals, work packs and chat
-  retrieval, unless the user names or selects a file or folder in them.
+  retrieval, unless the user names or selects a file or folder in them. Only the
+  period folders the box saves into count (`ViveSec/2026-12/…`, `ViveSec/2026/07/…`,
+  any case): a top-level folder of that name the user filled (`Vivesec/GYIK.docx`,
+  a reseller pack, R-K11) holds sources like any other.
 
 The work pack is built again when the task runs, inside the request's scope (the
 scope check runs again, so a path that left the scope fails the task), with the
@@ -2190,10 +2196,51 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
 - **Dismiss**: a proposal card is not an answer: the card and its question are
   left out of the conversation the rewrite and the answer read, so the question
   asked again after "Dismiss" is answered as asked.
+- **Word stems** (R-K11): every search of the Office chat asks the RAG for the
+  keyword search by word stems (`lexical_stems`, `chat_focus.SEARCH_OPTIONS`):
+  "titkosítással" and "vivesecboxon" find "titkosítást" and "ViVeSecBox".
 
 No new variable. The Matrix AI is unchanged. Measured without a box by
 `harness/usecase_eval.py chat` (fallback embedding; the real embedding's ranking
 decides the absolute figures).
+
+### Source-bound questions in the hybrid Office chat (R-K11)
+
+On the Spark the chat runs on the hybrid profile (`ADAPTER_CHAT_POLICY=locked_hybrid`):
+general knowledge may answer a general question. In the Office AI chat
+(`ADAPTER_OFFICE_AGENT` on, no quick action) a question about the box, its products,
+the user's company or its documents is never answered from general knowledge.
+Deterministically, before the model is called (`office_grounding.reason`, EN/HU/DA/DE,
+accent-folded):
+
+- **Source-bound**: the question names the product or the maker (ViVeSec,
+  ViVeSecBox, "a box", Office AI, Matrix AI), the company profile's effective name
+  or short name, or a name of `ADAPTER_OFFICE_OWN_TERMS`; or speaks of the own
+  company or data ("cégünk", "nálunk", "adataim", "our", "unser", "vores"); or asks
+  about a security or product attribute (encryption, password, recovery, backup,
+  access, licence, warranty, two-factor, GDPR); or names or selects files, or a code
+  or a folder narrowed the search. A request to write something ("Írj…", "Draft…")
+  is not bound by its topic alone.
+- Such a question takes the **grounded path**: the passages with the grounded rules
+  and the ungrounded-figure check (`confidence.py`), or, with no passage, the box's
+  not-found answer naming where it searched (no model call) and the task offer. The
+  conversation it reads keeps only the exchanges whose answer cited a document
+  (`office_grounding.sourced_history`), so an earlier general answer is not reused as
+  a fact. The reply carries `office_source_bound` (`product|own|topic|pointed`);
+  `profile` stays `hybrid` (the conversation's history scope).
+- **Any other question** stays hybrid. Its prompt adds `llm.OFFICE_HYBRID_RULE`. An
+  answer without a valid `[#n]` citation that says the documents do not cover the
+  question (`office_grounding.admits_missing`) is replaced by the not-found answer;
+  any other answer without a citation gets the note "Answered from general
+  knowledge, not from the drive's documents…" under it (EN/HU/DA/DE) and
+  `office_general: true`.
+- The grounded profile and the Matrix AI are unchanged.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `ADAPTER_OFFICE_OWN_TERMS` | empty | Further product or company names (comma separated) that make an Office chat question source-bound; the built-in names, the company profile's name and the topics bind without it. |
+
+Measured without a box by `harness/usecase_eval.py faq` (a synthetic product FAQ).
 
 ### The sample of a task (E32, S4)
 

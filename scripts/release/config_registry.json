@@ -4899,6 +4899,20 @@
       ]
     },
     {
+      "name": "ADAPTER_OFFICE_OWN_TERMS",
+      "component": "adapter",
+      "category": "chat",
+      "type": "string",
+      "default": null,
+      "allowed": "comma-separated names, or empty",
+      "fail_safe": "Empty or unset adds nothing: the built-in product names (ViVeSec, ViVeSecBox, the box, Office AI, Matrix AI), the company profile's effective name and short name, the own-company words and the security and product attributes still bind. Names shorter than two characters are ignored. Only routes a question to the documents; it never widens what may be searched or shown.",
+      "impact": "R-K11: further product or company names (e.g. the customer's own products) that make an Office AI chat question on the hybrid profile source-bound: it is answered from the documents only (the grounded path, or the box's not-found text), never from general knowledge. The Matrix AI is unchanged.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "image_default": ""
+    },
+    {
       "name": "ADAPTER_TASK_RESULT_FOLDER",
       "component": "adapter",
       "category": "jobs",

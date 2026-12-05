@@ -919,6 +919,24 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(usecase_chat.totals([row])["other"], 1)
 
 
+class FaqTest(unittest.TestCase):
+    """The Office chat on the synthetic product FAQ (R-K11): the pack in a
+    top-level "Vivesec" folder is searched, and no product question takes the
+    general-knowledge route."""
+
+    def test_the_faq_answers_come_back_and_none_is_unsourced(self):
+        import faq_chat
+        written = {}
+        with mock.patch("sys.stdout"):
+            code = faq_chat.measure("out", lambda path, value: written.update({path: value}))
+        self.assertEqual(code, 0)
+        totals = written[os.path.join("out", "faq-summary.json")]["totals"]
+        self.assertEqual((totals["found"], totals["unsourced"], totals["general"]),
+                         (totals["questions"], 0, 0))
+        self.assertEqual(totals["general_kept"], totals["general_questions"])
+        self.assertIn("ViVeSec_GYIK_technikai.md", written[os.path.join("out", "faq-summary.md")])
+
+
 class HoldoutTest(unittest.TestCase):
     def cases(self, args):
         cases = [usecase_set.UseCase("v2", uc, uc, "p") for uc in ("UC01", "UC02", "UC03")]
