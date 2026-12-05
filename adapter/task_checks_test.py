@@ -1,5 +1,6 @@
 """Tests of task_checks.py (R-K6) and of the office agent's content checks, with a
 scripted model."""
+import datetime
 import json
 import unittest
 
@@ -273,6 +274,55 @@ class OutputTest(Case):
         result = self.run_task(model)
         self.assertEqual(result["status"], office_agent.DONE)
         self.assertEqual(result["controls"], [])
+
+
+class ShiftPeriodsTest(unittest.TestCase):
+    """F2: a scheduled run's periods keep their distance to the run's day."""
+    D = datetime.date
+
+    def shift(self, text, created, run):
+        return task_checks.shift_periods(text, created, run)
+
+    def test_a_week_moves_with_the_run(self):
+        text, shifts = self.shift("Készíts riportot a 48. hétre", self.D(2026, 12, 2),
+                                  self.D(2026, 12, 14))
+        self.assertEqual(text, "Készíts riportot a 50. hétre")
+        self.assertEqual(shifts, [("2026-W48", "2026-W50")])
+        self.assertEqual(task_checks.requested_periods(text), [("week", None, 50)])
+        text, _ = self.shift("Heti zárás 2026-W48, Q1-Q7 kérdések", self.D(2026, 12, 2),
+                             self.D(2026, 12, 14))
+        self.assertEqual(text, "Heti zárás 2026-W50, Q1-Q7 kérdések")
+        self.assertEqual(task_checks.requested_periods(text), [("week", 2026, 50)])
+
+    def test_the_year_end(self):
+        created, run = self.D(2026, 12, 21), self.D(2027, 1, 4)
+        self.assertEqual(self.shift("Jelentés: 2026-W52", created, run)[0], "Jelentés: 2027-W01")
+        self.assertEqual(self.shift("Report for W52", created, run),
+                         ("Report for 2027-W01", [("2026-W52", "2027-W01")]))
+        self.assertEqual(self.shift("A 2026. 52. hét adatai", created, run)[0],
+                         "A 2027. 1. hét adatai")
+
+    def test_months_and_quarters(self):
+        self.assertEqual(self.shift("Havi zárás 2026-11 és 2026. november", self.D(2026, 12, 3),
+                                    self.D(2027, 1, 5))[0],
+                         "Havi zárás 2026-12 és 2026-12")
+        self.assertEqual(self.shift("Havi zárás 2026-12", self.D(2027, 1, 3),
+                                    self.D(2027, 2, 5))[0], "Havi zárás 2027-01")
+        self.assertEqual(self.shift("Monatsbericht Oktober 2026", self.D(2026, 11, 3),
+                                    self.D(2026, 12, 1))[0], "Monatsbericht 2026-11")
+        self.assertEqual(self.shift("Negyedéves: 2026 Q3", self.D(2026, 10, 5),
+                                    self.D(2027, 1, 4)),
+                         ("Negyedéves: 2026 Q4", [("2026-Q3", "2026-Q4")]))
+        self.assertEqual(self.shift("a 2026. 3. negyedév", self.D(2026, 10, 5),
+                                    self.D(2027, 1, 4))[0], "a 2026. 4. negyedév")
+
+    def test_full_dates_and_the_same_period_stay(self):
+        text = "Fordulónap 2026-11-30, határidő 2026.12.15, 48. hét"
+        self.assertEqual(self.shift(text, self.D(2026, 12, 2), self.D(2026, 12, 3)), (text, []))
+        moved, _ = self.shift(text, self.D(2026, 12, 2), self.D(2026, 12, 9))
+        self.assertEqual(moved, "Fordulónap 2026-11-30, határidő 2026.12.15, 49. hét")
+        self.assertEqual(self.shift("Größe der Tabelle, KW 48", self.D(2026, 12, 2),
+                                    self.D(2026, 12, 9))[0], "Größe der Tabelle, KW 49")
 
 
 if __name__ == "__main__":

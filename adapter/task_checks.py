@@ -225,6 +225,187 @@ def requested_periods(request):
     return found
 
 
+# -- a scheduled run's periods (F2, R-M12) ---------------------------------------------
+
+def _fold_aligned(text):
+    """fold() character by character, so a position in the folded text is the same
+    position in the original (a letter that folds into two, ß, keeps its first)."""
+    out = []
+    for char in str(text or ""):
+        folded = "".join(c for c in unicodedata.normalize("NFKD", char)
+                         if not unicodedata.combining(c)).casefold()
+        out.append(folded[0] if folded else " ")
+    return "".join(out)
+
+
+def _period_matches(text):
+    """[(start, end, kind, year, number, year_span, number_span, named)] of the periods
+    requested_periods() finds, with where they stand in the (aligned) text: the
+    number's and the year's own span, `named` for a month written as a word."""
+    text = _FULL_DATE.sub(lambda match: " " * len(match.group(0)), text)
+    years = sorted(set(int(year) for year in re.findall(r"\b(20\d\d)\b", text)))
+    only_year = years[0] if len(years) == 1 else None
+    found, taken = [], []
+
+    def free(start, end):
+        return not any(start < t_end and t_start < end for t_start, t_end in taken)
+
+    def year_before(start):
+        match = re.search(r"\b(20\d\d)\.?\s*[-/]?\s*$", text[:start])
+        return (int(match.group(1)), match.span(1)) if match else (None, None)
+
+    def add(start, end, kind, year, number, year_span, number_span, named=False):
+        if year is None and year_span is None:
+            before, span = year_before(start)
+            if before is not None:
+                year, year_span, start = before, span, span[0]
+        if not free(start, end):
+            return
+        taken.append((start, end))
+        found.append((start, end, kind, year if year is not None else only_year, number,
+                      year_span, number_span, named))
+
+    for index, pattern in enumerate(_WEEK_PATTERNS):
+        for match in pattern.finditer(text):
+            spans = [(match.group(i), match.span(i)) for i in range(1, len(match.groups()) + 1)
+                     if match.group(i)]
+            number, number_span = int(spans[-1][0]), spans[-1][1]
+            if not 1 <= number <= 53:
+                continue
+            if index == 0:
+                add(match.start(), match.end(), "week", int(spans[0][0]), number, spans[0][1],
+                    number_span)
+            else:
+                add(match.start(), match.end(), "week", None, number, None, number_span)
+    # "2026. 3. negyedév" is a quarter, not March (the month pattern takes "2026. 3")
+    numbered = re.search(r"\bq\d+\s*[-–]\s*q?\d+", text) or \
+        len(set(re.findall(r"\bq(\d+)\b", text))) >= 3
+    for index, pattern in enumerate(_QUARTER_PATTERNS):
+        for match in pattern.finditer(text):
+            groups = [(match.group(i), match.span(i)) for i in range(1, len(match.groups()) + 1)
+                      if match.group(i)]
+            number_group = next(item for item in groups if len(item[0]) == 1)
+            year_group = next((item for item in groups if len(item[0]) == 4), None)
+            if index == 0 and numbered and year_group is None:
+                continue
+            add(match.start(), match.end(), "quarter",
+                int(year_group[0]) if year_group else None, int(number_group[0]),
+                year_group[1] if year_group else None, number_group[1])
+    for match in _MONTH_NUMBER.finditer(text):
+        add(match.start(), match.end(), "month", int(match.group(1)), int(match.group(2)),
+            match.span(1), match.span(2))
+    for match in re.finditer(r"\b([a-z]+)\b", text):
+        word = match.group(1)
+        month = next((number for name, number in MONTHS.items()
+                      if len(name) >= 5 and word.startswith(name)), None)
+        if not month:
+            continue
+        before = re.search(r"\b(20\d\d)\.?\s*$", text[:match.start()])
+        after = re.match(r"\s+(20\d\d)\b", text[match.end():])
+        if before:
+            add(before.start(1), match.end(), "month", int(before.group(1)), month,
+                before.span(1), None, True)
+        elif after:
+            add(match.start(), match.end() + after.end(), "month", int(after.group(1)), month,
+                None, None, True)
+    return found
+
+
+def _ordinal(kind, year, number):
+    """A period as a count of its own kind (weeks by their Monday's ordinal / 7)."""
+    if kind == "week":
+        return datetime.date.fromisocalendar(year, number, 1).toordinal() // 7
+    if kind == "month":
+        return year * 12 + number - 1
+    return year * 4 + number - 1
+
+
+def _period_of(kind, date):
+    if kind == "week":
+        iso = date.isocalendar()
+        return iso[0], iso[1]
+    if kind == "month":
+        return date.year, date.month
+    return date.year, (date.month - 1) // 3 + 1
+
+
+def _from_ordinal(kind, value):
+    if kind == "week":
+        iso = datetime.date.fromordinal(value * 7 + 1).isocalendar()
+        return iso[0], iso[1]
+    size = 12 if kind == "month" else 4
+    return value // size, value % size + 1
+
+
+def _distance(kind, year, number, created):
+    """How many periods the named one lies from the one `created` falls in; a period
+    without a year is taken in the year that makes it the nearest."""
+    here = _ordinal(kind, *_period_of(kind, created))
+    years = [year] if year is not None else [created.isocalendar()[0] if kind == "week"
+                                             else created.year]
+    if year is None:
+        years = [years[0] - 1, years[0], years[0] + 1]
+    best = None
+    for candidate in years:
+        try:
+            delta = _ordinal(kind, candidate, number) - here
+        except ValueError:
+            continue
+        if best is None or abs(delta) < abs(best[1]):
+            best = (candidate, delta)
+    return best
+
+
+def _full_label(kind, year, number):
+    if kind == "week":
+        return "%d-W%02d" % (year, number)
+    if kind == "month":
+        return "%d-%02d" % (year, number)
+    return "%d-Q%d" % (year, number)
+
+
+def shift_periods(text, created, run):
+    """(text, shifts): a scheduled run's request, its periods moved by as many weeks,
+    months or quarters as the run lies after the day the task was first run, so they
+    keep their distance to the run's day ("week 48" asked in week 49 is the last week:
+    run in week 51 it is week 50). `created` and `run` are dates in the box's zone.
+    A full date (a reference date, a deadline) is left as it is. `shifts`:
+    [(from, to)] labels, in the order of the text."""
+    text = str(text or "")
+    if not text or created is None or run is None:
+        return text, []
+    folded = _fold_aligned(text)
+    edits, shifts = [], []
+    for start, end, kind, year, number, year_span, number_span, named in \
+            _period_matches(folded):
+        found = _distance(kind, year, number, created)
+        if found is None:
+            continue
+        old_year, delta = found
+        try:
+            new_year, new_number = _from_ordinal(
+                kind, _ordinal(kind, *_period_of(kind, run)) + delta)
+        except ValueError:
+            continue
+        if (new_year, new_number) == (old_year, number):
+            continue
+        shifts.append((_full_label(kind, old_year, number), _full_label(kind, new_year,
+                                                                        new_number)))
+        if named or number_span is None or (year_span is None and new_year != old_year):
+            edits.append((start, end, _full_label(kind, new_year, new_number)))
+            continue
+        written = folded[number_span[0]:number_span[1]]
+        iso_week = folded[max(0, number_span[0] - 1):number_span[0]] == "w"
+        width = len(written) if written.startswith("0") or kind == "month" else \
+            (2 if iso_week else 1)
+        edits.append((number_span[0], number_span[1], str(new_number).zfill(width)))
+        if year_span is not None and new_year != old_year:
+            edits.append((year_span[0], year_span[1], str(new_year)))
+    for start, end, value in sorted(edits, reverse=True):
+        text = text[:start] + value + text[end:]
+    return text, shifts
+
+
 _ISO_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
 _ISO_MONTH = re.compile(r"^(\d{4})[-.](\d{2})$")
 _ISO_WEEK = re.compile(r"^(?:(\d{4})\s*-?\s*)?w(\d{1,2})$")
