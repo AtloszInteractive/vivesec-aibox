@@ -289,6 +289,14 @@ export function noticeLine(notice: TemplateNotice, tm: Tm): NoticeLine | null {
           String(notice.count ?? ""),
         ),
       );
+    case "rows_cut":
+      return line(
+        "warn",
+        tm("Table rows not shown because the deck reached its slide limit: {count}.").replace(
+          "{count}",
+          String(notice.count ?? ""),
+        ),
+      );
     case "attached_template_removed":
       return line(
         "info",

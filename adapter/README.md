@@ -2104,7 +2104,7 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_TASK_QUESTION_ROUNDS` | `2` | Answered question rounds after which a task no longer stops at a question (1..10, R-M13); that run computes with the assumed answers and says so. |
 | `ADAPTER_TEMPLATE_FILL` | `on` | E32: fill a task's named sample (`task.sample`) in its own format; `off` (or an unknown value, with a warning) saves the own report with the notice `template_fill_off`. |
 | `ADAPTER_TEMPLATE_MAX_ROWS` | `5000` | Rows one data range of a filled sample workbook may get (1..100000); a longer engine table falls back to the own report (`too_many_rows`). |
-| `ADAPTER_PPTX_MAX_SLIDES` | `30` | Slides of one presentation the adapter writes (1..200; E32 S5): a saved chat answer, or a task's result as PPTX; a longer deck is cut (the cover and the sources slide stay, the notice `slides_cut` says how many went). |
+| `ADAPTER_PPTX_MAX_SLIDES` | `30` | Slides of one presentation the adapter writes (1..200; E32 S5): a saved chat answer, or a task's result as PPTX; a longer deck is cut (the cover and the sources slide stay; the continuation slides of a long table go first, the notice `rows_cut` says how many rows are not shown, `slides_cut` how many slides went). |
 
 ### Scheduled tasks (F2, R-M12)
 
@@ -2394,7 +2394,7 @@ structure, constant text, form and formulas; it is **never data**.
   reference_not_rewritable, mapping_failed, too_many_rows, nothing_to_fill,
   and for a presentation no_layout, master_unsupported, master_invalid),
   `template_fill_failed`, `input_cleared`, `column_cleared`, `range_empty`,
-  `formulas_not_computed`, `control_failed`, `slides_cut` (`count`),
+  `formulas_not_computed`, `control_failed`, `slides_cut` (`count`), `rows_cut` (`count`),
   `assumed_input` (`inputs`), `period_updated`, `period_unfilled` (`cells`),
   `kept_from_sample` (`slots`),
   `attached_template_removed` (a library template's own, first in the list).
@@ -2533,12 +2533,24 @@ sample's old one.
   slides go into the placeholders of its layouts by kind: the cover on the
   layout with a `ctrTitle`/`subTitle`, text on the layout with a title and a
   body, a table on a title-only layout; the font, colour and logo come from the
-  master. A table is a native `a:tbl` of at most 6 columns and 6 rows (the first
-  and last columns stay; the note says what is left out and that the whole
-  table is on the sheet of the workbook), a chart the bars of `docgen`. A long
-  text goes on over more slides (`Title (2/3)`). `ADAPTER_PPTX_MAX_SLIDES`
-  (default 30) caps the deck. The output is a `.pptx` (a `.potx` turns into
-  one) and passes the closed check again.
+  master. A table is a native `a:tbl` of at most 6 columns (the first and last
+  columns stay); the report's own deck shows at most 6 rows (an extract; the
+  note says what is left out and that the whole table is on the sheet of the
+  workbook), a chart the bars of `docgen`. **A slide of text and a table is one
+  slide**: the text on top (16 pt, in the layout's body placeholder, sized to
+  the text), the table below it, in the largest type of 12/11/10 pt at which
+  its rows fit. A table whose rows do not fit goes on over more slides
+  (`pptx_master.split_slides`): the same title with `(2/3)`, the header on each,
+  the text and the first rows on the first slide (the text alone there when it
+  leaves room for fewer than 3 rows), the note on the last. The fit is an
+  estimate of the line wraps and row heights (`docgen.table_row_heights`, on
+  the safe side), checked in LibreOffice. A long text goes on over more slides
+  (`Title (2/3)`), on the built-in look and on a master alike.
+  `ADAPTER_PPTX_MAX_SLIDES` (default 30) caps the deck: the continuation slides
+  of a long table go first, and the last slide left of that table says how many
+  rows are not shown (its note, and the notice `rows_cut` with the count);
+  then the last slides before the sources go (`slides_cut`). The output is a
+  `.pptx` (a `.potx` turns into one) and passes the closed check again.
 - **Task result as PPTX.** `office_task.FORMATS` has `pptx`: the own report as
   `/ui/task/save {output: "report", format: "pptx"}` (cover with the date at the
   caller's `utc_offset`, the summary, a slide per section, the main tables as an
@@ -2559,7 +2571,11 @@ sample's old one.
   the cover (the requested title, else the model's or the report's; the company
   profile's visible name, else the organisation the request names), each slide's
   content written from the report and the sources in one more model call, a table
-  slide by a report table id (the rows are the engine's). A figure of a bullet that
+  slide by a   report table id (the rows are the engine's; the slide's text and table are
+  **one slide**, and a table of up to 60 rows is whole: when it does not fit it
+  continues over more slides under the same title, `Title (2/2)`, the header
+  repeated, so the deck has the outline's slides and more only for a long
+  table). A figure of a bullet that
   no table, source or request holds is replaced by the language's placeholder
   (`[KITÖLTENDŐ]`; "2 117 millió Ft" counts as held when a table holds 2 117 and the
   request, the outline or a table says "millió"), an empty slide is one placeholder
@@ -2568,7 +2584,9 @@ sample's old one.
   the next slide, `Title (2/3)`). The deck is planned once when the task finishes
   (`report.deck`), so the own report as PPTX and a pptx/potx sample both use it;
   without an outline, or when the model's reply is unusable, the report's own
-  deck is unchanged. The chat's PPTX (`##` headings) is not touched.
+  deck is unchanged. The chat's PPTX (`##` headings) has no tables and no
+  outline; it shares the paging of a long text (`Title (2/3)`), on the
+  built-in look as on a master.
 - **A text with nothing to calculate** (R-M16, `prose_task.py`). A task that
   asks for a presentation (the deck words above, or a pptx/potx sample) or a
   text document (Word, docx, összefoglaló, summary, levél, jegyzőkönyv,

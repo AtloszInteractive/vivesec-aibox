@@ -5161,8 +5161,8 @@
       "type": "int",
       "default": "30",
       "allowed": "1..200 (slides of one presentation)",
-      "fail_safe": "Out of range or not a number falls back to 30 with a warning. A deck of more slides is cut: the first slide and the sources slide stay, the last slides before them go (a task's result carries the notice slides_cut with the count); a saved chat answer is cut silently.",
-      "impact": "E32 (R-M1): the most slides of a presentation the adapter writes: a saved chat answer or a task's result as PPTX, on the built-in look or on a company slide master. A long text goes on over more slides, which count too.",
+      "fail_safe": "Out of range or not a number falls back to 30 with a warning. A deck of more slides is cut: the first slide and the sources slide stay; the continuation slides of a long table go first (the last slide of that table says how many rows are not shown, and the task's result carries the notice rows_cut with the count), then the last slides before the sources (the notice slides_cut with the count); a saved chat answer is cut silently.",
+      "impact": "E32 (R-M1): the most slides of a presentation the adapter writes: a saved chat answer or a task's result as PPTX, on the built-in look or on a company slide master. A long text goes on over more slides, and so does a table that does not fit its slide (\"Title (2/3)\"); they count too.",
       "change": "restart",
       "secret": false,
       "internal": false

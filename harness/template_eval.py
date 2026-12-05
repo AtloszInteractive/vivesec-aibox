@@ -738,9 +738,13 @@ def summary_markdown(records, setup=None, opens=None, previous=None):
                 notes.append("képletek értéke az etalonnal egyezik: %d/%d" % (
                     score["formula_values"]["same"], score["formula_values"]["total"]))
             if score.get("slide_titles"):
-                notes.append("diacímek sorrendben: %d/%d, többlet dia: %d (%s)" % (
-                    score["slide_titles"]["in_order"], score["slide_titles"]["total"],
-                    score["slide_titles"]["extra"], " | ".join(score["slide_titles"]["got"])))
+                notes.append("diacímek sorrendben: %d/%d, többlet dia: %d, folytatódia: %d, "
+                             "pontosan a vázlat diái: %s (%s)" % (
+                                 score["slide_titles"]["in_order"], score["slide_titles"]["total"],
+                                 score["slide_titles"]["extra"],
+                                 score["slide_titles"].get("continued", 0),
+                                 "igen" if score["slide_titles"].get("exact") else "nem",
+                                 " | ".join(score["slide_titles"]["got"])))
             if notes:
                 lines.append("")
                 lines.append("- futás %d: %s" % (record["run"], "; ".join(notes)))
