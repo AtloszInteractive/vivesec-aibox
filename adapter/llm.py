@@ -231,6 +231,9 @@ _LANG_MARKERS = {
 _LANG_CHARS = {"Hungarian": "őűŐŰ", "Danish": "æøåÆØÅ", "German": "ßẞ"}
 # Letters none of the other three languages write; they settle a tie only.
 _LANG_TIEBREAK = {"Hungarian": "áíóúÁÍÓÚ"}
+# A unique letter can come from a name ('What did the Győr office report?'): the
+# function words of another language outweigh it only by at least this margin.
+_LANG_CHAR_MARGIN = 2
 
 _TOKEN_RE = re.compile(r"[\wőűöüóáéíúäøåæß]+", re.UNICODE | re.IGNORECASE)
 
@@ -240,20 +243,22 @@ def detect_lang(text):
     or '' when there is no usable signal (caller keeps the old behaviour)."""
     if not text:
         return ""
-    for lang, chars in _LANG_CHARS.items():
-        if any(ch in text for ch in chars):
-            return lang
+    lettered = next((lang for lang, chars in _LANG_CHARS.items()
+                     if any(ch in text for ch in chars)), "")
     tokens = [t.lower() for t in _TOKEN_RE.findall(text)]
-    if not tokens:
-        return ""
     scores = {}
     for lang, words in _LANG_MARKERS.items():
         marks = set(words)
         scores[lang] = sum(1 for t in tokens if t in marks)
     best = max(scores, key=lambda k: scores[k])
+    tied = [k for k, v in scores.items() if v == scores[best]]
+    if lettered:
+        if (best != lettered and len(tied) == 1
+                and scores[best] >= scores[lettered] + _LANG_CHAR_MARGIN):
+            return best
+        return lettered
     if scores[best] == 0:
         return ""
-    tied = [k for k, v in scores.items() if v == scores[best]]
     if len(tied) > 1:
         hinted = [k for k in tied if any(ch in text for ch in _LANG_TIEBREAK.get(k, ""))]
         return hinted[0] if len(hinted) == 1 else ""  # ambiguous -> no forced language
@@ -491,14 +496,28 @@ STRICT_NO_CALCULATION_RULE = (
     "- Do not calculate in this answer: no sums, differences, percentages, averages, ratios "
     "or derived dates of your own. Give the figures as the passages write them, with their "
     "[#n]; when the question needs a calculation, say so in one sentence%s.\n")
-_OFFICE_CALCULATION = (" and point to the 'Run as a task' button, which computes it from the "
+_OFFICE_CALCULATION = (" and point to the '%s' button, which computes it from the "
                        "complete files and checks it")
 STRICT_CHAT_TAIL = (
     "\nKeep the answer short (at most about 350 words; a table of the rows that matter, not of "
     "every row) and compute nothing yourself: no new dates, totals, differences or "
     "percentages, only figures copied from CONTEXT.")
 STRICT_OFFICE_TAIL = (" A request for a whole package, report or calculation is answered with its "
-                      "key facts and the 'Run as a task' suggestion.")
+                      "key facts and the '%s' suggestion.")
+
+# The label of the Office UI's task button (i18n-data.ts "Run as a task"): the
+# answer names it in its own language, as the user sees it.
+_TASK_BUTTON = {
+    "Hungarian": "Futtatás feladatként",
+    "English": "Run as a task",
+    "Danish": "Kør som opgave",
+    "German": "Als Aufgabe ausführen",
+}
+
+
+def task_button(lang):
+    """The task button's label in the answer language (English when unknown)."""
+    return _TASK_BUTTON.get(lang or "", _TASK_BUTTON["English"])
 
 
 def strict_rules(lang, chat=False, office=None, calculation=True):
@@ -511,8 +530,8 @@ def strict_rules(lang, chat=False, office=None, calculation=True):
     if chat:
         rules += STRICT_BRIEF_RULE
         if calculation:
-            rules += STRICT_NO_CALCULATION_RULE % (_OFFICE_CALCULATION if office is not None
-                                                   else "")
+            rules += STRICT_NO_CALCULATION_RULE % (
+                _OFFICE_CALCULATION % task_button(lang) if office is not None else "")
     return rules
 
 # The Office AI chat (R-M14): what the box itself can do, so the model points
@@ -530,7 +549,7 @@ OFFICE_CAPABILITIES = (
     "- A presentation is made the same way: each slide is a '## ' heading with its "
     "bullet points under it, and the PPTX button turns those headings into slides. "
     "Never say that you cannot make a presentation.\n"
-    "- A question over many or whole files can be run as a task: the 'Run as a task' "
+    "- A question over many or whole files can be run as a task: the '%(task_button)s' "
     "button under the answer (or the Task mode switch above the input) reads the "
     "complete files and saves the result. A task's result can also be made in the "
     "form of an earlier document or a company template: the user names that file (or "
@@ -746,13 +765,14 @@ def strip_upload_requests(text):
     return out, removed
 
 
-def office_block(drives=None, folders=None):
+def office_block(drives=None, folders=None, lang=None):
     """The capabilities section of an Office AI system prompt; `folders` the
-    folders a narrowed search ran in (R-K9)."""
+    folders a narrowed search ran in (R-K9); `lang` the answer language the
+    buttons are named in."""
     scope = ("SEARCH SCOPE: %s\n" % ", ".join(drives)) if drives else ""
     if drives and folders:
         scope += "SEARCHED FOLDERS: %s\n" % ", ".join(folders[:_MAX_NAMED_FOLDERS])
-    return "\n\n" + OFFICE_CAPABILITIES + scope
+    return "\n\n" + OFFICE_CAPABILITIES % {"task_button": task_button(lang)} + scope
 
 
 _THINK_BLOCK = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.S | re.I)
@@ -1279,7 +1299,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
             system += "\n" + hybrid_rules
         system += organisation_block()
         if office is not None:
-            system += office_block(office.get("drives"), office.get("folders"))
+            system += office_block(office.get("drives"), office.get("folders"), lang)
             system += "\n" + OFFICE_HYBRID_RULE
         user = (
             "CURRENT REQUEST: %s\n\nDOCUMENTS (use only if relevant to this request):\n%s\n\n"
@@ -1320,7 +1340,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
     if conversational:
         system = persona_for(agent) + organisation_block() + "\n\n" + _build_chat_guard(lang)
         if office is not None:
-            system += office_block(office.get("drives"), office.get("folders"))
+            system += office_block(office.get("drives"), office.get("folders"), lang)
 
         def chat_call(extra):
             return _chat(system + ("\n\n" + extra if extra else ""), question, **chat_kwargs)
@@ -1342,7 +1362,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
     system = persona_for(agent) + organisation_block() + "\n\n" + _build_guard(
         lang, has_history=bool(history), office=office, chat=not task_block)
     if office is not None:
-        system += office_block(office.get("drives"), office.get("folders"))
+        system += office_block(office.get("drives"), office.get("folders"), lang)
     if task_block and task in TASK_HEADINGS and lang in TASK_HEADINGS[task]:
         # The structure is written in English; an English heading pulls the whole answer
         # into English (E62), so the headings are given in the answer's language.
@@ -1368,7 +1388,8 @@ def generate(question, contexts, lang=None, history=None, task=None,
     if strict() and not task_block:
         # A model that writes long, self-computed answers reads the system rules as a
         # suggestion; repeated last, they hold.
-        user += STRICT_CHAT_TAIL + (STRICT_OFFICE_TAIL if office is not None else "")
+        user += STRICT_CHAT_TAIL + (STRICT_OFFICE_TAIL % task_button(lang)
+                                    if office is not None else "")
     def answer_call(extra):
         return _chat(system + ("\n\n" + extra if extra else ""), user, **chat_kwargs)
     try:
