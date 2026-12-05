@@ -48,6 +48,7 @@ PKG = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _STYLE_KIND = {"heading1": "h1", "heading2": "h2", "heading3": "h3", "title": "h1",
                "listbullet": "li", "listparagraph": "li", "listnumber": "li"}
 _PLACEHOLDER = re.compile(r"\[KITÖLTENDŐ\]|\{\{[^{}]{1,80}\}\}", re.I)
+_CONTINUED = re.compile(r"\s*\((\d+)/(\d+)\)\s*$")
 _REF = re.compile(r"(?:(?P<sheet>'(?:[^']|'')+'|[A-Za-z_\u00c0-\uffff][\w.\u00c0-\uffff]*)!)?"
                   r"\$?(?P<c1>[A-Z]{1,3})\$?(?P<r1>\d+)(?::\$?(?P<c2>[A-Z]{1,3})\$?(?P<r2>\d+))?"
                   r"(?![\w(])")
@@ -353,9 +354,17 @@ def score(case_dir, output_path, etalon_path=None):
         result["slides"] = len(output["slides"])
         wanted = case.get("slide_titles")
         if wanted:
-            # the outline's titles must come in order; slides between them are extras
-            # (a slide's table goes on a slide of its own), counted apart
-            titles, at, hits = [norm(t) for t in output["titles"]], 0, 0
+            # the outline's titles must come in order; slides between them are extras. A
+            # table that goes on over more slides keeps its title with "(2/3)": those
+            # continuation slides are counted apart (`continued`), not as extras
+            titles, continued = [], 0
+            for title in output["titles"]:
+                found = _CONTINUED.search(title)
+                if found and int(found.group(1)) > 1:
+                    continued += 1
+                else:
+                    titles.append(norm(_CONTINUED.sub("", title)))
+            at, hits = 0, 0
             for want in wanted:
                 for index in range(at, len(titles)):
                     if titles[index] == norm(want):
@@ -363,6 +372,8 @@ def score(case_dir, output_path, etalon_path=None):
                         break
             result["slide_titles"] = {"in_order": hits, "total": len(wanted),
                                       "extra": max(0, len(titles) - hits),
+                                      "continued": continued,
+                                      "exact": hits == len(wanted) and len(titles) == hits,
                                       "got": output["titles"]}
     else:
         against = case.get("formulas_vs") == "etalon"
@@ -418,9 +429,9 @@ def summary_line(result):
         if "as_etalon" in cells:
             parts.append("%d/%d as etalon" % (cells["as_etalon"], cells["total"]))
     if "slide_titles" in result:
-        parts.append("slide titles %d/%d in order, %d extra slides" % (
+        parts.append("slide titles %d/%d in order, %d extra slides, %d continuation slides" % (
             result["slide_titles"]["in_order"], result["slide_titles"]["total"],
-            result["slide_titles"]["extra"]))
+            result["slide_titles"]["extra"], result["slide_titles"].get("continued", 0)))
     for key in ("constants", "new_values", "company"):
         if result[key]["total"]:
             parts.append("%s %d/%d" % (key, result[key]["found"], result[key]["total"]))

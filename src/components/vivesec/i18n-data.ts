@@ -640,6 +640,11 @@ const M: Record<string, Tri> = {
     "Slides fjernet for at holde præsentationen inden for grænsen: {count}.",
     "Zur Einhaltung der Grenze weggelassene Folien: {count}.",
   ],
+  "Table rows not shown because the deck reached its slide limit: {count}.": [
+    "A diák számának korlátja miatt nem látható táblázatsorok: {count}.",
+    "Tabelrækker, der ikke vises, fordi præsentationen nåede grænsen for antal slides: {count}.",
+    "Wegen des Folienlimits nicht angezeigte Tabellenzeilen: {count}.",
+  ],
   "The sample was linked to an external Word template. The box never follows such a link, so it was removed from the file.":
     [
       "A minta külső Word-sablonra hivatkozott. A box ilyen hivatkozást soha nem követ, ezért eltávolítottuk a fájlból.",

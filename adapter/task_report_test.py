@@ -857,17 +857,41 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertEqual(deck["slides"][1]["bullets"], ["Az L1 sor OEE-je [KITÖLTENDŐ] millió Ft.",
                                                         "Árbevétel [KITÖLTENDŐ] millió Ft"])
 
-    def test_a_slide_with_bullets_and_a_table_is_two_slides_and_an_empty_one_is_a_placeholder(self):
+    def test_a_slide_with_bullets_and_a_table_is_one_slide_and_an_empty_one_is_a_placeholder(self):
         report, deck, _ = self.plan(
             self.REQUEST,
             self.fill({}, {"bullets": ["Két gép."], "table": "t1"}, {"table": "t9"}))
         report["deck"] = deck
         slides = tr.deck_slides(report)
         self.assertEqual([s["title"] for s in slides],
-                         ["Q4 2026 értékesítési áttekintés", "Összefoglaló", "OEE by machine",
+                         ["Q4 2026 értékesítési áttekintés", "Összefoglaló",
                           "Régiók havi táblája", "Források"])
+        self.assertEqual(slides[1]["bullets"], ["Két gép."])
+        self.assertEqual(slides[1]["table"]["rows"][0][0], "over limit")
+        self.assertEqual(slides[2]["bullets"], ["[KITÖLTENDŐ]"])
         self.assertEqual(slides[3]["bullets"], ["[KITÖLTENDŐ]"])
-        self.assertEqual(slides[4]["bullets"], ["[KITÖLTENDŐ]"])
+
+    def test_a_long_outline_table_is_whole_and_continues_over_slides_with_the_header(self):
+        report, deck, _ = self.plan(
+            self.REQUEST, self.fill({}, {"bullets": ["Két gép."], "table": "t1"}, {}, {}))
+        report["deck"] = deck
+        report["tables"][0]["rows"] = [
+            ["m%02d" % i, "P1", "L1", "A", 0.9, 0.9, 0.9, 0.5, i, 480, 0] for i in range(25)]
+        slides = tr.deck_slides(report)
+        table = next(s for s in slides if s.get("table"))
+        self.assertEqual(len(table["table"]["rows"]), 25)
+        self.assertNotIn("sor (25 sorból)", table["note"])
+        pages = pptx_master.split_slides(slides)
+        titled = [s for s in pages if s["title"].startswith("Összefoglaló")]
+        self.assertGreater(len(titled), 1)
+        self.assertEqual(titled[0]["title"], "Összefoglaló (1/%d)" % len(titled))
+        self.assertEqual(titled[-1]["title"], "Összefoglaló (%d/%d)" % (len(titled), len(titled)))
+        self.assertEqual(titled[0]["bullets"], ["Két gép."])
+        self.assertEqual(sum(len(s["table"]["rows"]) for s in titled if s.get("table")), 25)
+        self.assertTrue(all(s["table"]["header"] == table["table"]["header"]
+                            for s in titled if s.get("table")))
+        # the rest of the deck is the outline's: the cover, the other slides and the sources
+        self.assertEqual(len(pages) - len(titled), len(slides) - 1)
 
     def test_the_company_comes_from_the_profile_else_the_request_never_from_nowhere(self):
         named = "Készíts prezentációt az Északi Fény Kft.-nek. 1. dia: Áttekintés, 2. dia: Régiók"

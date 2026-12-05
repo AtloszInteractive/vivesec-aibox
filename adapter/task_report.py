@@ -2369,6 +2369,7 @@ def render_xlsx(report, now=None, offset=None):
 
 DECK_COLUMNS = pptx_master.TABLE_COLUMNS
 DECK_ROWS = pptx_master.TABLE_ROWS
+DECK_OUTLINE_ROWS = 60      # a table the outline names goes on over slides up to this many rows
 
 
 def _deck_lines(value):
@@ -2386,10 +2387,12 @@ def _deck_lines(value):
     return lines
 
 
-def _deck_table(table, report, place, sheet):
+def _deck_table(table, report, place, sheet, whole=False):
     """(table, note) of a table's slide: at most DECK_COLUMNS columns (the first and the
     last ones stay) and DECK_ROWS rows (the extract order of the method, else the first
-    rows), the values as the DOCX shows them; the note says what is left out."""
+    rows), the values as the DOCX shows them; the note says what is left out. `whole`
+    (a table the deck outline names): every row up to DECK_OUTLINE_ROWS, which
+    pptx_master puts on as many slides as they need."""
     lang = report["lang"]
     formats = column_formats(table, report["codes"])
     columns = word_columns(table)[0]
@@ -2399,7 +2402,9 @@ def _deck_table(table, report, place, sheet):
     rows = table["rows"]
     spec = None
     indexes = list(range(len(rows)))
-    if len(rows) > DECK_ROWS:
+    if whole and len(rows) > DECK_OUTLINE_ROWS:
+        indexes = indexes[:DECK_OUTLINE_ROWS]
+    elif not whole and len(rows) > DECK_ROWS:
         indexes, spec = extract_rows(table)
         indexes = indexes[:DECK_ROWS]
     shown = [[display(rows[index][c] if c < len(rows[index]) else None, formats[c], lang,
@@ -2425,10 +2430,10 @@ def _bullet_notes(report):
 
 
 def _outline_slides(report):
-    """The slides of the report's `deck` record: a table the slide names is shown as the
-    other decks' tables are (a slide with bullets and a table is two slides, the bullets
-    first, as a text and a table of a section are); a figure's words are the model's, the
-    rows the stored ones."""
+    """The slides of the report's `deck` record: a slide that names a table is one slide
+    with its text above the table (pptx_master puts the rows on over more slides, the
+    same title "(2/3)" and the header on each, when they do not fit); a figure's words
+    are the model's, the rows the stored ones."""
     lang = report["lang"]
     deck = report["deck"]
     tables = {table["id"]: table for table in report["tables"]}
@@ -2452,12 +2457,11 @@ def _outline_slides(report):
             key = None
         if key and place[key] == EMPTY:
             key = None
-        if lines or not key:
-            slides.append({"title": title, "bullets": lines})
         if key:
-            grid, note = _deck_table(tables[key], report, place[key], sheets[key])
-            slides.append({"title": tables[key]["name"] if lines else title, "table": grid,
-                           "note": note})
+            grid, note = _deck_table(tables[key], report, place[key], sheets[key], whole=True)
+            slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
+        else:
+            slides.append({"title": title, "bullets": lines})
     return slides
 
 
@@ -2520,5 +2524,5 @@ def render_pptx(report, master=None, now=None, offset=None):
             return pptx_master.build(master, slides, report["title"], lang=report["lang"])
         except pptx_master.FillError as e:
             sys.stderr.write("[adapter] slide master not used: %s\n" % e)
-    return docgen.render_pptx("", report["title"],
-                              slides=pptx_master.cap(pptx_master.split_slides(slides))[0])
+    return docgen.render_pptx("", report["title"], slides=pptx_master.cap(
+        pptx_master.split_slides(slides), lang=report["lang"])[0])

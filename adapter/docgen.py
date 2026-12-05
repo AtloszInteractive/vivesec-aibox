@@ -1305,6 +1305,56 @@ def render_pdf(text, title="", footer="", lang="en"):
 _EMU_W, _EMU_H = 12192000, 6858000  # 13.333in x 7.5in = 16:9
 _NOTES_W, _NOTES_H = 6858000, 9144000  # the portrait notes page PowerPoint writes
 
+# How much room text and table rows take, estimated on the safe side so that a slide's text
+# and table (pptx_master.split_slides) do not run into each other or off the slide.
+_PT = 12700                 # EMU in a point
+_GLYPH = 0.55               # average glyph width / font size (a little wide)
+_LINE = 1.2                 # line height / font size
+_PARA_GAP = 10              # points before a paragraph (the masters' usual)
+_CELL_MARGIN = 91440        # the cell's top + bottom margin (2 x 45720)
+_CELL_SIDES = 182880        # its left + right margin (2 x 91440)
+_BULLET_INDENT = 285750
+
+
+def wrapped_lines(text, width, size):
+    """Lines `text` takes in a box `width` EMU wide at `size` (1/100 pt)."""
+    per_line = max(1, int(width / _PT / (size / 100.0 * _GLYPH)))
+    total = 0
+    for part in str(text if text is not None else "").split("\n"):
+        count, used = 1, 0
+        for word in part.split():
+            if used and used + 1 + len(word) > per_line:
+                count, used = count + 1, len(word)
+            else:
+                used += len(word) + (1 if used else 0)
+            while used > per_line:
+                count, used = count + 1, used - per_line
+        total += count
+    return total
+
+
+def text_height(paragraphs, width, size):
+    """EMU a text box of `paragraphs` ((text, bulleted) pairs) takes at `size`."""
+    total = 2 * 45720
+    for text, bullet in paragraphs:
+        lines = wrapped_lines(text, width - (_BULLET_INDENT if bullet else 0) - 2 * 91440, size)
+        total += int((lines * size / 100.0 * _LINE + _PARA_GAP) * _PT)
+    return total
+
+
+def table_row_heights(header, rows, width, size):
+    """EMU of the header and of each row of a table `width` EMU wide at `size`: a cell
+    that wraps makes its row taller."""
+    columns = max(len(header), 1)
+    usable = width // columns - _CELL_SIDES
+    heights = []
+    for index, row in enumerate([header] + list(rows)):
+        lines = max((wrapped_lines(row[c] if c < len(row) else "", usable,
+                                   size * (1.1 if index == 0 else 1.0))
+                     for c in range(columns)), default=1)
+        heights.append(int(lines * size / 100.0 * _LINE * _PT) + _CELL_MARGIN)
+    return heights
+
 _PPTX_CONTENT_TYPES_HEAD = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -1444,9 +1494,6 @@ def _pptx_rect(shape_id, name, x, y, cx, cy, color, alpha=None):
     )
 
 
-TABLE_ROW_EMU = 370840
-
-
 def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
                 head_fill="accent1", head_text="tx1"):
     """A native table (a:tbl) of a header row and the rows -> (xml, its height).
@@ -1466,12 +1513,13 @@ def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
                 % (right, size, ' b="1"' if head else "", color, escape(_xml_clean(text)),
                    "" if head else line, fill))
 
-    body = ['<a:tr h="%d">%s</a:tr>' % (TABLE_ROW_EMU, "".join(
+    heights = table_row_heights(header, rows, width * columns, size)
+    body = ['<a:tr h="%d">%s</a:tr>' % (heights[0], "".join(
         cell(text, i, True) for i, text in enumerate(header)))]
-    for row in rows:
-        body.append('<a:tr h="%d">%s</a:tr>' % (TABLE_ROW_EMU, "".join(
+    for row, row_h in zip(rows, heights[1:]):
+        body.append('<a:tr h="%d">%s</a:tr>' % (row_h, "".join(
             cell(row[i] if i < len(row) else "", i, False) for i in range(columns))))
-    height = TABLE_ROW_EMU * (len(rows) + 1)
+    height = sum(heights)
     xml = ('<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="%d" name="%s"/>'
            '<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/>'
            '</p:nvGraphicFramePr><p:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></p:xfrm>'
@@ -1576,31 +1624,41 @@ def _pptx_chart(chart, shape_id, box=None):
     return shapes, shape_id
 
 
+TABLE_TEXT_SIZE = 1600      # the text above a table on the same slide
+TABLE_GAP = 120000
+PPTX_AREA = (685800, 1828800, _EMU_W - 1371600, _EMU_H - 1828800 - 457200)   # the built-in body
+
+
 def _pptx_slide(slide):
     chart = slide.get("chart")
     table = slide.get("table")
     shapes = [_pptx_textbox(2, "Title", 685800, 457200, _EMU_W - 1371600, 1143000,
                             [(slide.get("title") or "", 3200, True, False)])]
     paragraphs = []
+    size = TABLE_TEXT_SIZE if table else (1800 if not chart else 1400)
     for bullet in slide.get("bullets") or []:
-        paragraphs.append((bullet, 1800 if not chart else 1400, False, True))
+        paragraphs.append((bullet, size, False, True))
     for line in slide.get("body") or []:
-        paragraphs.append((line, 1800 if not chart else 1400, False, False))
+        paragraphs.append((line, size, False, False))
     body_cy = 1000000 if chart else _EMU_H - 2286000
     next_id = 4
     top = 1828800
-    if table:
-        body_cy = min(body_cy, 420000 * len(paragraphs))
+    if table and paragraphs:
+        body_cy = text_height([(text, bullet) for text, _, _, bullet in paragraphs],
+                              _EMU_W - 1371600, size)
+    elif table:
+        body_cy = 0
     if paragraphs or not table:
         shapes.append(_pptx_textbox(3, "Body", 685800, top, _EMU_W - 1371600,
                                     body_cy, paragraphs))
-        top += body_cy
+        top += body_cy + (TABLE_GAP if table else 0)
     if chart:
         chart_shapes, _ = _pptx_chart(chart, 4)
         shapes.extend(chart_shapes)
     if table:
         xml, height = _pptx_table(next_id, "Table", 685800, top, _EMU_W - 1371600,
-                                  table["header"], table["rows"], table.get("align"))
+                                  table["header"], table["rows"], table.get("align"),
+                                  table.get("size") or 1200)
         shapes.append(xml)
         if slide.get("note"):
             shapes.append(_pptx_textbox(next_id + 1, "Note", 685800, top + height + 120000,
@@ -1626,7 +1684,7 @@ def render_pptx(text, title="", slides=None):
     import pptx_master
 
     parsed_title, parsed = parse_slides(text) if slides is None else ("", slides)
-    slides = pptx_master.cap(parsed)[0]
+    slides = pptx_master.cap(pptx_master.split_slides(parsed))[0]
     title = title or parsed_title or "Presentation"
 
     slide_ids = []
