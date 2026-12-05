@@ -3569,6 +3569,13 @@ def _schedule_writer(caller):
     return drivestore.may_write(STORE_WRITERS, _app_access(caller))
 
 
+def _box_offset(moment):
+    """The box zone's UTC offset in minutes at `moment`: a scheduled run's file is named
+    in the zone its times are shown in, whatever the process's own TZ handling."""
+    offset = datetime.datetime.fromtimestamp(moment, BOX_TZ).utcoffset()
+    return int(offset.total_seconds() // 60) if offset is not None else 0
+
+
 def _schedule_master(req_scope, access):
     try:
         found = TEMPLATE_LIBRARY.default_master(library_rooms(req_scope.drive_roots, access))
@@ -3610,7 +3617,7 @@ def _schedule_save(user, drive, job, record, req_scope, access):
     box_user = request.get("box_user")
     content = _task_content(job, output, fmt, None, req_scope, access, box_user,
                             lambda: _schedule_master(req_scope, access), notice=notice)
-    name = office_task.result_name(report.get("title"), fmt)
+    name = office_task.result_name(report.get("title"), fmt, offset=_box_offset(now))
     digest = hashlib.sha256(content).hexdigest()
     if not _schedule_log(user, drive, job, "task:approve", {"ok": True}, access) or \
             not _schedule_log(user, drive, job, "task:save",
