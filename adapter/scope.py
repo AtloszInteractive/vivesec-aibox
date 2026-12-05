@@ -110,6 +110,15 @@ class Entitlements:
             return list(self._map.get("*", [])) + list(self._map.get(user or "", []))
 
 
+HASHED_SCOPE_PREFIX = "scope:"
+
+
+def hashed_session_scope(drive_roots):
+    """Conversation key of a multi-drive scope: a digest of its ordered roots."""
+    digest = hashlib.sha1("\x00".join(drive_roots).encode("utf-8"))
+    return HASHED_SCOPE_PREFIX + digest.hexdigest()[:32]
+
+
 class Scope:
     """A resolved read scope: the active drive first, then every other drive
     the request is entitled to. Treated as immutable once built."""
@@ -159,8 +168,7 @@ class Scope:
         a scope that excludes the drive they came from."""
         if self.drive_roots == (self.active_root,):
             return self.active_drive
-        digest = hashlib.sha1("\x00".join(self.drive_roots).encode("utf-8"))
-        return "scope:" + digest.hexdigest()[:32]
+        return hashed_session_scope(self.drive_roots)
 
     def contains_root(self, drive_root):
         return corpus.norm(drive_root or "") in self.drive_roots

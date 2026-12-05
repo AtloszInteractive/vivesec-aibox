@@ -20,7 +20,7 @@ import {
   adapterDeleteJob,
   adapterDemoConfig,
   adapterGetConversation,
-  adapterListConversations,
+  adapterConversationsPage,
   adapterRenameConversation,
   adapterSession,
   adapterDownloadGenerated,
@@ -32,6 +32,7 @@ import {
   adapterGeneratedFiles,
   adapterGetJob,
   adapterInsight,
+  adapterJobsPage,
   adapterListJobs,
   adapterMarkJobSeen,
   adapterSave,
@@ -65,6 +66,7 @@ import {
   type AdapterSuggestion,
   type AdapterJobStatus,
   type AdapterJobSummary,
+  type AdapterTasksElsewhere,
   type AdapterTaskEstimate,
   type AdapterJobProgress,
   type AdapterVoice,
@@ -417,8 +419,14 @@ export async function submitRagJob({ data }: { data: z.input<typeof askInput> })
   return adapterSubmitJob({ ...adapterInput(data), origin: "background" });
 }
 
-export function listRagJobs(drive?: string): Promise<BackgroundJob[] | null> {
-  return adapterListJobs({ drive });
+export type TasksElsewhere = AdapterTasksElsewhere;
+
+/** The task list, and the drives that hold the caller's other tasks (R-K10);
+ *  null when the box has no job store. */
+export function listRagJobs(
+  drive?: string,
+): Promise<{ jobs: BackgroundJob[]; elsewhere: TasksElsewhere } | null> {
+  return adapterJobsPage({ drive });
 }
 
 /** The caller's chat questions on the box (running ones are followed again
@@ -595,8 +603,12 @@ export type ConversationTurn = AdapterConversationTurn;
 // Search scope selection a new thread is started with (create only).
 type ConversationScope = { drive?: string; profile?: ChatProfile; drives?: string[] };
 
-export function listConversations(scope: ConversationScope): Promise<ConversationSummary[] | null> {
-  return adapterListConversations(scope);
+/** The threads, and how many stay hidden here because they were built over
+ *  drives this scope does not cover (R-K10). */
+export function listConversations(
+  scope: ConversationScope,
+): Promise<{ conversations: ConversationSummary[]; hidden: number } | null> {
+  return adapterConversationsPage(scope);
 }
 
 export function createConversation(scope: ConversationScope, title?: string): Promise<Conversation> {

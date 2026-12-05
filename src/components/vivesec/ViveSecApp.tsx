@@ -78,6 +78,7 @@ import {
   type PlatformInsight,
   type SaveFormat,
   type ScopeDrive,
+  type TasksElsewhere,
   type ChatProfile,
   type ChatPolicy,
   type AdapterJobProgress,
@@ -1145,6 +1146,8 @@ function ViveSecAppInner() {
      pre-thread rolling conversation, still listed while it has content. A box
      without the endpoints keeps using that default thread for `null`. */
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  /** R-K10: the caller's threads built over drives this scope does not cover. */
+  const [hiddenConversations, setHiddenConversations] = useState(0);
   const [conversationId, setConversationId] = useState<string | null>(null);
   /** The drive selection the open thread belongs to (the box refuses any other). */
   const [conversationDrives, setConversationDrives] = useState<string[]>([]);
@@ -1166,6 +1169,8 @@ function ViveSecAppInner() {
   /** Which (profile, drive) the remembered thread was already restored for. */
   const restoredRef = useRef("");
   const [backgroundJobs, setBackgroundJobs] = useState<BackgroundJob[]>([]);
+  /** R-K10: the caller's tasks kept under its other drives (listed there). */
+  const [tasksElsewhere, setTasksElsewhere] = useState<TasksElsewhere>([]);
   // Non-null means the results column shows that one run instead of the list.
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const openJobReadRef = useRef(false);
@@ -1716,6 +1721,8 @@ function ViveSecAppInner() {
   const unseenBackgroundJobs = backgroundJobs.filter(
     (job) => needsAttention(job) && !supersededJobIds.has(job.job_id),
   ).length;
+  // What "All" counts: the rows the list shows (one per task, R-M13).
+  const listedBackgroundJobs = backgroundJobs.length - supersededJobIds.size;
   // R-A1: a job that ended while the user was elsewhere (another run open, or
   // another browser tab) is announced once: a toast in the visible tab, the
   // tab title when hidden, and the browser's notification only if allowed.
@@ -2219,15 +2226,18 @@ function ViveSecAppInner() {
       if (syncing) return;
       syncing = true;
       try {
-        const jobs = await listRagJobs(drive);
+        const page = await listRagJobs(drive);
         if (disposed) return;
-        if (jobs === null) {
+        if (page === null) {
           jobsSupportedRef.current = false;
           setJobsSupported(false);
           setBackgroundJobs([]);
+          setTasksElsewhere([]);
           setJobsError("");
           return;
         }
+        const jobs = page.jobs;
+        setTasksElsewhere(page.elsewhere);
         jobsSupportedRef.current = true;
         setJobsSupported(true);
         // An office task started this moment may miss a listing already on
@@ -2306,10 +2316,11 @@ function ViveSecAppInner() {
   );
 
   const refreshConversations = useCallback(async () => {
-    const list = await listConversations(threadScope);
-    setConversationsSupported(list !== null);
-    setConversations(list ?? []);
-    return list;
+    const page = await listConversations(threadScope);
+    setConversationsSupported(page !== null);
+    setConversations(page?.conversations ?? []);
+    setHiddenConversations(page?.hidden ?? 0);
+    return page ? page.conversations : null;
   }, [threadScope]);
 
   /** Replace the chat column with a stored thread (system line + its turns).
@@ -3788,6 +3799,13 @@ function ViveSecAppInner() {
                               {tm("No saved conversations yet.")}
                             </div>
                           )}
+                          {hiddenConversations > 0 && (
+                            <div className="px-3 py-2 text-[11px] leading-relaxed text-ink/45">
+                              {tm(
+                                "{n} earlier conversations used drives that are not available here, so they are not listed.",
+                              ).replace("{n}", String(hiddenConversations))}
+                            </div>
+                          )}
                         </div>
                       </>
                     )}
@@ -4557,11 +4575,11 @@ function ViveSecAppInner() {
                       )}
                       {/* Filters and search only earn their space once the list
                         is long enough to need them. */}
-                      {(backgroundJobs.length > 3 || jobFilter !== "all") && (
+                      {(listedBackgroundJobs > 3 || jobFilter !== "all") && (
                         <div className="mb-2 flex flex-wrap items-center gap-1.5">
                           {(
                             [
-                              ["all", "All", backgroundJobs.length],
+                              ["all", "All", listedBackgroundJobs],
                               ["active", "Active", activeBackgroundJobs],
                               ["new", "New", unseenBackgroundJobs],
                             ] as const
@@ -4581,7 +4599,7 @@ function ViveSecAppInner() {
                           ))}
                         </div>
                       )}
-                      {backgroundJobs.length > 8 && (
+                      {listedBackgroundJobs > 8 && (
                         <div className="mb-2 flex items-center gap-2 rounded-lg border border-ink/10 bg-shade/25 px-2 py-1.5">
                           <Search className="h-3.5 w-3.5 shrink-0 text-ink/35" />
                           <input
@@ -4648,6 +4666,21 @@ function ViveSecAppInner() {
                       )}
                     </div>
                   )}
+                    {tasksElsewhere.length > 0 && (
+                      <div className="text-[11px] leading-relaxed text-ink/50">
+                        {tm(
+                          "{n} more tasks were started on another drive ({drives}). They are listed when that drive is the active one.",
+                        )
+                          .replace(
+                            "{n}",
+                            String(tasksElsewhere.reduce((sum, item) => sum + item.count, 0)),
+                          )
+                          .replace(
+                            "{drives}",
+                            tasksElsewhere.map((item) => driveNameOf(item.drive)).join(", "),
+                          )}
+                      </div>
+                    )}
                   {inlineResultMessages.length === 0 && backgroundJobs.length === 0 ? (
                     <div className="mx-auto mt-10 max-w-xs text-center text-[12px] leading-relaxed text-ink/40">
                       {tm(

@@ -215,6 +215,7 @@ import task_report  # noqa: E402
 import task_estimate  # noqa: E402
 import template_library  # noqa: E402
 import templates  # noqa: E402
+import thread_scopes  # noqa: E402
 import ui_app  # noqa: E402
 import updates  # noqa: E402
 import voice  # noqa: E402
@@ -3972,7 +3973,8 @@ class Handler(BaseHTTPRequestHandler):
             self._files_download(query)
             return
         if path == DRIVE_FILE_PATH:
-            self._drive_file(self._drive_file_path_from_query(query))
+            self._drive_file(self._drive_file_path_from_query(query),
+                             self._drive_file_encoding_from_query(query))
             return
         if path in ("/api/v1/ui/store/info", "/api/v1/ui/store/uploads"):
             try:
@@ -4512,6 +4514,77 @@ class Handler(BaseHTTPRequestHandler):
         own selection instead (Scope.selection)."""
         return chat_policy.history_scope(req_scope.base.session_scope, profile)
 
+    def _other_thread_scopes(self, user, req_scope, profile):
+        """[(namespace, roots)] of the caller's other namespaces of this profile
+        (R-K10): the entitled scope moves with how the tile is opened, the
+        threads of the earlier scopes must not vanish with it. Roots an earlier
+        build did not record are recovered from this request's drives and kept;
+        roots is None where they cannot be (such threads stay hidden)."""
+        current = self._thread_scope(req_scope, profile)
+        pool = req_scope.base.drive_roots
+        out = []
+        for namespace, roots in SESSIONS.namespaces(user):
+            if namespace == current:
+                continue
+            inner = thread_scopes.base_scope(namespace, profile)
+            if inner is None:
+                continue
+            if roots and not thread_scopes.matches(inner, roots):
+                roots = None
+            if not roots:
+                roots = thread_scopes.infer_roots(inner, pool)
+                if roots:
+                    SESSIONS.remember_roots(user, namespace, roots)
+            out.append((namespace, tuple(roots) if roots else None))
+        return out
+
+    def _locate_thread(self, user, req_scope, profile, conversation_id):
+        """(namespace, drive selection) of the caller's named thread, or None
+        when it does not exist for this request. A thread of another namespace
+        comes with the selection it may be continued under here
+        (thread_scopes.thread_view), None when it must stay hidden."""
+        current = self._thread_scope(req_scope, profile)
+        SESSIONS.remember_roots(user, current, req_scope.base.drive_roots)
+        selection = SESSIONS.selection(user, current, conversation_id)
+        if selection is not None:
+            return current, selection
+        if not conversations.valid_id(conversation_id) \
+                or conversation_id == conversations.DEFAULT_ID:
+            return None
+        allowed = req_scope.base.drive_roots
+        for namespace, roots in self._other_thread_scopes(user, req_scope, profile):
+            stored = SESSIONS.selection(user, namespace, conversation_id) if roots else None
+            if stored is None:
+                continue
+            drives = thread_scopes.thread_view(stored, roots, allowed)
+            return None if drives is None else (namespace, drives)
+        return None
+
+    def _thread_list(self, user, req_scope, profile):
+        """(threads, hidden): this namespace's threads, then those of the other
+        namespaces that may be shown here, newest first; and how many of the
+        caller's threads of this profile stay hidden because they were built
+        over drives this request does not cover (the list says so)."""
+        current = self._thread_scope(req_scope, profile)
+        SESSIONS.remember_roots(user, current, req_scope.base.drive_roots)
+        items = SESSIONS.list(user, current)
+        seen = {item["id"] for item in items}
+        allowed = req_scope.base.drive_roots
+        hidden = 0
+        for namespace, roots in self._other_thread_scopes(user, req_scope, profile):
+            for entry in SESSIONS.list(user, namespace):
+                if entry["id"] == conversations.DEFAULT_ID or entry["id"] in seen:
+                    continue
+                drives = None if roots is None else \
+                    thread_scopes.thread_view(entry.get("drives"), roots, allowed)
+                if drives is None:
+                    hidden += 1
+                    continue
+                items.append(dict(entry, drives=drives))
+                seen.add(entry["id"])
+        items.sort(key=lambda entry: entry.get("updated_ts") or 0, reverse=True)
+        return items, hidden
+
     def _conversation_for(self, payload, user, req_scope, profile):
         """The thread a /ui/query or /ui/ask addresses: the body's optional
         `conversation_id`, validated against the caller's (user, scope, profile)
@@ -4524,11 +4597,11 @@ class Handler(BaseHTTPRequestHandler):
         conversation_id = str(payload.get("conversation_id") or "").strip()
         if not conversation_id or conversation_id == conversations.DEFAULT_ID:
             return None, None
-        thread_scope = self._thread_scope(req_scope, profile)
-        selection = SESSIONS.selection(user, thread_scope, conversation_id)
-        if selection is None:
+        located = self._locate_thread(user, req_scope, profile, conversation_id)
+        if located is None:
             self._send(404, {"ok": False, "error": "unknown conversation_id"})
             return False
+        thread_scope, selection = located
         if selection != req_scope.selection:
             self._send(409, {"ok": False, "error": "conversation_scope_mismatch",
                              "drives": selection})
@@ -4713,7 +4786,30 @@ class Handler(BaseHTTPRequestHandler):
                          "progress_total": job.get("progress_total", 0),
                          "cancel_requested": bool(job.get("cancel_requested")),
                          "queue_position": position})
-        self._send(200, {"ok": True, "jobs": jobs})
+        body = {"ok": True, "jobs": jobs}
+        if origin == "background":
+            body["elsewhere"] = self._tasks_elsewhere(user, drive)
+        self._send(200, body)
+
+    def _tasks_elsewhere(self, user, drive):
+        """[{drive, count}] of the caller's tasks kept under its other granted
+        drives (R-K10). Tasks belong to the drive they were started on, so a
+        tile opened from another drive does not list them; the list says where
+        they are instead of looking as if they were gone. Only drives the
+        caller may read now, and only its own tasks, are counted."""
+        try:
+            resolved = _resolve_scope(self.headers, user, drive, self._caller)
+        except ValueError:
+            return []
+        visible = _visible(self._access())
+        out = []
+        for root in resolved.drive_roots:
+            if root == resolved.active_root or not visible(root):
+                continue
+            count = sum(1 for job in JOBS.list(user, root) if JOBS.is_task(job))
+            if count:
+                out.append({"drive": root, "count": count})
+        return out
 
     def _jobs_get(self):
         payload = self._read_json()
@@ -4793,11 +4889,14 @@ class Handler(BaseHTTPRequestHandler):
     # query string (measured 2026-09-10). An id that belongs to another user,
     # scope or profile is reported as unknown (404), never as forbidden.
     def _conversation_scope(self, payload):
-        """(user, thread namespace, drive selection) of the caller for the
+        """(user, thread namespace, drive selection, request scope, profile) of
+        the caller for the
         thread endpoints, or None after the error was sent. The namespace is
         the entitled scope, so the list shows every thread whatever drives are
         selected now; the profile namespaces it exactly as it does for the chat
-        history (chat_policy.history_scope). The body's `drives` is validated
+        history (chat_policy.history_scope). The list and the thread calls also
+        reach the caller's threads of earlier scopes (_locate_thread, R-K10).
+        The body's `drives` is validated
         like on a query and is what a new thread is started with."""
         if self._locked_guard():
             return None
@@ -4811,19 +4910,33 @@ class Handler(BaseHTTPRequestHandler):
         profile = self._profile_for(payload, None)
         if profile is None:
             return None
-        return user, self._thread_scope(req_scope, profile), req_scope.selection
+        return (user, self._thread_scope(req_scope, profile), req_scope.selection,
+                req_scope, profile)
 
     @staticmethod
     def _conversation_id_of(payload):
         conversation_id = str(payload.get("conversation_id") or "").strip()
         return conversation_id if conversations.valid_id(conversation_id) else ""
 
+    def _conversation_located(self, owner, payload):
+        """(id, namespace, selection) of the thread the body names, or None. The
+        default thread is always this namespace's own (selection None: its record
+        tells)."""
+        conversation_id = self._conversation_id_of(payload)
+        if not conversation_id:
+            return None
+        if conversation_id == conversations.DEFAULT_ID:
+            return conversation_id, owner[1], None
+        located = self._locate_thread(owner[0], owner[3], owner[4], conversation_id)
+        return None if located is None else (conversation_id,) + located
+
     def _conversations_list(self):
         payload = self._read_json()
         owner = self._conversation_scope(payload)
         if owner is None:
             return
-        self._send(200, {"ok": True, "conversations": SESSIONS.list(owner[0], owner[1])})
+        threads, hidden = self._thread_list(owner[0], owner[3], owner[4])
+        self._send(200, {"ok": True, "conversations": threads, "hidden": hidden})
 
     def _conversations_create(self):
         payload = self._read_json()
@@ -4832,6 +4945,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         title = str(payload.get("title") or "").strip()
         created = SESSIONS.create(owner[0], owner[1], title=title or None, drives=owner[2])
+        SESSIONS.remember_roots(owner[0], owner[1], owner[3].base.drive_roots)
         self._send(200, {"ok": True, "conversation": created})
 
     def _conversations_get(self):
@@ -4839,11 +4953,14 @@ class Handler(BaseHTTPRequestHandler):
         owner = self._conversation_scope(payload)
         if owner is None:
             return
-        conversation_id = self._conversation_id_of(payload)
-        conversation = SESSIONS.get(owner[0], owner[1], conversation_id)
+        located = self._conversation_located(owner, payload)
+        conversation = None if located is None else SESSIONS.get(owner[0], located[1], located[0])
         if conversation is None:
             self._send(404, {"ok": False, "error": "unknown conversation_id"})
             return
+        # The selection it may be continued under here (R-K10: another scope's thread).
+        if located[2] is not None:
+            conversation["drives"] = located[2]
         identity = self._read_vvs()
         if identity is not None:
             _turn_proposals(identity[0], identity[1], conversation["id"],
@@ -4859,11 +4976,11 @@ class Handler(BaseHTTPRequestHandler):
         if not title:
             self._send(400, {"ok": False, "error": "Missing 'title'"})
             return
-        conversation_id = self._conversation_id_of(payload)
-        if not conversation_id or not SESSIONS.exists(owner[0], owner[1], conversation_id):
+        located = self._conversation_located(owner, payload)
+        if located is None:
             self._send(404, {"ok": False, "error": "unknown conversation_id"})
             return
-        renamed = SESSIONS.rename(owner[0], owner[1], conversation_id, title)
+        renamed = SESSIONS.rename(owner[0], located[1], located[0], title)
         self._send(200, {"ok": True, "conversation_id": renamed["id"],
                          "title": renamed["title"]})
 
@@ -4872,11 +4989,11 @@ class Handler(BaseHTTPRequestHandler):
         owner = self._conversation_scope(payload)
         if owner is None:
             return
-        conversation_id = self._conversation_id_of(payload)
-        if not conversation_id or not SESSIONS.delete(owner[0], owner[1], conversation_id):
+        located = self._conversation_located(owner, payload)
+        if located is None or not SESSIONS.delete(owner[0], located[1], located[0]):
             self._send(404, {"ok": False, "error": "unknown conversation_id"})
             return
-        self._send(200, {"ok": True, "conversation_id": conversation_id})
+        self._send(200, {"ok": True, "conversation_id": located[0]})
 
     # -- ws-fs: AIBox -> ViVeSecBox file-save channel (aibox_more3 sec 1) -----
     def _read_vvs(self, need_drive=True):
@@ -5095,10 +5212,10 @@ class Handler(BaseHTTPRequestHandler):
             profile = chat_policy.resolve(payload.get("profile"))
         except (PermissionError, ValueError):
             return None
-        thread_scope = self._thread_scope(req_scope, profile)
-        selection = SESSIONS.selection(user, thread_scope, conversation_id)
-        if selection is None:
+        located = self._locate_thread(user, req_scope, profile, conversation_id)
+        if located is None:
             return None
+        thread_scope, selection = located
         if selection and not set(selection) <= set(req_scope.drive_roots):
             return None
         if not selection and req_scope.selection:
@@ -6952,6 +7069,10 @@ class Handler(BaseHTTPRequestHandler):
     def _drive_file_path_from_query(self, query):
         return (urllib.parse.parse_qs(query or "").get("path") or [""])[0]
 
+    @staticmethod
+    def _drive_file_encoding_from_query(query):
+        return (urllib.parse.parse_qs(query or "").get("encode") or [""])[0]
+
     def _drive_file_post(self):
         """POST twin of the GET below.
 
@@ -6962,14 +7083,18 @@ class Handler(BaseHTTPRequestHandler):
 
         The query is still honoured as a fallback: which of the two the tunnel
         preserves is its implementation detail, and the client sends both.
+        `encode: "base64"` asks for the document as JSON (_send_document).
         """
         payload = self._read_json()
+        query = getattr(self, "_post_query", "")
         path = (payload.get("path") or "").strip()
         if not path:
-            path = self._drive_file_path_from_query(getattr(self, "_post_query", ""))
-        self._drive_file(path)
+            path = self._drive_file_path_from_query(query)
+        encode = str(payload.get("encode") or "").strip() \
+            or self._drive_file_encoding_from_query(query)
+        self._drive_file(path, encode)
 
-    def _drive_file(self, raw_path):
+    def _drive_file(self, raw_path, encode=""):
         """Serve one drive file, fetched from the ViVeSecBox over ws-fs.
 
         The document itself never lives on the AI Box, so a citation can only
@@ -6977,6 +7102,8 @@ class Handler(BaseHTTPRequestHandler):
         access rules; the scope is checked here as well, so naming a file in a
         drive this request was not granted never reaches the channel.
         """
+        # Set on every request: a kept-alive connection reuses the handler.
+        self._document_b64 = (encode or "").strip().lower() == "base64"
         if self._locked_guard():
             return
         vvs = self._read_vvs()
@@ -7066,6 +7193,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         text = "\n\n".join(c.get("text") or "" for c in contexts).encode("utf-8")
         name = path.rsplit("/", 1)[-1] or "record"
+        if getattr(self, "_document_b64", False):
+            self._send_encoded_document(name + ".txt", "text/plain; charset=utf-8", text)
+            return
         self._send_bytes(200, "text/plain; charset=utf-8", text, {
             "X-Content-Type-Options": "nosniff",
             "Content-Disposition": _content_disposition("inline", name + ".txt")})
@@ -7074,6 +7204,10 @@ class Handler(BaseHTTPRequestHandler):
         name = path.rsplit("/", 1)[-1] or "document"
         ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
         ctype = _INLINE_TYPES.get(ext)
+        if getattr(self, "_document_b64", False):
+            self._send_encoded_document(name, ctype or "application/octet-stream",
+                                        b"".join(blocks))
+            return
         disposition = "inline" if ctype else "attachment"
         self.send_response(200)
         self.send_header("Content-Type", ctype or "application/octet-stream")
@@ -7085,6 +7219,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         for block in blocks:
             self.wfile.write(block)
+
+    def _send_encoded_document(self, name, content_type, content):
+        """The document as JSON with base64 content (`encode: "base64"`, R-M15).
+        Embedded in the ViVeSecBox the UI cannot take the raw body: the frame
+        socket hands the page text, which breaks a binary document (a PDF came
+        through with blank pages). The UI asks for this form there."""
+        self._send(200, {"ok": True, "name": name, "content_type": content_type,
+                         "size": len(content),
+                         "content_b64": base64.b64encode(content).decode("ascii")})
 
     def _send_stored_file(self, path):
         try:

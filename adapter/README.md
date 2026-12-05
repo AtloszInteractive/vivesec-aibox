@@ -171,6 +171,31 @@ lost ws-fs channel is never remembered.
 `GET /api/v1/ui/end`, which the ViVeSecBox calls when the tile session closes,
 is acknowledged with `200` (nothing is held per session).
 
+How the tile is opened changes the keys, so conversations and tasks are not
+tied to them (R-K10). Tasks are kept per user and active drive; the drive the
+box names (`/storage/drives/x/`) and the one the adapter picks
+(`/storage/drives/x`) are the same key, and jobs stored under the other
+spelling by an earlier build move to it the first time they are read. A task
+list of one active drive does not list the tasks of another; `GET
+/api/v1/ui/jobs` reports them in `elsewhere` (`[{drive, count}]`, only the
+caller's tasks on drives it is granted now), and the UI names those drives.
+Named conversation threads are kept per user, chat profile and entitled scope
+(the active drive alone, or a digest of the ordered drive roots). The thread
+list also shows the caller's threads of its other scopes (`thread_scopes.py`)
+when every drive that could have grounded them -- the thread's own drive
+selection, else all roots of its scope -- is granted now; such a thread comes
+with that selection in `drives` and is continued only narrowed to it, so its
+history never reaches a scope it was not built in. The roots of a scope are
+kept next to its threads (`scope.json`); for a scope an earlier build wrote they
+are recovered once from the request's drives (a digest is matched against the
+ordered subsets of up to 8 drives). Threads that stay hidden are counted in the
+list's `hidden`, and the UI says so.
+
+`POST /api/v1/ui/file` with `encode: "base64"` in the body (R-M15) answers
+the document as JSON, `{ok, name, content_type, size, content_b64}`, after the
+same scope and ACL checks; the embedded UI asks for this form, because the
+tile's frame socket hands the page text and breaks a binary document.
+
 ## Integration mode (E27)
 
 `ADAPTER_INTEGRATION` (`integration.py`) says who owns users, login, files and
