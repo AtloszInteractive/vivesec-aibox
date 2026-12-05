@@ -525,11 +525,24 @@ def render(report, fmt, frame=None, offset=None, master=None):
     return task_report.render_xlsx(report, offset=offset)
 
 
+def cut_title(text, limit):
+    """`text` cut to `limit` characters at a word end (the whole text when it fits; a cut
+    inside the only long word when no space is near enough)."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    if text[limit] == " ":
+        return head
+    space = head.rfind(" ")
+    return head[:space] if space >= limit // 2 else head
+
+
 def result_name(title, fmt, now=None, offset=None):
-    """`YYYY-MM-DD HHMM <title>.<fmt>`: a plain file name, the title cut; the time is the
-    caller's local time when the request gave its UTC offset."""
-    stamp = time.strftime("%Y-%m-%d %H%M", local_time(now, offset))
-    short = " ".join(_UNSAFE_NAME.sub(" ", str(title or "")).split())[:MAX_TITLE_CHARS]
+    """`YYYY-MM-DD HH-MM <title>.<fmt>`: a plain file name, the title cut at a word end;
+    the time is the caller's local time when the request gave its UTC offset (with a
+    dash: a bare "2023" reads as a year)."""
+    stamp = time.strftime("%Y-%m-%d %H-%M", local_time(now, offset))
+    short = cut_title(" ".join(_UNSAFE_NAME.sub(" ", str(title or "")).split()), MAX_TITLE_CHARS)
     short = short.rstrip(" .").lstrip(". ")
     name = "%s %s.%s" % (stamp, short or "result", fmt)
     try:

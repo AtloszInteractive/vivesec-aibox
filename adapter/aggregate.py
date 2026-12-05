@@ -43,6 +43,16 @@ _NOTE = {
           "Durchsicht an.",
 }
 LANG_CODES = {"Hungarian": "hu", "English": "en", "Danish": "da", "German": "de"}
+_NOTE_LINE = re.compile(
+    r"^\s*>\s?(?:%s)" % "|".join(re.escape(n.split(":", 1)[0] + ":") for n in _NOTE.values()))
+
+
+def drop_note(text):
+    """The text without the counting note (a saved chat answer leaves it out, like
+    the audit footer: the note belongs to the screen)."""
+    lines = (text or "").split("\n")
+    kept = [line for line in lines if not _NOTE_LINE.match(line)]
+    return "\n".join(kept).rstrip() if len(kept) != len(lines) else text
 # Graph tools whose figures are counted over every visible document.
 COUNTING_TOOLS = ("count", "most_connected")
 

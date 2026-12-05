@@ -1967,7 +1967,7 @@ and what the request asks to mark as missing is a finding, not a stop.
   master when the library has one, else the built-in look; a task with a filled sample
   saves that, see "The sample of a task" below). In a local room
   the file is uploaded as the caller's into `<room>/<ADAPTER_TASK_RESULT_FOLDER>/`
-  (`YYYY-MM-DD HHMM <title>.<format>`, numbered `(2)`, `(3)` when taken), scanned
+  (`YYYY-MM-DD HH-MM <title>.<format>`, numbered `(2)`, `(3)` when taken), scanned
   and indexed like any upload; this needs the store writer right
   (`ADAPTER_STORE_WRITERS`). The time in the name (and the document's date) is the
   caller's local time: `utc_offset` is the browser's offset in minutes east of UTC
@@ -2150,7 +2150,7 @@ structure, constant text, form and formulas; it is **never data**.
 - **Save**: `POST /api/v1/ui/task/save {job_id, output: "template"|"report",
   format?, utc_offset?}`; without `output` the filled sample when there is one
   (and `format` does not ask for another). The filled file has the sample's
-  format and the usual name (`YYYY-MM-DD HHMM <title>.xlsx`); the sample is
+  format and the usual name (`YYYY-MM-DD HH-MM <title>.xlsx`); the sample is
   read again and must be the file the task ran on (409 `sample_changed`); 409
   `output_unavailable` for the own report not asked for. The model calls of
   the mapping are task work on the GPU gate, like the engine's.

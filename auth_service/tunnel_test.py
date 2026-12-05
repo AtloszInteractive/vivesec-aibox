@@ -78,6 +78,19 @@ class TunnelTokenTest(unittest.TestCase):
         self.assertNotIn(VVS_USER, claims["sid"])
         self.assertEqual(claims["exp"] - claims["iat"], self.settings.token_ttl_seconds)
 
+    def test_a_tunnel_visit_sets_the_last_sign_in_once_per_quiet_spell(self):
+        self.map({VVS_USER: "anna"})
+        self.assertIsNone(self.auth.store.get_user("anna")["last_login_at"])
+        self.auth.issue_tunnel_token(VVS_USER)
+        first = self.clock.now
+        self.assertEqual(self.auth.store.get_user("anna")["last_login_at"], first)
+        self.clock.now += self.settings.session_idle_seconds - 1
+        self.auth.issue_tunnel_token(VVS_USER)
+        self.assertEqual(self.auth.store.get_user("anna")["last_login_at"], first)
+        self.clock.now += 2
+        self.auth.issue_tunnel_token(VVS_USER)
+        self.assertEqual(self.auth.store.get_user("anna")["last_login_at"], self.clock.now)
+
     def test_unmapped_suspended_and_broken_maps_get_nothing(self):
         self.assertRaises(auth.AuthError, self.auth.issue_tunnel_token, VVS_USER)
         self.map({VVS_USER: "anna", "other": "nobody"})
