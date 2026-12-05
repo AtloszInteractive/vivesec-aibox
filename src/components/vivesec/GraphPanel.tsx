@@ -51,6 +51,7 @@ import {
   type GraphLabel,
   type GraphNode,
   type GraphProfile,
+  type GraphProfileTemplate,
   type GraphReviewDecision,
   type GraphReviewField,
   type GraphReviewItem,
@@ -69,6 +70,7 @@ import {
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 import { FolderPicker } from "./FolderPicker";
 import { ProfileSuggestions } from "./ProfileSuggestions";
+import { ProfileEditor } from "./ProfileEditor";
 import { AssignColumns, LearnSource } from "./SourceLearning";
 
 const PANEL = "var(--surface-3)";
@@ -113,11 +115,15 @@ export function GraphPanel({
   watchlist = false,
   purposeNote = null,
   visible = true,
+  title,
   onAskPurpose,
   onClose,
   onOpenSource,
 }: {
   drive: string;
+  /** The view's name from the domain profile (E33), already translated; the
+   *  neutral default without one. */
+  title?: string | null;
   /** The watchlist pilot is on: entities can be watched. */
   watchlist?: boolean;
   /** An investigation subgraph the Explore tab shows instead of the search. */
@@ -150,6 +156,7 @@ export function GraphPanel({
   /** People the Explore tab opens with (a review pair to look at). */
   const [exploreSeed, setExploreSeed] = useState<string[] | null>(null);
   const [profile, setProfile] = useState<GraphProfile | null>(null);
+  const [templates, setTemplates] = useState<GraphProfileTemplate[]>([]);
   const [canEdit, setCanEdit] = useState(false);
   const [canImport, setCanImport] = useState(false);
   const [failure, setFailure] = useState<GraphFailure | null>(null);
@@ -158,6 +165,7 @@ export function GraphPanel({
     try {
       const res = await graphApi.profile(drive);
       setProfile(res.profile);
+      setTemplates(res.templates ?? []);
       setCanEdit(res.can_edit);
       setCanImport(res.can_import ?? res.can_edit);
       setFailure(null);
@@ -212,7 +220,7 @@ export function GraphPanel({
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-ink/5 px-4 py-2">
         <Network className="h-4 w-4" style={{ color: ACCENT_TEXT }} />
-        <div className="text-sm font-semibold">{tm("Relationships")}</div>
+        <div className="text-sm font-semibold">{title || tm("Connections")}</div>
         <div className="ml-4 flex gap-1">
           {tabs.map(({ id, label, icon: Icon }) => (
             <button
@@ -299,9 +307,11 @@ export function GraphPanel({
             <ProfileTab
               drive={drive}
               profile={profile}
+              templates={templates}
               canEdit={canEdit}
               code={code}
               onSaved={loadProfile}
+              onOpenProcessing={() => setTab("processing")}
             />,
           )}
           {pane("querylog", <QueryLogTab drive={drive} />)}
@@ -1589,7 +1599,7 @@ function OpenReview({
           <label
             className="flex cursor-pointer items-center gap-1.5 text-xs text-ink/70"
             title={tm(
-              "An inmate and a visitor of the same name are taken as two people unless more than the name links them.",
+              "Two people of the same name in different roles are taken as two people unless more than the name links them.",
             )}
           >
             <input type="checkbox" checked={roles} onChange={() => setRoles((v) => !v)} />
@@ -3315,40 +3325,25 @@ function Stat({ label, value }: { label: string; value: number }) {
 function ProfileTab({
   drive,
   profile,
+  templates,
   canEdit,
   code,
   onSaved,
+  onOpenProcessing,
 }: {
   drive: string;
   profile: GraphProfile | null;
+  templates: GraphProfileTemplate[];
   canEdit: boolean;
   code: keyof GraphLabel;
   onSaved: () => Promise<void>;
+  onOpenProcessing: () => void;
 }) {
   const { tm } = useLang();
-  const { run, notice } = useFailure();
-  const [draft, setDraft] = useState<string | null>(null);
+  const { notice } = useFailure();
   const [message, setMessage] = useState<string | null>(null);
   if (!profile) return notice ?? null;
   const label = (l: GraphLabel) => l[code] ?? l.en ?? "";
-
-  async function save() {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(draft ?? "");
-    } catch {
-      setMessage(tm("Invalid JSON."));
-      return;
-    }
-    const res = await run(() => graphApi.saveProfile(drive, parsed));
-    if (res) {
-      setDraft(null);
-      setMessage(
-        tm("Saved. Documents are re-read with the new rules when they are processed again."),
-      );
-      await onSaved();
-    }
-  }
 
   return (
     <div className="h-full overflow-y-auto p-4">
@@ -3358,34 +3353,18 @@ function ProfileTab({
       </div>
       {notice}
       {message && <Notice text={message} />}
-      <Section title={tm("Entity kinds")}>
-        <div className="flex flex-wrap gap-1.5">
-          {profile.entity_subtypes.map((s) => (
-            <span key={s.id} className="rounded-full border border-ink/10 px-2 py-0.5 text-[11px]">
-              <span
-                className="mr-1 inline-block h-2 w-2 rounded-full"
-                style={{ backgroundColor: TYPE_COLOR[s.type] }}
-              />
-              {label(s.label)}
-            </span>
-          ))}
-        </div>
-      </Section>
-      <Section title={tm("Relation types")}>
-        <div className="space-y-1">
-          {profile.relation_types.map((r) => (
-            <div key={r.id} className="flex gap-2 text-xs">
-              <span className="w-40 shrink-0 font-medium">{label(r.label)}</span>
-              <span className="text-ink/50">
-                {r.from.map((t) => tm(TYPE_NAME[t])).join("/")} →{" "}
-                {r.to.map((t) => tm(TYPE_NAME[t])).join("/")}
-              </span>
-            </div>
-          ))}
-        </div>
-      </Section>
       {canEdit ? (
         <>
+          <div className="mt-3">
+            <ProfileEditor
+              drive={drive}
+              profile={profile}
+              templates={templates}
+              code={code}
+              onSaved={onSaved}
+              onOpenProcessing={onOpenProcessing}
+            />
+          </div>
           <Section title={tm("Suggestions from the documents")}>
             <ProfileSuggestions
               drive={drive}
@@ -3397,46 +3376,40 @@ function ProfileTab({
               }}
             />
           </Section>
-          <Section title={tm("Edit profile (JSON)")}>
-            {draft === null ? (
-              <button
-                onClick={() => {
-                  setMessage(null);
-                  setDraft(JSON.stringify({ ...profile, version: profile.version + 1 }, null, 2));
-                }}
-                className="rounded-full border border-ink/15 px-3 py-1 text-xs hover:bg-ink/10"
-              >
-                {tm("Edit profile (JSON)")}
-              </button>
-            ) : (
-              <>
-                <textarea
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  spellCheck={false}
-                  className="h-80 w-full rounded-lg border border-ink/10 bg-shade/30 p-2 font-mono text-[11px] outline-none"
-                />
-                <div className="mt-2 flex gap-2">
-                  <button
-                    onClick={() => void save()}
-                    className="rounded-full px-3 py-1 text-xs text-white"
-                    style={{ backgroundColor: ACCENT }}
-                  >
-                    {tm("Save as new version")}
-                  </button>
-                  <button
-                    onClick={() => setDraft(null)}
-                    className="rounded-full border border-ink/15 px-3 py-1 text-xs hover:bg-ink/10"
-                  >
-                    {tm("Cancel")}
-                  </button>
-                </div>
-              </>
-            )}
-          </Section>
         </>
       ) : (
-        <Notice text={tm("Only graph administrators can change the profile.")} />
+        <>
+          <Section title={tm("Entity kinds")}>
+            <div className="flex flex-wrap gap-1.5">
+              {profile.entity_subtypes.map((s) => (
+                <span
+                  key={s.id}
+                  className="rounded-full border border-ink/10 px-2 py-0.5 text-[11px]"
+                >
+                  <span
+                    className="mr-1 inline-block h-2 w-2 rounded-full"
+                    style={{ backgroundColor: TYPE_COLOR[s.type] }}
+                  />
+                  {label(s.label)}
+                </span>
+              ))}
+            </div>
+          </Section>
+          <Section title={tm("Relation types")}>
+            <div className="space-y-1">
+              {profile.relation_types.map((r) => (
+                <div key={r.id} className="flex gap-2 text-xs">
+                  <span className="w-40 shrink-0 font-medium">{label(r.label)}</span>
+                  <span className="text-ink/50">
+                    {r.from.map((t) => tm(TYPE_NAME[t])).join("/")} →{" "}
+                    {r.to.map((t) => tm(TYPE_NAME[t])).join("/")}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </Section>
+          <Notice text={tm("Only graph administrators can change the profile.")} />
+        </>
       )}
     </div>
   );

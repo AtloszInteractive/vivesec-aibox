@@ -2894,7 +2894,8 @@ const M: Record<string, Tri> = {
   "Stop reading": ["Felolvasás leállítása", "Stop oplæsningen", "Vorlesen stoppen"],
   Send: ["Küldés", "Send", "Senden"],
   // ---- Relationship analysis (E26) ----
-  Relationships: ["Kapcsolatok", "Relationer", "Beziehungen"],
+  // E33: the relationship view's name unless the domain profile names it.
+  Connections: ["Összefüggések", "Sammenhænge", "Zusammenhänge"],
   Explore: ["Felderítés", "Udforsk", "Erkunden"],
   Review: ["Felülvizsgálat", "Gennemgang", "Prüfung"],
   Processing: ["Feldolgozás", "Behandling", "Verarbeitung"],
@@ -2996,57 +2997,47 @@ const M: Record<string, Tri> = {
     "Start med et typisk spørgsmål",
     "Beginnen Sie mit einer typischen Frage",
   ],
-  "Relations of a person": [
-    "Egy személy kapcsolatai",
-    "En persons relationer",
-    "Beziehungen einer Person",
-  ],
   "Who is directly related to: ": [
     "Kikkel áll közvetlen kapcsolatban: ",
     "Hvem har direkte relation til: ",
     "Wer steht in direkter Beziehung zu: ",
   ],
-  "Timeline of a person": [
-    "Egy személy idővonala",
-    "En persons tidslinje",
-    "Zeitachse einer Person",
+  // E33: the general document questions, when the box cannot name its own.
+  "Summarise a document": [
+    "Dokumentum összefoglalása",
+    "Opsummer et dokument",
+    "Dokument zusammenfassen",
   ],
-  "Show the timeline of: ": [
-    "Mutasd meg az idővonalát: ",
-    "Vis tidslinjen for: ",
-    "Zeige die Zeitachse von: ",
+  "Summarise the main points of: ": [
+    "Foglald össze a fő pontjait: ",
+    "Opsummer hovedpunkterne i: ",
+    "Was sind die wichtigsten Punkte von: ",
   ],
-  "Visitors in a period": [
-    "Látogatók egy időszakban",
-    "Besøgende i en periode",
-    "Besucher in einem Zeitraum",
+  "Deadlines and dates": ["Határidők és dátumok", "Frister og datoer", "Fristen und Termine"],
+  "Which deadlines and dates appear in: ": [
+    "Milyen határidők és dátumok szerepelnek ebben: ",
+    "Hvilke frister og datoer står der i: ",
+    "Welche Fristen und Termine stehen in: ",
   ],
-  "Who visited this person in 2026: ": [
-    "Kik látogatták 2026-ban: ",
-    "Hvem besøgte denne person i 2026: ",
-    "Wer hat diese Person 2026 besucht: ",
+  "Compare two documents": [
+    "Két dokumentum összehasonlítása",
+    "Sammenlign to dokumenter",
+    "Zwei Dokumente vergleichen",
   ],
-  "Shared cell": ["Közös zárka", "Fælles celle", "Gemeinsame Zelle"],
-  "Who was in the same cell at the same time as: ": [
-    "Kik voltak egy zárkában ugyanabban az időben vele: ",
-    "Hvem var i samme celle på samme tid som: ",
-    "Wer war zur selben Zeit in derselben Zelle wie: ",
+  "What are the differences between: ": [
+    "Miben különböznek egymástól: ",
+    "Hvad er forskellene mellem: ",
+    "Was sind die Unterschiede zwischen: ",
   ],
-  "Shared phone number": ["Közös telefonszám", "Fælles telefonnummer", "Gemeinsame Telefonnummer"],
-  "Who uses the same phone number as: ": [
-    "Kik használják ugyanazt a telefonszámot, mint: ",
-    "Hvem bruger samme telefonnummer som: ",
-    "Wer nutzt dieselbe Telefonnummer wie: ",
+  "Where a topic is covered": [
+    "Hol esik szó egy témáról",
+    "Hvor et emne omtales",
+    "Wo ein Thema behandelt wird",
   ],
-  "Common relations of two people": [
-    "Két személy közös kapcsolatai",
-    "To personers fælles relationer",
-    "Gemeinsame Beziehungen zweier Personen",
-  ],
-  "Who do these two have in common: ": [
-    "Kik a közös kapcsolataik: ",
-    "Hvem har disse to til fælles: ",
-    "Wen haben diese beiden gemeinsam: ",
+  "Which documents deal with: ": [
+    "Mely dokumentumok foglalkoznak ezzel: ",
+    "Hvilke dokumenter handler om: ",
+    "Welche Dokumente behandeln: ",
   ],
   "Two steps": ["Két lépés", "To trin", "Zwei Schritte"],
   "Zoom in": ["Nagyítás", "Zoom ind", "Vergrößern"],
@@ -3341,11 +3332,11 @@ const M: Record<string, Tri> = {
     "Også par med forskellige roller",
     "Auch Paare mit unterschiedlichen Rollen",
   ],
-  "An inmate and a visitor of the same name are taken as two people unless more than the name links them.":
+  "Two people of the same name in different roles are taken as two people unless more than the name links them.":
     [
-      "Az azonos nevű fogvatartott és látogató két külön személynek számít, hacsak a néven kívül más is össze nem köti őket.",
-      "En indsat og en besøgende med samme navn regnes som to personer, medmindre mere end navnet forbinder dem.",
-      "Ein Gefangener und ein Besucher gleichen Namens gelten als zwei Personen, sofern sie nicht mehr als der Name verbindet.",
+      "Két azonos nevű, de eltérő szerepű személy két külön személynek számít, hacsak a néven kívül más is össze nem köti őket.",
+      "To personer med samme navn i forskellige roller regnes som to personer, medmindre mere end navnet forbinder dem.",
+      "Zwei Personen gleichen Namens in unterschiedlichen Rollen gelten als zwei Personen, sofern sie nicht mehr als der Name verbindet.",
     ],
   "Record 1": ["1. rekord", "Post 1", "Datensatz 1"],
   "Record 2": ["2. rekord", "Post 2", "Datensatz 2"],
@@ -3454,20 +3445,10 @@ const M: Record<string, Tri> = {
   Version: ["Verzió", "Version", "Version"],
   "Entity kinds": ["Entitásfajták", "Enhedstyper", "Entitätsarten"],
   "Relation types": ["Kapcsolattípusok", "Relationstyper", "Beziehungstypen"],
-  "Edit profile (JSON)": [
-    "Profil szerkesztése (JSON)",
-    "Rediger profil (JSON)",
-    "Profil bearbeiten (JSON)",
-  ],
   "Save as new version": [
     "Mentés új verzióként",
     "Gem som ny version",
     "Als neue Version speichern",
-  ],
-  "Saved. Documents are re-read with the new rules when they are processed again.": [
-    "Mentve. A dokumentumokra az új szabályok az újbóli feldolgozáskor érvényesek.",
-    "Gemt. Dokumenterne læses med de nye regler, når de behandles igen.",
-    "Gespeichert. Dokumente werden bei der nächsten Verarbeitung mit den neuen Regeln gelesen.",
   ],
   "Invalid JSON.": ["Érvénytelen JSON.", "Ugyldig JSON.", "Ungültiges JSON."],
   "Document processing for relationships is not enabled on this AI Box.": [
@@ -4554,11 +4535,11 @@ const M: Record<string, Tri> = {
     "„admin“ macht den Benutzer zum Administrator.",
   ],
   Groups: ["Csoportok", "Grupper", "Gruppen"],
-  "Used in the permission rules as group:<name>. Relationship-analysis records are visible only to the groups their profile names (bv: bv-orszagos, bv-intezet-<code>).":
+  "Used in the permission rules as group:<name>. Relationship-analysis records are visible only to the groups their profile names.":
     [
-      "A jogosultsági szabályokban group:<név> formában használható. A kapcsolatelemzés rekordjait csak a profiljukban megnevezett csoportok látják (bv: bv-orszagos, bv-intezet-<kód>).",
-      "Bruges i rettighedsreglerne som group:<navn>. Poster i relationsanalysen er kun synlige for de grupper, deres profil nævner (bv: bv-orszagos, bv-intezet-<kode>).",
-      "In den Berechtigungsregeln als group:<Name> verwendet. Datensätze der Beziehungsanalyse sehen nur die Gruppen, die ihr Profil nennt (bv: bv-orszagos, bv-intezet-<Code>).",
+      "A jogosultsági szabályokban group:<név> formában használható. A kapcsolatelemzés rekordjait csak a profiljukban megnevezett csoportok látják.",
+      "Bruges i rettighedsreglerne som group:<navn>. Poster i relationsanalysen er kun synlige for de grupper, deres profil nævner.",
+      "In den Berechtigungsregeln als group:<Name> verwendet. Datensätze der Beziehungsanalyse sehen nur die Gruppen, die ihr Profil nennt.",
     ],
   "Initial password": ["Kezdő jelszó", "Startadgangskode", "Anfangspasswort"],
   Generate: ["Generálás", "Generér", "Erzeugen"],
@@ -6663,6 +6644,487 @@ const M: Record<string, Tri> = {
     "nicht geprüft: ihre Abfrage hat keine Zeile des Ergebnisses geprüft",
   ],
   "not met": ["nem teljesült", "ikke opfyldt", "nicht erfüllt"],
+  // E33: the domain profile editor (ProfileEditor.tsx, profile-editor-model.ts).
+  "Industry template": ["Iparági sablon", "Branche-skabelon", "Branchenvorlage"],
+  "A template replaces the whole profile with the kinds, relations and questions of an industry. Switching makes every document be read again.":
+    [
+      "A sablon a teljes profilt lecseréli egy iparág entitásfajtáira, kapcsolataira és kérdéseire. Váltás után minden dokumentumot újra kell olvasni.",
+      "En skabelon erstatter hele profilen med en branches typer, relationer og spørgsmål. Et skift betyder, at alle dokumenter skal læses igen.",
+      "Eine Vorlage ersetzt das ganze Profil durch die Arten, Beziehungen und Fragen einer Branche. Nach einem Wechsel müssen alle Dokumente neu gelesen werden.",
+    ],
+  "{name} (current)": ["{name} (jelenlegi)", "{name} (nuværende)", "{name} (aktuell)"],
+  "Start again from the template": [
+    "Újrakezdés a sablonból",
+    "Start forfra fra skabelonen",
+    "Neu von der Vorlage beginnen",
+  ],
+  "Switch to this template": [
+    "Váltás erre a sablonra",
+    "Skift til denne skabelon",
+    "Zu dieser Vorlage wechseln",
+  ],
+  "Basic data": ["Alapadatok", "Grunddata", "Grunddaten"],
+  Description: ["Leírás", "Beskrivelse", "Beschreibung"],
+  "Next version: {v}": ["Következő verzió: {v}", "Næste version: {v}", "Nächste Version: {v}"],
+  "(no name yet)": ["(még nincs neve)", "(intet navn endnu)", "(noch kein Name)"],
+  "Still used by: {ids}": [
+    "Még használja: {ids}",
+    "Bruges stadig af: {ids}",
+    "Noch verwendet von: {ids}",
+  ],
+  "Base type": ["Alaptípus", "Grundtype", "Grundtyp"],
+  "Only inside (optional): known only within one of these": [
+    "Csak ezen belül (nem kötelező): csak ezek valamelyikén belül azonosítható",
+    "Kun inden i (valgfrit): kendes kun inden for en af disse",
+    "Nur innerhalb (optional): nur innerhalb einer dieser Arten bekannt",
+  ],
+  "Only structured imports produce it; kept as it is.": [
+    "Csak strukturált importból keletkezik; változatlanul marad.",
+    "Kun strukturerede importer danner den; den bevares uændret.",
+    "Nur strukturierte Importe erzeugen sie; sie bleibt unverändert.",
+  ],
+  "Add an entity kind": [
+    "Entitásfajta hozzáadása",
+    "Tilføj en enhedstype",
+    "Entitätsart hinzufügen",
+  ],
+  "Holding (who has what)": [
+    "Birtoklás (kinél mi van)",
+    "Besiddelse (hvem har hvad)",
+    "Besitz (wer hat was)",
+  ],
+  Protected: ["Védett", "Beskyttet", "Geschützt"],
+  "Structured imports only": [
+    "Csak strukturált importból",
+    "Kun strukturerede importer",
+    "Nur strukturierte Importe",
+  ],
+  "Kinds at each end": ["Fajták a két végén", "Typer i hver ende", "Arten an beiden Enden"],
+  "Words the documents use for it (Enter adds one)": [
+    "A dokumentumokban használt szavak (Enter: új szó)",
+    "Ord, dokumenterne bruger om den (Enter tilføjer et)",
+    "Wörter, die die Dokumente dafür verwenden (Enter fügt eines hinzu)",
+  ],
+  "e.g. visited, supplies": [
+    "pl. meglátogatta, szállítja",
+    "f.eks. besøgte, leverer",
+    "z. B. besuchte, liefert",
+  ],
+  "Both ways (A–B is the same as B–A)": [
+    "Kölcsönös (A–B ugyanaz, mint B–A)",
+    "Begge veje (A–B er det samme som B–A)",
+    "Beidseitig (A–B ist dasselbe wie B–A)",
+  ],
+  "Being somewhere for a time (from–to dates)": [
+    "Valahol tartózkodás egy ideig (-tól–-ig dátumok)",
+    "Ophold et sted i en periode (fra–til-datoer)",
+    "Aufenthalt für eine Zeit (Von–bis-Daten)",
+  ],
+  "Kept as it is (Advanced): {settings}": [
+    "Változatlanul marad (Haladó): {settings}",
+    "Bevares uændret (Avanceret): {settings}",
+    "Bleibt unverändert (Erweitert): {settings}",
+  ],
+  "Add a relation type": [
+    "Kapcsolattípus hozzáadása",
+    "Tilføj en relationstype",
+    "Beziehungstyp hinzufügen",
+  ],
+  "Identifier patterns": ["Azonosító-minták", "Identifikatormønstre", "Kennungsmuster"],
+  "Add an entity kind with the base type Identifier first.": [
+    "Előbb vegyél fel egy Azonosító alaptípusú entitásfajtát.",
+    "Tilføj først en enhedstype med grundtypen Identifikator.",
+    "Fügen Sie zuerst eine Entitätsart mit dem Grundtyp Kennung hinzu.",
+  ],
+  "Add a pattern": ["Minta hozzáadása", "Tilføj et mønster", "Muster hinzufügen"],
+  "Written form stored": ["Tárolt írásmód", "Gemt skrivemåde", "Gespeicherte Schreibweise"],
+  "As written": ["Ahogy le van írva", "Som skrevet", "Wie geschrieben"],
+  "Digits only": ["Csak számjegyek", "Kun cifre", "Nur Ziffern"],
+  "Capital letters": ["Nagybetűk", "Store bogstaver", "Großbuchstaben"],
+  "Small letters": ["Kisbetűk", "Små bogstaver", "Kleinbuchstaben"],
+  "Capitals without spaces": [
+    "Nagybetűk szóközök nélkül",
+    "Store bogstaver uden mellemrum",
+    "Großbuchstaben ohne Leerzeichen",
+  ],
+  "Hungarian phone number (+36…)": [
+    "Magyar telefonszám (+36…)",
+    "Ungarsk telefonnummer (+36…)",
+    "Ungarische Telefonnummer (+36…)",
+  ],
+  "Try it: type an example text": [
+    "Próba: írj be egy példaszöveget",
+    "Prøv: skriv en eksempeltekst",
+    "Ausprobieren: Beispieltext eingeben",
+  ],
+  "e.g. a sentence from a document": [
+    "pl. egy mondat egy dokumentumból",
+    "f.eks. en sætning fra et dokument",
+    "z. B. ein Satz aus einem Dokument",
+  ],
+  "The browser cannot read this pattern; the box checks it when you save.": [
+    "A böngésző nem tudja értelmezni ezt a mintát; a doboz mentéskor ellenőrzi.",
+    "Browseren kan ikke læse dette mønster; boksen kontrollerer det, når du gemmer.",
+    "Der Browser kann dieses Muster nicht lesen; die Box prüft es beim Speichern.",
+  ],
+  "No match in the example.": [
+    "A példában nincs találat.",
+    "Intet match i eksemplet.",
+    "Kein Treffer im Beispiel.",
+  ],
+  "Interface and questions": [
+    "Felület és kérdések",
+    "Brugerflade og spørgsmål",
+    "Oberfläche und Fragen",
+  ],
+  "Name of the relationship view (empty: Connections)": [
+    "Az összefüggés-nézet neve (üresen: Összefüggések)",
+    "Navnet på relationsvisningen (tomt: Sammenhænge)",
+    "Name der Beziehungsansicht (leer: Zusammenhänge)",
+  ],
+  "Typical questions of a fresh chat": [
+    "Egy új beszélgetés tipikus kérdései",
+    "Typiske spørgsmål i en ny chat",
+    "Typische Fragen eines neuen Chats",
+  ],
+  "A question is offered only where every relation type it needs has data the user may see. Its text goes into the input box; the user adds the name.":
+    [
+      "Egy kérdés csak ott jelenik meg, ahol minden szükséges kapcsolattípushoz van a felhasználó által látható adat. A szövege a beviteli mezőbe kerül, a nevet a felhasználó írja hozzá.",
+      "Et spørgsmål vises kun, hvor hver relationstype, det kræver, har data, brugeren må se. Teksten sættes i indtastningsfeltet; brugeren tilføjer navnet.",
+      "Eine Frage wird nur angeboten, wo jeder benötigte Beziehungstyp Daten hat, die der Benutzer sehen darf. Ihr Text kommt ins Eingabefeld; der Benutzer ergänzt den Namen.",
+    ],
+  "Move up": ["Feljebb", "Flyt op", "Nach oben"],
+  "Move down": ["Lejjebb", "Flyt ned", "Nach unten"],
+  "Button text": ["Gomb szövege", "Knaptekst", "Schaltflächentext"],
+  "Question put into the input box": [
+    "A beviteli mezőbe kerülő kérdés",
+    "Spørgsmål, der sættes i indtastningsfeltet",
+    "Frage, die ins Eingabefeld kommt",
+  ],
+  "Needs data of these relation types": [
+    "Ezekhez a kapcsolattípusokhoz kell adat",
+    "Kræver data for disse relationstyper",
+    "Braucht Daten dieser Beziehungstypen",
+  ],
+  "Add a question": ["Kérdés hozzáadása", "Tilføj et spørgsmål", "Frage hinzufügen"],
+  "Example of a shared place in suggestions (e.g. cell)": [
+    "Példa közös helyre a javaslatokban (pl. zárkában)",
+    "Eksempel på et fælles sted i forslag (f.eks. celle)",
+    "Beispiel für einen gemeinsamen Ort in Vorschlägen (z. B. Haftraum)",
+  ],
+  "Kind of protected data in notes (e.g. informant)": [
+    "A védett adat fajtája a megjegyzésekben (pl. informátori)",
+    "Typen af beskyttede data i noter (f.eks. informant)",
+    "Art der geschützten Daten in Hinweisen (z. B. Informanten-)",
+  ],
+  Advanced: ["Haladó", "Avanceret", "Erweitert"],
+  "Mentioned together": ["Együtt említve", "Nævnt sammen", "Gemeinsam erwähnt"],
+  "Entities named close to each other get a weak link; very crowded passages (lists) are skipped.":
+    [
+      "Az egymáshoz közel említett entitások gyenge kapcsolatot kapnak; a nagyon zsúfolt részek (listák) kimaradnak.",
+      "Entiteter, der nævnes tæt på hinanden, får en svag forbindelse; meget tætte passager (lister) springes over.",
+      "Nah beieinander genannte Entitäten erhalten eine schwache Verbindung; sehr volle Passagen (Listen) werden übersprungen.",
+    ],
+  "How close": ["Milyen közel", "Hvor tæt", "Wie nah"],
+  "Same sentence": ["Ugyanabban a mondatban", "Samme sætning", "Gleicher Satz"],
+  "Same paragraph": ["Ugyanabban a bekezdésben", "Samme afsnit", "Gleicher Absatz"],
+  "Same document": ["Ugyanabban a dokumentumban", "Samme dokument", "Gleiches Dokument"],
+  "At most this many entities in one passage": [
+    "Legfeljebb ennyi entitás egy szövegrészben",
+    "Højst så mange entiteter i én passage",
+    "Höchstens so viele Entitäten in einer Passage",
+  ],
+  "Rules for merging the same entity": [
+    "Azonos entitások összevonásának szabályai",
+    "Regler for sammenlægning af samme entitet",
+    "Regeln zum Zusammenführen derselben Entität",
+  ],
+  "Structured sources": ["Strukturált források", "Strukturerede kilder", "Strukturierte Quellen"],
+  "Learning a new source from a sample file is on the Processing tab.": [
+    "Új forrás betanítása mintafájlból a Feldolgozás fülön érhető el.",
+    "En ny kilde læres fra en eksempelfil på fanen Behandling.",
+    "Eine neue Quelle aus einer Beispieldatei lernen Sie auf dem Tab Verarbeitung.",
+  ],
+  "The whole profile (JSON)": [
+    "A teljes profil (JSON)",
+    "Hele profilen (JSON)",
+    "Das ganze Profil (JSON)",
+  ],
+  "Edit as JSON": ["Szerkesztés JSON-ként", "Rediger som JSON", "Als JSON bearbeiten"],
+  "Use this": ["Ezt használd", "Brug dette", "Dies verwenden"],
+  "Review and save…": ["Áttekintés és mentés…", "Gennemse og gem…", "Prüfen und speichern…"],
+  "Discard changes": ["Változások elvetése", "Kassér ændringer", "Änderungen verwerfen"],
+  "Unsaved changes": [
+    "Nem mentett változások",
+    "Ikke-gemte ændringer",
+    "Ungespeicherte Änderungen",
+  ],
+  "No changes": ["Nincs változás", "Ingen ændringer", "Keine Änderungen"],
+  "Save as a new version?": [
+    "Mentés új verzióként?",
+    "Gem som en ny version?",
+    "Als neue Version speichern?",
+  ],
+  "Nothing changed.": ["Semmi sem változott.", "Intet er ændret.", "Nichts hat sich geändert."],
+  "The extraction rules change: the documents must be read again (Processing tab). Until then the graph shows what the old rules found.":
+    [
+      "A kinyerési szabályok változnak: a dokumentumokat újra kell olvasni (Feldolgozás fül). Addig a gráf a régi szabályok szerinti eredményt mutatja.",
+      "Udtrækningsreglerne ændres: dokumenterne skal læses igen (fanen Behandling). Indtil da viser grafen, hvad de gamle regler fandt.",
+      "Die Extraktionsregeln ändern sich: Die Dokumente müssen neu gelesen werden (Tab Verarbeitung). Bis dahin zeigt der Graph, was die alten Regeln fanden.",
+    ],
+  "The extraction rules stay the same: no document has to be read again.": [
+    "A kinyerési szabályok nem változnak: egyetlen dokumentumot sem kell újra olvasni.",
+    "Udtrækningsreglerne forbliver de samme: intet dokument skal læses igen.",
+    "Die Extraktionsregeln bleiben gleich: kein Dokument muss neu gelesen werden.",
+  ],
+  "Save as version {v}": [
+    "Mentés {v}. verzióként",
+    "Gem som version {v}",
+    "Als Version {v} speichern",
+  ],
+  "Saved as version {v}. The documents must be read again with it.": [
+    "Mentve {v}. verzióként. A dokumentumokat újra kell olvasni vele.",
+    "Gemt som version {v}. Dokumenterne skal læses igen med den.",
+    "Als Version {v} gespeichert. Die Dokumente müssen damit neu gelesen werden.",
+  ],
+  "Saved as version {v}. No reprocessing is needed.": [
+    "Mentve {v}. verzióként. Újrafeldolgozásra nincs szükség.",
+    "Gemt som version {v}. Ingen genbehandling er nødvendig.",
+    "Als Version {v} gespeichert. Keine Neuverarbeitung nötig.",
+  ],
+  "Open the Processing tab": [
+    "A Feldolgozás fül megnyitása",
+    "Åbn fanen Behandling",
+    "Tab Verarbeitung öffnen",
+  ],
+  "Switch to the template “{name}”?": [
+    "Váltás a(z) „{name}” sablonra?",
+    "Skift til skabelonen “{name}”?",
+    "Zur Vorlage „{name}“ wechseln?",
+  ],
+  "The whole profile is replaced by the template. Nothing is saved yet: you can still change it and then save it as a new version.":
+    [
+      "A teljes profilt a sablon váltja fel. Még semmi sincs mentve: módosíthatod, majd új verzióként mentheted.",
+      "Hele profilen erstattes af skabelonen. Intet er gemt endnu: du kan stadig ændre den og derefter gemme den som en ny version.",
+      "Das ganze Profil wird durch die Vorlage ersetzt. Noch ist nichts gespeichert: Sie können es noch ändern und dann als neue Version speichern.",
+    ],
+  "Entity kinds that disappear": [
+    "Megszűnő entitásfajták",
+    "Enhedstyper, der forsvinder",
+    "Entitätsarten, die wegfallen",
+  ],
+  "Relation types that disappear": [
+    "Megszűnő kapcsolattípusok",
+    "Relationstyper, der forsvinder",
+    "Beziehungstypen, die wegfallen",
+  ],
+  "Structured sources that disappear": [
+    "Megszűnő strukturált források",
+    "Strukturerede kilder, der forsvinder",
+    "Strukturierte Quellen, die wegfallen",
+  ],
+  "After saving, every document must be read again with the new profile (Processing tab). Until then the graph shows what the old profile found.":
+    [
+      "Mentés után minden dokumentumot újra kell olvasni az új profillal (Feldolgozás fül). Addig a gráf a régi profil szerinti eredményt mutatja.",
+      "Efter at have gemt skal alle dokumenter læses igen med den nye profil (fanen Behandling). Indtil da viser grafen, hvad den gamle profil fandt.",
+      "Nach dem Speichern müssen alle Dokumente mit dem neuen Profil neu gelesen werden (Tab Verarbeitung). Bis dahin zeigt der Graph, was das alte Profil fand.",
+    ],
+  "Use the template": ["A sablon használata", "Brug skabelonen", "Vorlage verwenden"],
+  Refused: ["Elutasítva", "Afvist", "Abgelehnt"],
+  "Missing translation: {langs}": [
+    "Hiányzó fordítás: {langs}",
+    "Manglende oversættelse: {langs}",
+    "Fehlende Übersetzung: {langs}",
+  ],
+  "English is required.": [
+    "Az angol szöveg kötelező.",
+    "Engelsk er påkrævet.",
+    "Englisch ist erforderlich.",
+  ],
+  "A saved id is kept: the graph data refers to it.": [
+    "A mentett azonosító nem változik: a gráf adatai hivatkoznak rá.",
+    "Et gemt id bevares: grafens data henviser til det.",
+    "Eine gespeicherte ID bleibt: die Graphdaten verweisen darauf.",
+  ],
+  "This id is already taken.": [
+    "Ez az azonosító már foglalt.",
+    "Dette id er allerede i brug.",
+    "Diese ID ist bereits vergeben.",
+  ],
+  "Capital letters, digits and _ only, starting with a letter.": [
+    "Csak nagybetű, számjegy és _, betűvel kezdve.",
+    "Kun store bogstaver, cifre og _, begyndende med et bogstav.",
+    "Nur Großbuchstaben, Ziffern und _, beginnend mit einem Buchstaben.",
+  ],
+  "Small letters, digits and _ only, starting with a letter.": [
+    "Csak kisbetű, számjegy és _, betűvel kezdve.",
+    "Kun små bogstaver, cifre og _, begyndende med et bogstav.",
+    "Nur Kleinbuchstaben, Ziffern und _, beginnend mit einem Buchstaben.",
+  ],
+  "Nothing to choose from.": [
+    "Nincs miből választani.",
+    "Intet at vælge imellem.",
+    "Keine Auswahl vorhanden.",
+  ],
+  "The box did not accept the profile. The field at fault is marked below.": [
+    "A doboz nem fogadta el a profilt. A hibás mezőt lent jelöltük.",
+    "Boksen accepterede ikke profilen. Det fejlbehæftede felt er markeret nedenfor.",
+    "Die Box hat das Profil nicht angenommen. Das fehlerhafte Feld ist unten markiert.",
+  ],
+  // What the box refused, by the kind of field (profile-editor-model fieldMessage).
+  "Someone saved the profile meanwhile. Reload it and make your changes again.": [
+    "Közben valaki mentette a profilt. Töltsd be újra, és végezd el ismét a módosításokat.",
+    "Nogen har gemt profilen imens. Genindlæs den, og foretag dine ændringer igen.",
+    "Inzwischen hat jemand das Profil gespeichert. Laden Sie es neu und nehmen Sie Ihre Änderungen erneut vor.",
+  ],
+  "An English text is required (at most 300 characters in the questions).": [
+    "Angol szöveg kötelező (a kérdéseknél legfeljebb 300 karakter).",
+    "En engelsk tekst er påkrævet (højst 300 tegn i spørgsmålene).",
+    "Ein englischer Text ist erforderlich (höchstens 300 Zeichen in den Fragen).",
+  ],
+  "The id must be unique: small letters, digits and _ only.": [
+    "Az azonosítónak egyedinek kell lennie: csak kisbetű, számjegy és _.",
+    "Id'et skal være entydigt: kun små bogstaver, cifre og _.",
+    "Die ID muss eindeutig sein: nur Kleinbuchstaben, Ziffern und _.",
+  ],
+  "Choose at least one kind.": [
+    "Válassz legalább egy fajtát.",
+    "Vælg mindst én type.",
+    "Wählen Sie mindestens eine Art.",
+  ],
+  "Only relation types of this profile (at most 5).": [
+    "Csak ennek a profilnak a kapcsolattípusai (legfeljebb 5).",
+    "Kun relationstyper fra denne profil (højst 5).",
+    "Nur Beziehungstypen dieses Profils (höchstens 5).",
+  ],
+  "The pattern is not a valid regular expression.": [
+    "A minta nem érvényes reguláris kifejezés.",
+    "Mønstret er ikke et gyldigt regulært udtryk.",
+    "Das Muster ist kein gültiger regulärer Ausdruck.",
+  ],
+  "Choose an identifier kind of this profile.": [
+    "Válassz ennek a profilnak egy azonosítófajtáját.",
+    "Vælg en identifikatortype fra denne profil.",
+    "Wählen Sie eine Kennungsart dieses Profils.",
+  ],
+  "Only other place or organisation kinds.": [
+    "Csak más hely- vagy szervezetfajták.",
+    "Kun andre steds- eller organisationstyper.",
+    "Nur andere Orts- oder Organisationsarten.",
+  ],
+  "Choose a base type.": [
+    "Válassz alaptípust.",
+    "Vælg en grundtype.",
+    "Wählen Sie einen Grundtyp.",
+  ],
+  "A kind this relation names is missing from the profile.": [
+    "A kapcsolat által megnevezett egyik fajta hiányzik a profilból.",
+    "En type, som relationen nævner, mangler i profilen.",
+    "Eine Art, die diese Beziehung nennt, fehlt im Profil.",
+  ],
+  "The box did not accept this value.": [
+    "A doboz nem fogadta el ezt az értéket.",
+    "Boksen accepterede ikke denne værdi.",
+    "Die Box hat diesen Wert nicht angenommen.",
+  ],
+  // The summary before saving (profile-editor-model changes).
+  "Industry template: {from} → {to}": [
+    "Iparági sablon: {from} → {to}",
+    "Branche-skabelon: {from} → {to}",
+    "Branchenvorlage: {from} → {to}",
+  ],
+  "Name of the profile": ["A profil neve", "Profilens navn", "Name des Profils"],
+  "Description of the profile": [
+    "A profil leírása",
+    "Profilens beskrivelse",
+    "Beschreibung des Profils",
+  ],
+  "New entity kind: {name}": [
+    "Új entitásfajta: {name}",
+    "Ny enhedstype: {name}",
+    "Neue Entitätsart: {name}",
+  ],
+  "Entity kind removed: {name}": [
+    "Törölt entitásfajta: {name}",
+    "Enhedstype fjernet: {name}",
+    "Entitätsart entfernt: {name}",
+  ],
+  "Entity kind changed: {name}": [
+    "Módosított entitásfajta: {name}",
+    "Enhedstype ændret: {name}",
+    "Entitätsart geändert: {name}",
+  ],
+  "New relation type: {name}": [
+    "Új kapcsolattípus: {name}",
+    "Ny relationstype: {name}",
+    "Neuer Beziehungstyp: {name}",
+  ],
+  "Relation type removed: {name}": [
+    "Törölt kapcsolattípus: {name}",
+    "Relationstype fjernet: {name}",
+    "Beziehungstyp entfernt: {name}",
+  ],
+  "Relation type changed: {name}": [
+    "Módosított kapcsolattípus: {name}",
+    "Relationstype ændret: {name}",
+    "Beziehungstyp geändert: {name}",
+  ],
+  "New identifier pattern: {name}": [
+    "Új azonosító-minta: {name}",
+    "Nyt identifikatormønster: {name}",
+    "Neues Kennungsmuster: {name}",
+  ],
+  "Identifier pattern removed: {name}": [
+    "Törölt azonosító-minta: {name}",
+    "Identifikatormønster fjernet: {name}",
+    "Kennungsmuster entfernt: {name}",
+  ],
+  "Identifier pattern changed: {name}": [
+    "Módosított azonosító-minta: {name}",
+    "Identifikatormønster ændret: {name}",
+    "Kennungsmuster geändert: {name}",
+  ],
+  "Name of the relationship view": [
+    "Az összefüggés-nézet neve",
+    "Navnet på relationsvisningen",
+    "Name der Beziehungsansicht",
+  ],
+  "New typical question: {name}": [
+    "Új tipikus kérdés: {name}",
+    "Nyt typisk spørgsmål: {name}",
+    "Neue typische Frage: {name}",
+  ],
+  "Typical question removed: {name}": [
+    "Törölt tipikus kérdés: {name}",
+    "Typisk spørgsmål fjernet: {name}",
+    "Typische Frage entfernt: {name}",
+  ],
+  "Typical question changed: {name}": [
+    "Módosított tipikus kérdés: {name}",
+    "Typisk spørgsmål ændret: {name}",
+    "Typische Frage geändert: {name}",
+  ],
+  "Order of the typical questions": [
+    "A tipikus kérdések sorrendje",
+    "Rækkefølgen af de typiske spørgsmål",
+    "Reihenfolge der typischen Fragen",
+  ],
+  "Hints of the suggested questions": [
+    "A javasolt kérdések kiegészítései",
+    "Tilføjelser i de foreslåede spørgsmål",
+    "Hinweise in den vorgeschlagenen Fragen",
+  ],
+  "Mentioned together: window and limit": [
+    "Együttes említés: távolság és korlát",
+    "Nævnt sammen: afstand og grænse",
+    "Gemeinsam erwähnt: Abstand und Grenze",
+  ],
+  "Table layouts": ["Táblázat-elrendezések", "Tabellayouts", "Tabellenlayouts"],
+  "Who sees protected data": [
+    "Ki látja a védett adatokat",
+    "Hvem ser beskyttede data",
+    "Wer geschützte Daten sieht",
+  ],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {

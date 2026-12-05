@@ -155,6 +155,7 @@ class ApplyTest(unittest.TestCase):
         # The result is a profile like any other: it saves and reloads unchanged.
         self.assertEqual(domain_profile.validate(json.loads(json.dumps(profile))), profile)
         self.assertEqual(PROFILE["version"], domain_profile.load("bv")["version"])
+        self.assertEqual(PROFILE["ui"], profile["ui"])  # E33: the UI texts go along
 
     def test_malformed_items_refuse_the_whole_change(self):
         items = self.items()

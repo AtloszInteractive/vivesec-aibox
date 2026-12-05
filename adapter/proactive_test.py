@@ -1,16 +1,24 @@
 """Proactive chat: next-question suggestions and evidence observations (proactive.py)."""
 import copy
+import json
+import os
 import unittest
 
 import orchestrator
 import proactive
 from orchestrator_test import DOC, EDGES, NE, FakeGraph
 
+BV_PROFILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir,
+                          "graph_service", "profiles", "bv.json")
 
-def run(calls, graph=None, max_facts=40, query=""):
+
+def run(calls, graph=None, max_facts=40, query="", ui=None):
     graph = graph or FakeGraph()
+    prof = None
+    if ui is not None:
+        prof = dict(FakeGraph().post("/profile/get", {})["profile"], ui=ui)
     r = orchestrator.Run(graph, {"corpus_ids": ["c"], "access": None},
-                         lambda p: "/hr/" not in p, "Hungarian", max_facts, message=query)
+                         lambda p: "/hr/" not in p, "Hungarian", max_facts, prof, message=query)
     r.run(calls)
     return r
 
@@ -81,7 +89,7 @@ class ObservationTest(unittest.TestCase):
         r = run([{"tool": "relations", "args": {"entity": "Nagy Éva"}}],
                 graph=Graph(weak=True, docs=docs))
         got = proactive.observations(r, "Nagy Éva")
-        self.assertTrue(got[0].startswith("A válasz védett (informátori) adatot"), got)
+        self.assertTrue(got[0].startswith("A válasz védett adatot"), got)
         self.assertTrue(any(o.startswith("A talált kapcsolatok mind csak együttes") for o in got))
         self.assertTrue(any(o.startswith("1 forrásdokumentum szövegét") for o in got))
 
@@ -111,6 +119,58 @@ class ObservationTest(unittest.TestCase):
         r = run([{"tool": "relations", "args": {"entity": "Nagy Éva"}}],
                 graph=Plain(docs=docs))
         self.assertEqual([], proactive.observations(r, "Nagy Éva kapcsolatai"))
+
+
+@unittest.skipUnless(os.path.exists(BV_PROFILE), "needs graph_service/ next to adapter/")
+class ProfileHintTest(unittest.TestCase):
+    """E33: the industry's words come from the profile's `ui` block; the BV
+    profile gives the texts the box gave before, byte for byte."""
+
+    BEFORE = {
+        ("copresence", "hu"): "Kikkel volt egy helyen (pl. zárkában) ugyanabban az időben: "
+                              "Kovács Péter?",
+        ("copresence", "en"): "Who was in the same place (e.g. cell) at the same time as "
+                              "Kovács Péter?",
+        ("copresence", "da"): "Hvem var samme sted (f.eks. celle) på samme tid som Kovács Péter?",
+        ("copresence", "de"): "Wer war zur gleichen Zeit am selben Ort (z. B. Haftraum) wie "
+                              "Kovács Péter?",
+        ("protected", "hu"): "A válasz védett (informátori) adatot is tartalmaz: csak a "
+                             "jogosultak láthatják, továbbadni nem szabad.",
+        ("protected", "en"): "The answer includes protected (informant) data: only those "
+                             "entitled may see it; do not pass it on.",
+        ("protected", "da"): "Svaret indeholder beskyttede (informant)data: kun de berettigede "
+                             "må se dem; de må ikke videregives.",
+        ("protected", "de"): "Die Antwort enthält geschützte (Informanten-)Daten: nur "
+                             "Berechtigte dürfen sie sehen; nicht weitergeben.",
+    }
+
+    def setUp(self):
+        with open(BV_PROFILE, encoding="utf-8") as f:
+            self.ui = json.load(f)["ui"]
+
+    def protected_run(self, ui):
+        docs = {"d1": dict(DOC["d1"], source_path="/storage/drives/ops/~records/intel_log/"
+                                                   "~protected/N-1"), "d2": DOC["d2"]}
+        return run([{"tool": "relations", "args": {"entity": "Nagy Éva"}}],
+                   graph=Graph(docs=docs), ui=ui)
+
+    def test_bv_wording_is_unchanged(self):
+        inmate = run([{"tool": "relations", "args": {"entity": "Kovács Péter"}}], ui=self.ui)
+        protected = self.protected_run(self.ui)
+        for code in ("hu", "en", "da", "de"):
+            got = [s["question"] for s in proactive.suggestions(inmate, "x", code=code)]
+            self.assertIn(self.BEFORE[("copresence", code)], got)
+            self.assertIn(self.BEFORE[("protected", code)],
+                          proactive.observations(protected, "Nagy Éva", code=code))
+
+    def test_without_a_hint_the_texts_stay_neutral(self):
+        inmate = run([{"tool": "relations", "args": {"entity": "Kovács Péter"}}], ui={})
+        got = [s["question"] for s in proactive.suggestions(inmate, "x", code="en")]
+        self.assertIn("Who was in the same place at the same time as Kovács Péter?", got)
+        self.assertEqual("The answer includes protected data: only those entitled may see it; "
+                         "do not pass it on.",
+                         proactive.observations(self.protected_run({}), "Nagy Éva", code="en")[0])
+        self.assertFalse(any("zárk" in q or "cell" in q for q in got))
 
 
 if __name__ == "__main__":

@@ -115,5 +115,109 @@ class ProfileTest(unittest.TestCase):
                          re.findall(p["case_number"]["regex"], text))
 
 
+class UiBlockTest(unittest.TestCase):
+    """E33: the industry's UI texts live in the profile's optional `ui` block."""
+
+    def _raw(self, name="bv"):
+        import json
+        with open(os.path.join(domain_profile.PROFILES_DIR, name + ".json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_every_template_text_has_all_four_languages_and_known_needs(self):
+        for t in domain_profile.templates():
+            p = domain_profile.load(t["id"])
+            ui = p["ui"]
+            rel_ids = {r["id"] for r in p["relation_types"]}
+            texts = [ui[k] for k in domain_profile.UI_TEXTS if k in ui]
+            for s in ui["starters"]:
+                texts += [s["label"], s["template"]]
+                self.assertLessEqual(set(s["needs"]), rel_ids, s["id"])
+            self.assertTrue(ui["starters"], t["id"])
+            for text in texts:
+                self.assertEqual({"en", "hu", "da", "de"}, set(text), text)
+
+    def test_bv_keeps_its_wording(self):
+        ui = domain_profile.load("bv")["ui"]
+        self.assertEqual("Kapcsolatok", ui["graph_label"]["hu"])
+        self.assertEqual("Who was in the same cell at the same time as: ",
+                         next(s for s in ui["starters"] if s["id"] == "shared_cell")
+                         ["template"]["en"])
+        self.assertEqual("pl. zárkában", ui["copresence_hint"]["hu"])
+        # The neutral templates name no prison wording.
+        for name in ("generic", "manufacturing"):
+            text = str(domain_profile.load(name)["ui"]).casefold()
+            for word in ("zárka", "cell", "inmate", "fogvatartott", "informant"):
+                self.assertNotIn(word, text, name)
+
+    def test_bad_ui_blocks_are_rejected(self):
+        bad = [
+            {"colour": "red"},
+            {"graph_label": {"hu": "Kapcsolatok"}},
+            {"graph_label": {"en": "x", "fr": "y"}},
+            {"graph_label": {"en": "x" * 301}},
+            {"starters": {}},
+            {"starters": [{"id": "a", "label": {"en": "a"}, "template": {"en": "a"},
+                           "needs": ["BRIBED"]}]},
+            {"starters": [{"id": "a", "label": {"en": "a"}, "template": {"en": "a"}}] * 2},
+            {"starters": [{"id": "A", "label": {"en": "a"}, "template": {"en": "a"}}]},
+            {"starters": [{"id": "a", "label": {"en": "a"}}]},
+            {"starters": [{"id": "a", "label": {"en": "a"}, "template": {"en": "a"},
+                           "extra": 1}]},
+        ]
+        for ui in bad:
+            raw = self._raw()
+            raw["ui"] = ui
+            with self.assertRaises(domain_profile.ProfileError, msg=ui):
+                domain_profile.validate(raw)
+
+    def test_the_ui_block_is_not_an_extraction_rule(self):
+        p = domain_profile.load("bv")
+        bare = {k: v for k, v in p.items() if k != "ui"}
+        self.assertEqual(domain_profile.extraction_rules(bare), domain_profile.extraction_rules(p))
+        self.assertEqual(p["version"], domain_profile.extraction_version(bare, dict(p)))
+        self.assertEqual(p, domain_profile.validate(copy.deepcopy(p)))
+
+    def test_a_saved_profile_without_ui_takes_its_templates(self):
+        p = domain_profile.load("bv")
+        saved = {k: v for k, v in p.items() if k != "ui"}
+        self.assertEqual(p["ui"], domain_profile.with_template_ui(saved)["ui"])
+        # A relation type the saved profile dropped takes its questions with it.
+        fewer = dict(saved, relation_types=[r for r in saved["relation_types"]
+                                            if r["id"] != "VISITED"])
+        ids = [s["id"] for s in domain_profile.with_template_ui(fewer)["ui"]["starters"]]
+        self.assertNotIn("visitors_period", ids)
+        self.assertIn("shared_cell", ids)
+        # An explicit block stays, even an empty one; an unknown id has no template.
+        self.assertEqual({}, domain_profile.with_template_ui(dict(saved, ui={}))["ui"])
+        self.assertNotIn("ui", domain_profile.with_template_ui(dict(saved, id="custom")))
+        self.assertNotIn("ui", domain_profile.with_template_ui(dict(saved, id="../bv")))
+
+    def test_a_validation_message_names_its_field(self):
+        cases = {
+            "relation_types[3].label needs at least an English text": "relation_types[3].label",
+            "entity_subtypes[0].within must list other place": "entity_subtypes[0].within",
+            "identifier_patterns[1].regex: missing )": "identifier_patterns[1].regex",
+            "ui.starters[2].needs must list at most 5": "ui.starters[2].needs",
+            "profile.id must be a lowercase identifier": "id",
+            "profile.label needs at least an English text": "name",
+            "cooccurrence needs window in": "cooccurrence",
+            "profile: unknown keys ['x']": None,
+            "something else entirely": None,
+        }
+        for message, field in cases.items():
+            self.assertEqual(field, domain_profile.error_field(message), message)
+        # The real messages, end to end.
+        raw = self._raw()
+        raw["relation_types"][4]["from"] = []
+        with self.assertRaises(domain_profile.ProfileError) as caught:
+            domain_profile.validate(raw)
+        self.assertEqual("relation_types[4].from", domain_profile.error_field(str(caught.exception)))
+        raw = self._raw()
+        raw["name"] = {"hu": "x"}
+        with self.assertRaises(domain_profile.ProfileError) as caught:
+            domain_profile.validate(raw)
+        self.assertEqual("name", domain_profile.error_field(str(caught.exception)))
+
+
 if __name__ == "__main__":
     unittest.main()

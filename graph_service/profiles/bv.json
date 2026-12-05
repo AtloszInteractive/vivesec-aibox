@@ -135,5 +135,30 @@
      ],
      "text_columns": ["Információ"], "rag": true, "title_column": "ODIN-szám",
      "acl": {"column": "Intézet kód", "pattern": "group:bv-intezet-{value}", "always": ["group:bv-orszagos"]}}
-  ]
+  ],
+  "ui": {
+    "graph_label": {"en": "Relationships", "hu": "Kapcsolatok", "da": "Relationer", "de": "Beziehungen"},
+    "starters": [
+      {"id": "person_relations", "needs": [],
+       "label": {"en": "Relations of a person", "hu": "Egy személy kapcsolatai", "da": "En persons relationer", "de": "Beziehungen einer Person"},
+       "template": {"en": "Who is directly related to: ", "hu": "Kikkel áll közvetlen kapcsolatban: ", "da": "Hvem har direkte relation til: ", "de": "Wer steht in direkter Beziehung zu: "}},
+      {"id": "person_timeline", "needs": [],
+       "label": {"en": "Timeline of a person", "hu": "Egy személy idővonala", "da": "En persons tidslinje", "de": "Zeitachse einer Person"},
+       "template": {"en": "Show the timeline of: ", "hu": "Mutasd meg az idővonalát: ", "da": "Vis tidslinjen for: ", "de": "Zeige die Zeitachse von: "}},
+      {"id": "visitors_period", "needs": ["VISITED"],
+       "label": {"en": "Visitors in a period", "hu": "Látogatók egy időszakban", "da": "Besøgende i en periode", "de": "Besucher in einem Zeitraum"},
+       "template": {"en": "Who visited this person in 2026: ", "hu": "Kik látogatták 2026-ban: ", "da": "Hvem besøgte denne person i 2026: ", "de": "Wer hat diese Person 2026 besucht: "}},
+      {"id": "shared_cell", "needs": ["PLACED_IN"],
+       "label": {"en": "Shared cell", "hu": "Közös zárka", "da": "Fælles celle", "de": "Gemeinsame Zelle"},
+       "template": {"en": "Who was in the same cell at the same time as: ", "hu": "Kik voltak egy zárkában ugyanabban az időben vele: ", "da": "Hvem var i samme celle på samme tid som: ", "de": "Wer war zur selben Zeit in derselben Zelle wie: "}},
+      {"id": "shared_phone", "needs": ["USES"],
+       "label": {"en": "Shared phone number", "hu": "Közös telefonszám", "da": "Fælles telefonnummer", "de": "Gemeinsame Telefonnummer"},
+       "template": {"en": "Who uses the same phone number as: ", "hu": "Kik használják ugyanazt a telefonszámot, mint: ", "da": "Hvem bruger samme telefonnummer som: ", "de": "Wer nutzt dieselbe Telefonnummer wie: "}},
+      {"id": "common_relations", "needs": [],
+       "label": {"en": "Common relations of two people", "hu": "Két személy közös kapcsolatai", "da": "To personers fælles relationer", "de": "Gemeinsame Beziehungen zweier Personen"},
+       "template": {"en": "Who do these two have in common: ", "hu": "Kik a közös kapcsolataik: ", "da": "Hvem har disse to til fælles: ", "de": "Wen haben diese beiden gemeinsam: "}}
+    ],
+    "copresence_hint": {"en": "e.g. cell", "hu": "pl. zárkában", "da": "f.eks. celle", "de": "z. B. Haftraum"},
+    "protected_hint": {"en": "informant", "hu": "informátori", "da": "informant", "de": "Informanten-"}
+  }
 }

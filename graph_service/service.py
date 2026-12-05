@@ -5,7 +5,9 @@ externally: the adapter is the only caller, decides the caller's scope per
 request and sends it with every query (corpus_ids + access).
 
   ops      GET  /health
-  profile  POST /profile/get  /profile/templates  /profile/validate  /profile/set
+  profile  POST /profile/get  /profile/templates  /profile/template (one whole)
+           POST /profile/validate  /profile/set (dry_run: what saving would do)
+           (a refused profile names the field at fault: "field")
            POST /profile/suggest (what extraction found that the profile lacks, in the
            caller's scope)  /profile/suggest/apply (accepted items -> next version, unsaved)
   ingest   POST /graph/document/put  /graph/document/drop  /graph/document/acl
@@ -70,9 +72,14 @@ MAX_BODY = 64 * 1024 * 1024
 
 
 class HttpError(Exception):
-    def __init__(self, status, error):
+    def __init__(self, status, error, field=None):
         super().__init__(error)
-        self.status, self.error = status, error
+        self.status, self.error, self.field = status, error, field
+
+
+def _profile_error(e: Exception) -> HttpError:
+    """A refused profile, with the path of the field at fault for the editor."""
+    return HttpError(400, str(e), domain_profile.error_field(str(e)))
 
 
 class State:
@@ -90,9 +97,12 @@ class State:
 
 
 def initial_profile() -> dict:
+    """The saved profile, else GRAPH_PROFILE. One without a `ui` block (saved
+    before E33) takes its template's."""
     if PROFILE_PATH and os.path.exists(PROFILE_PATH):
-        return domain_profile.load(PROFILE_PATH)
-    return domain_profile.load(os.environ.get("GRAPH_PROFILE", "generic"))
+        return domain_profile.with_template_ui(domain_profile.load(PROFILE_PATH))
+    return domain_profile.with_template_ui(
+        domain_profile.load(os.environ.get("GRAPH_PROFILE", "generic")))
 
 
 def _int(body, name, default, low, high):
@@ -648,6 +658,13 @@ def handle_post(state: State, path: str, body: dict) -> dict:
         return {"profile": state.profile}
     if path == "/profile/templates":
         return {"templates": domain_profile.templates()}
+    if path == "/profile/template":
+        # A bundled template whole, for the editor to compare before switching.
+        template_id = body.get("id")
+        if not isinstance(template_id, str) \
+                or template_id not in {t["id"] for t in domain_profile.templates()}:
+            raise HttpError(404, "no such template")
+        return {"profile": domain_profile.load(template_id)}
     if path == "/profile/suggest":
         try:
             scope = Scope.parse(body, state.profile)
@@ -659,22 +676,28 @@ def handle_post(state: State, path: str, body: dict) -> dict:
         try:
             profile, changes = profile_suggest.apply(state.profile, body.get("items"))
         except domain_profile.ProfileError as e:
-            raise HttpError(400, str(e))
+            raise _profile_error(e)
         return {"profile": profile, "changes": changes}
     if path == "/profile/validate":
         try:
             return {"profile": domain_profile.validate(body.get("profile") or {})}
         except domain_profile.ProfileError as e:
-            raise HttpError(400, str(e))
+            raise _profile_error(e)
     if path == "/profile/set":
         try:
-            profile = domain_profile.validate(body.get("profile") or {})
+            profile = domain_profile.with_template_ui(
+                domain_profile.validate(body.get("profile") or {}))
         except domain_profile.ProfileError as e:
-            raise HttpError(400, str(e))
+            raise _profile_error(e)
+        dry_run = body.get("dry_run", False)
+        if not isinstance(dry_run, bool):
+            raise HttpError(400, "dry_run must be true or false")
         with state.lock:
-            if profile["version"] <= state.profile["version"] and profile["id"] == state.profile["id"]:
+            # Every save is a new version, also a switch to another template: the
+            # version only ever grows, so an older profile cannot come back unnoticed.
+            if profile["version"] <= state.profile["version"]:
                 raise HttpError(409, "profile version must increase (current %d)"
-                                % state.profile["version"])
+                                % state.profile["version"], "version")
             before = domain_profile.profile_tag(state.profile)
             ev = domain_profile.extraction_version(state.profile, profile)
             profile.pop("extraction_version", None)
@@ -682,6 +705,10 @@ def handle_post(state: State, path: str, body: dict) -> dict:
             if ev != profile["version"]:
                 profile["extraction_version"] = ev
                 profile["extraction_rules"] = domain_profile.extraction_rules(profile)
+            if dry_run:
+                # What saving would do, nothing saved (the editor's summary).
+                return {"profile": profile, "persisted": False, "dry_run": True,
+                        "reprocess_required": domain_profile.profile_tag(profile) != before}
             if PROFILE_PATH:
                 tmp = PROFILE_PATH + ".tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
@@ -792,7 +819,10 @@ def make_handler(state: State):
                 out.update(handle_post(state, self.path.split("?", 1)[0], body))
                 self._send(200, out)
             except HttpError as e:
-                self._send(e.status, {"ok": False, "error": e.error})
+                payload = {"ok": False, "error": e.error}
+                if e.field:
+                    payload["field"] = e.field
+                self._send(e.status, payload)
             except Exception as e:  # noqa: BLE001
                 self._send(500, {"ok": False, "error": "internal error: %s" % type(e).__name__})
 

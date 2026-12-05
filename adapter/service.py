@@ -208,6 +208,7 @@ import sample_fill  # noqa: E402
 import scheduler  # noqa: E402
 import scope  # noqa: E402
 import session  # noqa: E402
+import starters  # noqa: E402
 import chat_policy
 import storage  # noqa: E402
 import task_context  # noqa: E402
@@ -783,6 +784,8 @@ def _acl_loop():
 
 # Relationship analysis (E26): internal graph service, off unless GRAPH_URL is set.
 GRAPH = graph.GraphClient.from_env()
+# The relation count behind the typical questions (E33) must not hold up a fresh chat.
+STARTERS_TIMEOUT = 10
 GRAPH_FORWARD = graph.Forwarder.from_env(GRAPH, _flat_acl)
 # E29: the open text of structured records whose source the profile marks `rag`
 # (the intelligence log, ODIN), kept in the RAG in line with the graph.
@@ -1185,6 +1188,9 @@ def app_settings():
     analyst = APP_MODE == APP_ANALYST
     return {"mode": APP_MODE, "drive_browser": not analyst, "quick_actions": not analyst,
             "orchestrator": analyst and GRAPH.enabled, "purpose": purpose.public(PURPOSE),
+            # E33: relationship analysis exists here (GRAPH_URL); the UI hides its
+            # view and the questions that need it otherwise.
+            "graph": GRAPH.enabled,
             "watchlist": analyst and GRAPH.enabled and WATCHLIST,
             "office_agent": _office_agent_on(),
             "default_language": UI_LANGUAGE or None}
@@ -4058,6 +4064,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/file": self._drive_file_post,
                 "/api/v1/ui/files/children": self._ui_children,
                 "/api/v1/ui/feedback": self._feedback,
+                "/api/v1/ui/starters": self._ui_starters,
                 "/api/v1/ui/stt": self._stt,
                 "/api/v1/ui/tts": self._tts,
                 "/api/v1/storage/unlock": self._unlock,
@@ -4071,6 +4078,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/graph/review/undo": self._graph_review_undo,
                 "/api/v1/ui/graph/profile/get": self._graph_profile_get,
                 "/api/v1/ui/graph/profile/set": self._graph_profile_set,
+                "/api/v1/ui/graph/profile/template": self._graph_profile_template,
                 "/api/v1/ui/graph/profile/suggest": self._graph_profile_suggest,
                 "/api/v1/ui/graph/profile/suggest/apply": self._graph_profile_suggest_apply,
                 "/api/v1/ui/graph/dossier": self._graph_dossier,
@@ -6131,6 +6139,46 @@ class Handler(BaseHTTPRequestHandler):
         return (user, payload, req_scope, access,
                 {"corpus_ids": list(req_scope.corpus_ids), "access": access.as_rag()})
 
+    # -- typical questions of a fresh chat (E33, starters.py) -----------------
+    def _ui_starters(self):
+        """The name of the relationship view and the typical questions, from the
+        domain profile in the user's language (`lang`). A question is offered
+        only when the relation types it needs have data in the caller's own
+        scope, counted per request (never cached); a failed count offers none of
+        them. Without a graph: the general document questions."""
+        if self._locked_guard():
+            return
+        vvs = self._read_vvs()
+        if vvs is None:
+            return
+        user, drive = vvs
+        payload = self._read_json()
+        req_scope = self._scope_for(user, drive, payload)
+        if req_scope is None:
+            return
+        code = starters.lang_code(payload.get("lang"), DEFAULT_LANG_CODE)
+        prof, present = None, set()
+        if GRAPH.enabled:
+            access = self._access()
+            try:
+                # The profile is box-wide (cached briefly); the caller's view of it is not.
+                prof = orchestrator.for_caller(orchestrator.profile(GRAPH), access.as_rag())
+            except graph.GraphError as e:
+                sys.stderr.write("[adapter] starters: graph profile unavailable: %s\n" % e)
+            needs = sorted(starters.needed(prof))[:20]
+            if prof and needs:
+                try:
+                    res = GRAPH.post("/query/aggregate", {
+                        "corpus_ids": list(req_scope.corpus_ids), "access": access.as_rag(),
+                        "relations": needs, "group_by": "relation", "limit": len(needs)},
+                        timeout=STARTERS_TIMEOUT)
+                    present = {row.get("key") for row in res.get("rows") or []
+                               if (row.get("count") or 0) > 0}
+                except graph.GraphError as e:
+                    sys.stderr.write("[adapter] starters: relation count failed: %s\n" % e)
+        self._send(200, dict(starters.build(prof, code, present), ok=True, lang=code,
+                             graph=GRAPH.enabled))
+
     def _graph_post(self, path, body):
         """The graph's answer, or None after relaying its error."""
         try:
@@ -6700,17 +6748,36 @@ class Handler(BaseHTTPRequestHandler):
                          "can_import": self._can_import(user)})
 
     def _graph_profile_set(self):
+        """A graph administrator saves the profile as a new version; `dry_run`
+        only validates it and says whether documents must be read again (the
+        editor's summary before saving)."""
         ctx = self._graph_request()
         if ctx is None:
             return
         user, payload, _, _, _ = ctx
         if not self._graph_admin(user):
             return
-        res = self._graph_post("/profile/set", {"profile": payload.get("profile")})
+        dry_run = payload.get("dry_run") is True
+        res = self._graph_post("/profile/set", {"profile": payload.get("profile"),
+                                                "dry_run": dry_run})
         if res is not None:
-            sys.stderr.write("[adapter] graph: profile set to %s v%s by %s\n" % (
-                (res.get("profile") or {}).get("id"), (res.get("profile") or {}).get("version"),
-                user))
+            if not dry_run:
+                sys.stderr.write("[adapter] graph: profile set to %s v%s by %s\n" % (
+                    (res.get("profile") or {}).get("id"),
+                    (res.get("profile") or {}).get("version"), user))
+            self._send(200, res)
+
+    def _graph_profile_template(self):
+        """A bundled profile template whole, for the editor's comparison before a
+        switch (graph administrators)."""
+        ctx = self._graph_request()
+        if ctx is None:
+            return
+        user, payload, _, _, _ = ctx
+        if not self._graph_admin(user):
+            return
+        res = self._graph_post("/profile/template", {"id": str(payload.get("id") or "")})
+        if res is not None:
             self._send(200, res)
 
     def _graph_profile_suggest(self):

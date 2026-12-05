@@ -42,10 +42,16 @@ TEXT = {
         "da": "Undersøg relationerne for {a} på to niveauer",
         "de": "Untersuche die Beziehungen von {a} über zwei Ebenen"},
     "copresence": {
-        "hu": "Kikkel volt egy helyen (pl. zárkában) ugyanabban az időben: {a}?",
-        "en": "Who was in the same place (e.g. cell) at the same time as {a}?",
-        "da": "Hvem var samme sted (f.eks. celle) på samme tid som {a}?",
-        "de": "Wer war zur gleichen Zeit am selben Ort (z. B. Haftraum) wie {a}?"},
+        "hu": "Kikkel volt egy helyen ugyanabban az időben: {a}?",
+        "en": "Who was in the same place at the same time as {a}?",
+        "da": "Hvem var samme sted på samme tid som {a}?",
+        "de": "Wer war zur gleichen Zeit am selben Ort wie {a}?"},
+    # With the profile's ui.copresence_hint (BV: "pl. zárkában" / "e.g. cell").
+    "copresence_hint": {
+        "hu": "Kikkel volt egy helyen ({hint}) ugyanabban az időben: {a}?",
+        "en": "Who was in the same place ({hint}) at the same time as {a}?",
+        "da": "Hvem var samme sted ({hint}) på samme tid som {a}?",
+        "de": "Wer war zur gleichen Zeit am selben Ort ({hint}) wie {a}?"},
     "placed_here": {
         "hu": "Kik voltak itt elhelyezve, és mikor: {a}?",
         "en": "Who was placed in {a}, and when?",
@@ -118,13 +124,23 @@ TEXT = {
         "de": "Die Quellen weichen bei {what} ab ({name}): {values}. Prüfen Sie, ob es sich um "
               "eine Person handelt."},
     "protected": {
-        "hu": "A válasz védett (informátori) adatot is tartalmaz: csak a jogosultak láthatják, "
+        "hu": "A válasz védett adatot is tartalmaz: csak a jogosultak láthatják, "
               "továbbadni nem szabad.",
-        "en": "The answer includes protected (informant) data: only those entitled may see it; "
+        "en": "The answer includes protected data: only those entitled may see it; "
               "do not pass it on.",
-        "da": "Svaret indeholder beskyttede (informant)data: kun de berettigede må se dem; "
+        "da": "Svaret indeholder beskyttede data: kun de berettigede må se dem; "
               "de må ikke videregives.",
-        "de": "Die Antwort enthält geschützte (Informanten-)Daten: nur Berechtigte dürfen sie "
+        "de": "Die Antwort enthält geschützte Daten: nur Berechtigte dürfen sie "
+              "sehen; nicht weitergeben."},
+    # With the profile's ui.protected_hint (BV: "informátori" / "informant").
+    "protected_hint": {
+        "hu": "A válasz védett ({hint}) adatot is tartalmaz: csak a jogosultak láthatják, "
+              "továbbadni nem szabad.",
+        "en": "The answer includes protected ({hint}) data: only those entitled may see it; "
+              "do not pass it on.",
+        "da": "Svaret indeholder beskyttede ({hint})data: kun de berettigede må se dem; "
+              "de må ikke videregives.",
+        "de": "Die Antwort enthält geschützte ({hint})Daten: nur Berechtigte dürfen sie "
               "sehen; nicht weitergeben."},
     "partial": {
         "hu": "{n} forrásdokumentum szövegét a rendszer még nem dolgozta fel teljesen; a "
@@ -174,6 +190,24 @@ def _t(key, code, **values):
     return (entry.get(code) or entry["en"]).format(**values)
 
 
+def _hint(run, key, code):
+    """The domain profile's ui.<key> in the language, or None (then the text goes
+    without it)."""
+    entry = ((getattr(run, "_profile", None) or {}).get("ui") or {}).get(key)
+    if not isinstance(entry, dict):
+        return None
+    text = entry.get(code) or entry.get("en")
+    return text.strip() if isinstance(text, str) and text.strip() else None
+
+
+def _hinted(key, run, code, **values):
+    """TEXT[key], or its `<key>_hint` form with the profile's hint."""
+    hint = _hint(run, key + "_hint", code)
+    if hint is None:
+        return _t(key, code, **values)
+    return _t(key + "_hint", code, hint=hint, **values)
+
+
 def _fold(text):
     import unicodedata
     return "".join(c for c in unicodedata.normalize("NFD", str(text or "").casefold())
@@ -218,7 +252,8 @@ def suggestions(run, query, turns=0, code=None):
     out = []
 
     def add(key, **values):
-        question = _t(key, code, **values)
+        question = _hinted(key, run, code, **values) if key == "copresence" \
+            else _t(key, code, **values)
         if _fold(question) != _fold(query) and all(s["question"] != question for s in out):
             out.append({"label": question, "question": question})
 
@@ -265,7 +300,7 @@ def observations(run, query, code=None):
     out = []
     facts = _graph_facts(run)
     if any(PROTECTED_SEGMENT in (c.get("source_path") or "") for c in facts):
-        out.append(_t("protected", code))
+        out.append(_hinted("protected", run, code))
     if run.edge_facts and run.weak_facts == run.edge_facts:
         out.append(_t("weak_all", code))
     elif run.weak_facts:

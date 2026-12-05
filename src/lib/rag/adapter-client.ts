@@ -191,6 +191,9 @@ export type AdapterApp = {
   defaultLanguage?: string;
   /** The office agent (E30, ADAPTER_OFFICE_AGENT=on in workspace mode). */
   officeAgent: boolean;
+  /** E33: relationship analysis exists on this box (GRAPH_URL); false hides its
+   *  view. Undefined from an adapter before E33, which always offered it. */
+  graph?: boolean;
 };
 
 function readPurpose(raw: unknown): AdapterPurposeConfig {
@@ -249,6 +252,7 @@ function readApp(raw: unknown): AdapterApp {
   const purpose = readPurpose(v.purpose);
   const defaultLanguage =
     typeof v.default_language === "string" && v.default_language ? v.default_language : undefined;
+  const graph = typeof v.graph === "boolean" ? v.graph : undefined;
   // An adapter without the block is a workspace box.
   if (v.mode !== "analyst") {
     return {
@@ -260,6 +264,7 @@ function readApp(raw: unknown): AdapterApp {
       watchlist: false,
       defaultLanguage,
       officeAgent: v.office_agent === true,
+      graph,
     };
   }
   return {
@@ -271,6 +276,7 @@ function readApp(raw: unknown): AdapterApp {
     watchlist: v.watchlist === true,
     defaultLanguage,
     officeAgent: false,
+    graph,
   };
 }
 
@@ -1439,6 +1445,8 @@ export class AdapterGraphError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** E33: the profile field a refused profile is wrong at ("relation_types[3].label"). */
+    readonly field?: string,
   ) {
     super(message);
     this.name = "AdapterGraphError";
@@ -1455,6 +1463,7 @@ export async function adapterGraph<T>(
     | "review/undo"
     | "profile/get"
     | "profile/set"
+    | "profile/template"
     | "profile/suggest"
     | "profile/suggest/apply"
     | "dossier"
@@ -1493,6 +1502,7 @@ export async function adapterGraph<T>(
     throw new AdapterGraphError(
       (j.error as string) ?? `ui/graph/${endpoint} HTTP ${res.status}`,
       res.status,
+      typeof j.field === "string" && j.field ? j.field : undefined,
     );
   }
   // A body cut off on the way (e.g. a dropped HTTP/2 connection) reads as {}:
@@ -2776,6 +2786,38 @@ export async function adapterTaskSave(
     stored: body.stored === true,
     sha256: str(body.sha256) || undefined,
     output: str(body.output) || output,
+  };
+}
+
+/** E33: a typical question of a fresh chat; profile texts come translated. */
+export type ChatStarter = { id: string; label: string; template: string };
+
+export type ChatStarters = {
+  /** The relationship view's name from the domain profile; null: the default. */
+  graphLabel: string | null;
+  starters: ChatStarter[];
+  source: "profile" | "documents";
+  graph: boolean;
+};
+
+/** The typical questions for the caller's scope, in `lang` (a code: "hu"). A
+ *  POST: the tile drops a GET's query string. */
+export async function adapterStarters(
+  input: Scope & { lang?: string; drives?: string[] },
+): Promise<ChatStarters> {
+  const { body } = await officeCall(
+    "starters",
+    { lang: input.lang, drives: input.drives?.length ? input.drives : undefined },
+    input,
+    15_000,
+  );
+  return {
+    graphLabel: str(body.graph_label) || null,
+    starters: objList<Record<string, unknown>>(body.starters)
+      .map((s) => ({ id: str(s.id), label: str(s.label), template: str(s.template) }))
+      .filter((s) => s.id && s.label && s.template),
+    source: body.source === "profile" ? "profile" : "documents",
+    graph: body.graph === true,
   };
 }
 

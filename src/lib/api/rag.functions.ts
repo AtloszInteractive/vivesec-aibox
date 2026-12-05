@@ -51,6 +51,7 @@ import {
   adapterTaskSubmit,
   adapterTaskSuggest,
   adapterTemplateLibrary,
+  adapterStarters,
   adapterTranscribe,
   AdapterError,
   AdapterJobContinuesError,
@@ -88,6 +89,8 @@ export type {
   AdapterTaskEstimate,
   AdapterInvestigation,
   AdapterSuggestion,
+  ChatStarter,
+  ChatStarters as ChatStartersInfo,
   OfficeCoverage,
   OfficeOffer,
   OfficeProposal,
@@ -542,6 +545,12 @@ export function saveOfficeTask(
 /** The library templates the caller may choose as the sample of a task. */
 export function listTemplateLibrary(drive?: string, drives?: string[]) {
   return adapterTemplateLibrary({ drive, drives });
+}
+
+/** E33: the relationship view's name and a fresh chat's typical questions, from
+ *  the box's domain profile in the screen language (a code: "hu"). */
+export function listChatStarters(lang: string, drive?: string, drives?: string[]) {
+  return adapterStarters({ lang, drive, drives });
 }
 
 export function suggestOfficeTask(input: {

@@ -129,6 +129,93 @@ class ServiceHttpTest(unittest.TestCase):
         finally:
             service.API_KEY = old
 
+    def test_a_profile_saved_without_ui_keeps_the_templates(self):
+        # E33: a profile saved before the `ui` block existed (or by an editor that
+        # does not know it) keeps BV's wording, and the documents stay current.
+        profile = domain_profile.load("bv")
+        tag = domain_profile.profile_tag(profile)
+        bare = {k: v for k, v in profile.items() if k != "ui"}
+        bare["version"] += 1
+        status, body = self.post("/profile/set", {"profile": bare})
+        self.assertEqual((200, False), (status, body["reprocess_required"]))
+        self.assertEqual(profile["ui"], self.state.profile["ui"])
+        self.assertEqual(tag, domain_profile.profile_tag(self.state.profile))
+        self.assertEqual(profile["ui"], self.post("/profile/get", {})[1]["profile"]["ui"])
+
+    def test_the_saved_profile_file_takes_its_templates_ui_on_start(self):
+        import tempfile
+        bare = {k: v for k, v in domain_profile.load("bv").items() if k != "ui"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "profile.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(bare, f, ensure_ascii=False)
+            old = service.PROFILE_PATH
+            service.PROFILE_PATH = path
+            try:
+                loaded = service.initial_profile()
+            finally:
+                service.PROFILE_PATH = old
+        self.assertEqual(domain_profile.load("bv")["ui"], loaded["ui"])
+
+    def test_switching_to_another_template_still_needs_a_higher_version(self):
+        # The profile editor (E33): a template's own version may be lower than the
+        # active profile's; the saved one must still be newer.
+        generic = domain_profile.load("generic")
+        status, body = self.post("/profile/set", {"profile": generic})
+        self.assertEqual((409, "version"), (status, body.get("field")))
+        generic["version"] = self.state.profile["version"] + 1
+        status, body = self.post("/profile/set", {"profile": generic})
+        self.assertEqual((200, True, "generic"),
+                         (status, body["reprocess_required"], self.state.profile["id"]))
+        # Back to the BV template: newer again, its documents read again.
+        bv = domain_profile.load("bv")
+        self.assertEqual(409, self.post("/profile/set", {"profile": bv})[0])
+        bv["version"] = self.state.profile["version"] + 1
+        self.assertEqual(200, self.post("/profile/set", {"profile": bv})[0])
+
+    def test_a_dry_run_says_what_saving_would_do_and_saves_nothing(self):
+        import tempfile
+        profile = domain_profile.load("bv")
+        profile["version"] += 1
+        profile["relation_types"][-1]["synonyms"] = ["része"]
+        with tempfile.TemporaryDirectory() as tmp:
+            old = service.PROFILE_PATH
+            service.PROFILE_PATH = os.path.join(tmp, "profile.json")
+            try:
+                status, body = self.post("/profile/set", {"profile": profile, "dry_run": True})
+                self.assertFalse(os.path.exists(service.PROFILE_PATH))
+            finally:
+                service.PROFILE_PATH = old
+        self.assertEqual((200, True, True, False),
+                         (status, body["dry_run"], body["reprocess_required"], body["persisted"]))
+        self.assertEqual(profile["version"], body["profile"]["version"])
+        self.assertEqual(profile["version"] - 1, self.state.profile["version"])
+        # Only the name changed: no reprocessing.
+        named = domain_profile.load("bv")
+        named["version"] += 1
+        named["name"]["en"] = "Prisons"
+        body = self.post("/profile/set", {"profile": named, "dry_run": True})[1]
+        self.assertFalse(body["reprocess_required"])
+        self.assertEqual(400, self.post("/profile/set", {"profile": named, "dry_run": "yes"})[0])
+
+    def test_a_refused_profile_names_the_field_at_fault(self):
+        profile = domain_profile.load("bv")
+        profile["version"] += 1
+        profile["relation_types"][3]["label"] = {"hu": "csak magyarul"}
+        status, body = self.post("/profile/set", {"profile": profile})
+        self.assertEqual((400, "relation_types[3].label"), (status, body["field"]))
+        profile = domain_profile.load("bv")
+        profile["ui"]["starters"][2]["needs"] = ["BRIBED"]
+        status, body = self.post("/profile/set", {"profile": profile, "dry_run": True})
+        self.assertEqual((400, "ui.starters[2].needs"), (status, body["field"]))
+
+    def test_a_template_whole(self):
+        status, body = self.post("/profile/template", {"id": "manufacturing"})
+        self.assertEqual((200, "manufacturing"), (status, body["profile"]["id"]))
+        self.assertIn("ui", body["profile"])
+        for bad in ("../bv", "nope", None):
+            self.assertEqual(404, self.post("/profile/template", {"id": bad})[0])
+
 
 if __name__ == "__main__":
     unittest.main()

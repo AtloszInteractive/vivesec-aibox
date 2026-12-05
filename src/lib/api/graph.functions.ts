@@ -80,22 +80,68 @@ export type GraphTimelineItem = {
 };
 
 export type GraphLabel = Partial<Record<"en" | "hu" | "da" | "de", string>>;
+export type GraphSubtype = {
+  id: string;
+  type: GraphEntityType;
+  label: GraphLabel;
+  /** A place known only inside a larger one (a cell inside an institution). */
+  within?: string[];
+  structured_only?: boolean;
+};
+export type GraphRelationType = {
+  id: string;
+  label: GraphLabel;
+  from: GraphEntityType[];
+  to: GraphEntityType[];
+  synonyms: string[];
+  symmetric?: boolean;
+  presence?: boolean;
+  holding?: boolean;
+  protected?: boolean;
+  structured_only?: boolean;
+  from_subtypes?: string[];
+  to_subtypes?: string[];
+};
+export type GraphIdentifierPattern = {
+  id: string;
+  subtype: string;
+  label: GraphLabel;
+  regex: string;
+  normalize: string;
+};
+/** E33: one typical question of a fresh chat. */
+export type GraphStarter = { id: string; label: GraphLabel; template: GraphLabel; needs: string[] };
+/** E33: what the UI shows for this industry. */
+export type GraphProfileUi = {
+  graph_label?: GraphLabel;
+  starters?: GraphStarter[];
+  copresence_hint?: GraphLabel;
+  protected_hint?: GraphLabel;
+};
 export type GraphProfile = {
   id: string;
   version: number;
   name: GraphLabel;
   description?: string;
-  entity_subtypes: { id: string; type: GraphEntityType; label: GraphLabel }[];
-  relation_types: {
-    id: string;
-    label: GraphLabel;
-    from: GraphEntityType[];
-    to: GraphEntityType[];
-    synonyms: string[];
-    symmetric?: boolean;
-    presence?: boolean;
-  }[];
+  entity_subtypes: GraphSubtype[];
+  relation_types: GraphRelationType[];
+  identifier_patterns?: GraphIdentifierPattern[];
+  ui?: GraphProfileUi;
 } & Record<string, unknown>;
+/** A bundled industry template, as /profile/get lists it. */
+export type GraphProfileTemplate = {
+  id: string;
+  version: number;
+  name: GraphLabel;
+  description: string;
+};
+/** What saving a profile did, or would do (dry_run). */
+export type GraphProfileSaved = {
+  profile: GraphProfile;
+  reprocess_required: boolean;
+  persisted: boolean;
+  dry_run?: boolean;
+};
 
 /** One suggestion of graph_service/profile_suggest.py; the administrator may
  *  edit it before applying. Never carries a quote, a name or a value. */
@@ -324,12 +370,17 @@ export const graphApi = {
   profile: (drive: string) =>
     adapterGraph<{
       profile: GraphProfile;
-      templates: unknown[];
+      templates: GraphProfileTemplate[];
       can_edit: boolean;
       can_import?: boolean;
     }>("profile/get", {}, drive),
-  saveProfile: (drive: string, profile: unknown) =>
-    adapterGraph<{ profile: GraphProfile }>("profile/set", { profile }, drive),
+  /** Saves the profile as a new version; `dryRun` only validates it on the box
+   *  and says whether documents must be read again. */
+  saveProfile: (drive: string, profile: unknown, dryRun = false) =>
+    adapterGraph<GraphProfileSaved>("profile/set", { profile, dry_run: dryRun }, drive),
+  /** A bundled template whole (graph administrators). */
+  profileTemplate: (drive: string, id: string) =>
+    adapterGraph<{ profile: GraphProfile }>("profile/template", { id }, drive),
   /** What extraction kept that the profile lacks (graph admins; one model call,
    *  which waits for the GPU, hence the long timeout). */
   profileSuggest: (drive: string) =>

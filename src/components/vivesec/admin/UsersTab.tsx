@@ -277,7 +277,7 @@ function UserDialog({
             hint={tm(
               currentApp() === "office"
                 ? "Used in the permission rules as group:<name>."
-                : "Used in the permission rules as group:<name>. Relationship-analysis records are visible only to the groups their profile names (bv: bv-orszagos, bv-intezet-<code>).",
+                : "Used in the permission rules as group:<name>. Relationship-analysis records are visible only to the groups their profile names.",
             )}
             known={users.flatMap((u) => u.groups)}
             selected={groups}

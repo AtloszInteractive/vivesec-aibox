@@ -42,6 +42,32 @@ class ProfileError(ValueError):
     pass
 
 
+# The field a validation message starts with: "relation_types[3].label needs ...".
+_FIELD = re.compile(r"^((?:profile|[a-z_]+(?:\[\d+\])?)(?:\.[a-z_]+(?:\[\d+\])?)*)(?=[ :])")
+
+
+def error_field(message: str) -> str | None:
+    """The path of the field a validation message is about, as the editor marks it
+    ("relation_types[3].label", "ui.starters[0].needs", "version"), or None. The
+    profile's own keys come without the "profile." prefix."""
+    m = _FIELD.match(message or "")
+    if not m:
+        return None
+    path = m.group(1)
+    if path == "profile":
+        return None
+    if path == "profile.label":  # the profile's name goes through _label
+        return "name"
+    path = path[len("profile."):] if path.startswith("profile.") else path
+    return path if path.split(".")[0].split("[")[0] in _TOP_KEYS else None
+
+
+_TOP_KEYS = frozenset(("id", "version", "name", "description", "entity_subtypes",
+                       "identifier_patterns", "relation_types", "resolution", "cooccurrence",
+                       "table_mappings", "structured_sources", "protected_principals",
+                       "extraction_version", "ui"))
+
+
 def _keys(obj, allowed, where):
     if not isinstance(obj, dict):
         raise ProfileError("%s must be an object" % where)
@@ -94,7 +120,7 @@ def profile_tag(profile: dict) -> str:
 
 # What does not change how documents are extracted and resolved.
 _NOT_EXTRACTION = ("version", "extraction_version", "extraction_rules", "name", "description",
-                   "structured_sources")
+                   "structured_sources", "ui")
 
 
 def extraction_rules(profile: dict) -> str:
@@ -139,7 +165,7 @@ def validate(raw: dict) -> dict:
     _keys(raw, ("id", "version", "name", "description", "entity_subtypes", "identifier_patterns",
                 "relation_types", "resolution", "cooccurrence", "table_mappings",
                 "structured_sources", "protected_principals", "extraction_version",
-                "extraction_rules"), "profile")
+                "extraction_rules", "ui"), "profile")
     if not isinstance(raw.get("id"), str) or not _ID.match(raw["id"]):
         raise ProfileError("profile.id must be a lowercase identifier")
     if not isinstance(raw.get("version"), int) or raw["version"] < 1:
@@ -316,6 +342,8 @@ def validate(raw: dict) -> dict:
     sources = _structured_sources(raw.get("structured_sources"), out)
     if sources:
         out["structured_sources"] = sources
+    if raw.get("ui") is not None:
+        out["ui"] = _ui(raw["ui"], rel_ids)
     # An older extraction version holds only while the extraction rules are the
     # ones it was recorded with: a profile file edited by hand (or any other
     # change of the rules) falls back to its own version, so documents turn stale.
@@ -324,6 +352,83 @@ def validate(raw: dict) -> dict:
         out["extraction_version"] = ev
         out["extraction_rules"] = raw["extraction_rules"]
     return out
+
+
+# -- what the UI shows for this industry (E33) ---------------------------------------
+
+UI_TEXTS = ("graph_label", "copresence_hint", "protected_hint")
+MAX_STARTERS = 12
+MAX_NEEDS = 5
+MAX_UI_TEXT = 300
+
+
+def _ui_text(raw, where):
+    """A text in the profile's languages: English required, each at most MAX_UI_TEXT."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("en"), str) or not raw["en"].strip():
+        raise ProfileError("%s needs at least an English text" % where)
+    for lang, text in raw.items():
+        if lang not in LANGS or not isinstance(text, str) or len(text) > MAX_UI_TEXT:
+            raise ProfileError("%s: unsupported language %r or text longer than %d"
+                               % (where, lang, MAX_UI_TEXT))
+    return dict(raw)
+
+
+def _ui(raw, rel_ids) -> dict:
+    """The optional `ui` block: the name of the relationship view, the typical
+    questions a fresh chat offers (each shown only where the relation types it
+    `needs` exist) and the hints put into the proactive texts. Presentation
+    only: never part of the extraction rules."""
+    _keys(raw, UI_TEXTS + ("starters",), "ui")
+    out = {}
+    for key in UI_TEXTS:
+        if raw.get(key) is not None:
+            out[key] = _ui_text(raw[key], "ui." + key)
+    starters = raw.get("starters")
+    if starters is not None:
+        if not isinstance(starters, list) or len(starters) > MAX_STARTERS:
+            raise ProfileError("ui.starters must be a list of at most %d items" % MAX_STARTERS)
+        seen = set()
+        out["starters"] = []
+        for i, s in enumerate(starters):
+            where = "ui.starters[%d]" % i
+            _keys(s, ("id", "label", "template", "needs"), where)
+            if not isinstance(s.get("id"), str) or not _ID.match(s["id"]) or s["id"] in seen:
+                raise ProfileError("%s.id must be a unique lowercase identifier" % where)
+            seen.add(s["id"])
+            needs = s.get("needs", [])
+            if not isinstance(needs, list) or len(needs) > MAX_NEEDS \
+                    or any(n not in rel_ids for n in needs):
+                raise ProfileError("%s.needs must list at most %d relation types of the profile"
+                                   % (where, MAX_NEEDS))
+            out["starters"].append({"id": s["id"], "label": _ui_text(s.get("label"),
+                                                                     where + ".label"),
+                                    "template": _ui_text(s.get("template"), where + ".template"),
+                                    "needs": list(dict.fromkeys(needs))})
+    return out
+
+
+def with_template_ui(profile: dict) -> dict:
+    """A profile without a `ui` block takes the one of the bundled template of the
+    same id (a profile an administrator saved before E33 has none), keeping only
+    the questions whose relation types it still has. An explicit block, even an
+    empty one, stays as it is."""
+    if "ui" in profile:
+        return profile
+    path = os.path.join(PROFILES_DIR, "%s.json" % profile.get("id"))
+    if not _ID.match(str(profile.get("id") or "")) or not os.path.exists(path):
+        return profile
+    with open(path, encoding="utf-8") as f:
+        ui = (json.load(f) or {}).get("ui")
+    if not isinstance(ui, dict):
+        return profile
+    rel_ids = {r["id"] for r in profile.get("relation_types") or []}
+    if isinstance(ui.get("starters"), list):
+        ui = dict(ui, starters=[s for s in ui["starters"] if isinstance(s, dict)
+                                and set(s.get("needs") or []) <= rel_ids])
+    try:
+        return dict(profile, ui=_ui(ui, rel_ids))
+    except ProfileError:
+        return profile
 
 
 # -- structured sources (periodic exports, structured_import.py) --------------------

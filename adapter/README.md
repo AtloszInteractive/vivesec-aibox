@@ -978,7 +978,14 @@ Off unless `GRAPH_URL` points at the internal `graph_service`. Then:
   `ADAPTER_GRAPH_ADMINS` (empty: nobody); `/review/history` lists the decisions
   newest first (who, when, `undoable`) as far as the caller may see both people
   as they were before the decision, plus `can_undo`; `/profile/get` returns the
-  profile, the templates and `can_edit`. A merge records what the folded person
+  profile, the templates and `can_edit`. The profile editor (E33, the Domain
+  profile tab) saves through `/profile/set`: every save is a new version, higher
+  than the active one even when it switches to another template; `dry_run: true`
+  only validates the draft on the graph and answers `reprocess_required` (the
+  summary before saving); a refused profile names the field at fault (`field`,
+  e.g. `relation_types[3].label`). `/profile/template {id}` returns a bundled
+  template whole for the comparison before a switch (graph administrators). A
+  merge records what the folded person
   brought (mentions, attributes and relationship evidence per document, with the
   document paths); undoing it revives that person and writes those documents
   back onto it: a document only that person was named in moves back whole (also
@@ -1129,7 +1136,28 @@ birth data of a person asked about, documents not fully processed yet, data afte
 the year asked about). Both come from the planner's results without a model
 call, never score or rank people, and name entities after a colon so no
 language's inflection breaks. Their language is the question's, else the
-answer's, else `ADAPTER_DEFAULT_LANG` (`hu|en|da|de`, default `en`).
+answer's, else `ADAPTER_DEFAULT_LANG` (`hu|en|da|de`, default `en`). The
+industry's words come from the domain profile's `ui` block (E33):
+`copresence_hint` ("pl. zárkában" in `bv`) and `protected_hint` ("informátori")
+go into the co-presence question and the protected-data observation; without
+them both are said neutrally.
+
+**Typical questions and the view's name (E33, `starters.py`)**: `POST
+/api/v1/ui/starters {lang, drives?}` (POST: the tile drops a GET's query
+string; the same VVS identity and server-side scope as every `/ui/*` call)
+returns `{graph, graph_label, starters: [{id, label, template}], source}` in the
+user's language. With a graph (`GRAPH_URL`), they come from the profile's `ui`
+block (`graph_label`, `starters` with the relation types each `needs`), seen as
+the caller may (no protected relation for a non-member). A question is offered
+only when every type it needs has data in the caller's scope: one
+`/query/aggregate` (`group_by: relation`) per request, never cached, up to 10 s;
+a failed count offers no question that needs data (fail closed). The profile
+itself is the box-wide one the planner caches for a minute. Without a graph, an
+unreadable profile or no question left (`source: documents`): general document
+questions (summary, deadlines, comparison, a topic) in the four languages.
+`/status` `app.graph` says whether the box has relationship analysis; the UI
+hides the view and its button without it. Tests: `starters_test` (BV's texts
+byte for byte against the real `graph_service/profiles/bv.json`).
 
 **Watchlist pilot** (`watch.py`, `ADAPTER_WATCHLIST`, default `off`; only `on`
 enables it): an analyst marks a graph entity (`POST /api/v1/ui/graph/watch/add

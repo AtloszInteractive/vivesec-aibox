@@ -58,6 +58,7 @@ import {
   markRagJobSeen,
   platformInsight,
   ragHealth,
+  listChatStarters,
   renameConversation,
   saveToDrive,
   sendFeedback,
@@ -83,6 +84,8 @@ import {
   type AdapterJobProgress,
   type AdapterInvestigation,
   type AdapterSuggestion,
+  type ChatStarter,
+  type ChatStartersInfo,
 } from "@/lib/api/rag.functions";
 import {
   graphApi,
@@ -1259,6 +1262,14 @@ function ViveSecAppInner() {
     setPackFromChat(false);
   }
   const [watchlist, setWatchlist] = useState(false);
+  // E33: relationship analysis exists on this box (GRAPH_URL). Unknown until the
+  // box answers, so the view's button never flashes up on a box without one; an
+  // adapter from before E33 does not say and always had it.
+  const [graphAvailable, setGraphAvailable] = useState<boolean | null>(null);
+  // The view's name and a fresh chat's typical questions, from the box's domain
+  // profile; null while unknown or after a failure (the neutral defaults).
+  const [starterInfo, setStarterInfo] = useState<ChatStartersInfo | null>(null);
+  const graphLabel = starterInfo?.graphLabel || tm("Connections");
   // Concept 5.2: the case reference / legal basis of this session's queries,
   // and whether the box requires one (/status app.purpose).
   const [purposeConfig, setPurposeConfig] = useState<AdapterPurposeConfig>({
@@ -1304,6 +1315,7 @@ function ViveSecAppInner() {
       if (h.ok) setBoxVersion(h.version ?? null);
       if (h.ok) setAppMode(h.app?.mode === "analyst" ? "analyst" : "workspace");
       if (h.ok) setWatchlist(Boolean(h.app?.watchlist));
+      if (h.ok) setGraphAvailable(h.app?.graph ?? true);
       if (h.ok) setOfficeAgent(Boolean(h.app?.officeAgent));
       if (h.ok && h.app) setPurposeConfig(h.app.purpose);
       if (h.ok) suggestLang(h.app?.defaultLanguage);
@@ -1403,6 +1415,23 @@ function ViveSecAppInner() {
     }
     return activeRoot ? [activeRoot] : [];
   }, [scopeFor, drive, scopeDrives, scopeChoice, activeRoot]);
+  // E33: asked again for another drive, scope or language (the box counts the
+  // data behind each question in that scope); a failure keeps the neutral list.
+  const starterScope = selectedDrives.join("\n");
+  useEffect(() => {
+    if (boxState !== "online" || officeApp || appMode === null) return;
+    let live = true;
+    listChatStarters(
+      lang.toLowerCase(),
+      drive || undefined,
+      starterScope ? starterScope.split("\n") : undefined,
+    )
+      .then((info) => live && setStarterInfo(info))
+      .catch(() => live && setStarterInfo(null));
+    return () => {
+      live = false;
+    };
+  }, [boxState, officeApp, appMode, lang, drive, starterScope]);
   const scopeMulti =
     selectedDrives.length > 1 || (selectedDrives.length === 0 && scopeDrives.length > 1);
   const driveScope = useMemo(
@@ -3568,14 +3597,14 @@ function ViveSecAppInner() {
               </div>
             </div>
             <div className="ml-auto flex items-center gap-2">
-              {!officeApp && (
+              {!officeApp && graphAvailable === true && (
                 <button
                   onClick={() => setGraphOpen((v) => !v)}
                   className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border border-ink/10 bg-ink/5 px-3 py-1.5 text-xs text-ink/80 hover:bg-ink/10 transition"
                   style={graphOpen ? { borderColor: `${ACCENT}88` } : undefined}
                 >
                   <Network className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">{tm("Relationships")}</span>
+                  <span className="hidden sm:inline">{graphLabel}</span>
                 </button>
               )}
               {driveChoosable && (scopeDrives.length > 1 || scopeProbed) && (
@@ -3923,6 +3952,7 @@ function ViveSecAppInner() {
                         <WatchCard key={drive} drive={drive} onTemplate={putInComposer} />
                       )}
                       <ChatStarters
+                        starters={starterInfo?.starters}
                         previous={conversations.find(
                           (c) => c.id !== conversationId && c.turn_count > 0,
                         )}
@@ -4790,6 +4820,7 @@ function ViveSecAppInner() {
                 drive={drive}
                 initial={graphInitial}
                 visible={graphOpen}
+                title={graphLabel}
                 watchlist={watchlist}
                 purposeNote={purposeMissing ? tm(purposeText(purposeConfig, "banner")) : null}
                 onAskPurpose={() => setPurposeDialog(true)}
@@ -7501,29 +7532,33 @@ function WatchCard({ drive, onTemplate }: { drive: string; onTemplate: (text: st
   );
 }
 
-/** Typical questions of the analyst's work (the golden flows): each puts its
- *  opening into the composer, the user adds the name. */
-const STARTERS: { label: string; template: string }[] = [
-  { label: "Relations of a person", template: "Who is directly related to: " },
-  { label: "Timeline of a person", template: "Show the timeline of: " },
-  { label: "Visitors in a period", template: "Who visited this person in 2026: " },
-  { label: "Shared cell", template: "Who was in the same cell at the same time as: " },
-  { label: "Shared phone number", template: "Who uses the same phone number as: " },
-  { label: "Common relations of two people", template: "Who do these two have in common: " },
+/** The general document questions a fresh chat falls back to when the box
+ *  cannot name its own (E33): never an industry's. */
+const FALLBACK_STARTERS: { label: string; template: string }[] = [
+  { label: "Summarise a document", template: "Summarise the main points of: " },
+  { label: "Deadlines and dates", template: "Which deadlines and dates appear in: " },
+  { label: "Compare two documents", template: "What are the differences between: " },
+  { label: "Where a topic is covered", template: "Which documents deal with: " },
 ];
 
 /** Proactive chat: an empty conversation offers to continue the last one and
- *  the typical questions. */
+ *  the typical questions (the box's, from its domain profile, already in the
+ *  screen language). */
 function ChatStarters({
+  starters,
   previous,
   onOpen,
   onTemplate,
 }: {
+  starters?: ChatStarter[];
   previous?: ConversationSummary;
   onOpen: (id: string) => void;
   onTemplate: (text: string) => void;
 }) {
   const { tm } = useLang();
+  const items: ChatStarter[] = starters?.length
+    ? starters
+    : FALLBACK_STARTERS.map((s) => ({ id: s.label, label: tm(s.label), template: tm(s.template) }));
   return (
     <div className="rounded-2xl border border-ink/10 bg-ink/[0.03] p-4">
       {previous && (
@@ -7540,15 +7575,15 @@ function ChatStarters({
         {tm("Start with a typical question")}
       </div>
       <div className="flex flex-wrap gap-1.5">
-        {STARTERS.map((s) => (
+        {items.map((s) => (
           <button
-            key={s.label}
-            onClick={() => onTemplate(tm(s.template))}
-            title={tm(s.template)}
+            key={s.id}
+            onClick={() => onTemplate(s.template)}
+            title={s.template}
             className="inline-flex items-center gap-1.5 rounded-full border border-ink/15 px-2.5 py-1 text-[11.5px] text-ink/75 transition hover:border-ink/30 hover:bg-ink/[0.06] hover:text-ink"
           >
             <CornerDownRight className="h-3 w-3 shrink-0" style={{ color: ACCENT_TEXT }} />
-            {tm(s.label)}
+            {s.label}
           </button>
         ))}
       </div>

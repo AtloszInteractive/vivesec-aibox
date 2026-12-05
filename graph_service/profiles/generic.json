@@ -31,5 +31,27 @@
     "person": {"strong_keys": [], "match_fields": ["name", "dob", "mother_name", "birthplace"], "auto_merge": 0.95, "review": 0.7},
     "organization": {"strong_keys": [], "match_fields": ["name", "address"], "auto_merge": 0.95, "review": 0.75}
   },
-  "cooccurrence": {"window": "sentence", "max_entities": 25}
+  "cooccurrence": {"window": "sentence", "max_entities": 25},
+  "ui": {
+    "starters": [
+      {"id": "entity_connections", "needs": [],
+       "label": {"en": "Connections of a person or organisation", "hu": "Egy személy vagy szervezet kapcsolatai", "da": "Forbindelser for en person eller organisation", "de": "Verbindungen einer Person oder Organisation"},
+       "template": {"en": "What is directly connected to: ", "hu": "Mi kapcsolódik közvetlenül ehhez: ", "da": "Hvad er direkte forbundet med: ", "de": "Was ist direkt verbunden mit: "}},
+      {"id": "timeline", "needs": [],
+       "label": {"en": "Timeline", "hu": "Idővonal", "da": "Tidslinje", "de": "Zeitachse"},
+       "template": {"en": "Show the timeline of: ", "hu": "Mutasd meg az idővonalát: ", "da": "Vis tidslinjen for: ", "de": "Zeige die Zeitachse von: "}},
+      {"id": "organisation_members", "needs": ["WORKS_FOR"],
+       "label": {"en": "People of an organisation", "hu": "Egy szervezet munkatársai", "da": "Personer i en organisation", "de": "Personen einer Organisation"},
+       "template": {"en": "Who works for or belongs to: ", "hu": "Kik dolgoznak itt, vagy kik tartoznak ide: ", "da": "Hvem arbejder for eller hører til: ", "de": "Wer arbeitet für oder gehört zu: "}},
+      {"id": "shared_identifier", "needs": ["USES"],
+       "label": {"en": "Shared phone number or e-mail", "hu": "Közös telefonszám vagy e-mail-cím", "da": "Fælles telefonnummer eller e-mail", "de": "Gemeinsame Telefonnummer oder E-Mail"},
+       "template": {"en": "Who uses the same phone number or e-mail address as: ", "hu": "Kik használják ugyanazt a telefonszámot vagy e-mail-címet, mint: ", "da": "Hvem bruger samme telefonnummer eller e-mailadresse som: ", "de": "Wer nutzt dieselbe Telefonnummer oder E-Mail-Adresse wie: "}},
+      {"id": "event_participants", "needs": ["PARTICIPATED_IN"],
+       "label": {"en": "Participants of an event", "hu": "Egy esemény résztvevői", "da": "Deltagere i en begivenhed", "de": "Teilnehmer eines Ereignisses"},
+       "template": {"en": "Who took part in: ", "hu": "Kik vettek részt ebben: ", "da": "Hvem deltog i: ", "de": "Wer hat teilgenommen an: "}},
+      {"id": "common_connections", "needs": [],
+       "label": {"en": "Common connections of two", "hu": "Két szereplő közös kapcsolatai", "da": "Fælles forbindelser for to", "de": "Gemeinsame Verbindungen von zweien"},
+       "template": {"en": "What do these two have in common: ", "hu": "Mi a közös ebben a kettőben: ", "da": "Hvad har disse to til fælles: ", "de": "Was haben diese beiden gemeinsam: "}}
+    ]
+  }
 }
