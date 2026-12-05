@@ -37,6 +37,9 @@ class UpdateChannelTest(unittest.TestCase):
         self.assertNotIn("secret", state)
         write_state(self.dir, status="rm -rf", available={"version": "../1"})
         self.assertEqual((self.channel.state()["status"], self.channel.state()["available"]), ("never", None))
+        self.assertEqual(self.channel.state()["instances"], [])
+        write_state(self.dir, **dict(READY, instances=["office", "../x", "Main", 5]))
+        self.assertEqual(self.channel.state()["instances"], ["office"])
 
     def test_install_only_the_offered_release_and_once(self):
         write_state(self.dir, **dict(READY, status="failed", interrupted=True))
