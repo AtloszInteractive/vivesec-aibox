@@ -65,8 +65,10 @@ import {
   downloadGenerated,
   openDriveDocument,
   submitOfficeTask,
+  type OfficeCoverage,
   type OfficeOffer as OfficeOfferInfo,
   type OfficeProposal,
+  type OfficeRunChoice,
   type OfficeTaskSubmission,
   type DriveInfo,
   type BackgroundJob,
@@ -185,6 +187,7 @@ import {
   OfficeProvider,
   OfficeTaskCard,
   OfficeTaskPanel,
+  PackLimitPanel,
   ProposalCard,
   ProposalNote,
   type ProposalNoteInfo,
@@ -197,6 +200,7 @@ import {
   officeJobLabel,
   packSize,
   paramsDict,
+  refusedCoverage,
   type OfficeContextValue,
   type ParamRow,
   type WorkPack,
@@ -1212,6 +1216,11 @@ function ViveSecAppInner() {
   // E64: chosen files turned a chat into a task; the switch shows it, and
   // clearing the selection (or "Back to chat") puts the chat back.
   const [packFromChat, setPackFromChat] = useState(false);
+  // R-K3: the box refused the work pack as larger than one run reads; the
+  // choice (batches, the first files, a file type) starts it again.
+  const [packLimit, setPackLimit] = useState<{ query: string; coverage: OfficeCoverage } | null>(
+    null,
+  );
   function resetTaskRole() {
     setTaskParams([]);
     setTaskSample(null);
@@ -1230,6 +1239,7 @@ function ViveSecAppInner() {
    *  the first chosen file makes the message a task, visibly. */
   function changeWorkPack(next: WorkPack) {
     setWorkPack(next);
+    setPackLimit(null);
     if (packSize(next) > 0) {
       if (officeMode === "chat") {
         setPackFromChat(true);
@@ -1243,6 +1253,7 @@ function ViveSecAppInner() {
   function clearWorkPack() {
     setWorkPackOpen(false);
     setWorkPack(EMPTY_PACK);
+    setPackLimit(null);
     resetTaskRole();
     if (packFromChat) setOfficeMode("chat");
     setPackFromChat(false);
@@ -3172,7 +3183,7 @@ function ViveSecAppInner() {
     setMobilePane("results");
   }
 
-  async function runOfficeTask(v: string) {
+  async function runOfficeTask(v: string, choice?: OfficeRunChoice) {
     // The sample is never data: it leaves the files the task reads (the box
     // also skips it wherever it is named).
     const samplePath = taskSample?.kind === "path" ? taskSample.path : null;
@@ -3200,9 +3211,11 @@ function ViveSecAppInner() {
         profile: chatProfile,
         sample: sampleParam(taskSample),
         withReport: taskSample ? taskWithReport : undefined,
+        ...choice,
       });
       officeStarted(sub, v);
       setWorkPack(EMPTY_PACK);
+      setPackLimit(null);
       resetTaskRole();
       setWorkPackOpen(false);
       setPackFromChat(false);
@@ -3210,6 +3223,8 @@ function ViveSecAppInner() {
       // The work pack stays in the composer, to be corrected and sent again.
       if (isPurposeError(err)) setPurposeDialog(true);
       if (NO_ROOM_ERROR.test(err instanceof Error ? err.message : "")) setNoRoom(true);
+      const coverage = refusedCoverage(err);
+      setPackLimit(coverage ? { query: v, coverage } : null);
       pushAi({
         id: uid(),
         role: "ai",
@@ -4061,6 +4076,16 @@ function ViveSecAppInner() {
 
                 {officeOn && workPackOpen && (
                   <div className="mx-auto max-w-3xl">
+                    {packLimit && (
+                      <PackLimitPanel
+                        key={packLimit.query}
+                        coverage={packLimit.coverage}
+                        drive={drive}
+                        busy={liveBusy}
+                        onRun={(choice) => void runOfficeTask(packLimit.query, choice)}
+                        onClose={() => setPackLimit(null)}
+                      />
+                    )}
                     <WorkPackComposer
                       drive={drive}
                       pack={workPack}
@@ -5833,6 +5858,10 @@ function stageLabel(
       return `${tm("Condensing the findings")} ${(stage.done ?? 0) + 1}/${stage.total ?? 0}`;
     case "write":
       return tm("Writing the answer…");
+    case "review":
+      return tm("Full review: {done}/{n} files")
+        .replace("{done}", String(stage.done ?? 0))
+        .replace("{n}", String(stage.total ?? 0));
     case "investigate":
       return tm("Rebuilding the investigation…");
     case "person":

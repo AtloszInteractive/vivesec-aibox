@@ -13,6 +13,8 @@
     python usecase_eval.py engine-report --out <folder> [--spec <variant spec>]
     python usecase_eval.py suggest --out <folder> --user <user> --room <room>
                                    [--sets v1 v2] [--questions <jsonl>] [--keep] [--no-upload]
+    python usecase_eval.py select --out <folder> [--layout cases|market] [--csv]
+                                  [--distractors] [--suggest-module <file>] [--holdout]
 `run` takes each case the way the set's note describes: the source folder goes
 to the box, the test prompt is asked, the answer is compared with the etalon
 (usecase_score.py). One case at a time: its files are uploaded into a folder of
@@ -31,6 +33,8 @@ will (usecase_pack.py). `engine` runs the office agent on those packs against
 a model server and scores it (usecase_engine.py); `engine-report` scores its
 saved runs again. `suggest` measures the task proposal of the office agent on a
 standalone box (usecase_suggest.py): the held-out cases are never part of it.
+`select` measures the same file selection without a box or a model, in process
+(usecase_select.py).
 """
 from __future__ import annotations
 
@@ -461,6 +465,20 @@ def cmd_suggest(args) -> int:
                                    keep=args.keep, setup=setup)
 
 
+def cmd_select(args) -> int:
+    import usecase_select
+    out = _out_dir(args.out)
+    held = usecase_set.holdout()
+    cases = [case for set_id in args.sets for case in usecase_set.load_set(set_id, args.base)
+             if case.sources and (case.case_id in held) == bool(args.holdout)]
+    if not cases:
+        raise SystemExit("select: no case")
+    setup = {"sets": " ".join(args.sets), "cases": len(cases),
+             "held out": "only" if args.holdout else "left out", "note": args.note or "-"}
+    return usecase_select.measure(cases, out, _write, args.layout, args.csv, args.distractors,
+                                  args.suggest_module, args.base, setup)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Agent use case evaluation")
     parser.add_argument("--base", default=usecase_set.DEFAULT_BASE,
@@ -581,6 +599,24 @@ def main(argv=None) -> int:
     suggest.add_argument("--keep", action="store_true", help="leave the files on the box")
     suggest.add_argument("--note", help="a line for the summary (the box's setup)")
     suggest.set_defaults(run=cmd_suggest)
+
+    select = commands.add_parser("select", help="the task proposal's file selection in "
+                                                "process: no box, no model (R-M6 / P3)")
+    select.add_argument("--sets", nargs="+", default=sorted(usecase_set.SETS),
+                        choices=sorted(usecase_set.SETS))
+    select.add_argument("--out", required=True)
+    select.add_argument("--layout", choices=["cases", "market"], default="cases",
+                        help="one folder per case, or one per target market with the "
+                             "cases' files side by side")
+    select.add_argument("--csv", action="store_true", help="workbooks as CSV, one per sheet")
+    select.add_argument("--distractors", action="store_true",
+                        help="a templates and a file type folder beside the cases")
+    select.add_argument("--suggest-module", help="an office_suggest.py to measure instead of "
+                                                 "the adapter's (an older version)")
+    select.add_argument("--holdout", action="store_true",
+                        help="the held-out cases (usecase_holdout.json), and only them")
+    select.add_argument("--note", help="a line for the summary")
+    select.set_defaults(run=cmd_select)
 
     args = parser.parse_args(argv)
     return args.run(args)

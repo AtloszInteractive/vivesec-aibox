@@ -176,6 +176,7 @@ import deep  # noqa: E402
 import factory_reset  # noqa: E402
 import feedback  # noqa: E402
 import filestore  # noqa: E402
+import full_review  # noqa: E402
 import graph  # noqa: E402
 import graph_context  # noqa: E402
 import gpu_gate  # noqa: E402
@@ -188,6 +189,8 @@ import llm  # noqa: E402
 import matrix_relay  # noqa: E402
 import named_files  # noqa: E402
 import office_agent  # noqa: E402
+import office_batch  # noqa: E402
+import office_inventory  # noqa: E402
 import office_task  # noqa: E402
 import office_suggest  # noqa: E402
 import orchestrator  # noqa: E402
@@ -960,6 +963,9 @@ if DEFAULT_LANG_CODE not in ("hu", "en", "da", "de"):
 # The analyst planner may read EVERY passage that names its terms (deep.py), a
 # 1-3 minute job that holds the heavy slot. Only "off" disables it.
 DEEP_READ = (os.environ.get("ADAPTER_DEEP_READ", "on") or "on").strip().lower() != "off"
+# R-M5: an Office chat question that needs every file (a list, a count, a total,
+# what is missing) reads its files whole (full_review.py), within these limits.
+FULL_REVIEW = full_review.settings()
 # Analyst patterns, sequences and counts may treat same-named person records as one
 # person (never when their records conflict). An identity rule the customer owns:
 # only the explicit value turns it on; anything else keeps the records apart.
@@ -1958,6 +1964,78 @@ def _read_document(chunks, document, query, lang, cancel_event, stage_callback, 
     return contexts[:1], contexts[1:], dict(info, kind="document")
 
 
+def _review_plan(query, req_scope, access, source_paths, question=None):
+    """R-M5: the files an Office chat question that needs every file is read on:
+    {kind, files, basis, anchored_from, question}, or None when the plain search
+    answers it. The named or selected files (a selected folder: its files), else
+    the folder the question names, else the whole scope; our own earlier outputs
+    only when named. Above FULL_REVIEW["max_files"] the files the content search
+    ranks best are read, `anchored_from` says of how many. `question` is the
+    follow-up rewritten as a standalone question (the map step reads it)."""
+    question = question or query
+    kind = full_review.kind(query) or full_review.kind(question)
+    if kind is None:
+        return None
+    named = [corpus.norm(str(path)).rstrip("/") for path in source_paths or () if path]
+    scope_files = _suggest_files(req_scope, access, named)
+    if named:
+        files = [f for f in scope_files if any(workpack.under(f, n) for n in named)]
+        basis = full_review.BASIS_NAMED
+    else:
+        folders = named_files.folders(query, req_scope.drive_roots, scope_files)
+        files = [f for f in scope_files if any(workpack.under(f, d) for d in folders)] \
+            if folders else scope_files
+        basis = full_review.BASIS_FOLDER if folders else full_review.BASIS_SCOPE
+    if not files:
+        return None
+    anchored_from = None
+    if len(files) > FULL_REVIEW["max_files"]:
+        pool, ranked = set(files), []
+        for path in _suggest_content(question, req_scope, access):
+            if path in pool and path not in ranked:
+                ranked.append(path)
+        if not ranked:
+            return None
+        anchored_from, files = len(files), ranked[:FULL_REVIEW["anchor_files"]]
+    return {"kind": kind, "files": files, "basis": basis, "anchored_from": anchored_from,
+            "question": question}
+
+
+def _full_review(plan, lang, req_scope, access, job_id, user, drive, cancel_event,
+                 stage_callback):
+    """Read the plan's files whole for the question (full_review.review) in the
+    heavy slot, so every model call of it queues with the other heavy work and is
+    "task" work on the GPU gate. Returns (contexts, note, info); info["offer"]
+    says that the files left unread call for a task."""
+    def fetch(path):
+        if workpack.extension(path) not in workpack.READABLE_EXTENSIONS:
+            return []
+        try:
+            corpus_id = req_scope.corpus_id_for_path(path)
+        except ValueError:
+            return []
+        res = rag_post_json("/rag/document_context",
+                            {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                             "source_path": corpus.norm(path),
+                             "max_context_tokens": ANALYZE_DOC_MAX_TOKENS,
+                             "access": access.as_rag()})
+        return _visible_contexts(res.get("contexts") or [], access)
+
+    if stage_callback:
+        stage_callback("queued", 0, 0)
+    try:
+        with HEAVY_SCHEDULER.slot(job_id or uuid.uuid4().hex, user, drive) as slot_cancel:
+            contexts, note, info = full_review.review(
+                plan["files"], plan["question"], plan["kind"], lang, fetch,
+                settings_=FULL_REVIEW,
+                basis=plan["basis"], anchored_from=plan["anchored_from"],
+                cancel_event=_AnyEvent(cancel_event, slot_cancel), progress=stage_callback)
+    except scheduler.QueueCancelled:
+        raise llm.GenerationCancelled("cancelled while waiting for the heavy slot")
+    info["offer"] = bool(plan["anchored_from"] is not None or info["not_read"])
+    return contexts, note, info
+
+
 # E32 S6: a chat request written on a sample ("the same way", "based on the sample").
 _SAMPLE_REQUEST = re.compile(
     r"\bugyan[ií]gy|\bugyan[uú]gy|\bmint[aá]\w*\s+(?:alapj[aá]n|szerint)|\bmint[aá]j[aá]ra"
@@ -2144,6 +2222,15 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     chat_sample = None
     if action is None and not analysing and source_paths and _office_agent_on():
         chat_sample = _chat_sample(query, source_paths)
+    # R-M5: an Office chat question that needs every file (a list, a count, a total,
+    # what is missing) reads its files whole instead of the best few passages. The
+    # Matrix AI is unchanged.
+    review_plan = None
+    review_info = None
+    if (action is None and not analysing and chat_sample is None and not chat_only
+            and planned is None and FULL_REVIEW["enabled"] and llm.GENERATE != "off"
+            and _office_agent_on()):
+        review_plan = _review_plan(query, req_scope, access, source_paths, retrieval_query)
     if analysing:
         # ONE file, read whole: similarity retrieval would only return the parts
         # that match the question. Started as the analyze action (quick action
@@ -2176,6 +2263,13 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         contexts = contexts + [c for c in searched.get("contexts", [])
                                if corpus.norm(c.get("source_path") or "") != whole]
         res = {"debug": {"retrieval": "sample", "sample": chat_sample}}
+    elif review_plan is not None:
+        contexts, review_note, review_info = _full_review(
+            review_plan, lang, req_scope, access, job_id, user, drive, cancel_event,
+            stage_callback)
+        # The note goes last, as a full reading's does.
+        deep_note = [review_note]
+        res = {"debug": {"retrieval": "full-review", "basis": review_info["basis"]}}
     elif chat_only:
         contexts = []
     elif deep_call is not None:
@@ -2246,10 +2340,12 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                   if _office_agent_on() else None)
     answer, backend = llm.generate(query, contexts, lang=lang, history=history,
                                    task=action or ("analyze" if analysing else (
-                                       "sample" if chat_sample is not None else None)),
+                                       "sample" if chat_sample is not None else (
+                                           "review" if review_plan is not None else None))),
                                    params=params,
                                    num_ctx=ANALYZE_NUM_CTX if analysing or chat_sample
-                                   or deep_call is not None else None,
+                                   or deep_call is not None or review_plan is not None
+                                   else None,
                                    chat_only=chat_only, agent=agent,
                                    cancel_event=cancel_event,
                                    progress_callback=progress_callback,
@@ -2289,7 +2385,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     if office_arg is not None:
         not_answers.add(llm.office_not_found(lang, office_arg["drives"]))
     counting_note = None
-    if (action is None and not analysing and deep_call is None and not chat_only
+    if (action is None and not analysing and deep_call is None and review_plan is None
+            and not chat_only
             and (answer or "").strip() not in not_answers
             and aggregate.asks_for_count(query)
             and not aggregate.counted_by_graph(orchestrated[1] if orchestrated else None)):
@@ -2382,6 +2479,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             sys.stderr.write("[adapter] proactive: %s\n" % e)
     if deep_info is not None:
         result["deep"] = deep_info
+    if review_info is not None:
+        result["full_review"] = review_info
     if conversation_id:
         result["conversation_id"] = conversation_id
     # Keep the trace so a later /ui/feedback rating can be stored WITH what the
@@ -2466,7 +2565,11 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
     request = job.get("request") or {}
     decision, record = None, None
     task_mode = request.get("office_mode") == OFFICE_MODE_TASK
-    if request.get("suggest") and action is None and _office_agent_on():
+    # R-K3: "how many PDFs are there", "list the files": the inventory answers in
+    # chat mode, over the whole selection and without a model; no task is offered.
+    inventory = office_inventory.ask(query) \
+        if action is None and not task_mode and _office_agent_on() else None
+    if request.get("suggest") and action is None and _office_agent_on() and inventory is None:
         # E30 A8b: is this chat message a task? Never in the way of the answer.
         # In task mode the user said so: no recognition, the proposal is the turn.
         try:
@@ -2479,7 +2582,15 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
             decision, record = None, None
     log_kind = action or "ask"
     try:
-        if record is not None and task_mode:
+        listed = None
+        if inventory is not None:
+            listed = _inventory_turn(
+                user, drive, query, inventory, lang, req_scope, access, files,
+                request.get("profile", "grounded"), request.get("conversation_id") or None,
+                request.get("thread_scope"), agent)
+        if listed is not None:
+            code, payload = 200, listed
+        elif record is not None and task_mode:
             log_kind = "task:suggest"
             code, payload = 200, _proposal_turn(
                 user, drive, query, lang, req_scope, request.get("profile", "grounded"),
@@ -2508,6 +2619,14 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
                             req_scope.session_scope, request.get("profile", "grounded"))
                         SESSIONS.link_proposal(user, link_scope, query, record["proposal_id"],
                                                conversation_id)
+            # R-M5: a full review that could not read every file offers the task
+            # (it reads them all), unless the user has just turned the offer down.
+            review = payload.get("full_review") if isinstance(payload, dict) else None
+            if (review and review.get("offer") and payload.get("ok")
+                    and "office_offer" not in payload and request.get("suggest")):
+                payload["office_offer"] = {
+                    "kind": office_suggest.UNCERTAIN, "by": "full_review",
+                    "text": office_suggest.text("offer", lang or llm.detect_lang(query))}
     except llm.GenerationCancelled as e:
         code, payload = 499, {"ok": False, "error": str(e)}
     except RagError as e:
@@ -2517,6 +2636,9 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
     summary = dict(_answer_summary(payload if isinstance(payload, dict) else {}), status=code)
     if decision is not None:
         summary["task_recognition"] = _suggest_summary(decision, record)
+    if isinstance(payload, dict) and payload.get("inventory"):
+        summary["inventory"] = {key: payload["inventory"].get(key)
+                                for key in ("files", "skipped", "types")}
     if not _log_query(user, drive, req_scope, log_kind, request.get("purpose") or {},
                       query, summary, access=access) and code == 200:
         code, payload = 503, {"ok": False, "error": "query log unavailable"}
@@ -2751,6 +2873,72 @@ def _task_library(library_id, request):
     return meta, path, raw, None
 
 
+def _inventory_task(request):
+    """Does a task ask only about its files themselves (R-K3)? Then the listing is the
+    result: no file is read, no model asked, no file limit applies. Not with a
+    sample: a document to fill needs the engine."""
+    return (office_inventory.ask(request.get("query") or "") is not None
+            and not office_task.sample_path(request)
+            and not office_task.sample_library(request))
+
+
+def _task_limit(request, entries):
+    """(code, body) refusing a selection the task cannot read as asked (R-K3), else
+    None. The file types narrow `entries`; over the file limit of one run the
+    request must say how it runs: in batches (a count, a total or a list, within
+    the batch limit) or only the first files. Never a silent cut: the refusal
+    carries the coverage (office_batch.coverage) for the client to offer the
+    choice. `request` gets the selection's file count."""
+    types = request.get("types") or []
+    kept = office_inventory.narrow(entries, types)
+    if not kept:
+        return 422, {"ok": False, "error": "empty",
+                     "message": "the selection holds no file of the types %s"
+                                % ", ".join(types)}
+    request["selected_files"] = len(kept)
+    if _inventory_task(request):
+        return None
+    conf = OFFICE_TASK
+    found = office_batch.coverage(kept, request.get("query") or "", conf["max_files"],
+                                  conf["max_batches"], conf["max_bytes"])
+    if not found["over"]:
+        request.pop("run", None)
+        return None
+    run = request.get("run")
+    if run == office_batch.RUN_FIRST:
+        return None
+    if run == office_batch.RUN_BATCHES and not found["batchable"]:
+        return 409, {"ok": False, "error": "not_batchable", "coverage": found,
+                     "message": "the results of this request cannot be combined over "
+                                "batches: run it on the first %d files or narrow the "
+                                "selection" % found["max_files"]}
+    if run == office_batch.RUN_BATCHES and not found["fits"]:
+        return 413, {"ok": False, "error": "too_many_batches", "coverage": found,
+                     "message": "%d files need %d batches, the limit is %d: narrow the "
+                                "selection" % (found["files"], found["batches"],
+                                               found["max_batches"])}
+    if run == office_batch.RUN_BATCHES:
+        return None
+    return 413, {"ok": False, "error": "too_many_files", "coverage": found,
+                 "message": "%d files, one run reads at most %d: run it in batches, on the "
+                            "first files, or narrow the selection"
+                            % (found["files"], found["max_files"])}
+
+
+def _load_merged(store, result):
+    """The merged tables of a batched run into a fresh table store, so the deck and
+    the sample fill read them as they read a single run's."""
+    for table in result.get("tables") or []:
+        try:
+            entry = store.load(table.get("name") or "batches", list(table.get("keys") or []),
+                               [list(row) for row in table.get("rows") or []],
+                               source={"file": "batches", "sheet": table.get("name")})
+        except Exception as e:  # noqa: BLE001 -- the table stays without a store name
+            sys.stderr.write("[adapter] office task: merged table not loaded: %s\n" % e)
+            continue
+        table["table"] = entry["name"]
+
+
 def _task_worker(job_id, user, drive, cancel_event=None):
     """One office agent task: the work pack is built again, inside the scope of
     the request, the engine runs on it and a finished task gets its report
@@ -2783,48 +2971,164 @@ def _task_worker(job_id, user, drive, cancel_event=None):
     inner = TASK_MODEL()
     pack, store, result, fill, sample_raw = None, None, None, None, None
     library, problem = None, None
+    query = request.get("query") or ""
+    run = request.get("run")
+    types = list(request.get("types") or [])
+    stores = []
     try:
         JOBS.stage(user, drive, job_id, "pack", 0, len(items))
         office_task.check_scope(named, req_scope)
         source = _task_source(request, named)
-        pack = workpack.build(source, items, req_scope,
-                              workpack.rag_extractor(rag_post_json), visible=_visible(access),
-                              result_folder=conf["result_folder"],
-                              limits=office_task.pack_limits(conf),
-                              exclude=[sample] if sample else ())
-        if sample:
-            sample, sample_raw = _task_sample(source, sample, req_scope, access)
-        elif library_id:
-            library, sample, sample_raw, problem = _task_library(library_id, request)
-        store = office_task.table_store(conf)
-        pack.load(store)
-        description, texts = office_agent.pack_inputs(pack, store)
-        if sample:
-            description = office_agent.with_sample(
-                description, library["name"] if library else sample,
-                sample_fill.asks(sample, sample_raw, TEMPLATE_FILL))
-        if cancel_event.is_set():
-            raise office_agent.AgentError("cancelled", "the task was cancelled")
+        groups, mode, selected, listed = None, None, None, None
+        if run or types or _inventory_task(request):
+            # R-K3: the selection is listed first (metadata only); the runs read
+            # explicit files of it.
+            if not source.available():
+                raise workpack.WorkPackError("source_unavailable",
+                                             "the file source (%s) is not available"
+                                             % source.name, status=503)
+            try:
+                requested, entries, skipped = workpack.inventory(
+                    source, items, req_scope, visible=_visible(access),
+                    result_folder=conf["result_folder"], exclude=[sample] if sample else ())
+            except workpack.SourceUnavailable as e:
+                raise workpack.WorkPackError("source_unavailable", str(e), status=503)
+            entries = office_inventory.narrow(entries, types)
+            selected = len(entries)
+            listed = (requested, skipped)
+            if not entries:
+                raise workpack.WorkPackError("empty", "the selection holds no file of the "
+                                             "types asked", skipped, 422)
+            if _inventory_task(request):
+                groups, mode = [], "inventory"
+            elif selected > conf["max_files"] and run == office_batch.RUN_BATCHES:
+                groups, mode = office_batch.split(entries, conf["max_files"],
+                                                  conf["max_bytes"]), office_batch.RUN_BATCHES
+            elif selected > conf["max_files"] and run == office_batch.RUN_FIRST:
+                groups, mode = [entries[:conf["max_files"]]], office_batch.RUN_FIRST
+            else:
+                groups = [entries]
         # R-M13: past the answered rounds allowed, the task computes with the
         # assumed answers instead of asking once more.
         capped = int(request.get("question_round") or 0) >= conf["question_rounds"]
-        task = office_agent.Task(
-            request.get("query") or "", store, description, texts,
-            model=office_task.SlotModel(slot, cancel_event, inner, on_call),
-            limits=office_task.agent_limits(conf), lang=_task_lang(request),
-            params=request.get("params") or {}, cancel=cancel_event,
-            context=request.get("context"), origin=request.get("root_query"),
-            answered=request.get("answered"), sample=bool(sample),
-            ask=office_agent.ASK_ASSUME if capped else office_agent.ASK_STOP)
-        running.append(task)
-        result = task.run()
+
+        def run_pack(pack_items, note=None, ask=None):
+            """Build one work pack, load it and run the engine on it: (pack, store,
+            result, texts); the store stays open for the report."""
+            nonlocal sample, sample_raw, library, problem
+            built = workpack.build(source, pack_items, req_scope,
+                                   workpack.rag_extractor(rag_post_json),
+                                   visible=_visible(access),
+                                   result_folder=conf["result_folder"],
+                                   limits=office_task.pack_limits(conf),
+                                   exclude=[sample] if sample else ())
+            if sample and sample_raw is None and not library:
+                sample, sample_raw = _task_sample(source, sample, req_scope, access)
+            elif library_id and library is None and problem is None:
+                library, sample, sample_raw, problem = _task_library(library_id, request)
+            opened = office_task.table_store(conf)
+            stores.append(opened)
+            built.load(opened)
+            description, found = office_agent.pack_inputs(built, opened)
+            if sample:
+                description = office_agent.with_sample(
+                    description, library["name"] if library else sample,
+                    sample_fill.asks(sample, sample_raw, TEMPLATE_FILL))
+            if cancel_event.is_set():
+                raise office_agent.AgentError("cancelled", "the task was cancelled")
+            context = request.get("context")
+            if note:
+                context = "%s\n\n%s" % (context, note) if context else note
+            task = office_agent.Task(
+                query, opened, description, found,
+                model=office_task.SlotModel(slot, cancel_event, inner, on_call),
+                limits=office_task.agent_limits(conf), lang=_task_lang(request),
+                params=request.get("params") or {}, cancel=cancel_event,
+                context=context, origin=request.get("root_query"),
+                answered=request.get("answered"), sample=bool(sample),
+                ask=ask or (office_agent.ASK_ASSUME if capped else office_agent.ASK_STOP))
+            running[:] = [task]
+            return built, opened, task.run(), found
+
+        if mode == "inventory":
+            # A question about the files themselves: the listing answers it, no
+            # file is read and no model is asked.
+            entries = office_inventory.narrow(entries, office_inventory.ask(query)["types"])
+            result = office_inventory.result(
+                query, entries, listed[1], req_scope.drive_roots,
+                request.get("lang") or llm.detect_lang(query))
+            pack = workpack.WorkPack(source.name, listed[0],
+                                     [workpack.PackFile(e["path"], e.get("size"), e.get("mtime"))
+                                      for e in entries], listed[1])
+            texts = []
+        elif groups is None:
+            pack, store, result, texts = run_pack(items)
+        else:
+            runs, packs, texts, shape = [], [], [], None
+            total = len(groups)
+            done = 0
+            for index, group in enumerate(groups, 1):
+                if cancel_event.is_set():
+                    raise office_agent.AgentError("cancelled", "the task was cancelled")
+                paths = [entry["path"] for entry in group]
+                note = None
+                if mode == office_batch.RUN_BATCHES:
+                    JOBS.update(user, drive, job_id, batch_index=index, batch_total=total)
+                    note = office_batch.context_note(index, total, selected, done + 1,
+                                                     done + len(paths), shape)
+                elif mode == office_batch.RUN_FIRST:
+                    note = office_batch.first_note(selected, len(paths))
+                # Later batches compute with the first one's answers assumed: one
+                # question round for the whole selection.
+                built, opened, found, read = run_pack(
+                    paths, note, office_agent.ASK_ASSUME if index > 1 else None)
+                done += len(paths)
+                if index == 1 and found["status"] == office_agent.QUESTION:
+                    pack, store, result, texts = built, opened, found, read
+                    runs = None
+                    break
+                runs.append({"result": found, "files": paths})
+                packs.append(built)
+                texts += read
+                if mode == office_batch.RUN_BATCHES:
+                    # Only the batch's result tables are kept (unified memory).
+                    opened.close()
+                    stores.remove(opened)
+                if index == 1:
+                    shape = [(table.get("name"), table.get("keys") or table.get("columns") or [])
+                             for table in found.get("tables") or []]
+            if runs is not None:
+                pack = workpack.WorkPack(
+                    source.name, listed[0], [f for built in packs for f in built.files],
+                    list(listed[1]) + [item for built in packs for item in built.skipped])
+                pack.seconds = sum(built.seconds for built in packs)
+                if mode == office_batch.RUN_BATCHES:
+                    result = office_batch.merge(runs, selected, conf["max_files"])
+                    for opened in stores:
+                        opened.close()
+                    stores.clear()
+                    store = office_task.table_store(conf)
+                    stores.append(store)
+                    _load_merged(store, result)
+                else:
+                    result = runs[0]["result"]
+                    store = stores[-1]
+                    if mode == office_batch.RUN_FIRST:
+                        result["batching"] = {"mode": office_batch.RUN_FIRST, "files": selected,
+                                              "read": len(runs[0]["files"]),
+                                              "max_files": conf["max_files"]}
+        if types and result is not None and result.get("status") != office_agent.QUESTION:
+            result.setdefault("batching", {})["types"] = types
         if capped and any(question.get("status") in ("open", "assumed")
                           for question in result.get("questions") or []):
             result["question_limit"] = int(request.get("question_round") or 0)
         on_call()
         report = None
-        if not cancel_event.is_set() and result["status"] in (office_agent.DONE,
-                                                              office_agent.PARTIAL):
+        if mode == "inventory" and not cancel_event.is_set():
+            # The inventory's tables and texts are worded by the code: no editor call.
+            report = task_report.describe(result, None, store=None, texts=())
+        elif not cancel_event.is_set() and result["status"] in (office_agent.DONE,
+                                                                office_agent.PARTIAL):
             JOBS.stage(user, drive, job_id, "report", 0, 0)
             report = task_report.describe(result, office_task.SlotModel(slot, cancel_event,
                                                                         inner),
@@ -2863,7 +3167,9 @@ def _task_worker(job_id, user, drive, cancel_event=None):
         code, payload = 500, {"ok": False, "kind": office_task.KIND,
                               "error": "%s: %s" % (type(e).__name__, e)}
     finally:
-        if store is not None:
+        for opened in stores:
+            opened.close()
+        if store is not None and store not in stores:
             store.close()
     summary = office_task.log_summary(payload, code, pack, office_task.sample_label(request))
     # Whether the task read the conversation, never what it read; the files of
@@ -2949,6 +3255,28 @@ def _suggest_content(query, req_scope, access):
     contexts = _visible_contexts(res.get("contexts") or [], access)
     return [c["source_path"] for c in contexts
             if c.get("source_path") and req_scope.contains_path(c["source_path"])]
+
+
+def _suggest_headers(req_scope, access, files):
+    """{path: header lines} of the scope's tables among `files` (sheet names and
+    column labels, as the RAG indexed them; R-M6). A failed call leaves the
+    proposal to the names and the content search."""
+    try:
+        res = rag_post_json("/rag/table_headers",
+                            {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
+                             "corpus_ids": list(req_scope.corpus_ids),
+                             "access": access.as_rag()})
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] task proposal: table headers failed: %s\n" % e)
+        return {}
+    known = set(files)
+    out = {}
+    for entry in res.get("documents") or []:
+        path = entry.get("path") if isinstance(entry, dict) else None
+        headers = entry.get("headers") if isinstance(entry, dict) else None
+        if path in known and isinstance(headers, str) and headers:
+            out[path] = headers
+    return out
 
 
 def _previous_task(user, drive, conversation_id):
@@ -3074,6 +3402,9 @@ def _suggest(user, drive, query, req_scope, access, conversation_id=None, files=
     if decision["kind"] != office_suggest.TASK:
         return decision, None
     max_files = min(OFFICE_TASK["max_files"], office_task.MAX_ITEMS)
+    # R-K3: a chosen folder stays whole up to what the batches can read; the card
+    # says how much one run reads.
+    max_total = OFFICE_TASK["max_files"] * OFFICE_TASK["max_batches"]
     back = []
     if not named and (office_suggest.refers_back(query)
                       or (job is not None and office_suggest.refers_to_result(query))):
@@ -3085,14 +3416,20 @@ def _suggest(user, drive, query, req_scope, access, conversation_id=None, files=
     if chosen:
         proposal = office_suggest.explicit(
             query, chosen, files, max_files,
-            office_suggest.FROM_NAMED if named else office_suggest.FROM_PREVIOUS)
+            office_suggest.FROM_NAMED if named else office_suggest.FROM_PREVIOUS, max_total)
         if not proposal["files"]:
             proposal = None
     if proposal is None:
         proposal = office_suggest.propose(
             query, req_scope.drive_roots, files, _suggest_content(query, req_scope, access),
             list((previous or {}).get("items") or []), max_files=max_files,
-            within=named_files.folders(query, req_scope.drive_roots, files))
+            within=named_files.folders(query, req_scope.drive_roots, files),
+            max_total=max_total, headers=_suggest_headers(req_scope, access, files))
+    # A keyword search's left-out matches are not part of the selection; a chosen
+    # folder's files beyond what was proposed are.
+    whole = proposal.get("basis") != office_suggest.FROM_SEARCH
+    proposal["coverage"] = _coverage(query, proposal["files"],
+                                     proposal.get("total") if whole else None)
     # The scope the proposal was made in: it starts in that, never a wider one (R-K5).
     proposal.update(query=query, recognition=decision,
                     params=office_suggest.parameters(query),
@@ -3168,6 +3505,90 @@ def _proposal_turn(user, drive, query, lang, req_scope, profile, conversation_id
                      "backend": result["backend"], "confidence": None,
                      "citations": [], "hits": []})
     return result
+
+
+def _inventory_places(query, req_scope, access, files):
+    """What an inventory question is about: the files the client picked, else the
+    folders the question names, else every drive of the scope."""
+    picked = [corpus.norm(str(path)) for path in files or [] if path]
+    if picked:
+        return picked
+    named = named_files.folders(query, req_scope.drive_roots,
+                                _suggest_files(req_scope, access))
+    return named or list(req_scope.drive_roots)
+
+
+def _inventory_turn(user, drive, query, question, lang, req_scope, access, files, profile,
+                    conversation_id, thread_scope, agent):
+    """The answer to an inventory question (R-K3): the metadata of every file of the
+    selection (workpack.inventory over the metadata mirror, the same scope, ACL and
+    exclusions as a task's pack), no file read, no model call. None when the
+    selection cannot be listed: the chat answers as before."""
+    places = [path for path in _inventory_places(query, req_scope, access, files)
+              if not workpack.invalid(path) and req_scope.contains_path(path)]
+    if not places:
+        return None
+    source = workpack.ChannelSource(MIRROR, WSFS, None)
+    if places == list(req_scope.drive_roots):
+        # An empty drive has nothing in the mirror: it holds no file, not a missing one.
+        places = [root for root in places if source.kind(root) is not None] or places
+    try:
+        _, entries, skipped = workpack.inventory(
+            source, places, req_scope, visible=_visible(access),
+            result_folder=OFFICE_TASK["result_folder"])
+    except workpack.WorkPackError as e:
+        if e.code != "missing" or any(source.kind(path) for path in places):
+            sys.stderr.write("[adapter] inventory: %s\n" % e)
+            return None
+        entries, skipped = [], []
+    except workpack.SourceUnavailable as e:
+        sys.stderr.write("[adapter] inventory: %s\n" % e)
+        return None
+    lang = lang or llm.detect_lang(query) or None
+    shown = office_inventory.answer(question, entries, skipped, places, req_scope.drive_roots,
+                                    office_suggest.lang_code(lang))
+    session_scope = chat_policy.history_scope(req_scope.session_scope, profile)
+    if conversation_id and thread_scope:
+        session_scope = thread_scope
+    stored = SESSIONS.record(user, session_scope, query, shown, conversation_id=conversation_id)
+    if stored == 1:
+        _title_thread(user, session_scope, conversation_id, query, shown, lang)
+    aid = confidence.audit_id(user, drive, query, shown)
+    counted = office_inventory.narrow(entries, question.get("types"))
+    result = {"ok": True, "drive": corpus.norm(drive), "user": user,
+              "corpus_id": req_scope.corpus_id,
+              "answer": "%s\n\n---\n**Adatkontroll & Audit Info**\n* Profile: %s\n* Audit ID: %s"
+                        % (shown, profile, aid),
+              "backend": "office agent (inventory)", "action": None, "profile": profile,
+              "audit_id": aid, "agent": (agent or "").strip().lower() or llm.DEFAULT_AGENT,
+              "confidence": None, "citations": [], "hits": [],
+              "inventory": {"files": len(counted), "skipped": len(skipped),
+                            "types": list(question.get("types") or []),
+                            "kind": question.get("kind"), "places": places}}
+    if conversation_id:
+        result["conversation_id"] = conversation_id
+    TRACES.put(aid, {"ts": time.time(), "user": user, "drive": corpus.norm(drive),
+                     "corpus_id": req_scope.corpus_id, "scope": req_scope.as_dict(),
+                     "action": None, "agent": result["agent"], "lang": lang,
+                     "profile": profile, "question": query, "answer": shown,
+                     "backend": result["backend"], "confidence": None,
+                     "citations": [], "hits": []})
+    return result
+
+
+def _coverage(query, paths, total=None):
+    """What a task would read of these files (office_batch.coverage), the sizes from
+    the metadata mirror; `total` a larger count the selection has beyond `paths`."""
+    entries = [{"path": path, "size": (MIRROR.get(path) or {}).get("size")} for path in paths]
+    found = office_batch.coverage(entries, query, OFFICE_TASK["max_files"],
+                                  OFFICE_TASK["max_batches"], OFFICE_TASK["max_bytes"])
+    if total and total > found["files"]:
+        needed = office_batch.needed(total, found["max_files"])
+        found.update(files=total, over=total > found["max_files"], batches=needed,
+                     fits=needed <= found["max_batches"])
+    if found.get("inventory"):
+        found["over"] = False
+    return found
 
 
 def _suggest_summary(decision, record):
@@ -4644,6 +5065,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             items, params = office_task.parse_request(payload.get("task"))
             template = office_task.parse_template(payload.get("task"))
+            run = office_task.parse_run(payload.get("task"))
         except office_task.RequestError as e:
             self._send(e.status, e.as_dict())
             return
@@ -4657,7 +5079,7 @@ class Handler(BaseHTTPRequestHandler):
                                      bound, self._link_id(payload),
                                      follow=self._task_follow(payload, user, drive, req_scope,
                                                               query, self._link_id(payload)),
-                                     template=template)
+                                     template=template, run=run)
         code, body = self._task_queue(user, drive, request, req_scope)
         self._send(code, body)
 
@@ -4701,12 +5123,15 @@ class Handler(BaseHTTPRequestHandler):
         return value
 
     def _task_request(self, query, items, params, lang, req_scope, bound,
-                      conversation_id=None, proposal_id=None, follow=None, template=None):
+                      conversation_id=None, proposal_id=None, follow=None, template=None,
+                      run=None):
         request = {"kind": office_task.KIND, "query": query, "items": items, "params": params,
                    "lang": lang, "scope_drives": list(req_scope.drive_roots),
                    "access": self._access().to_dict(), "purpose": bound,
                    "box_user": self._box_user(), "origin": "background", "continues": None}
         request.update(template or {})
+        # R-K3: how a selection over the file limit runs, and the file types it keeps.
+        request.update({key: value for key, value in (run or {}).items() if value})
         if conversation_id:
             request["conversation_id"] = conversation_id
         if proposal_id:
@@ -4803,6 +5228,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             items, params = office_task.parse_request(chosen)
             template = office_task.parse_template(payload)
+            run = office_task.parse_run(payload)
         except office_task.RequestError as e:
             self._send(e.status, e.as_dict())
             return
@@ -4822,7 +5248,7 @@ class Handler(BaseHTTPRequestHandler):
                                          payload, user, drive, req_scope,
                                          record.get("query") or "",
                                          record.get("conversation_id")),
-                                     template=template)
+                                     template=template, run=run)
         with _TASK_LOCK:
             if PROPOSALS.get(user, drive, record["proposal_id"]) is None:
                 self._send(404, {"ok": False, "error": "unknown proposal_id"})
@@ -4891,6 +5317,9 @@ class Handler(BaseHTTPRequestHandler):
             return 422, {"ok": False, "error": "empty",
                          "message": "the named folders hold no usable file",
                          "items": skipped[:workpack.MAX_LISTED]}
+        refusal = _task_limit(request, entries)
+        if refusal is not None:
+            return refusal
         if not sample:
             request["suggested_sample"] = sample_fill.suggest([entry["path"]
                                                                for entry in entries])
@@ -4903,7 +5332,8 @@ class Handler(BaseHTTPRequestHandler):
             return 429, {"ok": False, "error": "queue_full", "message": str(e)}
         return 202, {"ok": True, "kind": office_task.KIND, "job_id": job_id,
                      "status": "pending", "job_status": "queued", "queue_position": position,
-                     "files": len(entries), "skipped": len(skipped),
+                     "files": request.get("selected_files", len(entries)),
+                     "skipped": len(skipped), "run": request.get("run"),
                      "continues": request.get("continues"), "sample": request.get("sample"),
                      "suggested_sample": request.get("suggested_sample")}
 
@@ -5079,7 +5509,8 @@ class Handler(BaseHTTPRequestHandler):
             query, list(original.get("items") or []), dict(original.get("params") or {}),
             payload.get("lang") or original.get("lang"), req_scope, bound, conversation_id,
             follow=self._task_follow(payload, user, drive, req_scope, query, conversation_id,
-                                     continued=job), template=template)
+                                     continued=job), template=template,
+            run={key: original.get(key) for key in ("run", "types")})
         request["refines"] = job["job_id"]
         # R-M13: the list names a refinement after the task it refines, not its message.
         request["task_title"] = str(original.get("task_title") or original.get("query")

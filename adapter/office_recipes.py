@@ -543,8 +543,10 @@ class Binding:
 
 
 def _tables(store, exclude=()):
+    # a table's summary rows (R-K2) are not records a recipe computes from
     return {entry["name"]: entry for entry in store.catalog()
-            if entry["kind"] == "source" and entry["name"] not in exclude}
+            if entry["kind"] == "source" and entry["name"] not in exclude
+            and not entry.get("summary_of")}
 
 
 def _resolve_table(name, tables):

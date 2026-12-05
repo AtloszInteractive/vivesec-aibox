@@ -110,12 +110,14 @@ class ProposeTest(unittest.TestCase):
                                         ROOT + "/szamlak/2026/sub/jovairas.xlsx",
                                         ROOT + "/szamlak/2026/szamla_export.xlsx"])
 
-    def test_scattered_hits_propose_the_files_grouped_by_folder(self):
+    def test_scattered_hits_propose_their_folders_files_grouped_by_folder(self):
+        # R-M6: a kept folder's other files come along (not its subfolders).
         out = s.propose("Compare the wages with the invoices", [ROOT], self.FILES,
                         content_paths=[ROOT + "/hr/berek.xlsx", ROOT + "/szamlak/2026/partnerek.csv"])
         self.assertEqual(out["folders"], [])
-        self.assertEqual(out["items"], [ROOT + "/hr/berek.xlsx",
-                                        ROOT + "/szamlak/2026/partnerek.csv"])
+        self.assertEqual(out["items"], [ROOT + "/hr/berek.xlsx", ROOT + "/hr/szabadsag.docx",
+                                        ROOT + "/szamlak/2026/partnerek.csv",
+                                        ROOT + "/szamlak/2026/szamla_export.xlsx"])
         self.assertEqual([g["folder"] for g in out["groups"]],
                          [ROOT + "/hr", ROOT + "/szamlak/2026"])
 
@@ -378,6 +380,91 @@ class ProposalStoreTest(unittest.TestCase):
 
     def test_a_ttl_of_zero_is_the_default(self):
         self.assertEqual(s.ProposalStore(0).ttl, s.DEFAULT_TTL)
+
+
+class SelectionTest(unittest.TestCase):
+    """R-M6 / P3: a request that names no file or folder."""
+
+    def test_the_periods_a_request_and_a_name_write(self):
+        self.assertEqual(s.periods("Heti veszteségrangsor a 46. hétre"), {"week": {46}})
+        self.assertEqual(s.periods("a 46-os hét és a 2 hetes határidő"), {"week": {46}})
+        self.assertEqual(s.periods("A W36–W43 időszak panaszai")["week"], set(range(36, 44)))
+        self.assertEqual(s.periods("a 2026. szeptemberi panaszok"),
+                         {"year": {2026}, "month": {9}, "quarter": {3}, "half": {2}})
+        self.assertEqual(s.periods("Q3 riport, KW 12, uge 7")["quarter"], {3})
+        # A reference date and an identifier's year are not the period asked for.
+        self.assertEqual(s.periods("Vesd össze (ref. 2026-11-25), fordulónap: 2026. "
+                                   "november 25.; az ECO-2031-05 tételei"), {})
+        self.assertEqual(s.periods("gyartas_2026W46.csv", name=True),
+                         {"year": {2026}, "week": {46}})
+        name = s.periods("napi_sablon_2026-12-01.csv", name=True)
+        self.assertEqual((name["week"], name["month"]), ({49}, {12}))
+        self.assertEqual(s.periods("hours_Oct2026.xlsx", name=True)["month"], {10})
+        self.assertEqual(s.period_fit({"week": {46}}, {"year": {2026}, "week": {49}}), -1)
+        self.assertEqual(s.period_fit({"week": {46}}, {"week": {45, 46}}), 1)
+        self.assertEqual(s.period_fit({"year": {2026}}, {"year": {2026}}), 0)
+        self.assertEqual(s.period_fit({"week": {46}}, {"quarter": {1}}), 0)
+
+    def test_the_week_asked_for_beats_a_template_of_another_day(self):
+        # E22: the week's export, not the template the content search liked better.
+        files = [ROOT + "/termeles/gyartas_2026W46.csv",
+                 ROOT + "/sablonok/napi_sablon_2026-12-01.csv"]
+        out = s.propose("Heti veszteségrangsor a 46. hétre", [ROOT], files,
+                        content_paths=[files[1], files[1], files[0]])
+        self.assertEqual(out["files"], [files[0]])
+
+    def test_group_codes(self):
+        self.assertEqual(s.group_code(ROOT + "/piac/PRJ7__terv_2027H1.csv"), "prj7")
+        self.assertEqual(s.group_code(ROOT + "/x/K-1042_panasz.pdf"), "k-1042")
+        for name in ("Q3_riport.xlsx", "2026_09_export.csv", "W46__terv.csv", "riport.xlsx"):
+            self.assertIsNone(s.group_code(ROOT + "/x/" + name), name)
+
+    def test_a_folder_of_several_matters_gives_the_matter_the_weight_points_to(self):
+        folder = ROOT + "/07_Gyartas"
+        files = [folder + "/" + name for name in (
+            "AB01__adatok.csv", "AB01__meresek.csv", "AB02__lapok.csv",
+            "AB02__kezikonyv.pdf", "AB03__arak.csv", "AB03__leiras.docx")]
+        out = s.propose("Összesítsd a méréseket", [ROOT], files,
+                        content_paths=[folder + "/AB01__adatok.csv"])
+        self.assertEqual(out["files"], files[:2])
+        self.assertEqual(out["folders"], [])
+
+    def test_a_kept_folder_comes_whole_and_weak_foreign_folders_stay_out(self):
+        files = [ROOT + "/a/tulorak_2026.xlsx", ROOT + "/a/jelenleti_iv.xlsx",
+                 ROOT + "/a/megjegyzes.docx", ROOT + "/b/egyeb.pdf", ROOT + "/c/masik.pdf",
+                 ROOT + "/d/harmadik.pdf"]
+        content = [ROOT + "/b/egyeb.pdf"] * 3 + [ROOT + "/c/masik.pdf", ROOT + "/d/harmadik.pdf",
+                                                 ROOT + "/a/jelenleti_iv.xlsx"]
+        out = s.propose("Gyűjtsd ki a túlórákat", [ROOT], files, content_paths=content)
+        self.assertEqual(out["files"], sorted(files[:4]))
+
+    def test_column_headers_and_sheet_names_name_a_table(self):
+        files = [ROOT + "/x/export_1.csv", ROOT + "/y/export_2.csv", ROOT + "/y/leiras.docx"]
+        headers = {files[0]: "Columns: Gép | Műszak | Selejt db",
+                   files[1]: "Sheet: Számlák\nColumns: Számla | Összeg"}
+        query = "Számold ki a selejtarányt gépenként"
+        self.assertEqual(s.propose(query, [ROOT], files)["files"], [])
+        self.assertEqual(s.propose(query, [ROOT], files, headers=headers)["files"], [files[0]])
+
+    def test_the_folder_a_request_names_wins_over_its_siblings(self):
+        files = [ROOT + "/Nemetorszag/arak.xlsx", ROOT + "/Magyarorszag/arak.xlsx",
+                 ROOT + "/Ausztria/arak.xlsx"]
+        out = s.propose("Az árak a németországi piacra", [ROOT], files,
+                        content_paths=[files[1]] * 3)
+        self.assertEqual(out["items"], [ROOT + "/Nemetorszag"])
+
+    def test_a_computing_request_prefers_the_table(self):
+        self.assertTrue(s.computing("Számold ki az átlagos átfutási időt"))
+        self.assertFalse(s.computing("Foglald össze a szerződést"))
+        files = [ROOT + "/a/adatok.docx", ROOT + "/b/adatok.csv"]
+        out = s.propose("Mennyi az átlag?", [ROOT], files, content_paths=files, max_files=1)
+        self.assertEqual(out["files"], [files[1]])
+
+    def test_task_verbs_are_no_keywords(self):
+        files = [ROOT + "/a/jelezd_ide.xlsx", ROOT + "/b/hianyzo.xlsx"]
+        out = s.propose("Jelezd a hiányzó tételeket", [ROOT], files)
+        self.assertEqual(out["files"], [files[1]])
+        self.assertNotIn("jelezd", out["keywords"])
 
 
 if __name__ == "__main__":

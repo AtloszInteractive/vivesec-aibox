@@ -22,6 +22,7 @@
   {"term": "volumen", "why": "domain term (volume) in the trigger words"},
   {"term": "rendelkezésre állás", "why": "domain term (availability, an OEE factor) in the trigger words"},
   {"term": "riport", "why": "generic Hungarian word (report) of the task cues, beside report/rapport/Bericht"},
+  {"term": "rangsor", "why": "generic Hungarian word (ranking) of the computing-request cues, beside rank/rangordning"},
   {"term": "minden", "why": "generic Hungarian function word (every) of the keyword stop list"},
   {"term": "nincs", "why": "generic Hungarian word (there is no) of the proposal card's text"},
   {"term": "dokumentumok", "why": "generic Hungarian word (documents) of the proposal card's text"},

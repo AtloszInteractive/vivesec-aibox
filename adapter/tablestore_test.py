@@ -174,5 +174,57 @@ class TableStoreTest(unittest.TestCase):
         self.assertGreaterEqual(trace[0]["seconds"], 0)
 
 
+class SummaryRowsTest(unittest.TestCase):
+    """R-K2: a pack table's subtotal and total rows stay out of its data."""
+
+    HEADER = ["Év", "Partner", "Nettó"]
+    ROWS = [[2023, "Bramac", "100"], [None, "Total Kft.", "40"], ["2023 Összeg", None, "140"],
+            [2024, "Bramac", "70,5"], ["2024 Összeg", None, "70,5"],
+            ["Összeredmény", None, "210,5"]]
+
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+
+    def test_summary_rows_go_to_their_own_table(self):
+        entry = self.store.load("forgalom", self.HEADER, self.ROWS, summaries=True,
+                                row_numbers=[5, 6, 7, 8, 9, 10],
+                                source={"file": "f.xlsx", "sheet": "2023", "notes": ["x"]})
+        self.assertEqual(entry["rows"], 3)
+        self.assertEqual(self.store.table("forgalom")["rows"], [
+            [5, 2023, "Bramac", 100], [6, 2023, "Total Kft.", 40], [8, 2024, "Bramac", 70.5]])
+        self.assertEqual(self.store.query("SELECT sum(netto) AS s FROM forgalom")["rows"],
+                         [[210.5]])
+        summary = entry["summary"]
+        self.assertEqual((summary["table"], summary["subtotal"], summary["total"],
+                          summary["group"], summary["filled"], summary["unverified"]),
+                         ("forgalom_totals", 2, 1, 0, ["ev"], []))
+        self.assertEqual(summary["totals"], [{"row": 10, "label": "Összeredmény",
+                                              "values": {"netto": 210.5}, "verified": True}])
+        totals = self.store.table("forgalom_totals")
+        self.assertEqual(totals["columns"], ["_row", "_row_kind", "ev", "partner", "netto"])
+        self.assertEqual([row[:2] for row in totals["rows"]],
+                         [[7, "subtotal"], [9, "subtotal"], [10, "total"]])
+        catalog = {item["name"]: item for item in self.store.catalog()}
+        self.assertEqual(catalog["forgalom_totals"]["summary_of"], "forgalom")
+        self.assertEqual(catalog["forgalom_totals"]["source"],
+                         {"file": "f.xlsx", "sheet": "2023", "summary_of": "forgalom"})
+        self.assertEqual(self.store.origins("forgalom_totals"), ["forgalom_totals"])
+
+    def test_without_summaries_or_summary_rows_nothing_changes(self):
+        entry = self.store.load("nyers", self.HEADER, self.ROWS)
+        self.assertEqual((entry["rows"], "summary" in entry), (6, False))
+        entry = self.store.load("sima", ["Partner", "Nettó"], [["Total", 1], ["Alfa", 2]],
+                                summaries=True)
+        self.assertEqual((entry["rows"], "summary" in entry), (2, False))
+        self.assertEqual([item["name"] for item in self.store.catalog()], ["nyers", "sima"])
+
+    def test_the_row_limit_counts_the_summary_rows(self):
+        small = TableStore(max_total_rows=5)
+        self.addCleanup(small.close)
+        with self.assertRaisesRegex(TableError, "too many rows: 6 more"):
+            small.load("forgalom", self.HEADER, self.ROWS, summaries=True)
+
+
 if __name__ == "__main__":
     unittest.main()

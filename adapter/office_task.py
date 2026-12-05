@@ -20,6 +20,7 @@ import time
 
 import drivestore
 import office_agent
+import office_batch
 import sample_fill
 import scheduler
 import tablestore
@@ -113,6 +114,9 @@ def settings(env=None):
         # R-M13: after this many answered rounds a task no longer stops at a question.
         "question_rounds": _number(env, "ADAPTER_TASK_QUESTION_ROUNDS", DEFAULT_QUESTION_ROUNDS,
                                    1, 10),
+        # R-K3: a selection over max_files runs in at most this many batches (1: never).
+        "max_batches": _number(env, "ADAPTER_TASK_MAX_BATCHES", office_batch.DEFAULT_MAX_BATCHES,
+                               1, 20),
     }
 
 
@@ -199,6 +203,23 @@ def parse_params(raw, allowed=None):
 def open_questions(result):
     return [question for question in (result or {}).get("questions") or []
             if question.get("status") == "open"]
+
+
+def parse_run(body):
+    """How a selection over the file limit runs (R-K3): {"run": "batches" | "first" |
+    None, "types": [".pdf", ...]} from a start body's `run` and `types`. None: the
+    box refuses a selection over the limit and says what it holds."""
+    if not isinstance(body, dict):
+        return {"run": None, "types": []}
+    run = body.get("run")
+    if run is not None and run not in office_batch.RUNS:
+        raise RequestError("invalid_run", "'run' must be one of %s"
+                           % ", ".join(office_batch.RUNS))
+    try:
+        types = office_batch.parse_types(body.get("types"))
+    except ValueError as e:
+        raise RequestError("invalid_types", str(e))
+    return {"run": run, "types": types}
 
 
 # -- the sample (E32) ----------------------------------------------------------------
@@ -458,6 +479,9 @@ def view(job, queue_position=None):
             "progress_phase": job.get("progress_phase"),
             "progress_done": job.get("progress_done", 0),
             "progress_total": job.get("progress_total", 0),
+            "batch": job.get("batch_index") or 0, "batches": job.get("batch_total") or 0,
+            "run": request.get("run"), "types": list(request.get("types") or []),
+            "selected_files": request.get("selected_files"),
             "steps": list(job.get("task_steps") or []),
             "cancel_requested": bool(job.get("cancel_requested")),
             "queue_position": queue_position,

@@ -21,6 +21,8 @@ Contract summary:
   retrieval POST /rag/search_context
             POST /rag/document_context
             POST /rag/scope_stats                  (E03: per-caller counts)
+            POST /rag/table_headers                (R-M6: sheet names and column labels
+                                                    of the scope's tables, no data row)
             POST /tools/rag_search_context_tool
   extract   POST /rag/extract_document             (A2: stateless, see document_extract.py)
             {"path": name, "content_b64": file, "max_rows"?: n} -> {"document": {text, tables, ...}}
@@ -54,6 +56,8 @@ import retrieval  # noqa: E402
 from store import (  # noqa: E402
     MIN_SCORE,
     REACCENT_ACTIVE,
+    TABLE_HEADER_LIMIT,
+    TABLE_HEADER_MAX,
     RagStore,
     EmbeddingConflict,
     norm_path,
@@ -213,6 +217,7 @@ class Handler(BaseHTTPRequestHandler):
             "/index/acl/update": self._acl_update,
             "/index/records": self._records,
             "/rag/scope_stats": self._scope_stats,
+            "/rag/table_headers": self._table_headers,
             "/index/skipped": self._skipped,
             "/rag/search_context": self._search_context,
             "/rag/document_context": self._document_context,
@@ -314,6 +319,19 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json()
         scope = normalize_corpus_ids(body.get("corpus_id"), body.get("corpus_ids"))
         self._ok(stats=STORE.scope_stats(scope, self._access(body)))
+
+    def _table_headers(self):
+        """The sheet names and column labels of the scope's tables the caller may
+        see (the task proposal's evidence, R-M6), never a data row. An empty
+        scope has none."""
+        body = self._read_json()
+        scope = normalize_corpus_ids(body.get("corpus_id"), body.get("corpus_ids"))
+        limit = body.get("limit", TABLE_HEADER_LIMIT)
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or not 1 <= limit <= TABLE_HEADER_MAX:
+            raise HttpError(400, "limit must be 1..%d" % TABLE_HEADER_MAX)
+        documents, truncated = STORE.table_headers(scope, self._access(body), limit)
+        self._ok(documents=documents, truncated=truncated)
 
     def _upsert_check(self):
         body = self._read_json()

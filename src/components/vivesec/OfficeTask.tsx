@@ -7,7 +7,7 @@
    shown with its own digits, only grouped and with the report language's
    decimal mark. Nothing is saved before the user approved the draft. */
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import {
   AlertTriangle,
   Briefcase,
@@ -64,8 +64,10 @@ import {
   suggestOfficeTask,
   type ChatProfile,
   type AdapterTaskEstimate,
+  type OfficeCoverage,
   type OfficeOffer as OfficeOfferInfo,
   type OfficeProposal,
+  type OfficeRunChoice,
   type OfficeSaveResult,
   type OfficeTaskQuestion,
   type OfficeTaskSave,
@@ -206,6 +208,17 @@ function codeText(code: string, status: number | undefined, tm: Tm): string | nu
       return tm("The files cannot be reached right now. Try again later.");
     case "too_many_files":
       return tm("The chosen folders hold more files than a task may read.");
+    case "too_many_batches":
+      return tm(
+        "The selection is too large even in batches. Narrow it to a subfolder or a file type.",
+      );
+    case "not_batchable":
+      return tm(
+        "The results of this request cannot be combined over batches: read only the first files or narrow the selection.",
+      );
+    case "invalid_run":
+    case "invalid_types":
+      return tm("The way the task should read the files is not valid.");
     case "too_large":
     case "file_too_large":
       return tm("The chosen files are larger than a task may read.");
@@ -566,6 +579,232 @@ function PrimaryButton({
   );
 }
 
+/* ---------- R-K3: a selection over the file limit of one run ---------- */
+
+type RunMode = "batches" | "first";
+
+/** The coverage a refused start carries (413 too_many_files and its kin). */
+export function refusedCoverage(err: unknown): OfficeCoverage | null {
+  return err instanceof AdapterError && err.coverage ? err.coverage : null;
+}
+
+function extensionOf(path: string) {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot).toLowerCase() : "";
+}
+
+function typeLabel(ext: string) {
+  return ext.replace(/^\./, "").toUpperCase() || "?";
+}
+
+function batchesFor(coverage: OfficeCoverage, count: number) {
+  return Math.ceil(count / Math.max(1, coverage.maxFiles));
+}
+
+/** The run a selection of `count` files gets: the user's choice while it is
+ *  possible, else batches when the request allows them, else the first files. */
+function effectiveRun(coverage: OfficeCoverage, count: number, chosen: RunMode | null): RunMode {
+  const batchesFit = coverage.batchable && batchesFor(coverage, count) <= coverage.maxBatches;
+  if (chosen === "first" || (chosen === "batches" && batchesFit)) return chosen;
+  return batchesFit ? "batches" : "first";
+}
+
+/** What one run reads of a selection over the limit, said before the start, and
+ *  the choice: batches (a count, a total or a list), the first files, a file type
+ *  or, in a proposal, a subfolder. Nothing is cut without the user seeing it. */
+function LimitChoice({
+  coverage,
+  count,
+  run,
+  onRun,
+  types,
+  onTypes,
+  subfolders = [],
+  onSubfolder,
+  drive,
+  disabled,
+}: {
+  coverage: OfficeCoverage;
+  count: number;
+  run: RunMode;
+  onRun: (run: RunMode) => void;
+  types: string[];
+  onTypes: (types: string[]) => void;
+  subfolders?: { folder: string; files: number }[];
+  onSubfolder?: (folder: string) => void;
+  drive: string;
+  disabled?: boolean;
+}) {
+  const { tm } = useLang();
+  const group = useId();
+  const batches = batchesFor(coverage, count);
+  const fits = batches <= coverage.maxBatches;
+  const chip = (active: boolean) =>
+    `rounded-full border px-2 py-0.5 text-[11px] transition disabled:opacity-50 ${
+      active ? "border-amber-600/60 bg-amber-500/20 font-medium" : "border-ink/15 hover:bg-ink/10"
+    }`;
+  return (
+    <div className={`${NOTE_AMBER} space-y-1.5`}>
+      <div className="font-semibold">
+        {tm("This selection has {n} files; one run of a task reads at most {max}.")
+          .replace("{n}", String(count))
+          .replace("{max}", String(coverage.maxFiles))}
+      </div>
+      {!coverage.batchable && (
+        <div>
+          {tm("This request is a free-text analysis: its results cannot be combined over batches.")}
+        </div>
+      )}
+      <div className="space-y-1">
+        {coverage.batchable && (
+          <label className="flex items-start gap-2">
+            <input
+              type="radio"
+              name={group}
+              className="mt-0.5"
+              checked={run === "batches"}
+              disabled={disabled || !fits}
+              onChange={() => onRun("batches")}
+            />
+            <span>
+              {fits
+                ? tm(
+                    "Run it in {n} batches: the counts, totals and lists of the batches are combined.",
+                  ).replace("{n}", String(batches))
+                : tm("Too many files even in batches (at most {n} batches of {max} files).")
+                    .replace("{n}", String(coverage.maxBatches))
+                    .replace("{max}", String(coverage.maxFiles))}
+            </span>
+          </label>
+        )}
+        <label className="flex items-start gap-2">
+          <input
+            type="radio"
+            name={group}
+            className="mt-0.5"
+            checked={run === "first"}
+            disabled={disabled}
+            onChange={() => onRun("first")}
+          />
+          <span>
+            {tm("Read only the first {max} files (in folder order); the rest is left out.").replace(
+              "{max}",
+              String(coverage.maxFiles),
+            )}
+          </span>
+        </label>
+      </div>
+      {(coverage.types.length > 1 || subfolders.length > 1) && (
+        <div className="space-y-1">
+          <div className="text-[11px]">{tm("Or narrow the selection:")}</div>
+          <div className="flex flex-wrap gap-1.5">
+            {coverage.types.length > 1 &&
+              coverage.types.map((t) => (
+                <button
+                  key={t.ext}
+                  type="button"
+                  disabled={disabled}
+                  className={chip(types.includes(t.ext))}
+                  onClick={() =>
+                    onTypes(
+                      types.includes(t.ext) ? types.filter((x) => x !== t.ext) : [...types, t.ext],
+                    )
+                  }
+                >
+                  {tm("only {type} ({n})")
+                    .replace("{type}", typeLabel(t.ext))
+                    .replace("{n}", String(t.files))}
+                </button>
+              ))}
+            {onSubfolder &&
+              subfolders.length > 1 &&
+              subfolders.map((s) => (
+                <button
+                  key={s.folder}
+                  type="button"
+                  disabled={disabled}
+                  className={chip(false)}
+                  title={s.folder}
+                  onClick={() => onSubfolder(s.folder)}
+                >
+                  {tm("only {folder} ({n})")
+                    .replace("{folder}", relPath(s.folder, drive) || baseName(s.folder))
+                    .replace("{n}", String(s.files))}
+                </button>
+              ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A work pack the box refused as too large (R-K3): the same choice, then a new start. */
+export function PackLimitPanel({
+  coverage,
+  drive,
+  busy,
+  onRun,
+  onClose,
+}: {
+  coverage: OfficeCoverage;
+  drive: string;
+  busy?: boolean;
+  onRun: (choice: OfficeRunChoice) => void;
+  onClose: () => void;
+}) {
+  const { tm } = useLang();
+  const [types, setTypes] = useState<string[]>([]);
+  const [chosen, setChosen] = useState<RunMode | null>(null);
+  const count = types.length
+    ? coverage.types.filter((t) => types.includes(t.ext)).reduce((n, t) => n + t.files, 0)
+    : coverage.files;
+  const over = count > coverage.maxFiles;
+  const run = effectiveRun(coverage, count, chosen);
+  return (
+    <div className="mb-2 space-y-2 rounded-xl border border-ink/10 bg-ink/[0.04] p-3">
+      {over ? (
+        <LimitChoice
+          coverage={coverage}
+          count={count}
+          run={run}
+          onRun={setChosen}
+          types={types}
+          onTypes={setTypes}
+          drive={drive}
+          disabled={busy}
+        />
+      ) : (
+        <div className="space-y-1.5">
+          <div className={NOTE_AMBER}>
+            {tm("{n} files: one run of a task reads them all.").replace("{n}", String(count))}
+          </div>
+          {coverage.types.length > 1 && (
+            <button type="button" className={BUTTON} onClick={() => setTypes([])} disabled={busy}>
+              {tm("Every file type")}
+            </button>
+          )}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <PrimaryButton
+          onClick={() =>
+            onRun({ run: over ? run : undefined, types: types.length ? types : undefined })
+          }
+          disabled={busy || count === 0}
+        >
+          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          {tm("Start the task")}
+        </PrimaryButton>
+        <button type="button" onClick={onClose} disabled={busy} className={BUTTON}>
+          {tm("Dismiss")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function stepIcon(status: string | undefined) {
   if (status === "done")
     return <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-300" />;
@@ -662,12 +901,18 @@ function taskStatusText(view: OfficeTaskView, tm: Tm): string {
   }
   if (view.status === "running") {
     const phase = view.progressPhase ? PHASES[view.progressPhase] : undefined;
+    const batch =
+      view.batches > 1 && view.batch
+        ? `${tm("Batch {k} of {n}.")
+            .replace("{k}", String(view.batch))
+            .replace("{n}", String(view.batches))} `
+        : "";
     const steps = view.progressTotal
       ? ` ${tm("Step {done} of {total}.")
           .replace("{done}", String(view.progressDone))
           .replace("{total}", String(view.progressTotal))}`
       : "";
-    return `${tm(phase ?? "Working on the task")}…${steps}`;
+    return `${batch}${tm(phase ?? "Working on the task")}…${steps}`;
   }
   if (view.status === "cancelled") return tm("The task was stopped.");
   if (view.status === "interrupted") return tm("The task was interrupted (the box restarted).");
@@ -2072,9 +2317,11 @@ function controlText(control: Rec, tm: Tm) {
   const status = text(control.status);
   if (status === "passed") return tm("passed");
   if (status === "failed") {
+    if (!Number(control.rows)) return tm("not met");
     return tm("failed: {n} rows break it").replace("{n}", text(control.rows) || "0");
   }
   if (status === "skipped") return tm("skipped: the method's own checks cover it");
+  if (status === "vacuous") return tm("not checked: its query tested no row of the result");
   return tm("not checked");
 }
 
@@ -2384,6 +2631,15 @@ export function ProposalCard({
   const picked = [...selected];
   const guess = !sample ? predictSample(picked) : null;
   const dataMissing = samplePath !== null && picked.every((path) => path === samplePath);
+  // R-K3: what one run reads of the selection, after the file types kept.
+  const coverage = proposal.coverage;
+  const [types, setTypes] = useState<string[]>([]);
+  const [chosenRun, setChosenRun] = useState<RunMode | null>(null);
+  const counted = types.length
+    ? picked.filter((path) => types.includes(extensionOf(path))).length
+    : picked.length;
+  const overLimit = !!coverage && !coverage.inventory && counted > coverage.maxFiles;
+  const run = coverage && overLimit ? effectiveRun(coverage, counted, chosenRun) : undefined;
 
   function toggle(path: string) {
     setSelected((current) => {
@@ -2422,6 +2678,8 @@ export function ProposalCard({
         profile: ctx.profile,
         sample: sampleParam(sample),
         withReport: sample ? withReport : undefined,
+        run,
+        types: types.length ? types : undefined,
       });
       setState("started");
       ctx.onStarted(sub, proposal.query);
@@ -2542,6 +2800,38 @@ export function ProposalCard({
                 .replace("{max}", String(proposal.maxFiles ?? 0))}
             </div>
           )}
+          {coverage && overLimit && run && (
+            <LimitChoice
+              coverage={coverage}
+              count={counted}
+              run={run}
+              onRun={setChosenRun}
+              types={types}
+              onTypes={setTypes}
+              subfolders={coverage.subfolders}
+              onSubfolder={(folder) =>
+                setSelected(new Set(proposal.files.filter((f) => f.startsWith(folder + "/"))))
+              }
+              drive={ctx.drive}
+              disabled={closed || state === "busy"}
+            />
+          )}
+          {coverage && !overLimit && types.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink/60">
+              {tm("Only these file types are read: {types}.").replace(
+                "{types}",
+                types.map(typeLabel).join(", "),
+              )}
+              <button
+                type="button"
+                className={BUTTON}
+                onClick={() => setTypes([])}
+                disabled={closed || state === "busy"}
+              >
+                {tm("Every file type")}
+              </button>
+            </div>
+          )}
           <div className="space-y-1">
             <div className="text-[11px] font-medium text-ink/60">
               {params.length ? tm("From the request:") : tm("Parameters")}
@@ -2583,7 +2873,7 @@ export function ProposalCard({
           {!empty && (
             <PrimaryButton
               onClick={() => void start()}
-              disabled={state === "busy" || selected.size === 0 || dataMissing}
+              disabled={state === "busy" || selected.size === 0 || dataMissing || counted === 0}
             >
               {state === "busy" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {tm("Start the task")}
@@ -2687,6 +2977,10 @@ export function OfficeOffer({
 
   const busy = state === "busy";
   const names = proposal ? proposal.files.map(baseName) : [];
+  // R-K3: over the file limit the user chooses first (batches, the first files,
+  // a narrower selection), on the card.
+  const limit = proposal?.coverage;
+  const overLimit = !!limit && !limit.inventory && limit.over;
   return (
     <div className="mt-2 space-y-1.5 rounded-lg border border-ink/10 bg-ink/[0.03] px-2.5 py-1.5 text-[12px]">
       <div className="flex flex-wrap items-center gap-2">
@@ -2708,12 +3002,12 @@ export function OfficeOffer({
           <span className="text-ink/55">{tm("This proposal has expired.")}</span>
         ) : (
           <>
-            {names.length > 0 ? (
+            {names.length > 0 && !overLimit ? (
               <PrimaryButton onClick={() => void start(proposal)} disabled={busy}>
                 {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {tm("Start the task")}
               </PrimaryButton>
-            ) : (
+            ) : names.length > 0 ? null : (
               <button
                 type="button"
                 onClick={() => ctx.openWorkPack(query)}
@@ -2749,6 +3043,15 @@ export function OfficeOffer({
         <div className="truncate pl-5 text-[11px] text-ink/55" title={names.join(", ")}>
           {tm("{n} files").replace("{n}", String(names.length))}: {names.slice(0, 3).join(", ")}
           {names.length > 3 ? ", …" : ""}
+        </div>
+      )}
+      {limit && overLimit && state !== "started" && !expired && (
+        <div className={`${NOTE_AMBER} ml-5`}>
+          {tm(
+            "This selection has {n} files; one run of a task reads at most {max}. Show the files to choose how it runs.",
+          )
+            .replace("{n}", String(limit.files))
+            .replace("{max}", String(limit.maxFiles))}
         </div>
       )}
       {sample && state !== "started" && !expired && (

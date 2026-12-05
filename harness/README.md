@@ -98,12 +98,13 @@ mert a mentett válaszok idéznek a tesztdokumentumokból.
 | `usecase_set.py` | a készlet beolvasása az index-munkafüzetből: tesztprompt, forrásfájlok, etalontáblák, kulcsellenőrzések (`openpyxl` kell hozzá) |
 | `usecase_score.py` | pontozás: etalontáblák sorai és cellái érték szerint (a számcellák külön), kulcsellenőrzések fogódzói |
 | `usecase_box.py` | az önálló box felülete: feltöltés a tárba, indexelés megvárása, kérdés külön beszélgetésben, törlés |
-| `usecase_eval.py` | belépési pont: `list`, `score`, `run`, `report`, `pack`, `engine`, `engine-report`, `leaks`, `suggest` |
+| `usecase_eval.py` | belépési pont: `list`, `score`, `run`, `report`, `pack`, `engine`, `engine-report`, `leaks`, `suggest`, `select` |
 | `usecase_pack.py` | az office agent munkacsomagja (A3, `adapter/workpack.py`) a use case-ekre, box nélkül |
 | `usecase_engine.py` | az office agent (A4–A5, `adapter/office_agent.py`) a munkacsomagokon, egy modellszerverrel; a G1/G2 mérés |
 | `usecase_variant.py` | egy eset változatai (átnevezett, átfogalmazott, hiányzó adat) egy helyi spec alapján |
 | `usecase_leaks.py` | szivárgás-ellenőrzés: a készletek nevei és értékei nem lehetnek a módszertárban és a promptokban |
 | `usecase_suggest.py` | a mappa nélküli feladat (E30 A8b) javaslatának mérése önálló boxon: a javaslat pontossága és a feladattá váló sima kérdések |
+| `usecase_select.py` | a javaslat fájlválasztása box, modell és GPU nélkül (R-M6 / P3): a teszt meghajtójához hasonló szoba folyamaton belül, a RAG saját tárával |
 | `usecase_leaks_allow.json` | a szivárgás-ellenőrzés engedélylistája: általános szavak, mindegyik indoklással |
 | `usecase_holdout.json` | a félretett esetek: ezekre nem hangolunk, a `run`/`engine` csak `--holdout`-tal méri őket |
 
@@ -265,6 +266,32 @@ python usecase_eval.py suggest --out D:\eval\a8b-model ... --no-upload
 A felismerés modellhívása (osztályozó) csak akkor fut, ha az adapter éri a modellt; modell
 nélkül (`ADAPTER_GENERATE=off`) a jelzéses üzenet „uncertain”, a javaslat pontossága így is
 mérhető.
+
+**Fájlválasztás box nélkül (R-M6 / P3).** A `select` ugyanazt a fájlválasztást méri, de
+box, modell és GPU nélkül: a nem félretett esetek forrásfájljai egy meghajtóra kerülnek
+folyamaton belül, a RAG saját tára indexeli őket (`rag_service/sqlite_store.py`, a
+fallback hash-beágyazással és a teljes szöveges indexszel), és minden eset tesztpromptja
+az adapter javaslat-útján megy át (megnevezett fájl/mappa, tartalomkeresés 20 passzusa,
+a táblák fejlécei a `/rag/table_headers` kódjával, `office_suggest.propose`). Mér:
+**fedés** (az eset forrásfájljainak aránya a javaslatban; találat, ha mind), **pontosság**
+(a javasolt fájlok közül a forrásfájlok aránya), **idegen mappák** (a javaslat mappái,
+amelyekben az esetnek nincs fájlja), és a kimaradt fájlok típusonként. Elrendezések:
+`--layout cases` (esetenként egy mappa, mint a `suggest`-nél) és `--layout market` (a
+2026-12-03-i újrateszt meghajtója: piaconként egy mappa a v1 index célpiaca szerint, az
+esetek fájljai egymás mellett `UCnn__<név>` néven); `--csv` a munkafüzeteket lapra bontott
+CSV-kké alakítja, `--distractors` egy általános sablon- és egy fájltípus-mappát tesz
+melléjük (itt írt tartalommal). `--suggest-module` egy régebbi `office_suggest.py`-t mér
+(pl. `git show <commit>:adapter/office_suggest.py` kimenetét), így a régi és az új
+ugyanazon a szobán vethető össze. A beágyazás nem a boxé (bge-m3): az abszolút
+számokat valódi box dönti el, ez két változat összevetésére való. A kimenet
+`<eset>.select.json`, `select-summary.json` és `.md`; fájlneveket idéz, ezért az `--out`
+a repón kívül vagy a `docs/` alatt legyen.
+
+```powershell
+python usecase_eval.py select --out D:\eval\select-market --layout market --csv --distractors
+python usecase_eval.py select --out D:\eval\select-old --suggest-module D:\eval\office_suggest_old.py
+python usecase_eval.py select --out D:\eval\select-holdout --holdout
+```
 
 ## Sablon-mintakészlet (E32, S0)
 

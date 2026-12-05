@@ -213,6 +213,27 @@ class LocalTreeTest(unittest.TestCase):
         self.assertNotIn("secret", text)
         self.assertEqual(pack.as_dict()["files"][2]["engine_tables"], ["prices"])
 
+    def test_summary_rows_stay_out_of_the_data_and_the_planner_is_told(self):
+        self.write("alpha/sap/forgalom.csv", "partner,netto\nBramac,100\nBramac,50\n"
+                   "Bramac Összeg,150\nTotal Kft.,30\nTotal Kft.,20\nTotal Kft. Összeg,50\n"
+                   "Összeredmény,200\n")
+        pack = self.build([ALPHA + "/sap"])
+        store = TableStore()
+        self.addCleanup(store.close)
+        pack.load(store)
+        self.assertEqual(pack.files[0].loaded, ["forgalom"])
+        self.assertEqual(store.query("SELECT partner, sum(netto) AS s FROM forgalom GROUP BY "
+                                     "partner ORDER BY s DESC")["rows"],
+                         [["Bramac", 150], ["Total Kft.", 50]])
+        text = pack.describe(store)
+        self.assertIn("summary rows: the file's 2 subtotal rows, 1 total row are NOT in "
+                      "forgalom", text)
+        self.assertIn("They are in the table forgalom_totals (_row_kind: subtotal, total or "
+                      "group)", text)
+        self.assertIn("file total (row 8, \"Összeredmény\"): netto = 200.0", text)
+        self.assertIn("TABLE forgalom_totals (3 rows; forgalom.csv): _row number (source row), "
+                      "_row_kind text, partner text, netto number", text)
+
 
 class StoreSourceTest(unittest.TestCase):
     def setUp(self):

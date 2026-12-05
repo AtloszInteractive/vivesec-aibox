@@ -14,6 +14,9 @@ stored or written to disk. Every table fits the adapter's table engine
   cells are filled across their range from the header down (title banners
   stay notes), and a header with merged group labels over a row of labels is
   read as two levels ("Revenue Plan"). Sheets without a header come out as text.
+  A table whose rows are indented (an SAP hierarchy: Excel's indent level, else
+  leading spaces of the row's first text cell) carries `row_levels`, the indent
+  of each row; the adapter's table engine tells the summing nodes apart by it.
 - CSV/TSV: the same, numbered by record (the row Excel shows when it opens
   the file). UTF-8, then Windows-1250, then Latin-1.
 - DOCX: the tables in document order with the paragraphs around them
@@ -85,7 +88,9 @@ SUPPORTED_EXTS = TABLE_EXTS | TEXT_ONLY_EXTS
 
 _WS = re.compile(r"\s+")
 _VALUE_LIKE = re.compile(r"^[\d\s.,:;/%+\-\u00a0\u202f]+$")
-_TOTAL = re.compile(r"^(?:mind)?összesen\b|^részösszeg\b|^(?:grand\s+|sub)?total\b|^summa?\b",
+_TOTAL = re.compile(r"^(?:mind)?összesen\b|^részösszeg\b|^(?:grand\s+|sub)?total\b|^summa?\b"
+                    r"|^(?:össz|rész)?eredmény\b|^végösszeg\b|^(?:gesamt)?ergebnis\b"
+                    r"|^hovedtotal\b|^i alt\b",
                     re.IGNORECASE)
 
 
@@ -95,12 +100,14 @@ def max_request_bytes():
 
 
 class _Cell:
-    """A spreadsheet cell's value and number format (what extract._cell_text reads)."""
-    __slots__ = ("value", "number_format")
+    """A spreadsheet cell's value and number format (what extract._cell_text reads),
+    and the indent of a text cell (its alignment, else its leading spaces)."""
+    __slots__ = ("value", "number_format", "indent")
 
-    def __init__(self, value, number_format=None):
+    def __init__(self, value, number_format=None, indent=0):
         self.value = value
         self.number_format = number_format
+        self.indent = indent
 
 
 def _label(value):
@@ -146,9 +153,10 @@ class _Document:
         source.update(fields)
         return source
 
-    def add_table(self, name, header, data, source, rows_total=None):
+    def add_table(self, name, header, data, source, rows_total=None, levels=None):
         """`data` is [(row number, values)]; the row budget of the document
-        is shared by its tables."""
+        is shared by its tables. `levels` ({row number: indent}) gives
+        `row_levels` when a row is indented."""
         truncated = False
         if len(header) > MAX_COLUMNS:
             self.warn("columns_truncated", table=name, columns_total=len(header),
@@ -163,7 +171,7 @@ class _Document:
             truncated = True
         self.rows_left -= kept
         self.truncated = self.truncated or truncated
-        self.tables.append({
+        table = {
             "name": name,
             "header": header,
             "rows": [values for _, values in data[:kept]],
@@ -171,7 +179,12 @@ class _Document:
             "source": source,
             "rows_total": total,
             "truncated": truncated,
-        })
+        }
+        if levels:
+            row_levels = [int(levels.get(number) or 0) for number, _ in data[:kept]]
+            if any(row_levels):
+                table["row_levels"] = row_levels
+        self.tables.append(table)
 
     def result(self):
         text = "\n\n".join(part for part in self.text if part)
@@ -219,7 +232,7 @@ def _footnotes(data, width):
     return data[:i], data[i:]
 
 
-def _finish(doc, name, header, data, source, rows_total=None, footnotes=True):
+def _finish(doc, name, header, data, source, rows_total=None, footnotes=True, levels=None):
     data, dropped = _repeated_headers(header, data)
     if dropped:
         doc.warn("repeated_header_removed", table=name, rows=dropped)
@@ -232,7 +245,7 @@ def _finish(doc, name, header, data, source, rows_total=None, footnotes=True):
         doc.warn("possible_total_rows", table=name, rows=_listed(totals))
     if rows_total is not None:
         rows_total -= len(dropped) + len(notes)
-    doc.add_table(name, header, data, source, rows_total)
+    doc.add_table(name, header, data, source, rows_total, levels)
 
 
 def _label_row(cells, width):
@@ -349,26 +362,43 @@ def _scan_sheet(workbook, sheet):
     return formulas, merges
 
 
+def _indent(cell, raw):
+    """The indent of a row's first text cell: Excel's indent level, else its leading
+    spaces (an SAP hierarchy shows its levels either way)."""
+    try:
+        level = int(getattr(getattr(cell, "alignment", None), "indent", 0) or 0)
+    except (TypeError, ValueError):
+        level = 0
+    if level:
+        return level
+    return len(raw) - len(raw.lstrip(" \u00a0\u3000"))
+
+
 def _read_sheet(sheet, keep):
     """Non-empty rows as [(Excel row, {column: _Cell})]; rows past `keep` are
     only counted. Error values become empty cells and are listed."""
     sheet.reset_dimensions()
     rows, errors, overflow = [], [], 0
     for row in sheet.iter_rows():
-        cells, number = {}, None
+        cells, number, indented = {}, None, False
         for cell in row:
             value = getattr(cell, "value", None)
             if value is None:
                 continue
+            indent = 0
             if isinstance(value, str):
-                value = value.strip()
-                if not value:
+                stripped = value.strip()
+                if not stripped:
                     continue
-                if value in extract._ERROR_VALUES:
+                if stripped in extract._ERROR_VALUES:
                     errors.append(cell.coordinate)
                     continue
+                if not indented:
+                    indented = True
+                    indent = _indent(cell, value)
+                value = stripped
             number = cell.row
-            cells[cell.column] = _Cell(value, getattr(cell, "number_format", None))
+            cells[cell.column] = _Cell(value, getattr(cell, "number_format", None), indent)
         if not cells:
             continue
         if len(rows) >= keep:
@@ -483,8 +513,10 @@ def _sheet_table(doc, sheet, position, rows, merges, overflow):
                         notes=_render_rows(notes), percent_columns=percent)
     if getattr(sheet, "sheet_state", "visible") != "visible":
         source["hidden"] = True
+    levels = {number: next((cells[c].indent for c in sorted(cells)
+                            if isinstance(cells[c].value, str)), 0) for number, cells in body}
     _finish(doc, name, header, data, source, rows_total=len(data) + overflow,
-            footnotes=not overflow)
+            footnotes=not overflow, levels=levels)
 
 
 def _extract_workbook(doc, raw):

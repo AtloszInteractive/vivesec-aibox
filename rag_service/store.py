@@ -136,6 +136,30 @@ def norm_path(path):
     return path
 
 
+# The tables of a scope by their headers (R-M6): the `Sheet:` and `Columns:` lines
+# the extraction writes at the head of each sheet, never a data row.
+TABLE_HEADER_LIMIT = 5000
+TABLE_HEADER_MAX = 20000
+TABLE_HEADER_CHARS = 400
+
+
+def is_table(path):
+    return extract.ext_of(path or "") in extract.TABULAR_EXTS
+
+
+def table_header(first_chunks):
+    """The header lines of a table from the first chunk of each of its sheets (in
+    order): sheet names and column labels, each line cut at TABLE_HEADER_CHARS."""
+    lines = []
+    for text in first_chunks:
+        for line in (text or "").split("\n")[:2]:
+            if line.startswith(extract.SHEET_LINE) or line.startswith(extract.COLUMNS_LINE):
+                line = line[:TABLE_HEADER_CHARS]
+                if line not in lines:
+                    lines.append(line)
+    return "\n".join(lines)
+
+
 def under(path, prefix):
     """Segment-aware prefix test: path == prefix OR path is below prefix/.
 
@@ -380,6 +404,26 @@ class RagStore:
                 out["chunks"] += len(self._chunks.get(doc_id, []))
                 out["skipped"] += 1 if doc.get("skip_reason") else 0
         return out
+
+    def table_headers(self, corpus_ids, access=None, limit=TABLE_HEADER_LIMIT):
+        """([{path, headers}], truncated): the header lines of the tables (CSV, TSV,
+        workbooks) the caller may see in the scope, in path order, at most `limit`.
+        An empty scope has none."""
+        scope = set(corpus_ids or [])
+        out = []
+        with self._lock:
+            docs = sorted((doc["source_path"], doc_id) for doc_id, doc in self._docs.items()
+                          if doc.get("corpus_id") in scope and doc.get("file", True)
+                          and is_table(doc.get("source_path"))
+                          and access_filter.doc_allowed(doc.get("acl"), access))
+            for path, doc_id in docs[:limit]:
+                first = {}
+                for chunk in self._chunks.get(doc_id, []):
+                    first.setdefault(chunk.get("page_number"), chunk.get("text"))
+                headers = table_header(first[k] for k in sorted(first, key=lambda n: n or 0))
+                if headers:
+                    out.append({"path": path, "headers": headers})
+        return out, len(docs) > limit
 
     def upsert_directory(self, corpus_id, tenant_id, path, acl=None):
         path = norm_path(path)

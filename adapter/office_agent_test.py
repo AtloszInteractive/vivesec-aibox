@@ -403,15 +403,50 @@ class InputsAndControlsTest(StoreCase):
         for found in ("szamla.mennyiseg", "", "szamla.mennyiseg WHERE tipus = 'db'",
                       "szamla.osszeg (tipus='a', honap='09'), szamla.mennyiseg (honap='09')"):
             with self.subTest(found=found):
-                model = ScriptedModel(two_steps(needs=[
+                lacking = two_steps(needs=[
                     {"data": "amount", "found": "szamla.osszeg"},
-                    {"data": "quantity", "found": found}]))
+                    {"data": "quantity", "found": found}])
+                model = ScriptedModel(lacking, lacking)
                 result = self.run_task(model)
                 self.assertEqual(result["status"], office_agent.FAILED)
                 self.assertEqual(result["error"]["code"], "data_missing")
                 self.assertIn("quantity", result["error"]["message"])
-                self.assertEqual([call["role"] for call in result["model_calls"]], ["plan"])
+                # R-K6: shown back to the planner once before the task stops
+                self.assertEqual([call["role"] for call in result["model_calls"]],
+                                 ["plan", "plan"])
+                self.assertIn("finds no source for these needs of your plan: quantity",
+                              model.calls[1]["user"])
                 self.assertEqual({s["status"] for s in result["steps"]}, {"skipped"})
+
+    def test_a_need_named_wrong_is_found_on_the_second_look(self):
+        """R-K6 (12-03 test, empty results): a reference date the request states, or a
+        column named with a typo, is not a missing input once the planner looks again."""
+        lacking = two_steps(needs=[{"data": "amount", "found": "szamla.osszeg"},
+                                   {"data": "reference date", "found": ""}])
+        named = two_steps(needs=[{"data": "amount", "found": "szamla.osszeg"},
+                                 {"data": "reference date", "found": "the request"}])
+        model = ScriptedModel(lacking, named, sql(BASE), sql(SUMMARY))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE, result["error"])
+        self.assertIn("reference date", model.calls[1]["user"])
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["plan", "plan", "sql", "sql"])
+        # an unusable second reply keeps the first plan, and its stop
+        model = ScriptedModel(lacking, "no json")
+        result = self.run_task(model)
+        self.assertEqual(result["error"]["code"], "data_missing")
+
+    def test_the_source_row_number_is_an_input_the_pack_holds(self):
+        """R-K6: `table._row` (the source row the description lists) is no missing input,
+        nor is a column named with the value it holds (`table.column: 0.65`)."""
+        model = ScriptedModel(two_steps(needs=[{"data": "row", "found": "szamla._row"},
+                                               {"data": "amount",
+                                                "found": "szamla.osszeg: 1200"}]),
+                              sql(BASE), sql(SUMMARY))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE, result["error"])
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["plan", "sql", "sql"])
 
     def test_a_need_no_source_holds_is_an_open_point_for_a_task_with_a_sample(self):
         for sample in (True, False):
@@ -542,6 +577,23 @@ def library():
 
 class RuleSourcesTest(StoreCase):
     """A5: extracted rules, the method library, parameters and questions."""
+
+    def test_a_need_naming_a_rule_of_the_documents_by_its_name_is_found(self):
+        """R-K6: `document_rules.indexation_rate` names a rule (a row), not a column."""
+        needs = [{"data": "indexation", "found": "document_rules.indexation_rate"},
+                 {"data": "own rate", "found": "document_rules.sajat_rata"}]
+        model = ScriptedModel(
+            extracted(item("indexation_rate", 2.5, "Az árak 2026. január 1-től 2,5%-kal "
+                                                   "emelkednek.")),
+            plan(step("index", "read the indexation rate", uses=["document_rules"],
+                      output=True), needs=needs,
+                 parameters=[{"name": "sajat_rata", "value": 2, "unit": "", "source":
+                              "assumption", "quote": ""}]),
+            sql("SELECT value AS rate FROM document_rules WHERE name = 'indexation_rate'"))
+        result = self.run_task(model, rules=True, texts=[("szerzodes.docx", CONTRACT)])
+        self.assertEqual(result["status"], office_agent.DONE, result["error"])
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["extract", "plan", "sql"])
 
     def test_document_rules_are_kept_only_when_their_quote_and_number_are_in_the_text(self):
         model = ScriptedModel(
@@ -1049,6 +1101,58 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(result["recipes"][0]["method"], "oee")
         self.assertEqual(result["methods_selection"]["error"], "the reply is not a JSON object")
         self.assertIn("THE REQUEST'S WORDS MATCH THE KEYWORDS OF: oee", model.calls[0]["user"])
+
+
+class FileTotalTest(unittest.TestCase):
+    """R-K2: the summary rows of a file are not data, and the engine's own control
+    reconciles the data rows with the file's total."""
+
+    TOP = ("SELECT partner AS \"Partner\", sum(netto) AS \"Nettó\" FROM forgalom "
+           "GROUP BY partner ORDER BY 2 DESC")
+
+    def run_on(self, rows):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("forgalom", ["Partner", "Nettó"], rows, summaries=True,
+                   source={"file": "forgalom.xlsx", "path": "/d/forgalom.xlsx", "sheet": "2023"})
+        model = ScriptedModel(plan(step("partnerek", "net per partner", uses=["forgalom"],
+                                        output=True, title="Partnerek")), sql(self.TOP))
+        return office_agent.run("Top partnerek", store, "WORK PACK", (), model=model,
+                                lang="Hungarian", methods=False, rules=False)
+
+    def test_the_total_row_is_neither_a_partner_nor_counted_and_the_control_passes(self):
+        result = self.run_on([["Bramac", 100], ["Bramac", 50], ["Bramac Összeg", 150],
+                              ["Total Kft.", 30], ["Total Kft. Összeg", 30],
+                              ["Összeredmény", 180]])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], [["Bramac", 150], ["Total Kft.", 30]])
+        control = result["controls"][-1]
+        self.assertEqual((control["name"], control["status"], control["engine"]),
+                         ("file_total_forgalom", "passed", True))
+        self.assertEqual(control["wording"], {"key": "control_file_total",
+                                              "where": "/d/forgalom.xlsx, 2023"})
+        self.assertEqual(result["sources"]["tables"], [{
+            "table": "forgalom", "rows": 3, "path": "/d/forgalom.xlsx", "sheet": "2023",
+            "summary_rows": {"subtotal": 2, "total": 1, "group": 0},
+            "summary_table": "forgalom_totals", "filled": []}])
+        self.assertIn("Summary rows of the files, not counted as data:\n- /d/forgalom.xlsx, "
+                      "2023: 2 subtotal, 1 total", result["text"])
+        import task_report
+        report = task_report.describe(result)
+        self.assertEqual(report["controls"][-1]["rule"], "/d/forgalom.xlsx, 2023: az adatsorok "
+                         "összege megegyezik a fájl saját végösszegsorával")
+        self.assertIn("/d/forgalom.xlsx, 2023: a fájl 3 rész- vagy végösszeg-, illetve "
+                      "csoportfejléc-sorát a számítás nem vette adatsornak, így egyetlen szám "
+                      "sem számítódott kétszer.", report["assumptions"])
+
+    def test_a_file_total_the_data_does_not_reach_leaves_the_result_partial(self):
+        result = self.run_on([["Bramac", 100], ["Villas", 30], ["Összeredmény", 999]])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "check_failed")
+        control = result["controls"][-1]
+        self.assertEqual((control["status"], control["rows"]), ("failed", 1))
+        self.assertEqual(control["sample"]["rows"], [[4, "netto", 130.0, 999.0, -869.0]])
+        self.assertEqual(result["tables"][0]["rows"], [["Bramac", 100], ["Villas", 30]])
 
 
 class ParseTest(unittest.TestCase):

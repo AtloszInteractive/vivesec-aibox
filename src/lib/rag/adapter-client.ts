@@ -641,6 +641,8 @@ class AdapterError extends Error {
     readonly code?: string,
     /** The paths a work-pack refusal names ({path, reason}). */
     readonly items?: { path: string; reason: string }[],
+    /** R-K3: what a refused selection holds (a start over the file limit). */
+    readonly coverage?: OfficeCoverage | null,
   ) {
     super(message);
     this.name = "AdapterError";
@@ -2228,6 +2230,24 @@ export type OfficeTaskParam = { name: string; value: string; quote?: string };
 
 export type OfficeProposalGroup = { folder: string; whole: boolean; files: string[] };
 
+/** R-K3: what one run of a task would read of a selection (office_batch.coverage). */
+export type OfficeCoverage = {
+  files: number;
+  maxFiles: number;
+  over: boolean;
+  batchable: boolean;
+  batches: number;
+  maxBatches: number;
+  fits: boolean;
+  /** A question about the files themselves: the inventory, no file limit. */
+  inventory: boolean;
+  types: { ext: string; files: number }[];
+  subfolders: { folder: string; files: number }[];
+};
+
+/** R-K3: how a selection over the file limit runs, and the file types it keeps. */
+export type OfficeRunChoice = { run?: "batches" | "first"; types?: string[] };
+
 export type OfficeProposal = {
   proposalId: string;
   conversationId: string | null;
@@ -2238,6 +2258,7 @@ export type OfficeProposal = {
   groups: OfficeProposalGroup[];
   leftOut: number;
   maxFiles: number | null;
+  coverage: OfficeCoverage | null;
   keywords: string[];
   searched: string[];
   params: OfficeTaskParam[];
@@ -2334,6 +2355,12 @@ export type OfficeTaskView = {
   progressPhase: string | null;
   progressDone: number;
   progressTotal: number;
+  /** R-K3: the batch running now and their number (0: not batched); the run choice. */
+  batch: number;
+  batches: number;
+  run: string | null;
+  types: string[];
+  selectedFiles: number | null;
   steps: OfficeTaskStep[];
   cancelRequested: boolean;
   queuePosition: number | null;
@@ -2400,6 +2427,30 @@ const strList = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x ===
 const objList = <T>(v: unknown) =>
   (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : []) as T[];
 
+function readCoverage(raw: unknown): OfficeCoverage | null {
+  if (!raw || typeof raw !== "object") return null;
+  const v = raw as Record<string, unknown>;
+  const files = numOrNull(v.files);
+  const maxFiles = numOrNull(v.max_files);
+  if (files === null || maxFiles === null) return null;
+  return {
+    files,
+    maxFiles,
+    over: v.over === true,
+    batchable: v.batchable === true,
+    batches: numOrNull(v.batches) ?? 0,
+    maxBatches: numOrNull(v.max_batches) ?? 1,
+    fits: v.fits === true,
+    inventory: v.inventory === true,
+    types: objList<Record<string, unknown>>(v.types)
+      .filter((t) => typeof t.ext === "string")
+      .map((t) => ({ ext: str(t.ext), files: numOrNull(t.files) ?? 0 })),
+    subfolders: objList<Record<string, unknown>>(v.subfolders)
+      .filter((s) => typeof s.folder === "string")
+      .map((s) => ({ folder: str(s.folder), files: numOrNull(s.files) ?? 0 })),
+  };
+}
+
 function readProposal(raw: unknown): OfficeProposal | null {
   if (!raw || typeof raw !== "object") return null;
   const v = raw as Record<string, unknown>;
@@ -2419,6 +2470,7 @@ function readProposal(raw: unknown): OfficeProposal | null {
     })),
     leftOut: typeof v.left_out === "number" ? v.left_out : 0,
     maxFiles: numOrNull(v.max_files),
+    coverage: readCoverage(v.coverage),
     keywords: strList(v.keywords),
     searched: strList(v.searched),
     params: objList<Record<string, unknown>>(v.params)
@@ -2500,6 +2552,11 @@ function readTaskView(v: Record<string, unknown>): OfficeTaskView {
     progressPhase: strOrNull(v.progress_phase),
     progressDone: numOrNull(v.progress_done) ?? 0,
     progressTotal: numOrNull(v.progress_total) ?? 0,
+    batch: numOrNull(v.batch) ?? 0,
+    batches: numOrNull(v.batches) ?? 0,
+    run: strOrNull(v.run),
+    types: strList(v.types),
+    selectedFiles: numOrNull(v.selected_files),
     steps: objList<OfficeTaskStep>(v.steps),
     cancelRequested: v.cancel_requested === true,
     queuePosition: numOrNull(v.queue_position),
@@ -2562,6 +2619,7 @@ async function officeCall(
       res.status,
       code,
       objList<{ path: string; reason: string }>(j.items),
+      readCoverage(j.coverage),
     );
   }
   return { status: res.status, body: j };
@@ -2597,7 +2655,7 @@ export type OfficeTaskInput = Scope & {
   sample?: TaskSample;
   /** E32: the own report next to the filled sample (default off). */
   withReport?: boolean;
-};
+} & OfficeRunChoice;
 
 /** A task on a named work pack: /ui/ask with `task`. */
 export async function adapterTaskSubmit(input: OfficeTaskInput): Promise<OfficeTaskSubmission> {
@@ -2611,6 +2669,8 @@ export async function adapterTaskSubmit(input: OfficeTaskInput): Promise<OfficeT
         params: input.params && Object.keys(input.params).length ? input.params : undefined,
         sample: input.sample,
         with_report: input.sample && input.withReport ? true : undefined,
+        run: input.run,
+        types: input.types?.length ? input.types : undefined,
       },
       lang: input.lang,
       conversation_id: input.conversationId || undefined,
@@ -2796,7 +2856,7 @@ export async function adapterTaskStart(
     /** E32: the sample the task follows (a chat answer on a sample brings it). */
     sample?: TaskSample;
     withReport?: boolean;
-  },
+  } & OfficeRunChoice,
 ): Promise<OfficeTaskSubmission> {
   const { body } = await officeCall(
     "task/start",
@@ -2810,6 +2870,8 @@ export async function adapterTaskStart(
       drives: input.drives?.length ? input.drives : undefined,
       sample: input.sample,
       with_report: input.sample && input.withReport ? true : undefined,
+      run: input.run,
+      types: input.types?.length ? input.types : undefined,
       ...purposeFields(),
     },
     input,

@@ -107,7 +107,7 @@ ROLE_DETAIL = "detail"
 
 DONE, PARTIAL, FAILED, QUESTION = "done", "partial", "failed", "question"
 STOP_CODES = ("model_error", "cancelled", "model_call_limit", "time_limit", "data_missing",
-              "plan_invalid", "check_failed")
+              "plan_invalid", "check_failed", "incomplete", "unverified")
 
 
 class ReportError(Exception):
@@ -165,6 +165,22 @@ TEXT = {
                           "A kontrollok olyan hibát találtak, amelyet nem sikerült javítani.",
                           "Kontrollerne fandt fejl, der ikke kunne rettes.",
                           "Die Kontrollen fanden Fehler, die nicht behoben werden konnten."),
+    "stop_incomplete": ("The result does not hold everything the request asks for (see the "
+                        "controls).",
+                        "Az eredmény nem tartalmaz meg mindent, amit a kérés kér (lásd a "
+                        "kontrollokat).",
+                        "Resultatet indeholder ikke alt, hvad anmodningen beder om (se "
+                        "kontrollerne).",
+                        "Das Ergebnis enthält nicht alles, was die Anfrage verlangt (siehe die "
+                        "Kontrollen)."),
+    "stop_unverified": ("Not every control of the task could check the result, so it is not "
+                        "fully verified (see the controls).",
+                        "A feladat kontrolljai közül nem mindegyik tudta ellenőrizni az "
+                        "eredményt, ezért az nincs teljesen ellenőrizve (lásd a kontrollokat).",
+                        "Ikke alle opgavens kontroller kunne kontrollere resultatet, så det er "
+                        "ikke fuldt kontrolleret (se kontrollerne).",
+                        "Nicht alle Kontrollen der Aufgabe konnten das Ergebnis prüfen, daher ist "
+                        "es nicht vollständig geprüft (siehe die Kontrollen)."),
     "stop_other": ("The task stopped before it finished.",
                    "A feladat leállt, mielőtt elkészült.",
                    "Opgaven stoppede, før den blev færdig.",
@@ -339,7 +355,12 @@ TEXT = {
     "passed": ("passed", "teljesült", "bestået", "bestanden"),
     "failed": ("failed: {n} rows break it", "nem teljesült: {n} sor sérti",
                "fejlede: {n} rækker bryder den", "fehlgeschlagen: {n} Zeilen verletzen sie"),
+    "failed_plain": ("not met", "nem teljesült", "ikke opfyldt", "nicht erfüllt"),
     "not_checked": ("not checked", "nem ellenőrzött", "ikke kontrolleret", "nicht geprüft"),
+    "vacuous": ("not checked: its query tested no row of the result",
+                "nem ellenőrzött: a lekérdezése az eredmény egyetlen sorát sem vizsgálta",
+                "ikke kontrolleret: forespørgslen testede ingen række i resultatet",
+                "nicht geprüft: ihre Abfrage hat keine Zeile des Ergebnisses geprüft"),
     "skipped": ("skipped: the method's own checks cover it",
                 "kihagyva: a módszer saját ellenőrzései lefedik",
                 "sprunget over: metodens egne kontroller dækker den",
@@ -363,6 +384,92 @@ TEXT = {
         "eine Frage an: Was noch offen war, wurde mit der angenommenen Antwort berechnet "
         "(siehe die offenen Fragen)."),
     "trace": ("Trace", "Nyomvonal", "Sporing", "Protokoll"),
+    "control_file_total": (
+        "{where}: the data rows add up to the file's own total row",
+        "{where}: az adatsorok összege megegyezik a fájl saját végösszegsorával",
+        "{where}: datarækkerne summerer til filens egen totalrække",
+        "{where}: die Datenzeilen ergeben die eigene Summenzeile der Datei"),
+    # R-K6: the engine's checks of what the result holds
+    "control_period": (
+        "The selected files hold data of the period the request names ({period}; their "
+        "dates: {found})",
+        "A kiválasztott fájlokban van adat a kérésben megnevezett időszakra ({period}; a "
+        "fájlok dátumai: {found})",
+        "De valgte filer har data for den periode, anmodningen nævner ({period}; deres "
+        "datoer: {found})",
+        "Die ausgewählten Dateien enthalten Daten zum Zeitraum der Anfrage ({period}; ihre "
+        "Daten: {found})"),
+    "control_empty_column": (
+        "{table}: the column \u201c{column}\u201d is filled in every row",
+        "{table}: a(z) \u201e{column}\u201d oszlop minden sorban ki van töltve",
+        "{table}: kolonnen \u00bb{column}\u00ab er udfyldt i alle rækker",
+        "{table}: die Spalte \u201e{column}\u201c ist in jeder Zeile ausgefüllt"),
+    "control_fan_out": (
+        "{table}: no source row is counted more than once ({n} rows, the source tables "
+        "{source} together)",
+        "{table}: egyetlen forrássor sem számít többször ({n} sor, a forrástáblák együtt "
+        "{source} sorosak)",
+        "{table}: ingen kilderække tælles mere end én gang ({n} rækker, kildetabellerne "
+        "{source} tilsammen)",
+        "{table}: keine Quellzeile zählt mehrfach ({n} Zeilen, die Quelltabellen zusammen "
+        "{source})"),
+    "summary_rows": (
+        "{where}: {n} subtotal, total or group heading rows of the file were not counted as "
+        "data, so no figure is counted twice.",
+        "{where}: a fájl {n} rész- vagy végösszeg-, illetve csoportfejléc-sorát a számítás nem "
+        "vette adatsornak, így egyetlen szám sem számítódott kétszer.",
+        "{where}: {n} subtotal-, total- eller gruppeoverskriftsrækker i filen blev ikke regnet "
+        "som data, så intet tal er talt to gange.",
+        "{where}: {n} Zwischensummen-, Summen- oder Gruppenkopfzeilen der Datei wurden nicht "
+        "als Daten gezählt, damit keine Zahl doppelt zählt."),
+    "summary_filled": (
+        "{where}: the file shows {columns} only on the first row of each group; the "
+        "calculation repeated it on the rows below.",
+        "{where}: a fájl a(z) {columns} értékét csak a csoportok első sorában mutatja; a "
+        "számítás az alatta lévő sorokra is érvényesnek vette.",
+        "{where}: filen viser {columns} kun i den første række i hver gruppe; beregningen "
+        "gentog værdien i rækkerne nedenfor.",
+        "{where}: die Datei zeigt {columns} nur in der ersten Zeile jeder Gruppe; die "
+        "Berechnung hat den Wert in den Zeilen darunter wiederholt."),
+    # R-K3: a task over more files than one run reads.
+    "batched_run": (
+        "The {files} files of the selection were read in {batches} batches of at most {max} "
+        "files; the code combined the batches' tables: counts and totals added up, lists "
+        "joined.",
+        "A kijelölés {files} fájlját {batches} kötegben olvasta, kötegenként legfeljebb {max} "
+        "fájllal; a kötegek tábláit a program vonta össze: a darabszámokat és összegeket "
+        "összeadta, a listákat egymás után fűzte.",
+        "Udvalgets {files} filer blev læst i {batches} portioner à højst {max} filer; koden "
+        "lagde portionernes tabeller sammen: antal og summer lagt sammen, lister sat efter "
+        "hinanden.",
+        "Die {files} Dateien der Auswahl wurden in {batches} Stapeln zu höchstens {max} "
+        "Dateien gelesen; der Code hat die Tabellen der Stapel zusammengeführt: Anzahlen und "
+        "Summen addiert, Listen aneinandergehängt."),
+    "per_batch": (
+        "These tables could not be combined over the batches (an average, a share or a "
+        "ranking, or not every batch computed them) and are shown per batch: {names}.",
+        "Ezek a táblák kötegenként nem vonhatók össze (átlag, arány vagy rangsor, vagy nem "
+        "minden köteg számolta ki őket), ezért kötegenként szerepelnek: {names}.",
+        "Disse tabeller kunne ikke lægges sammen over portionerne (et gennemsnit, en andel "
+        "eller en rangering, eller ikke alle portioner beregnede dem) og vises pr. portion: "
+        "{names}.",
+        "Diese Tabellen ließen sich nicht über die Stapel zusammenführen (ein Durchschnitt, "
+        "ein Anteil oder eine Rangfolge, oder nicht jeder Stapel hat sie berechnet) und "
+        "stehen je Stapel da: {names}."),
+    "first_files": (
+        "The selection has {files} files; only the first {read} of them (in path order) were "
+        "read, the limit of one run.",
+        "A kijelölés {files} fájl; ebből csak az első {read} fájlt olvasta (útvonal szerinti "
+        "sorrendben), ennyi egy futás korlátja.",
+        "Udvalget har {files} filer; kun de første {read} af dem (i stiorden) blev læst, "
+        "grænsen for én kørsel.",
+        "Die Auswahl hat {files} Dateien; nur die ersten {read} davon (in Pfadreihenfolge) "
+        "wurden gelesen, die Grenze eines Laufs."),
+    "types_only": (
+        "Only these file types of the selection were read: {types}.",
+        "A kijelölésből csak ezeket a fájltípusokat olvasta: {types}.",
+        "Kun disse filtyper i udvalget blev læst: {types}.",
+        "Nur diese Dateitypen der Auswahl wurden gelesen: {types}."),
     "table": ("table {table}", "{table} tábla", "tabel {table}", "Tabelle {table}"),
     "document": ("document", "dokumentum", "dokument", "Dokument"),
 }
@@ -676,18 +783,22 @@ def grounding_of(result, store=None, texts=()):
     cells = 0
     for entry in sources.get("tables") or []:
         found.add(entry.get("rows"))
+        for count in (entry.get("summary_rows") or {}).values():
+            found.add(count)
         if store is None or cells >= SOURCE_CELLS:
             continue
-        try:
-            table = store.table(entry["table"])
-        except Exception:  # noqa: BLE001 -- a dropped table only narrows the check
-            continue
-        for row in table["rows"]:
-            for value in row[1:]:
-                found.add(value)
-            cells += len(row)
-            if cells >= SOURCE_CELLS:
-                break
+        for name in [entry["table"]] + ([entry["summary_table"]]
+                                        if entry.get("summary_table") else []):
+            try:
+                table = store.table(name)
+            except Exception:  # noqa: BLE001 -- a dropped table only narrows the check
+                continue
+            for row in table["rows"]:
+                for value in row[1:]:
+                    found.add(value)
+                cells += len(row)
+                if cells >= SOURCE_CELLS:
+                    break
     for item in texts or ():
         found.add_text(item[1] if isinstance(item, (list, tuple)) else item)
     return found
@@ -826,7 +937,7 @@ def _code_values(tables):
     return values
 
 
-def _controls(result):
+def _controls(result, lang="en"):
     controls = []
     for record in result.get("recipes") or []:
         if record.get("status") != "done":
@@ -835,6 +946,15 @@ def _controls(result):
             controls.append({"kind": "method", "rule": str(check.get("rule") or ""),
                              "status": check.get("status"), "rows": check.get("rows")})
     for control in result.get("controls") or []:
+        wording = control.get("wording") or {}
+        if wording.get("key") in TEXT:
+            # the engine's own control is worded by the code, not by the editor
+            controls.append({"kind": "task", "rule": phrase(
+                wording["key"], lang, **{key: value for key, value in wording.items()
+                                         if key != "key"}),
+                "status": control.get("status"), "rows": control.get("rows"),
+                "worded": True})
+            continue
         controls.append({"kind": "task", "rule": str(control.get("rule") or ""),
                          "status": control.get("status"), "rows": control.get("rows")})
     for control in result.get("controls_skipped") or []:
@@ -952,7 +1072,7 @@ def _base(result, lang):
         "stop_code": (stop or {}).get("code") if isinstance(stop, dict) else None,
         "parameters": [dict(row, label=pretty_label(str(row.get("name") or "")))
                        for row in result.get("parameters") or []],
-        "controls": _controls(result),
+        "controls": _controls(result, lang),
         # the engine's English note on an unverified parameter is worded by the code
         "assumptions": [str(item) for item in plan.get("assumptions") or []
                         if not _UNVERIFIED.match(str(item))],
@@ -991,7 +1111,8 @@ def _translatables(report):
         key = items.add(value.replace("_", " "))
         if key:
             refs["codes"][value] = key
-    refs["controls"] = [items.add(control["rule"]) for control in report["controls"]]
+    refs["controls"] = [None if control.get("worded") else items.add(control["rule"])
+                        for control in report["controls"]]
     refs["assumptions"] = [items.add(item) for item in report["assumptions"]]
     refs["not_covered"] = [items.add(item) for item in report["not_covered"]]
     refs["questions"] = [items.add(item["question"]) for item in report["open_questions"]]
@@ -1381,6 +1502,27 @@ def replace_names(text, names):
     return pattern.sub(lambda match: names[match.group(1)], text)
 
 
+def coverage_notes(result, lang):
+    """What a task over a large selection read (R-K3), worded by the code: the batches
+    and what was combined, the first files only, the file types only."""
+    batching = result.get("batching") or {}
+    notes = []
+    if batching.get("mode") == "batches":
+        notes.append(phrase("batched_run", lang, files=batching.get("read") or 0,
+                            batches=batching.get("batches") or 0,
+                            max=batching.get("max_files") or 0))
+        if batching.get("per_batch"):
+            notes.append(phrase("per_batch", lang, names=", ".join(
+                str(name) for name in batching["per_batch"])))
+    elif batching.get("mode") == "first":
+        notes.append(phrase("first_files", lang, files=batching.get("files") or 0,
+                            read=batching.get("read") or 0))
+    if batching.get("types"):
+        notes.append(phrase("types_only", lang, types=", ".join(
+            str(ext).lstrip(".").upper() for ext in batching["types"])))
+    return notes
+
+
 def describe(result, model=None, lang=None, store=None, texts=()):
     """The report description of an office agent result (see the module doc).
     `store` (the task's tablestore) and `texts` ([(path, text)] of the documents) widen
@@ -1418,9 +1560,11 @@ def describe(result, model=None, lang=None, store=None, texts=()):
     if result.get("question_limit"):
         report["assumptions"].insert(0, phrase("question_limit", lang,
                                                n=int(result["question_limit"])))
+    report["assumptions"][0:0] = coverage_notes(result, lang)
     report["assumptions"] += [phrase("unverified_param", lang, name=row["label"])
                               for row in report["parameters"]
                               if row.get("source") == "unverified"]
+    report["assumptions"] += summary_notes(report["sources"], lang)
     if found is not None:
         report["title"] = replace_names(found["title"], names)
         report["summary"] = replace_table_refs(replace_names(found["summary"], names), report)
@@ -1439,6 +1583,28 @@ def describe(result, model=None, lang=None, store=None, texts=()):
                                    "tables": rest})
     _screen_texts(report)
     return report
+
+
+_COLUMN_QUOTES = {"en": ("\u201c", "\u201d"), "hu": ("\u201e", "\u201d"),
+                  "da": ("\u00bb", "\u00ab"), "de": ("\u201e", "\u201c")}
+
+
+def summary_notes(sources, lang):
+    """R-K2: per source table, the file's summary rows the calculation left out of the
+    data and the labels it filled down, worded by the code."""
+    lines = []
+    left, right = _COLUMN_QUOTES[lang]
+    for entry in (sources or {}).get("tables") or []:
+        counts = entry.get("summary_rows") or {}
+        where = ", ".join(str(part) for part in (entry.get("path"), entry.get("sheet"))
+                          if part) or phrase("table", lang, table=entry.get("table"))
+        total = sum(int(value or 0) for value in counts.values())
+        if total:
+            lines.append(phrase("summary_rows", lang, where=where, n=total))
+        if entry.get("filled"):
+            lines.append(phrase("summary_filled", lang, where=where, columns=", ".join(
+                left + str(name) + right for name in entry["filled"])))
+    return lines
 
 
 def _not_computed_lines(report):
@@ -1481,9 +1647,13 @@ def _control_state(control, lang):
     if status == "passed":
         return phrase("passed", lang)
     if status == "failed":
+        if not control.get("rows"):
+            return phrase("failed_plain", lang)
         return phrase("failed", lang, n=control.get("rows") or 0)
     if status == "skipped":
         return phrase("skipped", lang)
+    if status == "vacuous":
+        return phrase("vacuous", lang)
     return phrase("not_checked", lang)
 
 

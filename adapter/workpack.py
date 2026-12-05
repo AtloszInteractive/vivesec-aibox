@@ -491,10 +491,13 @@ class WorkPack:
             for table in pack_file.tables:
                 source = dict(table.get("source") or {})
                 source["path"] = pack_file.path
+                if table.get("truncated"):
+                    source["truncated"] = True
                 try:
                     entry = store.load(table.get("name") or pack_file.path.rsplit("/", 1)[-1],
                                        table.get("header"), table.get("rows"), source=source,
-                                       row_numbers=table.get("row_numbers"))
+                                       row_numbers=table.get("row_numbers"), summaries=True,
+                                       levels=table.get("row_levels"))
                 except TableError as e:
                     raise WorkPackError("load_failed", "%s: %s" % (pack_file.path, e),
                                         [{"path": pack_file.path, "reason": str(e)}], 422)
@@ -520,6 +523,7 @@ class WorkPack:
             for name in pack_file.loaded:
                 lines.append(store.schema_text([name], sample_rows=SAMPLE_ROWS))
                 lines.extend(_table_notes(catalog.get(name) or {}))
+                lines.extend(_summary_notes(store, catalog.get(name) or {}))
             if pack_file.text.strip():
                 lines.append("TEXT %d characters: %s" % (len(pack_file.text),
                                                          _excerpt(pack_file.text)))
@@ -552,6 +556,35 @@ def _table_notes(entry):
              if letter in percent and i < len(columns)]
     if named:
         out.append("  percent columns (stored as fractions, 0.25 = 25%%): %s" % ", ".join(named))
+    return out
+
+
+def _summary_notes(store, entry):
+    """R-K2: what the engine took out of a table as the file's own summary rows, and
+    the table that holds them, for the planner."""
+    summary = entry.get("summary")
+    if not summary:
+        return []
+    parts = []
+    for key, word in (("subtotal", "subtotal"), ("total", "total"),
+                      ("group", "group heading")):
+        if summary.get(key):
+            parts.append("%d %s row%s" % (summary[key], word, "" if summary[key] == 1 else "s"))
+    out = ["  summary rows: the file's %s are NOT in %s, so a SUM over it counts every record "
+           "once. Sum, count and rank its rows only; never add the summary rows to them. They "
+           "are in the table %s (_row_kind: subtotal, total or group), only to reconcile with."
+           % (", ".join(parts), entry["name"], summary["table"])]
+    for total in summary.get("totals") or []:
+        out.append("  file total (row %s%s): %s" % (
+            total["row"], ", \"%s\"" % _excerpt(total["label"], 40) if total.get("label") else "",
+            ", ".join("%s = %s" % (column, value) for column, value in total["values"].items())))
+    if summary.get("filled"):
+        out.append("  filled down: %s (the file shows these labels only on the first row of "
+                   "each group; the engine repeated them on the rows below)"
+                   % ", ".join(summary["filled"]))
+    if summary.get("blanks"):
+        out.append("  %d \"(blank)\" pivot item(s) are empty cells" % summary["blanks"])
+    out.append(store.schema_text([summary["table"]], sample_rows=SAMPLE_ROWS))
     return out
 
 

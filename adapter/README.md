@@ -27,6 +27,7 @@ ViVeSecBox ──ViVeSec v2──▶ adapter ──RAG contract──▶ rag_ser
 |   *(analyst full reading, `read_all`)*         | `POST /rag/match_chunks`                |
 | `POST /api/v1/ui/files/children`               | *(mirror, scope + ACL; E03)*            |
 | `GET  /api/v1/ui/insight`                      | `POST /rag/scope_stats` (E03)           |
+|   *(task proposal, office agent; R-M6)*        | `POST /rag/table_headers`               |
 | `POST /api/v1/ui/graph/*`                      | graph_service `/query/*` ... (E26)      |
 | `POST /api/v1/storage/unlock`                  | *(stub until LUKS/init wired; standalone: host volume, see E27 S8)* |
 
@@ -1855,6 +1856,48 @@ It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
 `ADAPTER_OFFICE_AGENT=on` only; otherwise every call below is 403
 `office_agent_off`.
 
+Summary rows (R-K2): an export mixes records with rows that add them up (an SAP
+list's `*` lines, a pivot's "Bramac Összeg" and "Végösszeg", BEx "Eredmény" /
+"Összeredmény", Excel's Subtotal, an indented hierarchy). `summary_rows.py` tells
+them apart when a pack table is loaded: a label (an exact summary word in EN, HU,
+DA or DE; a summary word with the name of the group above), a `*` cell, an empty
+label column or an indent (`row_levels` from the extraction) makes a row a
+candidate, and the figures decide: a row whose figures are the sums of its group's
+data rows is a subtotal or total. A plain "Total", a `*` or an empty label needs
+the figures, over two rows at least, so a partner called "Total" or "Total Kft."
+stays a record. Those rows are not data: they go to the table `<name>_totals`
+(column `_row_kind`: subtotal, total or group heading), so a SUM over the table
+counts every record once and a top list never holds "Összeredmény"; a pivot's
+blank repeated labels are filled down and "(üres)" is an empty cell. The planner
+reads what was moved and the file's total; the engine adds a control of its own
+(no model) that the data rows add up to the file's total row, and a difference
+leaves the result partial (`check_failed`). The report says, in its four
+languages, which summary rows were not counted and which labels were filled down.
+
+What "done" means (R-K6): `done` is a result whose every step ran, whose plan
+controls passed and whose content the engine's own checks (`task_checks.py`, no
+model) found complete; anything else is `partial`, with the reason in the report's
+control list and stop line, worded by the code in EN, HU, DA and DE:
+
+- a plan control passes only on the rows its query tested: when the rule names a
+  column of a result table that is empty in some rows (SQL compares an empty value
+  to nothing, so "every row's code is in the dictionary" passed on rows without a
+  code), the control fails on those rows (`unchecked`), and the reviewer sees them;
+- a control whose query read no table of the result, or only empty ones, is
+  `vacuous` ("not checked"), never "passed";
+- the result is `unverified` (partial) when a plan control could not be run, or
+  none of them tested a row of the result;
+- `incomplete` (partial): the request names a period (an ISO week such as
+  "2026-W46" or "46. hét", a month, a quarter) and no source table has a date in it
+  (another week's data stood in for it); an output column of the plan is empty in
+  every row; an output has at least twice the rows of all the source tables
+  together (a join that multiplied rows).
+
+Before the task stops for inputs its plan finds nowhere (`data_missing`), the
+planner sees them once more: a value the request states is a parameter, a text a
+document holds is found in that document, a column is named as the tables list it,
+and what the request asks to mark as missing is a finding, not a stop.
+
 - **Start**: `POST /api/v1/ui/ask` with `{query, task: {folders, files, params},
   lang, purpose}`. `folders` and `files` are drive-absolute paths (at most 200);
   `params` are plain values by name. The paths are checked against the request's
@@ -1960,7 +2003,7 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | --- | --- | --- |
 | `ADAPTER_OFFICE_AGENT` | `off` | `on`/`true`/`1`/`yes` turns the office agent on (workspace mode only); anything else is off. On the Spark the installer sets it on for the Office AI (a further instance in workspace mode) unless its instance file says `off`. |
 | `ADAPTER_TASK_RESULT_FOLDER` | `agent_outputs` | The folder at a room's root approved results are saved into; one plain folder name. |
-| `ADAPTER_TASK_MAX_FILES` | `100` | Files of one work pack (1..1000). |
+| `ADAPTER_TASK_MAX_FILES` | `100` | Files of one work pack (1..1000): one run of a task; a larger selection runs in batches or on its first files, by the user's choice (R-K3). |
 | `ADAPTER_TASK_MAX_BYTES` | `104857600` | Total bytes of one work pack (up to 1 GiB). |
 | `ADAPTER_TASK_MAX_ROWS` | `100000` | Table rows of one work pack (up to 200000); more refuses the pack, never cuts it. |
 | `ADAPTER_TASK_MAX_MODEL_CALLS` | `40` | Model calls of one task (2..200); the report description adds at most two. |
@@ -1972,6 +2015,54 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_TEMPLATE_FILL` | `on` | E32: fill a task's named sample (`task.sample`) in its own format; `off` (or an unknown value, with a warning) saves the own report with the notice `template_fill_off`. |
 | `ADAPTER_TEMPLATE_MAX_ROWS` | `5000` | Rows one data range of a filled sample workbook may get (1..100000); a longer engine table falls back to the own report (`too_many_rows`). |
 | `ADAPTER_PPTX_MAX_SLIDES` | `30` | Slides of one presentation the adapter writes (1..200; E32 S5): a saved chat answer, or a task's result as PPTX; a longer deck is cut (the cover and the sources slide stay, the notice `slides_cut` says how many went). |
+
+### Full review of a chat question (R-M5)
+
+A plain chat answer reads the best few passages of a search, so a question that
+needs every file ("which contract lacks the penalty clause", "list every open
+order", "how many complaints are there", "the total of …") was answered from
+about five passages. In the Office AI chat (`ADAPTER_OFFICE_AGENT` on, chat
+mode, generation not off) such a question is recognised by its wording
+(`full_review.kind`, deterministic, EN/HU/DA/DE: what is missing, a count, a
+total, a list, all of something) and its files are read whole instead
+(`full_review.py`, `service._review_plan` / `_full_review`):
+
+- **The files**: the named or selected files (a selected folder: its files), else
+  the folder the question names, else every file of the request's scope; always
+  inside the server-side scope and visible to the caller, our own earlier outputs
+  only when named. More than `ADAPTER_FULL_REVIEW_MAX_FILES`: only the
+  `ADAPTER_FULL_REVIEW_ANCHOR_FILES` files the content search ranks best are read.
+- **Map**: every passage of those files (`/rag/document_context`), in groups of
+  `ADAPTER_DEEP_BATCH_CHARS` (small files share a call); each call gives every file
+  of the group a short answer and the findings, each with a quote that must occur
+  verbatim in its passage (invented quotes are dropped). **Reduce**: one context
+  per file (its answers and quotes, cited by file) and a coverage note; the answer
+  step (`llm` task `review`) goes through every entry and begins with the coverage.
+- **Coverage**: the note under the answer says how many of how many files were read
+  in full and in how many something was found; which files have no readable text;
+  which were left unread at a limit (`ADAPTER_FULL_REVIEW_MAX_CALLS`,
+  `ADAPTER_FULL_REVIEW_MAX_SECONDS`, or a file too large for the calls left). A
+  review that read only the best hits or stopped at a limit says so and, in chat
+  mode, offers the task (`office_offer`, `kind: "uncertain"`, `by: "full_review"`).
+- **Progress**: the job's stage is `review` with done/total files ("12/47 files" in
+  the UI), then `write`. The review runs in the heavy slot, so its model calls are
+  "task" work on the GPU gate; the answer itself is a chat call. The reply carries
+  `full_review` `{kind, basis (named|folder|scope|anchored), files, pool, reviewed,
+  relevant, unreadable, not_read, limit, calls, partial, offer, seconds}` and
+  `retrieval_debug.retrieval: "full-review"`.
+- Any other question keeps the top-k search unchanged, and so does the Matrix AI.
+  The coverage note carries the counts of files, so a count of files is grounded;
+  a total the model adds up is in no passage, and the grounding check
+  (`confidence.py`) treats it as any ungrounded figure (it may replace the answer
+  with the defensive reply). Exact totals over tables remain the task's job.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `ADAPTER_FULL_REVIEW` | `on` | `off`/`false`/`0`/`no` turns the full review off (the top-k search answers); anything else keeps it. |
+| `ADAPTER_FULL_REVIEW_MAX_FILES` | `60` | Files one review reads (1..500); above it only the best search hits are read. |
+| `ADAPTER_FULL_REVIEW_ANCHOR_FILES` | `8` | Files read above the file limit (1..50). |
+| `ADAPTER_FULL_REVIEW_MAX_CALLS` | `40` | Model calls of the map step (1..400). |
+| `ADAPTER_FULL_REVIEW_MAX_SECONDS` | `600` | Seconds of reading (30..3600), the wait for the heavy slot not included. |
 
 ### The sample of a task (E32, S4)
 
@@ -2352,18 +2443,43 @@ there it goes whole (`basis: "folder"`).
 Otherwise (`basis: "search"`) the proposal is search only, never reading the
 documents: the files of the
 caller's scope (with its ACL; hidden files and the result folder never) whose
-names or folder names share the request's keywords, the source files of one
-content search (`/rag/search_context`, only passages the caller may see), and the
-previous task's work pack in the conversation. A file type the task cannot read
-gets no weight from a keyword or a passage.
+names or folder names share the request's keywords, the column headers and sheet
+names of the scope's tables (`/rag/table_headers`: the `Sheet:`/`Columns:` lines
+the RAG indexed, only of the tables the caller may see, never a data row), the
+source files of one content search (`/rag/search_context`, only passages the
+caller may see), and the previous task's work pack in the conversation. A file
+type the task cannot read gets no weight from a keyword or a passage.
 A keyword weighs less the more folders of the scope it names something in (an
 idf over the folders), so a word common to the scope does not spread the
-proposal. When most of the weight is in one folder, or a folder holds at least
-twice the weight of the best folder outside it, that folder is proposed whole (with
-its subfolders, as the work pack takes it); otherwise the files with real
-weight, up to `ADAPTER_TASK_MAX_FILES` (the card says how many were left out).
+proposal; the verbs of a task request ("jelezd", "készíts", "compare") are no
+keywords. Further evidence, without a model (R-M6): the period the request writes
+(a week such as "46. hét"/"W46"/"KW 46", a month, a quarter, a half; a full date is
+a reference date and an identifier's year such as "ECO-2031-05" is none) against
+the period of a file's name or folder (a full date in a name gives its week and
+month): the same period adds weight, another one of the same kind cuts it to a
+quarter; a folder whose name the request writes ("the German market") halves the
+weight of its siblings' files; a computing request (count, total, rate, average,
+ranking) weighs tables 1.5 times. When most of the strong weight (files with at
+least a quarter of the best file's weight) is in one folder, or a folder holds at
+least twice that of the best folder outside it, that folder is proposed whole (with
+its subfolders, as the work pack takes it), or, when it mixes several matters by
+code ("PRJ7__…", "K-1042_…": a part before a double underscore or a leading
+letters-and-digits token) and one code holds most of its weight, that code's files;
+otherwise the files with real weight by unit (a folder, or one code group in it):
+only the units with at least 55% of the best unit's weight, each with its other
+files (up to 30), up to `ADAPTER_TASK_MAX_FILES` (the card says how many were left
+out). The selection stays editable on the card before **Start**.
+When the files with real weight are exactly the files of one folder (the request
+names it, or a keyword of its name), that folder is proposed whole. A folder
+chosen whole (named, picked, the previous round's, or the search's) stays whole
+up to `ADAPTER_TASK_MAX_FILES` × `ADAPTER_TASK_MAX_BATCHES` files, also over the
+file limit of one run (R-K3, see "Large selections" below); the card lists at
+most 30 file names per folder, the proposal keeps them all.
 An empty proposal says which keywords were searched and asks for the file
 picker.
+
+The figures over the use case set (the room of the 2026-12-03 retest, without a box
+or a model) come from `python harness/usecase_eval.py select` (harness/README.md).
 
 The proposal also carries the parameters the request states (`params`, a list
 of `{name, value, quote}`), recognised without a model: `reference_date` (a
@@ -2381,11 +2497,12 @@ They are only a suggestion: the client sends the kept or edited values with
   taken as a task (`by: "forced"`), which is how the client follows an
   `office_offer`. Logged as `task:suggest` (counts only, no file names).
 - **Look**: `POST /api/v1/ui/task/proposal {proposal_id}` returns the proposal
-  (`items`, `folders`, `files`, `groups`, `left_out`, `keywords`, `searched`,
-  `params`, `recognition`, `created`, `expires`).
+  (`items`, `folders`, `files`, `groups`, `left_out`, `total`, `coverage`,
+  `keywords`, `searched`, `params`, `recognition`, `created`, `expires`).
 - **Start**: `POST /api/v1/ui/task/start {proposal_id, folders?, files?, params?,
-  drives?, lang, purpose}` starts it as a task on the A8 path: with the files the caller
-  kept or added, or the proposal's own when neither is given. The paths are
+  run?, types?, drives?, lang, purpose}` starts it as a task on the A8 path: with the files the caller
+  kept or added, or the proposal's own when neither is given. `run` and `types`
+  choose how a selection over the file limit runs (R-K3, below). The paths are
   checked against the caller's scope *now*, as for any task (403
   `out_of_scope`, 404 hidden or missing). The scope is the one the proposal
   was made in (the chat's `drives`), cut to what the caller is granted now,
@@ -2394,6 +2511,65 @@ They are only a suggestion: the client sends the kept or edited values with
   `out_of_scope`). The reply is the A8 202 plus
   `proposal_id`; a proposal starts once.
 - **Dismiss**: `POST /api/v1/ui/task/dismiss {proposal_id}`.
+
+### Large selections and the file inventory (R-K3)
+
+One run of a task reads at most `ADAPTER_TASK_MAX_FILES` files, within the byte,
+row, model-call and time limits above. A larger selection is never cut
+silently (`office_batch.py`):
+
+- **Before the start.** A proposal carries `coverage` ({`files`, `max_files`,
+  `over`, `batchable`, `batches`, `max_batches`, `fits`, `types`, `subfolders`}),
+  and its card says how many files the selection has, how many one run reads, and
+  whether it can run in batches. A start (`/ui/task/start`, or `/ui/ask` with
+  `task`) over the limit without a choice is refused with 413 `too_many_files`
+  and the same `coverage`, so the client offers the choice; nothing is queued.
+- **The choice.** `types: [".pdf", ...]` keeps only those file types of the
+  selection; another folder or subfolder is chosen as before (`folders`,
+  `files`). `run: "batches"` runs it in batches: only a request whose result is a
+  count, a total or a list (`office_batch.batchable`; 409 `not_batchable`
+  otherwise), within `ADAPTER_TASK_MAX_BATCHES` batches (413 `too_many_batches`
+  otherwise). `run: "first"` reads only the first `ADAPTER_TASK_MAX_FILES` files
+  in path order, the only choice for a free-text analysis besides narrowing.
+  `run` and `types` stay with the task's answers and refinements.
+- **Batches.** The selection is listed (metadata only) and split in path order
+  into batches of at most `ADAPTER_TASK_MAX_FILES` files and
+  `ADAPTER_TASK_MAX_BYTES` readable bytes. Each batch is one ordinary run: its own
+  work pack (fetch, extraction, table load), its own table store (closed after
+  the batch; only its result tables are kept), the per-task limits of model calls
+  and time, every model call through the heavy slot and the GPU gate as "task"
+  work, a cancel stops it between calls. The planner of each batch is told which
+  batch it reads, that the box combines the batches by code, and, from the second
+  batch on, the first batch's output tables, so it computes the same ones. Only
+  the first batch may stop at a question (the answers restart the whole run); the
+  later ones compute with the assumed answers.
+- **Merging, by code.** An output table every batch computed with the same name
+  and columns is combined when its query (and, for a plain projection, the query
+  of the step it reads) allows it: group keys kept, `COUNT` / `SUM` added up,
+  `MIN` / `MAX` combined, a list without aggregates joined (deduplicated after
+  `DISTINCT` or `GROUP BY`), the query's `ORDER BY` applied again. An average, a
+  share, a ratio, a `COUNT(DISTINCT)`, a `HAVING` or `LIMIT`, a recipe's table, or
+  a table one batch lacks is kept per batch (`name [2/3]`). The result's
+  `batching` ({`mode`, `files`, `read`, `batches`, `merged`, `per_batch`, `runs`,
+  `types`}) says what was read and combined, and the report says it in the user's
+  language (the first lines of the assumptions). The job shows `batch` /
+  `batches` while it runs, and `run`, `types`, `selected_files`.
+- **The file inventory** (`office_inventory.py`). A question about the files
+  themselves ("how many PDFs are there", "how many files in which folder", "list
+  the files"; EN, HU, DA, DE), not about their content (an amount, a value, what
+  they say or mention, their rows or pages), is answered from the metadata of
+  every file of the selection (`workpack.inventory`: scope, ACL, hidden files and
+  our own outputs left out as for a work pack), with no file read, no model call
+  and no file limit. In chat mode it is the answer (`backend: "office agent
+  (inventory)"`, `inventory` {files, skipped, types, kind, places}), over the
+  files the client picked, else the folders the message names, else the scope;
+  no task is offered for it. In task mode it is a task whose result is the
+  inventory (a table per folder and type, and every file), worded by the code in
+  the request's language, without the report editor.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `ADAPTER_TASK_MAX_BATCHES` | `5` | Batches of at most `ADAPTER_TASK_MAX_FILES` files a task over a larger selection may run in (1..20; 1 turns batching off). Each batch has the per-task limits of model calls and time. |
 
 A pending proposal belongs to its user and drive: another user's does not exist
 (404). It lives as long as a finished job (`ADAPTER_JOB_RETENTION_DAYS`;
@@ -2430,8 +2606,14 @@ An invalid number or folder name falls back to its default with a warning. Tests
 switch, isolation, questions, approval, saving, and the same result as the engine
 run directly), `office_suggest_test`, `office_suggest_http_test` (recognition,
 the proposal inside the scope, start, dismiss, another user's proposal, the chat
-unchanged with the switch off), `office_agent_test`, `task_report_test`,
-`workpack_test`, `tablestore_test`.
+unchanged with the switch off), `office_batch_test`, `office_inventory_test`,
+`office_batch_http_test` (R-K3: a generated folder of 272 files, the limit on the
+card and at the start, a batched run added up, the inventory in chat and task),
+`office_agent_test`, `task_report_test`, `task_checks_test` (R-K6: a control
+passing on untested empty rows, a vacuous or unrun control, another period, an
+empty output column, a multiplying join),
+`workpack_test`, `tablestore_test`, `summary_rows_test` (R-K2; generated exports
+end to end: `rag_service/document_extract_test.py` `EngineContractTest`).
 
 ## Test
 

@@ -768,6 +768,70 @@ class SuggestTest(unittest.TestCase):
         self.assertEqual(box.dismissed, ["p1", "p2"])
 
 
+@unittest.skipIf(openpyxl is None, "openpyxl is not installed")
+class SelectTest(unittest.TestCase):
+    """The file selection measured in process (R-M6): the room, the CSV layout,
+    the scores. The RAG store runs with the fallback embedding: no model."""
+
+    def setUp(self):
+        import usecase_select
+        self.select = usecase_select
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        book = openpyxl.Workbook()
+        book.active.title = "Hetfo"
+        book.active.append(["Nev", "Ora"])
+        book.active.append(["Kiss", 3])
+        book.create_sheet("Kedd").append(["Nev", "Ora"])
+        self.overtime = self.source("UC01", "tulorak.xlsx", book)
+        note = self.source("UC01", "jegyzet.txt", "Megjegyzes a heti tulorakhoz.")
+        invoices = self.source("UC02", "szamlak.csv", "Szamla;Osszeg\nSZ-1;100\n")
+        self.cases = [usecase_set.UseCase("v1", "UC01", "Overtime", "Számold ki a túlórákat.",
+                                          [self.overtime, note]),
+                      usecase_set.UseCase("v1", "UC02", "Invoices", "Összesítsd a számlákat.",
+                                          [invoices])]
+
+    def source(self, uc, name, content):
+        path = os.path.join(self.folder.name, uc, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if hasattr(content, "save"):
+            content.save(path)
+        else:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(content)
+        return path
+
+    def test_the_market_layout_with_one_csv_per_sheet(self):
+        with mock.patch.object(self.select, "markets", return_value={"UC01": "Gyártás",
+                                                                     "UC02": "Pénzügy"}):
+            files, expected = self.select.build_room(self.cases, "market", as_csv=True,
+                                                     distractors=True)
+        drive = self.select.DRIVE
+        self.assertEqual(expected["v1-UC01"], [drive + "/01_Gyartas/UC01__jegyzet.txt",
+                                               drive + "/01_Gyartas/UC01__tulorak__Hetfo.csv",
+                                               drive + "/01_Gyartas/UC01__tulorak__Kedd.csv"])
+        self.assertEqual(files[drive + "/01_Gyartas/UC01__tulorak__Hetfo.csv"],
+                         "Nev;Ora\nKiss;3\n".encode("utf-8"))
+        self.assertEqual(expected["v1-UC02"], [drive + "/02_Penzugy/UC02__szamlak.csv"])
+        self.assertTrue(any(path.startswith(drive + "/10_Fajltipusok/") for path in files))
+
+    def test_the_measurement_scores_each_case_without_a_box(self):
+        written = {}
+        with mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            code = self.select.measure(self.cases, "out",
+                                       lambda path, value: written.update({path: value}))
+        self.assertEqual(code, 0)
+        record = written[os.path.join("out", "v1-UC01.select.json")]
+        self.assertIn(self.select.DRIVE + "/usecase-suggest/v1-UC01/tulorak.xlsx",
+                      record["proposal"]["files"])
+        summary = written[os.path.join("out", "select-summary.json")]
+        self.assertEqual((summary["totals"]["cases"], summary["setup"]["files"]), (2, 3))
+        self.assertIn("Mean recall", written[os.path.join("out", "select-summary.md")])
+        score = self.select.score_case("c", "p", ["/a/x", "/a/y"], {"files": ["/a/x", "/b/z"]})
+        self.assertEqual((score["recall"], score["precision"], score["foreign_folders"],
+                          score["missed"]), (0.5, 0.5, 1, ["/a/y"]))
+
+
 class HoldoutTest(unittest.TestCase):
     def cases(self, args):
         cases = [usecase_set.UseCase("v2", uc, uc, "p") for uc in ("UC01", "UC02", "UC03")]

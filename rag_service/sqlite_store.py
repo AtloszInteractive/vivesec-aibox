@@ -50,6 +50,7 @@ from store import (  # noqa: E402
     REACCENT_ACTIVE,
     REACCENT_MAX_CHUNKS,
     SPREAD_MARGIN,
+    TABLE_HEADER_LIMIT,
     TOKEN_TTL_SECONDS,
     _decode_head,
     _doc_id,
@@ -58,8 +59,10 @@ from store import (  # noqa: E402
     _estimate_tokens,
     chunk_page,
     index_result,
+    is_table,
     norm_path,
     normalize_corpus_ids,
+    table_header,
     under,
 )
 
@@ -418,6 +421,38 @@ class SqliteVecStore:
                 + where, params).fetchone()[0]
         return {"documents": documents, "pages": pages, "chunks": chunks, "skipped": skipped,
                 "ocr_pending": ocr_pending}
+
+    def table_headers(self, corpus_ids, access=None, limit=TABLE_HEADER_LIMIT):
+        """([{path, headers}], truncated): the header lines of the tables (CSV, TSV,
+        workbooks) the caller may see in the scope, in path order, at most `limit`.
+        An empty scope has none."""
+        scope = list(corpus_ids or [])
+        if not scope:
+            return [], False
+        acl_sql, acl_params = access_filter.sql_clause(access)
+        marks = ",".join("?" * len(scope))
+        with self._lock:
+            docs = [(doc_id, path) for doc_id, path in self._conn.execute(
+                "SELECT d.doc_id, d.source_path FROM documents d WHERE d.corpus_id IN (%s) "
+                "AND d.file=1 AND %s ORDER BY d.source_path" % (marks, acl_sql),
+                scope + acl_params) if is_table(path)]
+            first = {}
+            chosen = docs[:limit]
+            for start in range(0, len(chosen), 500):
+                ids = [doc_id for doc_id, _ in chosen[start:start + 500]]
+                # The first chunk of each sheet (SQLite returns the row of the MIN).
+                for doc_id, page, text, _ in self._conn.execute(
+                        "SELECT doc_id, page_number, substr(text, 1, 2000), MIN(rowid) "
+                        "FROM chunks WHERE doc_id IN (%s) GROUP BY doc_id, page_number"
+                        % ",".join("?" * len(ids)), ids):
+                    first.setdefault(doc_id, {})[page or 0] = text
+        out = []
+        for doc_id, path in chosen:
+            pages = first.get(doc_id) or {}
+            headers = table_header(pages[k] for k in sorted(pages))
+            if headers:
+                out.append({"path": path, "headers": headers})
+        return out, len(docs) > limit
 
     # ----- directory ---------------------------------------------------------
     def upsert_directory(self, corpus_id, tenant_id, path, acl=None):

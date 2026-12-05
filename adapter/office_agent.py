@@ -78,6 +78,23 @@ on it) or the control, a few rounds at most. A control that still fails stops
 the task with its rule (check_failed): the tables are kept, but the result is
 partial, never silently wrong.
 
+Summary rows (R-K2). The pack's tables are loaded without the files' own
+subtotal, total and group heading rows (tablestore `summaries`); the pack
+description names the table that holds them. After the steps the engine adds a
+control of its own for every table with a file total row: its data rows add up
+to that total (one SQL query, no model). When it fails the result is partial
+(check_failed).
+
+Content checks (R-K6, task_checks.py). A passed control counts only on the rows its
+query tested: when its rule names a result column that is empty in some rows, it
+fails on them, and the reviewer sees them; a control that tested no row of the
+result is "vacuous". When a plan control could not be run, or none tested a row,
+the result is partial (unverified). After the run the engine checks what the result
+holds: the request's period is in the source tables' dates, no output column of the
+plan is empty in every row, no output has twice the rows of all the sources; a
+failure leaves the result partial (incomplete). A plan whose needs the pack seems to
+lack is shown back to the planner once before the task stops (data_missing).
+
 The result description (`run`) holds the output tables (the recipes' first,
 origin "recipe", with the column keys and display formats of their spec; then
 the plan's, origin "plan", with the column names of the query; a plan output
@@ -110,6 +127,7 @@ import llm
 import office_extract
 import office_methods
 import office_recipes
+import task_checks
 from tablestore import FUNCTION_HELP, ROW_COLUMN, TableError, clean_name
 
 DEFAULT_MAX_MODEL_CALLS = 40
@@ -183,6 +201,8 @@ CHECK_PASSED = "passed"
 CHECK_FAILED = "failed"
 CHECK_ERROR = "error"
 CHECK_SKIPPED = "skipped"
+# R-K6: a control that passed without testing a row of the result
+CHECK_VACUOUS = "vacuous"
 
 SELECTOR = (
     "You choose, from the method library of an office agent, the methods that fit a task. "
@@ -253,7 +273,8 @@ PLANNER = (
     "count and by amount); keys that find no pair in the other table are listed, never "
     "dropped silently; a control total agrees with the figure it reconciles to. Name the "
     "steps and tables each control compares. The engine runs them after the steps and "
-    "corrects the steps a control finds wrong.\n"
+    "corrects the steps a control finds wrong. When a table has a file total (its summary "
+    "rows are listed), a control reconciles the outputs built on it with that total.\n"
     "Reply with one JSON object only:\n"
     '{"needs": [{"data": "<an input>", "found": "<table.column, or the document or '
     'parameter that states it; \\"\\" when the pack lacks it>"}], '
@@ -283,6 +304,20 @@ PLANNER_METHODS_RULE = (
     "assumptions. A method the request suggests that you do not follow: say why under "
     "assumptions.\n")
 PLANNER_METHODS_JSON = '"methods": ["<id of each method followed>"], '
+# R-K6: a plan whose needs the pack seems to lack is shown back once before the task stops.
+PLAN_MISSING_AGAIN = (
+    "The engine finds no source for these needs of your plan: %s. Look again before the task "
+    "stops for them. A value the request states (a reference date, a period, a rate, a "
+    "threshold) is a parameter with source request and the words that state it; a value "
+    "that follows from the request or a method rule (e.g. the rate between a currency and "
+    "itself is 1) is a parameter as well. A text a document holds (a name, a demand, a "
+    "deadline, a commitment) is found in that document: name the document. A column is "
+    "named exactly as the tables list it (table.column). When the request asks to mark or "
+    "list what is missing, out of date or cannot be proven, such an input is a finding, "
+    "not a stop: plan a step that lists it as missing, and name under found the table or "
+    "document where it was looked for. Leave found empty only for what "
+    "neither the tables, the documents nor the request hold, and never stand in another "
+    "column or an assumption for it. Reply again with the whole plan as one JSON object.")
 PLANNER_RECIPE_RULE = (
     "- The tables COMPUTED BY METHOD hold that method's figures, computed by its tested SQL "
     "from the pack's tables. Those marked IN THE RESULT are tables of the result already, "
@@ -1389,21 +1424,35 @@ class Task:
         user = self._context() + self._library_text()
         tables = [entry["name"] for entry in self.store.catalog()] + [PARAMS_TABLE]
         history, prompt, error, kept = None, user, None, None
-        for _ in range(PLAN_ATTEMPTS):
+        attempts, asked_missing, unsure = PLAN_ATTEMPTS, False, None
+        while attempts > 0:
+            attempts -= 1
             reply = self._call("plan", None, system, prompt, history, PLAN_NUM_PREDICT)
             try:
                 plan = parse_plan(reply, tables, self.limits.max_steps, self.library,
                                   allow_empty=bool(self._recipe_outputs()))
             except _BadReply as e:
                 error = str(e)
+                if unsure:
+                    # the second look gave nothing usable: the first plan stands
+                    return unsure
             else:
+                if unsure:
+                    return plan
                 recomputing = [] if kept else self._recomputing(plan)
                 unfound = [] if kept or not self._recipes_done() else \
                     [need["data"] for need in plan["needs"] if not need["found"]]
-                if not recomputing and not unfound:
+                missing = [] if asked_missing or kept or self.sample or recomputing or \
+                    unfound else self._missing_inputs(plan["needs"], plan["parameters"])
+                if not recomputing and not unfound and not missing:
                     return plan
-                # once: the computed figures belong on the recipe's tables
-                kept = plan
+                if missing:
+                    # R-K6: once, before the task stops for them: a need the request, a
+                    # document or a table holds is often only named wrong
+                    asked_missing, unsure, attempts = True, plan, attempts + 1
+                else:
+                    # once: the computed figures belong on the recipe's tables
+                    kept = plan
                 error = None
             # the retry sees the request and its own last reply, not every attempt
             history = [{"role": "user", "content": user},
@@ -1411,6 +1460,8 @@ class Task:
             if error:
                 prompt = ("Your reply could not be used: %s. Reply again with the whole plan as "
                           "one JSON object." % error)
+            elif unsure:
+                prompt = PLAN_MISSING_AGAIN % "; ".join(missing)
             else:
                 notes = []
                 if recomputing:
@@ -1426,6 +1477,8 @@ class Task:
                         "the pack holds one, name it under found; leave found empty only for "
                         "what nothing holds." % "; ".join(unfound))
                 prompt = "%s Reply again with the whole plan as one JSON object." % " ".join(notes)
+        if unsure:
+            return unsure
         if kept:
             return kept
         raise _Stop("plan_invalid", "the planner gave no usable plan: %s" % error)
@@ -1648,26 +1701,39 @@ class Task:
 
     # -- inputs the plan needs --
 
-    def _missing_inputs(self):
+    def _missing_inputs(self, needs=None, parameters=None):
         """The plan's needs the pack does not hold: an input with no source, or a column
-        of a known table that neither exists nor is that close to an existing one."""
+        of a known table that neither exists nor is that close to an existing one. In the
+        table of the documents' rules a need may name a rule (a row) by its name, or a
+        parameter of the plan."""
         columns = {}
         for entry in self.store.catalog():
-            names = {ROW_COLUMN} if entry["kind"] == "source" else set()
+            names = {ROW_COLUMN, clean_name(ROW_COLUMN, "")} if entry["kind"] == "source" \
+                else set()
             for column in entry["columns"]:
                 names.add(column["name"])
                 if column.get("original"):
                     names.add(clean_name(str(column["original"]), ""))
             columns[entry["name"]] = names
+        if self.rules_table in columns:
+            rules = self.store.table(self.rules_table)
+            index = rules["columns"].index("name") if "name" in rules["columns"] else None
+            if index is not None:
+                columns[self.rules_table] |= {clean_name(str(row[index] or ""), "")
+                                              for row in rules["rows"]} - {""}
+            if parameters is None:
+                parameters = (self.plan or {}).get("parameters") or []
+            columns[self.rules_table] |= {item["name"] for item in parameters}
         missing = []
-        for need in self.plan["needs"]:
+        for need in self.plan["needs"] if needs is None else needs:
             if not need["found"]:
                 missing.append(need["data"])
                 continue
             for part in _top_level_parts(need["found"]):
-                # `t.Price (HUF)` may name a header; `t.c (month = '09')` a filter
+                # `t.Price (HUF)` may name a header; `t.c (month = '09')` a filter;
+                # `t.value: 0.65` the value it holds (R-K6)
                 bare = re.sub(r"\([^)]*\)", "", NEED_CONDITION.sub("", part)).split("(")[0]
-                bare = bare.strip().strip("`'\"")
+                bare = bare.split(": ")[0].strip().strip("`'\"")
                 table, dot, column = bare.partition(".")
                 table, column = clean_name(table, ""), clean_name(column, "")
                 if not dot or table not in columns or not column or column in FILE_SUFFIXES:
@@ -1787,6 +1853,7 @@ class Task:
         if control["table"]:
             self.store.drop(control["table"])
             control["table"] = None
+        control["unchecked"] = None
         if not control["sql"]:
             control.update(status=CHECK_ERROR, rows=None, sample=None,
                            error=control["error"] or "no query was written for it")
@@ -1800,6 +1867,18 @@ class Task:
                        status=CHECK_FAILED if result["row_count"] else CHECK_PASSED,
                        sample={"columns": result["columns"],
                                "rows": result["rows"][:CHECK_SAMPLE_ROWS]})
+        if control["status"] != CHECK_PASSED or control.get("engine"):
+            return
+        # R-K6: a pass is a pass only on the rows the query tested
+        gap = task_checks.unchecked_rows(self.store, control)
+        if gap:
+            control.update(status=CHECK_FAILED, rows=gap["rows"], sample=gap["sample"],
+                           unchecked={key: gap[key] for key in ("table", "columns", "rows",
+                                                                "of")})
+            return
+        why = task_checks.vacuous(self.store, control)
+        if why:
+            control.update(status=CHECK_VACUOUS, error=why)
 
     def _fix_prompt(self, steps, failed):
         lines = [self._context(), "", "PLAN: %s" % (self.plan["summary"] or "-")]
@@ -1818,8 +1897,15 @@ class Task:
                   "", "FAILED CONTROLS:"]
         for control in failed:
             lines += ["- %s: %s" % (control["name"], control["rule"]),
-                      "  SQL: %s" % control["sql"],
-                      "  %d rows break it, e.g.:" % control["rows"],
+                      "  SQL: %s" % control["sql"]]
+            if control.get("unchecked"):
+                lines.append("  The query passed, but it never tested %d of the %d rows of %s: "
+                             "their %s is empty, and SQL compares an empty value to nothing. "
+                             "These rows break the rule." % (
+                                 control["unchecked"]["rows"], control["unchecked"]["of"],
+                                 control["unchecked"]["table"],
+                                 ", ".join(control["unchecked"]["columns"])))
+            lines += ["  %d rows break it, e.g.:" % control["rows"],
                       "  %s" % " | ".join(control["sample"]["columns"])]
             lines += ["  %s" % " | ".join(_shown(value) for value in row)
                       for row in control["sample"]["rows"]]
@@ -1987,7 +2073,107 @@ class Task:
                 elif step["status"] in ("running", STEP_PENDING):
                     step["status"] = STEP_SKIPPED
                     step["error"] = str(e)
+        self._file_totals()
+        self._content_checks(steps)
         return self.result(steps)
+
+    def _file_totals(self):
+        """R-K2: the engine's own control of every source table with a file total row:
+        its data rows add up to that total, column by column. The summary rows are out
+        of the data, so a difference means the file's rows were not told apart right
+        (or its total is not the sum of its rows): the result is not complete then."""
+        failed = []
+        for entry in self.store.catalog():
+            summary = entry.get("summary") or {}
+            if entry["kind"] != "source" or not summary.get("totals") or \
+                    (entry.get("source") or {}).get("truncated"):
+                continue
+            parts = []
+            for total in summary["totals"]:
+                for column, value in total["values"].items():
+                    parts.append("SELECT %d AS file_row, '%s' AS measure, (SELECT total(%s) "
+                                 "FROM %s) AS engine_total, %r AS file_total" % (
+                                     total["row"], column, column, entry["name"], float(value)))
+            if not parts:
+                continue
+            origin = entry.get("source") or {}
+            where = ", ".join(str(origin[key]) for key in ("path", "sheet")
+                              if origin.get(key)) or str(origin.get("file") or entry["name"])
+            control = {
+                "name": clean_name("file_total_" + entry["name"]),
+                "rule": "%s: the data rows add up to the file's own total row" % where,
+                "uses": [entry["name"], summary["table"]], "engine": True,
+                "wording": {"key": "control_file_total", "where": where},
+                "sql": "SELECT file_row, measure, engine_total, file_total, engine_total - "
+                       "file_total AS difference FROM (%s) WHERE abs(engine_total - "
+                       "file_total) > max(0.011, abs(file_total) * 1e-9)" % " UNION ALL ".join(
+                           parts),
+                "table": None, "rows": None, "sample": None, "status": None, "error": None}
+            self._run_control(control)
+            self.controls.append(control)
+            if control["status"] != CHECK_PASSED:
+                failed.append(control)
+        if failed and not self.stop:
+            self.stop = {"code": "check_failed", "message": "the data rows do not add up to the "
+                         "file's own total: %s" % "; ".join(control["wording"]["where"]
+                                                            for control in failed)}
+
+    def _content_checks(self, steps):
+        """R-K6: the engine's checks of what the result holds, without a model
+        (task_checks.py): the request's period is in the files' data, no output column
+        of the plan is empty in every row, no output has twice the rows of all the source
+        tables together. A failed one makes the result partial (incomplete)."""
+        if self.plan is None or self._waiting():
+            return
+        failed = []
+
+        def add(name, key, rule, rows=None, **wording):
+            control = {"name": clean_name(name), "rule": rule, "uses": [], "engine": True,
+                       "wording": dict(wording, key=key), "sql": None, "table": None,
+                       "rows": rows, "sample": None, "status": CHECK_FAILED, "error": None,
+                       "unchecked": None}
+            self.controls.append(control)
+            failed.append(rule)
+
+        gap = task_checks.period_gap(self.store, self.request,
+                                     skip={self.params_table, self.rules_table} - {None})
+        if gap:
+            found = " - ".join(gap["found"]) if gap["found"] else "-"
+            add("content_period", "control_period",
+                "the files hold no data of the period the request names: %s (their dates: %s)"
+                % (", ".join(gap["missing"]), found),
+                period=", ".join(gap["missing"]), found=found)
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            outputs.append({"name": step["title"] or step["name"], "keys": table["columns"],
+                            "columns": labels if len(labels) == len(table["columns"])
+                            else table["columns"], "rows": table["rows"]})
+        for title, column in task_checks.empty_columns(self.store, outputs):
+            add("content_empty_" + column, "control_empty_column",
+                "%s: the column %s is empty in every row" % (title, column),
+                table=title, column=column)
+        for title, rows, source in task_checks.fan_out(self.store, outputs):
+            add("content_rows_" + title, "control_fan_out",
+                "%s: %d rows, at least twice as many as all the source tables together "
+                "(%d): a join counted rows more than once" % (title, rows, source),
+                table=title, n=rows, source=source)
+        if failed and not self.stop:
+            self.stop = {"code": "incomplete", "message": "the result does not hold what the "
+                         "request asks for: %s" % "; ".join(failed)}
+        # done means the plan's controls passed: one the engine could not run, or none
+        # that tested a row of the result, leaves the result unverified
+        own = [control for control in self.controls if not control.get("engine")]
+        unrun = [control for control in own if control["status"] == CHECK_ERROR]
+        if own and not self.stop and (unrun or not any(
+                control["status"] == CHECK_PASSED for control in own)):
+            self.stop = {"code": "unverified", "message": "the result is not verified: %s" % (
+                "; ".join("%s (%s)" % (control["rule"], control.get("error") or "not run")
+                          for control in unrun) if unrun else
+                "no control tested a row of the result")}
 
     def _output_tables(self, steps):
         """The tables of the result: first every output table of the recipes, taken by the
@@ -2107,6 +2293,14 @@ class Task:
             lines += ["- %s" % question["question"] for question in self.assumed_inputs]
         if plan.get("not_covered"):
             lines += ["", "Not covered:"] + ["- %s" % item for item in plan["not_covered"]]
+        left_out = [item for item in self._source_list()["tables"] if item.get("summary_rows")]
+        if left_out:
+            lines += ["", "Summary rows of the files, not counted as data:"]
+            lines += ["- %s: %s" % (", ".join(str(part) for part in (item["path"], item["sheet"])
+                                              if part) or item["table"],
+                                    ", ".join("%d %s" % (count, kind) for kind, count in
+                                              item["summary_rows"].items() if count))
+                      for item in left_out]
         missing = [step for step in steps if step["status"] != STEP_DONE]
         if missing:
             lines += ["", "Not computed:"] + ["- %s: %s" % (step["title"] or step["name"],
@@ -2125,12 +2319,22 @@ class Task:
         tables = []
         own = {self.params_table, self.rules_table} - {None}
         for entry in self.store.catalog():
-            if entry["kind"] != "source" or entry["name"] in own:
+            if entry["kind"] != "source" or entry["name"] in own or \
+                    (entry.get("source") or {}).get("summary_of"):
                 continue
             origin = entry.get("source") or {}
-            tables.append({"table": entry["name"], "rows": entry["rows"],
-                           "path": origin.get("path") or origin.get("file"),
-                           "sheet": origin.get("sheet")})
+            item = {"table": entry["name"], "rows": entry["rows"],
+                    "path": origin.get("path") or origin.get("file"),
+                    "sheet": origin.get("sheet")}
+            summary = entry.get("summary")
+            if summary:
+                item["summary_rows"] = {key: summary.get(key) or 0
+                                        for key in ("subtotal", "total", "group")}
+                item["summary_table"] = summary.get("table")
+                labels = {column["name"]: column.get("original") or column["name"]
+                          for column in entry["columns"]}
+                item["filled"] = [labels.get(name, name) for name in summary.get("filled") or []]
+            tables.append(item)
         return {"tables": tables, "documents": [path for path, _ in self.sources]}
 
     def result(self, steps):
@@ -2164,7 +2368,8 @@ class Task:
                 for question in self.questions + self.assumed_inputs],
             "needs": list(plan.get("needs") or []),
             "controls": [{key: control.get(key) for key in
-                          ("name", "rule", "uses", "sql", "status", "rows", "sample", "error")}
+                          ("name", "rule", "uses", "sql", "status", "rows", "sample", "error",
+                           "engine", "wording", "unchecked")}
                          for control in self.controls],
             "controls_skipped": list(self.controls_skipped),
             "copies_left_out": list(self.copies),

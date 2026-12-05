@@ -296,6 +296,33 @@ class SuggestEndpointTest(SuggestHttpCase):
             proposal = self.proposed(query="Tabulate the shipments", force=True)
         self.assertEqual(proposal["files"], [ROOM + "/misc/jegyzet.txt"])
 
+    def test_the_column_headers_of_the_scope_s_tables_name_a_table(self):
+        # R-M6: the RAG's header lines of the caller's visible tables only.
+        for path in (ROOM + "/adat/export_1.csv", ROOM + "/misc/export_2.csv"):
+            self.assertEqual(self.upload(path, CSV)[0], 202)
+        self.worker.drain()
+        real, asked = self.service.rag_post_json, []
+
+        def rag(path, body):
+            if path == "/rag/table_headers":
+                asked.append(body)
+                return {"documents": [
+                    {"path": ROOM + "/adat/export_1.csv", "headers": "Columns: Gép | Selejt db"},
+                    {"path": ROOM + "/misc/export_2.csv", "headers": "Columns: Selejt"},
+                    {"path": OTHER + "/q3/selejt.csv", "headers": "Columns: Selejt"}]}
+            return real(path, body)
+
+        self.write_rules({"paths": {ROOM + "/misc": {"deny": ["user:anna"]}}})
+        with patch.object(self.service, "rag_post_json", rag):
+            proposal = self.proposed(query="Számold ki a selejtarányt", force=True)
+        self.assertEqual(proposal["files"], [ROOM + "/adat/export_1.csv"])
+        self.assertEqual((len(asked[0]["corpus_ids"]), "access" in asked[0]), (1, True))
+        # A failing call leaves the proposal to the names and the content.
+        with patch.object(self.service, "rag_post_json",
+                          side_effect=self.service.RagError(503, "down")):
+            proposal = self.proposed(query="Számold ki a selejtarányt", force=True)
+        self.assertEqual(proposal["files"], [])
+
 
 class SuggestStartTest(SuggestHttpCase):
     def test_a_started_proposal_runs_on_the_task_path_once(self):

@@ -324,12 +324,20 @@ class EngineContractTest(unittest.TestCase):
     """The JSON the endpoint returns loads into the adapter's table engine
     with the cell types intact."""
 
-    def test_tables_load_typed(self):
+    @staticmethod
+    def _tablestore():
+        adapter = os.path.join(os.path.dirname(HERE), "adapter")
+        if adapter not in sys.path:
+            sys.path.append(adapter)        # tablestore imports summary_rows from there
         import importlib.util
         spec = importlib.util.spec_from_file_location(
-            "tablestore", os.path.join(os.path.dirname(HERE), "adapter", "tablestore.py"))
+            "tablestore", os.path.join(adapter, "tablestore.py"))
         tablestore = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(tablestore)
+        return tablestore
+
+    def test_tables_load_typed(self):
+        tablestore = self._tablestore()
         wb = WorkbookTest()._report()
         doc = json.loads(json.dumps(de.to_json(de.extract_document(_save(wb), "q1.xlsx"))))
         store = tablestore.TableStore()
@@ -345,6 +353,79 @@ class EngineContractTest(unittest.TestCase):
         result = store.query("SELECT _row, units FROM %s WHERE units > 5 ORDER BY _row"
                              % entry["name"])
         self.assertEqual(result["rows"], [[4, 10], [5, 7], [8, 21]])
+
+    def _load(self, wb, name):
+        """R-K2: a generated export through the endpoint's JSON into the engine, as
+        a work pack loads it."""
+        tablestore = self._tablestore()
+        doc = json.loads(json.dumps(de.to_json(de.extract_document(_save(wb), name))))
+        store = tablestore.TableStore()
+        self.addCleanup(store.close)
+        entries = [store.load(t["name"], t["header"], t["rows"], source=t["source"],
+                              row_numbers=t["row_numbers"], summaries=True,
+                              levels=t.get("row_levels")) for t in doc["tables"]]
+        return doc, store, entries
+
+    def test_pivot_export_with_subtotals_grand_total_and_a_partner_called_total(self):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Forgalom"
+        ws.append(["Forgalmak 2022-2023 (SAP export)"])
+        ws.append(["Partner", "Termék", "Forgalom 2022", "Forgalom 2023"])     # row 2
+        ws.append(["Bramac", "Cserép", 1000, 600])
+        ws.append([None, "Kúp", 200.5, 100])
+        ws.append(["Bramac Összeg", None, 1200.5, 700])
+        ws.append(["Total Kft.", "Lemez", 300, 280])
+        ws.append([None, "Szalag", 50, 20])
+        ws.append(["Total Kft. Összeg", None, 350, 300])
+        ws.append(["Végösszeg", None, 1550.5, 1000])                          # row 9
+        doc, store, (entry,) = self._load(wb, "Forgalmak 20231203.xlsx")
+        self.assertIn("possible_total_rows", _codes(doc))
+        self.assertEqual(entry["rows"], 4)
+        self.assertEqual(store.query(
+            "SELECT partner, sum(forgalom_2023) AS f FROM %s GROUP BY partner ORDER BY f DESC"
+            % entry["name"])["rows"], [["Bramac", 700], ["Total Kft.", 300]])
+        summary = entry["summary"]
+        self.assertEqual((summary["subtotal"], summary["total"], summary["filled"]),
+                         (2, 1, ["partner"]))
+        self.assertEqual(summary["totals"], [{
+            "row": 9, "label": "Végösszeg", "verified": True,
+            "values": {"forgalom_2022": 1550.5, "forgalom_2023": 1000}}])
+
+    def test_sap_hierarchy_by_indent(self):
+        from openpyxl.styles import Alignment
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Hierarchia"
+        ws.append(["Csomópont", "Összeg"])
+        for name, value, indent in (("Összes termék", 180, 0), ("Tető", 150, 1),
+                                    ("Cserép", 100, 2), ("Kúp", 50, 2),
+                                    ("Szigetelés", 30, 1), ("Fólia", 30, 2)):
+            ws.append([name, value])
+            ws.cell(ws.max_row, 1).alignment = Alignment(indent=indent)
+        spaces = wb.create_sheet("Szokozos")
+        spaces.append(["Csomópont", "Összeg"])
+        for name, value in (("Gyökér", 7), ("  Egyik", 3), ("  Másik", 4)):
+            spaces.append([name, value])
+        doc, store, (tree, spaced) = self._load(wb, "sap.xlsx")
+        self.assertEqual(doc["tables"][0]["row_levels"], [0, 1, 2, 2, 1, 2])
+        self.assertEqual(doc["tables"][1]["row_levels"], [0, 2, 2])
+        self.assertEqual(doc["tables"][1]["rows"][1], ["Egyik", 3])
+        self.assertEqual([row[1] for row in store.table(tree["name"])["rows"]],
+                         ["Cserép", "Kúp", "Fólia"])
+        self.assertEqual([row[:2] for row in store.table(tree["summary"]["table"])["rows"]],
+                         [[2, "total"], [3, "subtotal"], [6, "subtotal"]])
+        self.assertEqual(spaced["rows"], 2)
+
+    def test_plain_sheet_has_no_levels_and_loses_no_rows(self):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["Partner", "Összeg"])
+        for row in (["Total", 10], ["Alfa", 20], ["Total Kft.", 5]):
+            ws.append(row)
+        doc, _, (entry,) = self._load(wb, "lista.xlsx")
+        self.assertNotIn("row_levels", doc["tables"][0])
+        self.assertEqual((entry["rows"], "summary" in entry), (3, False))
 
 
 class RouteTest(unittest.TestCase):

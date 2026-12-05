@@ -6215,6 +6215,73 @@ const M: Record<string, Tri> = {
     "{n} flere matchende filer blev udeladt (der foreslås højst {max}).",
     "{n} weitere passende Dateien wurden weggelassen (höchstens {max} werden vorgeschlagen).",
   ],
+  // R-K3: a selection over the file limit of one task run.
+  "This selection has {n} files; one run of a task reads at most {max}.": [
+    "Ez a kijelölés {n} fájl; egy feladatfutás legfeljebb {max} fájlt olvas.",
+    "Udvalget har {n} filer; en kørsel af en opgave læser højst {max}.",
+    "Diese Auswahl hat {n} Dateien; ein Aufgabenlauf liest höchstens {max}.",
+  ],
+  "This request is a free-text analysis: its results cannot be combined over batches.": [
+    "Ez a kérés szabad szöveges elemzés: az eredményei kötegenként nem vonhatók össze.",
+    "Anmodningen er en fritekstanalyse: dens resultater kan ikke lægges sammen over portioner.",
+    "Diese Anfrage ist eine Freitextanalyse: ihre Ergebnisse lassen sich nicht über Stapel zusammenführen.",
+  ],
+  "Run it in {n} batches: the counts, totals and lists of the batches are combined.": [
+    "Futtatás {n} kötegben: a kötegek darabszámait, összegeit és listáit a doboz összevonja.",
+    "Kør den i {n} portioner: portionernes antal, summer og lister lægges sammen.",
+    "In {n} Stapeln ausführen: Anzahlen, Summen und Listen der Stapel werden zusammengeführt.",
+  ],
+  "Too many files even in batches (at most {n} batches of {max} files).": [
+    "Kötegekben is túl sok fájl (legfeljebb {n} köteg, egyenként {max} fájl).",
+    "For mange filer selv i portioner (højst {n} portioner à {max} filer).",
+    "Auch in Stapeln zu viele Dateien (höchstens {n} Stapel zu je {max} Dateien).",
+  ],
+  "Read only the first {max} files (in folder order); the rest is left out.": [
+    "Csak az első {max} fájl olvasása (mappasorrendben); a többi kimarad.",
+    "Læs kun de første {max} filer (i mapperækkefølge); resten udelades.",
+    "Nur die ersten {max} Dateien lesen (in Ordnerreihenfolge); der Rest bleibt weg.",
+  ],
+  "Or narrow the selection:": [
+    "Vagy szűkítse a kijelölést:",
+    "Eller afgræns udvalget:",
+    "Oder grenzen Sie die Auswahl ein:",
+  ],
+  "only {type} ({n})": ["csak {type} ({n})", "kun {type} ({n})", "nur {type} ({n})"],
+  "only {folder} ({n})": ["csak {folder} ({n})", "kun {folder} ({n})", "nur {folder} ({n})"],
+  "{n} files: one run of a task reads them all.": [
+    "{n} fájl: egy feladatfutás mindet elolvassa.",
+    "{n} filer: en kørsel af en opgave læser dem alle.",
+    "{n} Dateien: ein Aufgabenlauf liest sie alle.",
+  ],
+  "Every file type": ["Minden fájltípus", "Alle filtyper", "Alle Dateitypen"],
+  "Only these file types are read: {types}.": [
+    "Csak ezek a fájltípusok kerülnek beolvasásra: {types}.",
+    "Kun disse filtyper læses: {types}.",
+    "Nur diese Dateitypen werden gelesen: {types}.",
+  ],
+  "This selection has {n} files; one run of a task reads at most {max}. Show the files to choose how it runs.":
+    [
+      "Ez a kijelölés {n} fájl; egy feladatfutás legfeljebb {max} fájlt olvas. A futás módját a fájlok megjelenítése után választhatja ki.",
+      "Udvalget har {n} filer; en kørsel af en opgave læser højst {max}. Vis filerne for at vælge, hvordan den kører.",
+      "Diese Auswahl hat {n} Dateien; ein Aufgabenlauf liest höchstens {max}. Zeigen Sie die Dateien an, um die Ausführung zu wählen.",
+    ],
+  "The selection is too large even in batches. Narrow it to a subfolder or a file type.": [
+    "A kijelölés kötegekben is túl nagy. Szűkítse egy almappára vagy egy fájltípusra.",
+    "Udvalget er for stort selv i portioner. Afgræns det til en undermappe eller en filtype.",
+    "Die Auswahl ist auch in Stapeln zu groß. Grenzen Sie sie auf einen Unterordner oder einen Dateityp ein.",
+  ],
+  "The results of this request cannot be combined over batches: read only the first files or narrow the selection.":
+    [
+      "Ennek a kérésnek az eredményei kötegenként nem vonhatók össze: olvassa csak az első fájlokat, vagy szűkítse a kijelölést.",
+      "Resultaterne af denne anmodning kan ikke lægges sammen over portioner: læs kun de første filer, eller afgræns udvalget.",
+      "Die Ergebnisse dieser Anfrage lassen sich nicht über Stapel zusammenführen: Lesen Sie nur die ersten Dateien oder grenzen Sie die Auswahl ein.",
+    ],
+  "The way the task should read the files is not valid.": [
+    "A fájlok beolvasásának megadott módja érvénytelen.",
+    "Den måde, opgaven skal læse filerne på, er ikke gyldig.",
+    "Die Art, wie die Aufgabe die Dateien lesen soll, ist ungültig.",
+  ],
+  "Batch {k} of {n}.": ["{k}/{n}. köteg.", "Portion {k} af {n}.", "Stapel {k} von {n}."],
   "From the request:": ["A kérésből:", "Fra anmodningen:", "Aus der Anfrage:"],
   "Started as a task.": [
     "Feladatként elindítva.",
@@ -6583,6 +6650,19 @@ const M: Record<string, Tri> = {
       "Et Word-felt kan hente indhold eller køre noget (for eksempel INCLUDETEXT eller DDE). Kun enkle felter som sidetal og datoer er tilladt.",
       "Ein Word-Feld kann Inhalte abrufen oder etwas ausführen (zum Beispiel INCLUDETEXT oder DDE). Erlaubt sind nur einfache Felder wie Seitenzahlen und Datumsangaben.",
     ],
+  // R-M5: the Office chat's full review, file by file.
+  "Full review: {done}/{n} files": [
+    "Teljes átnézés: {done}/{n} fájl",
+    "Fuld gennemgang: {done}/{n} filer",
+    "Vollständige Durchsicht: {done}/{n} Dateien",
+  ],
+  // R-K6: a task control that tested no row of the result, or failed without rows.
+  "not checked: its query tested no row of the result": [
+    "nem ellenőrzött: a lekérdezése az eredmény egyetlen sorát sem vizsgálta",
+    "ikke kontrolleret: forespørgslen testede ingen række i resultatet",
+    "nicht geprüft: ihre Abfrage hat keine Zeile des Ergebnisses geprüft",
+  ],
+  "not met": ["nem teljesült", "ikke opfyldt", "nicht erfüllt"],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {

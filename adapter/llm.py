@@ -334,6 +334,19 @@ TASK_INSTRUCTIONS = {
         "entirely when CONTEXT has nothing for it. Never state that "
         "information is missing merely because it appears late in the file."
     ),
+    # R-M5: the Office chat's full review; CONTEXT is one entry per file read whole.
+    "review": (
+        "TASK: answer from a FULL REVIEW. CONTEXT is not search excerpts: it holds one "
+        "entry per file that was read in full for this question, each with that file's "
+        "own answer and verbatim quotes, and the SEARCH NOTES say how many files were "
+        "read out of how many. Go through EVERY entry, not only the first ones: for a list "
+        "give every item; for a count or a total, count or add over all entries and show "
+        "the items it rests on; for what is missing, name every file or item where it is "
+        "missing. Begin with one sentence on the coverage, with the numbers of the SEARCH "
+        "NOTES (for example: 'I read 47 of the 47 files; it is missing in 13 of them.'). "
+        "Claim nothing about a file the notes say was not read, and never present a "
+        "partial review as complete. Cite every item with the [#n] of its file."
+    ),
 }
 
 

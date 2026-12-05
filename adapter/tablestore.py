@@ -14,9 +14,15 @@ Values are typed when loaded: numbers stay numbers, dates become ISO text
 (YYYY-MM-DD), everything else text. Rounding is left to the query, at the end:
 `round_half_up` rounds like Excel's ROUND (half away from zero).
 
+A work pack's tables are loaded with `summaries` (R-K2): the file's subtotal,
+total and group heading rows (summary_rows.py) are kept out of the data, in a
+table `<name>_totals` of their own, so a SUM over the data never counts a
+record twice.
+
 Stdlib only: the adapter has no third-party dependencies.
 """
 import calendar
+import copy
 import datetime
 import decimal
 import re
@@ -24,6 +30,8 @@ import sqlite3
 import threading
 import time
 import unicodedata
+
+import summary_rows
 
 
 class TableError(ValueError):
@@ -39,6 +47,9 @@ MAX_SQL_LENGTH = 20000
 MAX_VALUE_LENGTH = 10 * 1024 * 1024
 MAX_NAME_LENGTH = 48
 ROW_COLUMN = "_row"
+KIND_COLUMN = "_row_kind"    # the kind of a summary row: subtotal, total or group
+MAX_FILE_TOTALS = 5          # total rows of one table whose figures the catalog keeps
+MAX_LISTED_SUMMARY = 20
 MAX_LISTED_VALUES = 12       # a source text column with this many values or fewer lists them
 LISTED_VALUE_CHARS = 40
 
@@ -405,14 +416,23 @@ class TableStore:
 
     # -- loading --
 
-    def load(self, name, header, rows, source=None, row_numbers=None, header_row=1):
+    def load(self, name, header, rows, source=None, row_numbers=None, header_row=1,
+             summaries=False, levels=None):
         """Loads one source table and returns its catalog entry.
 
         `header` gives the column names (as in the file), `rows` the cells.
         `row_numbers` gives each row's number in the source; by default the
         rows follow `header_row` directly. Rows with no value are skipped
         (their numbers are not reused). `source` is free metadata for the
-        catalog (file, sheet, notes)."""
+        catalog (file, sheet, notes).
+
+        `summaries` (R-K2): the subtotal, total and group heading rows of the
+        file (summary_rows.detect; `levels` gives each row's indent) are not
+        data: they go to a table of their own, `<name>_totals`, with the
+        column `_row_kind` (subtotal, total or group) and the same columns, so
+        a SUM over the table counts every record once. The entry's `summary`
+        says what was moved, which labels were filled down, and the figures of
+        the file's total rows."""
         header = list(header or [])
         if not header:
             raise TableError("a table needs at least one column")
@@ -424,18 +444,34 @@ class TableStore:
         numbers = list(row_numbers)
         if len(numbers) != len(rows):
             raise TableError("row_numbers and rows differ in length")
+        levels = list(levels) if levels is not None and len(levels) == len(rows) else None
         width = len(header)
-        kept = []
-        for number, row in zip(numbers, rows):
+        kept, kept_levels = [], []
+        for index, (number, row) in enumerate(zip(numbers, rows)):
             if len(row) > width and any(_classify(cell)[0] for cell in row[width:]):
                 raise TableError("row %s has more cells than the header" % number)
             row = (row + [None] * width)[:width]
             if any(_classify(cell)[0] for cell in row):
                 kept.append((int(number), row))
+                kept_levels.append(levels[index] if levels else None)
+        moved = []
+        detection = None
+        if summaries and kept:
+            detection = summary_rows.detect(header, [row for _, row in kept],
+                                            kept_levels if levels else None)
+            if detection.found:
+                pairs = list(zip([number for number, _ in kept], detection.rows,
+                                 detection.kinds, detection.verified))
+                kept = [(number, row) for number, row, kind, _ in pairs
+                        if kind == summary_rows.DATA]
+                moved = [(number, row, kind, ok) for number, row, kind, ok in pairs
+                         if kind != summary_rows.DATA]
+            else:
+                detection = None
         with self._lock:
-            if self._total_rows + len(kept) > self.max_total_rows:
+            if self._total_rows + len(kept) + len(moved) > self.max_total_rows:
                 raise TableError("too many rows: %d more would pass the limit of %d"
-                                 % (len(kept), self.max_total_rows))
+                                 % (len(kept) + len(moved), self.max_total_rows))
             table = _unique(_table_name(name, "table"), self._tables)
             taken = {ROW_COLUMN}
             columns = []
@@ -451,10 +487,64 @@ class TableStore:
                      "columns": [{key: column[key] for key in ("name", "original", "type")}
                                  for column in columns],
                      "rows": len(data)}
+            summary_entry = None
+            if detection is not None:
+                summary_entry = self._summary_entry(table, entry, columns, moved, detection)
+                entry["summary"] = summary_entry.pop("summary")
             self._create(table, [ROW_COLUMN] + [column["name"] for column in columns], data)
             self._register(entry)
             self._total_rows += len(data)
+            if summary_entry is not None:
+                values = summary_entry.pop("data")
+                self._create(summary_entry["name"],
+                             [ROW_COLUMN, KIND_COLUMN] + [column["name"] for column in columns],
+                             values)
+                self._register(summary_entry)
+                self._total_rows += len(values)
             return self._public(entry)
+
+    def _summary_entry(self, table, entry, columns, moved, detection):
+        """The catalog entry of a table's summary rows (with its rows under "data"
+        and the main table's `summary` under "summary")."""
+        name = _unique(_table_name(table + "_totals", "totals"), self._tables)
+        typed = [_type_column([row[index] for _, row, _, _ in moved])
+                 for index in range(len(columns))]
+        data = [[number, kind] + [typed[index][1][i] for index in range(len(columns))]
+                for i, (number, _, kind, _) in enumerate(moved)]
+        totals = []
+        for number, row, kind, ok in moved:
+            if kind != summary_rows.TOTAL or len(totals) >= MAX_FILE_TOTALS:
+                continue
+            values = {}
+            for index in detection.figures:
+                value = summary_rows._number(row[index])
+                if value is not None and columns[index]["type"] == "number":
+                    values[columns[index]["name"]] = value
+            label = next((str(cell).strip() for cell in row
+                          if isinstance(cell, str) and cell.strip()), "")
+            if values:
+                totals.append({"row": number, "label": label, "values": values,
+                               "verified": bool(ok)})
+        summary = {
+            "table": name,
+            "subtotal": sum(1 for _, _, kind, _ in moved if kind == summary_rows.SUBTOTAL),
+            "total": sum(1 for _, _, kind, _ in moved if kind == summary_rows.TOTAL),
+            "group": sum(1 for _, _, kind, _ in moved if kind == summary_rows.GROUP),
+            "unverified": [number for number, _, kind, ok in moved
+                           if kind != summary_rows.GROUP and not ok][:MAX_LISTED_SUMMARY],
+            "rows": [number for number, _, _, _ in moved[:MAX_LISTED_SUMMARY]],
+            "filled": [columns[index]["name"] for index in sorted(detection.filled)],
+            "blanks": detection.blanks,
+            "totals": totals,
+        }
+        source = {key: value for key, value in entry["source"].items()
+                  if key in ("file", "sheet", "path", "format")}
+        source["summary_of"] = table
+        return {"name": name, "kind": "source", "source": source,
+                "columns": [{"name": KIND_COLUMN, "original": KIND_COLUMN, "type": "text"}] +
+                [{"name": column["name"], "original": column["original"], "type": kind}
+                 for column, (kind, _) in zip(columns, typed)],
+                "rows": len(data), "summary_of": table, "data": data, "summary": summary}
 
     def _create(self, table, columns, data):
         self._con.set_authorizer(None)
@@ -603,6 +693,8 @@ class TableStore:
             public["source"] = dict(entry["source"])
         if "sources" in entry:
             public["sources"] = list(entry["sources"])
+        if "summary" in entry:
+            public["summary"] = copy.deepcopy(entry["summary"])
         return public
 
     def catalog(self):

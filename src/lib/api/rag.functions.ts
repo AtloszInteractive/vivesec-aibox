@@ -73,6 +73,7 @@ import {
   type ChatPolicy,
   type OfficeOffer,
   type OfficeProposal,
+  type OfficeRunChoice,
   type OfficeSaveResult,
   type OfficeTaskSubmission,
   type OfficeTaskView,
@@ -87,9 +88,11 @@ export type {
   AdapterTaskEstimate,
   AdapterInvestigation,
   AdapterSuggestion,
+  OfficeCoverage,
   OfficeOffer,
   OfficeProposal,
   OfficeProposalGroup,
+  OfficeRunChoice,
   OfficeSaveResult,
   OfficeTaskParam,
   OfficeTaskQuestion,
@@ -489,6 +492,9 @@ export function submitOfficeTask(input: {
   /** E32: the file or library template the output follows; the own report next to it. */
   sample?: TaskSample;
   withReport?: boolean;
+  /** R-K3: how a selection over the file limit runs, and the file types it keeps. */
+  run?: OfficeRunChoice["run"];
+  types?: string[];
 }): Promise<OfficeTaskSubmission> {
   return adapterTaskSubmit({ ...input, lang: langName(input.lang) });
 }
@@ -566,6 +572,8 @@ export function startOfficeProposal(input: {
   profile?: ChatProfile;
   sample?: TaskSample;
   withReport?: boolean;
+  run?: OfficeRunChoice["run"];
+  types?: string[];
 }): Promise<OfficeTaskSubmission> {
   return adapterTaskStart({ ...input, lang: langName(input.lang) });
 }
