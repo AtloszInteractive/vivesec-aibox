@@ -64,6 +64,16 @@ class NumberGroundingTest(unittest.TestCase):
         self.assertEqual(self.adherence("Days: 2026-10-12, 2026-10-28 [#1].")[1], ["20261028"])
         self.assertEqual(self.adherence("2618: 58 items")[1], ["58"])
 
+    def test_a_named_day_of_the_source_may_be_written_as_an_iso_date(self):
+        sources = [ctx("Erdős G.: december 5-ig demó, december 20-ig ajánlat. Január 15-ig "
+                       "döntenek."), dict(ctx("x"), source_path="/d/atirat_2026-11-18.docx")]
+        answer = "| 2026-12-05 | demó |\n| 2026-12-20 | ajánlat |\n| 2027-01-15 | döntés |"
+        # the day and the year are in the sources; 2027 is not, so that date stays ungrounded
+        self.assertEqual(confidence._adherence(answer, sources, "")[1], ["20270115"])
+        self.assertEqual(confidence._adherence("2026-12-06", sources, "")[1], ["20261206"])
+        self.assertEqual(confidence._adherence("5. Dezember 2026: 2026-12-05",
+                                               [ctx("Frist: 5. Dezember 2026")], "")[1], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -116,6 +116,53 @@ def _numbers(text):
     return out
 
 
+# A day the sources write with the month's name ("december 5-ig", "5. Dezember", "Jan. 15"),
+# in the four answer languages: the same day as an ISO date in the answer ("2026-12-05") is
+# the source's date reformatted, when the year is in the sources too.
+_MONTH_NAMES = {
+    1: ("január", "jan", "january", "januar", "jänner"),
+    2: ("február", "febr", "feb", "february", "februar"),
+    3: ("március", "márc", "mar", "march", "marts", "märz", "marz"),
+    4: ("április", "ápr", "apr", "april"),
+    5: ("május", "máj", "may", "maj", "mai"),
+    6: ("június", "jún", "jun", "june", "juni"),
+    7: ("július", "júl", "jul", "july", "juli"),
+    8: ("augusztus", "aug", "august"),
+    9: ("szeptember", "szept", "sept", "sep", "september"),
+    10: ("október", "okt", "oct", "october", "oktober"),
+    11: ("november", "nov"),
+    12: ("december", "dec", "dezember"),
+}
+_MONTH_OF = {name: month for month, names in _MONTH_NAMES.items() for name in names}
+_MONTH_RE = "|".join(sorted(map(re.escape, _MONTH_OF), key=len, reverse=True))
+_WRITTEN_DAY = re.compile(r"(?<![^\W\d_])(?:(?P<m1>%s)\.?\s*(?P<d1>\d{1,2})(?!\d)"
+                          r"|(?P<d2>\d{1,2})\.?\s*(?P<m2>%s))(?![^\W\d_])"
+                          % (_MONTH_RE, _MONTH_RE), re.IGNORECASE)
+
+
+def _written_days(texts):
+    """{(month, day)} the texts write with the month's name."""
+    days = set()
+    for text in texts:
+        for m in _WRITTEN_DAY.finditer(text or ""):
+            month = _MONTH_OF[(m.group("m1") or m.group("m2")).lower()]
+            day = int(m.group("d1") or m.group("d2"))
+            if 1 <= day <= 31:
+                days.add((month, day))
+    return days
+
+
+def _iso_written(digits, written, have):
+    """Whether `digits` is a date (YYYYMMDD) whose day the sources write with the month's
+    name and whose year they hold."""
+    if len(digits) != 8 or not written:
+        return False
+    year, month, day = digits[:4], int(digits[4:6]), int(digits[6:])
+    if not ("1900" < year < "2100") or (month, day) not in written:
+        return False
+    return any(h == year or (len(h) == 8 and h.startswith(year)) for h in have)
+
+
 # Vector-similarity bands, expressed in cosine SIMILARITY (our contexts carry
 # similarity; the spec is written in cosine DISTANCE: <=0.15 -> 25 | <=0.25 ->
 # 15 | else 0, i.e. it assumes a good hit scores 0.85+).
@@ -226,6 +273,7 @@ def _adherence(answer, contexts, question, history=None):
     if not need:
         return 25, []
     have = _numbers(question or "")
+    sources = [question or ""] + _history_texts(history)
     for text in _history_texts(history):
         have |= _numbers(text)
     for c in contexts:
@@ -236,8 +284,12 @@ def _adherence(answer, contexts, question, history=None):
         have |= _numbers(c.get("source_path") or "")
         if c.get("page_number") is not None:
             have |= _numbers(str(c.get("page_number")))
+        sources.append(c.get("text") or "")
     bad = sorted(n for n in need
                  if not any(n == h or n in h for h in have))
+    if bad:
+        written = _written_days(sources)
+        bad = [n for n in bad if not _iso_written(n, written, have)]
     if not bad:
         return 25, []
     if (len(need) >= ADHERENCE_MIN_NUMBERS
