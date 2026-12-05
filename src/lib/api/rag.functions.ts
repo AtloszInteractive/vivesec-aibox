@@ -54,8 +54,11 @@ import {
   adapterTaskSubmit,
   adapterTaskSuggest,
   adapterScheduleCreate,
+  adapterScheduleChange,
   adapterScheduleDelete,
   adapterScheduleList,
+  adapterSchedulePreview,
+  adapterScheduleRun,
   adapterScheduleUpdate,
   adapterTemplateLibrary,
   adapterTranscribe,
@@ -86,7 +89,9 @@ import {
   type OfficeRunChoice,
   type OfficeSaveResult,
   type OfficeSchedule,
+  type OfficeScheduleChoice,
   type OfficeScheduleList,
+  type OfficeSchedulePreview,
   type OfficeScheduleRule,
   type OfficeTaskSubmission,
   type OfficeTaskView,
@@ -108,7 +113,9 @@ export type {
   OfficeRunChoice,
   OfficeSaveResult,
   OfficeSchedule,
+  OfficeScheduleChoice,
   OfficeScheduleList,
+  OfficeSchedulePreview,
   OfficeScheduleRule,
   OfficeScheduleRun,
   OfficeTaskParam,
@@ -597,6 +604,8 @@ export function startOfficeProposal(input: {
   withReport?: boolean;
   run?: OfficeRunChoice["run"];
   types?: string[];
+  /** F2 "Run and schedule": on when the first result is approved. */
+  schedule?: OfficeScheduleChoice;
 }): Promise<OfficeTaskSubmission> {
   return adapterTaskStart({ ...input, lang: langName(input.lang) });
 }
@@ -632,6 +641,28 @@ export function setOfficeScheduleState(
 
 export function deleteOfficeSchedule(scheduleId: string, drive?: string): Promise<void> {
   return adapterScheduleDelete(scheduleId, { drive });
+}
+
+export function changeOfficeSchedule(
+  scheduleId: string,
+  changes: Partial<OfficeScheduleChoice>,
+  drive?: string,
+): Promise<OfficeSchedule> {
+  return adapterScheduleChange(scheduleId, changes, { drive });
+}
+
+export function runOfficeScheduleNow(scheduleId: string, drive?: string) {
+  return adapterScheduleRun(scheduleId, { drive });
+}
+
+export function previewOfficeSchedule(input: {
+  jobId?: string;
+  scheduleId?: string;
+  proposalId?: string;
+  recurrence?: OfficeScheduleRule;
+  drive?: string;
+}): Promise<OfficeSchedulePreview> {
+  return adapterSchedulePreview(input);
 }
 
 // ---------------------------------------------------------------------------

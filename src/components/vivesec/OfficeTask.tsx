@@ -32,7 +32,13 @@ import { useLang, type Lang } from "./i18n";
 import { formatDateTime } from "./date-format";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 import { DriveTag } from "./drive-scope";
-import { ScheduleButton } from "./OfficeSchedule";
+import {
+  ProposalSchedule,
+  ScheduleButton,
+  announceApprovedSchedules,
+  schedulesChanged,
+  scheduleErrorText,
+} from "./OfficeSchedule";
 import { lateText, scheduleOutcomeText } from "./schedule-text";
 import {
   SampleOptions,
@@ -74,6 +80,7 @@ import {
   type OfficeTaskQuestion,
   type OfficeTaskSave,
   type OfficeTaskSubmission,
+  type OfficeScheduleChoice,
   type OfficeTaskView,
   type ScopeDrive,
   type SuggestedSample,
@@ -1855,7 +1862,8 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
     setApproving(true);
     setActionError("");
     try {
-      await approveOfficeTask(jobId, ctx.drive || undefined);
+      const approved = await approveOfficeTask(jobId, ctx.drive || undefined);
+      announceApprovedSchedules(approved.schedules, tm);
     } catch (err) {
       setActionError(officeErrorText(err, tm, ctx.drive));
     } finally {
@@ -2675,6 +2683,8 @@ export function ProposalCard({
     : picked.length;
   const overLimit = !!coverage && !coverage.inventory && counted > coverage.maxFiles;
   const run = coverage && overLimit ? effectiveRun(coverage, counted, chosenRun) : undefined;
+  // F2 "Run and schedule": the rule it repeats by once its first result is approved.
+  const [repeat, setRepeat] = useState<OfficeScheduleChoice | null>(null);
 
   function toggle(path: string) {
     setSelected((current) => {
@@ -2715,8 +2725,19 @@ export function ProposalCard({
         withReport: sample ? withReport : undefined,
         run,
         types: types.length ? types : undefined,
+        schedule: repeat ?? undefined,
       });
       setState("started");
+      if (sub.scheduleError) {
+        toast.error(tm("The task started, but the schedule was not kept"), {
+          description: scheduleErrorText(sub.scheduleError, tm),
+        });
+      } else if (sub.schedule) {
+        toast.success(tm("Task started and scheduled"), {
+          description: tm("The schedule switches on when you approve the first result."),
+        });
+        schedulesChanged();
+      }
       ctx.onStarted(sub, proposal.query);
     } catch (err) {
       if (isPurposeError(err)) ctx.onPurpose();
@@ -2889,6 +2910,15 @@ export function ProposalCard({
             disabled={closed || state === "busy"}
             dataMissing={dataMissing}
           />
+          {!closed && (
+            <ProposalSchedule
+              proposalId={proposal.proposalId}
+              drive={ctx.drive}
+              sample={!!sample}
+              onChange={setRepeat}
+              disabled={state === "busy"}
+            />
+          )}
         </div>
       )}
 
@@ -2911,7 +2941,7 @@ export function ProposalCard({
               disabled={state === "busy" || selected.size === 0 || dataMissing || counted === 0}
             >
               {state === "busy" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {tm("Start the task")}
+              {repeat ? tm("Run and schedule") : tm("Start the task")}
             </PrimaryButton>
           )}
           <button

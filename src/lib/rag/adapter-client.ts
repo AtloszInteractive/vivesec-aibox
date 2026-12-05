@@ -2509,7 +2509,8 @@ export type OfficeSchedule = {
   query: string;
   items: string[];
   recurrence: OfficeScheduleRule;
-  state: "active" | "paused";
+  /** awaiting_approval: asked with a proposal, on when its first result is approved. */
+  state: "active" | "paused" | "awaiting_approval";
   pausedReason: string | null;
   nextDue: number | null;
   nextDueLocal: string | null;
@@ -2532,12 +2533,34 @@ export type OfficeScheduleList = {
   schedules: OfficeSchedule[];
 };
 
+/** F2: what a schedule's next run asks (its periods moved) and when it runs. */
+export type OfficeSchedulePreview = {
+  query: string;
+  /** [before, after] of each moved period, e.g. ["2026-W48", "2026-W50"]. */
+  shifts: [string, string][];
+  nextDueLocal: string | null;
+  nextStartLocal: string | null;
+  runDate: string;
+  timezone: string;
+};
+
+/** F2: a schedule asked with a proposal's start, or changed in the list. */
+export type OfficeScheduleChoice = {
+  recurrence: OfficeScheduleRule;
+  output?: "template" | "report";
+  format?: string;
+  target?: string;
+};
+
 export type OfficeTaskSubmission = AdapterJobSubmission & {
   files: number;
   skipped: number;
   proposalId?: string;
   sample?: TaskSample | null;
   suggestedSample?: SuggestedSample | null;
+  /** F2: the schedule kept until the first result is approved ("Run and schedule"). */
+  schedule?: OfficeSchedule | null;
+  scheduleError?: string | null;
 };
 
 export type OfficeSaveResult = {
@@ -2756,7 +2779,10 @@ function readSchedule(v: Record<string, unknown>): OfficeSchedule {
     query: str(v.query),
     items: strList(v.items),
     recurrence: rule,
-    state: v.state === "paused" ? "paused" : "active",
+    state:
+      v.state === "paused" || v.state === "awaiting_approval"
+        ? (v.state as OfficeSchedule["state"])
+        : "active",
     pausedReason: strOrNull(v.paused_reason),
     nextDue: numOrNull(v.next_due),
     nextDueLocal: strOrNull(v.next_due_local),
@@ -2827,6 +2853,69 @@ export async function adapterScheduleDelete(scheduleId: string, scope: Scope = {
   await officeCall("task/schedule/delete", { schedule_id: scheduleId }, scope);
 }
 
+/** F2: change a schedule's rule, output or target (a drive the caller is granted). */
+export async function adapterScheduleChange(
+  scheduleId: string,
+  changes: Partial<OfficeScheduleChoice>,
+  scope: Scope = {},
+): Promise<OfficeSchedule> {
+  const { body } = await officeCall(
+    "task/schedule/update",
+    {
+      schedule_id: scheduleId,
+      recurrence: changes.recurrence,
+      output: changes.output,
+      format: changes.format,
+      target: changes.target,
+    },
+    scope,
+  );
+  return readSchedule((body.schedule ?? {}) as Record<string, unknown>);
+}
+
+/** F2: run a schedule now, by the rules of a run on time; its next deadline stays. */
+export async function adapterScheduleRun(
+  scheduleId: string,
+  scope: Scope = {},
+): Promise<{ jobId: string; schedule: OfficeSchedule }> {
+  const { body } = await officeCall("task/schedule/run", { schedule_id: scheduleId }, scope);
+  return {
+    jobId: str(body.job_id),
+    schedule: readSchedule((body.schedule ?? {}) as Record<string, unknown>),
+  };
+}
+
+/** F2: the next run's request of a task, a schedule or a proposal, by `recurrence`. */
+export async function adapterSchedulePreview(
+  input: Scope & {
+    jobId?: string;
+    scheduleId?: string;
+    proposalId?: string;
+    recurrence?: OfficeScheduleRule;
+  },
+): Promise<OfficeSchedulePreview> {
+  const { body } = await officeCall(
+    "task/schedule/preview",
+    {
+      job_id: input.jobId,
+      schedule_id: input.scheduleId,
+      proposal_id: input.proposalId,
+      recurrence: input.recurrence,
+    },
+    input,
+  );
+  return {
+    query: str(body.query),
+    shifts: (Array.isArray(body.shifts) ? body.shifts : [])
+      .filter((p): p is unknown[] => Array.isArray(p) && p.length === 2)
+      .map((p) => [String(p[0]), String(p[1])] as [string, string]),
+    nextDueLocal: strOrNull(body.next_due_local),
+    nextStartLocal: strOrNull(body.next_start_local),
+    runDate: str(body.run_date),
+    timezone: str(body.timezone) || "UTC",
+  };
+}
+
 /** One office-agent call: POST with the VVS scope; a refusal throws an
  *  AdapterError carrying the box's code, message and named paths. */
 async function officeCall(
@@ -2869,6 +2958,11 @@ function readSubmission(j: Record<string, unknown>): OfficeTaskSubmission {
     proposalId: str(j.proposal_id) || undefined,
     sample: readSample(j.sample),
     suggestedSample: readSuggested(j.suggested_sample),
+    schedule:
+      j.schedule && typeof j.schedule === "object"
+        ? readSchedule(j.schedule as Record<string, unknown>)
+        : null,
+    scheduleError: strOrNull(j.schedule_error),
   };
 }
 
@@ -2974,9 +3068,19 @@ export async function adapterTaskRefine(
 export async function adapterTaskApprove(
   jobId: string,
   scope: Scope = {},
-): Promise<{ by?: string; at?: number }> {
+): Promise<{
+  by?: string;
+  at?: number;
+  /** F2: the schedules this approval switched on (`error`: why one stayed waiting). */
+  schedules?: (OfficeSchedule & { error: string | null })[];
+}> {
   const { body } = await officeCall("task/approve", { job_id: jobId }, scope);
-  return (body.approved as { by?: string; at?: number }) ?? {};
+  const approved = (body.approved as { by?: string; at?: number }) ?? {};
+  const schedules = objList<Record<string, unknown>>(body.schedules).map((v) => ({
+    ...readSchedule(v),
+    error: strOrNull(v.error),
+  }));
+  return schedules.length ? { ...approved, schedules } : approved;
 }
 
 /** The box renders the file and delivers it (drive, room or a stored copy). */
@@ -3088,6 +3192,8 @@ export async function adapterTaskStart(
     /** E32: the sample the task follows (a chat answer on a sample brings it). */
     sample?: TaskSample;
     withReport?: boolean;
+    /** F2 "Run and schedule": on when the first result is approved. */
+    schedule?: OfficeScheduleChoice;
   } & OfficeRunChoice,
 ): Promise<OfficeTaskSubmission> {
   const { body } = await officeCall(
@@ -3104,6 +3210,7 @@ export async function adapterTaskStart(
       with_report: input.sample && input.withReport ? true : undefined,
       run: input.run,
       types: input.types?.length ? input.types : undefined,
+      schedule: input.schedule,
       ...purposeFields(),
     },
     input,
