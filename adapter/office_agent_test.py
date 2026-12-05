@@ -186,6 +186,18 @@ class OfficeAgentTest(StoreCase):
                 self.assertEqual("LANGUAGE OF THE TABLES" in call["system"], expected, profile)
                 self.assertEqual("correctly spelt word of Hungarian" in call["system"], expected)
 
+    def test_a_plan_cut_at_the_budget_is_asked_afresh_for_a_shorter_one(self):
+        cut = {"content": '{"summary": "Költség", "steps": [{"name": "a", "task": "',
+               "tokens": office_agent.PLAN_NUM_PREDICT}
+        model = ScriptedModel(cut, plan(step("osszesites", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        retry = model.calls[1]
+        self.assertIsNone(retry["history"])
+        self.assertTrue(retry["user"].startswith(model.calls[0]["user"]))
+        self.assertIn("LAST PLAN WAS CUT OFF", retry["user"])
+
     def test_an_unusable_plan_is_asked_again_once(self):
         model = ScriptedModel("Here is my plan: first sum.",
                               plan(step("osszesites", output=True)),

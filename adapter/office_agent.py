@@ -162,6 +162,10 @@ MODEL_RETRY_SECONDS = 5.0
 REPEAT_LIMIT_ERROR = "repeat limit"
 REPEAT_RETRY_SAMPLING = {"temperature": 0.7}
 PLAN_NUM_PREDICT = 4096
+PLAN_CUT_AGAIN = (
+    "\n\nYOUR LAST PLAN WAS CUT OFF at the length limit and could not be used. Write a shorter "
+    "plan: fewer steps (merge small ones), each task in two or three sentences, short "
+    "assumptions, and no text outside the one JSON object.")
 SQL_NUM_PREDICT = 3072
 # With the model's thinking on (ADAPTER_THINK=on) the reasoning comes out of the
 # same num_predict: it gets a budget of its own on top of the answer's. A SQL step
@@ -1551,6 +1555,11 @@ class Task:
             # the retry sees the request and its own last reply, not every attempt
             history = [{"role": "user", "content": user},
                        {"role": "assistant", "content": reply}]
+            if error and (self.calls[-1].get("tokens") or 0) >= PLAN_NUM_PREDICT:
+                # cut at the budget: shown its own cut reply, the model writes it again
+                # to the same length (qwen4); asked afresh for a shorter plan instead
+                history, prompt = None, user + PLAN_CUT_AGAIN
+                continue
             if error:
                 prompt = ("Your reply could not be used: %s. Reply again with the whole plan as "
                           "one JSON object." % error)
