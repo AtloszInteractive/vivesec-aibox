@@ -2120,11 +2120,32 @@ A finished and **approved** task can run again by itself (`recurrence.py`,
   first). The runner starts earlier by its estimate (75th percentile of its own runs
   x 1.25, first 1.5 x the approved run, at least `ADAPTER_SCHEDULE_MIN_LEAD_MINUTES`,
   at most six hours); runs due within 24 hours are lined up backwards from their
-  deadlines. `list`, `update` (`state: active|paused`; resuming checks the drives
-  against the caller's scope now) and `delete` take the schedule's `(user, drive)`
-  key like the task list: another user's schedule is 404. Every call is a POST
-  with a JSON body (the tile drops a GET's query) and is logged
-  (`task:schedule:create|update|delete`).
+  deadlines. `list`, `update` (`state: active|paused`, `recurrence`, `output`/`format`,
+  `target`; resuming checks the drives against the caller's scope now, a new rule
+  or a resume takes the next deadline from now) and `delete` take the schedule's
+  `(user, drive)` key like the task list: another user's schedule is 404. Every call
+  is a POST with a JSON body (the tile drops a GET's query) and is logged
+  (`task:schedule:create|update|run|delete`).
+- **Target**: any drive the caller is granted (checked against the live scope at
+  create/update, and fresh at every run like the drives the task reads); the run's
+  own scope stays the task's drives, the target is only written to.
+- **Run now** (`POST /api/v1/ui/task/schedule/run` `{schedule_id}` -> 202 `{job_id}`):
+  one run at once, by the rules of a run on time (scope computed again, a lost drive
+  pauses the schedule, only a complete result is saved); the periods move to today,
+  the next deadline stays, a restart does not run it again, it is never "late". 409
+  `running` while the previous run goes on; a run still going when the next one is
+  due skips that one (`overlap`), as for any run. A round and a "Run now" share one
+  lock (`task_schedule.Runner(lock=)`).
+- **Preview** (`POST /api/v1/ui/task/schedule/preview` `{job_id | schedule_id |
+  proposal_id, recurrence?}`): the next run's request with its periods moved, the
+  moves, the run date, when it is ready and starts. Read-only.
+- **Run and schedule** (`POST /api/v1/ui/task/start` with `schedule: {recurrence,
+  output?, format?, target?}`): the proposal starts as today; the schedule is kept
+  `awaiting_approval` (not run, not resumable, editable) and switches on when the
+  first result is approved (`/ui/task/approve` -> `schedules`), built from the
+  approved task (an answered question's or a refinement's follow-up counts). A
+  refused schedule refuses the start (nothing runs); one the log could not take is
+  `schedule_error` beside the started task.
 - **What runs**: the approved request (a refinement's: the original with the
   refining messages under "Additional instructions:"), its files and folders
   listed again (new files in, deleted ones out, our own outputs never), its
