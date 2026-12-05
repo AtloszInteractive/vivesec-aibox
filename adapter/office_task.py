@@ -288,7 +288,8 @@ def outputs(job):
     filled), the own report (without a filled sample, or when asked for)."""
     request = job.get("request") or {}
     result = job.get("result") or {}
-    if not result.get("report"):
+    if not result.get("report") or result.get("task_status") == EMPTY:
+        # K1: an empty task's report only says why it has no result
         return []
     fill = result.get("template") or {}
     if fill.get("status") == sample_fill.FILLED:

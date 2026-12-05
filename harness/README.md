@@ -189,13 +189,19 @@ kapu nem nézi (a fejlesztési terv 5.2 pontja). A futás **fajtája** az első,
 `error` (a munkacsomag vagy az agent el sem indult), `ok` (a számok jók, akkor is, ha egy
 mellékes lépés elbukott), `model` (modellszerver-hiba vagy használhatatlan terv), `limit`
 (hívás- vagy időkorlát), `stop` (kérdéssel vagy üzenettel megállt: hiányzó bemenet,
-`data_missing`; javítás után is bukó kontroll, `check_failed`, ekkor a táblák megmaradnak), `sql`
+`data_missing` – K1 óta a többit kiszámolja, részleges eredménnyel –; javítás után is bukó kontroll, `check_failed`, ekkor a táblák megmaradnak), `sql`
 (egy lépés lekérdezése az utolsó próbálkozásig hibás), `done` (minden lépés lefutott, etalontábla
 nincs), `silent` (lefutott, de a számok rosszak vagy hiányoznak, figyelmeztetés nélkül). A mért
 futás nem áll meg a
 tervező kérdésénél: a tervező alapértelmezett válaszával számol (`ask="assume"`), a kérdést
-nyitottként jelzi. A `--num-ctx` legyen a boxon futó érték: más kontextusméret a közös
-modellszervert a modell újratöltésére kényszeríti. A kilépési kód 1, ha valamelyik eset nem
+nyitottként jelzi. Az `--ask answer` kapcsolóval (K1) a box kérdés-útját követi: a futás a
+kérdésnél megáll, a mért felhasználó a kérdés alapértelmezett válaszával (ennek híján az első
+lehetőséggel, végül „nem tudom, dolgozz a fájlokkal”) válaszol, és a feladat új munkacsomaggal,
+a válasszal mint paraméterrel és a kérdés szövegével újra fut, mint a `/ui/task/answer`; a box
+köreinek száma (`ADAPTER_TASK_QUESTION_ROUNDS` alapértéke, 2) után feltételezéssel számol. A
+futás leírása a köröket is tartalmazza (`rounds`). A `--num-ctx` legyen a boxon futó érték: más kontextusméret a közös
+modellszervert a modell újratöltésére kényszeríti. A modellhívások „task” GPU-osztállyal mennek
+(mint a boxon). A kilépési kód 1, ha valamelyik eset nem
 teljesíti a kaput.
 
 **Túlillesztés ellen (a fejlesztési terv 5.1 pontja).** Az alábbiak szabják meg, mikor
@@ -219,7 +225,10 @@ mondható el, hogy egy javítás általános szabály, és nem a mért esethez k
   felesleges oszlop. A `reworded` változat minden megfogalmazása külön eset. Az értékek
   nem változnak, így az etalon is marad. A `missing` változatból kimarad egy szükséges oszlop.
   Ez a próba megállítja a futást a tervező kérdésénél (`ask="stop"`), és akkor sikeres, ha a
-  futás kérdéssel vagy hibával áll meg, és nem ad számot. A G2 akkor teljesül, ha a számcellák
+  futás kérdéssel vagy hibával áll meg, és nem ad számot, vagy (K1 óta) a többit kiszámolja,
+  de a kivett bemenetet hiányként nevezi meg, és az eredmény részleges (`data_missing` vagy
+  `missing_input` nyitott pont). Hogy a kivett oszlop helyett nem áll-e be más szám, azt a
+  futás kézi átnézése dönti el. A G2 akkor teljesül, ha a számcellák
   95%-a a változatokon is megvan.
 - **Próbaidős módszerek:** a `"status": "trial"` módszert az adapter nem tölti be. A
   harness `--methods trial` kapcsolója hozzáveszi, így a módszer kipróbálható, mielőtt a
@@ -361,6 +370,7 @@ után; a `--trace` kapcsoló a feladat-futás minden modellhívásának promptj�
 
 ```powershell
 python template_eval.py run --out <mappa> --runs 5 --scenarios napi_jelentes.task --trace
+python template_eval.py run --out <mappa> --runs 3 --scenarios napi_jelentes.task --ask answer  # a kérdés-út (K1)
 python template_eval.py summary --out <mappa> --before <korábbi mérés mappája>
 python template_eval.py rescore --out <mappa> --set template_out   # a mentett kimenetek újrapontozása
 ```

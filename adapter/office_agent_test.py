@@ -335,7 +335,10 @@ class OfficeAgentTest(StoreCase):
                               clock=clock, tick=1000.0)
         result = self.run_task(model, limits=Limits(max_seconds=1500), clock=clock)
         self.assertEqual(result["error"]["code"], "time_limit")
-        self.assertEqual(result["status"], office_agent.FAILED)
+        # K1: the output was not computed: the working step that was is the result
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual([(t["name"], t.get("working"), t["rows"]) for t in result["tables"]],
+                         [("a", True, [[4]])])
         self.assertEqual([s["status"] for s in result["steps"]], ["done", "skipped"])
         self.assertEqual(result["seconds"], 2000.0)
         self.assertEqual([call["seconds"] for call in result["model_calls"]], [1000.0, 1000.0])
@@ -399,24 +402,37 @@ def controls(**queries):
 
 
 class InputsAndControlsTest(StoreCase):
-    def test_an_input_the_pack_lacks_stops_the_task_before_computing(self):
+    def test_an_input_the_pack_lacks_is_named_and_the_rest_is_computed(self):
+        """K1: a need no source holds no longer stops the task before computing: it is an
+        open point, every later prompt says nothing may stand in for it, the steps run and
+        the result is partial (data_missing)."""
         for found in ("szamla.mennyiseg", "", "szamla.mennyiseg WHERE tipus = 'db'",
                       "szamla.osszeg (tipus='a', honap='09'), szamla.mennyiseg (honap='09')"):
             with self.subTest(found=found):
                 lacking = two_steps(needs=[
                     {"data": "amount", "found": "szamla.osszeg"},
                     {"data": "quantity", "found": found}])
-                model = ScriptedModel(lacking, lacking)
+                model = ScriptedModel(lacking, lacking, sql(BASE), sql(SUMMARY))
                 result = self.run_task(model)
-                self.assertEqual(result["status"], office_agent.FAILED)
+                self.assertEqual(result["status"], office_agent.PARTIAL)
                 self.assertEqual(result["error"]["code"], "data_missing")
                 self.assertIn("quantity", result["error"]["message"])
-                # R-K6: shown back to the planner once before the task stops
+                # R-K6: shown back to the planner once before it counts as missing
                 self.assertEqual([call["role"] for call in result["model_calls"]],
-                                 ["plan", "plan"])
+                                 ["plan", "plan", "sql", "sql"])
                 self.assertIn("finds no source for these needs of your plan: quantity",
                               model.calls[1]["user"])
-                self.assertEqual({s["status"] for s in result["steps"]}, {"skipped"})
+                self.assertEqual([s["status"] for s in result["steps"]], ["done", "done"])
+                self.assertEqual(result["tables"][0]["rows"],
+                                 [["Gyártás", 150], ["Logisztika", 30]])
+                points = [(q["question"], q["status"]) for q in result["questions"]
+                          if q.get("kind") == "missing_input"]
+                # the engine's detail on a column that does not exist is for the trace
+                self.assertEqual(points, [("quantity", "assumed")])
+                for call in model.calls[2:]:
+                    self.assertIn("MISSING INPUTS", call["user"])
+                    self.assertIn("- quantity", call["user"])
+                self.assertNotIn("MISSING INPUTS", model.calls[0]["user"])
 
     def test_a_need_named_wrong_is_found_on_the_second_look(self):
         """R-K6 (12-03 test, empty results): a reference date the request states, or a
@@ -431,10 +447,12 @@ class InputsAndControlsTest(StoreCase):
         self.assertIn("reference date", model.calls[1]["user"])
         self.assertEqual([call["role"] for call in result["model_calls"]],
                          ["plan", "plan", "sql", "sql"])
-        # an unusable second reply keeps the first plan, and its stop
-        model = ScriptedModel(lacking, "no json")
+        self.assertNotIn("MISSING INPUTS", model.calls[2]["user"])
+        # an unusable second reply keeps the first plan, and its missing input
+        model = ScriptedModel(lacking, "no json", sql(BASE), sql(SUMMARY))
         result = self.run_task(model)
         self.assertEqual(result["error"]["code"], "data_missing")
+        self.assertEqual(result["status"], office_agent.PARTIAL)
 
     def test_the_source_row_number_is_an_input_the_pack_holds(self):
         """R-K6: `table._row` (the source row the description lists) is no missing input,
@@ -451,23 +469,27 @@ class InputsAndControlsTest(StoreCase):
     def test_a_need_no_source_holds_is_an_open_point_for_a_task_with_a_sample(self):
         for sample in (True, False):
             with self.subTest(sample=sample):
-                model = ScriptedModel(two_steps(needs=[
-                    {"data": "amount", "found": "szamla.osszeg"},
-                    {"data": "the quantity", "found": ""}]), sql(BASE), sql(SUMMARY))
+                lacking = two_steps(needs=[{"data": "amount", "found": "szamla.osszeg"},
+                                           {"data": "the quantity", "found": ""}])
+                # without a sample the planner looks once more first (R-K6)
+                model = ScriptedModel(*([lacking] if sample else [lacking, lacking]),
+                                      sql(BASE), sql(SUMMARY))
                 result = self.run_task(model, sample=sample)
                 points = [q for q in result["questions"] if q.get("kind") == "missing_input"]
-                if not sample:
-                    self.assertEqual(result["error"]["code"], "data_missing")
-                    self.assertEqual(points, [])
-                    continue
-                self.assertEqual(result["status"], office_agent.DONE)
-                self.assertIsNone(result["error"])
                 self.assertEqual([(q["question"], q["status"], q["default"]) for q in points],
                                  [("the quantity", "assumed", None)])
                 self.assertEqual(result["tables"][0]["rows"], [["Gyártás", 150], ["Logisztika", 30]])
                 self.assertIn("Not found in the files", result["text"])
                 self.assertEqual([c["role"] for c in result["model_calls"]],
-                                 ["plan", "sql", "sql"])
+                                 ["plan", "sql", "sql"] if sample else
+                                 ["plan", "plan", "sql", "sql"])
+                if not sample:
+                    # K1: without a sample the result says it is not complete
+                    self.assertEqual(result["status"], office_agent.PARTIAL)
+                    self.assertEqual(result["error"]["code"], "data_missing")
+                    continue
+                self.assertEqual(result["status"], office_agent.DONE)
+                self.assertIsNone(result["error"])
 
     def test_inputs_named_by_header_document_or_near_name_are_found(self):
         model = ScriptedModel(two_steps(needs=[
@@ -949,7 +971,7 @@ class RecipeTest(unittest.TestCase):
                      needs=[{"data": "OEE soronként", "found": "oee_by_machine.oee"}])
         query = sql("SELECT machine, oee FROM oee_by_machine")
         for replies, status in (([unfound, named, query], office_agent.DONE),
-                                ([unfound, unfound], office_agent.PARTIAL)):
+                                ([unfound, unfound, query], office_agent.PARTIAL)):
             with self.subTest(status=status):
                 self.setUp()
                 model = ScriptedModel(oee_binding(), oee_binding(), *replies)
@@ -959,9 +981,11 @@ class RecipeTest(unittest.TestCase):
                 self.assertEqual([call["role"] for call in result["model_calls"]][:4],
                                  ["bind", "bind", "plan", "plan"])
                 if status == office_agent.PARTIAL:
-                    # the stop keeps the recipe's tables, which were computed before it
+                    # K1: the recipe's tables and the steps are computed, the need is named
                     self.assertEqual(result["error"]["code"], "data_missing")
-                    self.assertEqual({t["origin"] for t in result["tables"]}, {"recipe"})
+                    self.assertEqual([t["origin"] for t in result["tables"]][0], "recipe")
+                    self.assertIn("OEE soronként", [q["question"] for q in result["questions"]
+                                                    if q.get("kind") == "missing_input"])
 
     def test_a_control_comparing_only_the_recipes_tables_is_skipped(self):
         inner = {"name": "belso", "rule": "The method's tables agree.",
@@ -981,15 +1005,23 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual([(c["name"], c["status"]) for c in result["controls"]],
                          [("kulso", "passed")])
 
-    def test_a_required_role_still_unbound_after_the_correction_stops_the_task(self):
-        model = ScriptedModel(oee_binding(None), oee_binding(None))
+    def test_a_required_role_still_unbound_after_the_correction_leaves_the_free_plan(self):
+        """K1: the recipe does not run, the task goes on with the free plan, which sees
+        the role as a missing input; the result is partial (data_missing)."""
+        output = plan(step("sorok", uses=["shifts"], output=True))
+        model = ScriptedModel(oee_binding(None), oee_binding(None), output,
+                              sql("SELECT line FROM shifts"))
         result = self.run_task(model)
-        self.assertEqual(result["status"], office_agent.FAILED)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
         self.assertEqual(result["error"]["code"], "data_missing")
         self.assertIn("records.downtime", result["error"]["message"])
         self.assertIn("records.downtime (shifts): required, but not bound", model.calls[1]["user"])
         self.assertEqual(result["recipes"][0]["status"], "missing")
-        self.assertEqual([call["role"] for call in result["model_calls"]], ["bind", "bind"])
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["bind", "bind", "plan", "sql"])
+        self.assertIn("MISSING INPUTS", model.calls[2]["user"])
+        self.assertIn("records.downtime", model.calls[2]["user"])
+        self.assertEqual([t["name"] for t in result["tables"]], ["sorok"])
 
     @staticmethod
     def decisive_shift():
@@ -1027,22 +1059,26 @@ class RecipeTest(unittest.TestCase):
         self.assertFalse(any(entry["name"].startswith("oee_")
                              for entry in self.store.catalog()))
 
-    def test_a_decisive_role_left_null_stops_when_not_asking_or_already_answered(self):
+    def test_a_decisive_role_left_null_is_missing_when_not_asking_or_already_answered(self):
+        """K1: the recipe does not run; the free plan goes on, the result is partial."""
+        output = plan(step("sorok", uses=["shifts"], output=True))
         for kwargs, status in (({"ask": office_agent.ASK_ASSUME}, "open"),
                                ({"params": {"records_shift": "az éjszakai"}}, "answered")):
             with self.subTest(status=status):
                 self.setUp()
-                model = ScriptedModel(oee_binding(), oee_binding(), oee_binding())
+                model = ScriptedModel(oee_binding(), oee_binding(), oee_binding(), output,
+                                      sql("SELECT line FROM shifts"))
                 result = self.run_task(model, methods=self.decisive_shift(), **kwargs)
-                self.assertEqual(result["status"], office_agent.FAILED)
+                self.assertEqual(result["status"], office_agent.PARTIAL)
                 self.assertEqual(result["error"]["code"], "data_missing")
                 self.assertIn("records.shift (shifts)", result["error"]["message"])
                 self.assertEqual(result["recipes"][0]["status"], "undecided")
-                question, = result["questions"]
-                self.assertEqual((question["name"], question["status"]),
-                                 ("records_shift", status))
+                question = [q for q in result["questions"] if q["name"] == "records_shift"][0]
+                self.assertEqual(question["status"], status)
                 self.assertIn("The documents do not state it for shifts", question["question"])
-                self.assertEqual(len(result["model_calls"]), 3)
+                self.assertEqual([c["role"] for c in result["model_calls"]],
+                                 ["bind", "bind", "bind", "plan", "sql"])
+                self.assertIn("MISSING INPUTS", model.calls[3]["user"])
 
     def test_a_decisive_role_bound_after_the_focused_look_runs_the_recipe(self):
         bound = json.loads(oee_binding())

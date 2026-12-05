@@ -5,7 +5,8 @@ still get the numbers once a case departs from the set-up it was tuned on?
                columns and the data rows reordered, a column nobody needs added
     reworded   the test prompt said in other words (one case per wording)
     missing    a column the task needs removed: the agent must say so and give
-               no figures
+               no figure for it (K1: what does not need it may be computed, the
+               result partial)
 
 The figures never change, so the etalon stays: only the names of renamed files
 are rewritten in its text cells and in the prompt (a sheet name is often a word

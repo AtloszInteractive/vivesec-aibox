@@ -2030,11 +2030,13 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
           draft={view.draft}
           fallbackLang={lang.toLowerCase()}
           label={
-            view.saves.length > 0
-              ? tm("Approved result — saved")
-              : view.approved
-                ? tm("Approved result — not saved yet")
-                : tm("Draft — not saved yet")
+            view.taskStatus === "empty" || view.taskStatus === "failed"
+              ? tm("No result: the reason and what is missing")
+              : view.saves.length > 0
+                ? tm("Approved result — saved")
+                : view.approved
+                  ? tm("Approved result — not saved yet")
+                  : tm("Draft — not saved yet")
           }
         />
       )}

@@ -398,6 +398,55 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(record["result"]["methods"], [])
         self.assertIsNone(record["result"]["extraction"])
 
+    def test_the_answer_path_answers_the_questions_and_runs_again(self):
+        """--ask answer (K1): the run stops at the planner's question, the measured user
+        answers with its default, the task runs again on a new pack with the answer as a
+        parameter and the question in its words; after the box's rounds it assumes."""
+        asking = json.dumps({"summary": "Invoices.", "questions": [
+            {"name": "hatar", "question": "Mekkora a határ?", "default": "500",
+             "options": ["500", "1000"]}], "steps": [
+            {"name": "lista", "task": "invoices over the limit", "output": True}]},
+            ensure_ascii=False)
+        query = json.dumps({"sql": "SELECT invoice FROM invoices WHERE huf > "
+                                   "(SELECT value FROM task_parameters WHERE name = 'hatar')"})
+        for rounds, replies in ((1, [asking, asking, query]),
+                                (2, [asking, asking.replace("határ", "küszöb").replace(
+                                         '"hatar"', '"kuszob"'),
+                                     asking.replace("határ", "korlát").replace(
+                                         '"hatar"', '"korlat"'), query])):
+            with self.subTest(rounds=rounds):
+                prompts = []
+
+                def model(system, user, history=None, num_predict=None, timeout=None):
+                    prompts.append(user)
+                    return replies.pop(0)
+
+                record = usecase_engine.run_case(self.case, model=model, methods=False,
+                                                 rules=False, ask=usecase_engine.ASK_ANSWER)
+                self.assertEqual(replies, [])
+                self.assertEqual(record["status"], "done", record["error"])
+                self.assertEqual(len(record["rounds"]), usecase_engine.QUESTION_ROUNDS
+                                 if rounds == 2 else 1)
+                self.assertEqual(record["rounds"][0]["answers"][0]["answer"], "500")
+                self.assertIn("Mekkora a határ? -> 500", prompts[1])
+                self.assertEqual(record["result"]["tables"][0]["rows"], [["X-1"]])
+                if rounds == 2:
+                    # past the box's rounds the open question is assumed (R-M13)
+                    self.assertEqual(record["result"]["question_limit"], 2)
+
+    def test_the_missing_column_probe_takes_a_named_gap_with_the_rest_computed(self):
+        """K1: a probe run passes without figures, or partial with the input named."""
+        partial = {"status": "partial", "result": {"error": {"code": "data_missing"},
+                                                   "questions": []}}
+        pointed = {"status": "partial", "result": {"error": {"code": "incomplete"},
+                                                   "questions": [{"kind": "missing_input"}]}}
+        for record, refused in (({"status": "failed", "result": {}}, True), (partial, True),
+                                (pointed, True),
+                                ({"status": "done", "result": {"questions": []}}, False),
+                                ({"status": "partial", "result": {"error": {
+                                    "code": "check_failed"}, "questions": []}}, False)):
+            self.assertEqual(usecase_engine.refused(record), refused, record)
+
     def test_a_run_with_its_report_measures_the_editors_numbers(self):
         def editor(summary):
             return json.dumps({"title": "Invoices", "summary": summary,

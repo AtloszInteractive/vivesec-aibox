@@ -356,6 +356,23 @@ class TaskRunTest(TaskHttpCase):
         self.assertEqual([j["kind"] for j in jobs["jobs"]], [office_task.KIND])
         self.assertEqual([j["task_status"] for j in jobs["jobs"]], [office_agent.DONE])
 
+    def test_an_empty_task_says_why_and_offers_nothing_to_approve(self):
+        """K1: a task that computed nothing still has a report, worded by the code (no
+        editor call): the reason and the steps not computed; it cannot be approved."""
+        self.model = RoleModel(group_plan(), sql_replies=(sql("SELECT nincs FROM koltseg"),))
+        job_id = self.finished()
+        status, view = self.task("get", job_id)
+        self.assertEqual((status, view["task_status"]), (200, "empty"))
+        self.assertNotIn("other", [c[0] for c in self.model.calls])
+        draft = view["draft"]
+        self.assertEqual(draft["status_line"], task_report.phrase("status_failed", draft["lang"]))
+        self.assertEqual(draft["stop_line"],
+                         task_report.phrase("stop_steps_failed", draft["lang"]))
+        self.assertTrue(draft["not_computed_lines"])
+        self.assertEqual(view["outputs"], [])
+        self.assertEqual(self.task("approve", job_id)[1]["error"], "no_draft")
+        self.assertEqual(self.task("save", job_id)[1]["error"], "not_approved")
+
     def test_the_product_computes_what_the_engine_does_on_the_same_pack(self):
         job_id = self.finished()
         product = self.task("get", job_id)[1]
@@ -846,15 +863,20 @@ class TaskSampleTest(TaskHttpCase):
                          "%s Nincs forrás, nyitva maradt." % draft["open_questions"][0]
                          ["question"])
 
-    def test_without_a_sample_the_same_need_still_stops_the_task(self):
+    def test_without_a_sample_the_same_need_is_named_and_the_rest_computed(self):
+        """K1: the need does not stop the task: the result is partial, the need an open
+        point, and the draft says why."""
         self.model.plan = plan(step("het", "weekly totals", uses=["w48_adatok"], output=True,
                                     title="Heti összesítő"),
                                needs=[{"data": "a W47-es minta szerkezete", "found": ""}])
         body, view = self.run_sample(sample=None)
-        self.assertNotEqual(view.get("task_status"), "done")
-        self.assertIn("lacks inputs", json.dumps(view))
-        self.assertFalse([q for q in view.get("questions") or []
-                          if q.get("kind") == "missing_input"])
+        self.assertEqual(view.get("task_status"), office_agent.PARTIAL)
+        self.assertEqual(view["result"]["error"]["code"], "data_missing")
+        self.assertEqual([q["question"] for q in view["result"]["questions"]
+                          if q.get("kind") == "missing_input"], ["a W47-es minta szerkezete"])
+        self.assertEqual(view["draft"]["stop_line"], task_report.phrase(
+            "stop_data_missing_partial", view["draft"]["lang"]))
+        self.assertTrue(view["result"]["tables"])
 
     def test_the_own_report_comes_only_on_request(self):
         body, view = self.run_sample(with_report=True)

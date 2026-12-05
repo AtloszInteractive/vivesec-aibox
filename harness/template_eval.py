@@ -142,8 +142,11 @@ def _render_fallback(report, fmt):
     return office_task.render(report, fmt)
 
 
-def run_task(set_dir, case_id, facts, model=None, limits=None):
-    """One run of the task path: {status, fill, output (bytes) , output_kind, ...}."""
+def run_task(set_dir, case_id, facts, model=None, limits=None, answer=False):
+    """One run of the task path: {status, fill, output (bytes) , output_kind, ...}.
+    `answer`: the box's question path (usecase_engine.ASK_ANSWER): the agent stops at
+    its questions, they are answered with their defaults and the task runs again on a
+    new pack, as /ui/task/answer does (`rounds`); else a question is assumed."""
     case_dir = os.path.join(set_dir, case_id)
     case = template_score.load_case(case_dir)
     fmt = case["format"]
@@ -153,32 +156,48 @@ def run_task(set_dir, case_id, facts, model=None, limits=None):
     metered = model or Metered()
     started = time.monotonic()
     store = None
+    params, answered, rounds = {}, [], []
     try:
         source = workpack.LocalSource(set_dir, DRIVE)
         req_scope = scope.resolve(DRIVE)
         sample, raw = workpack.fetch_file(source, "%s/%s" % (base, case["sample"]), req_scope,
                                           None, max_bytes=sample_fill.MAX_BYTES)
-        metered.phase = "pack"
-        pack = workpack.build(source, ["%s/%s" % (base, os.path.dirname(case["data"][0]))],
-                              req_scope, usecase_pack.local_extractor(), exclude=[sample])
-        store = TableStore()
-        pack.load(store)
-        description, texts = office_agent.pack_inputs(pack, store)
-        if case.get("sample"):
-            description = office_agent.with_sample(
-                description, sample, sample_fill.asks(sample, raw, sample_fill.settings({})))
-        record["seconds"]["pack"] = round(time.monotonic() - started, 2)
-        record["pack"] = {"files": [f.path for f in pack.files], "skipped": pack.as_dict()["skipped"]}
+        while True:
+            metered.phase = "pack"
+            pack = workpack.build(source, ["%s/%s" % (base, os.path.dirname(case["data"][0]))],
+                                  req_scope, usecase_pack.local_extractor(), exclude=[sample])
+            store = TableStore()
+            pack.load(store)
+            description, texts = office_agent.pack_inputs(pack, store)
+            if case.get("sample"):
+                description = office_agent.with_sample(
+                    description, sample, sample_fill.asks(sample, raw,
+                                                          sample_fill.settings({})))
+            record["seconds"]["pack"] = round(time.monotonic() - started, 2)
+            record["pack"] = {"files": [f.path for f in pack.files],
+                              "skipped": pack.as_dict()["skipped"]}
 
-        begun = time.monotonic()
-        metered.phase = "agent"
-        lang = None if llm.detect_lang(case["prompt"]) else LOCAL_UI_LANG
-        task = office_agent.Task(case["prompt"], store, description, texts, model=metered,
-                                 limits=limits or office_agent.Limits(), lang=lang, params={},
-                                 ask=office_agent.ASK_ASSUME, sample=True)
-        result = task.run()
-        record["seconds"]["agent"] = round(time.monotonic() - begun, 2)
+            begun = time.monotonic()
+            metered.phase = "agent"
+            lang = None if llm.detect_lang(case["prompt"]) else LOCAL_UI_LANG
+            ask = office_agent.ASK_STOP if answer and len(rounds) < \
+                usecase_engine.QUESTION_ROUNDS else office_agent.ASK_ASSUME
+            task = office_agent.Task(case["prompt"], store, description, texts, model=metered,
+                                     limits=limits or office_agent.Limits(), lang=lang,
+                                     params=dict(params), ask=ask, sample=True,
+                                     answered=list(answered) or None)
+            result = task.run()
+            record["seconds"]["agent"] = round(time.monotonic() - begun, 2)
+            if not (answer and result["status"] == office_agent.QUESTION):
+                break
+            rounds.append({"seconds": result.get("seconds"),
+                           "answers": usecase_engine.answer_round(result, params, answered)})
+            store.close()
+            store = None
+        if answer:
+            record["rounds"] = rounds
         record["status"] = result["status"]
+        record["stop"] = result.get("error")
         record["questions"] = [{"status": q.get("status"), "question": q.get("question"),
                                 "kind": q.get("kind")}
                                for q in result.get("questions") or []]
@@ -186,6 +205,9 @@ def run_task(set_dir, case_id, facts, model=None, limits=None):
                            for s in result.get("steps") or []]
         record["controls"] = [{"name": c.get("name"), "status": c.get("status")}
                               for c in result.get("controls") or []]
+        record["tables"] = [{"name": t.get("name"), "rows": len(t.get("rows") or [])}
+                            for t in result.get("tables") or []]
+        record["text"] = result.get("text")
         if result["status"] not in (office_agent.DONE, office_agent.PARTIAL):
             record["error"] = (result.get("error") or {}).get("message") or result["status"]
             return record
@@ -446,9 +468,10 @@ def _write(path, value):
         handle.write("\n")
 
 
-def run_scenario(set_dir, out, case_id, path, run, facts, num_ctx, trace=False):
+def run_scenario(set_dir, out, case_id, path, run, facts, num_ctx, trace=False, answer=False):
     """One run of a scenario, written under out/<scenario>/run-<n>/; returns its record.
-    `trace`: a task run's prompts and replies go to trace.json too."""
+    `trace`: a task run's prompts and replies go to trace.json too; `answer`: see
+    run_task."""
     sid = scenario_id(case_id, path)
     folder = os.path.join(out, sid, "run-%d" % run)
     case_dir = os.path.join(set_dir, case_id)
@@ -456,7 +479,7 @@ def run_scenario(set_dir, out, case_id, path, run, facts, num_ctx, trace=False):
     with gpu_gate.work_class("task"):
         if path == "task":
             metered = Metered(trace=trace)
-            record = run_task(set_dir, case_id, facts, model=metered)
+            record = run_task(set_dir, case_id, facts, model=metered, answer=answer)
             if trace:
                 _write(os.path.join(folder, "trace.json"), metered.trace)
         else:
@@ -512,6 +535,7 @@ def cmd_run(args):
               if not args.scenarios or scenario_id(c, p) in args.scenarios]
     _write(os.path.join(out, "setup.json"), {
         "model": model, "runs": args.runs, "set": os.path.abspath(args.set),
+        "ask": getattr(args, "ask", None) or "assume",
         "scenarios": [scenario_id(c, p) for c, p in chosen],
         "started": time.strftime("%Y-%m-%d %H:%M:%S")})
     for case_id, path in chosen:
@@ -519,7 +543,7 @@ def cmd_run(args):
             sys.stderr.write("[template] %s run %d/%d ...\n" % (scenario_id(case_id, path), run,
                                                                 args.runs))
             record = run_scenario(args.set, out, case_id, path, run, facts, model["num_ctx"],
-                                  trace=args.trace)
+                                  trace=args.trace, answer=getattr(args, "ask", None) == "answer")
             sys.stderr.write("[template] %s run %d: %s, %d model calls, %.0f s\n" % (
                 record["scenario"], run, one_line(record), record["model"]["calls"],
                 record["seconds"].get("total") or 0))
@@ -798,6 +822,9 @@ def main(argv=None):
     run.add_argument("--temperature", type=float)
     run.add_argument("--trace", action="store_true",
                      help="a task run's prompts and replies to run-<n>/trace.json")
+    run.add_argument("--ask", choices=["assume", "answer"], default="assume",
+                     help="a task's question: computed with its default (assume), or the "
+                          "box's path: answered with its default, the task runs again")
     run.set_defaults(run=cmd_run)
     convert = sub.add_parser("convert", help="open every output in LibreOffice (docker)")
     convert.add_argument("--out", required=True)
