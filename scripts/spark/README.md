@@ -451,8 +451,8 @@ Its web UI is reached on the web front (below), through the tunnel's app switche
 `ssh -L 8180:127.0.0.1:8180 vvsaibadmin@<spark>`. The sign-in is one per account: signing
 in to one app signs in to the other (if it is a member there), signing out of one signs
 out of both; the UI's switcher shows the apps the account is a member of. Updates cover
-every instance together (*Updates*: one release, one approval on the Matrix's
-administration page, all go back when one fails).
+every instance together (*Updates*: one release, approved on the administration page of
+any instance, all go back when one fails).
 
 #### The paired instance (`MATRIX_INTEGRATION=vivesecbox`)
 
@@ -945,9 +945,17 @@ One release updates the whole machine, all or nothing:
   instance stopped. A rollback with the data copy replaces only these folders (what
   they held is kept beside the copy, `backups/replaced-*`): an instance's `secrets/`
   and `entitlements/` stay as they are;
-- only the Matrix (the first instance) has the Updates tab: a further instance's
-  adapter gets no update folder, so the approval and the state are on the Matrix's
-  administration page;
+- every instance has the Updates tab: each adapter has its own update folder in its
+  data folder (`/data/updates`: `adapter/updates` of the Matrix,
+  `instances/<id>/adapter/updates` of a further one), the updater writes the same state
+  into each and its path unit watches each for a request. One request is acted on at a
+  time; one written meanwhile on another instance's page (or while an installation or a
+  rollback ran) is dropped, not queued, and that administrator asks again on the new
+  state. The page says that the update installs both apps. After `--instance` adds an
+  instance, its `dirs` phase makes the path unit watch the new folder too. The first
+  update to a version with this behaviour is still run by the previous updater: a
+  further instance's page shows the state from the updater's next run (its timer, or
+  *Check for updates* on that page);
 - a bad `MATRIX_INSTANCES` stops an installation before anything is changed.
 
 The paired instance keeps its pairing over an update: the certificate is in

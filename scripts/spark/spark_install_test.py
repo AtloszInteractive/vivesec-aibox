@@ -71,9 +71,13 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual((conf["MATRIX_UPDATE"], len(warnings)), ("off", 1))
         conf, _ = si.settings("MATRIX_UPDATE=on\nMATRIX_UPDATE_URL=https://updates.example/matrix/\n", env={})
         self.assertEqual(conf["MATRIX_UPDATE_URL"], "https://updates.example/matrix")
-        units = si.updater_units()
+        units = si.updater_units(conf)
         self.assertIn("PathExists=/var/lib/vivesec-matrix/adapter/updates/request.json",
                       units["vivesec-matrix-updater-request.path"])
+        office = si.settings("MATRIX_INSTANCES=office\n", env={}, read_instance={"office": OFFICE}.get)[0]
+        self.assertIn("PathExists=/var/lib/vivesec-matrix/adapter/updates/request.json\n"
+                      "PathExists=/var/lib/vivesec-matrix/instances/office/adapter/updates/request.json\n",
+                      si.updater_units(office)["vivesec-matrix-updater-request.path"])
         self.assertIn("Environment=PYTHONPATH=/opt/vivesec-matrix/updater/lib",
                       units["vivesec-matrix-updater-check.service"])
         self.assertIn("/usr/bin/python3 -S ", units["vivesec-matrix-updater-request.service"])
@@ -333,8 +337,8 @@ class InstancesTest(unittest.TestCase):
         env = self.env_of(adapter)
         self.assertEqual(adapter[:2], ["-v", "%s:/data" % (root / "adapter")])
         self.assertEqual((env["ADAPTER_PORT"], env["RAG_URL"]), ("8188", "http://127.0.0.1:8190"))
-        # Its own behaviour lines, not the Matrix's; no update page of its own.
-        self.assertEqual((env["ADAPTER_APP_MODE"], env["ADAPTER_UPDATES_DIR"]), ("workspace", ""))
+        # Its own behaviour lines, not the Matrix's; its own update folder in its own data folder.
+        self.assertEqual((env["ADAPTER_APP_MODE"], env["ADAPTER_UPDATES_DIR"]), ("workspace", "/data/updates"))
         # The machine's services are shared.
         self.assertEqual((env["ADAPTER_CLAMD"], env["OLLAMA_URL"]), ("127.0.0.1:3310", "http://127.0.0.1:8094"))
         self.assertIn("%s/identity-hs256.key:/run/aibox-auth/identity-hs256.key:ro" % (si.ROOT / "auth"), adapter)
@@ -667,6 +671,33 @@ class InstancesTest(unittest.TestCase):
             self.assertEqual(len((root / "instances" / "office" / "secrets" / "rag-api-key").read_text().strip()), 64)
             self.assertEqual(sorted(p.name for p in (root / "instances" / "office").iterdir()),
                              ["adapter", "rag", "secrets"])
+
+    @unittest.skipUnless(os.name == "posix", "folder descriptors of the box")
+    def test_an_instance_run_makes_the_updater_watch_its_folder(self):
+        conf = self.settings("MATRIX_UPDATE=on\nMATRIX_UPDATE_URL=https://updates.example/m\n"
+                             "MATRIX_INSTANCES=office\n", office=OFFICE)
+        conf["ONLY_INSTANCE"] = "office"
+        with tempfile.TemporaryDirectory() as tmp:
+            root, units = Path(tmp) / "data", Path(tmp) / "units"
+            (root / "secrets").mkdir(parents=True)
+            units.mkdir()
+            calls = []
+            fake_run = lambda *args, **_: calls.append(args)  # noqa: E731
+            with mock.patch.multiple(si, ROOT=root, UNIT_DIR=units, run=fake_run):
+                si.phase_dirs(conf)
+                self.assertEqual(calls, [])  # no updater set up: nothing to watch
+                path_unit = units / "vivesec-matrix-updater-request.path"
+                path_unit.write_text("[Path]\nPathExists=%s/adapter/updates/request.json\n" % root)
+                # A link the Matrix adapter left in place of the office folder is replaced, never followed.
+                (root / "instances" / "office" / "adapter" / "updates").symlink_to(Path(tmp))
+                si.phase_dirs(conf)
+            text = path_unit.read_text()
+            self.assertIn("PathExists=%s/instances/office/adapter/updates/request.json" % root.as_posix(), text)
+            self.assertIn("PathExists=%s/adapter/updates/request.json" % root.as_posix(), text)
+            share = root / "instances" / "office" / "adapter" / "updates"
+            self.assertTrue(share.is_dir() and not share.is_symlink())
+            self.assertEqual(calls, [("systemctl", "daemon-reload"),
+                                     ("systemctl", "restart", "vivesec-matrix-updater-request.path")])
 
 
 class SharedCompanyProfileTest(unittest.TestCase):

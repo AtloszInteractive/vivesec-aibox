@@ -148,8 +148,8 @@ MATRIX_GRAPH_ADMINS=admin
 # and a kit packed with --wheels and --trusted-root. Every installation is
 # approved by an administrator on the administration page (Updates tab).
 # One release updates the shared services and every instance (MATRIX_INSTANCES);
-# the approval is on the first instance's (the Matrix's) page, and when one of
-# them fails, all go back to the previous version.
+# any instance's administration page may approve it, and when one of them fails,
+# all go back to the previous version.
 MATRIX_UPDATE=off
 #MATRIX_UPDATE_URL=https://updates.example/matrix
 # stable | pilot | labor; anything else turns updates off

@@ -1664,7 +1664,7 @@
       "default": "",
       "allowed": "directory path or empty",
       "fail_safe": "Empty: no update approval (the admin page says there is no updater; install and rollback answer 404). The adapter only reads the updater's state, reduced to known fields, and writes one request file; it installs nothing.",
-      "impact": "Matrix on a DGX Spark (E07): the folder the host updater shares with the adapter (state.json, request.json). The Spark installer sets /data/updates, which is /var/lib/vivesec-matrix/adapter/updates on the host.",
+      "impact": "Matrix on a DGX Spark (E07): the folder the host updater shares with the adapter (state.json, request.json). The Spark installer sets /data/updates for every instance: /var/lib/vivesec-matrix/adapter/updates (Matrix) and /var/lib/vivesec-matrix/instances/<id>/adapter/updates (e.g. the Office AI) on the host; the updater writes the same state into each and acts on one request at a time.",
       "change": "restart",
       "secret": false,
       "internal": false
