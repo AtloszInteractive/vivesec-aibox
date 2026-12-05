@@ -12,6 +12,7 @@ import {
   FileCode,
   FileSpreadsheet,
   FileText,
+  FileArchive,
   Folder,
   Grid2x2,
   HardDrive,
@@ -20,6 +21,7 @@ import {
   ListFilter,
   Loader2,
   Lock,
+  Mail,
   Menu,
   Presentation,
   RefreshCw,
@@ -39,7 +41,7 @@ const HEAD = "var(--surface-0)";
 export type ExplorerFile = {
   id: string;
   name: string;
-  type: "pdf" | "docx" | "xlsx" | "pptx" | "csv" | "md" | "txt";
+  type: "pdf" | "docx" | "xlsx" | "pptx" | "csv" | "md" | "txt" | "mail" | "archive";
   size: string;
   modified: string;
   folder?: string;
@@ -64,6 +66,8 @@ function iconFor(type: ExplorerFile["type"]) {
   if (type === "pptx") return Presentation;
   if (type === "md") return FileCode;
   if (type === "txt") return FileBarChart;
+  if (type === "mail") return Mail;
+  if (type === "archive") return FileArchive;
   return FileText;
 }
 
@@ -81,6 +85,8 @@ function tintFor(type: ExplorerFile["type"]) {
   if (type === "pptx") return "bg-orange-400/10 text-orange-700 dark:text-orange-300";
   if (type === "md") return "bg-violet-400/10 text-violet-700 dark:text-violet-300";
   if (type === "txt") return "bg-amber-400/10 text-amber-700 dark:text-amber-300";
+  if (type === "mail") return "bg-indigo-400/10 text-indigo-700 dark:text-indigo-300";
+  if (type === "archive") return "bg-stone-400/10 text-stone-700 dark:text-stone-300";
   return "bg-rose-400/10 text-rose-700 dark:text-rose-300";
 }
 

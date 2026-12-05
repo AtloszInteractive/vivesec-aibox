@@ -55,7 +55,14 @@ READABLE_EXTENSIONS = frozenset((
     ".xlsx", ".xlsm", ".csv", ".tsv", ".docx", ".pptx",
     ".txt", ".md", ".markdown", ".text", ".json", ".log", ".rst", ".yaml", ".yml", ".ini",
     ".xml", ".pdf", ".ppt", ".xls", ".html", ".htm", ".rtf",
+    ".odt", ".ods", ".odp", ".eml", ".zip",
 ))
+# Recognised but not read: the reason the pack gives instead of "unsupported".
+UNREADABLE_REASONS = {
+    ".msg": "Outlook .msg messages are not read; save the message as .eml",
+}
+# A table or text from a file inside an e-mail or archive: "<path> › <member>".
+MEMBER_SEP = " \u203a "
 HIDDEN_NAMES = frozenset(("thumbs.db", "desktop.ini"))
 
 # File states in a pack.
@@ -512,6 +519,9 @@ class WorkPack:
             for table in pack_file.tables:
                 source = dict(table.get("source") or {})
                 source["path"] = pack_file.path
+                if source.get("member"):
+                    source["path"] = pack_file.path + MEMBER_SEP + str(source["member"])
+                    source["container_path"] = pack_file.path
                 if table.get("truncated"):
                     source["truncated"] = True
                 try:
@@ -706,7 +716,8 @@ def build(source, items, scope, extract, visible=None, result_folder=None, limit
     for pack_file in files:
         if extension(pack_file.path) not in READABLE_EXTENSIONS:
             pack_file.status = UNREADABLE
-            pack_file.reason = "unsupported file type"
+            pack_file.reason = UNREADABLE_REASONS.get(extension(pack_file.path),
+                                                      "unsupported file type")
     readable = [f for f in files if f.status == READY]
     if len(files) > limits.max_files:
         raise WorkPackError("too_many_files", "%d files, the limit is %d"
@@ -751,8 +762,9 @@ def build(source, items, scope, extract, visible=None, result_folder=None, limit
         pack_file.tables = list(document.get("tables") or [])
         pack_file.warnings = list(document.get("warnings") or [])
         rows_left -= pack_file.rows
-        if any(w.get("code") == "no_text_layer" for w in pack_file.warnings) \
-                and not pack_file.tables:
+        # a scanned PDF inside an e-mail or archive (`member`) is listed in its text
+        if any(w.get("code") == "no_text_layer" and not w.get("member")
+               for w in pack_file.warnings) and not pack_file.tables:
             pack_file.status = UNREADABLE
             pack_file.reason = "scanned PDF without a text layer"
             pack_file.text = ""

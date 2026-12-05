@@ -319,6 +319,11 @@ _EXT_CONTENT_TYPE = {
     ".xls": "application/vnd.ms-excel",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".html": "text/html", ".htm": "text/html",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+    ".eml": "message/rfc822", ".msg": "application/vnd.ms-outlook",
+    ".zip": "application/zip",
 }
 
 

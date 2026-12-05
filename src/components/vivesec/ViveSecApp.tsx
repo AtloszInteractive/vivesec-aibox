@@ -134,6 +134,7 @@ import {
   FileSpreadsheet,
   FileCode,
   FileBarChart,
+  FileArchive,
   X,
   Check,
   Copy,
@@ -228,7 +229,7 @@ type SlashCmd =
   | "/presentation"
   | "/data";
 
-type DriveFileType = "pdf" | "docx" | "xlsx" | "pptx" | "csv" | "md" | "txt";
+type DriveFileType = "pdf" | "docx" | "xlsx" | "pptx" | "csv" | "md" | "txt" | "mail" | "archive";
 
 type DriveFile = {
   /** The ViVeSecBox path — also the citation's fileId, so the two line up. */
@@ -854,6 +855,10 @@ const fileIcon = (t: DriveFile["type"]) => {
       return Presentation;
     case "md":
       return FileCode;
+    case "mail":
+      return Mail;
+    case "archive":
+      return FileArchive;
     default:
       return FileBarChart;
   }
@@ -872,6 +877,10 @@ const fileTint = (t: DriveFile["type"]) => {
       return "text-orange-700 dark:text-orange-400 bg-orange-400/10";
     case "md":
       return "text-violet-700 dark:text-violet-400 bg-violet-400/10";
+    case "mail":
+      return "text-indigo-700 dark:text-indigo-400 bg-indigo-400/10";
+    case "archive":
+      return "text-stone-700 dark:text-stone-300 bg-stone-400/10";
     default:
       return "text-amber-700 dark:text-amber-400 bg-amber-400/10";
   }
@@ -880,11 +889,19 @@ const fileTint = (t: DriveFile["type"]) => {
 /* ---------- Real drive files (adapter metadata mirror) ---------- */
 
 const FILE_TYPES: DriveFileType[] = ["pdf", "docx", "xlsx", "pptx", "csv", "md", "txt"];
-// An Office template is shown as the document type it makes (E32).
+// An Office template is shown as the document type it makes (E32), and so are
+// the RTF and OpenDocument files; e-mails and ZIP archives have their own icon.
 const TEMPLATE_TYPES: Record<string, DriveFileType> = {
   dotx: "docx",
   xltx: "xlsx",
   potx: "pptx",
+  rtf: "docx",
+  odt: "docx",
+  ods: "xlsx",
+  odp: "pptx",
+  eml: "mail",
+  msg: "mail",
+  zip: "archive",
 };
 
 function fileTypeOf(name: string): DriveFileType {

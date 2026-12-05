@@ -24,7 +24,8 @@ COPY graph_service/requirements.txt ./graph_service/requirements.txt
 RUN pip install --no-cache-dir -r rag_service/requirements.txt -r graph_service/requirements.txt \
     pypdfium2 pillow
 
-COPY rag_service/extract.py rag_service/access.py ./rag_service/
+COPY rag_service/extract.py rag_service/access.py rag_service/rtf_text.py \
+     rag_service/odf_read.py rag_service/container_read.py ./rag_service/
 COPY graph_service ./graph_service
 
 RUN find . -name '__pycache__' -type d -prune -exec rm -rf {} + \

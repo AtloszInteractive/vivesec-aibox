@@ -297,7 +297,7 @@ store.
 | `ADAPTER_CLAMD` | `127.0.0.1:3310` | clamd, loopback `host:port` or `unix:/path`; anything else counts as unreachable. |
 | `ADAPTER_CLAMD_TIMEOUT` | `120` | Seconds to wait for one clamd answer. |
 | `ADAPTER_UPLOAD_MAX_BYTES` | `20971520` | Largest upload (20 MiB, the RAG's `RAG_MAX_FILE_BYTES`); raise both together. Keep nginx (`AIBOX_HTTPS_MAX_BODY`) and clamd (`AIBOX_CLAMAV_MAX_MB`) at or above it. |
-| `ADAPTER_UPLOAD_EXTENSIONS` | indexable types and Office templates | Allowed extensions, or `*`. The default also takes `.dotx`, `.xltx`, `.potx` (scanned and stored, not indexed), so a task can use one as its sample. |
+| `ADAPTER_UPLOAD_EXTENSIONS` | indexable types and Office templates | Allowed extensions, or `*`. The default also takes `.dotx`, `.xltx`, `.potx` (scanned and stored, not indexed), so a task can use one as its sample, and (R-Kö1) `.odt`, `.ods`, `.odp`, `.eml`, `.zip` (indexed; the readable files inside a message or archive become sources of their own, see the RAG's `RAG_ARCHIVE_*` limits) and `.msg` (stored, not read). clamd scans an archive or message whole, as before. |
 | `ADAPTER_STORE_WRITERS` | `role:admin` | Principals that may upload, create folders and delete. |
 
 The clamd container is `scripts/jetson/standalone/clamav_deploy.py`. By
@@ -1918,6 +1918,17 @@ adapter runs it as a background job (`office_task.py`, `service._task_worker`).
 It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
 `ADAPTER_OFFICE_AGENT=on` only; otherwise every call below is 403
 `office_agent_off`.
+
+Readable file types (`workpack.READABLE_EXTENSIONS`, equal to
+`rag_service/document_extract.SUPPORTED_EXTS`): Excel, CSV/TSV, Word, PowerPoint,
+PDF, the text formats, and since R-Kö1 RTF, OpenDocument (ODT, ODS, ODP: tables
+into the engine like XLSX/DOCX/PPTX), e-mail messages (EML) and ZIP archives. A
+message or archive is one file of the pack: its text lists the headers and the
+attachments (files) with the reason one is not read, and the tables of its
+readable members are loaded with the path `<file> › <member>`
+(`source.container_path` is the file itself). One level only (a ZIP in a ZIP is
+listed, not opened); the limits are the RAG's `RAG_ARCHIVE_*` settings. An
+Outlook `.msg` is listed as unreadable with "save the message as .eml".
 
 Summary rows (R-K2): an export mixes records with rows that add them up (an SAP
 list's `*` lines, a pivot's "Bramac Összeg" and "Végösszeg", BEx "Eredmény" /

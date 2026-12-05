@@ -91,6 +91,38 @@ class LocalTreeTest(unittest.TestCase):
         self.assertEqual(states["prices.csv"], ("ready", None))
         self.assertEqual(pack.rows, 5)
 
+    def test_a_mail_or_archive_is_read_with_its_members_as_sources(self):
+        """R-Kö1: the extractor reads the attachments of an .eml (a .zip alike);
+        their tables keep the member in their path, and a scanned attachment does
+        not make the whole message unreadable. A .msg is named, not read."""
+        self.write("alpha/mail/levél.eml", "From: a")
+        self.write("alpha/mail/régi.msg", "ole")
+        base = fake_extract()
+
+        def extract(path, content, max_rows):
+            if not path.endswith(".eml"):
+                return base(path, content, max_rows)
+            return {"text": "From: a\nAttachments: 2", "truncated": False, "warnings": [
+                {"code": "no_text_layer", "member": "scan.pdf"},
+                {"code": "member_not_read", "member": "scan.pdf", "reason": "no text layer"}],
+                "tables": [{"name": "kimutatás", "header": ["Név", "Összeg"],
+                            "rows": [["Anna", 1]], "row_numbers": [2],
+                            "source": {"file": "levél.eml \u203a kimutatás.csv",
+                                       "container": "levél.eml", "member": "kimutatás.csv"}}]}
+
+        pack = self.build([ALPHA + "/mail"], extract=extract)
+        states = {f.path.rsplit("/", 1)[-1]: (f.status, f.reason) for f in pack.files}
+        self.assertEqual(states["levél.eml"], ("ready", None))
+        self.assertEqual(states["régi.msg"], (
+            "unreadable", "Outlook .msg messages are not read; save the message as .eml"))
+        store = TableStore()
+        pack.load(store)
+        [entry] = store.catalog()
+        self.assertEqual(entry["source"]["path"],
+                         ALPHA + "/mail/levél.eml \u203a kimutatás.csv")
+        self.assertEqual(entry["source"]["container_path"], ALPHA + "/mail/levél.eml")
+        self.assertIn("TEXT", pack.describe(store))
+
     def test_absolute_result_folder_and_named_files(self):
         pack = self.build([ALPHA + "/task/prices.csv", ALPHA + "/task/sub",
                            ALPHA + "/task/prices.csv"], result_folder=ALPHA + "/task/sub")
