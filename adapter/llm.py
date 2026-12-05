@@ -117,13 +117,35 @@ def organisation_for(question, clearance):
 
 
 def organisation_block():
-    """"\n\n" + the company profile background, or "" (none, or unreadable)."""
+    """"\n\n" + the company profile background, or "" (none, or unreadable),
+    then the asking user's own profile (user_block)."""
     question, clearance = getattr(_ORGANISATION_CALL, "value", None) or ("", None)
     try:
         text = ORGANISATION(question, clearance) if ORGANISATION is not None else ""
     except Exception as e:  # noqa: BLE001
         sys.stderr.write("[adapter] company profile unavailable: %s\n" % e)
-        return ""
+        return user_block()
+    return ("\n\n" + text if text else "") + user_block()
+
+
+# The asking user's own profile (F1, user_profile.prompt_block), set by the
+# service around one answer in this thread; none outside it.
+_USER_CALL = threading.local()
+
+
+@contextlib.contextmanager
+def user_background(text):
+    previous = getattr(_USER_CALL, "value", "")
+    _USER_CALL.value = text or ""
+    try:
+        yield
+    finally:
+        _USER_CALL.value = previous
+
+
+def user_block():
+    """"\n\n" + the asking user's profile background, or ""."""
+    text = getattr(_USER_CALL, "value", "")
     return "\n\n" + text if text else ""
 
 GROUNDING_RULES = (

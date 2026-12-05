@@ -4,6 +4,59 @@ import type { Lang } from "./i18n";
    and AI agent output text. Keyed by the English source string. */
 type Tri = [hu: string, da: string, de: string];
 const M: Record<string, Tri> = {
+  // ---- F1 (R-M11): the user's own profile in the settings menu ----
+  "My profile": ["Saját profil", "Min profil", "Mein Profil"],
+  "Edit my profile": ["Profil szerkesztése", "Rediger min profil", "Profil bearbeiten"],
+  "The assistant uses your profile only as background: who you are and how you like answers. It is never quoted as a source, and only you can see or change it.":
+    [
+      "Az asszisztens a profilját csak háttérként használja: hogy kicsoda, és milyen válaszokat szeret. Forrásként soha nem idézi, és csak Ön láthatja vagy módosíthatja.",
+      "Assistenten bruger kun din profil som baggrund: hvem du er, og hvordan du foretrækker svar. Den citeres aldrig som kilde, og kun du kan se eller ændre den.",
+      "Der Assistent nutzt Ihr Profil nur als Hintergrund: wer Sie sind und welche Antworten Sie bevorzugen. Es wird nie als Quelle zitiert, und nur Sie können es sehen oder ändern.",
+    ],
+  Responsibilities: ["Felelősségi kör", "Ansvarsområder", "Verantwortungsbereich"],
+  "Frequent tasks": ["Gyakori feladatok", "Hyppige opgaver", "Häufige Aufgaben"],
+  "One task per line, at most {n}.": [
+    "Soronként egy feladat, legfeljebb {n}.",
+    "Én opgave pr. linje, højst {n}.",
+    "Eine Aufgabe pro Zeile, höchstens {n}.",
+  ],
+  "Answer style": ["Válaszstílus", "Svarstil", "Antwortstil"],
+  Default: ["Alapértelmezett", "Standard", "Standard"],
+  Concise: ["Tömör", "Kortfattet", "Knapp"],
+  Detailed: ["Részletes", "Detaljeret", "Ausführlich"],
+  "Bullet points": ["Felsorolás", "Punktopstilling", "Stichpunkte"],
+  "Form of address": ["Megszólítás", "Tiltaleform", "Anrede"],
+  Informal: ["Tegező", "Uformel (du)", "Informell (du)"],
+  Formal: ["Magázó", "Formel (De)", "Formell (Sie)"],
+  "Base language": ["Alapnyelv", "Grundsprog", "Grundsprache"],
+  "Not set": ["Nincs megadva", "Ikke angivet", "Nicht festgelegt"],
+  "Always answer in this language, even when I ask in another one": [
+    "Mindig ezen a nyelven válaszoljon, akkor is, ha más nyelven kérdezek",
+    "Svar altid på dette sprog, også når jeg spørger på et andet",
+    "Immer in dieser Sprache antworten, auch wenn ich in einer anderen frage",
+  ],
+  "Profile saved.": ["Profil mentve.", "Profil gemt.", "Profil gespeichert."],
+  "Your profile was changed in another window. The latest version is shown; make your changes again.":
+    [
+      "A profilja egy másik ablakban módosult. A legfrissebb változat látható; végezze el újra a módosításait.",
+      "Din profil blev ændret i et andet vindue. Den nyeste version vises; foretag dine ændringer igen.",
+      "Ihr Profil wurde in einem anderen Fenster geändert. Die neueste Version wird angezeigt; nehmen Sie Ihre Änderungen erneut vor.",
+    ],
+  "Check this field: {field}.": [
+    "Ellenőrizze ezt a mezőt: {field}.",
+    "Kontrollér dette felt: {field}.",
+    "Prüfen Sie dieses Feld: {field}.",
+  ],
+  "The profile could not be loaded.": [
+    "A profil nem tölthető be.",
+    "Profilen kunne ikke indlæses.",
+    "Das Profil konnte nicht geladen werden.",
+  ],
+  "The profile could not be saved.": [
+    "A profil nem menthető.",
+    "Profilen kunne ikke gemmes.",
+    "Das Profil konnte nicht gespeichert werden.",
+  ],
   // ---- E32 S8b: the sample of an office task ----
   "Not the sample: use it as data": [
     "Nem minta: adatként használja",

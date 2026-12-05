@@ -923,8 +923,11 @@ class Task:
     def __init__(self, request, store, description, texts=(), model=None, limits=None,
                  lang=None, params=None, cancel=None, clock=time.monotonic, methods=None,
                  rules=True, ask=ASK_STOP, recipes=True, context=None, origin=None,
-                 answered=None, sample=False):
+                 answered=None, sample=False, background=None):
         self.request = str(request or "").strip()
+        # The asking user's own profile (F1, user_profile.prompt_block): the
+        # planner's background, never a source or an instruction.
+        self.background = str(background or "").strip()
         # A follow-up (R-M7): the conversation and the previous result it refers
         # to (task_context.build), and the request the conversation started with.
         self.context = str(context or "").strip()
@@ -1388,13 +1391,14 @@ class Task:
             if self.rules_table else ""
         methods_rule = (PLANNER_METHODS_RULE if on else "") + \
             (PLANNER_RECIPE_RULE if self._recipes_done() else "")
-        return (PLANNER.replace("{rules_table}", rules)
-                .replace("{methods_source}", PLANNER_METHODS_SOURCE if on else "(3) ")
-                .replace("{methods_rule}", methods_rule)
-                .replace("{methods_param}", ", method" if on else "")
-                .replace("{methods_json}", PLANNER_METHODS_JSON if on else "")
-                .replace("{lang}", self.lang)
-                .replace("{max_steps}", str(self.limits.max_steps)))
+        system = (PLANNER.replace("{rules_table}", rules)
+                  .replace("{methods_source}", PLANNER_METHODS_SOURCE if on else "(3) ")
+                  .replace("{methods_rule}", methods_rule)
+                  .replace("{methods_param}", ", method" if on else "")
+                  .replace("{methods_json}", PLANNER_METHODS_JSON if on else "")
+                  .replace("{lang}", self.lang)
+                  .replace("{max_steps}", str(self.limits.max_steps)))
+        return system + ("\n\n" + self.background if self.background else "")
 
     def _library_text(self):
         if not self.library:
