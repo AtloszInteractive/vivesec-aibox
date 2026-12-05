@@ -224,7 +224,7 @@ belongs on the encrypted volume). The endpoints exist only in standalone mode
 | --- | --- |
 | `GET /api/v1/ui/store/info` | Upload limit, allowed types, scan mode, whether the caller may write, the rooms of the scope; for writers also whether clamd answers. |
 | `POST /api/v1/ui/store/list {path}` | One folder: the files on disk (`stored`) plus anything the index holds without an original here (a corpus synced before standalone mode, `stored: false`). Scope and ACL apply; a hidden folder answers like a missing one. |
-| `POST /api/v1/ui/store/upload` | One file as the raw body (Content-Length or chunked). The target is the `X-Store-Path` header (percent-encoded UTF-8, never in the URL, so file names stay out of the logs); `X-Store-Overwrite: 1` replaces an existing file. Answers `202` with the upload record. |
+| `POST /api/v1/ui/store/upload` | One file as the raw body (Content-Length or chunked). The target is the `X-Store-Path` header (percent-encoded UTF-8, never in the URL, so file names stay out of the logs); `X-Store-Overwrite: 1` replaces an existing file. The ViVeSecBox tile relays only Content-Type and Accept, so there the UI sends JSON `{path, overwrite, content_b64}` instead, with the same checks and limit. Answers `202` with the upload record. |
 | `GET /api/v1/ui/store/uploads` | The caller's own uploads and their state. |
 | `POST /api/v1/ui/store/uploads/dismiss {id}` | Remove a record from the list; an unfinished upload is cancelled. |
 | `POST /api/v1/ui/store/mkdir {path}` | Create a folder (and its parents) and index it. |

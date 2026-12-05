@@ -55,7 +55,8 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
   Standalone file store (E27 S5, drivestore.py; 404 in vivesecbox mode):
     GET  /api/v1/ui/store/info                (limits, scan mode, may this caller write)
     POST /api/v1/ui/store/list                {path}  (stored + indexed entries, scope + ACL)
-    POST /api/v1/ui/store/upload              raw body, X-Store-Path, X-Store-Overwrite
+    POST /api/v1/ui/store/upload              raw body, X-Store-Path, X-Store-Overwrite;
+                                              on the tile JSON {path, overwrite, content_b64}
     GET  /api/v1/ui/store/uploads             (the caller's uploads and their state)
     POST /api/v1/ui/store/uploads/dismiss     {id}
     POST /api/v1/ui/store/mkdir               {path}
@@ -7503,10 +7504,17 @@ class Handler(BaseHTTPRequestHandler):
         """One file, sent as the raw request body. The target travels in the
         `X-Store-Path` header (percent-encoded UTF-8), never in the URL, so the
         file name stays out of the access logs. `X-Store-Overwrite: 1`
-        replaces an existing file."""
+        replaces an existing file.
+
+        The ViVeSecBox tile relays only Content-Type and Accept, so there the
+        same upload comes as JSON {path, overwrite, content_b64} instead."""
         ctx = self._store_context(write=True)
         if ctx is None:
             self.close_connection = True
+            return
+        content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if content_type == "application/json":
+            self._store_upload_json(ctx)
             return
         try:
             raw = urllib.parse.unquote(self.headers.get("X-Store-Path") or "", errors="strict")
@@ -7518,18 +7526,8 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         overwrite = (self.headers.get("X-Store-Overwrite") or "").strip() == "1"
-        problem = None
-        if STORE.is_room_root(path):
-            problem = (400, "invalid_path")
-        elif STORE.extensions is not None and \
-                drivestore.extension_of(path) not in STORE.extensions:
-            problem = (415, "type_not_allowed")
-        elif STORE.conflict(path):
-            problem = (409, STORE.conflict(path))
-        elif not overwrite and STORE.kind(path) == "file":
-            problem = (409, "exists")
-        elif not overwrite and STORE.pending_for(path):
-            problem = (409, "pending")
+        problem = self._store_upload_problem(path, overwrite)
+        problem = self._store_upload_problem(path, overwrite)
         chunked = "chunked" in (self.headers.get("Transfer-Encoding") or "").lower()
         length = None
         if not chunked:
@@ -7543,8 +7541,56 @@ class Handler(BaseHTTPRequestHandler):
             self._refuse_upload(problem[0], {"ok": False, "error": problem[1]})
             return
         reader = _ChunkedReader(self.rfile) if chunked else self.rfile
+        self._store_receive(ctx, reader.read, length, path, overwrite)
+
+    def _store_upload_problem(self, path, overwrite):
+        """(status, error) that refuses an upload to `path`, else None."""
+        if STORE.is_room_root(path):
+            return (400, "invalid_path")
+        if STORE.extensions is not None and \
+                drivestore.extension_of(path) not in STORE.extensions:
+            return (415, "type_not_allowed")
+        if STORE.conflict(path):
+            return (409, STORE.conflict(path))
+        if not overwrite and STORE.kind(path) == "file":
+            return (409, "exists")
+        if not overwrite and STORE.pending_for(path):
+            return (409, "pending")
+        return None
+
+    def _store_upload_json(self, ctx):
+        """The tile's upload: JSON {path, overwrite, content_b64}. The body is
+        read before the checks, so a refusal answers without draining it."""
+        payload = self._read_json_within(STORE.max_bytes * 4 // 3 + 64 * 1024)
+        if payload is None:
+            return
+        raw_path = payload.get("path")
         try:
-            record = STORE.receive(reader.read, length, ctx["user"], ctx["scope"].active_root,
+            path = self._store_path(ctx, raw_path if isinstance(raw_path, str) else "")
+        except drivestore.StoreError:
+            self._send(400, {"ok": False, "error": "invalid_path"})
+            return
+        if path is None:
+            return
+        overwrite = payload.get("overwrite") is True
+        content = payload.get("content_b64")
+        try:
+            data = base64.b64decode(content, validate=True) if isinstance(content, str) else None
+        except (binascii.Error, ValueError):
+            data = None
+        problem = self._store_upload_problem(path, overwrite)
+        if problem is None and data is None:
+            problem = (400, "invalid_content")
+        if problem is None and len(data) > STORE.max_bytes:
+            problem = (413, "too_large")
+        if problem:
+            self._send(problem[0], {"ok": False, "error": problem[1]})
+            return
+        self._store_receive(ctx, io.BytesIO(data).read, len(data), path, overwrite)
+
+    def _store_receive(self, ctx, read, length, path, overwrite):
+        try:
+            record = STORE.receive(read, length, ctx["user"], ctx["scope"].active_root,
                                    path, overwrite)
         except drivestore.StoreError:
             self.close_connection = True

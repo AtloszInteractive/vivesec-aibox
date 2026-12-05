@@ -251,6 +251,44 @@ class StoreHttpTest(StandaloneHttpCase):
         self.worker.drain()
         self.assertEqual(self.store.read_bytes(ROOM + "/c.txt"), b"chunked body")
 
+    def json_upload(self, body, **who):
+        return self.call("POST", "/api/v1/ui/store/upload", body, **who)
+
+    def test_tile_upload_as_json(self):
+        # The tile relays only Content-Type and Accept: path and content in the body.
+        name = ROOM + "/Ügyek/tile ő.txt"
+        content = base64.b64encode(b"from the tile").decode("ascii")
+        status, body = self.json_upload({"path": name, "content_b64": content})
+        self.assertEqual(status, 202, body)
+        self.worker.drain()
+        self.assertEqual(self.store.read_bytes(name), b"from the tile")
+        status, body = self.json_upload({"path": name, "content_b64": content})
+        self.assertEqual((status, body.get("error")), (409, "exists"))
+        status, _ = self.json_upload({"path": name, "overwrite": True,
+                                      "content_b64": base64.b64encode(b"new").decode("ascii")})
+        self.assertEqual(status, 202)
+        self.worker.drain()
+        self.assertEqual(self.store.read_bytes(name), b"new")
+
+    def test_tile_upload_refusals(self):
+        ok = base64.b64encode(b"x").decode("ascii")
+        cases = [
+            ({"user": "bob", "roles": ("reader",)}, {"path": ROOM + "/a.txt", "content_b64": ok},
+             403, "not_allowed"),
+            ({}, {"path": OTHER + "/a.txt", "content_b64": ok}, 403,
+             "path outside the request scope"),
+            ({}, {"path": ROOM + "/../other/a.txt", "content_b64": ok}, 400, "invalid_path"),
+            ({}, {"path": ROOM + "/tool.exe", "content_b64": ok}, 415, "type_not_allowed"),
+            ({}, {"path": ROOM + "/a.txt", "content_b64": "not base64!"}, 400, "invalid_content"),
+            ({}, {"path": ROOM + "/a.txt"}, 400, "invalid_content"),
+            ({}, {"path": ROOM + "/big.txt",
+                  "content_b64": base64.b64encode(b"x" * 5000).decode("ascii")}, 413, "too_large"),
+        ]
+        for who, payload, status, error in cases:
+            got, body = self.json_upload(payload, **who)
+            self.assertEqual((got, body.get("error")), (status, error), payload.get("path"))
+        self.assertEqual(self.store.records(), [])
+
     def test_refusals(self):
         cases = [
             ({"user": "bob", "roles": ("reader",)}, ROOM + "/a.txt", 403, "not_allowed"),

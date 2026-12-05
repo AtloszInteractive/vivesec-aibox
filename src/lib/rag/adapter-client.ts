@@ -2111,6 +2111,9 @@ export function storeUpload(input: {
   });
 }
 
+/** The tile relays only Content-Type and Accept, and not every frame socket
+ *  carries a binary body: the file goes as base64 in a JSON body, with the
+ *  path and the overwrite choice beside it. */
 async function storeUploadEmbedded(input: {
   drive: string;
   path: string;
@@ -2119,20 +2122,18 @@ async function storeUploadEmbedded(input: {
   onProgress?: (sent: number, total: number) => void;
   signal?: AbortSignal;
 }): Promise<StoreUpload> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/octet-stream",
-    "X-Store-Path": encodeURIComponent(input.path),
-  };
-  if (input.drive) headers["X-Demo-Drive"] = input.drive;
-  if (input.overwrite) headers["X-Store-Overwrite"] = "1";
   const total = input.file.size;
   input.onProgress?.(0, total);
   let res: Response;
   try {
     res = await apiFetch(`${adapterUrl()}/api/v1/ui/store/upload`, {
       method: "POST",
-      headers,
-      body: await input.file.arrayBuffer(),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        path: input.path,
+        overwrite: Boolean(input.overwrite),
+        content_b64: bytesToBase64(new Uint8Array(await input.file.arrayBuffer())),
+      }),
       signal: input.signal,
     });
   } catch {
