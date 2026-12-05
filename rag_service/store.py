@@ -38,7 +38,17 @@ import retrieval  # noqa: E402
 
 def chunk_page(source_path, page_text):
     """Chunk one page the way its format needs: spreadsheets/CSV on row
-    boundaries with the header repeated, everything else by word window."""
+    boundaries with the header repeated, everything else by word window. A
+    page of a message or archive member keeps its source line
+    ("[archive.zip › file.xlsx]") at the top of every chunk."""
+    if extract.is_container(source_path) and extract.member_label(page_text):
+        label, _, body = page_text.partition("\n")
+        rows = extract.header_lines("member.xlsx", body)
+        if rows:
+            return chunk_rows(page_text, config.CHUNK_WORDS, config.CHUNK_OVERLAP,
+                              header_lines=1 + rows)
+        return [label + "\n" + part
+                for part in chunk_text(body, config.CHUNK_WORDS, config.CHUNK_OVERLAP)]
     if extract.is_tabular(source_path):
         return chunk_rows(page_text, config.CHUNK_WORDS, config.CHUNK_OVERLAP,
                           header_lines=extract.header_lines(source_path, page_text))
