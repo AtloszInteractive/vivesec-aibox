@@ -490,6 +490,7 @@ def view(job, queue_position=None):
             "text": result.get("text"), "draft": result.get("report"),
             "result": result.get("result"), "pack": result.get("pack"),
             "approved": job.get("task_approved"), "saves": list(job.get("task_saves") or []),
+            "schedule_id": request.get("schedule_id"), "schedule": job.get("schedule_run"),
             "sample": request.get("sample"), "with_report": bool(request.get("with_report")),
             "suggested_sample": suggest_sample(request, result.get("pack")),
             "template": sample_fill.view(result.get("template")),

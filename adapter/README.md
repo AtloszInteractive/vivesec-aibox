@@ -2100,6 +2100,69 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_TEMPLATE_MAX_ROWS` | `5000` | Rows one data range of a filled sample workbook may get (1..100000); a longer engine table falls back to the own report (`too_many_rows`). |
 | `ADAPTER_PPTX_MAX_SLIDES` | `30` | Slides of one presentation the adapter writes (1..200; E32 S5): a saved chat answer, or a task's result as PPTX; a longer deck is cut (the cover and the sources slide stay, the notice `slides_cut` says how many went). |
 
+### Scheduled tasks (F2, R-M12)
+
+A finished and **approved** task can run again by itself (`recurrence.py`,
+`schedstore.py`, `task_schedule.py`, `service._schedule_*`):
+
+- **Rule** (`POST /api/v1/ui/task/schedule/create` `{job_id, recurrence:{freq, time,
+  weekdays_only | days | day}, output?, format?, target?}`): daily (every day or
+  Monday to Friday), weekly (days 0..6, Monday = 0) or monthly (day 1..31, a day past
+  the month's end is its last day, or `"last"`); `time` (HH:MM, steps of 5 minutes) is
+  when the result must be **ready**, in the box's zone (`TZ`, zoneinfo; UTC without
+  one; a time in the spring gap is the next valid minute, a doubled autumn time the
+  first). The runner starts earlier by its estimate (75th percentile of its own runs
+  x 1.25, first 1.5 x the approved run, at least `ADAPTER_SCHEDULE_MIN_LEAD_MINUTES`,
+  at most six hours); runs due within 24 hours are lined up backwards from their
+  deadlines. `list`, `update` (`state: active|paused`; resuming checks the drives
+  against the caller's scope now) and `delete` take the schedule's `(user, drive)`
+  key like the task list: another user's schedule is 404. Every call is a POST
+  with a JSON body (the tile drops a GET's query) and is logged
+  (`task:schedule:create|update|delete`).
+- **What runs**: the approved request (a refinement's: the original with the
+  refining messages under "Additional instructions:"), its files and folders
+  listed again (new files in, deleted ones out, our own outputs never), its
+  parameters and answered questions, never the conversation. Its periods (ISO
+  week, month, quarter; `task_checks.shift_periods`) move with the run and keep
+  their distance to it (week 48 asked in week 49 runs as week 50 in week 51); a full
+  date stays; the run's date goes to the planner for relative words. The report
+  lists both. A question with a default is assumed; one without stops the run
+  (`office_agent.ASK_UNATTENDED`).
+- **Rights**: computed again at every run, without a request: the entitlements
+  file, the box probe asked fresh (never the cache; `drive_probe` `fresh`,
+  `strict`) for drives the file does not grant, the linked account's rooms;
+  intersected with the stored scope (never wider). A drive of the task (its
+  folders', its sample's, the target) no longer granted, or a locked user, pauses
+  the schedule and lists the skipped run; an unreachable box or a full queue is
+  tried again every 10 minutes until the deadline, then listed as skipped. The ACL
+  is the user's now (directory lookup). First round: ViVeSecBox users only; a web
+  account gets 403 `schedule_unsupported` (its rooms come only from its token).
+- **Save rule** (D1): only a complete result (`done`, no open question) is saved,
+  as the schedule's output and format (default: the last manual save), to its
+  target (default: where it was last saved), as `/ui/task/save` does; the run
+  carries `task_approved {by, at, schedule_id}`, the log `task:approve` and
+  `task:save`, and the report's file the line "Scheduled run, without human
+  approval (date)" in its language. A partial result waits for the manual
+  approval; a question, a failure or a skipped run is only shown. When the file
+  cannot reach the drive the copy stays downloadable.
+- **Runs**: ordinary tasks of the task queue (one at a time, the GPU gate's task
+  class), listed with `schedule_id` and `schedule` `{outcome: saved | stored |
+  partial | question | failed | not_saved | skipped, reason, path, late, due}`;
+  a skipped run is a failed task (`error: schedule_skipped`, `reason: missed |
+  overlap | out_of_scope | user_locked | source_unavailable | queue_full`). A
+  deadline missed while the box was off runs once within
+  `ADAPTER_SCHEDULE_CATCHUP_HOURS`, older ones are listed as missed; a run still
+  going skips the next one (`overlap`); a run the restart interrupted runs once
+  more. A locked or deleted user's schedules pause (lifecycle).
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `ADAPTER_TASK_SCHEDULE` | `on` | `off` (or an unknown value) turns scheduling off; off anyway without the office agent, the job store or the schedule store. |
+| `ADAPTER_SCHEDULES_DIR` | `schedules` beside `ADAPTER_JOBS_DIR` | One JSON file per schedule, written atomically; `off` keeps none. |
+| `ADAPTER_SCHEDULE_MAX_PER_USER` | `0` | Schedules one user may have (0: no limit). |
+| `ADAPTER_SCHEDULE_CATCHUP_HOURS` | `12` | How long after a missed deadline it still runs once (0..72; 0: never). |
+| `ADAPTER_SCHEDULE_MIN_LEAD_MINUTES` | `15` | The least time a run starts before its ready-by time (0..360). |
+
 ### Full review of a chat question (R-M5)
 
 A plain chat answer reads the best few passages of a search, so a question that
