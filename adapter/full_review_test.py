@@ -407,6 +407,20 @@ class ServiceReviewTest(StandaloneHttpCase):
                 self.assertNotIn("full_review", result)
         self.assertEqual(self.model.calls, [])
 
+    def test_adapter_chat_top_k_replaces_the_office_chats_top_k_only(self):
+        with patch.object(self.service, "OFFICE_CHAT_TOP_K", 10):
+            self.ask(PLAIN_Q)
+            self.assertEqual([body["top_k"] for body in self.searches()][-1], 10)
+            self.calls.clear()
+            self.ask(PLAIN_Q, office=False)
+            self.assertEqual([body["top_k"] for body in self.searches()], [5])
+
+    def test_adapter_chat_top_k_values(self):
+        for value, k in (("10", 10), (" 15 ", 15), ("50", 20), (None, None), ("", None),
+                         ("0", None), ("-3", None), ("ten", None), ("7.5", None)):
+            with self.subTest(value=value):
+                self.assertEqual(self.service._chat_top_k(value), k)
+
 
 if __name__ == "__main__":
     unittest.main()

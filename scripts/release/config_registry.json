@@ -227,6 +227,19 @@
       "image_default": "locked_hybrid"
     },
     {
+      "name": "ADAPTER_CHAT_TOP_K",
+      "component": "adapter",
+      "category": "chat",
+      "type": "int",
+      "default": null,
+      "allowed": "empty, or 1..20 (larger values capped at 20)",
+      "fail_safe": "Unset, empty, not a whole number or not positive: the request's top_k (the UI sends 5).",
+      "impact": "The passages an Office chat question (ADAPTER_OFFICE_AGENT on, no quick action) is answered from, in place of the request's top_k; the budget stays ADAPTER_MAX_CONTEXT_TOKENS. The Matrix AI, quick actions and tasks keep the request's. The Spark installer sets it from the model's profile (GEN_MODELS chat_top_k; qwen4:35b-a3b 10, measured 2026-12-05).",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_CONDENSE_TIMEOUT",
       "component": "adapter",
       "category": "chat",

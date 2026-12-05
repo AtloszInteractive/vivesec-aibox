@@ -265,6 +265,21 @@ TENANT_ID = os.environ.get("ADAPTER_TENANT_ID", "default")
 META_PATH = os.environ.get("ADAPTER_META_PATH") or None
 WATCHDOG_SECONDS = int(os.environ.get("ADAPTER_WATCHDOG_SECONDS", "90"))
 MAX_CONTEXT_TOKENS = int(os.environ.get("ADAPTER_MAX_CONTEXT_TOKENS", "4000"))
+CHAT_TOP_K_MAX = 20
+
+
+def _chat_top_k(value):
+    """ADAPTER_CHAT_TOP_K: the passages of an Office chat question in place of the
+    request's top_k (the UI sends 5), at most CHAT_TOP_K_MAX. Unset, empty, not a
+    whole number or not positive: None, the request's top_k stays."""
+    try:
+        k = int(str(value or "").strip())
+    except ValueError:
+        return None
+    return min(k, CHAT_TOP_K_MAX) if k > 0 else None
+
+
+OFFICE_CHAT_TOP_K = _chat_top_k(os.environ.get("ADAPTER_CHAT_TOP_K"))
 # Whole-document analysis (#analyze) feeds the ENTIRE file to the model, so it
 # needs both a wider context budget and a matching model context window —
 # without the latter Ollama truncates the prompt and the tail of the document
@@ -3997,7 +4012,9 @@ def _office_chat_contexts(query, question, top_k, req_scope, access, source_path
     named or selected files; else the files the question points to by a code
     ("UC11") or a folder name; else the files the proposal's weighing picks from
     a wider search, our own outputs taken out before the cut. Everything inside
-    the caller's scope and access. Returns (contexts, info)."""
+    the caller's scope and access. ADAPTER_CHAT_TOP_K, when set, replaces the
+    request's top_k. Returns (contexts, info)."""
+    top_k = OFFICE_CHAT_TOP_K or top_k
     result_folder = OFFICE_TASK["result_folder"]
     roots = list(req_scope.drive_roots)
 

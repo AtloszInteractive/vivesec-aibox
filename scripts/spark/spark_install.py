@@ -260,18 +260,20 @@ DEFAULTS = {
 # ADAPTER_THINK and ADAPTER_THINK_LEVEL (and GRAPH_LLM_THINK_LEVEL; matrix.conf ADAPTER_* lines win);
 # min_ollama is the oldest Ollama that runs the model; num_predict and prompt_profile become
 # ADAPTER_NUM_PREDICT (the chat answer's token budget) and ADAPTER_PROMPT_PROFILE (the model's
-# extra prompt rules: "standard" or "strict", adapter/README.md).
+# extra prompt rules: "standard" or "strict", adapter/README.md); chat_top_k, when set, becomes
+# ADAPTER_CHAT_TOP_K (the passages of an Office chat question in place of the UI's 5).
 GEN_MODEL_BASE = {"ollama_image": DEFAULTS["MATRIX_OLLAMA_IMAGE"], "min_ollama": "",
                   "num_ctx": DEFAULTS["MATRIX_NUM_CTX"], "think": "off", "think_level": "",
-                  "num_predict": "2048", "prompt_profile": "standard"}
+                  "num_predict": "2048", "prompt_profile": "standard", "chat_top_k": ""}
 GEN_MODELS = {
     "qwen3.6:35b": {},
     # On trial (A/B measurement 2026-12-05): /api/show thinking.values [false, low, medium, high,
     # xhigh, max], default high. think:false turns it off (empty thinking); the string "off" is no
     # level of it and gets high, so no think_level. It mixes Chinese characters into Hungarian
-    # answers, writes the prompt's labels and long chat answers: the strict prompt rules.
+    # answers, writes the prompt's labels and long chat answers: the strict prompt rules. Its Office
+    # chat answered better from 10 passages than from 5 (chat top_k measurement 2026-12-05).
     "qwen4:35b-a3b": {"ollama_image": "ollama/ollama:0.40.21", "min_ollama": "0.40.21",
-                      "prompt_profile": "strict"},
+                      "prompt_profile": "strict", "chat_top_k": "10"},
 }
 OLLAMA_RELEASE_IMAGE = re.compile(r"^(?:docker\.io/)?ollama/ollama:v?(\d+)\.(\d+)\.(\d+)(?:@sha256:[0-9a-f]{64})?$")
 OLLAMA_MODES = ("shared", "own")
@@ -1885,6 +1887,8 @@ def adapter_args(conf, rag_key, instance=None):
     }
     if profile["think_level"]:
         env["ADAPTER_THINK_LEVEL"] = profile["think_level"]
+    if profile["chat_top_k"]:
+        env["ADAPTER_CHAT_TOP_K"] = profile["chat_top_k"]
     zone = host_timezone()
     if zone:
         # Saved file names and the office agent's result names carry the host's local time.

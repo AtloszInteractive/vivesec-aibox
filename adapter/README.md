@@ -61,6 +61,7 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_META_PATH`          | *(in-memory)*           | mirror JSON path (persist)       |
 | `ADAPTER_WATCHDOG_SECONDS`   | `90`                    | status watchdog window           |
 | `ADAPTER_MAX_CONTEXT_TOKENS` | `4000`                  | query context budget             |
+| `ADAPTER_CHAT_TOP_K`         | *(unset: the request's)* | passages of an Office chat question (1..20; Spark qwen4: `10`) |
 | `ADAPTER_INTEGRATION`        | `vivesecbox`            | `vivesecbox` or `standalone` (E27) |
 | `ADAPTER_THINK` / `ADAPTER_THINK_LEVEL` | *(unset)*  | `think: false/true`, or a named level (`think: "low"`) in place of it |
 | `ADAPTER_NUM_PREDICT`        | `512` (Spark: `2048`)   | the answer's token budget        |
@@ -2311,6 +2312,13 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
   top-k search runs on them. With no pick, the wider search's best passages go.
 - The reply carries `office_focus` `{basis (named|code|folder|focus|search),
   folders, codes, units}` and `retrieval_debug.retrieval: "office-focus"`.
+- **How many passages**: the request's `top_k` (the UI sends 5), or
+  `ADAPTER_CHAT_TOP_K` when set (1..20, larger values capped at 20; empty,
+  invalid or not positive: the request's). It applies to every basis above and
+  only to the Office chat; the Matrix AI, quick actions and tasks keep the
+  request's. The budget stays `ADAPTER_MAX_CONTEXT_TOKENS`. The Spark installer
+  sets 10 for qwen4:35b-a3b (measured 2026-12-05 on 13 test questions × 3:
+  good/partial/poor 21/9/9 with 10 passages, 17/9/13 with 5, 18/10/11 with 15).
 - **Not found**: the box's own answer (`llm.office_not_found`, EN/HU/DA/DE) names
   the drives and, for a narrowed search, the folders (at most 5), and suggests
   naming or selecting the file or running a task. It is not scored as a model
