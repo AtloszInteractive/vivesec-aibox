@@ -8,8 +8,8 @@ fonts, colours and the logo come from the master:
     cover        the layout with a ctrTitle (and a subTitle)
     content      the layout with a title and a body placeholder
     table        a title-only layout (else the content layout), the table as a
-                 native a:tbl of at most TABLE_COLUMNS x TABLE_ROWS cells (an
-                 extract, noted as such), under the title
+                 native a:tbl of at most TABLE_COLUMNS columns under the title
+                 (the text, when the slide has one, above it)
     chart        the content layout, the bars of docgen below the bullets
 
 A slide is a dict: {"title", "bullets": [..], "body": [..], "chart": {...},
@@ -45,7 +45,6 @@ P, A, R, PKG = ooxml_guard.P, ooxml_guard.A, ooxml_guard.R, ooxml_guard.PKG
 DEFAULT_MAX_SLIDES = 30
 MAX_SLIDES_LIMIT = 200
 TABLE_COLUMNS = 6
-TABLE_ROWS = 6
 TABLE_SIZES = (1200, 1100, 1000)    # the table's type: the largest at which the rows fit one slide
 MIN_ROWS = 3                        # rows that must fit under a text, else the table goes on its own slide
 NOTE_RESERVE = 500000               # EMU kept under a table for its note
