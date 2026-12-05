@@ -294,6 +294,13 @@ it in as, without a code:
   role analyst plus admin in that app. The adapter adds the account's roles,
   groups and rooms to the ViVeSecBox user (its drives stay the ViVeSecBox's).
   A suspended, deleted or non-member account answers `username: null`.
+- `/auth/link/principal {username, app}` answers a local account of the paired
+  app without a session or a token, for a web account's scheduled task (the
+  adapter asks it at every run): `state` (`active`, `suspended`, or `revoked`
+  when the account left the app or the directory no longer lets it in) and,
+  while active, its `roles`, `groups`, `drives` and linked `vvs_user` -- what
+  its next token would carry. An unknown name answers `404 user_not_found`;
+  an unreachable directory past its grace answers 503 (the run waits).
 - An automatic `vvs-` account joins each app it reaches once (main: with the
   default rooms), also when the other app created it; `auto_grants` remembers
   this, so an app an administrator revoked is not given back. Accounts made
@@ -321,7 +328,7 @@ With them a local user can link its account to its own ViVeSecBox user:
    request). The adapter asks `/auth/link/rooms` for the linked user's local
    rooms and shows them to the ViVeSecBox user read-only.
 
-The preview, confirm, rooms and account calls take only the link key
+The preview, confirm, rooms, account and principal calls take only the link key
 (`X-Auth-Link-Key`, `AUTH_LINK_KEY_FILE`, created by `manage.py init`); without
 a configured key they do not exist (404). The link holds only while the tunnel
 map agrees. The user removes it (`/auth/link/remove`, also with the codes off)

@@ -512,6 +512,43 @@ class LinkServiceTest(AppsTestCase):
         base = self.serve(None)
         self.assertEqual(self.call(base, "/auth/link/rooms", body, {service.LINK_KEY_HEADER: "x"})[0], 404)
 
+    def test_the_principal_of_a_local_account_for_a_scheduled_run(self):
+        self.office_user("anna")
+        self.office_user("bela", main=False)
+        session = self.sign_in()[0]["session"]
+        code = self.auth.link_start(session, "office")["code"]
+        self.auth.link_confirm(VVS_USER, code, "office")
+        base = self.serve(LINK_KEY)
+        link = {service.LINK_KEY_HEADER: LINK_KEY.decode()}
+        body = {"username": "Anna", "app": "office"}
+        for headers in ({}, {service.LINK_KEY_HEADER: "wrong"},
+                        {service.KEY_HEADER: SERVICE_KEY.decode()}):
+            self.assertEqual(self.call(base, "/auth/link/principal", body, headers)[0], 401)
+        status, answer = self.call(base, "/auth/link/principal", body, link)
+        self.assertEqual(status, 200, answer)
+        self.assertEqual((answer["username"], answer["state"], answer["roles"], answer["drives"],
+                          answer["vvs_user"]),
+                         ("anna", "active", ["analyst"], [OFFICE_DRIVE], VVS_USER))
+        self.assertEqual(self.call(base, "/auth/link/principal", dict(body, username="bela"),
+                                   link)[1]["vvs_user"], None)
+        status, answer = self.call(base, "/auth/link/principal", dict(body, username="nobody"), link)
+        self.assertEqual((status, answer["error"]), (404, "user_not_found"))
+        self.assertEqual(self.call(base, "/auth/link/principal", dict(body, app="main"),
+                                   link)[1]["error"], "not_paired")
+        self.assertEqual(self.call(base, "/auth/link/principal", dict(body, username=""),
+                                   link)[0], 400)
+        # A suspended account: its state, never its rights.
+        self.auth.update_user("cli", "anna", status="suspended", root=True)
+        answer = self.call(base, "/auth/link/principal", body, link)[1]
+        self.assertEqual((answer["state"], answer["roles"], answer["drives"], answer["vvs_user"]),
+                         ("suspended", [], [], None))
+        # An account that left the app.
+        self.auth.revoke_user("cli", "bela", app="office")
+        answer = self.call(base, "/auth/link/principal", dict(body, username="bela"), link)[1]
+        self.assertEqual((answer["state"], answer["drives"]), ("revoked", []))
+        base = self.serve(None)
+        self.assertEqual(self.call(base, "/auth/link/principal", body, link)[0], 404)
+
     def test_the_paired_adapter_administers_the_office_for_the_owner_with_the_link_key(self):
         self.auth.settings = config.Settings(data_dir=self.dir, apps=["office"], paired_apps=["office"],
                                              tunnel_owner_admin=True)
