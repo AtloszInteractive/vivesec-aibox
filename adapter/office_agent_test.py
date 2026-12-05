@@ -1268,6 +1268,22 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(user_text("Packaging cost per workpackage", "English"),
                          "Packaging cost per workpackage")
 
+    def test_the_prompts_own_words_are_not_shown_to_the_user(self):
+        user_text = office_agent.user_text
+        self.assertEqual(user_text("A határidő a szerződésből (CONTEXT) olvasható.", "Hungarian"),
+                         "A határidő a szerződésből olvasható.")
+        self.assertEqual(user_text("Default opció: napi bontás; default érték 8.", "Hungarian"),
+                         "Alapértelmezett opció: napi bontás; alapértelmezett érték 8.")
+        self.assertEqual(user_text("The default is daily.", "English"), "The default is daily.")
+        self.assertEqual(user_text("`default` stays", "Hungarian"), "`default` stays")
+
+    def test_a_step_title_is_the_plans_or_words_made_of_the_name(self):
+        parsed = parse_plan(plan(
+            step("get_role_requirements", title="Szerepkör-követelmények"),
+            step("check_duplicates", output=True)), self.TABLES)
+        self.assertEqual([s["title"] for s in parsed["steps"]],
+                         ["Szerepkör-követelmények", "Check duplicates"])
+
     def test_document_texts_stay_within_the_budget(self):
         block = texts_block([("a.docx", "x" * 50), ("b.pdf", "  "), ("c.pdf", "y" * 50),
                              ("d.pdf", "z")], per_file=30, total=60)

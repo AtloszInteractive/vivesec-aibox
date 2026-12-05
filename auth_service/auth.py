@@ -640,12 +640,24 @@ class Authenticator:
         main = app == MAIN_APP
         user = self._tunnel_user(identity, client, create=main,
                                  owner=main and owner and self.settings.tunnel_owner_admin, app=app)
+        user = self._tunnel_visit(user, app)
         claims = tunnel.token_claims(self.settings, user, tunnel.session_id(identity, vvs_session or ""),
                                      self.clock(), app)
         if app in self.settings.paired_apps and self._active_link(user["username"]) == identity:
             claims["vvs_user"] = identity
         return {"token": tunnel.sign(claims, self.jwt_secret), "expires_at": claims["exp"],
                 "user": session_user(user), "app": app, "apps": self._member_apps(user)}
+
+    def _tunnel_visit(self, user, app):
+        """A tunnel user never signs in with a password, so the administrator's "last
+        sign-in" stayed empty: the first token after a quiet spell (the idle time of a
+        session) counts as the sign-in."""
+        now = self.clock()
+        last = user["last_login_at"]
+        if last is not None and now - last < self.settings.session_idle_seconds:
+            return user
+        self.store.update_user(user["username"], now, last_login_at=now)
+        return self.store.get_user(user["username"], app) or user
 
     def _tunnel_user(self, identity, client, create, owner=False, app=MAIN_APP):
         """The active local user a ViVeSecBox identity is mapped to, read now,

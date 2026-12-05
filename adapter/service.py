@@ -507,6 +507,20 @@ def _vvs_account(caller):
     return account
 
 
+def _actor_label(caller):
+    """Who a record shows as its author: one readable name per person (the linked local
+    account's display name, else the identity's own name), not the id of the channel the
+    person came in by (`local:anna` on the web channel, a ViVeSecBox user id on the
+    tunnel)."""
+    account = _vvs_account(caller)
+    name = str((account or {}).get("display_name") or getattr(caller, "name", "") or "").strip()
+    if name:
+        return name[:120]
+    user = str(caller.user or "")
+    return user[len(identity.LOCAL_USER_PREFIX):] if user.startswith(identity.LOCAL_USER_PREFIX) \
+        else user
+
+
 def _linked_rooms(caller):
     """The local rooms of the account behind a ViVeSecBox caller (_vvs_account)."""
     if not corpus.LOCAL_PREFIX:
@@ -1098,7 +1112,7 @@ class _CompanyReader:
         with self._lock:
             self._state.update(values)
 
-    def start(self, paths, user, access):
+    def start(self, paths, user, access, actor=None):
         with self._lock:
             if self._state.get("state") in ("queued", "running"):
                 return False
@@ -1107,7 +1121,7 @@ class _CompanyReader:
             self._state = {"state": "queued", "user": user, "documents": len(paths),
                            "done": 0, "parts": 0, "proposals": 0, "failed": [],
                            "started_at": int(time.time())}
-        threading.Thread(target=self._run, args=(paths, user, access, self._job),
+        threading.Thread(target=self._run, args=(paths, user, access, self._job, actor),
                          name="company-reader", daemon=True).start()
         return True
 
@@ -1139,7 +1153,7 @@ class _CompanyReader:
                 self._state["parts"] += 1
         return found
 
-    def _run(self, paths, user, access, job):
+    def _run(self, paths, user, access, job, actor=None):
         try:
             with HEAVY_SCHEDULER.slot(job, user, "") as slot_cancel:
                 self._update(state="running")
@@ -1152,7 +1166,7 @@ class _CompanyReader:
                         break
                     try:
                         found = self._read(path, user, access, cancelled)
-                        added = COMPANY.add_proposals(found, user)
+                        added = COMPANY.add_proposals(found, actor or user)
                     except Exception as e:  # noqa: BLE001 -- one document must not stop the rest
                         sys.stderr.write("[adapter] company reading of %s failed: %s\n"
                                          % (path, e))
@@ -8451,7 +8465,7 @@ class Handler(BaseHTTPRequestHandler):
                              "message": "base (the revision read) is required"})
             return
         try:
-            fact_id = work(payload, caller.user, base)
+            fact_id = work(payload, _actor_label(caller), base)
         except company_profile.ProfileConflict:
             self._send(409, {"ok": False, "error": "profile_changed"})
             return
@@ -8564,7 +8578,7 @@ class Handler(BaseHTTPRequestHandler):
         if any(not reach(p) or not MIRROR.get(p) or not visible(p) for p in paths):
             self._send(404, {"ok": False, "error": "not-found"})
             return
-        if not COMPANY_READER.start(paths, caller.user, access):
+        if not COMPANY_READER.start(paths, caller.user, access, _actor_label(caller)):
             self._send(409, {"ok": False, "error": "busy"})
             return
         self._admin_event("company_extract", caller, "company", documents=len(paths))

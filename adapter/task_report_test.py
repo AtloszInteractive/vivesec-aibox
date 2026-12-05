@@ -758,6 +758,23 @@ class AgentReportTest(unittest.TestCase):
         self.assertTrue(tr.render_xlsx(report).startswith(b"PK"))
 
 
+    def test_engine_columns_and_aliases_read_as_the_headers_of_the_file(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("szerzodes", ["Szállító", "Érvényes ig", "Összeg"],
+                   [["Alfa", "2027-01-31", 10], ["Béta", "2025-01-31", 20]],
+                   source={"file": "szerzodes.xlsx"})
+        result = fake_result(lang="Hungarian", tables=[{
+            "name": "Lejárt szerződések", "columns": ["_row", "szallito", "ervenyes_ig"],
+            "keys": ["_row", "szallito", "ervenyes_ig"], "origin": "plan",
+            "rows": [[3, "Béta", "2025-01-31"]], "formats": ["auto", "auto", "auto"]}])
+        report = tr.describe(result, None, store=store)
+        self.assertEqual(report["tables"][0]["columns"],
+                         ["Forrássor", "Szállító", "Érvényes ig"])
+        self.assertEqual(tr.describe(result, None, store=None)["tables"][0]["columns"][0],
+                         "Forrássor")
+
+
 class DeckOutlineTest(unittest.TestCase):
     """E32b B3: the deck follows the slides the request or an outline file lists. The
     model is scripted: these tests say nothing about a real model's content."""

@@ -345,6 +345,7 @@ TEXT = {
                     "\u201e{sheet}\u201c der Arbeitsmappe."),
     "no_rows": ("The table has no rows.", "A táblának nincs sora.", "Tabellen har ingen rækker.",
                 "Die Tabelle hat keine Zeilen."),
+    "source_row": ("Source row", "Forrássor", "Kilderække", "Quellzeile"),
     "page": ("Page {page} of {pages}", "Oldal {page} / {pages}", "Side {page} af {pages}",
              "Seite {page} von {pages}"),
     "overview": ("Overview", "Áttekintés", "Oversigt", "Übersicht"),
@@ -1168,6 +1169,35 @@ def _kept_header(sourced, index, label):
     return index < len(sourced) and bool(sourced[index]) and not _identifier(label)
 
 
+def _source_headers(store):
+    """{column id: header as the file writes it} of the source tables, for the ids that
+    name one header only (an id has no accents: "beszallito" is "Beszállító")."""
+    found, clash = {}, set()
+    for table in (store.catalog() if store is not None else ()):
+        if table.get("kind") != "source":
+            continue
+        for column in table.get("columns") or []:
+            name, original = column.get("name"), str(column.get("original") or "").strip()
+            if not name or not original or _identifier(original):
+                continue
+            if found.setdefault(name, original) != original:
+                clash.add(name)
+    return {name: header for name, header in found.items() if name not in clash}
+
+
+def _readable_headers(report, heads, lang):
+    """The engine's own column (`_row`) as words, and a result column that only shows
+    its query alias ("ervenyes_ig") as the header of the source column it keeps."""
+    for table in report["tables"]:
+        keys = table.get("keys") or []
+        for index, label in enumerate(table["columns"]):
+            key = str(keys[index]) if index < len(keys) else str(label)
+            if key == "_row":
+                table["columns"][index] = phrase("source_row", lang)
+            elif key in heads and label in (key, pretty_label(key)):
+                table["columns"][index] = heads[key]
+
+
 def _digits(value):
     return sorted(re.findall(r"\d+", value))
 
@@ -1585,6 +1615,7 @@ def describe(result, model=None, lang=None, store=None, texts=()):
     report["editor"]["status"] = "written" if found is not None else \
         ("failed" if model is not None and result.get("status") != QUESTION else "none")
     _apply_translations(report, items, refs, translations)
+    _readable_headers(report, _source_headers(store), lang)
     names = plain_names(report, result)
     for control in report["controls"]:
         control["rule"] = replace_names(control["rule"], names)

@@ -158,7 +158,7 @@ function FactRow({
           <SourceLine fact={fact} />
           <span className="mt-1 block text-[10.5px] text-ink/45">
             {fill(tm("Set by {user}, {time}"), {
-              user: fact.updated_by,
+              user: fact.updated_by.replace(/^local:/, ""),
               time: formatTime(fact.updated_at, lang),
             })}
           </span>

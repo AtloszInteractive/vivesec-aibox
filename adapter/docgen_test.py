@@ -343,6 +343,25 @@ class DocxTest(unittest.TestCase):
         self.assertNotIn(b"<br", txt)
         self.assertNotIn(b"Audit ID", txt)
 
+    def test_double_underscores_inside_a_name_stay_as_written(self):
+        # R-A5: "UC04__partner" lost its underscores to a bold span that ran to the next "__"
+        self.assertEqual(docgen.inline_runs("UC04__partner.docx and UC05__other.pdf"),
+                         [("UC04__partner.docx and UC05__other.pdf", "")])
+        self.assertEqual(docgen.inline_runs("a __bold__ word"),
+                         [("a ", ""), ("bold", "b"), (" word", "")])
+
+    def test_a_saved_answer_leaves_the_counting_note_out(self):
+        text = ("Összesen 3 hívás.\n\n> Számolási megjegyzés: ez a válasz 2 visszakeresett "
+                "részleten alapul (1 dokumentumból), nem az Ön számára látható dokumentumok "
+                "minden rekordján.\n\n---\n**Adatkontroll & Audit Info**\n* Audit ID: abc123")
+        for fmt in ("docx", "txt"):
+            blob, _ = docgen.render(text, fmt, lang="hu", answer=True)
+            raw = self._open(blob).read("word/document.xml") if fmt == "docx" else blob
+            self.assertIn("Összesen".encode("utf-8"), raw)
+            self.assertNotIn("Számolási".encode("utf-8"), raw)
+        blob, _ = docgen.render(text, "txt")
+        self.assertIn("Számolási".encode("utf-8"), blob)
+
     def test_the_audit_block_stays_in_a_document_that_is_not_a_saved_answer(self):
         blob, _ = docgen.render("V\u00e1lasz.\n\n---\n**Adatkontroll & Audit Info**\n"
                                 "* Audit ID: abc123", "docx")

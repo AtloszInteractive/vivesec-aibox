@@ -23,6 +23,7 @@ import sys
 import zipfile
 from xml.sax.saxutils import escape, quoteattr
 
+import aggregate
 import pdffont
 
 FORMATS = ("md", "txt", "pdf", "docx", "pptx")
@@ -189,7 +190,7 @@ _HIDDEN = re.compile("[\ue000-\ue07f]")
 _INLINE = re.compile(
     r"`([^`]+)`"
     r"|\*\*(?=\S)(.+?)(?<=\S)\*\*"
-    r"|__(?=[^\s_])(.+?)(?<=[^\s_])__"
+    r"|(?<![\w_])__(?=[^\s_])(.+?)(?<=[^\s_])__(?![\w_])"
     r"|(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])"
     r"|(?<![\w_])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w_])"
     r"|\[([^\]\n]+)\]\(([^)\s]+)\)")
@@ -1692,7 +1693,7 @@ def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None
     document is the customer's; the audit id is in the query log)."""
     fmt = normalize_format(fmt) or "md"
     if answer:
-        text = split_audit(drop_preamble(text).replace("\r\n", "\n"))[0]
+        text = split_audit(aggregate.drop_note(drop_preamble(text).replace("\r\n", "\n")))[0]
     if fmt == "pdf":
         return render_pdf(text, title=title, lang=lang), fmt
     if fmt == "docx":

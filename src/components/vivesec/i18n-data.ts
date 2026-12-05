@@ -617,12 +617,12 @@ const M: Record<string, Tri> = {
     "100% lokal auf ViVeSecBox durchsucht",
   ],
   // ---- C7 Save-to-drive (ws-fs) ----
-  "Save to drive": ["Mentés a drive-ra", "Gem på drev", "Auf Laufwerk speichern"],
+  "Save to drive": ["Mentés a meghajtóra", "Gem på drev", "Auf Laufwerk speichern"],
   "Saving…": ["Mentés…", "Gemmer…", "Speichern…"],
-  "Saved to drive": ["Mentve a drive-ra", "Gemt på drevet", "Auf Laufwerk gespeichert"],
+  "Saved to drive": ["Mentve a meghajtóra", "Gemt på drevet", "Auf Laufwerk gespeichert"],
   "Save failed": ["A mentés nem sikerült", "Gem mislykkedes", "Speichern fehlgeschlagen"],
   "File name to save to the drive:": [
-    "Fájlnév a drive-ra mentéshez:",
+    "Fájlnév a meghajtóra mentéshez:",
     "Filnavn til at gemme på drevet:",
     "Dateiname zum Speichern auf dem Laufwerk:",
   ],
@@ -646,12 +646,12 @@ const M: Record<string, Tri> = {
     "Auf dieses Gerät herunterladen",
   ],
   "Save this answer to the ViVeSecBox drive": [
-    "A válasz mentése a ViVeSecBox drive-ra",
+    "A válasz mentése a ViVeSecBox meghajtójára",
     "Gem dette svar på ViVeSecBox-drevet",
     "Diese Antwort auf dem ViVeSecBox-Laufwerk speichern",
   ],
   "No write permission on the drive — downloading the AIBox copy instead.": [
-    "Nincs írási jog a drive-on — helyette az AIBox-példány letöltése.",
+    "Nincs írási jog a meghajtón — helyette az AIBox-példány letöltése.",
     "Ingen skriverettigheder på drevet — henter AIBox-kopien i stedet.",
     "Keine Schreibrechte auf dem Laufwerk — stattdessen wird die AIBox-Kopie heruntergeladen.",
   ],
@@ -741,7 +741,7 @@ const M: Record<string, Tri> = {
     "Frühere laufende Unterhaltung",
   ],
   "The selected drives changed, so a new conversation was started.": [
-    "A kiválasztott drive-ok megváltoztak, ezért új beszélgetés indult.",
+    "A kiválasztott meghajtók megváltoztak, ezért új beszélgetés indult.",
     "De valgte drev er ændret, så en ny samtale er startet.",
     "Die ausgewählten Laufwerke haben sich geändert, daher wurde eine neue Unterhaltung begonnen.",
   ],
@@ -852,7 +852,7 @@ const M: Record<string, Tri> = {
     "Das Laufwerk konnte nicht von der Box gelesen werden.",
   ],
   "This drive has no indexed files.": [
-    "Ezen a drive-on nincs indexelt fájl.",
+    "Ezen a meghajtón nincs indexelt fájl.",
     "Dette drev har ingen indekserede filer.",
     "Auf diesem Laufwerk gibt es keine indizierten Dateien.",
   ],
@@ -2843,12 +2843,12 @@ const M: Record<string, Tri> = {
       "Es werden nur Laufwerke mit mindestens einer synchronisierten Datei angezeigt. Ein neues oder leeres Laufwerk erscheint, sobald eine Datei darauf synchronisiert wurde.",
     ],
   "1 matching file in this drive": [
-    "1 egyező fájl ebben a drive-ban",
+    "1 egyező fájl ezen a meghajtón",
     "1 matchende fil i dette drev",
     "1 passende Datei in diesem Laufwerk",
   ],
   "matching files in this drive": [
-    "egyező fájl ebben a drive-ban",
+    "egyező fájl ezen a meghajtón",
     "matchende filer i dette drev",
     "passende Dateien in diesem Laufwerk",
   ],
@@ -6680,6 +6680,10 @@ const M: Record<string, Tri> = {
     "nicht geprüft: ihre Abfrage hat keine Zeile des Ergebnisses geprüft",
   ],
   "not met": ["nem teljesült", "ikke opfyldt", "nicht erfüllt"],
+  // R-M4 (3rd part), R-A5: plain step names, the Drive Explorer's counters.
+  "Step {n}": ["{n}. lépés", "Trin {n}", "Schritt {n}"],
+  "{n} folders": ["{n} mappa", "{n} mapper", "{n} Ordner"],
+  "{n} selected": ["{n} kijelölve", "{n} valgt", "{n} ausgewählt"],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {

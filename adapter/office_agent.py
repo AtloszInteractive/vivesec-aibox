@@ -267,7 +267,9 @@ PLANNER = (
     "not_covered.\n"
     "- The user reads the summary, assumptions, questions, options, why and not_covered: "
     "write them in plain {lang} for a business reader. Never put SQL, table, column or step "
-    "names, snake_case words, \"work pack\", None or null in them: name a column by its "
+    "names, snake_case words, \"work pack\", None or null in them, and no English word "
+    "or technical term (default, CONTEXT, OEE and the like) when {lang} has its own: "
+    "name a column by its "
     "header, the files as \"the selected files\", an empty cell as empty.\n"
     "- Before the steps, list under needs every input the figures are computed from (an "
     "amount, a quantity, a price, a date, a key, a duration, a rate), each with where it is: "
@@ -297,7 +299,9 @@ PLANNER = (
     '"why": "<how the answer changes the numbers, in {lang}>"}], '
     '"steps": [{"name": "<short snake_case name>", "task": "<the precise task>", '
     '"uses": ["<tables and earlier steps it reads>"], "output": true, '
-    '"title": "<title in {lang}, for an output step>"}], '
+    '"title": "<what the step does, as a short title in {lang} a business reader '
+    'understands: no names, ids or English terms; for an output step the title of its '
+    'table>"}], '
     '"controls": [{"name": "<short snake_case name>", "rule": "<what must hold: which '
     'figures of which steps or tables agree>", "uses": ["<steps and tables it compares>"]}], '
     '"not_covered": ["<in {lang}>"]}'
@@ -850,7 +854,7 @@ def parse_plan(text, tables, max_steps=DEFAULT_MAX_STEPS, methods=None, allow_em
         steps[-1]["output"] = True
     for step in steps:
         if step["output"] and not step["title"]:
-            step["title"] = step["name"]
+            step["title"] = _readable_name(step["name"])
     chosen = []
     for method_id in _strings(data.get("methods"), limit=10, chars=60):
         if methods is not None and methods.get(method_id) and method_id not in chosen:
@@ -864,6 +868,15 @@ def parse_plan(text, tables, max_steps=DEFAULT_MAX_STEPS, methods=None, allow_em
             "needs": _needs(data.get("needs")),
             "steps": steps,
             "controls": _controls(data.get("controls"), renamed, known)}
+
+
+def _readable_name(name):
+    """An engine name written with underscores as words ("net_cost_total" -> "Net cost
+    total"); any other name as it is."""
+    if "_" not in str(name or ""):
+        return name
+    text = " ".join(str(name).replace("_", " ").split())
+    return text[:1].upper() + text[1:]
 
 
 def parse_sql(text):
@@ -903,17 +916,28 @@ _PACK_WORD = re.compile(r"\b(?:(?:the|az?)\s+)?(?:work[ -]?packs?\b|munkapack\w*
                         re.IGNORECASE)
 PACK_WORDS = {"Hungarian": "a kiválasztott fájlok", "Danish": "de valgte filer",
               "German": "die ausgewählten Dateien"}
+# The prompt's own words the model copies into a text the user reads (R-M4, 3rd part):
+# "(CONTEXT)" after a source, "default" for the value it assumes.
+_CONTEXT_WORD = re.compile(r"\s*\((?:the\s+)?CONTEXT\)")
+_DEFAULT_WORD = re.compile(r"(?<![\w`])default(?![\w`])", re.IGNORECASE)
+DEFAULT_WORDS = {"Hungarian": "alapértelmezett", "Danish": "standard", "German": "Standard"}
 
 
 def user_text(text, lang):
     """A text of the plan the user reads, an empty value copied from the data written as
-    words (R-M4), and the box's name for the files of a task as "the selected files"."""
+    words (R-M4), the box's name for the files of a task as "the selected files", and the
+    prompt's own words ("(CONTEXT)", "default") left out or in the language of the text."""
     words = PACK_WORDS.get(lang, "the selected files")
 
     def pack(found):
         return words[:1].upper() + words[1:] if found.group(0)[:1].isupper() else words
 
-    return _PACK_WORD.sub(pack, _EMPTY_VALUE.sub(EMPTY_WORDS.get(lang, "no value"), text or ""))
+    out = _PACK_WORD.sub(pack, _EMPTY_VALUE.sub(EMPTY_WORDS.get(lang, "no value"), text or ""))
+    out = _CONTEXT_WORD.sub("", out)
+    if lang in DEFAULT_WORDS:
+        out = _DEFAULT_WORD.sub(lambda m: DEFAULT_WORDS[lang].capitalize() if m.group(0)[:1].isupper()
+                                else DEFAULT_WORDS[lang], out)
+    return out.strip()
 
 
 _NOT_ALIASES = frozenset(("on", "where", "left", "right", "inner", "outer", "cross", "full",

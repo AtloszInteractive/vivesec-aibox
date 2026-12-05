@@ -343,8 +343,8 @@ export function DriveExplorerModal({
         </div>
 
         <div className="flex min-h-11 items-center gap-3 border-t border-ink/[0.07] px-3 py-2" style={{ backgroundColor: HEAD }}>
-          <span className="text-[11px] text-ink/40">{folders.length} {tm("folders")} · {files.length} {tm("files")}</span>
-          {selected.length > 0 && <span className="text-[11px] text-ink/55">{selected.length} {tm("selected")}</span>}
+          <span className="text-[11px] text-ink/40">{tm("{n} folders").replace("{n}", String(folders.length))} · {tm("{n} files").replace("{n}", String(files.length))}</span>
+          {selected.length > 0 && <span className="text-[11px] text-ink/55">{tm("{n} selected").replace("{n}", String(selected.length))}</span>}
           <button onClick={onClose} className="ml-auto rounded-md border border-ink/10 px-3 py-1.5 text-[11.5px] text-ink/75 hover:bg-ink/10">{tm("Cancel")}</button>
           <button onClick={() => activeFile && onOpen(activeFile)} disabled={!activeFile} className="rounded-md px-3 py-1.5 text-[11.5px] font-semibold disabled:opacity-35" style={{ backgroundColor: ACCENT, color: ON_ACCENT }}>{tm("Open")}</button>
         </div>

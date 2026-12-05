@@ -598,9 +598,9 @@ class TaskSaveTest(TaskHttpCase):
         before = time.time()
         status, local = self.task("save", job_id, format="docx", utc_offset=-600)
         self.assertEqual(status, 200, local)
-        stamps = {time.strftime("%Y-%m-%d %H%M", time.gmtime(moment - 600 * 60))
+        stamps = {time.strftime("%Y-%m-%d %H-%M", time.gmtime(moment - 600 * 60))
                   for moment in (before, time.time())}
-        self.assertIn(local["name"][:15], stamps, local)
+        self.assertIn(local["name"][:16], stamps, local)
 
     def test_an_approved_result_goes_into_the_room_and_is_indexed(self):
         job_id = self.finished()
@@ -610,7 +610,7 @@ class TaskSaveTest(TaskHttpCase):
         status, docx = self.task("save", job_id, format="docx")
         self.assertEqual(status, 200, docx)
         self.assertTrue(docx["transferred"])
-        self.assertRegex(docx["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d{4} "
+        self.assertRegex(docx["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d\d-\d\d "
                                        r"Koltseg csoportonkent\.docx$" % ROOM)
         status, again = self.task("save", job_id, format="docx")
         self.assertTrue(again["path"].endswith("Koltseg csoportonkent (2).docx"), again)
@@ -813,7 +813,7 @@ class TaskSampleTest(TaskHttpCase):
         status, saved = self.task("save", job_id, utc_offset=60)
         self.assertEqual(status, 200, saved)
         self.assertEqual(saved["output"], "template")
-        self.assertRegex(saved["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d{4} "
+        self.assertRegex(saved["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d\d-\d\d "
                                         r"Heti jelentés\.xlsx$" % ROOM)
         self.worker.drain()
         score = self.score(self.store.read_bytes(saved["path"]))
