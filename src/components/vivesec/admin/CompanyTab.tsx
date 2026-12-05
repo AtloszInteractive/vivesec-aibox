@@ -41,6 +41,7 @@ import {
   type ProfileGroup,
 } from "@/lib/auth/admin-client";
 import { useLang } from "../i18n";
+import { CompanyLogoCard } from "./CompanyLogoCard";
 import {
   Badge,
   Button,
@@ -763,6 +764,7 @@ export function CompanyTab() {
         onState={setState}
         onError={(err) => setFeedback({ tone: "error", text: errorText(err, tm) })}
       />
+      <CompanyLogoCard state={state} onState={setState} />
       {drafts.length > 0 && (
         <Card title={tm("Waiting for approval")} icon={<Check className="h-4 w-4" />}>
           <ul className="space-y-2">{drafts.map(row)}</ul>

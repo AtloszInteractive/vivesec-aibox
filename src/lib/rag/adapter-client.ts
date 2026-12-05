@@ -829,6 +829,8 @@ export const linkPreview = (code: string) => linkRequest("preview", { code });
 export const linkConfirm = (code: string) => linkRequest("confirm", { code });
 
 export type AdapterScopeDrive = { path: string; name: string; active: boolean };
+/** The user's "Search in" choice, kept on the box per user (R-K5, R-A2). */
+export type AdapterSearchChoice = { mode: "active" | "all" | "pick"; drives: string[] };
 export type AdapterScope = {
   ok: boolean;
   activeDrive: string;
@@ -838,7 +840,19 @@ export type AdapterScope = {
   choosable: boolean;
   /** The active drive is the user's pick. */
   chosen: boolean;
+  /** The stored "Search in" choice (null: none); undefined from a box that
+   *  does not keep it, where the browser keeps it as before. */
+  search?: AdapterSearchChoice | null;
 };
+
+function readSearchChoice(value: unknown): AdapterSearchChoice | null | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if (v.mode !== "active" && v.mode !== "all" && v.mode !== "pick") return null;
+  const drives = Array.isArray(v.drives) ? v.drives.map(String) : [];
+  return { mode: v.mode, drives };
+}
 
 /**
  * GET /api/v1/ui/scope — the drives this session may search. The entitlement
@@ -877,9 +891,126 @@ export async function adapterScope(input?: {
       })),
       choosable: j.choosable === true,
       chosen: j.chosen === true,
+      search: readSearchChoice(j.search),
     };
   } catch {
     return empty;
+  }
+}
+
+/**
+ * POST /api/v1/ui/scope/search — keeps the user's "Search in" choice on the box
+ * (per user). A preference, never a grant: a pick may only name drives the box
+ * grants (403 otherwise), and every request is still narrowed on its own.
+ */
+export async function adapterSaveSearchChoice(input: {
+  choice: AdapterSearchChoice;
+  drive?: string;
+  user?: string;
+}): Promise<AdapterSearchChoice | null> {
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/scope/search`, {
+    method: "POST",
+    headers: vvsHeaders(input.drive ?? demoDrive(), input.user ?? demoUser()),
+    body: JSON.stringify(input.choice),
+    signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
+  });
+  const j = await safeJson(res);
+  if (!res.ok) {
+    throw new AdapterError(
+      typeof j.error === "string" ? j.error : `ui/scope/search HTTP ${res.status}`,
+      res.status,
+      typeof j.error === "string" ? j.error : undefined,
+    );
+  }
+  return readSearchChoice(j.search) ?? null;
+}
+
+/** One effective company fact as every user may read it (R-A2). */
+export type AdapterCompanyFact = { group: string; field: string; label: string; value: string };
+export type AdapterLogoMeta = {
+  format: string;
+  contentType: string;
+  width: number;
+  height: number;
+  size: number;
+  sha256: string;
+};
+export type AdapterCompanyView = {
+  configured: boolean;
+  facts: AdapterCompanyFact[];
+  schema: { id: string; label: string; fields: { id: string; label: string }[] }[];
+  logo: AdapterLogoMeta | null;
+  /** The caller administers the profile (the administration page edits it). */
+  editable: boolean;
+};
+
+export function readLogoMeta(value: unknown): AdapterLogoMeta | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  return {
+    format: String(v.format ?? ""),
+    contentType: String(v.content_type ?? ""),
+    width: Number(v.width) || 0,
+    height: Number(v.height) || 0,
+    size: Number(v.size) || 0,
+    sha256: String(v.sha256 ?? ""),
+  };
+}
+
+async function companyCall(path: string): Promise<Record<string, unknown>> {
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/company/${path}`, {
+    method: "POST",
+    headers: vvsHeaders(demoDrive(), demoUser()),
+    body: "{}",
+    signal: AbortSignal.timeout(FILES_TIMEOUT_MS),
+  });
+  const j = await safeJson(res);
+  if (!res.ok) {
+    const code = typeof j.error === "string" ? j.error : undefined;
+    throw new AdapterError(code ?? `ui/company/${path} HTTP ${res.status}`, res.status, code);
+  }
+  return j;
+}
+
+/** POST /api/v1/ui/company/view — the effective company facts the caller may
+ *  read (the box filters them by the caller's clearance), read-only. */
+export async function adapterCompanyView(): Promise<AdapterCompanyView> {
+  const j = await companyCall("view");
+  const facts = Array.isArray(j.facts) ? (j.facts as Record<string, unknown>[]) : [];
+  const schema = Array.isArray(j.schema) ? (j.schema as Record<string, unknown>[]) : [];
+  return {
+    configured: j.configured === true,
+    facts: facts.map((f) => ({
+      group: String(f.group ?? ""),
+      field: String(f.field ?? ""),
+      label: String(f.label ?? ""),
+      value: String(f.value ?? ""),
+    })),
+    schema: schema.map((g) => ({
+      id: String(g.id ?? ""),
+      label: String(g.label ?? ""),
+      fields: (Array.isArray(g.fields) ? (g.fields as Record<string, unknown>[]) : []).map((f) => ({
+        id: String(f.id ?? ""),
+        label: String(f.label ?? ""),
+      })),
+    })),
+    logo: readLogoMeta(j.logo),
+    editable: j.editable === true,
+  };
+}
+
+/** POST /api/v1/ui/company/logo — the organisation's logo as a data: URL, or
+ *  null when there is none. */
+export async function adapterCompanyLogo(): Promise<string | null> {
+  try {
+    const j = await companyCall("logo");
+    const type = typeof j.content_type === "string" ? j.content_type : "";
+    const data = typeof j.content_b64 === "string" ? j.content_b64 : "";
+    if (!/^image\/(png|jpeg)$/.test(type) || !data) return null;
+    return `data:${type};base64,${data}`;
+  } catch (error) {
+    if (error instanceof AdapterError && error.status === 404) return null;
+    throw error;
   }
 }
 

@@ -522,13 +522,13 @@ def local_time(now=None, offset=None):
     return task_report.local_time(now, offset)
 
 
-def render(report, fmt, frame=None, offset=None, master=None):
+def render(report, fmt, frame=None, offset=None, master=None, logo=None):
     """The report as a file: DOCX on the organisation's frame, PPTX on the slide
-    master (the built-in look without one), else XLSX."""
+    master (the built-in look without one, with the organisation's `logo`), else XLSX."""
     if fmt == "docx":
-        return task_report.render_docx(report, frame=frame, offset=offset)
+        return task_report.render_docx(report, frame=frame, offset=offset, logo=logo)
     if fmt == "pptx":
-        return task_report.render_pptx(report, master=master, offset=offset)
+        return task_report.render_pptx(report, master=master, offset=offset, logo=logo)
     return task_report.render_xlsx(report, offset=offset)
 
 

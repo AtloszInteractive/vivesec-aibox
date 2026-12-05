@@ -48,6 +48,12 @@ the profile afresh under it and checks the revision there; every read notices
 a file the other process replaced. History entries carry the app that made
 the change (`app`). merge_from() takes an adapter's own profile into the
 shared folder (company_migrate.py, the Spark installer).
+
+The organisation's logo (R-A2, company_logo.py) lives in the same folder
+(logo.png or logo.jpg, cleaned at upload): shared like the facts, so both
+apps of a Spark write their files with the same logo. Every user may read the
+effective facts up to their clearance (visible_facts: the read-only view of the
+app's settings); only the administrator changes them.
 Pure stdlib.
 """
 import contextlib
@@ -69,6 +75,7 @@ except ImportError:  # Windows (development): msvcrt below
     import msvcrt
 
 import acl
+import company_logo
 import templates
 
 HEADER = ("ORGANISATION (the organisation's own profile, set by its administrator: use it "
@@ -347,6 +354,21 @@ _LABEL_INDEX = {_folded_label(label): key for key, labels in FIELD_LABELS.items(
                 for label in labels}
 
 
+def visible_facts(facts, clearance=0, today=None):
+    """The effective facts in force up to the caller's clearance (None: public
+    only), in schema order, without their administration details: what every
+    user may read of the profile."""
+    clearance = 0 if clearance is None else clearance
+    today = today or datetime.date.today().isoformat()
+    order = {key: i for i, key in enumerate(FIELDS)}
+    shown = [f for f in facts or () if (f.get("group"), f.get("field")) in FIELDS
+             and _usable(f, clearance, today)]
+    shown.sort(key=lambda f: (order[(f["group"], f["field"])], fold(f.get("label") or ""),
+                              fold(f["value"])))
+    return [{"group": f["group"], "field": f["field"], "label": f.get("label") or "",
+             "value": f["value"]} for f in shown]
+
+
 def label_field(label):
     """The (group, field) of DOCUMENT_FIELDS a document's field label names, or None."""
     return _LABEL_INDEX.get(_folded_label(label))
@@ -469,6 +491,7 @@ class CompanyProfile:
         self.app = app or None
         self._lock = threading.Lock()
         self._cache = (None, None)
+        self._logo_cache = (None, None)
 
     @classmethod
     def from_env(cls, store, env=None):
@@ -556,6 +579,69 @@ class CompanyProfile:
         except (FileNotFoundError, TypeError):
             return []
         return list(reversed(out))[:limit]
+
+    # -- the logo (R-A2) -------------------------------------------------------------
+    def _logo_paths(self):
+        return [os.path.join(self._dir(), "logo." + ext)
+                for ext in sorted(set(company_logo.EXTENSIONS.values()))]
+
+    def logo(self):
+        """The company_logo.Logo of the folder, or None (none set, unreadable).
+        A file replaced since the last read, by this or another process, is
+        read again."""
+        if not self._dir():
+            return None
+        for path in self._logo_paths():
+            try:
+                info = os.stat(path)
+            except OSError:
+                continue
+            key = (path, info.st_ino, info.st_mtime_ns, info.st_size)
+            cached_key, cached = self._logo_cache
+            if cached_key == key:
+                return cached
+            try:
+                with open(path, "rb") as handle:
+                    found = company_logo.read(handle.read(company_logo.MAX_BYTES + 1),
+                                              updated_at=int(info.st_mtime))
+            except (OSError, company_logo.LogoInvalid):
+                found = None
+            self._logo_cache = (key, found)
+            return found
+        return None
+
+    def set_logo(self, raw):
+        """Clean `raw` (company_logo.read, LogoInvalid when it cannot be the
+        logo) and keep it as the organisation's logo. Returns the Logo."""
+        if not self._dir():
+            raise templates.TemplateInvalid("templates_not_configured")
+        logo = company_logo.read(raw)
+        with self._locked():
+            target = os.path.join(self._dir(), "logo." + logo.extension)
+            templates._atomic_write(target, logo.data)
+            for path in self._logo_paths():
+                if path != target:
+                    try:
+                        os.remove(path)
+                    except FileNotFoundError:
+                        pass
+            self._logo_cache = (None, None)
+        return self.logo() or logo
+
+    def delete_logo(self):
+        """Remove the logo; True when there was one."""
+        if not self._dir():
+            return False
+        removed = False
+        with self._locked():
+            for path in self._logo_paths():
+                try:
+                    os.remove(path)
+                    removed = True
+                except FileNotFoundError:
+                    pass
+            self._logo_cache = (None, None)
+        return removed
 
     # -- writing -------------------------------------------------------------------
     def _write(self, state, events):
