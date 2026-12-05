@@ -2,7 +2,7 @@
 
 Two wire formats, chosen by GRAPH_LLM_API, so the same pipeline runs against
 the shared Ollama (default) or a vLLM server (OpenAI-compatible):
-  ollama  POST {GRAPH_LLM_URL}/api/chat              think (GRAPH_LLM_THINK), format:<schema>
+  ollama  POST {GRAPH_LLM_URL}/api/chat              think (GRAPH_LLM_THINK[_LEVEL]), format:<schema>
   openai  POST {GRAPH_LLM_URL}/v1/chat/completions   response_format json_schema
 On the appliance GRAPH_LLM_URL points at the adapter's GPU broker, not at the
 model server directly, so extraction queues behind interactive chat.
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -40,6 +41,10 @@ class LLMClient:
         # tokens generated, and generation is nearly all of the extraction time).
         self.think = (think if think is not None else
                       os.environ.get("GRAPH_LLM_THINK", "off").strip().lower() == "on")
+        # A model with named thinking levels (e.g. low): sent in place of the
+        # on/off above (Ollama API only). Empty or malformed: GRAPH_LLM_THINK applies.
+        level = (os.environ.get("GRAPH_LLM_THINK_LEVEL", "") or "").strip().lower()
+        self.think_level = level if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", level) else ""
         self.calls = 0
         self.seconds = 0.0
         # What the model server reports (Ollama: *_count, *_duration; OpenAI: usage).
@@ -68,7 +73,7 @@ class LLMClient:
         if self.api == "ollama":
             path = "/api/chat"
             body = {"model": self.model, "messages": messages, "stream": False,
-                    "think": self.think, "format": schema,
+                    "think": self.think_level or self.think, "format": schema,
                     "options": {"temperature": 0, "num_ctx": self.num_ctx,
                                 "num_predict": max_tokens}}
         else:

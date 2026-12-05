@@ -3797,7 +3797,7 @@ def _suggest_chat(system, user):
     if llm.GENERATE == "off" or (llm.GENERATE == "auto" and not llm._ollama_up()):
         raise office_suggest.ModelOff("model generation is not available")
     num_predict = office_suggest.NUM_PREDICT
-    if llm.THINK in ("on", "true", "1"):
+    if llm.thinking_on():
         num_predict += office_agent.THINK_NUM_PREDICT
     with gpu_gate.work_class("task"):
         content, _, _ = llm._chat(system, user, timeout=OFFICE_TASK["suggest_seconds"],

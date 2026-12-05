@@ -1230,6 +1230,82 @@ class InstallProbeTest(unittest.TestCase):
         self.assertNotRegex(si.INSTALL_PROBE, r"^[A-Za-z0-9][A-Za-z0-9._@=+-]{0,127}$")
 
 
+class ModelSwapTest(unittest.TestCase):
+    OWN = "MATRIX_OLLAMA=own\nMATRIX_OLLAMA_URL=http://127.0.0.1:11435\n"
+
+    def env_of(self, args):
+        return dict(args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == "-e")
+
+    def pin(self, name):
+        return {"name": name, "manifest": si.model_manifest(name), "sha256": "a" * 64, "bytes": 1}
+
+    def test_todays_model_keeps_todays_image_context_and_think(self):
+        for text in ("", "MATRIX_GEN_MODEL=qwen3.6:35b\n", "MATRIX_GEN_MODEL=some-other:7b\n"):
+            conf, _ = si.settings(text, env={})
+            self.assertEqual((conf["MATRIX_OLLAMA_IMAGE"], conf["MATRIX_NUM_CTX"]), ("ollama/ollama:0.40.18", "65536"))
+            env = self.env_of(si.adapter_args(conf, "k"))
+            self.assertEqual(env["ADAPTER_THINK"], "off")
+            self.assertNotIn("ADAPTER_THINK_LEVEL", env)
+            self.assertEqual(si.think_levels(conf), set())
+
+    def test_qwen4_brings_its_ollama_and_thinking_level_and_matrix_conf_wins(self):
+        conf, _ = si.settings("MATRIX_GEN_MODEL=qwen4:35b-a3b\n", env={})
+        self.assertEqual(conf["MATRIX_OLLAMA_IMAGE"], "ollama/ollama:0.40.21")
+        env = self.env_of(si.adapter_args(conf, "k"))
+        # Measured: qwen4 turns thinking off with think:false; "off" is no level of it.
+        self.assertEqual((env["ADAPTER_GEN_MODEL"], env["ADAPTER_THINK"]), ("qwen4:35b-a3b", "off"))
+        self.assertNotIn("ADAPTER_THINK_LEVEL", env)
+        self.assertEqual(si.think_levels(conf), set())
+        conf, _ = si.settings("MATRIX_GEN_MODEL=qwen4:35b-a3b\nMATRIX_OLLAMA_IMAGE=ollama/ollama:0.41.0\n"
+                              "MATRIX_NUM_CTX=32768\nADAPTER_THINK_LEVEL=low\n", env={})
+        self.assertEqual((conf["MATRIX_OLLAMA_IMAGE"], conf["MATRIX_NUM_CTX"]), ("ollama/ollama:0.41.0", "32768"))
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_THINK_LEVEL"], "low")
+        self.assertEqual(si.think_levels(conf), {"low"})
+
+    def test_an_ollama_too_old_for_the_model_is_named(self):
+        for image in ("ollama/ollama:0.40.18", "docker.io/ollama/ollama:v0.39.9"):
+            self.assertIn("0.40.21", si.ollama_image_problem("qwen4:35b-a3b", image))
+        for model, image in (("qwen4:35b-a3b", "ollama/ollama:0.40.21"), ("qwen4:35b-a3b", "ollama/ollama:1.0.0"),
+                             ("qwen4:35b-a3b", "mirror.local/ollama:latest"), ("qwen3.6:35b", "ollama/ollama:0.40.18"),
+                             ("qwen3.6:35b", "ollama/ollama:0.40.21")):
+            self.assertIsNone(si.ollama_image_problem(model, image), (model, image))
+
+    def test_with_the_own_ollama_the_release_kit_decides_the_generation_model(self):
+        info = {"generation_model": "qwen4:35b-a3b", "models": [self.pin("qwen4:35b-a3b"), self.pin("bge-m3")]}
+        conf, _ = si.settings(self.OWN + "MATRIX_GEN_MODEL=qwen3.6:35b\nMATRIX_NUM_CTX=65536\n", env={})
+        self.assertIn("this release runs qwen4:35b-a3b", si.release_gen_model(conf, info))
+        self.assertEqual((conf["MATRIX_GEN_MODEL"], conf["MATRIX_NUM_CTX"]), ("qwen4:35b-a3b", "65536"))
+        self.assertNotIn("ADAPTER_THINK_LEVEL", self.env_of(si.adapter_args(conf, "k")))
+        # Rolled back to the previous kit: its model again.
+        info = {"generation_model": "qwen3.6:35b", "models": [self.pin("qwen3.6:35b"), self.pin("bge-m3")]}
+        self.assertIsNotNone(si.release_gen_model(conf, info))
+        self.assertEqual(conf["MATRIX_GEN_MODEL"], "qwen3.6:35b")
+        self.assertNotIn("ADAPTER_THINK_LEVEL", self.env_of(si.adapter_args(conf, "k")))
+
+    def test_shared_ollama_older_kits_and_unpinned_names_keep_matrix_conf(self):
+        info = {"generation_model": "qwen4:35b-a3b", "models": [self.pin("qwen4:35b-a3b")]}
+        conf, _ = si.settings("", env={})
+        self.assertIsNone(si.release_gen_model(conf, info))
+        self.assertEqual(conf["MATRIX_GEN_MODEL"], "qwen3.6:35b")
+        conf, _ = si.settings(self.OWN, env={})
+        self.assertIsNone(si.release_gen_model(conf, {"models": [self.pin("qwen4:35b-a3b")]}))
+        self.assertIsNone(si.release_gen_model(conf, {}))
+        self.assertEqual(conf["MATRIX_GEN_MODEL"], "qwen3.6:35b")
+        self.assertRaises(si.InstallError, si.release_gen_model, conf,
+                          {"generation_model": "qwen4:35b-a3b", "models": [self.pin("bge-m3")]})
+
+    def test_the_thinking_levels_a_model_offers(self):
+        def show(body, status=200):
+            return mock.patch.object(si, "http_status", return_value=(status, body))
+
+        with show(b'{"thinking": {"values": [false, "low", "medium", "high", "xhigh", "max"], "default": "high"}}'):
+            self.assertEqual(si.model_think_values("http://127.0.0.1:11435", "qwen4:35b-a3b"),
+                             [False, "low", "medium", "high", "xhigh", "max"])
+        for body, status in ((b'{"details": {}}', 200), (b"not json", 200), (b"{}", 404)):
+            with show(body, status):
+                self.assertIsNone(si.model_think_values("http://127.0.0.1:11435", "m"))
+
+
 class ReleaseModelsTest(unittest.TestCase):
     def ollama(self, root, name, layers):
         """An Ollama models folder holding one model; returns its blobs by name."""

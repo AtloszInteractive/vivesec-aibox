@@ -1,3 +1,5 @@
+import io
+import json
 import unittest
 from unittest import mock
 
@@ -51,6 +53,38 @@ class GenerateFiltersReasoningTest(unittest.TestCase):
         self.assertEqual(grounded, "Helyes: 49 nap.")
         for system in seen:
             self.assertIn(llm.FINAL_ONLY_RULE, system)
+
+
+class ThinkFieldTest(unittest.TestCase):
+    def sent_think(self, think, level):
+        sent = {}
+
+        def urlopen(request, timeout=None):
+            sent.update(json.loads(request.data.decode("utf-8")))
+            return io.BytesIO(json.dumps({"message": {"content": "ok"}}).encode("utf-8"))
+
+        with mock.patch.object(llm, "THINK", think), mock.patch.object(llm, "THINK_LEVEL", level), \
+                mock.patch.object(llm.urllib.request, "urlopen", urlopen):
+            llm._chat_call("sys", "user", stream=False)
+        return sent.get("think", "omitted")
+
+    def test_on_off_is_unchanged_without_a_level(self):
+        self.assertEqual([self.sent_think(think, "") for think in ("off", "on", "")],
+                         [False, True, "omitted"])
+
+    def test_a_level_replaces_on_off(self):
+        self.assertEqual(self.sent_think("off", "off"), "off")
+        self.assertEqual(self.sent_think("off", "low"), "low")
+
+    def test_a_malformed_level_is_ignored(self):
+        self.assertEqual([llm._think_level(raw) for raw in (" Off ", "high; rm", "", "x" * 40)],
+                         ["off", "", "", ""])
+
+    def test_thinking_needs_its_budget_unless_the_level_is_off(self):
+        for think, level, expected in (("on", "", True), ("off", "", False), ("on", "off", False),
+                                       ("off", "low", True), ("", "xhigh", True)):
+            with mock.patch.object(llm, "THINK", think), mock.patch.object(llm, "THINK_LEVEL", level):
+                self.assertEqual(llm.thinking_on(), expected, (think, level))
 
 
 if __name__ == "__main__":
