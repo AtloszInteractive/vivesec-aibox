@@ -88,6 +88,19 @@ class DriveProbeTest(unittest.TestCase):
         probe.drives_for("anna")
         self.assertEqual(len(box.calls), 2)
 
+    def test_a_scheduled_run_asks_fresh_and_tells_a_lost_channel(self):
+        # F2: a removed right is not granted from the cache, a down box is not "no right"
+        box = FakeBox({"anna": {FINANCE, LEGAL}})
+        probe = drive_probe.DriveProbe(box.fetch, candidates(), ttl=900, clock=Clock())
+        self.assertEqual(probe.drives_for("anna"), [FINANCE, LEGAL])
+        box.reachable["anna"] = {FINANCE}
+        self.assertEqual(probe.drives_for("anna"), [FINANCE, LEGAL])
+        self.assertEqual(probe.drives_for("anna", fresh=True), [FINANCE])
+        box.down = True
+        with self.assertRaises(drive_probe.ChannelDown):
+            probe.drives_for("anna", fresh=True, strict=True)
+        self.assertEqual(probe.drives_for("anna", fresh=True), [])
+
     def test_probe_files_picks_small_files_of_each_drive(self):
         files = [{"path": FINANCE + "/big.pdf", "size": drive_probe.MAX_PROBE_BYTES + 1},
                  {"path": FINANCE + "/empty.txt", "size": 0},

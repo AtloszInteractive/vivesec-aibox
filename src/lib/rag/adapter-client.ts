@@ -424,6 +424,9 @@ export type AdapterJobSummary = {
   queue_position?: number | null;
   /** R-A1: server-side estimate of the time left (a band in seconds), or why there is none. */
   estimate?: AdapterTaskEstimate | null;
+  /** F2: the schedule a run belongs to, and how it ended. */
+  schedule_id?: string | null;
+  schedule?: OfficeScheduleRun | null;
 };
 
 export type AdapterTaskEstimate =
@@ -2462,7 +2465,8 @@ export type OfficeTaskView = {
     files: { path: string; status?: string; reason?: string | null; rows?: number }[];
     skipped: { path: string; reason?: string }[];
   } | null;
-  approved: { by?: string; at?: number } | null;
+  /** F2: `schedule_id` when a scheduled run saved its complete result without a person. */
+  approved: { by?: string; at?: number; schedule_id?: string } | null;
   saves: OfficeTaskSave[];
   /** E32: the sample, whether the own report is wanted next to it, the box's
    *  suggestion when none was named, the filled sample and what can be saved. */
@@ -2471,6 +2475,61 @@ export type OfficeTaskView = {
   suggestedSample: SuggestedSample | null;
   template: OfficeTemplateResult | null;
   outputs: ("template" | "report")[];
+  /** F2: the schedule a run belongs to, and how it ended (saved, skipped…). */
+  scheduleId: string | null;
+  schedule: OfficeScheduleRun | null;
+};
+
+/** F2 (R-M12): how one scheduled run ended (the job list's and the panel's `schedule`). */
+export type OfficeScheduleRun = {
+  schedule_id?: string;
+  due?: number | null;
+  /** saved | stored | partial | question | failed | not_saved | skipped */
+  outcome?: string;
+  reason?: string | null;
+  path?: string | null;
+  late?: boolean;
+  finished?: number;
+  count?: number;
+};
+
+export type OfficeScheduleRule = {
+  freq: "daily" | "weekly" | "monthly";
+  /** HH:MM, the time the result must be ready, in the box's time zone. */
+  time: string;
+  weekdays_only?: boolean;
+  /** 0 = Monday … 6 = Sunday. */
+  days?: number[];
+  day?: number | "last";
+};
+
+export type OfficeSchedule = {
+  scheduleId: string;
+  title: string;
+  query: string;
+  items: string[];
+  recurrence: OfficeScheduleRule;
+  state: "active" | "paused";
+  pausedReason: string | null;
+  nextDue: number | null;
+  nextDueLocal: string | null;
+  nextStartLocal: string | null;
+  timezone: string;
+  output: string | null;
+  format: string | null;
+  target: string | null;
+  jobId: string | null;
+  last: (OfficeScheduleRun & { job_id?: string; at?: number }) | null;
+  pendingJob: string | null;
+  retryReason: string | null;
+};
+
+export type OfficeScheduleList = {
+  /** false: the caller cannot schedule here ("off" or "web_account"). */
+  supported: boolean;
+  reason: string | null;
+  timezone: string;
+  schedules: OfficeSchedule[];
 };
 
 export type OfficeTaskSubmission = AdapterJobSubmission & {
@@ -2671,7 +2730,7 @@ function readTaskView(v: Record<string, unknown>): OfficeTaskView {
         : null,
     approved:
       v.approved && typeof v.approved === "object"
-        ? (v.approved as { by?: string; at?: number })
+        ? (v.approved as { by?: string; at?: number; schedule_id?: string })
         : null,
     saves: objList<OfficeTaskSave>(v.saves),
     sample: readSample(v.sample),
@@ -2681,7 +2740,91 @@ function readTaskView(v: Record<string, unknown>): OfficeTaskView {
     outputs: strList(v.outputs).filter(
       (o): o is "template" | "report" => o === "template" || o === "report",
     ),
+    scheduleId: strOrNull(v.schedule_id),
+    schedule:
+      v.schedule && typeof v.schedule === "object" ? (v.schedule as OfficeScheduleRun) : null,
   };
+}
+
+function readSchedule(v: Record<string, unknown>): OfficeSchedule {
+  const rule = (
+    v.recurrence && typeof v.recurrence === "object" ? v.recurrence : {}
+  ) as OfficeScheduleRule;
+  return {
+    scheduleId: str(v.schedule_id),
+    title: str(v.title) || str(v.query),
+    query: str(v.query),
+    items: strList(v.items),
+    recurrence: rule,
+    state: v.state === "paused" ? "paused" : "active",
+    pausedReason: strOrNull(v.paused_reason),
+    nextDue: numOrNull(v.next_due),
+    nextDueLocal: strOrNull(v.next_due_local),
+    nextStartLocal: strOrNull(v.next_start_local),
+    timezone: str(v.timezone) || "UTC",
+    output: strOrNull(v.output),
+    format: strOrNull(v.format),
+    target: strOrNull(v.target),
+    jobId: strOrNull(v.job_id),
+    last:
+      v.last && typeof v.last === "object"
+        ? (v.last as OfficeScheduleRun & { job_id?: string; at?: number })
+        : null,
+    pendingJob: strOrNull(v.pending_job),
+    retryReason: strOrNull(v.retry_reason),
+  };
+}
+
+/** F2: schedule an approved task (ViVeSecBox users; the box refuses a web account). */
+export async function adapterScheduleCreate(
+  input: Scope & {
+    jobId: string;
+    recurrence: OfficeScheduleRule;
+    output?: "template" | "report";
+    format?: string;
+    target?: string;
+  },
+): Promise<OfficeSchedule> {
+  const { body } = await officeCall(
+    "task/schedule/create",
+    {
+      job_id: input.jobId,
+      recurrence: input.recurrence,
+      output: input.output,
+      format: input.format,
+      target: input.target,
+      ...purposeFields(),
+    },
+    input,
+  );
+  return readSchedule((body.schedule ?? {}) as Record<string, unknown>);
+}
+
+export async function adapterScheduleList(scope: Scope = {}): Promise<OfficeScheduleList> {
+  const { body } = await officeCall("task/schedule/list", {}, scope);
+  return {
+    supported: body.supported === true,
+    reason: strOrNull(body.reason),
+    timezone: str(body.timezone) || "UTC",
+    schedules: objList<Record<string, unknown>>(body.schedules).map(readSchedule),
+  };
+}
+
+export async function adapterScheduleUpdate(
+  scheduleId: string,
+  state: "active" | "paused",
+  scope: Scope = {},
+): Promise<OfficeSchedule> {
+  const { body } = await officeCall(
+    "task/schedule/update",
+    { schedule_id: scheduleId, state },
+    scope,
+  );
+  return readSchedule((body.schedule ?? {}) as Record<string, unknown>);
+}
+
+export async function adapterScheduleDelete(scheduleId: string, scope: Scope = {}) {
+  await officeCall("task/schedule/delete", { schedule_id: scheduleId }, scope);
 }
 
 /** One office-agent call: POST with the VVS scope; a refusal throws an

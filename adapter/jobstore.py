@@ -203,12 +203,15 @@ class JobStore:
     def start(self, user, drive, job_id):
         return self.update(user, drive, job_id, status="running", started=time.time())
 
-    def finish(self, user, drive, job_id, code, result):
+    def finish(self, user, drive, job_id, code, result, **extra):
+        """End a job with its reply; `extra` fields are written with it in the same
+        write (a scheduled run's save, F2), so the list never shows one without the
+        other."""
         return self.update(
             user, drive, job_id,
             status="cancelled" if code == 499 else ("error" if code >= 400 else "done"), code=code,
             result=result, error=(result or {}).get("error") if isinstance(result, dict) else None,
-            finished=time.time(),
+            finished=time.time(), **extra
         )
 
     def progress(self, user, drive, job_id, chars=None, tokens=None):

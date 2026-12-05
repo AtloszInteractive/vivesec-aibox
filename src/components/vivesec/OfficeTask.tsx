@@ -32,6 +32,8 @@ import { useLang, type Lang } from "./i18n";
 import { formatDateTime } from "./date-format";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 import { DriveTag } from "./drive-scope";
+import { ScheduleButton } from "./OfficeSchedule";
+import { lateText, scheduleOutcomeText } from "./schedule-text";
 import {
   SampleOptions,
   SampleSuggestion,
@@ -302,6 +304,9 @@ export function officeErrorText(err: unknown, tm: Tm, drive = ""): string {
 /** A failed job's error in words (the job keeps the code, not the HTTP status). */
 function jobErrorText(view: OfficeTaskView, tm: Tm): string {
   const code = view.error ?? "";
+  if (code === "schedule_skipped") {
+    return scheduleOutcomeText(view.schedule, tm) ?? tm("The scheduled task did not complete.");
+  }
   const text = codeText(code, code === "empty" ? 422 : undefined, tm);
   if (text) return text;
   return view.message || code || tm("The task produced no result.");
@@ -920,7 +925,9 @@ function taskStatusText(view: OfficeTaskView, tm: Tm): string {
   if (view.answeredBy) return tm("Answered: the task continues as a new run.");
   switch (view.taskStatus) {
     case "done":
-      return tm("Ready: check the result, then approve it.");
+      return view.approved?.schedule_id
+        ? tm("Ready: the schedule saved it without human approval.")
+        : tm("Ready: check the result, then approve it.");
     case "partial":
       return tm("Partly ready: some figures were not computed or a control failed.");
     case "question":
@@ -1887,8 +1894,24 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
     <div className="space-y-3 p-3">
       <div className="space-y-1.5">
         <div className="text-[11px] font-semibold uppercase tracking-wide text-ink/40">
-          {tm("Task on files")}
+          {view.scheduleId ? tm("Scheduled task run") : tm("Task on files")}
         </div>
+        {view.scheduleId && view.schedule && (
+          <div
+            className={
+              view.schedule.outcome === "saved"
+                ? "text-[12px] text-emerald-800 dark:text-emerald-200"
+                : NOTE_AMBER
+            }
+          >
+            {scheduleOutcomeText(
+              view.schedule,
+              tm,
+              view.schedule.path ? relPath(view.schedule.path, ctx.drive) : undefined,
+            )}
+            {lateText(view.schedule, tm) && <> {lateText(view.schedule, tm)}</>}
+          </div>
+        )}
         {view.title && view.refines && (
           <div className="text-[13px] font-semibold text-ink">
             {refinementTitle(view.title, tm)}
@@ -2061,12 +2084,17 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
             <>
               <div className="flex items-center gap-1.5 text-[12px] text-emerald-800 dark:text-emerald-200">
                 <Check className="h-3.5 w-3.5" />
-                {view.approved.at
-                  ? tm("Approved at {time}.").replace(
+                {view.approved.schedule_id && view.approved.at
+                  ? tm("Saved by the schedule at {time}, without human approval.").replace(
                       "{time}",
                       formatDateTime(view.approved.at * 1000, lang),
                     )
-                  : tm("Approved.")}
+                  : view.approved.at
+                    ? tm("Approved at {time}.").replace(
+                        "{time}",
+                        formatDateTime(view.approved.at * 1000, lang),
+                      )
+                    : tm("Approved.")}
               </div>
               <div className="space-y-2">
                 {filledSample && (
@@ -2122,6 +2150,11 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
                   {[...view.saves].reverse().map((s, index) => (
                     <SaveLine key={`${s.at ?? index}-${s.format}`} save={s} drive={ctx.drive} />
                   ))}
+                </div>
+              )}
+              {!view.scheduleId && (
+                <div className="border-t border-ink/10 pt-2">
+                  <ScheduleButton view={view} drive={ctx.drive} />
                 </div>
               )}
             </>

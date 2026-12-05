@@ -53,6 +53,10 @@ import {
   adapterTaskStart,
   adapterTaskSubmit,
   adapterTaskSuggest,
+  adapterScheduleCreate,
+  adapterScheduleDelete,
+  adapterScheduleList,
+  adapterScheduleUpdate,
   adapterTemplateLibrary,
   adapterTranscribe,
   AdapterError,
@@ -81,6 +85,9 @@ import {
   type OfficeProposal,
   type OfficeRunChoice,
   type OfficeSaveResult,
+  type OfficeSchedule,
+  type OfficeScheduleList,
+  type OfficeScheduleRule,
   type OfficeTaskSubmission,
   type OfficeTaskView,
   type TaskSample,
@@ -100,6 +107,10 @@ export type {
   OfficeProposalGroup,
   OfficeRunChoice,
   OfficeSaveResult,
+  OfficeSchedule,
+  OfficeScheduleList,
+  OfficeScheduleRule,
+  OfficeScheduleRun,
   OfficeTaskParam,
   OfficeTaskQuestion,
   OfficeTaskSave,
@@ -592,6 +603,35 @@ export function startOfficeProposal(input: {
 
 export function dismissOfficeProposal(proposalId: string, drive?: string): Promise<void> {
   return adapterTaskDismiss(proposalId, { drive });
+}
+
+// F2 (R-M12): schedules of approved tasks. Every call is a POST with a JSON body
+// (the tile's frame socket drops a GET's query string).
+export function createOfficeSchedule(input: {
+  jobId: string;
+  recurrence: OfficeScheduleRule;
+  output?: "template" | "report";
+  format?: string;
+  target?: string;
+  drive?: string;
+}): Promise<OfficeSchedule> {
+  return adapterScheduleCreate(input);
+}
+
+export function listOfficeSchedules(drive?: string): Promise<OfficeScheduleList> {
+  return adapterScheduleList({ drive });
+}
+
+export function setOfficeScheduleState(
+  scheduleId: string,
+  state: "active" | "paused",
+  drive?: string,
+): Promise<OfficeSchedule> {
+  return adapterScheduleUpdate(scheduleId, state, { drive });
+}
+
+export function deleteOfficeSchedule(scheduleId: string, drive?: string): Promise<void> {
+  return adapterScheduleDelete(scheduleId, { drive });
 }
 
 // ---------------------------------------------------------------------------
