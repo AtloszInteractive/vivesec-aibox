@@ -1249,6 +1249,7 @@ class ModelSwapTest(unittest.TestCase):
             self.assertEqual((env["ADAPTER_NUM_PREDICT"], env["ADAPTER_PROMPT_PROFILE"]),
                              ("2048", "standard"))
             self.assertNotIn("ADAPTER_CHAT_TOP_K", env)
+            self.assertNotIn("ADAPTER_MAX_CONTEXT_TOKENS", env)
             self.assertEqual(si.think_levels(conf), set())
 
     def test_qwen4_brings_its_ollama_and_thinking_level_and_matrix_conf_wins(self):
@@ -1259,15 +1260,18 @@ class ModelSwapTest(unittest.TestCase):
         self.assertEqual((env["ADAPTER_GEN_MODEL"], env["ADAPTER_THINK"]), ("qwen4:35b-a3b", "off"))
         self.assertEqual(env["ADAPTER_PROMPT_PROFILE"], "strict")
         self.assertEqual(env["ADAPTER_CHAT_TOP_K"], "10")
+        self.assertEqual(env["ADAPTER_MAX_CONTEXT_TOKENS"], "8000")
         self.assertNotIn("ADAPTER_THINK_LEVEL", env)
         self.assertEqual(si.think_levels(conf), set())
         conf, _ = si.settings("MATRIX_GEN_MODEL=qwen4:35b-a3b\nMATRIX_OLLAMA_IMAGE=ollama/ollama:0.41.0\n"
                               "MATRIX_NUM_CTX=32768\nADAPTER_THINK_LEVEL=low\n"
-                              "ADAPTER_PROMPT_PROFILE=standard\nADAPTER_CHAT_TOP_K=5\n", env={})
+                              "ADAPTER_PROMPT_PROFILE=standard\nADAPTER_CHAT_TOP_K=5\n"
+                              "ADAPTER_MAX_CONTEXT_TOKENS=4000\n", env={})
         self.assertEqual((conf["MATRIX_OLLAMA_IMAGE"], conf["MATRIX_NUM_CTX"]), ("ollama/ollama:0.41.0", "32768"))
         self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_THINK_LEVEL"], "low")
         self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_PROMPT_PROFILE"], "standard")
         self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_CHAT_TOP_K"], "5")
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_MAX_CONTEXT_TOKENS"], "4000")
         self.assertEqual(si.think_levels(conf), {"low"})
 
     def test_an_ollama_too_old_for_the_model_is_named(self):

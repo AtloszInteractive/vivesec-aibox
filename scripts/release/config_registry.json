@@ -1234,7 +1234,7 @@
       "default": "4000",
       "allowed": "positive token budget (not enforced)",
       "fail_safe": "Unset uses the code default; non-integer values raise ValueError and abort startup/import.",
-      "impact": "General retrieval context budget.",
+      "impact": "General retrieval context budget (estimated as words x 1.3 per passage). The Spark installer sets it from the model's profile (GEN_MODELS max_context_tokens; qwen4:35b-a3b 8000, so ten wide-table passages fit); an ADAPTER_MAX_CONTEXT_TOKENS line in matrix.conf or instances/<id>.conf wins.",
       "change": "restart",
       "secret": false,
       "internal": false,

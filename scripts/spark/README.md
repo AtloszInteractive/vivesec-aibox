@@ -978,9 +978,13 @@ Chinese characters into Hungarian answers, copies the prompt's labels and writes
 answers (A/B, 2026-12-05): `strict` adds the prompt rules against these
 (`adapter/README.md`, "Answer guards and the prompt profile"); the output guards run on
 every model. qwen4's profile also sets `ADAPTER_CHAT_TOP_K=10` (`chat_top_k`): its Office
-chat answers from 10 passages instead of the UI's 5 (measured 2026-12-05; qwen3.6 keeps 5).
-An `ADAPTER_PROMPT_PROFILE`, `ADAPTER_NUM_PREDICT` or `ADAPTER_CHAT_TOP_K` line in
-matrix.conf wins.
+chat answers from 10 passages instead of the UI's 5 (measured 2026-12-05; qwen3.6 keeps 5),
+and `ADAPTER_MAX_CONTEXT_TOKENS=8000` (`max_context_tokens`): text passages stay far below
+4000, but a wide table's rows are never split and ten of them came to about 5800 on the dev
+Spark. The budget counts words x 1.3; 8000 stays far below `num_ctx`.
+An `ADAPTER_PROMPT_PROFILE`, `ADAPTER_NUM_PREDICT`, `ADAPTER_CHAT_TOP_K` or
+`ADAPTER_MAX_CONTEXT_TOKENS` line wins: in matrix.conf for the first instance, in
+`instances/<id>.conf` for that instance (the USB kit's matrix.conf sets 4000 for the Matrix AI).
 
 qwen4 has named thinking levels: its `/api/show` lists `thinking.values`
 `[false, low, medium, high, xhigh, max]`, default `high`. Measured on the dev Spark
