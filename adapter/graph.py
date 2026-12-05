@@ -30,7 +30,7 @@ import urllib.request
 GRAPH_EXTS = frozenset((
     ".txt", ".md", ".markdown", ".text", ".csv", ".tsv", ".json", ".log", ".rst", ".yaml",
     ".yml", ".ini", ".xml", ".pdf", ".docx", ".pptx", ".ppt", ".xls", ".html", ".htm", ".rtf",
-    ".xlsx", ".xlsm"))
+    ".xlsx", ".xlsm", ".odt", ".ods", ".odp", ".eml", ".zip"))
 QUERIES = frozenset(("find", "mentioned", "entity", "path", "common", "copresence",
                      "shared", "timeline", "neighborhood", "communities", "ranking"))
 RECENT = 200

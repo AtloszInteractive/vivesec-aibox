@@ -53,6 +53,10 @@ DEFAULT_EXTENSIONS = (
     ".yaml", ".yml", ".ini", ".xml",
     ".pdf", ".docx", ".pptx", ".ppt", ".xls", ".html", ".htm", ".rtf",
     ".xlsx", ".xlsm",
+    # R-Kö1: OpenDocument, e-mail messages and ZIP archives (their readable files
+    # are indexed as sources of their own). An Outlook .msg is stored and listed,
+    # but not read: the RAG records it as an unsupported type.
+    ".odt", ".ods", ".odp", ".eml", ".zip", ".msg",
     # Office templates (E32): stored and scanned, never indexed (the RAG does not
     # read them); a task reads one as its sample through the closed OOXML check.
     ".dotx", ".xltx", ".potx",
