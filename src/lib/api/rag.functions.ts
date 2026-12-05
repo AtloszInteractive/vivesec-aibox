@@ -38,6 +38,8 @@ import {
   adapterSave,
   adapterScope,
   adapterChooseActiveDrive,
+  adapterGetUserProfile,
+  adapterSaveUserProfile,
   adapterSpeak,
   adapterStatus,
   adapterSubmitJob,
@@ -58,6 +60,8 @@ import {
   defaultDrive as adapterDefaultDrive,
   driveRoot,
   type AdapterAction,
+  type AdapterUserProfile,
+  type AdapterUserProfileState,
   type AdapterAnswer,
   type AdapterConversation,
   type AdapterConversationSummary,
@@ -842,6 +846,19 @@ export async function listScope(drive?: string): Promise<ScopeInfo> {
  *  Returns the active drive the box now uses. */
 export async function chooseActiveDrive(choice: string, drive?: string): Promise<string> {
   return (await adapterChooseActiveDrive({ choice, drive })).activeDrive;
+}
+
+export type UserProfile = AdapterUserProfile;
+export type UserProfileState = AdapterUserProfileState;
+
+/** The caller's own profile (F1); the box decides whose it is. */
+export function getMyProfile(): Promise<UserProfileState> {
+  return adapterGetUserProfile();
+}
+
+/** Saves the caller's own profile on the revision it was read at. */
+export function saveMyProfile(profile: UserProfile, base: number): Promise<UserProfileState> {
+  return adapterSaveUserProfile(profile, base);
 }
 
 export async function listDrives(): Promise<DriveList> {

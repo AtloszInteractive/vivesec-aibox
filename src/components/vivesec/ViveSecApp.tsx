@@ -213,6 +213,7 @@ import { ACCENT, ACCENT_TEXT, DANGER_TEXT, inkA, inkText, ON_ACCENT } from "./br
 import { DriveScopeProvider, DriveTag, useDriveLabel, type DriveScopeValue } from "./drive-scope";
 import { asksForPresentation } from "./presentation-request";
 import { ThemeLogo, ThemeMenuItems } from "./ThemeControls";
+import { UserProfileDialog, UserProfileMenuItems } from "./UserProfileDialog";
 
 /* ---------- Types ---------- */
 // One command per function specification v2 quick action (F1-F7), plus /data.
@@ -5211,6 +5212,7 @@ function ThreadDialog({
 function PreferencesMenu() {
   const { lang, setLang, tm } = useLang();
   const [open, setOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
@@ -5278,10 +5280,24 @@ function PreferencesMenu() {
                 );
               })}
               <ThemeMenuItems />
+              <UserProfileMenuItems
+                onOpen={() => {
+                  setOpen(false);
+                  setProfileOpen(true);
+                }}
+              />
             </motion.div>
           </>
         )}
       </AnimatePresence>
+      {profileOpen && (
+        <UserProfileDialog
+          onClose={() => {
+            setProfileOpen(false);
+            trigger.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }

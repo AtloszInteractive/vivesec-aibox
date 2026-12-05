@@ -1450,9 +1450,9 @@ def _call(model, system, user, history=None):
     return reply.get("content") if isinstance(reply, dict) else reply
 
 
-def _edit(report, result, model, grounding, items):
+def _edit(report, result, model, grounding, items, background=""):
     editor = report["editor"]
-    system = editor_system(report["lang"])
+    system = editor_system(report["lang"]) + ("\n\n" + background if background else "")
     user = editor_prompt(report, result, items)
     ids = {table["id"] for table in report["tables"]}
     found, prompt, history, translations = None, user, None, {}
@@ -1588,17 +1588,18 @@ def coverage_notes(result, lang):
     return notes
 
 
-def describe(result, model=None, lang=None, store=None, texts=()):
+def describe(result, model=None, lang=None, store=None, texts=(), background=""):
     """The report description of an office agent result (see the module doc).
     `store` (the task's tablestore) and `texts` ([(path, text)] of the documents) widen
-    the number check to the sources."""
+    the number check to the sources; `background` (the user's own profile, F1) goes
+    after the editor's rules."""
     lang = report_lang(lang or result.get("lang"))
     report = _base(result, lang)
     items, refs = _translatables(report)
     found, translations = None, {}
     if model is not None and result.get("status") != QUESTION:
         grounding = grounding_of(result, store, texts)
-        found, translations = _edit(report, result, model, grounding, items)
+        found, translations = _edit(report, result, model, grounding, items, background)
         if found is not None:
             total, bad = _check(found, grounding)
             check = report["number_check"]

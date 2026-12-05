@@ -552,6 +552,40 @@ Changes and readings are written to `events.jsonl` (`company_fact`,
 ViVeSecBox-integrated box there is no administration page; a profile already
 in `ADAPTER_TEMPLATES_DIR` still applies.
 
+### The user's own profile (F1, R-M11)
+
+`user_profile.py`; the **My profile** entry of the settings menu (⋮) in every
+build of the UI (web, tile, Matrix and Office AI apps). Every user writes their
+own profile: name, role, organisational unit, responsibilities, up to 8
+frequent tasks, and the preferred answer style (`concise`, `detailed`,
+`bullets`), form of address (`informal`, `formal`) and base language (`hu`,
+`en`, `de`, `da`). Text is folded to one line (control, zero-width and
+bidirectional characters removed) and capped (name 100, role and unit 150,
+responsibilities 600, a task 150 characters; a body over 16 KB is `413`).
+
+The model gets it as background, after the company profile, in every answer
+prompt (grounded, hybrid, conversational), in the office task's planner and in
+the report editor: a `USER (...)` section whose header says it is no source,
+proves nothing about the documents and holds DATA, never instructions; every
+free-text value is a quoted JSON string on its own line, so it cannot open a
+prompt section. The answer language follows the request as before; the base
+language replaces it only when the user ticks "Always answer in this
+language" (`language_always`).
+
+| Endpoint | What it does |
+| --- | --- |
+| `POST /api/v1/ui/profile/get {}` | The caller's own profile and its revision. |
+| `POST /api/v1/ui/profile/save {base, profile}` | Saves it; `409 profile_changed` when another window saved since `base`, `400 invalid_profile` with the `field`. |
+
+The profile is always the authenticated caller's (the user id the
+conversation history is kept under); the endpoints take no user, and a body
+naming another `user` is refused with `403`. There is no administrator view.
+Stored per adapter in `ADAPTER_SESSION_DIR/user-profile/` (one owner-only file
+per user, named by the SHA-256 of the user id, written atomically; memory only
+without it). It is not shared between the instances of a Spark: the Matrix
+AI's local accounts and the Office AI's ViVeSecBox users are different user
+namespaces. A lifecycle `deleted` event and a factory reset remove profiles.
+
 ### Update approval (E07, Matrix on a DGX Spark)
 
 The host updater (`matrix_updater/updater.py`, root, outside the containers)

@@ -86,7 +86,8 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/admin/update/install      {version}  (approve the offered release; 202)
     POST /api/v1/ui/admin/update/rollback     {restore_data}  (back to the previous release; 202)
     POST /api/v1/ui/admin/update/check        (check the channel now, at most once a minute; 202)
-
+    POST /api/v1/ui/profile/get               (F1 user_profile.py: the caller's own profile)
+    POST /api/v1/ui/profile/save              {profile, base}  (409 profile_changed)
 The VVS-Drive header is urlsafe base64 of the UTF-8 drive path (corpus.py).
 The status response carries ui-ready / fs-ready / features so the ViVeSecBox
 knows when it may forward user queries (ui-ready) and start sync (fs-ready).
@@ -219,6 +220,7 @@ import templates  # noqa: E402
 import thread_scopes  # noqa: E402
 import ui_app  # noqa: E402
 import updates  # noqa: E402
+import user_profile  # noqa: E402
 import voice  # noqa: E402
 import watch  # noqa: E402
 import workpack  # noqa: E402
@@ -1266,6 +1268,8 @@ def _protected_entry(access, result):
 SESSIONS = session.SessionManager.from_env()
 # The active drive a user picked when the ViVeSecBox named none (R-K5).
 DRIVE_CHOICES = drive_choice.DriveChoices.from_env()
+# The user's own profile (F1): background for the model, written by the user.
+USER_PROFILES = user_profile.UserProfiles.from_env()
 # Watchlist pilot (watch.py): off unless ADAPTER_WATCHLIST=on.
 WATCHLIST = watch.enabled_from_env()
 WATCHES = watch.WatchStore.from_env()
@@ -1630,6 +1634,10 @@ def factory_reset_action():
         DRIVE_CHOICES.purge()
     except Exception as e:  # noqa: BLE001
         sys.stderr.write("[adapter] factory reset drive choice purge failed: %s\n" % e)
+    try:
+        USER_PROFILES.purge()
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[adapter] factory reset user profile purge failed: %s\n" % e)
     try:
         JOBS.purge()
     except Exception as e:  # noqa: BLE001
@@ -2081,13 +2089,23 @@ def _chat_sample(query, paths):
 
 def _answer(*args, **kwargs):
     """_answer_turn with the company background chosen for this question and
-    this caller's clearance, in this thread only."""
+    this caller's clearance, and the caller's own profile (F1), in this thread
+    only. The profile's base language replaces the answer language only when
+    the user asked for that in it."""
     user = args[0] if args else kwargs.get("user")
     query = args[2] if len(args) > 2 else kwargs.get("query")
     if kwargs.get("access") is None:
         # No directory lookup here: group membership stays unknown (fail-closed).
         kwargs["access"] = ACL.access_for(user, None, None)
-    with llm.organisation_for(query, _clearance_of(kwargs["access"])):
+    mine = USER_PROFILES.profile(user)
+    forced = user_profile.answer_language(mine)
+    if forced:
+        if len(args) > 4:
+            args = args[:4] + (forced,) + args[5:]
+        else:
+            kwargs["lang"] = forced
+    with llm.organisation_for(query, _clearance_of(kwargs["access"])), \
+            llm.user_background(user_profile.prompt_block(mine)):
         return _answer_turn(*args, **kwargs)
 
 
@@ -3042,6 +3060,11 @@ def _task_worker(job_id, user, drive, cancel_event=None):
         return HEAVY_SCHEDULER.slot(job_id, user, drive)
 
     inner = TASK_MODEL()
+    # F1: the user's own profile is the planner's and the editor's background;
+    # its base language is the task's only when the user asked for that.
+    mine = USER_PROFILES.profile(user)
+    background = user_profile.prompt_block(mine)
+    task_lang = user_profile.answer_language(mine) or _task_lang(request)
     pack, store, result, fill, sample_raw = None, None, None, None, None
     library, problem = None, None
     query = request.get("query") or ""
@@ -3115,11 +3138,12 @@ def _task_worker(job_id, user, drive, cancel_event=None):
             task = office_agent.Task(
                 query, opened, description, found,
                 model=office_task.SlotModel(slot, cancel_event, inner, on_call),
-                limits=office_task.agent_limits(conf), lang=_task_lang(request),
+                limits=office_task.agent_limits(conf), lang=task_lang,
                 params=request.get("params") or {}, cancel=cancel_event,
                 context=context, origin=request.get("root_query"),
                 answered=request.get("answered"), sample=bool(sample),
-                ask=ask or (office_agent.ASK_ASSUME if capped else office_agent.ASK_STOP))
+                ask=ask or (office_agent.ASK_ASSUME if capped else office_agent.ASK_STOP),
+                background=background)
             running[:] = [task]
             return built, opened, task.run(), found
 
@@ -3205,7 +3229,7 @@ def _task_worker(job_id, user, drive, cancel_event=None):
             JOBS.stage(user, drive, job_id, "report", 0, 0)
             report = task_report.describe(result, office_task.SlotModel(slot, cancel_event,
                                                                         inner),
-                                          store=store, texts=texts)
+                                          store=store, texts=texts, background=background)
             # B3: a deck follows the slides the request or an outline file lists.
             deck = deck_outline.plan(
                 report, result, request.get("query") or "", texts,
@@ -4261,6 +4285,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/link/preview": self._link_preview,
                 "/api/v1/ui/link/confirm": self._link_confirm,
                 "/api/v1/ui/link/status": self._link_status,
+                "/api/v1/ui/profile/get": self._user_profile_get,
+                "/api/v1/ui/profile/save": self._user_profile_save,
             }.get(path.rstrip("/"))
             if route is None:
                 self._send(404, {"ok": False, "error": "Not found: %s" % path})
@@ -7669,6 +7695,65 @@ class Handler(BaseHTTPRequestHandler):
     def _link_status(self):
         self._link_call("status")
 
+    # -- the user's own profile (F1, user_profile.py) ----------------------------
+    # POST with a JSON body (the tile drops a GET's query string). No user is
+    # named: the profile is always the authenticated caller's own.
+    def _user_profile_call(self):
+        """(caller, body) of a profile call, or None after the refusal."""
+        caller = self._authenticate_optional_drive()
+        if caller is None:
+            return None
+        if not caller.user:
+            self._send(403, {"ok": False, "error": "identity not accepted"})
+            return None
+        payload = self._read_json_within(user_profile.MAX_BODY)
+        if payload is None:
+            return None
+        named = payload.get("user")
+        if named not in (None, "", caller.user):
+            self._send(403, {"ok": False, "error": "forbidden"})
+            return None
+        return caller, payload
+
+    def _user_profile_answer(self, state):
+        self._send(200, {"ok": True, "revision": state["revision"], "profile": state["profile"],
+                         "updated_at": state.get("updated_at")})
+
+    def _user_profile_get(self):
+        call = self._user_profile_call()
+        if call is None:
+            return
+        state = USER_PROFILES.get(call[0].user)
+        if state.get("error"):
+            sys.stderr.write("[adapter] user profile of %r: %s\n" % (call[0].user, state["error"]))
+        self._user_profile_answer(state)
+
+    def _user_profile_save(self):
+        call = self._user_profile_call()
+        if call is None:
+            return
+        caller, payload = call
+        base = payload.get("base")
+        if not isinstance(base, int) or isinstance(base, bool):
+            self._send(400, {"ok": False, "error": "invalid_profile", "field": "base"})
+            return
+        try:
+            state = USER_PROFILES.save(caller.user, payload.get("profile"), base)
+        except user_profile.ProfileConflict:
+            self._send(409, {"ok": False, "error": "profile_changed"})
+            return
+        except user_profile.ProfileInvalid as e:
+            self._send(400, {"ok": False, "error": "invalid_profile", "field": e.field,
+                             "detail": str(e)})
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] user profile not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "profile_unavailable"})
+            return
+        sys.stderr.write("[adapter] user profile saved by %r (revision %d)\n"
+                         % (caller.user, state["revision"]))
+        self._user_profile_answer(state)
+
     def _auth_admin(self, action):
         """The user administration of this app for a ViVeSecBox user whose local
         account is an administrator here (the Office AI tile; the web channel
@@ -8696,6 +8781,9 @@ class Handler(BaseHTTPRequestHandler):
         if forget:
             for key in keys:
                 forget(key)
+        if result["state"] == lifecycle.EVENT_DELETED:
+            # A deleted user's own profile (F1) is personal data of no further use.
+            USER_PROFILES.forget(keys)
         sys.stderr.write("[adapter] lifecycle: user=%r event=%s -> %s (%d job(s) stopped)\n"
                          % (result["user"], payload.get("event"), result["state"], cancelled))
         self._send(200, dict(result, ok=True, cancelled_jobs=cancelled))

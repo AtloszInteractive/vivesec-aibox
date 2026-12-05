@@ -1460,7 +1460,7 @@
       "default": null,
       "allowed": "directory path or empty",
       "fail_safe": "Empty keeps default sessions in memory; creation errors ignored until use.",
-      "impact": "Spill directory for default-session chat state.",
+      "impact": "Spill directory for default-session chat state, the active-drive choices and the users' own profiles (user-profile/).",
       "change": "restart",
       "secret": false,
       "internal": false,

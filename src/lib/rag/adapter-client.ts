@@ -911,6 +911,65 @@ export async function adapterChooseActiveDrive(input: {
   };
 }
 
+/** The user's own profile (F1): background the assistant gets, written by the user. */
+export type AdapterUserProfile = {
+  name: string;
+  role: string;
+  unit: string;
+  responsibilities: string;
+  tasks: string[];
+  style: "" | "concise" | "detailed" | "bullets";
+  address: "" | "informal" | "formal";
+  language: "" | "hu" | "en" | "de" | "da";
+  language_always: boolean;
+};
+
+export type AdapterUserProfileState = { revision: number; profile: AdapterUserProfile };
+
+/**
+ * POST /api/v1/ui/profile/get | save — always the caller's own profile; the box
+ * takes no user parameter. A save names the revision it was made on (409
+ * profile_changed when another window saved in between; 400 invalid_profile
+ * with the `field`, which becomes the error's message).
+ */
+async function userProfileCall(
+  operation: "get" | "save",
+  body: Record<string, unknown>,
+): Promise<AdapterUserProfileState> {
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/profile/${operation}`, {
+    method: "POST",
+    headers: vvsHeaders(demoDrive(), demoUser()),
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(FILES_TIMEOUT_MS),
+  });
+  const j = await safeJson(res);
+  if (!res.ok || !j.profile) {
+    const code = typeof j.error === "string" ? j.error : undefined;
+    throw new AdapterError(
+      typeof j.field === "string"
+        ? j.field
+        : (code ?? `ui/profile/${operation} HTTP ${res.status}`),
+      res.status,
+      code,
+    );
+  }
+  return {
+    revision: typeof j.revision === "number" ? j.revision : 0,
+    profile: j.profile as AdapterUserProfile,
+  };
+}
+
+export function adapterGetUserProfile(): Promise<AdapterUserProfileState> {
+  return userProfileCall("get", {});
+}
+
+export function adapterSaveUserProfile(
+  profile: AdapterUserProfile,
+  base: number,
+): Promise<AdapterUserProfileState> {
+  return userProfileCall("save", { profile, base });
+}
+
 /**
  * Agentic query over the async long-poll channel: submit the job (/ui/ask),
  * then bounded long-poll (/ui/poll) until it completes. The VVS-Drive header is
