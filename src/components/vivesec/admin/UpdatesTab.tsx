@@ -3,9 +3,13 @@
 // updater's state on and writes the request (adapter/updates.py); installing
 // happens on the host, and the services restart meanwhile, so this page keeps
 // polling and treats a lost connection during an installation as expected.
+// There is no refresh button: the tab loads when it is opened (opening it again
+// reloads it, also after an error) and polls while something is under way. One
+// release updates every instance of the box (the Matrix and the Office AI): the
+// updater names the further ones in `instances`, and the page says so.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { History, RefreshCw, RotateCcw, Search, ShieldAlert, Download } from "lucide-react";
+import { History, RotateCcw, Search, ShieldAlert, Download } from "lucide-react";
 
 import {
   AdminError,
@@ -163,18 +167,12 @@ export function UpdatesTab() {
         title={tm("Updates")}
         icon={<Download className="h-4 w-4" />}
         actions={
-          <div className="flex items-center gap-2">
-            {state !== null && (
-              <Button busy={busy} disabled={!canCheck} onClick={() => void checkNow()}>
-                <Search className="h-3.5 w-3.5" />
-                {tm("Check now")}
-              </Button>
-            )}
-            <Button busy={busy} onClick={() => void load()}>
-              <RefreshCw className="h-3.5 w-3.5" />
-              {tm("Refresh")}
+          state !== null && (
+            <Button busy={busy} disabled={!canCheck} onClick={() => void checkNow()}>
+              <Search className="h-3.5 w-3.5" />
+              {tm("Check for updates")}
             </Button>
-          </div>
+          )
         }
       >
         {error && <Notice tone="error">{error}</Notice>}
@@ -185,6 +183,13 @@ export function UpdatesTab() {
         )}
         {enabled === false && (
           <p className="text-xs text-ink/60">{tm("Updates are not set up on this AI Box.")}</p>
+        )}
+        {(state?.instances?.length ?? 0) > 0 && (
+          <Notice tone="warn">
+            {tm(
+              "An update installs the Matrix AI and the Office AI together; both restart while it runs.",
+            )}
+          </Notice>
         )}
         {state && (
           <div className="space-y-3 text-xs">
