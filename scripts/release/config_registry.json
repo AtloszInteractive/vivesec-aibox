@@ -1487,7 +1487,7 @@
       "default": null,
       "allowed": "directory path or empty",
       "fail_safe": "Empty keeps default sessions in memory; creation errors ignored until use.",
-      "impact": "Spill directory for default-session chat state, the active-drive choices and the users' own profiles (user-profile/).",
+      "impact": "Spill directory for default-session chat state, the active-drive and \"Search in\" choices (drive-choice/) and the users' own profiles (user-profile/).",
       "change": "restart",
       "secret": false,
       "internal": false,
@@ -1664,7 +1664,7 @@
       "default": "",
       "allowed": "directory path or empty",
       "fail_safe": "Empty keeps the company profile in <ADAPTER_TEMPLATES_DIR>/company, of this adapter only (the Jetson and every box before R-K7). Set: changes hold a file lock across the adapters sharing the folder, a change on an older revision is refused (409 profile_changed), an unreadable profile gives no background and refuses changes.",
-      "impact": "The folder of the company profile (E12) when several adapters share it (R-K7): on the Spark the installer mounts /var/lib/vivesec-matrix/company into every instance at /company, so the Matrix AI and the Office AI use one profile, editable by the administrator of either app; history entries name the app (ADAPTER_IDENTITY_APP, else main). Wired by the Spark installer (matrix.conf and instance files may not set it).",
+      "impact": "The folder of the company profile (E12) when several adapters share it (R-K7): on the Spark the installer mounts /var/lib/vivesec-matrix/company into every instance at /company, so the Matrix AI and the Office AI use one profile and one logo (R-A2), editable by the administrator of either app; history entries name the app (ADAPTER_IDENTITY_APP, else main). Wired by the Spark installer (matrix.conf and instance files may not set it).",
       "change": "restart",
       "secret": false,
       "internal": false

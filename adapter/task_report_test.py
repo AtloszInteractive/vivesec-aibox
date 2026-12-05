@@ -452,6 +452,22 @@ class RenderTest(unittest.TestCase):
         self.assertNotIn("word/header2.xml", parts)
         self.assertEqual((frame.refs, sorted(frame.parts)), before)
 
+    def test_the_organisations_logo_in_the_builtin_header_only(self):
+        import company_logo
+        logo = company_logo.read(template_set.LOGO)
+        data = tr.render_docx(self.report(), now=0, logo=logo)
+        parts = package_parts(data)
+        self.assertEqual(parts["word/media/logo.png"], logo.data)
+        header = parts["word/header1.xml"].decode("utf-8")
+        self.assertIn('r:embed="rIdLogo1"', header)
+        self.assertLess(header.index("<w:drawing>"), header.index("OEE 2025"))
+        ooxml_guard.check(data, "docx", name="r.docx")
+        frame = report_layout.builtin_frame("hu")
+        self.assertNotIn("word/media/logo.png",
+                         package_parts(tr.render_docx(self.report(), frame=frame, logo=logo)))
+        deck = package_parts(tr.render_pptx(self.report(), now=0, logo=logo))
+        self.assertEqual(deck["ppt/media/logo.png"], logo.data)
+
     def test_an_auto_number_column_gets_the_decimals_its_values_need(self):
         table = {"formats": ["auto", "auto", "auto", "text"],
                  "rows": [[1, 2.5, 0.123456, "a"], [3, 1.25, 2, "b"]]}

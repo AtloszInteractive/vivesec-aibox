@@ -2111,15 +2111,17 @@ def local_time(now=None, offset=None):
     return time.gmtime(now + offset * 60) if offset is not None else time.localtime(now)
 
 
-def render_docx(report, frame=None, now=None, offset=None):
+def render_docx(report, frame=None, now=None, offset=None, logo=None):
     """The report as a short .docx (bytes): see the module doc. `frame` is an
-    organisation's templates.DocxFrame or None for the built-in look; `now` dates
-    the footer, at the caller's UTC `offset` (minutes) when given."""
+    organisation's templates.DocxFrame or None for the built-in look, whose page
+    header carries the organisation's `logo` (company_logo.Logo) when given;
+    `now` dates the footer, at the caller's UTC `offset` (minutes) when given."""
     lang = report["lang"]
     frame = report_layout.dress(
         frame if frame is not None else report_layout.builtin_frame(lang), report["title"],
         time.strftime("%Y-%m-%d", local_time(now, offset)),
-        phrase("page", lang, page="{page}", pages="{pages}"))
+        phrase("page", lang, page="{page}", pages="{pages}"),
+        logo=logo if frame is None else None)
     styles = frame.styles
     tables = {table["id"]: table for table in report["tables"]}
     place = placements(report)
@@ -2512,11 +2514,12 @@ def deck_slides(report):
     return slides
 
 
-def render_pptx(report, master=None, now=None, offset=None):
+def render_pptx(report, master=None, now=None, offset=None, logo=None):
     """The report as a presentation (bytes): deck_slides() on the slide master of
     `master` (an ooxml_guard.OoxmlPackage of a .pptx/.potx), or, without one or when
-    it cannot carry the slides, on the built-in look (docgen.render_pptx). The cover
-    carries the date, at the caller's UTC `offset` (minutes) when given."""
+    it cannot carry the slides, on the built-in look (docgen.render_pptx) with the
+    organisation's `logo`. The cover carries the date, at the caller's UTC `offset`
+    (minutes) when given."""
     slides = deck_slides(report)
     slides[0]["body"] = slides[0]["body"] + [time.strftime("%Y-%m-%d", local_time(now, offset))]
     if master is not None:
@@ -2525,4 +2528,4 @@ def render_pptx(report, master=None, now=None, offset=None):
         except pptx_master.FillError as e:
             sys.stderr.write("[adapter] slide master not used: %s\n" % e)
     return docgen.render_pptx("", report["title"], slides=pptx_master.cap(
-        pptx_master.split_slides(slides), lang=report["lang"])[0])
+        pptx_master.split_slides(slides), lang=report["lang"])[0], logo=logo)

@@ -191,6 +191,18 @@ over ws-fs like a drive the box named. The choice travels in a POST body
 because the tile's frame socket passes no custom header and drops the query of
 a GET.
 
+The app's **Search in** choice (the active drive, every granted drive, or some
+of them) is kept on the box too, per user and channel (R-A2,
+`drive_choice.ScopeChoices`, `ADAPTER_SESSION_DIR/drive-choice/scope.json`), so
+it follows the user to another browser: `POST /api/v1/ui/scope/search {"mode":
+"active"|"all"|"pick", "drives": [...]}` stores it (a pick may only name drives
+`GET /api/v1/ui/scope` offers the caller, `403` otherwise; `active` forgets it),
+and `GET /api/v1/ui/scope` returns it as `search` (`null`: none), the stored
+drives the caller is no longer granted left out. It is a preference, never a
+grant: the app still sends the drives as a narrowing of every request, which
+the box checks as before. An older browser copy (`localStorage`) moves to the
+box once.
+
 The box probe (`drive_probe.py`, `ADAPTER_SCOPE_BOX_PROBE`, on by default in
 `vivesecbox` integration) is the fallback for a tile request without
 `VVS-Other-Drives` (the tile sent none until late 2026-11; with the header it
@@ -584,9 +596,23 @@ the own folders are not touched).
 | `GET /api/v1/ui/admin/company/documents?q=` | Indexed files of this adapter the administrator may read, filtered by name, sorted, at most 300 (`truncated` says when a search should narrow it). Also `POST {q}`. |
 | `POST /api/v1/ui/admin/company/extract {paths}` | Starts a reading (`409 busy` while one runs, `404` for a file the administrator cannot see). |
 | `POST /api/v1/ui/admin/company/extract/cancel` | Stops it; the proposals found so far stay. |
+| `POST /api/v1/ui/admin/company/logo {content_b64}` | R-A2: the organisation's logo, a PNG or JPEG (at most 1 MB, 8–4000 pixels a side, 1 000 000 pixels). clamd checks it as any template upload; the box keeps a cleaned copy (metadata chunks and segments dropped; 8-bit PNG or 1/2/4-bit palette, not interlaced; JPEG baseline/progressive, grey or RGB). Refusals: `not_image`, `too_large` (413), `too_small`, `too_many_pixels`, `unsupported_image`, `broken`, `infected` (422). |
+| `POST /api/v1/ui/admin/company/logo/delete {}` | Removes it. |
+| `POST /api/v1/ui/company/view {}` | Every signed-in user: the facts in effect up to the caller's clearance (group, field, label, value only), the schema, the logo's description and `editable` (the caller administers the profile). The read-only **Company details** entry of the settings menu. |
+| `POST /api/v1/ui/company/logo {}` | Every signed-in user: the logo (`content_b64`, `content_type`); `404 no_logo` without one. |
+
+The logo is kept with the facts (`logo.png` or `logo.jpg` in the company
+folder, so `ADAPTER_COMPANY_DIR` shares it between the instances of a Spark)
+and goes into the **built-in look** of every file the box writes: the page
+header of a DOCX (chat answer, task report, dossier, the Word-frame preview of
+the built-in look), the top right corner of every PDF page, and the slide master
+of a built-in PPTX. An organisation's own Word frame (Templates) or default
+slide master replaces the built-in look, and the logo with it; a filled sample
+is the user's own document and never gets it. XLSX files carry no logo.
 
 Changes and readings are written to `events.jsonl` (`company_fact`,
-`company_state`, `company_delete`, `company_restore`, `company_extract`). On a
+`company_state`, `company_delete`, `company_restore`, `company_extract`,
+`company_logo`, `company_logo_delete`, `company_logo_rejected`). On a
 ViVeSecBox-integrated box there is no administration page; a profile already
 in `ADAPTER_TEMPLATES_DIR` still applies.
 

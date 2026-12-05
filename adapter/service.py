@@ -23,6 +23,9 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     GET  /api/v1/ui/files                     (session-stored generated files)
     GET  /api/v1/ui/files/download?name=...   (tunnel download fallback)
     POST /api/v1/ui/files/children            {path}  (folder listing, scope + ACL)
+    POST /api/v1/ui/scope/search              {mode: active|all|pick, drives}: the user's
+                                              "Search in" choice, kept per user; GET
+                                              /api/v1/ui/scope returns it (`search`)
     GET  /api/v1/ui/insight                   (system view over what the caller sees)
     POST /api/v1/ui/stt                       {audio_b64,content_type,lang} -> {text}
     POST /api/v1/ui/tts                       {text,lang} -> audio bytes
@@ -97,6 +100,11 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/admin/company/fact | state | delete | restore   {base, ...}
     GET  /api/v1/ui/admin/company/history?id= | documents?q=
     POST /api/v1/ui/admin/company/extract {paths} | extract/cancel  (proposals from documents)
+    POST /api/v1/ui/admin/company/logo        {content_b64}  (R-A2 company_logo.py: PNG/JPEG)
+    POST /api/v1/ui/admin/company/logo/delete {}
+    POST /api/v1/ui/company/view              {} the effective facts up to the caller's
+                                              clearance, the logo's description, `editable`
+    POST /api/v1/ui/company/logo              {} the logo (content_b64), 404 without one
     GET  /api/v1/ui/admin/update              (E07 updates.py: what the host updater offers and does)
     POST /api/v1/ui/admin/update/install      {version}  (approve the offered release; 202)
     POST /api/v1/ui/admin/update/rollback     {restore_data}  (back to the previous release; 202)
@@ -214,6 +222,7 @@ import office_task  # noqa: E402
 import office_suggest  # noqa: E402
 import orchestrator  # noqa: E402
 import company_extract  # noqa: E402
+import company_logo  # noqa: E402
 import company_profile  # noqa: E402
 import proactive  # noqa: E402
 import prose_task  # noqa: E402
@@ -1118,6 +1127,16 @@ llm.ORGANISATION = lambda question, clearance: company_profile.prompt_block(
     COMPANY.facts(), question, clearance)
 
 
+def _company_logo():
+    """The organisation's logo for the built-in look of a written file, or None.
+    A logo that cannot be read never stops a file from being written."""
+    try:
+        return COMPANY.logo()
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[adapter] company logo not used: %s\n" % e)
+        return None
+
+
 def _take_over_card():
     """The organisation card of the first step becomes profile facts, once."""
     try:
@@ -1310,6 +1329,8 @@ def _protected_entry(access, result):
 SESSIONS = session.SessionManager.from_env()
 # The active drive a user picked when the ViVeSecBox named none (R-K5).
 DRIVE_CHOICES = drive_choice.DriveChoices.from_env()
+# The user's last "Search in" choice (R-K5, R-A2): kept on the box, per user.
+SCOPE_CHOICES = drive_choice.ScopeChoices.from_env()
 # The user's own profile (F1): background for the model, written by the user.
 USER_PROFILES = user_profile.UserProfiles.from_env()
 # Watchlist pilot (watch.py): off unless ADAPTER_WATCHLIST=on.
@@ -1676,6 +1697,10 @@ def factory_reset_action():
         DRIVE_CHOICES.purge()
     except Exception as e:  # noqa: BLE001
         sys.stderr.write("[adapter] factory reset drive choice purge failed: %s\n" % e)
+    try:
+        SCOPE_CHOICES.purge()
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[adapter] factory reset scope choice purge failed: %s\n" % e)
     try:
         USER_PROFILES.purge()
     except Exception as e:  # noqa: BLE001
@@ -4413,7 +4438,8 @@ def _task_content(job, output, fmt, offset, current, access, box_user, master, n
     if notice:
         report = dict(report, notice=notice)
     return office_task.render(report, fmt, TEMPLATES.docx_frame() if fmt == "docx" else None,
-                              offset=offset, master=master() if fmt == "pptx" else None)
+                              offset=offset, master=master() if fmt == "pptx" else None,
+                              logo=_company_logo())
 
 
 def _task_filled(job, fill, current, access, box_user, offset=None):
@@ -5087,6 +5113,11 @@ class Handler(BaseHTTPRequestHandler):
                 # The tile and the Matrix bootloader drop a GET's query string.
                 "/api/v1/ui/admin/company/history": self._admin_company_history,
                 "/api/v1/ui/admin/company/documents": self._admin_company_documents,
+                "/api/v1/ui/admin/company/logo": self._admin_company_logo,
+                "/api/v1/ui/admin/company/logo/delete": self._admin_company_logo_delete,
+                "/api/v1/ui/company/view": self._company_read,
+                "/api/v1/ui/company/logo": self._company_logo_read,
+                "/api/v1/ui/scope/search": self._scope_search,
                 "/api/v1/ui/admin/update/install": self._admin_update_install,
                 "/api/v1/ui/admin/update/rollback": self._admin_update_rollback,
                 "/api/v1/ui/admin/update/check": self._admin_update_check,
@@ -6074,7 +6105,8 @@ class Handler(BaseHTTPRequestHandler):
                                          answer=payload.get("kind") == "answer",
                                          master=self._default_master(user, drive)
                                          if docgen.normalize_format(requested) == "pptx"
-                                         else None)
+                                         else None,
+                                         logo=_company_logo())
             name = docgen.with_extension(name, fmt)
         else:
             self._send(400, {"ok": False, "error": "Missing 'content_b64' or 'text'"})
@@ -7172,6 +7204,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"ok": False, "error": str(e)})
             return
         visible = _visible(self._access())
+        roots = [root for root in resolved.drive_roots
+                 if root == resolved.active_root or visible(root)]
         self._send(200, {
             "ok": True,
             "active_drive": resolved.active_root,
@@ -7185,8 +7219,39 @@ class Handler(BaseHTTPRequestHandler):
             "drives": [{"path": root,
                         "name": root.rsplit("/", 1)[-1],
                         "active": root == resolved.active_root}
-                       for root in resolved.drive_roots
-                       if root == resolved.active_root or visible(root)]})
+                       for root in roots],
+            # The caller's last "Search in" choice (POST /ui/scope/search) within
+            # the drives above; null: none (the active drive alone).
+            "search": drive_choice.visible(
+                SCOPE_CHOICES.get(drive_choice.key_of(self._caller)), roots)})
+
+    def _scope_search(self):
+        """{mode: active|all|pick, drives}: the caller's "Search in" choice, kept
+        per user (R-K5, R-A2). A preference, never a grant: a pick may only name
+        drives the scope info offers this caller now (else 403), and every
+        request is still narrowed and checked on its own."""
+        vvs = self._read_vvs()
+        if vvs is None:
+            return
+        user, drive = vvs
+        payload = self._read_json()
+        try:
+            choice = drive_choice.clean_scope(payload if isinstance(payload, dict) else None)
+            resolved = _resolve_scope(self.headers, user, drive, self._caller)
+        except ValueError as e:
+            self._send(400, {"ok": False, "error": "invalid_scope", "message": str(e)[:200]})
+            return
+        visible = _visible(self._access())
+        roots = [root for root in resolved.drive_roots
+                 if root == resolved.active_root or visible(root)]
+        kept = drive_choice.visible(choice, roots)
+        if choice["mode"] == "pick" and (kept is None or len(kept["drives"]) != len(
+                choice["drives"])):
+            self._send(403, {"ok": False, "error": "drive outside the request scope"})
+            return
+        SCOPE_CHOICES.set(drive_choice.key_of(self._caller),
+                          None if choice["mode"] == "active" else kept)
+        self._send(200, {"ok": True, "search": None if choice["mode"] == "active" else kept})
 
     def _scope_active(self):
         """The user picks the active drive when the box named none (R-K5).
@@ -8145,7 +8210,8 @@ class Handler(BaseHTTPRequestHandler):
         text, title = built
         if not self._log_graph(ctx, "export:dossier", bound_id, []):
             return
-        content, fmt = docgen.render(text, fmt, title=title, frame=TEMPLATES.docx_frame())
+        content, fmt = docgen.render(text, fmt, title=title, frame=TEMPLATES.docx_frame(),
+                                     logo=_company_logo())
         safe = re.sub(r"[^\w\- ]+", "", title, flags=re.UNICODE).strip().replace(" ", "_")
         sys.stderr.write("[adapter] graph: dossier (%s) by %s\n" % (fmt, user))
         self._send(200, {"ok": True, "name": docgen.with_extension(safe or "dossier", fmt),
@@ -9390,7 +9456,8 @@ class Handler(BaseHTTPRequestHandler):
         if version and frame is None:
             self._send(404, {"ok": False, "error": "not-found"})
             return
-        content, _ = docgen.render(text, "docx", title=title[:200], frame=frame)
+        content, _ = docgen.render(text, "docx", title=title[:200], frame=frame,
+                                   logo=_company_logo())
         self._send(200, {"ok": True, "name": "template-preview.docx",
                          "content_type": docgen.content_type("docx"), "size": len(content),
                          "content_b64": base64.b64encode(content).decode("ascii")})
@@ -9632,7 +9699,104 @@ class Handler(BaseHTTPRequestHandler):
                 "extraction": COMPANY_READER.status(),
                 "limits": {"max_label": company_profile.MAX_LABEL,
                            "max_value": company_profile.MAX_VALUE,
-                           "max_documents": company_extract.MAX_DOCUMENTS}}
+                           "max_documents": company_extract.MAX_DOCUMENTS},
+                "logo": self._logo_meta(),
+                "logo_limits": {"max_bytes": company_logo.MAX_BYTES,
+                                "max_side": company_logo.MAX_SIDE,
+                                "max_pixels": company_logo.MAX_PIXELS,
+                                "formats": list(company_logo.FORMATS)}}
+
+    @staticmethod
+    def _logo_meta():
+        logo = _company_logo()
+        return logo.meta() if logo is not None else None
+
+    # -- the organisation's logo (R-A2, company_logo.py) ------------------------------
+    def _admin_company_logo(self):
+        """{content_b64}: a PNG or JPEG that, once clamd and the image check let it
+        through, is the organisation's logo in the built-in look of every file."""
+        upload = self._json_upload(COMPANY.configured, "templates_not_configured",
+                                   company_logo.MAX_BYTES)
+        if upload is None:
+            return
+        caller, raw, _name = upload
+        sha256 = hashlib.sha256(raw).hexdigest()
+        refused = self._template_scan(raw)
+        if refused:
+            self._admin_event("company_logo_rejected", caller, "company/logo",
+                              reason=refused[1], sha256=sha256)
+            self._send(refused[0], {"ok": False, "error": refused[1]})
+            return
+        try:
+            logo = COMPANY.set_logo(raw)
+        except company_logo.LogoInvalid as e:
+            self._admin_event("company_logo_rejected", caller, "company/logo", reason=e.code,
+                              sha256=sha256)
+            self._send(413 if e.code == "too_large" else 422,
+                       {"ok": False, "error": e.code, "message": e.detail[:200]})
+            return
+        except templates.TemplateInvalid as e:
+            self._template_refusal(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] company logo: not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "templates_unwritable"})
+            return
+        self._admin_event("company_logo", caller, "company/logo", format=logo.format,
+                          sha256=logo.sha256, width=logo.width, height=logo.height)
+        self._send(200, self._company_view())
+
+    def _admin_company_logo_delete(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        self._read_json()
+        try:
+            removed = COMPANY.delete_logo()
+        except OSError as e:
+            sys.stderr.write("[adapter] company logo: not removed: %s\n" % e)
+            self._send(503, {"ok": False, "error": "templates_unwritable"})
+            return
+        if removed:
+            self._admin_event("company_logo_delete", caller, "company/logo")
+        self._send(200, self._company_view())
+
+    # -- what every user reads of the profile (R-A2) -------------------------------------
+    def _company_user_call(self):
+        caller = self._authenticate_optional_drive()
+        if caller is None:
+            return None
+        if not caller.user:
+            self._send(403, {"ok": False, "error": "identity not accepted"})
+            return None
+        self._read_json()
+        return caller
+
+    def _company_read(self):
+        """{}: the effective facts the caller may see (up to their clearance), the
+        logo's description, and whether the caller administers the profile."""
+        if self._company_user_call() is None:
+            return
+        editable = (INTEGRATION == integration.MODE_STANDALONE
+                    or (TWO_CHANNEL and self._local_rights())) \
+            and ADMIN_PRINCIPAL in self._app_access().principals
+        self._send(200, {"ok": True, "configured": COMPANY.configured,
+                         "facts": company_profile.visible_facts(
+                             COMPANY.facts(), _clearance_of(self._access())),
+                         "schema": company_profile.schema(), "logo": self._logo_meta(),
+                         "editable": editable})
+
+    def _company_logo_read(self):
+        """{}: the logo itself (it is in every file the box writes anyway)."""
+        if self._company_user_call() is None:
+            return
+        logo = _company_logo()
+        if logo is None:
+            self._send(404, {"ok": False, "error": "no_logo"})
+            return
+        self._send(200, {"ok": True, "content_type": logo.content_type,
+                         "sha256": logo.sha256,
+                         "content_b64": base64.b64encode(logo.data).decode("ascii")})
 
     def _company_change(self, work, event, **detail):
         """Run one change of the profile for the administrator of this request
