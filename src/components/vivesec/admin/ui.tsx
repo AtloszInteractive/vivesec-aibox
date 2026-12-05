@@ -159,6 +159,11 @@ const ERROR_TEXT: Record<string, string> = {
   pivot: "The file contains a pivot table, which is not supported yet.",
   revisions: "The file has tracked changes. Accept or reject them and save it again.",
   comments: "The file has comments. Delete them and save it again.",
+  not_image: "This is not a PNG or JPEG picture.",
+  too_small: "The picture is too small for a logo.",
+  too_many_pixels: "The picture has too many pixels. Make it smaller (at most 1000 × 1000).",
+  unsupported_image:
+    "This kind of picture is not supported. Save it as an 8-bit PNG (not interlaced) or an RGB JPEG.",
 };
 
 // The template library takes Word, Excel and PowerPoint files whole, so a few

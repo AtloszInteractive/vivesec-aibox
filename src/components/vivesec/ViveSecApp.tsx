@@ -55,6 +55,7 @@ import {
   listDriveFiles,
   listDrives,
   listScope,
+  saveSearchChoice,
   chooseActiveDrive,
   sessionUser,
   listGeneratedFiles,
@@ -217,6 +218,7 @@ import { DriveScopeProvider, DriveTag, useDriveLabel, type DriveScopeValue } fro
 import { asksForPresentation } from "./presentation-request";
 import { ThemeLogo, ThemeMenuItems } from "./ThemeControls";
 import { UserProfileDialog, UserProfileMenuItems } from "./UserProfileDialog";
+import { CompanyInfoDialog, CompanyInfoMenuItem } from "./CompanyInfoDialog";
 
 /* ---------- Types ---------- */
 // One command per function specification v2 quick action (F1-F7), plus /data.
@@ -937,7 +939,9 @@ function driveNameOf(path?: string): string {
 
 /* R-K5: where questions, suggestions and tasks search. "active" (the default)
    is the active drive alone, "all" every drive the box grants, "pick" the
-   listed ones. Kept per app in the browser. */
+   listed ones. R-A2: the box keeps the last choice per user (it follows the
+   user to another browser); a box that does not keep it leaves it in the
+   browser, per app, as before. */
 type ScopeChoice = { mode: "active" | "all" | "pick"; drives: string[] };
 const SCOPE_KEY = "vivesec_scope_v2";
 // Before R-K5 an empty list here meant "every drive": that default is not kept.
@@ -985,6 +989,11 @@ function choiceOf(drives: string[], activeRoot: string): ScopeChoice {
 
 function saveScopeChoice(choice: ScopeChoice) {
   window.localStorage.setItem(appKey(SCOPE_KEY), JSON.stringify(choice));
+}
+
+/** R-A2: once the box keeps the choice per user, the browser's copy goes. */
+function forgetLocalScopeChoice() {
+  window.localStorage.removeItem(appKey(SCOPE_KEY));
 }
 
 /** R-K5 3/2: the drives a task on a work pack asks for. The pack may hold files
@@ -1480,6 +1489,8 @@ function ViveSecAppInner() {
   useEffect(() => {
     setScopeChoice(readScopeChoice());
   }, []);
+  // The box keeps the "Search in" choice (R-A2); false until it says so.
+  const scopeOnBoxRef = useRef(false);
 
   useEffect(() => {
     if (!drive || boxState !== "online") return;
@@ -1489,6 +1500,23 @@ function ViveSecAppInner() {
       setScopeDrives(scope.drives);
       setDriveChoosable(scope.choosable);
       setScopeProbed(scope.choosable && scope.source === "box-probe");
+      if (scope.ok && scope.search !== undefined) {
+        scopeOnBoxRef.current = true;
+        if (scope.search) {
+          setScopeChoice(scope.search);
+        } else {
+          // The first time: the browser's earlier choice moves to the box.
+          const local = readScopeChoice();
+          setScopeChoice(local);
+          if (local.mode !== "active") {
+            void saveSearchChoice(local, drive)
+              .then(forgetLocalScopeChoice)
+              .catch(() => undefined);
+          } else {
+            forgetLocalScopeChoice();
+          }
+        }
+      }
       setScopeFor(drive);
     });
     return () => {
@@ -1496,9 +1524,26 @@ function ViveSecAppInner() {
     };
   }, [drive, boxState]);
 
+  /** Keeps a "Search in" choice: on the box when it keeps it, else in the browser. */
+  const persistScopeChoice = useCallback(
+    (next: ScopeChoice) => {
+      if (!scopeOnBoxRef.current) {
+        saveScopeChoice(next);
+        return;
+      }
+      forgetLocalScopeChoice();
+      void saveSearchChoice(next, drive || undefined).catch((error: unknown) => {
+        toast.error(
+          `${tm("The search choice could not be saved on the box.")}${error instanceof Error && error.message ? ` (${error.message})` : ""}`,
+        );
+      });
+    },
+    [drive, tm],
+  );
+
   function rememberScopeChoice(next: ScopeChoice) {
     setScopeChoice(next);
-    saveScopeChoice(next);
+    persistScopeChoice(next);
   }
 
   /** R-K5: the user picks the active drive when the box named none. The box
@@ -2588,7 +2633,7 @@ function ViveSecAppInner() {
         if (multiDriveRef.current || drives.length) {
           const choice = choiceOf(drives, activeRootRef.current);
           setScopeChoice(choice);
-          saveScopeChoice(choice);
+          persistScopeChoice(choice);
         }
         showConversation(conversation.turns);
         void resumeChatJobs(id);
@@ -2598,7 +2643,15 @@ function ViveSecAppInner() {
         setThreadBusy(false);
       }
     },
-    [refreshConversations, resumeChatJobs, showConversation, startDraft, threadScope, tm],
+    [
+      refreshConversations,
+      resumeChatJobs,
+      showConversation,
+      startDraft,
+      threadScope,
+      tm,
+      persistScopeChoice,
+    ],
   );
 
   function newConversation() {
@@ -5280,6 +5333,7 @@ function PreferencesMenu() {
   const { lang, setLang, tm } = useLang();
   const [open, setOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [companyOpen, setCompanyOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
@@ -5353,6 +5407,12 @@ function PreferencesMenu() {
                   setProfileOpen(true);
                 }}
               />
+              <CompanyInfoMenuItem
+                onOpen={() => {
+                  setOpen(false);
+                  setCompanyOpen(true);
+                }}
+              />
             </motion.div>
           </>
         )}
@@ -5361,6 +5421,14 @@ function PreferencesMenu() {
         <UserProfileDialog
           onClose={() => {
             setProfileOpen(false);
+            trigger.current?.focus();
+          }}
+        />
+      )}
+      {companyOpen && (
+        <CompanyInfoDialog
+          onClose={() => {
+            setCompanyOpen(false);
             trigger.current?.focus();
           }}
         />

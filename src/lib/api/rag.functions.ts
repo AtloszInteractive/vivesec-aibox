@@ -38,6 +38,9 @@ import {
   adapterSave,
   adapterScope,
   adapterChooseActiveDrive,
+  adapterSaveSearchChoice,
+  adapterCompanyView,
+  adapterCompanyLogo,
   adapterGetUserProfile,
   adapterSaveUserProfile,
   adapterSpeak,
@@ -67,6 +70,9 @@ import {
   defaultDrive as adapterDefaultDrive,
   driveRoot,
   type AdapterAction,
+  type AdapterCompanyFact,
+  type AdapterCompanyView,
+  type AdapterSearchChoice,
   type AdapterUserProfile,
   type AdapterUserProfileState,
   type AdapterAnswer,
@@ -886,6 +892,7 @@ export type DriveList = {
 };
 
 export type ScopeDrive = { path: string; name: string; active: boolean };
+export type SearchChoice = AdapterSearchChoice;
 export type ScopeInfo = {
   ok: boolean;
   activeDrive: string;
@@ -894,6 +901,9 @@ export type ScopeInfo = {
   choosable: boolean;
   /** Where the box found the drives (box-probe: only drives with a synced file). */
   source: string;
+  /** The user's "Search in" choice kept on the box (null: none); undefined
+   *  when the box does not keep it (an older adapter). */
+  search?: SearchChoice | null;
 };
 
 /** The drives this session may search. Server-resolved: the entitlement never
@@ -907,10 +917,28 @@ export async function listScope(drive?: string): Promise<ScopeInfo> {
       drives: scope.drives,
       choosable: scope.choosable,
       source: scope.source,
+      search: scope.search,
     };
   } catch {
     return { ok: false, activeDrive: drive ?? "", drives: [], choosable: false, source: "" };
   }
+}
+
+/** Keeps the user's "Search in" choice on the box (R-A2). */
+export function saveSearchChoice(choice: SearchChoice, drive?: string) {
+  return adapterSaveSearchChoice({ choice, drive });
+}
+
+export type CompanyView = AdapterCompanyView;
+export type CompanyFact = AdapterCompanyFact;
+
+/** The company profile as the caller may read it (R-A2), and its logo. */
+export function readCompanyView(): Promise<CompanyView> {
+  return adapterCompanyView();
+}
+
+export function readCompanyLogo(): Promise<string | null> {
+  return adapterCompanyLogo();
 }
 
 /** The user's pick of the active drive (R-K5); "" goes back to the box's default.

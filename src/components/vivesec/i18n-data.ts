@@ -7107,6 +7107,81 @@ const M: Record<string, Tri> = {
   "Step {n}": ["{n}. lépés", "Trin {n}", "Schritt {n}"],
   "{n} folders": ["{n} mappa", "{n} mapper", "{n} Ordner"],
   "{n} selected": ["{n} kijelölve", "{n} valgt", "{n} ausgewählt"],
+  // R-A2: the "Search in" choice kept on the box, the company details, the logo.
+  "The search choice could not be saved on the box.": [
+    "A keresési hatókör választását nem sikerült a boxon menteni.",
+    "Valget af søgeområde kunne ikke gemmes på boksen.",
+    "Die Auswahl des Suchbereichs konnte auf der Box nicht gespeichert werden.",
+  ],
+  "Company details": ["Cégadatok", "Virksomhedsoplysninger", "Unternehmensdaten"],
+  "What the administrator recorded about your organisation and you may see. The assistant uses it as background, and the files it writes carry the logo.":
+    [
+      "Amit az adminisztrátor a szervezetről rögzített, és Ön láthat. Az asszisztens háttérként használja, az általa készített fájlokon pedig a logó szerepel.",
+      "Det, administratoren har registreret om organisationen, og som du må se. Assistenten bruger det som baggrund, og de filer, den laver, bærer logoet.",
+      "Was der Administrator über Ihre Organisation erfasst hat und Sie sehen dürfen. Der Assistent nutzt es als Hintergrund, und die Dateien, die er erstellt, tragen das Logo.",
+    ],
+  "The company details could not be loaded.": [
+    "A cégadatokat nem sikerült betölteni.",
+    "Virksomhedsoplysningerne kunne ikke indlæses.",
+    "Die Unternehmensdaten konnten nicht geladen werden.",
+  ],
+  "No company details have been recorded yet.": [
+    "Még nincsenek rögzített cégadatok.",
+    "Der er endnu ikke registreret virksomhedsoplysninger.",
+    "Es sind noch keine Unternehmensdaten erfasst.",
+  ],
+  "You can change the company details and the logo in the administration, under Company profile.": [
+    "A cégadatokat és a logót az adminisztrációban, a Cégprofil fülön módosíthatja.",
+    "Du kan ændre virksomhedsoplysningerne og logoet i administrationen under Virksomhedsprofil.",
+    "Unternehmensdaten und Logo ändern Sie in der Administration unter Unternehmensprofil.",
+  ],
+  Logo: ["Logó", "Logo", "Logo"],
+  "The logo was saved.": ["A logó elmentve.", "Logoet er gemt.", "Das Logo wurde gespeichert."],
+  "The logo was removed.": [
+    "A logó eltávolítva.",
+    "Logoet er fjernet.",
+    "Das Logo wurde entfernt.",
+  ],
+  "Replace the logo": ["Logó cseréje", "Udskift logoet", "Logo ersetzen"],
+  "Upload a logo": ["Logó feltöltése", "Upload et logo", "Logo hochladen"],
+  "No logo yet.": ["Még nincs logó.", "Endnu intet logo.", "Noch kein Logo."],
+  "The logo appears in the page header of the Word and PDF files and on the slides the AI Box makes in its built-in look. A Word frame or a default slide master set under Templates replaces the built-in look, with its own logo.":
+    [
+      "A logó az AI Box beépített megjelenésével készített Word- és PDF-fájlok fejlécében és a diákon jelenik meg. A Sablonok fülön beállított Word-keret vagy alapértelmezett diaminta a beépített megjelenés helyébe lép, a saját logójával.",
+      "Logoet vises i sidehovedet i Word- og PDF-filer og på dias, som AI Boxen laver i sit indbyggede udseende. En Word-ramme eller en standard-diasmaster, der er sat under Skabeloner, erstatter det indbyggede udseende med sit eget logo.",
+      "Das Logo erscheint in der Kopfzeile der Word- und PDF-Dateien und auf den Folien, die die AI Box in ihrem eingebauten Erscheinungsbild erstellt. Ein Word-Rahmen oder ein Standard-Folienmaster unter Vorlagen ersetzt das eingebaute Erscheinungsbild samt eigenem Logo.",
+    ],
+  "PNG or JPEG, at most {kb} KB and {px} pixels.": [
+    "PNG vagy JPEG, legfeljebb {kb} KB és {px} képpont.",
+    "PNG eller JPEG, højst {kb} KB og {px} pixel.",
+    "PNG oder JPEG, höchstens {kb} KB und {px} Pixel.",
+  ],
+  "{format}, {w} × {h} pixels, {kb} KB": [
+    "{format}, {w} × {h} képpont, {kb} KB",
+    "{format}, {w} × {h} pixel, {kb} KB",
+    "{format}, {w} × {h} Pixel, {kb} KB",
+  ],
+  "This is not a PNG or JPEG picture.": [
+    "Ez nem PNG- vagy JPEG-kép.",
+    "Dette er ikke et PNG- eller JPEG-billede.",
+    "Das ist kein PNG- oder JPEG-Bild.",
+  ],
+  "The picture is too small for a logo.": [
+    "A kép túl kicsi a logóhoz.",
+    "Billedet er for lille til et logo.",
+    "Das Bild ist für ein Logo zu klein.",
+  ],
+  "The picture has too many pixels. Make it smaller (at most 1000 × 1000).": [
+    "A kép túl sok képpontból áll. Kicsinyítse le (legfeljebb 1000 × 1000).",
+    "Billedet har for mange pixel. Gør det mindre (højst 1000 × 1000).",
+    "Das Bild hat zu viele Pixel. Verkleinern Sie es (höchstens 1000 × 1000).",
+  ],
+  "This kind of picture is not supported. Save it as an 8-bit PNG (not interlaced) or an RGB JPEG.":
+    [
+      "Ez a képtípus nem támogatott. Mentse 8 bites (nem váltottsoros) PNG-ként vagy RGB JPEG-ként.",
+      "Denne billedtype understøttes ikke. Gem det som 8-bit PNG (ikke interlaced) eller RGB-JPEG.",
+      "Diese Bildart wird nicht unterstützt. Speichern Sie es als 8-Bit-PNG (ohne Interlacing) oder als RGB-JPEG.",
+    ],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {
