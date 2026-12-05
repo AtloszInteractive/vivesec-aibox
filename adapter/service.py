@@ -2495,6 +2495,15 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                          % (action, bad, (answer or "")[:400]))
         answer = confidence.standard_refusal(lang)
         backend = (backend or "") + " (suppressed: ungrounded numbers)"
+    guarded = [key for label, key in ((llm.FOREIGN_LABEL, "foreign_script"),
+                                      (llm.CUT_LABEL, "cut_answer"))
+               if label in (backend or "")]
+    if guarded and conf is not None and answer and not conf["suppress"]:
+        # Marked foreign text or an answer cut at the token budget: never green.
+        conf["score"] = min(conf["score"], 84)
+        if conf["band"] == confidence.GREEN:
+            conf["band"] = confidence.AMBER
+        conf["degraded"] = list(conf.get("degraded") or []) + guarded
     if not (answer or "").strip():
         # Generation produced nothing (model off, unreachable, or the reasoning
         # budget ran out). The score only measures retrieval, so leaving it as

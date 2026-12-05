@@ -131,6 +131,7 @@ import time
 import unicodedata
 import urllib.error
 
+import answer_guard
 import gpu_gate
 import llm
 import office_extract
@@ -444,6 +445,16 @@ FIXER = (
     '"fixes": [{"kind": "step or control", "name": "<the step or control>", '
     '"sql": "<the whole corrected query>"}]}'
 )
+
+# ADAPTER_PROMPT_PROFILE=strict (llm.strict): the words the user reads in a table (a column
+# alias, a step title, a label written into the query) in the request's language, spelt
+# right (qwen4 wrote "Toplam", "kategorzia", "hianyo_adat" in Hungarian tables).
+STRICT_LABEL_RULE = (
+    "\n\nLANGUAGE OF THE TABLES: every column alias, step title and text you write yourself "
+    "(the label of a total row, a category, a status) is a correctly spelt word of {lang}. "
+    "An alias may leave out the accents, never a letter of the word. "
+    "Never a word of another language (such as the Turkish Toplam, or Total in a table that "
+    "is not English) and never another writing system (Chinese, Cyrillic).")
 
 
 class AgentError(Exception):
@@ -1475,6 +1486,8 @@ class Task:
                   .replace("{max_steps}", str(self.limits.max_steps)))
         if self.prose:
             system += PLANNER_PROSE_RULE
+        if llm.strict():
+            system += STRICT_LABEL_RULE.replace("{lang}", self.lang)
         return system + ("\n\n" + self.background if self.background else "")
 
     def _library_text(self):
@@ -1734,6 +1747,8 @@ class Task:
 
     def _run_step(self, step, done):
         system = ANALYST.replace("{lang}", self.lang).replace("{functions}", FUNCTION_HELP)
+        if llm.strict():
+            system += STRICT_LABEL_RULE.replace("{lang}", self.lang)
         user = self._analyst_prompt(step, done)
         history, prompt, shown_empty, last = [], user, False, None
         for attempt in range(1, self.limits.sql_attempts + 1):
@@ -2456,9 +2471,48 @@ class Task:
             tables.append(item)
         return {"tables": tables, "documents": [path for path, _ in self.sources]}
 
+    def _mark_scripts(self, tables):
+        """The number of runs of a foreign writing system marked in the result's tables (their
+        titles, column labels and text cells) that neither the request, the documents nor the
+        source tables hold (answer_guard): a source's own text in that script stays."""
+        lang = self.lang if self.lang in answer_guard.LATIN_LANGS else ""
+        if not answer_guard.checked(lang, self.request):
+            return 0
+        found = [text for table in tables
+                 for text in [table.get("name")] + list(table.get("columns") or []) +
+                 [cell for row in table.get("rows") or [] for cell in row]
+                 if isinstance(text, str) and answer_guard.has_foreign(text)]
+        if not found:
+            return 0
+        sources = [self.request, self.context] + [text for _, text in self.sources]
+        own = {self.params_table, self.rules_table} - {None}
+        for entry in self.store.catalog():
+            if entry["kind"] == "source" or entry["name"] in own:
+                sources += [cell for row in self.store.table(entry["name"])["rows"]
+                            for cell in row
+                            if isinstance(cell, str) and answer_guard.has_foreign(cell)]
+                sources += [label["label"] for label in self.store.column_labels(entry["name"])]
+        allowed = "\n".join(str(text or "") for text in sources)
+        count = 0
+
+        def mark(text):
+            nonlocal count
+            if not isinstance(text, str):
+                return text
+            marked, n = answer_guard.mark_foreign(text, allowed)
+            count += n
+            return marked
+
+        for table in tables:
+            table["name"] = mark(table.get("name"))
+            table["columns"] = [mark(column) for column in table.get("columns") or []]
+            table["rows"] = [[mark(cell) for cell in row] for row in table.get("rows") or []]
+        return count
+
     def result(self, steps):
         waiting = self._waiting() and not self.stop
         tables = [] if waiting else self._output_tables(steps)
+        marked = self._mark_scripts(tables)
         complete = (steps or self._recipe_outputs()) and \
             all(step["status"] == STEP_DONE for step in steps) and not self.stop and \
             self.plan is not None and not any(table.get("working") for table in tables)
@@ -2472,7 +2526,9 @@ class Task:
             "params": dict(self.params), "text": self._text(steps), "tables": tables,
             "plan": {"summary": user_text(plan.get("summary"), self.lang),
                      "assumptions": [user_text(item, self.lang)
-                                     for item in plan.get("assumptions") or []],
+                                     for item in plan.get("assumptions") or []] +
+                                    ([answer_guard.foreign_note(self.lang, marked)]
+                                     if marked else []),
                      "not_covered": [user_text(item, self.lang)
                                      for item in plan.get("not_covered") or []]},
             "methods": [method.ref() for method in methods if method],

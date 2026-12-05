@@ -63,12 +63,48 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_MAX_CONTEXT_TOKENS` | `4000`                  | query context budget             |
 | `ADAPTER_INTEGRATION`        | `vivesecbox`            | `vivesecbox` or `standalone` (E27) |
 | `ADAPTER_THINK` / `ADAPTER_THINK_LEVEL` | *(unset)*  | `think: false/true`, or a named level (`think: "low"`) in place of it |
+| `ADAPTER_NUM_PREDICT`        | `512` (Spark: `2048`)   | the answer's token budget        |
+| `ADAPTER_PROMPT_PROFILE`     | `standard`              | `strict`: the model's extra prompt rules (below) |
 
 This table lists the most common settings only. Every parameter, with its
 default, allowed range, fail-safe behaviour and impact, is in the configuration
 register: [`CONFIGURATION.md`](../CONFIGURATION.md), generated from
 `scripts/release/config_registry.json`. A new environment variable must be added
 there; `scripts/release/release_test.py` fails otherwise.
+
+## Answer guards and the prompt profile
+
+Every answer of `llm.generate` (grounded, hybrid and conversation turns, Office and
+Matrix) passes `answer_guard.py` after the model wrote it, on every model:
+
+- **Foreign script**: the answer languages (HU, EN, DA, DE) use the Latin alphabet. A
+  run of another writing system (CJK, Cyrillic, Arabic, ...; Greek letters are symbols
+  and stay) that neither the passages, the question nor the conversation hold makes the
+  adapter ask the model once more with a language rule (`RETRY_RULE`). What is still
+  foreign is replaced by `[…]` and a note under the answer says so; a quotation of a
+  source in its own script stays. Not checked when the question is written in, or asks
+  about, another language or script. Backend label `(foreign script marked)`; the
+  confidence is at most amber (`degraded: foreign_script`).
+- **Prompt labels**: `CONTEXT` / `DOCUMENTS` in the answer are worded for the reader
+  ("a CONTEXT-ben" → "a talált anyagban", "the retrieved material"), unless a source
+  writes the word itself.
+- **Cut answer**: an answer the model stopped at `ADAPTER_NUM_PREDICT` (Ollama
+  `done_reason: "length"`) ends at its last complete line or sentence, with a note in the
+  answer's language; at most amber (`degraded: cut_answer`).
+
+The Office task engine marks a foreign script in its result tables (titles, column
+labels, text cells) the same way, unless the request, the documents or the source
+tables hold it, with a note among the plan's assumptions.
+
+`ADAPTER_PROMPT_PROFILE=strict` adds prompt rules for a model that needs them (the
+Spark installer sets it from `GEN_MODELS`: qwen4:35b-a3b): the answer's language and the
+Latin alphabet spelt out; the prompt's labels never in the answer; for a chat answer
+(no task structure) a short answer (about 350 words) that does not calculate (the
+figures as the passages write them; a calculation is pointed to "Run as a task"; not on
+the hybrid profile; both repeated at the end of the user message of a grounded chat
+answer, where the model heeds them); for the task engine's planner and analyst, column aliases and
+labels in correctly spelt words of the request's language. `standard` (the default, and
+any other value) leaves the prompts as measured on qwen3.6.
 
 ## Release identity
 
