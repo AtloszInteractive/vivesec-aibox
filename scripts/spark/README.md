@@ -971,15 +971,17 @@ it does not know runs with qwen3.6's settings, so add a new one there first:
 | `MATRIX_GEN_MODEL` | Ollama image (default of `MATRIX_OLLAMA_IMAGE`) | `MATRIX_NUM_CTX` default | thinking |
 | --- | --- | --- | --- |
 | `qwen3.6:35b` (today) | `ollama/ollama:0.40.18` | 65536 | `ADAPTER_THINK=off` (`think: false`) |
-| `qwen4:35b-a3b` (on trial) | `ollama/ollama:0.40.21` (the oldest that runs it) | 65536 | `ADAPTER_THINK_LEVEL=off` (`think: "off"`), also `GRAPH_LLM_THINK_LEVEL` |
+| `qwen4:35b-a3b` (on trial) | `ollama/ollama:0.40.21` (the oldest that runs it) | 65536 | `ADAPTER_THINK=off` (`think: false`) |
 
-qwen4 has named thinking levels (xhigh, high = its default, low, off). Ollama
-applies a level name exactly when the model's `/api/show` lists it in
-`thinking.values`; any other name gets the default level (high: slow, and the
-answer budget goes to reasoning). What `think: false` selects for such a model is
-Ollama's choice ("no thinking", or the lowest level where the model cannot turn it
-off), so the installer sends the exact name, and its `verify` phase
-fails when the model does not offer it. `MATRIX_OLLAMA_IMAGE` and `MATRIX_NUM_CTX`
+qwen4 has named thinking levels: its `/api/show` lists `thinking.values`
+`[false, low, medium, high, xhigh, max]`, default `high`. Measured on the dev Spark
+(A/B, 2026-12-05): `think: false` turns its thinking off (empty `thinking`, the answer
+in `content`), while the string `"off"` is no level of it and gets `high` (slow, and
+the answer budget goes to reasoning). So qwen4 needs no `ADAPTER_THINK_LEVEL`. For a
+model whose levels are names only, set `think_level` in `GEN_MODELS` to the exact
+name: Ollama applies a level name exactly when the model lists it, any other name
+gets the default level, and the installer's `verify` phase fails when the model does
+not offer the configured level. `MATRIX_OLLAMA_IMAGE` and `MATRIX_NUM_CTX`
 in matrix.conf, and `ADAPTER_THINK`/`ADAPTER_THINK_LEVEL` lines (an empty
 `ADAPTER_THINK_LEVEL=` sends `think: false` again), override these defaults.
 
@@ -998,8 +1000,8 @@ From the decision to the trial on the dev Spark (192.168.0.161, which is also th
 build Spark; its `MATRIX_UPDATE_URL` points at the `-dev` prefix):
 
 1. Before the release, run the checks at the end of this section on the dev Spark.
-   If qwen4's `thinking.values` do not contain `off`, change its
-   `think_level` in `GEN_MODELS` and commit. Set `"generation"` in
+   If qwen4's `thinking.values` no longer contain `false`, set its
+   `think_level` in `GEN_MODELS` to the lowest level and commit. Set `"generation"` in
    `scripts/release/compatibility.json` (E01) in the same commit.
 2. Build Spark, `/etc/vivesec-matrix/matrix.conf`: `MATRIX_GEN_MODEL=qwen4:35b-a3b`.
    Leave `MATRIX_OLLAMA_IMAGE` unset (it follows the model), or set it to
@@ -1016,9 +1018,8 @@ build Spark; its `MATRIX_UPDATE_URL` points at the `-dev` prefix):
 5. Publish it to the pilot channel and upload it to the `-dev` prefix only (Updates,
    above). The boxes on the shared prefix are not offered it.
 6. On the dev Spark: the Updates tab offers it (the model is already in place),
-   approve. `verify` must pass `qwen4:35b-a3b offers the thinking level off`; the
-   adapters run with `ADAPTER_GEN_MODEL=qwen4:35b-a3b`, `ADAPTER_THINK_LEVEL=off`.
-   Try the Office AI and the Matrix.
+   approve. The adapters run with `ADAPTER_GEN_MODEL=qwen4:35b-a3b` and
+   `ADAPTER_THINK=off`. Try the Office AI and the Matrix.
 7. Going back: roll back on the Updates tab. If the previous kit is from before this
    change (no `generation_model`), set `MATRIX_GEN_MODEL=qwen3.6:35b` in matrix.conf
    first: its installer reads the model from there.
@@ -1042,7 +1043,7 @@ never restart it):
   the index was built on 0.40.18, and the installer compares only the model digest.
   If the vectors differ, the release needs `--reindex`;
 - `curl -s http://127.0.0.1:<port>/api/show -d '{"model":"qwen4:35b-a3b"}'` lists
-  `off` under `thinking.values`, and a chat with `"think": "off"` returns no thinking;
+  `false` under `thinking.values`, and a chat with `"think": false` returns no thinking;
 - qwen4 with bge-m3 and the Dokumentum AI's model fits in the 128 GB; with
   `MATRIX_GRAPH=on` the extraction's JSON format (`format: <schema>`) works.
 

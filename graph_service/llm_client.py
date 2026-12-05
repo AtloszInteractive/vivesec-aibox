@@ -41,7 +41,7 @@ class LLMClient:
         # tokens generated, and generation is nearly all of the extraction time).
         self.think = (think if think is not None else
                       os.environ.get("GRAPH_LLM_THINK", "off").strip().lower() == "on")
-        # A model with named thinking levels (e.g. qwen4: off): sent in place of the
+        # A model with named thinking levels (e.g. low): sent in place of the
         # on/off above (Ollama API only). Empty or malformed: GRAPH_LLM_THINK applies.
         level = (os.environ.get("GRAPH_LLM_THINK_LEVEL", "") or "").strip().lower()
         self.think_level = level if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", level) else ""

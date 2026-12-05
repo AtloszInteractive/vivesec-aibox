@@ -62,7 +62,7 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_WATCHDOG_SECONDS`   | `90`                    | status watchdog window           |
 | `ADAPTER_MAX_CONTEXT_TOKENS` | `4000`                  | query context budget             |
 | `ADAPTER_INTEGRATION`        | `vivesecbox`            | `vivesecbox` or `standalone` (E27) |
-| `ADAPTER_THINK` / `ADAPTER_THINK_LEVEL` | *(unset)*  | `think: false/true`, or a named level (`think: "off"`, qwen4) in place of it |
+| `ADAPTER_THINK` / `ADAPTER_THINK_LEVEL` | *(unset)*  | `think: false/true`, or a named level (`think: "low"`) in place of it |
 
 This table lists the most common settings only. Every parameter, with its
 default, allowed range, fail-safe behaviour and impact, is in the configuration

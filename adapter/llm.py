@@ -45,7 +45,7 @@ def _think_level(raw):
 
 
 # A named thinking level for models that have levels instead of on/off (e.g.
-# qwen4: xhigh, high, low, off): sent as think:"<level>" in place of ADAPTER_THINK.
+# low, high): sent as think:"<level>" in place of ADAPTER_THINK.
 # Ollama applies a name its /api/show "thinking.values" lists; any other name
 # gets the model's default level. Empty or malformed: ADAPTER_THINK applies.
 THINK_LEVEL = _think_level(os.environ.get("ADAPTER_THINK_LEVEL", ""))

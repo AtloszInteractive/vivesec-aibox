@@ -263,8 +263,10 @@ GEN_MODEL_BASE = {"ollama_image": DEFAULTS["MATRIX_OLLAMA_IMAGE"], "min_ollama":
                   "num_ctx": DEFAULTS["MATRIX_NUM_CTX"], "think": "off", "think_level": ""}
 GEN_MODELS = {
     "qwen3.6:35b": {},
-    # On trial (A/B measurement, 2026-12): thinking levels xhigh, high (its default), low, off.
-    "qwen4:35b-a3b": {"ollama_image": "ollama/ollama:0.40.21", "min_ollama": "0.40.21", "think_level": "off"},
+    # On trial (A/B measurement 2026-12-05): /api/show thinking.values [false, low, medium, high,
+    # xhigh, max], default high. think:false turns it off (empty thinking); the string "off" is no
+    # level of it and gets high, so no think_level.
+    "qwen4:35b-a3b": {"ollama_image": "ollama/ollama:0.40.21", "min_ollama": "0.40.21"},
 }
 OLLAMA_RELEASE_IMAGE = re.compile(r"^(?:docker\.io/)?ollama/ollama:v?(\d+)\.(\d+)\.(\d+)(?:@sha256:[0-9a-f]{64})?$")
 OLLAMA_MODES = ("shared", "own")

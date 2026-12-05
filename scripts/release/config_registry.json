@@ -1738,7 +1738,7 @@
       "default": null,
       "allowed": "empty | a thinking level name the model lists in /api/show thinking.values (lowercase letters, digits, _ -; e.g. off, low, high)",
       "fail_safe": "Empty or malformed: ADAPTER_THINK applies. A name the model does not list gets the model's default level from Ollama; the Spark installer's verify phase fails then.",
-      "impact": "For models with named thinking levels (qwen4: xhigh, high, low, off): sent as think:\"<level>\" in place of ADAPTER_THINK. A level other than off gives the reasoning a token budget of its own, as ADAPTER_THINK=on. The Spark installer sets it from the generation model (MATRIX_GEN_MODEL); unset for qwen3.6.",
+      "impact": "For models with named thinking levels (e.g. low, high): sent as think:\"<level>\" in place of ADAPTER_THINK. A level other than off gives the reasoning a token budget of its own, as ADAPTER_THINK=on. The Spark installer sets it from the generation model (MATRIX_GEN_MODEL); unset for qwen3.6 and qwen4, which turn thinking off with think:false.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -3014,7 +3014,7 @@
       "default": null,
       "allowed": "empty | a thinking level name the model lists in /api/show thinking.values",
       "fail_safe": "Empty or malformed: GRAPH_LLM_THINK applies. A name the model does not list gets the model's default level from Ollama.",
-      "impact": "For models with named thinking levels (qwen4): sent as think:\"<level>\" in place of GRAPH_LLM_THINK (Ollama API only). The Spark installer sets it from the generation model (MATRIX_GEN_MODEL).",
+      "impact": "For models with named thinking levels: sent as think:\"<level>\" in place of GRAPH_LLM_THINK (Ollama API only). The Spark installer sets it from the generation model (MATRIX_GEN_MODEL).",
       "change": "restart",
       "secret": false,
       "internal": false

@@ -1252,13 +1252,15 @@ class ModelSwapTest(unittest.TestCase):
         conf, _ = si.settings("MATRIX_GEN_MODEL=qwen4:35b-a3b\n", env={})
         self.assertEqual(conf["MATRIX_OLLAMA_IMAGE"], "ollama/ollama:0.40.21")
         env = self.env_of(si.adapter_args(conf, "k"))
-        self.assertEqual((env["ADAPTER_GEN_MODEL"], env["ADAPTER_THINK_LEVEL"]), ("qwen4:35b-a3b", "off"))
-        self.assertEqual(si.think_levels(conf), {"off"})
-        conf, _ = si.settings("MATRIX_GEN_MODEL=qwen4:35b-a3b\nMATRIX_OLLAMA_IMAGE=ollama/ollama:0.41.0\n"
-                              "MATRIX_NUM_CTX=32768\nADAPTER_THINK_LEVEL=\n", env={})
-        self.assertEqual((conf["MATRIX_OLLAMA_IMAGE"], conf["MATRIX_NUM_CTX"]), ("ollama/ollama:0.41.0", "32768"))
-        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_THINK_LEVEL"], "")
+        # Measured: qwen4 turns thinking off with think:false; "off" is no level of it.
+        self.assertEqual((env["ADAPTER_GEN_MODEL"], env["ADAPTER_THINK"]), ("qwen4:35b-a3b", "off"))
+        self.assertNotIn("ADAPTER_THINK_LEVEL", env)
         self.assertEqual(si.think_levels(conf), set())
+        conf, _ = si.settings("MATRIX_GEN_MODEL=qwen4:35b-a3b\nMATRIX_OLLAMA_IMAGE=ollama/ollama:0.41.0\n"
+                              "MATRIX_NUM_CTX=32768\nADAPTER_THINK_LEVEL=low\n", env={})
+        self.assertEqual((conf["MATRIX_OLLAMA_IMAGE"], conf["MATRIX_NUM_CTX"]), ("ollama/ollama:0.41.0", "32768"))
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_THINK_LEVEL"], "low")
+        self.assertEqual(si.think_levels(conf), {"low"})
 
     def test_an_ollama_too_old_for_the_model_is_named(self):
         for image in ("ollama/ollama:0.40.18", "docker.io/ollama/ollama:v0.39.9"):
@@ -1273,7 +1275,7 @@ class ModelSwapTest(unittest.TestCase):
         conf, _ = si.settings(self.OWN + "MATRIX_GEN_MODEL=qwen3.6:35b\nMATRIX_NUM_CTX=65536\n", env={})
         self.assertIn("this release runs qwen4:35b-a3b", si.release_gen_model(conf, info))
         self.assertEqual((conf["MATRIX_GEN_MODEL"], conf["MATRIX_NUM_CTX"]), ("qwen4:35b-a3b", "65536"))
-        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_THINK_LEVEL"], "off")
+        self.assertNotIn("ADAPTER_THINK_LEVEL", self.env_of(si.adapter_args(conf, "k")))
         # Rolled back to the previous kit: its model again.
         info = {"generation_model": "qwen3.6:35b", "models": [self.pin("qwen3.6:35b"), self.pin("bge-m3")]}
         self.assertIsNotNone(si.release_gen_model(conf, info))
@@ -1296,9 +1298,9 @@ class ModelSwapTest(unittest.TestCase):
         def show(body, status=200):
             return mock.patch.object(si, "http_status", return_value=(status, body))
 
-        with show(b'{"thinking": {"values": ["xhigh", "high", "low", "off"], "default": "high"}}'):
+        with show(b'{"thinking": {"values": [false, "low", "medium", "high", "xhigh", "max"], "default": "high"}}'):
             self.assertEqual(si.model_think_values("http://127.0.0.1:11435", "qwen4:35b-a3b"),
-                             ["xhigh", "high", "low", "off"])
+                             [False, "low", "medium", "high", "xhigh", "max"])
         for body, status in ((b'{"details": {}}', 200), (b"not json", 200), (b"{}", 404)):
             with show(body, status):
                 self.assertIsNone(si.model_think_values("http://127.0.0.1:11435", "m"))
