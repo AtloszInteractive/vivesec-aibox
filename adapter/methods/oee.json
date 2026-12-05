@@ -60,7 +60,7 @@
       }
     ],
     "parameters": [
-      {"name": "time_unit", "type": "text", "choices": ["seconds", "minutes", "hours"], "meaning": "the unit of the planned time and the downtime, as their header or a document says"},
+      {"name": "time_unit", "type": "text", "choices": ["seconds", "minutes", "hours"], "choice_labels": {"seconds": {"hu": "másodperc", "da": "sekunder", "de": "Sekunden"}, "minutes": {"hu": "perc", "da": "minutter", "de": "Minuten"}, "hours": {"hu": "óra", "da": "timer", "de": "Stunden"}}, "meaning": "the unit of the planned time and the downtime, as their header or a document says"},
       {"name": "cycle_time_unit", "type": "text", "choices": ["seconds", "minutes", "hours"], "meaning": "the unit of the ideal cycle time per piece (s/pc = seconds), as its header or a document says"}
     ],
     "groupings": {
