@@ -199,6 +199,7 @@ import orchestrator  # noqa: E402
 import company_extract  # noqa: E402
 import company_profile  # noqa: E402
 import proactive  # noqa: E402
+import prose_task  # noqa: E402
 import person_summary  # noqa: E402
 import purpose  # noqa: E402
 import querylog  # noqa: E402
@@ -3143,7 +3144,7 @@ def _task_worker(job_id, user, drive, cancel_event=None):
                 context=context, origin=request.get("root_query"),
                 answered=request.get("answered"), sample=bool(sample),
                 ask=ask or (office_agent.ASK_ASSUME if capped else office_agent.ASK_STOP),
-                background=background)
+                background=background, prose=bool(prose_task.wants(query, sample)))
             running[:] = [task]
             return built, opened, task.run(), found
 
@@ -3221,24 +3222,37 @@ def _task_worker(job_id, user, drive, cancel_event=None):
             result["question_limit"] = int(request.get("question_round") or 0)
         on_call()
         report = None
-        if mode == "inventory" and not cancel_event.is_set():
-            # The inventory's tables and texts are worded by the code: no editor call.
-            report = task_report.describe(result, None, store=None, texts=())
-        elif not cancel_event.is_set() and result["status"] in (office_agent.DONE,
-                                                                office_agent.PARTIAL):
-            JOBS.stage(user, drive, job_id, "report", 0, 0)
-            report = task_report.describe(result, office_task.SlotModel(slot, cancel_event,
-                                                                        inner),
-                                          store=store, texts=texts, background=background)
+
+        def plan_deck(report):
             # B3: a deck follows the slides the request or an outline file lists.
             deck = deck_outline.plan(
-                report, result, request.get("query") or "", texts,
+                report, result, query, texts,
                 office_task.SlotModel(slot, cancel_event, inner),
                 company=company_profile.document_facts(COMPANY.facts(),
                                                        _clearance_of(access)),
                 store=store, sample=sample)
             if deck:
                 report["deck"] = deck
+
+        if mode == "inventory" and not cancel_event.is_set():
+            # The inventory's tables and texts are worded by the code: no editor call.
+            report = task_report.describe(result, None, store=None, texts=())
+        elif not cancel_event.is_set() and prose_task.wants(query, sample) and \
+                prose_task.applies(result):
+            # R-M16: a presentation or a document with nothing to calculate is written
+            # from the documents' text; never "done" without it.
+            JOBS.stage(user, drive, job_id, "report", 0, 0)
+            report = prose_task.finish(result, office_task.SlotModel(slot, cancel_event, inner),
+                                       texts, store=store, background=background)
+            if result["status"] == office_agent.DONE:
+                plan_deck(report)
+        elif not cancel_event.is_set() and result["status"] in (office_agent.DONE,
+                                                                office_agent.PARTIAL):
+            JOBS.stage(user, drive, job_id, "report", 0, 0)
+            report = task_report.describe(result, office_task.SlotModel(slot, cancel_event,
+                                                                        inner),
+                                          store=store, texts=texts, background=background)
+            plan_deck(report)
         elif not cancel_event.is_set() and result["status"] == office_agent.FAILED:
             # K1: nothing was computed: the panel still says why and what is missing,
             # worded by the code (no editor call); there is nothing to approve or save

@@ -107,7 +107,7 @@ ROLE_DETAIL = "detail"
 
 DONE, PARTIAL, FAILED, QUESTION = "done", "partial", "failed", "question"
 STOP_CODES = ("model_error", "cancelled", "model_call_limit", "time_limit", "data_missing",
-              "plan_invalid", "check_failed", "incomplete", "unverified")
+              "plan_invalid", "check_failed", "incomplete", "unverified", "no_text")
 
 
 class ReportError(Exception):
@@ -201,6 +201,23 @@ TEXT = {
                    "A feladat leállt, mielőtt elkészült.",
                    "Opgaven stoppede, før den blev færdig.",
                    "Die Aufgabe wurde vor dem Abschluss angehalten."),
+    "stop_no_text": ("The requested presentation or document could not be written from the "
+                     "selected files: they hold no readable text, or the language model gave "
+                     "no usable text.",
+                     "A kért prezentációt vagy dokumentumot nem sikerült a kiválasztott "
+                     "fájlokból megírni: nincs bennük olvasható szöveg, vagy a nyelvi modell "
+                     "nem adott használható szöveget.",
+                     "Den ønskede præsentation eller det ønskede dokument kunne ikke skrives "
+                     "ud fra de valgte filer: de indeholder ingen læsbar tekst, eller "
+                     "sprogmodellen gav ingen brugbar tekst.",
+                     "Die gewünschte Präsentation oder das gewünschte Dokument konnte aus den "
+                     "ausgewählten Dateien nicht geschrieben werden: Sie enthalten keinen "
+                     "lesbaren Text, oder das Sprachmodell lieferte keinen brauchbaren Text."),
+    "status_prose": ("Written from the text of the selected files; nothing was calculated.",
+                     "A kiválasztott fájlok szövegéből készült; számítás nem történt.",
+                     "Skrevet ud fra teksten i de valgte filer; intet blev beregnet.",
+                     "Aus dem Text der ausgewählten Dateien geschrieben; es wurde nichts "
+                     "berechnet."),
     "stop_steps_failed": ("No step of the calculation could be computed: the engine refused "
                           "their queries to the last attempt (see the steps not computed).",
                           "A számítás egyetlen lépése sem készült el: a motor a lekérdezéseiket "
@@ -1648,6 +1665,112 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     if rest:
         report["sections"].append({"heading": phrase("tables", lang), "text": "",
                                    "tables": rest})
+    _screen_texts(report)
+    return report
+
+
+PROSE_SYSTEM = """You write a short document for a user from the SOURCES: the documents the \
+user selected. Nothing is calculated: you write, in LANGUAGE, what the sources say about what \
+the REQUEST asks for.
+
+Rules:
+- Use only what the SOURCES and the REQUEST say. Never add facts, names, causes or \
+recommendations they do not support.
+- Every number (figure, amount, size, date, percentage) must be written as in the sources or \
+the request. Never calculate, estimate or round a figure of your own.
+- When the request lists the parts (slides, chapters, points), write one section per part, in \
+its order, under its title.
+- A short title; a summary of two or three sentences; at most eight sections, each up to 120 \
+words or up to seven bullet lines starting with "- ".
+- Plain text only: no markdown tables, no headings inside a text.
+Reply with one JSON object only:
+{"title": "a short title", "summary": "two or three sentences", "sections": [{"heading": \
+"...", "text": "..."}]}"""
+
+
+def prose_prompt(result, texts):
+    import office_agent
+    lines = ["REQUEST:", str(result.get("request") or "")[:3000]]
+    if result.get("tables"):
+        lines += ["", "TABLES (computed, no rows): " + ", ".join(
+            str(table.get("name") or "") for table in result["tables"])]
+    lines += ["", "SOURCES:", office_agent.texts_block(texts) or "(none)"]
+    return "\n".join(lines)
+
+
+def describe_prose(result, model, lang=None, store=None, texts=(), background=""):
+    """R-M16: the report of a task that calculates nothing: its text written from the
+    documents (`texts`, [(path, text)]) by one model call and one correction, every
+    number checked against the sources and the request (a sentence holding one they do
+    not is removed). None when the model gave no usable text. The tables of `result`
+    (none or without rows) stay as they are."""
+    lang = report_lang(lang or result.get("lang"))
+    report = _base(result, lang)
+    report["prose"] = True
+    report["tables"] = []
+    report["status_line"] = phrase("status_prose", lang)
+    # the planner's words are about a calculation that did not take place
+    report["assumptions"], report["not_covered"] = [], []
+    if model is None or not texts:
+        return None
+    grounding = grounding_of(result, store, texts)
+    system = PROSE_SYSTEM.replace("LANGUAGE", LANG_NAMES[lang]) + \
+        ("\n\n" + background if background else "")
+    user = prose_prompt(result, texts)
+    editor = report["editor"]
+    found, prompt, history = None, user, None
+    for attempt in range(1, EDITOR_ATTEMPTS + 1):
+        editor["attempts"] = attempt
+        try:
+            reply = _call(model, system, prompt, history)
+        except Exception as e:  # noqa: BLE001 -- no text: the task has no result
+            if getattr(e, "code", None) == "cancelled":
+                raise
+            editor["error"] = str(e)[:300]
+            break
+        history = [{"role": "user", "content": user}, {"role": "assistant", "content": reply}]
+        try:
+            candidate = parse_editor(reply, set())
+        except ReportError as e:
+            editor["error"] = str(e)
+            prompt = "Your reply could not be used: %s. Reply with the whole JSON object." % e
+            continue
+        editor["error"] = None
+        found = candidate
+        total, bad = _check(found, grounding)
+        if report["number_check"]["first"] is None:
+            report["number_check"]["first"] = {
+                "numbers": total, "grounded": total - sum(len(v) for v in bad.values())}
+        if not bad:
+            break
+        written = []
+        for spans in bad.values():
+            written += [value for _, _, value in spans if value not in written]
+        prompt = ("These numbers in your text are not in the sources or the request: %s. "
+                  "Rewrite the text without them. Reply with the whole JSON object again."
+                  % ", ".join(written[:30]))
+    if found is None:
+        return None
+    total, bad = _check(found, grounding)
+    check = report["number_check"]
+    check.update(numbers=total, grounded=total - sum(len(v) for v in bad.values()))
+    for where, spans in bad.items():
+        kind, _, index = where.partition(":")
+        if kind in ("title", "summary"):
+            found[kind], removed = remove_sentences(found[kind], spans)
+        else:
+            section = found["sections"][int(index)]
+            field = "heading" if kind == "heading" else "text"
+            section[field], removed = remove_sentences(section[field], spans)
+        check["removed"] += removed
+    report["editor"]["status"] = "written"
+    report["title"] = found["title"] or phrase("task_result", lang)
+    report["summary"] = found["summary"]
+    report["sections"] = [dict(section, tables=[]) for section in found["sections"]
+                          if section["heading"] or section["text"]]
+    if not (report["summary"] or any(section["text"] for section in report["sections"])):
+        return None
+    report["assumptions"] = coverage_notes(result, lang)
     _screen_texts(report)
     return report
 

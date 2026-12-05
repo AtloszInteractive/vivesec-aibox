@@ -45,7 +45,10 @@ FillError reasons (stable, the page words them): layout_unsupported,
 range_not_resizable, reference_not_rewritable, mapping_failed, too_many_rows,
 nothing_to_fill, sample_changed. Notices of a filled workbook: input_cleared
 (cells), column_cleared (range, columns), range_empty (range),
-formulas_not_computed (count), control_failed (cells). Pure stdlib.
+formulas_not_computed (count), control_failed (cells), period_updated and
+period_unfilled (cells: a text naming the earlier period -- "47. hét
+(11.16–11.22)" -- written for the new one, or the placeholder when the new
+period cannot be told; period_text). Pure stdlib.
 """
 import datetime
 import json
@@ -53,6 +56,8 @@ import re
 
 import ooxml_guard
 import ooxml_write
+import llm
+import period_text
 import sample_fill
 import task_report
 import xlsx
@@ -81,7 +86,7 @@ _PERCENT_FORMATS = frozenset((9, 10))
 _EPOCH = datetime.datetime(1899, 12, 30)
 
 NOTICES = ("input_cleared", "column_cleared", "range_empty", "formulas_not_computed",
-           "control_failed")
+           "control_failed", "period_updated", "period_unfilled")
 
 SYSTEM = """You fill a spreadsheet template with the results of a finished calculation. \
 The template is a workbook filled for an earlier period: its labels, layout and formulas stay; \
@@ -1784,6 +1789,13 @@ def apply(package, plan, conf=None):
     for key in plan.get("cells") or {}:
         if key not in inputs:
             raise FillError("sample_changed", "input cell %s" % key)
+    texts = {}
+    for key, text in (plan.get("texts") or {}).items():
+        place = parse_key(book, key)
+        cell = place[0].cell(place[1], place[2]) if place else None
+        if cell is None or not isinstance(text, str):
+            raise FillError("sample_changed", "text cell %s" % key)
+        texts[key] = (cell, text)
     places = _places(book, [check["cell"] for check in plan.get("checks") or []])
     _check_moving(book, found, [resize for resize, _ in resizes])
     notices = []
@@ -1809,6 +1821,8 @@ def apply(package, plan, conf=None):
         if spec.get("keep"):
             continue
         _set_value(book, inputs[key][1], spec.get("value") if "value" in spec else None)
+    for cell, text in texts.values():
+        _set_value(book, cell, text)
     moved = {}
     for key, (sheet, cell) in inputs.items():
         now = _key(sheet.name, cell.col, cell.row)
@@ -1852,12 +1866,95 @@ def prepare(package, inputs, model, conf):
         raise FillError("nothing_to_fill")
     mapping, notices = map_template(found, inputs, model, conf)
     plan = build_plan(found, mapping)
+    notices += period_texts(found, plan, inputs)
     _, done = apply(package, plan, conf)
     moved = done["moved"]
     for notice in notices:
-        if notice.get("code") == "input_cleared":
+        if notice.get("code") in ("input_cleared", "period_updated", "period_unfilled"):
             notice["cells"] = [moved.get(key, key) for key in notice["cells"]]
     return plan, notices + done["notices"], done["controls"], done["summary"]
+
+
+# -- the period of the texts (R-M17) -----------------------------------------------------
+
+def _plan_dates(found, plan):
+    """The dates written into the data ranges, else those of the result tables."""
+    out = []
+    blocks = {block.id: block for block in found.blocks}
+    for entry in plan.get("blocks") or []:
+        block = blocks.get(entry.get("id"))
+        for letters, values in (entry.get("values") or {}).items():
+            col = xf.parse_cell(letters + "1")
+            if block is None or col is None or block.kinds.get(col[0]) != "date":
+                continue
+            for value in values:
+                if _is_number(value) and 1 <= value < 2958466:
+                    out.append((_EPOCH + datetime.timedelta(days=int(value))).date())
+    return out
+
+
+def _table_dates(inputs):
+    out = []
+    for table in inputs.tables:
+        if table.origin != "result":
+            continue
+        for row in table.rows:
+            for value in row:
+                match = _ISO_DATE.match(str(value).strip()) if isinstance(value, str) else None
+                if match:
+                    try:
+                        out.append(datetime.date(*(int(part) for part in match.groups()[:3])))
+                    except ValueError:
+                        continue
+    return out
+
+
+def period_texts(found, plan, inputs):
+    """R-M17: every text of the workbook outside the data rows that names a period (a week,
+    a date or a range, a month, a quarter) is written for the new period: the request's,
+    else the one the new data's dates fall in (period_text). One that cannot be told is the
+    placeholder: the earlier period never stays. `plan["texts"]` gets {cell: text}; the
+    notices `period_updated` and `period_unfilled` name the cells. A text an input cell
+    gets from the mapping is checked the same way."""
+    book = found.book
+    lang = task_report.report_lang(inputs.lang)
+    mark = llm.FILL_MARKS.get(task_report.LANG_NAMES.get(lang, "English"),
+                              llm.FILL_MARKS["English"])
+    period = period_text.Period.of(inputs.query, _plan_dates(found, plan) or
+                                   _table_dates(inputs), lang)
+    texts, updated, unfilled = {}, [], []
+
+    def rewrite(key, value):
+        new, seen = period_text.rewrite(value, period, lang)
+        if not seen or new == value:
+            return value
+        (updated if new is not None else unfilled).append(key)
+        return new if new is not None else mark
+
+    places = {key: spec for key, spec in (plan.get("cells") or {}).items()}
+    for sheet in book.sheets:
+        for (col, row), cell in sorted(sheet.cells.items(), key=lambda item: item[0][::-1]):
+            if not (cell.constant and isinstance(cell.value, str) and cell.value.strip()):
+                continue
+            if any(block.holds(sheet, col, row) and row >= block.top for block in found.blocks):
+                continue
+            key = _key(sheet.name, col, row)
+            spec = places.get(key)
+            if spec is not None and not spec.get("keep"):
+                continue
+            new = rewrite(key, cell.value)
+            if new != cell.value:
+                texts[key] = new
+    for key, spec in places.items():
+        if isinstance(spec.get("value"), str):
+            spec["value"] = rewrite(key, spec["value"])
+    plan["texts"] = texts
+    notices = []
+    if updated:
+        notices.append({"code": "period_updated", "cells": updated})
+    if unfilled:
+        notices.append({"code": "period_unfilled", "cells": unfilled})
+    return notices
 
 
 def write(package, plan, conf):

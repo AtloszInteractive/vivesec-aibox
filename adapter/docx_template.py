@@ -92,7 +92,7 @@ PROMPT_OLD_ROWS = 3
 SUPPORT_SHARE = 0.8          # the words of an old value the sources must hold to repeat it
 
 NOTICES = ("slot_unfilled", "old_value_removed", "name_not_found", "company_filled",
-           "company_party_uncertain", "repeat_empty", "control_failed")
+           "company_party_uncertain", "repeat_empty", "control_failed", "kept_from_sample")
 EMPTY_KINDS = ("named", "placeholder", "blank", "cell")
 
 MARK_SYSTEM = """You read a Word document filled for an earlier period that will be filled \
@@ -197,6 +197,16 @@ KEY_HEADERS = frozenset(company_profile.fold(word) for word in (
 VALUE_HEADERS = frozenset(company_profile.fold(word) for word in (
     "érték", "értéke", "value", "wert", "værdi"))
 MAX_KEY_LABEL = 80
+# R-M18: the label of the one who made the document (folded). In a document of one party it
+# is the owner's own, like its company data: a constant of the sample, never a new name.
+PREPARER_WORDS = frozenset(company_profile.fold(word) for word in (
+    "készítette", "készítő", "összeállította", "kiállította", "prepared by", "compiled by",
+    "author", "created by", "erstellt von", "verfasser", "bearbeiter", "erstellt",
+    "udarbejdet af", "forfatter", "udarbejdet"))
+# R-M18: the units of a count: a figure in one is counted or added up, never averaged.
+COUNT_UNITS = frozenset(company_profile.fold(word) for word in (
+    "fő", "db", "darab", "pcs", "pc", "pieces", "persons", "people", "stk", "stk.", "stück",
+    "st.", "personen", "personer", "eset", "alkalom", "times", "mal", "gange"))
 
 # S10: the words of a label naming a party, a name or a signer (folded), with ROLE_WORDS.
 NAME_WORDS = frozenset(company_profile.fold(word) for word in (
@@ -408,6 +418,7 @@ class Table:
         self.data = []              # indexes of the data rows (0-based)
         self.repeatable = False
         self.keyvalue = False       # a label/value table: its first column stays
+        self.form_row = False       # one row of values under a header of labels (R-M18)
         self.width = 0
 
     def label(self):
@@ -775,14 +786,18 @@ class Doc:
                                 for _, paras in cells]
         if self._keyvalue(table):
             self._key_places(table)
+        elif self._form_row(table):
+            self._key_places(table)
         self._cells(table)
-        if not table.keyvalue:
+        if not table.keyvalue and not table.form_row:
             self._repeatable(table)
         return table
 
     def _cell_label(self, cell, keyvalue=None):
         table, row, col = cell
         header = table.header[col - 1] if col - 1 < len(table.header) else ""
+        if table.form_row and keyvalue is None:
+            return header[:120]
         first = ""
         if row > 1 and col > 1 and row - 1 < len(table.cells) and table.cells[row - 1]:
             first = " ".join("".join(p.text for p in table.cells[row - 1][0][1]).split())
@@ -799,8 +814,10 @@ class Doc:
         if len(table.cells) < 3 or len({len(cells) for cells in table.cells}) != 1:
             return False
         header = [company_profile.fold(text).strip(" :") for text in table.header]
-        if len(header) < 2 or not (header[0] in KEY_HEADERS or
-                                   len(header) == 2 and header[1] in VALUE_HEADERS):
+        if len(header) < 2:
+            return False
+        named = header[0] in KEY_HEADERS or len(header) == 2 and header[1] in VALUE_HEADERS
+        if not named and not (len(header) >= 3 and self._unit_rows(table)):
             return False
         labels = set()
         for cells in table.cells[1:]:
@@ -813,6 +830,43 @@ class Doc:
         table.keyvalue = True
         return True
 
+    @staticmethod
+    def _unit_rows(table):
+        """R-M18: a label table with more value columns ("Létszám | 12 fő | 11 fő",
+        "Rendelés | 80 db | 76 db"): every value cell a figure, the figures of a row in one
+        unit, and the rows in different units (an item table's units go by column)."""
+        units = []
+        for cells in table.cells[1:]:
+            row = set()
+            for _, paras in cells[1:]:
+                text = " ".join("".join(p.text for p in paras).split())
+                if not text:
+                    continue
+                found = _OLD_FIGURE.match(text)
+                if not found:
+                    return False
+                row.add(company_profile.fold(found.group("post") or "").strip())
+            if len(row) != 1:
+                return False
+            units.append(row.pop())
+        return len(set(units)) > 1 and any(units)
+
+    def _form_row(self, table):
+        """R-M18: one row of values under a header of labels that name the document's owner,
+        its maker or a name ("Cégnév | Készítette | Dátum"): the fields of a form, not a
+        table repeating per record."""
+        if len(table.cells) != 2 or len({len(cells) for cells in table.cells}) != 1 or \
+                len(table.header) < 2:
+            return False
+        if not all(_HAS_WORD.search(text) and not dates(text) and len(text) <= MAX_KEY_LABEL
+                   for text in table.header):
+            return False
+        if not any(company_profile.label_field(text) or preparer_label(text) or
+                   name_place(text) for text in table.header):
+            return False
+        table.form_row = True
+        return True
+
     def _key_places(self, table):
         """The labels of a label/value table are constant: no place of the first column;
         the value places and slots are named by their row's label."""
@@ -820,14 +874,14 @@ class Doc:
         for slot in self.candidates:
             cell = slot.para.cell if slot.para is not None else None
             if cell is not None and cell[0] is table:
-                if cell[2] == 1:
+                if cell[2] == 1 and table.keyvalue:
                     continue
                 slot.label = self._cell_label(cell)
             kept.append(slot)
         self.candidates = kept
         for slot in self.slots:
             cell = slot.para.cell if slot.para is not None else None
-            if cell is not None and cell[0] is table and cell[2] > 1 and \
+            if cell is not None and cell[0] is table and (cell[2] > 1 or table.form_row) and \
                     slot.label == self._cell_label(cell, keyvalue=False):
                 slot.label = self._cell_label(cell)
 
@@ -1202,6 +1256,24 @@ def name_key(text):
     """A text as names are compared: any case, its words only (no spacing or punctuation)."""
     return " ".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFC", str(text or ""))
                                .casefold()))
+
+
+def preparer_label(label):
+    """R-M18: whether a label names the maker of the document ("Készítette", "Prepared by")."""
+    folded = company_profile.fold(re.sub(r"\([^)]*\)", " ", str(label or ""))).strip(" :.")
+    return folded in PREPARER_WORDS
+
+
+def owner_place(doc, slot):
+    """R-M18: a place of the document owner's own data in a document of one party: its
+    label names a company field (Cégnév, Adószám, Székhely, E-mail ...) or the maker
+    (Készítette). The sample's text stays there word for word (decision 4: the constant
+    parts stay); the company profile fills only an empty one."""
+    if doc.regions or slot.kind != "variable":
+        return False
+    key = company_profile.label_field(slot.label)
+    return (key is not None and key != ("legal", "representation")) or \
+        preparer_label(slot.label)
 
 
 def name_place(label):
@@ -1709,7 +1781,11 @@ def prepare(package, inputs, model, conf):
     variable_ids, repeats = set(), set()
     if doc.candidates and not strong:
         variable_ids, repeats = mark(doc, inputs, model)
-    variable = settle(doc, variable_ids, repeats, company)
+    owned = [slot for slot in doc.candidates if slot.id in variable_ids and
+             owner_place(doc, slot)]
+    variable = [slot for slot in settle(doc, variable_ids - {slot.id for slot in owned},
+                                        repeats, company)
+                if not owner_place(doc, slot)]
     explicit = [slot for slot in doc.slots if not doc.in_repeat(slot, repeats)]
     slots = explicit + variable
     if not slots and not repeats:
@@ -1778,6 +1854,7 @@ def prepare(package, inputs, model, conf):
                                  slot.name() for slot in slots if slot.id in from_company]),
                              ("company_party_uncertain", "fields", [
                                  slot.name() for slot in uncertain]),
+                             ("kept_from_sample", "slots", [slot.name() for slot in owned]),
                              ("repeat_empty", "repeats", empty_repeats)):
         if names:
             notices.append({"code": code, key: _unique(names)})
@@ -2078,6 +2155,23 @@ def apply(package, plan, conf=None):
 ASK_CHARS = 1500
 
 
+def _ask_label(cells):
+    """A label/value row's label for the planner, with the unit of its old figures (never
+    a value): "Létszám (fő, a count or total: never an average)", "Szállított tömeg (kg)"."""
+    label = " ".join("".join(p.text for p in cells[0][1]).split())
+    units = set()
+    for _, paras in cells[1:]:
+        found = _OLD_FIGURE.match(" ".join("".join(p.text for p in paras).split()))
+        if found and (found.group("post") or "").strip():
+            units.add(found.group("post").strip())
+    if len(units) != 1:
+        return label
+    unit = units.pop()
+    if company_profile.fold(unit) in COUNT_UNITS:
+        return "%s (%s, a count or total: never an average)" % (label, unit)
+    return "%s (%s)" % (label, unit)
+
+
 def asks(package):
     """What the sample asks for, for the task's planner (B1): the labels of its
     label/value tables, the columns of its other tables (not a parties' table), the
@@ -2098,9 +2192,11 @@ def asks(package):
             where = ' under "%s"' % _shown(first.heading, 60) if first is not None and \
                 first.heading else ""
             if block.keyvalue:
-                add("table%s, a value per label: %s" % (where, "; ".join(
-                    " ".join("".join(p.text for p in cells[0][1]).split())
-                    for cells in block.cells[1:])))
+                columns = [text for text in block.header[1:] if text] \
+                    if len(block.header) > 2 else []
+                add("table%s, a value per label%s: %s" % (
+                    where, " and column (%s)" % " | ".join(columns) if columns else "",
+                    "; ".join(_ask_label(cells) for cells in block.cells[1:])))
             elif any(block.header) and not any(
                     company_profile.fold(text.strip(" :")) in ROLE_WORDS
                     for text in block.header):

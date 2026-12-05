@@ -317,6 +317,14 @@ PLANNER_METHODS_RULE = (
     "assumptions. A method the request suggests that you do not follow: say why under "
     "assumptions.\n")
 PLANNER_METHODS_JSON = '"methods": ["<id of each method followed>"], '
+# R-M16: the box writes the presentation or document itself, from the documents' text.
+PLANNER_PROSE_RULE = (
+    "\n\nTHE BOX WRITES THE TEXT: the request asks for a presentation or a document. After "
+    "your plan the box writes its text (the slides, the sections) from the documents of the "
+    "work pack itself. Plan steps only for figures that must be computed from the tables. "
+    "When the request needs no calculation (its content comes from the documents), reply "
+    "with an empty steps list (\"steps\": []) and no controls, and do not list the "
+    "presentation or the document under not_covered.")
 # R-K6: a plan whose needs the pack seems to lack is shown back once before the task stops.
 PLAN_MISSING_AGAIN = (
     "The engine finds no source for these needs of your plan: %s. Look again before the task "
@@ -964,8 +972,11 @@ class Task:
     def __init__(self, request, store, description, texts=(), model=None, limits=None,
                  lang=None, params=None, cancel=None, clock=time.monotonic, methods=None,
                  rules=True, ask=ASK_STOP, recipes=True, context=None, origin=None,
-                 answered=None, sample=False, background=None):
+                 answered=None, sample=False, background=None, prose=False):
         self.request = str(request or "").strip()
+        # R-M16: the output is a presentation or a document the box writes from the
+        # documents' text (prose_task): a plan without steps is a valid answer.
+        self.prose = bool(prose)
         # The asking user's own profile (F1, user_profile.prompt_block): the
         # planner's background, never a source or an instruction.
         self.background = str(background or "").strip()
@@ -1459,6 +1470,8 @@ class Task:
                   .replace("{methods_json}", PLANNER_METHODS_JSON if on else "")
                   .replace("{lang}", self.lang)
                   .replace("{max_steps}", str(self.limits.max_steps)))
+        if self.prose:
+            system += PLANNER_PROSE_RULE
         return system + ("\n\n" + self.background if self.background else "")
 
     def _library_text(self):
@@ -1495,7 +1508,7 @@ class Task:
             reply = self._call("plan", None, system, prompt, history, PLAN_NUM_PREDICT)
             try:
                 plan = parse_plan(reply, tables, self.limits.max_steps, self.library,
-                                  allow_empty=bool(self._recipe_outputs()))
+                                  allow_empty=bool(self._recipe_outputs()) or self.prose)
             except _BadReply as e:
                 error = str(e)
                 if unsure:
