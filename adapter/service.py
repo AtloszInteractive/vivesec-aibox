@@ -47,13 +47,22 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/task/suggest              {query[,conversation_id,force,drives]} (A8b:
                                               recognition and a stored file proposal)
     POST /api/v1/ui/task/proposal | dismiss   {proposal_id}
-    POST /api/v1/ui/task/start                {proposal_id[,folders,files,params,drives]}
-                                              -> {job_id}, never wider than the proposal's scope
+    POST /api/v1/ui/task/start                {proposal_id[,folders,files,params,drives,
+                                              schedule]} -> {job_id}, never wider than the
+                                              proposal's scope; `schedule` ({recurrence[,
+                                              output,format,target]}) waits for the approval
+                                              of the first result (F2)
     POST /api/v1/ui/task/schedule/create      {job_id,recurrence:{freq,time,...}[,output,
                                               format,target]} (F2: an approved task runs
-                                              again; ViVeSecBox users only, first round)
+                                              again; ViVeSecBox users only; target: a drive
+                                              the caller is granted)
     POST /api/v1/ui/task/schedule/list        {} -> {supported,timezone,schedules}
-    POST /api/v1/ui/task/schedule/update      {schedule_id,state: active|paused}
+    POST /api/v1/ui/task/schedule/update      {schedule_id[,state: active|paused,recurrence,
+                                              output,format,target]}
+    POST /api/v1/ui/task/schedule/run         {schedule_id} -> {job_id}: run now, by the
+                                              same rules; the next deadline stays
+    POST /api/v1/ui/task/schedule/preview     {job_id|schedule_id|proposal_id[,recurrence]}
+                                              -> the next run's request, periods moved
     POST /api/v1/ui/task/schedule/delete      {schedule_id}
     A plain /ui/ask chat message (office_mode: chat, the default) gets the chat
     answer, with an offer (office_offer, a task's proposal in it) when it may be a
@@ -3435,12 +3444,19 @@ def _schedule_query(user, drive, job):
     return "%s\n\n%s\n%s" % (chain[0], label, "\n".join("- %s" % text for text in chain[1:]))
 
 
-def _schedule_roots(record):
-    """The drives a run needs: its folders' and files', its sample's, its target."""
+def _schedule_target(record):
+    """Where a schedule saves: its target, or the drive of its task."""
+    return corpus.norm(record.get("target") or record.get("drive") or "")
+
+
+def _schedule_roots(record, target=True):
+    """The drives a run needs: its folders' and files', its sample's, its target
+    (`target=False`: only the drives it reads)."""
     request = record.get("request") or {}
     paths = list(request.get("items") or []) + [office_task.sample_path(request) or ""]
     roots = [corpus.drive_root_of_path(corpus.norm(path)) for path in paths if path]
-    roots.append(corpus.norm(record.get("target") or record.get("drive") or ""))
+    if target:
+        roots.append(_schedule_target(record))
     return [root for root in dict.fromkeys(roots) if root]
 
 
@@ -3452,6 +3468,7 @@ def _schedule_granted(record):
     request = record.get("request") or {}
     box_user = request.get("box_user") or record.get("user")
     needed = [corpus.norm(root) for root in request.get("scope_drives") or []]
+    needed = list(dict.fromkeys(needed + [_schedule_target(record)]))
     granted = set()
     if ENTITLEMENTS is not None:
         for raw in ENTITLEMENTS.drives_for(box_user):
@@ -3512,8 +3529,9 @@ def _schedule_note(due):
             % (day.strftime("%Y-%m-%d"), day.strftime("%A"), BOX_TZ_NAME))
 
 
-def _schedule_launch(record, due, catchup):
-    """Queue one run of a schedule: (task_schedule.LAUNCHED, job_id), or why not."""
+def _schedule_launch(record, due, catchup, manual=False):
+    """Queue one run of a schedule: (task_schedule.LAUNCHED, job_id), or why not.
+    `manual`: "Run now", `due` is now (the periods move to today)."""
     user, drive, sid = record["user"], record["drive"], record["schedule_id"]
     template = record.get("request") or {}
     caller = _schedule_caller(record)
@@ -3527,8 +3545,10 @@ def _schedule_launch(record, due, catchup):
     except drive_probe.ChannelDown:
         return task_schedule.RETRY, task_schedule.SOURCE_UNAVAILABLE
     kept = [root for root in template.get("scope_drives") or [] if corpus.norm(root) in granted]
-    if not kept or any(root not in [corpus.norm(k) for k in kept]
-                       for root in _schedule_roots(record)):
+    target = _schedule_target(record)
+    if not kept or target not in granted or any(
+            root not in [corpus.norm(k) for k in kept]
+            for root in _schedule_roots(record, target=False)):
         sys.stderr.write("[adapter] schedule %s of %s: a drive is no longer granted -> paused\n"
                          % (sid, user))
         return task_schedule.PAUSE, task_schedule.OUT_OF_SCOPE
@@ -3538,7 +3558,8 @@ def _schedule_launch(record, due, catchup):
                    access=_access_of(caller).to_dict(), origin="background", continues=None,
                    task_title=record.get("title"), schedule_id=sid, schedule_due=due,
                    schedule_catchup=bool(catchup), schedule_shift=[list(p) for p in shifts],
-                   schedule_note=_schedule_note(due))
+                   schedule_note=_schedule_note(due), schedule_target=target,
+                   schedule_manual=bool(manual))
     named = list(request.get("items") or []) + ([office_task.sample_path(request)]
                                                 if office_task.sample_path(request) else [])
     if not _task_source(request, named).available():
@@ -3589,15 +3610,21 @@ class _ScheduleHooks:
         return job.get("status") if job else None
 
     @staticmethod
-    def launch(record, due, catchup):
-        return _schedule_launch(record, due, catchup)
+    def launch(record, due, catchup, manual=False):
+        return _schedule_launch(record, due, catchup, manual)
 
     @staticmethod
     def skipped(record, due, reason, count):
         _schedule_skipped(record, due, reason, count)
 
 
-SCHEDULE_RUNNER = task_schedule.Runner(SCHEDULES, _ScheduleHooks(), SCHEDULE, BOX_TZ)
+_SCHEDULE_LOCK = threading.RLock()
+
+
+def _schedule_runner():
+    """The runner over the box's schedules; a round and a "Run now" share one lock."""
+    return task_schedule.Runner(SCHEDULES, _ScheduleHooks(), SCHEDULE, BOX_TZ,
+                                lock=_SCHEDULE_LOCK)
 
 
 def _schedule_loop():
@@ -3606,7 +3633,7 @@ def _schedule_loop():
         if not _schedule_on() or STORAGE.is_locked() or _PRESENCE_LOST[0]:
             continue
         try:
-            SCHEDULE_RUNNER.tick()
+            _schedule_runner().tick()
         except Exception as e:  # noqa: BLE001 -- the loop must keep running
             sys.stderr.write("[adapter] schedule round failed: %s\n" % e)
 
@@ -3690,10 +3717,13 @@ def _schedule_save(user, drive, job, record, req_scope, access):
                               {"ok": True, "format": fmt, "output": output, "sha256": digest,
                                "size": len(content)}, access):
         raise _SaveRefused(503, {"ok": False, "error": "query log unavailable"})
-    target = corpus.norm(record.get("target") or drive)
+    target = corpus.norm(request.get("schedule_target") or record.get("target") or drive)
     if _store_holds(target):
+        # the target was checked at the launch (a granted drive), not only the drives read
+        save_scope = req_scope if req_scope.contains_root(target) else \
+            scope.rebuild(drive, list(req_scope.drive_roots) + [target])
         out = _store_save(user, drive, target, name, content, fmt, _schedule_writer(caller),
-                          req_scope, access)
+                          save_scope, access)
     else:
         out = _deliver_file(user, drive, name, content, fmt, box_user, False, target)
     entry = _save_entry(user, out, fmt, output, digest, schedule_id=sid)
@@ -3711,7 +3741,10 @@ def _schedule_finished(user, drive, job_id, request, code, payload, req_scope, a
     sid = request.get("schedule_id")
     due = request.get("schedule_due")
     now = time.time()
-    info = {"schedule_id": sid, "due": due, "late": bool(due and now > due), "finished": now}
+    info = {"schedule_id": sid, "due": due, "finished": now,
+            "late": bool(due and now > due and not request.get("schedule_manual"))}
+    if request.get("schedule_manual"):
+        info["manual"] = True
     extra = {}
     status = payload.get("task_status") if code == 200 else None
     record = SCHEDULES.get(user, drive, sid)
@@ -3763,13 +3796,68 @@ def _pause_schedules(keys, reason):
     return paused
 
 
+def _schedule_from_job(user, drive, job, output, fmt, target):
+    """The task part of a schedule of the approved `job`: its request (never the
+    conversation), its output (default: what was last saved, else the filled sample
+    or the own DOCX report) and its target (default: where it was last saved, else
+    the task's drive). _SaveRefused for an output the task cannot give."""
+    request = job.get("request") or {}
+    saves = [entry for entry in job.get("task_saves") or [] if not entry.get("schedule_id")]
+    last = saves[-1] if saves else {}
+    output, fmt = _task_output_choice(job, output or last.get("output"),
+                                      fmt or last.get("format"))
+    available = office_task.outputs(job)
+    if available and output not in available:
+        raise _SaveRefused(409, {"ok": False, "error": "output_unavailable", "output": output,
+                                 "outputs": available})
+    target = target or (corpus.drive_root_of_path(corpus.norm(last["path"]))
+                        if last.get("transferred") and last.get("path") else None) or drive
+    return {"job_id": job["job_id"],
+            "title": str(request.get("task_title") or request.get("query") or "")[
+                :office_task.MAX_QUERY_CHARS],
+            "request": dict({key: request[key] for key in _SCHEDULE_KEEP if key in request},
+                            query=_schedule_query(user, drive, job)),
+            "template_created": job.get("created"),
+            "template_seconds": max(0.0, float(job.get("finished") or 0)
+                                    - float(job.get("started") or 0)),
+            "output": output, "format": fmt, "target": corpus.norm(str(target))}
+
+
+def _task_lineage(user, drive, job):
+    """The ids of a task and of the tasks it continues (an answer) or refines."""
+    ids, current = [], job
+    while current is not None and current.get("job_id") not in ids and len(ids) < 50:
+        ids.append(current.get("job_id"))
+        request = current.get("request") or {}
+        parent = request.get("continues") or request.get("refines")
+        try:
+            current = JOBS.get(user, drive, parent) if parent else None
+        except ValueError:
+            current = None
+    return ids
+
+
+def _schedule_preview(record, due):
+    """What the run due at `due` asks (its periods moved) and when it starts."""
+    query, _, _, shifts = _schedule_shift(record, due)
+    lead = task_schedule.lead_seconds(record, SCHEDULE)
+    day = datetime.datetime.fromtimestamp(due, BOX_TZ)
+    return {"ok": True, "query": query, "shifts": [list(pair) for pair in shifts],
+            "next_due": due, "next_due_local": recurrence.local_text(due, BOX_TZ),
+            "next_start": due - lead, "next_start_local": recurrence.local_text(due - lead,
+                                                                                BOX_TZ),
+            "run_date": day.strftime("%Y-%m-%d"), "run_weekday": day.weekday(),
+            "timezone": BOX_TZ_NAME}
+
+
 def _schedule_view(record, lang=None):
     """The caller's view of one schedule."""
     request = record.get("request") or {}
     due = record.get("next_due")
     lead = task_schedule.lead_seconds(record, SCHEDULE)
     return {"schedule_id": record["schedule_id"], "title": record.get("title"),
-            "query": request.get("query"), "items": list(request.get("items") or []),
+            "query": request.get("query") or record.get("title"),
+            "items": list(request.get("items") or []),
             "recurrence": record.get("recurrence"), "state": record.get("state"),
             "paused_reason": record.get("paused_reason"),
             "next_due": due, "next_due_local": recurrence.local_text(due, BOX_TZ) if due else None,
@@ -4894,6 +4982,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/task/schedule/create": self._schedule_create,
                 "/api/v1/ui/task/schedule/list": self._schedule_list,
                 "/api/v1/ui/task/schedule/update": self._schedule_update,
+                "/api/v1/ui/task/schedule/run": self._schedule_run,
+                "/api/v1/ui/task/schedule/preview": self._schedule_preview,
                 "/api/v1/ui/task/schedule/delete": self._schedule_delete,
                 "/api/v1/ui/file": self._drive_file_post,
                 "/api/v1/ui/files/children": self._ui_children,
@@ -6170,6 +6260,9 @@ class Handler(BaseHTTPRequestHandler):
         bound = self._purpose_for(payload)
         if bound is None:
             return
+        asked, refused = self._schedule_asked(user, drive, payload)
+        if refused:
+            return
         request = self._task_request(record.get("query") or "", items, params,
                                      payload.get("lang"), req_scope, bound,
                                      record.get("conversation_id"), record["proposal_id"],
@@ -6186,6 +6279,11 @@ class Handler(BaseHTTPRequestHandler):
             if code == 202:
                 PROPOSALS.take(user, drive, record["proposal_id"])
                 body = dict(body, proposal_id=record["proposal_id"])
+        if code == 202 and asked is not None:
+            # F2: switched on when the first result is approved
+            view, problem = self._schedule_awaiting(user, drive, asked, body["job_id"],
+                                                    record.get("query"), bound, req_scope)
+            body = dict(body, schedule=view, schedule_error=problem)
         self._send(code, body)
 
     def _proposal_scope(self, req_scope, record):
@@ -6477,7 +6575,12 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.event("agent_approve", user, corpus.norm(drive), job=job["job_id"])
                 sys.stderr.write("[adapter] office task %s approved by %s\n"
                                  % (job["job_id"], user))
-        self._send(200, {"ok": True, "job_id": job["job_id"], "approved": approved})
+        body = {"ok": True, "job_id": job["job_id"], "approved": approved}
+        if SCHEDULES.enabled():
+            switched = self._schedule_approved(user, drive, job)
+            if switched:
+                body["schedules"] = [dict(view, error=problem) for view, problem in switched]
+        self._send(200, body)
 
     def _task_log(self, user, drive, job, kind, summary):
         """Log one step on a task's result; False after the 503 when the log is
@@ -6587,8 +6690,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _schedule_create(self):
         """Schedule an approved task: it runs again by the rule, its complete result
-        is saved to `target` (a drive of the task; default: where it was last saved)
-        as `output`/`format` (default: what was last saved)."""
+        is saved to `target` (a drive the caller is granted; default: where it was
+        last saved) as `output`/`format` (default: what was last saved)."""
         if self._locked_guard():
             return
         payload = self._read_json()
@@ -6609,45 +6712,22 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
                              "message": str(e)})
             return
-        saves = [entry for entry in job.get("task_saves") or [] if not entry.get("schedule_id")]
-        last = saves[-1] if saves else {}
         try:
-            output, fmt = _task_output_choice(job, payload.get("output") or last.get("output"),
-                                              payload.get("format") or last.get("format"))
+            fields = _schedule_from_job(user, drive, job, payload.get("output"),
+                                        payload.get("format"), payload.get("target"))
         except _SaveRefused as e:
             self._send(e.status, e.body)
             return
-        available = office_task.outputs(job)
-        if available and output not in available:
-            self._send(409, {"ok": False, "error": "output_unavailable", "output": output,
-                             "outputs": available})
-            return
-        request = job.get("request") or {}
-        target = payload.get("target") or (corpus.drive_root_of_path(corpus.norm(
-            last["path"])) if last.get("transferred") and last.get("path") else None) or drive
-        target = corpus.norm(str(target))
-        if target not in [corpus.norm(root) for root in request.get("scope_drives") or []]:
-            self._send(403, {"ok": False, "error": "out_of_scope",
-                             "message": "the target is not a drive of the task"})
-            return
         now = time.time()
-        record = {"schedule_id": SCHEDULES.new_id(), "created": now, "job_id": job["job_id"],
-                  "title": str(request.get("task_title") or request.get("query") or "")[
-                      :office_task.MAX_QUERY_CHARS],
-                  "recurrence": rule, "state": task_schedule.STATE_ACTIVE,
-                  "next_due": recurrence.next_due(rule, now, BOX_TZ),
-                  "request": dict({key: request[key] for key in _SCHEDULE_KEEP
-                                   if key in request},
-                                  query=_schedule_query(user, drive, job)),
-                  "template_created": job.get("created"),
-                  "template_seconds": max(0.0, float(job.get("finished") or 0)
-                                          - float(job.get("started") or 0)),
-                  "output": output, "format": fmt, "target": target,
-                  "upn": getattr(self._caller, "upn", None), "durations": [], "last": None,
-                  "pending": None}
+        record = dict(fields, schedule_id=SCHEDULES.new_id(), created=now, recurrence=rule,
+                      state=task_schedule.STATE_ACTIVE,
+                      next_due=recurrence.next_due(rule, now, BOX_TZ),
+                      upn=getattr(self._caller, "upn", None), durations=[], last=None,
+                      pending=None)
         if not self._schedule_in_scope(user, drive, record):
             self._send(403, {"ok": False, "error": "out_of_scope",
-                             "message": "the task's drives are no longer in your scope"})
+                             "message": "a drive of the task or the target is not in your "
+                                        "scope"})
             return
         limit = SCHEDULE["max_per_user"]
         if limit and SCHEDULES.count_for(user) >= limit:
@@ -6657,13 +6737,113 @@ class Handler(BaseHTTPRequestHandler):
         if bound is None:
             return
         if not self._schedule_logged(user, drive, record, "task:schedule:create", bound,
-                                     {"recurrence": rule, "output": output, "format": fmt,
-                                      "target": target}):
+                                     {"recurrence": rule, "output": record["output"],
+                                      "format": record["format"], "target": record["target"]}):
             return
         record = SCHEDULES.create(user, drive, record)
         sys.stderr.write("[adapter] schedule %s created by %s for task %s: %s\n"
                          % (record["schedule_id"], user, job["job_id"], rule))
         self._send(200, {"ok": True, "schedule": _schedule_view(record)})
+
+    def _schedule_asked(self, user, drive, payload):
+        """A schedule asked with a proposal's start ("Run and schedule"): (record, None)
+        to keep until the first result is approved, (None, None) when none was
+        asked, or (None, sent) after the refusal."""
+        asked = payload.get("schedule")
+        if not asked:
+            return None, None
+        if not isinstance(asked, dict):
+            self._send(400, {"ok": False, "error": "invalid_schedule"})
+            return None, True
+        if self._schedule_refused():
+            return None, True
+        try:
+            rule = recurrence.parse(asked.get("recurrence"))
+        except recurrence.RuleError as e:
+            self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
+                             "message": str(e)})
+            return None, True
+        output = str(asked.get("output") or "").strip().lower() or None
+        fmt = str(asked.get("format") or "").strip().lower() or None
+        if output not in (None, office_task.OUTPUT_TEMPLATE, office_task.OUTPUT_REPORT) or (
+                fmt is not None and fmt not in office_task.FORMATS):
+            self._send(400, {"ok": False, "error": "unsupported format: %s" % (fmt or output)})
+            return None, True
+        target = corpus.norm(str(asked["target"])) if asked.get("target") else None
+        if target and not _resolve_scope(self.headers, user, drive,
+                                         self._caller).contains_root(target):
+            self._send(403, {"ok": False, "error": "out_of_scope",
+                             "message": "the target is not in your scope"})
+            return None, True
+        limit = SCHEDULE["max_per_user"]
+        if limit and SCHEDULES.count_for(user) >= limit:
+            self._send(429, {"ok": False, "error": "schedule_limit", "limit": limit})
+            return None, True
+        return {"schedule_id": SCHEDULES.new_id(), "created": time.time(), "recurrence": rule,
+                "state": task_schedule.STATE_AWAITING, "next_due": None, "output": output,
+                "format": fmt, "target": target, "upn": getattr(self._caller, "upn", None),
+                "durations": [], "last": None, "pending": None}, None
+
+    def _schedule_awaiting(self, user, drive, record, job_id, title, bound, req_scope):
+        """Keep the schedule of a started proposal until its first result is approved:
+        its view, or the reason it was not kept (the task runs anyway)."""
+        record = dict(record, job_id=job_id, title=str(title or "")[
+            :office_task.MAX_QUERY_CHARS])
+        if not _log_query(user, drive, req_scope, "task:schedule:create",
+                          bound, title or "", {"ok": True, "schedule_id": record["schedule_id"],
+                                               "job_id": job_id,
+                                               "state": task_schedule.STATE_AWAITING,
+                                               "recurrence": record["recurrence"]},
+                          access=self._access()):
+            return None, "query log unavailable"
+        return _schedule_view(SCHEDULES.create(user, drive, record)), None
+
+    def _schedule_approved(self, user, drive, job):
+        """The first result of a "Run and schedule" proposal is approved: its waiting
+        schedule switches on, built from this task as if it were scheduled now.
+        [(schedule view or None, refusal code or None)]."""
+        lineage = _task_lineage(user, drive, job)
+        waiting = [record for record in SCHEDULES.list(user, drive)
+                   if record.get("state") == task_schedule.STATE_AWAITING
+                   and record.get("job_id") in lineage]
+        out = []
+        for record in waiting:
+            if not _schedule_on() or not _schedule_caller_ok(getattr(self, "_caller", None)):
+                out.append((_schedule_view(record), "schedule_unsupported"))
+                continue
+            try:
+                try:
+                    fields = _schedule_from_job(user, drive, job, record.get("output"),
+                                                record.get("format"), record.get("target"))
+                except _SaveRefused:
+                    # the asked output was not made: what this task gives
+                    fields = _schedule_from_job(user, drive, job, None, None,
+                                                record.get("target"))
+            except _SaveRefused:
+                out.append((_schedule_view(record), "output_unavailable"))
+                continue
+            now = time.time()
+            updated = dict(record, **fields)
+            updated.update(state=task_schedule.STATE_ACTIVE, activated=now,
+                           next_due=recurrence.next_due(record["recurrence"], now, BOX_TZ))
+            if not self._schedule_in_scope(user, drive, updated):
+                out.append((_schedule_view(record), "out_of_scope"))
+                continue
+            if not _log_query(user, drive, scope.rebuild(drive, updated["request"].get(
+                    "scope_drives")), "task:schedule:update",
+                    updated["request"].get("purpose") or {}, updated["request"].get("query") or "",
+                    {"ok": True, "schedule_id": record["schedule_id"], "job_id": job["job_id"],
+                     "state": task_schedule.STATE_ACTIVE, "activated": True},
+                    access=self._access()):
+                out.append((_schedule_view(record), "query log unavailable"))
+                continue
+            changes = {key: value for key, value in updated.items()
+                       if key not in ("user", "drive", "schedule_id")}
+            record = SCHEDULES.update(user, drive, record["schedule_id"], **changes)
+            sys.stderr.write("[adapter] schedule %s of %s switched on: task %s approved\n"
+                             % (record["schedule_id"], user, job["job_id"]))
+            out.append((_schedule_view(record), None))
+        return out
 
     def _schedule_list(self):
         """The caller's schedules; `supported` tells the UI whether it may offer
@@ -6698,34 +6878,191 @@ class Handler(BaseHTTPRequestHandler):
         return user, drive, record
 
     def _schedule_update(self):
-        """Pause or resume a schedule. Resuming checks its drives against the caller's
-        scope now, and its next deadline is the next one from now."""
+        """Change a schedule: pause or resume it (`state`), its rule (`recurrence`),
+        its output (`output`, `format`) or its target (`target`, a drive the caller
+        is granted now). Resuming checks its drives against the caller's scope now;
+        a resumed schedule or a new rule takes the next deadline from now. A
+        schedule waiting for its first result's approval cannot be resumed."""
         payload = self._read_json()
         found = self._schedule_record(payload)
         if found is None:
             return
         user, drive, record = found
-        state = str(payload.get("state") or "").strip().lower()
-        if state not in (task_schedule.STATE_ACTIVE, task_schedule.STATE_PAUSED):
-            self._send(400, {"ok": False, "error": "invalid_state"})
-            return
-        changes = {"state": state}
-        if state == task_schedule.STATE_ACTIVE:
-            if not self._schedule_in_scope(user, drive, record):
-                self._send(403, {"ok": False, "error": "out_of_scope",
-                                 "message": "the task's drives are no longer in your scope"})
+        changes, summary = {}, {}
+        awaiting = record.get("state") == task_schedule.STATE_AWAITING
+        if "state" in payload:
+            state = str(payload.get("state") or "").strip().lower()
+            if state not in (task_schedule.STATE_ACTIVE, task_schedule.STATE_PAUSED):
+                self._send(400, {"ok": False, "error": "invalid_state"})
                 return
-            changes.update(paused_reason=None, retry_reason=None, retry_at=None,
-                           next_due=recurrence.next_due(record["recurrence"], time.time(),
-                                                        BOX_TZ))
-        else:
-            changes["paused_reason"] = "user"
+            if awaiting:
+                self._send(409, {"ok": False, "error": "awaiting_approval"})
+                return
+            changes["state"] = summary["state"] = state
+            if state == task_schedule.STATE_PAUSED:
+                changes["paused_reason"] = "user"
+            elif record.get("state") != task_schedule.STATE_ACTIVE:
+                changes.update(paused_reason=None, retry_reason=None, retry_at=None)
+        if payload.get("recurrence") is not None:
+            try:
+                rule = recurrence.parse(payload.get("recurrence"))
+            except recurrence.RuleError as e:
+                self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
+                                 "message": str(e)})
+                return
+            if rule != record.get("recurrence"):
+                changes.update(recurrence=rule, retry_reason=None, retry_at=None)
+                summary["recurrence"] = rule
+        if payload.get("output") or payload.get("format"):
+            output, fmt = self._schedule_output(user, drive, record, payload)
+            if output is None:
+                return
+            changes.update(output=output, format=fmt)
+            summary.update(output=output, format=fmt)
+        if payload.get("target"):
+            changes["target"] = summary["target"] = corpus.norm(str(payload["target"]))
+        if not changes:
+            self._send(400, {"ok": False, "error": "empty", "message": "nothing to change"})
+            return
+        updated = dict(record, **changes)
+        resumed = changes.get("state") == task_schedule.STATE_ACTIVE and \
+            record.get("state") != task_schedule.STATE_ACTIVE
+        if not awaiting and (resumed or "recurrence" in changes):
+            changes["next_due"] = recurrence.next_due(updated["recurrence"], time.time(),
+                                                      BOX_TZ)
+        if resumed and not self._schedule_in_scope(user, drive, updated) or (
+                "target" in changes and not _resolve_scope(
+                    self.headers, user, drive, self._caller).contains_root(changes["target"])):
+            self._send(403, {"ok": False, "error": "out_of_scope",
+                             "message": "a drive of the task or the target is not in your "
+                                        "scope"})
+            return
         if not self._schedule_logged(user, drive, record, "task:schedule:update",
                                      (record.get("request") or {}).get("purpose") or {},
-                                     {"state": state}):
+                                     summary):
             return
         record = SCHEDULES.update(user, drive, record["schedule_id"], **changes)
         self._send(200, {"ok": True, "schedule": _schedule_view(record)})
+
+    def _schedule_output(self, user, drive, record, payload):
+        """(output, format) of a changed schedule, checked against its task when it is
+        still kept; (None, None) after the refusal."""
+        output = str(payload.get("output") or record.get("output") or "").strip().lower()
+        fmt = str(payload.get("format") or "").strip().lower() or None
+        try:
+            job = JOBS.get(user, drive, record.get("job_id")) if record.get("job_id") else None
+        except ValueError:
+            job = None
+        if record.get("state") == task_schedule.STATE_AWAITING or job is None or \
+                not job.get("result"):
+            # no result to check against (yet): the filled sample is tried at each
+            # run, the own report in its format
+            if output not in (office_task.OUTPUT_TEMPLATE, office_task.OUTPUT_REPORT) or (
+                    output == office_task.OUTPUT_REPORT
+                    and (fmt or "docx") not in office_task.FORMATS):
+                self._send(400, {"ok": False, "error": "unsupported format: %s"
+                                 % (fmt or output)})
+                return None, None
+            return output, (fmt or "docx") if output == office_task.OUTPUT_REPORT else \
+                record.get("format")
+        try:
+            output, fmt = _task_output_choice(job, output, fmt)
+        except _SaveRefused as e:
+            self._send(e.status, e.body)
+            return None, None
+        available = office_task.outputs(job)
+        if available and output not in available:
+            self._send(409, {"ok": False, "error": "output_unavailable", "output": output,
+                             "outputs": available})
+            return None, None
+        return output, fmt
+
+    def _schedule_run(self):
+        """Run a schedule now: the same rules as a run on time (its scope computed
+        again, only a complete result saved, a lost drive pauses it); its next
+        deadline stays. 202 {job_id}; 409 `running` while its previous run goes on."""
+        payload = self._read_json()
+        found = self._schedule_record(payload)
+        if found is None:
+            return
+        user, drive, record = found
+        if record.get("state") == task_schedule.STATE_AWAITING:
+            self._send(409, {"ok": False, "error": "awaiting_approval"})
+            return
+        if not self._schedule_in_scope(user, drive, record):
+            self._send(403, {"ok": False, "error": "out_of_scope",
+                             "message": "a drive of the task or the target is not in your "
+                                        "scope"})
+            return
+        if not self._schedule_logged(user, drive, record, "task:schedule:run",
+                                     (record.get("request") or {}).get("purpose") or {}, {}):
+            return
+        answer = _schedule_runner().run_now(user, drive, record["schedule_id"])
+        record = SCHEDULES.get(user, drive, record["schedule_id"]) or record
+        view = _schedule_view(record)
+        if answer is None:
+            self._send(404, {"ok": False, "error": "unknown schedule_id"})
+            return
+        kind, value = answer
+        if kind == task_schedule.LAUNCHED:
+            sys.stderr.write("[adapter] schedule %s of %s: run now, %s queued\n"
+                             % (record["schedule_id"], user, value))
+            self._send(202, {"ok": True, "job_id": value, "schedule": view})
+        elif kind == task_schedule.OVERLAP:
+            self._send(409, {"ok": False, "error": "running", "job_id": value,
+                             "schedule": view})
+        elif kind == task_schedule.PAUSE:
+            self._send(403, {"ok": False, "error": value, "paused": True, "schedule": view})
+        elif value == task_schedule.QUEUE_FULL:
+            self._send(429, {"ok": False, "error": "queue_full", "schedule": view})
+        else:
+            self._send(503, {"ok": False, "error": value or "source_unavailable",
+                             "schedule": view})
+
+    def _schedule_preview(self):
+        """The request the next run asks, its periods moved to that run's day, and
+        when it is ready and starts: for a task (`job_id`), a schedule
+        (`schedule_id`) or a proposal (`proposal_id`), by `recurrence` (default:
+        the schedule's own)."""
+        payload = self._read_json()
+        if payload.get("schedule_id"):
+            found = self._schedule_record(payload)
+            if found is None:
+                return
+            user, drive, record = found
+        elif payload.get("job_id"):
+            found = self._task_job(payload)
+            if found is None or self._schedule_refused():
+                return
+            user, drive, job = found
+            record = {"request": {"query": _schedule_query(user, drive, job),
+                                  "answered": (job.get("request") or {}).get("answered") or [],
+                                  "params": (job.get("request") or {}).get("params") or {}},
+                      "template_created": job.get("created"), "created": time.time(),
+                      "template_seconds": max(0.0, float(job.get("finished") or 0)
+                                              - float(job.get("started") or 0))}
+        elif payload.get("proposal_id"):
+            found = self._proposal_of(payload)
+            if found is None or self._schedule_refused():
+                return
+            record = {"request": {"query": found[2].get("query") or ""},
+                      "created": time.time()}
+        else:
+            self._send(400, {"ok": False, "error": "Missing 'job_id'"})
+            return
+        rule = record.get("recurrence")
+        if payload.get("recurrence") is not None:
+            try:
+                rule = recurrence.parse(payload.get("recurrence"))
+            except recurrence.RuleError as e:
+                self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
+                                 "message": str(e)})
+                return
+        if not rule:
+            self._send(400, {"ok": False, "error": "invalid_recurrence", "field": "freq"})
+            return
+        self._send(200, _schedule_preview(record, recurrence.next_due(rule, time.time(),
+                                                                      BOX_TZ)))
 
     def _schedule_delete(self):
         """Delete a schedule; a run already queued goes on as an ordinary task, its

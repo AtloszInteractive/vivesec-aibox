@@ -264,6 +264,94 @@ const M: Record<string, Tri> = {
     "Klar: planen gemte det uden menneskelig godkendelse.",
     "Fertig: Der Zeitplan hat es ohne menschliche Freigabe gespeichert.",
   ],
+  // ---- F2 (R-M12) 2nd round: run now, edit, target, preview, run and schedule ----
+  "The previous run of this schedule is still going.": [
+    "Az ütemezés előző futása még tart.",
+    "Planens forrige kørsel er stadig i gang.",
+    "Der vorige Lauf dieses Zeitplans läuft noch.",
+  ],
+  "The schedule switches on when you approve the first result.": [
+    "Az ütemezés akkor kapcsol be, amikor jóváhagyja az első eredményt.",
+    "Planen slås til, når du godkender det første resultat.",
+    "Der Zeitplan wird aktiv, wenn Sie das erste Ergebnis freigeben.",
+  ],
+  "The schedule paused: your access is locked.": [
+    "Az ütemezés szünetel: a hozzáférése zárolva van.",
+    "Planen er sat på pause: din adgang er låst.",
+    "Der Zeitplan ist pausiert: Ihr Zugang ist gesperrt.",
+  ],
+  "Too many tasks are waiting: try again later.": [
+    "Túl sok feladat várakozik: próbálja újra később.",
+    "For mange opgaver venter: prøv igen senere.",
+    "Zu viele Aufgaben warten: Versuchen Sie es später erneut.",
+  ],
+  "The files cannot be reached right now: try again later.": [
+    "A fájlok most nem érhetők el: próbálja újra később.",
+    "Filerne kan ikke nås lige nu: prøv igen senere.",
+    "Die Dateien sind gerade nicht erreichbar: Versuchen Sie es später erneut.",
+  ],
+  "The filled sample": ["A kitöltött minta", "Den udfyldte skabelon", "Die ausgefüllte Vorlage"],
+  "Save to": ["Mentés ide", "Gem i", "Speichern in"],
+  "only the drives you may use": [
+    "csak az Ön számára elérhető meghajtók",
+    "kun de drev, du må bruge",
+    "nur die Laufwerke, die Sie nutzen dürfen",
+  ],
+  "The next run asks (run date: {date})": [
+    "A következő futás kérése (a futás napja: {date})",
+    "Næste kørsel spørger (kørselsdato: {date})",
+    "Der nächste Lauf fragt (Laufdatum: {date})",
+  ],
+  "Periods moved to the run: {shifts}": [
+    "A futáshoz eltolt időszakok: {shifts}",
+    "Perioder flyttet til kørslen: {shifts}",
+    "Auf den Lauf verschobene Zeiträume: {shifts}",
+  ],
+  "Run and schedule": ["Futtatás és ütemezés", "Kør og planlæg", "Ausführen und planen"],
+  "The task runs now; the schedule switches on when you approve its first result.": [
+    "A feladat most lefut; az ütemezés akkor kapcsol be, amikor jóváhagyja az első eredményét.",
+    "Opgaven kører nu; planen slås til, når du godkender dens første resultat.",
+    "Die Aufgabe läuft jetzt; der Zeitplan wird aktiv, wenn Sie ihr erstes Ergebnis freigeben.",
+  ],
+  "The schedule did not switch on": [
+    "Az ütemezés nem kapcsolt be",
+    "Planen blev ikke slået til",
+    "Der Zeitplan wurde nicht aktiviert",
+  ],
+  "Schedule switched on": ["Az ütemezés bekapcsolt", "Planen er slået til", "Zeitplan aktiviert"],
+  "Schedule saved": ["Ütemezés mentve", "Planen er gemt", "Zeitplan gespeichert"],
+  "Save the schedule": ["Ütemezés mentése", "Gem planen", "Zeitplan speichern"],
+  "The scheduled task started": [
+    "Az ütemezett feladat elindult",
+    "Den planlagte opgave er startet",
+    "Die geplante Aufgabe wurde gestartet",
+  ],
+  "The result appears in the task list.": [
+    "Az eredmény a feladatlistában jelenik meg.",
+    "Resultatet vises i opgavelisten.",
+    "Das Ergebnis erscheint in der Aufgabenliste.",
+  ],
+  "Waiting: it switches on when you approve the first result.": [
+    "Várakozik: akkor kapcsol be, amikor jóváhagyja az első eredményt.",
+    "Venter: slås til, når du godkender det første resultat.",
+    "Wartet: wird aktiv, wenn Sie das erste Ergebnis freigeben.",
+  ],
+  "Run now (the next scheduled time stays)": [
+    "Futtatás most (a következő ütemezett időpont nem változik)",
+    "Kør nu (næste planlagte tidspunkt bevares)",
+    "Jetzt ausführen (der nächste geplante Zeitpunkt bleibt)",
+  ],
+  "Edit the schedule": ["Ütemezés szerkesztése", "Rediger planen", "Zeitplan bearbeiten"],
+  "The task started, but the schedule was not kept": [
+    "A feladat elindult, de az ütemezés nem jött létre",
+    "Opgaven er startet, men planen blev ikke gemt",
+    "Die Aufgabe wurde gestartet, aber der Zeitplan wurde nicht gespeichert",
+  ],
+  "Task started and scheduled": [
+    "A feladat elindult és ütemezve van",
+    "Opgaven er startet og planlagt",
+    "Aufgabe gestartet und geplant",
+  ],
   // ---- F1 (R-M11): the user's own profile in the settings menu ----
   "My profile": ["Saját profil", "Min profil", "Mein Profil"],
   "Edit my profile": ["Profil szerkesztése", "Rediger min profil", "Profil bearbeiten"],
