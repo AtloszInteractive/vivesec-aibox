@@ -5851,6 +5851,11 @@ const M: Record<string, Tri> = {
     "Opgaven gav intet resultat.",
     "Die Aufgabe hat kein Ergebnis geliefert.",
   ],
+  "No result: the reason and what is missing": [
+    "Nincs eredmény: az ok és ami hiányzik",
+    "Intet resultat: årsagen og det, der mangler",
+    "Kein Ergebnis: der Grund und was fehlt",
+  ],
   "Waiting in the queue (position {n}).": [
     "Várakozik a sorban ({n}. hely).",
     "Venter i køen (plads {n}).",

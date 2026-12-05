@@ -67,6 +67,9 @@ def result_text(result):
     result = result if isinstance(result, dict) else {}
     status = result.get("task_status")
     report = result.get("report") if isinstance(result.get("report"), dict) else None
+    if status == "empty":
+        # K1: an empty task's report only says why; the engine's text says what is missing
+        report = None
     lines = []
     if status and status not in TASK_DONE:
         lines.append("Outcome: %s" % ("no result" if status == "empty" else status))

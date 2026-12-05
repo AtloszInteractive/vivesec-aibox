@@ -152,11 +152,27 @@ TEXT = {
     "stop_time_limit": ("The task reached its time limit.", "A feladat elérte az időkorlátot.",
                         "Opgaven nåede sin tidsgrænse.",
                         "Die Aufgabe hat ihr Zeitlimit erreicht."),
-    "stop_data_missing": ("The selected files lack data the calculation needs.",
-                          "A kiválasztott fájlokból hiányoznak a számításhoz szükséges adatok.",
-                          "De valgte filer mangler data, som beregningen kræver.",
+    "stop_data_missing": ("The selected files lack data the calculation needs (see the open "
+                          "questions), and nothing could be computed without it.",
+                          "A kiválasztott fájlokból hiányoznak a számításhoz szükséges adatok "
+                          "(lásd a nyitott kérdéseket), és nélkülük semmi nem volt "
+                          "kiszámolható.",
+                          "De valgte filer mangler data, som beregningen kræver (se de åbne "
+                          "spørgsmål), og intet kunne beregnes uden dem.",
                           "In den ausgewählten Dateien fehlen Daten, die die Berechnung "
-                          "braucht."),
+                          "braucht (siehe die offenen Fragen), und ohne sie ließ sich nichts "
+                          "berechnen."),
+    "stop_data_missing_partial": (
+        "The selected files lack data the calculation needs (see the open questions): what "
+        "could be computed without it is shown, what needs it is left empty.",
+        "A kiválasztott fájlokból hiányoznak a számításhoz szükséges adatok (lásd a nyitott "
+        "kérdéseket): ami nélkülük kiszámolható volt, az eredményben van, ami rájuk épül, "
+        "üresen maradt.",
+        "De valgte filer mangler data, som beregningen kræver (se de åbne spørgsmål): det, "
+        "der kunne beregnes uden dem, vises, og det, der kræver dem, er efterladt tomt.",
+        "In den ausgewählten Dateien fehlen Daten, die die Berechnung braucht (siehe die "
+        "offenen Fragen): Was ohne sie berechnet werden konnte, wird gezeigt, was sie braucht, "
+        "bleibt leer."),
     "stop_plan_invalid": ("No usable calculation plan could be made.",
                           "Nem készült használható számítási terv.",
                           "Der kunne ikke laves en brugbar beregningsplan.",
@@ -185,6 +201,15 @@ TEXT = {
                    "A feladat leállt, mielőtt elkészült.",
                    "Opgaven stoppede, før den blev færdig.",
                    "Die Aufgabe wurde vor dem Abschluss angehalten."),
+    "stop_steps_failed": ("No step of the calculation could be computed: the engine refused "
+                          "their queries to the last attempt (see the steps not computed).",
+                          "A számítás egyetlen lépése sem készült el: a motor a lekérdezéseiket "
+                          "az utolsó próbálkozásig elutasította (lásd: Nem készült el).",
+                          "Intet trin i beregningen kunne beregnes: motoren afviste deres "
+                          "forespørgsler til sidste forsøg (se Ikke beregnet).",
+                          "Kein Schritt der Berechnung konnte berechnet werden: die Engine hat "
+                          "ihre Abfragen bis zum letzten Versuch abgelehnt (siehe Nicht "
+                          "berechnet)."),
     "step_failed": ("not computed", "nem készült el", "ikke beregnet", "nicht berechnet"),
     "step_skipped": ("skipped", "kihagyva", "sprunget over", "übersprungen"),
     "internal_steps": ("{n} further working steps", "további {n} munkalépés",
@@ -219,6 +244,14 @@ TEXT = {
                     "A feladathoz összeállított számítás; {rows}.",
                     "Beregnet til denne opgave; {rows}.",
                     "Für diese Aufgabe berechnet; {rows}."),
+    "origin_working": ("A working step of this task: the requested tables could not be "
+                       "computed, this is what was; {rows}.",
+                       "A feladat egy munkalépése: a kért táblák nem készültek el, ez az, ami "
+                       "kiszámolódott; {rows}.",
+                       "Et arbejdstrin i denne opgave: de ønskede tabeller kunne ikke "
+                       "beregnes, dette er det, der blev beregnet; {rows}.",
+                       "Ein Arbeitsschritt dieser Aufgabe: die angefragten Tabellen konnten "
+                       "nicht berechnet werden, dies ist, was berechnet wurde; {rows}."),
     "origin_view": ("The figures of the method {method}, in the order chosen for this task; "
                     "{rows}.",
                     "A(z) {method} módszer számai, a feladathoz választott sorrendben; {rows}.",
@@ -329,6 +362,8 @@ TEXT = {
                   "Methode, eigene Reihenfolge"),
     "kind_plan": ("computed for this task", "a feladathoz összeállított számítás",
                   "beregnet til denne opgave", "für diese Aufgabe berechnet"),
+    "kind_working": ("working step of this task", "a feladat munkalépése",
+                     "arbejdstrin i denne opgave", "Arbeitsschritt dieser Aufgabe"),
     "trace_note": ("Every step, its query and the engine's trace are in the XLSX workbook.",
                    "Minden lépés, a lekérdezése és a motor nyomvonala az XLSX munkafüzetben "
                    "van.",
@@ -855,7 +890,7 @@ def _tables(result):
         keys = list(table.get("keys") or columns)
         entry = {"id": "t%d" % index, "name": str(table.get("name") or ""),
                  "name_source": str(table.get("name") or ""),
-                 "origin": origin,
+                 "origin": origin, "working": bool(table.get("working")),
                  "method": table.get("method"), "version": table.get("version"),
                  "step": table.get("step"), "table": table.get("table"),
                  "view_of": table.get("view_of"),
@@ -1627,6 +1662,10 @@ def _screen_texts(report):
     lang = report["lang"]
     report["stop_line"] = _stop_reason(report) if report["stopped"] or \
         report.get("stop_code") else ""
+    if not report["stop_line"] and report.get("status") == FAILED and \
+            report.get("not_computed"):
+        # K1: a result without tables always says why
+        report["stop_line"] = phrase("stop_steps_failed", lang)
     for table in report["tables"]:
         table["origin_text"] = _origin_note(table, lang,
                                             phrase("rows", lang, n=len(table["rows"])), report)
@@ -1663,11 +1702,15 @@ def _origin_note(table, lang, rows, report=None):
             table["method"]
         return phrase("origin_" + table["origin"].replace("recipe_", ""), lang,
                       method=method, version=table["version"], rows=rows)
+    if table.get("working"):
+        return phrase("origin_working", lang, rows=rows)
     return phrase("origin_plan", lang, rows=rows)
 
 
 def _stop_reason(report):
     code = report.get("stop_code")
+    if code == "data_missing" and report.get("tables"):
+        return phrase("stop_data_missing_partial", report["lang"])
     return phrase("stop_" + code if code in STOP_CODES else "stop_other", report["lang"])
 
 
@@ -2026,7 +2069,7 @@ def _text_height(text, chars):
 
 def _origin_kind(table, lang, report=None):
     kind = phrase({"recipe": "kind_recipe", "recipe_view": "kind_view"}.get(
-        table["origin"], "kind_plan"), lang)
+        table["origin"], "kind_working" if table.get("working") else "kind_plan"), lang)
     if table["origin"] in ("recipe", "recipe_view") and report is not None:
         return "%s: %s" % (kind, _method_title(report, table["method"]))
     return kind

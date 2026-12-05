@@ -692,6 +692,27 @@ class SecondRetestTest(unittest.TestCase):
                           for row in report["parameters"]],
                          [("Target", "0,85", ""), ("Kedvezmeny", "3,5%", "")])
 
+    def test_a_partial_result_says_what_is_missing_and_marks_working_tables(self):
+        """K1: data_missing with tables: what was computed is shown, the gaps are the open
+        questions; a working step shown in place of the outputs says so; without tables
+        the stop says that nothing could be computed."""
+        result = stopped_result()
+        result["error"] = {"code": "data_missing", "message": "lacks: mennyiseg"}
+        result["tables"][1]["working"] = True
+        result["questions"] = [{"name": "mennyiseg", "question": "Mennyiség", "status": "assumed",
+                                "kind": "missing_input", "default": None}]
+        report = tr.describe(result)
+        self.assertEqual(report["stop_line"], tr.phrase("stop_data_missing_partial", "hu"))
+        self.assertEqual(report["tables"][1]["origin_text"],
+                         "A feladat egy munkalépése: a kért táblák nem készültek el, ez az, ami "
+                         "kiszámolódott; 1 sor.")
+        self.assertEqual(tr._origin_kind(report["tables"][1], "hu"), "a feladat munkalépése")
+        self.assertEqual(tr.question_line(report["open_questions"][0], "hu"),
+                         "Mennyiség Nincs forrás, nyitva maradt.")
+        result.update(status="failed", tables=[])
+        report = tr.describe(result)
+        self.assertEqual(report["stop_line"], tr.phrase("stop_data_missing", "hu"))
+
     def test_a_too_wide_table_keeps_its_last_column(self):
         columns = ["Oszlop %d" % i for i in range(17)]
         rows = [[i * 10 + c for c in range(17)] for i in range(3)]

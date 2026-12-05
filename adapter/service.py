@@ -3142,7 +3142,12 @@ def _task_worker(job_id, user, drive, cancel_event=None):
                 store=store, sample=sample)
             if deck:
                 report["deck"] = deck
-        if sample and report is not None and not cancel_event.is_set():
+        elif not cancel_event.is_set() and result["status"] == office_agent.FAILED:
+            # K1: nothing was computed: the panel still says why and what is missing,
+            # worded by the code (no editor call); there is nothing to approve or save
+            report = task_report.describe(result, None, store=None, texts=())
+        if sample and report is not None and not cancel_event.is_set() and \
+                result["status"] in (office_agent.DONE, office_agent.PARTIAL):
             JOBS.stage(user, drive, job_id, "template", 0, 0)
             if problem:
                 fill = sample_fill.broken(library, sample_fill.format_of(sample), problem)
@@ -5533,7 +5538,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         user, drive, job = found
         result = job.get("result") or {}
-        if job.get("status") != "done" or not result.get("report"):
+        if job.get("status") != "done" or not result.get("report") or \
+                result.get("task_status") not in (office_agent.DONE, office_agent.PARTIAL):
+            # K1: an empty task's report only says why; there is nothing to approve
             self._send(409, {"ok": False, "error": "no_draft", "status": job.get("status")})
             return
         with _TASK_LOCK:

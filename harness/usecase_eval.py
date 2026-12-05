@@ -352,7 +352,8 @@ def cmd_engine(args) -> int:
              "report": args.report == "on"}
     # the product asks before computing; a measured run assumes, except where the
     # agent must stop for the missing data
-    ask = usecase_engine.office_agent.ASK_STOP if probe == "missing" else None
+    ask = usecase_engine.office_agent.ASK_STOP if probe == "missing" else \
+        usecase_engine.ASK_ANSWER if args.ask == "answer" else None
     summaries = []
     for base in _tuning_cases(args):
         try:
@@ -364,9 +365,11 @@ def cmd_engine(args) -> int:
             for run in range(1, args.runs + 1):
                 sys.stderr.write("[usecase] %s: agent run %d/%d ...\n" % (case.case_id, run,
                                                                           args.runs))
-                record = usecase_engine.run_case(case, limits=limits, ask=ask, **setup)
+                # the box runs a task's model calls as GPU class "task" (model_gate)
+                with usecase_engine.gpu_gate.work_class("task"):
+                    record = usecase_engine.run_case(case, limits=limits, ask=ask, **setup)
                 record["model"] = model
-                record["setup"] = dict(setup, probe=probe)
+                record["setup"] = dict(setup, probe=probe, ask=args.ask)
                 record["renames"] = case.renames
                 _write(os.path.join(out, "%s.engine-%d.json" % (case.case_id, run)), record)
                 _engine_documents(out, "%s.engine-%d" % (case.case_id, run), record)
@@ -563,6 +566,10 @@ def main(argv=None) -> int:
     engine.add_argument("--spec", help="the variant spec of the set (local, confidential)")
     engine.add_argument("--holdout", action="store_true",
                         help="measure the held-out cases (usecase_holdout.json), and only them")
+    engine.add_argument("--ask", choices=["assume", "answer"], default="assume",
+                        help="a planner's question: computed with its default (assume), or "
+                             "the box's path: the run stops, the question is answered with "
+                             "its default and the task runs again (answer)")
     engine.set_defaults(run=cmd_engine)
 
     engine_report = commands.add_parser("engine-report", help="score the saved runs of "

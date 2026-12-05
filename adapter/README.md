@@ -1893,10 +1893,35 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   every row; an output has at least twice the rows of all the source tables
   together (a join that multiplied rows).
 
-Before the task stops for inputs its plan finds nowhere (`data_missing`), the
-planner sees them once more: a value the request states is a parameter, a text a
-document holds is found in that document, a column is named as the tables list it,
-and what the request asks to mark as missing is a finding, not a stop.
+Before an input its plan finds nowhere counts as missing, the planner sees it once
+more: a value the request states is a parameter, a text a document holds is found
+in that document, a column is named as the tables list it, and what the request
+asks to mark as missing is a finding, not a gap.
+
+Partial instead of empty (K1): a task always shows what it computed and why the
+rest is missing; "no result" only when nothing was computed, and then with the
+reason.
+
+- An input no source holds (a need of the plan without a source, or naming a column
+  that does not exist; a role of a recipe the pack lacks, or a decisive one left
+  null once answered or not asked) no longer stops the task before computing. It is
+  an open point of the result (`questions`, `kind: "missing_input"`, "no source,
+  left open"), the prompts that follow list it under MISSING INPUTS with the rule
+  that nothing stands in for it (no other column, constant, default or assumption:
+  a column that needs it stays empty, and the R-K6 check of an output column empty
+  in every row still applies), the recipe that lacks it is left out, the steps run,
+  and the result is `partial` with the stop `data_missing` ("what could be computed
+  without it is shown"). With a sample nothing changes (see "No stop on a missing
+  input").
+- When no output step could be computed but working steps were, those tables are
+  the result (`working: true`, "a working step of this task: the requested tables
+  could not be computed"); such a result is never `done`.
+- A task with no table at all (`task_status: "empty"`) still gets its report
+  description, worded by the code without an editor call: the stop reason (for
+  steps whose queries were refused to the last attempt: "no step of the calculation
+  could be computed"), the open points and the steps not computed. The panel shows
+  it under "No result: the reason and what is missing"; there is nothing to approve
+  (`/ui/task/approve` 409 `no_draft`, `outputs` empty).
 
 - **Start**: `POST /api/v1/ui/ask` with `{query, task: {folders, files, params},
   lang, purpose}`. `folders` and `files` are drive-absolute paths (at most 200);
@@ -2093,7 +2118,8 @@ structure, constant text, form and formulas; it is **never data**.
   any value of the earlier period), so that it computes each figure the
   sample needs; a label no source gives is not a missing input.
 - **No stop on a missing input**: for a task with a sample, a planner's need no
-  source holds does not stop the task (`data_missing`, as without a sample): the
+  source holds does not stop the task (nor without a sample since K1, where the
+  result is then `partial`, `data_missing`): the
   task computes without it and lists it in the result's `questions` (status
   `assumed`, `kind: "missing_input"`, no answer); the filler is told, leaves
   what needs it unfilled (no value is made up) and adds the notice
@@ -2611,7 +2637,8 @@ unchanged with the switch off), `office_batch_test`, `office_inventory_test`,
 card and at the start, a batched run added up, the inventory in chat and task),
 `office_agent_test`, `task_report_test`, `task_checks_test` (R-K6: a control
 passing on untested empty rows, a vacuous or unrun control, another period, an
-empty output column, a multiplying join),
+empty output column, a multiplying join; K1: a missing input named and the rest
+computed, working tables when no output was, the report of an empty task),
 `workpack_test`, `tablestore_test`, `summary_rows_test` (R-K2; generated exports
 end to end: `rag_service/document_extract_test.py` `EngineContractTest`).
 
