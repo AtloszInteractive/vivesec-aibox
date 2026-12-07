@@ -756,8 +756,29 @@ class GpuGateConfigTest(unittest.TestCase):
                      "MATRIX_GPU_GATE_PORT=x"):
             self.assertRaises(si.InstallError, si.settings, line + "\n", {})
 
-
-class TunnelConfigTest(unittest.TestCase):
+    def test_slots_reach_the_gate_the_own_ollama_and_the_adapters(self):
+        own = "MATRIX_OLLAMA=own\nMATRIX_OLLAMA_URL=http://127.0.0.1:11435\n"
+        conf, warnings = si.settings(own, env={})
+        self.assertEqual((4, 3, 1, 2), (conf["MATRIX_GPU_GATE_SLOTS"], conf["MATRIX_GPU_GATE_MAX_TASK"],
+                                        conf["MATRIX_GPU_GATE_MAX_BACKGROUND"], conf["MATRIX_HEAVY_WORKERS"]))
+        self.assertIn("Environment=MATRIX_GPU_GATE_SLOTS=4 MATRIX_GPU_GATE_MAX_TASK=3 "
+                      "MATRIX_GPU_GATE_MAX_BACKGROUND=1\n", si.gate_unit(conf))
+        self.assertIn("OLLAMA_NUM_PARALLEL=4", si.ollama_args(conf))
+        args = si.adapter_args(conf, "k")
+        for item in ("ADAPTER_GPU_SLOTS=4", "ADAPTER_GPU_MAX_BACKGROUND=1", "ADAPTER_HEAVY_WORKERS=2"):
+            self.assertIn(item, args)
+        # Limits above the shared slots are cut to them.
+        conf, _ = si.settings(own + "MATRIX_GPU_GATE_SLOTS=2\nMATRIX_GPU_GATE_MAX_TASK=5\n", env={})
+        self.assertEqual((2, 1), (conf["MATRIX_GPU_GATE_SLOTS"], conf["MATRIX_GPU_GATE_MAX_TASK"]))
+        # A shared Ollama is not ours to reconfigure: one call at a time, with a warning when asked for more.
+        conf, warnings = si.settings("", env={})
+        self.assertEqual((1, []), (conf["MATRIX_GPU_GATE_SLOTS"], warnings))
+        conf, warnings = si.settings("MATRIX_GPU_GATE_SLOTS=3\n", env={})
+        self.assertEqual(1, conf["MATRIX_GPU_GATE_SLOTS"])
+        self.assertTrue(any("MATRIX_GPU_GATE_SLOTS=3 -> 1" in warning for warning in warnings))
+        for line in ("MATRIX_GPU_GATE_SLOTS=0", "MATRIX_GPU_GATE_SLOTS=17", "MATRIX_GPU_GATE_SLOTS=many",
+                     "MATRIX_GPU_GATE_MAX_TASK=0", "MATRIX_GPU_GATE_MAX_BACKGROUND=", "MATRIX_HEAVY_WORKERS=9"):
+            self.assertRaises(si.InstallError, si.settings, own + line + "\n", {})
     def test_front_requires_the_client_certificate_and_sets_the_trust_headers(self):
         conf, _ = si.settings("", env={})
         text = si.front_conf(conf, "f" * 64)

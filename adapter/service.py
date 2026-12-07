@@ -1467,6 +1467,9 @@ LONGPOLL_SECONDS = float(os.environ.get("ADAPTER_LONGPOLL_SECONDS", "25") or 25)
 LONGPOLL_MAX = float(os.environ.get("ADAPTER_LONGPOLL_MAX", "55") or 55)
 JOBS = jobstore.JobStore.from_env()
 JOB_QUEUE_MAX = int(os.environ.get("ADAPTER_JOB_QUEUE_MAX", "5") or 5)
+# Heavy jobs (and office tasks, in their own queue) running at once; each model call
+# of theirs is still a "task" call of the machine's GPU gate, which bounds them.
+HEAVY_WORKERS = _bounded_int("ADAPTER_HEAVY_WORKERS", 1, 1, 8)
 # E10a: the parts of a whole-document analysis read so far, so that one that
 # stopped before its end continues where it stopped.
 ANALYSIS_CHECKPOINTS = analysis_checkpoint.CheckpointStore.from_env()
@@ -2662,7 +2665,7 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
 
 
 HEAVY_SCHEDULER = scheduler.HeavyScheduler(
-    _job_worker, max_queued_per_user=JOB_QUEUE_MAX)
+    _job_worker, max_queued_per_user=JOB_QUEUE_MAX, workers=HEAVY_WORKERS)
 
 
 # -- questions from a drive's documents (E34 F3b, doc_questions.py) ---------------
@@ -3348,7 +3351,8 @@ def _task_worker(job_id, user, drive, cancel_event=None):
     JOBS.finish(user, drive, job_id, code, payload)
 
 
-TASKS = scheduler.HeavyScheduler(_task_worker, max_queued_per_user=OFFICE_TASK["queue_max"])
+TASKS = scheduler.HeavyScheduler(_task_worker, max_queued_per_user=OFFICE_TASK["queue_max"],
+                                 workers=HEAVY_WORKERS)
 
 
 # -- a task without a named folder (E30 A8b) -----------------------------------------

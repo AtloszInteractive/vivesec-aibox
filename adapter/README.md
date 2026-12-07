@@ -1092,7 +1092,15 @@ Off unless `GRAPH_URL` points at the internal `graph_service`. Then:
   `/v1/chat/completions` to Ollama one background call at a time, only while no
   adapter model call runs (plus `ADAPTER_GPU_GRACE_SECONDS`), and at the latest
   after `ADAPTER_GPU_MAX_WAIT_SECONDS`. Set the graph's `GRAPH_LLM_URL` to it. A
-  background call already running is not interrupted.
+  background call already running is not interrupted. With `ADAPTER_GPU_SLOTS`
+  above 1 (P9; the Spark installer sets the gate's slots) background calls run
+  next to the adapter's own while those together leave one slot free, at most
+  `ADAPTER_GPU_MAX_BACKGROUND` of them.
+- **Heavy workers (P9)**: `ADAPTER_HEAVY_WORKERS` (1–8, default 1) heavy jobs run
+  at once, and as many office tasks in their own queue. A free worker takes the
+  earliest job of a user with none running, so one user's queue does not hold
+  back another's. Their model calls stay `task` calls of the machine gate, which
+  bounds them (`MATRIX_GPU_GATE_MAX_TASK`).
 - **Machine GPU gate (P5)**: every model call names its class in the
   `X-GPU-Class` header for the Spark's machine-wide gate (`model_gate/`, the
   adapter's `OLLAMA_URL` there): `chat` for answers and titles, `task` for jobs
@@ -2088,9 +2096,9 @@ caller's ACL; the result folder is never part of a pack. A pack may name files o
 several granted drives (R-K5): the client's `drives` must cover them (it only
 narrows, a drive not granted is 403, a path outside it 403, `..` 400). The task
 is a job of the active drive (the drive the request came from): it is listed
-there, not under the other drives its files are on. Tasks run one at a time
-in their own queue. Every model call of a task waits for the heavy slot and holds
-it only for that call, so it is "task" work on the machine's GPU gate and an
+there, not under the other drives its files are on. Tasks run in their own queue,
+`ADAPTER_HEAVY_WORKERS` at a time (default one). Every model call of a task waits
+for a heavy worker and holds it only for that call, so it is "task" work on the machine's GPU gate and an
 interactive chat goes first. Another user's task does not exist for the caller
 (404). Approval and every save (where it went, or why not; format, sha256) are
 entries of the file store's event log (`agent_approve`, `agent_result`; see

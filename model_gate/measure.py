@@ -10,6 +10,10 @@ the gate would. The extra load is an agent-like loop of task calls (through the 
 It reports the time to the first token of each call and the whole turn. Then the embedding latency: straight
 to the Ollama (what the RAG does) and through the gate, while a generation runs.
 
+With --users 1,2,4 (P9) it only measures that many users asking at the same moment through the gate, each
+with a RAG-like context of its own: time to the first token, whole answer, tokens per second per user and
+in total.
+
 It sends the box's num_ctx, so the model is not reloaded. Results depend on the model, the prompts and the
 load running at the same time; repeat it before drawing a conclusion.
 """
@@ -147,6 +151,90 @@ def scenario(name, args, rng, gated, with_tasks):
     return result
 
 
+CONTEXT = ("Clause {n}. The supplier keeps the signed contract and every amendment for eight years after the "
+           "last delivery; the records officer of department {d} checks the signatures, the stamp, the date of "
+           "registration and the retention class before the file goes to the archive. ")
+
+
+def user_call(base, args, user, round_no):
+    """One user's chat answer with a RAG-like context of its own (no shared prefix, so no prompt cache):
+    time to the first token, whole call, generated tokens and the model's own generation speed."""
+    context = "".join(CONTEXT.format(n=i, d="%d-%d-%d-%d" % (args.seed, user, round_no, i))
+                      for i in range(args.context_clauses))
+    prompt = "Context:\n%s\nUser %d asks: %s" % (context, user, ANSWER)
+    body = json.dumps({"model": args.model, "messages": [{"role": "user", "content": prompt}], "stream": True,
+                       "think": False, "options": {"num_ctx": args.num_ctx, "num_predict": args.answer_tokens,
+                                                   "temperature": 0}}).encode("utf-8")
+    request = urllib.request.Request(base + "/api/chat", data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "X-GPU-Class": "chat"})
+    started = time.monotonic()
+    first, final = None, {}
+    with urllib.request.urlopen(request, timeout=900) as response:
+        for line in response:
+            if not line.strip():
+                continue
+            chunk = json.loads(line)
+            if first is None and (chunk.get("message", {}).get("content") or chunk.get("done")):
+                first = time.monotonic() - started
+            if chunk.get("done"):
+                final = chunk
+                break
+    tokens = final.get("eval_count", 0)
+    seconds = final.get("eval_duration", 0) / 1e9
+    return {"first": first, "whole": time.monotonic() - started, "tokens": tokens,
+            "prompt_tokens": final.get("prompt_eval_count", 0),
+            "tok_s": tokens / seconds if seconds else None}
+
+
+def users(args):
+    """N users asking at the same moment, for each N of --users, --rounds times; with --task-load K, K agent
+    loops keep task calls running through the gate meanwhile."""
+    results = []
+    loops = [TaskLoop(args.gate, "task", args) for _ in range(args.task_load)]
+    for loop in loops:
+        loop.start()
+    if loops:
+        time.sleep(args.task_lead)
+    for count in [int(n) for n in args.users.split(",")]:
+        calls, walls, errors = [], [], 0
+        for round_no in range(args.rounds):
+            done = []
+
+            def ask(user):
+                try:
+                    done.append(user_call(args.gate, args, user, round_no))
+                except OSError as e:
+                    done.append({"error": str(e)})
+
+            threads = [threading.Thread(target=ask, args=(user,)) for user in range(count)]
+            started = time.monotonic()
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            walls.append(time.monotonic() - started)
+            errors += sum(1 for c in done if "error" in c)
+            calls += [c for c in done if "error" not in c]
+            time.sleep(args.gap_min)
+        result = {"users": count, "errors": errors, "first": summary([c["first"] for c in calls]),
+                  "whole": summary([c["whole"] for c in calls]), "tok_s_each": summary([c["tok_s"] for c in calls]),
+                  "prompt_tokens": summary([c["prompt_tokens"] for c in calls]),
+                  "round": summary(walls),
+                  "tok_s_total": round(sum(c["tokens"] for c in calls) / sum(walls), 1) if walls else None,
+                  "gate": gate_health(args.gate)}
+        print(json.dumps({k: v for k, v in result.items() if k != "gate"}), flush=True)
+        results.append(result)
+    for loop in loops:
+        loop.stop.set()
+    for loop in loops:
+        loop.join()
+    if loops:
+        done = [c for loop in loops for c in loop.calls if c[0] != "error"]
+        results.append({"task_calls": len(done), "task_run": summary([c[1] for c in done])})
+        print(json.dumps(results[-1]), flush=True)
+    return results
+
+
 def embeddings(args):
     stop = threading.Event()
 
@@ -183,10 +271,22 @@ def main(argv=None):
     parser.add_argument("--task-lead", type=float, default=5.0)
     parser.add_argument("--embeds", type=int, default=6)
     parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--users", help="P9: only measure N users asking at once through the gate, e.g. 1,2,4")
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--task-load", type=int, default=0, help="with --users: agent loops running meanwhile")
+    parser.add_argument("--context-clauses", type=int, default=60, help="about 60 tokens each")
     parser.add_argument("--out")
     args = parser.parse_args(argv)
     rng = random.Random(args.seed)
     started = time.time()
+    if args.users:
+        report = {"started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(started)),
+                  "minutes": round((time.time() - started) / 60, 1), "settings": vars(args), "users": users(args)}
+        report["minutes"] = round((time.time() - started) / 60, 1)
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as handle:
+                json.dump(report, handle, indent=2)
+        return 0
     results = []
     for with_tasks in (False, True):
         for gated in (False, True):

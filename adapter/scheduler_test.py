@@ -150,8 +150,35 @@ class HeavySchedulerTest(unittest.TestCase):
         release.set()
         queue.stop()
 
+    def test_workers_run_jobs_at_once_and_another_user_goes_first(self):
+        gates = {name: threading.Event() for name in ("j1", "j2", "j3", "k1")}
+        started = []
+        lock = threading.Lock()
 
-class JobCancellationTest(unittest.TestCase):
+        def worker(job_id, **_kwargs):
+            with lock:
+                started.append(job_id)
+            gates[job_id].wait(5)
+
+        queue = scheduler.HeavyScheduler(worker, workers=2)
+        for job in ("j1", "j2", "j3"):
+            queue.submit(job, "u1", "/d", (job,))
+        deadline = time.time() + 2
+        while len(started) < 2 and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(["j1", "j2"], started)
+        queue.submit("k1", "u2", "/d", ("k1",))
+        self.assertEqual(0, queue.position("j2", "u1", "/d"))
+        gates["j1"].set()
+        deadline = time.time() + 2
+        while len(started) < 3 and time.time() < deadline:
+            time.sleep(0.01)
+        # j3 was queued first, but u1 already has a job running and u2 has none
+        self.assertEqual(["j1", "j2", "k1"], started)
+        self.assertEqual(2, queue.cancel_user(["u1"]))  # j2 running, j3 queued
+        for gate in gates.values():
+            gate.set()
+        queue.stop()
     def test_only_queued_jobs_can_transition_to_cancelled(self):
         root = tempfile.mkdtemp(prefix="vivesec-job-cancel-")
         store = jobstore.JobStore(root)

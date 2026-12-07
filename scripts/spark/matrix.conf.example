@@ -39,13 +39,22 @@ MATRIX_NUM_CTX=65536
 
 # --- GPU gate (model_gate, loopback) ------------------------------------------
 # Every adapter of the machine (the Matrix and each instance) sends its model calls
-# through it: one call at a time, a chat before agent tasks before background work
-# (relationship analysis). A lower class waits GRACE seconds after a higher one ended;
-# a call waiting longer than MAX_WAIT goes next regardless of its class.
-# A value that is not a number of seconds stops the installation.
+# through it: SLOTS calls at a time, a chat before agent tasks before background work
+# (relationship analysis). With more than one slot, one is kept for chat. A lower class
+# may not take the last free slot for GRACE seconds after a higher one ended; a call
+# waiting longer than MAX_WAIT goes next regardless of its class (within the limits).
+# A value out of range stops the installation.
 #MATRIX_GPU_GATE_PORT=8094
 #MATRIX_GPU_GATE_GRACE=2
 #MATRIX_GPU_GATE_MAX_WAIT=240
+# P9, several users at once. SLOTS is also the own Ollama's OLLAMA_NUM_PARALLEL (a shared
+# Ollama stays at 1); each slot holds its own KV cache of MATRIX_NUM_CTX tokens.
+# MAX_TASK empty: every slot but the chat slot. HEAVY_WORKERS: each adapter's heavy jobs
+# (and office tasks) running at once. Changing them: --only ollama, --only gate, --only core.
+#MATRIX_GPU_GATE_SLOTS=4
+#MATRIX_GPU_GATE_MAX_TASK=
+#MATRIX_GPU_GATE_MAX_BACKGROUND=1
+#MATRIX_HEAVY_WORKERS=2
 
 # --- Loopback ports of the Matrix services ------------------------------------
 #MATRIX_RAG_PORT=8090

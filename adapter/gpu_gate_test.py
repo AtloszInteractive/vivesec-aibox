@@ -76,6 +76,37 @@ class GateTest(unittest.TestCase):
         self.assertEqual(1, gate.stats()["counts"]["background_forced"])
         busy.set()
 
+    def test_more_slots_run_background_beside_chat_but_keep_one_free(self):
+        gate = gpu_gate.GpuGate(grace_seconds=60, max_wait_seconds=600, slots=4, max_background=2)
+        started, release = [], threading.Event()
+
+        def background():
+            with gate.background():
+                started.append(1)
+                release.wait(5)
+
+        with gate.foreground():
+            threads = [threading.Thread(target=background, daemon=True) for _ in range(3)]
+            for thread in threads:
+                thread.start()
+            time.sleep(0.3)
+            # one foreground + two background = slots - 1; the third waits (max_background)
+            self.assertEqual(2, len(started))
+            with gate.foreground():
+                release.set()
+                time.sleep(0.3)
+            self.assertEqual(3, len(started))
+        for thread in threads:
+            thread.join(5)
+
+    def test_slot_settings_out_of_range_fall_back_to_one(self):
+        with mock.patch.dict("os.environ", {"ADAPTER_GPU_SLOTS": "x", "ADAPTER_GPU_MAX_BACKGROUND": "0"}):
+            gate = gpu_gate.GpuGate.from_env()
+        self.assertEqual((1, 1), (gate.slots, gate.max_background))
+        with mock.patch.dict("os.environ", {"ADAPTER_GPU_SLOTS": "4", "ADAPTER_GPU_MAX_BACKGROUND": "9"}):
+            gate = gpu_gate.GpuGate.from_env()
+        self.assertEqual((4, 3), (gate.slots, gate.max_background))
+
 
 class Upstream(BaseHTTPRequestHandler):
     classes = []

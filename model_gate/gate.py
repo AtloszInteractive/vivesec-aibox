@@ -4,26 +4,31 @@
     MATRIX_GPU_GATE_PORT=8094 MATRIX_GPU_GATE_UPSTREAM=http://127.0.0.1:11435 python3 gate.py
 
 The Spark runs several apps (Matrix AI, Office AI) on one GPU and one Ollama. Inside an app its adapter
-still decides: one heavy job at a time (the adapter scheduler), graph extraction waits for that adapter's
-chat (its GPU broker). Between the apps this gate decides. It lets one model call through at a time and,
-when the GPU frees up, the waiting call of the highest class goes next:
+still decides (its heavy scheduler's workers, its GPU broker for graph extraction). Between the apps this gate
+decides. It lets MATRIX_GPU_GATE_SLOTS model calls through at once (the Ollama's OLLAMA_NUM_PARALLEL; 1 when
+unset) and, when a slot frees up, the waiting call of the highest class goes next:
 
     chat        an answer a user is waiting for, in any app
     task        agent steps, quick functions, whole-document analysis (the adapter's heavy scheduler)
     background  graph extraction, indexing (the adapter's GPU broker)
 
+With more than one slot, one is always kept for chat: task and background together hold at most slots - 1,
+task at most MATRIX_GPU_GATE_MAX_TASK of them (unset: all of those), background at most
+MATRIX_GPU_GATE_MAX_BACKGROUND (1).
+
 The caller names its class in the X-GPU-Class header; a call without a known class is background, so an
-unlabelled caller never overtakes a user's chat. A running call is never interrupted. After a call of a
-higher class ended, the lower classes wait MATRIX_GPU_GATE_GRACE seconds (a chat turn makes several calls in
-a row). A call that has waited MATRIX_GPU_GATE_MAX_WAIT seconds goes next whatever its class, so nothing
-starves. A caller that hangs up while it waits leaves the queue; one that hangs up while its answer streams
-ends the upstream call too.
+unlabelled caller never overtakes a user's chat. A running call is never interrupted. Within
+MATRIX_GPU_GATE_GRACE seconds after a call of a higher class ended, a lower class does not take the last free
+slot (a chat turn makes several calls in a row). A call that has waited MATRIX_GPU_GATE_MAX_WAIT seconds goes
+next whatever its class (within the limits above), so nothing starves. A caller that hangs up while it waits
+leaves the queue; one that hangs up while its answer streams ends the upstream call too.
 
 There is no way around it: the adapters' OLLAMA_URL is this gate, so while it is down their model calls fail
 (systemd restarts it). Only model calls and the read-only model list pass; pulling, copying or deleting a
 model does not.
 
-GET /health: the queue and, per class, the calls, the forced and abandoned ones and the waits (seconds).
+GET /health: the slots and limits, the running and waiting calls and, per class, the calls, the forced and
+abandoned ones and the waits (seconds).
 Every gated call writes one line to stderr: class, wait, run time, status (no content).
 """
 import itertools
@@ -56,31 +61,59 @@ class Abandoned(Exception):
 
 
 class ClassGate:
-    """One call at a time; the next one by class, then by arrival; MAX_WAIT beats the class."""
+    """`slots` calls at a time. A free slot goes to the waiting call of the highest class, then the
+    earliest; one that waited MAX_WAIT goes before the classes. With more than one slot, one is always
+    kept for chat: task and background together hold at most slots - 1, each class at most its limit."""
 
-    def __init__(self, grace_seconds=2.0, max_wait_seconds=240.0, clock=time.monotonic):
+    def __init__(self, grace_seconds=2.0, max_wait_seconds=240.0, clock=time.monotonic, slots=1,
+                 max_task=None, max_background=1):
         self.grace = grace_seconds
         self.max_wait = max_wait_seconds
         self.clock = clock
+        self.slots = max(1, int(slots))
+        self.reserve = 1 if self.slots > 1 else 0
+        shared = self.slots - self.reserve
+        self.limits = {"chat": self.slots,
+                       "task": min(shared, max_task if max_task else shared),
+                       "background": min(shared, max(1, int(max_background or 1)))}
         self.cond = threading.Condition()
-        self.running = None
+        self.running = {name: 0 for name in CLASSES}
         self.queue = []
         self.seq = itertools.count()
         self.last_end = {name: float("-inf") for name in CLASSES}
         self.counts = {name: {"calls": 0, "forced": 0, "abandoned": 0, "wait_total": 0.0, "wait_max": 0.0}
                        for name in CLASSES}
 
-    def _head(self, now):
-        due = [ticket for ticket in self.queue if now - ticket["since"] >= self.max_wait]
-        if due:
-            return min(due, key=lambda ticket: ticket["seq"]), True
-        return min(self.queue, key=lambda ticket: (ticket["rank"], ticket["seq"])), False
+    def active(self):
+        return sum(self.running.values())
 
     def _settled(self, rank, now):
         return all(now - self.last_end[name] >= self.grace for name in CLASSES[:rank])
 
+    def _admissible(self, ticket, now, forced):
+        """A slot is free for the ticket's class. Within the grace after a higher class's call, a lower
+        class may not take the last free slot: the next call of that chat turn finds it free."""
+        name = CLASSES[ticket["rank"]]
+        active = self.active()
+        if active >= self.slots or self.running[name] >= self.limits[name]:
+            return False
+        if ticket["rank"] and active - self.running["chat"] >= self.slots - self.reserve:
+            return False
+        return forced or active + 1 < self.slots or self._settled(ticket["rank"], now)
+
+    def _next(self, now):
+        """The ticket the next free slot goes to, or None while none of the waiting calls may start."""
+        due = [ticket for ticket in self.queue if now - ticket["since"] >= self.max_wait
+               and self._admissible(ticket, now, True)]
+        if due:
+            return min(due, key=lambda ticket: ticket["seq"]), True
+        ready = [ticket for ticket in self.queue if self._admissible(ticket, now, False)]
+        if ready:
+            return min(ready, key=lambda ticket: (ticket["rank"], ticket["seq"])), False
+        return None, False
+
     def acquire(self, name, gone=None):
-        """Wait for the GPU; returns (seconds waited, forced). Abandoned when gone() turns true first."""
+        """Wait for a slot; returns (seconds waited, forced). Abandoned when gone() turns true first."""
         rank = CLASSES.index(name)
         with self.cond:
             ticket = {"rank": rank, "since": self.clock(), "seq": next(self.seq)}
@@ -88,10 +121,9 @@ class ClassGate:
             try:
                 while True:
                     now = self.clock()
-                    if self.running is None:
-                        head, forced = self._head(now)
-                        if head is ticket and (forced or self._settled(rank, now)):
-                            break
+                    head, forced = self._next(now)
+                    if head is ticket:
+                        break
                     if gone is not None and gone():
                         self.counts[name]["abandoned"] += 1
                         raise Abandoned()
@@ -99,7 +131,7 @@ class ClassGate:
             finally:
                 self.queue.remove(ticket)
                 self.cond.notify_all()
-            self.running = name
+            self.running[name] += 1
             waited = max(0.0, now - ticket["since"])
             count = self.counts[name]
             count["calls"] += 1
@@ -110,7 +142,7 @@ class ClassGate:
 
     def release(self, name):
         with self.cond:
-            self.running = None
+            self.running[name] = max(0, self.running[name] - 1)
             self.last_end[name] = self.clock()
             self.cond.notify_all()
 
@@ -127,8 +159,8 @@ class ClassGate:
             waiting = {name: 0 for name in CLASSES}
             for ticket in self.queue:
                 waiting[CLASSES[ticket["rank"]]] += 1
-            return {"running": self.running, "waiting": waiting,
-                    "grace": self.grace, "max_wait": self.max_wait,
+            return {"slots": self.slots, "limits": dict(self.limits), "running": dict(self.running),
+                    "waiting": waiting, "grace": self.grace, "max_wait": self.max_wait,
                     "classes": {name: {key: round(value, 3) if isinstance(value, float) else value
                                        for key, value in count.items()}
                                 for name, count in self.counts.items()}}
@@ -240,8 +272,15 @@ def make_server(gate, upstream, port, host="127.0.0.1"):
     return server
 
 
+def _count(env, key, default, low, high):
+    raw = (env.get(key) or "").strip() or default
+    if not re.fullmatch(r"\d{1,2}", raw) or not low <= int(raw) <= high:
+        raise ValueError("%s must be a whole number (%d-%d)" % (key, low, high))
+    return int(raw)
+
+
 def settings(env):
-    """Port, upstream, grace and max wait from the environment; ValueError names what is wrong."""
+    """The gate's settings from the environment; ValueError names what is wrong."""
     try:
         port = int(env.get("MATRIX_GPU_GATE_PORT", ""))
     except ValueError:
@@ -251,25 +290,34 @@ def settings(env):
     upstream = (env.get("MATRIX_GPU_GATE_UPSTREAM") or "").rstrip("/")
     if not re.match(r"^http://(127\.\d+\.\d+\.\d+|localhost):\d+$", upstream):
         raise ValueError("MATRIX_GPU_GATE_UPSTREAM must be a loopback http:// URL")
-    values = {}
-    for key, default, low in (("MATRIX_GPU_GATE_GRACE", "2", 0.0), ("MATRIX_GPU_GATE_MAX_WAIT", "240", 1.0)):
+    values = {"port": port, "upstream": upstream}
+    for key, name, default, low in (("MATRIX_GPU_GATE_GRACE", "grace", "2", 0.0),
+                                    ("MATRIX_GPU_GATE_MAX_WAIT", "max_wait", "240", 1.0)):
         try:
-            values[key] = float(env.get(key) or default)
+            values[name] = float(env.get(key) or default)
         except ValueError:
-            values[key] = -1.0
-        if not low <= values[key] <= 3600:
+            values[name] = -1.0
+        if not low <= values[name] <= 3600:
             raise ValueError("%s must be a number of seconds (%g-3600)" % (key, low))
-    return port, upstream, values["MATRIX_GPU_GATE_GRACE"], values["MATRIX_GPU_GATE_MAX_WAIT"]
+    slots = _count(env, "MATRIX_GPU_GATE_SLOTS", "1", 1, 16)
+    shared = max(1, slots - 1)
+    values["slots"] = slots
+    values["max_task"] = _count(env, "MATRIX_GPU_GATE_MAX_TASK", str(shared), 1, shared)
+    values["max_background"] = _count(env, "MATRIX_GPU_GATE_MAX_BACKGROUND", "1", 1, shared)
+    return values
 
 
 def main():
     try:
-        port, upstream, grace, max_wait = settings(os.environ)
+        conf = settings(os.environ)
     except ValueError as e:
         sys.stderr.write("[gpu-gate] %s\n" % e)
         return 2
-    server = make_server(ClassGate(grace, max_wait), upstream, port)
-    sys.stderr.write("[gpu-gate] 127.0.0.1:%d -> %s (grace %gs, max wait %gs)\n" % (port, upstream, grace, max_wait))
+    gate = ClassGate(conf["grace"], conf["max_wait"], slots=conf["slots"], max_task=conf["max_task"],
+                     max_background=conf["max_background"])
+    server = make_server(gate, conf["upstream"], conf["port"])
+    sys.stderr.write("[gpu-gate] 127.0.0.1:%d -> %s (%d slot(s), limits %s, grace %gs, max wait %gs)\n"
+                     % (conf["port"], conf["upstream"], gate.slots, gate.limits, conf["grace"], conf["max_wait"]))
     server.serve_forever()
     return 0
 

@@ -3,11 +3,15 @@
 The box has one GPU and one Ollama; the adapter's own model calls (chat,
 reports, analysis) are what a user is waiting for, the graph extraction is
 background work. Background callers reach the model through a small broker on
-a loopback-only port instead of calling Ollama directly; the broker lets one
-background call through at a time, and only when no foreground call is
-running and none ended within the last ADAPTER_GPU_GRACE_SECONDS (a chat turn
-makes several calls in a row). A background call that has waited
-ADAPTER_GPU_MAX_WAIT_SECONDS goes anyway, so extraction never starves.
+a loopback-only port instead of calling Ollama directly. The model server runs
+ADAPTER_GPU_SLOTS calls at once (the machine gate's slots; 1 by default). With
+one slot the broker lets a background call through only when no foreground call
+is running and none ended within the last ADAPTER_GPU_GRACE_SECONDS (a chat turn
+makes several calls in a row). With more, background calls run next to the
+foreground ones but leave one slot free for a chat, at most
+ADAPTER_GPU_MAX_BACKGROUND of them at once. A background call that has waited
+ADAPTER_GPU_MAX_WAIT_SECONDS goes anyway (within that limit), so extraction
+never starves.
 
 A background call already running is not interrupted: a chat that arrives
 meanwhile waits for it inside Ollama (one extraction call, typically 10-60 s).
@@ -56,22 +60,42 @@ def work_class(name):
             _work.name = previous
 
 
+def _whole(raw, default, low, high, name):
+    """An integer setting in range; anything else is the default (logged)."""
+    try:
+        value = int((raw or "").strip() or default)
+    except ValueError:
+        value = None
+    if value is None or not low <= value <= high:
+        sys.stderr.write("[adapter] %s=%r is not a whole number %d-%d: %d\n" % (name, raw, low, high, default))
+        return default
+    return value
+
+
 class GpuGate:
-    def __init__(self, grace_seconds=2.0, max_wait_seconds=240.0, clock=time.monotonic):
+    def __init__(self, grace_seconds=2.0, max_wait_seconds=240.0, clock=time.monotonic, slots=1,
+                 max_background=1):
         self.grace = grace_seconds
         self.max_wait = max_wait_seconds
         self.clock = clock
+        self.slots = max(1, int(slots))
+        # More than one slot: one stays free for a chat (as on the machine gate).
+        self.shared = self.slots - 1 if self.slots > 1 else 1
+        self.max_background = max(1, min(int(max_background), self.shared))
         self.cond = threading.Condition()
         self.foreground_active = 0
         self.last_foreground_end = float("-inf")
-        self.background_active = False
+        self.background_active = 0
         self.waiting = 0
         self.counts = {"foreground": 0, "background": 0, "background_forced": 0}
 
     @classmethod
     def from_env(cls):
         return cls(float(os.environ.get("ADAPTER_GPU_GRACE_SECONDS", "2") or 0),
-                   float(os.environ.get("ADAPTER_GPU_MAX_WAIT_SECONDS", "240") or 0))
+                   float(os.environ.get("ADAPTER_GPU_MAX_WAIT_SECONDS", "240") or 0),
+                   slots=_whole(os.environ.get("ADAPTER_GPU_SLOTS"), 1, 1, 16, "ADAPTER_GPU_SLOTS"),
+                   max_background=_whole(os.environ.get("ADAPTER_GPU_MAX_BACKGROUND"), 1, 1, 15,
+                                         "ADAPTER_GPU_MAX_BACKGROUND"))
 
     @contextmanager
     def foreground(self):
@@ -86,9 +110,15 @@ class GpuGate:
                 self.last_foreground_end = self.clock()
                 self.cond.notify_all()
 
-    def _idle(self):
-        return (self.foreground_active == 0
-                and self.clock() - self.last_foreground_end >= self.grace)
+    def _free(self):
+        """A background call may start now: with one slot, nothing else runs and no foreground call
+        ended within the grace; with more, one slot stays free beside the running calls."""
+        if self.background_active >= self.max_background:
+            return False
+        if self.slots == 1:
+            return (self.foreground_active == 0 and self.background_active == 0
+                    and self.clock() - self.last_foreground_end >= self.grace)
+        return self.foreground_active + self.background_active < self.shared
 
     @contextmanager
     def background(self):
@@ -98,26 +128,27 @@ class GpuGate:
             self.waiting += 1
             try:
                 while True:
-                    if not self.background_active and self._idle():
+                    if self._free():
                         break
-                    if not self.background_active and self.clock() >= deadline:
+                    if self.background_active < self.max_background and self.clock() >= deadline:
                         forced = True
                         break
                     self.cond.wait(0.25)
             finally:
                 self.waiting -= 1
-            self.background_active = True
+            self.background_active += 1
             self.counts["background_forced" if forced else "background"] += 1
         try:
             yield
         finally:
             with self.cond:
-                self.background_active = False
+                self.background_active -= 1
                 self.cond.notify_all()
 
     def stats(self):
         with self.cond:
-            return {"foreground_active": self.foreground_active,
+            return {"slots": self.slots, "max_background": self.max_background,
+                    "foreground_active": self.foreground_active,
                     "background_active": self.background_active,
                     "background_waiting": self.waiting, "counts": dict(self.counts)}
 

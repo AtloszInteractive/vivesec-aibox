@@ -234,6 +234,12 @@ DEFAULTS = {
     "MATRIX_GPU_GATE_PORT": "8094",
     "MATRIX_GPU_GATE_GRACE": "2",
     "MATRIX_GPU_GATE_MAX_WAIT": "240",
+    # P9: model calls at once (own Ollama only; a shared one stays at 1), the most of them for office
+    # tasks/heavy jobs (empty: all but the chat slot) and for background work, and each adapter's heavy workers.
+    "MATRIX_GPU_GATE_SLOTS": "4",
+    "MATRIX_GPU_GATE_MAX_TASK": "",
+    "MATRIX_GPU_GATE_MAX_BACKGROUND": "1",
+    "MATRIX_HEAVY_WORKERS": "2",
     "MATRIX_NEO4J_IMAGE": "neo4j:5-community",
     "MATRIX_GRAPH_START_WAIT": "600",
     "MATRIX_UPDATE": "off",
@@ -565,6 +571,7 @@ def settings(conf_text="", env=None, read_instance=None):
         if port in ports.values():
             raise InstallError("MATRIX_OLLAMA_URL port %d is used by another Matrix service" % port)
         values["MATRIX_OLLAMA_PORT"] = port
+    gate_slots(values, warnings)
     source = values["MATRIX_MODEL_SOURCE"].strip()
     if source.lower() in (MODEL_SOURCE_REGISTRY, "off"):
         source = source.lower()
@@ -593,6 +600,31 @@ def settings(conf_text="", env=None, read_instance=None):
         raise InstallError("MATRIX_TUNNEL_PKI=paired takes the certificate of the paired instance, but no instance "
                            "has MATRIX_INTEGRATION=vivesecbox")
     return values, warnings
+
+
+def gate_slots(values, warnings):
+    """The model calls running at once (P9): the gate's slots (one of them kept for chat when there are
+    more), the Ollama's parallel requests and the adapters' heavy workers. Like the other gate limits,
+    a wrong value stops. A shared Ollama is not ours to reconfigure: it gets one call at a time."""
+    def count(key, high, empty=None):
+        raw = str(values[key]).strip()
+        if raw == "" and empty is not None:
+            return empty
+        if not re.fullmatch(r"\d{1,2}", raw) or not 1 <= int(raw) <= high:
+            raise InstallError("%s must be a whole number 1-%d, not %r" % (key, high, raw))
+        return int(raw)
+    slots = count("MATRIX_GPU_GATE_SLOTS", 16)
+    if slots > 1 and values["MATRIX_OLLAMA"] != "own":
+        # Only a value set on purpose is worth a warning; the default just means "as many as the Ollama takes".
+        if str(values["MATRIX_GPU_GATE_SLOTS"]).strip() != DEFAULTS["MATRIX_GPU_GATE_SLOTS"]:
+            warnings.append("MATRIX_OLLAMA=%s: the shared Ollama serves one call at a time, "
+                            "MATRIX_GPU_GATE_SLOTS=%d -> 1" % (values["MATRIX_OLLAMA"], slots))
+        slots = 1
+    shared = max(1, slots - 1)
+    values["MATRIX_GPU_GATE_SLOTS"] = slots
+    values["MATRIX_GPU_GATE_MAX_TASK"] = min(count("MATRIX_GPU_GATE_MAX_TASK", 16, empty=shared), shared)
+    values["MATRIX_GPU_GATE_MAX_BACKGROUND"] = min(count("MATRIX_GPU_GATE_MAX_BACKGROUND", 16), shared)
+    values["MATRIX_HEAVY_WORKERS"] = count("MATRIX_HEAVY_WORKERS", 8)
 
 
 def app_labels(raw, ids):
@@ -1484,10 +1516,11 @@ def ollama_cdi_ready():
 
 
 def ollama_args(conf):
-    """The Matrix's own Ollama: the whole GPU over CDI, loopback only, one request at a time
-    (the adapter scheduler serializes the GPU work anyway), the context size the adapter asks for."""
+    """The Matrix's own Ollama: the whole GPU over CDI, loopback only, as many requests at once as the
+    GPU gate lets through (MATRIX_GPU_GATE_SLOTS), the context size the adapter asks for."""
     env = {"OLLAMA_HOST": "127.0.0.1:%d" % conf["MATRIX_OLLAMA_PORT"], "OLLAMA_MODELS": "/models",
-           "OLLAMA_CONTEXT_LENGTH": conf["MATRIX_NUM_CTX"], "OLLAMA_NUM_PARALLEL": "1",
+           "OLLAMA_CONTEXT_LENGTH": conf["MATRIX_NUM_CTX"],
+           "OLLAMA_NUM_PARALLEL": str(conf.get("MATRIX_GPU_GATE_SLOTS", 1)),
            "OLLAMA_NO_CLOUD": "1", "GODEBUG": "netdns=cgo"}
     args = ["--device", "nvidia.com/gpu=all", "-v", "%s:/models" % OLLAMA_DIR.as_posix(),
             "-v", "%s:/etc/gai.conf:ro" % OLLAMA_GAI.as_posix()]
@@ -1831,6 +1864,10 @@ def adapter_args(conf, rag_key, instance=None):
         # The Office AI (a further instance in workspace mode) runs its office agent (E30); an explicit
         # ADAPTER_OFFICE_AGENT=off in its configuration still turns it off. The Matrix is never touched.
         env["ADAPTER_OFFICE_AGENT"] = "on"
+    # P9: the heavy workers, and the graph broker's slots like the machine's GPU gate (which still bounds all).
+    env.update({"ADAPTER_HEAVY_WORKERS": str(conf["MATRIX_HEAVY_WORKERS"]),
+                "ADAPTER_GPU_SLOTS": str(conf["MATRIX_GPU_GATE_SLOTS"]),
+                "ADAPTER_GPU_MAX_BACKGROUND": str(conf["MATRIX_GPU_GATE_MAX_BACKGROUND"])})
     env.update(instance["adapter_extra"])
     if instance["graph"] == "on":
         if not (GRAPH_SECRETS / "graph_api_key").is_file():
@@ -2046,6 +2083,27 @@ def auth_apps_running():
     return []
 
 
+def container_env(name, key):
+    """The value of `key` in the environment of container `name`, None when unset or unreadable."""
+    result = run("docker", "container", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}",
+                 name, check=False)
+    if result.returncode:
+        return None
+    for line in result.stdout.splitlines():
+        if line.startswith(key + "="):
+            return line[len(key) + 1:]
+    return None
+
+
+def gate_slots_running(conf):
+    """The slots the running GPU gate reports on /health, None when it does not tell."""
+    status, body = http_status(gate_url(conf) + "/health")
+    try:
+        return int(json.loads(body)["slots"]) if status == 200 else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def phase_core(conf):
     if http_status(gate_url(conf) + "/health")[0] != 200:
         raise InstallError("the GPU gate does not answer on %s: install it first (--only gate)" % gate_url(conf))
@@ -2141,13 +2199,14 @@ def gate_unit(conf):
     """The machine's GPU gate: loopback only, talks to the Ollama only, restarted whenever it stops
     (while it is down the adapters' model calls fail; nothing goes around it)."""
     return """[Unit]
-Description=Matrix AI GPU gate (one model call at a time: chat, then task, then background)
+Description=Matrix AI GPU gate (model calls by class: chat, then task, then background)
 After=network-online.target
 
 [Service]
 DynamicUser=yes
 Environment=MATRIX_GPU_GATE_PORT={port} MATRIX_GPU_GATE_UPSTREAM={upstream}
 Environment=MATRIX_GPU_GATE_GRACE={grace} MATRIX_GPU_GATE_MAX_WAIT={max_wait}
+Environment=MATRIX_GPU_GATE_SLOTS={slots} MATRIX_GPU_GATE_MAX_TASK={max_task} MATRIX_GPU_GATE_MAX_BACKGROUND={max_background}
 ExecStart=/usr/bin/python3 -I -B {opt}/model_gate/gate.py
 Restart=always
 RestartSec=2
@@ -2163,7 +2222,9 @@ IPAddressAllow=localhost
 [Install]
 WantedBy=multi-user.target
 """.format(port=conf["MATRIX_GPU_GATE_PORT"], upstream=conf["MATRIX_OLLAMA_URL"], grace=conf["MATRIX_GPU_GATE_GRACE"],
-           max_wait=conf["MATRIX_GPU_GATE_MAX_WAIT"], opt=OPT.as_posix())
+           max_wait=conf["MATRIX_GPU_GATE_MAX_WAIT"], slots=conf["MATRIX_GPU_GATE_SLOTS"],
+           max_task=conf["MATRIX_GPU_GATE_MAX_TASK"], max_background=conf["MATRIX_GPU_GATE_MAX_BACKGROUND"],
+           opt=OPT.as_posix())
 
 
 def phase_gate(conf):
@@ -2178,8 +2239,9 @@ def phase_gate(conf):
     # A restart drops the calls waiting in it; the adapters report those as model errors.
     run("systemctl", "restart", GATE_UNIT)
     wait_for(lambda: http_status(gate_url(conf) + "/health")[0] == 200, 30, GATE_UNIT)
-    log("GATE_OK %s -> %s (grace %ss, max wait %ss)" % (gate_url(conf), conf["MATRIX_OLLAMA_URL"],
-                                                         conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"]))
+    log("GATE_OK %s -> %s (%d slots, grace %ss, max wait %ss)" % (
+        gate_url(conf), conf["MATRIX_OLLAMA_URL"], conf["MATRIX_GPU_GATE_SLOTS"],
+        conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"]))
 
 
 # ---------------------------------------------------------------- tunnel
@@ -3299,9 +3361,15 @@ def phase_verify(conf):
     models = ollama_models(conf["MATRIX_OLLAMA_URL"])
     if conf["MATRIX_OLLAMA"] == "own":
         check("own Ollama %s running" % OLLAMA_CONTAINER, container_running(OLLAMA_CONTAINER))
+        parallel = container_env(OLLAMA_CONTAINER, "OLLAMA_NUM_PARALLEL")
+        check("own Ollama serves %d requests at once (--only ollama)" % conf["MATRIX_GPU_GATE_SLOTS"],
+              parallel == str(conf["MATRIX_GPU_GATE_SLOTS"]), parallel)
     check("GPU gate %s active and enabled" % GATE_UNIT, unit_active(GATE_UNIT) and unit_enabled(GATE_UNIT))
     status = http_status(gate_url(conf) + "/health")[0]
     check("GPU gate /health", status == 200, status)
+    slots = gate_slots_running(conf)
+    check("GPU gate runs %d slots (--only gate)" % conf["MATRIX_GPU_GATE_SLOTS"],
+          slots == conf["MATRIX_GPU_GATE_SLOTS"], slots)
     check("GPU gate passes the model list", bool(ollama_models(gate_url(conf))))
     status = http_status(gate_url(conf) + "/api/pull", method="POST", body=b'{"model": "x"}')[0]
     check("GPU gate refuses model management (/api/pull)", status == 404, status)
@@ -3387,8 +3455,10 @@ def status(conf):
     else:
         print("web: off (MATRIX_WEB_PORT unset)")
     print("ollama: %s %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_OLLAMA_URL"]))
-    print("gpu gate: %s grace=%ss max_wait=%ss" % (gate_url(conf), conf["MATRIX_GPU_GATE_GRACE"],
-                                                  conf["MATRIX_GPU_GATE_MAX_WAIT"]))
+    print("gpu gate: %s slots=%d max_task=%d max_background=%d grace=%ss max_wait=%ss heavy_workers=%d" % (
+        gate_url(conf), conf["MATRIX_GPU_GATE_SLOTS"], conf["MATRIX_GPU_GATE_MAX_TASK"],
+        conf["MATRIX_GPU_GATE_MAX_BACKGROUND"], conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"],
+        conf["MATRIX_HEAVY_WORKERS"]))
     print("dokumentum ai: %s" % conf["MATRIX_PARTNER"])
     for instance in all_instances(conf):
         paired = ""

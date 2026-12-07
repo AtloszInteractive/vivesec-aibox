@@ -47,7 +47,7 @@ class ClassGateTest(unittest.TestCase):
         for name in ("background", "task", "chat"):
             threads.append(self.queue_call(g, name, order))
             self.assertTrue(wait_until(lambda: len(g.queue) == len(threads)))
-        self.assertEqual(g.running, "background")
+        self.assertEqual(g.running, {"chat": 0, "task": 0, "background": 1})
         g.release("background")
         for thread in threads:
             thread.join(5)
@@ -103,6 +103,78 @@ class ClassGateTest(unittest.TestCase):
         self.assertEqual(gate.call_class(" Chat "), "chat")
         self.assertEqual(gate.call_class("urgent"), "background")
         self.assertEqual(gate.call_class(None), "background")
+
+
+class SlotsTest(unittest.TestCase):
+    def start(self, g, name, done, hold=None):
+        """A call of class `name` that holds its slot until `hold` is set."""
+        def run():
+            with g.slot(name):
+                done.append(name)
+                if hold is not None:
+                    hold.wait(10)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread
+
+    def test_one_slot_is_kept_for_chat(self):
+        g = gate.ClassGate(grace_seconds=0, max_wait_seconds=600, slots=4)
+        hold, done = threading.Event(), []
+        threads = [self.start(g, "task", done, hold) for _ in range(4)]
+        self.assertTrue(wait_until(lambda: g.running["task"] == 3 and len(g.queue) == 1))
+        chat = self.start(g, "chat", done, hold)
+        self.assertTrue(wait_until(lambda: g.running["chat"] == 1))
+        self.assertEqual(g.active(), 4)
+        hold.set()
+        for thread in threads + [chat]:
+            thread.join(5)
+        self.assertEqual(sorted(done), ["chat"] + ["task"] * 4)
+
+    def test_class_limits_hold_while_slots_are_free(self):
+        g = gate.ClassGate(grace_seconds=0, max_wait_seconds=600, slots=4, max_task=2, max_background=1)
+        hold, done = threading.Event(), []
+        threads = [self.start(g, name, done, hold) for name in ("background", "background", "task", "task",
+                                                                 "task")]
+        self.assertTrue(wait_until(lambda: g.running == {"chat": 0, "task": 2, "background": 1}
+                                   and len(g.queue) == 2))
+        time.sleep(0.3)
+        self.assertEqual(g.active(), 3)
+        hold.set()
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(len(done), 5)
+
+    def test_within_the_grace_a_lower_class_leaves_the_last_slot_free(self):
+        clock = FakeClock()
+        g = gate.ClassGate(grace_seconds=2, max_wait_seconds=600, clock=clock, slots=2)
+        with g.slot("chat"):
+            pass
+        hold, done = threading.Event(), []
+        first = self.start(g, "chat", done, hold)
+        self.assertTrue(wait_until(lambda: g.running["chat"] == 1))
+        task = self.start(g, "task", done, hold)
+        time.sleep(0.3)
+        self.assertEqual(done, ["chat"])
+        clock.now += 2.5
+        self.assertTrue(wait_until(lambda: g.running["task"] == 1))
+        hold.set()
+        first.join(5)
+        task.join(5)
+
+    def test_a_forced_call_still_keeps_the_class_limits(self):
+        clock = FakeClock()
+        g = gate.ClassGate(grace_seconds=0, max_wait_seconds=10, clock=clock, slots=3)
+        g.acquire("background")
+        done = []
+        waiting = self.start(g, "background", done)
+        self.assertTrue(wait_until(lambda: len(g.queue) == 1))
+        clock.now += 20
+        time.sleep(0.3)
+        self.assertEqual(done, [])
+        g.release("background")
+        waiting.join(5)
+        self.assertEqual(done, ["background"])
+        self.assertEqual(g.stats()["classes"]["background"]["forced"], 1)
 
 
 class FakeOllama(BaseHTTPRequestHandler):
@@ -190,6 +262,24 @@ class GateHttpTest(unittest.TestCase):
         self.assertEqual([tag for _, tag, _ in FakeOllama.calls], ["first", "answer", "agent", "graph"])
         self.assertEqual(results, [200] * 4)
 
+    def test_calls_of_several_users_run_at_once(self):
+        wide = gate.make_server(gate.ClassGate(grace_seconds=0, max_wait_seconds=600, slots=3),
+                                "http://127.0.0.1:%d" % self.upstream.server_port, 0)
+        threading.Thread(target=wide.serve_forever, daemon=True).start()
+        self.addCleanup(wide.server_close)
+        self.addCleanup(wide.shutdown)
+        self.url = "http://127.0.0.1:%d" % wide.server_port
+        threads = [threading.Thread(target=self.post, args=("/api/chat", {"tag": tag, "hold": True}, name),
+                                    daemon=True)
+                   for tag, name in (("anna", "chat"), ("bela", "chat"), ("agent", "task"))]
+        for thread in threads:
+            thread.start()
+        self.assertTrue(wait_until(lambda: len(FakeOllama.calls) == 3))
+        FakeOllama.release.set()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(sorted(tag for _, tag, _ in FakeOllama.calls), ["agent", "anna", "bela"])
+
     def test_model_management_is_not_forwarded(self):
         for path in ("/api/pull", "/api/delete", "/api/create", "/api/copy"):
             with self.assertRaises(urllib.error.HTTPError) as caught:
@@ -219,19 +309,27 @@ class GateHttpTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             self.post("/api/chat", {"tag": "x"}, "chat")
         self.assertEqual(caught.exception.code, 502)
-        self.assertTrue(wait_until(lambda: self.gate.running is None))
+        self.assertTrue(wait_until(lambda: self.gate.active() == 0))
 
 
 class SettingsTest(unittest.TestCase):
     def test_defaults_and_refusals(self):
         env = {"MATRIX_GPU_GATE_PORT": "8094", "MATRIX_GPU_GATE_UPSTREAM": "http://127.0.0.1:11435/"}
-        self.assertEqual(gate.settings(env), (8094, "http://127.0.0.1:11435", 2.0, 240.0))
-        for key, value in (("MATRIX_GPU_GATE_PORT", "80"), ("MATRIX_GPU_GATE_PORT", "x"),
-                           ("MATRIX_GPU_GATE_UPSTREAM", "http://10.0.0.5:11434"),
-                           ("MATRIX_GPU_GATE_GRACE", "-1"), ("MATRIX_GPU_GATE_MAX_WAIT", "0"),
-                           ("MATRIX_GPU_GATE_MAX_WAIT", "soon")):
-            with self.assertRaises(ValueError, msg=key + "=" + value):
-                gate.settings(dict(env, **{key: value}))
+        self.assertEqual(gate.settings(env), {"port": 8094, "upstream": "http://127.0.0.1:11435", "grace": 2.0,
+                                              "max_wait": 240.0, "slots": 1, "max_task": 1, "max_background": 1})
+        four = gate.settings(dict(env, MATRIX_GPU_GATE_SLOTS="4"))
+        self.assertEqual((four["slots"], four["max_task"], four["max_background"]), (4, 3, 1))
+        for extra in ({"MATRIX_GPU_GATE_PORT": "80"}, {"MATRIX_GPU_GATE_PORT": "x"},
+                      {"MATRIX_GPU_GATE_UPSTREAM": "http://10.0.0.5:11434"},
+                      {"MATRIX_GPU_GATE_GRACE": "-1"}, {"MATRIX_GPU_GATE_MAX_WAIT": "0"},
+                      {"MATRIX_GPU_GATE_MAX_WAIT": "soon"}, {"MATRIX_GPU_GATE_SLOTS": "0"},
+                      {"MATRIX_GPU_GATE_SLOTS": "17"}, {"MATRIX_GPU_GATE_SLOTS": "two"},
+                      # task or background may not take the slot kept for chat
+                      {"MATRIX_GPU_GATE_SLOTS": "4", "MATRIX_GPU_GATE_MAX_TASK": "4"},
+                      {"MATRIX_GPU_GATE_SLOTS": "4", "MATRIX_GPU_GATE_MAX_BACKGROUND": "4"},
+                      {"MATRIX_GPU_GATE_SLOTS": "1", "MATRIX_GPU_GATE_MAX_TASK": "2"}):
+            with self.assertRaises(ValueError, msg=str(extra)):
+                gate.settings(dict(env, **extra))
 
 
 if __name__ == "__main__":

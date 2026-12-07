@@ -28,9 +28,10 @@ gone: `MATRIX_PARTNER=absent`, below). The
 embedding model's digest is recorded at installation; when the Dokumentum AI
 changes it, the installer stops until the index is rebuilt
 (`MATRIX_ACCEPT_EMBED_CHANGE=yes` once afterwards), so vectors of two models
-never mix in one index. The Ollama serves one request at a time
+never mix in one index. A shared Ollama serves one request at a time
 (`OLLAMA_NUM_PARALLEL=1` on the Dokumentum AI side): Matrix answers wait while
-the other product generates, and the other way round.
+the other product generates, and the other way round; the GPU gate then lets one
+call through at a time (`MATRIX_GPU_GATE_SLOTS` is 1 there).
 
 The adapters run in the host's time zone (`TZ` from `/etc/timezone` or the
 `/etc/localtime` link; none found: UTC), because the files they save carry the
@@ -43,8 +44,9 @@ When the Dokumentum AI's Ollama is not there (a locked or retired partner
 stack), the `ollama` phase runs one for the Matrix: `vivesec-ollama`
 (`MATRIX_OLLAMA_IMAGE`, in release kits as an image), the whole GPU as the CDI
 device `nvidia.com/gpu=all`, listening on the loopback port of
-`MATRIX_OLLAMA_URL` (not 11434, e.g. `http://127.0.0.1:11435`), one request at a
-time, `OLLAMA_CONTEXT_LENGTH=MATRIX_NUM_CTX`. Its models live in
+`MATRIX_OLLAMA_URL` (not 11434, e.g. `http://127.0.0.1:11435`),
+`MATRIX_GPU_GATE_SLOTS` requests at once (`OLLAMA_NUM_PARALLEL`),
+`OLLAMA_CONTEXT_LENGTH=MATRIX_NUM_CTX`. Its models live in
 `/var/lib/vivesec-matrix-ollama` (outside the encrypted volume: public weights).
 A release kit pins its models (`"models"` in `KIT.json`: the manifest of each by
 sha256, which names its blobs by sha256): they come on the release's USB stick
@@ -69,9 +71,9 @@ The apps of the box (the Matrix and every instance, e.g. the Office AI) share on
 GPU. The `gate` phase installs `vivesec-matrix-gpu-gate.service`
 ([model_gate](../../model_gate/README.md)): a loopback proxy on
 `MATRIX_GPU_GATE_PORT` (8094) in front of `MATRIX_OLLAMA_URL`, and every adapter's
-`OLLAMA_URL` points to it, so no adapter reaches the Ollama around it. It lets one
-model call through at a time and picks the next by the class the adapter puts in
-`X-GPU-Class`:
+`OLLAMA_URL` points to it, so no adapter reaches the Ollama around it. It lets
+`MATRIX_GPU_GATE_SLOTS` model calls through at a time and picks the next by the
+class the adapter puts in `X-GPU-Class`:
 
 | Class | Calls |
 | --- | --- |
@@ -94,8 +96,56 @@ answers. Upgrading an installed box: `--only gate` before `--only core`.
 ```bash
 sudo python3 spark_install.py --only gate && sudo python3 spark_install.py --only core
 journalctl -u vivesec-matrix-gpu-gate -f      # one line per call: class, wait, run time
-curl -s http://127.0.0.1:8094/health          # running call, waiting calls, per-class waits
+curl -s http://127.0.0.1:8094/health          # slots, running and waiting calls, per-class waits
 ```
+
+#### Several users at once (P9)
+
+With its own Ollama (`MATRIX_OLLAMA=own`) the box runs `MATRIX_GPU_GATE_SLOTS`
+(default 4) model calls at once: the gate lets that many through and the Ollama
+gets `OLLAMA_NUM_PARALLEL` of the same number. One slot is always kept for chat;
+`task` calls (agent tasks, heavy jobs) together take at most
+`MATRIX_GPU_GATE_MAX_TASK` (empty: every other slot), `background` (graph) at
+most `MATRIX_GPU_GATE_MAX_BACKGROUND` (1). The grace now only keeps a lower class
+off the last free slot, and a forced call (`MAX_WAIT`) still keeps to the limits.
+Each adapter runs `MATRIX_HEAVY_WORKERS` (2) heavy jobs and office tasks at once
+(`ADAPTER_HEAVY_WORKERS`), a user with nothing running first; its graph broker
+gets the slots (`ADAPTER_GPU_SLOTS`, `ADAPTER_GPU_MAX_BACKGROUND`). A shared
+Ollama is not reconfigured: there the slots are 1 and nothing changes.
+
+Each Ollama slot holds its own KV cache of `MATRIX_NUM_CTX` tokens, so the
+memory grows with the slots: measure it (and the throughput per user) on a dev
+box before raising them. `verify` checks that the gate and the Ollama run the
+configured slots. Changing them on an installed box:
+
+```bash
+sudo python3 spark_install.py --only ollama && sudo python3 spark_install.py --only gate
+sudo python3 spark_install.py --only core      # every instance's adapter
+sudo python3 spark_install.py --only verify
+```
+
+Measured on the dev Spark (2026-12-07, `model_gate/measure.py --users`,
+`qwen4:35b-a3b`, own Ollama, `num_ctx` 65536; every user asks at the same moment
+with a context of its own of 3.6k tokens, answers of up to 300 tokens, 4 rounds;
+the agent load is two loops of 600-token task calls; seconds, median, 1 slot /
+4 slots):
+
+| Load | Users | First token | Whole answer | Tokens/s per user | Tokens/s total |
+| --- | --- | --- | --- | --- | --- |
+| none | 1 | 1.6 / 1.7 | 4.2 / 4.4 | 68 / 65 | |
+| none | 2 | 1.7 (p90 4.3) / 1.8 (p90 2.8) | 3.7 / 5.9 | 69 / 35 | 49 / 46 |
+| none | 4 | 4.6 (p90 9.4) / 2.9 (p90 6.8) | 6.4 (p90 11.4) / 7.4 (p90 10.4) | 70 / 30 | 49 / 64 |
+| 2 agents | 1 | 10.4 / 1.9 | 12.7 / 6.3 | 69 / 37 | |
+| 2 agents | 2 | 10.8 (p90 13.8) / 1.7 (p90 2.4) | 13.2 / 6.4 | 69 / 34 | |
+
+The gain is a chat that no longer waits for the call running before it: next to
+agent tasks the first token comes in about 2 s instead of 10 s, and the task
+calls finished faster too (18 s instead of 32 s median). Calls running together
+share the GPU: each user gets about half the tokens per second; the total grows
+by about 30% at four users and not at two. Memory: the hybrid model's KV cache
+is small, about 10 GB more under load with 4 slots; loading the model takes
+longer (about 80 s). Speculative decoding (the model's MTP draft) works in every
+slot.
 
 Measured on the dev Spark (2026-11-28, `model_gate/measure.py`, `qwen3.6:35b`,
 own Ollama, a real `bv` graph extraction running through the broker the whole

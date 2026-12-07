@@ -19,19 +19,25 @@ The adapter names the class of each call in the `X-GPU-Class` header
 
 Rules:
 
-- one call runs at a time; a running call is never interrupted;
-- when the GPU frees up, the waiting call of the highest class goes next, then
-  the oldest;
-- after a call of a higher class ended, the lower classes wait
-  `MATRIX_GPU_GATE_GRACE` seconds (a chat turn makes several calls in a row);
+- `MATRIX_GPU_GATE_SLOTS` calls run at once (P9; the Ollama's
+  `OLLAMA_NUM_PARALLEL` is the same number); a running call is never
+  interrupted;
+- with more than one slot, one is kept for chat: `task` and `background` calls
+  together hold at most `slots - 1`, `task` at most `MATRIX_GPU_GATE_MAX_TASK`,
+  `background` at most `MATRIX_GPU_GATE_MAX_BACKGROUND`;
+- when a slot frees up, the waiting call of the highest class that its limit
+  lets in goes next, then the oldest;
+- after a call of a higher class ended, the lower classes may not take the last
+  free slot for `MATRIX_GPU_GATE_GRACE` seconds (a chat turn makes several calls
+  in a row); with one slot this is the old rule: they wait;
 - a call that has waited `MATRIX_GPU_GATE_MAX_WAIT` seconds goes next whatever
-  its class (no starvation);
+  its class (no starvation), but still within the slots and its class limit;
 - a caller that hangs up while waiting leaves the queue; one that hangs up while
   the answer streams ends the upstream call.
 
-Inside one app the adapter still decides as before (the heavy scheduler runs one
-job at a time, the GPU broker lets graph extraction wait for that adapter's
-chat). The gate decides between the apps. Nothing goes around it: the adapters'
+Inside one app the adapter still decides first (`ADAPTER_HEAVY_WORKERS` heavy
+jobs at once, the GPU broker lets graph extraction wait for that adapter's
+chat). The gate decides between the apps and bounds them all. Nothing goes around it: the adapters'
 `OLLAMA_URL` is the gate, so while it is down their model calls fail (systemd
 restarts it).
 
@@ -41,7 +47,7 @@ restarts it).
 | --- | --- |
 | `POST /api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` | queued by class, then streamed through |
 | `GET /api/tags`, `/api/version`, `/api/ps`, `/v1/models`; `POST /api/show` | passed through, not queued |
-| `GET /health` | the running call, the waiting calls and per class: calls, forced, abandoned, total and longest wait |
+| `GET /health` | the slots and class limits, the running calls per class, the waiting calls and per class: calls, forced, abandoned, total and longest wait |
 | anything else (`/api/pull`, `/api/delete`, `/api/create`, `/api/copy`, ...) | 404 |
 
 The upstream unreachable: 502. Every queued call writes one line to stderr
@@ -55,6 +61,9 @@ The upstream unreachable: 502. Every queued call writes one line to stderr
 | `MATRIX_GPU_GATE_UPSTREAM` | required (installer: `MATRIX_OLLAMA_URL`) | the Ollama, a loopback `http://` URL |
 | `MATRIX_GPU_GATE_GRACE` | 2 | seconds the lower classes wait after a higher class's call (0–3600) |
 | `MATRIX_GPU_GATE_MAX_WAIT` | 240 | seconds after which a waiting call goes next whatever its class (1–3600) |
+| `MATRIX_GPU_GATE_SLOTS` | 1 (installer: 4, own Ollama only) | calls at once (1–16) |
+| `MATRIX_GPU_GATE_MAX_TASK` | slots − 1 | most `task` calls at once (1 – slots − 1) |
+| `MATRIX_GPU_GATE_MAX_BACKGROUND` | 1 | most `background` calls at once (1 – slots − 1) |
 
 A missing or invalid value stops the gate (exit 2) and the installation; there
 is no fallback that would let calls go around it. The defaults match the
@@ -81,4 +90,6 @@ python3 model_gate/measure.py --ollama http://127.0.0.1:11435 --out /var/tmp/gat
 ```
 
 It sends real model calls and slows whatever else runs on the box for about
-15 minutes; run it on a dev box.
+15 minutes; run it on a dev box. `--users 1,2,4` (P9) only measures that many
+users asking at once through the gate (`--task-load 2`: with two agent loops
+running meanwhile), a few minutes.

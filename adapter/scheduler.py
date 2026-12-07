@@ -1,4 +1,9 @@
-"""Single-worker FIFO scheduler for heavyweight adapter jobs.
+"""Scheduler for heavyweight adapter jobs: `workers` of them run at once.
+
+A free worker takes the earliest queued job of a user who has none running;
+when every queued job belongs to a user already served, the earliest one. So
+one user's queue does not hold back another user's job. With one worker this
+is a plain FIFO.
 
 Its jobs, and the holder of a slot(), make their model calls as the machine
 gate's "task" class (gpu_gate.work_class): a user's chat goes before them."""
@@ -18,30 +23,33 @@ class QueueCancelled(Exception):
 
 
 class HeavyScheduler:
-    """Run one heavy job at a time while keeping submission non-blocking."""
+    """Run up to `workers` heavy jobs at a time while keeping submission non-blocking."""
 
-    def __init__(self, worker, max_queued_per_user=5, autostart=True):
+    def __init__(self, worker, max_queued_per_user=5, autostart=True, workers=1):
         self.worker = worker
         self.max_queued_per_user = max(1, int(max_queued_per_user))
+        self.workers = max(1, int(workers))
         self._queue = collections.deque()
         self._condition = threading.Condition()
-        self._running = None
+        self._running = []
         self._stopped = False
-        self._thread = None
+        self._threads = []
         if autostart:
             self.start()
 
     def start(self):
         with self._condition:
-            if self._thread is not None:
+            if self._threads:
                 return
-            self._thread = threading.Thread(target=self._run, daemon=True,
-                                            name="adapter-heavy-worker")
-            self._thread.start()
+            for number in range(self.workers):
+                thread = threading.Thread(target=self._run, daemon=True,
+                                          name="adapter-heavy-worker-%d" % number)
+                self._threads.append(thread)
+                thread.start()
 
     def submit(self, job_id, user, drive, args, worker=None):
         """Queue one job; `worker` runs it instead of the scheduler's own (a job
-        of another kind sharing the same single heavy slot)."""
+        of another kind sharing the same heavy workers)."""
         item = {"job_id": job_id, "user": user or "", "drive": drive or "",
                 "args": tuple(args), "cancel_event": threading.Event(),
                 "worker": worker or self.worker}
@@ -57,7 +65,7 @@ class HeavyScheduler:
 
     @contextlib.contextmanager
     def slot(self, job_id, user, drive):
-        """Hold the heavy worker from a thread of one's own (a chat turn that
+        """Hold a heavy worker from a thread of one's own (a chat turn that
         turned out to need a long analysis). Waits its FIFO turn and yields the
         cancel event, which cancel() and cancel_user() set; QueueCancelled when
         the job is cancelled while still waiting."""
@@ -92,11 +100,11 @@ class HeavyScheduler:
                     self._queue.remove(item)
                     item["cancel_event"].set()  # a slot() waiter stops waiting
                     return "queued"
-            if (self._running and self._running["job_id"] == job_id
-                    and self._running["user"] == user
-                    and self._running["drive"] == drive):
-                self._running["cancel_event"].set()
-                return "running"
+            for item in self._running:
+                if (item["job_id"] == job_id and item["user"] == user
+                        and item["drive"] == drive):
+                    item["cancel_event"].set()
+                    return "running"
             return "missing"
 
     def cancel_user(self, users):
@@ -109,9 +117,10 @@ class HeavyScheduler:
                 self._queue.remove(item)
                 item["cancel_event"].set()
             count = len(dropped)
-            if self._running and self._running["user"] in users:
-                self._running["cancel_event"].set()
-                count += 1
+            for item in self._running:
+                if item["user"] in users:
+                    item["cancel_event"].set()
+                    count += 1
             return count
 
     def position(self, job_id, user, drive):
@@ -122,7 +131,9 @@ class HeavyScheduler:
                 if (item["job_id"] == job_id and item["user"] == user
                         and item["drive"] == drive):
                     return position
-            return 0 if (self._running and self._running["job_id"] == job_id) else None
+            if any(item["job_id"] == job_id for item in self._running):
+                return 0
+            return None
 
     def stop(self):
         with self._condition:
@@ -136,8 +147,9 @@ class HeavyScheduler:
                     self._condition.wait()
                 if self._stopped:
                     return
-                item = self._queue.popleft()
-                self._running = item
+                item = self._next()
+                self._queue.remove(item)
+                self._running.append(item)
             try:
                 if "granted" in item:
                     # A slot(): the holder runs in its own thread; wait for it.
@@ -148,5 +160,13 @@ class HeavyScheduler:
                         item["worker"](*item["args"], cancel_event=item["cancel_event"])
             finally:
                 with self._condition:
-                    self._running = None
+                    self._running.remove(item)
                     self._condition.notify_all()
+
+    def _next(self):
+        """The earliest queued item of a user with nothing running, else the earliest."""
+        busy = {item["user"] for item in self._running}
+        for item in self._queue:
+            if item["user"] not in busy:
+                return item
+        return self._queue[0]
