@@ -104,6 +104,27 @@ class ClassGateTest(unittest.TestCase):
         self.assertEqual(gate.call_class("urgent"), "background")
         self.assertEqual(gate.call_class(None), "background")
 
+    def test_a_ticket_tells_its_place_in_the_queue(self):
+        g = gate.ClassGate(grace_seconds=0, max_wait_seconds=600)
+        g.acquire("task", ticket_id="running-1")
+        order = []
+        task = self.queue_call(g, "task", order, ticket_id="waiting-task")
+        self.assertTrue(wait_until(lambda: len(g.queue) == 1))
+        chat = self.queue_call(g, "chat", order, ticket_id="waiting-chat")
+        self.assertTrue(wait_until(lambda: len(g.queue) == 2))
+        # the chat goes first, so the task that came earlier is second in turn
+        self.assertEqual(g.where("waiting-chat")["position"], 1)
+        here = g.where("waiting-task")
+        self.assertEqual((here["state"], here["position"], here["waiting"], here["running"], here["class"]),
+                         ("waiting", 2, 2, 1, "task"))
+        self.assertEqual(g.where("running-1"), {"state": "running"})
+        self.assertEqual(g.where("nobody-here"), {"state": "unknown"})
+        g.release("task", ticket_id="running-1")
+        task.join(5)
+        chat.join(5)
+        self.assertEqual(g.where("running-1"), {"state": "unknown"})
+        self.assertEqual(g.where("waiting-task"), {"state": "unknown"})
+
 
 class SlotsTest(unittest.TestCase):
     def start(self, g, name, done, hold=None, exclusive=False, tag=None):
@@ -387,6 +408,49 @@ class GateHttpTest(unittest.TestCase):
         FakeOllama.release.set()
         holder.join(10)
         self.assertEqual([tag for _, tag, _ in FakeOllama.calls], ["long"])
+
+    def test_a_waiting_call_can_be_asked_for_its_place(self):
+        holder = threading.Thread(target=self.post, args=("/api/chat", {"tag": "long", "hold": True}, "task"),
+                                  daemon=True)
+        holder.start()
+        self.assertTrue(wait_until(lambda: len(FakeOllama.calls) == 1))
+        headers = {"Content-Type": "application/json", gate.CLASS_HEADER: "chat",
+                   gate.TICKET_HEADER: "chat-ticket-1"}
+        req = urllib.request.Request(self.url + "/api/chat", data=json.dumps({"tag": "mine"}).encode(),
+                                     headers=headers)
+        waiting = threading.Thread(target=lambda: urllib.request.urlopen(req, timeout=10).read(), daemon=True)
+        waiting.start()
+        self.assertTrue(wait_until(lambda: len(self.gate.queue) == 1))
+
+        def where(ticket):
+            with urllib.request.urlopen(self.url + "/ticket/" + ticket, timeout=5) as resp:
+                return json.loads(resp.read())
+
+        here = where("chat-ticket-1")
+        self.assertEqual((here["state"], here["position"], here["waiting"], here["running"]),
+                         ("waiting", 1, 1, 1))
+        self.assertEqual(where("someone-else"), {"state": "unknown"})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(self.url + "/ticket/bad", timeout=5)
+        self.assertEqual(caught.exception.code, 400)
+        FakeOllama.release.set()
+        holder.join(10)
+        waiting.join(10)
+        self.assertEqual(where("chat-ticket-1"), {"state": "unknown"})
+
+    def test_a_caller_hanging_up_while_its_call_runs_ends_the_upstream_call(self):
+        body = json.dumps({"tag": "late", "hold": True}).encode()
+        raw = socket.create_connection(("127.0.0.1", self.server.server_port))
+        raw.sendall(b"POST /api/chat HTTP/1.1\r\nHost: x\r\nX-GPU-Class: chat\r\nContent-Type: application/json\r\n"
+                    b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
+        self.assertTrue(wait_until(lambda: len(FakeOllama.calls) == 1))
+        self.assertEqual(self.gate.active(), 1)
+        raw.close()
+        # the model server still holds the answer, but the slot is free again
+        self.assertTrue(wait_until(lambda: self.gate.active() == 0))
+        self.assertFalse(FakeOllama.release.is_set())
+        status, _ = self.post("/api/chat", {"tag": "next"}, "chat")
+        self.assertEqual(status, 200)
 
     def test_model_server_down_is_an_error(self):
         self.upstream.shutdown()
