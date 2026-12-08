@@ -373,12 +373,13 @@ def update_defs(source, allow_older=False, config=None):
     return {"result": "updated", "files": files, "installed": plan, "clamd": version}
 
 
+# freshclam drops to the clamav user, which may not reach /out (the root updater's work folder is
+# 0700), so it downloads inside the container; its messages go to stderr for the error report.
 FETCH = r'''set -e
-rm -rf /out/.fetch; mkdir /out/.fetch; chown clamav:clamav /out/.fetch
-freshclam --stdout --datadir=/out/.fetch --config-file=/etc/clamav/freshclam.conf
-for b in main daily bytecode; do [ -f /out/.fetch/$b.cvd ] || { echo "freshclam left no $b.cvd" >&2; exit 3; }; done
-mv -f /out/.fetch/main.cvd /out/.fetch/daily.cvd /out/.fetch/bytecode.cvd /out/
-rm -rf /out/.fetch
+rm -rf /tmp/fetch; mkdir /tmp/fetch; chown clamav:clamav /tmp/fetch
+freshclam --stdout --datadir=/tmp/fetch --config-file=/etc/clamav/freshclam.conf >&2
+for b in main daily bytecode; do [ -f /tmp/fetch/$b.cvd ] || { echo "freshclam left no $b.cvd" >&2; exit 3; }; done
+cp /tmp/fetch/main.cvd /tmp/fetch/daily.cvd /tmp/fetch/bytecode.cvd /out/
 chown "$1" /out/main.cvd /out/daily.cvd /out/bytecode.cvd'''
 
 
