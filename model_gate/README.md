@@ -33,7 +33,18 @@ Rules:
 - a call that has waited `MATRIX_GPU_GATE_MAX_WAIT` seconds goes next whatever
   its class (no starvation), but still within the slots and its class limit;
 - a caller that hangs up while waiting leaves the queue; one that hangs up while
-  the answer streams ends the upstream call.
+  the answer streams ends the upstream call;
+- a call with `X-GPU-Exclusive: 1` (the Office AI task's steps and its file
+  proposal, 34/1; the adapter's `ADAPTER_TASK_EXCLUSIVE`) runs alone: it starts
+  only when no call runs (and after the grace), nothing starts while it runs,
+  and once it is next in turn the calls behind it wait so the running ones
+  drain. A chat ranks before a task, so it may still go first; after
+  `MATRIX_GPU_GATE_MAX_WAIT` the exclusive call goes before everything. Why: the
+  Ollama decodes parallel calls in one batch, and a batch gives slightly
+  different logits than a call alone, so at temperature 0 and a fixed seed the
+  same task could take another plan or ask other questions. The price: a chat
+  may wait for one running task step (typically 10–60 s), and parallel tasks
+  take turns step by step. With one slot the header changes nothing.
 
 Inside one app the adapter still decides first (`ADAPTER_HEAVY_WORKERS` heavy
 jobs at once, the GPU broker lets graph extraction wait for that adapter's
@@ -47,7 +58,7 @@ restarts it).
 | --- | --- |
 | `POST /api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` | queued by class, then streamed through |
 | `GET /api/tags`, `/api/version`, `/api/ps`, `/v1/models`; `POST /api/show` | passed through, not queued |
-| `GET /health` | the slots and class limits, the running calls per class, the waiting calls and per class: calls, forced, abandoned, total and longest wait |
+| `GET /health` | the slots and class limits, the running calls per class, the waiting calls, the exclusive calls (running, waiting, total) and per class: calls, forced, abandoned, total and longest wait |
 | anything else (`/api/pull`, `/api/delete`, `/api/create`, `/api/copy`, ...) | 404 |
 
 The upstream unreachable: 502. Every queued call writes one line to stderr

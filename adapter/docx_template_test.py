@@ -400,14 +400,72 @@ class KeyValueTest(unittest.TestCase):
         spec = case("napi_jelentes")
         asks = dt.asks(ooxml_guard.check(SET["napi_jelentes/" + spec["sample"]], "docx"))
         self.assertEqual(asks, ['table under "Fő mutatók", a value per label: Összes rendelés; '
-                                'Kiszállítva; Késésben; Reklamáció; Kiszállítási arány; '
-                                'Szállított tömeg'])
+                                'Kiszállítva; Késésben; Reklamáció; Kiszállítási arány (%); '
+                                'Szállított tömeg (kg)'])
         contract = case("szallitoi_szerzodes")
         self.assertEqual(sample_fill.asks(
             "/r/a.docx", SET["szallitoi_szerzodes/" + contract["sample"]], CONF), ["Kelt"])
         self.assertEqual(sample_fill.asks("/r/a.docx", b"not a zip", CONF), [])
         self.assertEqual(sample_fill.asks("/r/a.docx", SET["napi_jelentes/" + spec["sample"]],
                                           dict(CONF, enabled=False)), [])
+
+
+class ShiftReportTest(unittest.TestCase):
+    """R-M18 (the .34 test's Word sample): a header row of the owner's data, a label table
+    with more value columns ("db", "fő"); the company profile has no fact in effect."""
+
+    BODY = (para(run("Napi üzemi jelentés"), style="Heading1")
+            + table([["Cégnév", "Készítette", "Dátum"],
+                     ["Északi Fény Kft.", "Kovács Anna", "2026.11.22."]])
+            + para(run("Műszakok"), style="Heading2")
+            + table([["Műszak", "Délelőtt", "Délután"], ["Létszám", "12 fő", "11 fő"],
+                     ["Kiszállított rendelés", "80 db", "76 db"]]))
+    SHIFTS = {"name": "Műszakok", "columns": ["Műszak", "Létszám", "Rendelés"],
+              "keys": ["muszak", "letszam", "rendeles"], "formats": None,
+              "rows": [["de", 13, 84], ["du", 10, 70]]}
+
+    def test_the_owner_stays_and_the_shift_labels_keep_their_units(self):
+        raw = document(self.BODY)
+        doc = dt.analyze(ooxml_guard.check(raw, "docx"))
+        shifts = [t for t in doc.tables.values() if t.header[0] == "Műszak"][0]
+        self.assertTrue(shifts.keyvalue and not shifts.repeatable)
+        places = {slot.label: slot.id for slot in doc.candidates if slot.label}
+        self.assertEqual(sorted(places), ["Cégnév", "Dátum", "Kiszállított rendelés – Délelőtt",
+                                          "Kiszállított rendelés – Délután", "Készítette",
+                                          "Létszám – Délelőtt", "Létszám – Délután"])
+        cell = lambda col, row: {"table": "t1", "column": col, "row": row}  # noqa: E731
+        model = Model({"variable": list(places.values()), "repeat": []}, {"slots": {
+            places["Dátum"]: "2026.11.29.",
+            places["Létszám – Délelőtt"]: cell("letszam", 1),
+            places["Létszám – Délután"]: cell("letszam", 2),
+            places["Kiszállított rendelés – Délelőtt"]: cell("rendeles", 1),
+            places["Kiszállított rendelés – Délután"]: cell("rendeles", 2)}})
+        out, plan, notices, _, _ = fill(raw, model, inputs(
+            "Töltsd ki a 2026.11.29-i jelentést", tables=[self.SHIFTS]))
+        written = texts(out)
+        for kept in ("Északi Fény Kft.", "Kovács Anna", "Létszám", "Kiszállított rendelés",
+                     "13 fő", "10 fő", "84 db", "70 db", "2026.11.29."):
+            self.assertIn(kept, written)
+        self.assertNotIn(MARK, written)
+        self.assertNotIn(places["Cégnév"], model.calls[1][1].split("PLACES:")[1])
+        self.assertEqual(notice(notices, "kept_from_sample")["slots"], ["Cégnév", "Készítette"])
+        self.assertIsNone(notice(notices, "slot_unfilled"))
+        asks = dt.asks(ooxml_guard.check(raw, "docx"))
+        self.assertIn('table under "Műszakok", a value per label and column (Délelőtt | '
+                      'Délután): Létszám (fő, a count or total: never an average); '
+                      'Kiszállított rendelés (db, a count or total: never an average)', asks)
+
+    def test_an_item_table_still_repeats(self):
+        raw = document(table([["Tétel", "Mennyiség", "Ár"], ["Alma", "5 db", "100 Ft"],
+                              ["Körte", "3 db", "80 Ft"]]))
+        [items] = dt.analyze(ooxml_guard.check(raw, "docx")).tables.values()
+        self.assertTrue(items.repeatable and not items.keyvalue)
+
+    def test_a_two_party_document_keeps_naming_its_parties_by_the_sources(self):
+        raw = document(para(run("Megrendelő: Alfa Bolt Kft.")) +
+                       para(run("Szállító: Északi Fény Kft.")))
+        doc = dt.analyze(ooxml_guard.check(raw, "docx"))
+        self.assertFalse(any(dt.owner_place(doc, slot) for slot in doc.candidates))
 
 
 # -- company data (S7) ---------------------------------------------------------------------

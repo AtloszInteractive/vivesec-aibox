@@ -1,0 +1,396 @@
+<!doctype html>
+<!--
+  AI selector of the ViVeSec "AI" tab (ViVeSec AI Box). A static page the
+  ViVeSec hosts and loads into its iframe, like the bootloaders. It shows the
+  Office AI and the Matrix AI and tells the parent page which one the user
+  picked (postMessage); it loads nothing itself. The contract is in README.md.
+-->
+<html lang="hu">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>AI</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --page: #313b44;
+        --card: #1e272e;
+        --card-edge: #3b4650;
+        --title: #f3f5f7;
+        --text: #b4bcc5;
+        --chip-text: #e6eaee;
+        --chip-purple: rgba(168, 85, 247, 0.18);
+        --chip-blue: rgba(59, 130, 246, 0.18);
+        --chip-amber: rgba(234, 179, 8, 0.16);
+        --chip-green: rgba(34, 197, 94, 0.17);
+        --icon-purple: #c084fc;
+        --icon-blue: #60a5fa;
+        --icon-amber: #eab308;
+        --icon-green: #34d399;
+        --accent: #7e3fd4;
+        --accent-hover: #8d50e2;
+        --accent-text: #ffffff;
+        --focus: #c4a5ff;
+        --button-shadow: 0 6px 18px rgba(126, 63, 212, 0.35);
+      }
+      /* ai-select.js sets data-theme: the parent's choice, else the browser's. */
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --page: #f3f4f5;
+        --card: #f7f7f7;
+        --card-edge: #d9dde1;
+        --title: #1d2228;
+        --text: #353c43;
+        --chip-text: #2b3036;
+        --chip-purple: #e7e8eb;
+        --chip-blue: #e7e8eb;
+        --chip-amber: #e7e8eb;
+        --chip-green: #e7e8eb;
+        --icon-purple: #9333ea;
+        --icon-blue: #2563eb;
+        --icon-amber: #b7860b;
+        --icon-green: #16a34a;
+        --accent-hover: #6d2fc4;
+        --focus: #7e3fd4;
+        --button-shadow: 0 6px 16px rgba(126, 63, 212, 0.3);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: var(--page);
+        color: var(--title);
+        font-family:
+          Roboto,
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          "Helvetica Neue",
+          Arial,
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      body {
+        display: flex;
+        min-height: 100vh;
+      }
+      main {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: clamp(16px, 2.2vw, 32px);
+        padding: clamp(12px, 1.4vw, 20px);
+      }
+      .app {
+        position: relative;
+        display: grid;
+        flex: 1 1 0;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 0.72fr);
+        align-items: center;
+        gap: 24px;
+        min-height: 240px;
+        padding: clamp(24px, 3.4vw, 56px) clamp(24px, 3.6vw, 60px);
+        overflow: hidden;
+        border: 1px solid var(--card-edge);
+        border-radius: 10px;
+        background: var(--card);
+      }
+      .app[hidden] {
+        display: none;
+      }
+      .copy {
+        position: relative;
+        z-index: 1;
+        max-width: 780px;
+      }
+      h2 {
+        margin: 0 0 clamp(10px, 1.2vw, 18px);
+        font-size: clamp(32px, 3.9vw, 60px);
+        font-weight: 400;
+        line-height: 1.08;
+        letter-spacing: 0.01em;
+        color: var(--title);
+      }
+      .copy p {
+        margin: 0 0 clamp(14px, 1.5vw, 22px);
+        font-size: clamp(15px, 1.45vw, 22px);
+        line-height: 1.45;
+        color: var(--text);
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 0 0 clamp(18px, 2vw, 30px);
+        padding: 0;
+        list-style: none;
+      }
+      .chips li {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 11px;
+        border-radius: 8px;
+        font-size: clamp(13px, 1.15vw, 17px);
+        line-height: 1.2;
+        color: var(--chip-text);
+      }
+      .chips svg {
+        width: 1.05em;
+        height: 1.05em;
+        flex: none;
+        color: var(--icon);
+      }
+      .tone-purple {
+        background: var(--chip-purple);
+        --icon: var(--icon-purple);
+      }
+      .tone-blue {
+        background: var(--chip-blue);
+        --icon: var(--icon-blue);
+      }
+      .tone-amber {
+        background: var(--chip-amber);
+        --icon: var(--icon-amber);
+      }
+      .tone-green {
+        background: var(--chip-green);
+        --icon: var(--icon-green);
+      }
+      .select {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 22px 12px 26px;
+        border: 0;
+        border-radius: 6px;
+        background: var(--accent);
+        box-shadow: var(--button-shadow);
+        color: var(--accent-text);
+        font: inherit;
+        font-size: clamp(15px, 1.3vw, 19px);
+        font-weight: 500;
+        cursor: pointer;
+        transition:
+          background-color 0.15s ease,
+          transform 0.15s ease;
+      }
+      .select:hover {
+        background: var(--accent-hover);
+      }
+      .select:active {
+        transform: translateY(1px);
+      }
+      .select:focus-visible {
+        outline: 3px solid var(--focus);
+        outline-offset: 3px;
+      }
+      .select svg {
+        width: 1em;
+        height: 1em;
+      }
+      .art {
+        position: relative;
+        display: flex;
+        align-self: stretch;
+        align-items: center;
+        justify-content: flex-end;
+        min-height: 0;
+      }
+      /* The illustrations are cut from the design on the card's own colour;
+         the faded edge hides the cut where the colours differ slightly. */
+      .art img {
+        display: block;
+        width: 100%;
+        max-width: 600px;
+        height: auto;
+        max-height: 100%;
+        object-fit: contain;
+        -webkit-mask-image: radial-gradient(ellipse 50% 50% at center, #000 72%, transparent 100%);
+        mask-image: radial-gradient(ellipse 50% 50% at center, #000 72%, transparent 100%);
+      }
+      .art .art-light,
+      :root[data-theme="light"] .art .art-dark {
+        display: none;
+      }
+      :root[data-theme="light"] .art .art-light {
+        display: block;
+      }
+      .defs {
+        position: absolute;
+        width: 0;
+        height: 0;
+        overflow: hidden;
+      }
+
+      @media (max-width: 760px) {
+        .app {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .art {
+          display: none;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .select {
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <svg class="defs" aria-hidden="true" focusable="false">
+      <defs>
+        <symbol id="i-doc" viewBox="0 0 24 24">
+          <path
+            fill="currentColor"
+            d="M6 2h8l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm7 1.5V9h5.5zM8 13v1.6h8V13zm0 3.6v1.6h6v-1.6z"
+          />
+        </symbol>
+        <symbol id="i-table" viewBox="0 0 24 24">
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            d="M4 4h16v16H4zM4 9h16M4 14.5h16M9.5 9v11"
+          />
+        </symbol>
+        <symbol id="i-chart" viewBox="0 0 24 24">
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            d="M3 3v18h18M7 15l4-5 3 3 5-6"
+          />
+        </symbol>
+        <symbol id="i-spark" viewBox="0 0 24 24">
+          <path
+            fill="currentColor"
+            d="M12 2l1.8 5.2L19 9l-5.2 1.8L12 16l-1.8-5.2L5 9l5.2-1.8zM18.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9zM5.5 15l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"
+          />
+        </symbol>
+        <symbol id="i-db" viewBox="0 0 24 24">
+          <path
+            fill="currentColor"
+            d="M12 2c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3zm-8 5.6C5.6 8.9 8.7 9.6 12 9.6s6.4-.7 8-2V12c0 1.7-3.6 3-8 3s-8-1.3-8-3zm0 7c1.6 1.3 4.7 2 8 2s6.4-.7 8-2V19c0 1.7-3.6 3-8 3s-8-1.3-8-3z"
+          />
+        </symbol>
+        <symbol id="i-share" viewBox="0 0 24 24">
+          <g fill="currentColor">
+            <circle cx="18" cy="5" r="3" />
+            <circle cx="6" cy="12" r="3" />
+            <circle cx="18" cy="19" r="3" />
+          </g>
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            d="M8.6 10.6l6.8-4M8.6 13.4l6.8 4"
+          />
+        </symbol>
+        <symbol id="i-trend" viewBox="0 0 24 24">
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            d="M3 17l6-6 4 4 8-8M15 7h6v6"
+          />
+        </symbol>
+        <symbol id="i-chevron" viewBox="0 0 24 24">
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            d="M9 5l7 7-7 7"
+          />
+        </symbol>
+      </defs>
+    </svg>
+
+    <main>
+      <section class="app" data-app="office" aria-labelledby="office-title">
+        <div class="copy">
+          <h2 id="office-title">Office AI</h2>
+          <p data-text="office.description">
+            Szerkessz, elemezz és automatizálj irodai dokumentumokat, táblázatokat és prezentációkat
+            az intelligens asszisztenssel.
+          </p>
+          <ul class="chips">
+            <li class="tone-purple">
+              <svg aria-hidden="true"><use href="#i-doc" /></svg
+              ><span data-text="office.documents">Dokumentumok</span>
+            </li>
+            <li class="tone-blue">
+              <svg aria-hidden="true"><use href="#i-table" /></svg
+              ><span data-text="office.spreadsheets">Táblázatok</span>
+            </li>
+            <li class="tone-amber">
+              <svg aria-hidden="true"><use href="#i-chart" /></svg
+              ><span data-text="office.analysis">Elemzés</span>
+            </li>
+            <li class="tone-green">
+              <svg aria-hidden="true"><use href="#i-spark" /></svg
+              ><span data-text="office.generation">Generálás</span>
+            </li>
+          </ul>
+          <button type="button" class="select" data-select="office" aria-describedby="office-title">
+            <span data-text="select">Kiválaszt</span>
+            <svg aria-hidden="true"><use href="#i-chevron" /></svg>
+          </button>
+        </div>
+        <div class="art" aria-hidden="true">
+          <img class="art-dark" src="./img/office-dark.webp" alt="" width="777" height="488" />
+          <img class="art-light" src="./img/office-light.webp" alt="" width="777" height="488" />
+        </div>
+      </section>
+
+      <section class="app" data-app="matrix" aria-labelledby="matrix-title">
+        <div class="copy">
+          <h2 id="matrix-title">Matrix AI</h2>
+          <p data-text="matrix.description">
+            Kapcsolódj komplex adathálózatokhoz, végezz mélyreható elemzéseket és vizualizációkat
+            több forrásból.
+          </p>
+          <ul class="chips">
+            <li class="tone-purple">
+              <svg aria-hidden="true"><use href="#i-db" /></svg
+              ><span data-text="matrix.databases">Adatbázisok</span>
+            </li>
+            <li class="tone-blue">
+              <svg aria-hidden="true"><use href="#i-share" /></svg
+              ><span data-text="matrix.relationships">Kapcsolatok</span>
+            </li>
+            <li class="tone-amber">
+              <svg aria-hidden="true"><use href="#i-chart" /></svg
+              ><span data-text="matrix.visualisation">Vizualizáció</span>
+            </li>
+            <li class="tone-green">
+              <svg aria-hidden="true"><use href="#i-trend" /></svg
+              ><span data-text="matrix.prediction">Predikció</span>
+            </li>
+          </ul>
+          <button type="button" class="select" data-select="matrix" aria-describedby="matrix-title">
+            <span data-text="select">Kiválaszt</span>
+            <svg aria-hidden="true"><use href="#i-chevron" /></svg>
+          </button>
+        </div>
+        <div class="art" aria-hidden="true">
+          <img class="art-dark" src="./img/matrix-dark.webp" alt="" width="777" height="488" />
+          <img class="art-light" src="./img/matrix-light.webp" alt="" width="777" height="488" />
+        </div>
+      </section>
+    </main>
+    <script src="./ai-select.js"></script>
+  </body>
+</html>

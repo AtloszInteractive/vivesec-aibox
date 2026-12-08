@@ -33,6 +33,9 @@ import {
 const ROLE_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 const GROUP_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 _.@-]{0,127}$/;
 const BUILT_IN_ROLES = ["admin", "analyst", "leader"];
+/** Test 7, B4: what a user without a group misses in the relationship analysis. */
+const NO_GROUP_TEXT =
+  "Without a group this user does not see the protected records of the relationship analysis: they are shared by group (domain profile).";
 
 /** Pick from the values the box already knows (built-in and used by other
  *  users); a value that is new can still be added. */
@@ -293,6 +296,9 @@ function UserDialog({
           {tm("Groups")}: {groups.join(", ") || "—"}
         </p>
       )}
+      {currentApp() !== "office" && groups.length === 0 && (
+        <Notice tone="warn">{tm(NO_GROUP_TEXT)}</Notice>
+      )}
       {!managed && <RoomPicker rooms={rooms} selected={drives} onChange={setDrives} />}
       {managed && (
         <p className="text-xs text-ink/70">
@@ -477,6 +483,7 @@ export function UsersTab({
   onReload: () => void;
 }) {
   const { tm, lang } = useLang();
+  const recordGroups = currentApp() !== "office";
   const [filter, setFilter] = useState("");
   const [editing, setEditing] = useState<Editing | null>(null);
   const [message, setMessage] = useState("");
@@ -588,6 +595,11 @@ export function UsersTab({
                 <td className="py-2 pr-2 text-ink/80">{user.roles.join(", ") || "—"}</td>
                 <td className="max-w-[12rem] py-2 pr-2 text-ink/80">
                   {user.groups.join(", ") || "—"}
+                  {recordGroups && user.groups.length === 0 && (
+                    <div className="mt-1" title={tm(NO_GROUP_TEXT)}>
+                      <Badge tone="warn">{tm("No group")}</Badge>
+                    </div>
+                  )}
                 </td>
                 <td className="max-w-[14rem] py-2 pr-2 text-ink/80">
                   {user.drives.map(roomName).join(", ") || "—"}

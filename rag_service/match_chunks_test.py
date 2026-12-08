@@ -132,9 +132,9 @@ class RouteTest(unittest.TestCase):
             pages=[(1, "root", "Bogdán Balázs látogatója Fazekas Péter.")],
             mtime=None, size=None, acl=None)
 
-    def post(self, body):
+    def post(self, body, route="/rag/match_chunks"):
         req = urllib.request.Request(
-            "http://127.0.0.1:%d/rag/match_chunks" % self.server.server_port,
+            "http://127.0.0.1:%d%s" % (self.server.server_port, route),
             data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=5) as r:
@@ -153,6 +153,13 @@ class RouteTest(unittest.TestCase):
                     {"terms": "Fazekas"}, {"terms": ["Fazekas"], "path_prefixes": "x"}):
             status, _ = self.post(dict({"corpus_ids": [REPORTS]}, **bad))
             self.assertEqual(400, status, bad)
+
+    def test_the_ocr_pages_route_needs_the_callers_access(self):
+        body = {"corpus_id": REPORTS, "source_path": ROOT + "/v.txt", "mtime": 1}
+        status, _ = self.post(body, "/rag/document_ocr")
+        self.assertEqual(400, status)
+        status, out = self.post(dict(body, access=None), "/rag/document_ocr")
+        self.assertEqual((200, "none"), (status, out["state"]))
 
 
 if __name__ == "__main__":

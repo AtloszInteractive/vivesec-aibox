@@ -8,8 +8,10 @@ import {
   type ReactNode,
 } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   CalendarDays,
+  CheckCircle2,
   ChevronRight,
   Download,
   ExternalLink,
@@ -28,6 +30,7 @@ import {
   Sparkles,
   Undo2,
   Upload,
+  Users,
   X,
 } from "lucide-react";
 import { useLang } from "./i18n";
@@ -35,16 +38,19 @@ import { formatDateTime } from "./date-format";
 import { GraphCanvas, type Emphasis, type ExportRequest } from "./GraphCanvas";
 import { mergeGraphs, withDetails } from "./graph-model";
 import { pairKey, TYPE_COLOR, TYPE_NAME, type RelationInfo } from "./graph-style";
-import { saveToDrive } from "@/lib/api/rag.functions";
+import { saveToDrive, sessionUser } from "@/lib/api/rag.functions";
+import { appKey } from "@/lib/app-switch";
 import { AdapterGraphError } from "@/lib/rag/adapter-client";
 import {
   graphApi,
   graphFailure,
+  graphFailureDetail,
   type GraphDocuments,
   type GraphEdge,
   type GraphEvidence,
   type GraphFailure,
   type GraphImportAnswer,
+  type GraphImportStats,
   type GraphImportInspect,
   type GraphImportRag,
   type GraphImportSource,
@@ -72,9 +78,12 @@ import { FolderPicker } from "./FolderPicker";
 import { ProfileSuggestions } from "./ProfileSuggestions";
 import { ProfileEditor } from "./ProfileEditor";
 import { AssignColumns, LearnSource } from "./SourceLearning";
+import { importHead, importParts } from "./import-parts";
 
 const PANEL = "var(--surface-3)";
 const BG = "var(--surface-2)";
+/** Status calls of a running import that may time out in a row before it is reported. */
+const IMPORT_STATUS_RETRIES = 10;
 
 const FAILURE_TEXT: Record<GraphFailure, string> = {
   disabled: "Relationship analysis is not enabled on this AI Box.",
@@ -83,6 +92,11 @@ const FAILURE_TEXT: Record<GraphFailure, string> = {
   syncing: "Access rules are being synchronised — try again shortly.",
   purpose: "Give the case reference or the legal basis first (chat header).",
   error: "The relationship service did not answer.",
+  no_room: "No room is assigned to you on this AI Box. Ask the administrator to give you one.",
+  timeout:
+    "The relationship service did not answer in time. It may still be working — try again shortly.",
+  not_found: "The relationship service did not find what was asked for.",
+  rejected: "The relationship service refused the request.",
 };
 const STATUS_TEXT: Record<string, string> = {
   done: "Done",
@@ -114,6 +128,8 @@ export function GraphPanel({
   initial,
   watchlist = false,
   purposeNote = null,
+  purposeAction,
+  recordsNote = null,
   visible = true,
   title,
   onAskPurpose,
@@ -130,6 +146,11 @@ export function GraphPanel({
   initial?: GraphInvestigationView | null;
   /** What the box still needs before any query here (the case reference): shown at once. */
   purposeNote?: string | null;
+  /** The label of the button that opens the purpose dialog (what it asks for). */
+  purposeAction?: string;
+  /** Test 7, B4: the user is in no group the protected records are shared
+   *  with; says so without naming any record. */
+  recordsNote?: string | null;
   /** False while the chat view is on: the view stays mounted, so a search,
    *  the picture and every opened tab are there again when it comes back. */
   visible?: boolean;
@@ -254,9 +275,15 @@ export function GraphPanel({
               className="rounded-full px-3 py-1 text-xs font-medium"
               style={{ backgroundColor: ACCENT, color: ON_ACCENT }}
             >
-              {tm("Set the purpose")}
+              {purposeAction || tm("Set the purpose")}
             </button>
           )}
+        </div>
+      )}
+      {recordsNote && (
+        <div className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-amber-300/40 bg-amber-400/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-50">
+          <Users className="h-3.5 w-3.5 shrink-0" />
+          <span className="flex-1">{recordsNote}</span>
         </div>
       )}
       {failure === "disabled" ? (
@@ -359,6 +386,7 @@ function useFailure() {
   const { tm } = useLang();
   const askPurpose = useContext(AskPurpose);
   const [failure, setFailure] = useState<GraphFailure | null>(null);
+  const [detail, setDetail] = useState("");
   const run = useCallback(
     async <T,>(work: () => Promise<T>): Promise<T | null> => {
       try {
@@ -368,13 +396,19 @@ function useFailure() {
       } catch (err) {
         const kind = graphFailure(err);
         setFailure(kind);
+        setDetail(kind === "rejected" || kind === "not_found" ? graphFailureDetail(err) : "");
         if (kind === "purpose") askPurpose?.();
         return null;
       }
     },
     [askPurpose],
   );
-  const notice = failure ? <Notice text={tm(FAILURE_TEXT[failure])} tone="warn" /> : null;
+  const notice = failure ? (
+    <Notice
+      text={detail ? `${tm(FAILURE_TEXT[failure])} (${detail})` : tm(FAILURE_TEXT[failure])}
+      tone="warn"
+    />
+  ) : null;
   return { run, notice };
 }
 
@@ -2336,13 +2370,111 @@ const RAG_STATE: Record<GraphImportRag["state"], string> = {
   failed: "Failed",
 };
 
-function toBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
+function toBase64(buffer: ArrayBuffer | Uint8Array): string {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   }
   return btoa(binary);
+}
+
+/** The answer of an import sent in parts, as one: counts added up, a problem row
+ *  named as the row of the whole file (`before`: records ahead of this part),
+ *  the status and the search copy of the last part. */
+function mergeImportAnswers(
+  total: GraphImportAnswer | null,
+  next: GraphImportAnswer,
+  before: number,
+): GraphImportAnswer {
+  const stats = next.import.stats;
+  const shifted = stats
+    ? { ...stats, problem_rows: stats.problem_rows.map((p) => ({ ...p, row: p.row + before })) }
+    : undefined;
+  const sum = total?.import.stats;
+  if (!sum || !shifted) return { ...next, import: { ...next.import, stats: shifted ?? sum } };
+  const codes: Record<string, string[]> = { ...sum.unknown_codes };
+  for (const [list, values] of Object.entries(shifted.unknown_codes)) {
+    codes[list] = [...new Set([...(codes[list] ?? []), ...values])];
+  }
+  const add = (key: keyof GraphImportStats) => (sum[key] as number) + (shifted[key] as number);
+  return {
+    ...next,
+    import: {
+      ...next.import,
+      stats: {
+        ...shifted,
+        rows: add("rows"),
+        records: add("records"),
+        created: add("created"),
+        updated: add("updated"),
+        unchanged: add("unchanged"),
+        older: add("older"),
+        removed: add("removed"),
+        problems: add("problems"),
+        problem_rows: [...sum.problem_rows, ...shifted.problem_rows],
+        duplicates: add("duplicates"),
+        missing_columns: [...new Set([...sum.missing_columns, ...shifted.missing_columns])],
+        unknown_codes: codes,
+        person_keys: add("person_keys"),
+        acl_nobody: add("acl_nobody"),
+        protected: add("protected"),
+        review_new: (sum.review_new ?? 0) + (shifted.review_new ?? 0),
+      },
+    },
+  };
+}
+
+function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function ImportStep({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+  return (
+    <section className="space-y-2.5 p-3">
+      <div className="flex items-center gap-2">
+        <span
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
+          style={{ backgroundColor: ACCENT, color: ON_ACCENT }}
+        >
+          {n}
+        </span>
+        <span className="text-[13px] font-medium text-ink">{title}</span>
+      </div>
+      <div className="space-y-2.5 sm:pl-7">{children}</div>
+    </section>
+  );
+}
+
+function FieldLabel({ children }: { children: ReactNode }) {
+  return <div className="mb-1 text-[11px] font-medium text-ink/65">{children}</div>;
+}
+
+function ColumnChips({
+  columns,
+  warn = false,
+  className = "",
+}: {
+  columns: string[];
+  warn?: boolean;
+  className?: string;
+}) {
+  return (
+    <div className={`flex flex-wrap gap-1 ${className}`}>
+      {columns.map((c, i) => (
+        <span
+          key={`${c}-${i}`}
+          className={`rounded-md px-1.5 py-0.5 font-mono text-[10.5px] ${
+            warn ? "bg-amber-400/20 text-amber-900 dark:text-amber-100" : "bg-ink/8 text-ink/70"
+          }`}
+        >
+          {c}
+        </span>
+      ))}
+    </div>
+  );
 }
 
 /** E28: a graph administrator imports one periodic export (CSV, XLSX) of a
@@ -2369,7 +2501,47 @@ function ImportSection({
   const [sources, setSources] = useState<GraphImportSource[] | null>(null);
   const [formats, setFormats] = useState<string[]>(IMPORT_FORMATS);
   const [sourceId, setSourceId] = useState("");
-  const [folder, setFolder] = useState(drive.replace(/\/+$/, ""));
+  // The last target folder of this room is kept per app and user (test 7, B3),
+  // so a reload comes back to it; only a folder of this room is taken back.
+  const room = drive.replace(/\/+$/, "");
+  const [folder, setFolderState] = useState(room);
+  const folderKey = useRef<string | null>(null);
+  const folderTouched = useRef(false);
+  const folderChosen = useRef(room);
+  useEffect(() => {
+    let live = true;
+    sessionUser().then(
+      (user) => {
+        if (!live) return;
+        const key = appKey(`vvs.import.folder:${user}:${room}`);
+        folderKey.current = key;
+        try {
+          const kept = window.localStorage.getItem(key) ?? "";
+          if (folderTouched.current) window.localStorage.setItem(key, folderChosen.current);
+          else if (kept === room || kept.startsWith(room + "/")) setFolderState(kept);
+        } catch {
+          // No storage (private mode, sandboxed frame): the room itself.
+        }
+      },
+      () => {
+        // Unknown user: nothing is kept for this page.
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [room]);
+  const setFolder = (next: string) => {
+    folderTouched.current = true;
+    folderChosen.current = next;
+    setFolderState(next);
+    if (!folderKey.current) return;
+    try {
+      window.localStorage.setItem(folderKey.current, next);
+    } catch {
+      // Not kept: the choice still holds until the page is left.
+    }
+  };
   const [asOf, setAsOf] = useState(() => new Date().toISOString().slice(0, 10));
   const [mode, setMode] = useState<"" | "delta" | "full">("");
   const [file, setFile] = useState<File | null>(null);
@@ -2378,9 +2550,12 @@ function ImportSection({
   const [refused, setRefused] = useState("");
   const [answer, setAnswer] = useState<GraphImportAnswer | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  // E28b: the chosen file as sent to the box, how it fits the sources, and
-  // the panel that learns a new source or matches renamed columns.
+  // E28b: the head of the chosen file as sent for the column check, how it fits
+  // the sources, and the panel that learns a new source or matches renamed
+  // columns. The whole file is kept apart: the import sends it in parts.
   const [sample, setSample] = useState<GraphSampleFile | null>(null);
+  const fileBytes = useRef<Uint8Array | null>(null);
+  const [progress, setProgress] = useState<{ part: number; parts: number } | null>(null);
   const [inspect, setInspect] = useState<GraphImportInspect | null>(null);
   const [inspecting, setInspecting] = useState(false);
   const [panel, setPanel] = useState<"learn" | "assign" | null>(null);
@@ -2416,6 +2591,7 @@ function ImportSection({
         setInspect(null);
         if (err instanceof AdapterGraphError && err.status === 400)
           setError(`${tm("The file could not be read.")} ${err.message}`);
+        else setError(tm(FAILURE_TEXT[graphFailure(err)]));
       } finally {
         setInspecting(false);
       }
@@ -2426,6 +2602,7 @@ function ImportSection({
   async function choose(next: File | null) {
     setFile(next);
     setSample(null);
+    fileBytes.current = null;
     setInspect(null);
     setPanel(null);
     setSaved("");
@@ -2437,7 +2614,12 @@ function ImportSection({
       setError(tm("The file is larger than 50 MB."));
       return;
     }
-    const chosen = { filename: next.name, contentB64: toBase64(await next.arrayBuffer()) };
+    const bytes = new Uint8Array(await next.arrayBuffer());
+    fileBytes.current = bytes;
+    const chosen = {
+      filename: next.name,
+      contentB64: toBase64(importHead(next.name, bytes)),
+    };
     setSample(chosen);
     await check(chosen);
   }
@@ -2471,40 +2653,84 @@ function ImportSection({
   const effectiveMode = mode || source?.mode || "delta";
 
   async function start(force = false) {
-    if (!source || !file || !sample || !folder.trim()) {
+    const whole = fileBytes.current;
+    if (!source || !file || !sample || !whole || !folder.trim()) {
       setError(tm("Choose a source, a target folder and a file."));
+      return;
+    }
+    const parts = importParts(file.name, whole);
+    if (parts.length > 1 && effectiveMode === "full") {
+      // Each part would be a whole register of its own: the first would remove the rest.
+      setError(
+        tm(
+          "This file is too large to send as one whole register. Import it as “Only the changes”, or send a smaller export.",
+        ),
+      );
       return;
     }
     setBusy(true);
     setError("");
     setRefused("");
     setAnswer(null);
+    let total: GraphImportAnswer | null = null;
     try {
-      let res: GraphImportAnswer = await graphApi.importRecords(drive, {
-        source: source.id,
-        asOf,
-        folder: folder.trim(),
-        filename: sample.filename,
-        contentB64: sample.contentB64,
-        mode: mode || undefined,
-        force,
-      });
-      while (
-        (res.import.status === "queued" || res.import.status === "running") &&
-        res.import.job
-      ) {
-        res = await graphApi.importStatus(drive, res.import.job);
+      for (let i = 0; i < parts.length; i++) {
+        setProgress(parts.length > 1 ? { part: i + 1, parts: parts.length } : null);
+        let res: GraphImportAnswer = await graphApi.importRecords(drive, {
+          source: source.id,
+          asOf,
+          folder: folder.trim(),
+          filename: file.name,
+          contentB64: toBase64(parts[i].bytes),
+          mode: mode || undefined,
+          force,
+        });
+        let waited = 0;
+        while (
+          (res.import.status === "queued" || res.import.status === "running") &&
+          res.import.job
+        ) {
+          try {
+            res = await graphApi.importStatus(drive, res.import.job);
+            waited = 0;
+          } catch (err) {
+            // A slow answer while a large export is written: the import goes on
+            // in the background, so ask again rather than call it failed.
+            if (graphFailure(err) !== "timeout" || ++waited > IMPORT_STATUS_RETRIES) throw err;
+          }
+        }
+        total = mergeImportAnswers(total, res, parts[i].records);
+        setAnswer(total);
+        if (res.import.status !== "done") break;
       }
-      setAnswer(res);
     } catch (err) {
+      const where =
+        parts.length > 1 && total ? ` ${tm("Parts imported before the error stay imported.")}` : "";
       if (err instanceof AdapterGraphError && err.status === 409) setRefused(err.message);
+      else if (
+        err instanceof AdapterGraphError &&
+        (err.status === 404 || /folder outside/.test(err.message))
+      )
+        // The target folder itself (B3): say which way out, not the box's English.
+        setError(
+          `${tm(
+            err.status === 404
+              ? "The target folder was not found. Choose another folder."
+              : "You may not import into this folder. Choose another folder.",
+          )}${where}`,
+        );
       else if (err instanceof AdapterGraphError && err.status !== 503) {
-        setError(`${tm("The import failed.")} ${err.message}`);
+        setError(`${tm("The import failed.")} ${err.message}${where}`);
         // What the file lacks, and the way out (match its columns, new source).
         if (!inspect) await check(sample, true);
-      } else await call(() => Promise.reject(err));
+      } else {
+        // Shown here too: the panel's notice is out of sight at the top.
+        setError(`${tm(FAILURE_TEXT[graphFailure(err)])}${where}`);
+        await call(() => Promise.reject(err));
+      }
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -2530,7 +2756,21 @@ function ImportSection({
   const stats = answer?.import.stats;
   const rag = answer?.rag;
   const input =
-    "min-w-0 rounded-lg border border-ink/15 bg-shade/30 px-2 py-1 text-xs text-ink outline-none focus:border-ink/30 disabled:opacity-50";
+    "min-w-0 rounded-lg border border-ink/15 bg-shade/30 px-2 py-1.5 text-xs text-ink outline-none focus:border-ink/30 disabled:opacity-50";
+  const modes = [
+    [
+      "delta",
+      "Only the changes",
+      "New and changed records, and those marked deleted. Records the file does not list stay.",
+    ],
+    [
+      "full",
+      "The whole register",
+      "Every record of the source for this folder. Records the file no longer lists are removed.",
+    ],
+  ] as const;
+  const modeTitle = modes.find(([value]) => value === effectiveMode)?.[1] ?? "";
+  const canStart = !busy && !!source && !!sample && panel === null;
   return (
     <div className="mt-6">
       <div className="mb-1.5 flex items-center gap-2 text-[11px] uppercase tracking-wide text-ink/45">
@@ -2545,249 +2785,348 @@ function ImportSection({
       </div>
       {sources && (
         <div
-          className="mt-2 space-y-2 rounded-xl border border-ink/10 p-2.5 text-xs"
+          className="mt-2 divide-y divide-ink/10 overflow-hidden rounded-xl border border-ink/10 text-xs"
           style={{ backgroundColor: PANEL }}
         >
-          {sources.length === 0 && (
-            <div className="text-ink/55">
-              {tm("No structured source in the profile yet. Choose a sample file to add one.")}
-            </div>
-          )}
-          {sources.length > 0 && (
-            <>
-              <label className="flex flex-wrap items-center gap-2">
-                <span className="w-28 shrink-0 text-ink/60">{tm("Source")}</span>
-                <select
-                  value={sourceId}
-                  onChange={(e) => {
-                    setSourceId(e.target.value);
-                    setMode("");
-                    setPanel(null);
-                  }}
+          <ImportStep n={1} title={tm("Source and file")}>
+            <div>
+              <FieldLabel>{tm("Export file")}</FieldLabel>
+              <input
+                ref={fileRef}
+                type="file"
+                accept={formats.join(",")}
+                onChange={(e) => void choose(e.target.files?.[0] ?? null)}
+                disabled={busy}
+                tabIndex={-1}
+                aria-hidden
+                className="sr-only"
+              />
+              {file ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-ink/15 bg-shade/30 px-2.5 py-1.5">
+                    <FileText className="h-4 w-4 shrink-0 text-ink/50" />
+                    <span className="min-w-0 truncate text-ink" title={file.name}>
+                      {file.name}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-ink/45">{fileSize(file.size)}</span>
+                  </div>
+                  <button
+                    onClick={() => fileRef.current?.click()}
+                    disabled={busy}
+                    className="rounded-lg border border-ink/15 px-3 py-1.5 text-xs hover:bg-ink/10 disabled:opacity-50"
+                  >
+                    {tm("Choose another file")}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => fileRef.current?.click()}
                   disabled={busy}
-                  className={`${input} flex-1`}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-ink/25 px-3 py-3 text-ink/70 hover:border-ink/40 hover:bg-ink/5 disabled:opacity-50"
                 >
-                  {sources.map((s) => (
-                    <option key={s.id} value={s.id} className="bg-surface-2">
-                      {sourceName(s)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {source && (
-                <div className="pl-0 text-[11px] text-ink/50 sm:pl-30">
-                  <span className="text-ink/60">{tm("Expected columns")}:</span>{" "}
-                  {source.columns.join(", ")}
-                  {source.rag && (
-                    <div className="mt-0.5" style={{ color: ACCENT_TEXT }}>
-                      {tm("Its free text also goes into the search.")}
+                  <Upload className="h-4 w-4" />
+                  {tm("Choose an export file")}
+                </button>
+              )}
+              <div className="mt-1 text-[11px] text-ink/45">
+                {`${tm("Accepted")}: ${formats.map((f) => f.slice(1).toUpperCase()).join(", ")} · ${tm("At most 50 MB")}`}
+              </div>
+            </div>
+            {sources.length === 0 && (
+              <div className="text-ink/55">
+                {tm("No structured source in the profile yet. Choose a sample file to add one.")}
+              </div>
+            )}
+            {sources.length > 0 && (
+              <div>
+                <label className="block">
+                  <FieldLabel>{tm("Source")}</FieldLabel>
+                  <select
+                    value={sourceId}
+                    onChange={(e) => {
+                      setSourceId(e.target.value);
+                      setMode("");
+                      setPanel(null);
+                    }}
+                    disabled={busy}
+                    className={`${input} w-full`}
+                  >
+                    {sources.map((s) => (
+                      <option key={s.id} value={s.id} className="bg-surface-2">
+                        {sourceName(s)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {source && (
+                  <details className="group mt-1.5">
+                    <summary className="flex cursor-pointer list-none items-center gap-1 text-[11px] text-ink/55 select-none hover:text-ink/80 [&::-webkit-details-marker]:hidden">
+                      <ChevronRight className="h-3 w-3 transition-transform group-open:rotate-90" />
+                      {`${tm("Expected columns")} (${source.columns.length})`}
+                    </summary>
+                    <ColumnChips columns={source.columns} className="mt-1.5 pl-4" />
+                  </details>
+                )}
+                {source?.rag && (
+                  <div className="mt-1 text-[11px]" style={{ color: ACCENT_TEXT }}>
+                    {tm("Its free text also goes into the search.")}
+                  </div>
+                )}
+              </div>
+            )}
+            {inspecting && (
+              <div className="flex items-center gap-2 rounded-lg border border-ink/10 px-2.5 py-2 text-ink/60">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {tm("Checking the file's columns…")}
+              </div>
+            )}
+            {inspect && !inspecting && fit && (
+              <div
+                className={`space-y-1.5 rounded-lg border px-2.5 py-2 text-[11px] ${
+                  fit.fit === "full"
+                    ? "border-emerald-500/30 bg-emerald-500/10"
+                    : "border-amber-300/30 bg-amber-300/10"
+                }`}
+              >
+                {fit.fit === "full" && (
+                  <div className="flex items-center gap-2 text-xs font-medium text-emerald-800 dark:text-emerald-200">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    {tm("The file has every column of this source.")}
+                  </div>
+                )}
+                {fit.missing_required.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs font-medium text-amber-800 dark:text-amber-100">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      {`${tm("The file lacks columns this source needs")}:`}
                     </div>
+                    <ColumnChips columns={fit.missing_required} warn className="pl-6" />
+                  </div>
+                )}
+                {fit.missing_optional.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-amber-800 dark:text-amber-100">
+                      {fit.missing_required.length === 0 ? (
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
+                      ) : (
+                        <span className="w-4 shrink-0" />
+                      )}
+                      {`${tm("Missing columns (the import goes on without them)")}:`}
+                    </div>
+                    <ColumnChips columns={fit.missing_optional} className="pl-6" />
+                  </div>
+                )}
+                {fit.aliased.length > 0 && (
+                  <div className="space-y-1 pl-6">
+                    <div className="text-ink/55">{`${tm("Found by another name")}:`}</div>
+                    <ColumnChips columns={fit.aliased} />
+                  </div>
+                )}
+                {canEdit && fit.fit !== "full" && fit.unused.length > 0 && panel !== "assign" && (
+                  <div className="pl-6">
+                    <button
+                      onClick={() => setPanel("assign")}
+                      disabled={busy}
+                      className="rounded-lg border border-ink/15 px-3 py-1 text-xs hover:bg-ink/10 disabled:opacity-50"
+                    >
+                      {tm("Match the renamed columns")}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {inspect && !inspecting && !inspect.best && panel !== "learn" && !canEdit && (
+              <Notice text={tm("Only graph administrators may do this.")} />
+            )}
+            {canEdit && inspect && !inspecting && !inspect.best && panel !== "learn" && (
+              <div className="space-y-1.5 rounded-lg border border-amber-300/30 bg-amber-300/10 p-2">
+                <div className="text-[11.5px] text-amber-800 dark:text-amber-100">
+                  {tm(
+                    "This file fits no source of the profile. The box can learn a new source from it: you check what each column is.",
                   )}
                 </div>
-              )}
-              <div className="flex flex-wrap items-start gap-2">
-                <span className="w-28 shrink-0 pt-0.5 text-ink/60">{tm("Target folder")}</span>
-                <div className="min-w-0 flex-1">
+                {learnButton(true)}
+              </div>
+            )}
+            {canEdit &&
+              inspect &&
+              !inspecting &&
+              inspect.best &&
+              panel !== "learn" &&
+              learnButton(false)}
+            {canEdit && panel === "assign" && fit && (
+              <AssignColumns
+                drive={drive}
+                fit={fit}
+                sourceName={sourceName(fit)}
+                onCancel={() => setPanel(null)}
+                onSaved={(version) =>
+                  afterSave(
+                    tm("The column names were saved (profile version {v}).").replace(
+                      "{v}",
+                      String(version),
+                    ),
+                  )
+                }
+              />
+            )}
+            {canEdit && panel === "learn" && sample && profile && (
+              <LearnSource
+                drive={drive}
+                file={sample}
+                profile={profile}
+                code={code}
+                onCancel={() => setPanel(null)}
+                onSaved={(id, version) =>
+                  afterSave(
+                    tm(
+                      "Saved as a new source (profile version {v}). The file can be imported now.",
+                    ).replace("{v}", String(version)),
+                    id,
+                  )
+                }
+              />
+            )}
+            {saved && (
+              <div className="text-[11px]" style={{ color: ACCENT_TEXT }}>
+                {saved}
+              </div>
+            )}
+          </ImportStep>
+          {sources.length > 0 && (
+            <ImportStep n={2} title={tm("Where and when")}>
+              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                <div className="min-w-0">
+                  <FieldLabel>{tm("Target folder")}</FieldLabel>
                   <FolderPicker drive={drive} value={folder} onChange={setFolder} disabled={busy} />
-                  <div className="mt-0.5 text-[11px] text-ink/50">
+                  <div className="mt-1 text-[11px] text-ink/50">
                     {tm("Whoever may see this folder sees its records too.")}
                   </div>
                 </div>
+                <label className="block sm:max-w-56">
+                  <FieldLabel>{tm("Export date")}</FieldLabel>
+                  <input
+                    type="date"
+                    value={asOf}
+                    onChange={(e) => setAsOf(e.target.value)}
+                    disabled={busy}
+                    className={input}
+                  />
+                  <div className="mt-1 text-[11px] text-ink/50">
+                    {tm("An older export never overwrites a newer one.")}
+                  </div>
+                </label>
               </div>
-              <label className="flex flex-wrap items-center gap-2">
-                <span className="w-28 shrink-0 text-ink/60">{tm("Export date")}</span>
-                <input
-                  type="date"
-                  value={asOf}
-                  onChange={(e) => setAsOf(e.target.value)}
-                  disabled={busy}
-                  className={input}
-                />
-                <span className="text-[11px] text-ink/50">
-                  {tm("An older export never overwrites a newer one.")}
-                </span>
-              </label>
-              <div className="flex flex-wrap items-start gap-2">
-                <span className="w-28 shrink-0 text-ink/60">{tm("The file holds")}</span>
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  {(
-                    [
-                      [
-                        "delta",
-                        "Only the changes",
-                        "New and changed records, and those marked deleted. Records the file does not list stay.",
-                      ],
-                      [
-                        "full",
-                        "The whole register",
-                        "Every record of the source for this folder. Records the file no longer lists are removed.",
-                      ],
-                    ] as const
-                  ).map(([value, title, hint]) => (
-                    <label key={value} className="flex cursor-pointer items-start gap-2">
+            </ImportStep>
+          )}
+          {sources.length > 0 && (
+            <ImportStep n={3} title={tm("The file holds")}>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {modes.map(([value, title, hint]) => {
+                  const selected = effectiveMode === value;
+                  return (
+                    <label
+                      key={value}
+                      className={`flex items-start gap-2 rounded-lg border p-2.5 transition-colors ${
+                        selected ? "" : "border-ink/15 hover:bg-ink/5"
+                      } ${busy ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}
+                      style={
+                        selected
+                          ? { borderColor: ACCENT, backgroundColor: `${ACCENT}14` }
+                          : undefined
+                      }
+                    >
                       <input
                         type="radio"
                         name="import-mode"
-                        checked={effectiveMode === value}
+                        checked={selected}
                         onChange={() => setMode(value)}
                         disabled={busy}
                         className="mt-0.5"
+                        style={{ accentColor: ACCENT }}
                       />
-                      <span>
-                        <span className="text-ink">{tm(title)}</span>
-                        {source?.mode === value && (
-                          <span className="text-ink/45">{` (${tm("as in the profile")})`}</span>
-                        )}
-                        <span className="block text-[11px] text-ink/50">{tm(hint)}</span>
+                      <span className="min-w-0">
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-ink">{tm(title)}</span>
+                          {source?.mode === value && (
+                            <span className="rounded-full bg-ink/10 px-1.5 py-px text-[10px] text-ink/60">
+                              {tm("as in the profile")}
+                            </span>
+                          )}
+                        </span>
+                        <span className="mt-0.5 block text-[11px] leading-snug text-ink/50">
+                          {tm(hint)}
+                        </span>
                       </span>
                     </label>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
-            </>
-          )}
-          <label className="flex flex-wrap items-center gap-2">
-            <span className="w-28 shrink-0 text-ink/60">{tm("Export file")}</span>
-            <input
-              ref={fileRef}
-              type="file"
-              accept={formats.join(",")}
-              onChange={(e) => void choose(e.target.files?.[0] ?? null)}
-              disabled={busy}
-              className="min-w-0 flex-1 text-xs text-ink/70 file:mr-2 file:rounded-md file:border-0 file:bg-ink/10 file:px-2 file:py-1 file:text-xs file:text-ink"
-            />
-          </label>
-          <div className="pl-0 text-[11px] text-ink/50 sm:pl-30">
-            {`${tm("Accepted")}: ${formats.map((f) => f.slice(1).toUpperCase()).join(", ")}`}
-          </div>
-          {inspecting && (
-            <div className="flex items-center gap-2 text-ink/60">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              {tm("Checking the file's columns…")}
-            </div>
-          )}
-          {inspect && !inspecting && fit && (
-            <div className="space-y-1.5 text-[11px]">
-              {fit.fit === "full" && (
-                <div className="text-ink/60">{tm("The file has every column of this source.")}</div>
-              )}
-              {fit.missing_required.length > 0 && (
-                <div className="text-amber-700 dark:text-amber-300">
-                  {`${tm("The file lacks columns this source needs")}: ${fit.missing_required.join(", ")}`}
-                </div>
-              )}
-              {fit.missing_optional.length > 0 && (
-                <div className="text-ink/60">
-                  {`${tm("Missing columns (the import goes on without them)")}: ${fit.missing_optional.join(", ")}`}
-                </div>
-              )}
-              {fit.aliased.length > 0 && (
-                <div className="text-ink/50">
-                  {`${tm("Found by another name")}: ${fit.aliased.join(", ")}`}
-                </div>
-              )}
-              {canEdit && fit.fit !== "full" && fit.unused.length > 0 && panel !== "assign" && (
-                <button
-                  onClick={() => setPanel("assign")}
-                  disabled={busy}
-                  className="rounded-lg border border-ink/15 px-3 py-1 text-xs hover:bg-ink/10 disabled:opacity-50"
-                >
-                  {tm("Match the renamed columns")}
-                </button>
-              )}
-            </div>
-          )}
-          {inspect && !inspecting && !inspect.best && panel !== "learn" && !canEdit && (
-            <Notice text={tm("Only graph administrators may do this.")} />
-          )}
-          {canEdit && inspect && !inspecting && !inspect.best && panel !== "learn" && (
-            <div className="space-y-1.5 rounded-lg border border-amber-300/30 bg-amber-300/10 p-2">
-              <div className="text-[11.5px] text-amber-800 dark:text-amber-100">
-                {tm(
-                  "This file fits no source of the profile. The box can learn a new source from it: you check what each column is.",
-                )}
-              </div>
-              {learnButton(true)}
-            </div>
-          )}
-          {canEdit &&
-            inspect &&
-            !inspecting &&
-            inspect.best &&
-            panel !== "learn" &&
-            learnButton(false)}
-          {canEdit && panel === "assign" && fit && (
-            <AssignColumns
-              drive={drive}
-              fit={fit}
-              sourceName={sourceName(fit)}
-              onCancel={() => setPanel(null)}
-              onSaved={(version) =>
-                afterSave(
-                  tm("The column names were saved (profile version {v}).").replace(
-                    "{v}",
-                    String(version),
-                  ),
-                )
-              }
-            />
-          )}
-          {canEdit && panel === "learn" && sample && profile && (
-            <LearnSource
-              drive={drive}
-              file={sample}
-              profile={profile}
-              code={code}
-              onCancel={() => setPanel(null)}
-              onSaved={(id, version) =>
-                afterSave(
-                  tm(
-                    "Saved as a new source (profile version {v}). The file can be imported now.",
-                  ).replace("{v}", String(version)),
-                  id,
-                )
-              }
-            />
-          )}
-          {saved && (
-            <div className="text-[11px]" style={{ color: ACCENT_TEXT }}>
-              {saved}
-            </div>
+            </ImportStep>
           )}
           {sources.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => void start()}
-                disabled={busy || !source || !sample || panel !== null}
-                className="rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-50"
-                style={{ backgroundColor: ACCENT, color: ON_ACCENT }}
-              >
-                {tm("Import")}
-              </button>
-              {busy && (
-                <span className="inline-flex items-center gap-1.5 text-ink/60">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  {tm("Importing…")}
-                </span>
+            <div className="space-y-2 px-3 py-2.5" style={{ backgroundColor: BG }}>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <div className="min-w-0 flex-1 text-[11px] text-ink/55">
+                  {sample && file ? (
+                    <span className="block truncate" title={`${file.name} → ${folder}`}>
+                      <span className="text-ink/80">{file.name}</span>
+                      {` → ${folder.split("/").filter(Boolean).slice(-2).join(" › ") || "–"} · ${tm(modeTitle)} · ${asOf}`}
+                    </span>
+                  ) : (
+                    tm("Choose an export file first.")
+                  )}
+                </div>
+                <button
+                  onClick={() => void start()}
+                  disabled={!canStart}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-[13px] font-medium disabled:opacity-50"
+                  style={{ backgroundColor: ACCENT, color: ON_ACCENT }}
+                >
+                  {busy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Upload className="h-4 w-4" />
+                  )}
+                  {busy
+                    ? progress
+                      ? tm("Importing part {n} of {total}…")
+                          .replace("{n}", String(progress.part))
+                          .replace("{total}", String(progress.parts))
+                      : tm("Importing…")
+                    : tm("Import")}
+                </button>
+              </div>
+              {error && (
+                <div className="flex items-start gap-2 text-[11px] text-amber-700 dark:text-amber-300">
+                  <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" />
+                  {error}
+                </div>
+              )}
+              {refused && (
+                <div className="space-y-1.5 rounded-lg border border-amber-300/30 bg-amber-300/10 p-2">
+                  <div className="text-[11.5px] text-amber-800 dark:text-amber-100">
+                    {tm(
+                      "This full export would remove many records of this folder. Import it anyway only if that is right.",
+                    )}
+                  </div>
+                  <div className="text-[11px] text-amber-800/60 dark:text-amber-100/60">
+                    {refused}
+                  </div>
+                  <button
+                    onClick={() => void start(true)}
+                    disabled={busy}
+                    className="rounded-lg border border-amber-300/40 px-3 py-1 text-xs text-amber-800 dark:text-amber-100 hover:bg-amber-300/10 disabled:opacity-50"
+                  >
+                    {tm("Import anyway")}
+                  </button>
+                </div>
               )}
             </div>
           )}
-          {error && <div className="text-[11px] text-amber-700 dark:text-amber-300">{error}</div>}
-          {refused && (
-            <div className="space-y-1.5 rounded-lg border border-amber-300/30 bg-amber-300/10 p-2">
-              <div className="text-[11.5px] text-amber-800 dark:text-amber-100">
-                {tm(
-                  "This full export would remove many records of this folder. Import it anyway only if that is right.",
-                )}
-              </div>
-              <div className="text-[11px] text-amber-800/60 dark:text-amber-100/60">{refused}</div>
-              <button
-                onClick={() => void start(true)}
-                disabled={busy}
-                className="rounded-lg border border-amber-300/40 px-3 py-1 text-xs text-amber-800 dark:text-amber-100 hover:bg-amber-300/10 disabled:opacity-50"
-              >
-                {tm("Import anyway")}
-              </button>
+          {sources.length === 0 && error && (
+            <div className="px-3 py-2.5 text-[11px] text-amber-700 dark:text-amber-300">
+              {error}
             </div>
           )}
         </div>

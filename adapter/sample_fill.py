@@ -132,12 +132,9 @@ def _sample_word(text):
     return any(word.startswith(key) for word in _words(text) for key in SAMPLE_WORDS)
 
 
-def suggest(paths):
-    """The file of `paths` that looks like the sample, by its name or folder
-    ("sablon", "minta", "template", "Vorlage", "skabelon", any case, accents
-    ignored) or a template extension (.xltx, .dotx, .potx): {path, by} or None.
-    Only a suggestion: a task uses a sample only when the request names it."""
-    best = None
+def _ranked(paths):
+    """[(rank, {path, by})] of the files of `paths` that look like a sample."""
+    out = []
     for path in paths or ():
         ext = _extension(path)
         if ext not in EXTENSIONS:
@@ -152,9 +149,69 @@ def suggest(paths):
             rank, by = 2, "folder"
         else:
             continue
+        out.append((rank, {"path": path, "by": by}))
+    return out
+
+
+def suggest(paths):
+    """The file of `paths` that looks like the sample, by its name or folder
+    ("sablon", "minta", "template", "Vorlage", "skabelon", any case, accents
+    ignored) or a template extension (.xltx, .dotx, .potx): {path, by} or None.
+    Only a suggestion: a task uses it as its sample when the request names it,
+    or when the request asks for the sample to be filled (requested_sample)."""
+    best = None
+    for rank, found in _ranked(paths):
         if best is None or rank < best[0]:
-            best = (rank, {"path": path, "by": by})
+            best = (rank, found)
     return best[1] if best else None
+
+
+# V5 (6th test): a task request written on its sample. A sample word alone is not enough
+# ("compare the sample with W48" reads it as data, "mintavétel" is sampling): it needs a
+# relation to the sample ("a minta szerint", "based on the template") or a fill verb.
+_SAMPLE_NOUN = (r"(?:mint[aá](?:t|j[aá]t|ja|ban|ba|ra|k[eé]nt|ul|j[aá]ba|j[aá]ra)?"
+                r"|sablon(?:t|j[aá]t|ja|ban|ba|ra|k[eé]nt|j[aá]ba|j[aá]ra)?"
+                r"|templates?|vorlagen?|muster|skabelon(?:en)?|forl[aæ]gget)")
+_SAMPLE_RELATION = re.compile(
+    r"\b(?:mint[aá]|mint[aá]j[aá]|sablon|sablonj[aá])\s+(?:szerint|alapj[aá]n|alapj[aá]ra"
+    r"|form[aá]j[aá]ban|form[aá]tum[aá]ban|szerkezet[eé]ben)\b"
+    r"|\bmint[aá]j[aá]ra\b|\bmint[aá]ra\b|\bmint[aá]k[eé]nt\b|\bsablonk[eé]nt\b"
+    r"|\b(?:mint[aá]|sablon)(?:j[aá])?(?:ba|ra)\b"
+    r"|\b(?:mint[aá]|sablon)(?:t|j[aá]t)\s+k[oö]vetve\b"
+    r"|\b(?:based on|following|according to|as in|like|per|into|using|use) (?:the|this|our|my)"
+    r" (?:[\w-]+ )?(?:sample|template)\b"
+    r"|\b(?:nach|gem[aä](?:ß|ss)|laut|wie|entsprechend|anhand|in) (?:der |dem |die |das |im"
+    r" |unserer |unsere )?(?:[\w-]+ )?(?:vorlage|muster)\b"
+    r"|\b(?:efter|som|ligesom|ud fra|i) (?:[\w-]+ )?(?:skabelonen|forl[aæ]gget)\b",
+    re.IGNORECASE)
+_FILL_VERB = re.compile(
+    r"\bkit[oö]lt\w*|\bt[oö]lts(?:d|e|[uü]k|on|enek)?\s+(?:\S+\s+){0,3}?ki\b"
+    r"|\bt[oö]lts(?:d|e|[uü]k)\s+be\b|\bfriss[ií]t\w*|\bfill(?:s|ed|ing)?\b"
+    r"|\bupdat(?:e|es|ed|ing)\b|\baus(?:zu)?f[uü]ll\w*|\bf[uü]ll(?:e|en|t)\b"
+    r"|\baktualisier\w*|\budfyld\w*|\bfyld\w*|\bopdater\w*",
+    re.IGNORECASE)
+_SAMPLE_WORD = re.compile(r"\b%s\b" % _SAMPLE_NOUN, re.IGNORECASE)
+
+
+def wants_sample(query):
+    """Whether a task request asks for its sample to be followed or filled."""
+    text = str(query or "")
+    return bool(_SAMPLE_RELATION.search(text)
+                or (_FILL_VERB.search(text) and _SAMPLE_WORD.search(text)))
+
+
+def requested_sample(query, paths):
+    """The sample a request without a named one means (V5): the only file of
+    `paths` suggest() would take (no other of the same rank), when the request
+    asks for the sample to be followed or filled; None otherwise."""
+    if not wants_sample(query):
+        return None
+    ranked = _ranked(paths)
+    if not ranked:
+        return None
+    best = min(rank for rank, _ in ranked)
+    found = [entry for rank, entry in ranked if rank == best]
+    return found[0] if len(found) == 1 else None
 
 
 # -- what a filler reads -----------------------------------------------------------------

@@ -5,7 +5,7 @@
 // Not used under the ViVeSec embedding: the host owns that bundle's updates.
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { appKey } from "@/lib/app-switch";
+import { appKey, reloadApp } from "@/lib/app-switch";
 import { UI_BUILD } from "@/lib/build-info";
 import { isEmbedded } from "@/lib/rag/adapter-client";
 
@@ -78,10 +78,11 @@ export function keepDraft(draft: string): void {
   }
 }
 
-/** Reloads the page, carrying an unsent draft over to the new bundle. */
+/** Reloads the page, carrying an unsent draft (and on a tile the app chosen
+ *  in the switcher) over to the new bundle. */
 export function reloadKeepingDraft(draft: string): void {
   keepDraft(draft);
-  window.location.reload();
+  reloadApp();
 }
 
 /** The draft kept by keepDraft (it stays kept until the input changes). */

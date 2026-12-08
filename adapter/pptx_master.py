@@ -8,8 +8,8 @@ fonts, colours and the logo come from the master:
     cover        the layout with a ctrTitle (and a subTitle)
     content      the layout with a title and a body placeholder
     table        a title-only layout (else the content layout), the table as a
-                 native a:tbl of at most TABLE_COLUMNS x TABLE_ROWS cells (an
-                 extract, noted as such), under the title
+                 native a:tbl of at most TABLE_COLUMNS columns under the title
+                 (the text, when the slide has one, above it)
     chart        the content layout, the bars of docgen below the bullets
 
 A slide is a dict: {"title", "bullets": [..], "body": [..], "chart": {...},
@@ -45,7 +45,9 @@ P, A, R, PKG = ooxml_guard.P, ooxml_guard.A, ooxml_guard.R, ooxml_guard.PKG
 DEFAULT_MAX_SLIDES = 30
 MAX_SLIDES_LIMIT = 200
 TABLE_COLUMNS = 6
-TABLE_ROWS = 6
+TABLE_SIZES = (1200, 1100, 1000)    # the table's type: the largest at which the rows fit one slide
+MIN_ROWS = 3                        # rows that must fit under a text, else the table goes on its own slide
+NOTE_RESERVE = 500000               # EMU kept under a table for its note
 LINES_PER_SLIDE = 7
 CHARS_PER_SLIDE = 700
 LANG_TAGS = {"en": "en-US", "hu": "hu-HU", "da": "da-DK", "de": "de-DE"}
@@ -89,24 +91,59 @@ class FillError(Exception):
 
 # -- how many slides ---------------------------------------------------------------------
 
-def cap(slides, max_slides=None):
+CUT_ROWS = {
+    "en": "%d more rows are not shown: the slide limit is reached.",
+    "hu": "További %d sor nem látható: a diák számának korlátja betelt.",
+    "da": "%d yderligere rækker vises ikke: grænsen for antal slides er nået.",
+    "de": "%d weitere Zeilen werden nicht angezeigt: das Folienlimit ist erreicht.",
+}
+
+
+def _continued(slide):
+    part = slide.get("part")
+    return bool(slide.get("table") and part and part[0] > 1 and not slide.get("final"))
+
+
+def _cut_note(slide, rows, lang):
+    text = CUT_ROWS.get(lang, CUT_ROWS["en"]) % rows
+    if slide.get("table"):
+        return dict(slide, note=(str(slide.get("note") or "") + " " + text).strip(),
+                    cut_rows=rows)
+    return dict(slide, body=list(slide.get("body") or []) + [text], cut_rows=rows)
+
+
+def cap(slides, max_slides=None, lang="en"):
     """(slides, how many were cut): at most `max_slides` (default
-    ADAPTER_PPTX_MAX_SLIDES); the last slide that is not "final" goes first,
-    the first slide stays."""
+    ADAPTER_PPTX_MAX_SLIDES); the first slide stays. The continuation slides of a long
+    table go first, from the end (the last slide left of such a table says in `lang` how
+    many rows are not shown: its note, `cut_rows`); then the last slide that is not
+    "final" goes, then the rest."""
     limit = max_slides or SETTINGS["max_slides"]
     slides = list(slides)
     cut = 0
+    lost = {}
     while len(slides) > limit:
-        for index in range(len(slides) - 1, 0, -1):
-            if not slides[index].get("final"):
-                del slides[index]
-                cut += 1
-                break
-        else:
+        index = next((i for i in range(len(slides) - 1, 0, -1) if _continued(slides[i])), None)
+        if index is None:
+            index = next((i for i in range(len(slides) - 1, 0, -1)
+                          if not slides[i].get("final")), None)
+        if index is None:
             break
+        gone = slides.pop(index)
+        cut += 1
+        if gone.get("chain") is not None:
+            entry = lost.setdefault(gone["chain"], [0, ""])
+            entry[0] += len((gone.get("table") or {}).get("rows") or [])
+            entry[1] = entry[1] or str(gone.get("note") or "")
     if len(slides) > limit:
         cut += len(slides) - limit
         slides = slides[:limit]
+    for chain, (rows, note) in lost.items():
+        left = [i for i, slide in enumerate(slides) if slide.get("chain") == chain]
+        if rows and left:
+            last = slides[left[-1]]
+            slides[left[-1]] = _cut_note(dict(last, note=last.get("note") or note)
+                                         if last.get("table") else last, rows, lang)
     return slides, cut
 
 
@@ -123,18 +160,103 @@ def _chunks(lines):
     return out
 
 
-def split_slides(slides):
+def _paginate(header, rows, width, size, first_room, full_room, with_text):
+    """The row slices of a table's slides at `size`: [slice | None, ..] where None is a
+    slide of the text alone (the first, when the text leaves room for fewer than
+    MIN_ROWS rows); a slice is what fits a slide of `full_room` EMU (`first_room` under
+    the text)."""
+    heights = docgen.table_row_heights(header, rows, width, size)
+    head, data = heights[0], heights[1:]
+
+    def take(start, room):
+        used, end = head, start
+        while end < len(rows) and used + data[end] <= room:
+            used += data[end]
+            end += 1
+        return end
+
+    pages, start = [], 0
+    if with_text:
+        end = take(0, first_room)
+        if end >= min(MIN_ROWS, len(rows)):
+            pages.append(rows[:end])
+            start = end
+        else:
+            pages.append(None)
+    while start < len(rows):
+        end = max(take(start, full_room), start + 1)
+        pages.append(rows[start:end])
+        start = end
+    return pages or [[]]
+
+
+def _table_slides(slide, chunks, area, chain):
+    """A slide of text and a table as one slide when both fit; else the table's rows go on
+    over slides with the same title ("Title (2/3)") and the header on each; the text is
+    on the first one (alone, when it leaves no room for MIN_ROWS rows)."""
+    _, _, width, height = area
+    table = slide["table"]
+    header, rows = table["header"], table.get("rows") or []
+    lead, last = chunks[:-1], (chunks[-1] if chunks else [])
+    full_room = height - NOTE_RESERVE
+    first_room = full_room
+    if last:
+        first_room -= docgen.text_height([(text, kind == "b") for kind, text in last], width,
+                                         docgen.TABLE_TEXT_SIZE) + docgen.TABLE_GAP
+    base = table.get("size") or (1200 if len(header) <= 4 else 1000)
+    sizes = [size for size in TABLE_SIZES if size <= base] or [base]
+    for size in sizes:
+        pages = _paginate(header, rows, width, size, first_room, full_room, bool(last))
+        if len(pages) == 1 and pages[0] is not None:
+            break
+    else:
+        size = sizes[0]
+        pages = _paginate(header, rows, width, size, first_room, full_room, bool(last))
+    specs = [(chunk, None) for chunk in lead]
+    if last and pages[0] is None:
+        specs.append((last, None))
+        pages = pages[1:]
+    elif last:
+        specs.append((last, pages[0]))
+        pages = pages[1:]
+    specs.extend(([], page) for page in pages)
+    if len(specs) == 1:
+        return [dict(slide, table=dict(table, size=size))]
+    out = []
+    for number, (chunk, page) in enumerate(specs, 1):
+        item = dict(slide, title="%s (%d/%d)" % (slide.get("title") or "", number, len(specs)),
+                    bullets=[text for kind, text in chunk if kind == "b"],
+                    body=[text for kind, text in chunk if kind == "p"],
+                    part=(number, len(specs)), chain=chain)
+        if page is None:
+            del item["table"]
+            item["note"] = ""
+        else:
+            item["table"] = dict(table, rows=page, size=size)
+            if number < len(specs):
+                item["note"] = ""
+        out.append(item)
+    return out
+
+
+def split_slides(slides, area=None):
     """The slides with a text of too many lines or characters cut over more
-    slides, "Title (1/2)", "Title (2/2)"; a cover, a table and a chart slide
-    stay whole."""
+    slides, "Title (1/2)", "Title (2/2)"; a cover and a chart slide stay whole. A
+    slide of a table (with the text, when it has one) is one slide when the text and the
+    table fit the `area` (x, y, cx, cy EMU: the body's; default the built-in look's),
+    else the table goes on over more slides under the same title, its header on each."""
+    area = area or docgen.PPTX_AREA
     out = []
     for slide in slides:
-        if slide.get("cover") or slide.get("table") or slide.get("chart"):
+        if slide.get("cover") or slide.get("chart") or slide.get("part"):
             out.append(slide)
             continue
         lines = [("b", text) for text in slide.get("bullets") or []] + \
             [("p", text) for text in slide.get("body") or []]
         chunks = _chunks(lines)
+        if slide.get("table"):
+            out.extend(_table_slides(slide, chunks, area, len(out)))
+            continue
         if len(chunks) <= 1:
             out.append(slide)
             continue
@@ -271,10 +393,11 @@ class Template:
 
 # -- the slides --------------------------------------------------------------------------
 
-def _para(text, lang, bullet=True, bold=False):
+def _para(text, lang, bullet=True, bold=False, size=None):
     props = "" if bullet else '<a:pPr marL="0" indent="0"><a:buNone/></a:pPr>'
-    return ('<a:p>%s<a:r><a:rPr lang="%s"%s dirty="0"/><a:t>%s</a:t></a:r></a:p>'
-            % (props, lang, ' b="1"' if bold else "", docgen.escape(docgen._xml_clean(text))))
+    return ('<a:p>%s<a:r><a:rPr lang="%s"%s%s dirty="0"/><a:t>%s</a:t></a:r></a:p>'
+            % (props, lang, ' sz="%d"' % size if size else "", ' b="1"' if bold else "",
+               docgen.escape(docgen._xml_clean(text))))
 
 
 def _placeholder(shape_id, name, ph, paragraphs, frame=None):
@@ -296,7 +419,7 @@ def _slide_xml(slide, template, lang):
     if cover:
         layout = template.cover
     elif table:
-        layout = template.title_only or template.content
+        layout = template.content if (bullets or body) else (template.title_only or template.content)
     elif not (bullets or body or chart):
         layout = template.title_only or template.content
     else:
@@ -306,9 +429,11 @@ def _slide_xml(slide, template, lang):
     shapes.append(_placeholder(2, "Title", title_ph, [_para(slide.get("title") or "", lang,
                                                            bullet=False)]))
     next_id = 3
-    lines = [_para(text, lang) for text in bullets] + \
-        [_para(text, lang, bullet=False) for text in body]
+    size = docgen.TABLE_TEXT_SIZE if table else None
+    lines = [_para(text, lang, size=size) for text in bullets] + \
+        [_para(text, lang, bullet=False, size=size) for text in body]
     area = template.area(layout) if (table or chart) else None
+    text_h = 0
     if cover:
         if lines and layout.subtitle is not None:
             shapes.append(_placeholder(next_id, "Subtitle", layout.subtitle,
@@ -325,6 +450,10 @@ def _slide_xml(slide, template, lang):
         frame = None
         if chart and area:
             frame = (area[0], area[1], area[2], int(area[3] * 0.4))
+        elif table and area:
+            text_h = docgen.text_height([(text, True) for text in bullets] +
+                                        [(text, False) for text in body], area[2], size)
+            frame = (area[0], area[1], area[2], text_h)
         shapes.append(_placeholder(next_id, "Content", layout.body, lines, frame))
         next_id += 1
     if chart and area:
@@ -333,11 +462,12 @@ def _slide_xml(slide, template, lang):
         shapes.extend(bars)
     if table:
         x, y, cx, _ = area
-        if lines and layout.body is None:
-            y += 420000 * len(lines)
-        size = 1200 if len(table["header"]) <= 4 else 1000
+        if text_h:
+            y += text_h + docgen.TABLE_GAP
         xml, height = docgen._pptx_table(next_id, "Table", x, y, cx, table["header"],
-                                         table["rows"], table.get("align"), size,
+                                         table["rows"], table.get("align"),
+                                         table.get("size") or (1200 if len(table["header"]) <= 4
+                                                               else 1000),
                                          head_text=template.head_text())
         shapes.append(xml)
         next_id += 1
@@ -437,7 +567,7 @@ def build(package, slides, title="", lang="en", max_slides=None):
     of a .pptx/.potx): the .pptx bytes. FillError(reason), see the module."""
     template = Template(package)
     tag = LANG_TAGS.get(lang, "en-US")
-    slides, _ = cap(split_slides(slides), max_slides)
+    slides, _ = cap(split_slides(slides, template.area(template.content)), max_slides, lang)
     main = package.main
     slides_dir = posixpath.join(posixpath.dirname(main), "slides")
     keep = _reachable(package)
@@ -505,11 +635,15 @@ def prepare(package, inputs, model, conf):
     if not report:
         raise FillError("nothing_to_fill")
     template = Template(package)
-    slides, cut = cap(split_slides(task_report.deck_slides(report)))
-    plan = {"slides": slides, "title": report.get("title") or "",
-            "lang": report.get("lang") or "en"}
+    lang = report.get("lang") or "en"
+    slides, cut = cap(split_slides(task_report.deck_slides(report),
+                                   template.area(template.content)), lang=lang)
+    plan = {"slides": slides, "title": report.get("title") or "", "lang": lang}
     write(package, plan, conf)      # the deck passes the closed check now, not at the save
     notices = [{"code": "slides_cut", "count": cut}] if cut else []
+    rows = sum(slide.get("cut_rows") or 0 for slide in slides)
+    if rows:
+        notices.append({"code": "rows_cut", "count": rows})
     return plan, notices, [], {"slides": len(slides), "layouts": template.names()}
 
 

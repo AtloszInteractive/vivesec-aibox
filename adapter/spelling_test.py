@@ -1,0 +1,358 @@
+"""The spelling guard (tests 6-7, V4/W8/B6): which words it checks, the rag_service call,
+the model's correction and what the box takes of it. The rag_service is a local stub
+server, the model a function.
+
+    python -m unittest spelling_test
+"""
+import json
+import os
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
+
+import answer_guard
+import llm
+import spelling
+import task_report
+
+# What the stub's "Hunspell" rejects, with its suggestions.
+MISSPELT = {
+    "költséexport": ["költségexport", "költésexport"],
+    "ellenőrizzi": ["ellenőrizze", "ellenőrzi"],
+    "mennyiségcökkenés": ["mennyiségcsökkenés"],
+    "Összerzés": ["Összegzés", "Összeszerzés"],
+    "fájlat": ["fájlt", "fájat"],
+    "pótszámla": ["pórszámla"],
+    "ellenörizzi": ["ellenőrizze"],
+    "teljesülné": ["teljesülne", "teljesültné", "teljesülnél", "teljesülnék"],
+    "mondaná": ["mondaná", "mondana", "mondána"],
+    "ténylebb": ["ténylegesebb"],
+    "rejltség": ["rejtettség", "rejtőség"],
+    # test 10 (33/6): words without their accents
+    "szamlazas": ["számlázás", "számlázása"],
+    "Konyvelt": ["Könyvelt", "Konyvelte"],
+    "konyvelt": ["könyvelt"],
+    "ertek": ["érték", "értek", "érte"],
+    "justiert": ["justiért"],
+    "lotokra": ["lótokra", "lotokba"],
+}
+GERMAN = {"justiert"}
+
+
+class Stub(BaseHTTPRequestHandler):
+    calls = []
+    available = True
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        Stub.calls.append({"path": self.path, "key": self.headers.get("X-API-Key"), **body})
+        if Stub.available:
+            out = {"ok": True, "available": True, "unknown": {
+                word: MISSPELT[word] for word in body["words"] if word in MISSPELT and
+                not (word in GERMAN and "de" in body.get("accept", []))}}
+        else:
+            out = {"ok": True, "available": False, "reason": "no hunspell"}
+        data = json.dumps(out).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        return
+
+
+ANSWER = ("## Összerzés\n"
+          "A költséexport szerint a mennyiségcökkenés 12,5% [#1]. Kérem, ellenőrizzi a "
+          "„fájlat” idézetet és a fájlat.\n"
+          "| Tétel | fájlat |\n| --- | --- |\n| ellenőrizzi | 1 |\n"
+          "A pótszámla rendben van.")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        Stub.calls, Stub.available = [], True
+        env = patch.dict(os.environ, {"RAG_URL": "http://127.0.0.1:%d" % self.server.server_port,
+                                      "RAG_API_KEY": "k", "ADAPTER_SPELLCHECK": "fix"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.asked = []
+
+    def ask(self, reply):
+        def call(system, user):
+            self.asked.append((system, user))
+            if isinstance(reply, Exception):
+                raise reply
+            return json.dumps(reply, ensure_ascii=False)
+        return call
+
+
+class WordsTest(unittest.TestCase):
+    def test_only_the_running_text_and_no_source_word(self):
+        text = ("Pélául a fajlat.xlsx-et, az UC03-ban és a 12%-kal, a `kodnév`, a „hibbás” "
+                "idézet, a „Kód”-ból, az SLA-nak, a [#2]-nek, Kovács Béla és "
+                "[link](http://x.hu/rosz) mellett Hibbás.\n"
+                "| hibbás | cella |\n> idézett hibbás sor\n```\nkód hibbás\n```\n"
+                "A forrásbeli Szóalakk és a szóalakkal marad.")
+        words = spelling.words_of(text, "Kérdés a forrásbeli Szóalakk szóalakkal")
+        self.assertEqual(words, ["Pélául", "idézet", "mellett", "marad"])
+
+    def test_a_table_header_and_a_word_after_one_slash_are_running_text(self):
+        # test 9 (X40, Matrix M1-4 "| Honap |", M5-3 "KYC/szamlaversempontból")
+        text = ("| Honap | Összeg |\n|---|---|\n| Janur | 12 |\n"
+                "A KYC/szamlaversempontból és/vagy a /data/rosz/fajl.txt, a mappa/rosz.pdf "
+                "és a http://x.hu/rosz marad.")
+        words = spelling.words_of(text)
+        self.assertEqual(words, ["Honap", "Összeg", "szamlaversempontból", "vagy", "marad"])
+
+
+class CheckTest(Base):
+    def test_a_misspelt_word_is_fixed_in_the_running_text_only(self):
+        reply = {"Összerzés": "Összegzés", "költséexport": "költségexport",
+                 "mennyiségcökkenés": "mennyiségcsökkenés", "ellenőrizzi": "ellenőrizze",
+                 "fájlat": "fájlt", "pótszámla": "pótszámla"}
+        text, stats = spelling.check(ANSWER, "Hungarian", "Mi a helyzet?", ask=self.ask(reply))
+        self.assertEqual(text, (
+            "## Összegzés\n"
+            "A költségexport szerint a mennyiségcsökkenés 12,5% [#1]. Kérem, ellenőrizze a "
+            "„fájlat” idézetet és a fájlt.\n"
+            "| Tétel | fájlt |\n| --- | --- |\n| ellenőrizzi | 1 |\n"
+            "A pótszámla rendben van."))
+        self.assertEqual(set(stats["fixed"]), {"fájlat", "költséexport", "Összerzés",
+                                               "ellenőrizzi", "mennyiségcökkenés"})
+        # one call with only the unknown words, each with its sentence and suggestions
+        self.assertEqual(len(self.asked), 1)
+        self.assertIn('"ellenőrizzi" in: "Kérem, ellenőrizzi a „fájlat” idézetet és a fájlat."',
+                      self.asked[0][1])
+        self.assertIn("ellenőrizze, ellenőrzi", self.asked[0][1])
+        self.assertNotIn('"rendben"', self.asked[0][1])
+        first, second = Stub.calls
+        self.assertEqual((first["lang"], first["accept"], first["key"]), ("hu", ["en"], "k"))
+        # the corrections are checked by the dictionary before they are used
+        self.assertEqual(set(second["words"]), {"Összegzés", "ellenőrizze", "fájlt",
+                                                "költségexport", "mennyiségcsökkenés"})
+        self.assertEqual(spelling.label(stats), "(spelling: 5 fixed)")
+        self.assertIs(spelling.last(), stats)
+
+    def test_a_correction_the_box_cannot_trust_is_not_used(self):
+        reply = {"Összerzés": "Összefoglaló táblázat",   # two words
+                 "költséexport": "kiadásjelentés",        # another word
+                 "mennyiségcökkenés": "Mennyiségcsökkenés",  # case follows the text
+                 "ellenőrizzi": "ellenörizzi",            # Hunspell rejects it
+                 "fájlat": 12,
+                 "pótszámla": "pót-számla"}                # only a hyphen: style
+        text, stats = spelling.check(ANSWER, "Hungarian", ask=self.ask(reply))
+        self.assertEqual(stats["fixed"], {"mennyiségcökkenés": "mennyiségcsökkenés"})
+        self.assertEqual(stats["refused"], {"ellenőrizzi": "ellenörizzi"})
+        self.assertIn("ellenőrizzi a", text)
+        self.assertIn("a mennyiségcsökkenés 12,5%", text)
+        # 34/6: what stayed unknown goes on to the sentence reading
+        self.assertEqual(set(stats["kept"]), {"Összerzés", "költséexport", "ellenőrizzi",
+                                              "fájlat", "pótszámla"})
+
+    def test_the_dictionary_s_only_accent_fix_when_the_model_keeps_the_word(self):
+        # Test 8, X16: "teljesülné" (rejected; "teljesülne" meant) kept by the model.
+        text = "Nem teljesülné a vállalást, és mondaná."
+        reply = {"teljesülné": "teljesülné", "mondaná": "mondaná"}
+        fixed, stats = spelling.check(text, "Hungarian", ask=self.ask(reply))
+        self.assertEqual(stats["fixed"], {"teljesülné": "teljesülne"})
+        # two accent-only suggestions: no guess
+        self.assertEqual(fixed, "Nem teljesülne a vállalást, és mondaná.")
+
+    def test_letters_the_model_left_out_and_a_close_suggestion_are_fixed(self):
+        # test 9 (the tester's .50 run: "ténylebb"; X40, Matrix M2-3 "rejltség")
+        text = "A ténylebb ok a rejltség, nem a rejltség-hiány."
+        reply = {"ténylebb": "ténylegesebb", "rejltség": "rejtettség"}
+        fixed, stats = spelling.check(text, "Hungarian", ask=self.ask(reply))
+        self.assertEqual(stats["fixed"], reply)
+        self.assertEqual(fixed, "A ténylegesebb ok a rejtettség, nem a rejtettség-hiány.")
+        # three changes to a word no suggestion names: not used
+        text = "A rejltség ok."
+        fixed, stats = spelling.check(text, "Hungarian", ask=self.ask(
+            {"rejltség": "rejtekség"}))
+        self.assertEqual((fixed, stats["fixed"]), (text, {}))
+
+    def test_nothing_changes_when_a_part_fails(self):
+        for case in ("rag down", "unavailable", "model error", "no json"):
+            Stub.calls = []
+            with self.subTest(case):
+                ask = self.ask(RuntimeError("busy") if case == "model error" else {})
+                if case == "no json":
+                    ask = lambda system, user: "Sajnos nem tudom."  # noqa: E731
+                env = {"RAG_URL": "http://127.0.0.1:9"} if case == "rag down" else {}
+                Stub.available = case != "unavailable"
+                with patch.dict(os.environ, env):
+                    text, stats = spelling.check(ANSWER, "Hungarian", ask=ask)
+                self.assertEqual(text, ANSWER)
+                self.assertFalse(stats["fixed"])
+                self.assertEqual(spelling.label(stats), "")
+
+    def test_mark_off_other_languages_and_foreign_text(self):
+        with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "mark"}):
+            text, stats = spelling.check(ANSWER, "Hungarian", ask=self.ask({}))
+        self.assertEqual((text, self.asked), (ANSWER, []))
+        self.assertEqual(spelling.label(stats), "(spelling: 6 unknown)")
+        for value in ("off", "on", ""):
+            with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": value}):
+                self.assertEqual(spelling.check(ANSWER, "Hungarian")[1], None)
+        self.assertEqual(spelling.check(ANSWER, "English", ask=self.ask({}))[1], None)
+        self.assertEqual(len(Stub.calls), 1)
+        # mostly unknown words: a text in another language, left alone
+        with patch.object(spelling, "MIN_UNKNOWN_SKIP", 3):
+            text, stats = spelling.check("költséexport ellenőrizzi fájlat pótszámla rendben",
+                                         "Hungarian", ask=self.ask({}))
+        self.assertIn("skipped", stats)
+        self.assertEqual(self.asked, [])
+
+
+class LlmTest(Base):
+    def test_a_word_without_its_accents_gets_the_dictionary_s_only_spelling(self):
+        # test 10 (33/6, UC39): "szamlazas", "Konyvelt" in an accented answer, a table cell
+        # too; "ertek" has two accented forms; a source's own label or identifier stays
+        text = ("A szamlazas szerint a tétel állapota konyvelt, az ertek 4 [#1].\n"
+                "| Tétel | Állapot |\n|---|---|\n| EF-02 | Konyvelt |\n")
+        out, stats = spelling.check(text, "Hungarian", "konyvelt_tetel_db: 4")
+        self.assertEqual(out, "A számlázás szerint a tétel állapota könyvelt, az ertek 4 "
+                              "[#1].\n| Tétel | Állapot |\n|---|---|\n| EF-02 | Könyvelt |\n")
+        self.assertEqual(stats["fixed"], {"szamlazas": "számlázás", "Konyvelt": "Könyvelt",
+                                          "konyvelt": "könyvelt"})
+        self.assertEqual(self.asked, [])
+        out, _ = spelling.check(text, "Hungarian", "Állapot: Konyvelt, konyvelt")
+        self.assertIn("állapota konyvelt", out)
+        self.assertIn("| Konyvelt |", out)
+        self.assertIn("A számlázás", out)
+        with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "on"}):
+            self.assertEqual(spelling.check(text, "Hungarian")[0], text)
+        # a German word of a cell, a source's stem with a Hungarian ending (the 33/6 scan)
+        text = "A hiba a lotokra vonatkozik.\n| Gép | Javítás |\n|---|---|\n| CNC-5 | " \
+            "Sensor justiert |\n"
+        self.assertEqual(spelling.check(text, "Hungarian", "Lot: L2407")[0], text)
+        self.assertIn("lótokra", spelling.check(text, "Hungarian", "L2407")[0])
+
+    def test_a_chat_answer_is_corrected_with_a_short_json_call(self):
+        calls = []
+
+        def chat_call(system, user, *args, **kwargs):
+            calls.append(kwargs)
+            if kwargs.get("response_format") == "json":
+                return json.dumps({"ellenőrizzi": "ellenőrizze"}), 5, 10 ** 9
+            return "Kérem, ellenőrizzi a számlát [#1].", 50, 10 ** 9
+        with patch.object(llm, "_chat_call", chat_call), \
+                patch.dict(os.environ, {"ADAPTER_SMOOTH": "off"}), \
+                patch.object(llm, "GENERATE", "on"):
+            answer, backend = llm.generate("Mit tegyek a számlával?", [
+                {"text": "A számla rendben.", "source_path": "/d/a.txt", "chunk_id": "1"}],
+                lang="Hungarian")
+        self.assertEqual(answer, "Kérem, ellenőrizze a számlát [#1].")
+        self.assertIn("(spelling: 1 fixed)", backend)
+        self.assertEqual(calls[-1]["num_predict"], spelling.NUM_PREDICT)
+        self.assertEqual(calls[-1]["sampling"], {"temperature": 0})
+        self.assertFalse(calls[-1]["stream"])
+
+    def test_a_broken_sentence_of_a_chat_answer_is_smoothed(self):
+        # test 10 (33/6, leadvédelem): "érdemes mielőtt intéznie"
+        calls = []
+
+        def chat_call(system, user, *args, **kwargs):
+            calls.append(kwargs)
+            if kwargs.get("num_predict") == answer_guard.SMOOTH_PREDICT:
+                return json.dumps({"fixes": [{"n": 1, "text": (
+                    "Ha a határidő közeleg, érdemes mielőbb intézni a bejelentést [#1].")}]},
+                    ensure_ascii=False), 5, 10 ** 9
+            return "Ha a határidő közeleg, érdemes mielőtt intéznie a bejelentést [#1].", \
+                50, 10 ** 9
+        with patch.object(llm, "_chat_call", chat_call), \
+                patch.object(llm, "GENERATE", "on"):
+            answer, backend = llm.generate("Mit tegyek?", [
+                {"text": "A bejelentés határideje 60 nap.", "source_path": "/d/a.txt",
+                 "chunk_id": "1"}], lang="Hungarian")
+        self.assertEqual(answer, "Ha a határidő közeleg, érdemes mielőbb intézni a "
+                                 "bejelentést [#1].")
+        self.assertIn(llm.SMOOTHED_LABEL % 1, backend)
+        self.assertEqual((calls[-1]["sampling"], calls[-1]["response_format"]),
+                         ({"temperature": 0}, "json"))
+        with patch.object(llm, "_chat_call", chat_call), \
+                patch.dict(os.environ, {"ADAPTER_SMOOTH": "no"}), \
+                patch.object(llm, "GENERATE", "on"):
+            answer, _ = llm.generate("Mit tegyek?", [
+                {"text": "A bejelentés határideje 60 nap.", "source_path": "/d/a.txt",
+                 "chunk_id": "1"}], lang="Hungarian")
+        self.assertIn("mielőtt intéznie", answer)
+
+    def test_a_word_the_spelling_check_kept_is_named_to_the_sentence_reading(self):
+        # 34/6 (.52 M2-1): the model kept "pótszámla" (here: unknown) as a compound
+        users = []
+
+        def chat_call(system, user, *args, **kwargs):
+            if kwargs.get("num_predict") == answer_guard.SMOOTH_PREDICT:
+                users.append(user)
+                return json.dumps({"fixes": []}), 5, 10 ** 9
+            if kwargs.get("response_format") == "json":
+                return json.dumps({"pótszámla": "pótszámla"}), 5, 10 ** 9
+            return "A pótszámla kiállítása után a tétel lezárható [#1].", 50, 10 ** 9
+        with patch.object(llm, "_chat_call", chat_call), \
+                patch.object(llm, "GENERATE", "on"):
+            llm.generate("Mit tegyek?", [{"text": "A számla rendben.", "source_path":
+                                          "/d/a.txt", "chunk_id": "1"}], lang="Hungarian")
+        self.assertIn("these words: pótszámla (sentence 1)", users[0])
+
+
+class ReportTest(Base):
+    def test_the_editors_text_is_corrected_not_the_tables(self):
+        report = {"lang": "hu", "editor": {"status": "written"}, "title": "Összerzés",
+                  "summary": "A költséexport alapján.",
+                  "sections": [{"heading": "Eltérés", "text": "Kérem, ellenőrizzi.",
+                                "tables": ["t1"]}],
+                  "tables": [{"name": "fájlat", "columns": ["pótszámla"]}]}
+        result = {"request": "Készíts kimutatást", "tables": []}
+        replies = []
+
+        def model(system, user, num_predict=None, timeout=None, sampling=None):
+            replies.append((num_predict, sampling))
+            return {"content": json.dumps({"Összerzés": "Összegzés",
+                                           "költséexport": "költségexport",
+                                           "ellenőrizzi": "ellenőrizze"})}
+        task_report._spell(report, result, model)
+        self.assertEqual((report["title"], report["summary"], report["sections"][0]["text"]),
+                         ("Összegzés", "A költségexport alapján.", "Kérem, ellenőrizze."))
+        self.assertEqual(report["tables"], [{"name": "fájlat", "columns": ["pótszámla"]}])
+        self.assertEqual(set(report["editor"]["spelling"]["fixed"]),
+                         {"költséexport", "Összerzés", "ellenőrizzi"})
+        self.assertEqual(replies, [(spelling.NUM_PREDICT, {"temperature": 0})])
+
+    def test_the_letter_s_english_words_and_broken_sentences_are_fixed(self):
+        # test 10 (33/6, CP-5): the task mode's cover letter
+        report = {"lang": "hu", "editor": {"status": "written"}, "title": "Kísérőlevél",
+                  "summary": "", "sections": [{"heading": "", "tables": [], "text": (
+                      "A percállomány needed a zárás előtt [#1]. Jelen leveled a "
+                      "hiányosságokról szól, ezért a pótlást az alábbiakban kísérlem meg.")}],
+                  "tables": [], "assumptions": [], "not_covered": [], "open_questions": []}
+        result = {"request": "Írj kísérőlevelet", "tables": []}
+        replies = []
+
+        def model(system, user, num_predict=None, timeout=None, sampling=None):
+            replies.append(num_predict)
+            if "SENTENCES" in user:
+                return {"content": json.dumps({"fixes": [{"n": 2, "text": (
+                    "Ez a levél a hiányosságokról szól, ezért a pótlásukat az alábbiakban "
+                    "kérem.")}]}, ensure_ascii=False)}
+            return {"content": json.dumps({"needed": "szükséges"}, ensure_ascii=False)}
+        task_report._fix_english(report, result, model=model)
+        task_report._spell(report, result, model)
+        self.assertEqual(report["sections"][0]["text"], (
+            "A percállomány szükséges a zárás előtt [#1]. Ez a levél a hiányosságokról "
+            "szól, ezért a pótlásukat az alábbiakban kérem."))
+        self.assertEqual(report["editor"]["smoothed"], 1)
+        self.assertEqual(replies, [spelling.NUM_PREDICT, answer_guard.SMOOTH_PREDICT])
+
+
+if __name__ == "__main__":
+    unittest.main()

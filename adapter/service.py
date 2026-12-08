@@ -18,11 +18,15 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/query                     {query,top_k}  + VVS-Drive/VVS-User
     POST /api/v1/ui/ask                       {query,top_k}  -> {job_id}  (async)
     POST /api/v1/ui/poll                      {job_id,timeout}  (long-poll result)
-    POST /api/v1/ui/save                      {name,text|content_b64[,format]}
+    POST /api/v1/ui/save                      {name,text|content_b64[,format,sources]}
     POST /api/v1/ui/feedback                  {audit_id,rating[,reason,comment]}
+    POST /api/v1/ui/client-log                {kind: frame-channel, app, events}  (one log line)
     GET  /api/v1/ui/files                     (session-stored generated files)
     GET  /api/v1/ui/files/download?name=...   (tunnel download fallback)
     POST /api/v1/ui/files/children            {path}  (folder listing, scope + ACL)
+    POST /api/v1/ui/scope/search              {mode: active|all|pick, drives}: the user's
+                                              "Search in" choice, kept per user; GET
+                                              /api/v1/ui/scope returns it (`search`)
     GET  /api/v1/ui/insight                   (system view over what the caller sees)
     POST /api/v1/ui/stt                       {audio_b64,content_type,lang} -> {text}
     POST /api/v1/ui/tts                       {text,lang} -> audio bytes
@@ -47,8 +51,23 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/task/suggest              {query[,conversation_id,force,drives]} (A8b:
                                               recognition and a stored file proposal)
     POST /api/v1/ui/task/proposal | dismiss   {proposal_id}
-    POST /api/v1/ui/task/start                {proposal_id[,folders,files,params,drives]}
-                                              -> {job_id}, never wider than the proposal's scope
+    POST /api/v1/ui/task/start                {proposal_id[,folders,files,params,drives,
+                                              schedule]} -> {job_id}, never wider than the
+                                              proposal's scope; `schedule` ({recurrence[,
+                                              output,format,target]}) waits for the approval
+                                              of the first result (F2)
+    POST /api/v1/ui/task/schedule/create      {job_id,recurrence:{freq,time,...}[,output,
+                                              format,target]} (F2: an approved task runs
+                                              again; ViVeSecBox users only; target: a drive
+                                              the caller is granted)
+    POST /api/v1/ui/task/schedule/list        {} -> {supported,timezone,schedules}
+    POST /api/v1/ui/task/schedule/update      {schedule_id[,state: active|paused,recurrence,
+                                              output,format,target]}
+    POST /api/v1/ui/task/schedule/run         {schedule_id} -> {job_id}: run now, by the
+                                              same rules; the next deadline stays
+    POST /api/v1/ui/task/schedule/preview     {job_id|schedule_id|proposal_id[,recurrence]}
+                                              -> the next run's request, periods moved
+    POST /api/v1/ui/task/schedule/delete      {schedule_id}
     A plain /ui/ask chat message (office_mode: chat, the default) gets the chat
     answer, with an offer (office_offer, a task's proposal in it) when it may be a
     task; with office_mode: task it is answered with a proposal (office_proposal).
@@ -83,11 +102,17 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/admin/company/fact | state | delete | restore   {base, ...}
     GET  /api/v1/ui/admin/company/history?id= | documents?q=
     POST /api/v1/ui/admin/company/extract {paths} | extract/cancel  (proposals from documents)
+    POST /api/v1/ui/admin/company/logo        {content_b64}  (R-A2 company_logo.py: PNG/JPEG)
+    POST /api/v1/ui/admin/company/logo/delete {}
+    POST /api/v1/ui/company/view              {} the effective facts up to the caller's
+                                              clearance, the logo's description, `editable`
+    POST /api/v1/ui/company/logo              {} the logo (content_b64), 404 without one
     GET  /api/v1/ui/admin/update              (E07 updates.py: what the host updater offers and does)
     POST /api/v1/ui/admin/update/install      {version}  (approve the offered release; 202)
     POST /api/v1/ui/admin/update/rollback     {restore_data}  (back to the previous release; 202)
     POST /api/v1/ui/admin/update/check        (check the channel now, at most once a minute; 202)
-
+    POST /api/v1/ui/profile/get               (F1 user_profile.py: the caller's own profile)
+    POST /api/v1/ui/profile/save              {profile, base}  (409 profile_changed)
 The VVS-Drive header is urlsafe base64 of the UTF-8 drive path (corpus.py).
 The status response carries ui-ready / fs-ready / features so the ViVeSecBox
 knows when it may forward user queries (ui-ready) and start sync (fs-ready).
@@ -138,6 +163,7 @@ externally; this adapter is the only thing in front of it.
 import json
 import base64
 import binascii
+import datetime
 import hashlib
 import io
 import ipaddress
@@ -190,6 +216,10 @@ import lifecycle  # noqa: E402
 import llm  # noqa: E402
 import matrix_relay  # noqa: E402
 import named_files  # noqa: E402
+import negative_claim  # noqa: E402
+import chat_focus  # noqa: E402
+import chat_followup  # noqa: E402
+import office_grounding  # noqa: E402
 import office_agent  # noqa: E402
 import office_batch  # noqa: E402
 import office_inventory  # noqa: E402
@@ -197,29 +227,44 @@ import office_task  # noqa: E402
 import office_suggest  # noqa: E402
 import orchestrator  # noqa: E402
 import company_extract  # noqa: E402
+import client_log  # noqa: E402
+import company_logo  # noqa: E402
 import company_profile  # noqa: E402
 import proactive  # noqa: E402
+import prose_task  # noqa: E402
 import person_summary  # noqa: E402
 import purpose  # noqa: E402
 import querylog  # noqa: E402
 import reprocess  # noqa: E402
+import recurrence  # noqa: E402
 import reread  # noqa: E402
+import record_access  # noqa: E402
 import record_rag  # noqa: E402
+import register_compare  # noqa: E402
+import register_tally  # noqa: E402
+import record_pin  # noqa: E402
 import provision  # noqa: E402
 import sample_fill  # noqa: E402
+import source_instruction  # noqa: E402
+import spelling  # noqa: E402
+import schedstore  # noqa: E402
 import scheduler  # noqa: E402
 import scope  # noqa: E402
 import session  # noqa: E402
 import starters  # noqa: E402
 import chat_policy
 import storage  # noqa: E402
+import task_checks  # noqa: E402
 import task_context  # noqa: E402
 import task_report  # noqa: E402
 import task_estimate  # noqa: E402
+import task_schedule  # noqa: E402
 import template_library  # noqa: E402
 import templates  # noqa: E402
+import thread_scopes  # noqa: E402
 import ui_app  # noqa: E402
 import updates  # noqa: E402
+import user_profile  # noqa: E402
 import voice  # noqa: E402
 import watch  # noqa: E402
 import workpack  # noqa: E402
@@ -242,6 +287,21 @@ TENANT_ID = os.environ.get("ADAPTER_TENANT_ID", "default")
 META_PATH = os.environ.get("ADAPTER_META_PATH") or None
 WATCHDOG_SECONDS = int(os.environ.get("ADAPTER_WATCHDOG_SECONDS", "90"))
 MAX_CONTEXT_TOKENS = int(os.environ.get("ADAPTER_MAX_CONTEXT_TOKENS", "4000"))
+CHAT_TOP_K_MAX = 20
+
+
+def _chat_top_k(value):
+    """ADAPTER_CHAT_TOP_K: the passages of an Office chat question in place of the
+    request's top_k (the UI sends 5), at most CHAT_TOP_K_MAX. Unset, empty, not a
+    whole number or not positive: None, the request's top_k stays."""
+    try:
+        k = int(str(value or "").strip())
+    except ValueError:
+        return None
+    return min(k, CHAT_TOP_K_MAX) if k > 0 else None
+
+
+OFFICE_CHAT_TOP_K = _chat_top_k(os.environ.get("ADAPTER_CHAT_TOP_K"))
 # Whole-document analysis (#analyze) feeds the ENTIRE file to the model, so it
 # needs both a wider context budget and a matching model context window —
 # without the latter Ollama truncates the prompt and the tail of the document
@@ -296,6 +356,11 @@ _EXT_CONTENT_TYPE = {
     ".xls": "application/vnd.ms-excel",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".html": "text/html", ".htm": "text/html",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+    ".eml": "message/rfc822", ".msg": "application/vnd.ms-outlook",
+    ".zip": "application/zip",
 }
 
 
@@ -506,6 +571,20 @@ def _vvs_account(caller):
         account = found if found.get("username") else None
         caller.account = account
     return account
+
+
+def _actor_label(caller):
+    """Who a record shows as its author: one readable name per person (the linked local
+    account's display name, else the identity's own name), not the id of the channel the
+    person came in by (`local:anna` on the web channel, a ViVeSecBox user id on the
+    tunnel)."""
+    account = _vvs_account(caller)
+    name = str((account or {}).get("display_name") or getattr(caller, "name", "") or "").strip()
+    if name:
+        return name[:120]
+    user = str(caller.user or "")
+    return user[len(identity.LOCAL_USER_PREFIX):] if user.startswith(identity.LOCAL_USER_PREFIX) \
+        else user
 
 
 def _linked_rooms(caller):
@@ -968,6 +1047,15 @@ if DEFAULT_LANG_CODE not in ("hu", "en", "da", "de"):
 # The analyst planner may read EVERY passage that names its terms (deep.py), a
 # 1-3 minute job that holds the heavy slot. Only "off" disables it.
 DEEP_READ = (os.environ.get("ADAPTER_DEEP_READ", "on") or "on").strip().lower() != "off"
+# Test 8 (X4): an analyst question for a count or a total of records ("how many
+# claims in 2026 Q4, and their total") is counted over every row of the table
+# it names (register_tally.py), not over the few passages a search returns.
+# Only "off" switches it off.
+REGISTER_TALLY = (os.environ.get("ADAPTER_REGISTER_TALLY", "on") or "on").strip().lower() != "off"
+# X16 (test 8): the passages that write a record identifier the chat question names
+# ("ML-2026-0456") go into its context by exact match (record_pin.py), the record's row
+# first. Only "off" switches it off.
+RECORD_PIN = (os.environ.get("ADAPTER_RECORD_PIN", "on") or "on").strip().lower() != "off"
 # R-M5: an Office chat question that needs every file (a list, a count, a total,
 # what is missing) reads its files whole (full_review.py), within these limits.
 FULL_REVIEW = full_review.settings()
@@ -1063,6 +1151,16 @@ llm.ORGANISATION = lambda question, clearance: company_profile.prompt_block(
     COMPANY.facts(), question, clearance)
 
 
+def _company_logo():
+    """The organisation's logo for the built-in look of a written file, or None.
+    A logo that cannot be read never stops a file from being written."""
+    try:
+        return COMPANY.logo()
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[adapter] company logo not used: %s\n" % e)
+        return None
+
+
 def _take_over_card():
     """The organisation card of the first step becomes profile facts, once."""
     try:
@@ -1101,7 +1199,7 @@ class _CompanyReader:
         with self._lock:
             self._state.update(values)
 
-    def start(self, paths, user, access):
+    def start(self, paths, user, access, actor=None):
         with self._lock:
             if self._state.get("state") in ("queued", "running"):
                 return False
@@ -1110,7 +1208,7 @@ class _CompanyReader:
             self._state = {"state": "queued", "user": user, "documents": len(paths),
                            "done": 0, "parts": 0, "proposals": 0, "failed": [],
                            "started_at": int(time.time())}
-        threading.Thread(target=self._run, args=(paths, user, access, self._job),
+        threading.Thread(target=self._run, args=(paths, user, access, self._job, actor),
                          name="company-reader", daemon=True).start()
         return True
 
@@ -1142,7 +1240,7 @@ class _CompanyReader:
                 self._state["parts"] += 1
         return found
 
-    def _run(self, paths, user, access, job):
+    def _run(self, paths, user, access, job, actor=None):
         try:
             with HEAVY_SCHEDULER.slot(job, user, "") as slot_cancel:
                 self._update(state="running")
@@ -1155,7 +1253,7 @@ class _CompanyReader:
                         break
                     try:
                         found = self._read(path, user, access, cancelled)
-                        added = COMPANY.add_proposals(found, user)
+                        added = COMPANY.add_proposals(found, actor or user)
                     except Exception as e:  # noqa: BLE001 -- one document must not stop the rest
                         sys.stderr.write("[adapter] company reading of %s failed: %s\n"
                                          % (path, e))
@@ -1205,6 +1303,7 @@ def _answer_summary(result):
             "citations": len(citations), "sources": querylog.sources_of(citations),
             "graph_calls": [c.get("tool") for c in (result.get("graph") or {}).get("calls") or []],
             "full_reading": bool(result.get("deep")), "clarify": bool(result.get("clarify")),
+            "sampling": result.get("sampling"),
             "error": result.get("error")}
 
 
@@ -1258,6 +1357,10 @@ def _protected_entry(access, result):
 SESSIONS = session.SessionManager.from_env()
 # The active drive a user picked when the ViVeSecBox named none (R-K5).
 DRIVE_CHOICES = drive_choice.DriveChoices.from_env()
+# The user's last "Search in" choice (R-K5, R-A2): kept on the box, per user.
+SCOPE_CHOICES = drive_choice.ScopeChoices.from_env()
+# The user's own profile (F1): background for the model, written by the user.
+USER_PROFILES = user_profile.UserProfiles.from_env()
 # Watchlist pilot (watch.py): off unless ADAPTER_WATCHLIST=on.
 WATCHLIST = watch.enabled_from_env()
 WATCHES = watch.WatchStore.from_env()
@@ -1308,6 +1411,30 @@ def _store_index_dir(path):
                   {"corpus_id": corpus.corpus_id_of_path(path), "tenant_id": TENANT_ID,
                    "path": path, "metadata": {"file": False}, "acl": _flat_acl(path)})
     MIRROR.upsert(path, file=False, mtime=None, size=None)
+
+
+def _store_folder_indexed(folder):
+    """True when `folder` is a folder of the box's own store, indexed now if
+    the mirror lacks it (with the folders above it): a room made on disk that
+    never got a file of its own is not in the mirror, yet it is a valid import
+    target (test 7, B3). Raises while the index cannot be reached."""
+    if not STORE.enabled:
+        return False
+    try:
+        if STORE.kind(folder) != "folder":
+            return False
+    except drivestore.StoreError:
+        return False
+    root = corpus.drive_root_of_path(folder)
+    if root is None:
+        return False
+    chain = [root]
+    for part in folder[len(root) + 1:].split("/") if folder != root else []:
+        chain.append(chain[-1] + "/" + part)
+    for path in chain:
+        if MIRROR.get(path) is None:
+            _store_index_dir(path)
+    return True
 
 
 def _store_index(path):
@@ -1392,6 +1519,54 @@ def _store_holds(path):
     if not STORE.enabled:
         return False
     return INTEGRATION == integration.MODE_STANDALONE or corpus.is_local(path)
+
+
+def _store_scanning(path):
+    """Whether `path` is not in the store yet but an upload to it is still on its
+    way (quarantine, scan, indexing): a file saved a moment ago."""
+    if not _store_holds(path):
+        return False
+    try:
+        return STORE.kind(path) is None and bool(STORE.pending_for(path))
+    except drivestore.StoreError:
+        return False
+
+
+# The viewer's simplified preview of office documents (/ui/file/preview): what the
+# RAG's extractor reads as tables and text and a browser cannot show by itself.
+PREVIEW_EXTENSIONS = frozenset((
+    ".xlsx", ".xlsm", ".xls", ".ods", ".csv", ".tsv",
+    ".docx", ".odt", ".rtf", ".pptx", ".ppt", ".odp",
+))
+PREVIEW_MAX_ROWS = 5000            # shared by the document's tables
+PREVIEW_MAX_TEXT_CHARS = 300000
+
+
+def _preview_of(document):
+    """The reply of /ui/file/preview from an extracted document: its text and
+    tables (with the source row numbers), within the preview's limits."""
+    text = str(document.get("text") or "")
+    truncated = bool(document.get("truncated"))
+    if len(text) > PREVIEW_MAX_TEXT_CHARS:
+        text, truncated = text[:PREVIEW_MAX_TEXT_CHARS], True
+    tables = []
+    stem = os.path.splitext(str(document.get("file") or ""))[0]
+    for table in document.get("tables") or []:
+        if not isinstance(table, dict):
+            continue
+        rows = table.get("rows") or []
+        label = str(table.get("name") or "")
+        # The extractor names a table "<file stem> <sheet>": the tab shows the sheet.
+        if stem and label.startswith(stem + " "):
+            label = label[len(stem) + 1:]
+        tables.append({"name": label,
+                       "header": list(table.get("header") or []),
+                       "rows": rows,
+                       "row_numbers": list(table.get("row_numbers") or []),
+                       "rows_total": table.get("rows_total", len(rows)),
+                       "truncated": bool(table.get("truncated"))})
+    return {"ok": True, "file": document.get("file"), "format": document.get("format"),
+            "text": text, "tables": tables, "truncated": truncated}
 
 # Administration of a standalone box (E27 S7): only callers whose verified
 # token carries the admin role (the authentication service's ADMIN_ROLE).
@@ -1628,6 +1803,14 @@ def factory_reset_action():
     except Exception as e:  # noqa: BLE001
         sys.stderr.write("[adapter] factory reset drive choice purge failed: %s\n" % e)
     try:
+        SCOPE_CHOICES.purge()
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[adapter] factory reset scope choice purge failed: %s\n" % e)
+    try:
+        USER_PROFILES.purge()
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[adapter] factory reset user profile purge failed: %s\n" % e)
+    try:
         DOC_QUESTIONS.purge()
     except Exception as e:  # noqa: BLE001
         sys.stderr.write("[adapter] factory reset doc question purge failed: %s\n" % e)
@@ -1811,7 +1994,7 @@ def _analyze_too_large_message(doc, lang):
 
 
 _GENERATION_INCOMPLETE = {
-    "Hungarian": "A válasz előállítása nem fejeződött be. Próbáld újra.",
+    "Hungarian": "A válasz előállítása nem fejeződött be. Próbálja újra.",
     "English": "The answer generation did not complete. Please try again.",
     "Danish": "Svaret blev ikke færdiggjort. Prøv igen.",
     "German": "Die Antworterstellung wurde nicht abgeschlossen. Bitte versuchen Sie es erneut.",
@@ -1986,8 +2169,9 @@ def _review_plan(query, req_scope, access, source_paths, question=None):
     {kind, files, basis, anchored_from, question}, or None when the plain search
     answers it. The named or selected files (a selected folder: its files), else
     the folder the question names, else the whole scope; our own earlier outputs
-    only when named. Above FULL_REVIEW["max_files"] the files the content search
-    ranks best are read, `anchored_from` says of how many. `question` is the
+    only when named. Above FULL_REVIEW["max_files"] the files the task proposal
+    and the content search rank best are read (_review_anchor), `anchored_from`
+    says of how many. `question` is the
     follow-up rewritten as a standalone question (the map step reads it)."""
     question = question or query
     kind = full_review.kind(query) or full_review.kind(question)
@@ -2007,15 +2191,169 @@ def _review_plan(query, req_scope, access, source_paths, question=None):
         return None
     anchored_from = None
     if len(files) > FULL_REVIEW["max_files"]:
-        pool, ranked = set(files), []
-        for path in _suggest_content(question, req_scope, access):
-            if path in pool and path not in ranked:
-                ranked.append(path)
-        if not ranked:
+        anchored_from, files = len(files), _review_anchor(question, req_scope, access, files)
+        if not files:
             return None
-        anchored_from, files = len(files), ranked[:FULL_REVIEW["anchor_files"]]
     return {"kind": kind, "files": files, "basis": basis, "anchored_from": anchored_from,
             "question": question}
+
+
+def _review_anchor(question, req_scope, access, files):
+    """The FULL_REVIEW["anchor_files"] files a review of too many files reads (X34):
+    those the task proposal's weighing picks (office_suggest.propose: the names,
+    folders, table headers, identifiers and passages of the files, by unit; what
+    the chat's focus weighs too), those with passages first, then the content
+    search's best files. The search alone missed a log and an export whose rows
+    write none of the question's words while their names and columns do."""
+    limit = FULL_REVIEW["anchor_files"]
+    pool = set(files)
+    content = [path for path in _suggest_content(question, req_scope, access) if path in pool]
+    ranked = list(dict.fromkeys(content))
+    proposal = office_suggest.propose(
+        question, req_scope.drive_roots, files, content, max_files=FULL_REVIEW["max_files"],
+        max_total=FULL_REVIEW["max_files"], headers=_suggest_headers(req_scope, access, files),
+        identified=_suggest_identified(question, req_scope, access))
+    picked = [path for path in proposal.get("files") or [] if path in pool]
+    # The proposal's files with passages first, best first; then the rest of it.
+    order = {path: i for i, path in enumerate(ranked)}
+    picked = sorted(picked, key=lambda path: order.get(path, len(order)))
+    chosen = picked[:limit]
+    chosen += [path for path in ranked if path not in chosen][:limit - len(chosen)]
+    return chosen
+
+
+def _register_tally(query, lang, req_scope, access, source_paths):
+    """register_tally.tally over the tables of the scope the caller may see; None
+    when the question asks for no count or total, or the RAG cannot be read (the
+    answer then comes from the search alone)."""
+    check = _visible(access)
+
+    def visible(path):
+        return bool(path) and req_scope.contains_path(path) and check(path)
+
+    def list_tables():
+        res = rag_post_json("/rag/table_headers",
+                            {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
+                             "corpus_ids": list(req_scope.corpus_ids),
+                             "access": access.as_rag()})
+        return [entry for entry in res.get("documents") or []
+                if isinstance(entry, dict) and visible(entry.get("path"))]
+
+    def read_table(path):
+        try:
+            corpus_id = req_scope.corpus_id_for_path(path)
+        except ValueError:
+            return [], None
+        res = rag_post_json("/rag/document_context",
+                            {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                             "source_path": corpus.norm(path),
+                             "max_context_tokens": ANALYZE_DOC_MAX_TOKENS,
+                             "access": access.as_rag()})
+        document = res.get("document") or {}
+        # The RAG falls back to a same-named file elsewhere: only this one counts.
+        if corpus.norm(document.get("source_path") or path) != corpus.norm(path):
+            return [], None
+        return [c for c in _visible_contexts(res.get("contexts") or [], access)
+                if corpus.norm(c.get("source_path") or "") == corpus.norm(path)], document
+
+    only = {corpus.norm(path) for path in source_paths} if source_paths else None
+    try:
+        return register_tally.tally(query, aggregate.LANG_CODES.get(lang or ""), list_tables,
+                                    read_table, only=only)
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] register count unavailable: %s\n" % e)
+        return None
+
+
+def _register_compare(query, files, req_scope, access, fetched=None):
+    """register_compare.compare over the tables among `files` (X34), each read
+    whole from the RAG (or taken from `fetched`, {path: document_context response}
+    of the full review); None when the question asks for nothing missing or
+    contradicting, no two tables share records, or the RAG cannot be read."""
+    if not register_compare.asks(query):
+        return None
+    tables = [path for path in dict.fromkeys(files or ())
+              if workpack.extension(path) in office_suggest.TABLE_EXTENSIONS]
+    if len(tables) < 2:
+        return None
+    check = _visible(access)
+    read, documents = [], {}
+    try:
+        for path in tables[:register_compare.MAX_TABLES]:
+            if not (req_scope.contains_path(path) and check(path)):
+                continue
+            try:
+                corpus_id = req_scope.corpus_id_for_path(path)
+            except ValueError:
+                continue
+            res = (fetched or {}).get(path)
+            if res is None:
+                res = rag_post_json("/rag/document_context",
+                                    {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                                     "source_path": corpus.norm(path),
+                                     "max_context_tokens": ANALYZE_DOC_MAX_TOKENS,
+                                     "access": access.as_rag()})
+            document = res.get("document") or {}
+            # The RAG falls back to a same-named file elsewhere: only this one counts.
+            if corpus.norm(document.get("source_path") or path) != corpus.norm(path):
+                continue
+            read.append((path, [c for c in _visible_contexts(res.get("contexts") or [], access)
+                                if corpus.norm(c.get("source_path") or "") == corpus.norm(path)]))
+            documents[path] = document
+        return register_compare.compare(query, read, documents)
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] register comparison unavailable: %s\n" % e)
+        return None
+
+
+def _focus_tables(contexts, req_scope, access, source_paths):
+    """The files an Office chat's focus compares registers in (X34): the named or
+    selected files, else every visible file of the scope in a unit
+    (office_suggest.unit: a folder, or one code's files in it) a passage came from."""
+    named = [corpus.norm(str(path)).rstrip("/") for path in source_paths or () if path]
+    scope_files = _suggest_files(req_scope, access, named)
+    if named:
+        return [f for f in scope_files if any(workpack.under(f, n) for n in named)]
+    units = {office_suggest.unit(c.get("source_path")) for c in contexts
+             if c.get("source_path")}
+    return [f for f in scope_files if office_suggest.unit(f) in units]
+
+
+def _record_pin(naming, contexts, req_scope, access, source_paths, office_focus):
+    """record_pin.pin over the caller's scope (X16): the passages that write a
+    record identifier the question names, the record's row first, before the
+    search's. Inside the named files, or the files an Office chat focused on by a
+    code or a folder; else the whole scope. (contexts, info); info is None when
+    the question names no identifier, and a failed lookup leaves the search's."""
+    if not record_pin.identifiers(naming):
+        return contexts, None
+    check = _visible(access)
+    named = [corpus.norm(str(path)).rstrip("/") for path in source_paths or () if path]
+    narrowed = None
+    if named:
+        narrowed = lambda path: any(workpack.under(path, n) for n in named)  # noqa: E731
+    elif office_focus and office_focus.get("basis") in (chat_focus.BASIS_CODE,
+                                                        chat_focus.BASIS_FOLDER):
+        chosen, _, _ = chat_focus.focus(naming, _suggest_files(req_scope, access),
+                                        list(req_scope.drive_roots))
+        chosen = set(chosen)
+        narrowed = lambda path: path in chosen  # noqa: E731
+
+    def allowed(path):
+        return (bool(path) and req_scope.contains_path(path) and check(path)
+                and (narrowed is None or narrowed(path)))
+
+    def match(term):
+        res = rag_post_json("/rag/match_chunks",
+                            {"corpus_ids": list(req_scope.corpus_ids), "terms": [term],
+                             "limit": record_pin.MATCH_LIMIT, "access": access.as_rag()})
+        return _visible_contexts(res.get("chunks") or [], access)
+
+    try:
+        return record_pin.pin(naming, match, contexts, MAX_CONTEXT_TOKENS, allowed=allowed)
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] named record lookup unavailable: %s\n" % e)
+        return contexts, None
 
 
 def _full_review(plan, lang, req_scope, access, job_id, user, drive, cancel_event,
@@ -2036,12 +2374,16 @@ def _full_review(plan, lang, req_scope, access, job_id, user, drive, cancel_even
                              "source_path": corpus.norm(path),
                              "max_context_tokens": ANALYZE_DOC_MAX_TOKENS,
                              "access": access.as_rag()})
+        # The register comparison (X34) reads the same tables again from here.
+        plan.setdefault("fetched", {})[path] = res
         return _visible_contexts(res.get("contexts") or [], access)
 
     if stage_callback:
         stage_callback("queued", 0, 0)
+    waiting, queued = time.time(), None
     try:
         with HEAVY_SCHEDULER.slot(job_id or uuid.uuid4().hex, user, drive) as slot_cancel:
+            queued = round(time.time() - waiting, 1)
             contexts, note, info = full_review.review(
                 plan["files"], plan["question"], plan["kind"], lang, fetch,
                 settings_=FULL_REVIEW,
@@ -2050,6 +2392,8 @@ def _full_review(plan, lang, req_scope, access, job_id, user, drive, cancel_even
     except scheduler.QueueCancelled:
         raise llm.GenerationCancelled("cancelled while waiting for the heavy slot")
     info["offer"] = bool(plan["anchored_from"] is not None or info["not_read"])
+    # V6: the wait for the heavy slot (a running task) is apart from the review itself.
+    info["queued_seconds"] = queued
     return contexts, note, info
 
 
@@ -2082,14 +2426,75 @@ def _chat_sample(query, paths):
 
 def _answer(*args, **kwargs):
     """_answer_turn with the company background chosen for this question and
-    this caller's clearance, in this thread only."""
+    this caller's clearance, and the caller's own profile (F1), in this thread
+    only. The profile's base language replaces the answer language only when
+    the user asked for that in it."""
     user = args[0] if args else kwargs.get("user")
     query = args[2] if len(args) > 2 else kwargs.get("query")
     if kwargs.get("access") is None:
         # No directory lookup here: group membership stays unknown (fail-closed).
         kwargs["access"] = ACL.access_for(user, None, None)
-    with llm.organisation_for(query, _clearance_of(kwargs["access"])):
+    mine = USER_PROFILES.profile(user)
+    forced = user_profile.answer_language(mine)
+    if forced:
+        if len(args) > 4:
+            args = args[:4] + (forced,) + args[5:]
+        else:
+            kwargs["lang"] = forced
+    with llm.organisation_for(query, _clearance_of(kwargs["access"])), \
+            llm.user_background(user_profile.prompt_block(mine),
+                                user_profile.clean_or_empty(mine)["address"]), \
+            llm.recorded_calls():
         return _answer_turn(*args, **kwargs)
+
+
+def _own_profile_sources(user, question, access, lang):
+    """Test 8 (X18, X19): the profile passages a question about the user's own
+    organisation or about the user themselves is answered from, cited like a document:
+    the approved company facts up to the caller's clearance (company_profile.asked), and
+    the caller's own profile (user_profile.asked; nobody else's). [] when the question
+    asks about neither or the profile says nothing."""
+    out = []
+    try:
+        facts = COMPANY.facts()
+    except Exception:  # noqa: BLE001 -- an unreadable profile gives no passage
+        facts = []
+    if facts and company_profile.asked(question, _office_own_names()):
+        company = company_profile.profile_context(facts, _clearance_of(access), lang)
+        if company is not None:
+            out.append(company)
+    if user_profile.asked(question):
+        mine = user_profile.source_context(USER_PROFILES.profile(user), lang)
+        if mine is not None:
+            out.append(mine)
+    return out
+
+
+def _profile_guard(answer, question, contexts, own_sources, lang, office_arg):
+    """X29: the answer to a question about the own organisation or the user, held to
+    the profile passages it was given (by their [#n] in `contexts`): the box answers
+    from the company profile when the answer leaves out an asked field it holds (another
+    company's name instead of ours) or says nothing was found; from the user's own
+    profile when it says nothing was found. None: the answer stays."""
+    if office_arg is not None:
+        missing = _office_missing(answer, contexts, lang, office_arg)
+    else:
+        text = (answer or "").strip()
+        cited = set(re.findall(r"\[#(\d+)\]", text)) & {
+            str(position) for position in range(1, len(contexts) + 1)}
+        missing = text in (llm.refusal(lang), confidence.standard_refusal(lang)) or (
+            not cited and office_grounding.admits_missing(text))
+    ours = {id(context) for context in own_sources}
+    for ref, context in enumerate(contexts, 1):
+        if id(context) not in ours:
+            continue
+        if context.get("origin") == "company-profile":
+            replaced = company_profile.guard_answer(answer, question, context, ref, missing)
+        else:
+            replaced = user_profile.guard_answer(answer, context, ref, missing)
+        if replaced is not None:
+            return replaced
+    return None
 
 
 def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=None,
@@ -2111,6 +2516,9 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     analysis cannot miss a section just because the question did not name it.
     Every generated answer carries a confidence score (spec: mandatory), and a
     detected hallucination (ungrounded number) suppresses the answer."""
+    # V6 (test 6): where a slow turn spent its time, in the result and the log.
+    timings = {}
+    started = time.time()
     if req_scope is None:
         req_scope = scope.resolve(drive)
     if access is None:
@@ -2139,6 +2547,18 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         # files this request may see.
         history = task_context.merge(history, _conversation_tasks(
             user, drive, conversation_id, req_scope, access))
+    if action is None and _office_agent_on():
+        # R-K9: a proposal card is not an answer: the question asked again after
+        # its "Dismiss" is answered as asked, not from the card (T04).
+        history = _without_cards(history)
+    # Q10/T06: "put it in a table", "as a Word file" reshapes the previous answer:
+    # its cited passages and files, the grounded path and the number check.
+    reshape = None
+    if action is None and not files and history and _office_agent_on():
+        check = _visible(access)
+        reshape = chat_followup.reshape(
+            query, history, req_scope.corpus_ids,
+            lambda path: req_scope.contains_path(path) and check(path))
     document = None
     # Conversational mode (plain asks only — quick actions are standalone
     # commands): a follow-up is rewritten into a self-contained retrieval
@@ -2211,16 +2631,25 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                        session_scope, profile, conversation_id, agent, lang)
             except graph.GraphError as e:
                 sys.stderr.write("[adapter] orchestrator: graph unavailable: %s\n" % e)
+    elif reshape is not None:
+        retrieval_query = reshape["question"]
     elif action is None and history:
+        stage = time.time()
         retrieval_query, chat_only = llm.condense(query, history, lang)
+        timings["condense"] = round(time.time() - stage, 1)
+    retrieving = time.time()
     source_paths = [str(source) for source in (files or []) if source]
+    if reshape is not None:
+        source_paths = list(reshape["paths"])
     if not source_paths and action is None:
         # Regex names stop at whitespace; the mirror knows the real basenames.
         source_paths = named_files.resolve(MIRROR, req_scope.drive_roots, query,
                                            fallback=llm.source_files(query),
                                            visible=_visible(access))
     evidence_ids = []
-    if action is None and not source_paths:
+    if reshape is not None:
+        evidence_ids = list(reshape["ids"])
+    elif action is None and not source_paths:
         from session import followup_evidence
         evidence_ids = followup_evidence(query, history, req_scope.corpus_ids)
     if source_paths or evidence_ids:
@@ -2239,17 +2668,47 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     # name) reads the sample whole, as an analysis reads its file; the other files are
     # searched as before. The Matrix AI is unchanged.
     chat_sample = None
-    if action is None and not analysing and source_paths and _office_agent_on():
+    if (action is None and not analysing and source_paths and reshape is None
+            and _office_agent_on()):
         chat_sample = _chat_sample(query, source_paths)
+    # Test 8 (X18, X19): a question about the own organisation or about the user is
+    # answered from the profiles too, as cited passages (a sample has its own).
+    own_sources = []
+    if action is None and not analysing and chat_sample is None and reshape is None:
+        own_sources = _own_profile_sources(
+            user, query if retrieval_query == query else "%s\n%s" % (query, retrieval_query),
+            access, lang if lang is not None else llm.ANSWER_LANG)
+        if own_sources:
+            chat_only = False
     # R-M5: an Office chat question that needs every file (a list, a count, a total,
     # what is missing) reads its files whole instead of the best few passages. The
     # Matrix AI is unchanged.
     review_plan = None
     review_info = None
+    pin_info = None
     if (action is None and not analysing and chat_sample is None and not chat_only
+            and reshape is None
             and planned is None and FULL_REVIEW["enabled"] and llm.GENERATE != "off"
             and _office_agent_on()):
         review_plan = _review_plan(query, req_scope, access, source_paths, retrieval_query)
+    # M1-4: the planner's full reading of a count or total ("Hány kárbejelentés van
+    # 2026 Q4-ben, és mennyi az összegük?") read the register's passages and left the
+    # sum to the model, which added it up wrong. A table that holds every record is
+    # counted by the box instead; otherwise the full reading stays.
+    tally = None
+    tally_tried = False
+    if (deep_call is not None and action is None and APP_MODE == APP_ANALYST
+            and REGISTER_TALLY and not analysing and not chat_only and chat_sample is None
+            and review_plan is None and reshape is None):
+        tally_tried = True
+        tally = _register_tally(query, lang, req_scope, access, source_paths)
+        if tally is not None and tally["complete"] and tally["info"].get("matching"):
+            sys.stderr.write("[adapter] register tally: counted %s instead of a full reading\n"
+                             % tally["info"].get("path"))
+            deep_call = None
+        else:
+            tally = None
+    office_focus = None
     if analysing:
         # ONE file, read whole: similarity retrieval would only return the parts
         # that match the question. Started as the analyze action (quick action
@@ -2296,28 +2755,59 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             deep_call["args"], query, lang, req_scope, access, job_id or uuid.uuid4().hex,
             user, drive, cancel_event, stage_callback)
     else:
-        res = rag_post_json("/rag/search_context",
-                            {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
-                             "corpus_ids": list(req_scope.corpus_ids),
-                             "question": retrieval_query, "top_k": top_k,
-                             "max_context_tokens": MAX_CONTEXT_TOKENS,
-                             "source_paths": source_paths,
-                             "evidence_chunk_ids": evidence_ids,
-                             "access": access.as_rag(),
-                             "include_debug": True})
-        contexts = res.get("contexts", [])
+        if action is None and not evidence_ids and _office_agent_on():
+            contexts, office_focus = _office_chat_contexts(
+                query, retrieval_query, top_k, req_scope, access, source_paths)
+            res = {"debug": {"retrieval": "office-focus", **office_focus}}
+        else:
+            res = rag_post_json("/rag/search_context",
+                                {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                                 "corpus_ids": list(req_scope.corpus_ids),
+                                 "question": retrieval_query,
+                                 "top_k": max(top_k, len(evidence_ids)),
+                                 "max_context_tokens": MAX_CONTEXT_TOKENS,
+                                 "source_paths": source_paths,
+                                 "evidence_chunk_ids": evidence_ids,
+                                 "access": access.as_rag(),
+                                 "include_debug": True})
+            contexts = res.get("contexts", [])
+        if action is None and RECORD_PIN:
+            naming = query if retrieval_query == query else "%s\n%s" % (query, retrieval_query)
+            contexts, pin_info = _record_pin(naming, contexts, req_scope, access,
+                                             source_paths, office_focus)
     contexts = _visible_contexts(contexts, access)
     if action is None and not source_paths and doc_target is None:
         # Our own earlier outputs are not sources of a new question, unless the
         # user named or selected one (then `source_paths` is set).
         contexts = [c for c in contexts if not workpack.is_ai_output(
-            c.get("source_path") or "", OFFICE_TASK["result_folder"], req_scope.drive_roots)]
+            c.get("source_path") or "", OFFICE_TASK["result_folder"], req_scope.drive_roots)
+            and not docgen.has_audit(c.get("text"))]
+    # X17: the passages of a weighed focus, swapped for the wide search's when the
+    # answer from them is "not found".
+    focused = list(contexts) if (office_focus or {}).get("basis") == chat_focus.BASIS_FOCUS \
+        and reshape is None else None
+    if reshape is not None:
+        contexts = chat_followup.evidence_first(contexts, reshape["ids"])
+    elif action is None and (review_plan is not None or office_focus is not None):
+        # X34: two registers (a log beside a system export) compared by the box over
+        # every row, first: the passages alone hold a few rows of each.
+        compared = _register_compare(
+            query if retrieval_query == query else "%s\n%s" % (query, retrieval_query),
+            review_plan["files"] if review_plan is not None
+            else _focus_tables(contexts, req_scope, access, source_paths),
+            req_scope, access, (review_plan or {}).get("fetched"))
+        if compared is not None:
+            contexts = compared["contexts"] + contexts
+            res.setdefault("debug", {})["register_compare"] = compared["info"]
     if chat_sample is not None:
         # E32 S7: the approved company fields this caller may see, a source the
         # answer cites (not the background), on this path only.
         company = company_profile.source_context(COMPANY.facts(), _clearance_of(access), lang)
         if company is not None:
             contexts = contexts + [company]
+    if own_sources:
+        # First: the answer's subject; [#1] is the profile the rule names (llm.profile_rules).
+        contexts = own_sources + contexts
     if deep_note:
         # Last, so the passages are [#1]... (the model cited one off with the
         # note first) and the first source card is a document. No path to check.
@@ -2346,31 +2836,204 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         except graph.GraphError as e:
             # The answer still comes from the documents; the graph is an extra.
             sys.stderr.write("[adapter] graph facts unavailable: %s\n" % e)
-    hits = []
-    for i, c in enumerate(contexts, 1):
-        snippet = " ".join((c.get("text") or "")[:200].split())
-        hits.append({"rank": i, "path": c.get("source_path"),
-                     "chunk_id": c.get("chunk_id"),
-                     "page_number": c.get("page_number"),
-                     "score": c.get("score"), "snippet": snippet})
+    if (action is None and APP_MODE == APP_ANALYST and REGISTER_TALLY and not analysing
+            and not chat_only and chat_sample is None and review_plan is None
+            and deep_call is None and reshape is None):
+        if not tally_tried:
+            tally = _register_tally(query, lang, req_scope, access, source_paths)
+        if tally is not None and tally["info"].get("matched") is False:
+            # No table holds the records: said as a note, last (the passages stay
+            # [#1]...), unless the graph counted them over every document.
+            tally = None if aggregate.counted_by_graph(graph_info) else tally
+            if tally is not None:
+                contexts = contexts + tally["contexts"]
+        elif tally is not None:
+            # The figures over the whole table come first: the answer cites them.
+            contexts = tally["contexts"] + contexts
+    hits = _context_hits(contexts)
     # The Office AI chat (R-M14): the drives it searched, named in its prompts and
-    # in its own "nothing relevant found" answer.
-    office_arg = ({"drives": [r.rstrip("/").rsplit("/", 1)[-1] for r in req_scope.drive_roots]}
-                  if _office_agent_on() else None)
-    answer, backend = llm.generate(query, contexts, lang=lang, history=history,
-                                   task=action or ("analyze" if analysing else (
-                                       "sample" if chat_sample is not None else (
-                                           "review" if review_plan is not None else None))),
-                                   params=params,
-                                   num_ctx=ANALYZE_NUM_CTX if analysing or chat_sample
-                                   or deep_call is not None or review_plan is not None
-                                   else None,
-                                   chat_only=chat_only, agent=agent,
-                                   cancel_event=cancel_event,
-                                   progress_callback=progress_callback,
-                                   **({"office": office_arg} if office_arg is not None else {}),
-                                   **({"sample": chat_sample} if chat_sample else {}),
-                                   **({"profile": profile} if profile == "hybrid" else {}))
+    # in its own "nothing relevant found" answer; R-K9: and the folders of a
+    # search narrowed to the files the question points to.
+    office_arg = None
+    if _office_agent_on():
+        office_arg = {"drives": [r.rstrip("/").rsplit("/", 1)[-1]
+                                 for r in req_scope.drive_roots]}
+        if office_focus and office_focus.get("folders"):
+            office_arg["folders"] = list(office_focus["folders"])
+    # R-K11: on the hybrid profile, a question about the box, its products, the
+    # company or its documents (or a security or product attribute) is answered
+    # from the documents only, never filled in from general knowledge.
+    gen_profile = profile
+    gen_history = history
+    office_bound = None
+    if office_arg is not None and action is None and profile == "hybrid":
+        if reshape is not None:
+            office_bound = chat_followup.REASON_FOLLOW_UP
+        elif chat_only and chat_followup.sourced(history):
+            # A turn about a conversation built on the documents ("summarise what
+            # you said"): from the conversation, its figures checked against it.
+            office_bound = chat_followup.REASON_CONVERSATION
+        else:
+            office_bound = office_grounding.reason(
+                query if retrieval_query == query else "%s\n%s" % (query, retrieval_query),
+                _office_own_names(),
+                pointed=bool(source_paths) or (office_focus or {}).get("basis") in (
+                    chat_focus.BASIS_NAMED, chat_focus.BASIS_CODE, chat_focus.BASIS_FOLDER))
+            if not office_bound and own_sources:
+                # X29: "Hol van a telephelyünk?", "Ki vagyok én?" are answered from the
+                # profile passage, never from general knowledge (nor marked as such).
+                office_bound = office_grounding.REASON_OWN
+        if office_bound:
+            gen_profile = "grounded"
+            if office_bound != chat_followup.REASON_CONVERSATION:
+                gen_history = office_grounding.sourced_history(history)
+    timings["retrieval"] = round(time.time() - retrieving, 1)
+    generating = time.time()
+    spelling.reset()
+
+    def generate_answer(passages):
+        text, label = llm.generate(query, passages, lang=lang, history=gen_history,
+                            task=action or ("analyze" if analysing else (
+                                "sample" if chat_sample is not None else (
+                                    "review" if review_plan is not None else None))),
+                            params=params,
+                            num_ctx=ANALYZE_NUM_CTX if analysing or chat_sample
+                            or deep_call is not None or review_plan is not None
+                            else None,
+                            chat_only=chat_only, agent=agent,
+                            cancel_event=cancel_event,
+                            progress_callback=progress_callback,
+                            **({"office": office_arg} if office_arg is not None else {}),
+                            **({"sample": chat_sample} if chat_sample else {}),
+                            **({"profile": gen_profile} if gen_profile == "hybrid" else {}))
+        # X41: "[#1, #3]" counts as the two sources it names in every check below;
+        # X45: a marker never splits a number from its ending or sticks to its digits;
+        # 34/6: "([#1], [#2])" reads "(, )" on the screen.
+        return office_grounding.place_citations(office_grounding.bare_citations(
+            office_grounding.split_citations(text))), label
+    answer, backend = generate_answer(contexts)
+    if (focused is not None and office_arg is not None
+            and _focus_unanswered(answer, contexts, lang, office_arg)):
+        # X17: the weighed focus is a guess; its "not found" is asked once more over
+        # the caller's whole scope (the same search, ACL and access), and the box then
+        # says it searched there, not in the guessed folders.
+        wide, wide_info = _office_widened(retrieval_query, top_k, req_scope, access)
+        narrowed = list(office_focus.get("folders") or [])
+        if wide and [c.get("chunk_id") for c in wide] != [c.get("chunk_id") for c in focused]:
+            sys.stderr.write("[adapter] office chat: focus %s not found, widened to the scope\n"
+                             % (narrowed,))
+            contexts = _swap_contexts(contexts, focused, wide)
+            hits = _context_hits(contexts)
+            office_focus = dict(wide_info, narrowed=narrowed)
+            res = {"debug": {"retrieval": "office-focus", **office_focus}}
+            office_arg.pop("folders", None)
+            spelling.reset()
+            answer, backend = generate_answer(contexts)
+            backend = (backend or "") + " (focus widened)"
+        elif wide:
+            # X39: the whole scope's search holds the same passages: it was searched
+            # there, so the box's not-found text names the drive, not the folder.
+            boxed = llm.office_not_found(lang if lang is not None else llm.ANSWER_LANG,
+                                         office_arg["drives"], office_arg.get("folders"))
+            office_focus = dict(wide_info, narrowed=narrowed)
+            res = {"debug": {"retrieval": "office-focus", **office_focus}}
+            office_arg.pop("folders", None)
+            if (answer or "").strip() == boxed:
+                answer = llm.office_not_found(lang if lang is not None else llm.ANSWER_LANG,
+                                              office_arg["drives"])
+    if own_sources and answer:
+        guarded_answer = _profile_guard(answer, query, contexts, own_sources, lang, office_arg)
+        if guarded_answer is not None:
+            sys.stderr.write("[adapter] own profile: answer replaced from the profile %r\n"
+                             % answer[:200])
+            answer = guarded_answer
+            backend = (backend or "") + " (answered from the profile)"
+    timings["generate"] = round(time.time() - generating, 1)
+    if spelling.last():
+        # the spelling guard's share of "generate" (its correction call included)
+        timings["spelling"] = spelling.last().get("seconds")
+    if answer:
+        # Q10: the "Adatkontroll & Audit Info" footer is the box's, added below; one the
+        # model wrote itself (copied from an earlier saved answer) goes, so it reaches
+        # neither the history nor a saved document.
+        answer = docgen.drop_audit(answer)
+    breakdown_note = ""
+    if answer and tally is not None and tally["info"].get("breakdowns"):
+        # X30: a breakdown the answer gives (by claim type) is held to the box's own
+        # per-group figures over the whole table; a wrong one goes, the box's is said.
+        answer, broken = register_tally.check_answer(answer, tally["info"])
+        if broken:
+            sys.stderr.write("[adapter] register tally: breakdown by %s corrected\n" % broken)
+            breakdown_note = register_tally.breakdown_note(
+                aggregate.LANG_CODES.get(lang or llm.detect_lang(query) or "")
+                or DEFAULT_LANG_CODE, tally["info"], broken)
+            backend = (backend or "") + " (breakdown corrected)"
+            if not answer.strip():
+                answer, breakdown_note = breakdown_note, ""
+    office_lang = lang if lang is not None else llm.ANSWER_LANG
+    office_text = (llm.office_not_found(office_lang, office_arg["drives"],
+                                        office_arg.get("folders"))
+                   if office_arg is not None else None)
+    office_general = False
+    office_figures = []
+    calc_figures = []
+    withheld_text = None
+    if office_arg is not None and action is None and gen_profile == "hybrid" and answer:
+        cited = set(re.findall(r"\[#(\d+)\]", answer)) & {
+            str(position) for position in range(1, len(contexts) + 1)}
+        if not cited and office_grounding.admits_missing(answer):
+            # R-K11: the model took it for a document question the passages do not
+            # cover: no general-knowledge fill, the box says where it searched.
+            sys.stderr.write("[adapter] office chat: unsourced hybrid answer replaced\n")
+            answer = office_text
+            backend = (backend or "") + " (unsourced answer replaced)"
+        elif not cited and not office_grounding.drawn_from(
+                answer, [context.get("text") for context in contexts
+                         if context.get("origin") not in ("graph-note", "search-note")],
+                query):
+            office_general = True
+            # Test 5 (Q3): its own amounts and percentages are said to be unchecked.
+            office_figures = office_grounding.unsourced_figures(answer, [query] + [
+                text for context in contexts
+                for text in (context.get("text"), context.get("source_path"))] + [
+                turn.get("content") for turn in history or []
+                if turn.get("role") == "assistant"])
+            if office_figures:
+                backend = (backend or "") + " (unsourced figures noted)"
+        else:
+            if not cited:
+                # X41: uncited, but its words are the passages': not general knowledge.
+                backend = (backend or "") + " (uncited, drawn from the passages)"
+            # Test 5 (Q3): an answer built on the documents is held to their figures, as
+            # on the grounded path.
+            check = confidence.score(contexts, answer, question=query, history=history)
+            if check["suppress"]:
+                bad = (check["components"].get("context_adherence") or {}).get("ungrounded")
+                sys.stderr.write("[adapter] suppress (hybrid): ungrounded=%s answer=%r\n"
+                                 % (bad, answer[:400]))
+                # X48 (UC13): the data the passages hold, verbatim and with no result,
+                # rather than a bare refusal with no source
+                answer = confidence.withheld(
+                    office_lang, answer, contexts, bad or (),
+                    llm.task_button(office_lang)) or confidence.standard_refusal(lang)
+                withheld_text = answer
+                backend = (backend or "") + " (suppressed: ungrounded numbers)"
+            else:
+                calc_figures = confidence.unchecked_figures(check["components"])
+    office_hint = None
+    if office_arg is not None and action is None and answer:
+        # R-K9: the files are on the drive: a request to upload, attach or paste
+        # one goes, and the box says where it searched and what to do instead.
+        cleaned, removed = llm.strip_upload_requests(answer)
+        if removed and _scope_readable(req_scope, access):
+            sys.stderr.write("[adapter] office chat: %d upload request(s) removed\n" % removed)
+            if cleaned.strip():
+                answer = cleaned
+                office_hint = llm.office_hint(office_lang, office_arg["drives"],
+                                              office_arg.get("folders"))
+            else:
+                answer = office_text
+            backend = (backend or "") + " (upload request removed)"
     degenerate = (analysing and contexts and answer is not None
                   and len(answer.strip()) < ANALYZE_MIN_ANSWER_CHARS)
     if degenerate:
@@ -2379,16 +3042,39 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                             document.get("chunks_total"), answer[:200]))
         answer = _analyze_too_large_message(document, lang)
         backend = (backend or "") + " (did not fit the context window)"
-    conf = confidence.score(contexts, answer, question=query, history=history,
-                            conversational=chat_only) if profile == "grounded" else None
-    if answer and conf and conf["suppress"]:
+    # The box's own not-found text names drives and folders ("03_Medtech"): no
+    # claim of the model to check against the passages.
+    scored = None if office_text is not None and (answer or "").strip() == office_text \
+        else answer
+    conf = confidence.score(contexts, scored, question=query, history=history,
+                            conversational=chat_only) if gen_profile == "grounded" else None
+    if scored and conf and conf["suppress"]:
         # Spec: detected hallucination (ungrounded figure) -> the defensive
         # standard response replaces the fabricated text.
         bad = (conf["components"].get("context_adherence") or {}).get("ungrounded")
         sys.stderr.write("[adapter] suppress (action=%s): ungrounded=%s answer=%r\n"
                          % (action, bad, (answer or "")[:400]))
-        answer = confidence.standard_refusal(lang)
+        withheld_text = confidence.withheld(
+            office_lang, answer, contexts, bad or (),
+            llm.task_button(office_lang)) if office_arg is not None and action is None \
+            else None
+        answer = withheld_text or confidence.standard_refusal(lang)
         backend = (backend or "") + " (suppressed: ungrounded numbers)"
+    elif scored and conf:
+        calc_figures = confidence.unchecked_figures(conf["components"])
+    if calc_figures:
+        # X1 (test 8): a calculation the box could not check is marked, not replaced.
+        backend = (backend or "") + " (unchecked calculation noted)"
+    guarded = [key for label, key in ((llm.FOREIGN_LABEL, "foreign_script"),
+                                      (llm.CUT_LABEL, "cut_answer"),
+                                      ("(breakdown corrected)", "breakdown_corrected"))
+               if label in (backend or "")]
+    if guarded and conf is not None and answer and not conf["suppress"]:
+        # Marked foreign text or an answer cut at the token budget: never green.
+        conf["score"] = min(conf["score"], 84)
+        if conf["band"] == confidence.GREEN:
+            conf["band"] = confidence.AMBER
+        conf["degraded"] = list(conf.get("degraded") or []) + guarded
     if not (answer or "").strip():
         # Generation produced nothing (model off, unreachable, or the reasoning
         # budget ran out). The score only measures retrieval, so leaving it as
@@ -2402,12 +3088,19 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     not_answers = {llm.refusal(lang), confidence.standard_refusal(lang),
                    _generation_incomplete_message(lang)}
     if office_arg is not None:
-        not_answers.add(llm.office_not_found(lang, office_arg["drives"]))
+        not_answers.add(llm.office_not_found(lang, office_arg["drives"],
+                                             office_arg.get("folders")))
+        not_answers.add(office_text)
+    if withheld_text:
+        not_answers.add(withheld_text)
     counting_note = None
     if (action is None and not analysing and deep_call is None and review_plan is None
             and not chat_only
             and (answer or "").strip() not in not_answers
             and aggregate.asks_for_count(query)
+            and aggregate.aggregates(query, answer)
+            and not (pin_info is not None and pin_info.get("complete"))
+            and not (tally is not None and tally["complete"])
             and not aggregate.counted_by_graph(orchestrated[1] if orchestrated else None)):
         counting_note = aggregate.partial_note(contexts, lang)
         if counting_note and conf is not None:
@@ -2415,11 +3108,40 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             if conf["band"] == confidence.GREEN:
                 conf["band"] = confidence.AMBER
             conf["degraded"] = list(conf.get("degraded") or []) + ["partial_count"]
+    # 22/4: a passage the answer was written from holds text addressed to an AI: said
+    # under the answer (the prompt already keeps it data), never green.
+    instructed = [] if chat_only else [
+        context.get("source_path") or context.get("title") for context in contexts or []
+        if context.get("origin") not in ("graph-note", "search-note") + llm.PROFILE_ORIGINS
+        and source_instruction.holds(context.get("text"))]
+    instruction_note = source_instruction.note(
+        lang or llm.detect_lang(query) or DEFAULT_LANG_CODE, instructed) if instructed else ""
+    if instruction_note and conf is not None and answer and not conf["suppress"]:
+        conf["score"] = min(conf["score"], 84)
+        if conf["band"] == confidence.GREEN:
+            conf["band"] = confidence.AMBER
+        conf["degraded"] = list(conf.get("degraded") or []) + ["source_instruction"]
+    # Test 6 (V8): "nem volt SLA-sértés" that no passage states: the answer stays (it may
+    # rest on complete data), the box says it did not check that, and it is never green.
+    negatives = negative_claim.unsupported(answer, [
+        context.get("text") for context in contexts or []]) if (
+        office_arg is not None and action is None and not chat_only
+        and (answer or "").strip() not in not_answers) else []
+    negative_note = negative_claim.note(
+        office_lang, negatives, llm.task_button(office_lang)) if negatives else ""
+    if negatives:
+        backend = (backend or "") + " (unsupported negative claim noted)"
+        if conf is not None and not conf["suppress"]:
+            conf["score"] = min(conf["score"], 84)
+            if conf["band"] == confidence.GREEN:
+                conf["band"] = confidence.AMBER
+            conf["degraded"] = list(conf.get("degraded") or []) + ["negative_claim"]
     _, citations = llm.build_context(contexts)
-    if profile == "hybrid" and answer:
+    if gen_profile == "hybrid" and answer:
         valid_refs = {str(citation["ref"]) for citation in citations}
-        answer = re.sub(r"\[#(\d+)\]", lambda match: match.group(0)
-                        if match.group(1) in valid_refs else "", answer)
+        answer = office_grounding.bare_citations(re.sub(
+            r"[ \t]*\[#(\d+)\]", lambda match: match.group(0)
+            if match.group(1) in valid_refs else "", answer))
         used_refs = set(re.findall(r"\[#(\d+)\]", answer))
         citations = [citation for citation in citations if str(citation["ref"]) in used_refs]
     # Only completed exchanges go into the conversation memory (an empty answer
@@ -2444,6 +3166,12 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     if display and orchestrated is not None and orchestrated[1].get("caveat"):
         display = display + "\n\n" + "\n".join(
             ("> " + line) if line else ">" for line in orchestrated[1]["caveat"].split("\n"))
+    claim_note = orchestrator.partial_claim_note(
+        answer, orchestrated[1], lang if lang is not None else llm.ANSWER_LANG) \
+        if display and orchestrated is not None else None
+    if claim_note:
+        # B1 (Q10): "each only one" drawn from a cut table, whatever the prompt said.
+        display = display + "\n\n> " + claim_note
     if display and orchestrated is None and graph_info and graph_info.get("namesakes"):
         # Two people of one name must not read as one, whatever the model wrote.
         display = display + "\n\n" + "\n".join("> " + line for line in graph_info["namesakes"])
@@ -2453,13 +3181,36 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             "> " + line for line in deep_note[0]["text"].split("\n") if line.strip())
     if display and counting_note:
         display = display + "\n\n> " + counting_note
+    if display and breakdown_note:
+        display = display + "\n\n" + "\n".join(
+            "> " + line for line in breakdown_note.split("\n"))
+    if display and instruction_note:
+        display = display + "\n\n> " + instruction_note
+    if display and negative_note:
+        display = display + "\n\n> " + negative_note
+    if display and calc_figures:
+        display = display + "\n\n> " + confidence.calculation_note(
+            office_lang, calc_figures,
+            llm.task_button(office_lang) if office_arg is not None else None)
+    if display and office_hint:
+        display = display + "\n\n> " + office_hint
+    if display and office_general and (answer or "").strip() != (office_text or "").strip():
+        # R-K11: general knowledge, said as such under the answer.
+        display = display + "\n\n> " + office_grounding.general_note(office_lang)
+        if office_figures:
+            display = display + "\n\n> " + office_grounding.figures_note(
+                office_lang, office_figures, llm.task_button(office_lang))
+    # .51 (P1): the temperature and seed of the answer's model calls, and any at another one
+    sampling = llm.sampling_summary(llm.recorded() or [])
     if display:
         display = display + "\n\n" + (confidence.footer(conf, citations, aid, lang)
                 if conf is not None else
-                "---\n**Adatkontroll & Audit Info**\n* Profile: hybrid\n* Audit ID: " + aid)
+                "---\n**Adatkontroll & Audit Info**\n* Profile: hybrid\n* Audit ID: " + aid) \
+            + "\n* " + llm.sampling_line(sampling)
     result = {"ok": True, "drive": corpus.norm(drive), "user": user,
               "corpus_id": corpus_id, "answer": display, "backend": backend,
               "action": action, "profile": profile, "audit_id": aid,
+              "sampling": sampling,
               "agent": (agent or "").strip().lower() or llm.DEFAULT_AGENT,
               "confidence": {"score": conf["score"], "band": conf["band"],
                              "message": confidence.band_message(conf["band"], lang),
@@ -2482,6 +3233,10 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         result["document"] = document
     if chat_sample is not None:
         result["sample"] = chat_sample
+    if tally is not None:
+        result["register_tally"] = tally["info"]
+    if pin_info is not None:
+        result["record_pin"] = pin_info
     if graph_info is not None:
         result["graph"] = graph_info
     if orchestrated is not None and PROACTIVE:
@@ -2493,13 +3248,42 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                 or DEFAULT_LANG_CODE
             result["suggestions"] = proactive.suggestions(run, query, turns=len(history),
                                                           code=code)
-            result["observations"] = proactive.observations(run, query, code=code)
+            result["observations"] = proactive.observations(
+                run, query, code=code, cited=[c.get("path") for c in result.get("citations") or []])
         except Exception as e:  # noqa: BLE001 -- advisory, never fails the answer
             sys.stderr.write("[adapter] proactive: %s\n" % e)
     if deep_info is not None:
         result["deep"] = deep_info
     if review_info is not None:
         result["full_review"] = review_info
+        timings["review_queue"] = review_info.get("queued_seconds")
+        timings["review"] = review_info.get("seconds")
+        timings["review_calls"] = review_info.get("calls")
+    timings["total"] = round(time.time() - started, 1)
+    result["timings"] = timings
+    sys.stderr.write("[adapter] turn timings: %s; %s\n" % (
+        " ".join("%s=%s" % item for item in sorted(timings.items())), backend))
+    if office_focus is not None:
+        result["office_focus"] = office_focus
+    if office_bound:
+        # R-K11: why a hybrid chat question was answered from the documents only.
+        result["office_source_bound"] = office_bound
+    if reshape is not None:
+        # Q10: the previous answer's passages this follow-up was answered from.
+        result["follow_up_sources"] = len(reshape["ids"])
+    if office_general and (answer or "").strip() != (office_text or "").strip():
+        result["office_general"] = True
+    if instruction_note:
+        result["source_instructions"] = sorted(set(str(name) for name in instructed))
+    if negatives:
+        result["office_negative_claims"] = negatives
+    if office_arg is not None and action is None and (
+            office_hint is not None or (answer or "").strip() in (
+                office_text, llm.office_not_found(lang, office_arg["drives"],
+                                                  office_arg.get("folders")))):
+        # R-K9: nothing relevant found, or an upload request taken out: the task
+        # (which reads the complete files) is offered under the answer.
+        result["office_weak"] = True
     if conversation_id:
         result["conversation_id"] = conversation_id
     # Keep the trace so a later /ui/feedback rating can be stored WITH what the
@@ -2511,7 +3295,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         "question": query,
         "retrieval_query": retrieval_query if retrieval_query != query else None,
         "answer": answer, "backend": backend,
-        "confidence": result["confidence"],
+        "confidence": result["confidence"], "sampling": sampling,
         "citations": citations, "hits": hits,
     })
     return result
@@ -2583,6 +3367,7 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
     stage = lambda phase, done, total: JOBS.stage(user, drive, job_id, phase, done, total)
     request = job.get("request") or {}
     decision, record = None, None
+    recognition = None
     task_mode = request.get("office_mode") == OFFICE_MODE_TASK
     # R-K3: "how many PDFs are there", "list the files": the inventory answers in
     # chat mode, over the whole selection and without a model; no task is offered.
@@ -2591,6 +3376,7 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
     if request.get("suggest") and action is None and _office_agent_on() and inventory is None:
         # E30 A8b: is this chat message a task? Never in the way of the answer.
         # In task mode the user said so: no recognition, the proposal is the turn.
+        recognising = time.time()
         try:
             decision, record = _suggest(user, drive, query, req_scope, access,
                                         request.get("conversation_id") or None, files,
@@ -2599,6 +3385,7 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
             sys.stderr.write("[adapter] task recognition failed: %s: %s\n"
                              % (type(e).__name__, e))
             decision, record = None, None
+        recognition = round(time.time() - recognising, 1)
     log_kind = action or "ask"
     try:
         listed = None
@@ -2623,6 +3410,13 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
                                          request.get("conversation_id") or None,
                                          access=access, job_id=job_id, stage_callback=stage,
                                          thread_scope=request.get("thread_scope"))
+            if recognition is not None and isinstance(payload, dict) \
+                    and isinstance(payload.get("timings"), dict):
+                # V6: the task recognition (a model call on a cue) runs before the answer.
+                payload["timings"]["recognition"] = recognition
+                if recognition >= 1:
+                    sys.stderr.write("[adapter] task recognition took %ss (%s)\n"
+                                     % (recognition, (decision or {}).get("by")))
             # Chat mode (R-M3): the answer always comes; a task or an unsure
             # message gets the offer under it, a task with its proposal ready.
             if (decision or {}).get("kind") in (office_suggest.TASK, office_suggest.UNCERTAIN) \
@@ -2645,6 +3439,13 @@ def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
                     and "office_offer" not in payload and request.get("suggest")):
                 payload["office_offer"] = {
                     "kind": office_suggest.UNCERTAIN, "by": "full_review",
+                    "text": office_suggest.text("offer", lang or llm.detect_lang(query))}
+            # R-K9: the search found nothing relevant (or the answer asked for an
+            # upload): the task reads the complete files; not after a "Dismiss".
+            if (isinstance(payload, dict) and payload.get("office_weak") and payload.get("ok")
+                    and "office_offer" not in payload and request.get("suggest")):
+                payload["office_offer"] = {
+                    "kind": office_suggest.UNCERTAIN, "by": "not_found",
                     "text": office_suggest.text("offer", lang or llm.detect_lang(query))}
     except llm.GenerationCancelled as e:
         code, payload = 499, {"ok": False, "error": str(e)}
@@ -2947,6 +3748,22 @@ def _office_agent_on():
     return APP_MODE == APP_WORKSPACE and OFFICE_TASK["enabled"]
 
 
+def _office_own_names():
+    """R-K11: the names that make an Office chat question one about the user's own
+    company (only to route it to the documents, never shown): the company profile's
+    effective name and short name, and ADAPTER_OFFICE_OWN_TERMS."""
+    names = office_grounding.own_terms()
+    try:
+        facts = COMPANY.facts()
+    except Exception:  # noqa: BLE001 -- an unreadable profile adds no name
+        facts = []
+    for fact in facts or ():
+        if (fact.get("group"), fact.get("field")) in (("legal", "name"), ("legal", "short_name")) \
+                and fact.get("state") == "effective" and str(fact.get("value") or "").strip():
+            names.append(str(fact["value"]))
+    return names
+
+
 # The switch at the chat input (R-M3): a chat message never becomes a task by
 # itself; in task mode it is proposed as one.
 OFFICE_MODE_CHAT, OFFICE_MODE_TASK = "chat", "task"
@@ -2961,6 +3778,26 @@ def _task_source(request, items):
     if INTEGRATION != integration.MODE_STANDALONE and box_user:
         channel = workpack.ChannelSource(MIRROR, WSFS, box_user, timeout=GETFILE_TIMEOUT)
     return office_task.source_for(items, workpack.StoreSource(STORE), channel, _store_holds)
+
+
+def _task_ocr_lookup(req_scope, access):
+    """O3: the work pack's `ocr_lookup`: the recognised pages the index holds for
+    a scan of the task (/rag/document_ocr), for the same path and version, under
+    the request's scope and the caller's ACL; None when it cannot be asked."""
+    def lookup(pack_file):
+        try:
+            corpus_id = req_scope.corpus_id_for_path(pack_file.path)
+        except ValueError:
+            return None
+        try:
+            return rag_post_json("/rag/document_ocr", {
+                "corpus_id": corpus_id, "tenant_id": TENANT_ID, "source_path": pack_file.path,
+                "mtime": pack_file.index_mtime, "size": pack_file.size,
+                "access": access.as_rag()})
+        except Exception as e:  # noqa: BLE001 -- the scan stays unreadable
+            sys.stderr.write("[adapter] task OCR lookup failed: %s\n" % e)
+            return None
+    return lookup
 
 
 def _task_lang(request):
@@ -2992,6 +3829,32 @@ def _task_fill(path, raw, result, store, texts, request, model, library=None, re
     inputs = sample_fill.Inputs(result, store, texts, request.get("query") or "",
                                 result.get("lang"), company=company, report=report)
     return sample_fill.prepare(path, raw, inputs, model, TEMPLATE_FILL, library)
+
+
+# What the task's planner and writer read with the company profile's facts.
+_TASK_PROFILE_NOTE = ("(The approved profile of the user's OWN organisation: 'we', 'us' and "
+                      "'our company' mean this organisation; take its name, numbers, sites "
+                      "and contacts from here. Any other company a document names is another "
+                      "party, never the user's own organisation.)")
+
+
+def _task_profile_texts(request, access, lang):
+    """Test 8 (X18): [(title, text)] of the approved company facts up to the caller's
+    clearance, a document of a task about the own organisation ("levélvázlat a cégünk
+    nevében, aláírás: név, cégjegyzékszám, telephely"): the planner does not ask for them
+    and the text's number check finds them. [] for any other task."""
+    asked = "\n".join(str(request.get(key) or "") for key in ("query", "root_query"))
+    try:
+        facts = COMPANY.facts()
+    except Exception:  # noqa: BLE001 -- an unreadable profile adds nothing
+        return []
+    if not facts or not company_profile.asked(asked, _office_own_names()):
+        return []
+    company = company_profile.profile_context(facts, _clearance_of(access), lang)
+    if company is None:
+        return []
+    title, _, lines = company["text"].partition("\n")
+    return [(company["title"], "%s\n%s\n%s" % (title, _TASK_PROFILE_NOTE, lines))]
 
 # What a library template that cannot be used says to the caller (status, error).
 _LIBRARY_REFUSALS = {"not_found": (404, "template_not_found"),
@@ -3101,10 +3964,50 @@ def _load_merged(store, result):
         table["table"] = entry["name"]
 
 
+def _refined_tables(user, drive, request):
+    """R-M9: the result tables of the task a refinement refines (the caller's own job),
+    for the engine to see the correction it asks for; None when there is none."""
+    parent = request.get("refines")
+    job = JOBS.get(user, drive, parent) if parent else None
+    tables = (((job or {}).get("result") or {}).get("result") or {}).get("tables")
+    return list(tables) if tables else None
+
+
+def _refined_report(user, drive, request):
+    """W5: the report of the task a refinement refines (the caller's own job), or None."""
+    parent = request.get("refines")
+    job = JOBS.get(user, drive, parent) if parent else None
+    report = ((job or {}).get("result") or {}).get("report")
+    return report if isinstance(report, dict) else None
+
+
+def _prose_kind(request, query, sample):
+    """R-M16: whether the task is a text written from the documents (prose_task.wants);
+    a refinement (W5) also when the request it refines asks for one: "fix the penalty"
+    of a contract summary names no document itself."""
+    kind = prose_task.wants(query, sample)
+    if kind or not request.get("refines"):
+        return kind
+    return prose_task.wants(request.get("root_query") or "", sample)
+
+
+def _letter_sender(profile, access):
+    """34/3: who signs a template letter: the requester's own profile (name, role) and
+    the company profile's name this caller may see; a part not known stays empty."""
+    mine = user_profile.clean_or_empty(profile)
+    try:
+        company = company_profile.document_facts(COMPANY.facts(), _clearance_of(access))
+    except Exception:  # noqa: BLE001 -- an unreadable profile leaves the placeholder
+        company = {}
+    return {"name": mine.get("name") or "", "role": mine.get("role") or "",
+            "company": company.get(("legal", "name")) or ""}
+
+
 def _task_worker(job_id, user, drive, cancel_event=None):
     """One office agent task: the work pack is built again, inside the scope of
     the request, the engine runs on it and a finished task gets its report
-    description (the draft). Nothing is saved here: see /ui/task/save."""
+    description (the draft). Nothing is saved here (see /ui/task/save), except
+    the complete result of a scheduled run (F2, _schedule_finished)."""
     if _user_locked(user):
         JOBS.finish(user, drive, job_id, 499, {"ok": False, "error": "user access locked"})
         return
@@ -3131,6 +4034,14 @@ def _task_worker(job_id, user, drive, cancel_event=None):
         return HEAVY_SCHEDULER.slot(job_id, user, drive)
 
     inner = TASK_MODEL()
+    # F1: the user's own profile is the planner's and the editor's background;
+    # its base language is the task's only when the user asked for that.
+    mine = USER_PROFILES.profile(user)
+    background = user_profile.prompt_block(mine)
+    task_lang = user_profile.answer_language(mine) or _task_lang(request)
+    profile_texts = _task_profile_texts(
+        request, access, task_lang or llm.detect_lang(request.get("query") or "")
+        or request.get("lang"))
     pack, store, result, fill, sample_raw = None, None, None, None, None
     library, problem = None, None
     query = request.get("query") or ""
@@ -3183,7 +4094,8 @@ def _task_worker(job_id, user, drive, cancel_event=None):
                                    visible=_visible(access),
                                    result_folder=conf["result_folder"],
                                    limits=office_task.pack_limits(conf),
-                                   exclude=[sample] if sample else ())
+                                   exclude=[sample] if sample else (),
+                                   ocr_lookup=_task_ocr_lookup(req_scope, access))
             if sample and sample_raw is None and not library:
                 sample, sample_raw = _task_sample(source, sample, req_scope, access)
             elif library_id and library is None and problem is None:
@@ -3192,6 +4104,8 @@ def _task_worker(job_id, user, drive, cancel_event=None):
             stores.append(opened)
             built.load(opened)
             description, found = office_agent.pack_inputs(built, opened)
+            # Test 8 (X18): first, so no text budget cuts it.
+            found = profile_texts + found
             if sample:
                 description = office_agent.with_sample(
                     description, library["name"] if library else sample,
@@ -3201,14 +4115,22 @@ def _task_worker(job_id, user, drive, cancel_event=None):
             context = request.get("context")
             if note:
                 context = "%s\n\n%s" % (context, note) if context else note
+            if request.get("schedule_note"):
+                # F2: the run's date, for the request's relative periods
+                context = "%s\n\n%s" % (context, request["schedule_note"]) if context \
+                    else request["schedule_note"]
+            stop = office_agent.ASK_UNATTENDED if request.get("schedule_id") \
+                else office_agent.ASK_STOP
             task = office_agent.Task(
                 query, opened, description, found,
                 model=office_task.SlotModel(slot, cancel_event, inner, on_call),
-                limits=office_task.agent_limits(conf), lang=_task_lang(request),
+                limits=office_task.agent_limits(conf), lang=task_lang,
                 params=request.get("params") or {}, cancel=cancel_event,
                 context=context, origin=request.get("root_query"),
                 answered=request.get("answered"), sample=bool(sample),
-                ask=ask or (office_agent.ASK_ASSUME if capped else office_agent.ASK_STOP))
+                ask=ask or (office_agent.ASK_ASSUME if capped else stop),
+                background=background, prose=bool(_prose_kind(request, query, sample)),
+                before=_refined_tables(user, drive, request) if groups is None else None)
             running[:] = [task]
             return built, opened, task.run(), found
 
@@ -3286,25 +4208,52 @@ def _task_worker(job_id, user, drive, cancel_event=None):
             result["question_limit"] = int(request.get("question_round") or 0)
         on_call()
         report = None
-        if mode == "inventory" and not cancel_event.is_set():
-            # The inventory's tables and texts are worded by the code: no editor call.
-            report = task_report.describe(result, None, store=None, texts=())
-        elif not cancel_event.is_set() and result["status"] in (office_agent.DONE,
-                                                                office_agent.PARTIAL):
-            JOBS.stage(user, drive, job_id, "report", 0, 0)
-            report = task_report.describe(result, office_task.SlotModel(slot, cancel_event,
-                                                                        inner),
-                                          store=store, texts=texts)
+
+        def plan_deck(report):
             # B3: a deck follows the slides the request or an outline file lists.
             deck = deck_outline.plan(
-                report, result, request.get("query") or "", texts,
+                report, result, query, texts,
                 office_task.SlotModel(slot, cancel_event, inner),
                 company=company_profile.document_facts(COMPANY.facts(),
                                                        _clearance_of(access)),
                 store=store, sample=sample)
             if deck:
                 report["deck"] = deck
-        if sample and report is not None and not cancel_event.is_set():
+
+        if mode == "inventory" and not cancel_event.is_set():
+            # The inventory's tables and texts are worded by the code: no editor call.
+            report = task_report.describe(result, None, store=None, texts=())
+        elif not cancel_event.is_set() and (_prose_kind(request, query, sample) or
+                                            result.get("text_only")) and \
+                prose_task.applies(result):
+            # R-M16: a presentation or a document with nothing to calculate is written
+            # from the documents' text; never "done" without it. A refinement's (W5) is
+            # written from the result it refines and keeps its unnamed parts. X20: so is
+            # a task over documents only whose planner found nothing to compute.
+            JOBS.stage(user, drive, job_id, "report", 0, 0)
+            report = prose_task.finish(result, office_task.SlotModel(slot, cancel_event, inner),
+                                       texts, store=store, background=background,
+                                       context=request.get("context"),
+                                       previous=_refined_report(user, drive, request),
+                                       sender=_letter_sender(mine, access))
+            if result["status"] == office_agent.DONE:
+                plan_deck(report)
+        elif not cancel_event.is_set() and result["status"] in (office_agent.DONE,
+                                                                office_agent.PARTIAL):
+            JOBS.stage(user, drive, job_id, "report", 0, 0)
+            report = task_report.describe(result, office_task.SlotModel(slot, cancel_event,
+                                                                        inner),
+                                          store=store, texts=texts, background=background)
+            plan_deck(report)
+        elif not cancel_event.is_set() and result["status"] == office_agent.FAILED:
+            # K1: nothing was computed: the panel still says why and what is missing,
+            # worded by the code (no editor call); there is nothing to approve or save.
+            # The documents' text only gives the labels their accents (no model call).
+            report = task_report.describe(result, None, store=store, texts=texts)
+        if report is not None and request.get("schedule_id"):
+            _schedule_notes(report, request)
+        if sample and report is not None and not cancel_event.is_set() and \
+                result["status"] in (office_agent.DONE, office_agent.PARTIAL):
             JOBS.stage(user, drive, job_id, "template", 0, 0)
             if problem:
                 fill = sample_fill.broken(library, sample_fill.format_of(sample), problem)
@@ -3326,8 +4275,10 @@ def _task_worker(job_id, user, drive, cancel_event=None):
     except workpack.WorkPackError as e:
         code, payload = e.status, dict(e.as_dict(), ok=False, kind=office_task.KIND)
     except Exception as e:  # noqa: BLE001
-        code, payload = 500, {"ok": False, "kind": office_task.KIND,
-                              "error": "%s: %s" % (type(e).__name__, e)}
+        # Q6: the details go to the log, never to the user (no raw SQLite text)
+        sys.stderr.write("[adapter] task %s failed: %s: %s\n" % (job_id, type(e).__name__, e))
+        code, payload = 500, {"ok": False, "kind": office_task.KIND, "error": "internal_error",
+                              "message": "the task stopped on an internal error"}
     finally:
         for opened in stores:
             opened.close()
@@ -3348,11 +4299,698 @@ def _task_worker(job_id, user, drive, cancel_event=None):
         job_id, user, code, payload.get("task_status") or payload.get("error"),
         len(pack.files) if pack is not None else 0,
         len((result or {}).get("model_calls") or [])))
-    JOBS.finish(user, drive, job_id, code, payload)
+    extra = {}
+    if request.get("schedule_id"):
+        extra = _schedule_finished(user, drive, job_id, request, code, payload, req_scope,
+                                   access)
+    JOBS.finish(user, drive, job_id, code, payload, **extra)
 
 
 TASKS = scheduler.HeavyScheduler(_task_worker, max_queued_per_user=OFFICE_TASK["queue_max"],
                                  workers=HEAVY_WORKERS)
+
+
+# -- scheduled tasks (F2, R-M12) ------------------------------------------------------
+# A finished and approved task runs again by a rule (task_schedule.py), in the name
+# of its user, as an ordinary task of the queue above (one at a time, the GPU gate's
+# "task" class). Its scope and ACL are computed again at every run and only narrow
+# the stored ones; a complete ("done") result is saved without a person's approval,
+# a partial one waits for it, a question or a failure only shows in the list.
+SCHEDULE = task_schedule.settings()
+SCHEDULES = schedstore.ScheduleStore.from_env()
+BOX_TZ, BOX_TZ_NAME = recurrence.box_zone()
+_ADDED_INSTRUCTIONS = {"Hungarian": "Kiegészítő utasítások:", "Danish": "Yderligere instruktioner:",
+                       "German": "Zusätzliche Anweisungen:"}
+# What a scheduled run takes over from the approved task's request: never the
+# conversation it was asked in (a run reads fresh data, not an earlier result).
+_SCHEDULE_KEEP = ("kind", "items", "params", "lang", "purpose", "run", "types", "sample",
+                  "with_report", "answered", "box_user", "scope_drives", "added_items")
+
+
+def _schedule_on():
+    return _office_agent_on() and SCHEDULE["enabled"] and SCHEDULES.enabled() and \
+        JOBS.enabled()
+
+
+def _schedule_caller_ok(caller):
+    """Who may schedule: a ViVeSecBox user (the tile), whose drives the box can
+    confirm without a live request, and on a paired box a web (local) account, whose
+    state, roles and rooms the auth service answers without a session
+    (/auth/link/principal, the link key). Standalone mode has no such call."""
+    if caller is None or not caller.user:
+        return False
+    if caller.local:
+        return TWO_CHANNEL and LINK.enabled
+    return INTEGRATION != integration.MODE_STANDALONE
+
+
+def _schedule_is_local(record):
+    """Whether a schedule belongs to a web (local) account: its user is in the local
+    namespace, which a ViVeSecBox user can never name (_authenticate)."""
+    return str(record.get("user") or "").casefold().startswith(identity.LOCAL_USER_PREFIX)
+
+
+def _schedule_principal(record):
+    """The web account of a local schedule as the auth service knows it now
+    (authlink.AuthLink.principal); authlink.LinkError when it cannot answer."""
+    if not (TWO_CHANNEL and LINK.enabled):
+        raise authlink.LinkError(503, "link_unavailable")
+    return LINK.principal(str(record["user"])[len(identity.LOCAL_USER_PREFIX):])
+
+
+def _schedule_query(user, drive, job):
+    """The request a schedule runs: a refinement's (R-M9) is the original request with
+    the refining messages under "Additional instructions:", in their order."""
+    chain, seen = [], set()
+    current = job
+    while current is not None and current.get("job_id") not in seen:
+        seen.add(current.get("job_id"))
+        request = current.get("request") or {}
+        chain.insert(0, str(request.get("query") or "").strip())
+        parent = request.get("refines")
+        current = JOBS.get(user, drive, parent) if parent else None
+    request = job.get("request") or {}
+    if len(chain) == 1 and request.get("root_query") and request.get("refines"):
+        chain.insert(0, str(request["root_query"]).strip())
+    chain = [text for text in chain if text]
+    if len(chain) <= 1:
+        return chain[0] if chain else ""
+    label = _ADDED_INSTRUCTIONS.get(str(request.get("lang") or ""), "Additional instructions:")
+    return "%s\n\n%s\n%s" % (chain[0], label, "\n".join("- %s" % text for text in chain[1:]))
+
+
+def _schedule_target(record):
+    """Where a schedule saves: its target, or the drive of its task."""
+    return corpus.norm(record.get("target") or record.get("drive") or "")
+
+
+def _schedule_roots(record, target=True):
+    """The drives a run needs: its folders' and files', its sample's, its target
+    (`target=False`: only the drives it reads)."""
+    request = record.get("request") or {}
+    paths = list(request.get("items") or []) + [office_task.sample_path(request) or ""]
+    roots = [corpus.drive_root_of_path(corpus.norm(path)) for path in paths if path]
+    if target:
+        roots.append(_schedule_target(record))
+    return [root for root in dict.fromkeys(roots) if root]
+
+
+def _schedule_granted(record, principal=None):
+    """The drives the schedule's user is granted now, without a request: the
+    entitlements file, the box's fresh answer (drive_probe, never cached; asked only
+    for drives the file does not grant) and the local rooms of the linked account.
+    A web account's (`principal`, _schedule_principal): what its web channel would
+    give it now (_web_drives) -- its rooms and its linked ViVeSecBox user's
+    entitled drives, never the box probe, which its requests do not get either.
+    drive_probe.ChannelDown when the box cannot be asked."""
+    if _schedule_is_local(record):
+        if not principal or principal.get("state") != "active":
+            return set()
+        return set(_web_drives(_schedule_caller(record, principal)))
+    request = record.get("request") or {}
+    box_user = request.get("box_user") or record.get("user")
+    needed = [corpus.norm(root) for root in request.get("scope_drives") or []]
+    needed = list(dict.fromkeys(needed + [_schedule_target(record)]))
+    granted = set()
+    if ENTITLEMENTS is not None:
+        for raw in ENTITLEMENTS.drives_for(box_user):
+            root = corpus.norm(str(raw or ""))
+            try:
+                corpus.corpus_id_of_drive(root)
+            except ValueError:
+                continue
+            if not corpus.is_local(root):
+                granted.add(root)
+    if SCOPE_ALL_DRIVES:
+        granted.update(root for root in _known_drive_roots() if not corpus.is_local(root))
+    shared = [root for root in needed if not corpus.is_local(root)]
+    if any(root not in granted for root in shared) and SCOPE_BOX_PROBE and \
+            integration.vivesecbox_surfaces(INTEGRATION):
+        granted.update(DRIVE_PROBE.drives_for(box_user, fresh=True, strict=True))
+    if any(corpus.is_local(root) for root in needed) and TWO_CHANNEL and LINK.enabled:
+        account = LINK.account(box_user, False)
+        if account.get("username"):
+            granted.update(root for root in (corpus.norm(raw) for raw in
+                                             account.get("drives") or ())
+                           if corpus.is_local(root))
+    return granted
+
+
+def _schedule_caller(record, principal=None):
+    """Whom a run acts as. A web account's identity is built from `principal` (its
+    state now, _schedule_principal): its roles, groups, rooms and linked ViVeSecBox
+    user, as its next token would carry them; without one it has no rights."""
+    request = record.get("request") or {}
+    if _schedule_is_local(record):
+        account = principal if (principal or {}).get("state") == "active" else {}
+        rooms = tuple(raw for raw in account.get("drives") or ()
+                      if corpus.is_local(corpus.norm(str(raw or ""))))
+        return identity.Identity(record["user"], identity.SOURCE_TOKEN,
+                                 groups=account.get("groups"), roles=account.get("roles"),
+                                 drives=rooms, vvs_user=account.get("vvs_user"), local=True)
+    return identity.Identity(request.get("box_user") or record.get("user"),
+                             identity.SOURCE_HEADER, upn=record.get("upn"))
+
+
+def _schedule_shift(record, due):
+    """The run's request: its periods moved to the run's day (D4), in the request,
+    the answers and the parameters. (query, answered, params, shifts)."""
+    request = record.get("request") or {}
+    created = recurrence.local_date(record.get("template_created") or record["created"], BOX_TZ)
+    run = recurrence.local_date(due, BOX_TZ)
+    query, shifts = task_checks.shift_periods(request.get("query") or "", created, run)
+    answered = []
+    for item in request.get("answered") or []:
+        moved, more = task_checks.shift_periods(str(item.get("answer") or ""), created, run)
+        answered.append(dict(item, answer=moved))
+        shifts += more
+    params = {}
+    for name, value in (request.get("params") or {}).items():
+        moved, more = task_checks.shift_periods(str(value), created, run) \
+            if isinstance(value, str) else (value, [])
+        params[name] = moved
+        shifts += more
+    return query, answered, params, list(dict.fromkeys(tuple(pair) for pair in shifts))
+
+
+def _schedule_note(due):
+    day = datetime.datetime.fromtimestamp(due, BOX_TZ)
+    return ("Scheduled run: nobody reviews it before it is saved. The run date is %s (%s), "
+            "in the box's time zone (%s). Read every relative period of the request (last "
+            "week, yesterday, this month) from this date."
+            % (day.strftime("%Y-%m-%d"), day.strftime("%A"), BOX_TZ_NAME))
+
+
+def _schedule_launch(record, due, catchup, manual=False):
+    """Queue one run of a schedule: (task_schedule.LAUNCHED, job_id), or why not.
+    `manual`: "Run now", `due` is now (the periods move to today)."""
+    user, drive, sid = record["user"], record["drive"], record["schedule_id"]
+    template = record.get("request") or {}
+    principal = None
+    if _schedule_is_local(record):
+        try:
+            principal = _schedule_principal(record)
+        except authlink.LinkError:
+            return task_schedule.RETRY, "lifecycle_unavailable"
+        if principal.get("state") != "active":
+            sys.stderr.write("[adapter] schedule %s of %s: the account is %s -> paused\n"
+                             % (sid, user, principal.get("state")))
+            return task_schedule.PAUSE, task_schedule.USER_LOCKED
+    caller = _schedule_caller(record, principal)
+    state = _user_locked(user, *caller.keys())
+    if state == "unavailable":
+        return task_schedule.RETRY, "lifecycle_unavailable"
+    if state:
+        return task_schedule.PAUSE, task_schedule.USER_LOCKED
+    try:
+        granted = _schedule_granted(record, principal)
+    except drive_probe.ChannelDown:
+        return task_schedule.RETRY, task_schedule.SOURCE_UNAVAILABLE
+    kept = [root for root in template.get("scope_drives") or [] if corpus.norm(root) in granted]
+    target = _schedule_target(record)
+    if not kept or target not in granted or any(
+            root not in [corpus.norm(k) for k in kept]
+            for root in _schedule_roots(record, target=False)):
+        sys.stderr.write("[adapter] schedule %s of %s: a drive is no longer granted -> paused\n"
+                         % (sid, user))
+        return task_schedule.PAUSE, task_schedule.OUT_OF_SCOPE
+    query, answered, params, shifts = _schedule_shift(record, due)
+    request = {key: template[key] for key in _SCHEDULE_KEEP if key in template}
+    request.update(query=query, answered=answered, params=params, scope_drives=kept,
+                   access=_access_of(caller).to_dict(), origin="background", continues=None,
+                   task_title=record.get("title"), schedule_id=sid, schedule_due=due,
+                   schedule_catchup=bool(catchup), schedule_shift=[list(p) for p in shifts],
+                   schedule_note=_schedule_note(due), schedule_target=target,
+                   schedule_manual=bool(manual))
+    if principal is not None:
+        # the ViVeSecBox user the account is linked to now, not when it was scheduled
+        request["box_user"] = caller.vvs_user
+    named = list(request.get("items") or []) + ([office_task.sample_path(request)]
+                                                if office_task.sample_path(request) else [])
+    if not _task_source(request, named).available():
+        return task_schedule.RETRY, task_schedule.SOURCE_UNAVAILABLE
+    job_id = uuid.uuid4().hex
+    JOBS.create(job_id, user, drive, request)
+    try:
+        TASKS.submit(job_id, user, drive, (job_id, user, drive))
+    except scheduler.QueueFull:
+        JOBS.cancel_queued(user, drive, job_id)
+        JOBS.delete(user, drive, job_id)
+        return task_schedule.RETRY, task_schedule.QUEUE_FULL
+    sys.stderr.write("[adapter] schedule %s of %s: run %s queued (due %s%s)\n" % (
+        sid, user, job_id, recurrence.local_text(due, BOX_TZ), ", catch-up" if catchup else ""))
+    return task_schedule.LAUNCHED, job_id
+
+
+def _schedule_skipped(record, due, reason, count=1):
+    """A run that did not happen, as a failed task of the list (its "new" mark tells)."""
+    user, drive, sid = record["user"], record["drive"], record["schedule_id"]
+    template = record.get("request") or {}
+    job_id = uuid.uuid4().hex
+    info = {"schedule_id": sid, "due": due, "outcome": "skipped", "reason": reason,
+            "count": int(count or 1)}
+    JOBS.create(job_id, user, drive, {
+        "kind": office_task.KIND, "origin": "background", "query": template.get("query") or "",
+        "task_title": record.get("title"), "items": list(template.get("items") or []),
+        "scope_drives": list(template.get("scope_drives") or []), "schedule_id": sid,
+        "schedule_due": due})
+    JOBS.finish(user, drive, job_id, 409, {"ok": False, "kind": office_task.KIND,
+                                           "error": "schedule_skipped", "reason": reason,
+                                           "count": info["count"], "due": due},
+                schedule_run=info)
+    sys.stderr.write("[adapter] schedule %s of %s: %d run(s) skipped: %s\n"
+                     % (sid, user, info["count"], reason))
+
+
+class _ScheduleHooks:
+    """The box's side of the runner (task_schedule.Runner)."""
+
+    @staticmethod
+    def job_status(record):
+        job_id = (record.get("pending") or {}).get("job_id")
+        try:
+            job = JOBS.get(record["user"], record["drive"], job_id) if job_id else None
+        except ValueError:
+            job = None
+        return job.get("status") if job else None
+
+    @staticmethod
+    def launch(record, due, catchup, manual=False):
+        return _schedule_launch(record, due, catchup, manual)
+
+    @staticmethod
+    def skipped(record, due, reason, count):
+        _schedule_skipped(record, due, reason, count)
+
+    @staticmethod
+    def channel_ready():
+        return _redeliver_channel_ready()
+
+    @staticmethod
+    def redeliver(record, item):
+        return _schedule_redeliver(record, item)
+
+    @staticmethod
+    def redelivered(record, item, kind, value):
+        _schedule_redelivered(record, item, kind, value)
+
+
+def _redeliver_channel_ready():
+    """fs_ready with a connected file channel: the box is unlocked, present, and the
+    ViVeSecBox holds the ws-fs channel."""
+    if STORAGE.is_locked() or _PRESENCE_LOST[0]:
+        return False
+    connected = getattr(WSFS, "connected", None)
+    return bool(connected()) if callable(connected) else False
+
+
+def _schedule_redeliver(record, item):
+    """Send a scheduled run's stored result to its ViVeSecBox drive again, in the name
+    of the schedule's user, with its rights checked now as at a launch: a locked
+    user or a target no longer granted gives up (the copy stays for download), an
+    unanswered check or a down channel tries again. (kind, value) for the runner."""
+    user, drive = record["user"], record["drive"]
+    try:
+        job = JOBS.get(user, drive, item["job_id"])
+    except ValueError:
+        job = None
+    if job is None:
+        return task_schedule.GAVE_UP, "job_gone"
+    stored = str(item.get("stored") or "")
+    content = FILES.get(user, drive, stored) if stored else None
+    if content is None:
+        return task_schedule.GAVE_UP, "stored_gone"
+    principal = None
+    if _schedule_is_local(record):
+        try:
+            principal = _schedule_principal(record)
+        except authlink.LinkError:
+            return task_schedule.RETRY, "lifecycle_unavailable"
+        if principal.get("state") != "active":
+            return task_schedule.GAVE_UP, task_schedule.USER_LOCKED
+    caller = _schedule_caller(record, principal)
+    state = _user_locked(user, *caller.keys())
+    if state == "unavailable":
+        return task_schedule.RETRY, "lifecycle_unavailable"
+    if state:
+        return task_schedule.GAVE_UP, task_schedule.USER_LOCKED
+    target = corpus.norm(str(item.get("target") or ""))
+    try:
+        granted = _schedule_granted(dict(record, target=target), principal)
+    except drive_probe.ChannelDown:
+        return task_schedule.RETRY, task_schedule.SOURCE_UNAVAILABLE
+    if not target or corpus.is_local(target) or target not in granted:
+        sys.stderr.write("[adapter] schedule %s of %s: the target of run %s is no longer "
+                         "granted -> not sent again\n"
+                         % (record["schedule_id"], user, item["job_id"]))
+        return task_schedule.GAVE_UP, task_schedule.OUT_OF_SCOPE
+    if principal is not None:
+        box_user = caller.vvs_user
+    else:
+        box_user = (job.get("request") or {}).get("box_user") or \
+            (record.get("request") or {}).get("box_user") or user
+    if not box_user:
+        return task_schedule.GAVE_UP, "no-channel"
+    try:
+        reply = _put_to_drive(box_user, target, stored, content)
+    except wsfs.ChannelError:
+        return task_schedule.RETRY, "no-channel"
+    if reply.get("path"):
+        FILES.delete(user, drive, stored)
+        return task_schedule.SAVED, reply["path"]
+    return task_schedule.GAVE_UP, reply.get("error") or "unknown"
+
+
+def _schedule_redelivered(record, item, kind, value):
+    """Write a try of sending a stored result again into its run's job: on success
+    the run and its save turn `saved` (the list shows where); `redeliver` keeps the
+    tries and why it was given up."""
+    user, drive, job_id = record["user"], record["drive"], item["job_id"]
+    try:
+        job = JOBS.get(user, drive, job_id)
+    except ValueError:
+        job = None
+    if job is None:
+        return
+    now = time.time()
+    run = dict(job.get("schedule_run") or {})
+    redeliver = dict(run.get("redeliver") or {}, stored=item.get("stored"),
+                     target=item.get("target"), attempts=int(item.get("attempts") or 0))
+    changes = {}
+    if kind == task_schedule.SAVED:
+        redeliver.update(saved_at=now, last_error=None)
+        run.update(outcome="saved", path=value, reason=None)
+        saves, entry = [], None
+        for save in job.get("task_saves") or []:
+            if entry is None and save.get("schedule_id") and not save.get("transferred") \
+                    and save.get("name") == item.get("stored"):
+                save = entry = dict(save, transferred=True, path=value, reason=None,
+                                    redelivered=now)
+            saves.append(save)
+        changes["task_saves"] = saves
+        if entry is not None:
+            _save_event(user, drive, job, {"path": value}, entry)
+        sys.stderr.write("[adapter] schedule %s of %s: run %s sent to the drive (try %d)\n"
+                         % (record["schedule_id"], user, job_id, redeliver["attempts"]))
+    elif kind == task_schedule.GAVE_UP:
+        redeliver["gave_up"] = value
+        sys.stderr.write("[adapter] schedule %s of %s: run %s not sent again: %s\n"
+                         % (record["schedule_id"], user, job_id, value))
+    else:
+        redeliver["last_error"] = value
+    run["redeliver"] = redeliver
+    JOBS.update(user, drive, job_id, schedule_run=run, **changes)
+    last = record.get("last") or {}
+    if last.get("job_id") == job_id:
+        SCHEDULES.update(user, drive, record["schedule_id"],
+                         last=dict(last, outcome=run.get("outcome"), path=run.get("path"),
+                                   reason=run.get("reason"), redeliver=redeliver))
+
+
+_SCHEDULE_LOCK = threading.RLock()
+# A stored result's first try to its drive again: after the run's job is written.
+REDELIVER_FIRST_DELAY = 60.0
+
+
+def _schedule_runner():
+    """The runner over the box's schedules; a round and a "Run now" share one lock."""
+    return task_schedule.Runner(SCHEDULES, _ScheduleHooks(), SCHEDULE, BOX_TZ,
+                                lock=_SCHEDULE_LOCK)
+
+
+def _schedule_loop():
+    while True:
+        time.sleep(task_schedule.TICK_SECONDS)
+        if not _schedule_on() or STORAGE.is_locked() or _PRESENCE_LOST[0]:
+            continue
+        try:
+            _schedule_runner().tick()
+        except Exception as e:  # noqa: BLE001 -- the loop must keep running
+            sys.stderr.write("[adapter] schedule round failed: %s\n" % e)
+        try:
+            _schedule_runner().redeliver()
+        except Exception as e:  # noqa: BLE001 -- the loop must keep running
+            sys.stderr.write("[adapter] schedule redelivery round failed: %s\n" % e)
+
+
+def _schedule_notes(report, request):
+    """The report says it is a scheduled run, and how its periods moved."""
+    lang = report.get("lang") or "en"
+    due = request.get("schedule_due")
+    notes = []
+    if due:
+        notes.append(task_report.phrase("scheduled_run", lang,
+                                        date=recurrence.local_text(due, BOX_TZ),
+                                        zone=BOX_TZ_NAME))
+    shifts = request.get("schedule_shift") or []
+    if shifts:
+        notes.append(task_report.phrase("scheduled_shift", lang, shifts=", ".join(
+            "%s \u2192 %s" % (old, new) for old, new in shifts)))
+    report["assumptions"] = notes + list(report.get("assumptions") or [])
+
+
+def _schedule_writer(caller):
+    """Whether a scheduled run may write into a local room: the rights of the linked
+    local account (or of the web account itself), as /ui/task/save checks them."""
+    if not caller.local and INTEGRATION != integration.MODE_STANDALONE \
+            and _vvs_account(caller) is None:
+        return False
+    return drivestore.may_write(STORE_WRITERS, _app_access(caller))
+
+
+def _schedule_may_write(record):
+    """Whether a run's result may be written into a local room when it is saved: a
+    web account is asked again, and one that cannot be confirmed active writes
+    nothing (its result stays for download)."""
+    principal = None
+    if _schedule_is_local(record):
+        try:
+            principal = _schedule_principal(record)
+        except authlink.LinkError:
+            return False
+        if principal.get("state") != "active":
+            return False
+    return _schedule_writer(_schedule_caller(record, principal))
+
+
+def _box_offset(moment):
+    """The box zone's UTC offset in minutes at `moment`: a scheduled run's file is named
+    in the zone its times are shown in, whatever the process's own TZ handling."""
+    offset = datetime.datetime.fromtimestamp(moment, BOX_TZ).utcoffset()
+    return int(offset.total_seconds() // 60) if offset is not None else 0
+
+
+def _schedule_master(req_scope, access):
+    try:
+        found = TEMPLATE_LIBRARY.default_master(library_rooms(req_scope.drive_roots, access))
+    except Exception as e:  # noqa: BLE001 -- a save never fails for the look of its slides
+        sys.stderr.write("[adapter] default slide master not used: %s\n" % e)
+        return None
+    return found[1] if found else None
+
+
+def _schedule_log(user, drive, job, kind, summary, access):
+    request = job.get("request") or {}
+    summary = dict(summary, job_id=job["job_id"], schedule_id=request.get("schedule_id"),
+                   task_status=(job.get("result") or {}).get("task_status"))
+    return _log_query(user, drive, scope.rebuild(drive, request.get("scope_drives")), kind,
+                      request.get("purpose") or {}, request.get("query") or "", summary,
+                      access=access)
+
+
+def _schedule_save(user, drive, job, record, req_scope, access):
+    """Save a scheduled run's complete result without a person's approval (D1): the
+    schedule's output and target, the report marked as such. (extra job fields,
+    outcome info)."""
+    request = job.get("request") or {}
+    sid = request["schedule_id"]
+    output = record.get("output") or office_task.OUTPUT_REPORT
+    fmt = record.get("format") if output == office_task.OUTPUT_REPORT else ""
+    if output not in office_task.outputs(job):
+        # the sample could not be filled this time: the own report instead
+        output, fmt = office_task.OUTPUT_REPORT, (record.get("format")
+                                                  if record.get("format") in office_task.FORMATS
+                                                  else "docx")
+    output, fmt = _task_output_choice(job, output, fmt)
+    report = (job.get("result") or {}).get("report") or {}
+    now = time.time()
+    notice = task_report.phrase("scheduled_notice",
+                                task_report.report_lang(report.get("lang")),
+                                date=recurrence.local_text(now, BOX_TZ))
+    writer = _schedule_may_write(record)
+    box_user = request.get("box_user")
+    content = _task_content(job, output, fmt, None, req_scope, access, box_user,
+                            lambda: _schedule_master(req_scope, access), notice=notice)
+    name = office_task.result_name(report.get("title"), fmt, offset=_box_offset(now))
+    digest = hashlib.sha256(content).hexdigest()
+    if not _schedule_log(user, drive, job, "task:approve", {"ok": True}, access) or \
+            not _schedule_log(user, drive, job, "task:save",
+                              {"ok": True, "format": fmt, "output": output, "sha256": digest,
+                               "size": len(content)}, access):
+        raise _SaveRefused(503, {"ok": False, "error": "query log unavailable"})
+    target = corpus.norm(request.get("schedule_target") or record.get("target") or drive)
+    if _store_holds(target):
+        # the target was checked at the launch (a granted drive), not only the drives read
+        save_scope = req_scope if req_scope.contains_root(target) else \
+            scope.rebuild(drive, list(req_scope.drive_roots) + [target])
+        out = _store_save(user, drive, target, name, content, fmt, writer,
+                          save_scope, access)
+    else:
+        out = _deliver_file(user, drive, name, content, fmt, box_user, False, target)
+    entry = _save_entry(user, out, fmt, output, digest, schedule_id=sid)
+    _save_event(user, drive, job, out, entry)
+    STORE.event("agent_approve", user, corpus.norm(drive), job=job["job_id"], schedule=sid)
+    done = {"outcome": "saved" if out.get("transferred") else "stored",
+            "path": out.get("path"), "reason": out.get("reason"), "format": fmt}
+    if not out.get("transferred") and out.get("reason") == "no-channel" and box_user \
+            and not _store_holds(target) and not corpus.is_local(target):
+        # the channel was down: sent again when it is back (_schedule_redeliver)
+        done["redeliver"] = {"stored": out.get("name"), "target": target, "attempts": 0}
+    return ({"task_approved": {"by": user, "at": now, "schedule_id": sid},
+             "task_saves": [entry]}, done)
+
+
+def _schedule_finished(user, drive, job_id, request, code, payload, req_scope, access):
+    """A scheduled run ended: save a complete result, keep the outcome with the job
+    and the schedule. The extra fields JOBS.finish writes with the result."""
+    sid = request.get("schedule_id")
+    due = request.get("schedule_due")
+    now = time.time()
+    info = {"schedule_id": sid, "due": due, "finished": now,
+            "late": bool(due and now > due and not request.get("schedule_manual"))}
+    if request.get("schedule_manual"):
+        info["manual"] = True
+    extra = {}
+    status = payload.get("task_status") if code == 200 else None
+    record = SCHEDULES.get(user, drive, sid)
+    if code != 200:
+        info.update(outcome="failed", reason=payload.get("error"))
+    elif status == office_agent.DONE and not office_task.open_questions(payload):
+        if record is None:
+            info.update(outcome="not_saved", reason="schedule_deleted")
+        else:
+            job = {"job_id": job_id, "request": request, "result": payload, "status": "done"}
+            try:
+                extra, done = _schedule_save(user, drive, job, record, req_scope, access)
+                info.update(done)
+            except _SaveRefused as e:
+                info.update(outcome="not_saved", reason=e.body.get("error"))
+            except Exception as e:  # noqa: BLE001 -- the run's result stays for a manual save
+                sys.stderr.write("[adapter] schedule %s: the result was not saved: %s\n"
+                                 % (sid, e))
+                info.update(outcome="not_saved", reason="error")
+    elif status == office_agent.PARTIAL:
+        info["outcome"] = "partial"
+    elif status == office_agent.QUESTION or (status == office_agent.DONE
+                                               and office_task.open_questions(payload)):
+        info["outcome"] = "question"
+    else:
+        info.update(outcome="failed", reason=status)
+    extra["schedule_run"] = info
+    if record is not None:
+        started = (JOBS.get(user, drive, job_id) or {}).get("started")
+        durations = list(record.get("durations") or [])
+        if code == 200 and isinstance(started, (int, float)) and now > started:
+            durations = (durations + [round(now - started, 1)])[-task_schedule.HISTORY:]
+        changes = {"durations": durations, "last": dict(info, job_id=job_id, at=now)}
+        with _SCHEDULE_LOCK:
+            if info.get("redeliver"):
+                fresh = SCHEDULES.get(user, drive, sid) or record
+                # first try a minute later: the job's save is written after this
+                changes["redeliver"] = list(fresh.get("redeliver") or []) + [dict(
+                    info["redeliver"], job_id=job_id, since=now,
+                    next_at=now + REDELIVER_FIRST_DELAY)]
+            SCHEDULES.update(user, drive, sid, **changes)
+    return extra
+
+
+def _pause_schedules(keys, reason):
+    """A locked or deleted user's schedules stop (lifecycle)."""
+    keys = {key for key in keys if key}
+    paused = 0
+    for record in SCHEDULES.all():
+        request = record.get("request") or {}
+        if record.get("state") == task_schedule.STATE_ACTIVE and (
+                record.get("user") in keys or request.get("box_user") in keys):
+            SCHEDULES.update(record["user"], record["drive"], record["schedule_id"],
+                             state=task_schedule.STATE_PAUSED, paused_reason=reason)
+            paused += 1
+    return paused
+
+
+def _schedule_from_job(user, drive, job, output, fmt, target):
+    """The task part of a schedule of the approved `job`: its request (never the
+    conversation), its output (default: what was last saved, else the filled sample
+    or the own DOCX report) and its target (default: where it was last saved, else
+    the task's drive). _SaveRefused for an output the task cannot give."""
+    request = job.get("request") or {}
+    saves = [entry for entry in job.get("task_saves") or [] if not entry.get("schedule_id")]
+    last = saves[-1] if saves else {}
+    output, fmt = _task_output_choice(job, output or last.get("output"),
+                                      fmt or last.get("format"))
+    available = office_task.outputs(job)
+    if available and output not in available:
+        raise _SaveRefused(409, {"ok": False, "error": "output_unavailable", "output": output,
+                                 "outputs": available})
+    target = target or (corpus.drive_root_of_path(corpus.norm(last["path"]))
+                        if last.get("transferred") and last.get("path") else None) or drive
+    return {"job_id": job["job_id"],
+            "title": str(request.get("task_title") or request.get("query") or "")[
+                :office_task.MAX_QUERY_CHARS],
+            "request": dict({key: request[key] for key in _SCHEDULE_KEEP if key in request},
+                            query=_schedule_query(user, drive, job)),
+            "template_created": job.get("created"),
+            "template_seconds": max(0.0, float(job.get("finished") or 0)
+                                    - float(job.get("started") or 0)),
+            "output": output, "format": fmt, "target": corpus.norm(str(target))}
+
+
+def _task_lineage(user, drive, job):
+    """The ids of a task and of the tasks it continues (an answer) or refines."""
+    ids, current = [], job
+    while current is not None and current.get("job_id") not in ids and len(ids) < 50:
+        ids.append(current.get("job_id"))
+        request = current.get("request") or {}
+        parent = request.get("continues") or request.get("refines")
+        try:
+            current = JOBS.get(user, drive, parent) if parent else None
+        except ValueError:
+            current = None
+    return ids
+
+
+def _schedule_preview(record, due):
+    """What the run due at `due` asks (its periods moved) and when it starts."""
+    query, _, _, shifts = _schedule_shift(record, due)
+    lead = task_schedule.lead_seconds(record, SCHEDULE)
+    day = datetime.datetime.fromtimestamp(due, BOX_TZ)
+    return {"ok": True, "query": query, "shifts": [list(pair) for pair in shifts],
+            "next_due": due, "next_due_local": recurrence.local_text(due, BOX_TZ),
+            "next_start": due - lead, "next_start_local": recurrence.local_text(due - lead,
+                                                                                BOX_TZ),
+            "run_date": day.strftime("%Y-%m-%d"), "run_weekday": day.weekday(),
+            "timezone": BOX_TZ_NAME}
+
+
+def _schedule_view(record, lang=None):
+    """The caller's view of one schedule."""
+    request = record.get("request") or {}
+    due = record.get("next_due")
+    lead = task_schedule.lead_seconds(record, SCHEDULE)
+    return {"schedule_id": record["schedule_id"], "title": record.get("title"),
+            "query": request.get("query") or record.get("title"),
+            "items": list(request.get("items") or []),
+            "recurrence": record.get("recurrence"), "state": record.get("state"),
+            "paused_reason": record.get("paused_reason"),
+            "next_due": due, "next_due_local": recurrence.local_text(due, BOX_TZ) if due else None,
+            "next_start": due - lead if due else None,
+            "next_start_local": recurrence.local_text(due - lead, BOX_TZ) if due else None,
+            "timezone": BOX_TZ_NAME, "output": record.get("output"),
+            "format": record.get("format"), "target": record.get("target"),
+            "job_id": record.get("job_id"), "created": record.get("created"),
+            "last": record.get("last"),
+            "pending_job": (record.get("pending") or {}).get("job_id"),
+            "retry_reason": record.get("retry_reason")}
 
 
 # -- a task without a named folder (E30 A8b) -----------------------------------------
@@ -3364,14 +5002,14 @@ PROPOSALS = office_suggest.ProposalStore(JOBS.retention_seconds)
 
 def _suggest_chat(system, user):
     """The recogniser's one model call: short, JSON, and "task" work on the
-    machine gate, so it does not count as a chat. ModelOff when there is no
-    model to ask."""
+    machine gate, so it does not count as a chat; alone on the model server, as the
+    task's own calls (34/1). ModelOff when there is no model to ask."""
     if llm.GENERATE == "off" or (llm.GENERATE == "auto" and not llm._ollama_up()):
         raise office_suggest.ModelOff("model generation is not available")
     num_predict = office_suggest.NUM_PREDICT
-    if llm.THINK in ("on", "true", "1"):
+    if llm.thinking_on():
         num_predict += office_agent.THINK_NUM_PREDICT
-    with gpu_gate.work_class("task"):
+    with gpu_gate.work_class("task"), gpu_gate.exclusive():
         content, _, _ = llm._chat(system, user, timeout=OFFICE_TASK["suggest_seconds"],
                                   stream=False, num_predict=num_predict,
                                   response_format="json")
@@ -3420,6 +5058,27 @@ def _suggest_content(query, req_scope, access):
             if c.get("source_path") and req_scope.contains_path(c["source_path"])]
 
 
+def _suggest_identified(query, req_scope, access):
+    """office_suggest.identified over the caller's scope and ACL (X22): the
+    visible files whose text writes a record identifier the request names. A
+    failed lookup finds nothing; the file names still count."""
+    if not record_pin.identifiers(query):
+        return {}
+
+    def match(term):
+        res = rag_post_json("/rag/match_chunks",
+                            {"corpus_ids": list(req_scope.corpus_ids), "terms": [term],
+                             "limit": record_pin.MATCH_LIMIT, "access": access.as_rag()})
+        return [c for c in _visible_contexts(res.get("chunks") or [], access)
+                if c.get("source_path") and req_scope.contains_path(c["source_path"])]
+
+    try:
+        return office_suggest.identified(query, match)
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] task proposal: identifier lookup failed: %s\n" % e)
+        return {}
+
+
 def _suggest_headers(req_scope, access, files):
     """{path: header lines} of the scope's tables among `files` (sheet names and
     column labels, as the RAG indexed them; R-M6). A failed call leaves the
@@ -3440,6 +5099,150 @@ def _suggest_headers(req_scope, access, files):
         if path in known and isinstance(headers, str) and headers:
             out[path] = headers
     return out
+
+
+def _without_cards(history):
+    """The conversation without its proposal cards (R-K9): a card is the box's
+    offer of a task, not an answer; its question goes with it."""
+    out = []
+    for turn in history or []:
+        if turn.get("role") == "assistant" and turn.get("proposal_kind") == "card":
+            if out and out[-1].get("role") == "user":
+                out.pop()
+            continue
+        out.append(turn)
+    return out
+
+
+def _scope_readable(req_scope, access):
+    """Does the caller's scope hold a file the box can read (R-K9)? Then the
+    Office chat never asks for an upload."""
+    return any(workpack.extension(path) in workpack.READABLE_EXTENSIONS
+               for path in _suggest_files(req_scope, access))
+
+
+def _office_search(req_scope, access):
+    """The Office chat's RAG search for the caller: search(question, top_k,
+    max_tokens, source_paths) inside its scope and access (empty source_paths:
+    the whole scope)."""
+    def search(text, k, tokens, paths):
+        res = rag_post_json("/rag/search_context",
+                            {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
+                             "corpus_ids": list(req_scope.corpus_ids),
+                             "question": text, "top_k": k, "max_context_tokens": tokens,
+                             "source_paths": list(paths or []), "evidence_chunk_ids": [],
+                             "access": access.as_rag(), **chat_focus.SEARCH_OPTIONS})
+        return _visible_contexts(res.get("contexts") or [], access)
+    return search
+
+
+def _office_chat_contexts(query, question, top_k, req_scope, access, source_paths):
+    """The passages of an Office chat question (R-K9, chat_focus.retrieve): the
+    named or selected files; else the files the question points to by a code
+    ("UC11") or a folder name; else the files the proposal's weighing picks from
+    a wider search, our own outputs taken out before the cut. Everything inside
+    the caller's scope and access. ADAPTER_CHAT_TOP_K, when set, replaces the
+    request's top_k. Returns (contexts, info)."""
+    top_k = OFFICE_CHAT_TOP_K or top_k
+    result_folder = OFFICE_TASK["result_folder"]
+    roots = list(req_scope.drive_roots)
+    search = _office_search(req_scope, access)
+    named = [str(path) for path in source_paths or () if path]
+    files = [] if named else _suggest_files(req_scope, access)
+    keep = (lambda path: True) if named else (lambda path: not workpack.is_ai_output(
+        path or "", result_folder, roots))
+    naming = query if question == query else "%s\n%s" % (query, question)
+    return chat_focus.retrieve(question, search, top_k, MAX_CONTEXT_TOKENS, files, roots,
+                               named=named, keep=keep,
+                               headers=lambda: _suggest_headers(req_scope, access, files),
+                               naming=naming)
+
+
+def _office_widened(question, top_k, req_scope, access):
+    """X17: the wide search's passages over the caller's whole scope (its ACL and
+    access, never wider), our own outputs left out as on the first search:
+    (contexts, info) of chat_focus.widen."""
+    top_k = OFFICE_CHAT_TOP_K or top_k
+    result_folder = OFFICE_TASK["result_folder"]
+    roots = list(req_scope.drive_roots)
+    contexts, info = chat_focus.widen(
+        question, _office_search(req_scope, access), top_k, MAX_CONTEXT_TOKENS,
+        keep=lambda path: not workpack.is_ai_output(path or "", result_folder, roots))
+    return [c for c in contexts if not docgen.has_audit(c.get("text"))], info
+
+
+def _office_missing(answer, contexts, lang, office_arg):
+    """Does an Office chat answer say that the passages do not cover the question
+    (the box's not-found text, the refusal, or an uncited "not in the documents")?"""
+    text = (answer or "").strip()
+    if not text:
+        return False
+    office_lang = lang if lang is not None else llm.ANSWER_LANG
+    if text in {llm.office_not_found(code, office_arg["drives"], office_arg.get("folders"))
+                for code in (lang, office_lang)} | {llm.refusal(lang),
+                                                    confidence.standard_refusal(lang)}:
+        return True
+    cited = set(re.findall(r"\[#(\d+)\]", text)) & {
+        str(position) for position in range(1, len(contexts) + 1)}
+    return not cited and office_grounding.admits_missing(_without_places(text, office_arg))
+
+
+def _without_places(text, office_arg):
+    """`text` with the drives and folders the box named to the model taken out: "A
+    keresés a <drive> <folder> mappában futott, nem talált…" then reads as the
+    not-found it is (X39: a long folder path kept the words apart)."""
+    names = [str(n) for n in list(office_arg.get("drives") or []) + list(
+        office_arg.get("folders") or []) if n]
+    for name in sorted(set(names), key=len, reverse=True):
+        text = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(name), " ", text, flags=re.IGNORECASE)
+    return text
+
+
+def _focus_unanswered(answer, contexts, lang, office_arg):
+    """Is the answer from a weighed focus no answer (X17, X39)? It says the passages do
+    not cover the question (_office_missing), or, uncited, it names a focus folder (the
+    model's own "I searched in <folder>"). A cited answer stays: it used the focus."""
+    if _office_missing(answer, contexts, lang, office_arg):
+        return True
+    text = (answer or "").strip()
+    if not text:
+        return False
+    cited = set(re.findall(r"\[#(\d+)\]", text)) & {
+        str(position) for position in range(1, len(contexts) + 1)}
+    if cited:
+        return False
+    folded = office_grounding.fold(text)
+    return any(office_grounding.fold(name) in folded
+               for folder in office_arg.get("folders") or []
+               for name in {folder, folder.rsplit("/", 1)[-1]}
+               if len(name) >= 3 and not name.isdigit())
+
+
+def _swap_contexts(contexts, old, new):
+    """`contexts` with the passages of `old` replaced by `new` in their place (the
+    graph facts before them and the notes after them stay)."""
+    gone = {id(c) for c in old}
+    out, placed = [], False
+    for context in contexts:
+        if id(context) in gone:
+            if not placed:
+                out += new
+                placed = True
+        else:
+            out.append(context)
+    return out if placed else list(new) + out
+
+
+def _context_hits(contexts):
+    """The retrieval hits a result reports: rank, path, chunk, page, score, snippet."""
+    hits = []
+    for i, c in enumerate(contexts, 1):
+        snippet = llm.card_snippet(c)
+        hits.append({"rank": i, "path": c.get("source_path"),
+                     "chunk_id": c.get("chunk_id"),
+                     "page_number": c.get("page_number"),
+                     "score": c.get("score"), "snippet": snippet})
+    return hits
 
 
 def _previous_task(user, drive, conversation_id):
@@ -3525,13 +5328,14 @@ def _follow_up(user, drive, query, req_scope, access, conversation_id, history,
         root = None
     shown = None
     if previous is not None:
-        shown = {"query": request.get("query") or "", "text": task_context.job_text(previous),
+        shown = {"query": request.get("query") or "",
+                 "text": task_context.job_text(previous, refine=continued is not None),
                  "job_id": previous.get("job_id")}
     # The root stays with the chain; the block names it only when it is not
     # the previous request itself.
     named_root = root if root and root.strip() != (request.get("query") or "").strip() \
         else None
-    context = task_context.build(turns, named_root, shown)
+    context = task_context.build(turns, named_root, shown, refine=continued is not None)
     if not context:
         return {}
     files = []
@@ -3587,7 +5391,8 @@ def _suggest(user, drive, query, req_scope, access, conversation_id=None, files=
             query, req_scope.drive_roots, files, _suggest_content(query, req_scope, access),
             list((previous or {}).get("items") or []), max_files=max_files,
             within=named_files.folders(query, req_scope.drive_roots, files),
-            max_total=max_total, headers=_suggest_headers(req_scope, access, files))
+            max_total=max_total, headers=_suggest_headers(req_scope, access, files),
+            identified=_suggest_identified(query, req_scope, access))
     # A keyword search's left-out matches are not part of the selection; a chosen
     # folder's files beyond what was proposed are.
     whole = proposal.get("basis") != office_suggest.FROM_SEARCH
@@ -3769,6 +5574,208 @@ def _task_position(job, user, drive):
     if ((job or {}).get("request") or {}).get("kind") == office_task.KIND:
         return TASKS.position(job.get("job_id"), user, drive)
     return HEAVY_SCHEDULER.position((job or {}).get("job_id"), user, drive)
+
+
+# -- saving a task's result: the approved one (/ui/task/save), a scheduled run's -------
+
+class _SaveRefused(Exception):
+    """A result that cannot be saved as asked: the reply's status and body."""
+
+    def __init__(self, status, body):
+        super().__init__(body.get("error"))
+        self.status = status
+        self.body = body
+
+
+def _task_output_choice(job, output, asked):
+    """(output, format) of a save: the filled sample (`template`, the sample's
+    format) or the own report as DOCX, XLSX or PPTX (`report`). Without `output`,
+    the filled sample when there is one and the format does not ask for another.
+    _SaveRefused 400 for anything else."""
+    available = office_task.outputs(job)
+    fill = (job.get("result") or {}).get("template") or {}
+    asked = str(asked or "").strip().lower()
+    output = str(output or "").strip().lower()
+    if not output:
+        output = office_task.OUTPUT_TEMPLATE if (
+            office_task.OUTPUT_TEMPLATE in available
+            and asked in ("", fill.get("format"))) else office_task.OUTPUT_REPORT
+    fmt = fill.get("format") if output == office_task.OUTPUT_TEMPLATE else (asked or "docx")
+    if output not in (office_task.OUTPUT_TEMPLATE, office_task.OUTPUT_REPORT) or \
+            (output == office_task.OUTPUT_REPORT and fmt not in office_task.FORMATS) or \
+            (output == office_task.OUTPUT_TEMPLATE and asked not in ("", fmt)):
+        raise _SaveRefused(400, {"ok": False,
+                                 "error": "unsupported format: %s" % (asked or output)})
+    return output, fmt
+
+
+def _task_content(job, output, fmt, offset, current, access, box_user, master, notice=None):
+    """The file of a task's result (bytes). `current` is the caller's scope now (a
+    sample is read again in it), `master()` the slide master of a deck, `notice` a
+    line under the report's title (a scheduled run saved without a person's
+    approval). _SaveRefused when the sample cannot be filled."""
+    result = job.get("result") or {}
+    if output == office_task.OUTPUT_TEMPLATE:
+        return _task_filled(job, result.get("template") or {}, current, access, box_user,
+                            offset)
+    report = result.get("report") or {}
+    if notice:
+        report = dict(report, notice=notice)
+    return office_task.render(report, fmt, TEMPLATES.docx_frame() if fmt == "docx" else None,
+                              offset=offset, master=master() if fmt == "pptx" else None,
+                              logo=_company_logo())
+
+
+def _task_filled(job, fill, current, access, box_user, offset=None):
+    """The filled sample of a task (bytes). The sample is read again with the scope
+    `current` and the ACL now (a sample that can no longer be seen is not used,
+    403/404) and must be the file the task ran on (409 `sample_changed`). `offset`:
+    the caller's UTC offset in minutes (dates a deck's cover)."""
+    request = job.get("request") or {}
+    kept = [root for root in request.get("scope_drives") or [] if root in current.drive_roots]
+    if not kept:
+        raise _SaveRefused(403, {"ok": False, "error": "out_of_scope",
+                                 "message": "the task's drives are no longer in your scope"})
+    req_scope = current if set(kept) == set(current.drive_roots) else current.narrow(kept)
+    conf = dict(TEMPLATE_FILL, offset=offset)
+    if (fill.get("sample") or {}).get("source") == "library":
+        return _library_filled(job, fill, kept, access, conf)
+    path = (fill.get("sample") or {}).get("path") or office_task.sample_path(request)
+    source = _task_source(dict(request, box_user=box_user), [path])
+    try:
+        _, raw = workpack.fetch_file(source, path, req_scope, _visible(access),
+                                     max_bytes=sample_fill.MAX_BYTES)
+        return sample_fill.write(fill, raw, conf)
+    except workpack.WorkPackError as e:
+        raise _SaveRefused(e.status, dict(e.as_dict(), ok=False))
+    except sample_fill.SampleChanged as e:
+        raise _SaveRefused(409, {"ok": False, "error": "sample_changed", "message": str(e)})
+    except Exception as e:  # noqa: BLE001 -- the filler's or the guard's refusal
+        sys.stderr.write("[adapter] office task %s: the sample cannot be filled: %s\n"
+                         % (job["job_id"], e))
+        raise _SaveRefused(409, {"ok": False, "error": "template_unavailable",
+                                 "reason": getattr(e, "reason", None) or getattr(e, "code", None)})
+
+
+def _library_filled(job, fill, scope_drives, access, conf):
+    """The filled library template of a task (bytes): the template is read again with
+    the rooms now (gone: 404, not visible any more: 403) and must be the stored file
+    the task ran on (409 `sample_changed`)."""
+    try:
+        raw, _, _ = library_template(fill["sample"]["id"], scope_drives, access)
+        return sample_fill.write(fill, raw, conf)
+    except template_library.LibraryError as e:
+        refusal = _library_refusal(e)
+        if refusal is not None:
+            raise _SaveRefused(refusal.status, dict(refusal.as_dict(), ok=False))
+        raise _SaveRefused(409, {"ok": False, "error": "template_unavailable",
+                                 "reason": e.code})
+    except sample_fill.SampleChanged as e:
+        raise _SaveRefused(409, {"ok": False, "error": "sample_changed", "message": str(e)})
+    except Exception as e:  # noqa: BLE001 -- the filler's or the guard's refusal
+        sys.stderr.write("[adapter] office task %s: the template cannot be filled: %s\n"
+                         % (job["job_id"], e))
+        raise _SaveRefused(409, {"ok": False, "error": "template_unavailable",
+                                 "reason": getattr(e, "reason", None) or getattr(e, "code", None)})
+
+
+def _deliver_file(user, drive, name, content, fmt, box_user, promoted, target=None):
+    """Store a generated file in the session store of (user, drive), then transfer it
+    to the ViVeSecBox drive `target` (the drive itself by default) in the name of
+    `box_user`; the stored copy's download link when the transfer did not happen.
+    `promoted`: the box named no drive and the user picked none (the copy stays)."""
+    target = target or drive
+    stored = FILES.save(user, drive, name, content)
+    download = "%s?%s" % (FILES_DOWNLOAD_PATH, urllib.parse.urlencode({"name": stored}))
+    kept = {"ok": True, "transferred": False, "stored": True, "name": stored, "format": fmt,
+            "size": len(content), "download": download}
+    if promoted:
+        return dict(kept, reason="no-drive")
+    if box_user is None or corpus.is_local(corpus.norm(target)):
+        # A local room or an unlinked local account: no ViVeSecBox drive to
+        # deliver to, the stored copy is offered for download.
+        return dict(kept, reason="no-channel")
+    try:
+        reply = _put_to_drive(box_user, target, stored, content)
+    except wsfs.ChannelError:
+        return dict(kept, reason="no-channel")
+    if reply.get("path"):
+        # Delivered to the drive: the session copy is no longer needed.
+        FILES.delete(user, drive, stored)
+        return {"ok": True, "transferred": True, "name": stored,
+                "format": fmt, "size": len(content), "path": reply["path"]}
+    return dict(kept, reason=reply.get("error") or "unknown")
+
+
+def _put_to_drive(box_user, target, name, content):
+    """put-file of `name` to the ViVeSecBox drive `target` in the name of `box_user`:
+    the box's reply; wsfs.ChannelError without a channel."""
+    return WSFS.put_file(box_user, corpus.norm(target), name, content,
+                         retries=PUTFILE_RETRIES, retry_delay=PUTFILE_RETRY_DELAY,
+                         timeout=PUTFILE_TIMEOUT) or {}
+
+
+def _store_save(user, drive, target, name, content, fmt, writer, req_scope, access):
+    """A result into the local room `target`, `<room>/<result folder>/`, as an upload
+    of the user's (scanned, then indexed). The copy is stored first under (user,
+    drive); it stays for download when the room cannot take the file."""
+    stored = FILES.save(user, drive, name, content)
+    kept = {"ok": True, "transferred": False, "stored": True, "name": stored,
+            "format": fmt, "size": len(content),
+            "download": "%s?%s" % (FILES_DOWNLOAD_PATH,
+                                   urllib.parse.urlencode({"name": stored}))}
+    if not writer:
+        return dict(kept, reason="not_allowed")
+    if STORE.extensions is not None and \
+            drivestore.extension_of(stored) not in STORE.extensions:
+        return dict(kept, reason="type_not_allowed")
+    visible = _visible(access)
+    try:
+        folder = STORE.canonical("%s/%s" % (STORE.room_root(corpus.norm(target)),
+                                            OFFICE_TASK["result_folder"]))
+        if not req_scope.contains_path(folder):
+            return dict(kept, reason="out_of_scope")
+        path = None
+        for attempt in range(1, 101):
+            candidate = STORE.canonical("%s/%s" % (folder, office_task.numbered(stored,
+                                                                                attempt)))
+            problem = STORE.conflict(candidate)
+            if problem == "parent_is_file":
+                return dict(kept, reason="parent_is_file")
+            if problem is None and STORE.kind(candidate) is None \
+                    and not STORE.pending_for(candidate):
+                path = candidate
+                break
+        if path is None:
+            return dict(kept, reason="exists")
+        if not visible(path):
+            return dict(kept, reason="not_allowed")
+        record = STORE.receive(io.BytesIO(content).read, len(content), user,
+                               corpus.norm(target), path)
+    except drivestore.StoreError as e:
+        return dict(kept, reason=e.code)
+    UPLOADS.submit(record["id"])
+    FILES.delete(user, drive, stored)
+    return {"ok": True, "transferred": True, "name": path.rsplit("/", 1)[-1],
+            "format": fmt, "size": len(content), "path": path,
+            "upload": _upload_view(record)}
+
+
+def _save_entry(user, out, fmt, output, digest, **extra):
+    """A save as the task keeps it (`task_saves`)."""
+    return dict({"at": time.time(), "by": user, "format": fmt, "output": output,
+                 "sha256": digest, "name": out.get("name"), "path": out.get("path"),
+                 "transferred": bool(out.get("transferred")), "reason": out.get("reason")},
+                **extra)
+
+
+def _save_event(user, drive, job, out, entry):
+    STORE.event("agent_result", user, out.get("path") or corpus.norm(drive),
+                job=job["job_id"], format=entry["format"], output=entry["output"],
+                sha256=entry["sha256"], transferred=entry["transferred"],
+                reason=out.get("reason"), upload=(out.get("upload") or {}).get("id"))
+    sys.stderr.write("[adapter] office task %s saved by %s: %s %s\n" % (
+        job["job_id"], user, entry["format"], out.get("path") or out.get("reason")))
 
 
 def _maintenance_loop():
@@ -4135,7 +6142,8 @@ class Handler(BaseHTTPRequestHandler):
             self._files_download(query)
             return
         if path == DRIVE_FILE_PATH:
-            self._drive_file(self._drive_file_path_from_query(query))
+            self._drive_file(self._drive_file_path_from_query(query),
+                             self._drive_file_encoding_from_query(query))
             return
         if path in ("/api/v1/ui/store/info", "/api/v1/ui/store/uploads"):
             try:
@@ -4218,9 +6226,17 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/task/proposal": self._task_proposal,
                 "/api/v1/ui/task/dismiss": self._task_dismiss,
                 "/api/v1/ui/task/start": self._task_start,
+                "/api/v1/ui/task/schedule/create": self._schedule_create,
+                "/api/v1/ui/task/schedule/list": self._schedule_list,
+                "/api/v1/ui/task/schedule/update": self._schedule_update,
+                "/api/v1/ui/task/schedule/run": self._schedule_run,
+                "/api/v1/ui/task/schedule/preview": self._schedule_preview,
+                "/api/v1/ui/task/schedule/delete": self._schedule_delete,
                 "/api/v1/ui/file": self._drive_file_post,
+                "/api/v1/ui/file/preview": self._drive_file_preview,
                 "/api/v1/ui/files/children": self._ui_children,
                 "/api/v1/ui/feedback": self._feedback,
+                "/api/v1/ui/client-log": self._client_log,
                 "/api/v1/ui/starters": self._ui_starters,
                 "/api/v1/ui/stt": self._stt,
                 "/api/v1/ui/tts": self._tts,
@@ -4291,6 +6307,11 @@ class Handler(BaseHTTPRequestHandler):
                 # The tile and the Matrix bootloader drop a GET's query string.
                 "/api/v1/ui/admin/company/history": self._admin_company_history,
                 "/api/v1/ui/admin/company/documents": self._admin_company_documents,
+                "/api/v1/ui/admin/company/logo": self._admin_company_logo,
+                "/api/v1/ui/admin/company/logo/delete": self._admin_company_logo_delete,
+                "/api/v1/ui/company/view": self._company_read,
+                "/api/v1/ui/company/logo": self._company_logo_read,
+                "/api/v1/ui/scope/search": self._scope_search,
                 "/api/v1/ui/admin/update/install": self._admin_update_install,
                 "/api/v1/ui/admin/update/rollback": self._admin_update_rollback,
                 "/api/v1/ui/admin/update/check": self._admin_update_check,
@@ -4301,6 +6322,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/link/preview": self._link_preview,
                 "/api/v1/ui/link/confirm": self._link_confirm,
                 "/api/v1/ui/link/status": self._link_status,
+                "/api/v1/ui/profile/get": self._user_profile_get,
+                "/api/v1/ui/profile/save": self._user_profile_save,
             }.get(path.rstrip("/"))
             if route is None:
                 self._send(404, {"ok": False, "error": "Not found: %s" % path})
@@ -4682,6 +6705,77 @@ class Handler(BaseHTTPRequestHandler):
         own selection instead (Scope.selection)."""
         return chat_policy.history_scope(req_scope.base.session_scope, profile)
 
+    def _other_thread_scopes(self, user, req_scope, profile):
+        """[(namespace, roots)] of the caller's other namespaces of this profile
+        (R-K10): the entitled scope moves with how the tile is opened, the
+        threads of the earlier scopes must not vanish with it. Roots an earlier
+        build did not record are recovered from this request's drives and kept;
+        roots is None where they cannot be (such threads stay hidden)."""
+        current = self._thread_scope(req_scope, profile)
+        pool = req_scope.base.drive_roots
+        out = []
+        for namespace, roots in SESSIONS.namespaces(user):
+            if namespace == current:
+                continue
+            inner = thread_scopes.base_scope(namespace, profile)
+            if inner is None:
+                continue
+            if roots and not thread_scopes.matches(inner, roots):
+                roots = None
+            if not roots:
+                roots = thread_scopes.infer_roots(inner, pool)
+                if roots:
+                    SESSIONS.remember_roots(user, namespace, roots)
+            out.append((namespace, tuple(roots) if roots else None))
+        return out
+
+    def _locate_thread(self, user, req_scope, profile, conversation_id):
+        """(namespace, drive selection) of the caller's named thread, or None
+        when it does not exist for this request. A thread of another namespace
+        comes with the selection it may be continued under here
+        (thread_scopes.thread_view), None when it must stay hidden."""
+        current = self._thread_scope(req_scope, profile)
+        SESSIONS.remember_roots(user, current, req_scope.base.drive_roots)
+        selection = SESSIONS.selection(user, current, conversation_id)
+        if selection is not None:
+            return current, selection
+        if not conversations.valid_id(conversation_id) \
+                or conversation_id == conversations.DEFAULT_ID:
+            return None
+        allowed = req_scope.base.drive_roots
+        for namespace, roots in self._other_thread_scopes(user, req_scope, profile):
+            stored = SESSIONS.selection(user, namespace, conversation_id) if roots else None
+            if stored is None:
+                continue
+            drives = thread_scopes.thread_view(stored, roots, allowed)
+            return None if drives is None else (namespace, drives)
+        return None
+
+    def _thread_list(self, user, req_scope, profile):
+        """(threads, hidden): this namespace's threads, then those of the other
+        namespaces that may be shown here, newest first; and how many of the
+        caller's threads of this profile stay hidden because they were built
+        over drives this request does not cover (the list says so)."""
+        current = self._thread_scope(req_scope, profile)
+        SESSIONS.remember_roots(user, current, req_scope.base.drive_roots)
+        items = SESSIONS.list(user, current)
+        seen = {item["id"] for item in items}
+        allowed = req_scope.base.drive_roots
+        hidden = 0
+        for namespace, roots in self._other_thread_scopes(user, req_scope, profile):
+            for entry in SESSIONS.list(user, namespace):
+                if entry["id"] == conversations.DEFAULT_ID or entry["id"] in seen:
+                    continue
+                drives = None if roots is None else \
+                    thread_scopes.thread_view(entry.get("drives"), roots, allowed)
+                if drives is None:
+                    hidden += 1
+                    continue
+                items.append(dict(entry, drives=drives))
+                seen.add(entry["id"])
+        items.sort(key=lambda entry: entry.get("updated_ts") or 0, reverse=True)
+        return items, hidden
+
     def _conversation_for(self, payload, user, req_scope, profile):
         """The thread a /ui/query or /ui/ask addresses: the body's optional
         `conversation_id`, validated against the caller's (user, scope, profile)
@@ -4694,11 +6788,11 @@ class Handler(BaseHTTPRequestHandler):
         conversation_id = str(payload.get("conversation_id") or "").strip()
         if not conversation_id or conversation_id == conversations.DEFAULT_ID:
             return None, None
-        thread_scope = self._thread_scope(req_scope, profile)
-        selection = SESSIONS.selection(user, thread_scope, conversation_id)
-        if selection is None:
+        located = self._locate_thread(user, req_scope, profile, conversation_id)
+        if located is None:
             self._send(404, {"ok": False, "error": "unknown conversation_id"})
             return False
+        thread_scope, selection = located
         if selection != req_scope.selection:
             self._send(409, {"ok": False, "error": "conversation_scope_mismatch",
                              "drives": selection})
@@ -4868,6 +6962,9 @@ class Handler(BaseHTTPRequestHandler):
                          "answered_by": job.get("task_answered_by"),
                          "title": request.get("task_title"),
                          "refines": request.get("refines"),
+                         # F2: a scheduled run, and how it ended (saved, skipped...)
+                         "schedule_id": request.get("schedule_id"),
+                         "schedule": job.get("schedule_run"),
                          "conversation_id": request.get("conversation_id"),
                          # Only the count: a stopped analysis (E10a) takes its file
                          # list from /ui/jobs/get when it is run again, so the
@@ -4883,7 +6980,30 @@ class Handler(BaseHTTPRequestHandler):
                          "progress_total": job.get("progress_total", 0),
                          "cancel_requested": bool(job.get("cancel_requested")),
                          "queue_position": position})
-        self._send(200, {"ok": True, "jobs": jobs})
+        body = {"ok": True, "jobs": jobs}
+        if origin == "background":
+            body["elsewhere"] = self._tasks_elsewhere(user, drive)
+        self._send(200, body)
+
+    def _tasks_elsewhere(self, user, drive):
+        """[{drive, count}] of the caller's tasks kept under its other granted
+        drives (R-K10). Tasks belong to the drive they were started on, so a
+        tile opened from another drive does not list them; the list says where
+        they are instead of looking as if they were gone. Only drives the
+        caller may read now, and only its own tasks, are counted."""
+        try:
+            resolved = _resolve_scope(self.headers, user, drive, self._caller)
+        except ValueError:
+            return []
+        visible = _visible(self._access())
+        out = []
+        for root in resolved.drive_roots:
+            if root == resolved.active_root or not visible(root):
+                continue
+            count = sum(1 for job in JOBS.list(user, root) if JOBS.is_task(job))
+            if count:
+                out.append({"drive": root, "count": count})
+        return out
 
     def _jobs_get(self):
         payload = self._read_json()
@@ -4963,11 +7083,14 @@ class Handler(BaseHTTPRequestHandler):
     # query string (measured 2026-09-10). An id that belongs to another user,
     # scope or profile is reported as unknown (404), never as forbidden.
     def _conversation_scope(self, payload):
-        """(user, thread namespace, drive selection) of the caller for the
+        """(user, thread namespace, drive selection, request scope, profile) of
+        the caller for the
         thread endpoints, or None after the error was sent. The namespace is
         the entitled scope, so the list shows every thread whatever drives are
         selected now; the profile namespaces it exactly as it does for the chat
-        history (chat_policy.history_scope). The body's `drives` is validated
+        history (chat_policy.history_scope). The list and the thread calls also
+        reach the caller's threads of earlier scopes (_locate_thread, R-K10).
+        The body's `drives` is validated
         like on a query and is what a new thread is started with."""
         if self._locked_guard():
             return None
@@ -4981,19 +7104,33 @@ class Handler(BaseHTTPRequestHandler):
         profile = self._profile_for(payload, None)
         if profile is None:
             return None
-        return user, self._thread_scope(req_scope, profile), req_scope.selection
+        return (user, self._thread_scope(req_scope, profile), req_scope.selection,
+                req_scope, profile)
 
     @staticmethod
     def _conversation_id_of(payload):
         conversation_id = str(payload.get("conversation_id") or "").strip()
         return conversation_id if conversations.valid_id(conversation_id) else ""
 
+    def _conversation_located(self, owner, payload):
+        """(id, namespace, selection) of the thread the body names, or None. The
+        default thread is always this namespace's own (selection None: its record
+        tells)."""
+        conversation_id = self._conversation_id_of(payload)
+        if not conversation_id:
+            return None
+        if conversation_id == conversations.DEFAULT_ID:
+            return conversation_id, owner[1], None
+        located = self._locate_thread(owner[0], owner[3], owner[4], conversation_id)
+        return None if located is None else (conversation_id,) + located
+
     def _conversations_list(self):
         payload = self._read_json()
         owner = self._conversation_scope(payload)
         if owner is None:
             return
-        self._send(200, {"ok": True, "conversations": SESSIONS.list(owner[0], owner[1])})
+        threads, hidden = self._thread_list(owner[0], owner[3], owner[4])
+        self._send(200, {"ok": True, "conversations": threads, "hidden": hidden})
 
     def _conversations_create(self):
         payload = self._read_json()
@@ -5002,6 +7139,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         title = str(payload.get("title") or "").strip()
         created = SESSIONS.create(owner[0], owner[1], title=title or None, drives=owner[2])
+        SESSIONS.remember_roots(owner[0], owner[1], owner[3].base.drive_roots)
         self._send(200, {"ok": True, "conversation": created})
 
     def _conversations_get(self):
@@ -5009,11 +7147,14 @@ class Handler(BaseHTTPRequestHandler):
         owner = self._conversation_scope(payload)
         if owner is None:
             return
-        conversation_id = self._conversation_id_of(payload)
-        conversation = SESSIONS.get(owner[0], owner[1], conversation_id)
+        located = self._conversation_located(owner, payload)
+        conversation = None if located is None else SESSIONS.get(owner[0], located[1], located[0])
         if conversation is None:
             self._send(404, {"ok": False, "error": "unknown conversation_id"})
             return
+        # The selection it may be continued under here (R-K10: another scope's thread).
+        if located[2] is not None:
+            conversation["drives"] = located[2]
         identity = self._read_vvs()
         if identity is not None:
             _turn_proposals(identity[0], identity[1], conversation["id"],
@@ -5029,11 +7170,11 @@ class Handler(BaseHTTPRequestHandler):
         if not title:
             self._send(400, {"ok": False, "error": "Missing 'title'"})
             return
-        conversation_id = self._conversation_id_of(payload)
-        if not conversation_id or not SESSIONS.exists(owner[0], owner[1], conversation_id):
+        located = self._conversation_located(owner, payload)
+        if located is None:
             self._send(404, {"ok": False, "error": "unknown conversation_id"})
             return
-        renamed = SESSIONS.rename(owner[0], owner[1], conversation_id, title)
+        renamed = SESSIONS.rename(owner[0], located[1], located[0], title)
         self._send(200, {"ok": True, "conversation_id": renamed["id"],
                          "title": renamed["title"]})
 
@@ -5042,11 +7183,11 @@ class Handler(BaseHTTPRequestHandler):
         owner = self._conversation_scope(payload)
         if owner is None:
             return
-        conversation_id = self._conversation_id_of(payload)
-        if not conversation_id or not SESSIONS.delete(owner[0], owner[1], conversation_id):
+        located = self._conversation_located(owner, payload)
+        if located is None or not SESSIONS.delete(owner[0], located[1], located[0]):
             self._send(404, {"ok": False, "error": "unknown conversation_id"})
             return
-        self._send(200, {"ok": True, "conversation_id": conversation_id})
+        self._send(200, {"ok": True, "conversation_id": located[0]})
 
     # -- ws-fs: AIBox -> ViVeSecBox file-save channel (aibox_more3 sec 1) -----
     def _read_vvs(self, need_drive=True):
@@ -5163,51 +7304,32 @@ class Handler(BaseHTTPRequestHandler):
                                          answer=payload.get("kind") == "answer",
                                          master=self._default_master(user, drive)
                                          if docgen.normalize_format(requested) == "pptx"
-                                         else None)
+                                         else None,
+                                         logo=_company_logo(),
+                                         sources=docgen.clean_sources(payload.get("sources")))
             name = docgen.with_extension(name, fmt)
         else:
             self._send(400, {"ok": False, "error": "Missing 'content_b64' or 'text'"})
             return
         self._send(200, self._deliver(user, drive, name, content, fmt))
 
+    def _drive_unnamed(self):
+        """The box named no drive and the user picked none (_read_vvs promoted one)."""
+        return getattr(self, "_drive_promoted", False) and \
+            not getattr(self, "_drive_chosen", False)
+
     def _deliver(self, user, drive, name, content, fmt):
-        """Store a generated file in the session store, then transfer it to the
-        drive; the reply of /ui/save (the stored copy's download link when the
-        transfer did not happen)."""
-        stored = FILES.save(user, drive, name, content)
-        download = "%s?%s" % (FILES_DOWNLOAD_PATH,
-                              urllib.parse.urlencode({"name": stored}))
-        box_user = self._box_user()
-        if getattr(self, "_drive_promoted", False) and not getattr(self, "_drive_chosen", False):
-            # The box named no drive and the user picked none: the active one
-            # was only taken from the granted list, so the copy stays here.
-            return {"ok": True, "transferred": False, "stored": True,
-                    "name": stored, "format": fmt, "size": len(content),
-                    "reason": "no-drive", "download": download}
-        if box_user is None or corpus.is_local(corpus.norm(drive)):
-            # A local room or an unlinked local account: no ViVeSecBox drive to
-            # deliver to, the stored copy is offered for download.
-            return {"ok": True, "transferred": False, "stored": True,
-                    "name": stored, "format": fmt, "size": len(content),
-                    "reason": "no-channel", "download": download}
-        try:
-            reply = WSFS.put_file(box_user, corpus.norm(drive), stored, content,
-                                  retries=PUTFILE_RETRIES,
-                                  retry_delay=PUTFILE_RETRY_DELAY,
-                                  timeout=PUTFILE_TIMEOUT) or {}
-        except wsfs.ChannelError:
-            return {"ok": True, "transferred": False, "stored": True,
-                    "name": stored, "format": fmt, "size": len(content),
-                    "reason": "no-channel", "download": download}
-        if reply.get("path"):
-            # Delivered to the drive: the session copy is no longer needed.
-            FILES.delete(user, drive, stored)
-            return {"ok": True, "transferred": True, "name": stored,
-                    "format": fmt, "size": len(content), "path": reply["path"]}
-        reason = reply.get("error") or "unknown"
-        return {"ok": True, "transferred": False, "stored": True,
-                "name": stored, "format": fmt, "size": len(content),
-                "reason": reason, "download": download}
+        """Store a generated file in the session store, then put it where the
+        drive lives: a room the box holds itself (standalone, or a local room)
+        gets it in its result folder like a task's result, a ViVeSecBox drive
+        over the file channel. The reply of /ui/save (the stored copy's
+        download link when the file did not get there)."""
+        unnamed = self._drive_unnamed()
+        if _store_holds(corpus.norm(drive)) and not unnamed:
+            return _store_save(user, drive, drive, name, content, fmt, self._store_writer(),
+                               _resolve_scope(self.headers, user, drive, self._caller),
+                               self._access())
+        return _deliver_file(user, drive, name, content, fmt, self._box_user(), unnamed)
 
     # -- the office agent's tasks (E30 A8) -------------------------------------
     def _task_guard(self):
@@ -5265,10 +7387,10 @@ class Handler(BaseHTTPRequestHandler):
             profile = chat_policy.resolve(payload.get("profile"))
         except (PermissionError, ValueError):
             return None
-        thread_scope = self._thread_scope(req_scope, profile)
-        selection = SESSIONS.selection(user, thread_scope, conversation_id)
-        if selection is None:
+        located = self._locate_thread(user, req_scope, profile, conversation_id)
+        if located is None:
             return None
+        thread_scope, selection = located
         if selection and not set(selection) <= set(req_scope.drive_roots):
             return None
         if not selection and req_scope.selection:
@@ -5411,6 +7533,9 @@ class Handler(BaseHTTPRequestHandler):
         bound = self._purpose_for(payload)
         if bound is None:
             return
+        asked, refused = self._schedule_asked(user, drive, payload)
+        if refused:
+            return
         request = self._task_request(record.get("query") or "", items, params,
                                      payload.get("lang"), req_scope, bound,
                                      record.get("conversation_id"), record["proposal_id"],
@@ -5427,6 +7552,11 @@ class Handler(BaseHTTPRequestHandler):
             if code == 202:
                 PROPOSALS.take(user, drive, record["proposal_id"])
                 body = dict(body, proposal_id=record["proposal_id"])
+        if code == 202 and asked is not None:
+            # F2: switched on when the first result is approved
+            view, problem = self._schedule_awaiting(user, drive, asked, body["job_id"],
+                                                    record.get("query"), bound, req_scope)
+            body = dict(body, schedule=view, schedule_error=problem)
         self._send(code, body)
 
     def _proposal_scope(self, req_scope, record):
@@ -5464,6 +7594,18 @@ class Handler(BaseHTTPRequestHandler):
                 source, items, req_scope, visible=visible,
                 result_folder=OFFICE_TASK["result_folder"],
                 exclude=[sample] if sample else ())
+            if not sample and not office_task.sample_library(request):
+                # V5: a request asking for its sample to be filled uses the one file the
+                # selection suggests, as "use as sample" would (the rest stays data).
+                picked = sample_fill.requested_sample(request.get("query"),
+                                                      [entry["path"] for entry in entries])
+                if picked and sample_fill.fillable(picked["path"], TEMPLATE_FILL) and \
+                        any(entry["path"] != picked["path"] for entry in entries):
+                    sample = picked["path"]
+                    request["sample_from"] = "request"
+                    _, entries, skipped = workpack.inventory(
+                        source, items, req_scope, visible=visible,
+                        result_folder=OFFICE_TASK["result_folder"], exclude=[sample])
             if sample:
                 request["sample"] = {"path": workpack.check_file(source, sample, req_scope,
                                                                  visible)}
@@ -5505,6 +7647,7 @@ class Handler(BaseHTTPRequestHandler):
                      "files": request.get("selected_files", len(entries)),
                      "skipped": len(skipped), "run": request.get("run"),
                      "continues": request.get("continues"), "sample": request.get("sample"),
+                     "sample_from": request.get("sample_from"),
                      "suggested_sample": request.get("suggested_sample")}
 
     def _task_job(self, payload):
@@ -5703,7 +7846,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         user, drive, job = found
         result = job.get("result") or {}
-        if job.get("status") != "done" or not result.get("report"):
+        if job.get("status") != "done" or not result.get("report") or \
+                result.get("task_status") not in (office_agent.DONE, office_agent.PARTIAL):
+            # K1: an empty task's report only says why; there is nothing to approve
             self._send(409, {"ok": False, "error": "no_draft", "status": job.get("status")})
             return
         with _TASK_LOCK:
@@ -5716,7 +7861,12 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.event("agent_approve", user, corpus.norm(drive), job=job["job_id"])
                 sys.stderr.write("[adapter] office task %s approved by %s\n"
                                  % (job["job_id"], user))
-        self._send(200, {"ok": True, "job_id": job["job_id"], "approved": approved})
+        body = {"ok": True, "job_id": job["job_id"], "approved": approved}
+        if SCHEDULES.enabled():
+            switched = self._schedule_approved(user, drive, job)
+            if switched:
+                body["schedules"] = [dict(view, error=problem) for view, problem in switched]
+        self._send(200, body)
 
     def _task_log(self, user, drive, job, kind, summary):
         """Log one step on a task's result; False after the 503 when the log is
@@ -5746,39 +7896,28 @@ class Handler(BaseHTTPRequestHandler):
         if found is None:
             return
         user, drive, job = found
-        available = office_task.outputs(job)
-        fill = (job.get("result") or {}).get("template") or {}
-        asked = str(payload.get("format") or "").strip().lower()
-        output = str(payload.get("output") or "").strip().lower()
-        if not output:
-            output = office_task.OUTPUT_TEMPLATE if (
-                office_task.OUTPUT_TEMPLATE in available
-                and asked in ("", fill.get("format"))) else office_task.OUTPUT_REPORT
-        fmt = fill.get("format") if output == office_task.OUTPUT_TEMPLATE else (asked or "docx")
-        if output not in (office_task.OUTPUT_TEMPLATE, office_task.OUTPUT_REPORT) or \
-                (output == office_task.OUTPUT_REPORT and fmt not in office_task.FORMATS) or \
-                (output == office_task.OUTPUT_TEMPLATE and asked not in ("", fmt)):
-            self._send(400, {"ok": False, "error": "unsupported format: %s" % (asked or output)})
+        try:
+            output, fmt = _task_output_choice(job, payload.get("output"), payload.get("format"))
+        except _SaveRefused as e:
+            self._send(e.status, e.body)
             return
         if not job.get("task_approved"):
             self._send(409, {"ok": False, "error": "not_approved"})
             return
+        available = office_task.outputs(job)
         if available and output not in available:
             self._send(409, {"ok": False, "error": "output_unavailable", "output": output,
                              "outputs": available})
             return
         report = (job.get("result") or {}).get("report") or {}
         offset = office_task.parse_offset(payload.get("utc_offset"))
-        if output == office_task.OUTPUT_TEMPLATE:
-            content = self._task_filled(user, drive, job, fill, offset)
-            if content is None:
-                return
-        else:
-            content = office_task.render(report, fmt,
-                                         TEMPLATES.docx_frame() if fmt == "docx" else None,
-                                         offset=offset,
-                                         master=self._default_master(user, drive)
-                                         if fmt == "pptx" else None)
+        current = _resolve_scope(self.headers, user, drive, self._caller)
+        try:
+            content = _task_content(job, output, fmt, offset, current, self._access(),
+                                    self._box_user(), lambda: self._default_master(user, drive))
+        except _SaveRefused as e:
+            self._send(e.status, e.body)
+            return
         name = office_task.result_name(report.get("title"), fmt, offset=offset)
         digest = hashlib.sha256(content).hexdigest()
         if not self._task_log(user, drive, job, "task:save",
@@ -5786,128 +7925,457 @@ class Handler(BaseHTTPRequestHandler):
                                "size": len(content)}):
             return
         if _store_holds(corpus.norm(drive)):
-            out = self._task_store_save(user, drive, job, name, content, fmt)
+            out = _store_save(user, drive, drive, name, content, fmt, self._store_writer(),
+                              current, self._access())
         else:
-            out = self._deliver(user, drive, name, content, fmt)
+            out = _deliver_file(user, drive, name, content, fmt, self._box_user(),
+                                self._drive_unnamed())
         out = dict(out, sha256=digest, job_id=job["job_id"], output=output)
-        entry = {"at": time.time(), "by": user, "format": fmt, "output": output,
-                 "sha256": digest, "name": out.get("name"), "path": out.get("path"),
-                 "transferred": bool(out.get("transferred")), "reason": out.get("reason")}
+        entry = _save_entry(user, out, fmt, output, digest)
         with _TASK_LOCK:
             saves = (JOBS.get(user, drive, job["job_id"]) or {}).get("task_saves") or []
             JOBS.update(user, drive, job["job_id"], task_saves=saves + [entry])
-        STORE.event("agent_result", user, out.get("path") or corpus.norm(drive),
-                    job=job["job_id"], format=fmt, output=output, sha256=digest,
-                    transferred=entry["transferred"], reason=out.get("reason"),
-                    upload=(out.get("upload") or {}).get("id"))
-        sys.stderr.write("[adapter] office task %s saved by %s: %s %s\n" % (
-            job["job_id"], user, fmt, out.get("path") or out.get("reason")))
+        _save_event(user, drive, job, out, entry)
         self._send(200, out)
 
-    def _task_filled(self, user, drive, job, fill, offset=None):
-        """The filled sample of a task (bytes), or None after the refusal. The
-        sample is read again with the caller's scope and ACL now (a sample the
-        caller can no longer see is not used, 403/404) and must be the file
-        the task ran on (409 `sample_changed`). `offset`: the caller's UTC
-        offset in minutes (dates a deck's cover)."""
-        request = job.get("request") or {}
-        current = _resolve_scope(self.headers, user, drive, self._caller)
-        kept = [root for root in request.get("scope_drives") or []
-                if root in current.drive_roots]
-        if not kept:
-            self._send(403, {"ok": False, "error": "out_of_scope",
-                             "message": "the task's drives are no longer in your scope"})
+    # -- scheduled tasks (F2, R-M12) --------------------------------------------
+    def _schedule_refused(self):
+        """True after the refusal when the caller may not schedule: 403 `schedule_off`
+        when the box does not schedule, 403 `schedule_unsupported` for a web account
+        (first round: ViVeSecBox users only)."""
+        if not _schedule_on():
+            self._send(403, {"ok": False, "error": "schedule_off"})
+            return True
+        if not _schedule_caller_ok(getattr(self, "_caller", None)):
+            self._send(403, {"ok": False, "error": "schedule_unsupported",
+                             "message": "only a ViVeSecBox user can schedule a task yet"})
+            return True
+        return False
+
+    def _schedule_guard(self):
+        """(user, drive) of a caller who may schedule, or None after the refusal."""
+        vvs = self._read_vvs()
+        if vvs is None or self._task_guard() or self._schedule_refused():
             return None
-        req_scope = current if set(kept) == set(current.drive_roots) else current.narrow(kept)
-        conf = dict(TEMPLATE_FILL, offset=offset)
-        if (fill.get("sample") or {}).get("source") == "library":
-            return self._task_library_filled(job, fill, kept, conf)
-        path = (fill.get("sample") or {}).get("path") or office_task.sample_path(request)
-        source = _task_source(dict(request, box_user=self._box_user()), [path])
-        try:
-            _, raw = workpack.fetch_file(source, path, req_scope, _visible(self._access()),
-                                         max_bytes=sample_fill.MAX_BYTES)
-            return sample_fill.write(fill, raw, conf)
-        except workpack.WorkPackError as e:
-            self._send(e.status, dict(e.as_dict(), ok=False))
-        except sample_fill.SampleChanged as e:
-            self._send(409, {"ok": False, "error": "sample_changed", "message": str(e)})
-        except Exception as e:  # noqa: BLE001 -- the filler's or the guard's refusal
-            sys.stderr.write("[adapter] office task %s: the sample cannot be filled: %s\n"
-                             % (job["job_id"], e))
-            self._send(409, {"ok": False, "error": "template_unavailable",
-                             "reason": getattr(e, "reason", None) or getattr(e, "code", None)})
-        return None
+        return vvs
 
-    def _task_library_filled(self, job, fill, scope_drives, conf):
-        """The filled library template of a task (bytes), or None after the
-        refusal: the template is read again with the caller's rooms now (gone: 404,
-        not visible any more: 403) and must be the stored file the task ran on (409
-        `sample_changed`)."""
-        try:
-            raw, _, _ = library_template(fill["sample"]["id"], scope_drives, self._access())
-            return sample_fill.write(fill, raw, conf)
-        except template_library.LibraryError as e:
-            refusal = _library_refusal(e)
-            if refusal is not None:
-                self._send(refusal.status, dict(refusal.as_dict(), ok=False))
-            else:
-                self._send(409, {"ok": False, "error": "template_unavailable",
-                                 "reason": e.code})
-        except sample_fill.SampleChanged as e:
-            self._send(409, {"ok": False, "error": "sample_changed", "message": str(e)})
-        except Exception as e:  # noqa: BLE001 -- the filler's or the guard's refusal
-            sys.stderr.write("[adapter] office task %s: the template cannot be filled: %s\n"
-                             % (job["job_id"], e))
-            self._send(409, {"ok": False, "error": "template_unavailable",
-                             "reason": getattr(e, "reason", None) or getattr(e, "code", None)})
-        return None
+    def _schedule_logged(self, user, drive, record, kind, bound, summary):
+        """Log a change of a schedule; False after the 503."""
+        request = record.get("request") or {}
+        if _log_query(user, drive, scope.rebuild(drive, request.get("scope_drives")), kind,
+                      bound, request.get("query") or "",
+                      dict(summary, ok=True, schedule_id=record.get("schedule_id"),
+                           job_id=record.get("job_id")), access=self._access()):
+            return True
+        self._send(503, {"ok": False, "error": "query log unavailable"})
+        return False
 
-    def _task_store_save(self, user, drive, job, name, content, fmt):
-        """A result into the caller's local room, `<room>/<result folder>/`, as
-        an upload of the caller's (scanned, then indexed). The copy is stored
-        first; it stays for download when the room cannot take the file."""
-        stored = FILES.save(user, drive, name, content)
-        kept = {"ok": True, "transferred": False, "stored": True, "name": stored,
-                "format": fmt, "size": len(content),
-                "download": "%s?%s" % (FILES_DOWNLOAD_PATH,
-                                       urllib.parse.urlencode({"name": stored}))}
-        if not self._store_writer():
-            return dict(kept, reason="not_allowed")
-        if STORE.extensions is not None and \
-                drivestore.extension_of(stored) not in STORE.extensions:
-            return dict(kept, reason="type_not_allowed")
-        req_scope = _resolve_scope(self.headers, user, drive, self._caller)
-        visible = _visible(self._access())
+    def _schedule_in_scope(self, user, drive, record):
+        """Whether every drive the schedule needs is in the caller's scope now."""
+        current = _resolve_scope(self.headers, user, drive, self._caller)
+        return all(current.contains_root(root) for root in _schedule_roots(record))
+
+    def _schedule_create(self):
+        """Schedule an approved task: it runs again by the rule, its complete result
+        is saved to `target` (a drive the caller is granted; default: where it was
+        last saved) as `output`/`format` (default: what was last saved)."""
+        if self._locked_guard():
+            return
+        payload = self._read_json()
+        found = self._task_job(payload)
+        if found is None:
+            return
+        user, drive, job = found
+        if self._schedule_refused():
+            return
+        result = job.get("result") or {}
+        if job.get("status") != "done" or not job.get("task_approved") or \
+                result.get("task_status") not in (office_agent.DONE, office_agent.PARTIAL):
+            self._send(409, {"ok": False, "error": "not_approved"})
+            return
         try:
-            folder = STORE.canonical("%s/%s" % (STORE.room_root(corpus.norm(drive)),
-                                                OFFICE_TASK["result_folder"]))
-            if not req_scope.contains_path(folder):
-                return dict(kept, reason="out_of_scope")
-            path = None
-            for attempt in range(1, 101):
-                candidate = STORE.canonical("%s/%s" % (folder, office_task.numbered(stored,
-                                                                                    attempt)))
-                problem = STORE.conflict(candidate)
-                if problem == "parent_is_file":
-                    return dict(kept, reason="parent_is_file")
-                if problem is None and STORE.kind(candidate) is None \
-                        and not STORE.pending_for(candidate):
-                    path = candidate
-                    break
-            if path is None:
-                return dict(kept, reason="exists")
-            if not visible(path):
-                return dict(kept, reason="not_allowed")
-            record = STORE.receive(io.BytesIO(content).read, len(content), user,
-                                   corpus.norm(drive), path)
-        except drivestore.StoreError as e:
-            return dict(kept, reason=e.code)
-        UPLOADS.submit(record["id"])
-        FILES.delete(user, drive, stored)
-        return {"ok": True, "transferred": True, "name": path.rsplit("/", 1)[-1],
-                "format": fmt, "size": len(content), "path": path,
-                "upload": _upload_view(record)}
+            rule = recurrence.parse(payload.get("recurrence"))
+        except recurrence.RuleError as e:
+            self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
+                             "message": str(e)})
+            return
+        try:
+            fields = _schedule_from_job(user, drive, job, payload.get("output"),
+                                        payload.get("format"), payload.get("target"))
+        except _SaveRefused as e:
+            self._send(e.status, e.body)
+            return
+        now = time.time()
+        record = dict(fields, schedule_id=SCHEDULES.new_id(), created=now, recurrence=rule,
+                      state=task_schedule.STATE_ACTIVE,
+                      next_due=recurrence.next_due(rule, now, BOX_TZ),
+                      upn=getattr(self._caller, "upn", None), durations=[], last=None,
+                      pending=None)
+        if not self._schedule_in_scope(user, drive, record):
+            self._send(403, {"ok": False, "error": "out_of_scope",
+                             "message": "a drive of the task or the target is not in your "
+                                        "scope"})
+            return
+        limit = SCHEDULE["max_per_user"]
+        if limit and SCHEDULES.count_for(user) >= limit:
+            self._send(429, {"ok": False, "error": "schedule_limit", "limit": limit})
+            return
+        bound = self._purpose_for(payload)
+        if bound is None:
+            return
+        if not self._schedule_logged(user, drive, record, "task:schedule:create", bound,
+                                     {"recurrence": rule, "output": record["output"],
+                                      "format": record["format"], "target": record["target"]}):
+            return
+        record = SCHEDULES.create(user, drive, record)
+        sys.stderr.write("[adapter] schedule %s created by %s for task %s: %s\n"
+                         % (record["schedule_id"], user, job["job_id"], rule))
+        self._send(200, {"ok": True, "schedule": _schedule_view(record)})
+
+    def _schedule_asked(self, user, drive, payload):
+        """A schedule asked with a proposal's start ("Run and schedule"): (record, None)
+        to keep until the first result is approved, (None, None) when none was
+        asked, or (None, sent) after the refusal."""
+        asked = payload.get("schedule")
+        if not asked:
+            return None, None
+        if not isinstance(asked, dict):
+            self._send(400, {"ok": False, "error": "invalid_schedule"})
+            return None, True
+        if self._schedule_refused():
+            return None, True
+        try:
+            rule = recurrence.parse(asked.get("recurrence"))
+        except recurrence.RuleError as e:
+            self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
+                             "message": str(e)})
+            return None, True
+        output = str(asked.get("output") or "").strip().lower() or None
+        fmt = str(asked.get("format") or "").strip().lower() or None
+        if output not in (None, office_task.OUTPUT_TEMPLATE, office_task.OUTPUT_REPORT) or (
+                fmt is not None and fmt not in office_task.FORMATS):
+            self._send(400, {"ok": False, "error": "unsupported format: %s" % (fmt or output)})
+            return None, True
+        target = corpus.norm(str(asked["target"])) if asked.get("target") else None
+        if target and not _resolve_scope(self.headers, user, drive,
+                                         self._caller).contains_root(target):
+            self._send(403, {"ok": False, "error": "out_of_scope",
+                             "message": "the target is not in your scope"})
+            return None, True
+        limit = SCHEDULE["max_per_user"]
+        if limit and SCHEDULES.count_for(user) >= limit:
+            self._send(429, {"ok": False, "error": "schedule_limit", "limit": limit})
+            return None, True
+        return {"schedule_id": SCHEDULES.new_id(), "created": time.time(), "recurrence": rule,
+                "state": task_schedule.STATE_AWAITING, "next_due": None, "output": output,
+                "format": fmt, "target": target, "upn": getattr(self._caller, "upn", None),
+                "durations": [], "last": None, "pending": None}, None
+
+    def _schedule_awaiting(self, user, drive, record, job_id, title, bound, req_scope):
+        """Keep the schedule of a started proposal until its first result is approved:
+        its view, or the reason it was not kept (the task runs anyway)."""
+        record = dict(record, job_id=job_id, title=str(title or "")[
+            :office_task.MAX_QUERY_CHARS])
+        if not _log_query(user, drive, req_scope, "task:schedule:create",
+                          bound, title or "", {"ok": True, "schedule_id": record["schedule_id"],
+                                               "job_id": job_id,
+                                               "state": task_schedule.STATE_AWAITING,
+                                               "recurrence": record["recurrence"]},
+                          access=self._access()):
+            return None, "query log unavailable"
+        return _schedule_view(SCHEDULES.create(user, drive, record)), None
+
+    def _schedule_approved(self, user, drive, job):
+        """The first result of a "Run and schedule" proposal is approved: its waiting
+        schedule switches on, built from this task as if it were scheduled now.
+        [(schedule view or None, refusal code or None)]."""
+        lineage = _task_lineage(user, drive, job)
+        waiting = [record for record in SCHEDULES.list(user, drive)
+                   if record.get("state") == task_schedule.STATE_AWAITING
+                   and record.get("job_id") in lineage]
+        out = []
+        for record in waiting:
+            if not _schedule_on() or not _schedule_caller_ok(getattr(self, "_caller", None)):
+                out.append((_schedule_view(record), "schedule_unsupported"))
+                continue
+            try:
+                try:
+                    fields = _schedule_from_job(user, drive, job, record.get("output"),
+                                                record.get("format"), record.get("target"))
+                except _SaveRefused:
+                    # the asked output was not made: what this task gives
+                    fields = _schedule_from_job(user, drive, job, None, None,
+                                                record.get("target"))
+            except _SaveRefused:
+                out.append((_schedule_view(record), "output_unavailable"))
+                continue
+            now = time.time()
+            updated = dict(record, **fields)
+            updated.update(state=task_schedule.STATE_ACTIVE, activated=now,
+                           next_due=recurrence.next_due(record["recurrence"], now, BOX_TZ))
+            if not self._schedule_in_scope(user, drive, updated):
+                out.append((_schedule_view(record), "out_of_scope"))
+                continue
+            if not _log_query(user, drive, scope.rebuild(drive, updated["request"].get(
+                    "scope_drives")), "task:schedule:update",
+                    updated["request"].get("purpose") or {}, updated["request"].get("query") or "",
+                    {"ok": True, "schedule_id": record["schedule_id"], "job_id": job["job_id"],
+                     "state": task_schedule.STATE_ACTIVE, "activated": True},
+                    access=self._access()):
+                out.append((_schedule_view(record), "query log unavailable"))
+                continue
+            changes = {key: value for key, value in updated.items()
+                       if key not in ("user", "drive", "schedule_id")}
+            record = SCHEDULES.update(user, drive, record["schedule_id"], **changes)
+            sys.stderr.write("[adapter] schedule %s of %s switched on: task %s approved\n"
+                             % (record["schedule_id"], user, job["job_id"]))
+            out.append((_schedule_view(record), None))
+        return out
+
+    def _schedule_list(self):
+        """The caller's schedules; `supported` tells the UI whether it may offer
+        scheduling at all (and why not)."""
+        vvs = self._read_vvs()
+        if vvs is None or self._task_guard():
+            return
+        user, drive = vvs
+        body = {"ok": True, "supported": True, "reason": None, "timezone": BOX_TZ_NAME,
+                "max_per_user": SCHEDULE["max_per_user"],
+                "catchup_hours": SCHEDULE["catchup_hours"], "schedules": []}
+        if not _schedule_on():
+            body.update(supported=False, reason="off")
+        elif not _schedule_caller_ok(getattr(self, "_caller", None)):
+            body.update(supported=False, reason="web_account")
+        body["schedules"] = [_schedule_view(record) for record in SCHEDULES.list(user, drive)]
+        self._send(200, body)
+
+    def _schedule_record(self, payload):
+        """(user, drive, record) of the caller's schedule, or None after the refusal;
+        another user's or another drive's schedule does not exist for the caller."""
+        if self._locked_guard():
+            return None
+        vvs = self._schedule_guard()
+        if vvs is None:
+            return None
+        user, drive = vvs
+        record = SCHEDULES.get(user, drive, str(payload.get("schedule_id") or ""))
+        if record is None:
+            self._send(404, {"ok": False, "error": "unknown schedule_id"})
+            return None
+        return user, drive, record
+
+    def _schedule_update(self):
+        """Change a schedule: pause or resume it (`state`), its rule (`recurrence`),
+        its output (`output`, `format`) or its target (`target`, a drive the caller
+        is granted now). Resuming checks its drives against the caller's scope now;
+        a resumed schedule or a new rule takes the next deadline from now. A
+        schedule waiting for its first result's approval cannot be resumed."""
+        payload = self._read_json()
+        found = self._schedule_record(payload)
+        if found is None:
+            return
+        user, drive, record = found
+        changes, summary = {}, {}
+        awaiting = record.get("state") == task_schedule.STATE_AWAITING
+        if "state" in payload:
+            state = str(payload.get("state") or "").strip().lower()
+            if state not in (task_schedule.STATE_ACTIVE, task_schedule.STATE_PAUSED):
+                self._send(400, {"ok": False, "error": "invalid_state"})
+                return
+            if awaiting:
+                self._send(409, {"ok": False, "error": "awaiting_approval"})
+                return
+            changes["state"] = summary["state"] = state
+            if state == task_schedule.STATE_PAUSED:
+                changes["paused_reason"] = "user"
+            elif record.get("state") != task_schedule.STATE_ACTIVE:
+                changes.update(paused_reason=None, retry_reason=None, retry_at=None)
+        if payload.get("recurrence") is not None:
+            try:
+                rule = recurrence.parse(payload.get("recurrence"))
+            except recurrence.RuleError as e:
+                self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
+                                 "message": str(e)})
+                return
+            if rule != record.get("recurrence"):
+                changes.update(recurrence=rule, retry_reason=None, retry_at=None)
+                summary["recurrence"] = rule
+        if payload.get("output") or payload.get("format"):
+            output, fmt = self._schedule_output(user, drive, record, payload)
+            if output is None:
+                return
+            changes.update(output=output, format=fmt)
+            summary.update(output=output, format=fmt)
+        if payload.get("target"):
+            changes["target"] = summary["target"] = corpus.norm(str(payload["target"]))
+        if not changes:
+            self._send(400, {"ok": False, "error": "empty", "message": "nothing to change"})
+            return
+        updated = dict(record, **changes)
+        resumed = changes.get("state") == task_schedule.STATE_ACTIVE and \
+            record.get("state") != task_schedule.STATE_ACTIVE
+        if not awaiting and (resumed or "recurrence" in changes):
+            changes["next_due"] = recurrence.next_due(updated["recurrence"], time.time(),
+                                                      BOX_TZ)
+        if resumed and not self._schedule_in_scope(user, drive, updated) or (
+                "target" in changes and not _resolve_scope(
+                    self.headers, user, drive, self._caller).contains_root(changes["target"])):
+            self._send(403, {"ok": False, "error": "out_of_scope",
+                             "message": "a drive of the task or the target is not in your "
+                                        "scope"})
+            return
+        if not self._schedule_logged(user, drive, record, "task:schedule:update",
+                                     (record.get("request") or {}).get("purpose") or {},
+                                     summary):
+            return
+        record = SCHEDULES.update(user, drive, record["schedule_id"], **changes)
+        self._send(200, {"ok": True, "schedule": _schedule_view(record)})
+
+    def _schedule_output(self, user, drive, record, payload):
+        """(output, format) of a changed schedule, checked against its task when it is
+        still kept; (None, None) after the refusal."""
+        output = str(payload.get("output") or record.get("output") or "").strip().lower()
+        fmt = str(payload.get("format") or "").strip().lower() or None
+        try:
+            job = JOBS.get(user, drive, record.get("job_id")) if record.get("job_id") else None
+        except ValueError:
+            job = None
+        if record.get("state") == task_schedule.STATE_AWAITING or job is None or \
+                not job.get("result"):
+            # no result to check against (yet): the filled sample is tried at each
+            # run, the own report in its format
+            if output not in (office_task.OUTPUT_TEMPLATE, office_task.OUTPUT_REPORT) or (
+                    output == office_task.OUTPUT_REPORT
+                    and (fmt or "docx") not in office_task.FORMATS):
+                self._send(400, {"ok": False, "error": "unsupported format: %s"
+                                 % (fmt or output)})
+                return None, None
+            return output, (fmt or "docx") if output == office_task.OUTPUT_REPORT else \
+                record.get("format")
+        try:
+            output, fmt = _task_output_choice(job, output, fmt)
+        except _SaveRefused as e:
+            self._send(e.status, e.body)
+            return None, None
+        available = office_task.outputs(job)
+        if available and output not in available:
+            self._send(409, {"ok": False, "error": "output_unavailable", "output": output,
+                             "outputs": available})
+            return None, None
+        return output, fmt
+
+    def _schedule_run(self):
+        """Run a schedule now: the same rules as a run on time (its scope computed
+        again, only a complete result saved, a lost drive pauses it); its next
+        deadline stays. 202 {job_id}; 409 `running` while its previous run goes on."""
+        payload = self._read_json()
+        found = self._schedule_record(payload)
+        if found is None:
+            return
+        user, drive, record = found
+        if record.get("state") == task_schedule.STATE_AWAITING:
+            self._send(409, {"ok": False, "error": "awaiting_approval"})
+            return
+        if not self._schedule_in_scope(user, drive, record):
+            self._send(403, {"ok": False, "error": "out_of_scope",
+                             "message": "a drive of the task or the target is not in your "
+                                        "scope"})
+            return
+        if not self._schedule_logged(user, drive, record, "task:schedule:run",
+                                     (record.get("request") or {}).get("purpose") or {}, {}):
+            return
+        answer = _schedule_runner().run_now(user, drive, record["schedule_id"])
+        record = SCHEDULES.get(user, drive, record["schedule_id"]) or record
+        view = _schedule_view(record)
+        if answer is None:
+            self._send(404, {"ok": False, "error": "unknown schedule_id"})
+            return
+        kind, value = answer
+        if kind == task_schedule.LAUNCHED:
+            sys.stderr.write("[adapter] schedule %s of %s: run now, %s queued\n"
+                             % (record["schedule_id"], user, value))
+            self._send(202, {"ok": True, "job_id": value, "schedule": view})
+        elif kind == task_schedule.OVERLAP:
+            self._send(409, {"ok": False, "error": "running", "job_id": value,
+                             "schedule": view})
+        elif kind == task_schedule.PAUSE:
+            self._send(403, {"ok": False, "error": value, "paused": True, "schedule": view})
+        elif value == task_schedule.QUEUE_FULL:
+            self._send(429, {"ok": False, "error": "queue_full", "schedule": view})
+        else:
+            self._send(503, {"ok": False, "error": value or "source_unavailable",
+                             "schedule": view})
+
+    def _schedule_preview(self):
+        """The request the next run asks, its periods moved to that run's day, and
+        when it is ready and starts: for a task (`job_id`), a schedule
+        (`schedule_id`) or a proposal (`proposal_id`), by `recurrence` (default:
+        the schedule's own)."""
+        payload = self._read_json()
+        if payload.get("schedule_id"):
+            found = self._schedule_record(payload)
+            if found is None:
+                return
+            user, drive, record = found
+        elif payload.get("job_id"):
+            found = self._task_job(payload)
+            if found is None or self._schedule_refused():
+                return
+            user, drive, job = found
+            record = {"request": {"query": _schedule_query(user, drive, job),
+                                  "answered": (job.get("request") or {}).get("answered") or [],
+                                  "params": (job.get("request") or {}).get("params") or {}},
+                      "template_created": job.get("created"), "created": time.time(),
+                      "template_seconds": max(0.0, float(job.get("finished") or 0)
+                                              - float(job.get("started") or 0))}
+        elif payload.get("proposal_id"):
+            found = self._proposal_of(payload)
+            if found is None or self._schedule_refused():
+                return
+            record = {"request": {"query": found[2].get("query") or ""},
+                      "created": time.time()}
+        else:
+            self._send(400, {"ok": False, "error": "Missing 'job_id'"})
+            return
+        rule = record.get("recurrence")
+        if payload.get("recurrence") is not None:
+            try:
+                rule = recurrence.parse(payload.get("recurrence"))
+            except recurrence.RuleError as e:
+                self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
+                                 "message": str(e)})
+                return
+        if not rule:
+            self._send(400, {"ok": False, "error": "invalid_recurrence", "field": "freq"})
+            return
+        self._send(200, _schedule_preview(record, recurrence.next_due(rule, time.time(),
+                                                                      BOX_TZ)))
+
+    def _schedule_delete(self):
+        """Delete a schedule; a run already queued goes on as an ordinary task, its
+        result is not saved without approval."""
+        payload = self._read_json()
+        found = self._schedule_record(payload)
+        if found is None:
+            return
+        user, drive, record = found
+        if not self._schedule_logged(user, drive, record, "task:schedule:delete",
+                                     (record.get("request") or {}).get("purpose") or {}, {}):
+            return
+        SCHEDULES.delete(user, drive, record["schedule_id"])
+        self._send(200, {"ok": True, "schedule_id": record["schedule_id"], "deleted": True})
+
+    def _client_log(self):
+        """The UI's own diagnostics (client_log.py): one bounded log line."""
+        vvs = self._read_vvs(need_drive=False)
+        if vvs is None:
+            return
+        entry = client_log.clean(self._read_json())
+        if entry is None:
+            self._send(400, {"ok": False, "error": "unknown client log"})
+            return
+        sys.stderr.write(client_log.line(vvs[0], entry))
+        self._send(200, {"ok": True})
 
     def _feedback(self):
         """Rate one generated answer (up/down + optional reason/comment).
@@ -5972,6 +8440,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"ok": False, "error": str(e)})
             return
         visible = _visible(self._access())
+        roots = [root for root in resolved.drive_roots
+                 if root == resolved.active_root or visible(root)]
         self._send(200, {
             "ok": True,
             "active_drive": resolved.active_root,
@@ -5985,8 +8455,39 @@ class Handler(BaseHTTPRequestHandler):
             "drives": [{"path": root,
                         "name": root.rsplit("/", 1)[-1],
                         "active": root == resolved.active_root}
-                       for root in resolved.drive_roots
-                       if root == resolved.active_root or visible(root)]})
+                       for root in roots],
+            # The caller's last "Search in" choice (POST /ui/scope/search) within
+            # the drives above; null: none (the active drive alone).
+            "search": drive_choice.visible(
+                SCOPE_CHOICES.get(drive_choice.key_of(self._caller)), roots)})
+
+    def _scope_search(self):
+        """{mode: active|all|pick, drives}: the caller's "Search in" choice, kept
+        per user (R-K5, R-A2). A preference, never a grant: a pick may only name
+        drives the scope info offers this caller now (else 403), and every
+        request is still narrowed and checked on its own."""
+        vvs = self._read_vvs()
+        if vvs is None:
+            return
+        user, drive = vvs
+        payload = self._read_json()
+        try:
+            choice = drive_choice.clean_scope(payload if isinstance(payload, dict) else None)
+            resolved = _resolve_scope(self.headers, user, drive, self._caller)
+        except ValueError as e:
+            self._send(400, {"ok": False, "error": "invalid_scope", "message": str(e)[:200]})
+            return
+        visible = _visible(self._access())
+        roots = [root for root in resolved.drive_roots
+                 if root == resolved.active_root or visible(root)]
+        kept = drive_choice.visible(choice, roots)
+        if choice["mode"] == "pick" and (kept is None or len(kept["drives"]) != len(
+                choice["drives"])):
+            self._send(403, {"ok": False, "error": "drive outside the request scope"})
+            return
+        SCOPE_CHOICES.set(drive_choice.key_of(self._caller),
+                          None if choice["mode"] == "active" else kept)
+        self._send(200, {"ok": True, "search": None if choice["mode"] == "active" else kept})
 
     def _scope_active(self):
         """The user picks the active drive when the box named none (R-K5).
@@ -6357,6 +8858,9 @@ class Handler(BaseHTTPRequestHandler):
                         subjects.update((i, label) for i in ids)
         out = dict(starters.build(prof, code, present, counts, subjects), ok=True, lang=code,
                    graph=GRAPH.enabled, doc_questions=self._doc_questions_offered(req_scope, code))
+        # B4: a yes/no only -- no source, group or record is named.
+        out["records_restricted"] = bool(prof) and record_access.restricted(
+            prof, self._access().as_rag())
         self._send(200, out)
 
     def _doc_questions_offered(self, req_scope, code):
@@ -6792,6 +9296,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, {"ok": False, "error": "folder outside the request scope"})
             return
         node = MIRROR.get(folder)
+        if node is None:
+            try:
+                known = _store_folder_indexed(folder)
+            except Exception as e:  # noqa: BLE001 - the index is down; nothing was imported
+                sys.stderr.write("[adapter] graph: import folder %s not indexed: %s\n" % (folder, e))
+                self._send(503, {"ok": False, "error": "the folder could not be indexed"})
+                return
+            node = {"file": False} if known else None
         if node is None or node.get("file"):
             self._send(404, {"ok": False, "error": "no such folder"})
             return
@@ -7046,7 +9558,8 @@ class Handler(BaseHTTPRequestHandler):
         text, title = built
         if not self._log_graph(ctx, "export:dossier", bound_id, []):
             return
-        content, fmt = docgen.render(text, fmt, title=title, frame=TEMPLATES.docx_frame())
+        content, fmt = docgen.render(text, fmt, title=title, frame=TEMPLATES.docx_frame(),
+                                     logo=_company_logo())
         safe = re.sub(r"[^\w\- ]+", "", title, flags=re.UNICODE).strip().replace(" ", "_")
         sys.stderr.write("[adapter] graph: dossier (%s) by %s\n" % (fmt, user))
         self._send(200, {"ok": True, "name": docgen.with_extension(safe or "dossier", fmt),
@@ -7223,6 +9736,10 @@ class Handler(BaseHTTPRequestHandler):
     def _drive_file_path_from_query(self, query):
         return (urllib.parse.parse_qs(query or "").get("path") or [""])[0]
 
+    @staticmethod
+    def _drive_file_encoding_from_query(query):
+        return (urllib.parse.parse_qs(query or "").get("encode") or [""])[0]
+
     def _drive_file_post(self):
         """POST twin of the GET below.
 
@@ -7233,14 +9750,18 @@ class Handler(BaseHTTPRequestHandler):
 
         The query is still honoured as a fallback: which of the two the tunnel
         preserves is its implementation detail, and the client sends both.
+        `encode: "base64"` asks for the document as JSON (_send_document).
         """
         payload = self._read_json()
+        query = getattr(self, "_post_query", "")
         path = (payload.get("path") or "").strip()
         if not path:
-            path = self._drive_file_path_from_query(getattr(self, "_post_query", ""))
-        self._drive_file(path)
+            path = self._drive_file_path_from_query(query)
+        encode = str(payload.get("encode") or "").strip() \
+            or self._drive_file_encoding_from_query(query)
+        self._drive_file(path, encode)
 
-    def _drive_file(self, raw_path):
+    def _drive_file(self, raw_path, encode=""):
         """Serve one drive file, fetched from the ViVeSecBox over ws-fs.
 
         The document itself never lives on the AI Box, so a citation can only
@@ -7248,19 +9769,38 @@ class Handler(BaseHTTPRequestHandler):
         access rules; the scope is checked here as well, so naming a file in a
         drive this request was not granted never reaches the channel.
         """
-        if self._locked_guard():
+        # Set on every request: a kept-alive connection reuses the handler.
+        self._document_b64 = (encode or "").strip().lower() == "base64"
+        found = self._readable_drive_file(raw_path, self._send_record)
+        if found is None:
             return
+        path, held = found
+        if held:
+            # Standalone, or a local room: the box holds the original itself (E27 S5).
+            self._send_stored_file(path)
+            return
+        content = self._box_file_bytes(path)
+        if content is not None:
+            self._send_document(path, len(content), [content])
+
+    def _readable_drive_file(self, raw_path, on_record):
+        """(path, held) of a drive file this request may read, or None after the
+        refusal. `held`: the box's own store has it (standalone, a local room),
+        else it is on a ViVeSecBox drive. A structured record cited from the RAG
+        goes to `on_record(user, drive, path)` instead."""
+        if self._locked_guard():
+            return None
         vvs = self._read_vvs()
         if vvs is None:
-            return
+            return None
         user, drive = vvs
         if not raw_path:
             self._send(400, {"ok": False, "error": "Missing 'path'"})
-            return
+            return None
         path = corpus.norm(raw_path)
         if _record_path(path) and MIRROR.get(path) is None:
-            self._send_record(user, drive, path)
-            return
+            on_record(user, drive, path)
+            return None
         held = INTEGRATION == integration.MODE_STANDALONE or corpus.is_local(path)
         if held:
             # The store resolves names in NFC; the scope and the ACL must judge
@@ -7270,41 +9810,90 @@ class Handler(BaseHTTPRequestHandler):
                 path = STORE.canonical(path)
             except drivestore.StoreError:
                 self._send(404, {"ok": False, "error": "not-found"})
-                return
+                return None
         req_scope = _resolve_scope(self.headers, user, drive, self._caller)
         if not req_scope.contains_path(path):
             self._send(403, {"ok": False,
                              "error": "file outside the request scope"})
-            return
+            return None
         if not ACL.allows(path, self._access(), MIRROR.acl_of):
             # Same answer as a file the box does not have (E03).
             self._send(404, {"ok": False, "error": "not-found"})
-            return
-        if held:
-            # Standalone, or a local room: the box holds the original itself (E27 S5).
-            self._send_stored_file(path)
-            return
+            return None
+        if held and _store_scanning(path):
+            # Saved a moment ago, still in the scan: the viewer asks again.
+            self._send(409, {"ok": False, "error": "scanning"})
+            return None
+        return path, held
+
+    def _box_file_bytes(self, path):
+        """The content of a ViVeSecBox drive file over ws-fs, or None after the
+        refusal (the box applies its own access rules too)."""
         box_user = self._box_user()
         if box_user is None:
             self._send(404, {"ok": False, "error": "not-found"})
-            return
+            return None
         try:
             header, content = WSFS.get_file(box_user, path, timeout=GETFILE_TIMEOUT)
         except wsfs.ChannelError as e:
             self._send(503, {"ok": False, "reason": "no-channel",
                              "error": "ViVeSecBox not connected: %s" % e})
-            return
+            return None
         error = (header or {}).get("error")
         if error:
             status = {"permission": 403, "not-found": 404,
                       "missing": 404, "temporary": 503}.get(error, 502)
             self._send(status, {"ok": False, "error": error})
-            return
+            return None
         if not content:
             self._send(502, {"ok": False,
                              "error": "the box returned no file content"})
+            return None
+        return content
+
+    def _drive_file_preview(self):
+        """POST /api/v1/ui/file/preview {path}: an office document the browser
+        cannot show (spreadsheet, Word, presentation) as its text and tables,
+        read by the RAG's extractor (/rag/extract_document) under the same scope
+        and ACL as /ui/file. The formatting is not kept: a simplified view."""
+        payload = self._read_json()
+        found = self._readable_drive_file(
+            str(payload.get("path") or "").strip(),
+            lambda *_: self._send(415, {"ok": False, "error": "unsupported"}))
+        if found is None:
             return
-        self._send_document(path, len(content), [content])
+        path, held = found
+        name = path.rsplit("/", 1)[-1]
+        if os.path.splitext(name)[1].lower() not in PREVIEW_EXTENSIONS:
+            self._send(415, {"ok": False, "error": "unsupported"})
+            return
+        if held:
+            try:
+                content = STORE.read_bytes(path) if _store_holds(path) else None
+            except drivestore.StoreError:
+                content = None
+            if content is None:
+                self._send(404, {"ok": False, "error": "not-found"})
+                return
+        else:
+            content = self._box_file_bytes(path)
+            if content is None:
+                return
+        try:
+            reply = rag_post_json("/rag/extract_document", {
+                "path": name, "content_b64": base64.b64encode(content).decode("ascii"),
+                "max_rows": PREVIEW_MAX_ROWS})
+        except RagError as e:
+            error = {413: "too_large", 415: "unsupported", 422: "unreadable",
+                     503: "busy"}.get(e.status, "extractor_failed")
+            self._send(e.status if e.status in (413, 415, 422, 503) else 502,
+                       {"ok": False, "error": error})
+            return
+        except (OSError, ValueError) as e:
+            sys.stderr.write("[adapter] file preview: the extractor is not reachable: %s\n" % e)
+            self._send(503, {"ok": False, "error": "extractor_unreachable"})
+            return
+        self._send(200, _preview_of((reply or {}).get("document") or {}))
 
     def _send_record(self, user, drive, path):
         """A structured record cited from the RAG (E29: a log or ODIN entry) has
@@ -7337,6 +9926,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         text = "\n\n".join(c.get("text") or "" for c in contexts).encode("utf-8")
         name = path.rsplit("/", 1)[-1] or "record"
+        if getattr(self, "_document_b64", False):
+            self._send_encoded_document(name + ".txt", "text/plain; charset=utf-8", text)
+            return
         self._send_bytes(200, "text/plain; charset=utf-8", text, {
             "X-Content-Type-Options": "nosniff",
             "Content-Disposition": _content_disposition("inline", name + ".txt")})
@@ -7345,6 +9937,10 @@ class Handler(BaseHTTPRequestHandler):
         name = path.rsplit("/", 1)[-1] or "document"
         ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
         ctype = _INLINE_TYPES.get(ext)
+        if getattr(self, "_document_b64", False):
+            self._send_encoded_document(name, ctype or "application/octet-stream",
+                                        b"".join(blocks))
+            return
         disposition = "inline" if ctype else "attachment"
         self.send_response(200)
         self.send_header("Content-Type", ctype or "application/octet-stream")
@@ -7356,6 +9952,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         for block in blocks:
             self.wfile.write(block)
+
+    def _send_encoded_document(self, name, content_type, content):
+        """The document as JSON with base64 content (`encode: "base64"`, R-M15).
+        Embedded in the ViVeSecBox the UI cannot take the raw body: the frame
+        socket hands the page text, which breaks a binary document (a PDF came
+        through with blank pages). The UI asks for this form there."""
+        self._send(200, {"ok": True, "name": name, "content_type": content_type,
+                         "size": len(content),
+                         "content_b64": base64.b64encode(content).decode("ascii")})
 
     def _send_stored_file(self, path):
         try:
@@ -7516,8 +10121,7 @@ class Handler(BaseHTTPRequestHandler):
         if ctx is None:
             self.close_connection = True
             return
-        content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        if content_type == "application/json":
+        if self._json_request():
             self._store_upload_json(ctx)
             return
         try:
@@ -7713,6 +10317,65 @@ class Handler(BaseHTTPRequestHandler):
 
     def _link_status(self):
         self._link_call("status")
+
+    # -- the user's own profile (F1, user_profile.py) ----------------------------
+    # POST with a JSON body (the tile drops a GET's query string). No user is
+    # named: the profile is always the authenticated caller's own.
+    def _user_profile_call(self):
+        """(caller, body) of a profile call, or None after the refusal."""
+        caller = self._authenticate_optional_drive()
+        if caller is None:
+            return None
+        if not caller.user:
+            self._send(403, {"ok": False, "error": "identity not accepted"})
+            return None
+        payload = self._read_json_within(user_profile.MAX_BODY)
+        if payload is None:
+            return None
+        named = payload.get("user")
+        if named not in (None, "", caller.user):
+            self._send(403, {"ok": False, "error": "forbidden"})
+            return None
+        return caller, payload
+
+    def _user_profile_answer(self, state):
+        self._send(200, {"ok": True, "revision": state["revision"], "profile": state["profile"],
+                         "updated_at": state.get("updated_at")})
+
+    def _user_profile_get(self):
+        call = self._user_profile_call()
+        if call is None:
+            return
+        state = USER_PROFILES.get(call[0].user)
+        if state.get("error"):
+            sys.stderr.write("[adapter] user profile of %r: %s\n" % (call[0].user, state["error"]))
+        self._user_profile_answer(state)
+
+    def _user_profile_save(self):
+        call = self._user_profile_call()
+        if call is None:
+            return
+        caller, payload = call
+        base = payload.get("base")
+        if not isinstance(base, int) or isinstance(base, bool):
+            self._send(400, {"ok": False, "error": "invalid_profile", "field": "base"})
+            return
+        try:
+            state = USER_PROFILES.save(caller.user, payload.get("profile"), base)
+        except user_profile.ProfileConflict:
+            self._send(409, {"ok": False, "error": "profile_changed"})
+            return
+        except user_profile.ProfileInvalid as e:
+            self._send(400, {"ok": False, "error": "invalid_profile", "field": e.field,
+                             "detail": str(e)})
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] user profile not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "profile_unavailable"})
+            return
+        sys.stderr.write("[adapter] user profile saved by %r (revision %d)\n"
+                         % (caller.user, state["revision"]))
+        self._user_profile_answer(state)
 
     def _auth_admin(self, action):
         """The user administration of this app for a ViVeSecBox user whose local
@@ -8132,8 +10795,10 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, dict(self._templates_view(), version=meta))
 
     def _json_request(self):
+        """A tile upload: JSON in the body. The ViVeSecBox frame socket may relay
+        a JSON string body as text/plain; a raw upload is always octet-stream."""
         return (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower() \
-            == "application/json"
+            in ("application/json", "text/plain")
 
     def _read_json_within(self, limit):
         """The JSON object of a body of at most `limit` bytes (Content-Length
@@ -8251,7 +10916,8 @@ class Handler(BaseHTTPRequestHandler):
         if version and frame is None:
             self._send(404, {"ok": False, "error": "not-found"})
             return
-        content, _ = docgen.render(text, "docx", title=title[:200], frame=frame)
+        content, _ = docgen.render(text, "docx", title=title[:200], frame=frame,
+                                   logo=_company_logo())
         self._send(200, {"ok": True, "name": "template-preview.docx",
                          "content_type": docgen.content_type("docx"), "size": len(content),
                          "content_b64": base64.b64encode(content).decode("ascii")})
@@ -8493,7 +11159,104 @@ class Handler(BaseHTTPRequestHandler):
                 "extraction": COMPANY_READER.status(),
                 "limits": {"max_label": company_profile.MAX_LABEL,
                            "max_value": company_profile.MAX_VALUE,
-                           "max_documents": company_extract.MAX_DOCUMENTS}}
+                           "max_documents": company_extract.MAX_DOCUMENTS},
+                "logo": self._logo_meta(),
+                "logo_limits": {"max_bytes": company_logo.MAX_BYTES,
+                                "max_side": company_logo.MAX_SIDE,
+                                "max_pixels": company_logo.MAX_PIXELS,
+                                "formats": list(company_logo.FORMATS)}}
+
+    @staticmethod
+    def _logo_meta():
+        logo = _company_logo()
+        return logo.meta() if logo is not None else None
+
+    # -- the organisation's logo (R-A2, company_logo.py) ------------------------------
+    def _admin_company_logo(self):
+        """{content_b64}: a PNG or JPEG that, once clamd and the image check let it
+        through, is the organisation's logo in the built-in look of every file."""
+        upload = self._json_upload(COMPANY.configured, "templates_not_configured",
+                                   company_logo.MAX_BYTES)
+        if upload is None:
+            return
+        caller, raw, _name = upload
+        sha256 = hashlib.sha256(raw).hexdigest()
+        refused = self._template_scan(raw)
+        if refused:
+            self._admin_event("company_logo_rejected", caller, "company/logo",
+                              reason=refused[1], sha256=sha256)
+            self._send(refused[0], {"ok": False, "error": refused[1]})
+            return
+        try:
+            logo = COMPANY.set_logo(raw)
+        except company_logo.LogoInvalid as e:
+            self._admin_event("company_logo_rejected", caller, "company/logo", reason=e.code,
+                              sha256=sha256)
+            self._send(413 if e.code == "too_large" else 422,
+                       {"ok": False, "error": e.code, "message": e.detail[:200]})
+            return
+        except templates.TemplateInvalid as e:
+            self._template_refusal(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] company logo: not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "templates_unwritable"})
+            return
+        self._admin_event("company_logo", caller, "company/logo", format=logo.format,
+                          sha256=logo.sha256, width=logo.width, height=logo.height)
+        self._send(200, self._company_view())
+
+    def _admin_company_logo_delete(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        self._read_json()
+        try:
+            removed = COMPANY.delete_logo()
+        except OSError as e:
+            sys.stderr.write("[adapter] company logo: not removed: %s\n" % e)
+            self._send(503, {"ok": False, "error": "templates_unwritable"})
+            return
+        if removed:
+            self._admin_event("company_logo_delete", caller, "company/logo")
+        self._send(200, self._company_view())
+
+    # -- what every user reads of the profile (R-A2) -------------------------------------
+    def _company_user_call(self):
+        caller = self._authenticate_optional_drive()
+        if caller is None:
+            return None
+        if not caller.user:
+            self._send(403, {"ok": False, "error": "identity not accepted"})
+            return None
+        self._read_json()
+        return caller
+
+    def _company_read(self):
+        """{}: the effective facts the caller may see (up to their clearance), the
+        logo's description, and whether the caller administers the profile."""
+        if self._company_user_call() is None:
+            return
+        editable = (INTEGRATION == integration.MODE_STANDALONE
+                    or (TWO_CHANNEL and self._local_rights())) \
+            and ADMIN_PRINCIPAL in self._app_access().principals
+        self._send(200, {"ok": True, "configured": COMPANY.configured,
+                         "facts": company_profile.visible_facts(
+                             COMPANY.facts(), _clearance_of(self._access())),
+                         "schema": company_profile.schema(), "logo": self._logo_meta(),
+                         "editable": editable})
+
+    def _company_logo_read(self):
+        """{}: the logo itself (it is in every file the box writes anyway)."""
+        if self._company_user_call() is None:
+            return
+        logo = _company_logo()
+        if logo is None:
+            self._send(404, {"ok": False, "error": "no_logo"})
+            return
+        self._send(200, {"ok": True, "content_type": logo.content_type,
+                         "sha256": logo.sha256,
+                         "content_b64": base64.b64encode(logo.data).decode("ascii")})
 
     def _company_change(self, work, event, **detail):
         """Run one change of the profile for the administrator of this request
@@ -8510,7 +11273,7 @@ class Handler(BaseHTTPRequestHandler):
                              "message": "base (the revision read) is required"})
             return
         try:
-            fact_id = work(payload, caller.user, base)
+            fact_id = work(payload, _actor_label(caller), base)
         except company_profile.ProfileConflict:
             self._send(409, {"ok": False, "error": "profile_changed"})
             return
@@ -8707,7 +11470,7 @@ class Handler(BaseHTTPRequestHandler):
         if any(not reach(p) or not MIRROR.get(p) or not visible(p) for p in paths):
             self._send(404, {"ok": False, "error": "not-found"})
             return
-        if not COMPANY_READER.start(paths, caller.user, access):
+        if not COMPANY_READER.start(paths, caller.user, access, _actor_label(caller)):
             self._send(409, {"ok": False, "error": "busy"})
             return
         self._admin_event("company_extract", caller, "company", documents=len(paths))
@@ -8821,10 +11584,14 @@ class Handler(BaseHTTPRequestHandler):
             TASKS.cancel_user(keys)
             PROPOSALS.drop_users(keys)
             cancelled = JOBS.cancel_user(keys)
+            _pause_schedules(keys, task_schedule.USER_LOCKED)
         forget = getattr(DIRECTORY, "forget", None)
         if forget:
             for key in keys:
                 forget(key)
+        if result["state"] == lifecycle.EVENT_DELETED:
+            # A deleted user's own profile (F1) is personal data of no further use.
+            USER_PROFILES.forget(keys)
         sys.stderr.write("[adapter] lifecycle: user=%r event=%s -> %s (%d job(s) stopped)\n"
                          % (result["user"], payload.get("event"), result["state"], cancelled))
         self._send(200, dict(result, ok=True, cancelled_jobs=cancelled))
@@ -8987,6 +11754,7 @@ def main():
     if WATCHDOG_ENFORCES:
         threading.Thread(target=_watchdog_loop, daemon=True).start()
     threading.Thread(target=_maintenance_loop, daemon=True).start()
+    threading.Thread(target=_schedule_loop, name="task-schedule", daemon=True).start()
     threading.Thread(target=_acl_loop, daemon=True).start()
     if DOC_QUESTIONS_SETTINGS["enabled"]:
         threading.Thread(target=_doc_questions_loop, daemon=True).start()

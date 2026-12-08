@@ -27,7 +27,15 @@ export const ENTITY_TYPES: GraphEntityType[] = [
 export const BUILTIN_RELATIONS = new Set(["RELATED_TO", "CO_MENTIONED"]);
 /** Place kinds that may sit inside another (domain_profile SCOPED_TYPES). */
 export const SCOPED_TYPES: GraphEntityType[] = ["place", "organization"];
-export const NORMALIZERS = ["none", "digits", "upper", "lower", "nospace_upper", "phone_hu"];
+export const NORMALIZERS = [
+  "none",
+  "digits",
+  "upper",
+  "lower",
+  "nospace_upper",
+  "phone_hu",
+  "bank_account_hu",
+];
 export const CO_WINDOWS = ["sentence", "paragraph", "document"];
 /** E34: the analyst planner's example slots (domain_profile PLANNER_EXAMPLE_KEYS). */
 export const PLANNER_EXAMPLE_KEYS = [
@@ -331,6 +339,13 @@ export function normalizeValue(value: string, how: string): string {
     let digits = value.replace(/\D/g, "");
     if (digits.startsWith("06")) digits = `36${digits.slice(2)}`;
     return `+${digits}`;
+  }
+  if (how === "bank_account_hu") {
+    const compact = value.replace(/\s+/g, "").toUpperCase();
+    let digits = compact.replace(/\D/g, "");
+    if (compact.startsWith("HU")) digits = digits.slice(2);
+    if (digits.length === 24 && digits.endsWith("00000000")) digits = digits.slice(0, 16);
+    return digits;
   }
   return value;
 }

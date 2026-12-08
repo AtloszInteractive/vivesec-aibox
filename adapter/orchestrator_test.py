@@ -1237,5 +1237,282 @@ class DocumentRefsTest(unittest.TestCase):
                          r.contexts[0]["text"])
 
 
+class BvGraph:
+    """BV test 7 (B1, B2) in small: two inmates named Balogh Ákos with different
+    registry numbers, the sister of the first and his cellmate, two contacts
+    sharing an address, and an institution an ODIN count is narrowed to."""
+    BA1 = person("BA1", "Balogh Ákos", "inmate", [("registry_number", "G898358", "d1")])
+    BA2 = person("BA2", "Balogh Ákos", "inmate", [("registry_number", "G111111", "d1")])
+    BH = person("BH", "Balogh Henrietta", "contact")
+    SZM = person("SZM", "Szűcs Márton", "inmate")
+    FR = person("FR", "Fodor Rita", "contact")
+    KB = person("KB", "Kun Barnabás", "inmate")
+    INST = thing("I1", "Kőhegyi Intézet", "place", "institution")
+    CELL = thing("C214", "214", "place", "cell")
+    ADDR = thing("A1", "Fő utca 1.", "place", "address")
+    NODES = [BA1, BA2, BH, SZM, FR, KB, INST, CELL, ADDR]
+    EDGES = [edge("c1", "BH", "BA1", "CONTACT_OF", "2025-01-01", quote="testvére"),
+             edge("c2", "FR", "SZM", "CONTACT_OF", "2025-02-01", quote="élettársa"),
+             edge("c3", "FR", "KB", "CONTACT_OF", "2025-03-01", quote="ismerős"),
+             edge("c4", "BA2", "KB", "CONTACT_OF", "2025-04-01", quote="ismerős"),
+             edge("p1", "BA1", "C214", "PLACED_IN", "2026-11-01", quote="214"),
+             edge("h1", "BH", "A1", "RESIDES_AT", quote="Fő utca 1."),
+             edge("h2", "FR", "A1", "RESIDES_AT", quote="Fő utca 1.")]
+    PROFILE = {
+        "relation_types": [
+            {"id": "CONTACT_OF", "label": {"en": "Approved contact of", "hu": "Kapcsolattartója"}},
+            {"id": "PLACED_IN", "label": {"en": "Placed in", "hu": "Elhelyezve"},
+             "presence": True},
+            {"id": "INVOLVED_IN", "label": {"en": "Involved in", "hu": "Érintett"},
+             "presence": True},
+            {"id": "RESIDES_AT", "label": {"en": "Address", "hu": "Lakcíme"}, "holding": True}],
+        "entity_subtypes": [
+            {"id": "inmate", "type": "person", "label": {"hu": "Fogvatartott"}},
+            {"id": "contact", "type": "person", "label": {"hu": "Kapcsolattartó"}},
+            {"id": "institution", "type": "place", "label": {"en": "Institution",
+                                                             "hu": "Intézet"}},
+            {"id": "address", "type": "place", "label": {"hu": "Cím"}},
+            {"id": "odin_entry", "type": "event", "label": {"hu": "ODIN-bejegyzés"}}],
+        "structured_sources": [{
+            "id": "odin", "codelists": {"intezet": {"01": "Kőhegyi Intézet",
+                                                    "02": "Nyírvölgyi Intézet"}},
+            "entities": [{"ref": "entry", "type": "event", "subtype": "odin_entry"},
+                         {"ref": "institution", "type": "place", "subtype": "institution",
+                          "codelist": "intezet"}]}]}
+
+    def __init__(self):
+        self.calls = []
+
+    def post(self, path, body):
+        self.calls.append((path, body))
+        if path == "/profile/get":
+            return {"profile": self.PROFILE}
+        if path == "/review/list":
+            return {"review": [], "total": 0}
+        if path == "/query/find":
+            text = orchestrator.fold(body["text"])
+            hits = [n for n in self.NODES if orchestrator.fold(n["label"]).startswith(text)]
+            return {"entities": hits, "documents": DOC}
+        if path == "/query/mentioned":
+            return {"entities": [], "documents": {}}
+        if path == "/query/neighborhood":
+            return {"nodes": self.NODES, "documents": DOC,
+                    "edges": [e for e in self.EDGES if body["id"] in (e["a"], e["b"])]}
+        if path == "/query/copresence":
+            together = {"other": self.SZM, "place": self.CELL, "from": "2026-11-05",
+                        "to": "2026-11-17",
+                        "evidence": [{"doc_id": "d1", "page": 1, "quote": "214. zárka"}]}
+            return {"copresence": [together] if body["id"] == "BA1" else [],
+                    "documents": DOC}
+        if path == "/query/aggregate":
+            ids = (body.get("focus") or {}).get("ids") or []
+            if ids:
+                links = {i: [e for e in self.EDGES if i in (e["a"], e["b"])
+                             and e["type"] == "CONTACT_OF"] for i in ids}
+                return {"rows": [{"key": i, "label": "x", "count": len(links[i]),
+                                  "distinct": len(links[i]), "entities": 1, "samples": [],
+                                  "nodes": []} for i in ids if links[i]], "documents": {}}
+            return {"rows": [{"key": "2026-11", "label": "2026-11", "count": 7, "distinct": 7,
+                              "entities": 4, "samples": [], "nodes": []}], "documents": {}}
+        if path == "/query/shared":
+            if "place" not in body.get("types", ["identifier"]):
+                return {"shared": [], "documents": {}}
+            return {"shared": [{"identifier": self.ADDR, "holders": [
+                {"node": self.BH, "edges": [self.EDGES[5]]},
+                {"node": self.FR, "edges": [self.EDGES[6]]}]}], "documents": DOC}
+        raise AssertionError(path)
+
+
+class BvTest7Test(unittest.TestCase):
+    """Matrix BV test 7: B1 (counts over the whole register, no general claim from a
+    partial result) and B2 (a person identified by number, every kind of link)."""
+
+    def run_bv(self, calls, message="", investigate=None):
+        graph = BvGraph()
+        r = orchestrator.Run(graph, {"corpus_ids": ["c"], "access": None},
+                             lambda p: "/hr/" not in p, "Hungarian", message=message,
+                             investigate=investigate)
+        out = r.run(calls)
+        return r, [c["text"] for c in out], graph
+
+    def test_odin_entries_of_one_institution_by_its_code(self):
+        count = {"relation": "INVOLVED_IN", "kind": "odin_entry", "group_by": "month",
+                 "from": "2026-11", "to": "2026-11"}
+        for args, message in ((dict(count, **{"in": "01"}), "ODIN 01 november"),
+                              (count, "Hány ODIN-esemény volt novemberben a 01-es "
+                                      "intézetben?")):
+            _, texts, graph = self.run_bv([{"tool": "count", "args": args}], message)
+            body = next(b for p, b in graph.calls if p == "/query/aggregate")
+            self.assertEqual(["I1"], body["within"])
+            note = next(t for t in texts if t.startswith("Gráf-számlálás"))
+            self.assertIn("1. 2026-11 -- ODIN-bejegyzés: 4 különböző (7 kapcsolat)", note)
+            self.assertIn("Kőhegyi Intézet", note)
+        # A code no source knows narrows to nothing: the count is not run over everyone.
+        _, texts, graph = self.run_bv([{"tool": "count", "args": dict(count, **{"in": "99"})}])
+        self.assertNotIn("/query/aggregate", [p for p, _ in graph.calls])
+
+    def test_a_person_named_by_registry_number_with_every_kind_of_link(self):
+        r, texts, graph = self.run_bv(
+            [{"tool": "relations", "args": {"entity": "Balogh Ákos"}}],
+            "Kikkel áll kapcsolatban Balogh Ákos (G898358)?")
+        asked = [b["id"] for p, b in graph.calls if p == "/query/neighborhood"]
+        self.assertEqual(["BA1"], asked)
+        joined = "\n".join(texts)
+        self.assertIn("Balogh Henrietta -- Kapcsolattartója -- Balogh Ákos", joined)
+        # The cellmate is no direct link, but one of his relations all the same.
+        self.assertIn("Balogh Ákos, Szűcs Márton egyszerre itt: 214 (2026-11-05 - 2026-11-17)",
+                      joined)
+        self.assertIn("az üzenetben megadott számú (G898358) a keresett", joined)
+        self.assertNotIn("Kun Barnabás", joined)
+
+    def test_namesakes_are_told_apart_and_counted_per_record(self):
+        _, texts, _ = self.run_bv([{"tool": "relations", "args": {"entity": "Balogh Ákos"}}],
+                                  "Kikkel áll kapcsolatban Balogh Ákos?")
+        joined = "\n".join(texts)
+        self.assertIn("Balogh Henrietta -- Kapcsolattartója -- Balogh Ákos (G898358)", joined)
+        self.assertIn("Balogh Ákos (G111111) -- Kapcsolattartója -- Kun Barnabás", joined)
+        counts = next(t for t in texts if "a teljes nyilvántartásból" in t)
+        self.assertIn("- Balogh Ákos (G898358): 1 különböző kapcsolódó személy", counts)
+        self.assertIn("- Balogh Ákos (G111111): 1 különböző kapcsolódó személy", counts)
+        self.assertNotIn("Azonos név, különböző hely", joined)
+
+    def test_a_shared_address_with_whose_contacts_its_holders_are(self):
+        cfg = {"relations": ["CONTACT_OF"], "via": [], "branch": 10, "max_rows": 80,
+               "answer_rows": 80}
+        _, texts, graph = self.run_bv([{"tool": "shared_identifiers",
+                                        "args": {"kind": "address"}}],
+                                      "Kiknek közös a lakcíme?", investigate=cfg)
+        body = next(b for p, b in graph.calls if p == "/query/shared")
+        self.assertEqual((["place"], ["address"]), (body["types"], body["subtypes"]))
+        joined = "\n".join(texts)
+        for fact in ("Fodor Rita -- Kapcsolattartója -- Szűcs Márton",
+                     "Fodor Rita -- Kapcsolattartója -- Kun Barnabás",
+                     "Balogh Henrietta -- Kapcsolattartója -- Balogh Ákos"):
+            self.assertIn(fact, joined)
+
+    def test_a_partial_result_says_so_and_a_general_claim_from_it_is_flagged(self):
+        r, out, _ = InvestigateTest().run_investigation(
+            config=dict(InvestigateTest.CONFIG, answer_rows=2))
+        info = r.info()
+        self.assertTrue(info["partial"])
+        self.assertTrue(any(c["text"].startswith("Gráfkeresés: a fenti gráf-eredmény "
+                                                 "részleges") for c in out))
+        answer = "Mindegyik Fodor Rita csak egyhez kapcsolódik [#3]."
+        note = orchestrator.partial_claim_note(answer, info, "Hungarian")
+        self.assertIn("(„Mindegyik, csak egyhez”)", note)
+        self.assertIsNone(orchestrator.partial_claim_note(answer, {}, "Hungarian"))
+        self.assertIsNone(orchestrator.partial_claim_note("Kovács a legtöbb [#1].", info,
+                                                          "Hungarian"))
+        self.assertEqual(["None of them"], orchestrator.universal_claims(
+            "None of them is linked to two inmates.", "English"))
+
+
+class KkvShipmentGraph:
+    """Matrix KKV test (.46, X5) in small: the shipments of a CSV uploaded as a
+    document; the route is a place the rows name. The month row is what the graph
+    gives for TRK-455 driven twice on the route (graph_service analytics_test)."""
+    ROUTE = thing("R1", "Budapest - Szeged", "place", "")
+    PROFILE = {
+        "relation_types": [{"id": "USES", "label": {"en": "Uses", "hu": "Használja"}}],
+        "entity_subtypes": [
+            {"id": "license_plate", "type": "identifier", "label": {"hu": "Rendszám"}},
+            {"id": "reference", "type": "identifier", "label": {"hu": "Hivatkozási szám"}}]}
+
+    def __init__(self, row):
+        self.row, self.calls = row, []
+
+    def post(self, path, body):
+        self.calls.append((path, body))
+        if path == "/profile/get":
+            return {"profile": self.PROFILE}
+        if path == "/review/list":
+            return {"review": [], "total": 0}
+        if path == "/query/find":
+            text = orchestrator.fold(body["text"])
+            hit = text in orchestrator.fold(self.ROUTE["label"])
+            return {"entities": [self.ROUTE] if hit else [], "documents": DOC}
+        if path == "/query/aggregate":
+            return {"rows": [dict(self.row, key="2026-11", label="2026-11", samples=[],
+                                  nodes=[])], "documents": {}}
+        raise AssertionError(path)
+
+
+class KkvShipmentCountTest(unittest.TestCase):
+    """Matrix KKV test (.46, X5): "Hány kiszállított fuvar volt Budapest - Szeged
+    útvonalon 2026 novemberében?" is 6; the count by plate said "5 különböző" and
+    the answer took the second trip of TRK-455 for a duplicate."""
+    CALL = {"tool": "count", "args": {"relation": "USES", "kind": "license_plate",
+                                      "in": "Budapest - Szeged", "group_by": "month",
+                                      "from": "2026-11", "to": "2026-11"}}
+
+    def note(self, row):
+        graph = KkvShipmentGraph(row)
+        r = orchestrator.Run(graph, {"corpus_ids": ["c"], "access": None}, lambda p: True,
+                             "Hungarian", message="Hány kiszállított fuvar volt Budapest - "
+                                                  "Szeged útvonalon 2026 novemberében?")
+        texts = [c["text"] for c in r.run([self.CALL])]
+        body = next(b for p, b in graph.calls if p == "/query/aggregate")
+        self.assertEqual(["R1"], body["within"])
+        return next(t for t in texts if t.startswith("Gráf-számlálás"))
+
+    def test_a_plate_used_on_two_days_counts_twice(self):
+        note = self.note({"count": 6, "distinct": 6, "entities": 5, "occurrences": 6})
+        self.assertIn("1. 2026-11 -- Rendszám: 5 különböző, összesen 6 alkalommal "
+                      "(6 kapcsolat", note)
+        self.assertNotIn("Rendszám: 5 különböző (6 kapcsolat)", note)
+        self.assertIn("Budapest - Szeged", note)
+
+    def test_one_occurrence_each_keeps_the_short_line(self):
+        note = self.note({"count": 12, "distinct": 12, "entities": 6, "occurrences": 6})
+        self.assertIn("1. 2026-11 -- Rendszám: 6 különböző (12 kapcsolat)", note)
+
+
+class InternalIdTest(unittest.TestCase):
+    """Matrix KKV (.50, M2-1): two orders were named in the answer by a hash
+    ("4de88373..."): the graph labels a node no visible document names by its id,
+    and a fact names a node it did not return by its id."""
+    ORDER = {"id": "event:4de88373abcd:t0.3.0", "label": "event:4de88373abcd:t0.3.0",
+             "type": "event", "subtype": "", "aliases": [], "documents": [], "mentions": 0,
+             "attributes": []}
+
+    def graph(self):
+        graph = FakeGraph()
+        post = graph.post
+
+        def fake(path, body):
+            if path in ("/query/neighborhood", "/query/path"):
+                edges = [edge("o1", "p4", self.ORDER["id"], typ="INVOLVED_IN"),
+                         edge("o2", "p4", "person:4de88373abcd1234", typ="INVOLVED_IN"),
+                         edge("o3", "p4", "id:phone:+3611", typ="INVOLVED_IN")]
+                return {"nodes": [NE, self.ORDER], "edges": edges, "documents": DOC}
+            return post(path, body)
+        graph.post = fake
+        return graph
+
+    def test_a_fact_never_names_an_internal_id(self):
+        r = orchestrator.Run(self.graph(), {"corpus_ids": ["c"], "access": None},
+                             lambda p: True, "Hungarian")
+        texts = [c["text"] for c in r.run([{"tool": "relations",
+                                             "args": {"entity": "Nagy Éva"}}])]
+        joined = "\n".join(texts)
+        self.assertNotIn("4de88373", joined)
+        self.assertIn("Nagy Éva -- involved in -- Esemény", joined)
+        self.assertIn("Nagy Éva -- involved in -- Személy", joined)
+        self.assertIn("Nagy Éva -- involved in -- +3611", joined)
+
+    def test_chat_graph_facts_never_name_an_internal_id(self):
+        import graph_context
+        graph = self.graph()
+        post = graph.post
+        graph.post = lambda path, body: (
+            {"entities": [NE, KJ1], "documents": DOC} if path == "/query/mentioned"
+            else post(path, body))
+        out, _ = graph_context.GraphFacts(graph).contexts(
+            "Nagy Éva és Kovács János", {"corpus_ids": ["c"]}, lambda p: True, "Hungarian")
+        joined = "\n".join(c["text"] for c in out)
+        self.assertIn("Nagy Éva", joined)
+        self.assertNotIn("4de88373", joined)
+
+
 if __name__ == "__main__":
     unittest.main()

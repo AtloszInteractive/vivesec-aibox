@@ -227,6 +227,19 @@
       "image_default": "locked_hybrid"
     },
     {
+      "name": "ADAPTER_CHAT_TOP_K",
+      "component": "adapter",
+      "category": "chat",
+      "type": "int",
+      "default": null,
+      "allowed": "empty, or 1..20 (larger values capped at 20)",
+      "fail_safe": "Unset, empty, not a whole number or not positive: the request's top_k (the UI sends 5).",
+      "impact": "The passages an Office chat question (ADAPTER_OFFICE_AGENT on, no quick action) is answered from, in place of the request's top_k; the budget stays ADAPTER_MAX_CONTEXT_TOKENS. The Matrix AI, quick actions and tasks keep the request's. The Spark installer sets it from the model's profile (GEN_MODELS chat_top_k; qwen4:35b-a3b 10, measured 2026-12-05).",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_CONDENSE_TIMEOUT",
       "component": "adapter",
       "category": "chat",
@@ -1234,7 +1247,7 @@
       "default": "4000",
       "allowed": "positive token budget (not enforced)",
       "fail_safe": "Unset uses the code default; non-integer values raise ValueError and abort startup/import.",
-      "impact": "General retrieval context budget.",
+      "impact": "General retrieval context budget (estimated as words x 1.3 per passage). The Spark installer sets it from the model's profile (GEN_MODELS max_context_tokens; qwen4:35b-a3b 8000, so ten wide-table passages fit); an ADAPTER_MAX_CONTEXT_TOKENS line in matrix.conf or instances/<id>.conf wins.",
       "change": "restart",
       "secret": false,
       "internal": false,
@@ -1276,11 +1289,25 @@
       "default": "512",
       "allowed": "0 or positive Ollama num_predict (not enforced)",
       "fail_safe": "Unset or empty uses the code default; non-integer values raise ValueError and abort startup/import.",
-      "impact": "Maximum generated tokens for adapter answers; 0 omits option.",
+      "impact": "Maximum generated tokens for adapter answers; 0 omits option. An answer that reaches it ends at its last complete line with a note that it was cut, and its confidence is at most amber. The Spark installer sets it from the generation model's profile (GEN_MODELS num_predict, 2048).",
       "change": "restart",
       "secret": false,
       "internal": false,
       "image_default": "2048"
+    },
+    {
+      "name": "ADAPTER_PROMPT_PROFILE",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": "standard",
+      "values": ["standard", "strict"],
+      "allowed": "standard, strict",
+      "fail_safe": "Unset, empty or unknown: standard (the prompts as measured on qwen3.6).",
+      "impact": "The generation model's extra prompt rules. strict: the answer's language and the Latin alphabet spelt out, the prompt's labels (CONTEXT) kept out of the answer, a short chat answer that does not calculate, task table labels in the request's language. The Spark installer sets it from the model's profile (GEN_MODELS prompt_profile; qwen4:35b-a3b strict). The output guards (foreign script asked again then marked, labels worded, a cut answer noted) run on every profile.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
     },
     {
       "name": "ADAPTER_PKI_DIR",
@@ -1473,7 +1500,7 @@
       "default": null,
       "allowed": "directory path or empty",
       "fail_safe": "Empty keeps default sessions in memory; creation errors ignored until use.",
-      "impact": "Spill directory for default-session chat state.",
+      "impact": "Spill directory for default-session chat state, the active-drive and \"Search in\" choices (drive-choice/) and the users' own profiles (user-profile/).",
       "change": "restart",
       "secret": false,
       "internal": false,
@@ -1608,13 +1635,87 @@
       "component": "adapter",
       "category": "generation",
       "type": "float",
-      "default": "0.2",
-      "allowed": "Ollama temperature, usually 0.0-2.0 (not enforced)",
-      "fail_safe": "Unset or empty uses the code default; non-float values raise ValueError and abort startup/import.",
-      "impact": "Temperature option sent to Ollama.",
+      "default": "0",
+      "allowed": "0-2 (0 = greedy decoding, the same reply for the same prompt; the former default was 0.2)",
+      "fail_safe": "Unset or empty uses the code default 0; a non-number or a value outside 0-2 is ignored with a log line and 0 applies (the deterministic setting).",
+      "impact": "Temperature option sent to Ollama with every adapter model call (chat, task planning and SQL, checks, graph extraction): calculations and compliance verdicts repeat run by run. Only the task engine's retry of a reply stopped in a loop takes its own (ADAPTER_REPEAT_RETRY_TEMPERATURE). The answer's audit footer and the task result note the temperature and seed used.",
       "change": "restart",
       "secret": false,
       "internal": false
+    },
+    {
+      "name": "ADAPTER_REPEAT_RETRY_TEMPERATURE",
+      "component": "adapter",
+      "category": "generation",
+      "type": "float",
+      "default": "0.3",
+      "allowed": "0-0.3 (the former fixed value was 0.7)",
+      "fail_safe": "Unset or empty uses the code default 0.3; a non-number or a value outside 0-0.3 is ignored with a log line and 0.3 applies.",
+      "impact": "Temperature of the task engine's one retry of a model reply the model server stopped in a token loop (repeat limit); the retry also gets another fixed seed and a rule against repeating. At 0 the retry decodes greedily and may loop again the same way. The retry is noted per call in the task result (model_calls) and in the query log.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_SEED",
+      "component": "adapter",
+      "category": "generation",
+      "type": "int",
+      "default": "4242",
+      "allowed": "a whole number 0-2147483647, or off (no seed: the model server picks one per call)",
+      "fail_safe": "Unset or empty uses the fixed code default 4242; a non-number or a value out of range is ignored with a log line and 4242 applies.",
+      "impact": "Seed option sent to Ollama with every adapter model call, so a sampled reply repeats run by run; the task engine's repeat retry gets another fixed seed. A model server batching parallel requests (OLLAMA_NUM_PARALLEL > 1) may still differ in the last bits.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_SAMPLING",
+      "component": "adapter",
+      "category": "generation",
+      "type": "string",
+      "default": "",
+      "allowed": "comma-separated key=value pairs of top_p (0-1, not 0), top_k (1-1000), min_p (0-1), repeat_penalty (0.5-2), repeat_last_n (-1-4096), presence_penalty (-2-2), frequency_penalty (-2-2), draft_num_predict (0-16), seed (0-2147483647, replaces ADAPTER_SEED); e.g. top_p=0.8,top_k=20,min_p=0.05",
+      "fail_safe": "Empty sends no sampling option besides the temperature (the model's own Modelfile defaults, the behaviour before). An unknown or repeated key, a non-number or a value out of range ignores the whole setting with a log line: the model's defaults apply.",
+      "impact": "Sampling options sent to Ollama with every adapter model call, on top of ADAPTER_TEMPERATURE; a call's own override (the task engine's repeat retry) still wins.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_SPELLCHECK",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": "off",
+      "allowed": "off | mark | fix",
+      "fail_safe": "Unset or unknown values are off. The rag_service without hunspell or the language's dictionary, a time-out (5 s rag, 90 s model), an unusable model reply or a text mostly of unknown words leaves the text unchanged; it never blocks an answer.",
+      "impact": "Tests 6-7 (V4): the spelling guard of the chat answers (Office and Matrix, every profile) and of the task report's own text (title, summary, sections; never tables or source values), in Hungarian, German and Danish. The words of the running text no source writes go to the rag_service's Hunspell (POST /spell). mark: only logged and labelled (spelling: N unknown). fix: one short model call (chat class for a chat, task class for a task) for word -> correction; the box replaces a word only with a single close word Hunspell accepts, never numbers, quotes, file names, source text or [#n]. Backend label (spelling: N fixed), timings.spelling. The Spark installer's qwen4 profile sets fix (matrix.conf wins).",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "off",
+        "mark",
+        "fix"
+      ]
+    },
+    {
+      "name": "ADAPTER_SMOOTH",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Unknown values are off. Only with ADAPTER_SPELLCHECK=fix. A time-out (60 s), a failed call or an unusable reply leaves the answer unchanged; a correction that changes a number, a [#n] marker, a quote, a code, a name or adds an English or unknown word is refused; it never blocks an answer.",
+      "impact": "Test 10 (33/6): one more short model call (temperature 0, JSON; chat class for a chat, task class for a task report) reads the prose sentences of a Hungarian answer or report text and corrects only the broken ones (\"ki van töltve nélkülözve\", \"érdemes mielőtt intéznie\"). ~1 s when nothing is broken, 3-6 s with fixes on an idle GPU, longer on a busy one. Backend label (wording: N sentences smoothed), editor.smoothed in a report.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
     },
     {
       "name": "ADAPTER_TEMPLATES_DIR",
@@ -1650,7 +1751,7 @@
       "default": "",
       "allowed": "directory path or empty",
       "fail_safe": "Empty keeps the company profile in <ADAPTER_TEMPLATES_DIR>/company, of this adapter only (the Jetson and every box before R-K7). Set: changes hold a file lock across the adapters sharing the folder, a change on an older revision is refused (409 profile_changed), an unreadable profile gives no background and refuses changes.",
-      "impact": "The folder of the company profile (E12) when several adapters share it (R-K7): on the Spark the installer mounts /var/lib/vivesec-matrix/company into every instance at /company, so the Matrix AI and the Office AI use one profile, editable by the administrator of either app; history entries name the app (ADAPTER_IDENTITY_APP, else main). Wired by the Spark installer (matrix.conf and instance files may not set it).",
+      "impact": "The folder of the company profile (E12) when several adapters share it (R-K7): on the Spark the installer mounts /var/lib/vivesec-matrix/company into every instance at /company, so the Matrix AI and the Office AI use one profile and one logo (R-A2), editable by the administrator of either app; history entries name the app (ADAPTER_IDENTITY_APP, else main). Wired by the Spark installer (matrix.conf and instance files may not set it).",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -1663,7 +1764,7 @@
       "default": "",
       "allowed": "directory path or empty",
       "fail_safe": "Empty: no update approval (the admin page says there is no updater; install and rollback answer 404). The adapter only reads the updater's state, reduced to known fields, and writes one request file; it installs nothing.",
-      "impact": "Matrix on a DGX Spark (E07): the folder the host updater shares with the adapter (state.json, request.json). The Spark installer sets /data/updates, which is /var/lib/vivesec-matrix/adapter/updates on the host.",
+      "impact": "Matrix on a DGX Spark (E07): the folder the host updater shares with the adapter (state.json, request.json). The Spark installer sets /data/updates for every instance: /var/lib/vivesec-matrix/adapter/updates (Matrix) and /var/lib/vivesec-matrix/instances/<id>/adapter/updates (e.g. the Office AI) on the host; the updater writes the same state into each and acts on one request at a time.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -1742,6 +1843,53 @@
         "1"
       ],
       "image_default": "off"
+    },
+    {
+      "name": "ADAPTER_THINK_LEVEL",
+      "component": "adapter",
+      "category": "generation",
+      "type": "string",
+      "default": null,
+      "allowed": "empty | a thinking level name the model lists in /api/show thinking.values (lowercase letters, digits, _ -; e.g. off, low, high)",
+      "fail_safe": "Empty or malformed: ADAPTER_THINK applies. A name the model does not list gets the model's default level from Ollama; the Spark installer's verify phase fails then.",
+      "impact": "For models with named thinking levels (e.g. low, high): sent as think:\"<level>\" in place of ADAPTER_THINK. A level other than off gives the reasoning a token budget of its own, as ADAPTER_THINK=on. The Spark installer sets it from the generation model (MATRIX_GEN_MODEL); unset for qwen3.6 and qwen4, which turn thinking off with think:false.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_TASK_THINK_LEVEL",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": null,
+      "allowed": "empty | off | low | medium | high | xhigh | max",
+      "fail_safe": "Empty or unknown: no call of a task gets a level of its own; every call sends the global ADAPTER_THINK / ADAPTER_THINK_LEVEL value (the measured behaviour). off is sent as think:false.",
+      "impact": "A thinking level of its own for the Feladat mode (office agent) calls in ADAPTER_TASK_THINK_ROLES, e.g. low for qwen4 while ADAPTER_THINK=off keeps the chat and the other task calls without thinking. A level other than off adds the reasoning budget (THINK_NUM_PREDICT, 16384 tokens) to those calls' num_predict: longer calls on the GPU.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "off",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "name": "ADAPTER_TASK_THINK_ROLES",
+      "component": "adapter",
+      "category": "generation",
+      "type": "list",
+      "default": "plan,fix,sql_retry",
+      "allowed": "comma-separated roles: extract, select, bind, plan, sql, sql_retry (an SQL step's second and later attempts), check, fix",
+      "fail_safe": "Unset or empty uses plan,fix,sql_retry; unknown roles are dropped; with none left no call gets the level. Used only when ADAPTER_TASK_THINK_LEVEL is set.",
+      "impact": "Which Feladat mode model calls get ADAPTER_TASK_THINK_LEVEL.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
     },
     {
       "name": "ADAPTER_TITLE_TIMEOUT",
@@ -1935,6 +2083,58 @@
       "allowed": "positive count",
       "fail_safe": "Unset, non-integer, zero or negative values use the default.",
       "impact": "Structured extractions (/rag/extract_document) run at the same time; further requests wait up to 120 s, then get 503.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "RAG_ARCHIVE_MAX_FILES",
+      "component": "rag",
+      "category": "limits",
+      "type": "int",
+      "default": "200",
+      "allowed": "positive count",
+      "fail_safe": "Unset, non-integer, zero or negative values use the default. A ZIP with more entries, or an e-mail (EML, Outlook MSG) with more attachments, is refused whole (unreadable).",
+      "impact": "Entries of a ZIP archive or attachments of an EML or Outlook MSG message the extractor opens (index and /rag/extract_document).",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "RAG_ARCHIVE_MAX_RATIO",
+      "component": "rag",
+      "category": "limits",
+      "type": "int",
+      "default": "100",
+      "allowed": "positive ratio",
+      "fail_safe": "Unset, non-integer, zero or negative values use the default. A ZIP entry over 1 MiB that unpacks past this many times its packed size refuses the whole archive as a possible zip bomb.",
+      "impact": "Zip bomb guard of the ZIP reader.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "RAG_ARCHIVE_MAX_MEMBER_BYTES",
+      "component": "rag",
+      "category": "limits",
+      "type": "int",
+      "default": "26214400",
+      "allowed": "positive bytes",
+      "fail_safe": "Unset, non-integer, zero or negative values use the default. A larger ZIP entry or attachment is listed with the reason, not read; an Outlook MSG whose compressed RTF body unpacks to more is refused whole (unreadable).",
+      "impact": "Largest file read from inside a ZIP archive or an EML or Outlook MSG message, and the largest unpacked RTF body of an Outlook MSG.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "RAG_ARCHIVE_MAX_UNPACKED_BYTES",
+      "component": "rag",
+      "category": "limits",
+      "type": "int",
+      "default": "104857600",
+      "allowed": "positive bytes",
+      "fail_safe": "Unset, non-integer, zero or negative values use the default. The entries or attachments past it are listed with the reason, not read.",
+      "impact": "Total bytes unpacked from one ZIP archive or EML or Outlook MSG message.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -2814,7 +3014,7 @@
       "category": "retrieval",
       "type": "string",
       "default": "generic",
-      "allowed": "bundled template id (generic, bv, manufacturing) or a profile .json path",
+      "allowed": "bundled template id (generic, bv, manufacturing, sme) or a profile .json path",
       "fail_safe": "A missing or invalid profile stops the service at startup; there is no silent fallback.",
       "impact": "Profile used when no administrator profile has been saved yet.",
       "change": "restart",
@@ -3005,6 +3205,19 @@
         "on",
         "off"
       ]
+    },
+    {
+      "name": "GRAPH_LLM_THINK_LEVEL",
+      "component": "graph",
+      "category": "model",
+      "type": "string",
+      "default": null,
+      "allowed": "empty | a thinking level name the model lists in /api/show thinking.values",
+      "fail_safe": "Empty or malformed: GRAPH_LLM_THINK applies. A name the model does not list gets the model's default level from Ollama.",
+      "impact": "For models with named thinking levels: sent as think:\"<level>\" in place of GRAPH_LLM_THINK (Ollama API only). The Spark installer sets it from the generation model (MATRIX_GEN_MODEL).",
+      "change": "restart",
+      "secret": false,
+      "internal": false
     },
     {
       "name": "GRAPH_EXTRACT_COMPACT",
@@ -3296,6 +3509,23 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_TASK_EXCLUSIVE",
+      "component": "adapter",
+      "category": "model",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Unknown value: on (the reproducible task), logged.",
+      "impact": "34/1: an office task's model calls (steps, report, file proposal) send X-GPU-Exclusive: 1 and the machine gate runs them alone on the Ollama, so the same task gives the same plan and questions. A chat may wait for one running task step; off lets them share the model server (batched decoding, results may differ run to run).",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
       "name": "ADAPTER_GPU_MAX_BACKGROUND",
       "component": "adapter",
       "category": "model",
@@ -3492,6 +3722,40 @@
       ],
       "fail_safe": "Only off disables it; any other value keeps full reading.",
       "impact": "Analyst planner may read EVERY passage that contains its terms (read_all) and analyse one named file in full (analyze_document); a 1-3 minute job in the heavy slot.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_REGISTER_TALLY",
+      "component": "adapter",
+      "category": "chat",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "values": [
+        "on",
+        "off"
+      ],
+      "fail_safe": "Only off disables it; any other value keeps counting over the whole table.",
+      "impact": "Analyst app: a count or total question (how many claims in 2026 Q4, and their total) is counted over every row of the table it names (record prefix, period, amount column), not over the few retrieved passages; with no matching table, a note says the passages are a sample. off: counts come from the retrieved passages again.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_RECORD_PIN",
+      "component": "adapter",
+      "category": "chat",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "values": [
+        "on",
+        "off"
+      ],
+      "fail_safe": "Only off disables it; any other value keeps the named record in the context. A failed lookup leaves the search's passages.",
+      "impact": "Chat (both apps): a record identifier the question writes (ML-2026-0456, KÁR-2026-4117) is looked up by exact match in the user's scope; its row goes first in the context, with the hours or days between its dates computed by the box, then its passages and the records its row names (its contract); a missing identifier is said in a search note. off: only the search's ranking decides, and a register's row may be left out.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -3920,10 +4184,10 @@
       "component": "rag",
       "category": "files",
       "type": "string",
-      "default": "hun+eng+deu+dan",
-      "allowed": "Tesseract language codes joined by +",
-      "fail_safe": "Only the installed ones are used; none installed means no OCR.",
-      "impact": "E10b: languages Tesseract reads together. The image installs hun, deu, dan (eng comes with it); other scripts (Cyrillic, Greek) need their packages.",
+      "default": "",
+      "allowed": "Tesseract language codes joined by + (e.g. hun+eng+deu+dan), or empty",
+      "fail_safe": "Empty: hun+eng, and a second pass in deu+eng or dan+eng for a page whose function words are German or Danish (O5). Only the installed ones are used; none installed means no OCR.",
+      "impact": "E10b: set, every page is read once with these languages together (the behaviour before O5; a Hungarian-only box can set hun+eng). The image installs the tessdata_best models of hun, eng, deu and dan (O1, rag_service/tessdata_best.py); other scripts (Cyrillic, Greek) need their models.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -3949,7 +4213,7 @@
       "default": "40",
       "allowed": "0-100",
       "fail_safe": "Out-of-range values are clamped; non-integer values use the default.",
-      "impact": "E10b: a page whose mean word confidence is under this is skipped and listed (/index/skipped), not indexed. To be set from the acceptance reference set.",
+      "impact": "E10b/O6: a page whose mean word confidence is under this is indexed all the same, marked low quality (pages.ocr_status low_quality; the passage carries ocr.low_quality and the prompt tag says \"low quality\"); before O6 it was skipped. To be set from the acceptance reference set.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -4931,7 +5195,7 @@
       "type": "list",
       "default": "",
       "allowed": "comma-separated extensions (.pdf, docx, ...) or *",
-      "fail_safe": "Empty means the indexable types: the RAG text, office and PDF formats plus the images OCR reads, and the Office templates (.dotx, .xltx, .potx; stored and scanned, not indexed). * accepts any file (not indexable ones are stored only). Other types are refused (415).",
+      "fail_safe": "Empty means the indexable types: the RAG text, office and PDF formats plus the images OCR reads, and the Office templates (.dotx, .xltx, .potx; stored and scanned, not indexed), OpenDocument, .eml, .msg and .zip (indexed with the readable files inside them). * accepts any file (not indexable ones are stored only). Other types are refused (415).",
       "impact": "Which file types may be uploaded in standalone mode.",
       "change": "restart",
       "secret": false,
@@ -4966,6 +5230,20 @@
         "on",
         "off"
       ]
+    },
+    {
+      "name": "ADAPTER_OFFICE_OWN_TERMS",
+      "component": "adapter",
+      "category": "chat",
+      "type": "string",
+      "default": null,
+      "allowed": "comma-separated names, or empty",
+      "fail_safe": "Empty or unset adds nothing: the built-in product names (ViVeSec, ViVeSecBox, the box, Office AI, Matrix AI), the company profile's effective name and short name, the own-company words and the security and product attributes still bind. Names shorter than two characters are ignored. Only routes a question to the documents; it never widens what may be searched or shown.",
+      "impact": "R-K11: further product or company names (e.g. the customer's own products) that make an Office AI chat question on the hybrid profile source-bound: it is answered from the documents only (the grounded path, or the box's not-found text), never from general knowledge. The Matrix AI is unchanged.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "image_default": ""
     },
     {
       "name": "ADAPTER_TASK_RESULT_FOLDER",
@@ -5085,6 +5363,75 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_TASK_SCHEDULE",
+      "component": "adapter",
+      "category": "jobs",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Any other value turns scheduling off (with a warning); it is off anyway while the office agent (ADAPTER_OFFICE_AGENT), the job store (ADAPTER_JOBS_DIR) or the schedule store (ADAPTER_SCHEDULES_DIR) is off.",
+      "impact": "F2 (R-M12): an approved office task can be scheduled (daily, on weekdays, weekly, monthly) to be ready at a time; the box starts it earlier, as an ordinary task of the task queue (task class of the GPU gate). Its scope and ACL are computed again at every run and only narrow the stored ones (a lost drive pauses the schedule); only a complete (done) result is saved without approval, marked as such. First round: ViVeSecBox users only.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "ADAPTER_SCHEDULES_DIR",
+      "component": "adapter",
+      "category": "jobs",
+      "type": "path",
+      "default": "",
+      "allowed": "directory path, off, or empty",
+      "fail_safe": "Empty uses \"schedules\" beside ADAPTER_JOBS_DIR (/data/schedules on the box); off, or no ADAPTER_JOBS_DIR, keeps no schedules (scheduling off). Each schedule is one JSON file written atomically; a file that cannot be read is skipped.",
+      "impact": "Where the schedules of office tasks are kept, keyed by user and drive like the task list.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_SCHEDULE_MAX_PER_USER",
+      "component": "adapter",
+      "category": "limits",
+      "type": "int",
+      "default": "0",
+      "allowed": "0..1000 (0: no limit)",
+      "fail_safe": "Out of range or not a number falls back to 0 (no limit, decision D6) with a warning; past a limit a new schedule is refused with 429.",
+      "impact": "How many schedules one user may have on the box.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_SCHEDULE_CATCHUP_HOURS",
+      "component": "adapter",
+      "category": "jobs",
+      "type": "float",
+      "default": "12",
+      "allowed": "0..72 (hours; 0: no catch-up)",
+      "fail_safe": "Out of range or not a number falls back to 12 with a warning.",
+      "impact": "A deadline missed while the box was off runs once after the start when it was at most this long ago; older ones are skipped and listed as missed. A run the adapter's restart interrupted runs once more within the same window.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_SCHEDULE_MIN_LEAD_MINUTES",
+      "component": "adapter",
+      "category": "jobs",
+      "type": "int",
+      "default": "15",
+      "allowed": "0..360 (minutes)",
+      "fail_safe": "Out of range or not a number falls back to 15 with a warning.",
+      "impact": "The least time a scheduled run starts before its ready-by time; the estimate (75th percentile of its own runs x 1.25, first run 1.5 x the approved run) is used when longer, at most six hours.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_TASK_SUGGEST_SECONDS",
       "component": "adapter",
       "category": "limits",
@@ -5106,6 +5453,32 @@
       "allowed": "1..10 (answered rounds)",
       "fail_safe": "Out of range or not a number falls back to 2 with a warning. A task never asks without limit: past the rounds it computes with the assumed answers and says so in its result.",
       "impact": "R-M13: how many times the user answers an office task's questions before the next run no longer stops at a question. That run computes with the planner's assumed answers, lists what stayed open, and its report and panel say that the questions were answered this many times.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_TASK_PLAN_TEXT_FILE_CHARS",
+      "component": "adapter",
+      "category": "limits",
+      "type": "int",
+      "default": "20000",
+      "allowed": "1..100000 (characters)",
+      "fail_safe": "Unset, empty, not an integer or below 1 falls back to 20000; above 100000 is cut to 100000.",
+      "impact": "Task mode: how much of one document's text the planner reads (a cut text says so). Only the planner: the method binder, the analyst (SQL) and its corrections, the controls and the fixes keep 6000 per file and 20000 in total, because the SQL corrections resend whole earlier prompts within num_ctx. Default raised from 6000 after the task_text measurement (2026-12-05).",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_TASK_PLAN_TEXT_TOTAL_CHARS",
+      "component": "adapter",
+      "category": "limits",
+      "type": "int",
+      "default": "100000",
+      "allowed": "1..100000 (characters)",
+      "fail_safe": "Unset, empty, not an integer or below 1 falls back to 100000; above 100000 is cut to 100000, so that the planner's prompt and its retry (~2.1 characters a token) stay under a num_ctx of 65536.",
+      "impact": "Task mode: how much document text the planner reads in total; the documents past it are named as left out. Only the planner, as ADAPTER_TASK_PLAN_TEXT_FILE_CHARS. A larger budget makes the planner call longer (prompt evaluation) and needs ADAPTER_NUM_CTX large enough for it. Default raised from 20000 after the task_text measurement (2026-12-05).",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -5147,8 +5520,8 @@
       "type": "int",
       "default": "30",
       "allowed": "1..200 (slides of one presentation)",
-      "fail_safe": "Out of range or not a number falls back to 30 with a warning. A deck of more slides is cut: the first slide and the sources slide stay, the last slides before them go (a task's result carries the notice slides_cut with the count); a saved chat answer is cut silently.",
-      "impact": "E32 (R-M1): the most slides of a presentation the adapter writes: a saved chat answer or a task's result as PPTX, on the built-in look or on a company slide master. A long text goes on over more slides, which count too.",
+      "fail_safe": "Out of range or not a number falls back to 30 with a warning. A deck of more slides is cut: the first slide and the sources slide stay; the continuation slides of a long table go first (the last slide of that table says how many rows are not shown, and the task's result carries the notice rows_cut with the count), then the last slides before the sources (the notice slides_cut with the count); a saved chat answer is cut silently.",
+      "impact": "E32 (R-M1): the most slides of a presentation the adapter writes: a saved chat answer or a task's result as PPTX, on the built-in look or on a company slide master. A long text goes on over more slides, and so does a table that does not fit its slide (\"Title (2/3)\"); they count too.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -5641,8 +6014,8 @@
       "type": "string",
       "default": "ollama/ollama:0.40.18",
       "allowed": "an image reference (name[:tag][@sha256:...])",
-      "fail_safe": "Not an image reference stops the installation.",
-      "impact": "The image of the own Ollama (MATRIX_OLLAMA=own). A release kit brings it as a public image.",
+      "fail_safe": "Not an image reference stops the installation. An ollama/ollama:X.Y.Z older than the generation model needs (qwen4:35b-a3b: 0.40.21) stops the ollama phase and pack_release.py.",
+      "impact": "The image of the own Ollama (MATRIX_OLLAMA=own). Unset, it follows MATRIX_GEN_MODEL (qwen3.6:35b: ollama/ollama:0.40.18, qwen4:35b-a3b: ollama/ollama:0.40.21). A release kit brings the build Spark's as an image; a box's own setting applies to build kits only.",
       "change": "install",
       "secret": false,
       "internal": false
@@ -5667,8 +6040,8 @@
       "type": "string",
       "default": "qwen3.6:35b",
       "allowed": "an Ollama model name",
-      "fail_safe": "The verify phase fails when the Ollama does not list it.",
-      "impact": "The generation model of every instance (ADAPTER_GEN_MODEL). A release pins it with its digest (pack_release.py); the USB stick brings it for an own Ollama.",
+      "fail_safe": "The verify phase fails when the Ollama does not list it, or does not offer the thinking level the model's settings send. A model the installer does not know runs with qwen3.6:35b's settings.",
+      "impact": "The generation model of every instance (ADAPTER_GEN_MODEL), with its own settings (spark_install.py GEN_MODELS: Ollama image, context size, thinking). A release pins it with its digest (pack_release.py) and names it as its generation model: with the own Ollama a release kit's generation model runs whatever a box's matrix.conf says, so updates and rollbacks switch it (scripts/spark/README.md, Model swap); with the shared Ollama matrix.conf decides. The USB stick brings it for an own Ollama.",
       "change": "install",
       "secret": false,
       "internal": false
@@ -5694,7 +6067,7 @@
       "default": "65536",
       "allowed": "a positive number of tokens",
       "fail_safe": "Not a number stops the installation.",
-      "impact": "The context size of the generation calls. With a shared Ollama keep it equal to the Dokumentum AI's OLLAMA_CONTEXT_LENGTH, or the 22 GB model reloads on every switch between the two products.",
+      "impact": "The context size of the generation calls. Unset, it follows MATRIX_GEN_MODEL (65536 for the known models). With a shared Ollama keep it equal to the Dokumentum AI's OLLAMA_CONTEXT_LENGTH, or the 22 GB model reloads on every switch between the two products.",
       "change": "install",
       "secret": false,
       "internal": false
@@ -6171,7 +6544,7 @@
       "default": "",
       "allowed": "a profile name (a-z, 0-9, _ and -, up to 32); empty: the built-in default",
       "fail_safe": "Not a profile name stops the installation.",
-      "impact": "The graph's domain profile, e.g. bv.",
+      "impact": "The graph's domain profile, e.g. bv, or sme for a small or medium-sized business customer.",
       "change": "install",
       "secret": false,
       "internal": false

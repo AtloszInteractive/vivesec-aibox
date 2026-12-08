@@ -82,6 +82,16 @@ class ObservationTest(unittest.TestCase):
                       "kapcsolat, legutóbb 2026-01-02.", got)
         self.assertFalse(any("2026" in o for o in proactive.observations(r, "2026-ban?")))
 
+    def test_the_single_source_is_named_only_when_the_answer_cites_it(self):
+        # 34/6 (.52 M1-5): the claim answer cited the claims CSV; the note named the
+        # visitor log the graph walk had found
+        r = run([{"tool": "relations", "args": {"entity": "Nagy Éva"}}])
+        single = "Minden talált kapcsolat egyetlen forrásból"
+        got = proactive.observations(r, "Nagy Éva", cited=["/storage/drives/ops/karok.csv"])
+        self.assertFalse(any(o.startswith(single) for o in got), got)
+        got = proactive.observations(r, "Nagy Éva", cited=["/storage/drives/ops/a.txt"])
+        self.assertTrue(any(o.startswith(single) for o in got), got)
+
     def test_named_together_only_and_protected_and_partial_documents(self):
         docs = {"d1": dict(DOC["d1"], source_path="/storage/drives/ops/~records/intel_log/"
                                                    "~protected/N-1", partial=True),
@@ -102,7 +112,7 @@ class ObservationTest(unittest.TestCase):
         r = run([{"tool": "relations", "args": {"entity": "Nagy Éva"}}],
                 graph=Graph(nodes={"p4": ne}))
         self.assertIn("Eltérő születési idő a forrásokban (Nagy Éva): 1970-02-02 / 1970-02-20. "
-                      "Ellenőrizd, valóban egy személyről van-e szó.",
+                      "Ellenőrizze, valóban egy személyről van-e szó.",
                       proactive.observations(r, "Nagy Éva"))
 
     def test_nothing_to_note_when_the_evidence_is_plain(self):

@@ -32,6 +32,19 @@ class CuesTest(unittest.TestCase):
                          "Hanyagság miatt mi történt?", "Account manager of Kiss Anna?"):
             self.assertFalse(aggregate.asks_for_count(question), question)
 
+    def test_a_single_amount_is_no_count_over_records(self):
+        # X48 (test 9, UC19): "Mennyi a 420 db ... nettó értéke" got the counting note
+        question = "Mennyi a 420 db LX-HB150 nettó értéke listaáron?"
+        self.assertTrue(aggregate.asks_for_count(question))
+        self.assertFalse(aggregate.aggregates(
+            question, "420 × 38 900 = 16 338 000 Ft [#1]; 8%-kal 15 030 960 Ft [#2]."))
+        self.assertTrue(aggregate.aggregates(
+            "Mennyi a kiesés augusztusban?", "118 + 24 [#5] + 51 = 193 perc [#5][#8]"))
+        self.assertTrue(aggregate.aggregates(
+            "Mennyi a mennyiség?", "Összesen: 10 780 + 8 320 = 19 100 m²"))
+        self.assertTrue(aggregate.aggregates("Hány hívás volt júliusban?", "4 hívás [#1]."))
+        self.assertTrue(aggregate.aggregates("How many calls were there?", "4 calls."))
+
     def test_only_a_graph_count_with_facts_counts_as_complete(self):
         self.assertTrue(aggregate.counted_by_graph({"calls": [{"tool": "count", "facts": 3}]}))
         self.assertFalse(aggregate.counted_by_graph({"calls": [{"tool": "count", "facts": 0}]}))
@@ -106,6 +119,27 @@ class AnswerTest(unittest.TestCase):
         result = self.ask("Mi t\u00f6rt\u00e9nt 2026-07-01-j\u00e9n?")
         self.assertNotIn("Sz\u00e1mol\u00e1si megjegyz\u00e9s", result["answer"])
         self.assertNotIn("partial_count", result["confidence"]["degraded"])
+
+    def test_one_amount_from_cited_figures_gets_no_note(self):
+        # X48 (test 9): "mennyi" asks for one amount; nothing was added up over records
+        with patch.object(llm, "_chat", return_value=(
+                "J\u00falius 1-j\u00e9n 4 h\u00edv\u00e1s volt [#1].", 0, 0)):
+            result = self.ask("Mennyi h\u00edv\u00e1s volt 2026-07-01-j\u00e9n?")
+        self.assertNotIn("Sz\u00e1mol\u00e1si megjegyz\u00e9s", result["answer"])
+        self.assertNotIn("partial_count", result["confidence"]["degraded"])
+
+    def test_an_answer_cut_at_the_length_limit_is_never_green(self):
+        # Not about counting: the same answer path, the guards of llm._guarded_answer.
+        def cut(system, user, **kwargs):
+            llm._LAST_CALL.done_reason = "length"
+            return "J\u00falius 1-j\u00e9n 4 h\u00edv\u00e1s volt [#1]. A m\u00e1sodik nap", 0, 0
+
+        with patch.object(llm, "_chat", cut):
+            result = self.ask("Mi t\u00f6rt\u00e9nt 2026-07-01-j\u00e9n?")
+        self.assertIn("hosszkorl\u00e1t miatt itt megszakadt", result["answer"])
+        self.assertNotIn("A m\u00e1sodik nap", result["answer"])
+        self.assertNotEqual("green", result["confidence"]["band"])
+        self.assertIn("cut_answer", result["confidence"]["degraded"])
 
 
 if __name__ == "__main__":

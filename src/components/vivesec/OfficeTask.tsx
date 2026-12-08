@@ -33,6 +33,14 @@ import { formatDateTime } from "./date-format";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 import { DriveTag } from "./drive-scope";
 import {
+  ProposalSchedule,
+  ScheduleButton,
+  announceApprovedSchedules,
+  schedulesChanged,
+  scheduleErrorText,
+} from "./OfficeSchedule";
+import { lateText, scheduleOutcomeText } from "./schedule-text";
+import {
   SampleOptions,
   SampleSuggestion,
   SampleSummary,
@@ -72,6 +80,7 @@ import {
   type OfficeTaskQuestion,
   type OfficeTaskSave,
   type OfficeTaskSubmission,
+  type OfficeScheduleChoice,
   type OfficeTaskView,
   type ScopeDrive,
   type SuggestedSample,
@@ -224,6 +233,12 @@ function codeText(code: string, status: number | undefined, tm: Tm): string | nu
       return tm("The chosen files are larger than a task may read.");
     case "extract_unavailable":
       return tm("The files could not be read right now. Try again later.");
+    case "load_failed":
+      return tm("A table of the chosen files could not be loaded for the task.");
+    case "internal_error":
+      return tm(
+        "The task stopped on an internal error of the box. Try again; if it happens again, tell your administrator.",
+      );
     case "no_question":
     case "answered":
       return tm("This question has already been answered.");
@@ -275,6 +290,12 @@ const REASONS: Record<string, string> = {
   count: "too many files",
   size: "too large",
 };
+/** Why the box could not read a file of the pack (`reason_code`, O3). */
+const UNREADABLE_CODES: Record<string, string> = {
+  ocr_pending: "the text recognition (OCR) of this scan is still running; run the task again later",
+  scanned: "scanned PDF without a text layer",
+  image: "image without recognised text",
+};
 
 /** A refusal of the box in words, with the paths it names. */
 export function officeErrorText(err: unknown, tm: Tm, drive = ""): string {
@@ -302,6 +323,9 @@ export function officeErrorText(err: unknown, tm: Tm, drive = ""): string {
 /** A failed job's error in words (the job keeps the code, not the HTTP status). */
 function jobErrorText(view: OfficeTaskView, tm: Tm): string {
   const code = view.error ?? "";
+  if (code === "schedule_skipped") {
+    return scheduleOutcomeText(view.schedule, tm) ?? tm("The scheduled task did not complete.");
+  }
   const text = codeText(code, code === "empty" ? 422 : undefined, tm);
   if (text) return text;
   return view.message || code || tm("The task produced no result.");
@@ -492,22 +516,31 @@ function decimalsOf(value: number) {
   return AUTO_DECIMALS;
 }
 
+/** How a percent column's numbers read, as task_report.percent_scale: fractions (0.08 for
+ *  8%), percentage points (8 for 8%) or null when they mix both or no percentage reaches
+ *  them; such a column shows its numbers as they are, without a % sign. */
+function percentScale(values: number[]): "fraction" | "points" | null {
+  const shares = values.filter((v) => v !== 0).map(Math.abs);
+  if (!shares.length || Math.max(...shares) <= 1.5) return "fraction";
+  if (Math.min(...shares) > 1.5 && Math.max(...shares) <= 1000) return "points";
+  return null;
+}
+
 /** The display formats of a table's columns, as task_report.column_formats: an "auto"
  *  number column gets the decimals its values need (at most 4); a percent column holding
  *  percentage points (8 for 8%) is shown as it is (points:N), never multiplied again. */
 export function columnFormats(formats: string[], rows: unknown[][], width: number): string[] {
   return Array.from({ length: width }, (_, i) => {
-    const fmt = formats[i] || "auto";
+    let fmt = formats[i] || "auto";
     const values = rows.map((row) => row[i]).filter(isNumber);
-    if (fmt === "auto" && values.length) {
-      return `number:${Math.max(...values.map(decimalsOf))}`;
-    }
     const percent = /^percent:(\d)$/.exec(fmt);
     if (percent) {
-      const shares = values.filter((v) => v !== 0).map(Math.abs);
-      if (shares.length && 2 * shares.filter((v) => v > 1.5).length > shares.length) {
-        return `points:${percent[1]}`;
-      }
+      const scale = percentScale(values);
+      if (scale === "points") return `points:${percent[1]}`;
+      if (scale === null) fmt = "auto";
+    }
+    if (fmt === "auto" && values.length) {
+      return `number:${Math.max(...values.map(decimalsOf))}`;
     }
     return fmt;
   });
@@ -524,6 +557,8 @@ export function cellText(
   codes: Record<string, string> = {},
 ): string {
   if (value === null || value === undefined) return "";
+  // A step's "null" text in an empty cell is no value either (32/4, X47).
+  if (typeof value === "string" && value.trim().toLowerCase() === "null") return "";
   if (format === "flag" || typeof value === "boolean") {
     const key = String(value).trim().toLowerCase();
     const [yes, no] = YES_NO[lang] ?? YES_NO.en;
@@ -920,7 +955,9 @@ function taskStatusText(view: OfficeTaskView, tm: Tm): string {
   if (view.answeredBy) return tm("Answered: the task continues as a new run.");
   switch (view.taskStatus) {
     case "done":
-      return tm("Ready: check the result, then approve it.");
+      return view.approved?.schedule_id
+        ? tm("Ready: the schedule saved it without human approval.")
+        : tm("Ready: check the result, then approve it.");
     case "partial":
       return tm("Partly ready: some figures were not computed or a control failed.");
     case "question":
@@ -1690,7 +1727,7 @@ async function downloadSaved(
   return true;
 }
 
-function saveReasonText(reason: string, tm: Tm): string {
+export function saveReasonText(reason: string, tm: Tm): string {
   switch (reason) {
     case "no-channel":
       return tm("The file was not put on a drive (there is no drive connection from here).");
@@ -1848,7 +1885,8 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
     setApproving(true);
     setActionError("");
     try {
-      await approveOfficeTask(jobId, ctx.drive || undefined);
+      const approved = await approveOfficeTask(jobId, ctx.drive || undefined);
+      announceApprovedSchedules(approved.schedules, tm);
     } catch (err) {
       setActionError(officeErrorText(err, tm, ctx.drive));
     } finally {
@@ -1887,8 +1925,24 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
     <div className="space-y-3 p-3">
       <div className="space-y-1.5">
         <div className="text-[11px] font-semibold uppercase tracking-wide text-ink/40">
-          {tm("Task on files")}
+          {view.scheduleId ? tm("Scheduled task run") : tm("Task on files")}
         </div>
+        {view.scheduleId && view.schedule && (
+          <div
+            className={
+              view.schedule.outcome === "saved"
+                ? "text-[12px] text-emerald-800 dark:text-emerald-200"
+                : NOTE_AMBER
+            }
+          >
+            {scheduleOutcomeText(
+              view.schedule,
+              tm,
+              view.schedule.path ? relPath(view.schedule.path, ctx.drive) : undefined,
+            )}
+            {lateText(view.schedule, tm) && <> {lateText(view.schedule, tm)}</>}
+          </div>
+        )}
         {view.title && view.refines && (
           <div className="text-[13px] font-semibold text-ink">
             {refinementTitle(view.title, tm)}
@@ -1983,7 +2037,7 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
               <li key={step.name ?? index} className="flex items-start gap-2 text-[12px]">
                 <span className="mt-0.5">{stepIcon(step.status)}</span>
                 <span className={step.status === "done" ? "text-ink/80" : "text-ink/60"}>
-                  {step.title || step.name}
+                  {step.title || tm("Step {n}").replace("{n}", String(index + 1))}
                 </span>
               </li>
             ))}
@@ -2030,11 +2084,13 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
           draft={view.draft}
           fallbackLang={lang.toLowerCase()}
           label={
-            view.saves.length > 0
-              ? tm("Approved result — saved")
-              : view.approved
-                ? tm("Approved result — not saved yet")
-                : tm("Draft — not saved yet")
+            view.taskStatus === "empty" || view.taskStatus === "failed"
+              ? tm("No result: the reason and what is missing")
+              : view.saves.length > 0
+                ? tm("Approved result — saved")
+                : view.approved
+                  ? tm("Approved result — not saved yet")
+                  : tm("Draft — not saved yet")
           }
         />
       )}
@@ -2059,12 +2115,17 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
             <>
               <div className="flex items-center gap-1.5 text-[12px] text-emerald-800 dark:text-emerald-200">
                 <Check className="h-3.5 w-3.5" />
-                {view.approved.at
-                  ? tm("Approved at {time}.").replace(
+                {view.approved.schedule_id && view.approved.at
+                  ? tm("Saved by the schedule at {time}, without human approval.").replace(
                       "{time}",
                       formatDateTime(view.approved.at * 1000, lang),
                     )
-                  : tm("Approved.")}
+                  : view.approved.at
+                    ? tm("Approved at {time}.").replace(
+                        "{time}",
+                        formatDateTime(view.approved.at * 1000, lang),
+                      )
+                    : tm("Approved.")}
               </div>
               <div className="space-y-2">
                 {filledSample && (
@@ -2122,6 +2183,11 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
                   ))}
                 </div>
               )}
+              {!view.scheduleId && (
+                <div className="border-t border-ink/10 pt-2">
+                  <ScheduleButton view={view} drive={ctx.drive} />
+                </div>
+              )}
             </>
           )}
         </div>
@@ -2145,12 +2211,16 @@ function PackNotes({ pack, drive }: { pack: NonNullable<OfficeTaskView["pack"]>;
     <div className={NOTE_AMBER}>
       <div className="font-medium">{tm("Not read by the task")}</div>
       <ul className="mt-1 list-disc space-y-0.5 pl-4">
-        {unreadable.map((f) => (
-          <li key={f.path}>
-            {relPath(f.path, drive)} <DriveTag path={f.path} />
-            {f.reason ? ` (${f.reason})` : ""}
-          </li>
-        ))}
+        {unreadable.map((f) => {
+          const coded = f.reason_code ? UNREADABLE_CODES[f.reason_code] : undefined;
+          const reason = coded ? tm(coded) : f.reason;
+          return (
+            <li key={f.path}>
+              {relPath(f.path, drive)} <DriveTag path={f.path} />
+              {reason ? ` (${reason})` : ""}
+            </li>
+          );
+        })}
         {skipped.map((f) => (
           <li key={f.path}>
             {relPath(f.path, drive)} <DriveTag path={f.path} />
@@ -2598,6 +2668,8 @@ function proposalPick(proposal: OfficeProposal, selected: Set<string>) {
     if (group.whole && kept.length === group.files.length) folders.push(group.folder);
     else files.push(...kept);
   }
+  // W1: the unselected files the user added.
+  files.push(...proposal.doubtful.filter((f) => selected.has(f) && !files.includes(f)));
   return { folders, files };
 }
 
@@ -2640,6 +2712,8 @@ export function ProposalCard({
     : picked.length;
   const overLimit = !!coverage && !coverage.inventory && counted > coverage.maxFiles;
   const run = coverage && overLimit ? effectiveRun(coverage, counted, chosenRun) : undefined;
+  // F2 "Run and schedule": the rule it repeats by once its first result is approved.
+  const [repeat, setRepeat] = useState<OfficeScheduleChoice | null>(null);
 
   function toggle(path: string) {
     setSelected((current) => {
@@ -2680,8 +2754,19 @@ export function ProposalCard({
         withReport: sample ? withReport : undefined,
         run,
         types: types.length ? types : undefined,
+        schedule: repeat ?? undefined,
       });
       setState("started");
+      if (sub.scheduleError) {
+        toast.error(tm("The task started, but the schedule was not kept"), {
+          description: scheduleErrorText(sub.scheduleError, tm),
+        });
+      } else if (sub.schedule) {
+        toast.success(tm("Task started and scheduled"), {
+          description: tm("The schedule switches on when you approve the first result."),
+        });
+        schedulesChanged();
+      }
       ctx.onStarted(sub, proposal.query);
     } catch (err) {
       if (isPurposeError(err)) ctx.onPurpose();
@@ -2793,6 +2878,27 @@ export function ProposalCard({
               </div>
             );
           })}
+          {proposal.doubtful.length > 0 && (
+            <div className="rounded-lg border border-dashed border-ink/15 p-2">
+              <div className="text-[11.5px] text-ink/60">
+                {tm("Maybe related, not selected (add them if the task needs them)")}
+              </div>
+              <div className="mt-1 max-h-32 space-y-0.5 overflow-y-auto pl-6">
+                {proposal.doubtful.map((file) => (
+                  <label key={file} className="flex items-center gap-2 text-[11.5px]" title={file}>
+                    <input
+                      type="checkbox"
+                      checked={selected.has(file)}
+                      disabled={closed || state === "busy"}
+                      onChange={() => toggle(file)}
+                    />
+                    <FileText className="h-3 w-3 shrink-0 text-ink/45" />
+                    <span className="truncate">{baseName(file)}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
           {proposal.leftOut > 0 && (
             <div className="text-[11px] text-ink/55">
               {tm("{n} more matching files were left out (at most {max} are proposed).")
@@ -2854,6 +2960,15 @@ export function ProposalCard({
             disabled={closed || state === "busy"}
             dataMissing={dataMissing}
           />
+          {!closed && (
+            <ProposalSchedule
+              proposalId={proposal.proposalId}
+              drive={ctx.drive}
+              sample={!!sample}
+              onChange={setRepeat}
+              disabled={state === "busy"}
+            />
+          )}
         </div>
       )}
 
@@ -2876,7 +2991,7 @@ export function ProposalCard({
               disabled={state === "busy" || selected.size === 0 || dataMissing || counted === 0}
             >
               {state === "busy" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {tm("Start the task")}
+              {repeat ? tm("Run and schedule") : tm("Start the task")}
             </PrimaryButton>
           )}
           <button

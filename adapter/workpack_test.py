@@ -91,6 +91,74 @@ class LocalTreeTest(unittest.TestCase):
         self.assertEqual(states["prices.csv"], ("ready", None))
         self.assertEqual(pack.rows, 5)
 
+    def test_scans_take_the_recognised_text_of_the_index(self):
+        """O3: a scanned PDF and an image get the index's OCR pages (the image is
+        never fetched); a scan the index still reads is unreadable for now, with a
+        code the UI words; without a lookup nothing changes."""
+        self.write("alpha/task/fax.tif", "tif")
+        asked, fetched = [], []
+        read = self.source.read
+        self.source.read = lambda path: fetched.append(path) or read(path)
+        answers = {
+            "scan.pdf": {"state": "done", "pages": [
+                {"page": 1, "text": "Bérleti szerződés\nKőszegi Ödön", "quality": 88},
+                {"page": 2, "text": "aláírás", "quality": 31, "low_quality": True}]},
+            "photo.png": {"state": "pending"},
+            "fax.tif": {"state": "none"}}
+
+        def lookup(pack_file):
+            asked.append(pack_file.path)
+            return answers[pack_file.path.rsplit("/", 1)[-1]]
+
+        pack = self.build([ALPHA + "/task"], ocr_lookup=lookup)
+        files = {f.path.rsplit("/", 1)[-1]: f for f in pack.files}
+        self.assertEqual(["fax.tif", "photo.png", "scan.pdf"],
+                         sorted(path.rsplit("/", 1)[-1] for path in asked))
+        self.assertNotIn(ALPHA + "/task/photo.png", fetched)
+        scan = files["scan.pdf"]
+        self.assertEqual(("ready", None), (scan.status, scan.reason))
+        self.assertEqual("[OCR page 1, 88%]\nBérleti szerződés\nKőszegi Ödön\n\n"
+                         "[OCR page 2, 31%, low quality]\naláírás", scan.text)
+        self.assertEqual({"pages": 2, "low_quality": 1}, scan.as_dict()["ocr"])
+        self.assertEqual(("unreadable", "ocr_pending"),
+                         (files["photo.png"].status, files["photo.png"].as_dict()["reason_code"]))
+        self.assertEqual(("unreadable", "image without recognised text"),
+                         (files["fax.tif"].status, files["fax.tif"].reason))
+        store = TableStore()
+        pack.load(store)
+        self.assertIn("(recognised by OCR, 2 page(s), 1 of low quality)", pack.describe(store))
+
+    def test_a_mail_or_archive_is_read_with_its_members_as_sources(self):
+        """R-Kö1: the extractor reads the attachments of an .eml (a .zip alike);
+        their tables keep the member in their path, and a scanned attachment does
+        not make the whole message unreadable. An Outlook .msg is read the same way."""
+        self.write("alpha/mail/levél.eml", "From: a")
+        self.write("alpha/mail/régi.msg", "ole")
+        base = fake_extract()
+
+        def extract(path, content, max_rows):
+            if not path.endswith(".eml"):
+                return base(path, content, max_rows)
+            return {"text": "From: a\nAttachments: 2", "truncated": False, "warnings": [
+                {"code": "no_text_layer", "member": "scan.pdf"},
+                {"code": "member_not_read", "member": "scan.pdf", "reason": "no text layer"}],
+                "tables": [{"name": "kimutatás", "header": ["Név", "Összeg"],
+                            "rows": [["Anna", 1]], "row_numbers": [2],
+                            "source": {"file": "levél.eml \u203a kimutatás.csv",
+                                       "container": "levél.eml", "member": "kimutatás.csv"}}]}
+
+        pack = self.build([ALPHA + "/mail"], extract=extract)
+        states = {f.path.rsplit("/", 1)[-1]: (f.status, f.reason) for f in pack.files}
+        self.assertEqual(states["levél.eml"], ("ready", None))
+        self.assertEqual(states["régi.msg"], ("ready", None))
+        store = TableStore()
+        pack.load(store)
+        [entry] = store.catalog()
+        self.assertEqual(entry["source"]["path"],
+                         ALPHA + "/mail/levél.eml \u203a kimutatás.csv")
+        self.assertEqual(entry["source"]["container_path"], ALPHA + "/mail/levél.eml")
+        self.assertIn("TEXT", pack.describe(store))
+
     def test_absolute_result_folder_and_named_files(self):
         pack = self.build([ALPHA + "/task/prices.csv", ALPHA + "/task/sub",
                            ALPHA + "/task/prices.csv"], result_folder=ALPHA + "/task/sub")
@@ -117,6 +185,25 @@ class LocalTreeTest(unittest.TestCase):
             self.assertEqual([f.path for f in pack.files],
                              [ALPHA + "/ViveSec/2026-12/napi.txt"], item)
             self.assertEqual(pack.skipped, [])
+
+    def test_a_top_level_pack_named_like_the_save_folder_is_a_source(self):
+        # R-K11: the tester's reseller pack sat in "Vivesec/" at the drive root;
+        # only the period folders the box saves into are our own outputs.
+        self.write("alpha/Vivesec/ViVeSec_GYIK_technikai.txt", "AES-SIV")
+        self.write("alpha/Vivesec/Termek/leiras.txt", "termékleírás")
+        self.write("alpha/ViveSec/2026-12/napi.txt", "earlier output")
+        self.write("alpha/ViveSec/2026/07/memo.txt", "earlier output")
+        paths = [f.path for f in self.build([ALPHA]).files]
+        self.assertIn(ALPHA + "/Vivesec/ViVeSec_GYIK_technikai.txt", paths)
+        self.assertIn(ALPHA + "/Vivesec/Termek/leiras.txt", paths)
+        self.assertNotIn(ALPHA + "/ViveSec/2026-12/napi.txt", paths)
+        self.assertNotIn(ALPHA + "/ViveSec/2026/07/memo.txt", paths)
+        for path, own in ((ALPHA + "/Vivesec/ViVeSec_GYIK_technikai.txt", False),
+                          (ALPHA + "/ViveSec/2026-12/napi.txt", True),
+                          (ALPHA + "/vivesec/2026-1/x.docx", True),
+                          (ALPHA + "/ViveSec/Archiv/2026-12/x.docx", False),
+                          (ALPHA + "/ViveSec/2026-12", False)):
+            self.assertEqual(workpack.in_box_save_folder(path, [ALPHA]), own, path)
 
     def test_other_drive_and_dot_dot_are_refused(self):
         with self.assertRaises(WorkPackError) as ctx:

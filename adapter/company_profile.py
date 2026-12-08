@@ -48,6 +48,12 @@ the profile afresh under it and checks the revision there; every read notices
 a file the other process replaced. History entries carry the app that made
 the change (`app`). merge_from() takes an adapter's own profile into the
 shared folder (company_migrate.py, the Spark installer).
+
+The organisation's logo (R-A2, company_logo.py) lives in the same folder
+(logo.png or logo.jpg, cleaned at upload): shared like the facts, so both
+apps of a Spark write their files with the same logo. Every user may read the
+effective facts up to their clearance (visible_facts: the read-only view of the
+app's settings); only the administrator changes them.
 Pure stdlib.
 """
 import contextlib
@@ -69,6 +75,7 @@ except ImportError:  # Windows (development): msvcrt below
     import msvcrt
 
 import acl
+import company_logo
 import templates
 
 HEADER = ("ORGANISATION (the organisation's own profile, set by its administrator: use it "
@@ -347,6 +354,21 @@ _LABEL_INDEX = {_folded_label(label): key for key, labels in FIELD_LABELS.items(
                 for label in labels}
 
 
+def visible_facts(facts, clearance=0, today=None):
+    """The effective facts in force up to the caller's clearance (None: public
+    only), in schema order, without their administration details: what every
+    user may read of the profile."""
+    clearance = 0 if clearance is None else clearance
+    today = today or datetime.date.today().isoformat()
+    order = {key: i for i, key in enumerate(FIELDS)}
+    shown = [f for f in facts or () if (f.get("group"), f.get("field")) in FIELDS
+             and _usable(f, clearance, today)]
+    shown.sort(key=lambda f: (order[(f["group"], f["field"])], fold(f.get("label") or ""),
+                              fold(f["value"])))
+    return [{"group": f["group"], "field": f["field"], "label": f.get("label") or "",
+             "value": f["value"]} for f in shown]
+
+
 def label_field(label):
     """The (group, field) of DOCUMENT_FIELDS a document's field label names, or None."""
     return _LABEL_INDEX.get(_folded_label(label))
@@ -419,6 +441,204 @@ def source_context(facts, clearance=0, lang=None, today=None):
             "origin": "company-profile"}
 
 
+# -- the profile as the answer to a question about the own company (test 8, X18) -------
+
+# The facts that say who the organisation is and where it is, in this order.
+PROFILE_FIELDS = (("legal", "name"), ("legal", "short_name"), ("legal", "seat"),
+                  ("legal", "site"), ("legal", "registry_number"), ("legal", "tax_number"),
+                  ("legal", "legal_form"), ("legal", "country"), ("legal", "representation"),
+                  ("contact", "email"), ("contact", "phone"), ("contact", "postal_address"),
+                  ("contact", "website"), ("contact", "customer_service"),
+                  ("intro", "activity"), ("intro", "short_description"))
+PROFILE_NAMES = {
+    ("legal", "site"): ("Telephely", "Site", "Standort", "Lokation"),
+    ("legal", "legal_form"): ("Cégforma", "Legal form", "Rechtsform", "Selskabsform"),
+    ("legal", "country"): ("Ország", "Country", "Land", "Land"),
+    ("contact", "customer_service"): ("Ügyfélszolgálat", "Customer service", "Kundenservice",
+                                      "Kundeservice"),
+    ("intro", "activity"): ("Tevékenység", "Activity", "Tätigkeit", "Aktivitet"),
+    ("intro", "short_description"): ("Rövid bemutatkozás", "Short description",
+                                     "Kurzbeschreibung", "Kort beskrivelse"),
+}
+# A question about the own organisation (accent-folded): "cégünk", "a cégprofil szerint",
+# "telephelyünk", "our company", "unser Unternehmen", "vores virksomhed"...
+_OWN_COMPANY = re.compile(
+    r"\b(?:ceg|vallalat|vallalkozas|szervezet|cegcsoport)(?:unk|unke|eink)\w*"
+    r"|\bour (?:own )?(?:company|organi[sz]ation|firm|business|enterprise|group)\b"
+    r"|\bunser(?:e|er|em|en|es)? (?:unternehmen|firma|gesellschaft|betrieb|organisation)"
+    r"|\bvores (?:virksomhed|firma|selskab|organisation|forretning|koncern)")
+# The legal form a name ends with ("Kft.", "GmbH"): a question may leave it out.
+_LEGAL_SUFFIX = re.compile(
+    r"[\s,]+(?:kft|zrt|nyrt|bt|kkt|ev|ltd|llc|inc|plc|gmbh|ag|kg|ohg|aps|a/s|i/s)\.?$")
+_PROFILE_ASKED = re.compile(
+    r"\b(?:cegprofil|vallalati profil|szervezeti profil|company profile|organi[sz]ation profile|"
+    r"firmenprofil|unternehmensprofil|virksomhedsprofil|firmaprofil)\w*"
+    r"|\b(?:telephely(?:unk|eink)|szekhely(?:unk)|cegjegyzekszam(?:unk)|cegnev(?:unk)|"
+    r"adoszam(?:unk)|cegadataink|elerhetosegeink|kik vagyunk)\w*"
+    r"|\bour (?:registered office|head office|address|site|sites|premises|registration number|"
+    r"company number|tax (?:number|id)|legal name|company name|website|phone number|"
+    r"e-?mail address)\b|\bwho are we\b"
+    r"|\bunser(?:e|er|em|en|es)? (?:sitz|firmensitz|standort\w*|adresse|anschrift|"
+    r"handelsregisternummer|steuernummer|firmenname\w*|webseite|telefonnummer)\b"
+    r"|\bwer sind wir\b"
+    r"|\bvores (?:hjemsted|adresse|lokation\w*|cvr\w*|se-nr\w*|hjemmeside|telefonnummer|"
+    r"firmanavn)\b|\bhvem er vi\b")
+# What a question asks of the organisation: its name, numbers, places, contacts, activity.
+_PROFILE_ITEM = re.compile(
+    r"\b(?:nev|cegjegyzek|cg\b|adoszam|telephely|szekhely|cim\b|cime|elerhetoseg|email|"
+    r"e-mail|telefon|honlap|weboldal|kepvisel|tevekenyseg|cegforma|bemutat|alairas|fejlec|"
+    r"name|registration|registry|tax|site|office|address|premises|contact|phone|website|"
+    r"represent|activity|signature|letterhead|"
+    r"handelsregister|steuernummer|sitz|standort|adresse|anschrift|kontakt|webseite|vertret|"
+    r"tatigkeit|unterschrift|briefkopf|"
+    r"navn|cvr|hjemsted|lokation|hjemmeside|tegningsberettig|aktivitet|underskrift|brevhoved)")
+
+
+def asked(question, names=()):
+    """Does a question (or a task's request) ask about the user's own organisation as the
+    profile describes it: its name, numbers, places, contacts or activity ("Mi a cégünk
+    neve és cégjegyzékszáma?", "Hol van a telephelyünk?", "a cégprofilunk szerint",
+    "levél a cégünk nevében")? `names`: the organisation's own names (the profile's)."""
+    text = fold(question)[:2000]
+    if not text:
+        return False
+    if _PROFILE_ASKED.search(text):
+        return True
+    if not _PROFILE_ITEM.search(text):
+        return False
+    if _OWN_COMPANY.search(text):
+        return True
+    return any(re.search(r"(?<!\w)" + re.escape(term), text)
+               for term in (_LEGAL_SUFFIX.sub("", fold(n)) for n in names or ())
+               if len(term) >= 3)
+
+
+def own_names(facts):
+    """The effective name and short name of the organisation (to recognise a question
+    naming it; never shown)."""
+    return [str(f["value"]) for f in facts or ()
+            if (f.get("group"), f.get("field")) in (("legal", "name"), ("legal", "short_name"))
+            and f.get("state") == "effective" and str(f.get("value") or "").strip()]
+
+
+def _profile_name(key, code):
+    names = FIELD_NAMES.get(key) or PROFILE_NAMES[key]
+    return names[_NAME_LANGS.index(code)]
+
+
+def profile_context(facts, clearance=0, lang=None, today=None, budget=MAX_PROMPT_CHARS):
+    """The approved facts of the organisation's identity this caller may see (effective,
+    in force, up to the clearance; None: public only) as a CONTEXT passage an answer
+    cites, titled as the approved company profile; None when there is none. A single
+    field with two effective values is left out (the box does not choose); every site
+    is listed with its name."""
+    clearance = 0 if clearance is None else clearance
+    today = today or datetime.date.today().isoformat()
+    code = _lang_code(lang)
+    found = {}
+    for fact in facts or ():
+        key = (fact.get("group"), fact.get("field"))
+        if key in PROFILE_FIELDS and _usable(fact, clearance, today) and \
+                str(fact.get("value") or "").strip():
+            found.setdefault(key, []).append(fact)
+    lines, size = [SOURCE_TITLES[code]], len(SOURCE_TITLES[code])
+    items = []
+    for key in PROFILE_FIELDS:
+        facts_of = found.get(key) or []
+        if not FIELDS[key]["repeatable"] and len({" ".join(f["value"].split())
+                                                  for f in facts_of}) != 1:
+            continue
+        if not FIELDS[key]["repeatable"]:
+            facts_of = facts_of[:1]
+        for fact in sorted(facts_of, key=lambda f: fold(f.get("label") or "")):
+            value = " ".join(str(fact["value"]).split())
+            if len(value) > MAX_PROMPT_VALUE:
+                value = value[:MAX_PROMPT_VALUE - 1].rstrip() + "\u2026"
+            name = _profile_name(key, code)
+            if FIELDS[key]["repeatable"] and fact.get("label"):
+                name = "%s (%s)" % (name, " ".join(str(fact["label"]).split()))
+            line = "- %s: %s" % (name, value)
+            if size + len(line) + 1 > budget:
+                continue
+            lines.append(line)
+            items.append({"field": "%s.%s" % key, "value": value, "line": line})
+            size += len(line) + 1
+    if len(lines) == 1:
+        return None
+    return {"text": "\n".join(lines), "source_path": None, "title": SOURCE_TITLES[code],
+            "corpus_id": None, "page_number": None, "chunk_id": None, "score": 1.0,
+            "origin": "company-profile", "profile_items": items, "lang_code": code}
+
+
+# -- the guard on an answer about the own company (test 8 re-run, X29) --------------
+
+# What a question about the own organisation asks for (accent-folded), by field.
+_FIELD_ASKS = (
+    ("legal.name", re.compile(
+        r"\b(?:nev|neve|nevunk|nevet|cegnev\w*|name|names|navn|firmanavn|firmenname\w*|"
+        r"kik vagyunk|who are we|wer sind wir|hvem er vi)\b")),
+    ("legal.registry_number", re.compile(
+        r"cegjegyzek|\bcg\b|registration|registry|company number|handelsregister|\bcvr")),
+    ("legal.tax_number", re.compile(r"adoszam|\btax\b|steuernummer|\bse-nr")),
+    ("legal.site", re.compile(r"telephely|\bsites?\b|premises|standort|lokation")),
+    ("legal.seat", re.compile(r"szekhely|registered office|head office|\bsitz\b|firmensitz|"
+                              r"hjemsted")),
+    ("contact.email", re.compile(r"e-?mail")),
+    ("contact.phone", re.compile(r"telefon|phone")),
+    ("contact.website", re.compile(r"honlap|weboldal|website|webseite|hjemmeside")),
+    ("contact.postal_address", re.compile(r"postacim|postal address|postanschrift|"
+                                          r"postadresse")),
+)
+_SUFFIX_WORDS = {"kft", "zrt", "nyrt", "kkt", "ltd", "llc", "inc", "plc", "gmbh", "aps"}
+_PROFILE_SAYS = {"hu": "A jóváhagyott cégprofil szerint [#%d]:",
+                 "en": "According to the approved company profile [#%d]:",
+                 "de": "Laut dem freigegebenen Firmenprofil [#%d]:",
+                 "da": "Ifølge den godkendte virksomhedsprofil [#%d]:"}
+
+
+def asked_fields(question):
+    """The profile fields ("legal.name"...) a question about the own organisation asks
+    for, in PROFILE_FIELDS order; [] when it names none ("kik vagyunk" names the name)."""
+    text = fold(question)[:2000]
+    return [field for field, pattern in _FIELD_ASKS if pattern.search(text)]
+
+
+def _says(answer_words, value):
+    """Does an answer (its folded words) state a profile value: every word of 3+
+    characters of it, the legal form left out, as a word or a word's start ("Kft.-nek")."""
+    words = [w for w in re.findall(r"[a-z0-9]+", fold(value))
+             if len(w) >= 3 and w not in _SUFFIX_WORDS]
+    return bool(words) and all(any(a.startswith(w) for a in answer_words) for w in words)
+
+
+def guard_answer(answer, question, context, ref, missing=False):
+    """X29: the answer to a question about the own organisation, held to the approved
+    profile passage `context` (profile_context, cited as [#ref]). When the question asks
+    for fields the passage holds (name, registry number, site...) and the answer leaves
+    one out (it named a company a document names instead, or said nothing was found),
+    or the answer says nothing was found (`missing`) and the question names no field,
+    the box answers from the passage itself: its lines, cited. None: the answer stays
+    (also when the caller may not see an asked field: an honest "not found" stays)."""
+    items = (context or {}).get("profile_items") or []
+    if not items or not answer:
+        return None
+    wanted = asked_fields(question)
+    held = [item for item in items if item["field"] in wanted]
+    if wanted and not held:
+        return None
+    if held:
+        words = re.findall(r"[a-z0-9]+", fold(answer))
+        fields = {item["field"] for item in held}
+        if not missing and all(any(_says(words, item["value"]) for item in held
+                                   if item["field"] == field) for field in fields):
+            return None
+    elif not missing:
+        return None
+    lines = [item["line"] for item in (held or items)]
+    code = (context or {}).get("lang_code") or "en"
+    return "%s\n%s" % (_PROFILE_SAYS.get(code, _PROFILE_SAYS["en"]) % ref, "\n".join(lines))
+
+
 # -- the store ----------------------------------------------------------------------
 
 
@@ -469,6 +689,7 @@ class CompanyProfile:
         self.app = app or None
         self._lock = threading.Lock()
         self._cache = (None, None)
+        self._logo_cache = (None, None)
 
     @classmethod
     def from_env(cls, store, env=None):
@@ -556,6 +777,69 @@ class CompanyProfile:
         except (FileNotFoundError, TypeError):
             return []
         return list(reversed(out))[:limit]
+
+    # -- the logo (R-A2) -------------------------------------------------------------
+    def _logo_paths(self):
+        return [os.path.join(self._dir(), "logo." + ext)
+                for ext in sorted(set(company_logo.EXTENSIONS.values()))]
+
+    def logo(self):
+        """The company_logo.Logo of the folder, or None (none set, unreadable).
+        A file replaced since the last read, by this or another process, is
+        read again."""
+        if not self._dir():
+            return None
+        for path in self._logo_paths():
+            try:
+                info = os.stat(path)
+            except OSError:
+                continue
+            key = (path, info.st_ino, info.st_mtime_ns, info.st_size)
+            cached_key, cached = self._logo_cache
+            if cached_key == key:
+                return cached
+            try:
+                with open(path, "rb") as handle:
+                    found = company_logo.read(handle.read(company_logo.MAX_BYTES + 1),
+                                              updated_at=int(info.st_mtime))
+            except (OSError, company_logo.LogoInvalid):
+                found = None
+            self._logo_cache = (key, found)
+            return found
+        return None
+
+    def set_logo(self, raw):
+        """Clean `raw` (company_logo.read, LogoInvalid when it cannot be the
+        logo) and keep it as the organisation's logo. Returns the Logo."""
+        if not self._dir():
+            raise templates.TemplateInvalid("templates_not_configured")
+        logo = company_logo.read(raw)
+        with self._locked():
+            target = os.path.join(self._dir(), "logo." + logo.extension)
+            templates._atomic_write(target, logo.data)
+            for path in self._logo_paths():
+                if path != target:
+                    try:
+                        os.remove(path)
+                    except FileNotFoundError:
+                        pass
+            self._logo_cache = (None, None)
+        return self.logo() or logo
+
+    def delete_logo(self):
+        """Remove the logo; True when there was one."""
+        if not self._dir():
+            return False
+        removed = False
+        with self._locked():
+            for path in self._logo_paths():
+                try:
+                    os.remove(path)
+                    removed = True
+                except FileNotFoundError:
+                    pass
+            self._logo_cache = (None, None)
+        return removed
 
     # -- writing -------------------------------------------------------------------
     def _write(self, state, events):

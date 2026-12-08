@@ -640,12 +640,24 @@ class Authenticator:
         main = app == MAIN_APP
         user = self._tunnel_user(identity, client, create=main,
                                  owner=main and owner and self.settings.tunnel_owner_admin, app=app)
+        user = self._tunnel_visit(user, app)
         claims = tunnel.token_claims(self.settings, user, tunnel.session_id(identity, vvs_session or ""),
                                      self.clock(), app)
         if app in self.settings.paired_apps and self._active_link(user["username"]) == identity:
             claims["vvs_user"] = identity
         return {"token": tunnel.sign(claims, self.jwt_secret), "expires_at": claims["exp"],
                 "user": session_user(user), "app": app, "apps": self._member_apps(user)}
+
+    def _tunnel_visit(self, user, app):
+        """A tunnel user never signs in with a password, so the administrator's "last
+        sign-in" stayed empty: the first token after a quiet spell (the idle time of a
+        session) counts as the sign-in."""
+        now = self.clock()
+        last = user["last_login_at"]
+        if last is not None and now - last < self.settings.session_idle_seconds:
+            return user
+        self.store.update_user(user["username"], now, last_login_at=now)
+        return self.store.get_user(user["username"], app) or user
 
     def _tunnel_user(self, identity, client, create, owner=False, app=MAIN_APP):
         """The active local user a ViVeSecBox identity is mapped to, read now,
@@ -1120,6 +1132,46 @@ class Authenticator:
         return {"username": user["username"], "display_name": user["display_name"],
                 "roles": list(user["roles"]), "groups": list(user["groups"]),
                 "drives": list(user["drives"])}
+
+    def link_principal(self, username, app):
+        """A local account of `app` as a scheduled run needs it, without a session or
+        a token: its state (`active`, `suspended`; `revoked` when it is no member of
+        the app any more or the directory no longer lets it in), and while active its
+        roles, groups, rooms and linked ViVeSecBox user -- what its next token would
+        carry. Only the paired adapter asks (link key). An unknown name is 404
+        `user_not_found` (deleted); the directory being unreachable past its grace
+        is 503, never a grant."""
+        app = self._paired_app(app)
+        name = normalize_username(username)
+        if not name:
+            raise AuthError("invalid_username", 400)
+        user = self.store.get_user(name, app)
+        if user is None:
+            raise AuthError("user_not_found", 404)
+        state = "active"
+        if user["status"] != "active":
+            state = "suspended"
+        elif not user["member"]:
+            state = "revoked"
+        elif user["source"] == DIRECTORY:
+            try:
+                user = self._directory_user(user, app)
+            except AuthError as e:
+                if e.status == 503:
+                    raise
+                state = "revoked"
+            else:
+                if user is None:
+                    raise AuthError("user_not_found", 404)
+                if user["status"] != "active" or not user["member"]:
+                    state = "revoked"
+        if state != "active":
+            return {"username": name, "state": state, "roles": [], "groups": [], "drives": [],
+                    "vvs_user": None}
+        return {"username": user["username"], "state": state,
+                "display_name": user["display_name"], "roles": list(user["roles"]),
+                "groups": list(user["groups"]), "drives": list(user["drives"]),
+                "vvs_user": self._active_link(user["username"])}
 
     # -- administration: the box and the directory (S7) -------------------------
     def system(self):

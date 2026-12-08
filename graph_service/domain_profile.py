@@ -17,7 +17,8 @@ import unicodedata
 from model import CORE_TYPES
 
 LANGS = ("en", "hu", "da", "de")
-NORMALIZERS = ("none", "digits", "upper", "lower", "nospace_upper", "phone_hu")
+NORMALIZERS = ("none", "digits", "upper", "lower", "nospace_upper", "phone_hu",
+               "bank_account_hu")
 CO_WINDOWS = ("sentence", "paragraph", "document")
 TABLE_ROLES = ("entity", "attribute", "date", "end_date", "relation_label", "ignore")
 # Always present, never overridable: the generic fallback and the co-mention edge.
@@ -897,4 +898,14 @@ def normalize_value(value: str, how: str) -> str:
         if digits.startswith("06"):
             digits = "36" + digits[2:]
         return "+" + digits
+    if how == "bank_account_hu":
+        # One account, one value: 11773016-11111018, 11773016-11111018-00000000 and
+        # HU42 1177 3016 1111 1018 0000 0000 all become 1177301611111018.
+        compact = "".join(value.split()).upper()
+        digits = "".join(c for c in compact if c.isdigit())
+        if compact.startswith("HU"):
+            digits = digits[2:]
+        if len(digits) == 24 and digits.endswith("0" * 8):
+            digits = digits[:16]
+        return digits
     return value

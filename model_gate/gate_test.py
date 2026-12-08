@@ -106,16 +106,77 @@ class ClassGateTest(unittest.TestCase):
 
 
 class SlotsTest(unittest.TestCase):
-    def start(self, g, name, done, hold=None):
+    def start(self, g, name, done, hold=None, exclusive=False, tag=None):
         """A call of class `name` that holds its slot until `hold` is set."""
         def run():
-            with g.slot(name):
-                done.append(name)
+            with g.slot(name, exclusive=exclusive):
+                done.append(tag or name)
                 if hold is not None:
                     hold.wait(10)
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
         return thread
+
+    def test_an_exclusive_call_runs_alone_after_the_running_ones_drain(self):
+        g = gate.ClassGate(grace_seconds=0, max_wait_seconds=600, slots=4)
+        hold_a, hold_chat, hold_x = threading.Event(), threading.Event(), threading.Event()
+        done = []
+        a = self.start(g, "task", done, hold_a, tag="a")
+        self.assertTrue(wait_until(lambda: g.running["task"] == 1))
+        x = self.start(g, "task", done, hold_x, exclusive=True, tag="x")
+        self.assertTrue(wait_until(lambda: len(g.queue) == 1))
+        b = self.start(g, "task", done, tag="b")
+        self.assertTrue(wait_until(lambda: len(g.queue) == 2))
+        time.sleep(0.3)
+        # Free slots, yet the task behind the exclusive one waits: the running call drains.
+        self.assertEqual(done, ["a"])
+        chat = self.start(g, "chat", done, hold_chat, tag="chat")
+        self.assertTrue(wait_until(lambda: done == ["a", "chat"]))
+        hold_a.set()
+        a.join(5)
+        time.sleep(0.3)
+        self.assertEqual(done, ["a", "chat"])
+        hold_chat.set()
+        chat.join(5)
+        self.assertTrue(wait_until(lambda: done == ["a", "chat", "x"]))
+        late = self.start(g, "chat", done, tag="late")
+        time.sleep(0.3)
+        self.assertEqual(done, ["a", "chat", "x"])
+        self.assertEqual(g.stats()["exclusive"], {"running": 1, "calls": 1, "waiting": 0})
+        hold_x.set()
+        for thread in (x, b, late):
+            thread.join(5)
+        self.assertEqual(done[:3], ["a", "chat", "x"])
+        self.assertEqual(sorted(done[3:]), ["b", "late"])
+        self.assertEqual(g.active(), 0)
+
+    def test_an_exclusive_call_that_waited_max_wait_goes_before_a_chat(self):
+        clock = FakeClock()
+        g = gate.ClassGate(grace_seconds=0, max_wait_seconds=10, clock=clock, slots=2)
+        g.acquire("chat")
+        hold, done = threading.Event(), []
+        x = self.start(g, "task", done, hold, exclusive=True, tag="x")
+        self.assertTrue(wait_until(lambda: len(g.queue) == 1))
+        clock.now += 11
+        chat = self.start(g, "chat", done, tag="chat")
+        self.assertTrue(wait_until(lambda: len(g.queue) == 2))
+        time.sleep(0.3)
+        self.assertEqual(done, [])
+        g.release("chat")
+        self.assertTrue(wait_until(lambda: done == ["x"]))
+        time.sleep(0.3)
+        self.assertEqual(done, ["x"])
+        hold.set()
+        x.join(5)
+        chat.join(5)
+        self.assertEqual(done, ["x", "chat"])
+        self.assertEqual(g.stats()["classes"]["task"]["forced"], 1)
+
+    def test_with_one_slot_exclusive_changes_nothing(self):
+        g = gate.ClassGate(grace_seconds=0, max_wait_seconds=600, slots=1)
+        with g.slot("task", exclusive=True):
+            self.assertEqual(g.stats()["exclusive"]["running"], 0)
+        self.assertEqual(g.active(), 0)
 
     def test_one_slot_is_kept_for_chat(self):
         g = gate.ClassGate(grace_seconds=0, max_wait_seconds=600, slots=4)
@@ -225,10 +286,12 @@ class GateHttpTest(unittest.TestCase):
         self.upstream.shutdown()
         self.upstream.server_close()
 
-    def post(self, path, body, gpu_class=None):
+    def post(self, path, body, gpu_class=None, exclusive=False):
         headers = {"Content-Type": "application/json"}
         if gpu_class:
             headers[gate.CLASS_HEADER] = gpu_class
+        if exclusive:
+            headers[gate.EXCLUSIVE_HEADER] = "1"
         req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), headers=headers)
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, resp.read()
@@ -279,6 +342,28 @@ class GateHttpTest(unittest.TestCase):
         for thread in threads:
             thread.join(10)
         self.assertEqual(sorted(tag for _, tag, _ in FakeOllama.calls), ["agent", "anna", "bela"])
+
+    def test_an_exclusive_task_call_does_not_share_the_model_server(self):
+        wide = gate.ClassGate(grace_seconds=0, max_wait_seconds=600, slots=3)
+        server = gate.make_server(wide, "http://127.0.0.1:%d" % self.upstream.server_port, 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = "http://127.0.0.1:%d" % server.server_port
+        step = threading.Thread(target=self.post, args=("/api/chat", {"tag": "step", "hold": True}, "task"),
+                                kwargs={"exclusive": True}, daemon=True)
+        step.start()
+        self.assertTrue(wait_until(lambda: len(FakeOllama.calls) == 1))
+        other = threading.Thread(target=self.post, args=("/api/chat", {"tag": "other"}, "task"), daemon=True)
+        other.start()
+        self.assertTrue(wait_until(lambda: len(wide.queue) == 1))
+        time.sleep(0.3)
+        self.assertEqual(len(FakeOllama.calls), 1)
+        FakeOllama.release.set()
+        step.join(10)
+        other.join(10)
+        self.assertEqual([tag for _, tag, _ in FakeOllama.calls], ["step", "other"])
+        self.assertEqual(wide.stats()["exclusive"]["calls"], 1)
 
     def test_model_management_is_not_forwarded(self):
         for path in ("/api/pull", "/api/delete", "/api/create", "/api/copy"):

@@ -4,7 +4,8 @@ import unittest
 
 import office_methods
 from office_recipes import (BindingError, Corpus, RecipeError, Run, binding_feedback,
-                            binding_gaps, checks_feedback, parse, parse_binding, review_prompt)
+                            binding_gaps, checks_feedback, localized, parse, parse_binding,
+                            review_prompt)
 from tablestore import TableStore
 
 LIBRARY = office_methods.load()
@@ -150,6 +151,39 @@ class OeeTest(StoreCase):
         self.assertEqual(found.parameters, {"time_unit": "minutes",
                                             "cycle_time_unit": "seconds"})
         self.assertEqual(found.record()["moved"], ["cycles", "time_unit", "cycle_time_unit"])
+
+    def test_the_labels_and_the_unit_follow_the_request_language(self):
+        # UC10 (K1): a Hungarian request showed "Total pieces" and "(minutes)"
+        self.load_minutes_and_seconds()
+        done = run("oee", self.store, self.binding_a(), "OEE by line")
+        by_machine = done.outputs()[0]
+        keys = [column["name"] for column in by_machine["columns"]]
+
+        def shown(lang):
+            title, labels = localized(by_machine, lang)
+            return title, dict(zip(keys, labels))
+        title, labels = shown("Hungarian")
+        self.assertEqual(title, "OEE gép szerint")
+        self.assertEqual((labels["total"], labels["planned"], labels["loss"]),
+                         ("Összes darab", "Tervezett idő (perc)", "Veszteség (perc)"))
+        self.assertEqual(shown("de")[1]["planned"], "Geplante Zeit (Minuten)")
+        title, labels = shown("English")
+        self.assertEqual((title, labels["total"], labels["planned"]),
+                         ("OEE by machine", "Total pieces", "Planned time (minutes)"))
+        # a language the method has no wording in reads as English
+        self.assertEqual(shown("the language of the request")[1]["total"], "Total pieces")
+
+    def test_choice_labels_must_word_known_choices(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "methods", "oee.json")
+        with open(path, encoding="utf-8") as handle:
+            method = json.load(handle)["recipe"]
+        for wording in ({"days": {"hu": "nap"}}, {"minutes": {"fr": "minutes"}},
+                        {"minutes": {"hu": ""}}, ["perc"]):
+            with self.subTest(wording=wording):
+                broken = json.loads(json.dumps(method))
+                broken["parameters"][0]["choice_labels"] = wording
+                with self.assertRaises(RecipeError):
+                    parse(broken)
 
 
     def test_parameters_and_groupings_are_checked(self):
@@ -340,6 +374,12 @@ class VarianceBridgeTest(StoreCase):
         # the method's own wording of the other languages, the parameters filled in
         self.assertEqual(columns["amount_1"]["labels"]["hu"], "Összeg 2025-01 (EUR)")
         self.assertEqual(outputs[0]["titles"]["de"], "Abweichungsbrücke je Artikel")
+        # UC07 (K1): a Hungarian request shows the Hungarian wording, not "Amount 2025-01"
+        title, labels = localized(outputs[0], "Hungarian")
+        labels = dict(zip([column["name"] for column in outputs[0]["columns"]], labels))
+        self.assertEqual((title, labels["amount_1"], labels["amount_2"]),
+                         ("Eltéréshíd tételenként", "Összeg 2025-01 (EUR)",
+                          "Összeg 2025-02 (EUR)"))
         self.assertEqual([(o["role"], bool(o["extract"])) for o in outputs],
                          [("detail", True), ("detail", False), ("main", False),
                           ("main", False)])
@@ -378,8 +418,75 @@ class VarianceBridgeTest(StoreCase):
         self.assertIn('- your reply has no "parameters" object at the top level', feedback)
         self.assertIn('- these belong inside "inputs" or "parameters", not beside them: ledger',
                       feedback)
-        self.assertIn("- parameter period_1: required, but no value was given; it is the "
-                      "earlier period", feedback)
+        # the two periods are read from the bound lines (W10); the currency is not bound
+        self.assertEqual(found.derived, {"period_1": "2025-01", "period_2": "2025-02"})
+        self.assertIn("- parameter home_currency: required, but no value was given; it is the "
+                      "currency of the report", feedback)
+
+    def test_parameters_the_binder_leaves_out_are_read_from_what_it_bound(self):
+        # W10 (UC07): the binder dropped "parameters" twice, the planner's own SQL took over
+        for title, rows in (("costs 2025-01", [["A", "G1", 10, 50, "EUR"],
+                                               ["B", "G1", 4, 40, "EUR"]]),
+                            ("costs 2025-02", [["A", "G1", 12, 60, "EUR"],
+                                               ["B", "G1", 4, 44, "EUR"], ["C", "G2", 1, 7, "EUR"],
+                                               ["A", "G1", 0, -5, "EUR"], ["D", "G2", 2, 4, "USD"]])):
+            self.store.load(title, ["Article", "Cost centre", "Pieces", "Value", "Cur"], rows)
+        self.store.load("rates", ["Month", "USD rate"], [["2025-01", 0.9], ["2025-02", 0.9]])
+        sources = [{"table": table, "columns": {
+            "period": {"value": period}, "item": "Article", "item_group": "Cost centre",
+            "quantity": "Pieces", "amount": "Value", "currency": "Cur"}}
+            for table, period in (("costs_2025_02", "2025-02"), ("costs_2025_01", "2025-01"))]
+        rates = [{"table": "rates", "columns": {"period": "Month", "currency": {"value": "USD"},
+                                                "rate": "USD rate"}}]
+        found = binding("variance_bridge", self.store,
+                        {"inputs": {"lines": sources, "rates": rates}}, self.REQUEST + " USD")
+        self.assertFalse(found.problems(), binding_feedback(found))
+        self.assertEqual(found.derived, self.PARAMETERS)
+        self.assertEqual(found.record()["derived"], self.PARAMETERS)
+        Run(LIBRARY.get("variance_bridge").recipe, found, self.store).execute()
+        items = {row["item"]: row for row in records(self.store, "vb_items")}
+        self.assertEqual((items["C"]["status"], items["C"]["mix"]), ("new", 7))
+        self.assertEqual((items["D"]["status"], items["D"]["mix"]), ("new", 3.6))
+        # a value the binder gives is kept
+        given = binding("variance_bridge", self.store, {
+            "inputs": {"lines": sources, "rates": rates},
+            "parameters": dict(self.PARAMETERS, period_1="2025-02", period_2="2025-01")},
+            self.REQUEST + " USD")
+        self.assertEqual((given.parameters["period_1"], given.derived), ("2025-02", {}))
+
+    def test_a_parameter_is_not_derived_when_the_data_leave_a_choice(self):
+        self.store.load("costs", ["Period", "Item", "Amount", "Currency"],
+                        [["2025-01", "A", 50, "EUR"], ["2025-02", "A", 60, "USD"],
+                         ["2025-03", "A", 70, "EUR"]])
+        found = binding("variance_bridge", self.store, {"inputs": {"lines": [{
+            "table": "costs", "columns": {"period": "Period", "item": "Item",
+                                          "amount": "Amount", "currency": "Currency"}}]}},
+                        self.REQUEST)
+        self.assertEqual(found.derived, {})
+        self.assertEqual([error.split(":")[0] for error in found.errors],
+                         ["parameter period_1", "parameter period_2",
+                          "parameter home_currency"])
+        self.store.load("months", ["Period", "Item", "Amount"],
+                        [["January", "A", 50], ["February", "A", 60]])
+        found = binding("variance_bridge", self.store, {"inputs": {"lines": [{
+            "table": "months", "columns": {"period": "Period", "item": "Item",
+                                           "amount": "Amount", "currency": {"value": "EUR"}}}]}},
+                        self.REQUEST)
+        self.assertEqual(found.derived, {"home_currency": "EUR"})
+
+    def test_a_derive_naming_an_unknown_role_or_pick_is_refused(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "methods",
+                            "variance_bridge.json")
+        with open(path, encoding="utf-8") as handle:
+            method = json.load(handle)["recipe"]
+        for derive in ({"from": "lines.nothing", "pick": "only"},
+                       {"from": "lines.period", "pick": "first"},
+                       {"from": "lines.period", "except": "ledger", "pick": "only"}):
+            with self.subTest(derive=derive):
+                broken = json.loads(json.dumps(method))
+                broken["parameters"][0]["derive"] = derive
+                with self.assertRaises(RecipeError):
+                    parse(broken)
 
 
 class RecipeOutputSpecTest(unittest.TestCase):

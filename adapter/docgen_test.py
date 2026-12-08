@@ -143,6 +143,94 @@ class SavedAnswerTest(unittest.TestCase):
         self.assertIn('w:val="hu-HU"', zipfile.ZipFile(io.BytesIO(docx))
                       .read("word/styles.xml").decode("utf-8"))
 
+    def test_drop_citations_keeps_the_text_around_the_markers(self):
+        cases = {
+            "a [#1] b": "a b",
+            "Total: 5 [#1].": "Total: 5.",
+            "x [#1][#2], y": "x, y",
+            "x [#1, #2] y": "x y",
+            "a [#1] [#2] b": "a b",
+            "[#1] Start": "Start",
+            "  - item [#3]": "  - item",
+            "| 12 Ft [#1] | **9 Ft [#2]** |": "| 12 Ft | **9 Ft** |",
+            "a [#1] *b*": "a *b*",
+            "line [#1]\nnext [#2] end": "line\nnext end",
+            "a [#] b and [#x]": "a [#] b and [#x]",
+            "inline `k [#2]` stays [#1]": "inline `k [#2]` stays",
+            "```\ncode [#1]\n```\nafter [#1]": "```\ncode [#1]\n```\nafter",
+        }
+        for text, expected in cases.items():
+            self.assertEqual(expected, docgen.drop_citations(text), text)
+
+    def test_render_leaves_the_markers_out_of_every_format(self):
+        text = "Bev\u00e9tel 12 Ft [#1], k\u00f6lts\u00e9g [#2][#3].\n\n| A | B |\n|---|---|\n| 1 [#1] | 2 |"
+        for fmt in ("md", "txt"):
+            for answer in (False, True):
+                out = docgen.render(text, fmt, answer=answer)[0].decode("utf-8")
+                self.assertNotIn("[#", out)
+                self.assertIn("12 Ft, k\u00f6lts\u00e9g.", out)
+        docx, _ = docgen.render(text, "docx", answer=True)
+        body = zipfile.ZipFile(io.BytesIO(docx)).read("word/document.xml").decode("utf-8")
+        self.assertNotIn("[#", body)
+        with _standard_fonts():
+            pdf, _ = docgen.render(text, "pdf", answer=True)
+        self.assertNotIn(b"[#", pdf)
+        pptx, _ = docgen.render("## A\n- b [#1]", "pptx", answer=True)
+        slides = zipfile.ZipFile(io.BytesIO(pptx))
+        self.assertFalse(any("[#" in slides.read(n).decode("utf-8", "replace")
+                             for n in slides.namelist() if n.endswith(".xml")))
+
+    def test_clean_sources_keeps_only_valid_entries(self):
+        self.assertIsNone(docgen.clean_sources("x"))
+        self.assertIsNone(docgen.clean_sources([{"rank": 0, "label": "a"}]))
+        got = docgen.clean_sources([
+            {"rank": 2, "label": "  b.pdf ", "where": "Szerz\u0151d\u00e9sek", "page": 3},
+            {"rank": 2, "label": "dup"}, {"rank": True, "label": "bool"},
+            {"rank": 1, "label": ""}, "x", {"rank": 5, "label": "c", "page": -1},
+            {"rank": 1000, "label": "big"}, {"rank": 3, "label": "x" * 400}])
+        self.assertEqual([{"rank": 2, "label": "b.pdf", "where": "Szerz\u0151d\u00e9sek", "page": 3},
+                          {"rank": 5, "label": "c"}, {"rank": 3, "label": "x" * 300}], got)
+
+    SOURCES = [{"rank": 2, "label": "Ajanlat_v2*.pdf", "where": "Ugyfelek/ACME", "page": 4},
+               {"rank": 1, "label": "Szerz\u0151d\u00e9s.docx"}]
+    TEXT = "Az \u00e1r 12 Ft [#1], a hat\u00e1rid\u0151 m\u00e1rc. [#2][#7]"
+
+    def test_render_drops_the_markers_and_lists_the_sources(self):
+        def no_marks(text, fmt):
+            self.assertNotIn("[", text, fmt)
+            self.assertNotIn("\\[", text, fmt)
+
+        md = docgen.render(self.TEXT, "md", answer=True, lang="hu",
+                           sources=self.SOURCES)[0].decode("utf-8")
+        self.assertIn("12 Ft, a hat\u00e1rid\u0151 m\u00e1rc.", md)
+        self.assertIn("## Forr\u00e1sok\n\n- Szerz\u0151d\u00e9s.docx\n"
+                      "- Ajanlat\\_v2\\*.pdf (Ugyfelek/ACME, 4. o.)\n", md)
+        no_marks(md, "md")
+        txt = docgen.render(self.TEXT, "txt", answer=True, lang="en",
+                            sources=self.SOURCES)[0].decode("utf-8")
+        self.assertTrue(txt.endswith("Sources\n\n- Szerz\u0151d\u00e9s.docx\n"
+                                     "- Ajanlat_v2*.pdf (Ugyfelek/ACME, p. 4)\n"), txt)
+        no_marks(txt, "txt")
+        docx, _ = docgen.render(self.TEXT, "docx", answer=True, lang="de", sources=self.SOURCES)
+        body = re.sub(r"<[^>]+>", "", zipfile.ZipFile(io.BytesIO(docx))
+                      .read("word/document.xml").decode("utf-8"))
+        self.assertIn("12 Ft, a hat\u00e1rid\u0151", body)
+        self.assertIn("Quellen", body)
+        self.assertIn("Ajanlat_v2*.pdf (Ugyfelek/ACME, S. 4)", body)
+        no_marks(body, "docx")
+        with _standard_fonts():
+            pdf, _ = docgen.render(self.TEXT, "pdf", answer=True, lang="en", sources=self.SOURCES)
+        self.assertIn(b"Sources", pdf)
+        self.assertIn(b"Ugyfelek/ACME, p. 4", pdf)
+        self.assertFalse(re.search(rb"\((?:[^()\\]|\\.)*\[", pdf), "a [ in PDF text")
+        pptx, _ = docgen.render("## A\n- b [#1]", "pptx", answer=True, sources=self.SOURCES)
+        slides = zipfile.ZipFile(io.BytesIO(pptx))
+        texts = "".join(re.findall(r"<a:t>([^<]*)</a:t>", "".join(
+            slides.read(n).decode("utf-8", "replace")
+            for n in slides.namelist() if n.endswith(".xml"))))
+        self.assertIn("Sources", texts)
+        self.assertIn("Ajanlat_v2*.pdf", texts)
+        no_marks(texts, "pptx")
 
 class ChartParsingTest(unittest.TestCase):
     def test_data_line_becomes_points_and_unit(self):
@@ -343,11 +431,45 @@ class DocxTest(unittest.TestCase):
         self.assertNotIn(b"<br", txt)
         self.assertNotIn(b"Audit ID", txt)
 
+    def test_double_underscores_inside_a_name_stay_as_written(self):
+        # R-A5: "UC04__partner" lost its underscores to a bold span that ran to the next "__"
+        self.assertEqual(docgen.inline_runs("UC04__partner.docx and UC05__other.pdf"),
+                         [("UC04__partner.docx and UC05__other.pdf", "")])
+        self.assertEqual(docgen.inline_runs("a __bold__ word"),
+                         [("a ", ""), ("bold", "b"), (" word", "")])
+
+    def test_a_saved_answer_leaves_the_counting_note_out(self):
+        text = ("Összesen 3 hívás.\n\n> Számolási megjegyzés: ez a válasz 2 visszakeresett "
+                "részleten alapul (1 dokumentumból), nem az Ön számára látható dokumentumok "
+                "minden rekordján.\n\n---\n**Adatkontroll & Audit Info**\n* Audit ID: abc123")
+        for fmt in ("docx", "txt"):
+            blob, _ = docgen.render(text, fmt, lang="hu", answer=True)
+            raw = self._open(blob).read("word/document.xml") if fmt == "docx" else blob
+            self.assertIn("Összesen".encode("utf-8"), raw)
+            self.assertNotIn("Számolási".encode("utf-8"), raw)
+        blob, _ = docgen.render(text, "txt")
+        self.assertIn("Számolási".encode("utf-8"), blob)
+
     def test_the_audit_block_stays_in_a_document_that_is_not_a_saved_answer(self):
         blob, _ = docgen.render("V\u00e1lasz.\n\n---\n**Adatkontroll & Audit Info**\n"
                                 "* Audit ID: abc123", "docx")
         self.assertIn("Audit ID: abc123",
                       self._open(blob).read("word/document.xml").decode("utf-8"))
+
+    def test_an_audit_block_the_model_wrote_is_not_saved(self):
+        # Q10: copied from an earlier saved answer, it stood above the box's own footer.
+        text = ("| TAN-FM-19044 | 2027-01-12 |\n\n---\n**Adatkontroll & Audit Info:**\n"
+                "* **Audit ID:** 0ldaudit01\n\n## Adatkontroll folyamat\n- Havi egyeztetés\n\n"
+                "---\n**Adatkontroll & Audit Info:**\n* **Audit ID:** abc123")
+        body = self._open(docgen.render(text, "docx", answer=True)[0]) \
+            .read("word/document.xml").decode("utf-8")
+        for gone in ("Audit ID", "0ldaudit01", "abc123"):
+            self.assertNotIn(gone, body)
+        # A heading of the user's own topic is not the box's block.
+        self.assertIn("Adatkontroll folyamat", body)
+        self.assertIn("Havi egyeztetés", body)
+        self.assertTrue(docgen.has_audit(text))
+        self.assertFalse(docgen.has_audit("## Adatkontroll folyamat\n- Havi egyeztetés"))
 
     def test_content_type_is_wordprocessingml(self):
         self.assertEqual(

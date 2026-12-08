@@ -295,17 +295,31 @@ export type GraphFailure =
   | "forbidden"
   | "syncing"
   | "purpose"
+  | "no_room"
+  | "timeout"
+  | "not_found"
+  | "rejected"
   | "error";
 
 export function graphFailure(err: unknown): GraphFailure {
   if (err instanceof AdapterGraphError) {
     if (err.status === 428) return "purpose";
+    if (/\bno_drive\b|Missing VVS-Drive/i.test(err.message)) return "no_room";
     if (err.status === 403) return "forbidden";
     if (err.status === 503 && /synchronis/i.test(err.message)) return "syncing";
     if (err.status === 503 && /extraction/i.test(err.message)) return "extraction_off";
     if (err.status === 503) return "disabled";
+    if (err.status === 404) return "not_found";
+    if (err.status >= 400 && err.status < 500) return "rejected";
   }
+  if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError"))
+    return "timeout";
   return "error";
+}
+
+/** The box's own words for a refused call ("rejected", "not_found"), shown beside the text. */
+export function graphFailureDetail(err: unknown): string {
+  return err instanceof AdapterGraphError ? err.message : "";
 }
 
 type WithDocs<T> = T & { documents: GraphDocuments };

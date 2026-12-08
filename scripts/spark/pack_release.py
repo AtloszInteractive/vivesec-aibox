@@ -23,7 +23,9 @@ installation from the build kit would. Signing and publishing happen where the
 keys are (matrix_repo.py); this script holds no key.
 
 The release pins MATRIX_GEN_MODEL and MATRIX_EMBED_MODEL as this Spark's own
-Ollama holds them (MATRIX_OLLAMA=own): KIT.json records their manifests by hash.
+Ollama holds them (MATRIX_OLLAMA=own): KIT.json records their manifests by hash,
+and names MATRIX_GEN_MODEL as the generation model every own-Ollama box runs
+(README "Model swap"). The Ollama image is this Spark's MATRIX_OLLAMA_IMAGE.
 The models themselves (tens of GB) stay out of OUT/ and the update channel; they
 go on the release's USB stick with pack_models.py.
 """
@@ -45,8 +47,7 @@ sys.path.insert(0, str(HERE.parents[1] / "scripts" / "jetson" / "standalone"))
 
 import spark_install as si  # noqa: E402
 
-PUBLIC_IMAGES = {"vivesec-clamav": "clamav/clamav-debian:1.4", "vivesec-neo4j": "neo4j:5-community",
-                 "vivesec-ollama": si.DEFAULTS["MATRIX_OLLAMA_IMAGE"]}
+PUBLIC_IMAGES = {"vivesec-clamav": "clamav/clamav-debian:1.4", "vivesec-neo4j": "neo4j:5-community"}
 BUILT_IMAGES = ("vivesec-adapter", "vivesec-rag", "vivesec-ui", "vivesec-auth", "vivesec-graph")
 VERSION = re.compile(r"^(\d{2}\.\d{2}\.\d{1,3})(?:\.\d{1,4})?$")
 # Left out of a release kit: what only a build on the box needs.
@@ -69,7 +70,16 @@ def check_version(version, kit):
                          "use YY.MM.N.B for the pilot or labor channel" % (version, kit.get("label")))
 
 
-def build_images(kit_dir, src):
+def public_images(conf):
+    """The public images of a release; the Ollama's is the build Spark's MATRIX_OLLAMA_IMAGE (by default
+    the one its MATRIX_GEN_MODEL needs), the one its own Ollama pinned the models with."""
+    problem = si.ollama_image_problem(conf["MATRIX_GEN_MODEL"], conf["MATRIX_OLLAMA_IMAGE"])
+    if problem:
+        raise SystemExit(problem)
+    return dict(PUBLIC_IMAGES, **{"vivesec-ollama": conf["MATRIX_OLLAMA_IMAGE"]})
+
+
+def build_images(kit_dir, src, public):
     """Build and tag every image as <name>:release-<stamp>; returns {name: ref}."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     si.phase_images(None)
@@ -79,9 +89,9 @@ def build_images(kit_dir, src):
     import auth_deploy
     refs["vivesec-auth"] = auth_deploy.build(auth_deploy.settings(), src, stamp)
     refs["vivesec-graph"] = si.build_graph_image()
-    for name, public in PUBLIC_IMAGES.items():
-        si.run("docker", "pull", "-q", public)
-        refs[name] = public
+    for name, ref in public.items():
+        si.run("docker", "pull", "-q", ref)
+        refs[name] = ref
     tagged = {}
     for name, ref in refs.items():
         tag = "%s:release-%s" % (name, stamp)
@@ -108,9 +118,10 @@ def save_image(ref, out_dir, name):
     return target
 
 
-def release_kit(kit_dir, destination, version, images, models=()):
+def release_kit(kit_dir, destination, version, images, models=(), generation_model=None):
     """The build kit without what only a build needs, its KIT.json listing the images
-    and pinning the models (they travel on the release's USB stick: pack_models.py)."""
+    and pinning the models (they travel on the release's USB stick: pack_models.py);
+    generation_model is the one the boxes run (spark_install.release_gen_model)."""
     kit_dir = Path(kit_dir)
     kit = json.loads((kit_dir / "KIT.json").read_text(encoding="utf-8"))
     out = {key: kit.get(key) for key in ("format", "kind", "version", "commit", "ui_commit")}
@@ -118,6 +129,8 @@ def release_kit(kit_dir, destination, version, images, models=()):
                 "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "files": {},
                 "images": [{"name": name, "id": images[name]} for name in sorted(images)],
                 "models": list(models)})
+    if generation_model:
+        out["generation_model"] = generation_model
     with tarfile.open(destination, "w:gz") as archive:
         for path in sorted(p for p in kit_dir.rglob("*") if p.is_file()):
             name = path.relative_to(kit_dir).as_posix()
@@ -189,10 +202,12 @@ def main(argv=None):
     out = Path(args.out)
     if out.exists() and any(out.iterdir()):
         raise SystemExit("%s is not empty" % out)
-    models = model_pins(si.load_settings())
+    conf = si.load_settings()
+    models = model_pins(conf)
+    public = public_images(conf)
     out.mkdir(parents=True, exist_ok=True)
     try:
-        refs = build_images(si.KIT, si.SRC)
+        refs = build_images(si.KIT, si.SRC, public)
     except si.InstallError as e:
         raise SystemExit("build failed: %s" % e)
     image_files = {}
@@ -201,12 +216,14 @@ def main(argv=None):
         image_files[name] = (image_id(ref), target.relative_to(out).as_posix())
         si.log("SAVED %s %s (%d MB)" % (name, image_files[name][0][:19], target.stat().st_size >> 20))
     release_kit(si.KIT, out / "matrix-kit.tgz", args.version,
-                {name: value[0] for name, value in image_files.items()}, models)
+                {name: value[0] for name, value in image_files.items()}, models, conf["MATRIX_GEN_MODEL"])
     release = release_json(args.version, kit, args, image_files)
     (out / "release.json").write_text(json.dumps(release, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    si.log("RELEASE_PACKED %s in %s, models %s (USB stick: pack_models.py); next, where the keys are: "
+    si.log("RELEASE_PACKED %s in %s, generation model %s, models %s, Ollama %s (USB stick: pack_models.py); "
+           "next, where the keys are: "
            "python scripts/release/matrix_repo.py publish --repo REPO --keys KEYS --channel CHANNEL %s"
-           % (args.version, out, ", ".join(pin["name"] for pin in models), out))
+           % (args.version, out, conf["MATRIX_GEN_MODEL"], ", ".join(pin["name"] for pin in models),
+              public["vivesec-ollama"], out))
     return 0
 
 

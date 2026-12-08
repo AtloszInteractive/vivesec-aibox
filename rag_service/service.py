@@ -19,6 +19,8 @@ Contract summary:
             POST /index/records                    (E29: tagged records below a folder)
   delete    POST /index/drop/tree
   retrieval POST /rag/search_context
+            ({"lexical_stems": true}: the keyword search by word stems, R-K11;
+            the Office chat asks for it, otherwise exact words as before)
             POST /rag/document_context
             POST /rag/scope_stats                  (E03: per-caller counts)
             POST /rag/table_headers                (R-M6: sheet names and column labels
@@ -28,6 +30,14 @@ Contract summary:
             {"path": name, "content_b64": file, "max_rows"?: n} -> {"document": {text, tables, ...}}
             Nothing is indexed or written to disk. 413 file over RAG_EXTRACT_MAX_BYTES,
             415 unsupported type, 422 unreadable file.
+            POST /rag/document_ocr                 (O3: the index's OCR pages of one file)
+            {"corpus_id", "source_path", "mtime", "size"?, "access"} -> {"state", "pages"?}
+            "access" is required (null: no ACL filter); another version or a hidden file reads "none".
+  spelling  POST /spell                            (tests 6-7 V4: see spell.py)
+            {"lang": "hu"|"de"|"da"|"en", "words": [...], "accept"?: ["en"]}
+            -> {"available": true, "unknown": {word: [suggestions]},
+                "foreign": {word: accept language that takes it}}, or
+            {"available": false, "reason"} without hunspell or the dictionary.
 
 Access control (E03): sync calls may carry a flattened document `acl`, and
 retrieval calls an `access` filter (see access.py). The filter is applied in
@@ -53,6 +63,7 @@ import build_info  # noqa: E402
 import document_extract  # noqa: E402
 import ocr  # noqa: E402
 import retrieval  # noqa: E402
+import spell  # noqa: E402
 from store import (  # noqa: E402
     MIN_SCORE,
     REACCENT_ACTIVE,
@@ -178,6 +189,7 @@ class Handler(BaseHTTPRequestHandler):
                     min_score=MIN_SCORE,
                     query_reaccent=REACCENT_ACTIVE,
                     ocr=ocr.status(),
+                    spell=spell.status(),
                 )
             if path == "/ready":
                 return self._ok(ready=True)
@@ -221,10 +233,31 @@ class Handler(BaseHTTPRequestHandler):
             "/index/skipped": self._skipped,
             "/rag/search_context": self._search_context,
             "/rag/document_context": self._document_context,
+            "/rag/document_ocr": self._document_ocr,
             "/rag/match_chunks": self._match_chunks,
             "/rag/extract_document": self._extract_document,
             "/tools/rag_search_context_tool": self._search_context,
+            "/spell": self._spell,
         }
+
+    def _spell(self):
+        """The words of an answer the language's dictionary rejects, with suggestions;
+        "available": false (never an error) when this box cannot check the language."""
+        body = self._read_json()
+        lang, words, accept = body.get("lang"), body.get("words"), body.get("accept") or []
+        if lang not in spell.DICTIONARIES:
+            raise HttpError(400, "lang must be one of %s" % ", ".join(sorted(spell.DICTIONARIES)))
+        if not isinstance(words, list) or len(words) > spell.MAX_WORDS or \
+                not all(spell.valid_word(word) for word in words):
+            raise HttpError(400, "words must be at most %d single words of at most %d letters"
+                            % (spell.MAX_WORDS, spell.MAX_WORD_CHARS))
+        if not isinstance(accept, list) or not all(a in spell.DICTIONARIES for a in accept):
+            raise HttpError(400, "accept must list dictionary languages")
+        try:
+            unknown, foreign = spell.classify(lang, words, accept)
+        except spell.Unavailable as e:
+            return self._ok(available=False, reason=str(e))
+        self._ok(available=True, unknown=unknown, foreign=foreign)
 
     # ----- structured extraction (A2) ---------------------------------------
     def _extract_document(self):
@@ -433,6 +466,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(400, key + " must be a bounded list of nonempty strings")
                 options[key] = value
         options["access"] = self._access(body)
+        if body.get("lexical_stems"):
+            options["lexical_stems"] = True
         contexts, debug = STORE.search_context(scope, question, top_k, max_tokens, **options)
         out = {"contexts": contexts}
         if body.get("include_debug"):
@@ -453,6 +488,23 @@ class Handler(BaseHTTPRequestHandler):
         contexts, document = STORE.document_context(corpus_id, source_path, max_tokens,
                                                     access=self._access(body))
         self._ok(contexts=contexts, document=document)
+
+    def _document_ocr(self):
+        """O3: the recognised pages the index holds for one file, for the office
+        agent's extraction (document_ocr). The caller must send its access filter
+        (null only where the adapter enforces no ACL); without it nothing is read."""
+        body = self._read_json()
+        corpus_id, source_path = body.get("corpus_id"), body.get("source_path")
+        if not corpus_id or not isinstance(source_path, str) or not source_path.startswith("/"):
+            raise HttpError(400, "corpus_id and an absolute source_path are required")
+        if "access" not in body:
+            raise HttpError(400, "access is required")
+        access = self._access(body)
+        lookup = getattr(STORE, "document_ocr", None)
+        if lookup is None:  # the JSON store holds no OCR pages
+            self._ok(state="none")
+            return
+        self._ok(**lookup(corpus_id, source_path, body.get("mtime"), body.get("size"), access))
 
     def _match_chunks(self):
         """Full coverage: every visible chunk of the scope that matches the terms,

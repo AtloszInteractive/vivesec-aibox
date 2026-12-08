@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, Folder, FolderOpen, Loader2 } from "lucide-react";
 import { useLang } from "./i18n";
 import { listDriveChildren, listScope, type ScopeDrive } from "@/lib/api/rag.functions";
+import { storeList } from "@/lib/rag/adapter-client";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 
 /** Where a path sits, for people: "Room › folder › folder". */
@@ -49,16 +50,31 @@ export function FolderPicker({
   // Only the latest listing may land: a slower answer for a folder already
   // left must not show its subfolders under the current one.
   const request = useRef(0);
+  // The Matrix app (analyst mode) has no drive browser: its rooms are the box's
+  // own store, listed by the store. Remembered once the drive listing refused.
+  const fromStore = useRef(false);
   const browse = useCallback(async (roomPath: string, path: string) => {
     const id = ++request.current;
     setCurrent(path);
     setFolders(null);
     setFailed(false);
-    const res = await listDriveChildren({ data: { drive: `${roomPath}/`, path } });
+    let entries: { path: string; name: string; file: boolean }[] | null = null;
+    if (!fromStore.current) {
+      const res = await listDriveChildren({ data: { drive: `${roomPath}/`, path } });
+      if (res.ok) entries = res.entries;
+    }
+    if (entries === null) {
+      try {
+        entries = (await storeList(`${roomPath}/`, path)).entries;
+        fromStore.current = true;
+      } catch {
+        entries = null;
+      }
+    }
     if (id !== request.current) return;
-    if (!res.ok) setFailed(true);
+    if (entries === null) setFailed(true);
     setFolders(
-      res.entries
+      (entries ?? [])
         .filter((e) => !e.file && !e.name.startsWith("~"))
         .map((e) => ({ path: e.path, name: e.name }))
         .sort((a, b) => a.name.localeCompare(b.name)),

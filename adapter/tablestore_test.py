@@ -68,6 +68,18 @@ class TableStoreTest(unittest.TestCase):
         self.store.query("SELECT statusz, count(*) AS n FROM napi GROUP BY 1", name="r")
         self.assertNotIn("values of", self.store.schema_text(["r"], sample_rows=1))
 
+    def test_a_table_shown_by_its_first_rows_says_it_holds_them_all(self):
+        """X21 (test 8): the planner saw 3 of the 12 requirements and asked whether the
+        whole list could be had; the description says the sample is not the table."""
+        self.store.load("kovetelmenyek", ["kod", "kovetelmeny"],
+                        [["KOV-%02d" % n, "Követelmény %d" % n] for n in range(1, 13)])
+        text = self.store.schema_text(["kovetelmenyek"], sample_rows=3)
+        self.assertIn("TABLE kovetelmenyek (12 rows", text)
+        self.assertIn("  (the first 3 of its 12 rows shown; the table holds all 12)", text)
+        self.assertNotIn("KOV-04", text)
+        self.assertNotIn("rows shown", self.store.schema_text(["kovetelmenyek"],
+                                                             sample_rows=12))
+
     def test_a_result_column_keeping_a_source_columns_name_gets_its_header(self):
         self.store.query("SELECT koltseghely, sum(netto_devizaban) AS netto_devizaban, "
                          "count(*) AS darab_db FROM szamlaexport_2026_10 GROUP BY 1",
@@ -96,6 +108,37 @@ class TableStoreTest(unittest.TestCase):
         self.assertEqual([entry["name"] for entry in self.store.catalog()],
                          ["szamlaexport_2026_10", "cikkek", "darab"])
         self.assertEqual(len(self.store.trace()), 3)
+
+    def test_the_engine_corrects_cells_of_a_result_and_later_queries_read_them(self):
+        self.store.query("SELECT cikk, 'teljesül' AS allapot FROM szamlaexport_2026_10 "
+                         "ORDER BY cikk DESC", name="matrix")
+        self.store.set_cells("matrix", "allapot", {1: "nem igazolt"})
+        self.assertEqual(self.store.table("matrix")["rows"], [
+            ["LOG-002", "teljesül"], ["KAR-008", "nem igazolt"], ["GYÁ-001", "teljesül"]])
+        self.assertEqual(self.store.query("SELECT count(*) AS n FROM matrix WHERE allapot = "
+                                          "'teljesül'")["rows"], [[2]])
+        with self.assertRaisesRegex(TableError, "only a result"):
+            self.store.set_cells("szamlaexport_2026_10", "cikk", {0: "x"})
+        with self.assertRaisesRegex(TableError, "no such column"):
+            self.store.set_cells("matrix", "nincs", {0: "x"})
+        with self.assertRaisesRegex(TableError, "no row 3"):
+            self.store.set_cells("matrix", "allapot", {3: "x"})
+
+    def test_a_probe_sees_one_cell_replaced_and_leaves_no_trace(self):
+        self.store.query("SELECT cikk, koltseghely, NULL AS megjegyzes FROM "
+                         "szamlaexport_2026_10 ORDER BY cikk", name="lista")
+        trace = len(self.store.trace())
+        query = "SELECT cikk FROM lista WHERE koltseghely <> 'Gyártás' AND megjegyzes = ''"
+        self.assertEqual(self.store.probe(query, "lista", "megjegyzes", 0, ""), 0)  # Gyártás
+        self.assertEqual(self.store.probe(query, "lista", "megjegyzes", 1, ""), 1)
+        self.assertEqual(self.store.probe("WITH x AS (SELECT * FROM lista) " + query.replace(
+            "FROM lista", "FROM x"), "lista", "megjegyzes", 2, ""), 1)
+        self.assertEqual(self.store.query(query)["rows"], [])
+        self.assertEqual(len(self.store.trace()), trace + 1)
+        with self.assertRaisesRegex(TableError, "no such result table"):
+            self.store.probe(query, "szamlaexport_2026_10", "cikk", 0, "")
+        with self.assertRaises(TableError):
+            self.store.probe("DELETE FROM lista", "lista", "megjegyzes", 0, "")
 
     def test_only_reading_is_allowed(self):
         for sql in ("DELETE FROM szamlaexport_2026_10",
@@ -149,6 +192,22 @@ class TableStoreTest(unittest.TestCase):
             "add_months('2026-01-31', 1), add_months('2024-03-31', -1), "
             "iso_week('2026-12-31'), iso_year('2027-01-01'), add_months('nonsense', 1)")["rows"][0]
         self.assertEqual(row, [2, "2027-01-01", "2026-02-28", "2024-02-29", 53, 2026, None])
+
+    def test_strftime_week_is_the_iso_week(self):
+        # X1: SQLite's %W made 2026-11-23..28 (ISO week 48) week 47
+        self.store.load("days", ["datum"], [["2026-11-23"], ["2026-11-28"], ["2027-01-01"]])
+        rows = self.store.query(
+            "SELECT strftime('%W', datum) AS w, STRFTIME('%Y-W%W', datum) AS label, "
+            "strftime('%Y-%m-%d %W', datum) AS dated, strftime('%W', datum, '+7 days') AS next, "
+            "strftime('%V %G %u', datum) AS v, strftime('%m', datum) AS m FROM days")["rows"]
+        self.assertEqual(rows, [
+            ["48", "2026-W48", "2026-11-23 48", "49", "48 2026 1", "11"],
+            ["48", "2026-W48", "2026-11-28 48", "49", "48 2026 6", "11"],
+            ["53", "2026-W53", "2027-01-01 53", "01", "53 2026 5", "01"]])
+        row = self.store.query("SELECT strftime('%W', '2026.11.23.'), strftime('%W', 'x'), "
+                               "strftime('%W', NULL)")["rows"][0]
+        self.assertEqual(row, ["48", None, None])
+        self.assertIn("strftime('%W'", self.store.trace()[0]["sql"])
 
     def test_fold_compares_names_loosely(self):
         row = self.store.query(
@@ -218,6 +277,18 @@ class SummaryRowsTest(unittest.TestCase):
                                 summaries=True)
         self.assertEqual((entry["rows"], "summary" in entry), (2, False))
         self.assertEqual([item["name"] for item in self.store.catalog()], ["nyers", "sima"])
+
+    def test_a_name_at_the_length_limit_keeps_its_totals_apart(self):
+        """Q6: <name>_totals cut to the length limit came back as <name> itself."""
+        for length in (46, 47, 48, 60):
+            store = TableStore()
+            self.addCleanup(store.close)
+            entry = store.load("h" * length, self.HEADER, self.ROWS, summaries=True)
+            totals = entry["summary"]["table"]
+            self.assertNotEqual(totals, entry["name"])
+            self.assertTrue(totals.endswith("_totals"), totals)
+            self.assertLessEqual(len(totals), 48)
+            self.assertEqual(store.table(totals)["columns"][:2], ["_row", "_row_kind"])
 
     def test_the_row_limit_counts_the_summary_rows(self):
         small = TableStore(max_total_rows=5)

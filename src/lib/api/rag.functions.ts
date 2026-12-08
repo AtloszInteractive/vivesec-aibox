@@ -20,11 +20,12 @@ import {
   adapterDeleteJob,
   adapterDemoConfig,
   adapterGetConversation,
-  adapterListConversations,
+  adapterConversationsPage,
   adapterRenameConversation,
   adapterSession,
   adapterDownloadGenerated,
   adapterDriveFile,
+  adapterDriveFilePreview,
   adapterDriveFiles,
   adapterFeedback,
   adapterFollowJob,
@@ -32,11 +33,17 @@ import {
   adapterGeneratedFiles,
   adapterGetJob,
   adapterInsight,
+  adapterJobsPage,
   adapterListJobs,
   adapterMarkJobSeen,
   adapterSave,
   adapterScope,
   adapterChooseActiveDrive,
+  adapterSaveSearchChoice,
+  adapterCompanyView,
+  adapterCompanyLogo,
+  adapterGetUserProfile,
+  adapterSaveUserProfile,
   adapterSpeak,
   adapterStatus,
   adapterSubmitJob,
@@ -50,6 +57,13 @@ import {
   adapterTaskStart,
   adapterTaskSubmit,
   adapterTaskSuggest,
+  adapterScheduleCreate,
+  adapterScheduleChange,
+  adapterScheduleDelete,
+  adapterScheduleList,
+  adapterSchedulePreview,
+  adapterScheduleRun,
+  adapterScheduleUpdate,
   adapterTemplateLibrary,
   adapterStarters,
   adapterTranscribe,
@@ -58,6 +72,11 @@ import {
   defaultDrive as adapterDefaultDrive,
   driveRoot,
   type AdapterAction,
+  type AdapterCompanyFact,
+  type AdapterCompanyView,
+  type AdapterSearchChoice,
+  type AdapterUserProfile,
+  type AdapterUserProfileState,
   type AdapterAnswer,
   type AdapterConversation,
   type AdapterConversationSummary,
@@ -66,6 +85,7 @@ import {
   type AdapterSuggestion,
   type AdapterJobStatus,
   type AdapterJobSummary,
+  type AdapterTasksElsewhere,
   type AdapterTaskEstimate,
   type AdapterJobProgress,
   type AdapterVoice,
@@ -76,9 +96,15 @@ import {
   type OfficeProposal,
   type OfficeRunChoice,
   type OfficeSaveResult,
+  type OfficeSchedule,
+  type OfficeScheduleChoice,
+  type OfficeScheduleList,
+  type OfficeSchedulePreview,
+  type OfficeScheduleRule,
   type OfficeTaskSubmission,
   type OfficeTaskView,
   type TaskSample,
+  type DocumentPreview,
 } from "../rag/adapter-client";
 import type { BoxVersion } from "../build-info";
 
@@ -98,6 +124,12 @@ export type {
   OfficeProposalGroup,
   OfficeRunChoice,
   OfficeSaveResult,
+  OfficeSchedule,
+  OfficeScheduleChoice,
+  OfficeScheduleList,
+  OfficeSchedulePreview,
+  OfficeScheduleRule,
+  OfficeScheduleRun,
   OfficeTaskParam,
   OfficeTaskQuestion,
   OfficeTaskSave,
@@ -109,6 +141,8 @@ export type {
   SuggestedSample,
   TaskSample,
   TemplateNotice,
+  DocumentPreview,
+  DocumentPreviewTable,
 } from "../rag/adapter-client";
 export { AdapterError };
 
@@ -160,7 +194,8 @@ export type RagCitation = {
   snippet: string;
   /** Recognised (OCR) text and its quality, 0-100. */
   ocrQuality?: number;
-  /** "company-profile": the approved company fields (E32 S7), not a file. */
+  /** "company-profile": the approved company fields (E32 S7), not a file;
+   *  "user-profile": the asking user's own profile (test 8, X19). */
   origin?: string;
 };
 
@@ -421,8 +456,14 @@ export async function submitRagJob({ data }: { data: z.input<typeof askInput> })
   return adapterSubmitJob({ ...adapterInput(data), origin: "background" });
 }
 
-export function listRagJobs(drive?: string): Promise<BackgroundJob[] | null> {
-  return adapterListJobs({ drive });
+export type TasksElsewhere = AdapterTasksElsewhere;
+
+/** The task list, and the drives that hold the caller's other tasks (R-K10);
+ *  null when the box has no job store. */
+export function listRagJobs(
+  drive?: string,
+): Promise<{ jobs: BackgroundJob[]; elsewhere: TasksElsewhere } | null> {
+  return adapterJobsPage({ drive });
 }
 
 /** The caller's chat questions on the box (running ones are followed again
@@ -584,12 +625,65 @@ export function startOfficeProposal(input: {
   withReport?: boolean;
   run?: OfficeRunChoice["run"];
   types?: string[];
+  /** F2 "Run and schedule": on when the first result is approved. */
+  schedule?: OfficeScheduleChoice;
 }): Promise<OfficeTaskSubmission> {
   return adapterTaskStart({ ...input, lang: langName(input.lang) });
 }
 
 export function dismissOfficeProposal(proposalId: string, drive?: string): Promise<void> {
   return adapterTaskDismiss(proposalId, { drive });
+}
+
+// F2 (R-M12): schedules of approved tasks. Every call is a POST with a JSON body
+// (the tile's frame socket drops a GET's query string).
+export function createOfficeSchedule(input: {
+  jobId: string;
+  recurrence: OfficeScheduleRule;
+  output?: "template" | "report";
+  format?: string;
+  target?: string;
+  drive?: string;
+}): Promise<OfficeSchedule> {
+  return adapterScheduleCreate(input);
+}
+
+export function listOfficeSchedules(drive?: string): Promise<OfficeScheduleList> {
+  return adapterScheduleList({ drive });
+}
+
+export function setOfficeScheduleState(
+  scheduleId: string,
+  state: "active" | "paused",
+  drive?: string,
+): Promise<OfficeSchedule> {
+  return adapterScheduleUpdate(scheduleId, state, { drive });
+}
+
+export function deleteOfficeSchedule(scheduleId: string, drive?: string): Promise<void> {
+  return adapterScheduleDelete(scheduleId, { drive });
+}
+
+export function changeOfficeSchedule(
+  scheduleId: string,
+  changes: Partial<OfficeScheduleChoice>,
+  drive?: string,
+): Promise<OfficeSchedule> {
+  return adapterScheduleChange(scheduleId, changes, { drive });
+}
+
+export function runOfficeScheduleNow(scheduleId: string, drive?: string) {
+  return adapterScheduleRun(scheduleId, { drive });
+}
+
+export function previewOfficeSchedule(input: {
+  jobId?: string;
+  scheduleId?: string;
+  proposalId?: string;
+  recurrence?: OfficeScheduleRule;
+  drive?: string;
+}): Promise<OfficeSchedulePreview> {
+  return adapterSchedulePreview(input);
 }
 
 // ---------------------------------------------------------------------------
@@ -605,8 +699,12 @@ export type ConversationTurn = AdapterConversationTurn;
 // Search scope selection a new thread is started with (create only).
 type ConversationScope = { drive?: string; profile?: ChatProfile; drives?: string[] };
 
-export function listConversations(scope: ConversationScope): Promise<ConversationSummary[] | null> {
-  return adapterListConversations(scope);
+/** The threads, and how many stay hidden here because they were built over
+ *  drives this scope does not cover (R-K10). */
+export function listConversations(
+  scope: ConversationScope,
+): Promise<{ conversations: ConversationSummary[]; hidden: number } | null> {
+  return adapterConversationsPage(scope);
 }
 
 export function createConversation(scope: ConversationScope, title?: string): Promise<Conversation> {
@@ -699,6 +797,16 @@ const saveInput = z.object({
   drive: z.string().optional(),
   lang: z.string().max(16).optional(),
   kind: z.literal("answer").optional(),
+  sources: z
+    .array(
+      z.object({
+        rank: z.number().int().positive(),
+        label: z.string(),
+        where: z.string().optional(),
+        page: z.number().int().nonnegative().optional(),
+      }),
+    )
+    .optional(),
 });
 
 export async function saveToDrive({
@@ -715,6 +823,7 @@ export async function saveToDrive({
       drive: data.drive,
       lang: data.lang,
       kind: data.kind,
+      sources: data.sources,
     });
     return {
       ok: res.ok,
@@ -809,6 +918,7 @@ export type DriveList = {
 };
 
 export type ScopeDrive = { path: string; name: string; active: boolean };
+export type SearchChoice = AdapterSearchChoice;
 export type ScopeInfo = {
   ok: boolean;
   activeDrive: string;
@@ -817,6 +927,9 @@ export type ScopeInfo = {
   choosable: boolean;
   /** Where the box found the drives (box-probe: only drives with a synced file). */
   source: string;
+  /** The user's "Search in" choice kept on the box (null: none); undefined
+   *  when the box does not keep it (an older adapter). */
+  search?: SearchChoice | null;
 };
 
 /** The drives this session may search. Server-resolved: the entitlement never
@@ -830,16 +943,47 @@ export async function listScope(drive?: string): Promise<ScopeInfo> {
       drives: scope.drives,
       choosable: scope.choosable,
       source: scope.source,
+      search: scope.search,
     };
   } catch {
     return { ok: false, activeDrive: drive ?? "", drives: [], choosable: false, source: "" };
   }
 }
 
+/** Keeps the user's "Search in" choice on the box (R-A2). */
+export function saveSearchChoice(choice: SearchChoice, drive?: string) {
+  return adapterSaveSearchChoice({ choice, drive });
+}
+
+export type CompanyView = AdapterCompanyView;
+export type CompanyFact = AdapterCompanyFact;
+
+/** The company profile as the caller may read it (R-A2), and its logo. */
+export function readCompanyView(): Promise<CompanyView> {
+  return adapterCompanyView();
+}
+
+export function readCompanyLogo(): Promise<string | null> {
+  return adapterCompanyLogo();
+}
+
 /** The user's pick of the active drive (R-K5); "" goes back to the box's default.
  *  Returns the active drive the box now uses. */
 export async function chooseActiveDrive(choice: string, drive?: string): Promise<string> {
   return (await adapterChooseActiveDrive({ choice, drive })).activeDrive;
+}
+
+export type UserProfile = AdapterUserProfile;
+export type UserProfileState = AdapterUserProfileState;
+
+/** The caller's own profile (F1); the box decides whose it is. */
+export function getMyProfile(): Promise<UserProfileState> {
+  return adapterGetUserProfile();
+}
+
+/** Saves the caller's own profile on the revision it was read at. */
+export function saveMyProfile(profile: UserProfile, base: number): Promise<UserProfileState> {
+  return adapterSaveUserProfile(profile, base);
 }
 
 export async function listDrives(): Promise<DriveList> {
@@ -1124,11 +1268,35 @@ export type DriveDocument = {
   error?: string;
 };
 
+/** How long the viewer waits for a file saved a moment ago (still in the scan). */
+const SCANNING_WAIT_MS = 30_000;
+const SCANNING_RETRY_MS = 1_500;
+
 /** Fetch one drive document in full, straight from the ViVeSecBox.
- *  Used by the viewer: the AI Box never stored the file itself. */
+ *  Used by the viewer: the AI Box never stored the file itself. A room the box
+ *  holds answers `scanning` while a just-saved file is still being checked. */
 export async function openDriveDocument(path: string, drive?: string): Promise<DriveDocument> {
+  const deadline = Date.now() + SCANNING_WAIT_MS;
   try {
-    return await adapterDriveFile({ path, drive });
+    for (;;) {
+      const res = await adapterDriveFile({ path, drive });
+      if (res.ok || res.error !== "scanning" || Date.now() >= deadline) return res;
+      await new Promise((resolve) => setTimeout(resolve, SCANNING_RETRY_MS));
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "the box did not answer" };
+  }
+}
+
+/** An office document's text and tables for the viewer (a simplified view). */
+export async function previewDriveDocument(path: string, drive?: string): Promise<DocumentPreview> {
+  const deadline = Date.now() + SCANNING_WAIT_MS;
+  try {
+    for (;;) {
+      const res = await adapterDriveFilePreview({ path, drive });
+      if (res.ok || res.error !== "scanning" || Date.now() >= deadline) return res;
+      await new Promise((resolve) => setTimeout(resolve, SCANNING_RETRY_MS));
+    }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "the box did not answer" };
   }

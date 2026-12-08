@@ -1,7 +1,11 @@
 # Matrix AI on a DGX Spark (E07 M1)
 
-Installs the Matrix AI (this repository's standalone stack) on a DGX Spark that
-already runs the Dokumentum AI, and connects it to the ViVeSecBox proxy tunnel.
+Installs the AI Box stack on a DGX Spark: the Matrix AI (this repository's
+standalone stack, reached through the ViVeSecBox proxy tunnel) and further app
+instances such as the paired Office AI (below). The Spark is ours: the partner's
+Dokumentum AI that used to run next to it has been retired. The installer still
+supports a box that carries it (`MATRIX_PARTNER=present`, the default, and the
+shared Ollama), described under "Next to the Dokumentum AI".
 Plan and open questions: `docs/hu/ViVeSec_AIBox_Matrix_Telepito_Frissites_Terv_20261120.md`
 (local only).
 
@@ -11,11 +15,15 @@ ViVeSecBox ──mTLS──▶ :7476 tunnel front (nginx) ──▶ 127.0.0.1:18
                                                                │
                                                                └──▶ auth :8097 /auth/tunnel/token (mapped users only)
                                                                          /auth/admin/* (mapped administrators only)
-adapter ──▶ rag :8090 ──▶ shared Ollama 127.0.0.1:11434 (Dokumentum AI, read-only)
-adapter ──▶ clamav :3310          ui :8080 (loopback: admin over an SSH tunnel)
+ViVeSecBox ──▶ :80 pairing, :443 mTLS ──▶ paired instance (Office AI) adapter
+adapter ──▶ rag :8090 ──▶ own Ollama 127.0.0.1:11435 (vivesec-ollama; MATRIX_OLLAMA=own)
+adapter ──▶ GPU gate :8094 (model_gate) ──▶ the same Ollama (generation)
+adapter ──▶ clamav :3310          ui :8080 (loopback; the web front on :8443 serves every instance)
 ```
 
-## Sharing the box
+## Next to the Dokumentum AI
+
+On a box where the Dokumentum AI still runs (`MATRIX_PARTNER=present`):
 
 | The Dokumentum AI owns | The Matrix uses |
 | --- | --- |
@@ -255,7 +263,10 @@ apps the user may switch to; the UI shows a switcher from two apps on.
 `MATRIX_APP_LABELS` (e.g. `office=Office AI`, comma separated) names them in the
 switcher of the tunnel and of the web front; empty: the UI's own names (the tile
 name is still to be agreed). The UI keeps its room, scope, conversations and
-drafts per app.
+drafts per app. On a ViVeSecBox tile a switch lasts for that page only: it is
+handed to the page's reload (session storage, per tile, two minutes), and every
+new opening of a tile shows the tile's own app, so the app picked in the
+ViVeSec always wins over an earlier switch.
 
 On the Office AI tile (P8, below) the switcher reaches the same gateway through
 the paired Office AI adapter: it relays `/api/v1/ui/matrix/<path>` (the only route
@@ -383,6 +394,25 @@ sudo python3 matrix_frame_sim.py --boot <dist/matrix/boot> --vvs-user <mapped VV
 # from the workstation: ssh -L 8199:127.0.0.1:8199 vvsaibadmin@<spark>, open http://localhost:8199/
 ```
 
+### AI selector (the ViVeSec "AI" tab)
+
+`ai_select/` is the page that replaces the ViVeSec's two tiles on the AI tab
+("Document AI", "Matrix AI") with one selector for the Office AI and the Matrix AI,
+in dark and light mode. It is static like the bootloaders, but loads nothing and
+needs no frame socket: "Kiválaszt" posts `{type: "vivesec-ai-select", app}` to the
+parent page, which opens that app's bootloader as before. Language (`hu`, `en`),
+theme and the apps shown come from the iframe URL or a `vivesec-ai-config` message,
+else from the browser. The contract for the ViVeSec is `ai_select/README.md`, also
+in the zip.
+
+```powershell
+npm run build:ai-select   # dist/ai-select/page/ + ai-select-<ai_select/VERSION>.zip, from committed files
+```
+
+The page is the same for every release channel: it has a version of its own
+(`ai_select/VERSION`), not the box's release label; raise it with every change sent
+to the ViVeSec.
+
 ## Install
 
 On the build machine, from a commit of this branch:
@@ -423,7 +453,9 @@ person-key salt stays with the Neo4j data. An existing `vivesec-neo4j` is kept
 (it holds the graph), but only if it publishes bolt on `127.0.0.1:MATRIX_NEO4J_PORT`
 and mounts `/var/lib/vivesec-matrix/neo4j/data`; otherwise the phase stops with
 a message instead of replacing it. `MATRIX_GRAPH_PROFILE` picks the
-domain profile (e.g. `bv`), `MATRIX_GRAPH_ADMINS` the users who manage it. A user
+domain profile (e.g. `bv`; `sme` for a small or medium-sized business: companies,
+tax and company registration numbers, Hungarian bank accounts and IBANs, licence
+plates and reference numbers such as `KÁR-2026-4117`), `MATRIX_GRAPH_ADMINS` the users who manage it. A user
 with the admin role (for example the ViVeSecBox owner) manages it as well, whatever
 its name, so the generated `vvs-<hash>` names need not be listed.
 
@@ -501,8 +533,8 @@ Its web UI is reached on the web front (below), through the tunnel's app switche
 `ssh -L 8180:127.0.0.1:8180 vvsaibadmin@<spark>`. The sign-in is one per account: signing
 in to one app signs in to the other (if it is a member there), signing out of one signs
 out of both; the UI's switcher shows the apps the account is a member of. Updates cover
-every instance together (*Updates*: one release, one approval on the Matrix's
-administration page, all go back when one fails).
+every instance together (*Updates*: one release, approved on the administration page of
+any instance, all go back when one fails).
 
 #### The paired instance (`MATRIX_INTEGRATION=vivesecbox`)
 
@@ -565,7 +597,8 @@ over mutual TLS:
    ViVeSecBox relays nothing else of the page, so the readiness probe is
    `/api/v1/ui/status` there (not `/api/v1/status`, which is the box's own poll).
    The app switcher reaches the Matrix AI under `/api/v1/ui/matrix/` (the relay
-   in "App switcher (P4)" above); the chosen app is kept in `office_tile_app`.
+   in "App switcher (P4)" above); the switch is handed to the reload under
+   `office_tile_app` in session storage and lasts for that page only.
 
 The adapter serves those two files from `ADAPTER_UI_APP_DIR` only in paired mode and
 only over mutual TLS (404 elsewhere, 503 when the folder is broken); the bundle is the
@@ -949,7 +982,9 @@ sudo python3 pack_release.py --version 26.11.1.1 --out /var/tmp/matrix-26.11.1.1
 `YY.MM.N` is a release (stable channel) and needs a kit built at the release
 tag; `YY.MM.N.B` is a pilot or labor build. The build Spark runs its own Ollama
 (`MATRIX_OLLAMA=own`) with `MATRIX_GEN_MODEL` and `MATRIX_EMBED_MODEL`:
-pack_release.py pins them in the release kit and stops without them. A release never goes back to an
+pack_release.py pins them in the release kit and stops without them, names
+`MATRIX_GEN_MODEL` as the release's generation model and ships the build Spark's
+`MATRIX_OLLAMA_IMAGE` (Model swap, below). A release never goes back to an
 older version, and `--min-from` names the oldest version it may be installed
 over. `--data-copy` makes the updater copy the data aside before installing
 (services stopped meanwhile); a rollback may put it back.
@@ -993,9 +1028,17 @@ One release updates the whole machine, all or nothing:
   instance stopped. A rollback with the data copy replaces only these folders (what
   they held is kept beside the copy, `backups/replaced-*`): an instance's `secrets/`
   and `entitlements/` stay as they are;
-- only the Matrix (the first instance) has the Updates tab: a further instance's
-  adapter gets no update folder, so the approval and the state are on the Matrix's
-  administration page;
+- every instance has the Updates tab: each adapter has its own update folder in its
+  data folder (`/data/updates`: `adapter/updates` of the Matrix,
+  `instances/<id>/adapter/updates` of a further one), the updater writes the same state
+  into each and its path unit watches each for a request. One request is acted on at a
+  time; one written meanwhile on another instance's page (or while an installation or a
+  rollback ran) is dropped, not queued, and that administrator asks again on the new
+  state. The page says that the update installs both apps. After `--instance` adds an
+  instance, its `dirs` phase makes the path unit watch the new folder too. The first
+  update to a version with this behaviour is still run by the previous updater: a
+  further instance's page shows the state from the updater's next run (its timer, or
+  *Check for updates* on that page);
 - a bad `MATRIX_INSTANCES` stops an installation before anything is changed.
 
 The paired instance keeps its pairing over an update: the certificate is in
@@ -1009,6 +1052,107 @@ from the installation after the one that brought it. The kit in
 `/opt/vivesec-matrix-kit` must be the one that installed what runs: a rollback
 runs its installer. After installing a development kit by hand, put that kit
 there (keep the release kit aside) before the next update.
+
+## Model swap (`MATRIX_GEN_MODEL`)
+
+The generation model is one setting, `MATRIX_GEN_MODEL` of the build Spark. The
+installer knows what each model needs (`GEN_MODELS` in `spark_install.py`); a model
+it does not know runs with qwen3.6's settings, so add a new one there first:
+
+| `MATRIX_GEN_MODEL` | Ollama image (default of `MATRIX_OLLAMA_IMAGE`) | `MATRIX_NUM_CTX` default | thinking | prompt rules |
+| --- | --- | --- | --- | --- |
+| `qwen3.6:35b` (today) | `ollama/ollama:0.40.18` | 65536 | `ADAPTER_THINK=off` (`think: false`) | `ADAPTER_PROMPT_PROFILE=standard` |
+| `qwen4:35b-a3b` (on trial) | `ollama/ollama:0.40.21` (the oldest that runs it) | 65536 | `ADAPTER_THINK=off` (`think: false`) | `ADAPTER_PROMPT_PROFILE=strict` |
+
+Each profile also sets `ADAPTER_NUM_PREDICT` (`num_predict`, 2048 for both). qwen4 mixes
+Chinese characters into Hungarian answers, copies the prompt's labels and writes long chat
+answers (A/B, 2026-12-05): `strict` adds the prompt rules against these
+(`adapter/README.md`, "Answer guards and the prompt profile"); the output guards run on
+every model. qwen4's profile also sets `ADAPTER_CHAT_TOP_K=10` (`chat_top_k`): its Office
+chat answers from 10 passages instead of the UI's 5 (measured 2026-12-05; qwen3.6 keeps 5),
+and `ADAPTER_MAX_CONTEXT_TOKENS=8000` (`max_context_tokens`): text passages stay far below
+4000, but a wide table's rows are never split and ten of them came to about 5800 on the dev
+Spark. The budget counts words x 1.3; 8000 stays far below `num_ctx`. qwen4 misspells 5-7
+Hungarian words per 1000 whatever the sampling (test 6, V4): its profile sets
+`ADAPTER_SPELLCHECK=fix` (`spellcheck`, the spelling guard, `adapter/README.md`; measured
+2026-12-06: 5.9 → 2.9 per 1000 words, 0.3 s an answer on average); the rag image brings
+Hunspell for it.
+An `ADAPTER_PROMPT_PROFILE`, `ADAPTER_NUM_PREDICT`, `ADAPTER_CHAT_TOP_K`,
+`ADAPTER_MAX_CONTEXT_TOKENS` or `ADAPTER_SPELLCHECK` line wins: in matrix.conf for the first instance, in
+`instances/<id>.conf` for that instance (the USB kit's matrix.conf sets 4000 for the Matrix AI).
+
+qwen4 has named thinking levels: its `/api/show` lists `thinking.values`
+`[false, low, medium, high, xhigh, max]`, default `high`. Measured on the dev Spark
+(A/B, 2026-12-05): `think: false` turns its thinking off (empty `thinking`, the answer
+in `content`), while the string `"off"` is no level of it and gets `high` (slow, and
+the answer budget goes to reasoning). So qwen4 needs no `ADAPTER_THINK_LEVEL`. For a
+model whose levels are names only, set `think_level` in `GEN_MODELS` to the exact
+name: Ollama applies a level name exactly when the model lists it, any other name
+gets the default level, and the installer's `verify` phase fails when the model does
+not offer the configured level. `MATRIX_OLLAMA_IMAGE` and `MATRIX_NUM_CTX`
+in matrix.conf, and `ADAPTER_THINK`/`ADAPTER_THINK_LEVEL` lines (an empty
+`ADAPTER_THINK_LEVEL=` sends `think: false` again), override these defaults.
+
+With the own Ollama the release decides: `KIT.json` names its generation model
+(`generation_model`) and every box runs that one, whatever its matrix.conf says (the
+installer logs a warning when they differ). An update switches the model, and a
+rollback, whose installer is the previous kit's, brings back that kit's model and
+Ollama image. The installer never deletes a model, so the previous model stays on
+the box (qwen3.6 22 GB + qwen4 36 GB). A kit from before this change (its
+`KIT.json` has no `generation_model`) has an installer that reads `MATRIX_GEN_MODEL`
+from matrix.conf. With
+`MATRIX_OLLAMA=shared` matrix.conf decides, and the Dokumentum AI's Ollama must
+already hold the model at a version that runs it (we never pull there).
+
+From the decision to the trial on the dev Spark (192.168.0.161, which is also the
+build Spark; its `MATRIX_UPDATE_URL` points at the `-dev` prefix):
+
+1. Before the release, run the checks at the end of this section on the dev Spark.
+   If qwen4's `thinking.values` no longer contain `false`, set its
+   `think_level` in `GEN_MODELS` to the lowest level and commit. Set `"generation"` in
+   `scripts/release/compatibility.json` (E01) in the same commit.
+2. Build Spark, `/etc/vivesec-matrix/matrix.conf`: `MATRIX_GEN_MODEL=qwen4:35b-a3b`.
+   Leave `MATRIX_OLLAMA_IMAGE` unset (it follows the model), or set it to
+   `ollama/ollama:0.40.21` or newer. An older `ollama/ollama:X.Y.Z` stops the `ollama`
+   phase and pack_release.py.
+3. From an unpacked build kit of that commit (`pack_kit.py`):
+   `sudo python3 spark_install.py --only ollama`. It replaces `vivesec-ollama` with
+   the new image and pulls qwen4 (36 GB) next to qwen3.6. The adapters keep asking
+   for qwen3.6 until the release, so this step tests qwen3.6 and bge-m3 on the new
+   Ollama.
+4. `sudo python3 pack_release.py --version YY.MM.N.B --out ... --notes-file ...`: the
+   log line `RELEASE_PACKED` names `generation model qwen4:35b-a3b` and
+   `Ollama ollama/ollama:0.40.21`.
+5. Publish it to the pilot channel and upload it to the `-dev` prefix only (Updates,
+   above). The boxes on the shared prefix are not offered it.
+6. On the dev Spark: the Updates tab offers it (the model is already in place),
+   approve. The adapters run with `ADAPTER_GEN_MODEL=qwen4:35b-a3b` and
+   `ADAPTER_THINK=off`. Try the Office AI and the Matrix.
+7. Going back: roll back on the Updates tab. If the previous kit is from before this
+   change (no `generation_model`), set `MATRIX_GEN_MODEL=qwen3.6:35b` in matrix.conf
+   first: its installer reads the model from there.
+8. Later, when no release that a box could roll back to pins qwen3.6 any more:
+   `sudo docker exec vivesec-ollama ollama rm qwen3.6:35b` on own-Ollama boxes (22 GB).
+   Never on the shared Ollama.
+
+The USB stick needs nothing extra: `pack_usb.py --models` and `matrix-usb.sh` take the
+models the release kit pins.
+
+Check on the dev Spark before a release that brings Ollama 0.40.21+:
+
+- `vivesec-ollama` on the new image finds the GPU (the `ollama` phase checks
+  `library=cuda`) and loads with `OLLAMA_CONTEXT_LENGTH=65536`;
+- qwen3.6 with `think: false` still answers in `content` with an empty `thinking`
+  (otherwise the adapter reports `ThinkingBudgetExhausted`), at about the same speed
+  (`model_gate/measure.py`);
+- bge-m3 gives the same vectors as on 0.40.18 for a few fixed texts (cosine ≥ 0.9999):
+  the index was built on 0.40.18, and the installer compares only the model digest.
+  If the vectors differ, the release needs `--reindex`;
+- `curl -s http://127.0.0.1:<port>/api/show -d '{"model":"qwen4:35b-a3b"}'` lists
+  `false` under `thinking.values`, and a chat with `"think": false` returns no thinking;
+- qwen4 with bge-m3 fits in the 128 GB (with the Dokumentum AI's model too, on a box
+  that still carries it); with
+  `MATRIX_GRAPH=on` the extraction's JSON format (`format: <schema>`) works.
 
 ## Tests
 

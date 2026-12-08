@@ -1,0 +1,531 @@
+import datetime
+import json
+import re
+import unittest
+
+import item_checks
+import office_agent
+import task_report
+from office_agent_test import ScriptedModel, plan, sql, step
+from tablestore import TableStore
+
+D = datetime.date
+
+
+class StoreCase(unittest.TestCase):
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+
+
+class ValidityTest(StoreCase):
+    """X43 (UC20): a certificate expired before the submission; X44 (UC16): an entitlement
+    that runs out while the project runs."""
+
+    def test_an_expired_and_an_expiring_item_against_the_submission_and_the_project(self):
+        self.store.load("tanusitvanyok", ["Azonosító", "Megnevezés", "Lejárat"],
+                        [["TAN-0412", "PMP", "2029-01-31"],
+                         ["TAN-0630", "Prince2", "2027-03"],
+                         ["TAN-0577", "ITIL", "2026-10-31"],
+                         ["TAN-0700", "CISSP", "határozatlan"]],
+                        source={"file": "tanusitvanyok.xlsx"})
+        texts = [("/d/kiiras.docx", "Ajánlattételi határidő: 2026-11-25\n"
+                                    "Projekt időtartama: 2027-01-01 – 2027-06-30\n"
+                                    "Referencia projekt kezdete: 2023-03-01")]
+        found = item_checks.validity(self.store, texts, "Szerepkör-mátrix a projekthez.")
+        self.assertEqual((found["start"], found["end"]), (D(2026, 11, 25), D(2027, 6, 30)))
+        self.assertEqual(found["where"], "/d/kiiras.docx")
+        self.assertEqual([(item["label"], item["until"], item["status"])
+                          for item in found["items"]],
+                         [("TAN-0577", D(2026, 10, 31), "expired"),
+                          ("TAN-0630", D(2027, 3, 31), "expires")])
+        lines = item_checks.prompt_lines(found)
+        self.assertIn("- TAN-0577 (tanusitvanyok): valid until 2026-10-31: expired before the "
+                      "reference date", lines)
+        self.assertIn("reference date 2026-11-25 (/d/kiiras.docx), end of the period "
+                      "2027-06-30", lines[1])
+        # 34/6 (.52 UC16): no capitalised English label the model copies into its answer
+        self.assertFalse(re.search(r"\b[A-Z]{4,}\b", "\n".join(lines)), lines)
+        self.assertIn("never quoting this heading or its English words", lines[-1])
+
+    def test_a_standard_in_a_document_line_and_the_reference_date_of_the_request(self):
+        texts = [("/d/tanusitvany.pdf",
+                  "ISO 13485:2016 tanúsítvány, kiállítva 2023-11-01, hatály: 2026. 10. 31.\n"
+                  "ISO 9001 tanúsítvány, érvényes 2028-05-31-ig")]
+        found = item_checks.validity(self.store, texts,
+                                     "Eltéréslista az ajánlatról, ref. 2026-11-25.")
+        self.assertEqual(found["start"], D(2026, 11, 25))
+        self.assertEqual([(item["label"], item["status"]) for item in found["items"]],
+                         [("ISO 13485", "expired")])
+
+    def test_a_compound_start_word_and_a_compound_validity_header(self):
+        self.store.load("nyilvantartas", ["Azonosító", "Tanúsítvány", "Érvényességi idő"],
+                        [["E040", "AZ-305", "2026-12"], ["E044", "AZ-104", "2028-01"]],
+                        source={"file": "nyilvantartas.xlsx"})
+        texts = [("/d/projekt.docx", "Projektindulás: 2027-01-08.")]
+        found = item_checks.validity(self.store, texts, "Ötfős projektcsapat.")
+        self.assertEqual(found["start"], D(2027, 1, 8))
+        self.assertEqual([(item["label"], item["status"]) for item in found["items"]],
+                         [("AZ-305", "expired")])
+
+    def test_without_a_reference_date_nothing_is_judged(self):
+        texts = [("/d/t.pdf", "ISO 13485 tanúsítvány, hatály: 2020-10-31")]
+        self.assertIsNone(item_checks.validity(self.store, texts, "Eltéréslista."))
+
+    def test_a_row_naming_the_item_without_its_expiry_is_found(self):
+        found = {"start": D(2026, 11, 25), "end": None, "where": "request", "items": [
+            {"label": "ISO 13485", "tokens": ["ISO 13485"], "until": D(2026, 10, 31),
+             "status": "expired", "source": "t"}]}
+        outputs = [{"name": "Eltéréslista", "rows": [
+            ["K07", "ISO 13485 tanúsítvány", "eltérés", "marketinganyag"],
+            ["K03", "Szállítási határidő", "eltérés", "8 hét helyett 10"]]},
+            {"name": "Jó", "rows": [["K07", "ISO-13485", "eltérés", "a tanúsítvány lejárt"]]},
+            {"name": "Dátummal", "rows": [["K07", "ISO 13485", "eltérés", "2026.10.31."]]}]
+        self.assertEqual(item_checks.unmarked(found, outputs),
+                         [("Eltéréslista", ["ISO 13485"])])
+
+    def test_a_register_keyed_by_its_item_judges_the_item_not_its_holder(self):
+        # UC16: a person (D-1055) holds two certificates; a row on the person's experience
+        # is not about the expiring certificate
+        self.store.load("tanusitvanyok", ["tanusitvany_azon", "dolgozo_azon", "megnevezes",
+                                          "ervenyes_ig"],
+                        [["TAN-0412", "D-1050", "PMP", "2026-10-31"],
+                         ["TAN-0628", "D-1055", "ITIL", "2029-01-31"],
+                         ["TAN-0630", "D-1055", "Prince2", "2027-03-31"]],
+                        source={"file": "tanusitvanyok.xlsx"})
+        texts = [("/d/projekt.docx", "Ajánlattételi határidő: 2026-11-25\n"
+                                     "Projekt időtartama: 2027-01-01 – 2027-06-30")]
+        found = item_checks.validity(self.store, texts, "Szerepkör-mátrix.")
+        self.assertEqual([(item["tokens"], item["context"], item["status"])
+                          for item in found["items"]],
+                         [(["TAN-0412"], ["D-1050"], "expired"),
+                          (["TAN-0630"], ["D-1055"], "expires")])
+        outputs = [{"name": "Hiányok", "rows": [
+            ["D-1050", "Elégtelen gyakorlat", "Gyakorlat 9 év, minimum 5 év"],
+            ["D-1055", "TAN-0628", "Elégtelen gyakorlat"],
+            ["D-1055", "TAN-0630", "Prince2 projekt közben lejár"]]},
+            {"name": "Mátrix", "rows": [["R01", "D-1055", "TAN-0630", "Prince2"]]}]
+        self.assertEqual(item_checks.unmarked(found, outputs), [("Mátrix", ["TAN-0630"])])
+        # TAN-0412 is named nowhere, though its holder D-1050 is
+        self.assertEqual(item_checks.unnamed(found, outputs), [("Hiányok", ["TAN-0412"])])
+
+
+class ConflictTest(unittest.TestCase):
+    def test_one_role_met_and_missing_for_the_same_person_is_a_conflict(self):
+        outputs = [{"name": "Szerepkör-mátrix",
+                    "columns": ["Szerepkör", "Munkatárs", "Állapot", "Indoklás"],
+                    "rows": [["R01", "Kiss Péter", "teljesül", "PMP"],
+                             ["R04", "Nagy Anna", "teljesül", "D-1043"],
+                             ["R04", "Nagy Anna", "hiányos", "nincs igazolás"],
+                             ["R05", "Tóth Ede", "teljesül", "x"],
+                             ["R05", "Szabó Éva", "hiányos", "y"],
+                             ["R06", "Kovács Ida", "Teljesül", "a"],
+                             ["R06", "Kovács Ida", "teljesül", "b"]]}]
+        self.assertEqual(item_checks.conflicts(outputs),
+                         [("Szerepkör-mátrix", "Állapot",
+                           [("R04", ["teljesül", "hiányos"])])])
+
+    def test_without_a_status_column_nothing_is_judged(self):
+        outputs = [{"name": "Lista", "columns": ["Kód", "Szöveg"],
+                    "rows": [["R04", "a"], ["R04", "b"]]}]
+        self.assertEqual(item_checks.conflicts(outputs), [])
+
+
+class MissingCodesTest(StoreCase):
+    def setUp(self):
+        super().setUp()
+        self.store.load("kovetelmenyek", ["Kód", "Követelmény"],
+                        [["K%02d" % n, "követelmény %d" % n] for n in range(1, 15)],
+                        source={"file": "kiiras.xlsx"})
+
+    def output(self, *numbers, columns=("Kód", "Állapot")):
+        return [{"name": "Mátrix", "columns": list(columns),
+                 "rows": [["K%02d" % n, "megfelel"] for n in numbers]}]
+
+    def test_a_matrix_naming_most_codes_must_name_all(self):
+        shown = [n for n in range(1, 15) if n not in (10, 12)]
+        self.assertEqual(item_checks.missing_codes(self.store, (), "Megfelelési mátrix.",
+                                                   self.output(*shown)),
+                         [("Mátrix", ["K10", "K12"])])
+
+    def test_a_short_list_only_when_every_item_is_asked_for(self):
+        some = self.output(3, 5, 7, 8, 13)
+        self.assertEqual(item_checks.missing_codes(self.store, (), "Eltéréslista.", some), [])
+        self.assertEqual(len(item_checks.missing_codes(
+            self.store, (), "Minden követelményre adj állapotot.", some)[0][1]), 9)
+        self.assertEqual(item_checks.missing_codes(
+            self.store, (), "Minden követelményre.", self.output(3, 5, columns=("Kód", "Szöveg"))),
+            [])
+
+    def test_a_list_of_the_deviations_need_not_name_the_met_items(self):
+        request = "Minden kérdésre adj állapotot, külön eltéréslistát és beadási listát."
+        shown = [n for n in range(1, 15) if n != 14]
+        outputs = [{"name": "Eltéréslista", "columns": ["Kód", "Állapot"],
+                    "rows": [["K%02d" % n, "eltérés"] for n in (3, 9, 10, 11, 12, 13)]},
+                   {"name": "Beadási ellenőrzőlista", "columns": ["Kód", "Állapot"],
+                    "rows": [["K%02d" % n, "megfelel"] for n in shown]}]
+        self.assertEqual(item_checks.missing_codes(self.store, (), request, outputs),
+                         [("Beadási ellenőrzőlista", ["K14"])])
+
+
+class ShortfallTest(StoreCase):
+    """34/6 (UC16 .52): R03's monthly availability (10%, written 10 or 0.1) shown as data
+    beside the required 50% of the requirements document's markdown table, never marked."""
+
+    DOC = [("/d/UC16__szerepkori_kovetelmenyek.md", "\n".join([
+        "## 2. Követelmények", "",
+        "| Szerepkör | Megnevezés | Gyakorlat | Min. rendelkezésre állás a projektre "
+        "(havonta) |",
+        "|---|---|---|---|",
+        "| R01 | Projektvezető | legalább 5 év | 60% |",
+        "| R03 | PLC-programozó | legalább 3 év | 50% |"]))]
+    COLUMNS = ["Szerepkör", "Minimum_rendelkezésre_állás", "dolgozo_azon",
+               "Minimum_havi_rendelkezésre_állás"]
+
+    def matrix(self, r03=10):
+        return {"name": "Szerepköri mátrix", "columns": self.COLUMNS,
+                "rows": [["R01", 0.6, "D-1038", 70], ["R03", 0.5, "D-1043", r03]]}
+
+    def test_a_figure_below_its_threshold_left_unmarked(self):
+        self.assertEqual(item_checks.shortfalls(self.store, self.DOC, [self.matrix()]), [(
+            "Szerepköri mátrix",
+            ["R03: 10 / 50% (Min. rendelkezésre állás a projektre (havonta))"])])
+        self.assertEqual(item_checks.shortfalls(self.store, self.DOC, [self.matrix(0.1)])[0][1],
+                         ["R03: 10 / 50% (Min. rendelkezésre állás a projektre (havonta))"])
+
+    def test_a_row_saying_it_is_not_met_marks_it(self):
+        gaps = {"name": "Hiányok", "columns": ["Szerepkör", "Hiány típusa"],
+                "rows": [["R03", "nem teljesülő rendelkezésre állás"]]}
+        self.assertEqual(item_checks.shortfalls(self.store, self.DOC, [self.matrix(), gaps]),
+                         [])
+        other = {"name": "Hiányok", "columns": ["Szerepkör", "Hiány típusa"],
+                 "rows": [["R03", "nem ellenőrzött kompetencia"]]}
+        self.assertEqual(len(item_checks.shortfalls(self.store, self.DOC,
+                                                    [self.matrix(), other])), 1)
+
+    def test_figures_keeping_the_threshold_and_a_source_table(self):
+        self.assertEqual(item_checks.shortfalls(self.store, self.DOC, [self.matrix(55)]), [])
+        self.store.load("kovetelmenyek", ["Kód", "Legfeljebb késés (nap)"],
+                        [["K01", "5"], ["K02", "10"]], source={"file": "k.xlsx"})
+        output = {"name": "Lista", "columns": ["Kód", "Késés napokban"],
+                  "rows": [["K01", 3], ["K02", 12]]}
+        self.assertEqual(item_checks.shortfalls(self.store, (), [output]),
+                         [("Lista", ["K02: 12 / 10 (Legfeljebb késés (nap))"])])
+
+
+class AgentTest(StoreCase):
+    """The checks in a task run: the result is partial with the engine's controls."""
+
+    MATRIX = ("SELECT 'R04' AS \"Szerepkör\", 'Nagy Anna' AS \"Munkatárs\", 'TAN-0630' "
+              "AS \"Tanúsítvány\", 'teljesül' AS \"Állapot\" UNION ALL SELECT 'R04', "
+              "'Nagy Anna', 'D-1043', 'hiányos' UNION ALL SELECT 'R01', 'Kiss Péter', "
+              "'TAN-0412', 'teljesül'")
+
+    def test_an_expiry_left_out_and_a_contradiction_make_the_result_partial(self):
+        self.store.load("tanusitvanyok", ["Azonosító", "Munkatárs", "Érvényes"],
+                        [["TAN-0412", "Kiss Péter", "2029-01-31"],
+                         ["TAN-0630", "Nagy Anna", "2027-03-31"]],
+                        source={"file": "tanusitvanyok.xlsx"})
+        texts = [("/d/projekt.docx", "Projekt kezdete: 2027-01-01, vége: 2027-06-30")]
+        model = ScriptedModel(
+            plan(step("matrix", "role matrix", uses=["tanusitvanyok"], output=True,
+                      title="Szerepkör-mátrix")),
+            sql(self.MATRIX), json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run("Szerepkör-mátrix a projekthez.", self.store,
+                                  "WORK PACK: tanusitvanyok.xlsx", texts, model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertIn("- TAN-0630 (tanusitvanyok): valid until 2027-03-31: expires during "
+                      "the period, before its end", model.calls[0]["user"])
+        self.assertIn("Dated validity of the items", model.calls[1]["user"])
+        # X44b: the reviewer saw the findings once
+        self.assertEqual(len(model.calls), 3)
+        self.assertIn("- item_expiry_szerepkor_matrix: Szerepkör-mátrix: rows name TAN-0630 "
+                      "without its expiry", model.calls[2]["user"])
+        self.assertIn("The engine's check of the output rows", model.calls[2]["user"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "incomplete")
+        keys = {control["wording"]["key"]: control for control in result["controls"]
+                if control.get("engine")}
+        self.assertEqual(keys["control_item_expiry"]["wording"]["items"], "TAN-0630")
+        self.assertEqual(keys["control_item_conflict"]["wording"]["items"],
+                         "R04 (teljesül / hiányos)")
+        rule = task_report.phrase("control_item_conflict", "hu", **{
+            key: value for key, value in keys["control_item_conflict"]["wording"].items()
+            if key != "key"})
+        self.assertIn("egymásnak ellentmondó sorok: R04 (teljesül / hiányos)", rule)
+
+    def test_the_reviewer_marks_the_expiry_and_the_result_is_done(self):
+        self.store.load("tanusitvanyok", ["Azonosító", "Munkatárs", "Érvényes"],
+                        [["TAN-0412", "Kiss Péter", "2029-01-31"],
+                         ["TAN-0630", "Nagy Anna", "2027-03-31"]],
+                        source={"file": "tanusitvanyok.xlsx"})
+        texts = [("/d/projekt.docx", "Projekt kezdete: 2027-01-01, vége: 2027-06-30")]
+        fixed = ("SELECT 'R04' AS \"Szerepkör\", 'Nagy Anna' AS \"Munkatárs\", 'TAN-0630' "
+                 "AS \"Tanúsítvány\", 'lejár 2027-03-31' AS \"Állapot\" UNION ALL SELECT "
+                 "'R01', 'Kiss Péter', 'TAN-0412', 'teljesül'")
+        model = ScriptedModel(
+            plan(step("matrix", "role matrix", uses=["tanusitvanyok"], output=True,
+                      title="Szerepkör-mátrix")),
+            sql(self.MATRIX),
+            json.dumps({"cause": "TAN-0630 expires during the project",
+                        "fixes": [{"kind": "step", "name": "matrix", "sql": fixed}]}))
+        result = office_agent.run("Szerepkör-mátrix a projekthez.", self.store,
+                                  "WORK PACK: tanusitvanyok.xlsx", texts, model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertIsNone(result["error"])
+        self.assertFalse([control for control in result["controls"] if control.get("engine")])
+        self.assertIn(["R04", "Nagy Anna", "TAN-0630", "lejár 2027-03-31"],
+                      result["tables"][0]["rows"])
+
+    def test_a_figure_below_its_threshold_goes_to_the_reviewer(self):
+        self.store.load("kapacitas", ["Szerepkör", "Havi rendelkezésre állás (%)"],
+                        [["R01", 70], ["R03", 10]], source={"file": "kapacitas.csv"})
+        model = ScriptedModel(
+            plan(step("matrix", "matrix", uses=["kapacitas"], output=True, title="Mátrix")),
+            sql("SELECT szerepkor AS \"Szerepkör\", havi_rendelkezesre_allas AS "
+                "\"Havi rendelkezésre állás\" FROM kapacitas"),
+            json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run("Szerepkör-mátrix.", self.store, "WORK PACK: kapacitas.csv",
+                                  ShortfallTest.DOC, model=model, lang="Hungarian",
+                                  methods=False, rules=False)
+        self.assertIn("rows show a figure beyond the threshold", model.calls[2]["user"])
+        self.assertIn("Mark each such item as not meeting the requirement",
+                      model.calls[2]["user"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        keys = {control["wording"]["key"]: control for control in result["controls"]
+                if control.get("engine")}
+        self.assertEqual(keys["control_item_shortfall"]["wording"]["items"],
+                         "R03: 10 / 50% (Min. rendelkezésre állás a projektre (havonta))")
+        self.assertIn("jelöletlen: R03: 10 / 50%", task_report.phrase(
+            "control_item_shortfall", "hu", table="Mátrix",
+            items=keys["control_item_shortfall"]["wording"]["items"]))
+
+    def test_without_dates_the_prompts_and_the_result_are_as_before(self):
+        self.store.load("t", ["Azonosító", "Név"], [["TAN-0412", "PMP"]],
+                        source={"file": "t.xlsx"})
+        model = ScriptedModel(
+            plan(step("lista", "list", uses=["t"], output=True, title="Lista")),
+            sql("SELECT azonosito AS \"Azonosító\", nev AS \"Név\" FROM t"))
+        result = office_agent.run("Lista.", self.store, "WORK PACK: t.xlsx", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertNotIn("Dated validity of the items", model.calls[0]["user"])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertFalse([control for control in result["controls"] if control.get("engine")])
+
+
+class SourceQuestionTest(StoreCase):
+    """X44b (UC16 .51): the plan asked whether R04's first-aid certificate is valid to the
+    end, with two options neither true; the files answer it (TAN-0630 expires on
+    2027-02-28)."""
+
+    REQUEST = ("Készíts szerepkörönként (R01-R06) forrásolt követelmény-bizonyíték mátrixot. "
+               "Jelöld a hiányzó, lejárt vagy ellenőrizetlen igazolást, és írj tisztázó "
+               "kérdéseket.")
+    R04 = {"name": "r04_elsosegely", "default": "Igen, minden R04-jelölt rendelkezik vele",
+           "basis": "R04 elsősegély-igazolás érvényességi feltétele (document_rules sor 22)",
+           "why": "",
+           "question": "Az R04 szerepkörhöz tartozó elsősegély-igazolás érvényes-e a "
+                       "projektzáró dátumig (2027-06-30), vagy hiányzik valakinél?",
+           "options": ["Igen, minden R04-jelölt rendelkezik vele",
+                       "Nem, hiányzik legalább egy jelöltől"]}
+    MATRIX = ("SELECT 'R04' AS \"Szerepkör\", 'D-1055' AS \"Jelölt\", 'TAN-0630' AS "
+              "\"Igazolás\", 'lejár 2027-02-28' AS \"Állapot\"")
+
+    def setUp(self):
+        super().setUp()
+        self.store.load("kompetencia", ["dolgozo_azon", "nev", "jelolt_szerepkor",
+                                        "igazolas_azon"],
+                        [["D-1055", "Fekete Áron", "R04", "TAN-0628"],
+                         ["D-1055", "Fekete Áron", "R04", "TAN-0630"]],
+                        source={"file": "UC16__kompetencia_nyilvantartas.csv"})
+        self.store.load("tanusitvanyok", ["tanusitvany_azon", "dolgozo_azon", "megnevezes",
+                                          "ervenyes_ig"],
+                        [["TAN-0628", "D-1055", "Munkavédelmi technikus", "határozatlan"],
+                         ["TAN-0630", "D-1055", "Elsősegély-tanfolyam", "2027-02-28"]],
+                        source={"file": "UC16__tanusitvanyok_export_2026-11-20.csv"})
+        self.texts = [("/d/UC16__szerepkori_kovetelmenyek.md",
+                       "Fordulónap: 2026-11-20\nProjektidőszak: 2027-01-04 – 2027-06-30\n"
+                       "| R04 | Munkavédelmi koordinátor | elsősegély-igazolás |")]
+
+    def run_task(self, model):
+        return office_agent.run(self.REQUEST, self.store, "WORK PACK: UC16", self.texts,
+                                model=model, lang="Hungarian", methods=False, rules=False)
+
+    def test_a_question_the_files_answer_is_shown_back_and_not_asked(self):
+        matrix = step("matrix", "role matrix", uses=["kompetencia", "tanusitvanyok"],
+                      output=True, title="Mátrix")
+        model = ScriptedModel(plan(matrix, questions=[self.R04]), plan(matrix),
+                              sql(self.MATRIX))
+        result = self.run_task(model)
+        again = model.calls[1]["user"]
+        self.assertIn("These questions of your plan name records the selected files hold: "
+                      "Az R04 szerepkörhöz", again)
+        self.assertIn("Do not ask them", again)
+        self.assertNotEqual(result["status"], office_agent.QUESTION)
+        self.assertEqual(result["questions"], [])
+        self.assertEqual(result["tables"][0]["rows"], [["R04", "D-1055", "TAN-0630",
+                                                        "lejár 2027-02-28"]])
+
+    def test_kept_after_the_second_look_it_offers_none_of_these(self):
+        matrix = step("matrix", "role matrix", uses=["kompetencia"], output=True,
+                      title="Mátrix")
+        model = ScriptedModel(plan(matrix, questions=[self.R04]),
+                              plan(matrix, questions=[self.R04]))
+        result = self.run_task(model)
+        self.assertEqual(len(model.calls), 2)
+        self.assertEqual(result["status"], office_agent.QUESTION)
+        self.assertEqual(result["questions"][0]["options"],
+                         self.R04["options"] + ["Egyik sem"])
+
+    def test_a_question_naming_nothing_the_sources_hold_is_asked_at_once(self):
+        rule = dict(self.R04, name="arfolyam", basis="",
+                    question="Melyik árfolyamot alkalmazzuk az R09 szerepkörnél?",
+                    options=["MNB", "ECB", "Egyik sem"])
+        model = ScriptedModel(plan(step("matrix", uses=["kompetencia"], output=True),
+                                   questions=[rule]))
+        result = self.run_task(model)
+        self.assertEqual(len(model.calls), 1)
+        self.assertEqual(result["status"], office_agent.QUESTION)
+        self.assertEqual(result["questions"][0]["options"], ["MNB", "ECB", "Egyik sem"])
+
+    JOIN = ("SELECT k.jelolt_szerepkor AS \"Szerepkör\", k.dolgozo_azon AS \"Jelölt\", "
+            "t.tanusitvany_azon AS \"Igazolás\", t.megnevezes AS \"Megnevezés\", CASE WHEN "
+            "t.ervenyes_ig = '2027-02-28' THEN 'lejár 2027-02-28' ELSE 'érvényes' END AS "
+            "\"Állapot\" FROM kompetencia k JOIN tanusitvanyok t ON %s")
+
+    def test_rows_a_join_repeats_go_to_the_reviewer(self):
+        # .51: D-1055 has two R04 rows; joined on the person, each certificate came twice
+        matrix = step("matrix", "role matrix", uses=["kompetencia", "tanusitvanyok"],
+                      output=True, title="Mátrix")
+        fixed = self.JOIN % "t.tanusitvany_azon = k.igazolas_azon"
+        model = ScriptedModel(
+            plan(matrix), sql(self.JOIN % "t.dolgozo_azon = k.dolgozo_azon"),
+            json.dumps({"cause": "joined on the person",
+                        "fixes": [{"kind": "step", "name": "matrix", "sql": fixed}]}))
+        result = self.run_task(model)
+        self.assertIn("- item_repeat_matrix: Mátrix: 2 rows repeat another row in every column "
+                      "(D-1055, R04, TAN-0628, TAN-0630)", model.calls[2]["user"])
+        self.assertIn("e.g. the row: R04 | D-1055 | TAN-0628 | Munkavédelmi technikus | "
+                      "érvényes", model.calls[2]["user"])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(len(result["tables"][0]["rows"]), 2)
+
+    def test_an_expiring_item_called_expired_is_mended_in_a_second_round(self):
+        # .51 retest: TAN-0630 (valid until 2027-02-28) listed as "lejárt igazolás"
+        matrix = step("matrix", "role matrix", uses=["kompetencia", "tanusitvanyok"],
+                      output=True, title="Mátrix")
+        expired = ("SELECT 'R04' AS \"Szerepkör\", 'D-1055' AS \"Jelölt\", 'TAN-0630' AS "
+                   "\"Igazolás\", '2027-02-28' AS \"Érvényes\", 'lejárt igazolás' AS \"Hiány\"")
+        expiring = expired.replace("lejárt igazolás", "lejár a projekt alatt")
+        model = ScriptedModel(
+            plan(matrix), sql(expired),
+            json.dumps({"cause": "-", "fixes": [{"name": "matrix", "sql": expired + " "}]}),
+            json.dumps({"cause": "-", "fixes": [{"name": "matrix", "sql": expiring}]}))
+        result = self.run_task(model)
+        self.assertEqual(len(model.calls), 4)
+        self.assertIn("- item_mislabel_matrix: Mátrix: rows call TAN-0630 expired, though it "
+                      "is valid on the reference date (2026-11-20)", model.calls[2]["user"])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"],
+                         [["R04", "D-1055", "TAN-0630", "2027-02-28", "lejár a projekt alatt"]])
+
+    # .51 retest: the overview joined "R04 Munkavédelmi koordinátor" on the bare "R04"
+    OVERVIEW = ("SELECT r.kod AS \"Szerepkör\", k.dolgozo_azon AS \"Jelölt\" FROM "
+                "(SELECT %s AS kod) r LEFT JOIN kompetencia k ON k.jelolt_szerepkor = r.kod")
+
+    def test_a_column_no_row_fills_goes_to_the_reviewer(self):
+        self.texts = []  # no reference date: no dated item judged
+        overview = step("overview", "roles and candidates", uses=["kompetencia"],
+                        output=True, title="Áttekintés")
+        fixed = (self.OVERVIEW % "'R04'").replace("SELECT r.kod", "SELECT DISTINCT r.kod")
+        model = ScriptedModel(
+            plan(overview), sql(self.OVERVIEW % "'R04 Munkavédelmi koordinátor'"),
+            json.dumps({"cause": "the key held the role's name",
+                        "fixes": [{"kind": "step", "name": "overview", "sql": fixed}]}))
+        result = self.run_task(model)
+        self.assertIn("- content_empty_jelolt: Áttekintés: the column Jelölt is empty in every "
+                      "row\n  The engine's check of the output rows; correct the output step "
+                      "whose rows break it.\n  No row fills it: the join or lookup that fills "
+                      "it matches nothing.", model.calls[2]["user"])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], [["R04", "D-1055"]])
+
+    def test_a_column_the_reviewer_leaves_empty_is_reported_once(self):
+        overview = step("overview", "roles and candidates", uses=["kompetencia"],
+                        output=True, title="Áttekintés")
+        model = ScriptedModel(plan(overview),
+                              sql(self.OVERVIEW % "'R04 Munkavédelmi koordinátor'"),
+                              json.dumps({"cause": "-", "fixes": []}))
+        result = self.run_task(model)
+        self.assertEqual(len(model.calls), 3)
+        self.assertNotEqual(result["status"], office_agent.DONE)
+        self.assertEqual([control["name"] for control in result["controls"]
+                          if control["status"] == office_agent.CHECK_FAILED],
+                         ["content_empty_jelolt"])
+
+    def test_a_control_a_correction_broke_is_written_again(self):
+        # .51 retest, round 3: the correction renamed a column, the plan's control lost it
+        matrix = step("matrix", "role matrix", uses=["kompetencia", "tanusitvanyok"],
+                      output=True, title="Mátrix")
+        rule = {"name": "jelolve", "rule": "Every row is marked.", "uses": ["matrix"]}
+        expired = ("SELECT 'R04' AS \"Szerepkör\", 'TAN-0630' AS \"Igazolás\", "
+                   "'lejárt igazolás' AS \"Hiány\"")
+        expiring = ("SELECT 'R04' AS \"Szerepkör\", 'TAN-0630' AS \"Igazolás\", "
+                    "'lejár 2027-02-28' AS \"Jelzés\"")
+        model = ScriptedModel(
+            plan(matrix, controls=[rule]), sql(expired),
+            json.dumps({"controls": [{"name": "jelolve",
+                                      "sql": "SELECT * FROM matrix WHERE hiany IS NULL"}]}),
+            json.dumps({"cause": "-", "fixes": [{"name": "matrix", "sql": expiring}]}),
+            json.dumps({"controls": [{"name": "jelolve",
+                                      "sql": "SELECT * FROM matrix WHERE jelzes IS NULL"}]}))
+        result = self.run_task(model)
+        self.assertEqual(len(model.calls), 5)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([(control["name"], control["status"]) for control in result["controls"]],
+                         [("jelolve", office_agent.CHECK_PASSED)])
+
+    def test_mislabeled(self):
+        found = item_checks.validity(self.store, self.texts, self.REQUEST)
+        self.assertEqual([(item["label"], item["status"]) for item in found["items"]],
+                         [("TAN-0630", "expires")])
+        outputs = [{"name": "Hiányok", "rows": [["D-1055", "2027-02-28", "lejárt igazolás"],
+                                                 ["D-1055", "TAN-0630", "nem lejárt"]]},
+                   {"name": "Mátrix", "rows": [["TAN-0630", "lejár 2027-02-28-án"],
+                                               ["TAN-0628", "lejárt"]]}]
+        self.assertEqual(item_checks.mislabeled(found, outputs), [("Hiányok", ["TAN-0630"])])
+        # .51 retest: the row names only the holder and the certificate's title
+        holder = [{"name": "Mátrix", "rows": [["R04", "D-1055", "Elsősegély-tanfolyam",
+                                               "lejárt igazolás"]]}]
+        self.assertEqual(item_checks.mislabeled(found, holder), [("Mátrix", ["TAN-0630"])])
+        # a holder with an expired item of his own may be called expired
+        self.store.load("tanusitvanyok_2", ["tanusitvany_azon", "dolgozo_azon", "ervenyes_ig"],
+                        [["TAN-0412", "D-1055", "2026-10-31"]],
+                        source={"file": "UC16__tanusitvanyok_2.csv"})
+        found = item_checks.validity(self.store, self.texts, self.REQUEST)
+        self.assertEqual(item_checks.mislabeled(found, holder), [])
+
+    def test_repeats(self):
+        outputs = [{"name": "Mátrix", "rows": [["R04", "D-1055", "TAN-0630"],
+                                               ["R04", "D-1055", "TAN-0630"],
+                                               ["R04", "D-1055", "TAN-0628"]]},
+                   {"name": "Összeg", "rows": [["a", 10], ["a", 10]]}]
+        self.assertEqual(item_checks.repeats(self.store, outputs),
+                         [("Mátrix", 1, ["D-1055", "R04", "TAN-0630"],
+                           ["R04", "D-1055", "TAN-0630"])])
+        # a source with rows equal in every column: a copy may be the data
+        self.store.load("szamlak", ["szam", "osszeg"], [["SZ-001", 10], ["SZ-001", 10]],
+                        source={"file": "szamlak.csv"})
+        self.assertEqual(item_checks.repeats(self.store, outputs), [])
+
+    def test_ids_and_source_ids(self):
+        self.assertEqual(item_checks.ids("Az R04 (D-1055, TAN-0630) és az ISO 9001?"),
+                         {"R04", "D-1055", "TAN-0630", "ISO 9001"})
+        held = item_checks.source_ids(self.store, self.texts)
+        self.assertTrue({"R04", "D-1055", "TAN-0628", "TAN-0630"} <= held)
+        self.assertNotIn("R09", held)
+
+
+if __name__ == "__main__":
+    unittest.main()

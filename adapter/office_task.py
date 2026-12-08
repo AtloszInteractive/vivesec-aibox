@@ -19,8 +19,10 @@ import sys
 import time
 
 import drivestore
+import gpu_gate
 import office_agent
 import office_batch
+import prose_task
 import sample_fill
 import scheduler
 import tablestore
@@ -288,7 +290,8 @@ def outputs(job):
     filled), the own report (without a filled sample, or when asked for)."""
     request = job.get("request") or {}
     result = job.get("result") or {}
-    if not result.get("report"):
+    if not result.get("report") or result.get("task_status") == EMPTY:
+        # K1: an empty task's report only says why it has no result
         return []
     fill = result.get("template") or {}
     if fill.get("status") == sample_fill.FILLED:
@@ -366,7 +369,8 @@ def source_for(items, store_source, channel_source, holds):
 
 class SlotModel:
     """The model of a task: each call waits for the heavy slot (`slot()`, a
-    context manager yielding the slot's cancel event) and runs in it. A cancel
+    context manager yielding the slot's cancel event) and runs in it, alone on the
+    model server (gpu_gate.exclusive, 34/1: the same task gives the same plan). A cancel
     of the task or of its waiting slot stops the engine at once:
     AgentError("cancelled") is not caught by the engine. A model call already
     running is not cut; the engine stops before its next one."""
@@ -382,14 +386,16 @@ class SlotModel:
         return office_agent.AgentError("cancelled", "the task was cancelled")
 
     def __call__(self, system, user, history=None, num_predict=None, timeout=None,
-                 sampling=None):
+                 sampling=None, think=None):
         if self.on_call is not None:
             self.on_call()
         if self.cancel.is_set():
             raise self._cancelled()
         extra = {"sampling": sampling} if sampling else {}
+        if think is not None:
+            extra["think"] = think
         try:
-            with self.slot() as slot_cancel:
+            with self.slot() as slot_cancel, gpu_gate.exclusive():
                 if slot_cancel.is_set() or self.cancel.is_set():
                     raise self._cancelled()
                 reply = self.inner(system, user, history=history, num_predict=num_predict,
@@ -420,10 +426,14 @@ EMPTY = "empty"
 
 def outcome(result):
     """How a finished task ended, as the user sees it: the engine's status, but
-    "empty" for a run that left no table (even one the engine calls done)."""
+    "empty" for a run that left no table (even one the engine calls done) unless its
+    text was written from the documents (R-M16, prose_task), and for a text that could
+    not be written."""
     status = result.get("status")
+    if result.get("prose") == prose_task.PROSE_FAILED:
+        return EMPTY
     if status in (office_agent.DONE, office_agent.PARTIAL, office_agent.FAILED) \
-            and not result.get("tables"):
+            and not result.get("tables") and result.get("prose") is not True:
         return EMPTY
     return status
 
@@ -449,6 +459,11 @@ def log_summary(payload, code, pack=None, sample=None):
            "task_status": payload.get("task_status"),
            "sources": sources + ([sample] if sample and sample not in sources else []),
            "model_calls": len(result.get("model_calls") or []),
+           "sampling": result.get("sampling"),
+           "retries": [{"role": call.get("role"), "step": call.get("step"),
+                        "retry": call["retry"], "temperature": call.get("temperature"),
+                        "seed": call.get("seed")}
+                       for call in result.get("model_calls") or [] if call.get("retry")],
            "questions": len(payload.get("questions") or []),
            "error": payload.get("error")}
     if sample:
@@ -489,6 +504,7 @@ def view(job, queue_position=None):
             "text": result.get("text"), "draft": result.get("report"),
             "result": result.get("result"), "pack": result.get("pack"),
             "approved": job.get("task_approved"), "saves": list(job.get("task_saves") or []),
+            "schedule_id": request.get("schedule_id"), "schedule": job.get("schedule_run"),
             "sample": request.get("sample"), "with_report": bool(request.get("with_report")),
             "suggested_sample": suggest_sample(request, result.get("pack")),
             "template": sample_fill.view(result.get("template")),
@@ -515,21 +531,34 @@ def local_time(now=None, offset=None):
     return task_report.local_time(now, offset)
 
 
-def render(report, fmt, frame=None, offset=None, master=None):
+def render(report, fmt, frame=None, offset=None, master=None, logo=None):
     """The report as a file: DOCX on the organisation's frame, PPTX on the slide
-    master (the built-in look without one), else XLSX."""
+    master (the built-in look without one, with the organisation's `logo`), else XLSX."""
     if fmt == "docx":
-        return task_report.render_docx(report, frame=frame, offset=offset)
+        return task_report.render_docx(report, frame=frame, offset=offset, logo=logo)
     if fmt == "pptx":
-        return task_report.render_pptx(report, master=master, offset=offset)
+        return task_report.render_pptx(report, master=master, offset=offset, logo=logo)
     return task_report.render_xlsx(report, offset=offset)
 
 
+def cut_title(text, limit):
+    """`text` cut to `limit` characters at a word end (the whole text when it fits; a cut
+    inside the only long word when no space is near enough)."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    if text[limit] == " ":
+        return head
+    space = head.rfind(" ")
+    return head[:space] if space >= limit // 2 else head
+
+
 def result_name(title, fmt, now=None, offset=None):
-    """`YYYY-MM-DD HHMM <title>.<fmt>`: a plain file name, the title cut; the time is the
-    caller's local time when the request gave its UTC offset."""
-    stamp = time.strftime("%Y-%m-%d %H%M", local_time(now, offset))
-    short = " ".join(_UNSAFE_NAME.sub(" ", str(title or "")).split())[:MAX_TITLE_CHARS]
+    """`YYYY-MM-DD HH-MM <title>.<fmt>`: a plain file name, the title cut at a word end;
+    the time is the caller's local time when the request gave its UTC offset (with a
+    dash: a bare "2023" reads as a year)."""
+    stamp = time.strftime("%Y-%m-%d %H-%M", local_time(now, offset))
+    short = cut_title(" ".join(_UNSAFE_NAME.sub(" ", str(title or "")).split()), MAX_TITLE_CHARS)
     short = short.rstrip(" .").lstrip(". ")
     name = "%s %s.%s" % (stamp, short or "result", fmt)
     try:

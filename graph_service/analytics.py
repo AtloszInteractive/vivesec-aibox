@@ -11,6 +11,8 @@ counts and samples never reflect hidden documents.
 from __future__ import annotations
 
 import datetime
+import re
+import unicodedata
 
 MAX_STEPS = 3
 MAX_PATHS = 200
@@ -40,7 +42,9 @@ def _in_period(edge: dict, date_from: str | None, date_to: str | None) -> bool:
     if not start:
         return False
     end = edge.get("end") or start
-    return not (date_from and end < date_from) and not (date_to and start > date_to)
+    # "2026-11" as the end of a period is the whole of November.
+    return not (date_from and end < date_from) and \
+        not (date_to and start[:len(date_to)] > date_to)
 
 
 def _relation_ok(edge: dict, relations) -> bool:
@@ -120,13 +124,26 @@ def match(view, start: dict | None, steps: list[dict], date_from: str | None = N
 
 def aggregate(view, relations=None, focus: dict | None = None, other: dict | None = None,
               group_by: str = "focus", date_from: str | None = None, date_to: str | None = None,
-              limit: int = 20) -> list[dict]:
-    """Counts the matching relations per group, largest first, with sample edges."""
+              limit: int = 20, within=None) -> list[dict]:
+    """Counts the matching relations per group, largest first, with sample edges.
+    `within`: entity ids; only links stated in a structured record that also
+    names one of them count (the ODIN entries of one institution: the record
+    names the institution, no relation joins them), or whose quoted evidence (a
+    table row of a document: the route of a shipment) names one of them. Each
+    row gives `count` (links), `distinct` (different entities on the other side),
+    `entities` (different entities on the counted side) and `occurrences`: an
+    event once, any other entity once per date (a plate used on two days is one
+    entity, two occurrences; an ODIN entry with seven people is one)."""
     if group_by not in GROUPS:
         raise ValueError("group_by must be one of %s" % ", ".join(GROUPS))
+    records = view.records_naming(within) if within is not None else None
+    names = _within_names(view, within)
     rows: dict[str, dict] = {}
     for edge in _candidate_edges(view, focus):
         if not _relation_ok(edge, relations) or not _in_period(edge, date_from, date_to):
+            continue
+        if records is not None and not any(ev["doc_id"] in records or _names_in(ev, names)
+                                           for ev in edge["evidence"]):
             continue
         pairs = _orientations(view, edge, focus, other)
         # Per entity, a link counts for each end that fits; per period or kind, once.
@@ -138,10 +155,39 @@ def aggregate(view, relations=None, focus: dict | None = None, other: dict | Non
     out = []
     for row in ordered[:max(1, min(limit, MAX_ROWS))]:
         row["distinct"] = len(row.pop("others"))
+        row["entities"] = len(row.pop("focus_ids"))
+        row["occurrences"] = len(row.pop("occasions"))
         row["nodes"] = [view.node(x) for x in sorted({y for e in row["samples"]
                                                       for y in (e["a"], e["b"])})]
         out.append(row)
     return out
+
+
+# A name shorter than this ("01", a cell "214") is not looked for in a quote.
+MIN_QUOTED_NAME = 3
+
+
+def _fold(text: str) -> str:
+    folded = unicodedata.normalize("NFD", (text or "").casefold())
+    return " ".join("".join(c for c in folded if unicodedata.category(c) != "Mn").split())
+
+
+def _within_names(view, within) -> list:
+    """Word-bounded patterns of the labels of the visible `within` entities."""
+    out = []
+    for eid in within or ():
+        node = view.node(eid)
+        label = _fold(node["label"]) if node else ""
+        if len(label) >= MIN_QUOTED_NAME:
+            out.append(re.compile(r"(?<!\w)%s(?!\w)" % re.escape(label)))
+    return out
+
+
+def _names_in(evidence: dict, names) -> bool:
+    if not names or not evidence.get("quote"):
+        return False
+    quote = _fold(evidence["quote"])
+    return any(p.search(quote) for p in names)
 
 
 def _count(view, rows: dict, edge: dict, f: str, o: str, group_by: str) -> None:
@@ -161,9 +207,15 @@ def _count(view, rows: dict, edge: dict, f: str, o: str, group_by: str) -> None:
         node = view.node(f if group_by == "focus" else o)
         key, label = node["id"], node["label"]
     row = rows.setdefault(key, {"key": key, "label": label, "node": node, "count": 0,
-                                "others": set(), "samples": []})
+                                "others": set(), "focus_ids": set(), "occasions": set(),
+                                "samples": []})
     row["count"] += 1
+    counted = f if group_by != "other" else o
     row["others"].add(o if group_by != "other" else f)
+    row["focus_ids"].add(counted)
+    # An event happens once; a driver or a plate recurs, once per date it is linked on.
+    row["occasions"].add(counted if (view.node(counted) or {}).get("type") == "event"
+                         else (counted, edge.get("start") or "", edge.get("end") or ""))
     if len(row["samples"]) < SAMPLES:
         row["samples"].append(edge)
 

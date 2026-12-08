@@ -1,0 +1,190 @@
+/**
+ * The ViVeSecBox frame socket's channel to its parent page.
+ *
+ * globalThis.frameSocketFetcher hands every call to the ViVeSec page around the
+ * frame. While that page has no channel to this frame it refuses the call
+ * without sending it ("No active ParentFrameSocket"): right after the frame
+ * (re)loads, and sometimes later (X46, and once after an app switch, 34/5).
+ * Such a call is tried again for a while, as the bootloaders do at start; when
+ * the channel stays away, the page is told (channel state "lost") so it can
+ * offer a reload instead of looking like an AI Box that is offline. A call
+ * that got an answer, or failed in any other way, is never repeated here.
+ *
+ * Every drop and recovery is kept in a small log in session storage: it
+ * survives the reload, and the next start hands it to the adapter's log
+ * (POST /api/v1/ui/client-log), so a drop on the ViVeSec tile can be read on
+ * the box afterwards.
+ */
+
+const CHANNEL_DOWN = /parentframesocket/i;
+export const CHANNEL_WAIT_MS = 20_000;
+const CHANNEL_RETRY_MS = 250;
+const LOG_KEY = "vivesec.frameChannelLog";
+const LOG_MAX = 30;
+
+export type ChannelState = "up" | "lost";
+
+export type ChannelEvent = {
+  /** ISO time. */
+  t: string;
+  /** start, switch, reload, down, recovered, lost. */
+  ev: string;
+  path?: string;
+  detail?: string;
+  /** Milliseconds since the first failed attempt (recovered, lost). */
+  ms?: number;
+};
+
+let state: ChannelState = "up";
+const listeners = new Set<(state: ChannelState) => void>();
+
+export function channelState(): ChannelState {
+  return state;
+}
+
+export function onChannelState(listener: (state: ChannelState) => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function setState(next: ChannelState) {
+  if (state === next) return;
+  state = next;
+  for (const listener of listeners) listener(next);
+}
+
+/** True when the frame socket refused the call because its channel is not up
+ *  (the call never left the page). */
+export function isChannelDown(reason: unknown): boolean {
+  const text =
+    typeof reason === "string"
+      ? reason
+      : reason instanceof Error
+        ? reason.message
+        : reason && typeof reason === "object" && typeof (reason as Error).message === "string"
+          ? (reason as Error).message
+          : "";
+  return CHANNEL_DOWN.test(text);
+}
+
+function readLog(): ChannelEvent[] {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(LOG_KEY) ?? "[]") as unknown;
+    return Array.isArray(raw) ? (raw as ChannelEvent[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Notes an event of the channel (console and the kept log). */
+export function noteChannel(ev: string, extra: Omit<ChannelEvent, "t" | "ev"> = {}): void {
+  const entry: ChannelEvent = { t: new Date().toISOString(), ev, ...extra };
+  if (ev === "down" || ev === "lost") console.warn("[frame-channel]", entry);
+  else console.info("[frame-channel]", entry);
+  try {
+    const log = readLog();
+    log.push(entry);
+    sessionStorage.setItem(LOG_KEY, JSON.stringify(log.slice(-LOG_MAX)));
+  } catch {
+    // No storage: the console has it.
+  }
+}
+
+/** The kept log (also on globalThis.vivesecFrameLog() for the console). */
+export function channelLog(): ChannelEvent[] {
+  return readLog();
+}
+
+/** Takes the kept log when it holds a drop (and empties it); without a drop
+ *  the log stays, so a later drop shows the switches and reloads before it. */
+export function takeChannelTrouble(): ChannelEvent[] | null {
+  const log = readLog();
+  if (!log.some((e) => e.ev === "down" || e.ev === "lost")) return null;
+  try {
+    sessionStorage.removeItem(LOG_KEY);
+  } catch {
+    // Kept: sent again next time.
+  }
+  return log;
+}
+
+if (typeof window !== "undefined") {
+  (globalThis as { vivesecFrameLog?: () => ChannelEvent[] }).vivesecFrameLog = channelLog;
+}
+
+function wait(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function shortPath(path: string): string {
+  return path.split("?", 1)[0].slice(0, 120);
+}
+
+/**
+ * One call through the frame socket. A refusal for a missing channel is tried
+ * again for CHANNEL_WAIT_MS (once only while the channel is known lost, so a
+ * lost channel does not hold every call); anything else is the caller's.
+ */
+export async function channelFetch(
+  tunnel: typeof fetch,
+  path: string,
+  init?: RequestInit,
+): Promise<Response> {
+  let firstDown = 0;
+  for (;;) {
+    let response: Response;
+    try {
+      response = await tunnel(path, init);
+    } catch (reason) {
+      if (!isChannelDown(reason)) throw reason;
+      const now = Date.now();
+      if (!firstDown) {
+        firstDown = now;
+        if (state === "up")
+          noteChannel("down", {
+            path: shortPath(path),
+            detail: String((reason as Error)?.message ?? reason),
+          });
+      }
+      const lose = () => {
+        if (state !== "lost") {
+          noteChannel("lost", { path: shortPath(path), ms: Date.now() - firstDown });
+          setState("lost");
+        }
+        return reason;
+      };
+      if (state === "lost" || now - firstDown >= CHANNEL_WAIT_MS || init?.signal?.aborted) {
+        throw lose();
+      }
+      try {
+        await wait(CHANNEL_RETRY_MS, init?.signal);
+      } catch {
+        // The caller's deadline ran out with the channel still away.
+        throw lose();
+      }
+      continue;
+    }
+    if (firstDown || state === "lost") {
+      noteChannel("recovered", {
+        path: shortPath(path),
+        ms: firstDown ? Date.now() - firstDown : 0,
+      });
+    }
+    setState("up");
+    return response;
+  }
+}

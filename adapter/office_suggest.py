@@ -34,10 +34,20 @@ down, the folders whose name the request writes win over their siblings, and a
 computing request prefers tables. Most of the strong weight in one folder, or a
 folder far ahead of every other one, makes the proposal that folder (narrowed
 to one code group of it, "PRJ7__…", when the folder mixes several and one holds
-most of its weight); otherwise the files with real weight are proposed by unit
-(a folder, or one code group of it): only the units near the best one, each with
-its other files, within the task's file limit, and the card says what
-was left out. The files with weight being exactly the files of one folder also
+most of its weight); a folder mixing several code groups is never proposed whole by
+the search (W1: every matter's files in one folder). Otherwise the files with real
+weight are proposed by unit (a folder, or one code group of it, weighed by its
+files' weight over the root of its size): only the units near the best one, each
+with its other files, within the task's file limit, and the card says what was left
+out; the units just below them are listed unselected (`doubtful`), for the user to
+add (X22: beside the best unit only one nearly as heavy, or as broad, standing on
+as many distinct keywords and passages; a unit that only a content passage brings
+is listed unselected when another fits by name). A keyword several files of one
+unit write counts whole once there (a folder of "ft_teszt.*" files does not win on
+repetition), a short word does not match a long compound ("teszt" is not
+"tesztjegyzőkönyv"), and a record identifier the request writes ("TVK-2026-118")
+always proposes the files that write it, in their path or text (identified(),
+record_pin), unless more than a few units write it. The files with weight being exactly the files of one folder also
 makes the proposal that folder. A folder taken whole stays whole past the file
 limit of one run, up to what the batches can read (`max_total`, R-K3): the
 proposal's `coverage` (office_batch) and the card say how many files one run
@@ -59,6 +69,7 @@ import unicodedata
 import uuid
 
 import aggregate
+import record_pin
 import workpack
 
 QUESTION, TASK, UNCERTAIN = "question", "task", "uncertain"
@@ -78,6 +89,11 @@ SCAN_LIMIT = 50000
 MAX_KEYWORDS = 24
 MIN_KEYWORD = 4
 MIN_PREFIX = 5
+# How many letters the longer of two forms of one word may run on past their common
+# start ("selejt" -> "selejtaranyt"); more is a compound of another word, unless the
+# shorter one is a word of MIN_STEM letters at least ("kerdoiv" -> "kerdoivkerdeshez").
+MAX_TAIL = 6
+MIN_STEM = 7
 # Weights of the evidence: a keyword in a file's own name, in its folder's
 # name, one passage of a content hit, a file of an anchor (the previous task's
 # pack, a file the request names). The k-th passage of one file weighs 1/k of a
@@ -265,6 +281,14 @@ _TEXT = {
         "hu": "- … és további %d fájl",
         "da": "- … og %d fil(er) mere",
         "de": "- … und %d weitere Datei(en)",
+    },
+    # W1: units just below the kept ones, shown unselected.
+    "doubtful": {
+        "en": "Maybe related, not selected (add them if the task needs them):",
+        "hu": "Talán ide tartozik, nincs kijelölve (adja hozzá, ha a feladathoz kell):",
+        "da": "Måske relevant, ikke valgt (tilføj dem, hvis opgaven skal bruge dem):",
+        "de": "Vielleicht zugehörig, nicht ausgewählt (fügen Sie sie hinzu, wenn die "
+              "Aufgabe sie braucht):",
     },
     # R-K3: a selection over the file limit of one run.
     "over_limit": {
@@ -517,7 +541,10 @@ def parameters(query):
 
 
 def _same_word(keyword, token):
-    """Two forms of one word: a long common start ("szamlakat", "szamlaexport")."""
+    """Two forms of one word: a long common start ("szamlakat", "szamlaexport").
+    The longer one may run on past it by a suffix or one short word only: a short
+    word at the start of a compound is not the compound ("teszt" is not
+    "tesztjegyzokonyveket", X22), a long one is ("kerdoiv", "kerdoivkerdeshez")."""
     shorter = min(len(keyword), len(token))
     if shorter < MIN_PREFIX:
         return keyword == token
@@ -526,7 +553,9 @@ def _same_word(keyword, token):
         if a != b:
             break
         common += 1
-    return common >= max(MIN_PREFIX, shorter - 3)
+    return (common >= max(MIN_PREFIX, shorter - 3)
+            and (max(len(keyword), len(token)) - common <= MAX_TAIL
+                 or shorter >= MIN_STEM))
 
 
 def _matched(words, tokens):
@@ -559,7 +588,7 @@ def _relative(path, roots):
 
 
 def _empty(words, max_files, anchors, basis):
-    return {"items": [], "folders": [], "files": [], "groups": [], "left_out": 0,
+    return {"items": [], "folders": [], "files": [], "groups": [], "doubtful": [], "left_out": 0,
             "max_files": max_files, "keywords": words, "basis": basis, "total": 0,
             "searched": {"names": bool(words), "content": True, "anchors": len(anchors)}}
 
@@ -751,6 +780,150 @@ def unit(path):
     return (parent(path), group_code(path))
 
 
+# -- the kinds of document a request sets side by side (X42) --------------------------
+# "Does the invoice match the fee table?": a short request naming two kinds of
+# document wants one of each. The words weigh a file by its name only, and "fee"
+# is too short to be a keyword, so the proposal held the invoice alone. Folded;
+# a term with a space is a phrase of consecutive words of the name.
+DOC_KINDS = (
+    ("invoice", ("invoice", "invoices", "szamla", "rechnung", "faktura", "fakturaen")),
+    ("price_list", ("fee table", "fee schedule", "fee list", "fee sheet", "fees",
+                    "price list", "price table", "price sheet", "pricelist", "pricing",
+                    "prices", "rate card", "rate table", "rate sheet", "tariff",
+                    "dijtablazat", "dijjegyzek", "dijszabas", "dijlista", "dijtetel",
+                    "arlista", "arjegyzek", "artablazat", "preisliste", "preistabelle",
+                    "gebuehrentabelle", "gebuhrentabelle", "gebuehrenordnung",
+                    "gebuhrenordnung", "prisliste", "gebyrtabel", "gebyroversigt")),
+    ("contract", ("contract", "agreement", "szerzodes", "vertrag", "kontrakt", "aftale")),
+    ("order", ("purchase order", "megrendeles", "bestellung", "indkobsordre",
+               "bestilling")),
+    ("delivery", ("delivery note", "szallitolevel", "lieferschein", "folgeseddel")),
+    ("quote", ("quotation", "arajanlat", "angebot", "tilbud")),
+)
+# A missing kind's files are proposed from at most this many folder steps away
+# from the proposal (its own folder 0, a sibling folder 2); farther ones are shown
+# unselected. At most KIND_FILES files of one kind are added.
+KIND_REACH = 2
+KIND_FILES = 3
+
+
+def _term_fits(term, token):
+    """One word of a kind's term and one word of a text: the same word, or a form
+    of it (a plural, a suffix, a compound it ends or starts)."""
+    if len(term) < 5:
+        return token == term or token == term + "s"
+    if token.startswith(term):
+        return len(token) - len(term) <= MAX_TAIL or len(term) >= MIN_STEM
+    return len(term) >= 8 and term in token
+
+
+def doc_kinds(text):
+    """The kinds of document (DOC_KINDS) a text names, in DOC_KINDS order."""
+    tokens = [t for t in re.split(r"[\W_]+", fold(text)) if t]
+    found = []
+    for kind, terms in DOC_KINDS:
+        for term in terms:
+            words = term.split()
+            if len(words) == 1:
+                hit = any(_term_fits(term, t) for t in tokens)
+            else:
+                joined = "".join(words)
+                hit = any(t.startswith(joined) for t in tokens) or any(
+                    all(_term_fits(w, tokens[i + j]) for j, w in enumerate(words))
+                    for i in range(len(tokens) - len(words) + 1))
+            if hit:
+                found.append(kind)
+                break
+    return found
+
+
+def file_kinds(path, roots=()):
+    """The kinds of document a file's name or its folders (below the drive) name."""
+    name = path.rsplit("/", 1)[-1]
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    folder = _relative(parent(path), roots) if roots else ""
+    return set(doc_kinds(stem)) | set(doc_kinds(folder.replace("/", " / ")))
+
+
+def _folder_codes(path, roots):
+    """The codes of a file's folders below the drive ("UC20_tender" -> uc20)."""
+    out = set()
+    for segment in _relative(parent(path), roots).split("/"):
+        match = _CODE.match(fold(segment))
+        if match and not _NOT_CODE.match(match.group(1)):
+            out.add(match.group(1))
+    return out
+
+
+def _steps(a, b):
+    """Folder steps between two folders through their common one."""
+    sa = [s for s in a.split("/") if s]
+    sb = [s for s in b.split("/") if s]
+    common = 0
+    for x, y in zip(sa, sb):
+        if x != y:
+            break
+        common += 1
+    return len(sa) - common + len(sb) - common
+
+
+def _complete_kinds(out, query, roots, files, content_paths, max_files):
+    """The proposal with one file at least of each kind of document the request
+    sets side by side (two kinds or more, X42): the nearest files of a missing kind
+    to the proposed ones, never from another matter's code ("UC09" beside "UC20");
+    selected when KIND_REACH folder steps near, else shown unselected. A kind the
+    scope holds no file of stays missing."""
+    asked = doc_kinds(query)
+    if len(asked) < 2 or not out.get("files"):
+        return out
+    proposed = list(out["files"])
+    have = set()
+    for path in proposed:
+        have |= file_kinds(path, roots)
+    missing = [kind for kind in asked if kind not in have]
+    if not missing:
+        return out
+    anchor = _common_folder(proposed) or ""
+    codes = {group_code(p) for p in proposed} - {None}
+    folder_codes = set()
+    for path in proposed:
+        folder_codes |= _folder_codes(path, roots)
+    passages = {}
+    for path in content_paths or ():
+        passages[path] = passages.get(path, 0) + 1
+    taken = set(proposed) | set(out.get("doubtful") or [])
+    add, doubt = [], []
+    for kind in missing:
+        candidates = []
+        for path in files:
+            if path in taken or not _readable(path) or kind not in file_kinds(path, roots):
+                continue
+            code = group_code(path)
+            if codes and code and code not in codes:
+                continue
+            theirs = _folder_codes(path, roots)
+            if folder_codes and theirs and not theirs & folder_codes:
+                continue
+            candidates.append(path)
+        if not candidates:
+            continue
+        # A file whose own name names the kind before one only its folder names.
+        candidates = [p for p in candidates if kind in file_kinds(p)] or candidates
+        near = min(_steps(anchor, parent(p)) for p in candidates)
+        nearest = sorted((p for p in candidates if _steps(anchor, parent(p)) == near),
+                         key=lambda p: (-passages.get(p, 0), p))[:KIND_FILES]
+        if near <= KIND_REACH:
+            add += nearest
+        else:
+            doubt += nearest
+        taken.update(nearest)
+    if add:
+        out = _force(out, add, max(max_files, len(proposed) + len(add)))
+    if doubt:
+        out["doubtful"] = sorted(set(out.get("doubtful") or []) | set(doubt))
+    return out
+
+
 # A computing request (a count, a total, a rate, a ranking): its tables weigh more.
 _COMPUTING = re.compile(
     r"\b(?:sz[aá]mol\w*|sz[aá]m[ií]t\w*|kisz[aá]m\w*|[aá]tlag\w*|ar[aá]ny\w*|[oö]sszeg\w*"
@@ -771,12 +944,40 @@ HEADER_WEIGHT = 1.0      # a keyword in a table's column header or sheet name
 TABLE_FACTOR = 1.5       # a table, for a computing request
 FOREIGN_FOLDER = 0.5     # outside the folders whose name the request writes
 # A unit (a folder, or one code group of it) is kept only with this share of the
-# best unit's weight, and a kept unit comes whole up to this many files.
-UNIT_KEEP = 0.55
+# best unit's weight, and a kept unit comes whole up to this many files. The units
+# from UNIT_DOUBT up to it are shown unselected, at most DOUBT_MAX files (W1).
+UNIT_KEEP = 0.7
+UNIT_DOUBT = 0.55
+DOUBT_MAX = 30
 SIBLINGS_MAX = 30
 # A folder proposed whole is narrowed to one code group of it holding this share
 # of the folder's weight, when the folder mixes several groups of two or more files.
 GROUP_SHARE = 0.6
+# A keyword (or another form of it) several files of one unit write in their name
+# or headers counts whole once there, this share on the others: a folder of many
+# files of one word ("ft_teszt.csv", "ft_teszt.pdf", ...) does not outweigh a
+# matter whose files fit the request in several words (X22).
+REPEAT_SHARE = 0.25
+# A record identifier the request writes ("TVK-2026-118"): a file that writes it,
+# in its path or its text, weighs this much and is always proposed, unless more
+# than ID_UNITS units write it (then it names nothing in particular).
+ID_WEIGHT = 5.0
+ID_UNITS = 3
+# A unit beside the best one is proposed only when it stands on nearly as many
+# distinct pieces of evidence as the best one (one fewer, MIN_BROAD at least:
+# keywords, one per word; content passages; an identifier; an anchor; the period),
+# or weighs UNIT_CLOSE of
+# the best one: one or two words brushing a folder of another matter are not a
+# reason to read it (X22). A narrow unit is shown unselected instead.
+MIN_BROAD = 3
+UNIT_CLOSE = 0.9
+# The best unit is the heaviest one, unless one weighing BEST_FLOOR of it stands on
+# BEST_MARGIN more distinct pieces of evidence (X27).
+BEST_FLOOR = 0.4
+BEST_MARGIN = 2
+# The evidence that only resembles the request: a passage of the content search, a
+# date of the period.
+_LOOSE = frozenset(("content", "period"))
 
 
 def _common_folder(paths):
@@ -791,21 +992,68 @@ def _common_folder(paths):
     return common or None
 
 
-def _weights(query, words, roots, files, content_paths, anchors, headers):
-    """{path: weight} of the evidence for each file of `files`."""
+def _families(words):
+    """{word: the first of `words` it is another form of} ("felteteleit",
+    "felteteles": one word)."""
+    family = {}
+    for word in words:
+        family[word] = next((first for first in family.values()
+                             if _same_word(first, word)), word)
+    return family
+
+
+def identified(query, match):
+    """{identifier: [paths]} of the record identifiers the request writes
+    (record_pin.identifiers) and the files whose text writes each one: `match(term)`
+    returns the visible chunks holding the term (/rag/match_chunks, the caller's
+    scope and ACL applied). A failed lookup finds nothing."""
+    out = {}
+    for ident in record_pin.identifiers(query)[:record_pin.MAX_IDS]:
+        try:
+            chunks = match(ident) or []
+        except Exception:  # noqa: BLE001 -- the names still count
+            chunks = []
+        out[ident] = sorted({chunk.get("source_path") for chunk in chunks
+                             if chunk.get("source_path")
+                             and record_pin._writes(chunk.get("text") or "", ident)})
+    return out
+
+
+def _id_files(query, roots, files, found):
+    """The files the request's identifiers point to: their path writes one, or
+    `found` ({identifier: [paths]}, identified()) says their text does. An
+    identifier more than ID_UNITS units write points nowhere."""
+    known = {path for path in files if _readable(path)}
+    out = set()
+    for ident in record_pin.identifiers(query)[:record_pin.MAX_IDS]:
+        writers = {path for path in known
+                   if record_pin._writes(_relative(path, roots), ident)}
+        writers |= set((found or {}).get(ident) or ()) & known
+        if writers and len({unit(path) for path in writers}) <= ID_UNITS:
+            out |= writers
+    return out
+
+
+def _weights(query, words, roots, files, content_paths, anchors, headers, ided=(),
+             evidence=None):
+    """{path: weight} of the evidence for each file of `files`; `evidence`
+    ({path: set}), when given, gets what each file's weight stands on."""
     known = set(files)
     weight = {}
+    proof = evidence if evidence is not None else {}
 
-    def add(path, value):
+    def add(path, value, why=None):
         if path in known and value > 0:
             weight[path] = weight.get(path, 0.0) + value
+            if why:
+                proof.setdefault(path, set()).add(why)
 
     passages = {}
     for path in content_paths:
         if not _readable(path):
             continue
         passages[path] = passages.get(path, 0) + 1
-        add(path, PASSAGE_WEIGHT / passages[path])
+        add(path, PASSAGE_WEIGHT / passages[path], "content")
     names, under, heads = {}, {}, {}
     for path in files:
         name = path.rsplit("/", 1)[-1]
@@ -821,17 +1069,37 @@ def _weights(query, words, roots, files, content_paths, anchors, headers):
     for path, found in names.items():
         hits.setdefault(parent(path), set()).update(found | heads[path] | under[parent(path)])
     rare = _rarity(hits, set(under))
+    # A word of a file's name or headers weighs by how many units (a folder, or one
+    # code group of it) it names something in: in a folder of many matters side by
+    # side, a word all of them write does not single one out (W1).
+    in_unit = {}
     for path, found in names.items():
+        in_unit.setdefault(unit(path), set()).update(found | heads[path])
+    rare_name = _rarity(in_unit, set(in_unit))
+    family = _families(words)
+    counted = set()
+    for path in sorted(names):
         if not _readable(path):
             continue
-        add(path, NAME_WEIGHT * sum(rare[w] for w in found)
-            + HEADER_WEIGHT * sum(rare[w] for w in heads[path])
-            + FOLDER_WEIGHT * sum(rare[w] for w in under[parent(path)]))
+        value = 0.0
+        for word, factor in ([(w, NAME_WEIGHT) for w in sorted(names[path])]
+                             + [(w, HEADER_WEIGHT) for w in sorted(heads[path])]):
+            key = (unit(path), family[word])
+            value += factor * rare_name[word] * (REPEAT_SHARE if key in counted else 1.0)
+            counted.add(key)
+        value += FOLDER_WEIGHT * sum(rare[w] for w in under[parent(path)])
+        add(path, value)
+        if path in weight:
+            proof.setdefault(path, set()).update(
+                ["word:" + family[w] for w in names[path] | heads[path] if rare_name[w] > 0]
+                + ["word:" + family[w] for w in under[parent(path)] if rare[w] > 0])
     for item in anchors:
         base = item.rstrip("/")
         for path in files:
             if path == base or path.startswith(base + "/"):
-                add(path, ANCHOR_WEIGHT)
+                add(path, ANCHOR_WEIGHT, "anchor")
+    for path in ided:
+        add(path, ID_WEIGHT, "id")
     if not weight:
         return weight
     # The folders whose own name the request writes ("the German market", "2025"):
@@ -854,7 +1122,7 @@ def _weights(query, words, roots, files, content_paths, anchors, headers):
             if fit < 0 and path in weight:
                 weight[path] *= PERIOD_MISS
             elif fit > 0 and (path in weight or unit(path) in held):
-                add(path, PERIOD_WEIGHT)
+                add(path, PERIOD_WEIGHT, "period")
     if computing(query):
         for path in weight:
             if workpack.extension(path) in TABLE_EXTENSIONS:
@@ -868,16 +1136,28 @@ def _whole(out, folder, inside):
     return out
 
 
-def _group_of(folder, inside, weight):
-    """One code group of a folder taken whole that carries most of its weight, when
-    the folder mixes several groups: its files, else None."""
+def _code_groups(folder, inside):
+    """{code: files} of a folder's own files, when it mixes several code groups of
+    two or more files ("UC05__…", "UC10__…"): the folder holds several matters.
+    None otherwise."""
     groups = {}
     for path in inside:
         if parent(path) == folder:
             groups.setdefault(group_code(path), []).append(path)
     if sum(1 for code, paths in groups.items() if code and len(paths) >= 2) < 2:
         return None
-    held = {code: sum(weight.get(p, 0.0) for p in paths) for code, paths in groups.items()}
+    return groups
+
+
+def _group_of(folder, inside, weight):
+    """One code group of a folder taken whole that carries most of its weight, when
+    the folder mixes several groups: its files, else None."""
+    groups = _code_groups(folder, inside)
+    if groups is None:
+        return None
+    held = {code: sum(weight.get(p, 0.0) for p in paths)
+            / math.sqrt(max(1, sum(1 for p in paths if _readable(p))))
+            for code, paths in groups.items()}
     total = sum(held.values())
     code = max(held, key=lambda c: (held[c], c or ""))
     if code and total and held[code] >= GROUP_SHARE * total and len(groups[code]) >= 2:
@@ -886,7 +1166,7 @@ def _group_of(folder, inside, weight):
 
 
 def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, within=(),
-            max_total=None, headers=None):
+            max_total=None, headers=None, identified=None):
     """The proposal from the search results, all of them already inside the
     caller's scope and visible to them: `files` every file of the scope,
     `content_paths` the content search's passages (one source path each, best
@@ -894,34 +1174,131 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, wi
     previous task's work pack. `within` are the folders the request names: the
     search stays inside them, and with nothing found there they go whole.
     `headers` ({path: text}) are the column headers and sheet names of the
-    scope's tables, when known.
+    scope's tables, when known. `identified` ({identifier: [paths]},
+    identified()) are the files whose text writes a record identifier of the
+    request.
     A folder the weight points to is proposed whole up to `max_total` files (what
     the batches can read, R-K3); the files picked one by one stay within
     `max_files`.
 
     The weight of a file: the request's keywords in its name, folder, headers;
     the content search's passages; the previous task's pack; the request's
-    period against the one its name writes; a table for a computing request.
+    identifiers in its path or text; the request's period against the one its
+    name writes; a table for a computing request.
     Files are then kept by unit (a folder, or one code group of it), only the
-    units near the best one, each with its other files (R-M6).
+    units near the best one that stand on two pieces of evidence at least, each
+    with its other files (R-M6, X22). A file that writes an identifier of the
+    request is always proposed.
 
     {items, folders, files, groups, left_out, total, keywords, searched, basis}:
     `items` go into the task request as they are. A whole folder is taken with its
     subfolders, as the work pack takes it."""
     max_total = max(max_files, max_total or max_files)
-    words = [w for w in keywords(query) if w not in _TASK_VERBS]
     bases = [str(item).rstrip("/") for item in within or []]
     if bases:
         inside_named = lambda path: any(path.startswith(b + "/") for b in bases)  # noqa: E731
         files = [path for path in files if inside_named(path)]
         content_paths = [path for path in content_paths if inside_named(path)]
-    weight = _weights(query, words, roots, files, content_paths, anchors, headers)
+    ided = _id_files(query, roots, files, identified)
+    out = _choose(query, roots, files, content_paths, anchors, max_files, bases,
+                  max_total, headers, ided)
+    return _complete_kinds(_force(out, ided, max_files), query, roots, files, content_paths,
+                           max_files)
+
+
+def _force(out, paths, max_files):
+    """The proposal with `paths` in it (the files an identifier of the request
+    points to), within `max_files` when picked one by one."""
+    missing = sorted(set(paths) - set(out["files"]))
+    if not missing:
+        return out
+    if not out["files"]:
+        return _files(out, missing, max_files)
+    if out.get("folders"):
+        groups = [dict(g) for g in out["groups"]]
+        by_folder = {}
+        for path in missing:
+            by_folder.setdefault(parent(path), []).append(path)
+        groups += [{"folder": f, "whole": False, "files": by_folder[f]}
+                   for f in sorted(by_folder)]
+        out.update(items=list(out["items"]) + missing,
+                   files=sorted(set(out["files"]) | set(missing)),
+                   total=out.get("total", 0) + len(missing), groups=groups)
+    else:
+        left = out.get("left_out") or 0
+        out = _files(out, missing + [p for p in out["files"] if p not in missing],
+                     max(max_files, len(missing)))
+        out.update(left_out=out["left_out"] + left, total=out["total"] + left)
+    out["doubtful"] = [p for p in out.get("doubtful") or [] if p not in set(missing)]
+    return out
+
+
+def _within(path, folder):
+    return path == folder or path.startswith(folder + "/")
+
+
+def _units(weight, evidence, files, ided):
+    """(by_unit, found, named, top, order) of the units the weight falls on: a unit
+    weighs its files' weight over the root of its size, so a matter of many files
+    brushing the request does not outweigh a few that fit it (W1); `found` is what
+    each stands on, `order` puts the best unit first."""
+    by_unit, size = {}, {}
+    for path, value in weight.items():
+        by_unit[unit(path)] = by_unit.get(unit(path), 0.0) + value
+    for path in files:
+        if _readable(path) and unit(path) in by_unit:
+            size[unit(path)] = size.get(unit(path), 0) + 1
+    by_unit = {u: v / math.sqrt(max(1, size.get(u, 1))) for u, v in by_unit.items()}
+    found = {}
+    for path, why in evidence.items():
+        found.setdefault(unit(path), set()).update(why)
+    top = max(by_unit.values())
+    # A unit that fits the request by name, headers, an identifier or an anchor
+    # outranks one that only resembles it in a passage: the latter is offered
+    # unselected (X22).
+    named = {u for u in by_unit if found.get(u, set()) - _LOOSE}
+    if named:
+        top = max(by_unit[u] for u in named)
+    order = sorted(by_unit, key=lambda u: (u not in named and bool(named), -by_unit[u],
+                                           u[0], u[1] or ""))
+    # The best unit: one in a folder an identifier of the request points to (the
+    # identified file may be a code group of its own, the matter is the folder);
+    # else, of the units weighing BEST_FLOOR of the heaviest, the heaviest one,
+    # unless another stands on BEST_MARGIN more distinct pieces of evidence: a
+    # folder whose name writes one word of the request does not push aside the
+    # matter the request fits in several (X27).
+    pointed = {u for u in by_unit if any(parent(path) == u[0] for path in ided)}
+    pool = pointed or {u for u in order if (u in named or not named)
+                       and by_unit[u] >= BEST_FLOOR * top}
+    heaviest = min(pool, key=order.index)
+    broad = [u for u in pool
+             if len(found.get(u, ())) >= len(found.get(heaviest, ())) + BEST_MARGIN]
+    best = max(broad, key=lambda u: (len(found.get(u, ())), by_unit[u], -order.index(u))) \
+        if broad else heaviest
+    order.remove(best)
+    return by_unit, found, named, top, [best] + order, bool(pointed or broad)
+
+
+def _choose(query, roots, files, content_paths, anchors, max_files, bases, max_total,
+            headers, ided):
+    words = [w for w in keywords(query) if w not in _TASK_VERBS]
+    evidence = {}
+    weight = _weights(query, words, roots, files, content_paths, anchors, headers, ided,
+                      evidence)
     out = _empty(words, max_files, anchors, FROM_FOLDER if bases else FROM_SEARCH)
     if not weight:
         if bases:
             return explicit(query, bases, files, max_files, FROM_FOLDER, max_total)
         return out
     best = max(weight.values())
+    by_unit, found, named, top, order, led = _units(weight, evidence, files, ided)
+
+    def leads(folder):
+        # A best unit an identifier or its breadth chose leads: a folder goes whole
+        # only with it and without a heavier unit of another matter (X27).
+        return not led or (_within(order[0][0], folder) and not any(
+            _within(u[0], folder) and not _within(u[0], order[0][0])
+            and by_unit[u] > by_unit[order[0]] for u in by_unit))
     # The folder the weight points to, counted on the files with real weight: many
     # files of one folder brushing a common word do not outweigh a few strong ones.
     strong = {p: v for p, v in weight.items() if v >= KEEP_SHARE * best}
@@ -935,30 +1312,47 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, wi
     outside = max([v for f, v in by_folder.items()
                    if f != folder and not f.startswith(folder + "/")] or [0.0])
     if ((share > FOLDER_SHARE * total or held >= FOLDER_LEAD * outside)
-            and len(inside) <= max_total):
+            and leads(folder) and len(inside) <= max_total):
         group = _group_of(folder, inside, weight)
         if group:
             return _files(out, group, max_files)
-        return _whole(out, folder, inside)
+        # A folder of several matters is never taken whole by a search: its code
+        # groups are weighed one by one below (W1).
+        if _code_groups(folder, inside) is None:
+            return _whole(out, folder, inside)
     ranked = sorted(strong, key=lambda p: (-weight[p], p))
     # Every file of one folder and nothing else (the request names the folder, or a
     # keyword of its name): that folder, whole (R-K3).
     common = _common_folder(ranked)
     whole = sorted(p for p in files if p.startswith(common + "/")) if common else []
-    if whole and set(whole) == set(ranked) and len(whole) <= max_total:
+    if (whole and set(whole) == set(ranked) and len(whole) <= max_total
+            and _code_groups(common, whole) is None and leads(common)):
         return _whole(out, common, whole)
-    # The units near the best one, and the best unit's other files (R-M6).
-    by_unit = {}
-    for path, value in weight.items():
-        by_unit[unit(path)] = by_unit.get(unit(path), 0.0) + value
-    top = max(by_unit.values())
-    kept = {u for u, v in by_unit.items() if v >= UNIT_KEEP * top}
+    # Beside the best unit, only one nearly as broad as it or nearly as heavy: not
+    # one word of a request that the best unit fits in several (X22).
+    need = max(MIN_BROAD, len(found.get(order[0], ())) - 1)
+    # A heavier unit than the best one is narrower than it (_units): offered
+    # unselected, not proposed beside it (X27).
+    heavy = by_unit[order[0]] >= top
+    kept = {u for u in order if (u in named or not named)
+            and (u == order[0] or (heavy and by_unit[u] >= UNIT_CLOSE * top)
+                 or (by_unit[u] >= UNIT_KEEP * top and len(found.get(u, ())) >= need))}
     ranked = [p for p in ranked if unit(p) in kept]
-    for each in sorted(kept, key=lambda u: (-by_unit[u], u[0], u[1] or "")):
+    for each in (u for u in order if u in kept):
         siblings = sorted(p for p in files if unit(p) == each and _readable(p))
         if len(siblings) <= SIBLINGS_MAX:
             ranked += [p for p in siblings if p not in ranked]
-    return _files(out, ranked, max_files)
+    out = _files(out, ranked, max_files)
+    # The units just below, and the narrow ones: shown on the card unselected, the
+    # user adds them (W1, X22).
+    doubtful = []
+    for each in (u for u in order if UNIT_DOUBT * top <= by_unit[u] and u not in kept):
+        siblings = sorted(p for p in files if unit(p) == each and _readable(p))
+        if len(doubtful) + len(siblings) > DOUBT_MAX:
+            break
+        doubtful += [p for p in siblings if p not in out["files"]]
+    out["doubtful"] = sorted(doubtful)
+    return out
 
 
 def _files(out, ranked, max_files):
@@ -1007,6 +1401,13 @@ def card(proposal, lang, ttl_days):
             lines.append(text("more_files", lang) % (len(group["files"]) - CARD_FILES))
         lines.append("")
     lines += _coverage_lines(proposal, lang)
+    doubtful = proposal.get("doubtful") or []
+    if doubtful:
+        lines.append(text("doubtful", lang))
+        lines += ["- %s" % path.rsplit("/", 1)[-1] for path in doubtful[:CARD_FILES]]
+        if len(doubtful) > CARD_FILES:
+            lines.append(text("more_files", lang) % (len(doubtful) - CARD_FILES))
+        lines.append("")
     if proposal.get("left_out"):
         lines += [text("left_out", lang) % (proposal["left_out"], proposal.get("max_files", 0)),
                   ""]
@@ -1101,6 +1502,6 @@ class ProposalStore:
 def view(record):
     """What the caller sees of a stored proposal."""
     keys = ("proposal_id", "conversation_id", "query", "items", "folders", "files", "groups",
-            "left_out", "max_files", "total", "coverage", "keywords", "searched", "basis",
-            "params", "recognition", "created", "expires")
+            "doubtful", "left_out", "max_files", "total", "coverage", "keywords", "searched",
+            "basis", "params", "recognition", "created", "expires")
     return dict({key: record.get(key) for key in keys}, ok=True)

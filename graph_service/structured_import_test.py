@@ -41,6 +41,7 @@ def access(*groups):
 
 NATIONAL = access("bv-orszagos")
 INST1 = access("bv-intezet-01")
+INST2 = access("bv-intezet-02")
 NOBODY = access()
 CONTACT = ["CONTACT_OF"]
 
@@ -457,6 +458,69 @@ class StructuredLeakageTest(SaltedTest):
                                    ["c1"]),
                             answer(oracle.state, "/query/find", {"text": "Kerekes"}, NATIONAL,
                                    ["c1"]))
+
+
+@needs_samples
+class RecordCountTest(SaltedTest):
+    """BV test 7 (B1, Q08): "how many ODIN entries in institution 01 in November"
+    is counted over the whole register. The entry and its institution share a
+    row, not a relation: the count keeps the links stated in a record naming it."""
+
+    def setUp(self):
+        super().setUp()
+        self.box = Box()
+        rows, n = [], 0
+        # 23 entries: institution by entry number, month by parity, 1-3 subjects each.
+        for k in range(23):
+            inst = "01" if k % 3 else "02"
+            date = "2026-11-%02d" % (k + 1) if k % 2 else "2026-10-%02d" % (k + 1)
+            for s in range(1 + k % 3):
+                n += 1
+                rows.append(["O-%04d" % n, "R-2026/%d" % (100 + k), date, inst, "TILT",
+                             "Fogvatartott %d-%d" % (k, s), "NY-9%03d%d" % (k, s),
+                             "Tiltott tárgy.", ""])
+        self.rows = rows
+        self.box.load("odin", samples.ODIN, rows)
+
+    def expected(self, inst, month):
+        rows = [r for r in self.rows if r[3] == inst and r[2].startswith(month)]
+        return len({r[1] for r in rows}), len(rows)
+
+    def count(self, who=NATIONAL, **body):
+        return self.box.q("/query/aggregate", dict({
+            "relations": ["INVOLVED_IN"], "focus": {"subtypes": ["odin_entry"]},
+            "group_by": "month", "date_from": "2026-11", "date_to": "2026-11"}, **body),
+            who)["rows"]
+
+    def institution(self, who=NATIONAL):
+        found = self.box.q("/query/find", {"text": "Kőhegyi", "types": ["place"]},
+                           who)["entities"]
+        return [e["id"] for e in found if e.get("subtype") == "institution"]
+
+    def test_entries_of_one_institution_in_one_month(self):
+        entries, links = self.expected("01", "2026-11")
+        self.assertGreater(entries, 5)
+        [row] = self.count(within=self.institution())
+        self.assertEqual(("2026-11", entries, links), (row["key"], row["entities"], row["count"]))
+        # Without the institution: every November entry of the register.
+        [whole] = self.count()
+        self.assertEqual(sum(self.expected(i, "2026-11")[0] for i in ("01", "02")),
+                         whole["entities"])
+        # An empty list narrows to nothing, it never means "everywhere".
+        self.assertEqual([], self.count(within=[]))
+
+    def test_a_month_as_the_end_of_a_period_is_the_whole_month(self):
+        subject = self.box.one("Fogvatartott 3-0")  # R-2026/103 on 2026-11-04
+        dates = [t["date"] for t in self.box.q("/query/timeline", {
+            "id": subject, "date_from": "2026-11", "date_to": "2026-11"})["timeline"]]
+        self.assertEqual(["2026-11-04"], dates)
+
+    def test_a_record_the_caller_may_not_see_counts_for_nothing(self):
+        inst1 = self.institution()
+        self.assertEqual([], self.count(INST2, within=inst1))
+        self.assertEqual([], self.institution(INST2))
+        with self.assertRaises(service.HttpError):
+            self.count(within="x")
 
 
 FEFO = access("bv-orszagos", "bv-fefo")

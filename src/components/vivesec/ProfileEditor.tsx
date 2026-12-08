@@ -76,6 +76,7 @@ const NORMALIZE_TEXT: Record<string, string> = {
   lower: "Small letters",
   nospace_upper: "Capitals without spaces",
   phone_hu: "Hungarian phone number (+36…)",
+  bank_account_hu: "Hungarian bank account (domestic or HU IBAN)",
 };
 const WINDOW_TEXT: Record<string, string> = {
   sentence: "Same sentence",

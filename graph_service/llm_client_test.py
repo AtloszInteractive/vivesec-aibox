@@ -91,6 +91,18 @@ class LLMClientUsageTest(unittest.TestCase):
                       think=True).json_call("s", "u", {})
         self.assertEqual([False, True], [b["think"] for b in sent])
 
+    def test_a_thinking_level_replaces_on_off_and_a_bad_one_is_ignored(self):
+        sent = []
+
+        def capture(req, timeout=None):
+            sent.append(json.loads(req.data.decode("utf-8")))
+            return ollama_reply("{}")
+        with mock.patch("urllib.request.urlopen", side_effect=capture):
+            for level in ("Off", "high; rm", ""):
+                with mock.patch.dict(os.environ, {"GRAPH_LLM_THINK_LEVEL": level}):
+                    LLMClient(api="ollama", url="http://x", model="m", num_ctx=1).json_call("s", "u", {})
+        self.assertEqual(["off", False, False], [b["think"] for b in sent])
+
 
 if __name__ == "__main__":
     unittest.main()

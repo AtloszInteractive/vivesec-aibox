@@ -93,6 +93,23 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(task_context.origin_of([], {"query": "q"}), "q")
         self.assertIsNone(task_context.origin_of([], None))
 
+    def test_a_refinement_reads_the_whole_result_and_keeps_it(self):
+        """W5: a refinement came back with the correction alone; it gets every table of
+        the result it refines (a follow-up only the first ones) and the rule to keep it."""
+        previous = job("t", "Foglald ossze a szerzodest", 20)
+        tables = [{"id": "t%d" % i, "name": "Tabla %d" % i, "columns": ["A"],
+                   "rows": [["v%d" % i]]} for i in range(1, 8)]
+        previous["result"]["report"]["tables"] = tables
+        previous["result"]["report"]["sections"] = []
+        shown = {"query": "q", "job_id": "t"}
+        follow = task_context.build([], None, dict(shown, text=task_context.job_text(previous)))
+        self.assertNotIn("Table: Tabla 7", follow)
+        self.assertNotIn("REFINES", follow)
+        text = task_context.build([], None, dict(shown, text=task_context.job_text(
+            previous, refine=True)), refine=True)
+        self.assertIn("Table: Tabla 7\nA\nv7", text)
+        self.assertIn(task_context.REFINE_RULE, text)
+
 
 if __name__ == "__main__":
     unittest.main()

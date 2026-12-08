@@ -304,11 +304,15 @@ def _analytic_query(view, name: str, body: dict, canon) -> dict:
         return {"paths": analytics.match(view, canon(_spec(body, "start")), parsed, *period,
                                          limit=_int(body, "limit", 50, 1, analytics.MAX_PATHS))}
     if name == "aggregate":
+        within = body.get("within")
+        if within is not None and (not isinstance(within, list) or len(within) > 50 or not all(
+                isinstance(x, str) and x for x in within)):
+            raise HttpError(400, "within must be a list of at most 50 entity ids")
         try:
             rows = analytics.aggregate(
                 view, _relations(body.get("relations")), canon(_spec(body, "focus")),
                 canon(_spec(body, "other")), body.get("group_by", "focus"), *period,
-                limit=_int(body, "limit", 20, 1, analytics.MAX_ROWS))
+                limit=_int(body, "limit", 20, 1, analytics.MAX_ROWS), within=within)
         except ValueError as e:
             raise HttpError(400, str(e))
         return {"rows": rows}

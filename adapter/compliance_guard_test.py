@@ -1,0 +1,653 @@
+import unittest
+
+import compliance_guard as guard
+
+COLUMNS = ["azonosito", "kovetelmeny", "vallalas", "megfeleles"]
+LABELS = {"azonosito": "Azonosító", "kovetelmeny": "Követelmény",
+          "vallalas": "Ajánlati vállalás", "megfeleles": "Megfelelés"}
+
+
+def rows(*items):
+    return [list(item) for item in items]
+
+
+class ReviewTest(unittest.TestCase):
+    def fixes(self, data, columns=COLUMNS, labels=LABELS, lang="Hungarian"):
+        return {fix["row"]: (fix["reason"], fix["new"])
+                for fix in guard.review(columns, labels, data, lang)}
+
+    def test_slipped_pairing_is_not_met(self):
+        # the commitments slipped by one row, as the CASE literals of the .47 run did
+        data = rows(
+            ("R-1", "Felhasználói licenc legalább 40 darab", "50 felhasználói licenc", "teljesül"),
+            ("R-2", "Magyar nyelvű kezelőfelület", "Hibaelhárítás nyolc órán belül, hétköznap",
+             "teljesül"),
+            ("R-3", "Helyszíni képzés két napban", "Távoli képzés három alkalommal", "eltérés"),
+            ("R-4", "Jótállás 36 hónap", "Felhasználói oktatás videóanyaggal", "teljesül"))
+        self.assertEqual(self.fixes(data), {1: ("off_subject", "nem igazolt"),
+                                            3: ("off_subject", "nem igazolt")})
+
+    def test_no_commitment_is_not_met(self):
+        data = rows(("R-1", "Mobil alkalmazás", "", "Teljesül"),
+                    ("R-2", "Adatmentés naponta", "Nincs vállalás", "Teljesül"),
+                    ("R-3", "Hibajegy-kezelés", "–", "Teljesül"),
+                    ("R-4", "Naplózás", "Teljes naplózás", "Teljesül"),
+                    ("R-5", "Jelentések", None, "Hiány"))
+        self.assertEqual(self.fixes(data), {0: ("no_commitment", "Hiány"),
+                                            1: ("no_commitment", "Hiány"),
+                                            2: ("no_commitment", "Hiány")})
+
+    def test_missing_wording_in_the_tables_language(self):
+        data = rows(("R-1", "Mobile app", "", "Met"), ("R-2", "Backups", "Daily backups", "Met"))
+        self.assertEqual(self.fixes(data, lang="Hungarian"),
+                         {0: ("no_commitment", "No commitment")})
+
+    def test_marketing_claim_is_not_met(self):
+        columns = COLUMNS + ["tipus"]
+        labels = dict(LABELS, tipus="Állítás típusa")
+        data = rows(("R-1", "Egyszeri bejelentkezés", "Piacvezető bejelentkezési élmény",
+                     "teljesül", "marketingállítás"),
+                    ("R-2", "Egyszeri bejelentkezés", "SAML 2.0 alapú bejelentkezés",
+                     "teljesül", "konkrét vállalás"))
+        self.assertEqual(self.fixes(data, columns, labels), {0: ("marketing", "nem igazolt")})
+
+    def test_matching_pairs_and_references_stay(self):
+        data = rows(
+            ("R-1", "Adatok EU-n belüli tárolása", "Frankfurti adatközpont", "Teljesül"),
+            ("R-2", "Mobilalkalmazás", "iOS és Android alkalmazás", "Teljesül"),
+            ("R-3", "Rendelkezésre állás 99,5%", "3.2 pont", "Teljesül"),
+            ("R-4", "ISO 27001 tanúsítvány", "Tanúsítás: ISO 27001", "Részben teljesül"))
+        self.assertEqual(self.fixes(data), {})
+
+    def test_bare_figure_is_checked_by_the_reasoning(self):
+        columns = COLUMNS + ["indoklas"]
+        labels = dict(LABELS, indoklas="Indoklás")
+        data = rows(("R-1", "Magyar nyelvű felület", "4",
+                     "Teljesül", "Kritikus hiba javítása négy órán belül"),
+                    ("R-2", "Hibajavítás négy órán belül", "4",
+                     "Teljesül", "Kritikus hiba javítása négy órán belül"))
+        self.assertEqual(self.fixes(data, columns, labels), {0: ("off_subject", "Nem igazolt")})
+
+    def test_reasoning_and_reference_only_matrix(self):
+        # the .48 run: no commitment column, only a reasoning and a section reference
+        columns = ["azonosito", "kovetelmeny", "statusz", "indoklas", "hivatkozas",
+                   "marketing"]
+        labels = {"azonosito": "Azonosító", "kovetelmeny": "Követelmény",
+                  "statusz": "Státusz", "indoklas": "Indoklás",
+                  "hivatkozas": "Ajánlati hivatkozás", "marketing": "Marketing?"}
+        data = rows(
+            ("K-05", "Egyszeri bejelentkezés (SSO)", "Teljesül",
+             "Kritikus hiba javítása négy órán belül", "1.7", "nem"),
+            ("K-06", "Hibajavítás négy órán belül", "Teljesül",
+             "Kritikus hiba javítása négy órán belül", "1.7", "nem"),
+            ("K-07", "Adattárolás az EU-ban", "Teljesül",
+             "Piacvezető adattárolás", "1.2", "igen"))
+        self.assertEqual(self.fixes(data, columns, labels),
+                         {0: ("off_subject", "Nem igazolt"), 2: ("marketing", "Nem igazolt")})
+
+    def test_other_tables_are_left_alone(self):
+        # no commitment column: a plain status list, not a compliance matrix
+        self.assertEqual(self.fixes(rows(("R-1", "Mobil", "x", "Teljesül")),
+                                    ["azonosito", "kovetelmeny", "megjegyzes", "statusz"], {}), {})
+        # no "met" value in the status column
+        self.assertEqual(self.fixes(rows(("R-1", "Mobil", "", "Hiány"))), {})
+        # no requirement column
+        self.assertEqual(self.fixes(rows(("Licenc", "", "Teljesül")),
+                                    ["termek", "vallalas", "statusz"], {}), {})
+
+
+class SlippedKovMatrixTest(unittest.TestCase):
+    """X26 on the .49: the technical description's points were laid next to the
+    requirements in order, under headers the guard did not know, and stayed "met"."""
+
+    COLUMNS = ["kov", "kovetelmeny", "muszaki_leiras_pontja", "megallapitas", "megjegyzes"]
+    LABELS = {"kov": "KOV", "kovetelmeny": "Követelmény",
+              "muszaki_leiras_pontja": "Műszaki leírás pontja",
+              "megallapitas": "Megállapítás", "megjegyzes": "Megjegyzés"}
+    ROWS = (
+        ("KOV-01", "Legalább 40 felhasználói licenc", "3.1 50 felhasználói licenc", "Teljesül", ""),
+        ("KOV-02", "Adattárolás az Európai Unión belül", "3.2 Adattárolás az Egyesült Államokban",
+         "Eltérés", ""),
+        ("KOV-03", "Magyar nyelvű kezelőfelület", "3.3 Magyar nyelvű kezelőfelület", "Teljesül", ""),
+        ("KOV-04", "Helyszíni képzés 2 napban", "3.4 Helyszíni képzés 2 nap", "Teljesül", ""),
+        ("KOV-05", "Rendelkezésre állás legalább 99,5% havi szinten", "3.5 SMS-értesítés",
+         "Teljesül", ""),
+        ("KOV-06", "Hibaelhárítás 4 órán belül", "3.6 Havi vezetői kimutatás", "Teljesül", ""),
+        ("KOV-07", "SMS-értesítés kritikus hibáról", "3.7 Hibaelhárítás 8 órán belül",
+         "Teljesül", ""),
+        ("KOV-08", "WCAG 2.1 AA akadálymentesség", "3.8 Ügyfélszolgálat munkanapokon",
+         "Teljesül", ""),
+        ("KOV-09", "Mesterséges intelligencia alapú elemzés", "Piacvezető, intelligens megoldás",
+         "Hiány", "marketingállítás"),
+        ("KOV-10", "Automatikus skálázás", "A legmodernebb felhőtechnológia", "Hiány",
+         "marketingállítás"),
+        ("KOV-11", "Havi vezetői kimutatás", "3.9 Webes műszerfal", "Teljesül", ""),
+        ("KOV-12", "Webes műszerfal", "3.10 Jótállás 24 hónap", "Teljesül", ""),
+        ("Árlap", "Éves díj legfeljebb 350 000 Ft", "380 000 Ft", "Eltérés", ""))
+
+    def test_commitments_go_back_to_their_requirement_or_leave_the_row(self):
+        fixes = {self.ROWS[fix["row"]][0]: fix
+                 for fix in guard.review(self.COLUMNS, self.LABELS, rows(*self.ROWS), "Hungarian")}
+        self.assertEqual({key: (fix["reason"], fix["new"]) for key, fix in fixes.items()},
+                         {"KOV-05": ("off_subject", "Nem igazolt"),
+                          "KOV-06": ("moved_deviation", "Eltérés"),
+                          "KOV-07": ("moved_met", "Teljesül"),
+                          "KOV-08": ("off_subject", "Nem igazolt"),
+                          "KOV-11": ("moved_met", "Teljesül"),
+                          "KOV-12": ("moved_met", "Teljesül")})
+        commitment = {key: [cell["new"] for cell in fix["cells"]
+                            if cell["column"] == "muszaki_leiras_pontja"][0]
+                      for key, fix in fixes.items()}
+        # 4 hours asked, 8 offered: a deviation; nothing in the offer backs 99.5% or WCAG
+        self.assertEqual(commitment["KOV-06"], "3.7 Hibaelhárítás 8 órán belül")
+        self.assertEqual(commitment["KOV-07"], "3.5 SMS-értesítés")
+        self.assertEqual(commitment["KOV-11"], "3.6 Havi vezetői kimutatás")
+        self.assertEqual(commitment["KOV-12"], "3.9 Webes műszerfal")
+        for key in ("KOV-05", "KOV-08"):
+            self.assertNotIn(self.ROWS[int(key[-1]) - 1][2], commitment[key])
+            self.assertIn("ellenőrizendő", commitment[key])
+        self.assertEqual(fixes["KOV-06"]["moved_from"], 6)
+
+    def test_a_moved_commitment_without_the_asked_figure_is_not_met(self):
+        # "2 nap" asked, the moved commitment names hours only: nothing backs the days
+        data = rows(("KOV-04", "Helyszíni oktatás 2 napban", "Jótállás 24 hónap", "Teljesül", ""),
+                    ("KOV-12", "Jótállás 24 hónap", "Távoktatás 3 × 4 óra", "Teljesül", ""))
+        self.assertEqual([(fix["reason"], fix["new"]) for fix in
+                          guard.review(self.COLUMNS, self.LABELS, data, "Hungarian")],
+                         [("moved", "Nem igazolt"), ("moved_met", "Teljesül")])
+
+    def test_a_matching_commitment_stays_met(self):
+        data = rows(
+            ("KOV-05", "Rendelkezésre állás legalább 99,5%", "Havi 99,9% uptime", "Teljesül", ""),
+            ("KOV-06", "Hibaelhárítás 4 órán belül", "Hibajavítás 2 órán belül", "Teljesül", ""),
+            ("KOV-07", "SMS-értesítés", "SMS", "Teljesül", ""),
+            ("KOV-08", "WCAG 2.1 AA", "Akadálymentes felület", "Teljesül", ""))
+        self.assertEqual(guard.review(self.COLUMNS, self.LABELS, data, "Hungarian"), [])
+
+    def test_a_weaker_figure_is_a_deviation(self):
+        data = rows(("KOV-05", "Rendelkezésre állás legalább 99,5%", "Rendelkezésre állás 99%",
+                     "Teljesül", ""))
+        self.assertEqual([(fix["reason"], fix["new"]) for fix in
+                          guard.review(self.COLUMNS, self.LABELS, data, "Hungarian")],
+                         [("deviation", "Eltérés")])
+
+
+class QuestionnaireTest(unittest.TestCase):
+    """A tender's questionnaire (UC20): the question is the requirement, the answer or
+    evidence the commitment, "igazolható" the "met"."""
+    COLUMNS = ["azon", "kerdes", "valasz", "igazolhato"]
+    LABELS = {"azon": "Azonosító", "kerdes": "Kérdés", "valasz": "Válasz",
+              "igazolhato": "Igazolható?"}
+    REGISTER = {"headers": ["tan_azon", "szabvany_vagy_tipus", "hataly", "ervenyes_ig",
+                            "statusz"],
+                "rows": [["TAN-ISO-01", "ISO 9001 minőségirányítás", "teljes vállalat",
+                          "2027-05-31", "érvényes"],
+                         ["TAN-MID-03", "MID B+D modul", "DFM-400, DN50-DN300", "2027-03-31",
+                          "érvényes"],
+                         ["TAN-ATX-07", "Robbanásbiztos kivitel, 2-es zóna", "DFM-400 Ex",
+                          "2026-08-31", "megújítás folyamatban"]]}
+
+    def fixes(self, columns, labels, data, records=None):
+        return {fix["row"]: (fix["reason"], fix["new"])
+                for fix in guard.review(columns, labels, data, "Hungarian", records=records)}
+
+    def test_slipped_answers_are_judged_by_their_content(self):
+        data = rows(
+            ("K03", "Mérési pontosság ±0,3%", "Pontosság ±0,5%", "eltérés azonosítva"),
+            ("K05", "MID megfelelőség a teljes DN100-DN400 mérettartományban",
+             "MID tanúsítvány: DN50-DN300", "igazolható"),
+            ("K07", "Robbanásbiztos (2-es zóna) kivitel 10 db átemelőhöz",
+             "Akkumulátor élettartama 12 év", "igazolható"),
+            ("K08", "Akkumulátor élettartama legalább 10 év", "Szállítás 100 db-ig 6 hét",
+             "igazolható"),
+            ("K09", "Szállítási határidő 100 db-ig legfeljebb 8 hét", "", "nem igazolható"),
+            ("K12", "Hibaelhárítás a bejelentéstől számított 24 órán belül",
+             "Oktatás 1 alkalom, 4 óra", "igazolható"),
+            ("K13", "Nettó egységár mérettartományonként (HUF)",
+             "Hibaelhárítás 48 órán belül, munkanapokon", "igazolható"))
+        self.assertEqual(self.fixes(self.COLUMNS, self.LABELS, data), {
+            1: ("range", "eltérés azonosítva"),
+            2: ("off_subject", "nem igazolható"),
+            3: ("moved_met", "igazolható"),
+            4: ("moved_met", "igazolható"),
+            5: ("moved_deviation", "eltérés azonosítva"),
+            6: ("off_subject", "nem igazolható")})
+
+    def test_the_register_decides_status_and_range(self):
+        columns = ["azon", "kerdes", "forras", "allapot", "indoklas"]
+        labels = {"azon": "KerdesAzon", "kerdes": "Kérdés", "forras": "Forrás",
+                  "allapot": "Igazolható", "indoklas": "Indoklás"}
+        data = rows(
+            ("K01", "ISO 9001 tanúsított minőségirányítási rendszer", "TAN-ISO-01",
+             "igazolható", ""),
+            ("K05", "MID megfelelőség a teljes DN100-DN400 mérettartományban",
+             "termékleírás", "igazolható", ""),
+            ("K07", "Robbanásbiztos (2-es zóna) kivitel 10 db átemelőhöz", "TAN-ATX-07",
+             "igazolható", ""),
+            ("K07b", "Robbanásbiztos kivitel 2-es zónába", "termékleírás", "igazolható", ""))
+        fixes = guard.review(columns, labels, data, "Hungarian", records=[self.REGISTER])
+        self.assertEqual({fix["row"]: (fix["reason"], fix["new"]) for fix in fixes},
+                         {1: ("range", "eltérés"), 2: ("status", "nem igazolt"),
+                          3: ("status", "nem igazolt")})
+        notes = {fix["row"]: fix["cells"][0]["new"] for fix in fixes}
+        self.assertIn("DN100-DN400", notes[1])
+        self.assertIn("DN50-DN300", notes[1])
+        self.assertIn("megújítás folyamatban", notes[2])
+        # without the registers, nothing in the table itself tells
+        self.assertEqual(self.fixes(columns, labels, data), {})
+
+    def test_a_shifted_matrix_gives_each_commitment_its_own_row(self):
+        # the tester's .50 run: the warranty and the data centre slid to other rows
+        data = rows(
+            ("KOV-01", "6 db érintőképernyős sorszámkiadó kioszk", "24 hónap jótállás",
+             "Teljesül"),
+            ("KOV-05", "Havi rendelkezésre állás legalább 99,5%", "Frankfurti adatközpont",
+             "Teljesül"),
+            ("KOV-07", "Adatok EU-n belüli tárolása", "", "Nem igazolt"),
+            ("KOV-10", "Jótállás legalább 36 hónap", "", "Nem igazolt"))
+        self.assertEqual({fix["row"]: (fix["reason"], fix["new"])
+                          for fix in guard.review(COLUMNS, LABELS, data, "Hungarian")},
+                         {0: ("off_subject", "Nem igazolt"),
+                          1: ("off_subject", "Nem igazolt"),
+                          2: ("moved_met", "Teljesül"),
+                          3: ("moved_deviation", "Eltérés")})
+
+
+class RowConsistencyTest(unittest.TestCase):
+    """33/2: the tester's .51 runs. UC14 (the model's columns: Kovelmény, típus, leírás,
+    terület, Vállalás, Forrás, Állapot, Indoklás): KOV-05 "met" without a source, KOV-12
+    "met" beside "no commitment"; UC20: "igen" in the answer column of a row that is not
+    verifiable."""
+    UC14 = ["Kovelmény", "típus", "leírás", "terület", "Vállalás", "Forrás", "Állapot",
+            "Indoklás"]
+    UC20 = ["KerdesAzon", "kategoria", "kerdes", "kotelezo", "Valasz", "ForrasHivo",
+            "Felelos", "AllasAllapot"]
+
+    def review(self, columns, data):
+        return {fix["row"]: fix for fix in guard.review(columns, {}, data, "Hungarian")}
+
+    def test_met_rows_need_a_source_a_figure_and_no_denial(self):
+        data = rows(
+            ("KOV-01", "kötelező", "6 db érintőképernyős sorszámkiadó kioszk", "Eszközök",
+             "6 db 21,5 hüvelykes érintőképernyős sorszámkiadó kioszk",
+             "Műszaki ajánlat 3.1. pont", "teljesül", "6 db kioszk, egyezik"),
+            ("KOV-05", "kötelező", "Havi rendelkezésre állás legalább 99,5%", "Üzemeltetés",
+             "Magas rendelkezésre állású, iparágvezető stabilitású rendszer", "",
+             "teljesül", "A rendszer stabil"),
+            ("KOV-05b", "kötelező", "Havi rendelkezésre állás legalább 99,5%", "Üzemeltetés",
+             "Magas rendelkezésre állású, iparágvezető stabilitású rendszer",
+             "Műszaki ajánlat 2. pont", "teljesül", "A rendszer stabil"),
+            ("KOV-10", "értékelt", "Jótállás legalább 36 hónap", "Támogatás",
+             "3 év teljes körű jótállás", "Műszaki ajánlat 3.9. pont", "teljesül",
+             "3 év = 36 hónap"),
+            ("KOV-12", "értékelt", "Valós idejű vezetői műszerfal (várakozási idők)",
+             "Funkció", "Vezetői műszerfal valós idejű várakozási adatokkal",
+             "Műszaki ajánlat 3.8. pont", "teljesül",
+             "Az ajánlatban nincs vállalás a műszerfalra"),
+            ("KOV-08", "kötelező", "Akadálymentes betegfelület (WCAG 2.1 AA)",
+             "Felhasználói felület", "nincs vállalás", "", "hiány", "Nincs vállalás"))
+        fixes = self.review(self.UC14, data)
+        self.assertEqual({row: (fix["reason"], fix["new"]) for row, fix in fixes.items()},
+                         {1: ("no_source", "nem igazolt"), 2: ("uncovered", "nem igazolt"),
+                          4: ("conflict", "nem igazolt")})
+        notes = {row: fix["cells"][0] for row, fix in fixes.items()}
+        self.assertEqual(notes[1]["column"], "Indoklás")
+        self.assertIn("nincs forrás", notes[1]["new"])
+        self.assertIn("99,5%", notes[2]["new"])
+        self.assertIn("ellentmondásos", notes[4]["new"])
+
+    def test_a_commitment_column_under_the_models_own_header(self):
+        # UC14, .51 after the clarifying answers: "Allaszas" for "Vállalás"; the guard did
+        # not see a matrix, the slipped commitments stayed "teljesül"
+        columns = ["KovetelmenyKod", "típus", "leírás", "terület", "Allaszas", "Forras",
+                   "Allapot"]
+        data = rows(
+            ("KOV-05", "kötelező", "Havi rendelkezésre állás legalább 99,5%", "Üzemeltetés",
+             "SMS-értesítés a beteg sorra kerülése előtt, beállítható időzítéssel",
+             "Műszaki ajánlat 3.7.", "teljesül"),
+            ("KOV-06", "kötelező", "Helyszíni hibaelhárítás megkezdése munkanapokon 4 órán "
+             "belül", "Támogatás", "Valós idejű vezetői műszerfal a várakozási időkről és "
+             "terheltségről", "Műszaki ajánlat 3.8.", "teljesül"),
+            ("KOV-08", "kötelező", "Akadálymentes betegfelület (WCAG 2.1 AA)",
+             "Felhasználói felület", "Telefonos ügyfélszolgálat munkanapokon 8–17 óráig; "
+             "helyszíni hibaelhárítás 8 órán belül, 50 km-es körzetre korlátozva",
+             "Műszaki ajánlat 3.6.; Kivételek 2. pont", "eltérés"),
+            ("KOV-09", "értékelt", "SMS-értesítés a beteg sorra kerülése előtt", "Funkció",
+             "SMS-értesítés a beteg sorra kerülése előtt, beállítható időzítéssel",
+             "Műszaki ajánlat 3.7.", "teljesül"),
+            ("KOV-10", "értékelt", "Jótállás legalább 36 hónap", "Támogatás",
+             "2 alkalom képzés: adminisztrátori és recepciós", "Műszaki ajánlat 3.9.",
+             "teljesül"),
+            ("KOV-11", "kötelező", "2 alkalom felhasználói képzés (adminisztrátor, recepció)",
+             "Képzés", "24 hónap teljes körű jótállás az eszközökre és a szoftverre",
+             "Műszaki ajánlat 3.10.", "teljesül"),
+            ("KOV-12", "értékelt", "Valós idejű vezetői műszerfal (várakozási idők, "
+             "terheltség)", "Funkció", "nincs vállalás", "—", "hiány"))
+        fixes = self.review(columns, data)
+        self.assertEqual({data[row][0]: (fix["reason"], fix["new"])
+                          for row, fix in fixes.items()},
+                         {"KOV-05": ("off_subject", "nem igazolt"),
+                          "KOV-06": ("moved_deviation", "eltérés"),
+                          "KOV-08": ("moved_away", "nem igazolt"),
+                          "KOV-10": ("moved_deviation", "eltérés"),
+                          "KOV-11": ("moved_met", "teljesül"),
+                          "KOV-12": ("moved_met", "teljesül")})
+        # the SMS commitment stays on the SMS row: sharing "beteg" moves it nowhere else
+        self.assertEqual(fixes[6]["cells"][0]["new"],
+                         "Valós idejű vezetői műszerfal a várakozási időkről és terheltségről")
+
+    def test_a_moved_commitment_leaves_its_row(self):
+        # UC14 .51, run c: the 8-hour support commitment stood, "eltérés", on the WCAG
+        # row; moved to the support row, it must not stay on the WCAG row as well
+        columns = ["kovetelmeny_kod", "leiras", "vallalas", "forras", "minosites",
+                   "indoklas"]
+        support = ("Helyszíni hibaelhárítás megkezdése a bejelentéstől számított 8 órán "
+                   "belül; csak a 50 km-es körzeten belüli telephelyekre vonatkozik")
+        data = rows(
+            ("KOV-01", "6 db érintőképernyős sorszámkiadó kioszk",
+             "6 db érintőképernyős sorszámkiadó kioszk", "Műszaki ajánlat 3.1.", "teljesül",
+             "Egyezik"),
+            ("KOV-06", "Helyszíni hibaelhárítás megkezdése munkanapokon 4 órán belül",
+             "Nincs vállalás", "", "hiány", ""),
+            ("KOV-08", "Akadálymentes betegfelület (WCAG 2.1 AA)", support,
+             "Műszaki ajánlat 3.6. + Kivételek 2. pont", "eltérés",
+             "A kivétel szerint csak az 50 km-es körzetre vonatkozik"))
+        fixes = self.review(columns, data)
+        self.assertEqual({row: (fix["reason"], fix["new"]) for row, fix in fixes.items()},
+                         {1: ("moved_deviation", "eltérés"), 2: ("moved_away", "nem igazolt")})
+        cells = {cell["column"]: cell["new"] for cell in fixes[2]["cells"]}
+        self.assertEqual(cells["forras"], "")
+        self.assertNotIn(support, cells.values())
+
+    def test_the_requirement_is_the_description_not_its_area(self):
+        # UC14 .51, run b: "terület" stands before "leírás"; the area ("Eszközök") taken
+        # for the requirement left every true commitment "off subject"
+        columns = ["kovetelmeny", "tipus", "terulet", "leiras", "allitas", "forras",
+                   "allapot", "indoklas"]
+        data = rows(
+            ("KOV-01", "kötelező", "Eszközök", "6 db érintőképernyős sorszámkiadó kioszk",
+             "6 db 21,5 hüvelykes érintőképernyős sorszámkiadó kioszk",
+             "Műszaki leírás 3.1. pont", "teljesül", "Egyezik"),
+            ("KOV-04", "kötelező", "Felhasználói felület", "Magyar és angol nyelvű "
+             "betegfelület", "A betegfelület magyar, angol és német nyelven érhető el",
+             "Műszaki leírás 3.3. pont", "teljesül", "Egyezik"),
+            ("KOV-05", "kötelező", "Üzemeltetés", "Havi rendelkezésre állás legalább 99,5%",
+             "SMS-értesítés a beteg sorra kerülése előtt, beállítható időzítéssel",
+             "Műszaki leírás 3.7. pont", "teljesül", "Egyezik"),
+            ("KOV-07", "kötelező", "Adatvédelem", "Adatok tárolása kizárólag az EU területén",
+             "Telefonos ügyfélszolgálat munkanapokon 8–17 óráig", "Műszaki leírás 3.6. pont",
+             "teljesül", "Egyezik"),
+            ("KOV-09", "értékelt", "Funkció", "SMS-értesítés a beteg sorra kerülése előtt",
+             "Felhőalapú üzemeltetés, adatközpont: Frankfurt (EU)",
+             "Műszaki leírás 3.5. pont", "teljesül", "Egyezik"))
+        fixes = self.review(columns, data)
+        self.assertEqual({data[row][0]: (fix["reason"], fix["moved_from"])
+                          for row, fix in fixes.items()},
+                         {"KOV-05": ("off_subject", None), "KOV-07": ("moved_met", 4),
+                          "KOV-09": ("moved_met", 2)})
+
+    def test_a_verdict_inside_the_commitment(self):
+        # UC20, .51: no status column, the commitment opens with its verdict and slipped
+        # from K04 on; "Igen" stood beside an answer of another question
+        columns = ["Kerdésazon", "kategoria", "kerdes", "kotelezo", "elvart_igazolas",
+                   "Vállalás", "Forrás", "Felelős"]
+        data = rows(
+            ("K01", "Minőségirányítás", "Rendelkezik-e az ajánlattevő ISO 9001 "
+             "tanúsítvánnyal?", "igen", "tanúsítvány másolat", "Igen, ISO 9001:2015 "
+             "tanúsítvánnyal rendelkezünk (TAN-ISO-01, érvényes 2028-04-30-ig)",
+             "Tanúsítvány-nyilvántartás", "Szilágyi Noémi"),
+            ("K03", "Műszaki", "Mérési pontosság legalább ±0,3% a névleges tartományban",
+             "igen", "termékleírás", "ELTÉRÉS: a DFM-400 tényleges pontossága ±0,5%",
+             "Termékleírás (TL-DFM400 v3.2)", "Hajdú Bálint"),
+            ("K06", "Műszaki", "Elem-élettartam legalább 10 év", "igen", "termékleírás",
+             "Igen, IP68 védelem (laborvizsgálat: TAN-IP-02)",
+             "Termékleírás (TL-DFM400 v3.2)", "Hajdú Bálint"),
+            ("K07", "Megfelelőség", "Robbanásbiztos (2-es zóna) kivitel 10 db átemelőhöz",
+             "igen", "érvényes tanúsítvány",
+             "Igen, 12 év elem-élettartam 15 perces adatküldésnél",
+             "Termékleírás (TL-DFM400 v3.2)", "Hajdú Bálint"),
+            ("K11", "Kereskedelmi", "85 db szállítása 8 héten belül", "igen", "nyilatkozat",
+             "Igen, 24 hónap jótállás (standard vállalás AS-05)", "Ajánlati sablon (AS-05)",
+             "Pásztor Gergely"),
+            ("K12", "Szerviz", "Hibaelhárítás a bejelentéstől számított 24 órán belül",
+             "igen", "SLA", "Igen, 100 db-ig 6 hét szállítási határidő (standard vállalás "
+             "AS-05)", "Ajánlati sablon (AS-05)", "Pásztor Gergely"),
+            ("K13", "Kereskedelmi", "Nettó egységár mérettartományonként (HUF)", "igen",
+             "jóváhagyott árkalkuláció", "Igen, bejelentéstől 48 órán belüli hibaelhárítás "
+             "munkanapokon (SLA)", "Ajánlati sablon (AS-05)", "Kardos Tibor"))
+        fixes = self.review(columns, data)
+        self.assertTrue(all(fix["column"] == "Vállalás" for fix in fixes.values()))
+        self.assertEqual({data[row][0]: fix["new"] for row, fix in fixes.items()}, {
+            "K06": "Igen, 12 év elem-élettartam 15 perces adatküldésnél",
+            "K07": "Nem igazolt: Nincs a követelményhez tartalmilag illő vállalás; "
+                   "ellenőrizendő",
+            "K11": "Igen, 100 db-ig 6 hét szállítási határidő (standard vállalás AS-05)",
+            "K12": "Eltérés: bejelentéstől 48 órán belüli hibaelhárítás munkanapokon (SLA)",
+            "K13": "Nem igazolt: Nincs a követelményhez tartalmilag illő vállalás; "
+                   "ellenőrizendő"})
+        # K07: nothing on explosion protection here, the battery moved off it: no "Igen"
+        self.assertEqual(fixes[4]["reason"], "moved_met")   # 85 pieces in 8 weeks
+
+    def test_the_answer_follows_the_verdict(self):
+        data = rows(
+            ("K01", "Minőségirányítás", "Rendelkezik-e ISO 9001 tanúsítvánnyal?", "igen",
+             "igen, TAN-ISO-01 szerint", "TAN-ISO-01", "Szilágyi Noémi", "igazolható"),
+            ("K05", "Megfelelőség", "MID megfelelőség a teljes DN100-DN400 mérettartományban",
+             "igen", "igen", "TAN-MID-03", "Hajdú Bálint", "nem igazolható"),
+            ("K12", "Szerviz", "Hibaelhárítás a bejelentéstől számított 24 órán belül", "igen",
+             "igen, teljesítve", "nincs forrás", "Pásztor Gergely", "igazolható"),
+            ("K13", "Kereskedelmi", "Nettó egységár mérettartományonként (HUF)", "igen",
+             "nem, árkalkuláció szükséges", "nincs forrás", "Pásztor Gergely",
+             "nem igazolható"),
+            ("K03", "Műszaki", "Mérési pontosság legalább ±0,3%", "igen", "igen",
+             "TL-DFM400 v3.2", "Hajdú Bálint", "eltérés azonosítva"))
+        fixes = self.review(self.UC20, data)
+        self.assertEqual(sorted(fixes), [1, 2, 4])
+        self.assertEqual((fixes[1]["reason"], fixes[1]["new"]), ("answer", "nem igazolható"))
+        self.assertEqual(fixes[1]["cells"], [{"column": "Valasz", "old": "igen",
+                                              "new": "nem igazolható; ellenőrizendő"}])
+        # K12: no source behind its "met": the status falls, the answer with it
+        self.assertEqual((fixes[2]["reason"], fixes[2]["new"]),
+                         ("no_source", "nem igazolható"))
+        self.assertIn({"column": "Valasz", "old": "igen, teljesítve",
+                       "new": "nem igazolható; ellenőrizendő"}, fixes[2]["cells"])
+        self.assertEqual(fixes[4]["cells"][0]["new"], "eltérés azonosítva; ellenőrizendő")
+        # the questionnaire's own "kötelező" column is the input's, not an answer
+        self.assertFalse(any(cell["column"] == "kotelezo"
+                             for fix in fixes.values() for cell in fix["cells"]))
+
+
+class DeviationListTest(unittest.TestCase):
+    """34/2: the .52 runs. UC20: a deviation list against the house's standard values
+    ("Standard érték", "Eltérés": "nincs eltérés") said "no deviation" for a 48-hour SLA
+    asked within 24 hours and beside slipped standard values; UC14: a matrix whose
+    reasoning is its only evidence slipped by a row."""
+
+    KERDESSOR = {"headers": ["kerdes_azon", "kategoria", "kerdes", "kotelezo",
+                             "elvart_igazolas"],
+                 "rows": [["K01", "Minőségirányítás", "Rendelkezik-e az ajánlattevő ISO 9001 "
+                           "tanúsítvánnyal?", "igen", "tanúsítvány másolat"],
+                          ["K05", "Megfelelőség", "MID megfelelőség a teljes DN100-DN400 "
+                           "mérettartományban", "igen", "tanúsítvány"],
+                          ["K12", "Szerviz", "Hibaelhárítás a bejelentéstől számított 24 "
+                           "órán belül", "igen", "SLA"]]}
+    TANUSITVANY = {"headers": ["tan_azon", "szabvany_vagy_tipus", "hataly", "tanusito",
+                               "ervenyes_ig", "statusz"],
+                   "rows": [["TAN-ISO-01", "ISO 9001:2015", "Áramlásmérők tervezése, "
+                             "gyártása és szervize", "Kontrollpont Tanúsító Kft.",
+                             "2028-04-30", "érvényes"],
+                            ["TAN-MID-03", "MID B+D modul", "DFM-400, DN50-DN300",
+                             "Metrológiai Megfelelőségi Testület", "2029-01-31", "érvényes"],
+                            ["TAN-ATX-07", "Robbanásbiztos kivitel, 2-es zóna", "DFM-400-Ex",
+                             "Exvédelmi Vizsgáló Intézet", "2026-08-31",
+                             "megújítás folyamatban"]]}
+
+    def test_no_deviation_is_checked_against_the_standard_value(self):
+        columns = ["kerdes_azon", "kategoria", "kerdes", "elvart_ertek", "standard_ertek",
+                   "elteres", "elteres_jovahagyoja"]
+        labels = {"kerdes_azon": "Kérdés", "kategoria": "Kategória", "kerdes": "Kérdés",
+                  "elvart_ertek": "Elvárt érték", "standard_ertek": "Standard érték",
+                  "elteres": "Eltérés", "elteres_jovahagyoja": "Eltérés jóváhagyója"}
+        data = rows(
+            ("K01", "Minőségirányítás", "Rendelkezik-e az ajánlattevő ISO 9001 "
+             "tanúsítvánnyal?", "ISO 9001", "ISO 9001:2015 (TAN-ISO-01)", "nincs eltérés",
+             "-"),
+            ("K03", "Műszaki", "Mérési pontosság legalább ±0,3% a névleges tartományban",
+             "±0,3%", "±0,5%", "eltérés", "műszaki vezető"),
+            ("K05", "Megfelelőség", "MID megfelelőség a teljes DN100-DN400 "
+             "mérettartományban", "DN100-DN400", "MID B+D modul (TAN-MID-03)",
+             "nincs eltérés", "-"),
+            ("K06", "Műszaki", "Elem-élettartam legalább 10 év", "10 év", "", "nincs eltérés",
+             "-"),
+            ("K07", "Megfelelőség", "Robbanásbiztos (2-es zóna) kivitel 10 db átemelőhöz",
+             "2-es zóna", "ISO 9001:2015", "nincs eltérés", "-"),
+            ("K09", "Kereskedelmi", "Jótállás legalább 24 hónap", "24 hónap", "24 hónap",
+             "nincs eltérés", "-"),
+            ("K11", "Kereskedelmi", "85 db szállítása 8 héten belül", "8 hét", "24 hónap",
+             "nincs eltérés", "-"),
+            ("K12", "Szerviz", "Hibaelhárítás a bejelentéstől számított 24 órán belül",
+             "24 óra", "bejelentéstől 48 órán belül, munkanapokon", "nincs eltérés", "-"),
+            ("K13", "Kereskedelmi", "Nettó egységár mérettartományonként (HUF)", "-",
+             "100 db-ig 6 hét", "nincs eltérés", "-"))
+        fixes = {data[fix["row"]][0]: (fix["reason"], fix["new"])
+                 for fix in guard.review(columns, labels, data, "Hungarian",
+                                         records=[self.KERDESSOR, self.TANUSITVANY])}
+        self.assertEqual(fixes, {
+            "K05": ("range", "eltérés"),            # the certificate holds DN50-DN300
+            "K06": ("no_commitment", "nincs vállalás"),
+            "K07": ("off_subject", "nem igazolt"),   # a standard's number, no Ex certificate
+            "K11": ("off_subject", "nem igazolt"),   # the warranty's 24 months
+            "K12": ("deviation", "eltérés"),         # 48 hours against 24
+            "K13": ("off_subject", "nem igazolt")})  # a delivery time for a price
+
+    def test_the_requirements_own_row_backs_no_range(self):
+        # the questionnaire is a source table too: its K05 row holds the asked range
+        columns = ["Kerdésazon", "kerdes", "Vállalás", "Forrás"]
+        data = rows(("K05", "MID megfelelőség a teljes DN100-DN400 mérettartományban",
+                     "Igen, MID B+D modul tanúsítvánnyal (TAN-MID-03)",
+                     "uc20_tanusitvany_nyilvantartas"),
+                    ("K12", "Hibaelhárítás a bejelentéstől számított 24 órán belül",
+                     "Igen, bejelentéstől 24 órán belül", "AS-05"))
+        fixes = guard.review(columns, {}, data, "Hungarian",
+                             records=[self.KERDESSOR, self.TANUSITVANY])
+        self.assertEqual([(fix["row"], fix["reason"]) for fix in fixes], [(0, "range")])
+        self.assertTrue(fixes[0]["new"].startswith("Eltérés"))
+
+    def test_a_reasoning_matrix_is_paired_by_its_content(self):
+        # UC14 .52: no commitment column; the reasoning slipped by a row from KOV-05 on and
+        # the support row also held the warranty
+        columns = ["Kovelmeny", "tipus", "terulet", "leiras", "Allapot", "Indoklas"]
+        data = rows(
+            ("KOV-04", "kötelező", "Felhasználói felület", "Magyar és angol nyelvű "
+             "betegfelület", "teljesül", "Az ajánlat 3 nyelvet (magyar, angol, német) "
+             "nyelvválasztó gombbal kínál (3.3. pont) – a követelménynek megfelel."),
+            ("KOV-05", "kötelező", "Üzemeltetés", "Havi rendelkezésre állás legalább 99,5%",
+             "teljesül", "Az ajánlat Frankfurt (EU) adatközpontot jelöl meg (3.5. pont) – "
+             "a követelménynek megfelel."),
+            ("KOV-06", "kötelező", "Támogatás", "Helyszíni hibaelhárítás megkezdése "
+             "munkanapokon 4 órán belül", "teljesül", "Az ajánlat 8 órán belüli helyszíni "
+             "hibaelhárítást és 24 hónap teljes körű jótállást vállal (3.6., 3.10. pont) – "
+             "a követelménynek megfelel."),
+            ("KOV-07", "kötelező", "Adatvédelem", "Adatok tárolása kizárólag az EU "
+             "területén", "teljesül", "Az ajánlat SMS-értesítést kínál beállítható "
+             "időzítéssel (3.7. pont) – a követelménynek megfelel."),
+            ("KOV-08", "kötelező", "Felhasználói felület", "Akadálymentes betegfelület "
+             "(WCAG 2.1 AA)", "teljesül", "Az ajánlat valós idejű vezetői műszerfalat kínál "
+             "(3.8. pont) – a követelménynek megfelel."),
+            ("KOV-09", "értékelt", "Funkció", "SMS-értesítés a beteg sorra kerülése előtt",
+             "hiány", "Minőségi szempont (KOV-09): az ajánlat nem tartalmaz konkrét, "
+             "mérhető vállalást ehhez a követelményhez. Hiány."),
+            ("KOV-10", "értékelt", "Támogatás", "Jótállás legalább 36 hónap", "hiány",
+             "Minőségi szempont (KOV-10): az ajánlat nem tartalmaz konkrét, mérhető "
+             "vállalást ehhez a követelményhez. Hiány."),
+            ("KOV-12", "értékelt", "Funkció", "Valós idejű vezetői műszerfal (várakozási "
+             "idők, terheltség)", "hiány", "Minőségi szempont (KOV-12): az ajánlat nem "
+             "tartalmaz konkrét, mérhető vállalást ehhez a követelményhez. Hiány."))
+        fixes = {data[fix["row"]][0]: fix
+                 for fix in guard.review(columns, {}, data, "Hungarian")}
+        self.assertEqual({code: (fix["reason"], fix["new"]) for code, fix in fixes.items()}, {
+            "KOV-05": ("off_subject", "nem igazolt"),
+            "KOV-06": ("deviation", "eltérés"),
+            "KOV-07": ("moved_met", "teljesül"),     # Frankfurt (EU)
+            "KOV-08": ("off_subject", "nem igazolt"),
+            "KOV-09": ("moved_met", "teljesül"),
+            "KOV-10": ("shared_deviation", "eltérés"),
+            "KOV-12": ("moved_met", "teljesül")})
+        # the reasoning follows the status: no "no commitment" beside "eltérés"
+        note = fixes["KOV-10"]["cells"][0]
+        self.assertEqual(note["column"], "Indoklas")
+        self.assertIn("24 hónap", note["new"])
+        self.assertIn("Frankfurt", fixes["KOV-07"]["cells"][0]["new"])
+
+    def test_a_verdict_leaves_with_its_commitment(self):
+        # UC14 .52 (34/2 live run): the commitments slipped by rows; KOV-07's "eltérés"
+        # judged the 8-hour support beside it, KOV-10's reasoning said "megfelel"
+        columns = ["forras_sor", "kovetelmeny_kod", "kovetelmeny_leiras", "vallalas",
+                   "minosites", "indoklas"]
+        data = rows(
+            (7, "KOV-06", "Helyszíni hibaelhárítás megkezdése munkanapokon 4 órán belül",
+             "Műszaki leírás 3.8: valós idejű kimutatás a várakozási időkről és a rendelők "
+             "terheltségéről", "teljesül", "Valós idejű vezetői műszerfal vállalva – a "
+             "követelménynek megfelel"),
+            (8, "KOV-07", "Adatok tárolása kizárólag az EU területén", "Műszaki leírás 3.6: "
+             "helyszíni hibaelhárítás megkezdése a bejelentéstől számított 8 órán belül; "
+             "Kivételek 2. pont: 50 km-es körzetre szűkítve", "eltérés", "A 8 órás helyszíni "
+             "reakcióidő 50 km-es körzetre van szűkítve – kedvezőtlenebb"),
+            (11, "KOV-10", "Jótállás legalább 36 hónap", "Műszaki leírás 3.10: 24 hónap "
+             "teljes körű jótállás az eszközökre és a szoftverre", "teljesül", "24 hónap "
+             "teljes körű jótállás vállalva eszközökre és szoftverre – a követelménynek "
+             "megfelel"),
+            (12, "KOV-11", "2 alkalom felhasználói képzés (adminisztrátor, recepció)",
+             "Műszaki leírás 3.5: felhőalapú üzemeltetés, adatközpont Frankfurt (EU); "
+             "GDPR-adatkezelési vállalás nem található", "hiány", "Az ajánlat csak "
+             "Frankfurti EU adatközpontot említ – hiány"),
+            (13, "KOV-12", "Valós idejű vezetői műszerfal (várakozási idők, terheltség)",
+             "Műszaki leírás 3.5: \"iparágvezető stabilitást biztosít\" – marketingállítás",
+             "hiány", "Kizárólag marketingállítás – hiány"))
+        fixes = {data[fix["row"]][1]: fix
+                 for fix in guard.review(columns, {}, data, "Hungarian")}
+        self.assertEqual((fixes["KOV-07"]["reason"], fixes["KOV-07"]["new"]),
+                         ("moved_met", "teljesül"))
+        self.assertEqual((fixes["KOV-10"]["reason"], fixes["KOV-10"]["new"]),
+                         ("deviation", "eltérés"))
+        note = {cell["column"]: cell["new"] for cell in fixes["KOV-10"]["cells"]}
+        self.assertIn("36 hónap", note["indoklas"])
+        self.assertNotIn("megfelel", note["indoklas"])
+
+    def test_one_word_headers_and_a_bare_standard_value(self):
+        # UC20 .52 (34/2 live run): "StandardErtek" beside "ElvartErtek", the reasoning
+        # names the figure the bare standard value means
+        columns = ["kerdesazon", "kerdes", "elvartertek", "standardertek",
+                   "elteresertekelese", "indoklas"]
+        labels = {"kerdesazon": "KerdesAzon", "kerdes": "kerdes",
+                  "elvartertek": "ElvartErtek", "standardertek": "StandardErtek",
+                  "elteresertekelese": "ElteresErtekelese", "indoklas": "Indoklas"}
+        data = rows(
+            ("K01", "Rendelkezik-e az ajánlattevő ISO 9001 tanúsítvánnyal?",
+             "Rendelkezik-e az ajánlattevő ISO 9001 tanúsítvánnyal?", "ISO 9001:2015",
+             "nincs eltérés", "ISO 9001:2015 tanúsítvány érvényes a nyilvántartásban"),
+            ("K02", "Ultrahangos (tranzitidő) mérési elv",
+             "Ultrahangos (tranzitidő) mérési elv", None, "nincs eltérés", "Nincs eltérés"),
+            ("K03", "Mérési pontosság legalább ±0,3% a névleges tartományban",
+             "Mérési pontosság legalább ±0,3% a névleges tartományban", "0.005",
+             "eltérés - nem teljesíthető", "A kérdőív ±0,3%-ot kér, a termékleírás "
+             "±0,5%-ot ad"),
+            ("K07", "Robbanásbiztos (2-es zóna) kivitel 10 db átemelőhöz",
+             "Robbanásbiztos (2-es zóna) kivitel 10 db átemelőhöz", "ISO 9001:2015",
+             "nincs eltérés", "Tanúsítványi nyilvántartás szerint érvényes megfelelőség "
+             "áll rendelkezésre"),
+            ("K12", "Hibaelhárítás a bejelentéstől számított 24 órán belül",
+             "Hibaelhárítás a bejelentéstől számított 24 órán belül", "48", "nincs eltérés",
+             "SLA vállalás a sablonban: 48 óra munkanapokon"))
+        fixes = {data[fix["row"]][0]: fix
+                 for fix in guard.review(columns, labels, data, "Hungarian")}
+        self.assertEqual({code: (fix["reason"], fix["new"]) for code, fix in fixes.items()}, {
+            "K02": ("no_commitment", "nincs vállalás"),
+            "K07": ("off_subject", "nem igazolt"),
+            "K12": ("deviation", "eltérés")})
+        self.assertEqual([cell["new"] for cell in fixes["K02"]["cells"]],
+                         [guard.TEXT["hu"]["no_match"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

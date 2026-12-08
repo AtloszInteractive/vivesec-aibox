@@ -214,6 +214,30 @@ class MachineGateClassTest(unittest.TestCase):
             with gpu_gate.work_class("urgent"):
                 pass
 
+    def test_exclusive_calls_send_the_exclusive_header(self):
+        sent = []
+
+        def urlopen(req, timeout=None):
+            sent.append((req.get_header(gpu_gate.CLASS_HEADER.capitalize()),
+                         req.get_header(gpu_gate.EXCLUSIVE_HEADER.capitalize())))
+            return self.Reply()
+
+        with mock.patch.object(llm.urllib.request, "urlopen", urlopen):
+            self.chat()
+            with gpu_gate.work_class("task"), gpu_gate.exclusive():
+                self.chat()
+            self.chat()
+            with mock.patch.object(gpu_gate, "TASK_EXCLUSIVE", False), gpu_gate.exclusive():
+                self.chat()
+        self.assertEqual(sent, [("chat", None), ("task", "1"), ("chat", None), ("chat", None)])
+
+    def test_the_exclusive_switch_falls_back_to_on(self):
+        self.assertEqual(gpu_gate.parse_exclusive(None), (True, None))
+        self.assertEqual(gpu_gate.parse_exclusive(" Off "), (False, None))
+        on, error = gpu_gate.parse_exclusive("sometimes")
+        self.assertTrue(on)
+        self.assertIn("sometimes", error)
+
     def test_a_gate_that_is_down_fails_the_call(self):
         probe = socket.socket()
         probe.bind(("127.0.0.1", 0))

@@ -9,6 +9,7 @@
     "build:embed": "vite build --mode embed && node scripts/embed-config.mjs",
     "build:matrix": "vite build --mode matrix && node scripts/matrix-bundle.mjs",
     "build:office": "vite build --mode office && node scripts/matrix-bundle.mjs office",
+    "build:ai-select": "node scripts/ai-select-bundle.mjs",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
     "lint": "eslint .",

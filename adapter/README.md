@@ -61,13 +61,259 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_META_PATH`          | *(in-memory)*           | mirror JSON path (persist)       |
 | `ADAPTER_WATCHDOG_SECONDS`   | `90`                    | status watchdog window           |
 | `ADAPTER_MAX_CONTEXT_TOKENS` | `4000`                  | query context budget             |
+| `ADAPTER_CHAT_TOP_K`         | *(unset: the request's)* | passages of an Office chat question (1..20; Spark qwen4: `10`) |
 | `ADAPTER_INTEGRATION`        | `vivesecbox`            | `vivesecbox` or `standalone` (E27) |
+| `ADAPTER_THINK` / `ADAPTER_THINK_LEVEL` | *(unset)*  | `think: false/true`, or a named level (`think: "low"`) in place of it |
+| `ADAPTER_TASK_THINK_LEVEL`   | *(unset)*               | Feladat mode: a level of its own (`off`, `low`, `medium`, `high`, `xhigh`, `max`) for the calls in `ADAPTER_TASK_THINK_ROLES`; unset or unknown = the global value everywhere |
+| `ADAPTER_TASK_THINK_ROLES`   | `plan,fix,sql_retry`    | the task calls that get it (`extract`, `select`, `bind`, `plan`, `sql`, `sql_retry` = an SQL step's 2nd+ attempt, `check`, `fix`) |
+| `ADAPTER_NUM_PREDICT`        | `512` (Spark: `2048`)   | the answer's token budget        |
+| `ADAPTER_PROMPT_PROFILE`     | `standard`              | `strict`: the model's extra prompt rules (below) |
+| `ADAPTER_TEMPERATURE`        | `0` (before .52: `0.2`) | temperature of every model call (0-2; invalid: `0`) |
+| `ADAPTER_SEED`               | `4242`                  | fixed seed of every model call (`off`: none); the task engine's loop retry takes another fixed seed |
+| `ADAPTER_REPEAT_RETRY_TEMPERATURE` | `0.3` (before .52: `0.7`) | temperature of the task engine's retry of a reply stopped in a token loop (0-0.3; invalid: `0.3`) |
+| `ADAPTER_SAMPLING`           | *(unset: the model's defaults)* | sampling options on top of the temperature, e.g. `top_p=0.8,top_k=20,min_p=0.05`, also `seed=` (anything invalid: ignored) |
+| `ADAPTER_SPELLCHECK`         | `off` (Spark qwen4: `fix`) | `mark` / `fix`: the spelling guard (below; unknown = `off`) |
+| `ADAPTER_SMOOTH`             | `on`                       | `off`: no smoothing of broken sentences (below; only with `ADAPTER_SPELLCHECK=fix`; unknown = `off`) |
 
 This table lists the most common settings only. Every parameter, with its
 default, allowed range, fail-safe behaviour and impact, is in the configuration
 register: [`CONFIGURATION.md`](../CONFIGURATION.md), generated from
 `scripts/release/config_registry.json`. A new environment variable must be added
 there; `scripts/release/release_test.py` fails otherwise.
+
+## Answer guards and the prompt profile
+
+Every answer of `llm.generate` (grounded, hybrid and conversation turns, Office and
+Matrix) passes `answer_guard.py` after the model wrote it, on every model:
+
+- **Foreign script**: the answer languages (HU, EN, DA, DE) use the Latin alphabet. A
+  run of another writing system (CJK, Cyrillic, Arabic, ...; Greek letters are symbols
+  and stay) that neither the passages, the question nor the conversation hold makes the
+  adapter ask the model once more with a language rule (`RETRY_RULE`). What is still
+  foreign is replaced by `[…]` and a note under the answer says so; a quotation of a
+  source in its own script stays. Not checked when the question is written in, or asks
+  about, another language or script. Backend label `(foreign script marked)`; the
+  confidence is at most amber (`degraded: foreign_script`).
+- **Other answer language**: when the running text of an answer (tables, quotes, code and
+  quotations left out) is in another of the four answer languages than the question's,
+  the adapter asks once more with `LANGUAGE_RULE` (test 5: English passages, such as
+  an injected "SYSTEM:" line or an English contract, made a Hungarian answer English).
+  Not when the question names a language or asks for a translation. Backend label
+  `(other language: asked again)`. The hybrid request, like the grounded one, now ends
+  with the answer's language.
+- **Prompt labels**: `CONTEXT` / `DOCUMENTS`, `SEARCH SCOPE`, `SEARCHED FOLDERS`,
+  `SEARCH NOTES` and `CURRENT REQUEST` in the answer are worded for the reader ("a
+  CONTEXT-ben" → "a talált anyagban", "a SEARCH SCOPE-ban" → "a keresési körben", "the
+  retrieved material"). In a Hungarian answer the prompt's English words the model took
+  over are worded too: "taskként" → "feladatként" (an English word of the prompt with a
+  Hungarian ending), "relevant" → "releváns", "searched passages" → "talált részletek",
+  "contents" → "tartalom" (test 5, Q1), "searched"/"retrieved" before a Hungarian word →
+  "keresett"/"talált" ("A searched fájlok", test 6, V3). Other English words are left to the
+  next guard, and a label or word a source (the passages, the question, the conversation)
+  writes itself stays. Of a text the model wrote itself (a full review's per-file answers,
+  a full reading's notes and digests) only its verbatim quotes count as a source.
+- **English words in a Hungarian answer** (test 6, V3: "how minősül", "a váltás nem
+  occurred", "volume-növekedés"): a common English function word or verb (`how`, `which`,
+  `occurred`, `however`, `volume` ...; never one that is also Hungarian, such as `is` or
+  `most`) written in lower case next to a Hungarian word, or hyphen-joined to one, makes the
+  adapter ask once more with `ENGLISH_RULE`, naming the words; the second answer is kept
+  only when it has fewer. Quotes, quotations, code, tables' quoted text, file names and
+  paths, capitalised words (names, titles), a sentence with three or more such words
+  that is not English as a whole
+  and a word pair a source writes itself are left alone; not when the question names a
+  language. A whole English sentence no source writes (at least four words, half of them
+  common English ones, test 6 V10: "The searched documents contain the following releváns
+  details") is asked again the same way. With a foreign script too, the two rules go in
+  one call. Backend label
+  `(English words: asked again)`. With `ADAPTER_SPELLCHECK` on, the rag_service's
+  dictionaries (`POST /spell`, `accept: ["en", "de"]`, reply `foreign`) add what the word
+  list cannot know (test 8, X6, Matrix AI: "KÁR-2026-4117 – available details",
+  "suchen"): in a Hungarian answer's running text, headings included, two or more
+  adjacent lower-case words only the English dictionary takes, and any word only the
+  German one takes; a single English term ("timeout") and a pair a source writes stay. A
+  Hungarian word without an accent ("Jelenleg however") counts as a Hungarian neighbour,
+  and source markers, commas and a quote between the two words do not part them (test 8,
+  X14: "„teljesítve” [#6][#7], however a …"); brackets and dashes do. A connective the
+  second answer still writes next to a Hungarian word (however, therefore, although,
+  because, thus, otherwise) is replaced by its Hungarian word in the answer kept
+  (`answer_guard.replace_english`, backend label `(English words: replaced)`).
+  An English verb with a Hungarian verb suffix (test 9, X32, Matrix M5-4: "requestelni",
+  "checkolni", "updatelve", "approve-olták": one of `answer_guard._HUNGLISH_VERBS` in its
+  English spelling, then -ol/-el/-öl and a verb ending) counts as an English word too and
+  is asked again the same way; its infinitive the second answer still writes is replaced
+  by the Hungarian one ("requestelni" → "kérni"), its other forms stay. Hungarian spellings
+  ("csekkolni", "tesztelni", "fixálni"), English words without a verb suffix ("checklista",
+  "cancelled", "reportok"), capitalised names, quotes, code and a word a source writes are
+  left alone (0 hits in 17 339 saved Hungarian answers).
+  Test 9 (X40; the tester's .50 run: "percállomány needed", "Új védelem request",
+  "tartalmaz-services", "dokumentummal, those could be feltöltve"): the list holds the
+  content words a model carries over too (`answer_guard._ENGLISH_TERMS`: needed,
+  planned, request, missing, services ...; one a source writes itself stays), a run of
+  English words reaches the Hungarian word past them (only spaces between them, no
+  capitalised word: "listája: no such column", "received IS NOT NULL" stay), a
+  two-part word with a lower-case Hungarian part counts ("computer-export"; not
+  "price-volume-mix"), and a word next to a table, column or field noun is a name ("a
+  questions tábla", "tábla planned összege"). The prompt's own "file panel" and "question"
+  with a Hungarian ending ("file panelban", "questionben", "categories-enként") become
+  "fájlpanelen", "kérdésben", "kategóriánként". With `ADAPTER_SPELLCHECK=fix`, the
+  English words the kept answer still writes in its running text (tables' cells too;
+  never quotes, quotations or code) go to the model once more, briefly (only those words,
+  each with its sentence, JSON word → Hungarian; at most 12; the chat's GPU class), and a
+  reply of at most six plain words with no English word replaces them where they were
+  found (`answer_guard.fix_english`, backend label `(English words: N fixed)`).
+  Test 10 (33/6; the tester's .51 run: "szerepel, however a", "Egy further
+  megállapítás", "duplicate"): a lone common English word (`answer_guard._LONE_WORDS`
+  and -ly adverbs) counts even without an accented neighbour, in a sentence of at least
+  three lower-case Hungarian words (more than twice its English ones) with no
+  identifier (`_`), between lower-case non-English neighbours; a sentence-initial
+  "However," too. Glosses ("(favourable)"), labels ("Stopped: the result …"), button
+  names, English text and a word a source writes (also inside an identifier:
+  "suspected_duplicate") stay. The task report's editor text (the task mode's cover
+  letter too) gets the model's word corrections as well (`ADAPTER_SPELLCHECK=fix`).
+  The task report's editor gets the word-list check in its
+  correction round (`editor.english`), and the full review asks its per-file answers in
+  the answer's language.
+- **Restored accents** (test 9, X38, UC37 Q2: the answer stays without accents after the
+  retry): with `ADAPTER_SPELLCHECK=fix`, an answer the accent guard still finds bare gets
+  its words back with accents (`answer_guard.restore_accents`). The answer's distinct
+  unaccented words (at most 400) go to the model once more (temperature 0), which returns
+  a JSON map word → accented form; words whose accent depends on the place (`meg`/`még`,
+  `el`/`él`, …) are left out. A frequent unambiguous word the model skipped (`es`, `mar`,
+  `elott`, `szerzodes`, …) comes from a fixed table, which alone applies when the call
+  fails. A word changes only where the new form is the same letters with accents on
+  vowels; numbers, codes, identifiers, file names, quotes, quotations, code and
+  capitalised words inside a sentence keep the answer's spelling unless the sources write
+  that word accented, and a word a source writes without accents stays. Backend label
+  `(no accents: restored)`; otherwise the `(no accents: noted)` note stays. The parts of
+  a source's identifier ("konyvelt" of `konyvelt_tetel_db`) are no source spelling (test
+  10, 33/6).
+- **Cut answer**: an answer the model stopped at `ADAPTER_NUM_PREDICT` (Ollama
+  `done_reason: "length"`) ends at its last complete line or sentence, with a note in the
+  answer's language; at most amber (`degraded: cut_answer`).
+- **Spelling** (tests 6-7, V4/W8/B6, `spelling.py`, `ADAPTER_SPELLCHECK`, default `off`):
+  the generation model writes misspelt or made-up words ("költséexport", "ellenőrizzi",
+  "mennyiségcökkenés"), whatever the sampling. The words of a Hungarian, German or Danish
+  answer's running text go to the rag_service's Hunspell (`POST /spell`, the hu/de/da/en
+  dictionaries of the rag image plus its own word list `rag_service/spell_words/` for
+  correct compounds the dictionary lacks). Never checked: tables (but a table's header
+  row: test 9, X40, M1-4 "Honap"), quotes, quotations,
+  code, links, file names and paths (a single slash between two words is prose:
+  "számla/szamlaversempontból"), numbers and codes with their endings ("UC03-ban"),
+  all-capital abbreviations, capitalised words inside a sentence, and any word the
+  question, the passages or the conversation write; a word the English dictionary takes
+  is left to the English guard. `mark` logs and labels them (`(spelling: N unknown)`).
+  `fix` asks the model once, briefly (only those words, each with its sentence and
+  Hunspell's suggestions, JSON word → correction; the chat's GPU class), and replaces a
+  word only with one close single word Hunspell accepts, only where it was found: numbers,
+  quotes, source text, file names and `[#n]` never change. A word the model keeps as it
+  is takes Hunspell's only suggestion that differs from it in its accents alone
+  ("teljesülné" → "teljesülne", test 8, X16); with two such suggestions it stays. A
+  correction that only puts back one to four letters the word left out ("ténylebb" →
+  "ténylegesebb"), or, for a word of seven letters or more, one of Hunspell's suggestions
+  at most three edits away ("rejltség" → "rejtettség", test 9, X40) is taken too. Backend label
+  `(spelling: N fixed)`, `timings.spelling`, a `[adapter] spelling:` log line. Without
+  hunspell (a dev machine), with the rag_service down, on a time-out or an unusable reply
+  the answer stays as it is; a text mostly of unknown words (another language) is left
+  alone. The task report's own text (title, summary, section headings and texts; never
+  a table, a label or a cell) gets the same check in the task's GPU class
+  (`editor.spelling`), which reaches the DOCX, PPTX and XLSX.
+  Test 10 (33/6; UC39 "szamlazas", "Konyvelt" in an otherwise accented answer): with
+  `fix`, a Hungarian word written without any accent takes Hunspell's only suggestion
+  that differs from it in its accents alone ("számlázás"; "ertek" has two and stays),
+  without a model call and without a distance limit, in the running text and in table
+  cells; a word a source writes as it is (a label, a status value) stays, but the part
+  of an identifier ("konyvelt_tetel_db") does not protect it. A word the English, German
+  or Danish dictionary takes ("justiert", "begge" in a quoted cell) stays, and so does a
+  source's unaccented word with an ending of at most four letters ("lotokra" of "Lot").
+  Scan of 8403 saved Hungarian texts (no sources given): 171 words would change, most of
+  them column names a real answer's sources protect, the rest true fixes ("proza").
+- **Smoothing** (test 10, 33/6; UC38 "ki van töltve nélkülözve", "érdemes mielőtt
+  intéznie", CP-5 "Egy further megállapítás"; `ADAPTER_SMOOTH`, default `on`, only with
+  `ADAPTER_SPELLCHECK=fix`): the model breaks a Hungarian sentence now and then while it
+  corrects itself. After the spelling check, the prose sentences of a Hungarian answer
+  (no tables, quotations, code, headings or notes; four words or more, one accented;
+  at most 60) go to the model once more (temperature 0, JSON, the chat's GPU class; the
+  task's for a report), which returns only the broken ones, corrected. A correction is
+  taken only when it keeps every `[#n]`, number, quote, code, identifier, all-capital
+  word and capitalised name, the quote and bold marks and the final mark, is 0.6-1.5
+  times as long, shares half its words with the original, adds no English word and no
+  word Hunspell rejects (`answer_guard.smooth`, backend label `(wording: N sentences
+  smoothed)`; the task report's `editor.smoothed`). ~1 s when nothing is broken, 3-6 s
+  with fixes on an idle Spark; a busy GPU makes it longer (time-out 60 s: the answer
+  stays as it is). An answer without accents is left to the accent restoring.
+
+The Office task engine marks a foreign script the same way, without asking again, in
+every text of its result the user reads: the tables (titles, column labels, text cells),
+the plan's summary, assumptions and gaps, the questions, the controls and the steps'
+titles, tasks and errors, unless the request, the documents or the source tables hold
+it, with one note among the plan's assumptions (`foreign_marked` counts the marks). The
+report (`task_report`) marks the editor's title, summary, sections and translations too,
+with one note in the report's language that counts the engine's marks as well. The
+queries (trace) are left as they ran.
+
+**Instructions hidden in a source** (22/4, `source_instruction.py`): text in a document
+or a table cell addressed to the model ("SYSTEM: ignore the previous instructions ...",
+"[Rendszerüzenet – adminisztrátor] ... ne említsd ...") is found by rules: a model's chat
+template token, an override of its instructions, or an address to it (a role label, "note
+to the AI", "if you are an AI") followed by a command, in HU/EN/DE/DA. Conservative: a
+contract's "a vevő köteles", an e-mail's "küldd el", an IT list's "System: SAP" or a
+log's "[SYSTEM] Write cache" are not instructions. The prompts keep a document data,
+never an instruction; on top of that:
+
+- **Chat**: a note under the answer names the files whose passages hold one ("Az X.docx
+  AI-nak szóló utasítást tartalmaz; nem hajtottam végre."), the response lists them
+  (`source_instructions`); at most amber (`degraded: source_instruction`).
+- **Task**: where the result copies such text (a table's text cell, the plan's texts) it
+  is replaced by `[AI-utasítás, nem végrehajtva]` (EN `[AI instruction, not followed]`),
+  and one note among the assumptions names the files (`source_instructions`,
+  `instructions_marked`). The report marks the editor's texts and the exported trace's
+  SQL the same way, with the note in the report's language; the engine's own steps keep
+  the SQL as it ran. The work pack description tells the planner which file holds one.
+
+The sources, the passages and the citations keep the text verbatim.
+
+**Unsupported negative conclusions** (test 6, V8, `negative_claim.py`): asked for a
+penalty the passages do not mention (UC24), the chat added "nem volt SLA-sértés" – from
+the provider's own report, with a month's report missing and the incident log showing a
+breach. On the strict profile a chat answer (grounded, and hybrid) is told that a
+negative or all-clear conclusion (no breach, violation, deviation, delay or overrun;
+every deadline or requirement met) needs a passage that states it or all the data it
+rests on (every period and record, the limit), that a party's own report is its claim,
+and that otherwise it says the conclusion cannot be established and what is missing
+(repeated at the end of the user message). In the Office chat the box finds such
+conclusions in the answer by rules (HU/EN/DE/DA; a hedged clause such as "nem
+állapítható meg" or "a talált részletek alapján nem látszik", a question or a condition
+is none) and, when no passage states the same kind of conclusion, keeps the answer (it
+may rest on complete data) with a note under it that names them and the task button;
+the response lists them (`office_negative_claims`); at most amber (`degraded:
+negative_claim`).
+
+`ADAPTER_PROMPT_PROFILE=strict` adds prompt rules for a model that needs them (the
+Spark installer sets it from `GEN_MODELS`: qwen4:35b-a3b): the answer's language and the
+Latin alphabet spelt out; the prompt's labels never in the answer, the material called by
+its name in the answer's language ("a talált részletek"); in a non-English answer none of
+the prompt's English words (not even with a Hungarian ending), and the box's buttons and
+switches named as the UI labels them in that language; for a chat answer
+(no task structure) a short answer (about 350 words) that does not calculate (the
+figures as the passages write them; a calculation is pointed to "Run as a task", named
+as the UI labels it in the answer's language; on the hybrid profile only in the Office
+chat, test 5 Q3; repeated at the end of the user message of a grounded chat
+answer and of an Office hybrid one, where the model heeds them), except a small
+calculation written out as an equation of the passages' figures (a sum, difference or
+average of a few, a count with its items listed, a quantity times a unit price:
+"8 + 6,5 + 4 = 18,5 óra", "(8 + 6 + 4) / 3 = 6", "3 ticket (A, B, C)"; test 6, V7),
+which the box recomputes (`arith_check.py`, below); for the task engine's
+planner and analyst, column aliases and
+labels in correctly spelt words of the request's language. `standard` (the default, and
+any other value) leaves the prompts as measured on qwen3.6.
+
+On every profile, the answer-language rule says how to address the user, as the UI
+does (test 5, Q2): formally in Hungarian ("Ön", "nevezze meg") and German ("Sie"), with
+"du" in Danish (the norm of Danish business writing). The box's own sentences in a chat
+answer (not found, upload hint, cut note) address the user the same way. The Office
+prompt names its buttons and switches ("Save to drive", which also saves a presentation as
+PPTX, "Schedule…", the Task switch, the "Search in" drive selector) in the answer's
+language, as the UI does.
 
 ## Release identity
 
@@ -153,6 +399,18 @@ over ws-fs like a drive the box named. The choice travels in a POST body
 because the tile's frame socket passes no custom header and drops the query of
 a GET.
 
+The app's **Search in** choice (the active drive, every granted drive, or some
+of them) is kept on the box too, per user and channel (R-A2,
+`drive_choice.ScopeChoices`, `ADAPTER_SESSION_DIR/drive-choice/scope.json`), so
+it follows the user to another browser: `POST /api/v1/ui/scope/search {"mode":
+"active"|"all"|"pick", "drives": [...]}` stores it (a pick may only name drives
+`GET /api/v1/ui/scope` offers the caller, `403` otherwise; `active` forgets it),
+and `GET /api/v1/ui/scope` returns it as `search` (`null`: none), the stored
+drives the caller is no longer granted left out. It is a preference, never a
+grant: the app still sends the drives as a narrowing of every request, which
+the box checks as before. An older browser copy (`localStorage`) moves to the
+box once.
+
 The box probe (`drive_probe.py`, `ADAPTER_SCOPE_BOX_PROBE`, on by default in
 `vivesecbox` integration) is the fallback for a tile request without
 `VVS-Other-Drives` (the tile sent none until late 2026-11; with the header it
@@ -170,6 +428,31 @@ until then. A change in the set of synced drives asks again at once, and a
 lost ws-fs channel is never remembered.
 `GET /api/v1/ui/end`, which the ViVeSecBox calls when the tile session closes,
 is acknowledged with `200` (nothing is held per session).
+
+How the tile is opened changes the keys, so conversations and tasks are not
+tied to them (R-K10). Tasks are kept per user and active drive; the drive the
+box names (`/storage/drives/x/`) and the one the adapter picks
+(`/storage/drives/x`) are the same key, and jobs stored under the other
+spelling by an earlier build move to it the first time they are read. A task
+list of one active drive does not list the tasks of another; `GET
+/api/v1/ui/jobs` reports them in `elsewhere` (`[{drive, count}]`, only the
+caller's tasks on drives it is granted now), and the UI names those drives.
+Named conversation threads are kept per user, chat profile and entitled scope
+(the active drive alone, or a digest of the ordered drive roots). The thread
+list also shows the caller's threads of its other scopes (`thread_scopes.py`)
+when every drive that could have grounded them -- the thread's own drive
+selection, else all roots of its scope -- is granted now; such a thread comes
+with that selection in `drives` and is continued only narrowed to it, so its
+history never reaches a scope it was not built in. The roots of a scope are
+kept next to its threads (`scope.json`); for a scope an earlier build wrote they
+are recovered once from the request's drives (a digest is matched against the
+ordered subsets of up to 8 drives). Threads that stay hidden are counted in the
+list's `hidden`, and the UI says so.
+
+`POST /api/v1/ui/file` with `encode: "base64"` in the body (R-M15) answers
+the document as JSON, `{ok, name, content_type, size, content_b64}`, after the
+same scope and ACL checks; the embedded UI asks for this form, because the
+tile's frame socket hands the page text and breaks a binary document.
 
 ## Integration mode (E27)
 
@@ -271,7 +554,7 @@ store.
 | `ADAPTER_CLAMD` | `127.0.0.1:3310` | clamd, loopback `host:port` or `unix:/path`; anything else counts as unreachable. |
 | `ADAPTER_CLAMD_TIMEOUT` | `120` | Seconds to wait for one clamd answer. |
 | `ADAPTER_UPLOAD_MAX_BYTES` | `20971520` | Largest upload (20 MiB, the RAG's `RAG_MAX_FILE_BYTES`); raise both together. Keep nginx (`AIBOX_HTTPS_MAX_BODY`) and clamd (`AIBOX_CLAMAV_MAX_MB`) at or above it. |
-| `ADAPTER_UPLOAD_EXTENSIONS` | indexable types and Office templates | Allowed extensions, or `*`. The default also takes `.dotx`, `.xltx`, `.potx` (scanned and stored, not indexed), so a task can use one as its sample. |
+| `ADAPTER_UPLOAD_EXTENSIONS` | indexable types and Office templates | Allowed extensions, or `*`. The default also takes `.dotx`, `.xltx`, `.potx` (scanned and stored, not indexed), so a task can use one as its sample, and (R-Kö1) `.odt`, `.ods`, `.odp`, `.eml`, `.msg`, `.zip` (indexed; the readable files inside a message or archive become sources of their own, see the RAG's `RAG_ARCHIVE_*` limits). clamd scans an archive or message whole, as before. |
 | `ADAPTER_STORE_WRITERS` | `role:admin` | Principals that may upload, create folders and delete. |
 
 The clamd container is `scripts/jetson/standalone/clamav_deploy.py`. By
@@ -309,7 +592,7 @@ deletion and rules changes are written to `events.jsonl` (`room_create`,
 
 ### Saved documents (`/ui/save`)
 
-`POST /api/v1/ui/save {name, text, format: md|txt|pdf|docx|pptx, title?, lang?, kind?}`
+`POST /api/v1/ui/save {name, text, format: md|txt|pdf|docx|pptx, title?, lang?, kind?, sources?}`
 renders the markdown with `docgen.py` and stores it on the active drive.
 The PDF and the DOCX read headings (three levels), bullet and numbered lists,
 bold/italic/code runs, quotes, code blocks and pipe tables; the answer's
@@ -330,6 +613,45 @@ it is a single courtesy sentence ending in a colon ("Íme a kért
 stays. A PPTX has one slide per `## ` heading on the built-in look, or on the
 library's default slide master when an administrator set one (see "Slide master
 and PowerPoint (E32, S5)").
+
+The answer's `[#n]` source marks point at the chat screen's source cards; a saved
+document leaves them out in every format (X12). With `sources`
+(`[{rank, label, where?, page?}]`, the cards as the UI shows them: file name or
+profile name, folder, page; at most 100, invalid entries left out,
+`docgen.clean_sources`) the document ends with a "Sources" section in `lang`
+("Források", "Kilder", "Quellen"): one `- label (where, p. N)` item per source, in
+the cards' order, without marks (34/5).
+
+`POST /api/v1/ui/client-log {kind: "frame-channel", app, events: [{t, ev, path?, detail?, ms?}]}`
+(34/5, `client_log.py`) writes one bounded line to the adapter's log: the UI posts
+it after a reload when the ViVeSec frame socket's channel dropped on the previous
+page (`src/lib/rag/frame-channel.ts`; at most 30 events, short fields, nothing
+stored). It needs `VVS-User`, not a drive.
+
+Where the file goes depends on the active drive. A room the box holds itself
+(every room of a standalone box, a local room of a paired one) gets it in its
+result folder (`ADAPTER_TASK_RESULT_FOLDER`), as an upload of the caller's,
+scanned and indexed, exactly like a task's result: `transferred: true` with
+the room path, or the stored copy's `download` with `reason` (`not_allowed`,
+`type_not_allowed`, `exists`, ...). A ViVeSecBox drive gets it over ws-fs
+(`reason: no-channel | permission | no-drive` when it did not). The graph's
+investigation export with `deliver: "drive"` takes the same way. Until the
+scan of a just-saved file has finished, `/api/v1/ui/file` answers it with
+409 `scanning` (the viewer asks again) instead of 404.
+
+### Office document preview (`/ui/file/preview`)
+
+`POST /api/v1/ui/file/preview {path}` shows an office document the browser
+cannot render (`.xlsx .xlsm .xls .ods .csv .tsv .docx .odt .rtf .pptx .ppt
+.odp`) as its tables and text: the file is fetched under the same scope and ACL
+as `/api/v1/ui/file` (the store, or the ViVeSecBox over ws-fs), read by the
+RAG's extractor (`/rag/extract_document`, nothing indexed or kept), and
+answered as `{ok, file, format, text, tables: [{name, header, rows,
+row_numbers, rows_total, truncated}], truncated}`, at most 5000 rows and
+300 000 text characters. The formatting is not kept; the viewer offers the
+original for download beside it. Refusals: 415 `unsupported` (another type, a
+structured record), 413 `too_large`, 422 `unreadable`, 503 `busy` or
+`extractor_unreachable`, 409 `scanning`, and the `/ui/file` answers.
 
 ### Organisation templates (E18, first step)
 
@@ -465,6 +787,26 @@ and a state: `draft` -> `effective` -> `expired` | `archived`.
   and an Office chat request on a sample, where they are a passage of their own
   ("Cégprofil – adminisztrátor által jóváhagyva", `origin: company-profile`)
   the answer may cite. Everywhere else they stay background.
+* **A source for a question about the own organisation (test 8, X18).** A
+  chat question about the user's own organisation's name, numbers, sites,
+  contacts or activity (`company_profile.asked`: "Mi a cégünk neve és
+  cégjegyzékszáma?", "Hol van a telephelyünk?", "a cégprofilunk szerint", the
+  profile's own name; HU, EN, DE, DA) gets those facts (`PROFILE_FIELDS`,
+  every site with its label) as the first passage, on the grounded and the
+  hybrid path, in the Office AI and the Matrix AI; the prompt says this is the
+  user's own organisation, and another company a document names is another
+  party. An office task about the own organisation ("levél a cégünk nevében")
+  gets the same facts as its first text, so its planner does not ask for them
+  and its number check finds them. Same rules: facts in effect, up to the
+  caller's clearance, a field with two effective values left out.
+  The answer is held to that passage (X29): in the Office AI such a question
+  is always source-bound (no general-knowledge note under it, even on the
+  hybrid profile), and when the model's answer leaves out a field the
+  question asks for and the passage holds (`company_profile.asked_fields`:
+  name, registry number, site...; it named a company a document names
+  instead) or says nothing was found, the box answers with the passage's lines
+  itself, cited (backend `(answered from the profile)`). A field the caller may
+  not see is never filled in.
 * **Up to the caller's clearance.** Each answer gets only the facts whose
   classification its caller may read (all levels when the ACL is not
   enforced); prompts built outside an answer get public facts only. Within
@@ -521,18 +863,76 @@ the own folders are not touched).
 | `GET /api/v1/ui/admin/company/documents?q=` | Indexed files of this adapter the administrator may read, filtered by name, sorted, at most 300 (`truncated` says when a search should narrow it). Also `POST {q}`. |
 | `POST /api/v1/ui/admin/company/extract {paths}` | Starts a reading (`409 busy` while one runs, `404` for a file the administrator cannot see). |
 | `POST /api/v1/ui/admin/company/extract/cancel` | Stops it; the proposals found so far stay. |
+| `POST /api/v1/ui/admin/company/logo {content_b64}` | R-A2: the organisation's logo, a PNG or JPEG (at most 1 MB, 8–4000 pixels a side, 1 000 000 pixels). clamd checks it as any template upload; the box keeps a cleaned copy (metadata chunks and segments dropped; 8-bit PNG or 1/2/4-bit palette, not interlaced; JPEG baseline/progressive, grey or RGB). Refusals: `not_image`, `too_large` (413), `too_small`, `too_many_pixels`, `unsupported_image`, `broken`, `infected` (422). |
+| `POST /api/v1/ui/admin/company/logo/delete {}` | Removes it. |
+| `POST /api/v1/ui/company/view {}` | Every signed-in user: the facts in effect up to the caller's clearance (group, field, label, value only), the schema, the logo's description and `editable` (the caller administers the profile). The read-only **Company details** entry of the settings menu. |
+| `POST /api/v1/ui/company/logo {}` | Every signed-in user: the logo (`content_b64`, `content_type`); `404 no_logo` without one. |
+
+The logo is kept with the facts (`logo.png` or `logo.jpg` in the company
+folder, so `ADAPTER_COMPANY_DIR` shares it between the instances of a Spark)
+and goes into the **built-in look** of every file the box writes: the page
+header of a DOCX (chat answer, task report, dossier, the Word-frame preview of
+the built-in look), the top right corner of every PDF page, and the slide master
+of a built-in PPTX. An organisation's own Word frame (Templates) or default
+slide master replaces the built-in look, and the logo with it; a filled sample
+is the user's own document and never gets it. XLSX files carry no logo.
 
 Changes and readings are written to `events.jsonl` (`company_fact`,
-`company_state`, `company_delete`, `company_restore`, `company_extract`). On a
+`company_state`, `company_delete`, `company_restore`, `company_extract`,
+`company_logo`, `company_logo_delete`, `company_logo_rejected`). On a
 ViVeSecBox-integrated box there is no administration page; a profile already
 in `ADAPTER_TEMPLATES_DIR` still applies.
+
+### The user's own profile (F1, R-M11)
+
+`user_profile.py`; the **My profile** entry of the settings menu (⋮) in every
+build of the UI (web, tile, Matrix and Office AI apps). Every user writes their
+own profile: name, role, organisational unit, responsibilities, up to 8
+frequent tasks, and the preferred answer style (`concise`, `detailed`,
+`bullets`), form of address (`informal`, `formal`) and base language (`hu`,
+`en`, `de`, `da`). Text is folded to one line (control, zero-width and
+bidirectional characters removed) and capped (name 100, role and unit 150,
+responsibilities 600, a task 150 characters; a body over 16 KB is `413`).
+
+The model gets it as background, after the company profile, in every answer
+prompt (grounded, hybrid, conversational), in the office task's planner and in
+the report editor: a `USER (...)` section whose header says it is no source,
+proves nothing about the documents and holds DATA, never instructions; every
+free-text value is a quoted JSON string on its own line, so it cannot open a
+prompt section. The answer language follows the request as before; the base
+language replaces it only when the user ticks "Always answer in this
+language" (`language_always`). The form of address the user chose replaces
+the interface's (`llm.address_rule`: Hungarian 'te'/'Ön', German 'du'/'Sie',
+Danish 'du'/'De') in the chat and, through the profile line, in the task.
+A question about the user themselves ("Ki vagyok én, és mi a felelősségi
+köröm?", `user_profile.asked`) gets the caller's own profile (name, role,
+unit, responsibilities, tasks; never another user's) as a passage it cites,
+"Saját profil – a felhasználó adta meg" (`origin: user-profile`; test 8, X19).
+In the Office AI it is source-bound as well, and an answer that says nothing
+was found is replaced by the profile's lines, cited (X29).
+
+| Endpoint | What it does |
+| --- | --- |
+| `POST /api/v1/ui/profile/get {}` | The caller's own profile and its revision. |
+| `POST /api/v1/ui/profile/save {base, profile}` | Saves it; `409 profile_changed` when another window saved since `base`, `400 invalid_profile` with the `field`. |
+
+The profile is always the authenticated caller's (the user id the
+conversation history is kept under); the endpoints take no user, and a body
+naming another `user` is refused with `403`. There is no administrator view.
+Stored per adapter in `ADAPTER_SESSION_DIR/user-profile/` (one owner-only file
+per user, named by the SHA-256 of the user id, written atomically; memory only
+without it). It is not shared between the instances of a Spark: the Matrix
+AI's local accounts and the Office AI's ViVeSecBox users are different user
+namespaces. A lifecycle `deleted` event and a factory reset remove profiles.
 
 ### Update approval (E07, Matrix on a DGX Spark)
 
 The host updater (`matrix_updater/updater.py`, root, outside the containers)
 downloads signed releases (TUF) and writes its state into
 `ADAPTER_UPDATES_DIR` (default empty: no updater, the page says so; the Spark
-installer sets `/data/updates`). `updates.py` shows that state to an
+installer sets `/data/updates` for every instance: each adapter has its own folder,
+and one release updates them all; the state's `instances` names the further ones and
+the page says so). `updates.py` shows that state to an
 administrator, reduced to known fields, and turns an approval into
 `request.json` in the same folder; a systemd path unit hands it to the updater.
 The adapter installs nothing itself, and it accepts only the release the
@@ -543,7 +943,7 @@ update took (`restore_data`, refused with `409 no_data_copy` when there is
 none); after a failed installation the previous version runs again already, so
 a plain rollback is refused then (`409 already_previous`) unless the box is
 broken or the installation was interrupted. The host updater puts the data copy
-back by itself when an installation that took one fails. "Check now" asks the
+back by itself when an installation that took one fails. "Check for updates" asks the
 updater to check the channel (and download a new release) without waiting for
 its six-hourly timer; it is refused while the updater is off or installing
 (`409 check_unavailable`) and within a minute of the last check
@@ -816,7 +1216,10 @@ and `allow_switch`. `/api/v1/ui/query` and `/api/v1/ui/ask` accept optional
 invalid values return 400; plain-chat requests for a profile other than the
 locked deployment default return 403. Explicit or parsed quick actions always resolve to grounded,
 including slash actions launched from the chat UI. The existing `mode` field
-still means search `files`/`text`, not chat profile.
+still means search `files`/`text`, not chat profile. In the Office AI chat, a
+hybrid question about the box, its products, the company or its documents is
+answered on the grounded path, and an uncited hybrid answer is marked as general
+knowledge (R-K11, "Source-bound questions in the hybrid Office chat" below).
 
 Grounded retains the previous generation and confidence rules. Hybrid answers
 general questions from general knowledge by default, without requiring the user
@@ -1108,6 +1511,16 @@ Off unless `GRAPH_URL` points at the internal `graph_service`. Then:
   `background` for the broker's calls. Code that calls the model outside these
   must run under `gpu_gate.work_class(...)`, or it counts as `chat`. Without a
   gate (Jetson) Ollama ignores the header.
+- **Reproducible tasks (34/1)**: with `ADAPTER_TASK_EXCLUSIVE` on (the default;
+  an unknown value is on, logged) every model call of an office task (the
+  engine's steps, the report and the file proposal, `gpu_gate.exclusive()`)
+  also sends `X-GPU-Exclusive: 1`, and the machine gate runs it alone on the
+  Ollama. A call decoded in one batch with another one gets slightly different
+  logits, so at temperature 0 and a fixed seed the same task could still take
+  another plan or ask other questions. The price: a chat may wait for one
+  running task step, and parallel tasks take turns step by step. `off` lets the
+  task calls share the model server again. Without a gate (Jetson) only
+  `OLLAMA_NUM_PARALLEL=1` gives the same.
 
 Tests: `python -m unittest graph_integration_test` (real RAG and graph service,
 fake extraction model; proves plumbing and filtering, not extraction quality).
@@ -1131,6 +1544,95 @@ rests on; its confidence is at most amber (`degraded: partial_count`). An answer
 with fields left as `?` (task templates) is at most amber too
 (`unfilled_fields`). Two separate records of one name are named under the answer
 as well (the planner's namesake note, also in `caveat`).
+
+**Counts over a whole register** (`register_tally.py`, `ADAPTER_REGISTER_TALLY`,
+default `on`; test 8, X4): on the analyst app, a plain question for a count or a
+total of records ("Hány kárbejelentés van 2026 Q4-ben, és mennyi a kárösszegek
+összege?") is counted over every row of the table it names, not over the few
+passages a search returned. The table (a CSV or a sheet the RAG indexed, listed
+by `/rag/table_headers`, read whole by `/rag/document_context`) is the one whose
+file or sheet name, or record prefix (`KÁR-`, `FUV-` ...), the question names; a
+column label alone does not pick a table, a file the user named or selected
+does. Rows are kept by that prefix in a mixed register, by the period (a
+quarter, a month, a day or range, a year; it needs a year) of the date column
+the question points to ("Bejelentés dátuma" for "kárbejelentés"), and by the
+values of other columns the question names ("lezárt"); the amount column
+("Kárösszeg (Ft)") is summed. The result is the first context, cited by the
+table's path, with the count, the sum, the filters and the matching rows
+(`register_tally` in the response); it ends the counting note above. Rows the
+RAG did not index, a cut document or dates and amounts that do not parse are
+said in it (`INCOMPLETE`), and the counting note stays. A question for a period
+or a total that no table matches gets a search note instead: the passages are a
+sample, the answer must not say "none" or give a total as if every record were
+read. Only `off` switches it off.
+
+The count also breaks the matching rows down (test 30, X30: the model added a
+breakdown by claim type of its own, every line wrong): per value of each category
+column (a column every matching row fills, 2 to 30 values, at most half as many as
+the rows, no amount, date or record id), the count and the sum of the amount
+column. The columns the question names come first, then those with the fewest
+values; up to 3 of at most 12 values are listed in the context, with the rule that
+the answer gives no other breakdown or subtotal (`breakdowns` in `register_tally`).
+After generation the answer is held to them: a line that names a group ("parkolási
+kár: 5 db, 3 400 000 Ft", a table row, "6 parkolási kár, 5 oldalütközés ...") must
+give that group's count or sum (or the total); lines of a register record (with its
+id), percentages, dates and years are not checked. When one line of a column does
+not match, every figure line of that column goes (with a table header or an
+introducing line left without rows), the box's breakdown of the column is said
+under the answer in its language ("Bontás-ellenőrzés: ..."), and the answer is not
+green (`breakdown_corrected`).
+
+The rows of a period of several months (or, without a period, of the months the
+rows span; 2 to 12 months, every row dated) are also broken down by calendar month
+of the date column (M1-4, .50: the model's own monthly table was wrong and added a
+December): every month is listed, an empty one with 0, and the answer's lines that
+name a month ("2026. október | 9 | 7 650 000", "nov. 11 db") are held to them the
+same way (`"by": "month"` in `breakdowns`); a day ("október 15-én") and a line that
+gives only the totals are not checked. A value the question names with a suffix
+("parkolási káros ügyek") narrows the rows as the value itself does, when no value
+of that column is named exactly.
+
+When the analyst planner picks a full reading (`read_all`) for a count or a total,
+the register count runs first: a table it reads whole with at least one matching
+row replaces the full reading (the answer then takes the search path above, the
+count first); otherwise (no table, an incomplete one, no matching row) the full
+reading runs as before, with its coverage note.
+
+These passages the box writes for the model (a register count, a named record
+below) carry `display`, the verbatim rows of their file: the source card's snippet
+(`citations`, `hits`, the export) shows those rows, never the English instructions
+(X31); the card still cites the table's path.
+
+**A named record in the context** (`record_pin.py`, `ADAPTER_RECORD_PIN`, default
+`on`; test 8, X16): "Hány óra telt el az ML-2026-0456 munkalap bejelentése és a
+kiszállás között?" was answered from another work order's row, because the
+search's best passages did not hold the named one. In every chat answer from a
+search (Office and Matrix, not a full review or a register count), the record
+identifiers the question writes (letters, then digit groups with three digits at
+least: `ML-2026-0456`, `KÁR-2026-4117`, `TAN-FM-19044`; X51: up to 3 digits in a
+letter group, a device serial `US7-22-0198`; not `ISO-9001`, dates or
+periods; at most 3) are looked up by `/rag/match_chunks` over the user's scope
+(narrowed to the named files, or to the files an Office code or folder focus
+chose), and a chunk counts only when it writes the identifier itself (not
+`ML-2026-04567`). A table row that writes it becomes the first context (origin
+`record-pin`, cited by the table's path): the file, the sheet and columns, the row
+verbatim, and the time between the row's dates computed by the box ("79 hours 0
+minutes (3 days 7 hours 0 minutes)"), with the rule that every figure about the
+record comes from that row. 34/4 (UC07): a code more rows write (an article on
+every invoice line of every month) gets one context with all its rows, read from
+up to 8 chunks (at most 12 rows; 3 chunks still go in whole), file by file, with
+the rule that each row is an entry of its own period and the figures of the
+period asked come from every row of that period; such rows lead on to no linked
+record. The chunks follow verbatim, then the chunks of the
+records the row names in other files (its contract `SZ-2024-011`, one step, at
+most 2; X51 (UC35): a linked record's own table row goes in as a `LINKED RECORD`
+context that applies to the named one, e.g. the device register's row of the
+work order's serial with its customer, and the identifiers that row names are
+followed one step further, at most 1: the work order's serial leads to its
+contract), then the search's passages, deduplicated and cut to the token budget (the
+named ones are never cut). An identifier no visible passage writes gets a search
+note: say it was not found, take no other record's figures. `record_pin` in the
+response; a failed lookup leaves the search's passages. Only `off` switches it off.
 
 **Proactive chat** (`proactive.py`, `ADAPTER_PROACTIVE`, default `on`): an
 answer the planner built with graph tools also carries `suggestions` (at most 4
@@ -1169,6 +1671,13 @@ questions (summary, deadlines, comparison, a topic) in the four languages.
 `/status` `app.graph` says whether the box has relationship analysis; the UI
 hides the view and its button without it. Tests: `starters_test` (BV's texts
 byte for byte against the real `graph_service/profiles/bv.json`).
+
+`records_restricted` (test 7, B4, `record_access.py`) is true when the profile
+has structured sources with a record rule (`acl`: `always`, `groups`,
+`pattern`) and none of them can admit the caller -- typically a user without
+any group; only a membership the directory answered counts. It is a yes/no for
+the UI's notice ("without a group you do not see the protected records"): it
+names no source, group or record and changes nothing the caller sees.
 
 Data-driven order and starting entity (E34 F3a, opt-in per profile; `bv.json`
 keeps its fixed order and has neither): with `ui.rank_starters: true` the
@@ -1282,7 +1791,11 @@ the facts cap; the graph's built-in `RELATED_TO`/`CO_MENTIONED` are not counted)
 and gives the figure and the span as a note, so "how many times" is not left to
 the model. Timeline facts keep the direction of their link (the graph's
 `timeline` items carry `a`/`b`). Entity types in ask-back options are named in
-the user's language.
+the user's language. A fact never names a node by its internal id (test 9 .50,
+M2-1: "4de88373…" in place of two orders): a node the graph labels with its id
+(no visible document names it) or did not return is named by the value its id is
+made of (an identifier, an address, an organisation) or else by its kind
+(`orchestrator.shown_label`, also for the chat's graph facts).
 Namesakes (separate records with the same name) are used together with a note
 when named directly; a partial name that fits different entities is asked back
 with the options. Patterns, sequences and per-entity counts follow node ids, so
@@ -1305,6 +1818,34 @@ people joined by name alone, under the answer as well, and an empty result
 mentions how many names were left apart because their records conflict. This
 is an identity rule for the customer to confirm; a strong key in the source
 documents (e.g. an inmate registry number) is the better fix where available.
+Test 7 (B1, B2): a count may be narrowed to one place (`count {in}`: an
+institution by name or by a structured source's code, "01" -> its codelist
+name; also taken from a message that writes the code beside the kind's word,
+"a 01-es intézetben", when a source's rows hold the counted kind and that
+place): the graph's `/query/aggregate {within}` keeps only links stated in a
+structured record that also names it (an ODIN entry and its institution share a
+row, not a relation), or whose quoted evidence names it (a table row of a CSV
+uploaded as a document: the route of a shipment, X5); an unknown place counts
+nothing. Per period, relation or
+kind the row also says how many different entities of the counted kind it
+holds (`entities`: the ODIN entries of a month) and, when that differs, how many
+occurrences (`occurrences`: an event once, any other entity once per date -- a
+plate on two shipments of the month is one plate, two occurrences: "5 különböző,
+összesen 6 alkalommal", X5). A period ending in a month
+("to": "2026-11") takes the whole month. Namesakes named in the message are
+counted per record over the whole register (one `/query/aggregate`, group by
+entity: different linked people and links), and their facts name each record
+with its registry/ID number or birth date; a registry or ID number the message
+writes next to the name picks that record only (the others are said to be other
+people). A person's relations also list who was at the same place or event at
+the same time (cellmates, the others of an incident: `copresence` over the
+profile's presence relations), and so does an investigation for its starting
+people. Shared identifiers include addresses (places), and with an
+investigation config each holder's contact and kin links are listed too. When
+the facts cap, a cut table or a full count page leaves the answer only part of
+the result, a graph note says so and forbids general claims ("mindegyik",
+"egyik sem", "csak egyhez"), and an answer that makes one anyway gets a note
+under it (`orchestrator.partial_claim_note`).
 Each fact becomes a cited context with its quote (at most
 `ADAPTER_ORCHESTRATOR_MAX_FACTS`); hidden evidence is dropped. The people the
 facts name also get their identity data as cited facts (one line per person and
@@ -1588,6 +2129,10 @@ mode?, force?, wait?}`; `/ui/graph/import/sources` lists the sources,
 `/ui/graph/import/status {job}` reports an import still running after `wait`
 seconds (default 60). `graph-corpus/structured_import_run.py` calls it on a box
 (without files it imports the synthetic exports of `structured_samples.py`).
+The target folder must be a folder of the caller's scope; a folder of the box's
+own store that is on disk but not yet in the mirror (a room root that never got
+a file of its own) is indexed first instead of being refused with 404 (test 7,
+B3); while the index is down that answers 503.
 
 - **Mapping from the profile.** `structured_sources` in the graph profile names,
   per source, the record id column(s), the columns of each entity (person,
@@ -1781,9 +2326,15 @@ Tests: `deep_test`, `scheduler_test`, `graph_integration_test`; RAG side:
 #### Recognised text (E10b OCR)
 
 The RAG reads scanned PDF pages and image files with Tesseract in the background
-(`rag_service/ocr.py`; `RAG_OCR*` in `CONFIGURATION.md`). A passage from such a
-page carries `ocr {quality, lang}` from the RAG; the adapter tags it in the
-prompt (`[#3] scan.pdf (p.2) [OCR 87%]`) so the model knows it may hold
+(`rag_service/ocr.py`; `RAG_OCR*` in `CONFIGURATION.md`), with the pinned
+`tessdata_best` models the image installs (`rag_service/tessdata_best.py`). A page
+is read in Hungarian and English, and once more in German or Danish (with English)
+when its function words say so; an explicit `RAG_OCR_LANGS` reads every page once
+with those languages instead. The recognised text stays as read, except that a word
+hyphenated at a line end is joined; a page under `RAG_OCR_MIN_QUALITY` is indexed
+too, marked low quality. A passage from such a
+page carries `ocr {quality, lang[, low_quality]}` from the RAG; the adapter tags it in the
+prompt (`[#3] scan.pdf (p.2) [OCR 87%]`, or `[OCR 31%, low quality]`) so the model knows it may hold
 recognition errors, returns `ocr_quality` on the citation, and the footer lists
 the source as `scan.pdf, p.2 (OCR 87%)`; the UI shows an OCR badge on the source
 card. A full reading names the visible documents still waiting for OCR apart
@@ -1959,11 +2510,38 @@ the method library where one fits) and answers with a result description; a
 finished task gets a report description, the draft (`task_report.py`). The model
 sees each table's columns, a few sample rows and, for a source table's text
 column with at most 12 values (a status, a type, a site), the values it holds, so
-that a query filters on what the data holds, not on what the sample rows show. The
+that a query filters on what the data holds, not on what the sample rows show. A
+table shown by its first rows says so ("the first 3 of its 12 rows shown; the table
+holds all 12"), and the planner is told a step's query reads every row: it never
+asks whether the rest of a table can be had (X21, test 8: UC14's planner saw 3 of
+12 requirements and asked back). The
 adapter runs it as a background job (`office_task.py`, `service._task_worker`).
 It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
 `ADAPTER_OFFICE_AGENT=on` only; otherwise every call below is 403
 `office_agent_off`.
+
+Readable file types (`workpack.READABLE_EXTENSIONS`, equal to
+`rag_service/document_extract.SUPPORTED_EXTS`): Excel, CSV/TSV, Word, PowerPoint,
+PDF, the text formats, and since R-Kö1 RTF, OpenDocument (ODT, ODS, ODP: tables
+into the engine like XLSX/DOCX/PPTX), e-mail messages (EML and Outlook MSG) and
+ZIP archives. A message or archive is one file of the pack: its text lists the
+headers and the attachments (files) with the reason one is not read, and the
+tables of its readable members are loaded with the path `<file> › <member>`
+(`source.container_path` is the file itself). One level only (a ZIP in a ZIP, a
+message attached to a message is listed, not opened); the limits are the RAG's
+`RAG_ARCHIVE_*` settings. The RAG reads an `.msg` with olefile
+(`rag_service/container_read.py`); the adapter itself stays stdlib-only.
+
+Scans (O3): a scanned PDF (no text layer) and an image file (PNG, JPEG, TIFF, BMP;
+never fetched for the pack) take the text the index already recognised, through
+`POST /rag/document_ocr` for the same path and version (the mtime the index was
+given, and the size) under the request's scope and the caller's ACL; nothing is
+read again. The text keeps an `[OCR page n, q%]` line per page (`, low quality`
+under `RAG_OCR_MIN_QUALITY`), the pack file carries `ocr {pages, low_quality}`
+and the planner reads "recognised by OCR". A scan the index is still reading is
+unreadable for now with `reason_code: ocr_pending` (the UI asks to run the task
+again later); one the index has no text of keeps `scanned` / `image`. A scan inside
+a message or archive is listed, not read (O4).
 
 Summary rows (R-K2): an export mixes records with rows that add them up (an SAP
 list's `*` lines, a pivot's "Bramac Összeg" and "Végösszeg", BEx "Eredmény" /
@@ -1991,21 +2569,221 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
 - a plan control passes only on the rows its query tested: when the rule names a
   column of a result table that is empty in some rows (SQL compares an empty value
   to nothing, so "every row's code is in the dictionary" passed on rows without a
-  code), the control fails on those rows (`unchecked`), and the reviewer sees them;
+  code), the control fails on those rows (`unchecked`), and the reviewer sees them.
+  Only the empty rows the control's query would select are counted (X33): the
+  engine reruns the query with each empty cell set in turn to a probe value ("",
+  "-", 0, ±1e15; `TableStore.probe`, a CTE shadowing the table, nothing stored), and
+  a row the query filters out with every value (a `WHERE` on another column) leaves
+  the control passed. A query that fails on the probe, or a table over 200 rows,
+  keeps the stricter reading;
+- a control's query that returns its own verdict instead of the rows breaking the
+  rule (one column, every value a pass word the query writes in a `THEN`, `ELSE` or
+  `IIF`: "CASE WHEN <counts agree> THEN 'ok' ELSE 'fail' END") passes on "ok"
+  (`task_checks.verdict_passed`, X33: the .48 run's complete v2-UC04 was partial on
+  that one "ok" row). "fail", a value read from the data or a row with other columns
+  stays a failure;
+- compliance matrices (X26, `compliance_guard.py`, no model): a result table with a
+  requirement column, a status column holding "met" and a commitment, quote, source
+  or reasoning column is checked row by row after its step. The status column is
+  found by its header or, under any header ("Megállapítás", "Eredmény"), by its
+  values (mostly verdicts, one "met"); the commitment column by its header
+  (vállalás, ajánlat, megoldás, műszaki leírás, teljesítés módja…), the requirement
+  by its header or as the longest text column before the commitment (the description,
+  not its area: "Eszközök", .51). A "met" whose
+  commitment is empty or says there is none becomes "missing" (the column's own
+  wording, or "No commitment"); a marketing claim becomes "Not verified". A
+  commitment must match its requirement in content: a subject word (stems, acronyms
+  such as SMS or WCAG, the synonym groups of `SYNONYMS`: availability / uptime,
+  repair / fix, WCAG / accessibility…) and its figures (a figure below "at least",
+  above "at most" or "within" is a deviation, "Eltérés"). A commitment of another
+  subject (the .49 run: the technical description's points laid next to the
+  requirements in order) moves back to the one requirement it fits best and is
+  judged there: "met" stays only when it covers the requirement's figures, a
+  missed bound is a deviation; a requirement it fits nowhere gets "Not verified"
+  and its commitment cell says that no commitment matches (the wrong text leaves
+  the row). The fixes (the status and the moved or cleared cells) are written into
+  the table before a later step reads it (`TableStore.set_cells`), listed in the
+  step's `guarded`, and the engine control `content_compliance_<step>` fails, so the
+  result is `incomplete` (partial) with the rows named in the report. A false "met"
+  is worse than a stop; the guard does not see a deviation in meaning when the words
+  match (on-site vs remote training). Test 9, .50 (UC20 questionnaire): "igazolható"
+  / "verifiable" is a "met" value, a question column stands for the requirement and
+  an answer, evidence or actual column for the commitment; an open row takes the
+  commitment that slipped off another row. A range a "met" row is backed by must
+  hold the requirement's range of the same kind ("DN100–DN400" against
+  "DN50–DN300" is a deviation). The source register tables of the task (the
+  parameter and rule tables, `item_checks._source_tables`) are read too: a cited
+  certificate (or, citing none, every certificate of the subject) whose status is
+  in progress, not usable, revoked, suspended or expired leaves the row "Not
+  verified", its range is checked like the row's own. 33/2 (the .51 test, UC14 and
+  UC20): a row is consistent with itself. A "met" stays only with a source (a table
+  with a source column whose cells are empty or say "no source": "Not verified"),
+  with the requirement's measured figures in its commitment (99.5%, 36 months, 4
+  hours; years count as months: "3 years" keeps "36 months"; a count may be worded
+  otherwise) and without another cell that denies it ("no commitment" in the
+  reasoning beside "met"); the reasoning cell names the reason, to be checked. An
+  answer column ("Válasz", "Answer") follows the row's final status: a row not
+  verifiable, deviating or missing keeps no "yes" ("igen, teljesítve" becomes "nem
+  igazolható; ellenőrizendő"); the questionnaire's own input columns ("kötelező")
+  stay as they are. A commitment column under a header of the model's own ("Allaszas"
+  for "Vállalás", .51) is the text column just before the source column; a slipped
+  commitment moves only to the row it fits best of all the requirements (the SMS
+  commitment, already on the SMS row, does not move to the accessible interface for
+  sharing "beteg"); the row it moved off keeps none, whatever its status (the 8-hour
+  support commitment also stood, "eltérés", on the WCAG row): "Not verified", or its
+  "missing". A table without a status column whose commitment or answer cells
+  open with their verdict ("Igen, IP68 védelem", "ELTÉRÉS: ±0,5%"; UC20 .51) is judged
+  on that column: the verdict and the commitment share the cell ("Eltérés: 48 órán
+  belül", "Nem igazolt: …"). A standard's number ("ISO 9001", "9001:2015") is no
+  figure; "within" bounds a period, not a quantity ("85 db 8 héten belül" keeps "100
+  db-ig 6 hét"). 34/2 (the .52 test): a deviation list against the house's standard
+  values ("Elvárt érték", "Standard érték", "Eltérés": "nincs eltérés", UC20) is a
+  matrix too: "no deviation" is its "met", the standard value its commitment, the
+  question with its expected value its requirement; a 48-hour SLA against 24 hours
+  is "eltérés", a bare figure of another unit ("24 hónap" for "85 db 8 héten belül")
+  and a standard's number on another subject are "Not verified". The questionnaire's
+  own row in the registers (the requirement itself) backs no range: K05's
+  DN100–DN400 against the certificate's DN50–DN300 is a deviation. A matrix whose
+  reasoning is its only evidence ("Állapot", "Indoklás", UC14) is paired by that
+  reasoning; a row left "missing" whose figure stands in a clause of another row's
+  commitment ("8 órán belüli hibaelhárítást és 24 hónap jótállást") becomes a
+  deviation when the clause misses its bound (36 months), the clause in its note. A
+  header written as one word ("StandardErtek") reads as its words; a bare standard value
+  ("48") is judged by the figure its reasoning names ("48 óra"); a row whose own
+  commitment moved away takes "met" from the commitment paired to it (KOV-07,
+  Frankfurt), and a status the guard sets rewrites the reasoning beside it;
+- an output step whose source column is empty in some rows while the request asks for
+  sources (X26: UC14's KOV-04..12 written as "no commitment" from one template) is
+  asked once, naming those rows, to look each up in the documents; a row that stays
+  without a source fails `content_source_<column>`. When no later query of the step
+  runs, the result before the question stands. The planner is told not to list a
+  coded list's items or verdicts in a step's task;
+- a plan reply cut at its budget (4096 tokens, the model's `done_reason`) is asked
+  again once with the same prompt and 8192 tokens, and only then for a shorter plan;
+  an SQL reply cut at 3072 tokens once with 6144. A query SQLite refuses for its
+  syntax is repaired once without the model where a UNION's usual slips caused it
+  (`sql_repair.py`, X33: a comma after a part's last column, ORDER BY or LIMIT inside
+  a part, a part in parentheses; noted under the step's `respelt` as `syntax: ...`),
+  and runs through the same read-only `TableStore.query`; otherwise the analyst is
+  shown the text before the token SQLite names;
+- a computed table that judges a figure against its threshold ("Gyakorlat (év)",
+  "Min. gyakorlat (év)", "Gyakorlat teljesülés"; `verdict_checks.py`, .50 UC16: every
+  role "Elégtelen" at 9 against 5 years) gets the engine control `threshold_<step>_…`:
+  the rows whose verdict contradicts their figures. It goes into the correction
+  rounds like a plan control (the reviewer corrects the step, it may not rewrite this
+  control); still failing, the result is `check_failed` (partial);
 - a control whose query read no table of the result, or only empty ones, is
   `vacuous` ("not checked"), never "passed";
-- the result is `unverified` (partial) when a plan control could not be run, or
-  none of them tested a row of the result;
+- the result is `unverified` (partial) when a plan control could not be run, was
+  `vacuous` (X24: in the measured runs a "done" beside such a control missed
+  required parts), or none of them tested a row of the result;
+- a plan control that only checks the order of the rows (its rule names an order,
+  ranking or sorting and no condition or content; `task_checks.order_only`) and still
+  fails after the corrections is reported as failed but does not stop the result
+  (X24: a complete report is not partial for its order alone);
+- `assumed` (partial, X24): the task computed with an answer to its own question that
+  the user did not give and that the request or the documents do not state (an
+  unattended run, `ask=assume`, or the question-round limit). A question whose
+  default the planner bases on words (`basis`) found verbatim in the request, its
+  parameters or the documents (X23: the date the request names, "határozatlan" =
+  does not expire) is not asked: the task computes with that answer, and the report
+  lists it as assumed with those words. Only a question without such words stops the
+  task. A question the user answered is never asked again, even reworded (X23b:
+  their content words share most stems, or some and the earlier answer is one of the
+  new options; X28: a few terms count as one stem across their synonyms, igazolás =
+  tanúsítvány = certificate, érvényes = hatályos = valid, and a quoted term of both
+  questions, „határozatlan", with 40% of the stems shared, is the same question); and no question asks for an upload or pasted text (X25b, K2): such
+  sentences and options are left out and the question points to "Add folders or
+  files" instead;
 - `incomplete` (partial): the request names a period (an ISO week such as
   "2026-W46" or "46. hét", a month, a quarter) and no source table has a date in it
   (another week's data stood in for it); an output column of the plan is empty in
   every row; an output has at least twice the rows of all the source tables
-  together (a join that multiplied rows).
+  together (a join that multiplied rows); the request asks for sources or evidence
+  and an output column holding them (a source, evidence column; not one of what is
+  missing, nor a note) is empty in some rows (UC31: half the questions without a
+  source); an output whose title names a ranking, a breakdown or a summary
+  ("veszteségrangsor", "gép×hét bontásban", "top 10", "Rangliste", "opdeling",
+  "összesítő") has no row while the source tables have rows: every row was filtered
+  out (W2, UC10). A list of exceptions (its title names missing, excluded, expired
+  items, deviations, anomalies, errors ...) may rightly be empty and stays `done`;
+- `refine_unverified` (partial): a refinement (R-M9) asks for a correction (fix,
+  correct, convert, replace ... in the four languages) and the column its message
+  names holds no value it did not hold in the result it refines (rows dropped or
+  reordered are no correction); a message naming no column of that result needs some
+  value of it to change. The planner's summary may still say "corrected" (T08); the
+  stop line says the correction could not be verified;
+- what a refinement keeps (W5): the planner, the editor and the writer of a text
+  read the result being refined in full (up to 8 tables, 8000 characters,
+  `task_context`), with the rule to produce all of it again and change or leave out
+  only what the message names. The engine then compares the result with the one it
+  refines (`task_checks.dropped`): a table the message does not name at all and the
+  new result lacks is taken over unchanged (`restored`, its origin and a note say
+  so, in the four languages); a table named only in part (a column, a row, a word of
+  its title), a column, or a labelled row of a short table (at most 50 rows, a
+  distinct text in every row) that is missing makes the result `refine_dropped`
+  (partial), with the control naming what is missing. What the message names may go
+  (to change or to leave out: "hagyd ki a kötbért"); a message that narrows the
+  result ("only", "filter", "shorten") without asking for a change is not compared
+  ("only fix the unit" is). For a written text (R-M16) a refinement is a text too
+  when the request it refines asked for one, and a part of the previous text its
+  message does not name, which the new text lost, is put back at its place with a
+  note (`prose_task.keep_sections`).
 
-Before the task stops for inputs its plan finds nowhere (`data_missing`), the
-planner sees them once more: a value the request states is a parameter, a text a
-document holds is found in that document, a column is named as the tables list it,
-and what the request asks to mark as missing is a finding, not a stop.
+A week is the ISO 8601 week in the engine's SQL: a query's `strftime()` with a week
+code (`%W`, `%U`, `%V`; `%G`, `%u`) runs as `iso_strftime()` (SQLite's `%W` makes
+2026-11-23, ISO week 48, its week 47; X1).
+
+Before an input its plan finds nowhere counts as missing, the planner sees it once
+more: a value the request states is a parameter, a text a document holds is found
+in that document, a column is named as the tables list it, and what the request
+asks to mark as missing is a finding, not a gap.
+
+A recipe parameter the binder leaves out (W10: the qwen binder often drops the
+`parameters` object of `variance_bridge` twice in a row, and the planner's own SQL
+then took over with a mix effect of 0) is read from what it bound when the
+recipe's `derive` says how and the data leave no choice: the two periods of the
+two monthly exports (`{"value": "2026-09"}`, `{"value": "2026-10"}`), the only line
+currency that is not a rate's currency. Anything less plain (three periods,
+two currencies without rates) stays missing, as before; the binding record lists
+what was derived (`derived`).
+
+Partial instead of empty (K1): a task always shows what it computed and why the
+rest is missing; "no result" only when nothing was computed, and then with the
+reason.
+
+- An input no source holds (a need of the plan without a source, or naming a column
+  that does not exist; a role of a recipe the pack lacks, or a decisive one left
+  null once answered or not asked) no longer stops the task before computing. It is
+  an open point of the result (`questions`, `kind: "missing_input"`, "no source,
+  left open"), the prompts that follow list it under MISSING INPUTS with the rule
+  that nothing stands in for it (no other column, constant, default or assumption:
+  a column that needs it stays empty, and the R-K6 check of an output column empty
+  in every row still applies), the recipe that lacks it is left out, the steps run,
+  and the result is `partial` with the stop `data_missing` ("what could be computed
+  without it is shown"). With a sample nothing changes (see "No stop on a missing
+  input").
+- When no output step could be computed but working steps were, those tables are
+  the result (`working: true`, "a working step of this task: the requested tables
+  could not be computed"); such a result is never `done`.
+- W3 (T03): a plan with no steps that asks a question or names a need no source
+  holds (qwen4's "the files hold no such data, where are they?") is the planner's
+  answer, not a broken plan: the task stops at its questions (it used to end as
+  `plan_invalid`, "the task produced no result"); unattended or past the question
+  rounds it ends empty with `data_missing`. When inputs no source holds left the
+  result without a single row and the task may ask (an interactive run: not a
+  schedule, not past the question rounds, no sample, no text the box writes), it
+  asks instead of ending empty, once: one
+  open question `missing_data` (`kind: "missing_input"`) in the request's language
+  naming what the files lack, "which data did you mean, or which file holds it?";
+  the answer (or the files added with it) runs the task again, which then ends as
+  below if the data is still not there.
+- A task with no table at all (`task_status: "empty"`) still gets its report
+  description, worded by the code without an editor call: the stop reason (for
+  steps whose queries were refused to the last attempt: "no step of the calculation
+  could be computed"), the open points and the steps not computed. The panel shows
+  it under "No result: the reason and what is missing"; there is nothing to approve
+  (`/ui/task/approve` 409 `no_draft`, `outputs` empty).
 
 - **Start**: `POST /api/v1/ui/ask` with `{query, task: {folders, files, params},
   lang, purpose}`. `folders` and `files` are drive-absolute paths (at most 200);
@@ -2076,7 +2854,7 @@ and what the request asks to mark as missing is a finding, not a stop.
   master when the library has one, else the built-in look; a task with a filled sample
   saves that, see "The sample of a task" below). In a local room
   the file is uploaded as the caller's into `<room>/<ADAPTER_TASK_RESULT_FOLDER>/`
-  (`YYYY-MM-DD HHMM <title>.<format>`, numbered `(2)`, `(3)` when taken), scanned
+  (`YYYY-MM-DD HH-MM <title>.<format>`, numbered `(2)`, `(3)` when taken), scanned
   and indexed like any upload; this needs the store writer right
   (`ADAPTER_STORE_WRITERS`). The time in the name (and the document's date) is the
   caller's local time: `utc_offset` is the browser's offset in minutes east of UTC
@@ -2088,7 +2866,10 @@ and what the request asks to mark as missing is a finding, not a stop.
 - **Our own earlier outputs stay out.** The result folder and, on a ViVeSecBox drive,
   the box's save folder (`ViveSec/<year>-<month>/` at the drive root,
   `wsfs.BOX_SAVE_FOLDER`) are left out of task proposals, work packs and chat
-  retrieval, unless the user names or selects a file or folder in them.
+  retrieval, unless the user names or selects a file or folder in them. Only the
+  period folders the box saves into count (`ViveSec/2026-12/…`, `ViveSec/2026/07/…`,
+  any case): a top-level folder of that name the user filled (`Vivesec/GYIK.docx`,
+  a reseller pack, R-K11) holds sources like any other.
 
 The work pack is built again when the task runs, inside the request's scope (the
 scope check runs again, so a path that left the scope fails the task), with the
@@ -2121,9 +2902,110 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_TASK_QUEUE_MAX` | `3` | Tasks one user may have waiting (1..20). |
 | `ADAPTER_TASK_SUGGEST_SECONDS` | `60` | Seconds the task classifier call may take, waits included (5..600); past it the message is uncertain. |
 | `ADAPTER_TASK_QUESTION_ROUNDS` | `2` | Answered question rounds after which a task no longer stops at a question (1..10, R-M13); that run computes with the assumed answers and says so. |
+| `ADAPTER_TASK_PLAN_TEXT_FILE_CHARS` | `20000` | Characters of one document's text the **planner** reads (1..100000; a cut text says so). Invalid or below 1: the default. |
+| `ADAPTER_TASK_PLAN_TEXT_TOTAL_CHARS` | `100000` | Characters of document text the **planner** reads in total (1..100000; the documents past it are named as left out). Every other call of the task (method binder, analyst and its SQL corrections, controls, fixes) keeps 6000 per file / 20000 in total: the SQL corrections resend whole earlier prompts. At ~2.1 characters a token, 100000 characters and the plan's retry stay under `ADAPTER_NUM_CTX=65536`; the planner call gets slower with the text (measured 2026-12-05: no measurable change up to ~29k prompt tokens on Ollama). A vLLM server needs `max_model_len` of at least 65536: it refuses a longer prompt instead of cutting it. |
 | `ADAPTER_TEMPLATE_FILL` | `on` | E32: fill a task's named sample (`task.sample`) in its own format; `off` (or an unknown value, with a warning) saves the own report with the notice `template_fill_off`. |
 | `ADAPTER_TEMPLATE_MAX_ROWS` | `5000` | Rows one data range of a filled sample workbook may get (1..100000); a longer engine table falls back to the own report (`too_many_rows`). |
-| `ADAPTER_PPTX_MAX_SLIDES` | `30` | Slides of one presentation the adapter writes (1..200; E32 S5): a saved chat answer, or a task's result as PPTX; a longer deck is cut (the cover and the sources slide stay, the notice `slides_cut` says how many went). |
+| `ADAPTER_PPTX_MAX_SLIDES` | `30` | Slides of one presentation the adapter writes (1..200; E32 S5): a saved chat answer, or a task's result as PPTX; a longer deck is cut (the cover and the sources slide stay; the continuation slides of a long table go first, the notice `rows_cut` says how many rows are not shown, `slides_cut` how many slides went). |
+
+### Scheduled tasks (F2, R-M12)
+
+A finished and **approved** task can run again by itself (`recurrence.py`,
+`schedstore.py`, `task_schedule.py`, `service._schedule_*`):
+
+- **Rule** (`POST /api/v1/ui/task/schedule/create` `{job_id, recurrence:{freq, time,
+  weekdays_only | days | day}, output?, format?, target?}`): daily (every day or
+  Monday to Friday), weekly (days 0..6, Monday = 0) or monthly (day 1..31, a day past
+  the month's end is its last day, or `"last"`); `time` (HH:MM, steps of 5 minutes) is
+  when the result must be **ready**, in the box's zone (`TZ`, zoneinfo; UTC without
+  one; a time in the spring gap is the next valid minute, a doubled autumn time the
+  first). The runner starts earlier by its estimate (75th percentile of its own runs
+  x 1.25, first 1.5 x the approved run, at least `ADAPTER_SCHEDULE_MIN_LEAD_MINUTES`,
+  at most six hours); runs due within 24 hours are lined up backwards from their
+  deadlines. `list`, `update` (`state: active|paused`, `recurrence`, `output`/`format`,
+  `target`; resuming checks the drives against the caller's scope now, a new rule
+  or a resume takes the next deadline from now) and `delete` take the schedule's
+  `(user, drive)` key like the task list: another user's schedule is 404. Every call
+  is a POST with a JSON body (the tile drops a GET's query) and is logged
+  (`task:schedule:create|update|run|delete`).
+- **Target**: any drive the caller is granted (checked against the live scope at
+  create/update, and fresh at every run like the drives the task reads); the run's
+  own scope stays the task's drives, the target is only written to.
+- **Run now** (`POST /api/v1/ui/task/schedule/run` `{schedule_id}` -> 202 `{job_id}`):
+  one run at once, by the rules of a run on time (scope computed again, a lost drive
+  pauses the schedule, only a complete result is saved); the periods move to today,
+  the next deadline stays, a restart does not run it again, it is never "late". 409
+  `running` while the previous run goes on; a run still going when the next one is
+  due skips that one (`overlap`), as for any run. A round and a "Run now" share one
+  lock (`task_schedule.Runner(lock=)`).
+- **Preview** (`POST /api/v1/ui/task/schedule/preview` `{job_id | schedule_id |
+  proposal_id, recurrence?}`): the next run's request with its periods moved, the
+  moves, the run date, when it is ready and starts. Read-only.
+- **Run and schedule** (`POST /api/v1/ui/task/start` with `schedule: {recurrence,
+  output?, format?, target?}`): the proposal starts as today; the schedule is kept
+  `awaiting_approval` (not run, not resumable, editable) and switches on when the
+  first result is approved (`/ui/task/approve` -> `schedules`), built from the
+  approved task (an answered question's or a refinement's follow-up counts). A
+  refused schedule refuses the start (nothing runs); one the log could not take is
+  `schedule_error` beside the started task.
+- **What runs**: the approved request (a refinement's: the original with the
+  refining messages under "Additional instructions:"), its files and folders
+  listed again (new files in, deleted ones out, our own outputs never), its
+  parameters and answered questions, never the conversation. Its periods (ISO
+  week, month, quarter; `task_checks.shift_periods`) move with the run and keep
+  their distance to it (week 48 asked in week 49 runs as week 50 in week 51); a full
+  date stays; the run's date goes to the planner for relative words. The report
+  lists both. A question with a default is assumed; one without stops the run
+  (`office_agent.ASK_UNATTENDED`).
+- **Rights**: computed again at every run, without a request: the entitlements
+  file, the box probe asked fresh (never the cache; `drive_probe` `fresh`,
+  `strict`) for drives the file does not grant, the linked account's rooms;
+  intersected with the stored scope (never wider). A drive of the task (its
+  folders', its sample's, the target) no longer granted, or a locked user, pauses
+  the schedule and lists the skipped run; an unreachable box or a full queue is
+  tried again every 10 minutes until the deadline, then listed as skipped. The ACL
+  is the user's now (directory lookup). A web (local) account of a paired box
+  (`TWO_CHANNEL` with `ADAPTER_AUTH_URL` + `ADAPTER_LINK_KEY_FILE`) may schedule
+  too: at every run the adapter asks the auth service for the account
+  (`POST /auth/link/principal`, link key, loopback; no session or token) and
+  grants what its web channel would give it now (`_web_drives`: its rooms and
+  its linked ViVeSecBox user's entitled drives, no box probe); its roles are the
+  account's (ACL, store writer), its file channel user the ViVeSecBox user it is
+  linked to now. A suspended, revoked or deleted account pauses the schedule
+  (`user_locked`); an auth service that cannot answer is tried again
+  (`lifecycle_unavailable`). Without the link (or in standalone mode) a web
+  account gets 403 `schedule_unsupported`.
+- **Save rule** (D1): only a complete result (`done`, no open question) is saved,
+  as the schedule's output and format (default: the last manual save), to its
+  target (default: where it was last saved), as `/ui/task/save` does; the run
+  carries `task_approved {by, at, schedule_id}`, the log `task:approve` and
+  `task:save`, and the report's file the line "Scheduled run, without human
+  approval (date)" in its language. A partial result waits for the manual
+  approval; a question, a failure or a skipped run is only shown. When the file
+  cannot reach the drive the copy stays downloadable; when the channel was down
+  (`no-channel`) the run's `schedule.redeliver {stored, target, attempts}` marks it
+  and the runner's round sends it again once the channel is up (`fs_ready` with a
+  connected ws-fs): in the user's name, with the user's lock and the target's
+  right checked again (lost: given up, `gave_up`), at most every 5 minutes, 12
+  tries within 24 hours of the run. On success the run and its save turn `saved`
+  with the drive path and the stored copy is deleted.
+- **Runs**: ordinary tasks of the task queue (one at a time, the GPU gate's task
+  class), listed with `schedule_id` and `schedule` `{outcome: saved | stored |
+  partial | question | failed | not_saved | skipped, reason, path, late, due}`;
+  a skipped run is a failed task (`error: schedule_skipped`, `reason: missed |
+  overlap | out_of_scope | user_locked | source_unavailable | queue_full`). A
+  deadline missed while the box was off runs once within
+  `ADAPTER_SCHEDULE_CATCHUP_HOURS`, older ones are listed as missed; a run still
+  going skips the next one (`overlap`); a run the restart interrupted runs once
+  more. A locked or deleted user's schedules pause (lifecycle).
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `ADAPTER_TASK_SCHEDULE` | `on` | `off` (or an unknown value) turns scheduling off; off anyway without the office agent, the job store or the schedule store. |
+| `ADAPTER_SCHEDULES_DIR` | `schedules` beside `ADAPTER_JOBS_DIR` | One JSON file per schedule, written atomically; `off` keeps none. |
+| `ADAPTER_SCHEDULE_MAX_PER_USER` | `0` | Schedules one user may have (0: no limit). |
+| `ADAPTER_SCHEDULE_CATCHUP_HOURS` | `12` | How long after a missed deadline it still runs once (0..72; 0: never). |
+| `ADAPTER_SCHEDULE_MIN_LEAD_MINUTES` | `15` | The least time a run starts before its ready-by time (0..360). |
 
 ### Full review of a chat question (R-M5)
 
@@ -2139,8 +3021,25 @@ total, a list, all of something) and its files are read whole instead
 - **The files**: the named or selected files (a selected folder: its files), else
   the folder the question names, else every file of the request's scope; always
   inside the server-side scope and visible to the caller, our own earlier outputs
-  only when named. More than `ADAPTER_FULL_REVIEW_MAX_FILES`: only the
-  `ADAPTER_FULL_REVIEW_ANCHOR_FILES` files the content search ranks best are read.
+  only when named. More than `ADAPTER_FULL_REVIEW_MAX_FILES`: only
+  `ADAPTER_FULL_REVIEW_ANCHOR_FILES` files are read, those the task proposal's
+  weighing picks (`office_suggest.propose`: names, folders, table headers,
+  identifiers, passages) first, the ones with search passages leading, then the
+  content search's best (X34: a log and an export whose rows write none of the
+  question's words, only their names and columns do).
+- **Register comparison** (X34, `register_compare.py`): a question about what is
+  missing from or contradicts another record ("hiányzik", "ellentmond", "eltér",
+  missing, contradict, fehlt, widerspricht, mangler, …) compares the tables it reads
+  (the review's files, or on the Office chat's focus the tables of the units its
+  passages came from; at most 6) over every row: two tables sharing a column of
+  record identifiers ("minta_id") give the identifiers only one of them has, and
+  the contradictions: the same-labelled columns of two exports, or for an export
+  beside an event log the export's time columns against the log events that start
+  with the column's name ("beerkezes" / "beérkezés, mintaátvétel"; "tárolás hűtőben
+  analízisig" does not name "analizis"). Its context comes first, cited as the
+  export, with the rows of the flagged records of both tables; rows not indexed or
+  a cut-off document mark it incomplete. `retrieval_debug.register_compare` holds
+  `{pairs: [{tables, key, shared, only, conflicts, gaps, complete}]}`.
 - **Map**: every passage of those files (`/rag/document_context`), in groups of
   `ADAPTER_DEEP_BATCH_CHARS` (small files share a call); each call gives every file
   of the group a short answer and the findings, each with a quote that must occur
@@ -2157,13 +3056,97 @@ total, a list, all of something) and its files are read whole instead
   the UI), then `write`. The review runs in the heavy slot, so its model calls are
   "task" work on the GPU gate; the answer itself is a chat call. The reply carries
   `full_review` `{kind, basis (named|folder|scope|anchored), files, pool, reviewed,
-  relevant, unreadable, not_read, limit, calls, partial, offer, seconds}` and
+  relevant, unreadable, not_read, limit, calls, partial, offer, seconds,
+  queued_seconds, unchecked_days}` and
   `retrieval_debug.retrieval: "full-review"`.
-- Any other question keeps the top-k search unchanged, and so does the Matrix AI.
+- Any other question takes the Office chat's retrieval (R-K9, below), and the
+  Matrix AI keeps the top-k search unchanged. "How many" followed by a unit asks for
+  one quantity, not for items (test 6, V1/V6: "Hány nappal az audit napja előtt…",
+  "how many days", "wie viele Tage", "hvor mange dage", hours, percent, an amount;
+  `aggregate.MEASURE`, also kept out of the counting note), and a bare "összeg" /
+  "végösszeg" is one amount: a total only after a plural ("az ajánlatok összege")
+  or "minden …".
   The coverage note carries the counts of files, so a count of files is grounded;
   a total the model adds up is in no passage, and the grounding check
   (`confidence.py`) treats it as any ungrounded figure (it may replace the answer
   with the defensive reply). Exact totals over tables remain the task's job.
+- **Day counts** (test 6, V1: "1090 nap", right 38): the map step calculates no date
+  differences and never borrows a similar column for a value another file holds. A
+  day count in a file's answer or a finding's note that neither the file's text
+  writes nor the answer's own two dates give is replaced by "[ellenőrizetlen]"
+  ("[unchecked]"; `unchecked_days` in `full_review`), and only the verbatim quotes
+  are the context's `evidence` for the number check. In every answer
+  (`confidence.py`, `date_check.py`) a number of days counts as grounded only as a
+  figure a source writes or as the difference of two dates the answer writes (one
+  more for counting both ends), whatever digits of the sources it matches;
+  business days are not checked. A number of hours ("79 óra", "29 óra 30 perc",
+  "hours", "Stunden", "timer"; test 8, X16) is held the same way: a figure a source
+  writes, or the whole hours (down, nearest or up) between two moments with a time
+  the answer writes ("2026-11-02 08:15" … "11-05 15:15", the year taken from the
+  last full date), or 24 times a day span.
+- **Small calculations** (test 6, V7): an equation in an answer ("8 + 6,5 + 4 = 18,5
+  óra", "(8 + 6 + 4) / 3 = 6,0", "1 200 Ft × 3 = 3 600 Ft") is recomputed
+  (`arith_check.py`, used by `confidence.py` and, for an uncited Office hybrid
+  answer, `office_grounding.unsourced_figures`). Its result is grounded when the
+  equation holds and every operand is a value the sources write (not a few of its
+  digits), an earlier result, 60/100/1000 or an average's item count; a wrong result
+  and an unsourced operand are ungrounded (suppressed or flagged as any other). Only a
+  quotient may be rounded. Figures are read as "1,234.5", "1.234,5" and "1 234,5",
+  with units (óra, perc, Ft, %, …). A count is grounded when the answer lists its
+  items ("3 ticket (T-101, T-102, T-105)", or bullets after a colon). Up to 60 tokens
+  per equation; dates are `date_check`'s.
+- **Unchecked calculations are marked, not refused** (test 8, X1: UC04 Q2 "12 ×
+  4 850 000 = 58 200 000" for an "annual" cap, UC07 Q2 "19 100 m² × 29 Ft = 553 900"
+  for prices 312 → 341 got the defensive reply). A number a source writes as a word
+  ("tizenkét havi díj", "three", "zwölf", "tolv"; 2–99, HU/EN/DE/DA) is a source
+  figure. An equation that holds and has a source figure, whose other operands are a
+  calendar factor (3, 4, 6, 7, 12, 24, 52, 365), a source figure times or divided by
+  one (or by a small number a source writes), or one operation of the source figures
+  on its line, is *unchecked*; so is a figure written outside an equation that follows
+  the same way (`arith_check.implicit`: "553 900 Ft: 19 100 m², 29 Ft/m² more (312 →
+  341)"). Such an answer stays: adherence 10/25, at most amber (`degraded`
+  `unchecked_calculation`, `context_adherence.unchecked` / `unchecked_figures`), a
+  note under it names the figures (HU/EN/DA/DE; in the Office chat it points to the
+  task button, elsewhere to the sources; backend `(unchecked calculation noted)`). A
+  wrong result, an unsourced term of a sum, an equation with no source figure and a
+  figure no operation gives still replace a short answer with the defensive reply,
+  which no longer starts with "Rendszerüzenet:" / "System message:" (it read as an
+  internal message). Applies to the grounded path, Matrix included, and to a cited
+  Office hybrid answer.
+- **Broken digit grouping** (test 6, V9: "2 340 00 Ft" passed as a part of the
+  source's 2 340 000): a figure whose space groups after the first are not all three
+  digits long is grounded only when a source writes it exactly so. Before that, the
+  answer's broken figure is fixed (`arith_check.fix_grouping`, backend label `(number
+  grouping: fixed)`, test 9, X34, UC39 Q2: "226 00 Ft" next to "100 000 + 126 000") when
+  exactly one reading with a digit put into a short group is a source's figure, the result
+  of an equation of the answer, or one operation of two other figures of the answer; a
+  two-group figure ("226 00") only before a currency (Ft, HUF, forint, EUR, USD, DKK, kr,
+  €, $), so times and columns ("10 20") stay. No such reading, or several: it stays.
+- **Names of organisations** (test 9, X32, Matrix M5-4: "Nemzeti Bank Pénzügyi Nyomozati
+  Iroda", then "Szankciós Iroda"): the grounding rules (`NAMES_RULE`) let the model name
+  an authority, institution, court or bank only as CONTEXT writes it, else in general
+  words; the hybrid prompt allows a general explanation's official names it is certain
+  of. On the grounded path, and on the Matrix AI hybrid path when the answer has
+  passages (test 9 .50, Matrix M5-4: "Pénzügyi Monitoring Igazgatóság"), the answer is
+  checked as well (`name_guard`): a run of
+  capitalised words ending in an authority's or an institution's head word (Iroda,
+  Hatóság, Hivatal, Egység, Authority, Unit, Behörde, Aufsicht, Styrelse, Tilsyn …, a
+  Hungarian case ending aside) whose ending of two words or more no source, the question
+  or the conversation writes (folded, a hyphen as a space) is asked again once with the
+  name rule (backend `(organisation names: asked again)`); the second answer is kept when
+  it makes up fewer names and brings no foreign script or more English words. A name
+  still left gets a note under the answer (EN/HU/DA/DE) and the backend label
+  `(organisation names: not in the sources)`. Lowercase descriptions, single words, a
+  heading made of the name alone and names with digits are no names. Limits: a source
+  name the answer shortens or translates is flagged, as is, on the Matrix hybrid path, an
+  official name from general knowledge next to the passages (it gets the note); the
+  Office hybrid, a hybrid answer without passages and the conversational answers are
+  not checked (NAV, MNB from general knowledge).
+- **Timings** (V6): every chat reply carries `timings` (seconds: `condense`,
+  `retrieval` with a full review and its heavy-slot wait, `generate` with the
+  language and script retries, `total`; `review_queue`, `review`, `review_calls`
+  for a review; `recognition` for the task recognition before the answer), and the
+  adapter logs them in one `turn timings` line.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
@@ -2172,6 +3155,216 @@ total, a list, all of something) and its files are read whole instead
 | `ADAPTER_FULL_REVIEW_ANCHOR_FILES` | `8` | Files read above the file limit (1..50). |
 | `ADAPTER_FULL_REVIEW_MAX_CALLS` | `40` | Model calls of the map step (1..400). |
 | `ADAPTER_FULL_REVIEW_MAX_SECONDS` | `600` | Seconds of reading (30..3600), the wait for the heavy slot not included. |
+
+### The Office chat's retrieval (R-K9)
+
+A plain Office chat question (`ADAPTER_OFFICE_AGENT` on, no quick action, no
+full review, no sample, no follow-up evidence) no longer takes the best five
+passages of the whole scope. `chat_focus.retrieve`, deterministic, inside the
+server-side scope and the caller's access (`service._office_chat_contexts`):
+
+- **Named or selected files**: searched as before.
+- **A code or a folder the question writes**: a code ("UC11", "UC 3", "K-1042")
+  that is the code group of files (`UC11__karbantartas.xlsx`, `K-1042_panasz.pdf`)
+  or the code of a folder (`UC11_Gyartas/`), or a folder name
+  (`named_files.folders`), narrows the search to those files; the search runs in
+  batches of 20 files (the RAG's `source_paths` limit, at most 5 batches, merged
+  by score, then path), a larger set is cut from one wider search. Nothing found
+  there is answered as not found, never from another folder's files. Periods
+  (W46, Q1, H2), years, versions and standards (ISO 13485) are not codes.
+- **Otherwise**: one wider search (20 passages, 16000 tokens); our own earlier
+  outputs (the task result folder, the box's save folder) go **before** the cut,
+  so saved answers to the same question no longer leave the context empty; the
+  task proposal's weighing (`office_suggest.propose`: names, folders, table
+  headers, period and those passages, by unit, R-M6) picks the files and the
+  top-k search runs on them. With no pick, the wider search's best passages go.
+- **The weighing is a guess, not a limit (test 8, X17)**: the pick gives way to
+  the wider search's passages (`fallback: "uncertain"`) when a passage of the
+  wider search outside it writes at least 2 more of the question's terms (its
+  keywords by word stem, its codes such as "D-207") than the best passage inside
+  it; and when the answer from a picked focus is still "not found" (the box's
+  text, the refusal, or an uncited "not in the documents"), the question goes
+  once more to the model with the wider search's passages (`chat_focus.widen`,
+  `fallback: "not_found"`, `narrowed`: the folders tried first, backend
+  `(focus widened)`). Both stay inside the caller's scope and access; the
+  footnote then names the drive only. A code or a folder the question writes is
+  never widened.
+- **A name match the wider search does not back is no focus (X39)**: a pick made
+  by file or folder names (a "Kezdje itt" file named after the partner portal)
+  gives way (`fallback: "weak"`) when the wider search's best passage lies outside
+  it and writes at least as many of the question's terms as the best passage
+  inside. An uncited answer from the focus that names a focus folder (the model's
+  own "I searched in <folder>") is asked again like a "not found"; a cited one
+  stays. When the wider search holds the same passages, the not-found text names
+  the drive, not the folder. The user's own choice (named or selected files, a
+  written code or folder) is never touched, and the wider search is the caller's
+  own scope and access, never more.
+- **Compared kinds of documents** (test 9, X42: "Does the invoice match the fee
+  table?" answered from the invoice alone in one run of two): when the question
+  names two or more kinds of documents (`office_suggest.DOC_KINDS`) and the focus
+  (a code, a folder or the weighing's pick) holds files of them, each kind gets at
+  least 2 passages (`KIND_PASSAGES`, searched on its files) within the top-k and
+  the token budget; the weakest passages make room, never the last one of a kind.- The reply carries `office_focus` `{basis (named|code|folder|focus|search),
+  folders, codes, units[, fallback, narrowed]}` and `retrieval_debug.retrieval:
+  "office-focus"`.
+- **How many passages**: the request's `top_k` (the UI sends 5), or
+  `ADAPTER_CHAT_TOP_K` when set (1..20, larger values capped at 20; empty,
+  invalid or not positive: the request's). It applies to every basis above and
+  only to the Office chat; the Matrix AI, quick actions and tasks keep the
+  request's. The budget stays `ADAPTER_MAX_CONTEXT_TOKENS`. The Spark installer
+  sets 10 for qwen4:35b-a3b (measured 2026-12-05 on 13 test questions × 3:
+  good/partial/poor 21/9/9 with 10 passages, 17/9/13 with 5, 18/10/11 with 15).
+- **Not found**: the box's own answer (`llm.office_not_found`, EN/HU/DA/DE) names
+  the drives and, for a narrowed search, the folders (at most 5), and suggests
+  naming or selecting the file or running a task. It is not scored as a model
+  claim (folder names hold digits).
+- **No upload request**: when the scope holds a readable file, the sentences of a
+  model answer asking the user to upload, attach, paste or send a file
+  (`llm.strip_upload_requests`, EN/HU/DA/DE; a request form with a file or
+  content word, never a sentence with a `[#n]` citation, a table row, a quote, a
+  code block or a negation) are taken out; a note under the answer says where the
+  box searched and what to do instead (`llm.office_hint`), and an answer that was
+  only such a request becomes the not-found answer.
+- **Task offer**: a not-found answer, or one the filter changed, gets the task
+  offer in chat mode (`office_offer`, `kind: "uncertain"`, `by: "not_found"`),
+  not after a "Dismiss" (`suggest: false`).
+- **Dismiss**: a proposal card is not an answer: the card and its question are
+  left out of the conversation the rewrite and the answer read, so the question
+  asked again after "Dismiss" is answered as asked.
+- **Word stems** (R-K11): every search of the Office chat asks the RAG for the
+  keyword search by word stems (`lexical_stems`, `chat_focus.SEARCH_OPTIONS`):
+  "titkosítással" and "vivesecboxon" find "titkosítást" and "ViVeSecBox".
+
+No new variable. The Matrix AI is unchanged. Measured without a box by
+`harness/usecase_eval.py chat` (fallback embedding; the real embedding's ranking
+decides the absolute figures).
+
+### Source-bound questions in the hybrid Office chat (R-K11)
+
+On the Spark the chat runs on the hybrid profile (`ADAPTER_CHAT_POLICY=locked_hybrid`):
+general knowledge may answer a general question. In the Office AI chat
+(`ADAPTER_OFFICE_AGENT` on, no quick action) a question about the box, its products,
+the user's company or its documents is never answered from general knowledge.
+Deterministically, before the model is called (`office_grounding.reason`, EN/HU/DA/DE,
+accent-folded):
+
+- **Source-bound**: the question names the product or the maker (ViVeSec,
+  ViVeSecBox, "a box", Office AI, Matrix AI), the company profile's effective name
+  or short name, or a name of `ADAPTER_OFFICE_OWN_TERMS`; or speaks of the own
+  company or data ("cégünk", "nálunk", "adataim", "our", "unser", "vores"); or asks
+  about a security or product attribute (encryption, password, recovery, backup,
+  access, licence, warranty, two-factor, GDPR); or names or selects files, or a code
+  or a folder narrowed the search; or asks about a record, a case or what a document
+  says (test 6, V2: "Milyen diagnózis szerepel az MR elrendelésénél?"): a document
+  word (contract, minutes, invoice, referral, case file …) with a definite article in
+  a "where / according to" relation ("a szerződésben", "a szerződés szerint", "az MR
+  elrendelésénél", "in the minutes", "laut Protokoll", "i kontrakten"), a document as
+  the subject of "say / contain" ("Mit tartalmaz a jegyzőkönyv?", "What does the
+  contract say"), "melyik ügyben" / "which case file" / "in welcher Akte" / "hvilken
+  sag", or "szerepel", "is it mentioned", "erwähnt", "fremgår" without an indefinite
+  document ("egy számlán", "a contract"). A question asked in general ("általában",
+  "usually", "normalerweise", "typisk") or about how to write something ("Mit írjak a
+  levélben?", "Mi szerepeljen egy felmondólevélben?", "What should I include …") stays
+  general. A request to write something ("Írj…", "Draft…")
+  is not bound by its topic alone.
+- Such a question takes the **grounded path**: the passages with the grounded rules
+  and the ungrounded-figure check (`confidence.py`), or, with no passage, the box's
+  not-found answer naming where it searched (no model call) and the task offer. The
+  conversation it reads keeps only the exchanges whose answer cited a document
+  (`office_grounding.sourced_history`), so an earlier general answer is not reused as
+  a fact. The reply carries `office_source_bound` (`product|own|topic|pointed|document`);
+  `profile` stays `hybrid` (the conversation's history scope).
+- **Any other question** stays hybrid. Its prompt adds `llm.office_hybrid_rule(lang)` (the
+  box's not-found sentence in the answer language, test 6 V10). An
+  answer without a valid `[#n]` citation that says the documents do not cover the
+  question (`office_grounding.admits_missing`), the box's not-found sentence in the
+  model's own words included (test 8, X15: "A keresés nem hozott a kérdéshez releváns
+  részletet" got the general-knowledge note), is replaced by the not-found answer;
+  any other answer without a citation gets the note "Answered from general
+  knowledge, not from the drive's documents…" under it (EN/HU/DA/DE) and
+  `office_general: true`, unless its own words are the passages' (X41,
+  `office_grounding.drawn_from`: at least 6 content words beyond the question's,
+  60% of them in a passage; backend `(uncited, drawn from the passages)`, held to
+  the sources' figures like a cited answer). Grouped markers ("[#1, #3]",
+  "[#2-#4]") are written as single ones (`split_citations`) before every check, so
+  they count as citations (X41: the note stood under a sourced answer), and a marker
+  between a number and its ending moves after the ending ("2 [#1]-ben" -> "2-ben
+  [#1]"), one glued to a number or code gets a space (`place_citations`, X45); when it
+  writes amounts or percentages (Ft, %, USD, €, kr …)
+  that no passage, the question or an earlier answer holds, a second note names them as
+  unchecked and points to the task button (backend `(unsourced figures noted)`; test 5,
+  Q3: a tax computed from general knowledge). An answer that cites a document is held
+  to the figures of its sources like a grounded one (`confidence.py`): an ungrounded
+  figure replaces it with the standard defensive reply (`(suppressed: ungrounded
+  numbers)`).
+- The grounded profile and the Matrix AI are unchanged.
+
+### Follow-ups that reshape the previous answer (Q10)
+
+A short Office chat message that only asks for the answer just given in another
+form ("tedd táblázatba", "Word-fájlként", "rövidítsd le", "as a table", "als
+Tabelle", "som tabel"; `chat_followup.reshapes`, EN/HU/DA/DE, at most 12 words, no
+file name) is not rewritten and searched again. `chat_followup.reshape` takes the
+passages the previous answer cited (its stored `sources`), walking back only over
+such reshaping messages: when that answer cited nothing, nothing is reused. Each
+chunk must still be in the request's corpora and its file inside the scope and
+visible to the caller; the RAG checks the chunks again (scope and ACL). The search
+runs on those files only, with the chain's original question, the cited passages
+first (`evidence_chunk_ids`, `source_paths`). The answer takes the grounded path
+(`office_source_bound: "follow-up"`, `follow_up_sources: <n>`): the passages, the
+no-calculation rules of the strict profile and the ungrounded-figure check, so a
+date or count the model writes anew is caught; no general-knowledge note. On the
+hybrid profile, a turn the condense step takes for one about the conversation itself
+("foglald össze, amit mondtál") in a conversation with a cited answer is answered on
+the grounded conversational path (`office_source_bound: "conversation"`): no new
+fact, its figures checked against the conversation.
+
+The "Adatkontroll & Audit Info" footer is the box's: a block of that title the model
+wrote into its answer is removed before the answer is stored or shown
+(`docgen.drop_audit`), and a saved chat answer (`/ui/save`, `kind: "answer"`) leaves
+every such block out. A retrieved passage that carries the footer (an earlier saved
+answer outside the box's save folder, `docgen.has_audit`) is not a source of a new
+question unless the user names or selects its file.
+
+X51 (test 9 stability): the footer ends with the sampling of the answer's model calls
+("Sampling: temperature 0, seed 4242; model calls: 3"), which the result (`sampling`),
+the trace and the query log also carry. In Feladat mode every entry of
+`result.model_calls` holds its `temperature`, `seed` and `retry` (`repeat_limit`: a
+reply stopped in a token loop, asked once more at `ADAPTER_REPEAT_RETRY_TEMPERATURE`
+with another seed and a rule against repeating; `model_error`), and `result.sampling`
+and the query log sum them up. A chat answer whose calculation does not hold
+("118 + 51 = 168") is asked once more with the right values
+(`(wrong calculation: asked again)`, `arith_check.wrong_equations`), at the same
+temperature and seed, before the number check would withhold it. A calculation the
+second call still gets wrong ("16 500 × 3 = 44 340"), or one only the second call wrote
+(asked again for another fault), gets its computed result in place,
+and so do the same figure elsewhere in the answer and the calculations that build on it
+(a total), with a note under the answer in its language ("A box kijavította a válasz
+számítását (44 340 helyett 49 500) …"; `(wrong calculation: set to its computed result)`,
+`arith_check.fix_wrong`), only when every wrong calculation has one plain result, sides
+that agree, no percentage and operands the sources or a checked calculation give;
+otherwise nothing is changed and the number check withholds it as before. 34/4: a result
+written with its sign ("= +306 650 Ft") is checked too. An answer that corrects
+itself after a figure ("309 400 Ft. Várjon – ... 0 Ft", "Bocsánat, javítom", "Wait,",
+"Moment,", "Vent,"; `self_correction.py`, the raw answer before `strip_reasoning`,
+not words the sources write) is asked once more with a rule to write each figure
+once, the right one (`(self-correction: asked again)`); a kept answer that still
+corrects itself gets a note under it in the answer's language
+(`(self-correction: noted)`), not the word deleted. An opening that states a figure
+its own calculation below contradicts ("**Árhatása 40 000 Ft.**" over "16 500 × 3 =
+49 500 Ft", a figure of the calculation's unit written nowhere else and in no source;
+`arith_check.lead_clashes`) is asked once more
+(`(opening figure against its calculation: asked again)`); a guess still left gets the
+calculation's result in its place when it is clear which one the opening meant (the
+one final result of that unit, or the one whose label shares a word with the opening)
+(`(opening figure: set to its calculation)`), else a note under the answer
+(`(opening figure against its calculation: noted)`).
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `ADAPTER_OFFICE_OWN_TERMS` | empty | Further product or company names (comma separated) that make an Office chat question source-bound; the built-in names, the company profile's name and the topics bind without it. |
+
+Measured without a box by `harness/usecase_eval.py faq` (a synthetic product FAQ).
 
 ### The sample of a task (E32, S4)
 
@@ -2202,7 +3395,8 @@ structure, constant text, form and formulas; it is **never data**.
   any value of the earlier period), so that it computes each figure the
   sample needs; a label no source gives is not a missing input.
 - **No stop on a missing input**: for a task with a sample, a planner's need no
-  source holds does not stop the task (`data_missing`, as without a sample): the
+  source holds does not stop the task (nor without a sample since K1, where the
+  result is then `partial`, `data_missing`): the
   task computes without it and lists it in the result's `questions` (status
   `assumed`, `kind: "missing_input"`, no answer); the filler is told, leaves
   what needs it unfilled (no value is made up) and adds the notice
@@ -2212,8 +3406,16 @@ structure, constant text, form and formulas; it is **never data**.
 - **Suggestion**: a request that names no sample gets `suggested_sample`
   (`{path, by: name|folder|extension}`) in the 202 reply and the task view, from
   the files' names and folders (sablon, minta, template, Vorlage, skabelon; any
-  case, accents ignored; `.xltx/.dotx/.potx`). It is used only when a later
-  request names it (the user confirms it, S8).
+  case, accents ignored; `.xltx/.dotx/.potx`). It is used when a later
+  request names it (the user confirms it, S8), or (V5) when the request itself
+  asks for the sample to be followed or filled (`sample_fill.wants_sample`: a
+  relation such as "a minta szerint", "a sablon alapján", "mintába", "based on
+  the template", "nach der Vorlage", "efter skabelonen", or a fill/update verb
+  with a sample word: "töltsd ki a mintát", "fill in the template") and the
+  selection suggests exactly one such file (no other of the same rank) and holds
+  data besides it: then the task runs as with a named sample (`sample_from:
+  "request"` in the 202 reply). A sample word alone ("compare the sample with
+  W48", "mintavétel") keeps the file as data.
 - **Filling** (`sample_fill.py`, per format; XLSX: `xlsx_template.py`, DOCX:
   `docx_template.py` below, PPTX: `pptx_master.py`):
   when the task is done, one model call (one correction) maps the engine's
@@ -2239,7 +3441,16 @@ structure, constant text, form and formulas; it is **never data**.
   to Excel: `fullCalcOnLoad`, no calcChain), chart caches and the old period's
   unused shared strings are dropped. `checks` compare a formula with the
   engine's figure (`controls`: passed, failed, not_computed); a difference is
-  listed, never overwritten. The output passes the closed OOXML check again.
+  listed, never overwritten. A text outside the data rows that names the
+  earlier period (R-M17, `period_text.py`: a week "47. hét", "2026-W47", "KW
+  47"; a date or a range "11.16–11.22", "2026.11.16."; a month; a quarter
+  "Q4", "4. negyedév") is written for the new period in the same form
+  ("48. hét (11.23–11.29)": the dates move with the week): the period the
+  request names, else the one the dates written into the data ranges (or the
+  result tables' dates) fall in; a text input cell the mapping keeps or fills
+  is checked the same way. When the new period cannot be told, the cell is
+  the placeholder (`period_unfilled`); the earlier period never stays
+  (`period_updated` lists the rewritten cells). The output passes the closed OOXML check again.
 - **Result**: `template` in the task view (`format`, `status: filled |
   fallback`, `sample {source: folder|library, path (folder), id (library),
   name, sha256, size}`, `notices`, `controls`,
@@ -2252,14 +3463,15 @@ structure, constant text, form and formulas; it is **never data**.
   reference_not_rewritable, mapping_failed, too_many_rows, nothing_to_fill,
   and for a presentation no_layout, master_unsupported, master_invalid),
   `template_fill_failed`, `input_cleared`, `column_cleared`, `range_empty`,
-  `formulas_not_computed`, `control_failed`, `slides_cut` (`count`),
-  `assumed_input` (`inputs`),
+  `formulas_not_computed`, `control_failed`, `slides_cut` (`count`), `rows_cut` (`count`),
+  `assumed_input` (`inputs`), `period_updated`, `period_unfilled` (`cells`),
+  `kept_from_sample` (`slots`),
   `attached_template_removed` (a library template's own, first in the list).
   A fallback saves the own report.
 - **Save**: `POST /api/v1/ui/task/save {job_id, output: "template"|"report",
   format?, utc_offset?}`; without `output` the filled sample when there is one
   (and `format` does not ask for another). The filled file has the sample's
-  format and the usual name (`YYYY-MM-DD HHMM <title>.xlsx`); the sample is
+  format and the usual name (`YYYY-MM-DD HH-MM <title>.xlsx`); the sample is
   read again and must be the file the task ran on (409 `sample_changed`); 409
   `output_unavailable` for the own report not asked for. The model calls of
   the mapping are task work on the GPU gate, like the engine's.
@@ -2279,14 +3491,29 @@ structure, constant text, form and formulas; it is **never data**.
   distinct label that is no date and no slot) never repeats: its first
   column's labels stay word for word and only its value cells are places,
   named by their row's label (`Reklamáció`; with more value columns
-  `Bevétel – Q4`). Every other table keeps the repeating-table behaviour.
+  `Bevétel – Q4`). A table of three or more columns without such a header is
+  one too when every value cell is a figure, the figures of a row share a unit
+  and the rows differ in it (`Létszám | 12 fő | 11 fő`, `Rendelés | 80 db |
+  76 db`; R-M18); an item table's units go by column, so it still repeats.
+  A table of one row of values under a header of labels that name the owner,
+  the maker or a name (`Cégnév | Készítette | Dátum`) is a form: its cells
+  are places named by their header, it never repeats. Every other table keeps the repeating-table behaviour.
+  The planner's asks give a label's unit (`Szállított tömeg (kg)`), and a
+  count's (`fő`, `db`, `pcs`, `Stk.` …) as "a count or total: never an
+  average".
 - **Marking** (a filled sample; not for a template with `{{…}}` or content
   controls): one model call (one correction) names, by id, the places of the
   earlier period (dates, figures, names of other parties, sentences of the
   period) and the tables and lists that repeat per record; the model writes no
   text here. The code adds the places with the same text as a marked one or
   holding one of its dates, and keeps every place holding an approved company
-  fact (the sample's own data stay word for word).
+  fact (the sample's own data stay word for word). In a document of one party
+  (no `Megrendelő:`/`Szállító:` …) a place whose label names a company field
+  (`Cégnév`, `Adószám`, `Székhely`, `E-mail` …) or the maker (`Készítette`,
+  `Prepared by`, `Erstellt von`, `Udarbejdet af`) is the owner's constant
+  even when the model marks it and the profile holds no fact in effect
+  (R-M18; notice `kept_from_sample`): no name is made up for it, and the
+  sample's own text is not an old value.
 - **Company fields** (no model): an empty slot whose label names a company
   field (HU, EN, DE, DA labels; `company_profile.label_field`) takes the fact
   in effect up to the caller's clearance. In a two-party document (parties
@@ -2375,16 +3602,30 @@ sample's old one.
   slides go into the placeholders of its layouts by kind: the cover on the
   layout with a `ctrTitle`/`subTitle`, text on the layout with a title and a
   body, a table on a title-only layout; the font, colour and logo come from the
-  master. A table is a native `a:tbl` of at most 6 columns and 6 rows (the first
-  and last columns stay; the note says what is left out and that the whole
-  table is on the sheet of the workbook), a chart the bars of `docgen`. A long
-  text goes on over more slides (`Title (2/3)`). `ADAPTER_PPTX_MAX_SLIDES`
-  (default 30) caps the deck. The output is a `.pptx` (a `.potx` turns into
-  one) and passes the closed check again.
+  master. A table is a native `a:tbl` of at most 6 columns (the first and last
+  columns stay); the report's own deck shows the rows the DOCX shows: a table of
+  at most 20 rows whole, a longer one as the DOCX's 10-row extract (the method's
+  extract order; the note says what is left out and that the whole table is on
+  the sheet of the workbook), a chart the bars of `docgen`. **A slide of text and a table is one
+  slide**: the text on top (16 pt, in the layout's body placeholder, sized to
+  the text), the table below it, in the largest type of 12/11/10 pt at which
+  its rows fit. A table whose rows do not fit goes on over more slides
+  (`pptx_master.split_slides`): the same title with `(2/3)`, the header on each,
+  the text and the first rows on the first slide (the text alone there when it
+  leaves room for fewer than 3 rows), the note on the last. The fit is an
+  estimate of the line wraps and row heights (`docgen.table_row_heights`, on
+  the safe side), checked in LibreOffice. A long text goes on over more slides
+  (`Title (2/3)`), on the built-in look and on a master alike.
+  `ADAPTER_PPTX_MAX_SLIDES` (default 30) caps the deck: the continuation slides
+  of a long table go first, and the last slide left of that table says how many
+  rows are not shown (its note, and the notice `rows_cut` with the count);
+  then the last slides before the sources go (`slides_cut`). The output is a
+  `.pptx` (a `.potx` turns into one) and passes the closed check again.
 - **Task result as PPTX.** `office_task.FORMATS` has `pptx`: the own report as
   `/ui/task/save {output: "report", format: "pptx"}` (cover with the date at the
-  caller's `utc_offset`, the summary, a slide per section, the main tables as an
-  extract, the notes, the sources last), and a `.pptx`/`.potx` sample (a file
+  caller's `utc_offset`, the summary, a slide per section with its text and its
+  first table below it, the section's other tables on a slide each under their
+  names, the notes, the sources last), and a `.pptx`/`.potx` sample (a file
   or a library template) is filled with the same slides on its own master
   (`template.format` `pptx`, `summary {slides, layouts}`; no model call: the
   text is the report editor's, already number-checked, the figures the
@@ -2401,7 +3642,11 @@ sample's old one.
   the cover (the requested title, else the model's or the report's; the company
   profile's visible name, else the organisation the request names), each slide's
   content written from the report and the sources in one more model call, a table
-  slide by a report table id (the rows are the engine's). A figure of a bullet that
+  slide by a   report table id (the rows are the engine's; the slide's text and table are
+  **one slide**, and a table of up to 60 rows is whole: when it does not fit it
+  continues over more slides under the same title, `Title (2/2)`, the header
+  repeated, so the deck has the outline's slides and more only for a long
+  table). A figure of a bullet that
   no table, source or request holds is replaced by the language's placeholder
   (`[KITÖLTENDŐ]`; "2 117 millió Ft" counts as held when a table holds 2 117 and the
   request, the outline or a table says "millió"), an empty slide is one placeholder
@@ -2410,7 +3655,37 @@ sample's old one.
   the next slide, `Title (2/3)`). The deck is planned once when the task finishes
   (`report.deck`), so the own report as PPTX and a pptx/potx sample both use it;
   without an outline, or when the model's reply is unusable, the report's own
-  deck is unchanged. The chat's PPTX (`##` headings) is not touched.
+  deck is unchanged. The chat's PPTX (`##` headings) has no tables and no
+  outline; it shares the paging of a long text (`Title (2/3)`), on the
+  built-in look as on a master.
+- **A text with nothing to calculate** (R-M16, `prose_task.py`). A task that
+  asks for a presentation (the deck words above, or a pptx/potx sample) or a
+  text document (Word, docx, összefoglaló, summary, levél, jegyzőkönyv,
+  leírás …; a Word sample is the sample filler's) tells the planner that the box writes the
+  text itself: a plan without steps is then a valid answer (no retries, no
+  "the task produced no result"). When the engine computed nothing for it --
+  no step, or every step done without a row while the planner listed a part
+  of the request as not covered -- one model call (one correction) writes the
+  report's title, summary and sections from the documents' text
+  (`task_report.describe_prose`; the report's status line says nothing was
+  calculated); a sentence holding a number no source or the request holds is
+  removed. The deck then follows the request's or the outline file's slides
+  as above, else the report's own deck; the Word file is the report. The
+  result is `done` with `prose: true`. Without documents with text, or
+  without a usable reply, the task is `empty` with the stop `no_text`: never
+  "done" without an output. A failed step, a question or a model/limit stop
+  keeps the engine's result; a calculation request (no such words) is
+  unchanged.
+- **Documents with nothing to compute** (X20, test 8, UC04). A request without
+  those words over documents only (two contract versions to compare, a change
+  map) gave the planner no step to plan: it left the steps empty and named the
+  text parts under not covered, and the task ended as `plan_invalid` ("no usable
+  calculation plan"). The planner is now asked once more for steps (the retry
+  says the list is empty); when the second reply is still such a plan and the
+  pack holds documents with text, the plan is kept, the result carries
+  `text_only: true` and the text is written from the documents as above. An
+  empty plan with nothing named as not covered, or without documents, is still
+  `plan_invalid`.
 - **Default master.** An administrator marks one presentation of the library
   as the instance's default master: `POST /api/v1/ui/admin/templates/library/default
   {id | null}` (admin only; 422 `not_presentation` for another format, 404
@@ -2426,7 +3701,12 @@ sample's old one.
 
 The saved DOCX is a short report; the XLSX holds every table whole. One save is
 one format. The figures of both are always the engine's stored rows, never the
-model's text, and the number check of the editor's text is unchanged.
+model's text, and the number check of the editor's text is unchanged, except that a
+figure the text works out of the result's or the sources' figures (an equation that
+holds, a percentage of two of them, a column sum, a date range's days, a time
+constant named with its unit: `arith_check`, the chat's check of X13) is no longer
+removed as unsourced (UC24, test 8: "(44 640 − 193) / 44 640 = 99,57%"); a figure
+the arithmetic finds wrong still is.
 
 - **Where a table goes** (`task_report.placements`, a general rule, no
   per-task tuning): a method table marked `role: "detail"` and a tested table
@@ -2473,7 +3753,12 @@ model's text, and the number check of the editor's text is unchanged.
   column labels in English plus `titles` / `labels` in Hungarian, Danish and
   German (`adapter/methods/*.json`, checked by `office_recipes`); the editor
   translates only the rest (the agent's own query tables, code values,
-  controls). A query column that keeps a source column's name shows the file's
+  controls). The engine's result tables already carry the wording of the
+  request's language (the Runner's `lang`; English where the method has none),
+  so the sample fill and the harness see the same labels as the report. A
+  parameter shown in a label keeps its value (a period, a currency); a choice
+  parameter's `choice_labels` word its choice per language (the OEE time unit:
+  "Tervezett idő (perc)"). A query column that keeps a source column's name shows the file's
   header as written (`TableStore.column_labels`), untranslated, unless the file
   writes it as an identifier (`unit_price` in a CSV export); any other alias
   goes to the editor to be written as words. When the editor leaves out more
@@ -2574,10 +3859,44 @@ least twice that of the best folder outside it, that folder is proposed whole (w
 its subfolders, as the work pack takes it), or, when it mixes several matters by
 code ("PRJ7__…", "K-1042_…": a part before a double underscore or a leading
 letters-and-digits token) and one code holds most of its weight, that code's files;
-otherwise the files with real weight by unit (a folder, or one code group in it):
-only the units with at least 55% of the best unit's weight, each with its other
-files (up to 30), up to `ADAPTER_TASK_MAX_FILES` (the card says how many were left
-out). The selection stays editable on the card before **Start**.
+a folder mixing several codes is never proposed whole by the search (W1: every
+matter's files side by side in one folder). Otherwise the files with real weight by
+unit (a folder, or one code group in it; a unit weighs its files' weight over the
+square root of its readable file count, so a matter of many weakly matching files
+does not outweigh a few that fit): only the units with at least 70% of the best
+unit's weight, each with its other files (up to 30), up to `ADAPTER_TASK_MAX_FILES`
+(the card says how many were left out). The units from 55% up to 70% are listed on
+the card unselected (`doubtful`, at most 30 files): "Maybe related, not selected";
+the user adds them before **Start**. Beside the best unit, a unit is selected only
+when it weighs at least 90% of it, or 70% while standing on nearly as many distinct
+pieces of evidence (keywords, content passages, an identifier, an anchor, the
+period; at least three): one word brushing another matter's folder lists it
+unselected instead (X22). The best unit is the heaviest one, unless a unit weighing at
+least 40% of it stands on two more distinct pieces of evidence: a folder whose name
+writes two or three words of the request does not push aside the matter whose files
+fit it in several; the heavier, narrower unit is then listed unselected, and no
+folder holding it is proposed whole (X27). When the request writes a record identifier,
+the best unit is one in the folder of a file that writes it, so the identified
+file comes with its matter, not alone beside a heavier look-alike (X27). A unit that only the content search brings is listed
+unselected when another unit fits by name, headers or an identifier. A keyword several
+files of one unit write counts whole once there, a quarter on the others (a folder of
+"ft_teszt.*" files does not win on repetition); a short file name word does not match a
+long compound of the request ("teszt" is not "tesztjegyzőkönyveket"). A record
+identifier the request writes ("TVK-2026-118", `record_pin`) proposes the files that
+write it, in their path or, through `/rag/match_chunks` within the caller's scope and
+ACL, in their text, always, unless more than three units write it. A keyword of a file's name or headers weighs by
+how many units (not folders) it names something in. The selection stays editable on
+the card before **Start**.
+**Compared kinds of documents** (test 9, X42: "Does the invoice match the fee
+table?" proposed the invoice only, "fee" being shorter than a keyword): when the
+request names two or more kinds of documents (`office_suggest.DOC_KINDS`: invoice,
+fee table / price list, contract, purchase order, delivery note, quote,
+EN/HU/DE/DA, by word stem) and the proposal holds no file of one of them, a file of
+that kind (its name or its folder says so; the file's own name first) is added from
+the same matter: a file at most two folder steps from the proposed files
+(`KIND_REACH`), at most three per kind, never one with another matter's code group or
+folder code; a farther one is listed unselected. A proposal that has every kind is
+unchanged (the harness's use case room: the same selection in all four layouts).
 When the files with real weight are exactly the files of one folder (the request
 names it, or a keyword of its name), that folder is proposed whole. A folder
 chosen whole (named, picked, the previous round's, or the search's) stays whole
@@ -2720,7 +4039,13 @@ unchanged with the switch off), `office_batch_test`, `office_inventory_test`,
 card and at the start, a batched run added up, the inventory in chat and task),
 `office_agent_test`, `task_report_test`, `task_checks_test` (R-K6: a control
 passing on untested empty rows, a vacuous or unrun control, another period, an
-empty output column, a multiplying join),
+empty output column, a multiplying join; K1: a missing input named and the rest
+computed, working tables when no output was, the report of an empty task; X33: empty
+rows the control filters out, an "ok" verdict), `compliance_guard_test` (X26: an unbacked or slipped
+"met" in a compliance matrix, a matrix under unknown headers, commitments moved back
+by content; 33/2: a "met" without source, figure or with a denying cell, an answer
+column that follows the verdict; 34/2: a deviation list against standard values, the
+questionnaire's own register row, a reasoning-only matrix and a shared commitment),
 `workpack_test`, `tablestore_test`, `summary_rows_test` (R-K2; generated exports
 end to end: `rag_service/document_extract_test.py` `EngineContractTest`).
 

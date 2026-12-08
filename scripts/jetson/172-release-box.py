@@ -14,8 +14,10 @@ ADAPTER_CASE_REF_PATTERN (e.g. 2026/1113/2310; verify stops naming the
 variable when no form matches).
 
 prepare adds Tesseract (hun, deu, dan; eng and osd come with it) to a RAG image
-that lacks it (E10b OCR), which needs the package mirrors once, and prints the
-installed OCR languages; RELEASE_RAG_OCR=off skips that.
+that lacks it (E10b OCR), which needs the package mirrors once, then replaces
+the hun, eng, deu and dan models with the pinned tessdata_best ones
+(rag_service/tessdata_best.py, O1; needs github.com once), and prints the
+installed OCR languages; RELEASE_RAG_OCR=off skips all of that.
 
 Every release builds on the running image, so layers pile up and overlay2
 refuses an image deeper than ~125 layers ("max depth exceeded"). prepare
@@ -295,6 +297,9 @@ def prepare(source_archive, ui_archive):
                            "RUN python -c 'import pypdfium2, PIL' 2>/dev/null || pip install --no-cache-dir pypdfium2 pillow\n")
         for directory in copied:
             dockerfile += "RUN rm -rf /app/" + directory + "\nCOPY " + directory + " /app/" + directory + "\n"
+        if kind == "rag" and RAG_OCR_PACKAGES:
+            # O1: the pinned tessdata_best models; a no-op once they are in the base.
+            dockerfile += "RUN python /app/rag_service/tessdata_best.py\n"
         dockerfile += ("LABEL vivesec.source-sha256=" + fingerprint + " vivesec.version=" + json.dumps(builds[kind]["version"])
                        + " vivesec.commit=" + json.dumps(builds[kind]["commit"]) + "\n")
         if kind == "adapter":

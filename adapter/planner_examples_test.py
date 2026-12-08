@@ -3,7 +3,8 @@
 The BV profile (graph_service/profiles/bv.json, ui.planner_examples) must give
 the planner the very prompt it had before the examples left orchestrator.py:
 OLD_* below are those constants verbatim (main before E34), assembled the old
-way and compared byte for byte with the new assembly from the profile. Without a
+way and compared byte for byte with the new assembly from the profile; since then
+the count line names its `in` (test 7, B1). Without a
 profile, or without examples, the planner gets neutral ones.
 
   Push-Location adapter; python -m unittest planner_examples_test; Pop-Location
@@ -43,9 +44,11 @@ OLD_PLANNER = (
     "to?}: chains of up to 3 links, e.g. who visited the inmates placed in a given cell "
     "= start {kind: the visitors' kind}, steps [{relation: the visit relation, kind: "
     "the inmates' kind}, {relation: the placement relation, name: the cell}]{person_chain}\n"
-    "- count {relation?, kind?, name?, other_kind?, group_by, from?, to?}: counts links "
+    "- count {relation?, kind?, name?, other_kind?, in?, group_by, from?, to?}: counts links "
     "and ranks the groups. kind/name pick the side being counted, other_kind the linked "
-    "side. group_by entity ranks the kind/name side (the most visited inmate = relation: "
+    "side; in: a place the counted records must name (an institution, site or route, by its name "
+    "or code as the user wrote it), for counts of one place. group_by entity ranks the "
+    "kind/name side (the most visited inmate = relation: "
     "the visit relation, kind: the inmates' kind; the cell with the most inmates = "
         "relation: the placement relation, kind: the cells' kind, other_kind: the inmates' "
         "kind); other ranks what is "

@@ -398,6 +398,59 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(record["result"]["methods"], [])
         self.assertIsNone(record["result"]["extraction"])
 
+    def test_the_answer_path_answers_the_questions_and_runs_again(self):
+        """--ask answer (K1): the run stops at the planner's question, the measured user
+        answers with its default, the task runs again on a new pack with the answer as a
+        parameter and the question in its words; after the box's rounds it assumes."""
+        asking = json.dumps({"summary": "Invoices.", "questions": [
+            {"name": "hatar", "question": "Mekkora a határ?", "default": "500",
+             "options": ["500", "1000"]}], "steps": [
+            {"name": "lista", "task": "invoices over the limit", "output": True}]},
+            ensure_ascii=False)
+        query = json.dumps({"sql": "SELECT invoice FROM invoices WHERE huf > "
+                                   "(SELECT value FROM task_parameters WHERE name = 'hatar')"})
+        for rounds, replies in ((1, [asking, asking, query]),
+                                (2, [asking, asking.replace("határ", "küszöb").replace(
+                                         '"hatar"', '"kuszob"'),
+                                     asking.replace("határ", "korlát").replace(
+                                         '"hatar"', '"korlat"'), query])):
+            with self.subTest(rounds=rounds):
+                prompts = []
+
+                def model(system, user, history=None, num_predict=None, timeout=None):
+                    prompts.append(user)
+                    return replies.pop(0)
+
+                record = usecase_engine.run_case(self.case, model=model, methods=False,
+                                                 rules=False, ask=usecase_engine.ASK_ANSWER)
+                self.assertEqual(replies, [])
+                # X24: past the box's rounds the third question (korlat) is computed with
+                # an answer nobody gave: partial, as on the box; answered ones stay done
+                self.assertEqual((record["status"], (record["result"]["error"] or {}).get(
+                    "code")), ("partial", "assumed") if rounds == 2 else ("done", None),
+                    record["error"])
+                self.assertEqual(len(record["rounds"]), usecase_engine.QUESTION_ROUNDS
+                                 if rounds == 2 else 1)
+                self.assertEqual(record["rounds"][0]["answers"][0]["answer"], "500")
+                self.assertIn("Mekkora a határ? -> 500", prompts[1])
+                self.assertEqual(record["result"]["tables"][0]["rows"], [["X-1"]])
+                if rounds == 2:
+                    # past the box's rounds the open question is assumed (R-M13)
+                    self.assertEqual(record["result"]["question_limit"], 2)
+
+    def test_the_missing_column_probe_takes_a_named_gap_with_the_rest_computed(self):
+        """K1: a probe run passes without figures, or partial with the input named."""
+        partial = {"status": "partial", "result": {"error": {"code": "data_missing"},
+                                                   "questions": []}}
+        pointed = {"status": "partial", "result": {"error": {"code": "incomplete"},
+                                                   "questions": [{"kind": "missing_input"}]}}
+        for record, refused in (({"status": "failed", "result": {}}, True), (partial, True),
+                                (pointed, True),
+                                ({"status": "done", "result": {"questions": []}}, False),
+                                ({"status": "partial", "result": {"error": {
+                                    "code": "check_failed"}, "questions": []}}, False)):
+            self.assertEqual(usecase_engine.refused(record), refused, record)
+
     def test_a_run_with_its_report_measures_the_editors_numbers(self):
         def editor(summary):
             return json.dumps({"title": "Invoices", "summary": summary,
@@ -408,8 +461,10 @@ class EngineTest(unittest.TestCase):
                         "title": "Large"}]}),
                    json.dumps({"sql": "SELECT invoice AS Invoice, huf AS HUF FROM invoices "
                                       "WHERE huf > 500"}),
-                   editor("X-1 is 1200 HUF. X-2 is 300 HUF. Together 1500 HUF."),
-                   editor("X-1 is 1200 HUF. Together 1500 HUF.")]
+                   # 1600 is in no source and no sum of theirs (1500, the HUF column's
+                   # total, is a figure worked out of the source: arith_check, UC24)
+                   editor("X-1 is 1200 HUF. X-2 is 300 HUF. Together 1600 HUF."),
+                   editor("X-1 is 1200 HUF. Together 1600 HUF.")]
 
         def model(system, user, history=None, num_predict=None, timeout=None):
             return replies.pop(0)
@@ -420,7 +475,7 @@ class EngineTest(unittest.TestCase):
         report = record["report"]
         # 300 is in the pack's source table only: the store closed after the report
         self.assertEqual(report["number_check"]["first"], {"numbers": 3, "grounded": 2})
-        self.assertEqual(report["number_check"]["removed"], ["Together 1500 HUF."])
+        self.assertEqual(report["number_check"]["removed"], ["Together 1600 HUF."])
         self.assertEqual(report["summary"], "X-1 is 1200 HUF.")
         self.assertEqual(report["tables"][0]["rows"], [["X-1", 1200]])
         with mock.patch.object(usecase_set, "etalon_sheets", return_value=[]):
@@ -815,6 +870,14 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(expected["v1-UC02"], [drive + "/02_Penzugy/UC02__szamlak.csv"])
         self.assertTrue(any(path.startswith(drive + "/10_Fajltipusok/") for path in files))
 
+    def test_the_flat_layout_puts_every_case_in_one_folder(self):
+        with mock.patch.object(self.select, "markets", return_value={"UC01": "Gyártás",
+                                                                     "UC02": "Pénzügy"}):
+            files, expected = self.select.build_room(self.cases, "flat")
+        folder = self.select.DRIVE + "/" + self.select.FLAT_FOLDER
+        self.assertEqual(expected["v1-UC02"], [folder + "/UC02__szamlak.csv"])
+        self.assertEqual({path.rsplit("/", 1)[0] for path in files}, {folder})
+
     def test_the_measurement_scores_each_case_without_a_box(self):
         written = {}
         with mock.patch("sys.stdout"), mock.patch("sys.stderr"):
@@ -830,6 +893,92 @@ class SelectTest(unittest.TestCase):
         score = self.select.score_case("c", "p", ["/a/x", "/a/y"], {"files": ["/a/x", "/b/z"]})
         self.assertEqual((score["recall"], score["precision"], score["foreign_folders"],
                           score["missed"]), (0.5, 0.5, 1, ["/a/y"]))
+
+    def test_several_matters_beside_the_test_folders_get_no_foreign_file(self):
+        # X22: the matters, the file type tests, the templates and the injection
+        # test folder side by side; every case's proposal stays in its matter.
+        offers = self.source("UC03", "szallitoi_ajanlatok.csv",
+                             "Szallito;Ar\nAlfa Kft;1200\nBeta Zrt;1350\n")
+        minutes = self.source("UC03", "targyalasi_jegyzokonyv.txt",
+                              "Targyalas az ajanlatokrol, Alfa Kft engedmenyt adott.")
+        change = self.source("UC04", "valtozaskeres.txt",
+                             "ECR-2026-044: a burkolat anyaga PA66-ra valtozik.")
+        bom = self.source("UC04", "bom_export.csv", "Cikk;Anyag\nB-1;PA6\n")
+        cases = self.cases + [
+            usecase_set.UseCase("v1", "UC03", "Offers",
+                                "Rangsorold a szállítói ajánlatokat az ár és a "
+                                "tárgyalási jegyzőkönyv engedményei szerint.",
+                                [offers, minutes]),
+            usecase_set.UseCase("v1", "UC04", "Change",
+                                "Készíts hatáselemzést az ECR-2026-044 változásról a BOM "
+                                "export alapján.", [change, bom])]
+        written = {}
+        with mock.patch.object(self.select, "markets",
+                               return_value={"UC01": "Gyártás", "UC02": "Pénzügy",
+                                             "UC03": "Beszerzés", "UC04": "Gyártás"}), \
+                mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            self.select.measure(cases, "out", lambda path, value: written.update({path: value}),
+                                layout="market", as_csv=True, distractors=True)
+        summary = written[os.path.join("out", "select-summary.json")]
+        self.assertEqual((summary["totals"]["clean"], summary["totals"]["foreign_files"]),
+                         (4, 0), [(c["case"], c["foreign_files"]) for c in summary["cases"]])
+        self.assertEqual(summary["totals"]["hits"], 4)
+
+
+class ChatTest(unittest.TestCase):
+    """The Office chat's retrieval measured in process (K2 / R-K9): the old and
+    the new path on the same room, the outcome per case."""
+
+    setUp = SelectTest.setUp
+    source = SelectTest.source
+
+    def test_the_measurement_compares_the_old_and_the_new_retrieval(self):
+        import usecase_chat
+        written = {}
+        with mock.patch.object(self.select, "markets", return_value={"UC01": "Gyártás",
+                                                                     "UC02": "Pénzügy"}), \
+                mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            code = usecase_chat.measure(self.cases, "out",
+                                        lambda path, value: written.update({path: value}),
+                                        layout="market", as_csv=True)
+        self.assertEqual(code, 0)
+        record = written[os.path.join("out", "v1-UC01.chat.json")]
+        coded = record["new/coded"]
+        self.assertEqual((coded["outcome"], coded["basis"], coded["foreign"]), ("own", "code", 0))
+        self.assertTrue(all("/UC01__" in path for path in coded["files"]))
+        summary = written[os.path.join("out", "chat-summary.json")]
+        self.assertEqual(set(summary["totals"]), {"old/plain", "old/coded", "new/plain",
+                                                  "new/coded"})
+        self.assertIn("Wrong case", written[os.path.join("out", "chat-summary.md")])
+
+    def test_the_outcomes(self):
+        import usecase_chat
+        expected = {"a": ["/d/a1", "/d/a2"], "b": ["/d/b1"]}
+        owners = usecase_chat.owner_of(expected)
+        for files, outcome in ((["/d/a1", "/d/a2"], "own"), (["/d/a1", "/d/b1"], "mixed"),
+                               (["/d/b1"], "wrong"), ([], "empty"), (["/d/x"], "other")):
+            row = usecase_chat.score("a", "plain", [{"source_path": p} for p in files],
+                                     expected, owners, {})
+            self.assertEqual(row["outcome"], outcome)
+        self.assertEqual(usecase_chat.totals([row])["other"], 1)
+
+
+class FaqTest(unittest.TestCase):
+    """The Office chat on the synthetic product FAQ (R-K11): the pack in a
+    top-level "Vivesec" folder is searched, and no product question takes the
+    general-knowledge route."""
+
+    def test_the_faq_answers_come_back_and_none_is_unsourced(self):
+        import faq_chat
+        written = {}
+        with mock.patch("sys.stdout"):
+            code = faq_chat.measure("out", lambda path, value: written.update({path: value}))
+        self.assertEqual(code, 0)
+        totals = written[os.path.join("out", "faq-summary.json")]["totals"]
+        self.assertEqual((totals["found"], totals["unsourced"], totals["general"]),
+                         (totals["questions"], 0, 0))
+        self.assertEqual(totals["general_kept"], totals["general_questions"])
+        self.assertIn("ViVeSec_GYIK_technikai.md", written[os.path.join("out", "faq-summary.md")])
 
 
 class HoldoutTest(unittest.TestCase):

@@ -3,8 +3,13 @@
 Mirrors the supported-format policy of the PageIndexes contract
 (`drive_sync_api_spec.txt`): plain text/markdown are decoded directly, CSV/TSV
 with a header row become labelled row records (like worksheets), the
-office/binary formats go through MarkItDown. Extraction is the boundary where a
-raw uploaded file becomes text we can chunk + embed.
+office/binary formats go through MarkItDown. RTF, OpenDocument (ODT, ODS,
+ODP), e-mail messages (EML; Outlook MSG with olefile) and ZIP archives are
+read by our own readers (rtf_text.py, odf_read.py, container_read.py); the
+readable files inside a message or archive become pages of their own,
+labelled with their source.
+Extraction is the boundary where a raw uploaded file becomes text we can
+chunk + embed.
 
 SECURITY: extraction works on in-memory bytes (BytesIO), never writing the
 cleartext source to disk on our side. (MarkItDown's own converters may buffer
@@ -12,9 +17,12 @@ internally; on the appliance that buffering must land on tmpfs or the LUKS
 volume — a deployment concern, see the project notes.)
 """
 import datetime
+import importlib
+import importlib.util
 import io
 import os
 import re
+import sys
 
 # Formats we can decode as text with zero dependencies.
 TEXT_EXTS = {
@@ -25,8 +33,16 @@ TEXT_EXTS = {
 # Formats that need MarkItDown to extract text from (office / rich / binary).
 MARKITDOWN_EXTS = {
     ".pdf", ".docx", ".pptx", ".ppt", ".xls",
-    ".html", ".htm", ".rtf",
+    ".html", ".htm",
 }
+
+# Read with the stdlib (R-Kö1): RTF (rtf_text.py), OpenDocument (odf_read.py),
+# and the containers, e-mail messages (EML, and Outlook MSG with olefile) and
+# ZIP archives, whose readable members are read like files of their own
+# (container_read.py).
+ODF_EXTS = {".odt", ".ods", ".odp"}
+CONTAINER_EXTS = {".eml", ".msg", ".zip"}
+STDLIB_EXTS = {".rtf"} | ODF_EXTS | CONTAINER_EXTS
 
 # OOXML spreadsheets are read directly with openpyxl (see _extract_workbook):
 # MarkItDown's pandas route rendered every empty cell as the literal "NaN"
@@ -36,9 +52,9 @@ OPENPYXL_EXTS = {".xlsx", ".xlsm"}
 
 # Row-oriented formats: chunked on row boundaries with the header repeated
 # (chunking.chunk_rows) instead of the sliding word window.
-TABULAR_EXTS = OPENPYXL_EXTS | {".csv", ".tsv"}
+TABULAR_EXTS = OPENPYXL_EXTS | {".csv", ".tsv", ".ods"}
 
-SUPPORTED_EXTS = TEXT_EXTS | MARKITDOWN_EXTS | OPENPYXL_EXTS
+SUPPORTED_EXTS = TEXT_EXTS | MARKITDOWN_EXTS | OPENPYXL_EXTS | STDLIB_EXTS
 
 # Image files carry no text layer: accepted only where OCR runs (ocr.py), which
 # reads them after the upload; extract_pages itself returns no pages for them.
@@ -57,6 +73,25 @@ COLUMNS_LINE = "Columns: "
 
 class ExtractionError(Exception):
     """Raised when a supported format cannot be turned into text."""
+
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def sibling(name):
+    """A stdlib reader module next to this file. graph_service loads this file
+    by path, without rag_service on sys.path: the module is loaded the same way."""
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        pass
+    key = "rag_" + name
+    if key not in sys.modules:
+        spec = importlib.util.spec_from_file_location(key, os.path.join(_HERE, name + ".py"))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[key] = module
+        spec.loader.exec_module(module)
+    return sys.modules[key]
 
 
 # Lazily import MarkItDown so the module loads (and TEXT_EXTS still work) even
@@ -341,10 +376,22 @@ def is_tabular(path):
     return ext_of(path) in TABULAR_EXTS
 
 
+def is_container(path):
+    return ext_of(path) in CONTAINER_EXTS
+
+
+def member_label(page_text):
+    """The "[letter.eml › file.pdf]" first line of a container member's page, or None."""
+    first = page_text.split("\n", 1)[0]
+    if first.startswith("[") and first.endswith("]") and MEMBER_SEP in first:
+        return first
+    return None
+
+
 def header_lines(path, text):
     """How many leading lines of a tabular page are header to repeat per chunk."""
     ext = ext_of(path)
-    if ext in OPENPYXL_EXTS:
+    if ext in OPENPYXL_EXTS or ext == ".ods":
         n = 0
         for line in text.split("\n", 2)[:2]:
             if line.startswith(SHEET_LINE) or line.startswith(COLUMNS_LINE):
@@ -375,7 +422,9 @@ def extractor_available(path):
     `extractor_unavailable` skip on hosts without the dependency.
     """
     ext = ext_of(path)
-    if ext in TEXT_EXTS:
+    if ext == ".msg":
+        return importlib.util.find_spec("olefile") is not None
+    if ext in TEXT_EXTS or ext in STDLIB_EXTS:
         return True
     if ext in IMAGE_EXTS:
         return _ocr_available()
@@ -439,6 +488,128 @@ def _extract_markitdown(raw, path):
     return text
 
 
+# --- stdlib readers (R-Kö1) ------------------------------------------------------
+
+MEMBER_SEP = " \u203a "     # "letter.eml › attachment.pdf", as container_read.SEP
+
+
+def rtf_text(raw):
+    module = sibling("rtf_text")
+    try:
+        return module.to_text(raw)
+    except module.RtfError as exc:
+        raise ExtractionError(str(exc))
+
+
+def odf_call(name, *args):
+    """odf_read.<name>(*args); its refusals become ExtractionError."""
+    module = sibling("odf_read")
+    try:
+        return getattr(module, name)(*args)
+    except module.OdfError as exc:
+        raise ExtractionError("not a readable OpenDocument file: %s" % exc)
+
+
+def _grid_lines(grid):
+    lines = []
+    for row in grid:
+        cells = [_WS_RE.sub(" ", c).strip() if c else "" for c in row]
+        while cells and not cells[-1]:
+            cells.pop()
+        if any(cells):
+            lines.append(" | ".join(cells))
+    return lines
+
+
+def _block_text(blocks):
+    lines = []
+    for block in blocks:
+        if block[0] == "p":
+            if block[1].strip():
+                lines.append(block[1].strip())
+        else:
+            lines.extend(_grid_lines(block[1]))
+    return "\n".join(lines)
+
+
+def _odf_text(raw, ext):
+    """ODT as paragraphs with its tables as " | " rows; ODP one page per slide."""
+    if ext == ".odt":
+        return _block_text(odf_call("text_blocks", raw))
+    parts = []
+    for number, (title, blocks) in enumerate(odf_call("slides", raw), start=1):
+        head = "Slide %d%s" % (number, ": " + title if title else "")
+        parts.append("\n".join(part for part in (head, _block_text(blocks)) if part))
+    return PAGE_BREAK.join(parts)
+
+
+def _ods_pages(raw):
+    """Each sheet one page, rendered like an Excel sheet (_render_sheet)."""
+    pages = []
+    for number, sheet in enumerate(odf_call("sheets", raw, SHEET_MAX_ROWS), start=1):
+        rows = []
+        for _, cells in sheet.rows:
+            values = {}
+            for column, cell in cells.items():
+                text = _cell_text(cell)
+                if text is not None:
+                    values[column] = (cell.value, text)
+            if values:
+                rows.append(values)
+        if rows:
+            pages.append((number, sheet.title, _render_sheet(sheet.title, rows, sheet.overflow)))
+    return pages
+
+
+def member_readable(name):
+    """A file inside a message or archive that is read: one level only."""
+    return ext_of(name) in SUPPORTED_EXTS and ext_of(name) not in CONTAINER_EXTS
+
+
+def open_container(raw, path):
+    module = sibling("container_read")
+    try:
+        return module.open_container(raw, path, member_readable, IMAGE_EXTS)
+    except module.ContainerError as exc:
+        raise ExtractionError(str(exc))
+
+
+def _container_pages(raw, path):
+    """A message or archive: page 1 its headers, body and the list of its files;
+    then the pages of every readable member, each starting with its source
+    line "[archive.zip › folder/file.docx]" (store.chunk_page repeats it in
+    every chunk). A member that cannot be read is listed with the reason."""
+    container = open_container(raw, path)
+    member_pages = []
+    for member in container.members:
+        if not member.readable:
+            continue
+        try:
+            pages = extract_pages(member.data, member.name)
+        except Exception as exc:  # noqa: BLE001 -- one bad member does not sink the rest
+            member.note = "unreadable: %s" % (str(exc) or type(exc).__name__)
+            pages = None
+        member.data = None
+        if pages is None:
+            continue
+        if not pages:
+            member.note = ("no text layer (a scanned PDF)" if ext_of(member.name) == ".pdf"
+                           else "no text")
+            continue
+        label = container.label(member)
+        for number, section, text in pages:
+            where = label
+            if section and section != "root":
+                where += MEMBER_SEP + section
+            elif len(pages) > 1:
+                where += ", page %d" % number
+            member_pages.append((where, "[%s]\n%s" % (where, text)))
+    out = [(1, "root", container.text())]
+    out.extend((number, where, text)
+               for number, (where, text) in enumerate(member_pages, start=2))
+    return out
+
+
 def extract_pages(raw, path):
     """Return a list of (page_number, section_path, text) for a file's content.
 
@@ -452,6 +623,10 @@ def extract_pages(raw, path):
         return []
     if ext in IMAGE_EXTS:
         return []  # no text layer; ocr.py reads it
+    if ext in CONTAINER_EXTS:
+        return _container_pages(raw, path)
+    if ext == ".ods":
+        return _ods_pages(raw)
     if ext in TEXT_EXTS:
         text = _decode_text(raw)
         if ext in (".csv", ".tsv"):
@@ -460,6 +635,10 @@ def extract_pages(raw, path):
         text = _extract_pdf(raw, path)
     elif ext in OPENPYXL_EXTS:
         return _extract_workbook(raw, path)
+    elif ext == ".rtf":
+        text = rtf_text(raw)
+    elif ext in ODF_EXTS:
+        text = _odf_text(raw, ext)
     elif ext in MARKITDOWN_EXTS:
         text = _extract_markitdown(raw, path)
     else:

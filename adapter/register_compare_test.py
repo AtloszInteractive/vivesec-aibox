@@ -1,0 +1,105 @@
+"""Tests of register_compare (X34): two registers compared over every row."""
+import unittest
+
+import register_compare as rc
+
+EXPORT = "/storage/drives/lab/R1__rendszer_export.csv"
+LOG = "/storage/drives/lab/R1__esemenynaplo.csv"
+QUESTION = "Melyik tételhez hiányzik a naplóbejegyzés, vagy ellentmond az exportnak?"
+
+
+def chunk(path, headers, rows, note=None):
+    lines = ["Columns: " + " | ".join(headers)]
+    lines += ["; ".join("%s: %s" % (h, v) for h, v in zip(headers, row) if v) for row in rows]
+    if note:
+        lines.append(note)
+    return {"text": "\n".join(lines), "source_path": path, "chunk_id": path + "#1"}
+
+
+def export(rows=None, note=None):
+    rows = rows or [
+        ("T-0001", "2026-03-02 08:00", "2026-03-02 09:00", "2026-03-02 10:00"),
+        ("T-0002", "2026-03-02 08:10", "2026-03-02 09:10", "2026-03-02 10:10"),
+        ("T-0003", "2026-03-02 08:20", "2026-03-02 09:20", "2026-03-02 10:20"),
+        ("T-0004", "2026-03-02 08:30", "2026-03-02 09:30", "2026-03-02 10:30"),
+    ]
+    return (EXPORT, [chunk(EXPORT, ["tetel_id", "atvetel", "feldolgozas", "lezaras"], rows,
+                           note)])
+
+
+def log(moved=None, without=()):
+    rows = []
+    for n, minute in ((1, "00"), (2, "10"), (3, "20")):
+        ident = "T-000%d" % n
+        taken = moved if ident == "T-0002" and moved else "2026-03-02 08:%s" % minute
+        rows.append((taken, ident, "átvétel, regisztráció"))
+        if ident not in without:
+            rows.append(("2026-03-02 09:%s" % minute, ident, "feldolgozás indítása"))
+        # Names "lezaras" only later: never compared with that column.
+        rows.append(("2026-03-02 09:5%s" % minute[1], ident, "tárolás lezárásig"))
+    return (LOG, [chunk(LOG, ["idopont", "tetel_id", "esemeny"], rows)])
+
+
+class CompareTest(unittest.TestCase):
+    def test_missing_record_and_contradicting_event_time(self):
+        out = rc.compare(QUESTION, [export(), log(moved="2026-03-02 09:40")])
+        text = out["contexts"][0]["text"]
+        self.assertIn("but not in R1__esemenynaplo.csv at all: T-0004", text)
+        self.assertIn('- T-0002: R1__rendszer_export.csv writes "atvetel" = 2026-03-02 08:10; '
+                      "R1__esemenynaplo.csv writes átvétel, regisztráció at 2026-03-02 09:40",
+                      text)
+        self.assertNotIn('"lezaras"', text)
+        info = out["info"]["pairs"][0]
+        self.assertEqual((info["key"], info["shared"], info["only"][EXPORT], info["conflicts"],
+                          info["gaps"], info["complete"]),
+                         ("tetel_id", 3, ["T-0004"], ["T-0002"], [], True))
+        self.assertEqual([c["source_path"] for c in out["contexts"]], [EXPORT, LOG])
+        self.assertEqual(out["contexts"][0]["origin"], rc.ORIGIN)
+        # The log's own rows of the flagged record travel along, verbatim.
+        self.assertIn("idopont: 2026-03-02 09:40; tetel_id: T-0002", out["contexts"][1]["text"])
+
+    def test_agreeing_registers_list_nothing_but_the_missing(self):
+        info = rc.compare(QUESTION, [log(), export()])["info"]["pairs"][0]
+        self.assertEqual((info["tables"], info["conflicts"], info["only"][EXPORT]),
+                         ([EXPORT, LOG], [], ["T-0004"]))
+
+    def test_a_record_without_the_named_event_is_a_gap(self):
+        out = rc.compare(QUESTION, [export(), log(without=("T-0003",))])
+        self.assertEqual(out["info"]["pairs"][0]["gaps"], ["T-0003"])
+        self.assertIn('- T-0003: no "feldolgozas" event', out["contexts"][0]["text"])
+
+    def test_two_wide_tables_compare_their_same_columns(self):
+        other = "/storage/drives/lab/R1__masik_export.csv"
+        rows = [("T-0001", "2026-03-02 08:00", "", ""), ("T-0002", "2026-03-02 08:15", "", ""),
+                ("T-0003", "2026-03-02 08:20", "", "")]
+        second = (other, [chunk(other, ["tetel_id", "Atvetel", "x", "y"], rows)])
+        info = rc.compare(QUESTION, [export(), second])["info"]["pairs"][0]
+        self.assertEqual((info["conflicts"], info["only"][EXPORT]), (["T-0002"], ["T-0004"]))
+
+    def test_rows_not_read_make_it_incomplete(self):
+        out = rc.compare(QUESTION, [
+            export(note="(12 further rows of this sheet were not indexed)"), log()],
+            {LOG: {"truncated": True}})
+        self.assertFalse(out["info"]["pairs"][0]["complete"])
+        self.assertIn("INCOMPLETE: 12 rows of R1__rendszer_export.csv were not indexed; "
+                      "the index returned only part of R1__esemenynaplo.csv",
+                      out["contexts"][0]["text"])
+
+    def test_nothing_to_compare(self):
+        self.assertIsNone(rc.compare("Mikor vették át a T-0002 tételt?", [export(), log()]))
+        unrelated = "/storage/drives/lab/arlista.csv"
+        prices = (unrelated, [chunk(unrelated, ["cikkszam", "ar"],
+                                    [("A-100x", "10"), ("B-200y", "20")])])
+        self.assertIsNone(rc.compare(QUESTION, [export(), prices]))
+        self.assertIsNone(rc.compare(QUESTION, [export()]))
+
+    def test_asks(self):
+        for question in (QUESTION, "Which samples are missing from the log?",
+                         "Wo widerspricht das Protokoll dem Export?",
+                         "Hvilke prøver mangler i loggen?"):
+            self.assertTrue(rc.asks(question), question)
+        self.assertFalse(rc.asks("Ki vette át a mintát?"))
+
+
+if __name__ == "__main__":
+    unittest.main()

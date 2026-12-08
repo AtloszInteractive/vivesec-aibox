@@ -23,6 +23,10 @@ relays /__tunnel/<path> to the adapter over mutual TLS with the box
 certificate and the VVS-User/VVS-Drive/VVS-Session headers, as the ViVeSecBox
 does on /api/v1/ui/*. Like the ViVeSecBox it relays nothing else (404): the
 page's /api/v1/status never reaches the adapter there.
+
+`frameSimDrop(ms)` in the browser console takes the channel away for `ms`
+milliseconds (a negative value: until the page is reloaded): every call is
+refused with "No active ParentFrameSocket", as the ViVeSec page does.
 """
 import argparse
 import base64
@@ -33,9 +37,12 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FRAME_SOCKET = (
-    "<script>(function(){var ready=Date.now()+%NOT_READY_MS%;"
+    "<script>(function(){var ready=Date.now()+%NOT_READY_MS%,down=0;"
+    # frameSimDrop(ms) from the console: the channel is away for ms (< 0: for good),
+    # as the ViVeSec page's channel was once after an app switch (34/5).
+    "globalThis.frameSimDrop=function(ms){down=ms<0?Infinity:Date.now()+ms};"
     "globalThis.frameSocketFetcher=function(url,init){"
-    "if(Date.now()<ready)return Promise.reject(new Error('No active ParentFrameSocket'));"
+    "if(Date.now()<ready||Date.now()<down)return Promise.reject(new Error('No active ParentFrameSocket'));"
     "return fetch('/__tunnel'+url,init)}})();</script>"
 )
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".json": "application/json",

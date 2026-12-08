@@ -238,6 +238,120 @@ class LimitsTest(unittest.TestCase):
         ooxml_guard.check(raw, "pptx", name="a.pptx")
 
 
+def long_table(rows, columns=3, text="Summary"):
+    return {"title": text, "bullets": ["Two lines of text", "above the table"],
+            "table": {"header": ["Col %d" % c for c in range(columns)],
+                      "rows": [["r%02d" % i] + ["v%d" % c for c in range(1, columns)]
+                               for i in range(rows)], "align": None},
+            "note": "Every row is in the workbook."}
+
+
+def offsets(xml, marker):
+    """(y, cy) of the first shape after `marker` in a slide's XML."""
+    tail = xml[xml.index(marker):]
+    return tuple(int(v) for v in re.search(r'<a:off x="\d+" y="(\d+)"/><a:ext cx="\d+" cy="(\d+)"',
+                                           tail).groups())
+
+
+class TableSlideTest(unittest.TestCase):
+    """The text and the table of one slide are one slide; a long table goes on over more."""
+
+    def test_the_text_and_a_short_table_share_a_slide_the_table_below_the_text(self):
+        out = unzip(build([DECK[0], long_table(5)]))
+        self.assertEqual(sorted(n for n in out if re.match(r"ppt/slides/slide\d+\.xml$", n)),
+                         ["ppt/slides/slide1.xml", "ppt/slides/slide2.xml"])
+        xml = out["ppt/slides/slide2.xml"].decode("utf-8")
+        self.assertIn('<p:ph type="body" idx="1"/>', xml)
+        self.assertIn("Two lines of text", xml)
+        self.assertEqual(xml.count("<a:tr "), 6)
+        text_y, text_cy = offsets(xml, 'name="Content"')
+        table_y, _ = offsets(xml, "<p:graphicFrame>")
+        self.assertGreaterEqual(table_y, text_y + text_cy)
+
+    def test_a_twelve_row_table_with_a_line_of_text_is_one_slide(self):
+        slide = long_table(12, columns=4)
+        slide["bullets"] = ["One line of text"]
+        template = pptx_master.Template(ooxml_guard.check(sample(), "pptx", name="a.potx"))
+        for area in (docgen.PPTX_AREA, template.area(template.content)):
+            self.assertEqual(len(pptx_master.split_slides([slide], area)), 1, area)
+
+    def test_a_long_table_continues_with_the_title_the_counter_and_the_header(self):
+        slides = pptx_master.split_slides([long_table(40)])
+        self.assertGreater(len(slides), 2)
+        count = len(slides)
+        self.assertEqual([s["title"] for s in slides],
+                         ["Summary (%d/%d)" % (n, count) for n in range(1, count + 1)])
+        self.assertEqual(slides[0]["bullets"], ["Two lines of text", "above the table"])
+        self.assertTrue(all(not s["bullets"] for s in slides[1:]))
+        self.assertTrue(all(s["table"]["header"] == ["Col 0", "Col 1", "Col 2"] for s in slides))
+        self.assertEqual([row for s in slides for row in s["table"]["rows"]],
+                         long_table(40)["table"]["rows"])
+        self.assertEqual([bool(s["note"]) for s in slides], [False] * (count - 1) + [True])
+        self.assertEqual(pptx_master.split_slides(slides), slides)      # a second pass is a no-op
+        area = docgen.PPTX_AREA
+        for slide in slides:
+            heights = docgen.table_row_heights(slide["table"]["header"], slide["table"]["rows"],
+                                               area[2], slide["table"]["size"])
+            self.assertLessEqual(sum(heights), area[3] - pptx_master.NOTE_RESERVE)
+
+    def test_a_table_that_would_not_fit_under_the_text_goes_on_the_next_slide(self):
+        slide = long_table(8)
+        slide["bullets"] = ["a line of text that is quite long. " * 4 for _ in range(7)]
+        slides = pptx_master.split_slides([slide])
+        self.assertEqual([s["title"] for s in slides], ["Summary (1/2)", "Summary (2/2)"])
+        self.assertNotIn("table", slides[0])
+        self.assertEqual(len(slides[1]["table"]["rows"]), 8)
+
+    def test_a_table_on_a_company_master_continues_too_and_passes_the_check(self):
+        raw = build([DECK[0], long_table(40), DECK[-1]])
+        package = ooxml_guard.check(raw, "pptx", name="deck.pptx")
+        titles = [re.findall(r"<a:t>([^<]*)</a:t>", unzip(raw)["ppt/slides/slide%d.xml" % n]
+                             .decode("utf-8"))[0] for n in range(2, len(package.slides()))]
+        self.assertTrue(all(title.startswith("Summary (") for title in titles))
+        self.assertGreater(len(titles), 1)
+        self.assertEqual(unzip(raw)["ppt/slides/slide%d.xml" % len(package.slides())]
+                         .decode("utf-8").count("Sources"), 1)
+
+    def test_the_built_in_look_puts_the_text_and_the_table_on_one_slide_too(self):
+        raw = docgen.render_pptx("", "T", slides=[long_table(5)])
+        out = unzip(raw)
+        self.assertEqual(len([n for n in out if re.match(r"ppt/slides/slide\d+\.xml$", n)]), 1)
+        xml = out["ppt/slides/slide1.xml"].decode("utf-8")
+        body_y, body_cy = offsets(xml, 'name="Body"')
+        table_y, _ = offsets(xml, "<p:graphicFrame>")
+        self.assertGreaterEqual(table_y, body_y + body_cy)
+        ooxml_guard.check(raw, "pptx", name="a.pptx")
+
+    def test_the_limit_takes_the_continuation_slides_first_and_says_what_is_missing(self):
+        deck = [DECK[0], long_table(40), {"title": "Next", "bullets": ["x"]}, DECK[-1]]
+        slides = pptx_master.split_slides(deck)
+        shown = sum(len(s["table"]["rows"]) for s in slides if s.get("table"))
+        capped, cut = pptx_master.cap(slides, max_slides=len(slides) - 1, lang="hu")
+        self.assertEqual(cut, 1)
+        self.assertEqual([s["title"] for s in capped if not s.get("part")],
+                         ["Q4 2026 sales", "Next", "Sources"])
+        lost = [s for s in capped if s.get("cut_rows")]
+        self.assertEqual(len(lost), 1)
+        self.assertEqual(lost[0], capped[len(capped) - 3])
+        kept = sum(len(s["table"]["rows"]) for s in capped if s.get("table"))
+        self.assertEqual(lost[0]["cut_rows"], shown - kept)
+        self.assertIn("További %d sor nem látható" % lost[0]["cut_rows"], lost[0]["note"])
+        self.assertIn("Every row is in the workbook.", lost[0]["note"])
+
+    def test_the_task_deck_tells_the_cut_rows_in_a_notice(self):
+        report = {"title": "T", "lang": "en"}
+        deck = [DECK[0], long_table(40), DECK[-1]]
+        report["deck"] = deck
+        with patch.object(task_report, "deck_slides", lambda _: deck), \
+                patch.object(pptx_master, "SETTINGS", {"max_slides": 3}):
+            package = ooxml_guard.check(sample(), "pptx", name="a.potx")
+            _, notices, _, _ = pptx_master.prepare(package, type("I", (), {"report": report}),
+                                                   None, {"now": 0})
+        codes = {n["code"]: n["count"] for n in notices}
+        self.assertGreater(codes["slides_cut"], 0)
+        self.assertGreater(codes["rows_cut"], 0)
+
+
 class OutlineCaseTest(unittest.TestCase):
     """E32b B3: the synthetic presentation case (harness/template_set.py) on its outline
     file; the model is scripted, so this says nothing about a real model's content."""
@@ -304,6 +418,26 @@ class OutlineCaseTest(unittest.TestCase):
             self.assertEqual(score["company"]["missing"], [])
             self.assertEqual(score["slides"], 4)
             self.assertEqual(score["placeholders"], 1)      # the ungrounded figure of slide 2
+
+            # a 14-row table on a slide with a line of text: still the outline's four slides,
+            # the table going on over more slides under the same title
+            report["tables"][0]["rows"] = [["Régió %02d" % i, 100 + i, 200 + i, 300 + i]
+                                           for i in range(14)]
+            report["deck"]["slides"][2]["bullets"] = ["A régiók havi bontása."]
+            record = sample_fill.prepare("/r/" + case["sample"], sample_raw, inputs, None, conf)
+            self.assertEqual(record["status"], sample_fill.FILLED, record["notices"])
+            with open(path, "wb") as handle:
+                handle.write(sample_fill.write(record, sample_raw, conf))
+            titles = [s["title"] for s in report["deck"]["slides"]]
+            case["slide_titles"] = [t or "Q4 2026 értékesítési eredmények" for t in titles]
+            with open(os.path.join(case_dir, "case.json"), "w", encoding="utf-8") as handle:
+                json.dump(case, handle, ensure_ascii=False)
+            score = template_score.score(case_dir, path)
+            self.assertEqual(score["slide_titles"]["total"], 4)
+            self.assertTrue(score["slide_titles"]["exact"], score["slide_titles"])
+            self.assertEqual(score["slide_titles"]["extra"], 0)
+            self.assertGreaterEqual(score["slide_titles"]["continued"], 1)
+            self.assertEqual(score["slides"], 4 + score["slide_titles"]["continued"])
 
 
 if __name__ == "__main__":

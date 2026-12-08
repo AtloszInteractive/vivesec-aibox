@@ -1,0 +1,1129 @@
+"""The compliance guard of an office task's result (X26), without a model.
+
+A compliance matrix pairs each requirement with the offer's commitment and a status
+("met", "deviation", "missing"). The model writes the commitments as literals in a CASE
+over the requirement codes, or takes the offer's points in their order, and they slip:
+in the .47 and .49 tests the SMS notification stood next to the 99.5% availability, the
+management report next to the 4-hour fix, the warranty next to the dashboard, each
+"met". A false "met" is worse than a stop. The guard looks at each result table that is
+such a matrix and keeps a "met" only when the row's own commitment backs it by content:
+
+- no_commitment: the row's commitment (and quote, source) cells are empty or say there
+  is none: the status becomes the column's own "missing" wording, or "No commitment".
+- marketing: the row is classed as a marketing claim (a cell starting so, or a
+  "marketing?" column saying yes): "Not verified".
+- off_subject: the commitment shares no subject word with its requirement (a word stem,
+  an acronym such as SMS or WCAG, or a word of the same SYNONYMS group: WCAG /
+  accessibility): it is another requirement's. Its text leaves the row (a note takes its
+  place in the commitment, source and reasoning cells) and the status becomes "Not
+  verified". A bare figure or reference ("4", "1.7") names no subject: the row's
+  reasoning is read then (the .48 run: "SSO" met by "the critical fix within 4 hours").
+- moved: as off_subject, but another row's commitment names this requirement's subject
+  and not its own row's: it is moved here (paired by content, not by order; each one
+  once, only when one row clearly fits best), with its source cells; "Not verified",
+  or a deviation by its figures.
+- moved_away: a row (whatever its status) whose commitment was moved to its own
+  requirement keeps none: the note takes its place and the status becomes "Not
+  verified", or stays "missing" (the .51 test: the 8-hour support commitment, moved to
+  its row, also stood as a "deviation" on the WCAG row).
+- deviation / figures: the requirement and the commitment give a figure of the same
+  unit (4 hours, 99.5%, 36 months) and the commitment's misses the requirement's bound
+  ("at least" / "at most" in the requirement; else by the unit: hours, minutes and
+  prices at most; percent, months, years and counts at least): the column's
+  "deviation" wording ("Deviation"). Figures that differ where no bound is known
+  (days): "Not verified".
+- uncovered: the requirement gives a figure (99.5%, 36 months) and the commitment none of
+  its unit: nothing shows the figure is kept, "Not verified" (33/2: a 99.5% "met" on a
+  commitment that names no availability figure).
+- no_source: the table has a source column and the row's source cells are empty or say
+  there is none: a "met" needs its evidence, "Not verified".
+- conflict: another cell of the row (reasoning, note, a second verdict) says there is no
+  commitment or it is not verified, beside a "met" status (the .51 test: KOV-12 "met"
+  and "no commitment" in one row): "Not verified", to be checked.
+- shared_deviation: a row that is not "met" and has no commitment of its own, while a
+  clause of another row's commitment names its subject with a figure of its unit that
+  misses its bound (UC14 .52: "8 hours and 24 months warranty" on the support row, the
+  36-month warranty row "missing"): the deviation wording, the clause in its note.
+
+A bare figure of another unit ("24 months" for "85 pieces within 8 weeks") is another
+requirement's commitment (off_subject); a bare figure the reasoning gives with the
+requirement's unit ("48" and "48 óra" against "24 órán belül") is judged by it. A verdict
+leaves with its commitment: an open row whose own commitment moved away takes "met" when
+the commitment paired to it covers it (UC14 .52: KOV-07 "eltérés" judged the 8-hour
+support beside Frankfurt). A status the guard sets rewrites the reasoning that backed the
+old one ("Nincs eltérés" beside "nincs vállalás", "megfelel" beside 24 of 36 months). A
+register's row that holds the requirement
+itself (the questionnaire is a source table too) backs nothing: UC20 .52, K05's own
+"DN100-DN400" hid the certificate's DN50-DN300.
+
+A column that answers the question ("Válasz", "Answer": "igen, teljesítve") follows the
+row's final status: a row that is not "met" (not verifiable, deviation, missing) does not
+keep a "yes" there; the cell gets the status, to be checked (33/2, UC20).
+
+A table is a matrix when it has a status column (by its header or by its values: most
+are verdicts, one is "met"; else a deviation column whose "no deviation" is its "met":
+UC20 .52, "Eltérés" beside a "Standard érték"), a commitment, quote, source or reasoning
+column (by its header; the house's "standard value" is a commitment, and a reasoning
+without any of the others is read as the commitment: UC14 .52) and a requirement column
+(by its header, with the question beside an "expected value"; with a commitment column,
+else the longest text column before it). review() returns the corrections; the office agent
+(office_agent.py) writes them into the table before any later step reads it and
+reports them (task_report.py).
+
+Stdlib only.
+"""
+import os
+import re
+import unicodedata
+
+MIN_WORD = 4            # a shorter word is not a subject word (an acronym is)
+STEM = 6                # a word this long found inside another matches it (not állás / jótállás)
+PREFIX = 5              # two words sharing a prefix this long, and all but SUFFIX letters
+SUFFIX = 2              # of the shorter one, match (nyelvű / nyelvi, not műszerfal / műszaki)
+TEXT_LENGTH = 10        # the mean cell length of a requirement column found by its place
+STATUS_LENGTH = 40      # the mean cell length of a status column found by its values
+VERDICT_SHARE = 0.6     # the share of verdicts among a status column's values
+EPSILON = 1e-9
+
+_WORD = re.compile(r"[a-z0-9]+")
+_LETTERS = re.compile(r"[^\W\d_]+")
+_NUMBER = re.compile(r"(?<![\w.,])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,](\d+))?(?!\d)"
+                     r"\s*(%|[a-z]+)?")
+_BOUND_TOKEN = re.compile(r"[a-z]+|\u2265|\u2264|>=|<=")
+_MIN_FIGURE = re.compile(r"\bmin\b\.?\s*\d")
+_MAX_FIGURE = re.compile(r"\bmax\b\.?\s*\d")
+# the number of a standard follows its body or the number it dates ("ISO 9001:2015")
+_STANDARD = re.compile(r"(?:\b(?:iso|en|iec|din|msz|ieee|astm|ansi|wcag)\s?|\d:)$")
+
+# Header stems, accent-free and lower case.
+_STATUS_HEADERS = ("megfelel", "statusz", "status", "minosit", "teljesul", "teljesit",
+                   "ertekel", "allapot", "complian", "fulfil", "state", "verdict", "erfull",
+                   "zustand", "opfyld", "tilstand", "bewert", "vurder", "megallapit",
+                   "eredmeny", "besorol", "finding", "result", "ergebnis", "resultat",
+                   "igazolhat", "vallalhat", "verifiab", "belegbar", "nachweisbar",
+                   "dokumenterbar")
+_YES_HEADERS = ("teljesul", "teljesit", "megfelel", "complian", "fulfil", "erfull", "opfyld",
+                "igazolhat", "vallalhat", "verifiab", "belegbar", "nachweisbar",
+                "dokumenterbar")
+_REQUIREMENT_HEADERS = ("kovetelm", "elvaras", "kriter", "requirement", "criteri",
+                        "anforderung", "krav")
+# a question list's question is its requirement (a tender's questionnaire: K01..K14)
+_QUESTION_HEADERS = ("kerdes", "question", "frage", "sporgsmal")
+_COMMITMENT_HEADERS = ("vallal", "ajanlat", "ajanlott", "commitment", "offer", "idezet",
+                       "quote", "zusage", "angebot", "tilbud", "tilsagn", "citat", "zitat",
+                       "valasz", "answer", "antwort", "svar", "bizonyit", "evidence",
+                       "nachweis", "bevis", "tenyleges", "actual", "tatsachl", "faktisk")
+# a commitment's header that may name a requirement too ("Műszaki követelmény")
+_COMMITMENT_WEAK = ("megold", "muszak", "modja", "proposal", "proposed", "solution", "losung",
+                    "losning", "vendor", "supplier", "szallit")
+_SOURCE_HEADERS = ("forras", "hivatkoz", "source", "reference", "quelle", "kilde", "fundst")
+_REASON_HEADERS = ("indokl", "magyaraz", "reason", "rationale", "justif", "explanation",
+                   "begrund", "erklar", "forklar")
+_NOTE_HEADERS = ("megjegyz", "comment", "note", "remark", "bemerk", "kommentar", "tisztaz",
+                 "kerdes", "question", "frage", "sporgsmal", "javasl", "teendo", "action",
+                 "marketing", "tipus", "type", "typ")
+_ID_HEADERS = ("azonosit", "kod", "code", "sorszam", "nummer", "number", "nr", "id")
+# a column that answers the question (a questionnaire's answer draft)
+_ANSWER_HEADERS = ("valasz", "answer", "antwort", "svar")
+
+# Status values.
+_MET_STEMS = ("teljesul", "teljesit", "megfelel", "erfull", "opfyld", "igazolhat", "igazolt",
+              "belegt", "belegbar", "nachweisbar", "verifiz", "dokumenteret", "dokumenterbar")
+_MET_WORDS = ("met", "fulfilled", "compliant", "complies", "ok", "verified", "verifiable")
+_YES_WORDS = ("igen", "yes", "ja")
+_NEGATIVE = ("nem", "reszben", "reszleges", "not", "non", "partial", "partly", "partially",
+             "nicht", "teilweise", "kein", "keine", "ikke", "delvis", "delvist", "no", "nincs")
+_VERDICT_WORDS = ("ok", "no", "ja", "nem", "not", "met", "yes", "igen", "nein", "kein",
+                  "keine", "ikke", "ingen", "intet", "non", "na")
+_VERDICT_STEMS = ("teljes", "megfelel", "reszben", "reszleg", "elter", "hiany", "nincs",
+                  "igazol", "ellenorz", "tisztaz", "marketing", "partial", "partly", "deviat",
+                  "missing", "unverif", "fulfil", "complian", "erfull", "teilw", "abweich",
+                  "fehlt", "nicht", "opfyld", "delvis", "afvig", "mangl", "dokumenter")
+_MISSING_VALUES = ("nincs vallal", "no commitment", "keine zusage", "intet tilsagn",
+                   "hiany", "missing", "fehlt", "mangler")
+_UNVERIFIED_VALUES = ("nem igazolt", "nem igazolhat", "not verified", "unverified",
+                      "not verifiable", "nicht belegt", "nicht nachweisbar",
+                      "ikke dokumenteret")
+# A register's status that keeps its record from backing a claim (a certificate under
+# renewal, withdrawn or expired).
+_UNUSABLE_VALUES = ("folyamatban", "megujitas", "nem felhasznalhato", "nem hasznalhato",
+                    "visszavon", "felfuggeszt", "lejart", "ervenytelen", "in progress",
+                    "pending", "renewal", "revoked", "withdrawn", "suspended", "not usable",
+                    "expired", "invalid", "in bearbeitung", "erneuerung", "widerrufen",
+                    "ausgesetzt", "abgelaufen", "ungultig", "under fornyelse", "fornyelse",
+                    "tilbagekaldt", "suspenderet", "udlobet", "ugyldig")
+_DEVIATION_VALUES = ("elteres", "deviation", "abweich", "afvig")
+_CAMEL = re.compile(r"(?<=[a-záéíóöőúüűäåæø])(?=[A-ZÁÉÍÓÖŐÚÜŰÄÅÆØ])")
+# A deviation column's "met": there is none (UC20 .52: "nincs eltérés" beside a 48-hour SLA
+# asked within 24 hours).
+_NO_DEVIATION = ("nincs elteres", "no deviation", "keine abweichung", "ingen afvigelse",
+                 "nem ter el", "does not deviate", "weicht nicht ab", "afviger ikke")
+# The header of an expected value (a requirement: "elvárt érték") or of a standard one
+# (the house's standard commitment: "standard érték", AS-05).
+_EXPECTED_HEADERS = ("elvart", "expected", "erwart", "forvent")
+_STANDARD_HEADERS = ("standard", "sablon", "template", "vorlage", "skabelon")
+_VALUE_HEADERS = ("ertek", "value", "wert", "vaerdi")
+# Words of another cell of a "met" row that deny its commitment.
+_DENIAL_VALUES = ("nincs vallal", "nem vallal", "nincs ra vallal", "nem tartalmaz vallal",
+                  "vallalas nem szerepel", "vallalast nem tartalmaz", "no commitment",
+                  "not committed", "no such commitment", "keine zusage", "nicht zugesagt",
+                  "intet tilsagn", "ikke tilsagt")
+_FLAG_VALUES = ("igen", "yes", "ja", "true", "1", "x")
+
+# A commitment cell that says there is none.
+_NONE_VALUES = ("", "-", "--", "n/a", "na", "none", "nincs", "nem", "keine", "kein", "ingen",
+                "null", "nan", "x")
+_NONE_PREFIXES = ("nincs ", "nem szerepel", "nem tartalmaz", "nem talal", "no commitment",
+                  "not found", "not stated", "not mentioned", "keine ", "kein ", "ingen ",
+                  "intet ", "ikke ")
+
+# Words of a commitment or requirement that say nothing of its subject: generic words,
+# bounds, periods, references to a section and bare affirmations.
+_GENERIC = ("ajanlat", "vallal", "biztosit", "teljesit", "rendszer", "szolgaltat", "kovetelm",
+            "megfelel", "tartalmaz", "szerint", "eseten", "valamint", "illetve", "amely",
+            "minden", "keret", "resze", "altal", "offer", "provide", "commit", "system",
+            "service", "require", "include", "within", "which", "angebot", "bietet",
+            "anforder", "enthalt", "tilbud", "levere", "krav", "inden", "alle",
+            "egyes", "teljes", "legalabb", "legfeljebb", "maximum", "minimum", "maximal",
+            "minimal", "with", "from", "that", "this", "will", "shall", "eine", "einer", "wird",
+            "werden", "eller", "skal", "vagy", "ahol", "mely", "lesz", "kell", "also", "oder",
+            "sein", "belul", "alatt", "felett", "innerhalb", "mindestens", "hochstens",
+            "mindst", "least", "most", "havi", "havont", "heti", "hetent", "napi", "napont",
+            "evente", "monthly", "weekly", "daily", "yearly", "annual", "monatl", "taglich",
+            "jahrl", "daglig", "szint", "alapon", "kozott", "garantalt", "guarantee",
+            "garantiert", "rendelkezi", "rendelkezu", "pont", "fejezet", "szakasz", "section",
+            "chapter", "oldal", "page", "abschn", "kapitel", "punkt", "afsnit", "mellekl",
+            "annex", "append", "anlage", "bilag", "lasd", "siehe", "hivatkoz", "igen", "true",
+            "elerhet", "available", "included", "inbegriff", "standard", "megvan")
+
+# Unit words after a figure, by unit; a bound of the unit when the requirement says none.
+_UNITS = {
+    "h": ("ora", "oras", "oran", "orat", "oraban", "orara", "orai", "hour", "hours",
+          "stunde", "stunden", "timer"),
+    "min": ("perc", "perces", "percen", "percet", "percig", "minute", "minutes", "minuten",
+            "minutter"),
+    "d": ("nap", "napos", "napon", "napig", "napot", "napban", "napra", "napja", "munkanap",
+          "munkanapon", "munkanapos", "munkanapig", "day", "days", "tag", "tage", "tagen",
+          "werktag", "werktage", "werktagen", "dag", "dage", "hverdag", "hverdage"),
+    "w": ("het", "hetes", "heten", "hetig", "hetet", "week", "weeks", "woche", "wochen",
+          "uge", "uger"),
+    "mo": ("honap", "honapos", "honapig", "honapot", "honapra", "honapban", "month",
+           "months", "monat", "monate", "monaten", "maned", "maneder"),
+    "y": ("ev", "eves", "evig", "evet", "evre", "evben", "year", "years", "jahr", "jahre",
+          "jahren"),
+    "%": ("szazalek", "szazalekos", "percent", "prozent", "procent"),
+    "money:huf": ("ft", "huf", "forint", "forintot"),
+    "money:eur": ("eur", "euro", "eurot"),
+    "count": ("db", "darab", "darabot", "pcs", "piece", "pieces", "stuck", "stk"),
+}
+_UNIT_OF = {word: unit for unit, words in _UNITS.items() for word in words}
+_UNIT_BOUND = {"h": "le", "min": "le", "money:huf": "le", "money:eur": "le",
+               "%": "ge", "mo": "ge", "y": "ge", "count": "ge"}
+_AT_LEAST = ("legalabb", "minimum", "minimalis", "mindestens", "mindst", "\u2265", ">=")
+_AT_MOST = ("legfeljebb", "maximum", "maximalis", "hochstens", "belul", "within",
+            "innerhalb", "\u2264", "<=")
+_WITHIN = ("belul", "within", "innerhalb", "inden")
+_NUMBER_WORDS = {"egy": 1, "ket": 2, "ketto": 2, "harom": 3, "negy": 4, "ot": 5, "hat": 6,
+                 "het": 7, "nyolc": 8, "kilenc": 9, "tiz": 10, "tizenket": 12,
+                 "tizenketto": 12, "huszonnegy": 24, "harminchat": 36, "one": 1, "two": 2,
+                 "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+                 "nine": 9, "ten": 10, "twelve": 12}
+
+# Words of one subject, by their stems (a requirement and its commitment often say it
+# in other words).
+SYNONYMS = (
+    ("rendelkezesre", "uptime", "availab", "verfugbar"),
+    ("hibaelhar", "hibajavit", "javitas", "elharit", "repair", "resolution", "resolve",
+     "behebung", "storungsbeh", "fejlrett"),
+    ("akadalymentes", "wcag", "accessib", "barrierefrei"),
+    ("jotall", "garanci", "garantie", "garanti", "szavatoss", "warrant", "gewahrleist"),
+    ("oktatas", "kepzes", "training", "schulung", "tanfolyam", "uddannelse", "kurs"),
+    ("ertesit", "notif", "alert", "benachricht", "sms", "underret"),
+    ("kimutatas", "riport", "jelentes", "report", "bericht", "rapport"),
+    ("muszerfal", "dashboard", "iranyitopult"),
+    ("ugyfelszolgalat", "ugyfeltamogat", "helpdesk", "servicedesk", "support",
+     "kundendienst", "kundeservice", "hotline"),
+    ("bejelentkez", "sso", "saml", "login", "anmeld", "authentic", "hitelesit"),
+    ("licenc", "licens", "lizenz"),
+    ("mobil", "android", "iphone"),
+    ("adattarol", "tarolas", "adatkozpont", "datacenter", "rechenzentrum", "hosting",
+     "storage", "speicher"),
+    ("magyar", "hungarian", "ungarisch", "ungarsk"),
+)
+
+TEXT = {
+    "": {"missing": "No commitment", "unverified": "Not verified", "deviation": "Deviation",
+         "no_match": "No commitment on this requirement's subject; to be checked",
+         "moved": "Commitment paired by its content; to be checked",
+         "status": "The register does not allow its record to back this ({status}); to be "
+                   "checked",
+         "range": "The evidence covers {said}, the requirement asks {asked}; to be checked",
+         "uncovered": "The commitment does not give the requirement's figure ({asked}); to "
+                      "be checked",
+         "no_source": "No source backs the commitment; to be checked",
+         "conflict": "The row contradicts itself (met, yet another cell says there is no "
+                     "commitment); to be checked",
+         "shared": "Another row's commitment gives it: \"{said}\"; to be checked",
+         "missed": "The commitment misses the requirement's value ({asked}); to be checked",
+         "answer": "{status}; to be checked"},
+    "hu": {"missing": "Nincs vállalás", "unverified": "Nem igazolt", "deviation": "Eltérés",
+           "no_match": "Nincs a követelményhez tartalmilag illő vállalás; ellenőrizendő",
+           "moved": "A vállalás tartalom szerint párosítva; ellenőrizendő",
+           "status": "A nyilvántartás szerint a tétel nem használható igazolásra "
+                     "({status}); ellenőrizendő",
+           "range": "Az igazolás {said} tartományt fed le, a követelmény {asked}; "
+                    "ellenőrizendő",
+           "uncovered": "A vállalás nem adja meg a követelmény értékét ({asked}); "
+                        "ellenőrizendő",
+           "no_source": "A vállaláshoz nincs forrás; ellenőrizendő",
+           "conflict": "A sor ellentmondásos (teljesül, de egy másik cellája szerint nincs "
+                       "vállalás); ellenőrizendő",
+           "shared": "Egy másik sor vállalása adja meg: „{said}”; ellenőrizendő",
+           "missed": "A vállalás nem teljesíti a követelmény értékét ({asked}); "
+                     "ellenőrizendő",
+           "answer": "{status}; ellenőrizendő"},
+    "de": {"missing": "Keine Zusage", "unverified": "Nicht belegt", "deviation": "Abweichung",
+           "no_match": "Keine inhaltlich passende Zusage zu dieser Anforderung; zu prüfen",
+           "moved": "Zusage nach ihrem Inhalt zugeordnet; zu prüfen",
+           "status": "Laut Register ist der Eintrag nicht als Nachweis verwendbar "
+                     "({status}); zu prüfen",
+           "range": "Der Nachweis deckt {said} ab, die Anforderung verlangt {asked}; "
+                    "zu prüfen",
+           "uncovered": "Die Zusage nennt den Wert der Anforderung nicht ({asked}); zu "
+                        "prüfen",
+           "no_source": "Keine Quelle belegt die Zusage; zu prüfen",
+           "conflict": "Die Zeile widerspricht sich (erfüllt, aber eine andere Zelle nennt "
+                       "keine Zusage); zu prüfen",
+           "shared": "Die Zusage einer anderen Zeile nennt es: „{said}“; zu prüfen",
+           "missed": "Die Zusage erreicht den Wert der Anforderung nicht ({asked}); zu "
+                     "prüfen",
+           "answer": "{status}; zu prüfen"},
+    "da": {"missing": "Intet tilsagn", "unverified": "Ikke dokumenteret",
+           "deviation": "Afvigelse",
+           "no_match": "Intet tilsagn om dette krav; skal kontrolleres",
+           "moved": "Tilsagn parret efter indhold; skal kontrolleres",
+           "status": "Ifølge registret kan posten ikke bruges som dokumentation "
+                     "({status}); skal kontrolleres",
+           "range": "Dokumentationen dækker {said}, kravet kræver {asked}; skal "
+                    "kontrolleres",
+           "uncovered": "Tilsagnet angiver ikke kravets værdi ({asked}); skal kontrolleres",
+           "no_source": "Ingen kilde dokumenterer tilsagnet; skal kontrolleres",
+           "conflict": "Rækken modsiger sig selv (opfyldt, men en anden celle angiver intet "
+                       "tilsagn); skal kontrolleres",
+           "shared": "En anden rækkes tilsagn angiver det: »{said}«; skal kontrolleres",
+           "missed": "Tilsagnet opfylder ikke kravets værdi ({asked}); skal kontrolleres",
+           "answer": "{status}; skal kontrolleres"},
+}
+_LANG_NAMES = {"hungarian": "hu", "german": "de", "danish": "da"}
+
+
+def fold(text):
+    """Lower case without accents (ő -> o)."""
+    text = unicodedata.normalize("NFKD", str(text if text is not None else ""))
+    return "".join(c for c in text if not unicodedata.combining(c)).casefold()
+
+
+def _lang(value):
+    text = str(value or "").strip().lower()
+    return text if text in TEXT else _LANG_NAMES.get(text, "")
+
+
+def _value_lang(value):
+    """The language a "met" value is worded in, when its word tells; None otherwise."""
+    first = (_WORD.findall(fold(value)) or [""])[0]
+    for stems, words, code in ((("teljesul", "teljesit", "megfelel", "igazol"), ("igen",), "hu"),
+                               (("erfull", "beleg", "nachweis", "verifiz"), ("ja",), "de"),
+                               (("opfyld", "dokumenter"), (), "da"),
+                               ((), ("met", "fulfilled", "compliant", "complies", "yes",
+                                     "verified", "verifiable"), "")):
+        if (stems and first.startswith(stems)) or first in words:
+            return code
+    return None
+
+
+def _header(name, label):
+    # a header written as one word ("StandardErtek", "ElteresErtekelese"; UC20 .52) reads
+    # as its words
+    text = _CAMEL.sub(" ", "%s %s" % (name, label or ""))
+    return " ".join(_WORD.findall(fold(text).replace("_", " ")))
+
+
+def _has(header, stems):
+    words = header.split()
+    return any(word.startswith(stem) if len(stem) > 2 else word == stem
+               for word in words for stem in stems)
+
+
+def _is_met(value, yes):
+    words = _WORD.findall(fold(value))
+    if words and " ".join(words).startswith(_NO_DEVIATION):
+        return True
+    if not words or any(word in _NEGATIVE for word in words):
+        return False
+    first = words[0]
+    return (first.startswith(_MET_STEMS) or first in _MET_WORDS
+            or (yes and first in _YES_WORDS))
+
+
+def _verdict(value, yes):
+    words = _WORD.findall(fold(value))
+    if not words:
+        return False
+    first = words[0]
+    return first in _VERDICT_WORDS or first.startswith(_VERDICT_STEMS) or _is_met(value, yes)
+
+
+def _empty(value):
+    text = fold(value).strip().strip(".:;,()[]\"'").strip()
+    if text in _NONE_VALUES or text in ("\u2013", "\u2014"):
+        return True
+    return text.startswith(_NONE_PREFIXES)
+
+
+def _subjects(text):
+    """The words of a cell that name its subject: content words and acronyms."""
+    raw = str(text if text is not None else "")
+    found = {fold(token) for token in _LETTERS.findall(raw)
+             if 3 <= len(token) <= 6 and token.isupper()}
+    for word in _WORD.findall(fold(raw)):
+        if (len(word) < MIN_WORD or not word.isalpha() or word.startswith(_GENERIC)
+                or word in _UNIT_OF or word in _NUMBER_WORDS):
+            continue
+        found.add(word)
+    return found
+
+
+def _unit(word):
+    if not word:
+        return None
+    if word == "%" or word in _UNIT_OF:
+        return "%" if word == "%" else _UNIT_OF[word]
+    if len(word) >= MIN_WORD and not word.startswith(_GENERIC):
+        return "~" + word[:STEM]     # a count of things: 50 licences
+    return None
+
+
+def _figures(text):
+    """The figures of a cell with their units: {(value, unit)}; years count as months and
+    weeks as days (3 years keeps "36 months"). A standard's number ("ISO 9001",
+    "9001:2015") is no figure."""
+    folded = fold(text)
+    found = set()
+    for match in _NUMBER.finditer(folded):
+        whole, decimals, word = match.groups()
+        unit = _unit(word)
+        if unit and not _STANDARD.search(folded[:match.start()]):
+            value = re.sub(r"\D", "", whole) + ("." + decimals if decimals else "")
+            found.add(_scaled(float(value), unit))
+    tokens = _WORD.findall(folded)
+    for word, after in zip(tokens, tokens[1:]):
+        unit = _unit(after) if word in _NUMBER_WORDS else None
+        if unit and not (unit.startswith("~") and after in _NUMBER_WORDS):
+            found.add(_scaled(float(_NUMBER_WORDS[word]), unit))
+    return found
+
+
+def _scaled(value, unit):
+    if unit == "y":
+        return value * 12, "mo"
+    if unit == "w":
+        return value * 7, "d"
+    return value, unit
+
+
+def _figure_labels(text, units):
+    """The requirement's own wording of its figures of `units` ("99,5%")."""
+    raw = str(text if text is not None else "")
+    folded = fold(raw)
+    labels = []
+    for match in _NUMBER.finditer(folded):
+        whole, decimals, word = match.groups()
+        unit = _unit(word)
+        value = re.sub(r"\D", "", whole) + ("." + decimals if decimals else "")
+        if unit and _scaled(float(value), unit)[1] in units:
+            label = raw[match.start():match.end()] if len(raw) == len(folded) \
+                else match.group(0)
+            labels.append(label.strip())
+    return ", ".join(dict.fromkeys(labels))
+
+
+def _bound(text):
+    """"ge" or "le" when the requirement says "at least" or "at most"; None otherwise."""
+    folded = fold(text)
+    tokens = set(_BOUND_TOKEN.findall(folded))
+    at_least = bool(tokens.intersection(_AT_LEAST)) or "at least" in folded \
+        or bool(_MIN_FIGURE.search(folded))
+    at_most = bool(tokens.intersection(_AT_MOST)) or "at most" in folded \
+        or bool(_MAX_FIGURE.search(folded))
+    if at_least != at_most:
+        return "ge" if at_least else "le"
+    return None
+
+
+def _figure_check(asked_text, said_text):
+    """"deviation" when the commitment's figure misses the requirement's bound,
+    "figures" when figures of one unit differ and no bound is known; None otherwise."""
+    said = _figures(said_text)
+    bound = _bound(asked_text)
+    tokens = set(_BOUND_TOKEN.findall(fold(asked_text)))
+    # "85 db 8 héten belül": "within" bounds the period; more pieces are no deviation
+    within = bound == "le" and tokens & set(_AT_MOST) <= set(_WITHIN) \
+        and not _MAX_FIGURE.search(fold(asked_text)) and "at most" not in fold(asked_text)
+    found = None
+    for value, unit in _figures(asked_text):
+        offered = [figure for figure, kind in said if kind == unit]
+        if not offered:
+            continue
+        counted = unit == "count" or unit.startswith("~")
+        rule = ("ge" if within and counted else bound) or _UNIT_BOUND.get(unit) \
+            or (unit.startswith("~") and "ge") or None
+        if rule == "ge":
+            kept = any(figure >= value - EPSILON for figure in offered)
+        elif rule == "le":
+            kept = any(figure <= value + EPSILON for figure in offered)
+        else:
+            kept = any(abs(figure - value) <= EPSILON for figure in offered)
+        if not kept:
+            if rule:
+                return "deviation"
+            found = "figures"
+    return found
+
+
+def _covered(asked_text, said_text):
+    """Every figure of the requirement has a figure of its unit in the commitment."""
+    said = {unit for _, unit in _figures(said_text)}
+    return all(unit in said for _, unit in _figures(asked_text))
+
+
+def _measured(asked_text, said_text):
+    """Every measured figure of the requirement (a percent, a period, a price; not a count,
+    which the commitment may name in its own words) has a figure of its unit in the
+    commitment."""
+    said = {unit for _, unit in _figures(said_text)}
+    return all(unit in said for _, unit in _figures(asked_text)
+               if unit != "count" and not unit.startswith("~"))
+
+
+_RANGE = re.compile(r"(?<![\w.,/-])([a-z]{1,3})?\s?(\d+(?:[.,]\d+)?)\s*(?:-|\u2013|\u2014|\.\.)"
+                    r"\s*([a-z]{1,3})?\s?(\d+(?:[.,]\d+)?)(?![\w.,/-])(?:\s*([a-z%]+))?")
+
+
+def _ranges(text):
+    """The ranges of a cell: [(low, high, kind, label)] ("DN50-DN300": kind "dn", "4-20 mA":
+    kind "ma"); a range without a prefix or unit is not one (a date, a page span)."""
+    found = []
+    for match in _RANGE.finditer(fold(text)):
+        before, low, prefix, high, unit = match.groups()
+        kind = before or prefix or (unit[:STEM] if unit and unit not in _NUMBER_WORDS
+                                    else "")
+        if not kind or (before and prefix and before != prefix):
+            continue
+        low, high = (float(value.replace(",", ".")) for value in (low, high))
+        if low > high:
+            continue
+        found.append((low, high, kind, match.group(0).strip().upper()))
+    return found
+
+
+def _range_check(asked_text, said_texts):
+    """(asked, said) labels when the evidence has ranges of the requirement's kind and
+    none of them holds the requirement's range (DN100-DN400 against DN50-DN300)."""
+    for low, high, kind, label in _ranges(asked_text):
+        offered = [item for text in said_texts for item in _ranges(text) if item[2] == kind]
+        if offered and not any(lo <= low + EPSILON and high <= hi + EPSILON
+                               for lo, hi, _, _ in offered):
+            return label, ", ".join(sorted({item[3] for item in offered}))
+    return None
+
+
+_RECORD_ID = re.compile(r"^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*-\d{1,6}[A-Za-z]?$")
+
+
+def _records(records):
+    """The rows of the source registers, ready to be matched: [{text, ids, subjects,
+    status}] (status: the folded values of the row's status columns)."""
+    out = []
+    for record in records or []:
+        headers = [_header(name, "") for name in record.get("headers") or []]
+        rows = [list(row) for row in record.get("rows") or []]
+        if not headers or not rows:
+            continue
+        status = [index for index, header in enumerate(headers)
+                  if _has(header, _STATUS_HEADERS)]
+        subjects = [_subjects(" ".join(str(cell) for index, cell in enumerate(row)
+                                       if index not in status and cell not in (None, "")))
+                    for row in rows]
+        counts = {}
+        for found in subjects:
+            for word in found:
+                counts[word] = counts.get(word, 0) + 1
+        common = {word for word, count in counts.items()
+                  if len(rows) >= 3 and count * 2 > len(rows)}
+        for row, found in zip(rows, subjects):
+            cells = [str(cell).strip() for cell in row if cell not in (None, "")]
+            out.append({"text": " ".join(cells),
+                        "ids": {cell for cell in cells if _RECORD_ID.match(cell)},
+                        "subjects": found - common,
+                        "status": [str(row[index]).strip() for index in status
+                                   if index < len(row) and row[index] not in (None, "")]})
+    return out
+
+
+def _unusable(record):
+    return [value for value in record["status"]
+            if any(word in fold(value) for word in _UNUSABLE_VALUES)]
+
+
+def _record_check(asked, asked_text, row_text, records):
+    """("status", value) when the register's record that backs the row may not back it
+    (under renewal, withdrawn); ("range", asked, said) when the records on the
+    requirement's subject cover a narrower range; None otherwise. A record backs the
+    row when the row names its id, or else when it is on the requirement's subject."""
+    if not records:
+        return None
+    named = set(re.findall(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+", row_text))
+    # the requirement's own row (the questionnaire is a source table too) backs nothing
+    # (UC20 .52: K05's own "DN100–DN400" hid the certificate's DN50–DN300)
+    own = fold(asked_text).strip()
+    spans = {item[:3] for item in _ranges(asked_text)}
+
+    def is_own(record):
+        if own and own in fold(record["text"]):
+            return True
+        held = {item[:3] for item in _ranges(record["text"])}
+        return bool(spans) and spans <= held and bool(asked) \
+            and _score(asked, record["subjects"]) == len(asked)
+
+    records = [record for record in records if not is_own(record)]
+    cited = [record for record in records if record["ids"] & named]
+    topical = [record for record in records
+               if asked and record["subjects"] and _score(record["subjects"], asked) > 0]
+    for record in cited:
+        bad = _unusable(record)
+        if bad:
+            return ("status", bad[0])
+    if not cited:
+        dated = [record for record in topical if record["status"]]
+        if dated and all(_unusable(record) for record in dated):
+            return ("status", _unusable(dated[0])[0])
+    ranged = _range_check(asked_text, [record["text"] for record in cited + topical])
+    if ranged:
+        return ("range",) + ranged
+    return None
+
+
+def _group(word):
+    for number, stems in enumerate(SYNONYMS):
+        if word.startswith(stems):
+            return number
+    return None
+
+
+def _same(a, b):
+    if a == b:
+        return True
+    group = _group(a)
+    if group is not None and group == _group(b):
+        return True
+    short, long_ = sorted((a, b), key=len)
+    if len(short) >= STEM and short in long_:
+        return True
+    return len(os.path.commonprefix((a, b))) >= max(PREFIX, len(short) - SUFFIX)
+
+
+def _score(said, asked):
+    return sum(1 for a in said if any(_same(a, b) for b in asked))
+
+
+def _id_like(values):
+    texts = [str(value).strip() for value in values if value not in (None, "")]
+    return bool(texts) and all(len(text) <= 12 and " " not in text.strip() for text in texts)
+
+
+def _mean_length(values):
+    texts = [str(value).strip() for value in values if value not in (None, "")]
+    return sum(len(text) for text in texts) / len(texts) if texts else 0
+
+
+def _wording(values, stems, fallback, lower):
+    """The column's own wording of a status (its shortest value of the stem, without a
+    qualifier in brackets: not "Nem igazolt (marketingállítás)"), else the fallback."""
+    found = sorted((value.split("(")[0].strip() for value in values
+                    if isinstance(value, str) and fold(value).strip().startswith(stems)),
+                   key=len)
+    if found and found[0] and len(found[0].split()) <= 3:
+        return found[0]
+    return fallback.lower() if lower else fallback
+
+
+def _status(columns, headers, values):
+    """(column, yes): the status column, by its header or else by its values."""
+    found = []
+    for position, column in enumerate(columns):
+        texts = [value for value in values[column] if isinstance(value, str) and value.strip()]
+        if not texts:
+            continue
+        named = _has(headers[column], _STATUS_HEADERS)
+        # a deviation column ("Eltérés": "nincs eltérés" / "eltérés: 48 óra") rates the
+        # row too, after a status column of its own
+        deviating = not named and _has(headers[column], _DEVIATION_VALUES)
+        yes = named and _has(headers[column], _YES_HEADERS)
+        if not any(_is_met(value, yes) for value in texts):
+            continue
+        if sum(1 for value in texts if _verdict(value, yes)) < VERDICT_SHARE * len(texts):
+            continue
+        if not (named or deviating) and _mean_length(texts) > STATUS_LENGTH:
+            continue
+        found.append((not named, not deviating, position, column, yes))
+    if not found:
+        return None
+    _, _, _, column, yes = min(found)
+    return column, yes
+
+
+def _inline_status(columns, headers, values):
+    """(column, True): no status column, but a commitment or answer column whose cells
+    open with their verdict ("Igen, IP68 védelem", "ELTÉRÉS: ±0,5%"; UC20 .51)."""
+    for column in columns:
+        if not (_has(headers[column], _COMMITMENT_HEADERS)
+                or _has(headers[column], _ANSWER_HEADERS)):
+            continue
+        texts = [value for value in values[column] if isinstance(value, str) and value.strip()]
+        if (texts and any(_is_met(value, True) for value in texts)
+                and sum(1 for value in texts if _verdict(value, True))
+                >= VERDICT_SHARE * len(texts)
+                and _mean_length(texts) > STATUS_LENGTH / 2):
+            return column, True
+    return None
+
+
+def _content(value):
+    """An inline verdict's cell without its verdict: "Igen, IP68" -> "IP68"."""
+    return re.sub(r"^\W*\w+[\s,.:;!\-\u2013\u2014]*", "", str(value or ""), count=1).strip()
+
+
+def _roles(columns, labels, rows):
+    headers = {column: _header(column, labels.get(column)) for column in columns}
+    values = {column: [row[i] for row in rows] for i, column in enumerate(columns)}
+    status = _status(columns, headers, values)
+    inline = status is None
+    if inline:
+        status = _inline_status(columns, headers, values)
+    if status is None:
+        return None
+    status_column, yes = status
+    others = [column for column in columns if column != status_column]
+
+    def has(column, stems):
+        return _has(headers[column], stems)
+
+    def valued(column, stems):
+        return has(column, stems) and has(column, _VALUE_HEADERS)
+
+    requirement = [column for column in others
+                   if (has(column, _REQUIREMENT_HEADERS) or valued(column, _EXPECTED_HEADERS))
+                   and not has(column, _ID_HEADERS)
+                   and not has(column, _COMMITMENT_HEADERS)
+                   and not _id_like(values[column])]
+    commitment = [column for column in others
+                  if (has(column, _COMMITMENT_HEADERS) or has(column, _COMMITMENT_WEAK)
+                      or valued(column, _STANDARD_HEADERS))
+                  and column not in requirement and not has(column, _ID_HEADERS)
+                  and not has(column, _SOURCE_HEADERS)]
+    if inline:
+        commitment = [status_column] + commitment
+    source = [column for column in others
+              if has(column, _SOURCE_HEADERS) and column not in requirement]
+    reasons = [column for column in others
+               if has(column, _REASON_HEADERS)
+               and column not in requirement + commitment + source]
+    if not commitment and source:
+        # the model's own header ("Allaszas" for "Vállalás", .51): the text column just
+        # before the source is the commitment, the longest one before it the requirement
+        # (the description, not its area: "Eszközök")
+        texts = [column for column in columns[:columns.index(source[0])]
+                 if column in others and column not in reasons
+                 and not has(column, _NOTE_HEADERS) and not has(column, _ID_HEADERS)
+                 and not _id_like(values[column])
+                 and _mean_length(values[column]) >= TEXT_LENGTH]
+        if len(texts) >= 2 and texts[-1] not in requirement:
+            commitment = texts[-1:]
+            requirement = requirement or [max(
+                texts[:-1], key=lambda column: _mean_length(values[column]))]
+    if not commitment and not source and reasons:
+        # the reasoning is the row's only evidence ("Állapot", "Indoklás"; UC14 .52): it
+        # names the commitment it read, so it is the one checked and paired
+        commitment, reasons = reasons[:1], reasons[1:]
+    if all(valued(column, _EXPECTED_HEADERS) for column in requirement):
+        # a questionnaire: its question is the requirement ("Kérdés", not "KérdésAzon"),
+        # with its expected value ("Elvárt érték": "24 órán belül")
+        requirement = [column for column in others
+                       if has(column, _QUESTION_HEADERS) and not has(column, _ID_HEADERS)
+                       and column not in commitment + source + reasons + requirement
+                       and not _id_like(values[column])
+                       and _mean_length(values[column]) >= TEXT_LENGTH][:1] + requirement
+    if not requirement and commitment:
+        # "Megnevezés", "Leírás": the longest text column before the commitment (not
+        # its area, "Eszközök")
+        first = columns.index(commitment[0])
+        texts = [column for column in columns[:first]
+                 if column in others and column not in source + reasons
+                 and not has(column, _NOTE_HEADERS) and not has(column, _ID_HEADERS)
+                 and not _id_like(values[column])
+                 and _mean_length(values[column]) >= TEXT_LENGTH]
+        requirement = [max(texts, key=lambda column: _mean_length(values[column]))] \
+            if texts else []
+    if not requirement or not (commitment or source or reasons):
+        return None
+    ids = [column for column in others
+           if column not in requirement + commitment + source + reasons
+           and (has(column, _ID_HEADERS) or _id_like(values[column]))][:1]
+    return {"status": status_column, "yes": yes, "requirement": requirement,
+            "commitment": commitment, "source": source, "reasons": reasons, "ids": ids,
+            "headers": headers, "others": others, "inline": inline}
+
+
+def review(columns, labels, rows, lang="", records=None):
+    """The corrections of a result table: [{row, column, old, new, reason, requirement,
+    cells, moved_from}] (row: the index in `rows`; cells: the row's other corrected cells,
+    [{column, old, new}]; moved_from: the row whose commitment was moved here), or []
+    when the table is not a compliance matrix or every "met" status is backed.
+    `labels`: {column: header} (the result's column labels). `records`: the source
+    registers, [{headers, rows}]: a "met" row whose record may not back it (a certificate
+    under renewal) or covers a narrower range than the requirement is corrected too."""
+    roles = _roles(columns, labels or {}, rows)
+    if roles is None:
+        return []
+    index = {column: i for i, column in enumerate(columns)}
+    status_column, yes = roles["status"], roles["yes"]
+    requirement, commitment = roles["requirement"], roles["commitment"]
+    source, reasons, headers = roles["source"], roles["reasons"], roles["headers"]
+    registers = _records(records)
+    inline = roles["inline"]
+
+    def joined(row, which):
+        return " ".join(_content(row[index[column]]) if inline and column == status_column
+                        else str(row[index[column]]) for column in which
+                        if row[index[column]] not in (None, ""))
+
+    terms = []
+    for row in rows:
+        asked_text, said_text = joined(row, requirement), joined(row, commitment)
+        asked, said = _subjects(asked_text), _subjects(said_text)
+        terms.append({"asked_text": asked_text, "said_text": said_text, "asked": asked,
+                      "said": said, "own": bool(asked and said) and _score(said, asked) > 0,
+                      "empty": all(_empty(row[index[column]]) for column in commitment)})
+
+    def denied(row):
+        """Another cell of the row says there is no commitment or it is not verified."""
+        for column in roles["others"]:
+            if column in requirement + roles["ids"]:
+                continue
+            text = fold(row[index[column]]).strip() if isinstance(row[index[column]], str) \
+                else ""
+            words = _WORD.findall(text)
+            if not words:
+                continue
+            if (words[0] in ("hiany", "missing", "fehlt", "mangler")
+                    or text.startswith(_UNVERIFIED_VALUES)
+                    or any(phrase in text for phrase in _DENIAL_VALUES)):
+                return True
+        return False
+
+    def judge(number, row):
+        backing = commitment or source
+        if backing and all(_empty(row[index[column]]) for column in backing):
+            return "no_commitment"
+        if denied(row):
+            return "conflict"
+        if any(fold(row[index[column]]).strip().startswith("marketing")
+               for column in roles["others"] if isinstance(row[index[column]], str)) or any(
+                   _has(headers[column], ("marketing",))
+                   and fold(row[index[column]]).strip() in _FLAG_VALUES
+                   for column in roles["others"]):
+            return "marketing"
+        if commitment and source and all(_empty(row[index[column]]) for column in source):
+            return "no_source"
+        term = terms[number]
+        if not term["asked"]:
+            return None
+        said_text = term["said_text"]
+        if term["said"]:
+            if not term["own"]:
+                return "off_subject"
+        elif {unit for _, unit in _figures(said_text)} & {
+                unit for _, unit in _figures(term["asked_text"])}:
+            pass    # a bare figure of the requirement's unit ("8 óra"): its figure decides
+        elif reasons:
+            # a bare figure ("4", "24") or a bare reference names no subject: the row's
+            # reasoning says which commitment it read
+            said_text = joined(row, commitment + reasons)
+            if _figure_check(term["asked_text"], said_text) == "deviation":
+                # a bare "48" whose reasoning says "48 óra" against "24 órán belül"
+                return "deviation"
+            said = _subjects(said_text)
+            if not said:
+                return None
+            if _score(said, term["asked"]) == 0:
+                return "off_subject"
+        elif {unit for _, unit in _figures(said_text)
+              if unit != "count" and not unit.startswith("~")}:
+            # a bare figure of another unit ("24 hónap" for "85 db 8 héten belül", "100
+            # db-ig 6 hét" for a unit price; UC20 .52): another requirement's
+            return "off_subject"
+        else:
+            return None
+        check = _figure_check(term["asked_text"], said_text)
+        if check is None and not _measured(term["asked_text"], said_text):
+            return "uncovered"
+        return check
+
+    decisions, notes = {}, {}
+    for number, row in enumerate(rows):
+        old = row[index[status_column]]
+        if not isinstance(old, str) or not _is_met(old, yes):
+            continue
+        decision = judge(number, row)
+        term = terms[number]
+        if decision is None and term["asked"]:
+            # its evidence holds a narrower range, or its register's record may not back it
+            ranged = _range_check(term["asked_text"],
+                                  [joined(row, commitment + source + reasons)])
+            found = ("range",) + ranged if ranged else _record_check(
+                term["asked"], term["asked_text"],
+                joined(row, [column for column in columns
+                             if column not in requirement + [status_column]]), registers)
+            if found:
+                decision, notes[number] = found[0], found[1:]
+        if decision:
+            decisions[number] = decision
+
+    moved = {}
+    if commitment:
+        # a row not judged met, without a commitment of its own subject, may get the
+        # commitment that slid off its row
+        open_rows = [number for number, row in enumerate(rows)
+                     if number not in decisions and terms[number]["asked"]
+                     and not (isinstance(row[index[status_column]], str)
+                              and _is_met(row[index[status_column]], yes))
+                     and (terms[number]["empty"] or not terms[number]["own"])]
+        moved = _pairing(decisions, terms, open_rows)
+        # a row whose commitment went to its own requirement keeps none (UC14 .51: the
+        # 8-hour support commitment also stood, "eltérés", on the WCAG row)
+        for donor in set(moved.values()) - set(moved) - set(decisions):
+            decisions[donor] = "moved_away"
+        # a row left without a commitment whose figure stands in another row's commitment
+        # beside that row's own (UC14 .52: "8 órán belüli hibaelhárítást és 24 hónap
+        # jótállást" on the support row; the 36-month warranty row "missing")
+        for number in open_rows:
+            old = rows[number][index[status_column]]
+            if number in moved or number in decisions or (
+                    isinstance(old, str) and fold(old).strip().startswith(_DEVIATION_VALUES)):
+                continue
+            clause = _shared(number, terms)
+            if clause:
+                decisions[number], notes[number] = "shared_deviation", (clause,)
+    status_values = [row[index[status_column]] for row in rows]
+    donors = set(moved.values())
+    fixes = []
+    for number in sorted(set(decisions) | set(moved)):
+        reason = decisions.get(number, "open")
+        row = rows[number]
+        old = row[index[status_column]]
+        code = _value_lang(old)
+        words = TEXT[_lang(lang) if code is None else code]
+        lower = isinstance(old, str) and old == old.lower()
+        cells = {}
+        donor = moved.get(number)
+        new = None
+        if donor is not None:
+            opened = reason == "open"
+            reason = "moved"
+            for column in commitment + source:
+                cells[column] = rows[donor][index[column]]
+            for column in reasons:
+                cells[column] = words["moved"]
+            check = _figure_check(terms[number]["asked_text"], terms[donor]["said_text"])
+            if check == "deviation":
+                reason = "moved_deviation"
+            elif check is None and _covered(terms[number]["asked_text"],
+                                            terms[donor]["said_text"]):
+                reason = "moved_met"    # its own commitment backs it: the status stands
+                if opened:
+                    # judged without its commitment: the commitment's row had judged it met
+                    given = rows[donor][index[status_column]]
+                    new = given if isinstance(given, str) and _is_met(given, yes) else old
+                    if new is old and number in donors:
+                        # its verdict judged the commitment that left it (UC14 .52: KOV-07
+                        # "eltérés" for the 8-hour support beside Frankfurt)
+                        new = next((value for value in status_values if isinstance(
+                            value, str) and _is_met(value, yes)), old)
+            elif opened:
+                new = old
+        elif reason in ("off_subject", "moved_away"):
+            note = (commitment or reasons or source)[0]
+            for column in commitment + source + reasons:
+                cells[column] = words["no_match"] if column == note else ""
+        elif reason == "shared_deviation":
+            cells[(commitment + reasons)[0]] = words["shared"].format(said=notes[number][0])
+        elif reason == "no_commitment" and reasons:
+            # its reasoning ("Nincs eltérés") would deny the missing commitment
+            cells[reasons[0]] = words["no_match"]
+        elif reason in ("status", "range") and reasons:
+            parts = notes[number]
+            cells[reasons[0]] = (words["status"].format(status=parts[0]) if reason == "status"
+                                 else words["range"].format(asked=parts[0], said=parts[1]))
+        elif reason in ("uncovered", "no_source", "conflict", "deviation") and reasons:
+            # the reasoning of the old verdict ("a követelménynek megfelel") would deny it
+            asked_text = terms[number]["asked_text"]
+            units = {unit for _, unit in _figures(asked_text)
+                     if unit != "count" and not unit.startswith("~")}
+            if reason == "deviation":
+                cells[reasons[0]] = words["missed"].format(asked=_figure_labels(
+                    asked_text, {unit for _, unit in _figures(asked_text)}))
+            else:
+                cells[reasons[0]] = words[reason].format(asked=_figure_labels(
+                    asked_text,
+                    (units - {unit for _, unit in _figures(joined(row, commitment))})
+                    or units))
+        if new is not None:
+            pass
+        elif reason == "moved_met" or (
+                reason == "moved_away" and isinstance(old, str)
+                and fold(old).strip().startswith(_MISSING_VALUES)):
+            new = old
+        elif reason == "no_commitment":
+            new = _wording(status_values, _MISSING_VALUES, words["missing"], lower)
+        elif reason in ("deviation", "moved_deviation", "range", "shared_deviation"):
+            new = _wording(status_values, _DEVIATION_VALUES, words["deviation"], lower)
+        else:
+            new = _wording(status_values, _UNVERIFIED_VALUES, words["unverified"], lower)
+        if inline:
+            # the verdict and the commitment share the cell: "Eltérés: 48 órán belül"
+            if status_column in cells:
+                content = cells.pop(status_column)
+                if reason not in ("off_subject", "moved_away"):
+                    content = (content if reason == "moved_met" and donor is not None
+                               else _content(content))
+            else:
+                content = _content(old)
+            if not (reason == "moved_met" and donor is not None):
+                new = "%s: %s" % (new, content) if content else new
+            elif content:
+                new = content
+        changed = [{"column": column, "old": row[index[column]], "new": value}
+                   for column, value in cells.items() if row[index[column]] != value]
+        if new == old and not changed and reason != "moved_met":
+            continue
+        named = " ".join(part for part in (joined(row, roles["ids"]),
+                                           terms[number]["asked_text"]) if part)
+        fixes.append({"row": number, "column": status_column, "old": old, "new": new,
+                      "reason": reason, "requirement": named[:120], "moved_from": donor,
+                      "cells": changed})
+    _align_answers(rows, index, roles, terms, fixes, lang)
+    return fixes
+
+
+def _align_answers(rows, index, roles, terms, fixes, lang):
+    """33/2 (UC20): a "yes" in an answer column of a row whose final status is not "met"
+    (not verifiable, deviation, missing) becomes that status, to be checked; the fix of
+    the row gets the cell, or a row without one gets a fix of its own (reason "answer")."""
+    status_column, yes, headers = roles["status"], roles["yes"], roles["headers"]
+    answers = [column for column in roles["others"]
+               if _has(headers[column], _ANSWER_HEADERS) and column != status_column
+               and column not in roles["requirement"] + roles["ids"]]
+    if not answers:
+        return
+    by_row = {fix["row"]: fix for fix in fixes}
+    met = [value for row in rows for value in [row[index[status_column]]]
+           if isinstance(value, str) and _is_met(value, yes)]
+    code = next((found for found in map(_value_lang, met) if found is not None), None)
+    words = TEXT[_lang(lang) if code is None else code]
+    for number, row in enumerate(rows):
+        fix = by_row.get(number)
+        final = fix["new"] if fix else row[index[status_column]]
+        if not isinstance(final, str) or _is_met(final, yes) or not _verdict(final, yes):
+            continue
+        current = {cell["column"]: cell["new"] for cell in (fix or {}).get("cells", [])}
+        changed = []
+        for column in answers:
+            value = current.get(column, row[index[column]])
+            first = (_WORD.findall(fold(value)) or [""])[0] if isinstance(value, str) else ""
+            if first not in _YES_WORDS and not _is_met(value, True):
+                continue
+            changed.append({"column": column, "old": row[index[column]],
+                            "new": words["answer"].format(status=final.strip())})
+        if not changed:
+            continue
+        if fix:
+            kept = [cell for cell in fix["cells"]
+                    if cell["column"] not in {item["column"] for item in changed}]
+            fix["cells"] = kept + changed
+            continue
+        named = " ".join(part for part in (
+            " ".join(str(row[index[column]]) for column in roles["ids"]
+                     if row[index[column]] not in (None, "")),
+            terms[number]["asked_text"]) if part)
+        fixes.append({"row": number, "column": status_column, "old": final, "new": final,
+                      "reason": "answer", "requirement": named[:120], "moved_from": None,
+                      "cells": changed})
+    fixes.sort(key=lambda fix: fix["row"])
+
+
+_CLAUSE = re.compile(r"\s(?:és|es|and|und|og|valamint|illetve|sowie)\s|[;()\u2013\u2014]|,\s",
+                     re.IGNORECASE)
+
+
+def _shared(number, terms):
+    """The clause of another row's commitment that names this row's subject and gives a
+    figure of its measured unit, when every such clause misses the requirement's bound
+    ("24 hónap teljes körű jótállást" against "Jótállás legalább 36 hónap"); else None."""
+    asked_text, asked = terms[number]["asked_text"], terms[number]["asked"]
+    units = {unit for _, unit in _figures(asked_text)
+             if unit != "count" and not unit.startswith("~")}
+    if not units or not asked:
+        return None
+    found = []
+    for other, term in enumerate(terms):
+        if other == number or term["empty"] or not term["said_text"]:
+            continue
+        for clause in _CLAUSE.split(term["said_text"]):
+            clause = (clause or "").strip(" .,")
+            if (clause and _score(_subjects(clause), asked) > 0
+                    and units & {unit for _, unit in _figures(clause)}):
+                found.append((_figure_check(asked_text, clause), clause))
+    if found and all(check == "deviation" for check, _ in found):
+        return found[0][1]
+    return None
+
+
+def _pairing(decisions, terms, open_rows=()):
+    """{row: donor row}: an off-subject row (or an open row: not "met", without a
+    commitment of its own subject) gets the commitment of another row that names its
+    subject but not its own row's; a donor goes to the one row it fits best (a tie moves
+    nothing)."""
+    donors = [number for number, term in enumerate(terms)
+              if term["said"] and not term["own"] and not term["empty"]]
+    takers = [number for number, reason in sorted(decisions.items())
+              if reason == "off_subject"]
+    takers += [number for number in open_rows if number not in takers]
+    wanted = {}
+    for number in takers:
+        asked = terms[number]["asked"]
+        scored = sorted(((_score(terms[donor]["said"], asked), donor)
+                         for donor in donors if donor != number), reverse=True)
+        scored = [item for item in scored if item[0] > 0]
+        if scored and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+            wanted.setdefault(scored[0][1], []).append((scored[0][0], number))
+    moved = {}
+    for donor, rows in wanted.items():
+        rows.sort(reverse=True)
+        # a row it does not go to fits it as well (UC14 .51: the SMS commitment, already
+        # on the SMS row, is no WCAG commitment for sharing "beteg")
+        rest = max((_score(terms[donor]["said"], term["asked"])
+                    for number, term in enumerate(terms)
+                    if number not in (donor, rows[0][1]) and term["asked"]), default=0)
+        if (len(rows) == 1 or rows[0][0] > rows[1][0]) and rows[0][0] > rest:
+            moved[rows[0][1]] = donor
+    return moved

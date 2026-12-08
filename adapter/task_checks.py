@@ -11,13 +11,27 @@ itself, with the engine's tables and plain code:
 - unchecked_rows(): a passed control whose rule speaks of a column of a result
   table it reads, while that column is empty in rows its query skipped: the
   control failed on those rows (the reviewer sees them and may correct the step).
+- verdict_passed(): a control's query that returned its own "ok" instead of the
+  rows breaking the rule passed (X33).
 - vacuous(): a passed control whose query read no row of any result table
   checked nothing: it is "not checked", never "passed".
 - requested_periods() / period_gap(): the request names a period (an ISO week, a
   month, a quarter) and no source table has a date in it.
 - empty_columns(): an output column of the plan with no value in any row.
+- empty_results(): an output that ranks, breaks down or sums up the data (its title
+  says so, and names no exceptions) has no row while the sources have rows (W2: UC10's
+  weekly loss ranking with every row filtered out). A list of exceptions ("expired
+  certificates", "excluded rows") may rightly be empty and is not judged.
+- source_gaps(): the request asks for sources or evidence, and an output column that
+  holds them is empty in some rows (UC31: three questions of six without a source).
 - fan_out(): an output with at least twice as many rows as all the source tables
   together (a join that multiplied the rows).
+- unchanged(): a refinement (R-M9) asks for a correction, and the column it names
+  holds the same values as in the result it refines (T08: "the unit was fixed").
+- dropped(): a refinement left out a table, a column or a labelled row of the result
+  it refines that its message did not name (W5: the corrected penalty came back
+  without the contract value and the to-dos); a table it did not name at all is
+  restored from the previous result, the rest is reported.
 
 The office agent (office_agent.py) runs them; a failed one makes the result
 partial with the check's reason, worded by the report's code (task_report.py).
@@ -33,6 +47,9 @@ ROW_COLUMN = "_row"
 SAMPLE_ROWS = 5
 MIN_TOKEN = 4           # a column's word shorter than this does not name it in a rule
 STEM = 5                # the leading letters a column's word and a rule's word share
+PROBE_ROWS = 200        # a larger table's empty rows are all taken as skipped (X33)
+PROBE_TEXTS = ("", "-", 0)          # stand-ins for an empty text cell: blank, a dash, zero
+PROBE_NUMBERS = (0, -1e15, 1e15)    # and for a number: zero, far below, far above
 
 _WORD = re.compile(r"[a-z0-9]+")
 _GENERIC = frozenset((
@@ -100,6 +117,54 @@ def _null_aware(column, sql):
     return any(re.search(pattern, sql) for pattern in patterns)
 
 
+def _tested(store, sql, table, columns, index, types, number, row, rows):
+    """Whether the control's query reads the row `number` of the table, whose cell of a
+    named column is empty (X33): with a stand-in value in that cell, it returns a row.
+    A deviation matrix's unchanged rows rightly have no negotiation question, and a
+    query testing the changed rows only leaves them out on purpose: they are not rows
+    it skipped. A table with more empty rows than PROBE_ROWS, or a probe the engine
+    cannot run, keeps every empty row (the old, stricter reading)."""
+    if rows > PROBE_ROWS:
+        return True
+    for name, i in zip(columns, index):
+        if not _empty(row[i]):
+            continue
+        for value in (PROBE_NUMBERS if types.get(name) == "number" else PROBE_TEXTS):
+            try:
+                if store.probe(sql, table, name, number, value):
+                    return True
+            except Exception:  # noqa: BLE001 -- a probe that cannot run proves nothing
+                return True
+    return False
+
+
+PASS_WORDS = ("ok", "pass", "passed", "rendben", "megfelel", "megfelelt", "helyes",
+              "bestanden", "korrekt", "godkendt", "true")
+_VERDICT = (re.compile(r"\b(?:then|else)\s+'([^']*)'"),
+            re.compile(r"\biif\s*\(.*?,\s*'([^']*)'\s*,\s*'([^']*)'\s*\)"))
+
+
+def verdict_passed(sql, result):
+    """Whether a control's query, against its contract (rows = the rows breaking the
+    rule), returned its own verdict, and that verdict is a pass (X33): one column whose
+    every value is a pass word ("ok") that the query writes itself, in a CASE (THEN,
+    ELSE) or an IIF. The .48 run's "SELECT CASE WHEN <counts agree> THEN 'ok' ELSE
+    'fail' END" returned "ok" and failed a complete result. A value read from the data
+    ("WHERE status = 'OK'") is no verdict: it is not written in a THEN or ELSE."""
+    columns = result.get("columns") or []
+    rows = result.get("rows") or []
+    if len(columns) != 1 or not rows or len(rows) != result.get("row_count", len(rows)):
+        return False
+    text = fold(sql or "")
+    written = set()
+    for pattern in _VERDICT:
+        for found in pattern.findall(text):
+            written.update(word.strip() for word in
+                           (found if isinstance(found, tuple) else (found,)))
+    values = {fold(row[0]).strip() if isinstance(row[0], str) else None for row in rows}
+    return all(value in PASS_WORDS and value in written for value in values)
+
+
 def unchecked_rows(store, control):
     """A passed control's rows its query never tested: {table, columns, rows, sample}
     for the result table it reads whose columns, named in its rule, are empty in some
@@ -126,7 +191,11 @@ def unchecked_rows(store, control):
             continue
         table = store.table(entry["name"])
         index = [table["columns"].index(name) for name in columns]
-        empty = [row for row in table["rows"] if any(_empty(row[i]) for i in index)]
+        types = {column["name"]: column.get("type") for column in entry["columns"]}
+        empty = [row for number, row in enumerate(table["rows"])
+                 if any(_empty(row[i]) for i in index)
+                 and _tested(store, control["sql"], entry["name"], columns, index, types,
+                             number, row, len(table["rows"]))]
         if empty and (found is None or len(empty) > found["rows"]):
             found = {"table": entry["name"], "columns": [labels.get(name) or name
                                                          for name in columns],
@@ -223,6 +292,187 @@ def requested_periods(request):
                 continue
             add(("quarter", year or only_year, number))
     return found
+
+
+# -- a scheduled run's periods (F2, R-M12) ---------------------------------------------
+
+def _fold_aligned(text):
+    """fold() character by character, so a position in the folded text is the same
+    position in the original (a letter that folds into two, ß, keeps its first)."""
+    out = []
+    for char in str(text or ""):
+        folded = "".join(c for c in unicodedata.normalize("NFKD", char)
+                         if not unicodedata.combining(c)).casefold()
+        out.append(folded[0] if folded else " ")
+    return "".join(out)
+
+
+def _period_matches(text):
+    """[(start, end, kind, year, number, year_span, number_span, named)] of the periods
+    requested_periods() finds, with where they stand in the (aligned) text: the
+    number's and the year's own span, `named` for a month written as a word."""
+    text = _FULL_DATE.sub(lambda match: " " * len(match.group(0)), text)
+    years = sorted(set(int(year) for year in re.findall(r"\b(20\d\d)\b", text)))
+    only_year = years[0] if len(years) == 1 else None
+    found, taken = [], []
+
+    def free(start, end):
+        return not any(start < t_end and t_start < end for t_start, t_end in taken)
+
+    def year_before(start):
+        match = re.search(r"\b(20\d\d)\.?\s*[-/]?\s*$", text[:start])
+        return (int(match.group(1)), match.span(1)) if match else (None, None)
+
+    def add(start, end, kind, year, number, year_span, number_span, named=False):
+        if year is None and year_span is None:
+            before, span = year_before(start)
+            if before is not None:
+                year, year_span, start = before, span, span[0]
+        if not free(start, end):
+            return
+        taken.append((start, end))
+        found.append((start, end, kind, year if year is not None else only_year, number,
+                      year_span, number_span, named))
+
+    for index, pattern in enumerate(_WEEK_PATTERNS):
+        for match in pattern.finditer(text):
+            spans = [(match.group(i), match.span(i)) for i in range(1, len(match.groups()) + 1)
+                     if match.group(i)]
+            number, number_span = int(spans[-1][0]), spans[-1][1]
+            if not 1 <= number <= 53:
+                continue
+            if index == 0:
+                add(match.start(), match.end(), "week", int(spans[0][0]), number, spans[0][1],
+                    number_span)
+            else:
+                add(match.start(), match.end(), "week", None, number, None, number_span)
+    # "2026. 3. negyedév" is a quarter, not March (the month pattern takes "2026. 3")
+    numbered = re.search(r"\bq\d+\s*[-–]\s*q?\d+", text) or \
+        len(set(re.findall(r"\bq(\d+)\b", text))) >= 3
+    for index, pattern in enumerate(_QUARTER_PATTERNS):
+        for match in pattern.finditer(text):
+            groups = [(match.group(i), match.span(i)) for i in range(1, len(match.groups()) + 1)
+                      if match.group(i)]
+            number_group = next(item for item in groups if len(item[0]) == 1)
+            year_group = next((item for item in groups if len(item[0]) == 4), None)
+            if index == 0 and numbered and year_group is None:
+                continue
+            add(match.start(), match.end(), "quarter",
+                int(year_group[0]) if year_group else None, int(number_group[0]),
+                year_group[1] if year_group else None, number_group[1])
+    for match in _MONTH_NUMBER.finditer(text):
+        add(match.start(), match.end(), "month", int(match.group(1)), int(match.group(2)),
+            match.span(1), match.span(2))
+    for match in re.finditer(r"\b([a-z]+)\b", text):
+        word = match.group(1)
+        month = next((number for name, number in MONTHS.items()
+                      if len(name) >= 5 and word.startswith(name)), None)
+        if not month:
+            continue
+        before = re.search(r"\b(20\d\d)\.?\s*$", text[:match.start()])
+        after = re.match(r"\s+(20\d\d)\b", text[match.end():])
+        if before:
+            add(before.start(1), match.end(), "month", int(before.group(1)), month,
+                before.span(1), None, True)
+        elif after:
+            add(match.start(), match.end() + after.end(), "month", int(after.group(1)), month,
+                None, None, True)
+    return found
+
+
+def _ordinal(kind, year, number):
+    """A period as a count of its own kind (weeks by their Monday's ordinal / 7)."""
+    if kind == "week":
+        return datetime.date.fromisocalendar(year, number, 1).toordinal() // 7
+    if kind == "month":
+        return year * 12 + number - 1
+    return year * 4 + number - 1
+
+
+def _period_of(kind, date):
+    if kind == "week":
+        iso = date.isocalendar()
+        return iso[0], iso[1]
+    if kind == "month":
+        return date.year, date.month
+    return date.year, (date.month - 1) // 3 + 1
+
+
+def _from_ordinal(kind, value):
+    if kind == "week":
+        iso = datetime.date.fromordinal(value * 7 + 1).isocalendar()
+        return iso[0], iso[1]
+    size = 12 if kind == "month" else 4
+    return value // size, value % size + 1
+
+
+def _distance(kind, year, number, created):
+    """How many periods the named one lies from the one `created` falls in; a period
+    without a year is taken in the year that makes it the nearest."""
+    here = _ordinal(kind, *_period_of(kind, created))
+    years = [year] if year is not None else [created.isocalendar()[0] if kind == "week"
+                                             else created.year]
+    if year is None:
+        years = [years[0] - 1, years[0], years[0] + 1]
+    best = None
+    for candidate in years:
+        try:
+            delta = _ordinal(kind, candidate, number) - here
+        except ValueError:
+            continue
+        if best is None or abs(delta) < abs(best[1]):
+            best = (candidate, delta)
+    return best
+
+
+def _full_label(kind, year, number):
+    if kind == "week":
+        return "%d-W%02d" % (year, number)
+    if kind == "month":
+        return "%d-%02d" % (year, number)
+    return "%d-Q%d" % (year, number)
+
+
+def shift_periods(text, created, run):
+    """(text, shifts): a scheduled run's request, its periods moved by as many weeks,
+    months or quarters as the run lies after the day the task was first run, so they
+    keep their distance to the run's day ("week 48" asked in week 49 is the last week:
+    run in week 51 it is week 50). `created` and `run` are dates in the box's zone.
+    A full date (a reference date, a deadline) is left as it is. `shifts`:
+    [(from, to)] labels, in the order of the text."""
+    text = str(text or "")
+    if not text or created is None or run is None:
+        return text, []
+    folded = _fold_aligned(text)
+    edits, shifts = [], []
+    for start, end, kind, year, number, year_span, number_span, named in \
+            _period_matches(folded):
+        found = _distance(kind, year, number, created)
+        if found is None:
+            continue
+        old_year, delta = found
+        try:
+            new_year, new_number = _from_ordinal(
+                kind, _ordinal(kind, *_period_of(kind, run)) + delta)
+        except ValueError:
+            continue
+        if (new_year, new_number) == (old_year, number):
+            continue
+        shifts.append((_full_label(kind, old_year, number), _full_label(kind, new_year,
+                                                                        new_number)))
+        if named or number_span is None or (year_span is None and new_year != old_year):
+            edits.append((start, end, _full_label(kind, new_year, new_number)))
+            continue
+        written = folded[number_span[0]:number_span[1]]
+        iso_week = folded[max(0, number_span[0] - 1):number_span[0]] == "w"
+        width = len(written) if written.startswith("0") or kind == "month" else \
+            (2 if iso_week else 1)
+        edits.append((number_span[0], number_span[1], str(new_number).zfill(width)))
+        if year_span is not None and new_year != old_year:
+            edits.append((year_span[0], year_span[1], str(new_year)))
+    for start, end, value in sorted(edits, reverse=True):
+        text = text[:start] + value + text[end:]
+    return text, shifts
 
 
 _ISO_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
@@ -333,12 +583,393 @@ def empty_columns(store, tables):
     return found
 
 
-def fan_out(store, tables):
+# W2: an output that ranks, breaks down or sums up all the data is never empty while
+# the sources have rows (UC10: "weekly loss ranking" with every row filtered out). A
+# list of exceptions (missing, excluded, deviations, anomalies, expired) may be: there
+# may be none. Folded title words, four languages.
+WHOLE_STEMS = ("rangsor", "rangsoro", "ranking", "ranked", "rangliste", "rangfolge",
+               "rangordn", "toplist", "bontas", "breakdown", "aufschlussel", "aufteilung",
+               "opdeling", "fordeling", "osszesit", "summary", "ubersicht", "uebersicht",
+               "oversigt", "zusammenfass", "sammenfat")
+_TOP = re.compile(r"\btop\s*\d+\b")
+EXCEPTION_STEMS = (
+    "hiany", "kihagy", "kimarad", "kimaradt", "kizar", "elter", "anomal", "vizsgal", "hibas",
+    "hiba", "ellentmond", "kedvezo", "lejart", "kesedel", "keses", "figyelmeztet", "riaszt",
+    "ketes", "missing", "skipped", "exclu", "deviat", "discrepan", "exception", "error",
+    "invalid", "expired", "overdue", "conflict", "flag", "warning", "fehl", "ausgeschlossen",
+    "abweich", "ausnahm", "abgelaufen", "uberfall", "mangl", "udelad", "ekskluder", "afvig",
+    "undtag", "fejl", "udlob", "advarsel")
+
+
+def _whole_data(title):
+    """Whether an output's title names a ranking, a breakdown or a summary of the data,
+    and no list of exceptions."""
+    words = _words(title)
+    if any(stem in word for word in words for stem in EXCEPTION_STEMS):
+        return False
+    return bool(_TOP.search(" ".join(words))) or \
+        any(word.startswith(stem) or stem in word for word in words for stem in WHOLE_STEMS)
+
+
+def _source_rows(store, skip):
+    """The rows of the source tables, without the engine's own (skip: the task's
+    parameters and the document rules, which hold no data of the request)."""
+    return sum(entry.get("rows") or 0 for entry in store.catalog()
+               if entry["kind"] == "source" and entry["name"] not in skip)
+
+
+def empty_results(store, tables, skip=()):
+    """[table title]: an output of the plan that ranks, breaks down or sums up the data
+    (its title says so) has no row, while the source tables have rows: every row was
+    filtered out on the way, the result the request asks for is missing (W2)."""
+    source_rows = _source_rows(store, skip)
+    if not source_rows:
+        return []
+    return [table["name"] for table in tables
+            if not table.get("rows") and _whole_data(table.get("name") or "")]
+
+
+def fan_out(store, tables, skip=()):
     """[(table title, rows, source rows)]: an output with at least twice as many rows as
     all the source tables together, so a join counted rows more than once (a total row
-    or two over the sources is not one)."""
-    source_rows = sum(entry.get("rows") or 0 for entry in store.catalog()
-                      if entry["kind"] == "source")
+    or two over the sources is not one). With no source table but the engine's own
+    (skip), the rows come from the documents' text, not from a join: nothing to judge
+    (UC04: a four-row matrix 'twice the sources', the two task parameters)."""
+    source_rows = _source_rows(store, skip)
     return [(table["name"], len(table["rows"]), source_rows) for table in tables
             if source_rows and len(table.get("rows") or []) >= max(2 * source_rows,
                                                                     source_rows + 2)]
+
+
+# A source or evidence the request asks for (UC31: "assign a source to every question");
+# a column of what is missing or a note is empty where there is nothing to say.
+SOURCE_STEMS = ("forras", "source", "quelle", "kilde", "bizonyitek", "evidence", "nachweis",
+                "beleg", "bevis")
+NOT_SOURCE = ("hiany", "missing", "fehl", "mangl", "megjegyz", "note", "comment", "bemerk",
+              "anmerk", "remark")
+
+
+def _names_source(words):
+    return any(word.startswith(stem) for word in words for stem in SOURCE_STEMS)
+
+
+def source_gaps(request, tables):
+    """[(table title, column header, empty rows, rows)]: the request asks for sources or
+    evidence, and an output column of the plan that holds them is empty in some of its
+    rows (empty in every row is empty_columns())."""
+    if not _names_source(_words(request)):
+        return []
+    found = []
+    for table in tables:
+        rows = table.get("rows") or []
+        keys = table.get("keys") or [None] * len(table.get("columns") or [])
+        for i, header in enumerate(table.get("columns") or []):
+            key = keys[i] if i < len(keys) else None
+            if key == ROW_COLUMN:
+                continue
+            words = _words(header) + _words(key or "")
+            if not _names_source(words) or \
+                    any(stem in word for word in words for stem in NOT_SOURCE):
+                continue
+            empty = sum(1 for row in rows if i < len(row) and _empty(row[i]))
+            if 0 < empty < len(rows):
+                found.append((table["name"], str(header), empty, len(rows)))
+    return found
+
+
+# X24: a control of the plan that only checks the order of an output's rows (a ranking
+# sorted by loss) is about how the result is shown, not what it holds: when it still
+# fails after the review, the result is not partial for it. A rule that also compares
+# figures, counts or contents is not one. Folded stems, four languages.
+ORDER_STEMS = ("sorrend", "csokken", "novekv", "rendez", "sorba", "descend", "ascend", "sorted",
+               "sorting", "order", "absteig", "aufsteig", "sortier", "reihenfolg", "faldende",
+               "stigende", "sorter", "raekkefolg", "rakkefolg")
+CONTENT_STEMS = ("osszeg", "megegyez", "egyenl", "egyez", "szam", "tartalmaz", "szerepel",
+                 "hiany", "kimarad", "feltetel", "teljesul", "sum", "total", "equal", "match",
+                 "count", "contain", "missing", "include", "condition", "summe", "gleich",
+                 "anzahl", "enthalt", "fehl", "bedingung", "lig", "antal", "indehold", "mangl",
+                 "betingelse")
+_IDENTIFIER = re.compile(r"\w*_\w*")
+
+
+def order_only(rule):
+    """Whether a control's rule only checks the order of rows (X24); a table or column
+    name in it (weekly_loss_ranking, troubleshooting_order) is not a word of the rule."""
+    words = _words(_IDENTIFIER.sub(" ", str(rule or "")))
+    return any(stem in word for word in words for stem in ORDER_STEMS) and \
+        not any(word.startswith(stem) for word in words for stem in CONTENT_STEMS)
+
+
+# -- a refinement (R-M9) --------------------------------------------------------------------
+
+# The refining message asks to correct something (T08: "fix the unit"); a request to
+# sort, filter or add is not checked here.
+_FIX = re.compile(r"\b(?:javit\w*|korrig\w*|helyesbit\w*|modosit\w*|csereld|valtsd at|"
+                  r"szamold at|alakitsd at|fix|fixe|fixes|fixed|fixing|correct\w*|convert\w*|"
+                  r"replace\w*|"
+                  r"recalculat\w*|berichtig\w*|ersetz\w*|umrechn\w*|umwandl\w*|ret|rett\w*|"
+                  r"aendr\w*|erstat\w*|konverter\w*|omregn\w*)\b")
+
+
+def wants_fix(message):
+    return bool(_FIX.search(fold(message)))
+
+
+def _value(value):
+    if _empty(value):
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return str(value).strip()
+
+
+def _columns(tables):
+    """{(table title, key or header): (header, [values], format)} of a result's tables."""
+    out = {}
+    for table in tables or ():
+        headers = list(table.get("columns") or [])
+        keys = list(table.get("keys") or headers)
+        formats = table.get("formats") or [None] * len(headers)
+        rows = table.get("rows") or []
+        for i, header in enumerate(headers):
+            key = keys[i] if i < len(keys) else header
+            if key == ROW_COLUMN:
+                continue
+            out[(str(table.get("name") or ""), str(key))] = (
+                str(header), [_value(row[i]) if i < len(row) else "" for row in rows],
+                formats[i] if i < len(formats) else None)
+    return out
+
+
+def _changed(before, after):
+    """Whether a column holds a value it did not hold before (counted with its repeats),
+    or its header or format changed; rows kept, dropped or reordered are no change of its
+    values."""
+    if before[0] != after[0] or before[2] != after[2]:
+        return True
+    left = {}
+    for value in before[1]:
+        left[value] = left.get(value, 0) + 1
+    for value in after[1]:
+        if not left.get(value):
+            return True
+        left[value] -= 1
+    return False
+
+
+def unchanged(message, before, after):
+    """A refinement that asks for a correction, compared with the result it refines:
+    [(table title, column header)] of the columns the message names (in the previous
+    result) none of whose values changed; when it names none, [] if any value of the
+    result changed, else [(None, None)]: nothing the correction could be seen in. []
+    when the message asks for no correction or there is no previous result."""
+    if not before or not wants_fix(message):
+        return []
+    words = _words(message)
+    old, new = _columns(before), _columns(after)
+    by_key = {}
+    for (title, key), column in new.items():
+        by_key.setdefault(key, []).append(column)
+        by_key.setdefault(fold(column[0]), []).append(column)
+
+    def counterpart(title, key, header):
+        if (title, key) in new:
+            return new[(title, key)]
+        found = by_key.get(key) or by_key.get(fold(header)) or []
+        return found[0] if len(found) == 1 else None
+
+    named = [(title, key) for (title, key), column in old.items()
+             if _subject((key, column[0]), words)]
+    if named:
+        found = []
+        for title, key in named:
+            twin = counterpart(title, key, old[(title, key)][0])
+            if twin is not None and not _changed(old[(title, key)], twin):
+                found.append((title, old[(title, key)][0]))
+        return found
+    for (title, key), column in old.items():
+        twin = counterpart(title, key, column[0])
+        if twin is None or _changed(column, twin):
+            return []
+    return [(None, None)]
+
+
+# -- what a refinement keeps (W5) -------------------------------------------------------------
+
+# The refining message leaves something out on purpose ("leave out the penalty"): what it
+# names may go, whatever it is.
+_OMIT = re.compile(r"\b(?:hagyd ki|hagyja ki|hagyjuk ki|nelkul|torold|torolje|torles|vedd ki|"
+                   r"vegye ki|elhagy\w*|kihagy\w*|remove\w*|omit\w*|without|drop\w*|delete\w*|"
+                   r"leave out|exclude\w*|weglass\w*|entfern\w*|ohne|loesch\w*|losch\w*|"
+                   r"ausschliess\w*|udelad\w*|uden|fjern\w*|slet\w*)\b")
+# It narrows the result to some of it ("show only the penalty", "filter", "shorten"):
+# nothing is looked for, unless it also asks to change something ("only fix the unit"
+# keeps the rest).
+_NARROW = re.compile(r"\b(?:csak|kizarolag|only|nur|ausschliesslich|kun|udelukkende|"
+                     r"szur\w*|filter\w*|filtr\w*|rovidit\w*|roviden|roviditve|shorten\w*|"
+                     r"kuerz\w*|kurz\w*|forkort\w*|top)\b")
+_CHANGE = re.compile(r"\b(?:ird at|irja at|irjad at|valtoztas\w*|valtoztat\w*|cserel\w*|"
+                     r"change\w*|veraender\w*|verander\w*|aender\w*|skift\w*|\u00e6ndr\w*|"
+                     r"rewrite\w*|update\w*|frissit\w*)\b")
+MAX_LABELLED_ROWS = 50      # a longer table is a list a refinement may filter: rows not looked at
+
+
+def lost_sections(message, before, after):
+    """W5: the parts of a written result (prose_task: [{heading, text}]) its refinement
+    lost though the message does not name them at all: [index in `before`]. A part is
+    kept when a heading of the new text shares a word with its heading; a message
+    narrowing the result without asking for a change keeps nothing back."""
+    if not before or narrows(message):
+        return []
+    words = _words(message)
+    omit = omits(message)
+    headings = [word for section in after or () for word in _words(section.get("heading"))]
+    lost = []
+    for index, section in enumerate(before):
+        heading = str(section.get("heading") or "")
+        if not _tokens(heading) or not str(section.get("text") or "").strip():
+            continue
+        if _mention(heading, words, omit) or _subject((heading,), headings):
+            continue
+        lost.append(index)
+    return lost
+
+
+def omits(message):
+    return bool(_OMIT.search(fold(message)))
+
+
+def narrows(message):
+    folded = fold(message)
+    return bool(_NARROW.search(folded)) and not wants_fix(message) and \
+        not _CHANGE.search(folded)
+
+
+def _tokens(name):
+    return [token for token in _words(name)
+            if len(token) >= MIN_TOKEN and token not in _GENERIC and not token.isdigit()]
+
+
+def _mention(name, words, omit=False):
+    """How the message names a title, a column or a row label: "full" (every significant
+    word of it; any of them when the message asks to leave something out), "partial"
+    (some), None."""
+    tokens = _tokens(name)
+    if not tokens:
+        return None
+    hits = [any(word.startswith(token[:STEM]) for word in words) for token in tokens]
+    if all(hits) or (omit and any(hits)):
+        return "full"
+    return "partial" if any(hits) else None
+
+
+def _numeric(value):
+    if isinstance(value, (int, float)):
+        return True
+    return bool(re.fullmatch(r"[\s\d.,%+\-\u2212]+", str(value)))
+
+
+def _label_column(table):
+    """The index of the column naming the rows of a short table (every value a distinct
+    text), else None."""
+    rows = table.get("rows") or []
+    if not 2 <= len(rows) <= MAX_LABELLED_ROWS:
+        return None
+    keys = list(table.get("keys") or table.get("columns") or [])
+    for index in range(len(table.get("columns") or [])):
+        if index < len(keys) and keys[index] == ROW_COLUMN:
+            continue
+        values = [row[index] if index < len(row) else None for row in rows]
+        if any(_empty(value) or _numeric(value) for value in values):
+            continue
+        folded = [" ".join(_words(value)) for value in values]
+        if all(folded) and len(set(folded)) == len(folded):
+            return index
+    return None
+
+
+def _headers(table):
+    keys = list(table.get("keys") or table.get("columns") or [])
+    headers = list(table.get("columns") or [])
+    return [(str(keys[i]) if i < len(keys) else str(header), str(header))
+            for i, header in enumerate(headers)
+            if not (i < len(keys) and keys[i] == ROW_COLUMN)]
+
+
+def _has_column(table, key, header):
+    columns = _headers(table)
+    if any(key == other_key or fold(header) == fold(other) for other_key, other in columns):
+        return True
+    words = [word for other_key, other in columns for word in _words(other) + _words(other_key)]
+    return bool(_tokens(header)) and _subject((header,), words)
+
+
+def _counterpart(table, after, taken):
+    """The table of the refined result that stands for `table` of the previous one: the
+    same title, else a title sharing a word, else most of its columns; None."""
+    title = fold(table.get("name"))
+    free = [(index, other) for index, other in enumerate(after) if index not in taken]
+    for index, other in free:
+        if fold(other.get("name")) == title:
+            return index
+    for index, other in free:
+        if _tokens(table.get("name")) and _subject((table.get("name"),),
+                                                    _words(other.get("name"))):
+            return index
+    columns = _headers(table)
+    for index, other in free:
+        kept = sum(1 for key, header in columns if _has_column(other, key, header))
+        if columns and kept * 2 >= len(columns) and kept:
+            return index
+    return None
+
+
+def dropped(message, before, after):
+    """W5: what of the result a refinement refines is missing from the new one, though the
+    refining message did not name it: [{"table": title, "column": header or None,
+    "rows": [labels] or None, "restore": the previous table or None}]. A table the
+    message does not name at all is restored (`restore`); one it names in part (a column,
+    a row, a word of its title), a column or a labelled row of a kept table is reported.
+    What the message names (to change it or to leave it out) may go; a message narrowing
+    the result ("only", "filter", "shorten") without asking for a change is not looked at.
+    [] without a previous result or a table of the new one."""
+    if not before or not after or narrows(message):
+        return []
+    words = _words(message)
+    omit = omits(message)
+    found, taken = [], set()
+    for table in before:
+        if table.get("working") or not table.get("rows"):
+            continue
+        title = str(table.get("name") or "")
+        if _mention(title, words, omit) == "full":
+            continue
+        index = _counterpart(table, after, taken)
+        labels_at = _label_column(table)
+        labels = [str(row[labels_at]) for row in table["rows"]] if labels_at is not None \
+            else []
+        if index is None:
+            named = _mention(title, words, omit) or any(
+                _mention(header, words, omit) for _, header in _headers(table)) or any(
+                _mention(label, words, omit) for label in labels)
+            found.append({"table": title, "column": None, "rows": None,
+                          "restore": None if named else table})
+            continue
+        taken.add(index)
+        twin = after[index]
+        for key, header in _headers(table):
+            if _mention(header, words, omit) != "full" and not _has_column(twin, key, header):
+                found.append({"table": title, "column": header, "rows": None,
+                              "restore": None})
+        if labels:
+            cells = [word for row in twin.get("rows") or [] for value in row
+                     if isinstance(value, str) for word in _words(value)]
+            cells_folded = {" ".join(_words(value)) for row in twin.get("rows") or []
+                            for value in row if isinstance(value, str)}
+            lost = [label for label in labels
+                    if _mention(label, words, omit) != "full"
+                    and " ".join(_words(label)) not in cells_folded
+                    and not (_tokens(label) and _subject((label,), cells))]
+            if lost:
+                found.append({"table": title, "column": None, "rows": lost, "restore": None})
+    return found

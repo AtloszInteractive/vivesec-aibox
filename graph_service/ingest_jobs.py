@@ -80,6 +80,10 @@ class IngestWorker:
         self.running: dict | None = None
         self.recent: collections.deque = collections.deque(maxlen=RECENT)
         self.imports: collections.OrderedDict = collections.OrderedDict()  # job -> record
+        # The imports' records have their own lock: an import writes record after
+        # record under `cond`, and a status read waiting on `cond` would starve
+        # until it finished. Always taken after `cond`, never the other way.
+        self.import_cond = threading.Condition()
         self.totals = collections.Counter()
         self.decided: set[tuple[str, str]] = set()
         # pair -> its "decided" event, oldest first (undone ones removed).
@@ -192,9 +196,11 @@ class IngestWorker:
                 raise QueueFull("ingest queue is full")
             self.queue.appendleft((meta, raw, time.time()))
             self.queued_bytes += len(raw)
-            self.imports[job] = {"job": job, "status": "queued"}
-            while len(self.imports) > RECENT:
-                self.imports.popitem(last=False)
+            with self.import_cond:
+                self.imports[job] = {"job": job, "status": "queued"}
+                while len(self.imports) > RECENT:
+                    self.imports.popitem(last=False)
+                self.import_cond.notify_all()
             self.cond.notify_all()
         return job
 
@@ -202,13 +208,13 @@ class IngestWorker:
         """The import's record (status queued, running, done, refused or failed);
         waits up to `wait` seconds for it to finish. None: unknown job."""
         end = time.time() + max(0.0, wait)
-        with self.cond:
+        with self.import_cond:
             while True:
                 item = self.imports.get(job)
                 if item is None or item["status"] not in ("queued", "running") \
                         or time.time() >= end:
                     return dict(item) if item else None
-                self.cond.wait(min(0.2, max(0.01, end - time.time())))
+                self.import_cond.wait(min(0.2, max(0.01, end - time.time())))
 
     def forget(self, corpus_id: str, path: str) -> int:
         """Drop queued documents at or below a deleted path."""
@@ -268,7 +274,8 @@ class IngestWorker:
                                 "source_path": meta.get("source_path"), "started": time.time()}
                 if meta.get("job"):
                     self.running["job"] = meta["job"]
-                    self.imports[meta["job"]] = {"job": meta["job"], "status": "running"}
+                    with self.import_cond:
+                        self.imports[meta["job"]] = {"job": meta["job"], "status": "running"}
             record = {"doc_id": meta["doc_id"], "source_path": meta.get("source_path"),
                       "waited": round(time.time() - queued_at, 1)}
             if meta.get("job"):
@@ -286,7 +293,9 @@ class IngestWorker:
                 self.running = None
                 self.recent.append(record)
                 if meta.get("job"):
-                    self.imports[meta["job"]] = record
+                    with self.import_cond:
+                        self.imports[meta["job"]] = record
+                        self.import_cond.notify_all()
                 self.cond.notify_all()
 
     def _sticky_people(self, meta: dict) -> dict[str, str]:
@@ -480,6 +489,9 @@ class IngestWorker:
             with self.cond:
                 self.state.store.put_document(doc, entities, mentions, relations)
             written.append(doc_id)
+            # Let a waiting request (ingest status, review, a delete) take the lock:
+            # this thread would otherwise take it back before anyone else ran.
+            time.sleep(0)
             new_twin = None
             if protected is not None:
                 new_twin, *parts = structured_import.parse_record_payload(

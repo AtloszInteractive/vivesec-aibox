@@ -1,6 +1,6 @@
-"""Sign-in through the ViVeSecBox tunnel (Matrix next to the Dokumentum AI).
+"""Sign-in through the ViVeSecBox tunnel (the Matrix AI on a Spark).
 
-On a shared DGX Spark the box is not paired with the ViVeSecBox, but the
+The Matrix AI on a DGX Spark is not paired with the ViVeSecBox, but the
 ViVeSecBox embeds its UI and relays the requests over its proxy tunnel. The
 tunnel front on the box checks the ViVeSecBox client certificate and passes the
 request on to the tunnel gateway, which asks this module for an identity token

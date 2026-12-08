@@ -14,8 +14,8 @@ import threading
 import unicodedata
 from collections import Counter
 
-from model import (HIDDEN_ATTRS, KEY_ONLY_ATTR, SUBTYPE_ATTR, WEAK_METHODS, AttributeValue,
-                   Document, Entity, Evidence, Mention, Relation)
+from model import (HIDDEN_ATTRS, KEY_ONLY_ATTR, RECORD_KIND, SUBTYPE_ATTR, WEAK_METHODS,
+                   AttributeValue, Document, Entity, Evidence, Mention, Relation)
 
 
 class StoreError(ValueError):
@@ -432,6 +432,17 @@ class GraphView:
         if eid not in self._node_cache:
             self.prefetch([eid])
         return self._node_cache[eid]
+
+    def records_naming(self, eids) -> set[str]:
+        """The visible structured records (one row of an export each) that name
+        one of the visible entities `eids`. What one row names belongs together
+        even where no relation joins them (an ODIN entry and its institution)."""
+        eids = sorted({e for e in eids or () if self.node(e) is not None})
+        if not eids:
+            return set()
+        docs = {m.doc_id for _, mentions in self._load_nodes(eids).values() for m in mentions}
+        self._check_docs(docs)
+        return {d for d in docs if self._doc_ok.get(d) and self._docs[d].kind == RECORD_KIND}
 
     def name_candidates(self, words) -> set[str] | None:
         """Entity ids that may carry one of these name words; None: unknown, scan all."""

@@ -10,17 +10,35 @@ The note is added as is: the model may drop such a sentence from its text.
 import re
 import unicodedata
 
+# "How many" followed by a unit asks for one quantity (days between two dates, hours,
+# percent, an amount), not for a count of items (V1: "Hány nappal az audit napja előtt…"
+# went to a full review, full_review.kind, and got the counting note here).
+MEASURE = (
+    r"[eé]ve\w*|[eé]v\b|[eé]vvel|[eé]vig|[oó]r[aá]\w*|kor\b"
+    r"|(?:munka)?nap(?:ot|pal|ig|ja|j[aá]val|ra|on|os\w*|t[aá]ri\w*|nyi)?\b"
+    r"|h[eé]t(?:ig|en|re|et|tel|nyi|ek\w*)?\b|hetente\b"
+    r"|h[oó]nap\w*|perc\w*|m[aá]sodperc\w*|sz[aá]zal[eé]k\w*|forint\w*"
+    r"|ft\b|eur[oó]\w*|doll[aá]r\w*|kil[oó]\w*|kg\b|gramm\w*|tonn[aá]\w*|m[eé]ter\w*|km\b"
+    r"|liter\w*|fok(?:os\w*|ot|kal|ra)?\b"
+    r"|(?:calendar\s+|working\s+|business\s+)?days?\b|weeks?\b|months?\b|years?\b|hours?\b"
+    r"|minutes?\b|seconds?\b|percent\b|per\s*cent\b|euros?\b|dollars?\b|forints?\b"
+    r"|kilo\w*|meters?\b|metres?\b|liters?\b|litres?\b|degrees?\b"
+    r"|(?:kalender|arbejds|hver)?dage?\b|uger?\b|m[aå]neder\b|[aå]r\b|timer?\b"
+    r"|minutter?\b|sekunder\b|procent\b|kroner\b"
+    r"|(?:kalender|arbeits|werk)?tage?n?\b|wochen?\b|monate?n?\b|jahre?n?\b|stunden?\b"
+    r"|minuten\b|sekunden\b|prozent\b|grad\b")
 _CUES = re.compile(
     r"\b(?:"
     # Hungarian
-    r"h[aá]ny(?:an|szor|at)?|mennyi|[oö]sszes\w*|[oö]sszeg\w*|darabsz[aá]m\w*|[aá]tlag\w*"
+    r"h[aá]ny(?:an|szor|at)?(?!\s+(?:%(m)s))|mennyi|[oö]sszes\w*|[oö]sszeg\w*"
+    r"|darabsz[aá]m\w*|[aá]tlag\w*"
     # English
-    r"|how\s+many|how\s+much|total\w*|sum|count|number\s+of|average"
+    r"|how\s+many(?!\s+(?:%(m)s))|how\s+much|total\w*|sum|count|number\s+of|average"
     # Danish
-    r"|hvor\s+mange|hvor\s+meget|i\s+alt|samlet|antal\w*|gennemsnit\w*"
+    r"|hvor\s+mange(?!\s+(?:%(m)s))|hvor\s+meget|i\s+alt|samlet|antal\w*|gennemsnit\w*"
     # German
-    r"|wie\s+viele?|insgesamt|summe|gesamt\w*|anzahl|durchschnitt\w*"
-    r")\b", re.IGNORECASE)
+    r"|wie\s+viele?(?!\s+(?:%(m)s))|insgesamt|summe|gesamt\w*|anzahl|durchschnitt\w*"
+    r")\b" % {"m": MEASURE}, re.IGNORECASE)
 
 _NOTE = {
     "en": "Counting note: this answer rests on %d passages retrieved from %d documents, not on "
@@ -43,6 +61,16 @@ _NOTE = {
           "Durchsicht an.",
 }
 LANG_CODES = {"Hungarian": "hu", "English": "en", "Danish": "da", "German": "de"}
+_NOTE_LINE = re.compile(
+    r"^\s*>\s?(?:%s)" % "|".join(re.escape(n.split(":", 1)[0] + ":") for n in _NOTE.values()))
+
+
+def drop_note(text):
+    """The text without the counting note (a saved chat answer leaves it out, like
+    the audit footer: the note belongs to the screen)."""
+    lines = (text or "").split("\n")
+    kept = [line for line in lines if not _NOTE_LINE.match(line)]
+    return "\n".join(kept).rstrip() if len(kept) != len(lines) else text
 # Graph tools whose figures are counted over every visible document.
 COUNTING_TOOLS = ("count", "most_connected")
 
@@ -50,6 +78,29 @@ COUNTING_TOOLS = ("count", "most_connected")
 def asks_for_count(question):
     """Does the question ask for a count, a total, an average or all of something?"""
     return bool(_CUES.search(unicodedata.normalize("NFC", question or "")))
+
+
+# X48 (test 9): "mennyi a díj / the discounted price" asks for one amount; a note about
+# counting rows was noise under "420 × 38 900 = 16 338 000". Items counted, or an answer
+# that adds up rows, is what a few passages can leave short.
+_ITEM_CUES = re.compile(
+    r"\b(?:h[aá]ny(?:an|at)?(?!\s+(?:%(m)s))|darabsz[aá]m\w*"
+    r"|how\s+many(?!\s+(?:%(m)s))|count|number\s+of"
+    r"|hvor\s+mange(?!\s+(?:%(m)s))|antal\w*"
+    r"|wie\s+viele?(?!\s+(?:%(m)s))|anzahl)\b" % {"m": MEASURE}, re.IGNORECASE)
+_SUM_CHAIN = re.compile(r"\d\s*\+\s*\d[\d\s.,]*(?:\[#\d+\]\s*)*\+\s*\d")
+_TOTAL_WORDS = re.compile(
+    r"\b(?:[oö]sszesen|[oö]sszes\w*|[aá]tlag\w*|total\w*|in\s+all|average\w*|i\s+alt"
+    r"|samlet|gennemsnit\w*|insgesamt|gesamt\w*|summe|durchschnitt\w*)\b", re.IGNORECASE)
+
+
+def aggregates(question, answer):
+    """Whether a count or total over records is at stake: the question counts items, or
+    the answer adds up three or more figures or states a total or an average."""
+    question = unicodedata.normalize("NFC", question or "")
+    answer = unicodedata.normalize("NFC", answer or "")
+    return bool(_ITEM_CUES.search(question) or _SUM_CHAIN.search(answer)
+                or _TOTAL_WORDS.search(answer))
 
 
 def counted_by_graph(info):

@@ -18,3 +18,8 @@ sqlite-vec
 # Tesseract binary itself is a system package (see the Dockerfile).
 pypdfium2
 pillow
+
+# Outlook .msg (container_read.py): olefile reads the compound file (BSD-2,
+# pure Python; markitdown[all] already pulls it, listed here because we import
+# it). The reader is our own: extract-msg is GPL-3.0 and must not be added.
+olefile>=0.46,<1

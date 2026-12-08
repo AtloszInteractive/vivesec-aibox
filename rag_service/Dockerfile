@@ -12,11 +12,18 @@ FROM python:3.11-slim-bookworm
 WORKDIR /app
 
 # E10b: Tesseract reads scanned pages and image files (rag_service/ocr.py).
-# eng and osd (orientation) come with tesseract-ocr; the UI languages are added.
+# osd (orientation) comes with tesseract-ocr. O1: the language models are the
+# tessdata_best ones (hun, eng, deu, dan) from a pinned commit, each checked by
+# size and sha256 before it replaces a packaged model (rag_service/tessdata_best.py);
+# the build needs github.com once.
+# Tests 6-7 (V4): Hunspell and its hu/de/da/en dictionaries for POST /spell
+# (rag_service/spell.py); their licences are under /usr/share/doc/<package>/copyright.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-hun \
-    tesseract-ocr-deu tesseract-ocr-dan \
+ && apt-get install -y --no-install-recommends tesseract-ocr \
+    hunspell hunspell-hu hunspell-de-de hunspell-da hunspell-en-us \
  && rm -rf /var/lib/apt/lists/*
+COPY rag_service/tessdata_best.py ./rag_service/tessdata_best.py
+RUN python rag_service/tessdata_best.py
 
 # MarkItDown's PDF/Office handlers are pure-Python wheels, so no system build
 # toolchain is required for the default set. Install deps first for layer cache.

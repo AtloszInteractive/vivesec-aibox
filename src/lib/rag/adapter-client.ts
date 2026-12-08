@@ -18,6 +18,7 @@ import { appTunnelPrefix } from "../app-switch";
 import { followAuthSignal, withCsrf } from "../auth/client";
 import { AUTH_SIGNAL_HEADER } from "../auth/protocol";
 import { readBoxVersion, type BoxVersion } from "../build-info";
+import { channelFetch } from "./frame-channel";
 import { frameRejection } from "./frame-rejection";
 
 export type ChatProfile = "grounded" | "hybrid";
@@ -430,6 +431,9 @@ export type AdapterJobSummary = {
   queue_position?: number | null;
   /** R-A1: server-side estimate of the time left (a band in seconds), or why there is none. */
   estimate?: AdapterTaskEstimate | null;
+  /** F2: the schedule a run belongs to, and how it ended. */
+  schedule_id?: string | null;
+  schedule?: OfficeScheduleRun | null;
 };
 
 export type AdapterTaskEstimate =
@@ -472,7 +476,7 @@ export function isMatrixEmbed(): boolean {
 // signals an expired session, which sends the browser to the login page.
 function apiFetch(input: string, init?: RequestInit): Promise<Response> {
   const tunnel = (globalThis as { frameSocketFetcher?: typeof fetch }).frameSocketFetcher;
-  if (tunnel) return tunnel(...tunnelRequest(input, init)).catch(frameRejection);
+  if (tunnel) return channelFetch(tunnel, ...tunnelRequest(input, init)).catch(frameRejection);
   if (!IS_BROWSER) return fetch(input, init);
   return fetch(input, withCsrf(init)).then((res) => {
     followAuthSignal(res);
@@ -832,6 +836,8 @@ export const linkPreview = (code: string) => linkRequest("preview", { code });
 export const linkConfirm = (code: string) => linkRequest("confirm", { code });
 
 export type AdapterScopeDrive = { path: string; name: string; active: boolean };
+/** The user's "Search in" choice, kept on the box per user (R-K5, R-A2). */
+export type AdapterSearchChoice = { mode: "active" | "all" | "pick"; drives: string[] };
 export type AdapterScope = {
   ok: boolean;
   activeDrive: string;
@@ -841,7 +847,19 @@ export type AdapterScope = {
   choosable: boolean;
   /** The active drive is the user's pick. */
   chosen: boolean;
+  /** The stored "Search in" choice (null: none); undefined from a box that
+   *  does not keep it, where the browser keeps it as before. */
+  search?: AdapterSearchChoice | null;
 };
+
+function readSearchChoice(value: unknown): AdapterSearchChoice | null | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if (v.mode !== "active" && v.mode !== "all" && v.mode !== "pick") return null;
+  const drives = Array.isArray(v.drives) ? v.drives.map(String) : [];
+  return { mode: v.mode, drives };
+}
 
 /**
  * GET /api/v1/ui/scope — the drives this session may search. The entitlement
@@ -880,9 +898,126 @@ export async function adapterScope(input?: {
       })),
       choosable: j.choosable === true,
       chosen: j.chosen === true,
+      search: readSearchChoice(j.search),
     };
   } catch {
     return empty;
+  }
+}
+
+/**
+ * POST /api/v1/ui/scope/search — keeps the user's "Search in" choice on the box
+ * (per user). A preference, never a grant: a pick may only name drives the box
+ * grants (403 otherwise), and every request is still narrowed on its own.
+ */
+export async function adapterSaveSearchChoice(input: {
+  choice: AdapterSearchChoice;
+  drive?: string;
+  user?: string;
+}): Promise<AdapterSearchChoice | null> {
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/scope/search`, {
+    method: "POST",
+    headers: vvsHeaders(input.drive ?? demoDrive(), input.user ?? demoUser()),
+    body: JSON.stringify(input.choice),
+    signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
+  });
+  const j = await safeJson(res);
+  if (!res.ok) {
+    throw new AdapterError(
+      typeof j.error === "string" ? j.error : `ui/scope/search HTTP ${res.status}`,
+      res.status,
+      typeof j.error === "string" ? j.error : undefined,
+    );
+  }
+  return readSearchChoice(j.search) ?? null;
+}
+
+/** One effective company fact as every user may read it (R-A2). */
+export type AdapterCompanyFact = { group: string; field: string; label: string; value: string };
+export type AdapterLogoMeta = {
+  format: string;
+  contentType: string;
+  width: number;
+  height: number;
+  size: number;
+  sha256: string;
+};
+export type AdapterCompanyView = {
+  configured: boolean;
+  facts: AdapterCompanyFact[];
+  schema: { id: string; label: string; fields: { id: string; label: string }[] }[];
+  logo: AdapterLogoMeta | null;
+  /** The caller administers the profile (the administration page edits it). */
+  editable: boolean;
+};
+
+export function readLogoMeta(value: unknown): AdapterLogoMeta | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  return {
+    format: String(v.format ?? ""),
+    contentType: String(v.content_type ?? ""),
+    width: Number(v.width) || 0,
+    height: Number(v.height) || 0,
+    size: Number(v.size) || 0,
+    sha256: String(v.sha256 ?? ""),
+  };
+}
+
+async function companyCall(path: string): Promise<Record<string, unknown>> {
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/company/${path}`, {
+    method: "POST",
+    headers: vvsHeaders(demoDrive(), demoUser()),
+    body: "{}",
+    signal: AbortSignal.timeout(FILES_TIMEOUT_MS),
+  });
+  const j = await safeJson(res);
+  if (!res.ok) {
+    const code = typeof j.error === "string" ? j.error : undefined;
+    throw new AdapterError(code ?? `ui/company/${path} HTTP ${res.status}`, res.status, code);
+  }
+  return j;
+}
+
+/** POST /api/v1/ui/company/view — the effective company facts the caller may
+ *  read (the box filters them by the caller's clearance), read-only. */
+export async function adapterCompanyView(): Promise<AdapterCompanyView> {
+  const j = await companyCall("view");
+  const facts = Array.isArray(j.facts) ? (j.facts as Record<string, unknown>[]) : [];
+  const schema = Array.isArray(j.schema) ? (j.schema as Record<string, unknown>[]) : [];
+  return {
+    configured: j.configured === true,
+    facts: facts.map((f) => ({
+      group: String(f.group ?? ""),
+      field: String(f.field ?? ""),
+      label: String(f.label ?? ""),
+      value: String(f.value ?? ""),
+    })),
+    schema: schema.map((g) => ({
+      id: String(g.id ?? ""),
+      label: String(g.label ?? ""),
+      fields: (Array.isArray(g.fields) ? (g.fields as Record<string, unknown>[]) : []).map((f) => ({
+        id: String(f.id ?? ""),
+        label: String(f.label ?? ""),
+      })),
+    })),
+    logo: readLogoMeta(j.logo),
+    editable: j.editable === true,
+  };
+}
+
+/** POST /api/v1/ui/company/logo — the organisation's logo as a data: URL, or
+ *  null when there is none. */
+export async function adapterCompanyLogo(): Promise<string | null> {
+  try {
+    const j = await companyCall("logo");
+    const type = typeof j.content_type === "string" ? j.content_type : "";
+    const data = typeof j.content_b64 === "string" ? j.content_b64 : "";
+    if (!/^image\/(png|jpeg)$/.test(type) || !data) return null;
+    return `data:${type};base64,${data}`;
+  } catch (error) {
+    if (error instanceof AdapterError && error.status === 404) return null;
+    throw error;
   }
 }
 
@@ -915,6 +1050,65 @@ export async function adapterChooseActiveDrive(input: {
     activeDrive: typeof j.active_drive === "string" ? j.active_drive : "",
     chosen: j.chosen === true,
   };
+}
+
+/** The user's own profile (F1): background the assistant gets, written by the user. */
+export type AdapterUserProfile = {
+  name: string;
+  role: string;
+  unit: string;
+  responsibilities: string;
+  tasks: string[];
+  style: "" | "concise" | "detailed" | "bullets";
+  address: "" | "informal" | "formal";
+  language: "" | "hu" | "en" | "de" | "da";
+  language_always: boolean;
+};
+
+export type AdapterUserProfileState = { revision: number; profile: AdapterUserProfile };
+
+/**
+ * POST /api/v1/ui/profile/get | save — always the caller's own profile; the box
+ * takes no user parameter. A save names the revision it was made on (409
+ * profile_changed when another window saved in between; 400 invalid_profile
+ * with the `field`, which becomes the error's message).
+ */
+async function userProfileCall(
+  operation: "get" | "save",
+  body: Record<string, unknown>,
+): Promise<AdapterUserProfileState> {
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/profile/${operation}`, {
+    method: "POST",
+    headers: vvsHeaders(demoDrive(), demoUser()),
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(FILES_TIMEOUT_MS),
+  });
+  const j = await safeJson(res);
+  if (!res.ok || !j.profile) {
+    const code = typeof j.error === "string" ? j.error : undefined;
+    throw new AdapterError(
+      typeof j.field === "string"
+        ? j.field
+        : (code ?? `ui/profile/${operation} HTTP ${res.status}`),
+      res.status,
+      code,
+    );
+  }
+  return {
+    revision: typeof j.revision === "number" ? j.revision : 0,
+    profile: j.profile as AdapterUserProfile,
+  };
+}
+
+export function adapterGetUserProfile(): Promise<AdapterUserProfileState> {
+  return userProfileCall("get", {});
+}
+
+export function adapterSaveUserProfile(
+  profile: AdapterUserProfile,
+  base: number,
+): Promise<AdapterUserProfileState> {
+  return userProfileCall("save", { profile, base });
 }
 
 /**
@@ -1059,10 +1253,23 @@ export async function adapterPollJob(
   };
 }
 
+/** The caller's tasks kept under its other granted drives (R-K10). */
+export type AdapterTasksElsewhere = { drive: string; count: number }[];
+
 export async function adapterListJobs(
   scope: Pick<AdapterAskInput, "drive" | "user"> = {},
   origin: "background" | "chat" = "background",
 ): Promise<AdapterJobSummary[] | null> {
+  const page = await adapterJobsPage(scope, origin);
+  return page ? page.jobs : null;
+}
+
+/** The job list with the drives that hold the caller's other tasks; null when
+ *  the box has no job store. */
+export async function adapterJobsPage(
+  scope: Pick<AdapterAskInput, "drive" | "user"> = {},
+  origin: "background" | "chat" = "background",
+): Promise<{ jobs: AdapterJobSummary[]; elsewhere: AdapterTasksElsewhere } | null> {
   const { headers } = jobScope(scope);
   const query = origin === "chat" ? "?origin=chat" : "";
   const res = await apiFetch(`${adapterUrl()}/api/v1/ui/jobs${query}`, { headers });
@@ -1075,7 +1282,12 @@ export async function adapterListJobs(
   }
   if (!res.ok)
     throw new AdapterError((body.error as string) ?? `ui/jobs HTTP ${res.status}`, res.status);
-  return Array.isArray(body.jobs) ? (body.jobs as AdapterJobSummary[]) : [];
+  const elsewhere = Array.isArray(body.elsewhere)
+    ? (body.elsewhere as Record<string, unknown>[])
+        .filter((item) => typeof item.drive === "string" && typeof item.count === "number")
+        .map((item) => ({ drive: item.drive as string, count: item.count as number }))
+    : [];
+  return { jobs: Array.isArray(body.jobs) ? (body.jobs as AdapterJobSummary[]) : [], elsewhere };
 }
 
 export async function adapterGetJob(
@@ -1184,6 +1396,15 @@ async function conversationCall(
 export async function adapterListConversations(
   scope: ConversationScope = {},
 ): Promise<AdapterConversationSummary[] | null> {
+  const page = await adapterConversationsPage(scope);
+  return page ? page.conversations : null;
+}
+
+/** The thread list and how many of the caller's threads stay hidden here
+ *  because they were built over drives this scope does not cover (R-K10). */
+export async function adapterConversationsPage(
+  scope: ConversationScope = {},
+): Promise<{ conversations: AdapterConversationSummary[]; hidden: number } | null> {
   const { status, body } = await conversationCall("list", {}, scope);
   if (status === 404 && typeof body.error === "string" && body.error.startsWith("Not found")) {
     return null;
@@ -1191,9 +1412,12 @@ export async function adapterListConversations(
   if (status >= 400) {
     throw new AdapterError((body.error as string) ?? `conversations/list HTTP ${status}`, status);
   }
-  return Array.isArray(body.conversations)
-    ? (body.conversations as AdapterConversationSummary[])
-    : [];
+  return {
+    conversations: Array.isArray(body.conversations)
+      ? (body.conversations as AdapterConversationSummary[])
+      : [],
+    hidden: typeof body.hidden === "number" ? body.hidden : 0,
+  };
 }
 
 export async function adapterCreateConversation(
@@ -1677,6 +1901,19 @@ export type AdapterSaveInput = {
   lang?: string;
   /** "answer": a chat answer, whose opening courtesy line the adapter drops. */
   kind?: "answer";
+  /** The answer's sources as its source cards show them: the document keeps
+   *  the "[#n]" marks as "[n]" and lists these at its end. */
+  sources?: SaveSource[];
+};
+
+export type SaveSource = {
+  rank: number;
+  /** The file name (or the profile's name) the source card shows. */
+  label: string;
+  /** Where the file is: its folder relative to the room. */
+  where?: string;
+  /** The page number, when the source has one. */
+  page?: number;
 };
 
 export type AdapterSaveResult = {
@@ -1711,6 +1948,7 @@ export async function adapterSave(input: AdapterSaveInput): Promise<AdapterSaveR
       title: input.title,
       lang: input.lang,
       kind: input.kind,
+      sources: input.sources,
     }),
     signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
   });
@@ -1729,6 +1967,22 @@ export async function adapterSave(input: AdapterSaveInput): Promise<AdapterSaveR
     download: j.download as string | undefined,
     error: j.error as string | undefined,
   };
+}
+
+/** POST /api/v1/ui/client-log — the frame channel's drops of the last page
+ *  (frame-channel.ts) for the adapter's log. Best effort: false on any failure. */
+export async function adapterClientLog(app: string, events: unknown[]): Promise<boolean> {
+  try {
+    const res = await apiFetch(`${adapterUrl()}/api/v1/ui/client-log`, {
+      method: "POST",
+      headers: vvsHeaders("", demoUser()),
+      body: JSON.stringify({ kind: "frame-channel", app, events }),
+      signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 export type AdapterGeneratedFile = { name: string; size: number; mtime: number };
@@ -1910,6 +2164,65 @@ export async function adapterDriveFile(input: {
     ok: true,
     blob: await res.blob(),
     contentType: res.headers.get("content-type") ?? "application/octet-stream",
+  };
+}
+
+export type DocumentPreviewTable = {
+  name: string;
+  header: (string | null)[];
+  rows: unknown[][];
+  /** The source's own row numbers (a spreadsheet's), one per row. */
+  rowNumbers: number[];
+  rowsTotal: number;
+  truncated: boolean;
+};
+
+export type DocumentPreview = {
+  ok: boolean;
+  text?: string;
+  tables?: DocumentPreviewTable[];
+  truncated?: boolean;
+  error?: string;
+};
+
+/** POST /api/v1/ui/file/preview — an office document (spreadsheet, Word,
+ *  presentation) as its text and tables, read on the box under the same scope
+ *  and ACL as /ui/file. A simplified view: the formatting is not kept. */
+export async function adapterDriveFilePreview(input: {
+  path: string;
+  drive?: string;
+  user?: string;
+}): Promise<DocumentPreview> {
+  const drive = input.drive ?? demoDrive();
+  const user = input.user ?? demoUser();
+  let res: Response;
+  try {
+    res = await apiFetch(`${adapterUrl()}/api/v1/ui/file/preview`, {
+      method: "POST",
+      headers: vvsHeaders(drive, user),
+      body: JSON.stringify({ path: input.path }),
+      signal: AbortSignal.timeout(DRIVE_FILE_TIMEOUT_MS),
+    });
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "request failed" };
+  }
+  const j = await safeJson(res);
+  if (!res.ok || j.ok !== true) {
+    return { ok: false, error: (j.error as string) ?? `HTTP ${res.status}` };
+  }
+  const tables = Array.isArray(j.tables) ? (j.tables as Record<string, unknown>[]) : [];
+  return {
+    ok: true,
+    text: typeof j.text === "string" ? j.text : "",
+    truncated: j.truncated === true,
+    tables: tables.map((t) => ({
+      name: typeof t.name === "string" ? t.name : "",
+      header: Array.isArray(t.header) ? (t.header as (string | null)[]) : [],
+      rows: Array.isArray(t.rows) ? (t.rows as unknown[][]) : [],
+      rowNumbers: Array.isArray(t.row_numbers) ? (t.row_numbers as number[]) : [],
+      rowsTotal: typeof t.rows_total === "number" ? t.rows_total : 0,
+      truncated: t.truncated === true,
+    })),
   };
 }
 
@@ -2267,6 +2580,8 @@ export type OfficeProposal = {
   folders: string[];
   files: string[];
   groups: OfficeProposalGroup[];
+  /** W1: files just below the proposed ones: shown unselected, the user may add them. */
+  doubtful: string[];
   leftOut: number;
   maxFiles: number | null;
   coverage: OfficeCoverage | null;
@@ -2381,10 +2696,18 @@ export type OfficeTaskView = {
   draft: Record<string, unknown> | null;
   /** The files the task read and the ones it skipped (workpack.as_dict). */
   pack: {
-    files: { path: string; status?: string; reason?: string | null; rows?: number }[];
+    files: {
+      path: string;
+      status?: string;
+      reason?: string | null;
+      /** O3: ocr_pending, scanned or image; the UI words it. */
+      reason_code?: string;
+      rows?: number;
+    }[];
     skipped: { path: string; reason?: string }[];
   } | null;
-  approved: { by?: string; at?: number } | null;
+  /** F2: `schedule_id` when a scheduled run saved its complete result without a person. */
+  approved: { by?: string; at?: number; schedule_id?: string } | null;
   saves: OfficeTaskSave[];
   /** E32: the sample, whether the own report is wanted next to it, the box's
    *  suggestion when none was named, the filled sample and what can be saved. */
@@ -2393,6 +2716,90 @@ export type OfficeTaskView = {
   suggestedSample: SuggestedSample | null;
   template: OfficeTemplateResult | null;
   outputs: ("template" | "report")[];
+  /** F2: the schedule a run belongs to, and how it ended (saved, skipped…). */
+  scheduleId: string | null;
+  schedule: OfficeScheduleRun | null;
+};
+
+/** F2 (R-M12): how one scheduled run ended (the job list's and the panel's `schedule`). */
+export type OfficeScheduleRun = {
+  schedule_id?: string;
+  due?: number | null;
+  /** saved | stored | partial | question | failed | not_saved | skipped */
+  outcome?: string;
+  reason?: string | null;
+  path?: string | null;
+  late?: boolean;
+  finished?: number;
+  count?: number;
+  /** A result stored because the file channel was down: sent to the drive again
+   *  when it is back (`gave_up` set when the box stopped trying). */
+  redeliver?: {
+    stored?: string;
+    target?: string;
+    attempts?: number;
+    gave_up?: string;
+    saved_at?: number;
+  } | null;
+};
+
+export type OfficeScheduleRule = {
+  freq: "daily" | "weekly" | "monthly";
+  /** HH:MM, the time the result must be ready, in the box's time zone. */
+  time: string;
+  weekdays_only?: boolean;
+  /** 0 = Monday … 6 = Sunday. */
+  days?: number[];
+  day?: number | "last";
+};
+
+export type OfficeSchedule = {
+  scheduleId: string;
+  title: string;
+  query: string;
+  items: string[];
+  recurrence: OfficeScheduleRule;
+  /** awaiting_approval: asked with a proposal, on when its first result is approved. */
+  state: "active" | "paused" | "awaiting_approval";
+  pausedReason: string | null;
+  nextDue: number | null;
+  nextDueLocal: string | null;
+  nextStartLocal: string | null;
+  timezone: string;
+  output: string | null;
+  format: string | null;
+  target: string | null;
+  jobId: string | null;
+  last: (OfficeScheduleRun & { job_id?: string; at?: number }) | null;
+  pendingJob: string | null;
+  retryReason: string | null;
+};
+
+export type OfficeScheduleList = {
+  /** false: the caller cannot schedule here ("off" or "web_account"). */
+  supported: boolean;
+  reason: string | null;
+  timezone: string;
+  schedules: OfficeSchedule[];
+};
+
+/** F2: what a schedule's next run asks (its periods moved) and when it runs. */
+export type OfficeSchedulePreview = {
+  query: string;
+  /** [before, after] of each moved period, e.g. ["2026-W48", "2026-W50"]. */
+  shifts: [string, string][];
+  nextDueLocal: string | null;
+  nextStartLocal: string | null;
+  runDate: string;
+  timezone: string;
+};
+
+/** F2: a schedule asked with a proposal's start, or changed in the list. */
+export type OfficeScheduleChoice = {
+  recurrence: OfficeScheduleRule;
+  output?: "template" | "report";
+  format?: string;
+  target?: string;
 };
 
 export type OfficeTaskSubmission = AdapterJobSubmission & {
@@ -2401,6 +2808,9 @@ export type OfficeTaskSubmission = AdapterJobSubmission & {
   proposalId?: string;
   sample?: TaskSample | null;
   suggestedSample?: SuggestedSample | null;
+  /** F2: the schedule kept until the first result is approved ("Run and schedule"). */
+  schedule?: OfficeSchedule | null;
+  scheduleError?: string | null;
 };
 
 export type OfficeSaveResult = {
@@ -2479,6 +2889,7 @@ function readProposal(raw: unknown): OfficeProposal | null {
       whole: g.whole === true,
       files: strList(g.files),
     })),
+    doubtful: strList(v.doubtful),
     leftOut: typeof v.left_out === "number" ? v.left_out : 0,
     maxFiles: numOrNull(v.max_files),
     coverage: readCoverage(v.coverage),
@@ -2593,7 +3004,7 @@ function readTaskView(v: Record<string, unknown>): OfficeTaskView {
         : null,
     approved:
       v.approved && typeof v.approved === "object"
-        ? (v.approved as { by?: string; at?: number })
+        ? (v.approved as { by?: string; at?: number; schedule_id?: string })
         : null,
     saves: objList<OfficeTaskSave>(v.saves),
     sample: readSample(v.sample),
@@ -2603,6 +3014,156 @@ function readTaskView(v: Record<string, unknown>): OfficeTaskView {
     outputs: strList(v.outputs).filter(
       (o): o is "template" | "report" => o === "template" || o === "report",
     ),
+    scheduleId: strOrNull(v.schedule_id),
+    schedule:
+      v.schedule && typeof v.schedule === "object" ? (v.schedule as OfficeScheduleRun) : null,
+  };
+}
+
+function readSchedule(v: Record<string, unknown>): OfficeSchedule {
+  const rule = (
+    v.recurrence && typeof v.recurrence === "object" ? v.recurrence : {}
+  ) as OfficeScheduleRule;
+  return {
+    scheduleId: str(v.schedule_id),
+    title: str(v.title) || str(v.query),
+    query: str(v.query),
+    items: strList(v.items),
+    recurrence: rule,
+    state:
+      v.state === "paused" || v.state === "awaiting_approval"
+        ? (v.state as OfficeSchedule["state"])
+        : "active",
+    pausedReason: strOrNull(v.paused_reason),
+    nextDue: numOrNull(v.next_due),
+    nextDueLocal: strOrNull(v.next_due_local),
+    nextStartLocal: strOrNull(v.next_start_local),
+    timezone: str(v.timezone) || "UTC",
+    output: strOrNull(v.output),
+    format: strOrNull(v.format),
+    target: strOrNull(v.target),
+    jobId: strOrNull(v.job_id),
+    last:
+      v.last && typeof v.last === "object"
+        ? (v.last as OfficeScheduleRun & { job_id?: string; at?: number })
+        : null,
+    pendingJob: strOrNull(v.pending_job),
+    retryReason: strOrNull(v.retry_reason),
+  };
+}
+
+/** F2: schedule an approved task (ViVeSecBox users; the box refuses a web account). */
+export async function adapterScheduleCreate(
+  input: Scope & {
+    jobId: string;
+    recurrence: OfficeScheduleRule;
+    output?: "template" | "report";
+    format?: string;
+    target?: string;
+  },
+): Promise<OfficeSchedule> {
+  const { body } = await officeCall(
+    "task/schedule/create",
+    {
+      job_id: input.jobId,
+      recurrence: input.recurrence,
+      output: input.output,
+      format: input.format,
+      target: input.target,
+      ...purposeFields(),
+    },
+    input,
+  );
+  return readSchedule((body.schedule ?? {}) as Record<string, unknown>);
+}
+
+export async function adapterScheduleList(scope: Scope = {}): Promise<OfficeScheduleList> {
+  const { body } = await officeCall("task/schedule/list", {}, scope);
+  return {
+    supported: body.supported === true,
+    reason: strOrNull(body.reason),
+    timezone: str(body.timezone) || "UTC",
+    schedules: objList<Record<string, unknown>>(body.schedules).map(readSchedule),
+  };
+}
+
+export async function adapterScheduleUpdate(
+  scheduleId: string,
+  state: "active" | "paused",
+  scope: Scope = {},
+): Promise<OfficeSchedule> {
+  const { body } = await officeCall(
+    "task/schedule/update",
+    { schedule_id: scheduleId, state },
+    scope,
+  );
+  return readSchedule((body.schedule ?? {}) as Record<string, unknown>);
+}
+
+export async function adapterScheduleDelete(scheduleId: string, scope: Scope = {}) {
+  await officeCall("task/schedule/delete", { schedule_id: scheduleId }, scope);
+}
+
+/** F2: change a schedule's rule, output or target (a drive the caller is granted). */
+export async function adapterScheduleChange(
+  scheduleId: string,
+  changes: Partial<OfficeScheduleChoice>,
+  scope: Scope = {},
+): Promise<OfficeSchedule> {
+  const { body } = await officeCall(
+    "task/schedule/update",
+    {
+      schedule_id: scheduleId,
+      recurrence: changes.recurrence,
+      output: changes.output,
+      format: changes.format,
+      target: changes.target,
+    },
+    scope,
+  );
+  return readSchedule((body.schedule ?? {}) as Record<string, unknown>);
+}
+
+/** F2: run a schedule now, by the rules of a run on time; its next deadline stays. */
+export async function adapterScheduleRun(
+  scheduleId: string,
+  scope: Scope = {},
+): Promise<{ jobId: string; schedule: OfficeSchedule }> {
+  const { body } = await officeCall("task/schedule/run", { schedule_id: scheduleId }, scope);
+  return {
+    jobId: str(body.job_id),
+    schedule: readSchedule((body.schedule ?? {}) as Record<string, unknown>),
+  };
+}
+
+/** F2: the next run's request of a task, a schedule or a proposal, by `recurrence`. */
+export async function adapterSchedulePreview(
+  input: Scope & {
+    jobId?: string;
+    scheduleId?: string;
+    proposalId?: string;
+    recurrence?: OfficeScheduleRule;
+  },
+): Promise<OfficeSchedulePreview> {
+  const { body } = await officeCall(
+    "task/schedule/preview",
+    {
+      job_id: input.jobId,
+      schedule_id: input.scheduleId,
+      proposal_id: input.proposalId,
+      recurrence: input.recurrence,
+    },
+    input,
+  );
+  return {
+    query: str(body.query),
+    shifts: (Array.isArray(body.shifts) ? body.shifts : [])
+      .filter((p): p is unknown[] => Array.isArray(p) && p.length === 2)
+      .map((p) => [String(p[0]), String(p[1])] as [string, string]),
+    nextDueLocal: strOrNull(body.next_due_local),
+    nextStartLocal: strOrNull(body.next_start_local),
+    runDate: str(body.run_date),
+    timezone: str(body.timezone) || "UTC",
   };
 }
 
@@ -2648,6 +3209,11 @@ function readSubmission(j: Record<string, unknown>): OfficeTaskSubmission {
     proposalId: str(j.proposal_id) || undefined,
     sample: readSample(j.sample),
     suggestedSample: readSuggested(j.suggested_sample),
+    schedule:
+      j.schedule && typeof j.schedule === "object"
+        ? readSchedule(j.schedule as Record<string, unknown>)
+        : null,
+    scheduleError: strOrNull(j.schedule_error),
   };
 }
 
@@ -2753,9 +3319,19 @@ export async function adapterTaskRefine(
 export async function adapterTaskApprove(
   jobId: string,
   scope: Scope = {},
-): Promise<{ by?: string; at?: number }> {
+): Promise<{
+  by?: string;
+  at?: number;
+  /** F2: the schedules this approval switched on (`error`: why one stayed waiting). */
+  schedules?: (OfficeSchedule & { error: string | null })[];
+}> {
   const { body } = await officeCall("task/approve", { job_id: jobId }, scope);
-  return (body.approved as { by?: string; at?: number }) ?? {};
+  const approved = (body.approved as { by?: string; at?: number }) ?? {};
+  const schedules = objList<Record<string, unknown>>(body.schedules).map((v) => ({
+    ...readSchedule(v),
+    error: strOrNull(v.error),
+  }));
+  return schedules.length ? { ...approved, schedules } : approved;
 }
 
 /** The box renders the file and delivers it (drive, room or a stored copy). */
@@ -2803,6 +3379,9 @@ export type ChatStarters = {
   /** E34 F3b: questions the box generated from the documents of the scope's
    *  drives (model output, sanitised by the box; shown as plain text). */
   docQuestions: DocQuestion[];
+  /** Test 7, B4: no record rule of the profile admits the caller (no group):
+   *  the protected records are hidden. A yes/no only. */
+  recordsRestricted: boolean;
 };
 
 export type DocQuestion = { id: string; drive: string; question: string };
@@ -2833,6 +3412,7 @@ export async function adapterStarters(
     docQuestions: objList<Record<string, unknown>>(body.doc_questions)
       .map((q) => ({ id: str(q.id), drive: str(q.drive), question: str(q.question) }))
       .filter((q) => q.id && q.question),
+    recordsRestricted: body.records_restricted === true,
   };
 }
 
@@ -2913,6 +3493,8 @@ export async function adapterTaskStart(
     /** E32: the sample the task follows (a chat answer on a sample brings it). */
     sample?: TaskSample;
     withReport?: boolean;
+    /** F2 "Run and schedule": on when the first result is approved. */
+    schedule?: OfficeScheduleChoice;
   } & OfficeRunChoice,
 ): Promise<OfficeTaskSubmission> {
   const { body } = await officeCall(
@@ -2929,6 +3511,7 @@ export async function adapterTaskStart(
       with_report: input.sample && input.withReport ? true : undefined,
       run: input.run,
       types: input.types?.length ? input.types : undefined,
+      schedule: input.schedule,
       ...purposeFields(),
     },
     input,

@@ -98,13 +98,14 @@ mert a mentett válaszok idéznek a tesztdokumentumokból.
 | `usecase_set.py` | a készlet beolvasása az index-munkafüzetből: tesztprompt, forrásfájlok, etalontáblák, kulcsellenőrzések (`openpyxl` kell hozzá) |
 | `usecase_score.py` | pontozás: etalontáblák sorai és cellái érték szerint (a számcellák külön), kulcsellenőrzések fogódzói |
 | `usecase_box.py` | az önálló box felülete: feltöltés a tárba, indexelés megvárása, kérdés külön beszélgetésben, törlés |
-| `usecase_eval.py` | belépési pont: `list`, `score`, `run`, `report`, `pack`, `engine`, `engine-report`, `leaks`, `suggest`, `select` |
+| `usecase_eval.py` | belépési pont: `list`, `score`, `run`, `report`, `pack`, `engine`, `engine-report`, `leaks`, `suggest`, `select`, `chat` |
 | `usecase_pack.py` | az office agent munkacsomagja (A3, `adapter/workpack.py`) a use case-ekre, box nélkül |
 | `usecase_engine.py` | az office agent (A4–A5, `adapter/office_agent.py`) a munkacsomagokon, egy modellszerverrel; a G1/G2 mérés |
 | `usecase_variant.py` | egy eset változatai (átnevezett, átfogalmazott, hiányzó adat) egy helyi spec alapján |
 | `usecase_leaks.py` | szivárgás-ellenőrzés: a készletek nevei és értékei nem lehetnek a módszertárban és a promptokban |
 | `usecase_suggest.py` | a mappa nélküli feladat (E30 A8b) javaslatának mérése önálló boxon: a javaslat pontossága és a feladattá váló sima kérdések |
 | `usecase_select.py` | a javaslat fájlválasztása box, modell és GPU nélkül (R-M6 / P3): a teszt meghajtójához hasonló szoba folyamaton belül, a RAG saját tárával |
+| `usecase_chat.py` | az Office chat visszakeresése ugyanazon a szobán, az R-K9 előtt és után (K2): melyik eset fájljaiból jönnének a részletek |
 | `usecase_leaks_allow.json` | a szivárgás-ellenőrzés engedélylistája: általános szavak, mindegyik indoklással |
 | `usecase_holdout.json` | a félretett esetek: ezekre nem hangolunk, a `run`/`engine` csak `--holdout`-tal méri őket |
 
@@ -188,13 +189,19 @@ kapu nem nézi (a fejlesztési terv 5.2 pontja). A futás **fajtája** az első,
 `error` (a munkacsomag vagy az agent el sem indult), `ok` (a számok jók, akkor is, ha egy
 mellékes lépés elbukott), `model` (modellszerver-hiba vagy használhatatlan terv), `limit`
 (hívás- vagy időkorlát), `stop` (kérdéssel vagy üzenettel megállt: hiányzó bemenet,
-`data_missing`; javítás után is bukó kontroll, `check_failed`, ekkor a táblák megmaradnak), `sql`
+`data_missing` – K1 óta a többit kiszámolja, részleges eredménnyel –; javítás után is bukó kontroll, `check_failed`, ekkor a táblák megmaradnak), `sql`
 (egy lépés lekérdezése az utolsó próbálkozásig hibás), `done` (minden lépés lefutott, etalontábla
 nincs), `silent` (lefutott, de a számok rosszak vagy hiányoznak, figyelmeztetés nélkül). A mért
 futás nem áll meg a
 tervező kérdésénél: a tervező alapértelmezett válaszával számol (`ask="assume"`), a kérdést
-nyitottként jelzi. A `--num-ctx` legyen a boxon futó érték: más kontextusméret a közös
-modellszervert a modell újratöltésére kényszeríti. A kilépési kód 1, ha valamelyik eset nem
+nyitottként jelzi. Az `--ask answer` kapcsolóval (K1) a box kérdés-útját követi: a futás a
+kérdésnél megáll, a mért felhasználó a kérdés alapértelmezett válaszával (ennek híján az első
+lehetőséggel, végül „nem tudom, dolgozz a fájlokkal”) válaszol, és a feladat új munkacsomaggal,
+a válasszal mint paraméterrel és a kérdés szövegével újra fut, mint a `/ui/task/answer`; a box
+köreinek száma (`ADAPTER_TASK_QUESTION_ROUNDS` alapértéke, 2) után feltételezéssel számol. A
+futás leírása a köröket is tartalmazza (`rounds`). A `--num-ctx` legyen a boxon futó érték: más kontextusméret a közös
+modellszervert a modell újratöltésére kényszeríti. A modellhívások „task” GPU-osztállyal mennek
+(mint a boxon). A kilépési kód 1, ha valamelyik eset nem
 teljesíti a kaput.
 
 **Túlillesztés ellen (a fejlesztési terv 5.1 pontja).** Az alábbiak szabják meg, mikor
@@ -218,7 +225,10 @@ mondható el, hogy egy javítás általános szabály, és nem a mért esethez k
   felesleges oszlop. A `reworded` változat minden megfogalmazása külön eset. Az értékek
   nem változnak, így az etalon is marad. A `missing` változatból kimarad egy szükséges oszlop.
   Ez a próba megállítja a futást a tervező kérdésénél (`ask="stop"`), és akkor sikeres, ha a
-  futás kérdéssel vagy hibával áll meg, és nem ad számot. A G2 akkor teljesül, ha a számcellák
+  futás kérdéssel vagy hibával áll meg, és nem ad számot, vagy (K1 óta) a többit kiszámolja,
+  de a kivett bemenetet hiányként nevezi meg, és az eredmény részleges (`data_missing` vagy
+  `missing_input` nyitott pont). Hogy a kivett oszlop helyett nem áll-e be más szám, azt a
+  futás kézi átnézése dönti el. A G2 akkor teljesül, ha a számcellák
   95%-a a változatokon is megvan.
 - **Próbaidős módszerek:** a `"status": "trial"` módszert az adapter nem tölti be. A
   harness `--methods trial` kapcsolója hozzáveszi, így a módszer kipróbálható, mielőtt a
@@ -278,12 +288,19 @@ a táblák fejlécei a `/rag/table_headers` kódjával, `office_suggest.propose`
 amelyekben az esetnek nincs fájlja), és a kimaradt fájlok típusonként. Elrendezések:
 `--layout cases` (esetenként egy mappa, mint a `suggest`-nél) és `--layout market` (a
 2026-12-03-i újrateszt meghajtója: piaconként egy mappa a v1 index célpiaca szerint, az
-esetek fájljai egymás mellett `UCnn__<név>` néven); `--csv` a munkafüzeteket lapra bontott
-CSV-kké alakítja, `--distractors` egy általános sablon- és egy fájltípus-mappát tesz
-melléjük (itt írt tartalommal). `--suggest-module` egy régebbi `office_suggest.py`-t mér
+esetek fájljai egymás mellett `UCnn__<név>` néven), `--layout flat` (a 2026-12-06-i teszt
+meghajtója: minden eset fájljai egyetlen mappában, ugyanígy elnevezve), `--layout tree` (a
+2026-12-06-i visszamérés „AI Use Case Teszt” szobája: esetenként egy `<UCnn_név>/forras/`
+mappa a meghajtó gyökerén, a mappanév szavai is számítanak; X27); `--csv` a
+munkafüzeteket lapra bontott CSV-kké alakítja, `--distractors` általános mappákat tesz
+melléjük (itt írt tartalommal: sablonok, fájltípus-minták, a 2026-12-06-i meghajtó
+`11_Sablon_E32b` és `12_Injekcio_teszt` mappájának mása; X22), `--all` a félretett eseteket is
+méri. Az összesítő az idegen fájl nélküli eseteket és az idegen fájlok számát is írja. `--suggest-module` egy régebbi `office_suggest.py`-t mér
 (pl. `git show <commit>:adapter/office_suggest.py` kimenetét), így a régi és az új
-ugyanazon a szobán vethető össze. A beágyazás nem a boxé (bge-m3): az abszolút
-számokat valódi box dönti el, ez két változat összevetésére való. A kimenet
+ugyanazon a szobán vethető össze. A beágyazás alapból nem a boxé (bge-m3); valódi
+beágyazással `VIVESEC_BACKEND=ollama` és `OLLAMA_URL` (pl. a Spark GPU-kapuja tunnelen,
+csak `/api/embed` hívások) mellett fut. Az abszolút számokat valódi box dönti el, ez két
+változat összevetésére való. A kimenet
 `<eset>.select.json`, `select-summary.json` és `.md`; fájlneveket idéz, ezért az `--out`
 a repón kívül vagy a `docs/` alatt legyen.
 
@@ -291,6 +308,48 @@ a repón kívül vagy a `docs/` alatt legyen.
 python usecase_eval.py select --out D:\eval\select-market --layout market --csv --distractors
 python usecase_eval.py select --out D:\eval\select-old --suggest-module D:\eval\office_suggest_old.py
 python usecase_eval.py select --out D:\eval\select-holdout --holdout
+python usecase_eval.py select --out D:\eval\select-flat --layout flat --csv --distractors --all
+```
+
+**Chat-visszakeresés box nélkül (K2 / R-K9).** A `chat` ugyanezen a szobán (`select`
+elrendezései, `--csv`, `--distractors`) az Office chat visszakeresését méri: minden eset
+tesztpromptja kétszer megy át (ahogy írva van, és az eset kódjával az elején: „UC11: …”),
+két úton: `old` (az R-K9 előtti út: megnevezett fájlok, egy top-5 keresés 4000 tokenen,
+utána a saját korábbi kimenetek kiszűrése) és `new` (az adapter `chat_focus.retrieve`
+útja). Esetenként: a modellhez kerülő részletek közül a saját forrásfájlokból jövők aránya,
+és a kimenet: `own` (csak a saját fájlokból), `mixed` (sajátból és más esetéből), `wrong`
+(más esetéből, sajátból nem), `empty` (nincs részlet). `--saved` minden eset etalonját a
+box mentési mappájába (`ViveSec/2026-12/`) teszi, mintha a tesztelő korábban elmentette
+volna a választ; `--all` a félretett esetekkel együtt mér. A végén külön tábla a tesztelő
+eseteiről (v1-UC03, v1-UC11, v1-UC19, v2-UC03). Kimenet: `<eset>.chat.json`,
+`chat-summary.json` és `.md` (fájlneveket idéz: `--out` a repón kívül vagy a `docs/`
+alatt). A beágyazás itt sem a boxé.
+
+```powershell
+python usecase_eval.py chat --out D:\eval\chat-market --csv --distractors --all
+python usecase_eval.py chat --out D:\eval\chat-saved --csv --distractors --saved --all
+```
+
+**Termék-GYIK a chatben (R-K11).** A `faq` egy szintetikus viszonteladói csomagot épít
+(egy technikai GYIK sok rövid kérdés–válasz párral, mellette termékleírás, viszonteladói
+kézikönyv, versenytárs-összehasonlítás, demó-forgatókönyv, informatikai szabályzat és zaj;
+a valódi csomag szövege nincs benne), a RAG saját tárával indexeli (fallback-beágyazás), és
+15 rövid termékkérdést tesz fel úgy, ahogy az Office chat: `found` (a választ hordozó
+részlet a modellhez kerül), `pair` (a GYIK kérdése és válasza egy részletben), `route`
+(`sources`: a grounded út; `general`: a hybrid út, ahol általános tudás pótolhatja a hiányt;
+`refused`: nincs részlet, a box „nem találtam” szövege), `unsourced` (nincs meg a részlet,
+és az út `general`). Hat általános kérdésen azt is, hogy hybrid marad-e. `--folder` a
+csomag gyökérmappája (alapértelmezés: `Vivesec`, mint a tesztelőnél – a box mentési
+mappájának neve), `--saved` egy korábban elmentett, kitalált választ tesz a mentési
+mappába, `--code` egy másik forrásfát mér (egy régebbi commit `git archive`-ja: annak
+rag_service-e, poc-ja és adaptere, a saját visszakeresésével és útválasztásával; ha nincs
+benne `office_grounding`, minden kérdés hybrid, mint a Sparkon a `locked_hybrid`-del).
+Kimenet: `faq-summary.json` és `.md`.
+
+```powershell
+python usecase_eval.py faq --out D:\eval\faq-new
+python usecase_eval.py faq --out D:\eval\faq-35 --code D:\eval\code-cd5f91f
+python usecase_eval.py faq --out D:\eval\faq-35-tudastar --code D:\eval\code-cd5f91f --folder Tudastar
 ```
 
 ## Sablon-mintakészlet (E32, S0)
@@ -341,6 +400,7 @@ után; a `--trace` kapcsoló a feladat-futás minden modellhívásának promptj�
 
 ```powershell
 python template_eval.py run --out <mappa> --runs 5 --scenarios napi_jelentes.task --trace
+python template_eval.py run --out <mappa> --runs 3 --scenarios napi_jelentes.task --ask answer  # a kérdés-út (K1)
 python template_eval.py summary --out <mappa> --before <korábbi mérés mappája>
 python template_eval.py rescore --out <mappa> --set template_out   # a mentett kimenetek újrapontozása
 ```

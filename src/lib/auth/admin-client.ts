@@ -15,6 +15,7 @@
 // Both check the admin role themselves; this module only shapes the calls.
 
 import { appTunnelPrefix } from "@/lib/app-switch";
+import { channelFetch } from "@/lib/rag/frame-channel";
 import { frameRejection } from "@/lib/rag/frame-rejection";
 import { isEmbedded, isMatrixEmbed, tunnelPath } from "@/lib/rag/adapter-client";
 import { followAuthSignal, gatePath, withCsrf } from "./client";
@@ -34,7 +35,7 @@ const TIMEOUT_MS = 30_000;
 
 function send(url: string, init: RequestInit): Promise<Response> {
   const tunnel = globalThis.frameSocketFetcher;
-  if (tunnel) return tunnel(tunnelPath(url), init).catch(frameRejection);
+  if (tunnel) return channelFetch(tunnel, tunnelPath(url), init).catch(frameRejection);
   return fetch(url, withCsrf({ ...init, credentials: "same-origin", cache: "no-store" }));
 }
 
@@ -572,6 +573,19 @@ export type CompanyState = {
   default_classification: string | null;
   extraction: Extraction;
   limits: { max_label: number; max_value: number; max_documents: number };
+  /** The organisation's logo (R-A2), in the built-in look of every written file. */
+  logo?: CompanyLogo | null;
+  logo_limits?: { max_bytes: number; max_side: number; max_pixels: number; formats: string[] };
+};
+
+export type CompanyLogo = {
+  format: "png" | "jpeg";
+  content_type: string;
+  width: number;
+  height: number;
+  size: number;
+  sha256: string;
+  updated_at: number | null;
 };
 
 export type FactHistoryEntry = {
@@ -617,6 +631,24 @@ export const startExtraction = (paths: string[]) =>
 
 export const cancelExtraction = () => adapterAdmin<CompanyState>("company/extract/cancel", {});
 
+/** R-A2: a PNG or JPEG the box checks, cleans and keeps as the organisation's logo. */
+export const uploadCompanyLogo = async (file: File) =>
+  adapterAdmin<CompanyState>("company/logo", { content_b64: await fileBase64(file) });
+
+export const deleteCompanyLogo = () => adapterAdmin<CompanyState>("company/logo/delete", {});
+
+/** The logo itself as a data: URL (the same read every user has). */
+export const readCompanyLogoImage = () =>
+  call<{ content_type: string; content_b64: string }>("/api/v1/ui/company/logo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  }).then((r) =>
+    /^image\/(png|jpeg)$/.test(r.content_type)
+      ? `data:${r.content_type};base64,${r.content_b64}`
+      : null,
+  );
+
 /* ------------------------------------------------------------------ updates (E07) */
 
 export type UpdateStep = "verify" | "snapshot" | "load" | "kit" | "install" | "data";
@@ -644,6 +676,8 @@ export type UpdateState = {
   step: UpdateStep | null;
   step_at: string | null;
   interrupted: boolean;
+  /** The further instances (e.g. the Office AI) one release updates together with this one. */
+  instances?: string[];
   available: {
     version: string;
     label: string | null;

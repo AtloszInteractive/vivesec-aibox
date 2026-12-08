@@ -894,11 +894,11 @@ def test_confidence_unit():
           confidence.standard_refusal("Hungarian").endswith(
               "megnyugtató pontossággal."))
     check("standard refusal en",
-          confidence.standard_refusal("English").startswith("System message"))
+          confidence.standard_refusal("English").startswith("Based on the corporate"))
     check("standard refusal da",
-          confidence.standard_refusal("Danish").startswith("Systembesked"))
+          confidence.standard_refusal("Danish").startswith("Ud fra virksomhedens"))
     check("standard refusal de",
-          confidence.standard_refusal("German").startswith("Systemmeldung"))
+          confidence.standard_refusal("German").startswith("Auf Basis der"))
     check("band message da",
           "kilderne" in confidence.band_message("amber", "Danish"))
     check("band message de",

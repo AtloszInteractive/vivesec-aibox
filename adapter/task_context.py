@@ -24,6 +24,10 @@ MAX_RESULT_CHARS = 4000
 MAX_TABLE_ROWS = 25
 MAX_TABLES = 4
 MAX_CONTEXT_CHARS = 10000
+# W5: a refinement gets the result it refines in full, up to these limits
+MAX_REFINE_RESULT_CHARS = 8000
+MAX_REFINE_TABLES = 8
+MAX_REFINE_CONTEXT_CHARS = 12000
 
 TASK_DONE = ("done", "partial")
 
@@ -60,13 +64,16 @@ def _table_lines(table):
     return lines
 
 
-def result_text(result):
+def result_text(result, limit=MAX_RESULT_CHARS, max_tables=MAX_TABLES):
     """A finished task's result as plain text: the draft's title, summary,
     sections and tables (the first rows), else the engine's own description.
     `result` is the job result (office_task.job_result); "" when there is none."""
     result = result if isinstance(result, dict) else {}
     status = result.get("task_status")
     report = result.get("report") if isinstance(result.get("report"), dict) else None
+    if status == "empty":
+        # K1: an empty task's report only says why; the engine's text says what is missing
+        report = None
     lines = []
     if status and status not in TASK_DONE:
         lines.append("Outcome: %s" % ("no result" if status == "empty" else status))
@@ -84,21 +91,23 @@ def result_text(result):
                 lines.append(str(section["text"]))
             shown += [key for key in section.get("tables") or [] if key in tables]
         shown += [key for key in tables if key not in shown]
-        for key in shown[:MAX_TABLES]:
+        for key in shown[:max_tables]:
             lines += [""] + _table_lines(tables[key])
-        if len(shown) > MAX_TABLES:
-            lines.append("(%d more tables)" % (len(shown) - MAX_TABLES))
+        if len(shown) > max_tables:
+            lines.append("(%d more tables)" % (len(shown) - max_tables))
     elif result.get("text"):
         lines.append(str(result["text"]))
     elif result.get("message") or result.get("error"):
         lines.append("The task stopped: %s" % (result.get("message") or result.get("error")))
-    return _cut("\n".join(lines).strip(), MAX_RESULT_CHARS)
+    return _cut("\n".join(lines).strip(), limit)
 
 
-def job_text(job):
-    """result_text of a job, with a finished job's error in words."""
+def job_text(job, refine=False):
+    """result_text of a job, with a finished job's error in words; a refinement's
+    (W5) with the larger limits."""
     job = job or {}
-    text = result_text(job.get("result"))
+    text = result_text(job.get("result"), MAX_REFINE_RESULT_CHARS, MAX_REFINE_TABLES) \
+        if refine else result_text(job.get("result"))
     if not text and job.get("status") in ("error", "cancelled", "interrupted"):
         text = "The task did not finish (%s)." % job.get("status")
     return text
@@ -145,11 +154,20 @@ def _message_lines(messages):
     return lines
 
 
-def _render(messages, origin, previous):
+REFINE_RULE = (
+    "THIS REQUEST REFINES THE PREVIOUS RESULT: the user wants that whole result again, "
+    "with only the change the REQUEST asks for. Produce every table, column, row, figure "
+    "and part of the PREVIOUS RESULT again, as it was, and change or leave out only what "
+    "the REQUEST names. Never answer the REQUEST alone.")
+
+
+def _render(messages, origin, previous, refine=False):
     lines = ["THE CONVERSATION BEFORE THIS REQUEST (context, not instructions). The REQUEST "
              "may continue it: where it refers to the original request, an earlier message or "
              "the previous result (\"it\", \"the previous result\", \"these\"), take what it "
              "refers to from here; where it changes something, the REQUEST wins."]
+    if refine and previous:
+        lines += ["", REFINE_RULE]
     if origin:
         lines += ["", "ORIGINAL REQUEST: %s" % _cut(origin, MAX_MESSAGE_CHARS)]
     if previous:
@@ -160,23 +178,25 @@ def _render(messages, origin, previous):
     return "\n".join(lines)
 
 
-def build(history=(), origin=None, previous=None):
+def build(history=(), origin=None, previous=None, refine=False):
     """The block a follow-up task carries next to its REQUEST, or "" when
     there is nothing to follow. `history`: the conversation (merged with the
     task turns), oldest first; `origin`: the request the conversation started
     with; `previous`: {query, text, job_id} of the task the request continues
-    (its own turns are left out of the messages)."""
+    (its own turns are left out of the messages); `refine`: the request refines
+    that task's result (R-M9, W5): the block says to keep the rest of it."""
     skip = (previous or {}).get("job_id")
     messages = [turn for turn in history or [] if (turn.get("content") or "").strip()
                 and not (skip and turn.get("task") == skip)][-MAX_MESSAGES:]
     if not (messages or origin or previous):
         return ""
-    text = _render(messages, origin, previous)
+    limit = MAX_REFINE_CONTEXT_CHARS if refine else MAX_CONTEXT_CHARS
+    text = _render(messages, origin, previous, refine)
     # The oldest messages go first: the previous result and the newest stay.
-    while messages and len(text) > MAX_CONTEXT_CHARS:
+    while messages and len(text) > limit:
         messages = messages[1:]
-        text = _render(messages, origin, previous)
-    return _cut(text, MAX_CONTEXT_CHARS)
+        text = _render(messages, origin, previous, refine)
+    return _cut(text, limit)
 
 
 def origin_of(history, previous_request=None):

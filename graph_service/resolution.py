@@ -29,6 +29,7 @@ Structured records (structured_import.py) add two rules:
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import threading
 
@@ -55,8 +56,11 @@ def _attr_keys(attrs: dict) -> set[str]:
             if k in ID_ATTRS and isinstance(v, str) and v.strip()}
 
 
+@functools.lru_cache(maxsize=200_000)
 def _person_keys(name: str) -> tuple[str, str]:
-    """(full key, family+initial key) of one spelling; order-insensitive."""
+    """(full key, family+initial key) of one spelling; order-insensitive. Cached:
+    a large import scores each new person against every earlier namesake, and
+    folding the same names again took most of its time."""
     tokens = [t.strip(".,") for t in fold(name).split() if t.strip(".,")]
     full = " ".join(sorted(tokens))
     longest = max(tokens, key=len) if tokens else ""
@@ -109,6 +113,8 @@ class Resolver:
         self._pending_n = 0
         # {folded name: person id} for the document being re-extracted (ingest_jobs).
         self.sticky: dict[str, str] = {}
+        # (entity, keys, what _score needs of it): see _probe.
+        self._last_probe = None
 
     def strong_key_subtypes(self) -> set[str]:
         return set((self.rules.get("person") or {}).get("strong_keys") or [])
@@ -237,17 +243,27 @@ class Resolver:
             for a in attributes:
                 p["attr_docs"].setdefault((a.name, fold(a.value)), set()).add(a.doc_id)
 
+    def _probe(self, ent: LocalEntity, keys) -> tuple[dict, set, set, set]:
+        """What _score needs of the new entity, computed once per entity and key set:
+        it is scored against every earlier namesake in a row."""
+        last = self._last_probe
+        if last is not None and last[0] is ent and last[1] == keys:
+            return last[2]
+        attrs = {k: v for k, (v, _) in ent.attrs.items()}
+        probe = ({k: fold(v) for k, v in attrs.items()}, set(keys) | _attr_keys(attrs),
+                 {_person_keys(n)[0] for n in ent.names},
+                 {_person_keys(n)[1] for n in ent.names})
+        self._last_probe = (ent, keys, probe)
+        return probe
+
     def _score(self, ent: LocalEntity, pid: str, keys=frozenset(), contacts=frozenset(),
                key_only: bool = False) -> tuple[float, str]:
         other = self.people[pid]
-        mine = {k: fold(v) for k, (v, _) in ent.attrs.items()}
+        mine, keys, mine_full, mine_initial = self._probe(ent, frozenset(keys))
         for key in ("id_number", "registry_number", "birth_date", "mother_name"):
             if key in mine and other["attrs"].get(key) and mine[key] not in other["attrs"][key]:
                 return 0.0, "conflicting " + key
-        keys = set(keys) | _attr_keys({k: v for k, (v, _) in ent.attrs.items()})
-        mine_full = {_person_keys(n)[0] for n in ent.names}
         theirs_full = {_person_keys(n)[0] for n in other["names"]}
-        mine_initial = {_person_keys(n)[1] for n in ent.names}
         theirs_initial = {_person_keys(n)[1] for n in other["names"]}
         if mine_full & theirs_full:
             name_score, why = 0.75, "same name"
@@ -321,6 +337,7 @@ class Resolver:
         key_only = key_only or KEY_ONLY_ATTR in attrs
         contacts = frozenset(contacts)
         with self.lock:
+            self._last_probe = None
             # A person this document named before keeps its id (unless the
             # document now says something that conflicts with it).
             for name in ent.names:
@@ -382,6 +399,7 @@ class Resolver:
         (`basis`); merging it is a human decision of a protected member."""
         _, review = self._thresholds("person")
         with self.lock:
+            self._last_probe = None
             scored = sorted(((*self._score(ent, other, keys), other)
                              for other in self._candidates(ent, keys) - {pid}), reverse=True)
             candidates = [s for s in scored if s[0] >= review]

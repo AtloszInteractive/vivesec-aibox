@@ -8,6 +8,7 @@ import csv
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -17,6 +18,7 @@ import zipfile
 from unittest.mock import patch
 
 import company_profile
+import corpus
 import gpu_gate
 import jobstore
 import office_agent
@@ -160,6 +162,59 @@ class TaskHttpCase(StandaloneHttpCase):
     def task(self, route, job_id, **body):
         who = {key: body.pop(key) for key in ("user", "drive", "drives") if key in body}
         return self.call("POST", "/api/v1/ui/task/" + route, dict(body, job_id=job_id), **who)
+
+
+class ScanRag(TaskRag):
+    """TaskRag where a PDF has no text layer and the index answers /rag/document_ocr
+    with `ocr` (O3); every lookup body is kept."""
+
+    def __init__(self, ocr):
+        super().__init__()
+        self.ocr = ocr
+        self.lookups = []
+
+    def post_json(self, path, body):
+        if path == "/rag/extract_document" and body["path"].endswith(".pdf"):
+            self.calls.append((path, body["path"]))
+            return {"ok": True, "document": {"text": "", "tables": [], "truncated": False,
+                                             "warnings": [{"code": "no_text_layer"}]}}
+        if path == "/rag/document_ocr":
+            self.lookups.append(body)
+            return dict(self.ocr, ok=True)
+        return super().post_json(path, body)
+
+
+class TaskScanTest(TaskHttpCase):
+    """O3: a scanned PDF of the task takes the recognised pages of the index, asked
+    for the same path and version under the caller's scope and ACL."""
+
+    SCAN = ROOM + "/q3/szerzodes.pdf"
+
+    def run_scan(self, ocr):
+        self.rag = ScanRag(ocr)
+        patcher = patch.object(self.service, "rag_post_json", self.rag.post_json)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.assertEqual(self.upload(self.SCAN, b"%PDF-1.4 scan")[0], 202)
+        self.worker.drain()
+        view = self.task("get", self.finished())[1]
+        return {f["path"]: f for f in view["pack"]["files"]}
+
+    def test_a_scan_reads_the_index_ocr_of_its_version(self):
+        files = self.run_scan({"state": "done", "pages": [
+            {"page": 1, "text": "Bérleti díj: 385 000 Ft", "quality": 91}]})
+        [asked] = self.rag.lookups
+        size, mtime_ns = self.store.stat_file(self.SCAN)
+        self.assertEqual((asked["source_path"], asked["mtime"], asked["size"]),
+                         (self.SCAN, mtime_ns, size))
+        self.assertEqual(asked["corpus_id"], corpus.corpus_id_of_path(self.SCAN))
+        self.assertIn("access", asked)
+        scan = files[self.SCAN]
+        self.assertEqual((scan["status"], scan["ocr"]), ("ready", {"pages": 1, "low_quality": 0}))
+
+    def test_a_scan_still_being_read_says_so(self):
+        scan = self.run_scan({"state": "pending"})[self.SCAN]
+        self.assertEqual((scan["status"], scan["reason_code"]), ("unreadable", "ocr_pending"))
 
 
 class ChatAnswerPptxSaveTest(TaskHttpCase):
@@ -356,6 +411,23 @@ class TaskRunTest(TaskHttpCase):
         self.assertEqual([j["kind"] for j in jobs["jobs"]], [office_task.KIND])
         self.assertEqual([j["task_status"] for j in jobs["jobs"]], [office_agent.DONE])
 
+    def test_an_empty_task_says_why_and_offers_nothing_to_approve(self):
+        """K1: a task that computed nothing still has a report, worded by the code (no
+        editor call): the reason and the steps not computed; it cannot be approved."""
+        self.model = RoleModel(group_plan(), sql_replies=(sql("SELECT nincs FROM koltseg"),))
+        job_id = self.finished()
+        status, view = self.task("get", job_id)
+        self.assertEqual((status, view["task_status"]), (200, "empty"))
+        self.assertNotIn("other", [c[0] for c in self.model.calls])
+        draft = view["draft"]
+        self.assertEqual(draft["status_line"], task_report.phrase("status_failed", draft["lang"]))
+        self.assertEqual(draft["stop_line"],
+                         task_report.phrase("stop_steps_failed", draft["lang"]))
+        self.assertTrue(draft["not_computed_lines"])
+        self.assertEqual(view["outputs"], [])
+        self.assertEqual(self.task("approve", job_id)[1]["error"], "no_draft")
+        self.assertEqual(self.task("save", job_id)[1]["error"], "not_approved")
+
     def test_the_product_computes_what_the_engine_does_on_the_same_pack(self):
         job_id = self.finished()
         product = self.task("get", job_id)[1]
@@ -405,6 +477,29 @@ class TaskRunTest(TaskHttpCase):
         self.assertEqual([c[0] for c in self.model.calls], ["select"])
         self.assertEqual(self.task("approve", job_id)[0], 409)
 
+    def test_a_long_named_file_with_a_total_row_loads_beside_its_totals(self):
+        """Q6: a file whose table name reaches the length limit, with a total
+        row, stopped the task with "OperationalError: table ... already exists"."""
+        name = "Heti_penzugyi_osszesito_2026-11-23_2026-11-28_osszesito_munkalap"
+        weekly = ("Nap,Tetel,Netto\nhetfo,A,100\nkedd,B,40\n\u00d6sszesen,,140\n").encode("utf-8")
+        status, _ = self.upload(ROOM + "/q3/%s.csv" % name, weekly)
+        self.assertEqual(status, 202)
+        self.worker.drain()
+        status, done = self.wait(self.ask()[1]["job_id"])
+        self.assertEqual((status, done["status"], done["task_status"]),
+                         (200, "done", office_agent.DONE), done)
+
+    def test_an_unexpected_error_reaches_the_user_as_a_code(self):
+        """Q6: the user never sees the raw text of an internal error."""
+        import sqlite3
+        with patch.object(office_agent, "pack_inputs",
+                          side_effect=sqlite3.OperationalError("table t already exists")):
+            job_id = self.ask()[1]["job_id"]
+            status, body = self.wait(job_id)
+        self.assertEqual((body["status"], body["error"]), ("error", "internal_error"))
+        self.assertNotIn("already exists", json.dumps(body))
+        self.assertNotIn("OperationalError", json.dumps(body))
+
     def test_another_user_neither_sees_nor_stops_a_task(self):
         job_id = self.finished()
         for route in ("get", "approve", "save", "answer"):
@@ -421,6 +516,26 @@ class TaskQuestionTest(TaskHttpCase):
     def setUp(self):
         super().setUp()
         self.model = RoleModel(group_plan(questions=[QUESTION]), [ONE])
+
+    def test_data_no_file_holds_is_asked_back_once_instead_of_no_result(self):
+        """W3 (T03): the request asks for data the files lack and nothing could be
+        computed: the task asks what was meant (not "no result"); answered, the new run
+        knows the answer and, still lacking it, ends without a result as before."""
+        self.model = RoleModel(group_plan(needs=[{"data": "a 2025-ös kötbérek", "found": ""}]),
+                               [sql("SELECT nincs FROM koltseg")])
+        job_id = self.finished()
+        view = self.task("get", job_id)[1]
+        self.assertEqual(view["task_status"], office_agent.QUESTION)
+        self.assertEqual([(q["name"], q["kind"]) for q in view["questions"]],
+                         [("missing_data", "missing_input")])
+        self.assertIn("a 2025-ös kötbérek", view["questions"][0]["question"])
+        status, body = self.task("answer", job_id, answers={"missing_data": "a 2024-es"})
+        self.assertEqual(status, 202, body)
+        status, done = self.wait(body["job_id"])
+        self.assertEqual(done["task_status"], "empty")
+        follow = self.task("get", body["job_id"])[1]
+        self.assertEqual(follow["params"], {"missing_data": "a 2024-es"})
+        self.assertEqual(follow["questions"], [])
 
     def test_a_question_reaches_the_caller_and_the_answer_continues_the_task(self):
         job_id = self.finished()
@@ -519,8 +634,10 @@ class TaskQuestionRoundsTest(TaskHttpCase):
             listed = {job["job_id"]: job for job in jobs["jobs"]}
             self.assertEqual(listed[previous]["answered_by"], job_id)
         view = self.task("get", job_id)[1]
+        # X24: computed with an answer nobody gave: partial, not done
         self.assertEqual((view["task_status"], view["question_round"], view["question_limit"]),
-                         (office_agent.DONE, 2, 2))
+                         (office_agent.PARTIAL, 2, 2))
+        self.assertEqual(view["result"]["error"]["code"], "assumed")
         self.assertEqual([q["status"] for q in view["result"]["questions"]], ["assumed"])
         lang = view["draft"]["lang"]
         self.assertEqual(view["draft"]["assumptions"][0],
@@ -537,7 +654,7 @@ class TaskQuestionRoundsTest(TaskHttpCase):
             status, body = self.task("answer", job_id, answers={name: "Y"})
             self.wait(body["job_id"])
             self.assertEqual(self.task("get", body["job_id"])[1]["task_status"],
-                             office_agent.DONE)
+                             office_agent.PARTIAL)
         for raw in ("0", "11", "x"):
             self.assertEqual(office_task.settings({"ADAPTER_TASK_QUESTION_ROUNDS": raw})
                              ["question_rounds"], office_task.DEFAULT_QUESTION_ROUNDS, raw)
@@ -556,8 +673,10 @@ class AskingModel(RoleModel):
         if system.startswith("You are the planner"):
             self.prompts.append(user)
             n = len(self.prompts)
+            asked = ("Hogyan kezeljük a hiányzó sorokat?", "Melyik dátum a fordulónap?",
+                     "Mekkora legyen az eltérési küszöbérték?", "Ki hagyja jóvá a riportot?")
             self.plan = group_plan(questions=[{
-                "name": "q%d" % n, "question": "Hogyan kezeljük a hiányt (%d. kör)?" % n,
+                "name": "q%d" % n, "question": asked[(n - 1) % len(asked)],
                 "default": "X"}])
         return super().__call__(system, user, history, num_predict, timeout, sampling)
 
@@ -581,9 +700,9 @@ class TaskSaveTest(TaskHttpCase):
         before = time.time()
         status, local = self.task("save", job_id, format="docx", utc_offset=-600)
         self.assertEqual(status, 200, local)
-        stamps = {time.strftime("%Y-%m-%d %H%M", time.gmtime(moment - 600 * 60))
+        stamps = {time.strftime("%Y-%m-%d %H-%M", time.gmtime(moment - 600 * 60))
                   for moment in (before, time.time())}
-        self.assertIn(local["name"][:15], stamps, local)
+        self.assertIn(local["name"][:16], stamps, local)
 
     def test_an_approved_result_goes_into_the_room_and_is_indexed(self):
         job_id = self.finished()
@@ -593,7 +712,7 @@ class TaskSaveTest(TaskHttpCase):
         status, docx = self.task("save", job_id, format="docx")
         self.assertEqual(status, 200, docx)
         self.assertTrue(docx["transferred"])
-        self.assertRegex(docx["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d{4} "
+        self.assertRegex(docx["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d\d-\d\d "
                                        r"Koltseg csoportonkent\.docx$" % ROOM)
         status, again = self.task("save", job_id, format="docx")
         self.assertTrue(again["path"].endswith("Koltseg csoportonkent (2).docx"), again)
@@ -748,11 +867,11 @@ class TaskSampleTest(TaskHttpCase):
 
     def ask_sample(self, sample=SAMPLE, folders=(), files=(DATA,), **extra):
         who = {key: extra.pop(key) for key in ("drives",) if key in extra}
+        query = extra.pop("query", "Töltsd ki a W48 adataival")
         task = dict({"folders": list(folders), "files": list(files)}, **extra)
         if sample is not None:
             task["sample"] = sample if isinstance(sample, dict) else {"path": sample}
-        return self.call("POST", "/api/v1/ui/ask", {"query": "Töltsd ki a W48 adataival",
-                                                    "task": task}, **who)
+        return self.call("POST", "/api/v1/ui/ask", {"query": query, "task": task}, **who)
 
     def run_sample(self, **kwargs):
         status, body = self.ask_sample(**kwargs)
@@ -796,7 +915,7 @@ class TaskSampleTest(TaskHttpCase):
         status, saved = self.task("save", job_id, utc_offset=60)
         self.assertEqual(status, 200, saved)
         self.assertEqual(saved["output"], "template")
-        self.assertRegex(saved["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d{4} "
+        self.assertRegex(saved["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d\d-\d\d "
                                         r"Heti jelentés\.xlsx$" % ROOM)
         self.worker.drain()
         score = self.score(self.store.read_bytes(saved["path"]))
@@ -846,15 +965,20 @@ class TaskSampleTest(TaskHttpCase):
                          "%s Nincs forrás, nyitva maradt." % draft["open_questions"][0]
                          ["question"])
 
-    def test_without_a_sample_the_same_need_still_stops_the_task(self):
+    def test_without_a_sample_the_same_need_is_named_and_the_rest_computed(self):
+        """K1: the need does not stop the task: the result is partial, the need an open
+        point, and the draft says why."""
         self.model.plan = plan(step("het", "weekly totals", uses=["w48_adatok"], output=True,
                                     title="Heti összesítő"),
                                needs=[{"data": "a W47-es minta szerkezete", "found": ""}])
         body, view = self.run_sample(sample=None)
-        self.assertNotEqual(view.get("task_status"), "done")
-        self.assertIn("lacks inputs", json.dumps(view))
-        self.assertFalse([q for q in view.get("questions") or []
-                          if q.get("kind") == "missing_input"])
+        self.assertEqual(view.get("task_status"), office_agent.PARTIAL)
+        self.assertEqual(view["result"]["error"]["code"], "data_missing")
+        self.assertEqual([q["question"] for q in view["result"]["questions"]
+                          if q.get("kind") == "missing_input"], ["a W47-es minta szerkezete"])
+        self.assertEqual(view["draft"]["stop_line"], task_report.phrase(
+            "stop_data_missing_partial", view["draft"]["lang"]))
+        self.assertTrue(view["result"]["tables"])
 
     def test_the_own_report_comes_only_on_request(self):
         body, view = self.run_sample(with_report=True)
@@ -919,6 +1043,39 @@ class TaskSampleTest(TaskHttpCase):
         view = self.task("get", refined["job_id"])[1]
         self.assertEqual((view["sample"], view["template"]["status"]),
                          ({"path": SAMPLE}, "filled"))
+
+    def test_a_request_to_fill_the_sample_uses_the_suggested_one(self):
+        """V5: without "use as sample", a request written on the sample fills it like the
+        confirmed path (formulas kept), and the sample is not read as data."""
+        body, view = self.run_sample(
+            sample=None, folders=[ROOM + "/heti"], files=(),
+            query="Töltsd ki a heti pénzügyi jelentést a W48 adataival a W47-es minta szerint")
+        self.assertEqual((body["sample"], body["sample_from"], body["files"]),
+                         ({"path": SAMPLE}, "request", 1))
+        self.assertEqual(view["pack"]["skipped"], [{"path": SAMPLE, "reason": "sample"}])
+        self.assertEqual(self.extracted(), ["W48_adatok.csv"])
+        self.assertEqual((view["sample"], view["template"]["status"], view["outputs"],
+                          view["suggested_sample"]), ({"path": SAMPLE}, "filled", ["template"],
+                                                      None))
+        job_id = body["job_id"]
+        self.task("approve", job_id)
+        status, saved = self.task("save", job_id)
+        self.assertEqual((status, saved["output"]), (200, "template"))
+        self.worker.drain()
+        score = self.score(self.store.read_bytes(saved["path"]))
+        self.assertEqual((score["formulas"]["percent"], score["leaks"]), (100.0, []))
+
+    def test_a_request_that_reads_the_sample_as_data_keeps_it_as_data(self):
+        body, view = self.run_sample(sample=None, folders=[ROOM + "/heti"], files=(),
+                                     query="Hasonlítsd össze a W47-es mintát a W48 adataival")
+        self.assertEqual((body["sample"], body.get("sample_from"), view["template"]),
+                         (None, None, None))
+        self.assertEqual(view["suggested_sample"], {"path": SAMPLE, "by": "folder"})
+        self.assertIn("Heti_penzugyi_jelentes_W47.xlsx", self.extracted())
+        # the sample alone is no task on a sample: nothing would be left to fill it from
+        body, view = self.run_sample(sample=None, files=(SAMPLE,),
+                                     query="Töltsd ki a mintát a W48 adataival")
+        self.assertEqual((body["sample"], view["template"]), (None, None))
 
     def test_what_is_not_filled_falls_back_to_the_report_with_a_notice(self):
         with patch.object(self.service, "TEMPLATE_FILL",
@@ -1195,6 +1352,225 @@ class TaskPresentationTest(TaskHttpCase):
             self.assertEqual(self.task("save", job_id, format="docx")[0], 200)
 
 
+SHEET = ROOM + "/termek/FL-Konzol_termekadatlap.txt"
+SHEET_TEXT = ("FL-Konzol termékadatlap\nTípus: FL-200 fali konzol\nTeherbírás: 45 kg\n"
+              "Anyag: porszórt acél\nMéret: 300 x 200 mm\nGarancia: 5 év\n"
+              "Kapcsolat: info@pelda.hu\n")
+OUTLINE = ROOM + "/termek/prezentacio_vazlat.txt"
+FIVE_SLIDES = ("Készíts PowerPoint prezentációt az FL-Konzol termékadatlapból ebben a "
+               "sorrendben: 1. dia: Címdia, 2. dia: Termékáttekintés, 3. dia: Műszaki adatok, "
+               "4. dia: Előnyök, 5. dia: Kapcsolat.")
+
+
+class ProseRag(TaskRag):
+    """TaskRag that reads a .txt as text, without tables."""
+
+    def post_json(self, path, body):
+        if path == "/rag/extract_document" and body["path"].endswith(".txt"):
+            self.calls.append((path, body["path"]))
+            return {"ok": True, "document": {
+                "text": base64.b64decode(body["content_b64"]).decode("utf-8"),
+                "truncated": False, "warnings": [], "tables": []}}
+        return super().post_json(path, body)
+
+
+class ProseModel:
+    """R-M16: a planner with nothing to compute, the writer of the text and the deck's
+    filler; every system prompt is kept."""
+
+    def __init__(self, plan_reply, writer, deck=None, sql_reply=None):
+        self.plan, self.writer, self.deck, self.sql = plan_reply, writer, deck, sql_reply
+        self.calls = []
+
+    def __call__(self, system, user, history=None, num_predict=None, timeout=None,
+                 sampling=None):
+        role = ("plan" if system.startswith("You are the planner") else
+                "sql" if system.startswith("You are the table analyst") else
+                "prose" if system.startswith("You write a short document") else
+                "deck" if system.startswith("You fill the slides") else
+                "outline" if system.startswith("You choose the OUTLINE") else
+                "select" if system.startswith("You choose") else "other")
+        self.calls.append({"role": role, "system": system, "user": user})
+        if role == "select":
+            return json.dumps({"methods": [], "why": "none fits"})
+        replies = {"plan": self.plan, "prose": self.writer, "deck": self.deck,
+                   "sql": self.sql}
+        found = replies.get(role)
+        return found if found is not None else "{}"
+
+    def roles(self):
+        return [call["role"] for call in self.calls]
+
+
+def prose_text(**extra):
+    data = {"title": "FL-Konzol", "summary": "Az FL-200 fali konzol teherbírása 45 kg.",
+            "sections": [{"heading": "Műszaki adatok",
+                          "text": "- Anyag: porszórt acél\n- Ára 99 999 Ft"}]}
+    data.update(extra)
+    return json.dumps(data, ensure_ascii=False)
+
+
+def deck_fill(*slides):
+    return json.dumps({"title": "", "company": None, "slides": [
+        dict({"n": index, "title": "", "bullets": [], "table": None}, **slide)
+        for index, slide in enumerate(slides, 1)]}, ensure_ascii=False)
+
+
+class TaskProseTest(TaskHttpCase):
+    """R-M16: a presentation or a document with nothing to calculate is written from the
+    source's text (the engine's plan is empty), its figures only the source's; a planner that
+    finds no task of its own never makes a "done" task without output. The model is scripted:
+    nothing here measures a real model's text."""
+
+    def setUp(self):
+        super().setUp()
+        self.rag = ProseRag()
+        patcher = patch.object(self.service, "rag_post_json", self.rag.post_json)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.assertEqual(self.upload(SHEET, SHEET_TEXT.encode("utf-8"))[0], 202)
+        self.worker.drain()
+
+    def run_task(self, query, files=(SHEET,)):
+        status, body = self.call("POST", "/api/v1/ui/ask", {
+            "query": query, "task": {"folders": [], "files": list(files)}})
+        self.assertEqual(status, 202, body)
+        self.wait(body["job_id"])
+        return body["job_id"], self.task("get", body["job_id"])[1]
+
+    def saved(self, job_id, fmt):
+        self.task("approve", job_id)
+        status, saved = self.task("save", job_id, format=fmt, utc_offset=0)
+        self.assertEqual(status, 200, saved)
+        self.worker.drain()
+        return self.store.read_bytes(saved["path"])
+
+    @staticmethod
+    def slide_texts(content):
+        z = zipfile.ZipFile(io.BytesIO(content))
+        names = sorted((n for n in z.namelist() if n.startswith("ppt/slides/slide")
+                        and n.endswith(".xml")), key=lambda n: int(n[16:-4]))
+        return ["|".join(part for part in re.findall(r"<a:t>([^<]*)</a:t>", z.read(n).decode())
+                         if part) for n in names]
+
+    def test_a_deck_on_the_requested_five_slides_from_one_product_sheet(self):
+        self.model = ProseModel(
+            plan(steps=[]), prose_text(),
+            deck_fill({}, {"bullets": ["Fali konzol porszórt acélból"]},
+                      {"bullets": ["Teherbírás: 45 kg", "Tömeg: 3,7 kg"]},
+                      {"bullets": ["Garancia: 5 év"]}, {"bullets": ["info@pelda.hu"]}))
+        job_id, view = self.run_task(FIVE_SLIDES)
+        self.assertEqual((view["task_status"], view["outputs"]), ("done", ["report"]), view)
+        self.assertEqual(self.model.roles().count("plan"), 1)
+        planner = [c for c in self.model.calls if c["role"] == "plan"][0]["system"]
+        self.assertIn("THE BOX WRITES THE TEXT", planner)
+        self.assertNotIn("sql", self.model.roles())
+        self.assertTrue(view["result"]["prose"])
+        self.assertEqual(view["draft"]["status_line"],
+                         task_report.phrase("status_prose", view["draft"]["lang"]))
+        slides = self.slide_texts(self.saved(job_id, "pptx"))
+        self.assertEqual(len(slides), 5)
+        for slide, title in zip(slides[1:], ("Termékáttekintés", "Műszaki adatok", "Előnyök",
+                                             "Kapcsolat")):
+            self.assertTrue(slide.startswith(title), slide)
+        self.assertIn("Teherbírás: 45 kg", slides[2])
+        self.assertIn("Tömeg: [KITÖLTENDŐ] kg", slides[2])     # 3,7 is in no source
+        self.assertNotIn("3,7", "".join(slides))
+
+    def test_an_outline_file_with_a_planner_that_finds_no_task_of_its_own(self):
+        outline = "FL-Konzol bemutató\n1. Címdia\n2. Áttekintés\n3. Adatok\n4. Kapcsolat\n"
+        self.assertEqual(self.upload(OUTLINE, outline.encode("utf-8"))[0], 202)
+        self.worker.drain()
+        # the .34's planner: a step without rows, the presentation "not my task"
+        self.model = ProseModel(
+            plan(step("semmi", "nothing", uses=[], output=True, title="Semmi"),
+                 not_covered=["A PPTX elkészítése nem az én feladatom: nincs adatlekérdezés."]),
+            prose_text(),
+            deck_fill({}, {"bullets": ["FL-200 fali konzol"]}, {"bullets": ["45 kg"]},
+                      {"bullets": ["info@pelda.hu"]}),
+            sql_reply=sql("SELECT 1 AS x WHERE 0"))
+        job_id, view = self.run_task("Készíts prezentációt a vázlat szerint a termékadatlapból.",
+                                     files=(SHEET, OUTLINE))
+        self.assertEqual(view["task_status"], "done", view)
+        self.assertEqual(view["draft"]["deck"]["source"], OUTLINE)
+        self.assertEqual(view["draft"]["not_covered"], [])
+        slides = self.slide_texts(self.saved(job_id, "pptx"))
+        self.assertEqual(len(slides), 4)
+        self.assertTrue(slides[2].startswith("Adatok"))
+
+    def test_no_usable_text_is_never_done(self):
+        self.model = ProseModel(
+            plan(steps=[], not_covered=["A PPTX nem az én feladatom."]), "nem json")
+        job_id, view = self.run_task(FIVE_SLIDES)
+        self.assertEqual((view["task_status"], view["outputs"]), ("empty", []), view)
+        self.assertEqual(self.model.roles().count("prose"), 2)
+        draft = view["draft"]
+        self.assertEqual(draft["stop_line"], task_report.phrase("stop_no_text", draft["lang"]))
+        self.assertEqual(self.task("approve", job_id)[1]["error"], "no_draft")
+
+    def test_a_word_summary_of_the_product_sheet(self):
+        self.model = ProseModel(plan(steps=[]), prose_text())
+        job_id, view = self.run_task("Írj összefoglalót a termékadatlapból Word-be.")
+        self.assertEqual(view["task_status"], "done", view)
+        draft = view["draft"]
+        self.assertEqual(draft["sections"][0]["text"], "- Anyag: porszórt acél")
+        self.assertEqual(draft["number_check"]["removed"], ["- Ára 99 999 Ft"])
+        writer = [c for c in self.model.calls if c["role"] == "prose"][0]
+        self.assertIn("Teherbírás: 45 kg", writer["user"])
+        text = zipfile.ZipFile(io.BytesIO(self.saved(job_id, "docx"))).read(
+            "word/document.xml").decode("utf-8")
+        self.assertIn("porszórt acél", text)
+        self.assertNotIn("99 999", text)
+
+    def test_a_calculation_with_an_empty_plan_still_has_no_result(self):
+        self.model = ProseModel(plan(steps=[]), prose_text())
+        job_id, view = self.run_task("Add össze a teherbírásokat.")
+        self.assertEqual(view["task_status"], "empty")
+        self.assertNotIn("prose", self.model.roles())
+        self.assertEqual(self.model.roles().count("plan"), office_agent.PLAN_ATTEMPTS)
+
+    def test_a_comparison_of_documents_with_nothing_to_compute_is_written(self):
+        """X20 (test 8, UC04): a change map of two documents names no document word
+        (prose_task.wants), the planner finds nothing to compute and names the text parts
+        under not_covered: written from the documents, not "no usable calculation plan"."""
+        self.model = ProseModel(
+            plan(steps=[], not_covered=["A változástérkép szöveges összevetés."]),
+            prose_text())
+        job_id, view = self.run_task("Hasonlítsd össze a termékadatlapot, készíts "
+                                     "változástérképet tárgyalási kérdésekkel.")
+        self.assertEqual(view["task_status"], "done", view)
+        self.assertEqual(self.model.roles().count("plan"), office_agent.PLAN_ATTEMPTS)
+        self.assertIn("prose", self.model.roles())
+        self.assertTrue(view["result"]["prose"])
+        self.assertTrue(view["result"]["text_only"])
+
+    def test_a_refined_summary_keeps_the_parts_it_does_not_change(self):
+        """W5: the refining message names no document ("add the material"): it is still
+        the summary's text, written from the summary it refines, and a part the new text
+        lost though the message did not name it is taken over."""
+        self.model = ProseModel(plan(steps=[]), prose_text(sections=[
+            {"heading": "Műszaki adatok", "text": "- Teherbírás: 45 kg"},
+            {"heading": "Garancia", "text": "5 év garancia."}]))
+        first, view = self.run_task("Írj összefoglalót a termékadatlapból Word-be.")
+        self.assertEqual(view["task_status"], "done", view)
+        self.model.writer = prose_text(sections=[
+            {"heading": "Műszaki adatok", "text": "- Teherbírás: 45 kg\n- Anyag: porszórt acél"}])
+        status, body = self.task("refine", first,
+                                 query="Egészítsd ki az anyaggal a műszaki adatokat.")
+        self.assertEqual(status, 202, body)
+        self.wait(body["job_id"])
+        view = self.task("get", body["job_id"])[1]
+        self.assertEqual(view["task_status"], "done", view)
+        draft = view["draft"]
+        self.assertEqual([s["heading"] for s in draft["sections"]],
+                         ["Műszaki adatok", "Garancia"])
+        self.assertIn("A(z) \u201eGarancia\u201d rész változatlanul az előző eredményből",
+                      " ".join(draft["assumptions"]))
+        writer = [c for c in self.model.calls if c["role"] == "prose"][-1]["user"]
+        self.assertIn("THIS REQUEST REFINES THE PREVIOUS RESULT", writer)
+        self.assertIn("5 év garancia.", writer)
+
+
 DOCX_SAMPLE = ROOM + "/napi/minta/Napi_jelentes_minta_2026-12-02.docx"
 CONTRACT = ROOM + "/napi/minta/Szallitoi_keretszerzodes_minta.docx"
 DAILY = ROOM + "/napi/adat/napi.csv"
@@ -1312,7 +1688,7 @@ class TaskDocxSampleTest(TaskHttpCase):
         self.assertTrue(planner)
         self.assertIn("WHAT THE SAMPLE ASKS FOR", planner[0])
         self.assertIn("a value per label: Összes rendelés; Kiszállítva; Késésben; Reklamáció; "
-                      "Kiszállítási arány; Szállított tömeg", planner[0])
+                      "Kiszállítási arány (%); Szállított tömeg (kg)", planner[0])
         # its labels only: no value of the earlier period
         self.assertNotIn("22 089", planner[0])
         self.assertNotIn("M0-s", planner[0])

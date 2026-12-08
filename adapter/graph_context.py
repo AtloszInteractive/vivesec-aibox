@@ -88,8 +88,8 @@ class GraphFacts:
             when = edge.get("start") or ""
             if edge.get("end") and edge["end"] != when:
                 when = "%s - %s" % (when, edge["end"])
-            a = (nodes.get(edge["a"]) or {}).get("label") or edge["a"]
-            b = (nodes.get(edge["b"]) or {}).get("label") or edge["b"]
+            a = orchestrator.shown_label(edge["a"], nodes.get(edge["a"]), code)
+            b = orchestrator.shown_label(edge["b"], nodes.get(edge["b"]), code)
             text = "%s -- %s -- %s%s. \"%s\"" % (a, name, b, " (%s)" % when if when else "",
                                                 ev.get("quote") or "")
             out.append({"text": text, "source_path": doc.get("source_path"),

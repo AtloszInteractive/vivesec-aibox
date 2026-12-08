@@ -299,7 +299,7 @@ class ChannelHttpTest(StandaloneHttpCase):
         started = []
 
         class Reader(self.service._CompanyReader):
-            def start(self, paths, user, access):
+            def start(self, paths, user, access, actor=None):
                 started.append(list(paths))
                 return True
         for name, value in (("TEMPLATES", tpl), ("COMPANY", company_profile.CompanyProfile(tpl)),

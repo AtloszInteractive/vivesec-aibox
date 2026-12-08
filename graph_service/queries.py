@@ -208,7 +208,7 @@ def copresence(view, eid: str, presence_types, date_from: str | None = None,
             span = _overlap(mine, theirs)
             if not span:
                 continue
-            if date_from and span[1] < date_from or date_to and span[0] > date_to:
+            if date_from and span[1] < date_from or date_to and span[0][:len(date_to)] > date_to:
                 continue
             out.append({"other": view.node(other), "place": view.node(place),
                         "from": span[0], "to": None if span[1] == "9999-12-31" else span[1],
@@ -246,7 +246,9 @@ def timeline(view, eid: str, date_from: str | None = None, date_to: str | None =
     for e in view.edges_of(eid):
         if not e["start"]:
             continue
-        if date_from and (e["end"] or e["start"]) < date_from or date_to and e["start"] > date_to:
+        # "2026-11" as the end of a period is the whole of November.
+        if date_from and (e["end"] or e["start"]) < date_from \
+                or date_to and e["start"][:len(date_to)] > date_to:
             continue
         events.append({"date": e["start"], "end": e["end"], "type": e["type"],
                        "a": e["a"], "b": e["b"],

@@ -83,6 +83,30 @@ def _like_escape(value):
                  .replace("_", "\\_"))
 
 
+def _same_version(stored, given):
+    """mtime/size as the index got them and as the caller has them now: numbers
+    compare as numbers (1700000000 == 1700000000.0), anything else as text."""
+    try:
+        return float(stored) == float(given)
+    except (TypeError, ValueError):
+        return str(stored) == str(given)
+
+
+def _join_chunks(chunks):
+    """A page's text from its word-window chunks (chunk_text: each chunk repeats
+    the last words of the one before): the longest overlap is dropped."""
+    words = []
+    for chunk in chunks:
+        part = chunk.split()
+        overlap = 0
+        for size in range(min(len(words), len(part)), 0, -1):
+            if words[-size:] == part[:size]:
+                overlap = size
+                break
+        words.extend(part[overlap:])
+    return " ".join(words)
+
+
 class SqliteVecStore:
     def __init__(self, persist_path=None):
         self._lock = threading.RLock()
@@ -181,12 +205,14 @@ class SqliteVecStore:
         c.execute("CREATE INDEX IF NOT EXISTS idx_documents_follows "
                   "ON documents(corpus_id, acl_follows)")
         # E10b: where a document's text came from. pages.kind is NULL for a text
-        # layer, 'ocr' for a recognised page, 'skipped' for one OCR could not read.
+        # layer, 'ocr' for a recognised page (ocr_status 'ok', or 'low_quality'
+        # under RAG_OCR_MIN_QUALITY: indexed and marked, O6), 'skipped' for one OCR
+        # could not read.
         if "ocr_state" not in columns:
             c.execute("ALTER TABLE documents ADD COLUMN ocr_state TEXT")
         page_columns = {row[1] for row in c.execute("PRAGMA table_info(pages)")}
         for name, kind in (("kind", "TEXT"), ("ocr_status", "TEXT"), ("ocr_quality", "INTEGER"),
-                           ("ocr_lang", "TEXT"), ("ocr_rotation", "INTEGER")):
+                           ("ocr_lang", "TEXT"), ("ocr_rotation", "INTEGER"), ("ocr_text", "TEXT")):
             if name not in page_columns:
                 c.execute("ALTER TABLE pages ADD COLUMN %s %s" % (name, kind))
         c.executescript("""
@@ -653,7 +679,8 @@ class SqliteVecStore:
         for number, read in results.items():
             meta[number] = {"status": read["status"], "quality": read["quality"],
                             "lang": read["lang"], "rotation": read["rotation"]}
-            if read["status"] == "ok":
+            # O6: a low-quality page is indexed too, marked by its ocr_status
+            if read["status"] in ocr.INDEXED and read["text"]:
                 pages.append((number, "root", read["text"]))
         pages.sort(key=lambda page: page[0])
         # acl=None keeps the ACL stored with the upload (or changed since).
@@ -675,11 +702,16 @@ class SqliteVecStore:
         return True
 
     def _page_ocr(self, page_id):
-        """{"quality", "lang"} of a recognised page, None for a text layer."""
+        """{"quality", "lang"} of a recognised page (with "low_quality": True under
+        RAG_OCR_MIN_QUALITY), None for a text layer."""
         row = self._conn.execute(
-            "SELECT kind, ocr_quality, ocr_lang FROM pages WHERE page_id=?", (page_id,)).fetchone()
+            "SELECT kind, ocr_quality, ocr_lang, ocr_status FROM pages WHERE page_id=?",
+            (page_id,)).fetchone()
         if row and row[0] == "ocr":
-            return {"quality": row[1], "lang": row[2]}
+            recognised = {"quality": row[1], "lang": row[2]}
+            if row[3] == "low_quality":
+                recognised["low_quality"] = True
+            return recognised
         return None
 
     # ----- core indexing -----------------------------------------------------
@@ -742,15 +774,20 @@ class SqliteVecStore:
             self._ensure_vec_table()
             self._delete_doc_rows(doc_id)
 
+            page_texts = {number: text for number, _, text in pages}
             for page_id, page_number, section_path in page_records:
                 read = page_meta.get(page_number)
-                kind = None if read is None else ("ocr" if read["status"] == "ok" else "skipped")
+                kind = None if read is None else ("ocr" if read["status"] in ocr.INDEXED
+                                                  else "skipped")
+                # O3: the recognised page as read, for the task mode's extraction
+                text = page_texts.get(page_number) if kind == "ocr" else None
                 self._conn.execute(
                     "INSERT OR REPLACE INTO pages(page_id, doc_id, page_number, section_path, "
-                    "kind, ocr_status, ocr_quality, ocr_lang, ocr_rotation) VALUES(?,?,?,?,?,?,?,?,?)",
+                    "kind, ocr_status, ocr_quality, ocr_lang, ocr_rotation, ocr_text) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (page_id, doc_id, page_number, section_path, kind,
                      read and read["status"], read and read["quality"], read and read["lang"],
-                     read and read["rotation"]),
+                     read and read["rotation"], text),
                 )
 
             for idx, rec in enumerate(chunk_records):
@@ -869,7 +906,7 @@ class SqliteVecStore:
 
     def search_context(self, corpus_id, question, top_k=3, max_context_tokens=4000,
                        corpus_ids=None, source_paths=None, evidence_chunk_ids=None,
-                       access=None):
+                       access=None, lexical_stems=False):
         scope = normalize_corpus_ids(corpus_id, corpus_ids)
         if not scope:
             return [], {"chunk_hits_count": 0, "estimated_tokens": 0}
@@ -981,7 +1018,13 @@ class SqliteVecStore:
             lexical = []
             if query_terms:
                 scope_expression = " OR ".join('"' + cid.replace('"', '""') + '"' for cid in scope)
-                text_expression = " OR ".join('"' + term + '"' for term in query_terms)
+                if lexical_stems:
+                    # R-K11: an inflected word finds its stem's other forms.
+                    text_expression = " OR ".join(
+                        '"%s"%s' % (text, "*" if prefix else "")
+                        for text, prefix in retrieval.stems(question))
+                else:
+                    text_expression = " OR ".join('"' + term + '"' for term in query_terms)
                 expression = "corpus_id:(" + scope_expression + ") AND text:(" + text_expression + ")"
                 lexical = [row[0] for row in self._conn.execute(
                     "SELECT c.chunk_id FROM chunk_text_fts "
@@ -1126,6 +1169,52 @@ class SqliteVecStore:
             if recognised:
                 contexts[-1]["ocr"] = recognised
         return contexts, _document_debug(meta, len(rows), len(contexts), used_tokens)
+
+    # ----- recognised pages for the task mode (O3) ---------------------------
+    def document_ocr(self, corpus_id, source_path, mtime, size, access):
+        """The OCR pages the index holds for ONE file, so the office agent's
+        extraction does not read a scan again. Only for the exact path, only when
+        the caller's `access` lets it see the file (None: the adapter enforces no
+        ACL, as in every retrieval call; the HTTP route requires the field), and
+        only for the same version (mtime, and the size when both are known).
+
+        {"state": "done", "pages": [{"page", "text", "quality", "lang",
+        "low_quality"}], "skipped_pages": [...]}; else the state alone: "none"
+        (not indexed, hidden, or not this version: answered alike), "pending",
+        "deferred", "interrupted", "failed" or "no_text"."""
+        if mtime is None:
+            return {"state": "none"}
+        target = norm_path(source_path or "")
+        acl_sql, acl_params = access_filter.sql_clause(access)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT d.doc_id, d.mtime, d.size, d.ocr_state FROM documents d WHERE "
+                "d.corpus_id=? AND d.file=1 AND d.source_path=? AND " + acl_sql,
+                [corpus_id, target] + acl_params).fetchone()
+            if row is None or not _same_version(row[1], mtime) \
+                    or (row[2] is not None and size is not None and not _same_version(row[2], size)):
+                return {"state": "none"}
+            doc_id, _, _, state = row
+            if state in ("pending", "deferred", "interrupted", "failed"):
+                return {"state": state}
+            pages = self._conn.execute(
+                "SELECT page_number, page_id, kind, ocr_status, ocr_quality, ocr_lang, ocr_text "
+                "FROM pages WHERE doc_id=? AND kind IN ('ocr', 'skipped') ORDER BY page_number",
+                (doc_id,)).fetchall()
+            out, skipped = [], []
+            for number, page_id, kind, status, quality, lang, text in pages:
+                if kind == "skipped":
+                    skipped.append({"page": number, "reason": status, "quality": quality})
+                    continue
+                if text is None:  # indexed before O3: the page's chunks, overlap removed
+                    text = _join_chunks([r[0] for r in self._conn.execute(
+                        "SELECT text FROM chunks WHERE page_id=? ORDER BY rowid", (page_id,))])
+                if text.strip():
+                    out.append({"page": number, "text": text, "quality": quality, "lang": lang,
+                                "low_quality": status == "low_quality"})
+        if not out:
+            return {"state": "no_text", "skipped_pages": skipped}
+        return {"state": "done", "pages": out, "skipped_pages": skipped}
 
     # ----- full-coverage enumeration -----------------------------------------
     def match_chunks(self, corpus_ids, match_terms, mode="any", access=None,

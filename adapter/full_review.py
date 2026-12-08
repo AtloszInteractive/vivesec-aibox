@@ -27,6 +27,8 @@ import re
 import time
 import unicodedata
 
+import aggregate
+import date_check
 import deep
 import llm
 
@@ -91,14 +93,21 @@ _SELECT = re.compile(
     r"|which|how\s+many|list"
     r"|hvilke[nt]?|hvor\s+mange"
     r"|welche[nrsm]?|wie\s+viele|liste\w*|aufz[aä]hl\w*|aufliste\w*)\b", re.IGNORECASE)
+# A unit after "how many" asks for one quantity, not for items (aggregate.MEASURE; V1).
+_MEASURE = aggregate.MEASURE
 _COUNT = re.compile(
-    r"\b(?:h[aá]ny(?:an|at|szor)?(?!\s+(?:[eé]ves|[oó]r[aá]\w*|kor\b))"
+    r"\b(?:h[aá]ny(?:an|at|szor)?(?!\s+(?:%(m)s))"
     r"|darabsz[aá]m\w*|megsz[aá]mol\w*|sz[aá]mold\s+meg|sz[aá]molja\s+meg"
-    r"|how\s+many|number\s+of|count\s+(?:the|all|every|how)"
-    r"|hvor\s+mange|antal(?:let)?|t[aæ]l\s+(?:op|antallet)"
-    r"|wie\s+viele|anzahl|z[aä]hle\s+(?:die|alle))\b", re.IGNORECASE)
+    r"|how\s+many(?!\s+(?:%(m)s))|number\s+of(?!\s+(?:%(m)s))|count\s+(?:the|all|every|how)"
+    r"|hvor\s+mange(?!\s+(?:%(m)s))|antal(?:let)?(?!\s+(?:%(m)s))|t[aæ]l\s+(?:op|antallet)"
+    r"|wie\s+viele(?!\s+(?:%(m)s))|anzahl(?!\s+(?:der\s+)?(?:%(m)s))"
+    r"|z[aä]hle\s+(?:die|alle))\b" % {"m": _MEASURE}, re.IGNORECASE)
+# A bare "összeg" / "végösszeg" is one amount ("Mennyi a szerződés összege?"); it is a
+# total over items when the word before it is plural ("az ajánlatok bruttó összege").
 _TOTAL = re.compile(
-    r"\b(?:[oö]sszesen|[oö]sszes[ií]t\w*|v[eé]g[oö]sszeg\w*|[oö]sszeg(?!z|ez)\w*"
+    r"\b(?:[oö]sszesen|[oö]sszes[ií]t\w*"
+    r"|(?:\w+k|(?:minden|valamennyi)\s+\w+)\s+(?:(?:brutt[oó]|nett[oó]|teljes)\s+)?"
+    r"(?:v[eé]g)?[oö]sszeg(?!z|ez)\w*"
     r"|adja?\s+[oö]ssze|add\s+[oö]ssze|[oö]sszead\w*"
     r"|total|sum|sum\s+(?:of|up)|add\s+up"
     r"|i\s+alt|samlet\s+(?:bel[oø]b|sum|v[aæ]rdi|antal)|summe[nr]?|l[aæ]g\s+sammen"
@@ -160,7 +169,13 @@ MAP_SYSTEM = (
     'words>"}]}\n'
     "Give EVERY file an answer, also when it holds nothing for the question: then say so. "
     "Give one finding per relevant item and list every one of them, even when they look "
-    "alike. Keep names, dates and numbers as written.\n%s"
+    "alike. Keep names, dates and numbers as written. Calculate no differences between "
+    "dates and no new dates: quote the dates. When the question needs a value this file "
+    "does not hold (for example a date kept in another document), say that it is not in "
+    "this file; never use a similar-looking column or date in its place.\n"
+    # test 6 (V3): the answers and notes are read into the chat answer; English ones
+    # carried English words into a Hungarian answer.
+    "Write every answer and note in %s; a quote stays exactly as the excerpt writes it.\n%s"
 )
 _HINTS = {
     MISSING: "The QUESTION asks what is missing: for each file, and for each item in it the "
@@ -237,7 +252,7 @@ class _Budget:
         return True
 
 
-def _read_group(chat, question, kind_, group, budget, depth=0):
+def _read_group(chat, question, kind_, group, budget, depth=0, lang=None):
     """(answers {path: [text]}, findings, unread paths, cut). A reply cut off at
     the output limit is read again in halves; the files of a part the budget or
     a failed call leaves unread are `unread`."""
@@ -246,7 +261,8 @@ def _read_group(chat, question, kind_, group, budget, depth=0):
         return {}, [], paths, 0
     user, files = _map_user(question, group)
     try:
-        content, _, _ = chat(MAP_SYSTEM % _HINTS.get(kind_, ""), user,
+        content, _, _ = chat(MAP_SYSTEM % (lang or "the language of the QUESTION",
+                                           _HINTS.get(kind_, "")), user,
                              timeout=deep.MAP_TIMEOUT, stream=False, num_predict=MAP_PREDICT,
                              response_format=_SCHEMA)
     except llm.GenerationCancelled:
@@ -257,9 +273,9 @@ def _read_group(chat, question, kind_, group, budget, depth=0):
     if not complete and len(group) > 1 and depth < MAX_SPLITS:
         half = len(group) // 2
         a_ans, a_found, a_unread, a_cut = _read_group(chat, question, kind_, group[:half],
-                                                      budget, depth + 1)
+                                                      budget, depth + 1, lang)
         b_ans, b_found, b_unread, b_cut = _read_group(chat, question, kind_, group[half:],
-                                                      budget, depth + 1)
+                                                      budget, depth + 1, lang)
         for path, texts in b_ans.items():
             a_ans.setdefault(path, []).extend(texts)
         return a_ans, a_found + b_found, a_unread | b_unread, a_cut + b_cut
@@ -362,6 +378,8 @@ _TEXT = {
                   "hu": "(a modell nem adott választ erre a fájlra)",
                   "da": "(modellen gav intet svar for denne fil)",
                   "de": "(das Modell gab für diese Datei keine Antwort)"},
+    "unchecked": {"en": "[unchecked]", "hu": "[ellenőrizetlen]", "da": "[ukontrolleret]",
+                  "de": "[ungeprüft]"},
 }
 
 
@@ -429,7 +447,8 @@ def review(files, question, kind_, lang, fetch, chat=None, settings_=None, basis
     answers, findings, unread, cut = {}, [], set(), 0
     processed = -1
     for g, group in enumerate(groups):
-        got, found, missed, cut_off = _read_group(chat, question, kind_, group, budget)
+        got, found, missed, cut_off = _read_group(chat, question, kind_, group, budget,
+                                                  lang=lang if lang in deep.LANG_CODES else None)
         for path, texts in got.items():
             answers.setdefault(path, []).extend(texts)
         findings += found
@@ -446,16 +465,32 @@ def review(files, question, kind_, lang, fetch, chat=None, settings_=None, basis
     by_file = {}
     for f in findings:
         by_file.setdefault(f["chunk"]["source_path"], []).append(f)
-    contexts, relevant = [], 0
+    contexts, relevant, unchecked = [], 0, 0
     for path in reviewed:
         fs = by_file.get(path) or []
         texts = answers.get(path) or []
+        # V1: a day count the file's own text does not hold and the answer's own dates
+        # do not give is the model's arithmetic: it does not reach the answer step.
+        own = [c["text"] for c in passages[path]]
+        marker = _t("unchecked", lang)
+        checked = []
+        for text in texts:
+            text, removed = date_check.replace_unsupported(text, own, marker)
+            checked.append(text)
+            unchecked += removed
+        notes_ = []
+        for f in fs:
+            note_, removed = date_check.replace_unsupported(f["note"], own, marker)
+            notes_.append(dict(f, note=note_))
+            unchecked += removed
         lines = ["%s: %s" % (_t("file_answer", lang),
-                             " / ".join(texts) if texts else _t("no_answer", lang))]
-        lines += [deep._finding_line(f) for f in fs]
+                             " / ".join(checked) if checked else _t("no_answer", lang))]
+        lines += [deep._finding_line(f) for f in notes_]
         relevant += 1 if fs else 0
         first = fs[0]["chunk"] if fs else passages[path][0]
+        # Only the verbatim quotes are the file's words; the answer line is the model's.
         contexts.append({"text": "\n".join(lines), "source_path": path,
+                         "evidence": "\n".join(f["quote"] for f in fs),
                          "corpus_id": first.get("corpus_id"), "page_number": None,
                          "chunk_id": first.get("chunk_id"), "score": 1.0, "origin": "review"})
     trimmed = 0
@@ -488,7 +523,7 @@ def review(files, question, kind_, lang, fetch, chat=None, settings_=None, basis
             "files": total, "pool": anchored_from if anchored_from is not None else total,
             "reviewed": len(reviewed), "relevant": relevant, "unreadable": len(unreadable),
             "not_read": len(not_read), "limit": limit, "calls": budget.calls, "cut": cut,
-            "trimmed": trimmed,
+            "trimmed": trimmed, "unchecked_days": unchecked,
             "partial": bool(not_read or unreadable or cut or trimmed
                             or anchored_from is not None),
             "seconds": round(time.time() - started, 1)}

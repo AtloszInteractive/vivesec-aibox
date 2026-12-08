@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import { Toaster } from "@/components/ui/sonner";
 import {
   askSystemNotice,
   canAskSystemNotice,
@@ -18,6 +19,8 @@ import {
   showSystemNotice,
   systemNoticeAllowed,
 } from "./task-alerts";
+import { ScheduleList } from "./OfficeSchedule";
+import { scheduleOutcomeText, skipReasonText } from "./schedule-text";
 import { motion, AnimatePresence } from "framer-motion";
 import { LanguageProvider, useLang, LANGS, type Lang } from "./i18n";
 import { DataInsightCard } from "./DataInsightCard";
@@ -25,6 +28,8 @@ import { getDataInsightCopy } from "./data-insight";
 import { DriveExplorerModal } from "./DriveExplorerModal";
 import {
   answerBlocks,
+  citationParts,
+  inlineSpans,
   optionValue,
   parseMemoTitle,
   parseReport,
@@ -51,6 +56,7 @@ import {
   listDriveFiles,
   listDrives,
   listScope,
+  saveSearchChoice,
   chooseActiveDrive,
   sessionUser,
   listGeneratedFiles,
@@ -65,6 +71,8 @@ import {
   submitRagJob,
   downloadGenerated,
   openDriveDocument,
+  previewDriveDocument,
+  type DocumentPreviewTable,
   submitOfficeTask,
   type OfficeCoverage,
   type OfficeOffer as OfficeOfferInfo,
@@ -79,6 +87,7 @@ import {
   type PlatformInsight,
   type SaveFormat,
   type ScopeDrive,
+  type TasksElsewhere,
   type ChatProfile,
   type ChatPolicy,
   type AdapterJobProgress,
@@ -106,12 +115,22 @@ import {
 } from "@/lib/ui-update";
 import {
   AdapterGraphError,
+  adapterClientLog,
+  isEmbedded,
   setRequestPurpose,
   storeInfo,
   purposeIncomplete,
   type AdapterPurposeConfig,
   type RequestPurpose,
+  type SaveSource,
 } from "@/lib/rag/adapter-client";
+import {
+  channelState,
+  noteChannel,
+  onChannelState,
+  takeChannelTrouble,
+  type ChannelState,
+} from "@/lib/rag/frame-channel";
 import { useVoice } from "./use-voice";
 import { AccountMenu } from "./AccountMenu";
 import { AppSwitcher } from "./AppSwitcher";
@@ -133,6 +152,7 @@ import {
   FileSpreadsheet,
   FileCode,
   FileBarChart,
+  FileArchive,
   X,
   Check,
   Copy,
@@ -182,6 +202,7 @@ import {
   FolderOpen,
   Briefcase,
   Building2,
+  UserRound,
 } from "lucide-react";
 import { GraphPanel, type GraphSource } from "./GraphPanel";
 import { pathName, sampleParam, type SampleChoice } from "./office-template";
@@ -205,6 +226,7 @@ import {
   packSize,
   paramsDict,
   refusedCoverage,
+  saveReasonText,
   type OfficeContextValue,
   type ParamRow,
   type WorkPack,
@@ -214,6 +236,8 @@ import { ACCENT, ACCENT_TEXT, DANGER_TEXT, inkA, inkText, ON_ACCENT } from "./br
 import { DriveScopeProvider, DriveTag, useDriveLabel, type DriveScopeValue } from "./drive-scope";
 import { asksForPresentation } from "./presentation-request";
 import { ThemeLogo, ThemeMenuItems } from "./ThemeControls";
+import { UserProfileDialog, UserProfileMenuItems } from "./UserProfileDialog";
+import { CompanyInfoDialog, CompanyInfoMenuItem } from "./CompanyInfoDialog";
 
 /* ---------- Types ---------- */
 // One command per function specification v2 quick action (F1-F7), plus /data.
@@ -226,7 +250,7 @@ type SlashCmd =
   | "/presentation"
   | "/data";
 
-type DriveFileType = "pdf" | "docx" | "xlsx" | "pptx" | "csv" | "md" | "txt";
+type DriveFileType = "pdf" | "docx" | "xlsx" | "pptx" | "csv" | "md" | "txt" | "mail" | "archive";
 
 type DriveFile = {
   /** The ViVeSecBox path — also the citation's fileId, so the two line up. */
@@ -262,7 +286,8 @@ type Citation = {
   score?: number;
   /** Recognised (OCR) text: its quality, 0-100. */
   ocrQuality?: number;
-  /** "company-profile": the approved company fields (E32 S7), not a file. */
+  /** "company-profile": the approved company fields (E32 S7), not a file;
+   *  "user-profile": the asking user's own profile (test 8, X19). */
   origin?: string;
 };
 
@@ -495,11 +520,37 @@ const NO_ROOM_TEXT = "No rooms are assigned to you yet. Ask the administrator fo
 const NO_DRIVE_ERROR = /\bno_drive\b/;
 const NO_DRIVE_TEXT =
   "No drive is available to you. Open the AI Box from a ViVeSecBox room that has a drive, or ask the administrator to give you access to one.";
+/** Test 7, B4: no record rule of the domain profile admits the user (no group). */
+const RECORDS_HIDDEN_TEXT =
+  "You are in no group the protected records are shared with, so answers and searches leave them out. Ask an administrator to add you to a group.";
 
 /** Image types the document viewer renders inline (adapter _INLINE_TYPES). */
 const INLINE_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 /** Characters of a text document rendered at once; the rest is announced. */
 const TEXT_VIEW_LIMIT = 400_000;
+/** Office documents the viewer shows as their text and tables (adapter PREVIEW_EXTENSIONS). */
+const PREVIEW_EXTS = new Set([
+  ".xlsx",
+  ".xlsm",
+  ".xls",
+  ".ods",
+  ".csv",
+  ".tsv",
+  ".docx",
+  ".odt",
+  ".rtf",
+  ".pptx",
+  ".ppt",
+  ".odp",
+]);
+/** Table rows rendered at first, and added by each "Show more rows". */
+const PREVIEW_ROW_STEP = 300;
+
+function extensionOfName(name: string): string {
+  const base = name.slice(name.lastIndexOf("/") + 1);
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(dot).toLowerCase() : "";
+}
 
 /* ---------- Active drive ----------
    Cards deep in the tree (save buttons) need the drive that produced them; the
@@ -852,6 +903,10 @@ const fileIcon = (t: DriveFile["type"]) => {
       return Presentation;
     case "md":
       return FileCode;
+    case "mail":
+      return Mail;
+    case "archive":
+      return FileArchive;
     default:
       return FileBarChart;
   }
@@ -870,6 +925,10 @@ const fileTint = (t: DriveFile["type"]) => {
       return "text-orange-700 dark:text-orange-400 bg-orange-400/10";
     case "md":
       return "text-violet-700 dark:text-violet-400 bg-violet-400/10";
+    case "mail":
+      return "text-indigo-700 dark:text-indigo-400 bg-indigo-400/10";
+    case "archive":
+      return "text-stone-700 dark:text-stone-300 bg-stone-400/10";
     default:
       return "text-amber-700 dark:text-amber-400 bg-amber-400/10";
   }
@@ -878,11 +937,19 @@ const fileTint = (t: DriveFile["type"]) => {
 /* ---------- Real drive files (adapter metadata mirror) ---------- */
 
 const FILE_TYPES: DriveFileType[] = ["pdf", "docx", "xlsx", "pptx", "csv", "md", "txt"];
-// An Office template is shown as the document type it makes (E32).
+// An Office template is shown as the document type it makes (E32), and so are
+// the RTF and OpenDocument files; e-mails and ZIP archives have their own icon.
 const TEMPLATE_TYPES: Record<string, DriveFileType> = {
   dotx: "docx",
   xltx: "xlsx",
   potx: "pptx",
+  rtf: "docx",
+  odt: "docx",
+  ods: "xlsx",
+  odp: "pptx",
+  eml: "mail",
+  msg: "mail",
+  zip: "archive",
 };
 
 function fileTypeOf(name: string): DriveFileType {
@@ -916,9 +983,20 @@ function driveNameOf(path?: string): string {
   return parts[0] === "storage" && parts[1] === "drives" ? (parts[2] ?? "") : "";
 }
 
+/** Where an exported source is: its folder inside the drive, after the
+ *  drive's label when the card shows one. */
+function sourceWhere(path: string, drive: string): string | undefined {
+  const parts = path.split("/").filter(Boolean);
+  const inDrive = parts[0] === "storage" && parts[1] === "drives" ? parts.slice(3) : parts;
+  const where = [drive, ...inDrive.slice(0, -1)].filter(Boolean).join("/");
+  return where || undefined;
+}
+
 /* R-K5: where questions, suggestions and tasks search. "active" (the default)
    is the active drive alone, "all" every drive the box grants, "pick" the
-   listed ones. Kept per app in the browser. */
+   listed ones. R-A2: the box keeps the last choice per user (it follows the
+   user to another browser); a box that does not keep it leaves it in the
+   browser, per app, as before. */
 type ScopeChoice = { mode: "active" | "all" | "pick"; drives: string[] };
 const SCOPE_KEY = "vivesec_scope_v2";
 // Before R-K5 an empty list here meant "every drive": that default is not kept.
@@ -966,6 +1044,11 @@ function choiceOf(drives: string[], activeRoot: string): ScopeChoice {
 
 function saveScopeChoice(choice: ScopeChoice) {
   window.localStorage.setItem(appKey(SCOPE_KEY), JSON.stringify(choice));
+}
+
+/** R-A2: once the box keeps the choice per user, the browser's copy goes. */
+function forgetLocalScopeChoice() {
+  window.localStorage.removeItem(appKey(SCOPE_KEY));
 }
 
 /** R-K5 3/2: the drives a task on a work pack asks for. The pack may hold files
@@ -1038,6 +1121,9 @@ export function ViveSecApp() {
   return (
     <LanguageProvider>
       <ViveSecAppInner />
+      {/* The app's toasts (a finished task, a save, an error) were sent to nobody: no
+          Toaster was mounted. One here serves every build (web, tile, Matrix, Office). */}
+      <Toaster position="bottom-left" closeButton />
     </LanguageProvider>
   );
 }
@@ -1129,6 +1215,21 @@ function ViveSecAppInner() {
      composer accepts input, so the user is never shown a fabricated answer. */
   const [boxState, setBoxState] = useState<"probing" | "online" | "offline">("probing");
   const [boxDetail, setBoxDetail] = useState<string>("");
+  // The ViVeSec frame socket's channel (34/5): "lost" offers a reload.
+  const [channel, setChannel] = useState<ChannelState>(channelState);
+  useEffect(() => onChannelState(setChannel), []);
+  const channelLost = channel === "lost";
+  const boxOk = boxState === "online" && !channelLost;
+  useEffect(() => {
+    if (!isEmbedded()) return;
+    // A drop on the last page goes to the box's log; then this page starts its own.
+    const trouble = takeChannelTrouble();
+    const nav = performance.getEntriesByType?.("navigation")[0] as
+      | PerformanceNavigationTiming
+      | undefined;
+    noteChannel("start", { detail: `${currentApp()} ${nav?.type ?? ""}`.trim() });
+    if (trouble) void adapterClientLog(currentApp(), trouble);
+  }, []);
   // Release identity of the box (E01). undefined = not probed yet; null = the
   // adapter predates version reporting.
   const [boxVersion, setBoxVersion] = useState<BoxVersion | null | undefined>(undefined);
@@ -1149,6 +1250,8 @@ function ViveSecAppInner() {
      pre-thread rolling conversation, still listed while it has content. A box
      without the endpoints keeps using that default thread for `null`. */
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  /** R-K10: the caller's threads built over drives this scope does not cover. */
+  const [hiddenConversations, setHiddenConversations] = useState(0);
   const [conversationId, setConversationId] = useState<string | null>(null);
   /** The drive selection the open thread belongs to (the box refuses any other). */
   const [conversationDrives, setConversationDrives] = useState<string[]>([]);
@@ -1170,6 +1273,8 @@ function ViveSecAppInner() {
   /** Which (profile, drive) the remembered thread was already restored for. */
   const restoredRef = useRef("");
   const [backgroundJobs, setBackgroundJobs] = useState<BackgroundJob[]>([]);
+  /** R-K10: the caller's tasks kept under its other drives (listed there). */
+  const [tasksElsewhere, setTasksElsewhere] = useState<TasksElsewhere>([]);
   // Non-null means the results column shows that one run instead of the list.
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const openJobReadRef = useRef(false);
@@ -1299,6 +1404,7 @@ function ViveSecAppInner() {
     }
   }, [purposeValue]);
   const purposeMissing = purposeIncomplete(purposeConfig, purposeValue);
+  const recordsHidden = !officeApp && starterInfo?.recordsRestricted === true;
   const purposeLabel = [
     purposeConfig.fields.includes("case_ref") ? purposeValue.caseRef : "",
     purposeConfig.fields.includes("legal_basis") ? purposeValue.legalBasis : "",
@@ -1480,6 +1586,8 @@ function ViveSecAppInner() {
   useEffect(() => {
     setScopeChoice(readScopeChoice());
   }, []);
+  // The box keeps the "Search in" choice (R-A2); false until it says so.
+  const scopeOnBoxRef = useRef(false);
 
   useEffect(() => {
     if (!drive || boxState !== "online") return;
@@ -1489,6 +1597,23 @@ function ViveSecAppInner() {
       setScopeDrives(scope.drives);
       setDriveChoosable(scope.choosable);
       setScopeProbed(scope.choosable && scope.source === "box-probe");
+      if (scope.ok && scope.search !== undefined) {
+        scopeOnBoxRef.current = true;
+        if (scope.search) {
+          setScopeChoice(scope.search);
+        } else {
+          // The first time: the browser's earlier choice moves to the box.
+          const local = readScopeChoice();
+          setScopeChoice(local);
+          if (local.mode !== "active") {
+            void saveSearchChoice(local, drive)
+              .then(forgetLocalScopeChoice)
+              .catch(() => undefined);
+          } else {
+            forgetLocalScopeChoice();
+          }
+        }
+      }
       setScopeFor(drive);
     });
     return () => {
@@ -1496,9 +1621,26 @@ function ViveSecAppInner() {
     };
   }, [drive, boxState]);
 
+  /** Keeps a "Search in" choice: on the box when it keeps it, else in the browser. */
+  const persistScopeChoice = useCallback(
+    (next: ScopeChoice) => {
+      if (!scopeOnBoxRef.current) {
+        saveScopeChoice(next);
+        return;
+      }
+      forgetLocalScopeChoice();
+      void saveSearchChoice(next, drive || undefined).catch((error: unknown) => {
+        toast.error(
+          `${tm("The search choice could not be saved on the box.")}${error instanceof Error && error.message ? ` (${error.message})` : ""}`,
+        );
+      });
+    },
+    [drive, tm],
+  );
+
   function rememberScopeChoice(next: ScopeChoice) {
     setScopeChoice(next);
-    saveScopeChoice(next);
+    persistScopeChoice(next);
   }
 
   /** R-K5: the user picks the active drive when the box named none. The box
@@ -1746,39 +1888,102 @@ function ViveSecAppInner() {
   const unseenBackgroundJobs = backgroundJobs.filter(
     (job) => needsAttention(job) && !supersededJobIds.has(job.job_id),
   ).length;
+  // What "All" counts: the rows the list shows (one per task, R-M13).
+  const listedBackgroundJobs = backgroundJobs.length - supersededJobIds.size;
   // R-A1: a job that ended while the user was elsewhere (another run open, or
   // another browser tab) is announced once: a toast in the visible tab, the
   // tab title when hidden, and the browser's notification only if allowed.
   const jobStatusRef = useRef(new Map<string, string>());
   const selectedJobIdRef = useRef<string | null>(null);
   selectedJobIdRef.current = selectedJobId;
+  const backgroundJobsRef = useRef(backgroundJobs);
+  backgroundJobsRef.current = backgroundJobs;
+  // Jobs that ended while this page was hidden: announced when the user returns.
+  const missedJobsRef = useRef(new Set<string>());
   const [systemNoticeOffer, setSystemNoticeOffer] = useState(canAskSystemNotice);
+  const announceJob = (job: BackgroundJob) => {
+    const outcome =
+      job.status === "done"
+        ? (officeOutcomeText(job.task_status, tm, false) ?? tm("Completed"))
+        : tm(job.status === "interrupted" ? "Interrupted" : "Failed");
+    const label = officeJobLabel(job, tm) || tm("Background task");
+    // F2: a scheduled run says how it ended (saved where, waits for approval, did not run).
+    const scheduled = job.schedule
+      ? scheduleOutcomeText(
+          job.schedule,
+          tm,
+          job.schedule.path ? job.schedule.path.split("/").slice(-2).join("/") : undefined,
+        )
+      : null;
+    toast(scheduled ? tm("Scheduled task") : tm("Task finished"), {
+      description: `${label} · ${scheduled ?? outcome}`,
+      duration: 15_000,
+      action: { label: tm("Open"), onClick: () => openJob(job.job_id) },
+    });
+  };
+  const announceJobRef = useRef(announceJob);
+  announceJobRef.current = announceJob;
+  // F2: the runs the box made while nobody looked; changes the schedule list too.
+  const scheduleRefreshKey = backgroundJobs
+    .filter((job) => job.schedule_id && !isActiveJob(job.status))
+    .map((job) => job.job_id)
+    .join(",");
   useEffect(() => {
     const before = jobStatusRef.current;
     for (const job of backgroundJobs) {
       const was = before.get(job.job_id);
       before.set(job.job_id, job.status);
+      if (
+        !was &&
+        job.schedule_id &&
+        needsAttention(job) &&
+        document.visibilityState === "visible" &&
+        selectedJobIdRef.current !== job.job_id &&
+        (job.finished ?? 0) > Date.now() / 1000 - 7 * 86400
+      ) {
+        // A scheduled run that ended while the user was away: told once, at the next visit.
+        if (claimNotice("toast", job.job_id)) announceJob(job);
+        continue;
+      }
       if (!was || !isActiveJob(was) || !needsAttention(job) || supersededJobIds.has(job.job_id)) {
         continue;
       }
       const visible = document.visibilityState === "visible";
       if (visible && selectedJobIdRef.current === job.job_id) continue;
-      const outcome =
-        job.status === "done"
-          ? (officeOutcomeText(job.task_status, tm, false) ?? tm("Completed"))
-          : tm(job.status === "interrupted" ? "Interrupted" : "Failed");
-      const label = officeJobLabel(job, tm) || tm("Background task");
-      if (visible && claimNotice("toast", job.job_id)) {
-        toast(tm("Task finished"), {
-          description: `${label} · ${outcome}`,
-          action: { label: tm("Open"), onClick: () => openJob(job.job_id) },
-        });
-      } else if (!visible && systemNoticeAllowed() && claimNotice("system", job.job_id)) {
-        showSystemNotice(tm("Task finished"), `${label} · ${outcome}`, job.job_id);
+      if (visible) {
+        if (claimNotice("toast", job.job_id)) announceJob(job);
+        continue;
+      }
+      if (systemNoticeAllowed() && claimNotice("system", job.job_id)) {
+        const outcome =
+          job.status === "done"
+            ? (officeOutcomeText(job.task_status, tm, false) ?? tm("Completed"))
+            : tm(job.status === "interrupted" ? "Interrupted" : "Failed");
+        showSystemNotice(
+          tm("Task finished"),
+          `${officeJobLabel(job, tm) || tm("Background task")} · ${outcome}`,
+          job.job_id,
+        );
+      } else {
+        missedJobsRef.current.add(job.job_id);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backgroundJobs]);
+  useEffect(() => {
+    const back = () => {
+      if (document.visibilityState !== "visible") return;
+      for (const id of [...missedJobsRef.current]) {
+        missedJobsRef.current.delete(id);
+        const job = backgroundJobsRef.current.find((item) => item.job_id === id);
+        if (job && needsAttention(job) && selectedJobIdRef.current !== id && claimNotice("toast", id)) {
+          announceJobRef.current(job);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  }, []);
   useEffect(() => {
     const base = document.title.replace(/^\(\d+\) /, "");
     const apply = () => {
@@ -2249,15 +2454,18 @@ function ViveSecAppInner() {
       if (syncing) return;
       syncing = true;
       try {
-        const jobs = await listRagJobs(drive);
+        const page = await listRagJobs(drive);
         if (disposed) return;
-        if (jobs === null) {
+        if (page === null) {
           jobsSupportedRef.current = false;
           setJobsSupported(false);
           setBackgroundJobs([]);
+          setTasksElsewhere([]);
           setJobsError("");
           return;
         }
+        const jobs = page.jobs;
+        setTasksElsewhere(page.elsewhere);
         jobsSupportedRef.current = true;
         setJobsSupported(true);
         // An office task started this moment may miss a listing already on
@@ -2336,10 +2544,11 @@ function ViveSecAppInner() {
   );
 
   const refreshConversations = useCallback(async () => {
-    const list = await listConversations(threadScope);
-    setConversationsSupported(list !== null);
-    setConversations(list ?? []);
-    return list;
+    const page = await listConversations(threadScope);
+    setConversationsSupported(page !== null);
+    setConversations(page?.conversations ?? []);
+    setHiddenConversations(page?.hidden ?? 0);
+    return page ? page.conversations : null;
   }, [threadScope]);
 
   /** Replace the chat column with a stored thread (system line + its turns).
@@ -2521,7 +2730,7 @@ function ViveSecAppInner() {
         if (multiDriveRef.current || drives.length) {
           const choice = choiceOf(drives, activeRootRef.current);
           setScopeChoice(choice);
-          saveScopeChoice(choice);
+          persistScopeChoice(choice);
         }
         showConversation(conversation.turns);
         void resumeChatJobs(id);
@@ -2531,7 +2740,15 @@ function ViveSecAppInner() {
         setThreadBusy(false);
       }
     },
-    [refreshConversations, resumeChatJobs, showConversation, startDraft, threadScope, tm],
+    [
+      refreshConversations,
+      resumeChatJobs,
+      showConversation,
+      startDraft,
+      threadScope,
+      tm,
+      persistScopeChoice,
+    ],
   );
 
   function newConversation() {
@@ -2727,7 +2944,9 @@ function ViveSecAppInner() {
         : null;
     const status = job.cancel_requested
       ? tm("Cancel requested")
-      : job.status === "queued" && job.queue_position
+      : job.schedule?.outcome === "skipped"
+        ? tm("Did not run: {reason}").replace("{reason}", skipReasonText(job.schedule.reason, tm))
+        : job.status === "queued" && job.queue_position
         ? `${tm("Queued")} · ${job.queue_position}`
         : (outcome ??
           tm(
@@ -2774,6 +2993,11 @@ function ViveSecAppInner() {
               <div className={`truncate text-[12px] ${unseen ? "text-ink" : "text-ink/80"}`}>
                 {officeJobLabel(job, tm) || tm("Background task")}
               </div>
+              {job.schedule_id && (
+                <span className="shrink-0 rounded-full border border-ink/15 px-1.5 text-[9.5px] uppercase tracking-wide text-ink/50">
+                  {tm("Scheduled")}
+                </span>
+              )}
               {unseen && (
                 <span
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -2783,6 +3007,15 @@ function ViveSecAppInner() {
               )}
             </div>
             <div className="text-[10.5px] text-ink/40">{status}</div>
+            {job.schedule && job.schedule.outcome !== "skipped" && !running && (
+              <div className="text-[10px] text-ink/40">
+                {scheduleOutcomeText(
+                  job.schedule,
+                  tm,
+                  job.schedule.path ? job.schedule.path.split("/").slice(-2).join("/") : undefined,
+                )}
+              </div>
+            )}
             {running && job.kind === "office_task" && !job.cancel_requested && (
               <div className="text-[10px] text-ink/40">{estimateText(job.estimate, tm)}</div>
             )}
@@ -3646,16 +3879,18 @@ function ViveSecAppInner() {
                 the box is unreachable the composer is blocked instead of
                 showing anything the box did not produce. */}
               <button
-                onClick={() => void probeBox()}
-                disabled={boxState === "probing"}
+                onClick={() => (channelLost ? reloadKeepingDraft(input) : void probeBox())}
+                disabled={boxState === "probing" && !channelLost}
                 title={
-                  boxState === "online"
-                    ? `${tm("Connected to the AI Box")}${boxDetail ? ` · ${boxDetail}` : ""}`
-                    : `${tm("AI Box unreachable — click to retry")}${boxDetail ? ` · ${boxDetail}` : ""}`
+                  channelLost
+                    ? tm("Connection to the ViVeSec page lost — click to reload")
+                    : boxState === "online"
+                      ? `${tm("Connected to the AI Box")}${boxDetail ? ` · ${boxDetail}` : ""}`
+                      : `${tm("AI Box unreachable — click to retry")}${boxDetail ? ` · ${boxDetail}` : ""}`
                 }
-                className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs transition disabled:opacity-60 ${boxState === "online" ? "text-ink" : "text-rose-800/90 dark:text-rose-200/90 hover:bg-rose-400/15"}`}
+                className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs transition disabled:opacity-60 ${boxOk ? "text-ink" : "text-rose-800/90 dark:text-rose-200/90 hover:bg-rose-400/15"}`}
                 style={
-                  boxState === "online"
+                  boxOk
                     ? { backgroundColor: `${ACCENT}15`, borderColor: `${ACCENT}55` }
                     : {
                         backgroundColor: "rgba(244,63,94,0.12)",
@@ -3665,18 +3900,20 @@ function ViveSecAppInner() {
               >
                 <Sparkles
                   className="h-3.5 w-3.5"
-                  style={{ color: boxState === "online" ? ACCENT_TEXT : DANGER_TEXT }}
+                  style={{ color: boxOk ? ACCENT_TEXT : DANGER_TEXT }}
                 />
                 <span className="hidden sm:inline">
-                  {boxState === "online"
-                    ? tm("AI Box connected")
-                    : boxState === "probing"
-                      ? tm("Connecting…")
-                      : tm("AI Box offline")}
+                  {channelLost
+                    ? tm("Connection lost")
+                    : boxState === "online"
+                      ? tm("AI Box connected")
+                      : boxState === "probing"
+                        ? tm("Connecting…")
+                        : tm("AI Box offline")}
                 </span>
                 <CircleDot
                   className="h-2.5 w-2.5"
-                  style={{ color: boxState === "online" ? ACCENT_TEXT : DANGER_TEXT }}
+                  style={{ color: boxOk ? ACCENT_TEXT : DANGER_TEXT }}
                 />
               </button>
               <AppSwitcher />
@@ -3716,7 +3953,9 @@ function ViveSecAppInner() {
                     title={tm("Purpose of the queries")}
                   >
                     <Scale className="h-3.5 w-3.5 shrink-0" style={{ color: ACCENT_TEXT }} />
-                    <span className="truncate">{purposeLabel || tm("Set the purpose")}</span>
+                    <span className="truncate">
+                      {purposeLabel || tm(purposeAction(purposeConfig))}
+                    </span>
                   </button>
                 )}
                 {conversationsSupported && (
@@ -3816,6 +4055,13 @@ function ViveSecAppInner() {
                           {conversations.length === 0 && (
                             <div className="px-3 py-2 text-[11px] text-ink/45">
                               {tm("No saved conversations yet.")}
+                            </div>
+                          )}
+                          {hiddenConversations > 0 && (
+                            <div className="px-3 py-2 text-[11px] leading-relaxed text-ink/45">
+                              {tm(
+                                "{n} earlier conversations used drives that are not available here, so they are not listed.",
+                              ).replace("{n}", String(hiddenConversations))}
                             </div>
                           )}
                         </div>
@@ -4055,9 +4301,31 @@ function ViveSecAppInner() {
                   </div>
                 )}
 
+                {/* The frame socket's channel to the ViVeSec page is gone
+                  (frame-channel.ts): only a reload brings it back, so say so
+                  rather than show the box as offline. */}
+                {channelLost && (
+                  <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-xl border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-800 dark:text-rose-100">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span className="flex-1">
+                      {tm(
+                        "The connection to the ViVeSec page was interrupted. Reload this window to continue.",
+                      )}
+                      {input.trim() ? ` ${tm("Unsent text is kept.")}` : ""}
+                    </span>
+                    <button
+                      onClick={() => reloadKeepingDraft(input)}
+                      className="shrink-0 rounded-lg border border-rose-300/40 px-2 py-1 text-[11px] font-semibold transition hover:bg-rose-400/20"
+                    >
+                      <RefreshCw className="mr-1 inline h-3 w-3" />
+                      {tm("Reload")}
+                    </button>
+                  </div>
+                )}
+
                 {/* No answer can be produced without the box: say so and block
                   the composer rather than degrade to something fabricated. */}
-                {boxState !== "online" && (
+                {boxState !== "online" && !channelLost && (
                   <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-xl border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-800 dark:text-rose-100">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
                     <span className="flex-1">
@@ -4094,8 +4362,15 @@ function ViveSecAppInner() {
                       onClick={() => setPurposeDialog(true)}
                       className="shrink-0 rounded-lg border border-amber-300/40 px-2 py-1 text-[11px] font-semibold transition hover:bg-amber-400/20"
                     >
-                      {tm("Set the purpose")}
+                      {tm(purposeAction(purposeConfig))}
                     </button>
+                  </div>
+                )}
+
+                {recordsHidden && boxState === "online" && (
+                  <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-xl border border-amber-300/40 bg-amber-400/10 px-3 py-2 text-[12px] text-amber-800 dark:text-amber-50">
+                    <Users className="h-4 w-4 shrink-0" />
+                    <span className="flex-1">{tm(RECORDS_HIDDEN_TEXT)}</span>
                   </div>
                 )}
 
@@ -4552,6 +4827,13 @@ function ViveSecAppInner() {
                   </div>
                 ) : (
                 <div className="mx-auto flex max-w-2xl flex-col gap-5">
+                  {officeOn && drive && (
+                    <ScheduleList
+                      drive={drive}
+                      refreshKey={scheduleRefreshKey}
+                      onOpenTask={openJob}
+                    />
+                  )}
                   {(backgroundJobs.length > 0 || jobsError || jobsSupported === false) && (
                     <div className="border-b border-ink/10 pb-3">
                       <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase text-ink/45">
@@ -4589,11 +4871,11 @@ function ViveSecAppInner() {
                       )}
                       {/* Filters and search only earn their space once the list
                         is long enough to need them. */}
-                      {(backgroundJobs.length > 3 || jobFilter !== "all") && (
+                      {(listedBackgroundJobs > 3 || jobFilter !== "all") && (
                         <div className="mb-2 flex flex-wrap items-center gap-1.5">
                           {(
                             [
-                              ["all", "All", backgroundJobs.length],
+                              ["all", "All", listedBackgroundJobs],
                               ["active", "Active", activeBackgroundJobs],
                               ["new", "New", unseenBackgroundJobs],
                             ] as const
@@ -4613,7 +4895,7 @@ function ViveSecAppInner() {
                           ))}
                         </div>
                       )}
-                      {backgroundJobs.length > 8 && (
+                      {listedBackgroundJobs > 8 && (
                         <div className="mb-2 flex items-center gap-2 rounded-lg border border-ink/10 bg-shade/25 px-2 py-1.5">
                           <Search className="h-3.5 w-3.5 shrink-0 text-ink/35" />
                           <input
@@ -4680,6 +4962,21 @@ function ViveSecAppInner() {
                       )}
                     </div>
                   )}
+                    {tasksElsewhere.length > 0 && (
+                      <div className="text-[11px] leading-relaxed text-ink/50">
+                        {tm(
+                          "{n} more tasks were started on another drive ({drives}). They are listed when that drive is the active one.",
+                        )
+                          .replace(
+                            "{n}",
+                            String(tasksElsewhere.reduce((sum, item) => sum + item.count, 0)),
+                          )
+                          .replace(
+                            "{drives}",
+                            tasksElsewhere.map((item) => driveNameOf(item.drive)).join(", "),
+                          )}
+                      </div>
+                    )}
                   {inlineResultMessages.length === 0 && backgroundJobs.length === 0 ? (
                     <div className="mx-auto mt-10 max-w-xs text-center text-[12px] leading-relaxed text-ink/40">
                       {tm(
@@ -4825,6 +5122,8 @@ function ViveSecAppInner() {
                 title={graphLabel}
                 watchlist={watchlist}
                 purposeNote={purposeMissing ? tm(purposeText(purposeConfig, "banner")) : null}
+                purposeAction={tm(purposeAction(purposeConfig))}
+                recordsNote={recordsHidden ? tm(RECORDS_HIDDEN_TEXT) : null}
                 onAskPurpose={() => setPurposeDialog(true)}
                 onClose={() => setGraphOpen(false)}
                 onOpenSource={(s: GraphSource) => {
@@ -4949,6 +5248,38 @@ function purposeText(config: AdapterPurposeConfig, place: "banner" | "dialog"): 
   }[which];
 }
 
+/** The label of the button that opens the purpose dialog: what it asks for (B5). */
+function purposeAction(config: AdapterPurposeConfig): string {
+  const caseRef = config.fields.includes("case_ref");
+  const basis = config.fields.includes("legal_basis");
+  if (caseRef && basis)
+    return config.require === "all"
+      ? "Set the case reference and legal basis"
+      : "Set the case reference or legal basis";
+  return caseRef ? "Set the case reference" : "Set the legal basis";
+}
+
+/** How a case reference must look (B5): the box's example, and "digits only"
+ *  when the box's pattern refuses the example with a letter in it. */
+function caseRefHint(config: AdapterPurposeConfig, tm: (text: string) => string): string | null {
+  const example = config.caseRefExample;
+  if (!example) return null;
+  const separators = Array.from(new Set(example.replace(/[0-9]/g, ""))).join(" ");
+  let digits = false;
+  if (config.caseRefPattern && /^[0-9]+(?:[^0-9\p{L}\s][0-9]+)+$/u.test(example)) {
+    try {
+      digits = !new RegExp(`^(?:${config.caseRefPattern})$`).test(example.replace(/[0-9]/, "A"));
+    } catch {
+      digits = false;
+    }
+  }
+  return digits
+    ? tm("Expected form: digits only, separated by {sep}, e.g. {example}")
+        .replace("{sep}", separators)
+        .replace("{example}", example)
+    : tm("Expected form, e.g. {example}").replace("{example}", example);
+}
+
 /** Concept 5.2: what the following queries are for -- a case reference and/or a
  *  legal basis. Kept for this browser session and sent with every content
  *  query; the box logs it with each query. */
@@ -4975,6 +5306,7 @@ function PurposeDialog({
     }
   })();
   const askCase = config.fields.includes("case_ref");
+  const caseHint = caseRefHint(config, tm);
   const askBasis = config.fields.includes("legal_basis");
   const missing = purposeIncomplete(config, { caseRef, legalBasis });
   const disabled = missing || !caseOk;
@@ -5023,12 +5355,17 @@ function PurposeDialog({
               }
               className={`mb-1 w-full rounded-lg border bg-shade/30 px-3 py-2 text-[13px] text-ink outline-none placeholder:text-ink/35 focus:border-ink/30 ${caseOk ? "border-ink/15" : "border-rose-400/60"}`}
             />
-            <div className="mb-3 min-h-4 text-[11px] text-rose-700 dark:text-rose-300">
-              {caseOk
-                ? ""
-                : config.caseRefExample
-                  ? `${tm("The case reference does not have the expected form.")} ${tm("Example")}: ${config.caseRefExample}`
-                  : tm("The case reference does not have the expected form.")}
+            <div className="mb-3 min-h-4 space-y-0.5 text-[11px]">
+              {!caseOk && (
+                <div className="text-rose-700 dark:text-rose-300">
+                  {tm("The case reference does not have the expected form.")}
+                </div>
+              )}
+              {caseHint && (
+                <div className={caseOk ? "text-ink/50" : "text-rose-700 dark:text-rose-300"}>
+                  {caseHint}
+                </div>
+              )}
             </div>
           </>
         )}
@@ -5170,6 +5507,8 @@ function ThreadDialog({
 function PreferencesMenu() {
   const { lang, setLang, tm } = useLang();
   const [open, setOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [companyOpen, setCompanyOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
@@ -5237,10 +5576,38 @@ function PreferencesMenu() {
                 );
               })}
               <ThemeMenuItems />
+              <UserProfileMenuItems
+                onOpen={() => {
+                  setOpen(false);
+                  setProfileOpen(true);
+                }}
+              />
+              <CompanyInfoMenuItem
+                onOpen={() => {
+                  setOpen(false);
+                  setCompanyOpen(true);
+                }}
+              />
             </motion.div>
           </>
         )}
       </AnimatePresence>
+      {profileOpen && (
+        <UserProfileDialog
+          onClose={() => {
+            setProfileOpen(false);
+            trigger.current?.focus();
+          }}
+        />
+      )}
+      {companyOpen && (
+        <CompanyInfoDialog
+          onClose={() => {
+            setCompanyOpen(false);
+            trigger.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -5271,44 +5638,61 @@ function DocumentView({
     | { kind: "error"; message: string }
     | { kind: "pdf" | "image" | "download"; url: string }
     | { kind: "text"; body: string; truncated: boolean }
+    | { kind: "preview"; text: string; tables: DocumentPreviewTable[]; truncated: boolean }
   >({ kind: "loading" });
 
   useEffect(() => {
     let objectUrl: string | null = null;
     let cancelled = false;
     setState({ kind: "loading" });
-    void openDriveDocument(path, drive).then(async (res) => {
-      if (cancelled) return;
-      if (!res.ok || !res.blob) {
-        setState({ kind: "error", message: res.error ?? "the box did not return the file" });
-        return;
-      }
-      const type = (res.contentType ?? "").split(";")[0].trim().toLowerCase();
-      const buf = await res.blob.arrayBuffer();
-      if (cancelled) return;
-      const show = (kind: "pdf" | "image" | "download", mime: string) => {
-        objectUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
-        setState({ kind, url: objectUrl });
-      };
-      if (type === "application/pdf") show("pdf", "application/pdf");
-      else if (INLINE_IMAGE_TYPES.has(type)) show("image", type);
-      else if (type === "text/plain") {
-        const full = new TextDecoder().decode(buf);
-        // A megabyte of log text would lock the tab up; say so rather than
-        // silently showing a part of the document as if it were all of it.
-        const truncated = full.length > TEXT_VIEW_LIMIT;
-        setState({
-          kind: "text",
-          body: truncated ? full.slice(0, TEXT_VIEW_LIMIT) : full,
-          truncated,
-        });
-      } else show("download", "application/octet-stream");
-    });
+    const original = () =>
+      openDriveDocument(path, drive).then(async (res) => {
+        if (cancelled) return;
+        if (!res.ok || !res.blob) {
+          setState({ kind: "error", message: res.error ?? "the box did not return the file" });
+          return;
+        }
+        const type = (res.contentType ?? "").split(";")[0].trim().toLowerCase();
+        const buf = await res.blob.arrayBuffer();
+        if (cancelled) return;
+        const show = (kind: "pdf" | "image" | "download", mime: string) => {
+          objectUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
+          setState({ kind, url: objectUrl });
+        };
+        if (type === "application/pdf") show("pdf", "application/pdf");
+        else if (INLINE_IMAGE_TYPES.has(type)) show("image", type);
+        else if (type === "text/plain") {
+          const full = new TextDecoder().decode(buf);
+          // A megabyte of log text would lock the tab up; say so rather than
+          // silently showing a part of the document as if it were all of it.
+          const truncated = full.length > TEXT_VIEW_LIMIT;
+          setState({
+            kind: "text",
+            body: truncated ? full.slice(0, TEXT_VIEW_LIMIT) : full,
+            truncated,
+          });
+        } else show("download", "application/octet-stream");
+      });
+    if (PREVIEW_EXTS.has(extensionOfName(name || path))) {
+      // An office document: its text and tables, read on the box. When the box
+      // cannot read it, the original is offered for download as before.
+      void previewDriveDocument(path, drive).then((res) => {
+        if (cancelled) return;
+        if (res.ok) {
+          setState({
+            kind: "preview",
+            text: res.text ?? "",
+            tables: res.tables ?? [],
+            truncated: res.truncated === true,
+          });
+        } else void original();
+      });
+    } else void original();
     return () => {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [path, drive]);
+  }, [path, name, drive]);
 
   if (state.kind === "loading") {
     return (
@@ -5351,6 +5735,20 @@ function DocumentView({
     );
   }
 
+  if (state.kind === "preview") {
+    return (
+      <DocumentPreviewView
+        path={path}
+        name={name}
+        drive={drive}
+        text={state.text}
+        tables={state.tables}
+        truncated={state.truncated}
+        terms={terms ?? []}
+      />
+    );
+  }
+
   if (state.kind === "text") {
     return (
       <div className="vvs-scroll flex-1 overflow-auto p-3 sm:p-4">
@@ -5382,6 +5780,185 @@ function DocumentView({
       >
         <Download className="h-3.5 w-3.5" /> {tm("Download")}
       </a>
+    </div>
+  );
+}
+
+function previewCell(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+/** An office document as the box read it: its tables (one tab each, a sheet of a
+ *  workbook) and its text. The formatting of the original is not shown, so the
+ *  original stays one click away. */
+function DocumentPreviewView({
+  path,
+  name,
+  drive,
+  text,
+  tables,
+  truncated,
+  terms,
+}: {
+  path: string;
+  name: string;
+  drive?: string;
+  text: string;
+  tables: DocumentPreviewTable[];
+  truncated: boolean;
+  terms: string[];
+}) {
+  const { tm } = useLang();
+  const [active, setActive] = useState(0);
+  const [shown, setShown] = useState(PREVIEW_ROW_STEP);
+  const [downloading, setDownloading] = useState(false);
+  const hasText = text.trim().length > 0;
+  // The text is its own tab after the tables (a Word file's paragraphs).
+  const tabs = [
+    ...tables.map((t, i) => t.name || `${tm("Table")} ${i + 1}`),
+    ...(hasText ? [tm("Text")] : []),
+  ];
+  const table = active < tables.length ? tables[active] : null;
+  const columns = table
+    ? Math.max(table.header.length, ...table.rows.slice(0, shown).map((row) => row.length))
+    : 0;
+
+  async function downloadOriginal() {
+    setDownloading(true);
+    try {
+      const res = await openDriveDocument(path, drive);
+      if (!res.ok || !res.blob) {
+        toast.error(`${tm("Download failed")}: ${res.error ?? "?"}`);
+        return;
+      }
+      const url = URL.createObjectURL(res.blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-center gap-2 border-b border-ink/10 px-3 py-2 text-[11.5px] text-ink/60">
+        <span className="min-w-0 flex-1">
+          {tm("Simplified preview: the formatting of the original is not shown.")}
+        </span>
+        <button
+          type="button"
+          disabled={downloading}
+          onClick={() => void downloadOriginal()}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold disabled:opacity-50"
+          style={{ backgroundColor: ACCENT, color: ON_ACCENT }}
+        >
+          {downloading ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <Download className="h-3 w-3" />
+          )}
+          {tm("Download the original")}
+        </button>
+      </div>
+      {tabs.length > 1 && (
+        <div className="vvs-scroll flex shrink-0 gap-1 overflow-x-auto border-b border-ink/10 px-2 py-1.5">
+          {tabs.map((label, i) => (
+            <button
+              key={`${i}-${label}`}
+              type="button"
+              onClick={() => {
+                setActive(i);
+                setShown(PREVIEW_ROW_STEP);
+              }}
+              className={`shrink-0 rounded-md px-2.5 py-1 text-[11.5px] transition ${
+                i === active ? "bg-ink/[0.10] text-ink" : "text-ink/60 hover:bg-ink/5"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="vvs-scroll min-h-0 flex-1 overflow-auto p-3">
+        {tabs.length === 0 ? (
+          <div className="p-6 text-center text-[12.5px] text-ink/60">
+            {tm("The document has no text or tables to show.")}
+          </div>
+        ) : table ? (
+          <>
+            <table className="border-collapse bg-[#F6F4EE] text-[12px] text-[#0C1E31]">
+              <thead>
+                <tr>
+                  <th className="sticky top-0 border border-black/10 bg-[#E9E5DA] px-2 py-1 text-right font-normal text-black/40">
+                    #
+                  </th>
+                  {Array.from({ length: columns }, (_, c) => (
+                    <th
+                      key={c}
+                      className="sticky top-0 border border-black/10 bg-[#E9E5DA] px-2 py-1 text-left font-semibold"
+                    >
+                      <HighlightedText text={table.header[c] ?? ""} terms={terms} />
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {table.rows.slice(0, shown).map((row, r) => (
+                  <tr key={r}>
+                    <td className="border border-black/10 px-2 py-0.5 text-right text-black/40">
+                      {table.rowNumbers[r] ?? r + 1}
+                    </td>
+                    {Array.from({ length: columns }, (_, c) => {
+                      const value = row[c];
+                      return (
+                        <td
+                          key={c}
+                          className={`max-w-[28rem] whitespace-pre-wrap break-words border border-black/10 px-2 py-0.5 align-top ${
+                            typeof value === "number" ? "text-right tabular-nums" : ""
+                          }`}
+                        >
+                          <HighlightedText text={previewCell(value)} terms={terms} />
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-[11.5px] text-ink/55">
+              <span>
+                {tm("{shown} of {total} rows")
+                  .replace("{shown}", String(Math.min(shown, table.rows.length)))
+                  .replace("{total}", String(table.rowsTotal || table.rows.length))}
+              </span>
+              {shown < table.rows.length && (
+                <button
+                  type="button"
+                  onClick={() => setShown((n) => n + PREVIEW_ROW_STEP * 2)}
+                  className="rounded-full border border-ink/15 px-2.5 py-0.5 text-[11px] font-semibold text-ink/75 hover:border-ink/30 hover:text-ink"
+                >
+                  {tm("Show more rows")}
+                </button>
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="mx-auto max-w-3xl rounded-md bg-[#F6F4EE] p-4 text-[12.5px] leading-relaxed text-[#0C1E31] shadow-2xl sm:p-6">
+            <pre className="whitespace-pre-wrap break-words font-sans">
+              <HighlightedText text={text} terms={terms} />
+            </pre>
+          </div>
+        )}
+        {truncated && (
+          <p className="mt-3 text-[11.5px] text-ink/50">
+            {tm("Only the first part of this document is shown here.")}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
@@ -5969,16 +6546,69 @@ function ThinkingBubble({
 }
 
 function renderInline(text: string) {
-  // Bold **x**
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((p, i) =>
-    p.startsWith("**") && p.endsWith("**") ? (
+  return inlineSpans(text).map((s, i) =>
+    s.kind === "bold" ? (
       <strong key={i} className="font-semibold text-ink">
-        {p.slice(2, -2)}
+        {renderCites(s.text)}
       </strong>
+    ) : s.kind === "italic" ? (
+      <em key={i}>{renderCites(s.text)}</em>
+    ) : s.kind === "code" ? (
+      <code key={i} className="rounded bg-ink/10 px-1 py-px font-mono text-[0.92em]">
+        {s.text}
+      </code>
     ) : (
-      <span key={i}>{p}</span>
+      <span key={i}>{renderCites(s.text)}</span>
     ),
+  );
+}
+
+/** The source cards of the answer being rendered: a "[#n]" marker in its text
+ *  names one and brings it into view. Without it the marks are plain text. */
+type CiteTarget = {
+  /** The source's name, or null when the answer has no source of that number. */
+  label: (rank: number) => string | null;
+  open: (rank: number) => void;
+};
+const CiteContext = createContext<CiteTarget | null>(null);
+
+/** The box's "[#n]" source markers as small superscript numbers. Their digits are
+ *  drawn by CSS (data-n), so a copied selection or the page's text never glues
+ *  them to the number or code before them ("118" + "48", X45); the box's checks
+ *  still see the markers in the answer. */
+function renderCites(text: string) {
+  const parts = citationParts(text);
+  if (parts.length === 1 && parts[0].kind === "text") return parts[0].text;
+  return parts.map((p, i) =>
+    p.kind === "text" ? <span key={i}>{p.text}</span> : <CiteMarks key={i} refs={p.refs} />,
+  );
+}
+
+const CITE_DIGITS = "before:content-[attr(data-n)]";
+
+function CiteMarks({ refs }: { refs: number[] }) {
+  const { tm } = useLang();
+  const target = useContext(CiteContext);
+  return (
+    <sup className="ml-0.5 select-none whitespace-nowrap font-normal" data-cite="">
+      {refs.map((n) => {
+        const name = target?.label(n) ?? null;
+        if (!target || name === null) {
+          return <span key={n} data-n={n} className={`mx-px text-ink/35 ${CITE_DIGITS}`} />;
+        }
+        return (
+          <button
+            key={n}
+            type="button"
+            onClick={() => target.open(n)}
+            title={name}
+            data-n={n}
+            aria-label={tm("Source {n}: {name}").replace("{n}", String(n)).replace("{name}", name)}
+            className={`mx-px rounded-[4px] bg-ink/[0.07] px-1 py-px font-medium leading-none text-ink/55 transition hover:bg-ink/15 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8C49E9]/60 ${CITE_DIGITS}`}
+          />
+        );
+      })}
+    </sup>
   );
 }
 
@@ -6000,7 +6630,10 @@ function AnswerBody({ text, onChoose }: { text: string; onChoose?: (text: string
                   onClick={() => onChoose(optionValue(item.text))}
                   className="rounded-lg border border-ink/15 bg-ink/[0.04] px-3 py-1.5 text-left text-[13px] text-ink/85 transition hover:border-brand-soft/50 hover:bg-ink/10"
                 >
-                  {renderInline(item.text)}
+                  {/* No source buttons inside the option button. */}
+                  <CiteContext.Provider value={null}>
+                    {renderInline(item.text)}
+                  </CiteContext.Provider>
                 </button>
               ))}
             </div>
@@ -6062,6 +6695,16 @@ function AnswerBody({ text, onChoose }: { text: string; onChoose?: (text: string
             <p key={i} className="font-semibold text-ink">
               {renderInline(b.text.replace(/\*\*/g, ""))}
             </p>
+          );
+        }
+        if (b.kind === "code") {
+          return (
+            <pre
+              key={i}
+              className="overflow-x-auto rounded-lg bg-ink/[0.05] px-3 py-2 font-mono text-[12px] leading-relaxed text-ink/80"
+            >
+              {b.text}
+            </pre>
           );
         }
         return (
@@ -6881,6 +7524,7 @@ function SaveToDriveButton({
   defaultFormat,
   title,
   answer = false,
+  sources,
 }: {
   text: string;
   defaultName: string;
@@ -6891,6 +7535,8 @@ function SaveToDriveButton({
   title?: string;
   /** A chat answer: the adapter drops its opening courtesy line. */
   answer?: boolean;
+  /** The answer's source cards: the document keeps its "[n]" marks and lists them. */
+  sources?: SaveSource[];
 }) {
   const { tm, lang } = useLang();
   const { drive, reveal } = useDrive();
@@ -6914,6 +7560,7 @@ function SaveToDriveButton({
           drive: drive || undefined,
           lang,
           kind: answer ? "answer" : undefined,
+          sources: sources?.length ? sources : undefined,
         },
       });
       if (!res.ok) throw new Error(res.error || "save failed");
@@ -6928,7 +7575,9 @@ function SaveToDriveButton({
               ? tm(
                   "The app was not opened from a ViVeSecBox room with a drive — downloading the AIBox copy instead.",
                 )
-              : tm("ViVeSecBox not connected — downloading the AIBox copy instead."),
+              : res.reason === "no-channel"
+                ? tm("ViVeSecBox not connected — downloading the AIBox copy instead.")
+                : `${saveReasonText(res.reason || "", tm)} ${tm("The file can be downloaded here.")}`,
         );
         await downloadStoredFile(res.name, drive);
         setResult({ name: res.name, downloaded: true });
@@ -7158,16 +7807,22 @@ function saveName(prefix: string, subject?: string, title?: string) {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const time = `${pad(now.getHours())}${pad(now.getMinutes())}`;
+  const time = `${pad(now.getHours())}-${pad(now.getMinutes())}`;
   // The conversation's title names it like a task result (office_task.result_name):
-  // `YYYY-MM-DD HHMM <title>`, the title cut and free of forbidden characters.
-  const short = (title ?? "")
+  // `YYYY-MM-DD HH-MM <title>` (a bare "2023" would read as a year), the title cut
+  // at a word end and free of forbidden characters.
+  const cleaned = (title ?? "")
     // eslint-disable-next-line no-control-regex
     .replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, " ")
     .split(/\s+/)
     .filter(Boolean)
-    .join(" ")
-    .slice(0, 60)
+    .join(" ");
+  const space = cleaned.slice(0, 60).lastIndexOf(" ");
+  const short = (
+    cleaned.length <= 60 || cleaned[60] === " " || space < 30
+      ? cleaned.slice(0, 60)
+      : cleaned.slice(0, space)
+  )
     .replace(/[ .]+$/, "")
     .replace(/^[ .]+/, "");
   if (short) return `${day} ${time} ${short}`;
@@ -7202,6 +7857,49 @@ function SearchCard({
   // outgrew the answer itself and buried it.
   const visibleCitations = showAllSources ? msg.citations : msg.citations.slice(0, 1);
   const hiddenCount = msg.citations.length - visibleCitations.length;
+  // A "[#n]" mark in the answer brings its source card into view and lights it up.
+  const [flash, setFlash] = useState<{ rank: number; at: number } | null>(null);
+  const sourceEls = useRef(new Map<number, HTMLElement>());
+  const sourceRef = (rank?: number) => (el: HTMLElement | null) => {
+    if (!rank) return;
+    if (el) sourceEls.current.set(rank, el);
+    else sourceEls.current.delete(rank);
+  };
+  const companyLabel = tm("Company profile – approved by an administrator");
+  const ownLabel = tm("Own profile – provided by the user");
+  const profileLabel = (origin?: string) =>
+    origin === "company-profile" ? companyLabel : origin === "user-profile" ? ownLabel : null;
+  const citeTarget = useMemo<CiteTarget>(
+    () => ({
+      label: (rank) => {
+        const c = msg.citations.find((x) => x.rank === rank);
+        return c
+          ? c.origin === "company-profile"
+            ? companyLabel
+            : c.origin === "user-profile"
+              ? ownLabel
+              : c.label
+          : null;
+      },
+      open: (rank) => {
+        const index = msg.citations.findIndex((x) => x.rank === rank);
+        if (index < 0) return;
+        if (index > 0) setShowAllSources(true);
+        setFlash({ rank, at: Date.now() });
+      },
+    }),
+    [msg.citations, companyLabel, ownLabel],
+  );
+  useEffect(() => {
+    if (!flash) return;
+    const el = sourceEls.current.get(flash.rank);
+    el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    el?.focus({ preventScroll: true });
+    const timer = setTimeout(() => setFlash(null), 1800);
+    return () => clearTimeout(timer);
+  }, [flash]);
+  const flashing = (rank?: number) =>
+    rank && flash?.rank === rank ? " ring-2 ring-[#8C49E9]/60" : "";
   // Which drive a passage came from matters once the scope spans several
   // drives or an answer mixes them; on a single-drive box it would be noise.
   const driveLabel = useDriveLabel();
@@ -7213,6 +7911,21 @@ function SearchCard({
         .filter(Boolean),
     ).size > 1;
   const citationDrive = (path: string) => driveLabel(path) || (crossDrive ? driveNameOf(path) : "");
+  // The exported answer lists its sources as the cards show them (34/5).
+  const saveSources: SaveSource[] = msg.citations.flatMap((c) =>
+    c.rank
+      ? [
+          {
+            rank: c.rank,
+            label: profileLabel(c.origin) ?? c.label,
+            where: profileLabel(c.origin)
+              ? undefined
+              : sourceWhere(c.fileId, citationDrive(c.fileId)),
+            page: c.page > 0 ? c.page : undefined,
+          },
+        ]
+      : [],
+  );
   // The card icon already says "search"; repeating the "/search" prefix does not.
   const term = msg.query.replace(/^\/\w+\s*/, "").trim();
 
@@ -7257,7 +7970,9 @@ function SearchCard({
           </span>
         </div>
       )}
-      <AnswerBody text={answerBody} onChoose={msg.clarify ? onAsk : undefined} />
+      <CiteContext.Provider value={citeTarget}>
+        <AnswerBody text={answerBody} onChoose={msg.clarify ? onAsk : undefined} />
+      </CiteContext.Provider>
       <Observations items={msg.observations} />
       {msg.citations.length > 0 && (
         <div className="mt-3">
@@ -7265,16 +7980,22 @@ function SearchCard({
             className={`space-y-2 ${showAllSources && msg.citations.length > 4 ? "vvs-scroll max-h-72 overflow-y-auto pr-1" : ""}`}
           >
             {visibleCitations.map((c, i) =>
-              c.origin === "company-profile" ? (
+              c.origin === "company-profile" || c.origin === "user-profile" ? (
                 <div
                   key={i}
-                  className="rounded-xl border border-ink/10 bg-ink/[0.03] p-2.5 text-left"
+                  ref={sourceRef(c.rank)}
+                  tabIndex={-1}
+                  className={`rounded-xl border border-ink/10 bg-ink/[0.03] p-2.5 text-left outline-none transition${flashing(c.rank)}`}
                 >
                   <div className="flex items-center gap-1.5 text-[11.5px]">
-                    <Building2 className="h-3 w-3" style={{ color: ACCENT_TEXT }} />
-                    {c.rank && <span className="shrink-0 text-ink/55">[#{c.rank}]</span>}
+                    {c.origin === "user-profile" ? (
+                      <UserRound className="h-3 w-3" style={{ color: ACCENT_TEXT }} />
+                    ) : (
+                      <Building2 className="h-3 w-3" style={{ color: ACCENT_TEXT }} />
+                    )}
+                    {c.rank && <SourceNumber rank={c.rank} />}
                     <span className="truncate font-medium text-ink/85">
-                      {tm("Company profile – approved by an administrator")}
+                      {profileLabel(c.origin)}
                     </span>
                   </div>
                   {c.snippet && (
@@ -7286,12 +8007,13 @@ function SearchCard({
               ) : (
                 <div key={i} className="flex items-stretch gap-1.5">
                   <button
+                    ref={sourceRef(c.rank)}
                     onClick={() => onCitation(c, msg.citations)}
-                    className="group min-w-0 flex-1 rounded-xl border border-ink/10 bg-ink/[0.03] p-2.5 text-left transition hover:border-ink/20 hover:bg-ink/[0.06]"
+                    className={`group min-w-0 flex-1 rounded-xl border border-ink/10 bg-ink/[0.03] p-2.5 text-left transition hover:border-ink/20 hover:bg-ink/[0.06]${flashing(c.rank)}`}
                   >
                     <div className="flex items-center gap-1.5 text-[11.5px]">
                       <FileText className="h-3 w-3 text-rose-700 dark:text-rose-400" />
-                      {c.rank && <span className="shrink-0 text-ink/55">[#{c.rank}]</span>}
+                      {c.rank && <SourceNumber rank={c.rank} />}
                       <span className="truncate font-medium text-ink/85">{c.label}</span>
                       {typeof c.ocrQuality === "number" && (
                         <span
@@ -7352,12 +8074,26 @@ function SearchCard({
           defaultName={saveName("ai-answer", msg.question, conversationTitle)}
           formats={office.enabled ? ["pdf", "docx", "pptx", "md"] : undefined}
           answer
+          sources={saveSources}
         />
       </div>
       <InvestigationExport meta={msg} />
       {onAsk && <NextQuestions items={msg.suggestions} onAsk={onAsk} />}
       <LiveFooter meta={msg} />
     </CardShell>
+  );
+}
+
+/** A source card's number, drawn like the marks in the answer that point to it. */
+function SourceNumber({ rank }: { rank: number }) {
+  const { tm } = useLang();
+  return (
+    <span
+      title={tm("Source {n}").replace("{n}", String(rank))}
+      className="shrink-0 rounded-[4px] bg-ink/[0.07] px-1 py-px text-[10px] font-medium leading-none text-ink/55"
+    >
+      {rank}
+    </span>
   );
 }
 
@@ -7765,7 +8501,9 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
               ? tm(
                   "The app was not opened from a ViVeSecBox room with a drive — downloading the AIBox copy instead.",
                 )
-              : tm("ViVeSecBox not connected — downloading the AIBox copy instead."),
+              : res.reason === "no-channel"
+                ? tm("ViVeSecBox not connected — downloading the AIBox copy instead.")
+                : `${saveReasonText(res.reason || "", tm)} ${tm("The file can be downloaded here.")}`,
         );
         await downloadStoredFile(res.name, drive);
       }

@@ -10,6 +10,8 @@
 *.json text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+# Hunspell word lists read in the rag container: a CR would end up in every word.
+*.dic text eol=lf
 
 scripts/image_vs_source.sh whitespace=-blank-at-eof
 

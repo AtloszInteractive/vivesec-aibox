@@ -117,7 +117,7 @@ TEXT = {
         "de": "Alle gefundenen Beziehungen stammen aus einer einzigen Quelle: {title}. Eine "
               "Bestätigung aus einer weiteren Quelle ist ratsam."},
     "differs": {
-        "hu": "Eltérő {what} a forrásokban ({name}): {values}. Ellenőrizd, valóban egy "
+        "hu": "Eltérő {what} a forrásokban ({name}): {values}. Ellenőrizze, valóban egy "
               "személyről van-e szó.",
         "en": "The sources differ on {what} ({name}): {values}. Check that this is one person.",
         "da": "Kilderne er uenige om {what} ({name}): {values}. Kontrollér, at det er én person.",
@@ -304,8 +304,9 @@ def _graph_facts(run):
     return [c for c in run.contexts if c.get("origin") == "graph" and c.get("source_path")]
 
 
-def observations(run, query, code=None):
-    """Up to MAX_OBSERVATIONS facts about the evidence of the answer."""
+def observations(run, query, code=None, cited=None):
+    """Up to MAX_OBSERVATIONS facts about the evidence of the answer. `cited`: the
+    source paths the answer cites (None: not known)."""
     code = code or run.code
     out = []
     facts = _graph_facts(run)
@@ -316,7 +317,9 @@ def observations(run, query, code=None):
     elif run.weak_facts:
         out.append(_t("weak_some", code, n=run.weak_facts))
     sources = {c["source_path"] for c in facts}
-    if run.edge_facts >= 2 and len(sources) == 1:
+    # 34/6 (.52 M1-5): the relations of a name the answer did not rest on named a file
+    # the answer never cites as "the one source"; only a cited one is.
+    if run.edge_facts >= 2 and len(sources) == 1 and (cited is None or sources <= set(cited)):
         path = next(iter(sources))
         title = next((d.get("title") for d in run.documents.values()
                       if d.get("source_path") == path and d.get("title")), None)

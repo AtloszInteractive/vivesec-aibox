@@ -4,6 +4,7 @@ import os
 import threading
 import time
 
+import corpus
 from session import session_key
 
 
@@ -49,8 +50,59 @@ class JobStore:
     def enabled(self):
         return bool(self.root)
 
+    @staticmethod
+    def _canon(drive):
+        """The drive as jobs are keyed by: without the trailing slash. The box
+        names a drive as `/storage/drives/x/`, a drive the adapter picked from
+        the granted list is `/storage/drives/x`; both are the same drive, so the
+        task list must not depend on how the tile was opened (R-K10)."""
+        return corpus.norm(drive or "") or ""
+
     def _scope_dir(self, user, drive):
-        return os.path.join(self.root, session_key(user, drive))
+        return os.path.join(self.root, session_key(user, self._canon(drive)))
+
+    def _adopt(self, user, drive):
+        """Move the jobs an earlier build stored under the other spelling of the
+        drive (`/storage/drives/x/`) to the canonical key. Idempotent: once the
+        old directory is empty it is gone and this is one stat call."""
+        canon = self._canon(drive)
+        if not self.root or not canon:
+            return canon
+        legacy = os.path.join(self.root, session_key(user, canon + "/"))
+        if not os.path.isdir(legacy):
+            return canon
+        with self._lock:
+            target = self._scope_dir(user, canon)
+            try:
+                names = os.listdir(legacy)
+            except OSError:
+                return canon
+            for name in names:
+                path = os.path.join(legacy, name)
+                if not name.endswith(".json"):
+                    continue
+                job = self._read(path)
+                if not job or job.get("user") != (user or "") \
+                        or self._canon(job.get("drive")) != canon:
+                    continue
+                moved = os.path.join(target, name)
+                try:
+                    if not os.path.exists(moved):
+                        job["drive"] = canon
+                        self._write(moved, job)
+                    os.remove(path)
+                    self._cache.pop(path, None)
+                except OSError:
+                    continue
+            try:
+                os.rmdir(legacy)
+            except OSError:
+                pass
+        return canon
+
+    def _owns(self, job, user, drive):
+        return bool(job) and job.get("user") == (user or "") \
+            and self._canon(job.get("drive")) == self._canon(drive)
 
     @staticmethod
     def _safe_id(job_id):
@@ -63,6 +115,7 @@ class JobStore:
         return name
 
     def _path(self, user, drive, job_id):
+        self._adopt(user, drive)
         return os.path.join(self._scope_dir(user, drive), self._safe_id(job_id) + ".json")
 
     def _write(self, path, job):
@@ -115,7 +168,7 @@ class JobStore:
             raise RuntimeError("job store disabled (ADAPTER_JOBS_DIR empty)")
         now = time.time()
         job = {
-            "job_id": job_id, "user": user or "", "drive": drive or "",
+            "job_id": job_id, "user": user or "", "drive": self._canon(drive),
             "status": "queued", "created": now, "started": None,
             "finished": None, "seen_ts": None, "request": dict(request),
             "code": None, "result": None, "error": None,
@@ -131,7 +184,7 @@ class JobStore:
             return None
         with self._lock:
             job = self._read(self._path(user, drive, job_id))
-            if not job or job.get("user") != (user or "") or job.get("drive") != (drive or ""):
+            if not self._owns(job, user, drive):
                 return None
             return job
 
@@ -139,7 +192,7 @@ class JobStore:
         with self._lock:
             path = self._path(user, drive, job_id)
             job = self._read(path)
-            if not job or job.get("user") != (user or "") or job.get("drive") != (drive or ""):
+            if not self._owns(job, user, drive):
                 return None
             job.update(changes)
             self._write(path, job)
@@ -150,12 +203,15 @@ class JobStore:
     def start(self, user, drive, job_id):
         return self.update(user, drive, job_id, status="running", started=time.time())
 
-    def finish(self, user, drive, job_id, code, result):
+    def finish(self, user, drive, job_id, code, result, **extra):
+        """End a job with its reply; `extra` fields are written with it in the same
+        write (a scheduled run's save, F2), so the list never shows one without the
+        other."""
         return self.update(
             user, drive, job_id,
             status="cancelled" if code == 499 else ("error" if code >= 400 else "done"), code=code,
             result=result, error=(result or {}).get("error") if isinstance(result, dict) else None,
-            finished=time.time(),
+            finished=time.time(), **extra
         )
 
     def progress(self, user, drive, job_id, chars=None, tokens=None):
@@ -180,6 +236,7 @@ class JobStore:
     def list(self, user, drive):
         if not self.root:
             return []
+        self._adopt(user, drive)
         directory = self._scope_dir(user, drive)
         try:
             paths = [os.path.join(directory, name) for name in os.listdir(directory)
@@ -193,8 +250,7 @@ class JobStore:
                     if os.path.dirname(key) == directory and key not in listed]
             for key in gone:
                 del self._cache[key]
-        jobs = [job for job in jobs if job and job.get("user") == (user or "")
-                and job.get("drive") == (drive or "")]
+        jobs = [job for job in jobs if self._owns(job, user, drive)]
         jobs.sort(key=lambda job: job.get("created", 0), reverse=True)
         return jobs
 
@@ -205,7 +261,7 @@ class JobStore:
         with self._lock:
             path = self._path(user, drive, job_id)
             job = self._read(path)
-            if not job or job.get("user") != (user or "") or job.get("drive") != (drive or ""):
+            if not self._owns(job, user, drive):
                 return None
             if job.get("status") != "queued":
                 return job
@@ -258,7 +314,7 @@ class JobStore:
         with self._lock:
             path = self._path(user, drive, job_id)
             job = self._read(path)
-            if not job or job.get("user") != (user or "") or job.get("drive") != (drive or ""):
+            if not self._owns(job, user, drive):
                 return None
             if job.get("status") not in _TERMINAL:
                 return "active"

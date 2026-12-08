@@ -17,6 +17,10 @@ Number check: every number of the editor's text must be found in the result
 (a table cell, a row count, a parameter, a control), in the request or in the
 sources (the pack's tables and documents), allowing for display rounding, a
 share written as a percentage and the number formats of the four languages.
+A figure the text works out of those numbers (an equation that holds, a percentage
+of two of them, a sum, the days of a date range, a time constant named with its
+unit: arith_check, as the chat's check) is found too; one the arithmetic finds
+wrong is not.
 Identifiers and dates are not checked. When a number is not found, the editor
 gets one more call with the numbers listed; a sentence that still holds one is
 removed, and the report records it (number_check). The same one call also asks
@@ -45,6 +49,10 @@ identifier (unit_price): that is translated like an alias. A parameter shows a
 label, a share as a percentage, no type word as its unit; an unverified one gets a
 worded assumption. A percent column holding percentage points (8 for 8%) is shown
 as it is (points:N), never multiplied by 100 again.
+A word of a foreign writing system (Chinese in a Hungarian report) the editor or
+the planner wrote, which neither the request, the documents nor the result's
+data hold, is marked "[…]" in every text of the report, with one note among the
+assumptions that counts the engine's marks too (answer_guard).
 Where a table goes is decided by a general rule (placements()): a detail table
 of a method (role "detail") and a tested table shown through a ranking of its
 own are in the workbook only; a table of more than WORD_ROWS rows is shown as an
@@ -70,13 +78,18 @@ import json
 import re
 import sys
 import time
+import unicodedata
 from decimal import ROUND_HALF_UP, Decimal
 
 from xml.sax.saxutils import escape
 
+import answer_guard
+import arith_check
 import docgen
 import pptx_master
 import report_layout
+import source_instruction
+import spelling
 import templates
 import xlsx
 
@@ -96,6 +109,7 @@ MAX_SECTION = 4000
 MAX_TRANSLATIONS = 400
 MAX_TRANSLATION = 400
 MAX_CODE_VALUES = 80
+ARITH_SOURCE_CHARS = 60000  # the source texts a report's worked-out figures are checked on
 WORD_ROWS = 20              # a longer table is shown in the DOCX as an extract
 EXTRACT_ROWS = 10
 DOCX_MAX_COLUMNS = 9        # a wider table shows its brief columns, else turns landscape
@@ -107,7 +121,8 @@ ROLE_DETAIL = "detail"
 
 DONE, PARTIAL, FAILED, QUESTION = "done", "partial", "failed", "question"
 STOP_CODES = ("model_error", "cancelled", "model_call_limit", "time_limit", "data_missing",
-              "plan_invalid", "check_failed", "incomplete", "unverified")
+              "plan_invalid", "check_failed", "incomplete", "unverified", "refine_unverified",
+              "refine_dropped", "no_text", "assumed", "letter_template")
 
 
 class ReportError(Exception):
@@ -152,11 +167,27 @@ TEXT = {
     "stop_time_limit": ("The task reached its time limit.", "A feladat elérte az időkorlátot.",
                         "Opgaven nåede sin tidsgrænse.",
                         "Die Aufgabe hat ihr Zeitlimit erreicht."),
-    "stop_data_missing": ("The selected files lack data the calculation needs.",
-                          "A kiválasztott fájlokból hiányoznak a számításhoz szükséges adatok.",
-                          "De valgte filer mangler data, som beregningen kræver.",
+    "stop_data_missing": ("The selected files lack data the calculation needs (see the open "
+                          "questions), and nothing could be computed without it.",
+                          "A kiválasztott fájlokból hiányoznak a számításhoz szükséges adatok "
+                          "(lásd a nyitott kérdéseket), és nélkülük semmi nem volt "
+                          "kiszámolható.",
+                          "De valgte filer mangler data, som beregningen kræver (se de åbne "
+                          "spørgsmål), og intet kunne beregnes uden dem.",
                           "In den ausgewählten Dateien fehlen Daten, die die Berechnung "
-                          "braucht."),
+                          "braucht (siehe die offenen Fragen), und ohne sie ließ sich nichts "
+                          "berechnen."),
+    "stop_data_missing_partial": (
+        "The selected files lack data the calculation needs (see the open questions): what "
+        "could be computed without it is shown, what needs it is left empty.",
+        "A kiválasztott fájlokból hiányoznak a számításhoz szükséges adatok (lásd a nyitott "
+        "kérdéseket): ami nélkülük kiszámolható volt, az eredményben van, ami rájuk épül, "
+        "üresen maradt.",
+        "De valgte filer mangler data, som beregningen kræver (se de åbne spørgsmål): det, "
+        "der kunne beregnes uden dem, vises, og det, der kræver dem, er efterladt tomt.",
+        "In den ausgewählten Dateien fehlen Daten, die die Berechnung braucht (siehe die "
+        "offenen Fragen): Was ohne sie berechnet werden konnte, wird gezeigt, was sie braucht, "
+        "bleibt leer."),
     "stop_plan_invalid": ("No usable calculation plan could be made.",
                           "Nem készült használható számítási terv.",
                           "Der kunne ikke laves en brugbar beregningsplan.",
@@ -173,6 +204,15 @@ TEXT = {
                         "kontrollerne).",
                         "Das Ergebnis enthält nicht alles, was die Anfrage verlangt (siehe die "
                         "Kontrollen)."),
+    "stop_assumed": ("The result was computed with an answer you did not give: the task "
+                     "assumed it (see the open questions). Check it before using the result.",
+                     "Az eredmény olyan válasszal készült, amelyet Ön nem adott meg: a feladat "
+                     "feltételezte (lásd a nyitott kérdéseket). Használat előtt ellenőrizze.",
+                     "Resultatet er beregnet med et svar, som du ikke har givet: opgaven antog "
+                     "det (se de åbne spørgsmål). Kontrollér det, før du bruger resultatet.",
+                     "Das Ergebnis wurde mit einer Antwort berechnet, die Sie nicht gegeben "
+                     "haben: die Aufgabe hat sie angenommen (siehe die offenen Fragen). Prüfen "
+                     "Sie sie, bevor Sie das Ergebnis verwenden."),
     "stop_unverified": ("Not every control of the task could check the result, so it is not "
                         "fully verified (see the controls).",
                         "A feladat kontrolljai közül nem mindegyik tudta ellenőrizni az "
@@ -181,10 +221,89 @@ TEXT = {
                         "ikke fuldt kontrolleret (se kontrollerne).",
                         "Nicht alle Kontrollen der Aufgabe konnten das Ergebnis prüfen, daher ist "
                         "es nicht vollständig geprüft (siehe die Kontrollen)."),
+    "stop_refine_unverified": (
+        "The requested correction could not be verified: the values it concerns are the same "
+        "as in the previous result (see the controls), whatever the summary says.",
+        "A kért javítást nem sikerült igazolni: az érintett értékek ugyanazok, mint az előző "
+        "eredményben (lásd a kontrollokat), akármit mond az összefoglaló.",
+        "Den ønskede rettelse kunne ikke bekræftes: de berørte værdier er de samme som i det "
+        "forrige resultat (se kontrollerne), uanset hvad resuméet siger.",
+        "Die gewünschte Korrektur konnte nicht bestätigt werden: Die betroffenen Werte sind "
+        "dieselben wie im vorherigen Ergebnis (siehe die Kontrollen), was auch immer die "
+        "Zusammenfassung sagt."),
+    "stop_refine_dropped": (
+        "The refined result lacks a part of the previous result that the refinement did not "
+        "ask to change or to leave out (see the controls).",
+        "A finomított eredményből hiányzik az előző eredmény egy része, amelynek módosítását "
+        "vagy elhagyását a finomítás nem kérte (lásd a kontrollokat).",
+        "Det forfinede resultat mangler en del af det forrige resultat, som forfiningen ikke "
+        "bad om at ændre eller udelade (se kontrollerne).",
+        "Dem verfeinerten Ergebnis fehlt ein Teil des vorherigen Ergebnisses, dessen Änderung "
+        "oder Weglassen die Verfeinerung nicht verlangt hat (siehe die Kontrollen)."),
     "stop_other": ("The task stopped before it finished.",
                    "A feladat leállt, mielőtt elkészült.",
                    "Opgaven stoppede, før den blev færdig.",
                    "Die Aufgabe wurde vor dem Abschluss angehalten."),
+    "stop_no_text": ("The requested presentation or document could not be written from the "
+                     "selected files: they hold no readable text, or the language model gave "
+                     "no usable text.",
+                     "A kért prezentációt vagy dokumentumot nem sikerült a kiválasztott "
+                     "fájlokból megírni: nincs bennük olvasható szöveg, vagy a nyelvi modell "
+                     "nem adott használható szöveget.",
+                     "Den ønskede præsentation eller det ønskede dokument kunne ikke skrives "
+                     "ud fra de valgte filer: de indeholder ingen læsbar tekst, eller "
+                     "sprogmodellen gav ingen brugbar tekst.",
+                     "Die gewünschte Präsentation oder das gewünschte Dokument konnte aus den "
+                     "ausgewählten Dateien nicht geschrieben werden: Sie enthalten keinen "
+                     "lesbaren Text, oder das Sprachmodell lieferte keinen brauchbaren Text."),
+    "stop_letter_template": (
+        "The language model gave no usable letter text, not even on a simpler second "
+        "attempt: below is a template draft to complete.",
+        "A nyelvi modell egyszerűsített újrapróbálásra sem adott használható levélszöveget: "
+        "alább egy sablonos vázlat, ezt egészítse ki.",
+        "Sprogmodellen gav ingen brugbar brevtekst, heller ikke ved et enklere nyt forsøg: "
+        "nedenfor er et skabelonudkast, som skal udfyldes.",
+        "Das Sprachmodell lieferte keinen brauchbaren Brieftext, auch nicht bei einem "
+        "einfacheren zweiten Versuch: unten steht ein Vorlagenentwurf zum Ergänzen."),
+    "status_letter_template": (
+        "Template only, not the requested letter: complete and check it before sending.",
+        "Ez csak sablon, nem a kért levél: kiegészítés és ellenőrzés után küldhető el.",
+        "Kun en skabelon, ikke det ønskede brev: udfyld og kontrollér den, før den sendes.",
+        "Nur eine Vorlage, nicht der gewünschte Brief: vor dem Versand ergänzen und prüfen."),
+    "letter_template_title": ("Letter (template – to be completed)",
+                              "Levél (sablon – kiegészítendő)",
+                              "Brev (skabelon – skal udfyldes)",
+                              "Brief (Vorlage – zu ergänzen)"),
+    "letter_template_salutation": ("Dear Sir or Madam,", "Tisztelt Címzett!", "Kære modtager",
+                                   "Sehr geehrte Damen und Herren,"),
+    "letter_template_items": ("Enclosed we send you: {items}.", "Mellékelten megküldjük: {items}.",
+                              "Vedlagt sender vi: {items}.", "Anbei senden wir Ihnen: {items}."),
+    "letter_template_plain": ("Enclosed we send you the requested material.",
+                              "Mellékelten megküldjük a kért anyagot.",
+                              "Vedlagt sender vi det ønskede materiale.",
+                              "Anbei senden wir Ihnen die gewünschten Unterlagen."),
+    "letter_template_contact": ("Should you have any questions, please contact us.",
+                                "Kérdés esetén keressenek bennünket bizalommal.",
+                                "Har De spørgsmål, er De velkommen til at kontakte os.",
+                                "Bei Fragen stehen wir Ihnen gerne zur Verfügung."),
+    "letter_template_closing": ("Kind regards,", "Üdvözlettel:", "Med venlig hilsen",
+                                "Mit freundlichen Grüßen"),
+    "letter_template_signer": ("[signer]", "[aláíró]", "[underskriver]", "[Unterzeichner]"),
+    "letter_template_company": ("[company]", "[cég]", "[virksomhed]", "[Firma]"),
+    "status_prose": ("Written from the text of the selected files; nothing was calculated.",
+                     "A kiválasztott fájlok szövegéből készült; számítás nem történt.",
+                     "Skrevet ud fra teksten i de valgte filer; intet blev beregnet.",
+                     "Aus dem Text der ausgewählten Dateien geschrieben; es wurde nichts "
+                     "berechnet."),
+    "stop_steps_failed": ("No step of the calculation could be computed: the engine refused "
+                          "their queries to the last attempt (see the steps not computed).",
+                          "A számítás egyetlen lépése sem készült el: a motor a lekérdezéseiket "
+                          "az utolsó próbálkozásig elutasította (lásd: Nem készült el).",
+                          "Intet trin i beregningen kunne beregnes: motoren afviste deres "
+                          "forespørgsler til sidste forsøg (se Ikke beregnet).",
+                          "Kein Schritt der Berechnung konnte berechnet werden: die Engine hat "
+                          "ihre Abfragen bis zum letzten Versuch abgelehnt (siehe Nicht "
+                          "berechnet)."),
     "step_failed": ("not computed", "nem készült el", "ikke beregnet", "nicht berechnet"),
     "step_skipped": ("skipped", "kihagyva", "sprunget over", "übersprungen"),
     "internal_steps": ("{n} further working steps", "további {n} munkalépés",
@@ -219,6 +338,22 @@ TEXT = {
                     "A feladathoz összeállított számítás; {rows}.",
                     "Beregnet til denne opgave; {rows}.",
                     "Für diese Aufgabe berechnet; {rows}."),
+    "origin_working": ("A working step of this task: the requested tables could not be "
+                       "computed, this is what was; {rows}.",
+                       "A feladat egy munkalépése: a kért táblák nem készültek el, ez az, ami "
+                       "kiszámolódott; {rows}.",
+                       "Et arbejdstrin i denne opgave: de ønskede tabeller kunne ikke "
+                       "beregnes, dette er det, der blev beregnet; {rows}.",
+                       "Ein Arbeitsschritt dieser Aufgabe: die angefragten Tabellen konnten "
+                       "nicht berechnet werden, dies ist, was berechnet wurde; {rows}."),
+    "origin_restored": ("Taken over unchanged from the previous result: the refinement did "
+                        "not ask to change it; {rows}.",
+                        "Változatlanul átvéve az előző eredményből: a finomítás nem kérte a "
+                        "módosítását; {rows}.",
+                        "Overtaget uændret fra det forrige resultat: forfiningen bad ikke om "
+                        "at ændre den; {rows}.",
+                        "Unverändert aus dem vorherigen Ergebnis übernommen: die Verfeinerung "
+                        "hat keine Änderung daran verlangt; {rows}."),
     "origin_view": ("The figures of the method {method}, in the order chosen for this task; "
                     "{rows}.",
                     "A(z) {method} módszer számai, a feladathoz választott sorrendben; {rows}.",
@@ -312,6 +447,7 @@ TEXT = {
                     "\u201e{sheet}\u201c der Arbeitsmappe."),
     "no_rows": ("The table has no rows.", "A táblának nincs sora.", "Tabellen har ingen rækker.",
                 "Die Tabelle hat keine Zeilen."),
+    "source_row": ("Source row", "Forrássor", "Kilderække", "Quellzeile"),
     "page": ("Page {page} of {pages}", "Oldal {page} / {pages}", "Side {page} af {pages}",
              "Seite {page} von {pages}"),
     "overview": ("Overview", "Áttekintés", "Oversigt", "Übersicht"),
@@ -329,6 +465,11 @@ TEXT = {
                   "Methode, eigene Reihenfolge"),
     "kind_plan": ("computed for this task", "a feladathoz összeállított számítás",
                   "beregnet til denne opgave", "für diese Aufgabe berechnet"),
+    "kind_restored": ("taken over from the previous result", "az előző eredményből átvéve",
+                      "overtaget fra det forrige resultat",
+                      "aus dem vorherigen Ergebnis übernommen"),
+    "kind_working": ("working step of this task", "a feladat munkalépése",
+                     "arbejdstrin i denne opgave", "Arbeitsschritt dieser Aufgabe"),
     "trace_note": ("Every step, its query and the engine's trace are in the XLSX workbook.",
                    "Minden lépés, a lekérdezése és a motor nyomvonala az XLSX munkafüzetben "
                    "van.",
@@ -368,6 +509,15 @@ TEXT = {
     "assumed": ("{question} Assumed answer: {answer}", "{question} Feltételezett válasz: "
                 "{answer}", "{question} Antaget svar: {answer}",
                 "{question} Angenommene Antwort: {answer}"),
+    "assumed_basis": (
+        "{question} Assumed answer: {answer} (as the request or the documents state it: "
+        "“{basis}”)",
+        "{question} Feltételezett válasz: {answer} (a kérés vagy a dokumentumok szerint: "
+        "„{basis}”)",
+        "{question} Antaget svar: {answer} (som anmodningen eller dokumenterne angiver det: "
+        "\"{basis}\")",
+        "{question} Angenommene Antwort: {answer} (so wie es die Anfrage oder die Dokumente "
+        "angeben: „{basis}“)"),
     "missing_input": ("{question} No source, left open.",
                       "{question} Nincs forrás, nyitva maradt.",
                       "{question} Ingen kilde, efterladt åben.",
@@ -404,6 +554,16 @@ TEXT = {
         "{table}: a(z) \u201e{column}\u201d oszlop minden sorban ki van töltve",
         "{table}: kolonnen \u00bb{column}\u00ab er udfyldt i alle rækker",
         "{table}: die Spalte \u201e{column}\u201c ist in jeder Zeile ausgefüllt"),
+    # W2: a ranking, breakdown or summary left without a row
+    "control_empty_result": (
+        "{table}: the table has rows (the source tables have data, yet every row was "
+        "filtered out)",
+        "{table}: a táblának vannak sorai (a forrástáblákban van adat, mégis minden sor "
+        "kiszűrődött)",
+        "{table}: tabellen har rækker (kildetabellerne har data, men alle rækker blev "
+        "filtreret fra)",
+        "{table}: die Tabelle hat Zeilen (die Quelltabellen enthalten Daten, dennoch wurde "
+        "jede Zeile herausgefiltert)"),
     "control_fan_out": (
         "{table}: no source row is counted more than once ({n} rows, the source tables "
         "{source} together)",
@@ -413,6 +573,151 @@ TEXT = {
         "{source} tilsammen)",
         "{table}: keine Quellzeile zählt mehrfach ({n} Zeilen, die Quelltabellen zusammen "
         "{source})"),
+    "control_source_gaps": (
+        "{table}: every row of the column \u201c{column}\u201d names its source ({n} of {of} "
+        "rows are empty)",
+        "{table}: a(z) \u201e{column}\u201d oszlop minden sorában van forrás ({of} sorból {n} "
+        "üres)",
+        "{table}: hver række i kolonnen \u00bb{column}\u00ab angiver sin kilde ({n} af {of} "
+        "rækker er tomme)",
+        "{table}: jede Zeile der Spalte \u201e{column}\u201c nennt ihre Quelle ({n} von {of} "
+        "Zeilen sind leer)"),
+    # X43, X44: the output rows' items (item_checks.py)
+    "control_item_expiry": (
+        "{table}: every row that names an item expired before the reference date or "
+        "expiring within the period states its expiry (stated without it: {items})",
+        "{table}: minden sor, amely a referencia-dátum előtt lejárt vagy az időszak alatt "
+        "lejáró tételt nevez meg, jelzi a lejáratot (lejárat nélkül szerepel: {items})",
+        "{table}: hver række, der nævner et element, som er udløbet før referencedatoen "
+        "eller udløber i perioden, angiver udløbet (nævnt uden det: {items})",
+        "{table}: jede Zeile, die ein vor dem Stichtag abgelaufenes oder im Zeitraum "
+        "ablaufendes Element nennt, gibt den Ablauf an (ohne ihn genannt: {items})"),
+    "control_threshold": (
+        "{table}: every verdict of the column \u201c{column}\u201d agrees with its figures "
+        "({items})",
+        "{table}: a(z) \u201e{column}\u201d oszlop minden ítélete egyezik a saját számaival "
+        "({items})",
+        "{table}: hver vurdering i kolonnen \u00bb{column}\u00ab stemmer med sine tal "
+        "({items})",
+        "{table}: jede Bewertung der Spalte \u201e{column}\u201c stimmt mit ihren Zahlen "
+        "überein ({items})"),
+    "control_item_unnamed": (
+        "{table}: every item expired before the reference date or expiring within the "
+        "period is named in the result where its holder is (not named: {items})",
+        "{table}: minden, a referencia-dátum előtt lejárt vagy az időszak alatt lejáró "
+        "tétel szerepel az eredményben ott, ahol a birtokosa (nem szerepel: {items})",
+        "{table}: hvert element, der er udløbet før referencedatoen eller udløber i "
+        "perioden, er nævnt i resultatet, hvor dets indehaver er (ikke nævnt: {items})",
+        "{table}: jedes vor dem Stichtag abgelaufene oder im Zeitraum ablaufende Element "
+        "wird im Ergebnis dort genannt, wo sein Inhaber steht (nicht genannt: {items})"),
+    "control_item_conflict": (
+        "{table}: the rows of one item agree in the column \u201c{column}\u201d "
+        "(contradicting rows: {items})",
+        "{table}: ugyanannak a tételnek a sorai egyeznek a(z) \u201e{column}\u201d oszlopban "
+        "(egymásnak ellentmondó sorok: {items})",
+        "{table}: rækkerne for samme element stemmer overens i kolonnen \u00bb{column}\u00ab "
+        "(modstridende rækker: {items})",
+        "{table}: die Zeilen desselben Elements stimmen in der Spalte \u201e{column}\u201c "
+        "überein (widersprüchliche Zeilen: {items})"),
+    "control_item_repeat": (
+        "{table}: no row repeats another in every column (repeated rows: {n}, naming {items})",
+        "{table}: egyik sor sem ismétel meg teljesen egy másikat (ismétlődő sorok: {n}, "
+        "ezekkel: {items})",
+        "{table}: ingen række gentager en anden i alle kolonner (gentagne rækker: {n}, "
+        "med {items})",
+        "{table}: keine Zeile wiederholt eine andere in allen Spalten (wiederholte Zeilen: "
+        "{n}, mit {items})"),
+    "control_item_mislabel": (
+        "{table}: an item that expires within the period is not called expired ({items})",
+        "{table}: a projekt alatt lejáró tétel nem szerepel lejártként ({items})",
+        "{table}: et element, der udløber i perioden, kaldes ikke udløbet ({items})",
+        "{table}: ein im Zeitraum ablaufendes Element wird nicht als abgelaufen bezeichnet "
+        "({items})"),
+    "control_item_missing": (
+        "{table}: every item of the sources' numbered list has its row (missing: {items})",
+        "{table}: a források számozott listájának minden tételéhez van sor (hiányzik: "
+        "{items})",
+        "{table}: hvert element i kildernes nummererede liste har sin række (mangler: "
+        "{items})",
+        "{table}: jedes Element der nummerierten Liste der Quellen hat seine Zeile (fehlt: "
+        "{items})"),
+    "control_item_shortfall": (
+        "{table}: every figure beyond the threshold the sources set for its item is marked "
+        "as not met (unmarked: {items})",
+        "{table}: minden, a forrásban rögzített küszöböt nem teljesítő érték nem "
+        "teljesülőként van jelölve (jelöletlen: {items})",
+        "{table}: hver værdi, der ikke overholder kildernes tærskel for sit element, er "
+        "markeret som ikke opfyldt (umarkeret: {items})",
+        "{table}: jeder Wert, der den in den Quellen festgelegten Schwellenwert seines "
+        "Elements nicht einhält, ist als nicht erfüllt markiert (nicht markiert: {items})"),
+    # X26: a compliance matrix's "met" without a commitment of its own requirement
+    "control_compliance": (
+        "{table}: every \u201cmet\u201d status of the column \u201c{column}\u201d rests on a "
+        "commitment of its own requirement (corrected in {n} rows, not backed: {items})",
+        "{table}: a(z) \u201e{column}\u201d oszlop minden \u201eteljesül\u201d állapota a saját "
+        "követelményéhez tartozó vállalásra épül ({n} sor javítva, nem alátámasztott: "
+        "{items})",
+        "{table}: hver \u00bbopfyldt\u00ab-status i kolonnen \u00bb{column}\u00ab bygger på et "
+        "tilsagn til netop dette krav ({n} rækker rettet, ikke underbygget: {items})",
+        "{table}: jeder Status \u201eerfüllt\u201c der Spalte \u201e{column}\u201c beruht auf "
+        "einer Zusage zur eigenen Anforderung ({n} Zeilen korrigiert, nicht belegt: "
+        "{items})"),
+    # R-M9: a refinement's correction, compared with the result it refines
+    "control_refine_column": (
+        "{table}: the requested correction changed the column \u201c{column}\u201d (its values "
+        "are the same as in the previous result)",
+        "{table}: a kért javítás megváltoztatta a(z) \u201e{column}\u201d oszlopot (az értékei "
+        "ugyanazok, mint az előző eredményben)",
+        "{table}: den ønskede rettelse ændrede kolonnen \u00bb{column}\u00ab (dens værdier er "
+        "de samme som i det forrige resultat)",
+        "{table}: die gewünschte Korrektur hat die Spalte \u201e{column}\u201c geändert (ihre "
+        "Werte sind dieselben wie im vorherigen Ergebnis)"),
+    "control_refine_any": (
+        "The requested correction changed a value of the result (every value is the same as "
+        "in the previous result)",
+        "A kért javítás megváltoztatta az eredmény egy értékét (minden érték ugyanaz, mint az "
+        "előző eredményben)",
+        "Den ønskede rettelse ændrede en værdi i resultatet (alle værdier er de samme som i "
+        "det forrige resultat)",
+        "Die gewünschte Korrektur hat einen Wert des Ergebnisses geändert (alle Werte sind "
+        "dieselben wie im vorherigen Ergebnis)"),
+    # W5: what a refinement keeps of the result it refines
+    "control_refine_kept_table": (
+        "The table \u201c{table}\u201d of the previous result is kept in the refined result",
+        "Az előző eredmény \u201e{table}\u201d táblája megmaradt a finomított eredményben",
+        "Tabellen \u00bb{table}\u00ab fra det forrige resultat er bevaret i det forfinede "
+        "resultat",
+        "Die Tabelle \u201e{table}\u201c des vorherigen Ergebnisses ist im verfeinerten "
+        "Ergebnis erhalten"),
+    "control_refine_kept_column": (
+        "{table}: the column \u201c{column}\u201d of the previous result is kept",
+        "{table}: az előző eredmény \u201e{column}\u201d oszlopa megmaradt",
+        "{table}: kolonnen \u00bb{column}\u00ab fra det forrige resultat er bevaret",
+        "{table}: die Spalte \u201e{column}\u201c des vorherigen Ergebnisses ist erhalten"),
+    "control_refine_kept_rows": (
+        "{table}: the rows of the previous result are kept (missing: {rows})",
+        "{table}: az előző eredmény sorai megmaradtak (hiányzik: {rows})",
+        "{table}: rækkerne fra det forrige resultat er bevaret (mangler: {rows})",
+        "{table}: die Zeilen des vorherigen Ergebnisses sind erhalten (fehlt: {rows})"),
+    "refine_restored": (
+        "\u201c{table}\u201d is taken over unchanged from the previous result: the refinement "
+        "did not ask to change it, and this run did not compute it again.",
+        "A(z) \u201e{table}\u201d változatlanul az előző eredményből került át: a finomítás "
+        "nem kérte a módosítását, és ez a futás nem számolta újra.",
+        "\u00bb{table}\u00ab er overtaget uændret fra det forrige resultat: forfiningen bad "
+        "ikke om at ændre den, og denne kørsel beregnede den ikke igen.",
+        "\u201e{table}\u201c wurde unverändert aus dem vorherigen Ergebnis übernommen: die "
+        "Verfeinerung hat keine Änderung daran verlangt, und dieser Lauf hat sie nicht neu "
+        "berechnet."),
+    "refine_restored_section": (
+        "The part \u201c{heading}\u201d is taken over unchanged from the previous result: the "
+        "refinement did not ask to change it.",
+        "A(z) \u201e{heading}\u201d rész változatlanul az előző eredményből került át: a "
+        "finomítás nem kérte a módosítását.",
+        "Afsnittet \u00bb{heading}\u00ab er overtaget uændret fra det forrige resultat: "
+        "forfiningen bad ikke om at ændre det.",
+        "Der Teil \u201e{heading}\u201c wurde unverändert aus dem vorherigen Ergebnis "
+        "übernommen: die Verfeinerung hat keine Änderung daran verlangt."),
     "summary_rows": (
         "{where}: {n} subtotal, total or group heading rows of the file were not counted as "
         "data, so no figure is counted twice.",
@@ -472,6 +777,22 @@ TEXT = {
         "Nur diese Dateitypen der Auswahl wurden gelesen: {types}."),
     "table": ("table {table}", "{table} tábla", "tabel {table}", "Tabelle {table}"),
     "document": ("document", "dokumentum", "dokument", "Dokument"),
+    # F2 (R-M12): a scheduled run, and the mark of a file saved without approval
+    "scheduled_notice": (
+        "Scheduled run, without human approval ({date})",
+        "Ütemezett futás, emberi jóváhagyás nélkül ({date})",
+        "Planlagt kørsel, uden menneskelig godkendelse ({date})",
+        "Geplanter Lauf, ohne menschliche Freigabe ({date})"),
+    "scheduled_run": (
+        "Scheduled run on {date} (time zone of the box: {zone}).",
+        "Ütemezett futás: {date} (a box időzónája: {zone}).",
+        "Planlagt kørsel den {date} (boksens tidszone: {zone}).",
+        "Geplanter Lauf am {date} (Zeitzone der Box: {zone})."),
+    "scheduled_shift": (
+        "The periods of the request were moved to the run: {shifts}.",
+        "A kérés időszakai a futáshoz igazítva: {shifts}.",
+        "Anmodningens perioder er flyttet til kørslen: {shifts}.",
+        "Die Zeiträume der Anfrage wurden an den Lauf angepasst: {shifts}."),
 }
 
 PARAM_SOURCES = {
@@ -555,9 +876,19 @@ _TRUE = frozenset(("1", "true", "yes", "y", "x"))
 _FALSE = frozenset(("0", "false", "no", "n", ""))
 
 
+def _is_null(value):
+    """32/4 (X47): an empty cell, also the word "null" a step wrote into a text column
+    (a category without rows): never shown or given to the writer as a word."""
+    return value is None or (isinstance(value, str) and value.strip().lower() == "null")
+
+
+def _prompt_cell(value):
+    return "" if _is_null(value) else str(value)
+
+
 def display(value, fmt, lang, codes=None):
     """A cell as the report shows it."""
-    if value is None:
+    if _is_null(value):
         return ""
     if fmt == "flag" or isinstance(value, bool):
         key = str(value).strip().lower()
@@ -599,6 +930,7 @@ def excel_format(fmt):
 # -- the number check ------------------------------------------------------------------
 
 _DIGITS = re.compile(r"\d+(?:[.,]\d+)*")
+_GROUPED = re.compile(r"(?<![\d.,])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+)([.,]\d+)?(?![\d])")
 _NUMBER = re.compile(r"(?<![\w.,])([-+\u2212]?)(\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?"
                      r"|\d+(?:[.,]\d+)*)(?![\w])(\s?%)?")
 _SCALES = ((re.compile(r"^\s*(?:billion|milli[aá]rd\w*|mrd\.?)(?!\w)", re.I), 1e9),
@@ -642,11 +974,40 @@ def _readings(body):
 
 
 class Grounding:
-    """The numbers a report's text may hold: the result's and the sources'."""
+    """The numbers a report's text may hold: the result's and the sources'. X13/UC24: the
+    texts they come from too (`sources`, grounding_of), for the figures a text works out
+    of them (arith_check: "(44 640 − 193) / 44 640 = 99,57%")."""
 
     def __init__(self):
         self._values = set()
         self._sorted = None
+        self.sources = []
+        self._source_chars = 0
+
+    def add_source(self, text):
+        """A text the figures of the report may be worked out of (bounded)."""
+        text = str(text or "").strip()
+        if text and self._source_chars < ARITH_SOURCE_CHARS:
+            text = text[:ARITH_SOURCE_CHARS - self._source_chars]
+            self.sources.append(text)
+            self._source_chars += len(text)
+
+    def derived(self, text, spans):
+        """The `spans` (ungrounded figures of `text`) less those the arithmetic of the text
+        proves from the sources' figures: an equation that holds, a percentage, a sum, a
+        date range's days or a time constant named with its unit (arith_check). A figure
+        the check finds wrong stays."""
+        if not spans or not self.sources:
+            return spans
+        try:
+            checked = arith_check.check(text, self.sources)
+            proven = set(checked.proven) - set(checked.bad)
+            left = {arith_check._digits(written) for _, _, written in spans} - proven
+            proven |= {digits for digits, _ in arith_check.implicit(
+                text, self.sources, left, results=checked.values)} - set(checked.bad)
+        except Exception:  # noqa: BLE001 -- the check only ever keeps more of the text
+            return spans
+        return [span for span in spans if arith_check._digits(span[2]) not in proven]
 
     def add(self, value):
         if _is_number(value):
@@ -656,9 +1017,22 @@ class Grounding:
             self.add_text(value)
 
     def add_text(self, value):
-        for match in _DIGITS.finditer(str(value or "")):
+        text = str(value or "")
+        for match in _DIGITS.finditer(text):
             for number, _ in _readings(match.group(0)):
                 self._values.add(number)
+        # W9: "4 850 Ft/db" of a product sheet is 4850, as numbers_in reads the text written
+        # from it; every run of whole groups counts ("1 250 400": 1250, 250400, 1250400)
+        for match in _GROUPED.finditer(text):
+            groups = re.split(r"[ \u00a0\u202f]", match.group(1))
+            fraction = match.group(2) or ""
+            for first in range(len(groups) - 1):
+                for last in range(first + 1, len(groups)):
+                    body = "".join(groups[first:last + 1])
+                    if last == len(groups) - 1:
+                        body += fraction
+                    for number, _ in _readings(body):
+                        self._values.add(number)
         self._sorted = None
 
     def add_all(self, value, skip=("sql",)):
@@ -715,8 +1089,9 @@ def numbers_in(text):
 
 
 def ungrounded(text, grounding):
-    return [(start, end, written) for start, end, written, body, scale in numbers_in(text)
-            if not grounding.has(body, scale)]
+    spans = [(start, end, written) for start, end, written, body, scale in numbers_in(text)
+             if not grounding.has(body, scale)]
+    return grounding.derived(text or "", spans) if spans else spans
 
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])[ \t]+|\n")
@@ -750,9 +1125,13 @@ def grounding_of(result, store=None, texts=()):
     """The numbers of the result, the request and the sources."""
     found = Grounding()
     found.add_text(result.get("request"))
+    found.add_source(result.get("request"))
+    for item in texts or ():
+        found.add_source(item[1] if isinstance(item, (list, tuple)) else item)
     found.add_all(result.get("params") or {})
     for row in result.get("parameters") or []:
         found.add_all({key: row.get(key) for key in ("value", "value_text", "quote")})
+        found.add_source(row.get("quote"))
     for table in result.get("tables") or []:
         rows = table.get("rows") or []
         found.add(len(rows))
@@ -762,6 +1141,7 @@ def grounding_of(result, store=None, texts=()):
         for row in rows:
             for value in row:
                 found.add(value)
+            found.add_source(_row_source(table.get("columns") or [], row))
         for index in range(len(table.get("columns") or [])):
             counts = {}
             for row in rows:
@@ -796,6 +1176,7 @@ def grounding_of(result, store=None, texts=()):
             for row in table["rows"]:
                 for value in row[1:]:
                     found.add(value)
+                found.add_source(_row_source(table["columns"][1:], row[1:]))
                 cells += len(row)
                 if cells >= SOURCE_CELLS:
                     break
@@ -804,16 +1185,25 @@ def grounding_of(result, store=None, texts=()):
     return found
 
 
+def _row_source(columns, row):
+    """A table row as a source text for arith_check: "label: value; …" (its column sums)."""
+    return "; ".join("%s: %s" % (label, value) for label, value in zip(columns, row)
+                     if value is not None and value != "")
+
+
 # -- the description -------------------------------------------------------------------
 
 def _specs(result):
-    """The output specs of the recipes, by stored table and by (method, title)."""
+    """The output specs of the recipes, by stored table and by (method, title); a title is
+    the output's English one or its wording in a report language (a result's `view_of`
+    names it in the request's language)."""
     by_table, by_title = {}, {}
     for record in result.get("recipes") or []:
         for output in record.get("outputs") or []:
             if isinstance(output, dict):
                 by_table.setdefault(output.get("table"), output)
-                by_title.setdefault((record.get("method"), output.get("title")), output)
+                for title in [output.get("title")] + list((output.get("titles") or {}).values()):
+                    by_title.setdefault((record.get("method"), title), output)
     return by_table, by_title
 
 
@@ -855,7 +1245,8 @@ def _tables(result):
         keys = list(table.get("keys") or columns)
         entry = {"id": "t%d" % index, "name": str(table.get("name") or ""),
                  "name_source": str(table.get("name") or ""),
-                 "origin": origin,
+                 "origin": origin, "working": bool(table.get("working")),
+                 "restored": bool(table.get("restored")),
                  "method": table.get("method"), "version": table.get("version"),
                  "step": table.get("step"), "table": table.get("table"),
                  "view_of": table.get("view_of"),
@@ -997,6 +1388,8 @@ def _open_questions(result):
                     "status": question.get("status"), "answer": question.get("default")}
             if question.get("kind"):
                 item["kind"] = question["kind"]
+            if question.get("basis_found") and question.get("basis"):
+                item["basis"] = str(question["basis"])
             found.append(item)
     return found
 
@@ -1006,6 +1399,9 @@ def question_line(item, lang):
     is left open, an assumed one says its answer."""
     if item.get("kind") == "missing_input":
         return phrase("missing_input", lang, question=item["question"])
+    if item["status"] == "assumed" and item.get("basis"):
+        return phrase("assumed_basis", lang, question=item["question"],
+                      answer=answer_text(item["answer"], lang), basis=item["basis"])
     if item["status"] == "assumed":
         return phrase("assumed", lang, question=item["question"],
                       answer=answer_text(item["answer"], lang))
@@ -1073,9 +1469,13 @@ def _base(result, lang):
         "parameters": [dict(row, label=pretty_label(str(row.get("name") or "")))
                        for row in result.get("parameters") or []],
         "controls": _controls(result, lang),
-        # the engine's English note on an unverified parameter is worded by the code
+        # the engine's English note on an unverified parameter is worded by the code, and
+        # so are the notes on a foreign script (_mark_scripts()) and on an instruction to
+        # an AI in a source (_mark_instructions())
         "assumptions": [str(item) for item in plan.get("assumptions") or []
-                        if not _UNVERIFIED.match(str(item))],
+                        if not _UNVERIFIED.match(str(item)) and
+                        not answer_guard.is_foreign_note(str(item)) and
+                        not source_instruction.is_note(str(item))],
         "not_covered": [str(item) for item in plan.get("not_covered") or []],
         "open_questions": _open_questions(result),
         "not_computed": _not_computed(result),
@@ -1131,6 +1531,119 @@ def _kept_header(sourced, index, label):
     """A source file's header is shown as the file writes it, unless the file writes it
     as an identifier (a CSV export's unit_price): that is translated like an alias."""
     return index < len(sourced) and bool(sourced[index]) and not _identifier(label)
+
+
+def _source_headers(store):
+    """{column id: header as the file writes it} of the source tables, for the ids that
+    name one header only (an id has no accents: "beszallito" is "Beszállító")."""
+    found, clash = {}, set()
+    for table in (store.catalog() if store is not None else ()):
+        if table.get("kind") != "source":
+            continue
+        for column in table.get("columns") or []:
+            name, original = column.get("name"), str(column.get("original") or "").strip()
+            if not name or not original or _identifier(original):
+                continue
+            if found.setdefault(name, original) != original:
+                clash.add(name)
+    return {name: header for name, header in found.items() if name not in clash}
+
+
+def _readable_headers(report, heads, lang):
+    """The engine's own column (`_row`) as words, and a result column that only shows
+    its query alias ("ervenyes_ig") as the header of the source column it keeps."""
+    for table in report["tables"]:
+        keys = table.get("keys") or []
+        for index, label in enumerate(table["columns"]):
+            key = str(keys[index]) if index < len(keys) else str(label)
+            if key == "_row":
+                table["columns"][index] = phrase("source_row", lang)
+            elif key in heads and label in (key, pretty_label(key)):
+                table["columns"][index] = heads[key]
+
+
+_WORD = re.compile(r"[^\W\d_]+")
+MAX_ACCENT_TEXT = 2 * 1024 * 1024    # characters of the documents read for spellings
+
+
+def _unaccented(word):
+    folded = unicodedata.normalize("NFKD", word.lower())
+    return "".join(ch for ch in folded if not unicodedata.combining(ch))
+
+
+def _accent_forms(store, texts, query):
+    """{word without accents: its one accented spelling} as the source headers, the
+    documents and the request write it; a word written more ways ("kor", "kör") is left
+    out, so is a word the sources also write without accents."""
+    found = {}
+
+    def add(text):
+        for word in _WORD.findall(text or ""):
+            spelt = word.lower()
+            found.setdefault(_unaccented(spelt), set()).add(spelt)
+
+    for table in (store.catalog() if store is not None else ()):
+        if table.get("kind") == "source":
+            for column in table.get("columns") or []:
+                add(str(column.get("original") or ""))
+    left = MAX_ACCENT_TEXT
+    for item in texts or ():
+        text = item[1] if isinstance(item, (list, tuple)) and len(item) > 1 else item
+        text = str(text or "")[:left]
+        add(text)
+        left -= len(text)
+        if left <= 0:
+            break
+    add(str(query or ""))
+    forms = {}
+    for plain, spellings in found.items():
+        if len(spellings) == 1:
+            spelt = next(iter(spellings))
+            if spelt != plain:
+                forms[plain] = spelt
+    return forms
+
+
+def _accented_headers(report, store, texts, query, lang):
+    """Q8 (R-M4, 4th part): a column label written without accents ("Tanusitvany
+    azonosito", "ervenyes ig": a query alias or an extracted field that names no source
+    column exactly) gets the accents its words have in the sources ("Tanúsítvány
+    azonosító"). Only a word the sources spell one way only is changed; a label that
+    has an accent already, and an English report, stay as they are. A parameter's label
+    gets them too: its name is an ASCII snake_case one ("elteresi_szintek"), shown as it
+    is when no editor translated it (a failed task's report has none; UC04: "Elteresi
+    szintek")."""
+    if lang == "en":
+        return
+
+    def plain(label):
+        return isinstance(label, str) and label.isascii() and _WORD.search(label)
+
+    labels = [label for table in report["tables"] for label in table["columns"]
+              if plain(label)] + \
+        [row.get("label") for row in report.get("parameters") or [] if plain(row.get("label"))]
+    if not labels:
+        return
+    forms = _accent_forms(store, texts, query)
+    if not forms:
+        return
+
+    def swap(match):
+        word = match.group(0)
+        spelt = forms.get(word.lower())
+        if not spelt:
+            return word
+        if len(word) > 1 and word.isupper():
+            return spelt.upper()
+        return spelt[:1].upper() + spelt[1:] if word[:1].isupper() else spelt
+
+    for table in report["tables"]:
+        table["columns"] = [_WORD.sub(swap, label)
+                            if isinstance(label, str) and label.isascii() else label
+                            for label in table["columns"]]
+    for row in report.get("parameters") or []:
+        if plain(row.get("label")):
+            row["label"] = _WORD.sub(swap, row["label"])
 
 
 def _digits(value):
@@ -1241,8 +1754,12 @@ def editor_system(lang):
 
 def editor_prompt(report, result, items):
     lang = report["lang"]
-    lines = ["REQUEST:", str(report["request"] or ""), "",
-             "STATUS: %s" % report["status"]]
+    lines = ["REQUEST:", str(report["request"] or ""), ""]
+    if result.get("refines_request"):
+        # W5: the result answers the original request with the REQUEST's change
+        lines += ["ORIGINAL REQUEST (the REQUEST refines its result; the text covers the "
+                  "whole result, not only the change):", str(result["refines_request"]), ""]
+    lines.append("STATUS: %s" % report["status"])
     if report["stopped"] or report.get("stop_code"):
         lines.append("STOPPED: %s" % phrase(
             "stop_" + report["stop_code"] if report.get("stop_code") in STOP_CODES
@@ -1288,6 +1805,8 @@ def editor_prompt(report, result, items):
         elif table["origin"] == "recipe_view":
             origin = ('figures of tested method "%s", in an order chosen for this task'
                       % _method_title(report, table["method"]))
+        elif table.get("restored"):
+            origin = "taken over unchanged from the previous result"
         else:
             origin = "computed for this task"
         lines.append('%s "%s" (%s; %d rows; in the document: %s)' % (
@@ -1385,9 +1904,9 @@ def _call(model, system, user, history=None):
     return reply.get("content") if isinstance(reply, dict) else reply
 
 
-def _edit(report, result, model, grounding, items):
+def _edit(report, result, model, grounding, items, background=""):
     editor = report["editor"]
-    system = editor_system(report["lang"])
+    system = editor_system(report["lang"]) + ("\n\n" + background if background else "")
     user = editor_prompt(report, result, items)
     ids = {table["id"] for table in report["tables"]}
     found, prompt, history, translations = None, user, None, {}
@@ -1413,7 +1932,8 @@ def _edit(report, result, model, grounding, items):
             report["number_check"]["first"] = {
                 "numbers": total, "grounded": total - sum(len(v) for v in bad.values())}
         missing = _missing_translations(report, items, translations)
-        if not bad and not missing:
+        english = _english_words(report, found, user)
+        if not bad and not missing and not english:
             break
         asks = []
         if bad:
@@ -1428,8 +1948,24 @@ def _edit(report, result, model, grounding, items):
                         % ", ".join(missing[:MAX_MISSING_SHOWN]) +
                         (" (and %d more)" % (len(missing) - MAX_MISSING_SHOWN)
                          if len(missing) > MAX_MISSING_SHOWN else ""))
+        if english:
+            editor["english"] = list(english)
+            asks.append("Your %s text carries English words (%s): write them in %s."
+                        % ((LANG_NAMES[report["lang"]], ", ".join(english[:8]),
+                            LANG_NAMES[report["lang"]])))
         prompt = " ".join(asks) + " Reply with the whole JSON object again."
     return found, translations
+
+
+def _english_words(report, found, prompt):
+    """Test 6 (V3): the English words of a Hungarian report's own text (title, summary,
+    sections, translations) that the request and the tables do not write
+    (answer_guard.english_words)."""
+    if report["lang"] != "hu":
+        return []
+    texts = [value for _, value in _texts(found)] + [
+        str(value) for value in (found.get("translations") or {}).values()]
+    return answer_guard.english_words("\n".join(text for text in texts if text), prompt)
 
 
 def _missing_translations(report, items, translations):
@@ -1523,17 +2059,18 @@ def coverage_notes(result, lang):
     return notes
 
 
-def describe(result, model=None, lang=None, store=None, texts=()):
+def describe(result, model=None, lang=None, store=None, texts=(), background=""):
     """The report description of an office agent result (see the module doc).
     `store` (the task's tablestore) and `texts` ([(path, text)] of the documents) widen
-    the number check to the sources."""
+    the number check to the sources; `background` (the user's own profile, F1) goes
+    after the editor's rules."""
     lang = report_lang(lang or result.get("lang"))
     report = _base(result, lang)
     items, refs = _translatables(report)
     found, translations = None, {}
     if model is not None and result.get("status") != QUESTION:
         grounding = grounding_of(result, store, texts)
-        found, translations = _edit(report, result, model, grounding, items)
+        found, translations = _edit(report, result, model, grounding, items, background)
         if found is not None:
             total, bad = _check(found, grounding)
             check = report["number_check"]
@@ -1550,6 +2087,8 @@ def describe(result, model=None, lang=None, store=None, texts=()):
     report["editor"]["status"] = "written" if found is not None else \
         ("failed" if model is not None and result.get("status") != QUESTION else "none")
     _apply_translations(report, items, refs, translations)
+    _readable_headers(report, _source_headers(store), lang)
+    _accented_headers(report, store, texts, result.get("request"), lang)
     names = plain_names(report, result)
     for control in report["controls"]:
         control["rule"] = replace_names(control["rule"], names)
@@ -1565,6 +2104,8 @@ def describe(result, model=None, lang=None, store=None, texts=()):
                               for row in report["parameters"]
                               if row.get("source") == "unverified"]
     report["assumptions"] += summary_notes(report["sources"], lang)
+    report["assumptions"] += [phrase("refine_restored", lang, table=table["name"])
+                              for table in report["tables"] if table.get("restored")]
     if found is not None:
         report["title"] = replace_names(found["title"], names)
         report["summary"] = replace_table_refs(replace_names(found["summary"], names), report)
@@ -1581,6 +2122,210 @@ def describe(result, model=None, lang=None, store=None, texts=()):
     if rest:
         report["sections"].append({"heading": phrase("tables", lang), "text": "",
                                    "tables": rest})
+    _fix_english(report, result, store, texts, model)
+    _spell(report, result, model, store, texts)
+    _mark_scripts(report, result, store, texts, engine=True)
+    _mark_instructions(report, result, store, texts)
+    _screen_texts(report)
+    return report
+
+
+PROSE_SYSTEM = """You write a short document for a user from the SOURCES: the documents the \
+user selected. Nothing is calculated: you write, in LANGUAGE, what the sources say about what \
+the REQUEST asks for.
+
+Rules:
+- Use only what the SOURCES and the REQUEST say. Never add facts, names, causes or \
+recommendations they do not support.
+- Every number (figure, amount, size, date, percentage) must be written as in the sources or \
+the request. Never calculate, estimate or round a figure of your own.
+- When the request lists the parts (slides, chapters, points), write one section per part, in \
+its order, under its title.
+- A short title; a summary of two or three sentences; at most eight sections, each up to 120 \
+words or up to seven bullet lines starting with "- ".
+- Plain text only: no markdown tables, no headings inside a text.
+Reply with one JSON object only:
+{"title": "a short title", "summary": "two or three sentences", "sections": [{"heading": \
+"...", "text": "..."}]}"""
+
+# X47: a letter is one running text, never a table or a list of its points.
+PROSE_LETTER = """
+
+THE TEXT IS A LETTER: the REQUEST asks for a letter. Write it as one running letter in \
+LANGUAGE, from the sender the request names (else the company of the background, when it \
+gives one). The sections are the letter's parts in their order, each with an empty \
+heading: the addressee (when the sources name one), the salutation, two to five \
+paragraphs of running sentences, the closing with the sender's name. No bullet lines, no \
+numbered points, no table, no headings. A date only as the sources or the request write \
+it. The title is the letter's subject; the summary is one sentence on what the letter is \
+for (it is not printed in the letter)."""
+PROSE_TABLE_ROWS = 40   # the rows of a table given to the writer of a letter
+_LIST_MARK = re.compile(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+")
+
+
+def prose_prompt(result, texts, context=None):
+    import office_agent
+    lines = ["REQUEST:", str(result.get("request") or "")[:3000]]
+    if context:
+        # W5: a refinement rewrites the result it refines (task_context.build)
+        lines += ["", str(context)]
+    filled = [table for table in result.get("tables") or [] if table.get("rows")]
+    if filled:
+        # X47: a letter's points the steps put in a table are material for its text
+        lines += ["", "TABLES (computed from the sources; material, not the text's form):"]
+        for table in filled:
+            lines.append("%s: %s" % (table.get("name") or "", " | ".join(
+                str(column) for column in table.get("columns") or [])))
+            lines += [" | ".join(_prompt_cell(value) for value in row)[:600]
+                      for row in table["rows"][:PROSE_TABLE_ROWS]]
+    elif result.get("tables"):
+        lines += ["", "TABLES (computed, no rows): " + ", ".join(
+            str(table.get("name") or "") for table in result["tables"])]
+    lines += ["", "SOURCES:", office_agent.texts_block(texts) or "(none)"]
+    return "\n".join(lines)
+
+
+def describe_prose(result, model, lang=None, store=None, texts=(), background="",
+                   context=None, letter=False, stands_for=()):
+    """R-M16: the report of a task that calculates nothing: its text written from the
+    documents (`texts`, [(path, text)]) by one model call and one correction, every
+    number checked against the sources and the request (a sentence holding one they do
+    not is removed). None when the model gave no usable text. The tables of `result`
+    (none or without rows) stay as they are. `context`: the conversation block of a
+    follow-up or a refinement (task_context.build), read with the REQUEST. `letter`
+    (X47): the text is a running letter (PROSE_LETTER), its parts without headings and
+    the .docx without the summary. `stands_for` (34/3): the names of the steps the text
+    itself stands for (a letter the planner planned as a step): they are not listed as
+    not computed."""
+    lang = report_lang(lang or result.get("lang"))
+    report = _base(result, lang)
+    report["not_computed"] = [item for item in report["not_computed"]
+                              if item["name"] not in stands_for]
+    report["prose"] = True
+    if letter:
+        report["letter"] = True
+    report["tables"] = []
+    report["status_line"] = phrase("status_prose", lang)
+    # the planner's words are about a calculation that did not take place
+    report["assumptions"], report["not_covered"] = [], []
+    if model is None or not texts:
+        return None
+    grounding = grounding_of(result, store, texts)
+    system = PROSE_SYSTEM.replace("LANGUAGE", LANG_NAMES[lang]) + \
+        (PROSE_LETTER.replace("LANGUAGE", LANG_NAMES[lang]) if letter else "") + \
+        ("\n\n" + background if background else "")
+    user = prose_prompt(result, texts, context)
+    editor = report["editor"]
+    found, prompt, history = None, user, None
+    for attempt in range(1, EDITOR_ATTEMPTS + 1):
+        editor["attempts"] = attempt
+        try:
+            reply = _call(model, system, prompt, history)
+        except Exception as e:  # noqa: BLE001 -- no text: the task has no result
+            if getattr(e, "code", None) == "cancelled":
+                raise
+            editor["error"] = str(e)[:300]
+            break
+        history = [{"role": "user", "content": user}, {"role": "assistant", "content": reply}]
+        try:
+            candidate = parse_editor(reply, set())
+        except ReportError as e:
+            editor["error"] = str(e)
+            prompt = "Your reply could not be used: %s. Reply with the whole JSON object." % e
+            continue
+        editor["error"] = None
+        found = candidate
+        total, bad = _check(found, grounding)
+        if report["number_check"]["first"] is None:
+            report["number_check"]["first"] = {
+                "numbers": total, "grounded": total - sum(len(v) for v in bad.values())}
+        english = _english_words(report, found, user)
+        if not bad and not english:
+            break
+        asks = []
+        if bad:
+            written = []
+            for spans in bad.values():
+                written += [value for _, _, value in spans if value not in written]
+            asks.append("These numbers in your text are not in the sources or the request: "
+                        "%s. Rewrite the text without them." % ", ".join(written[:30]))
+        if english:
+            # test 9 (X40): as the editor of a calculated report is asked (_edit)
+            editor["english"] = list(english)
+            asks.append("Your %s text carries English words (%s): write them in %s."
+                        % (LANG_NAMES[lang], ", ".join(english[:8]), LANG_NAMES[lang]))
+        prompt = " ".join(asks) + " Reply with the whole JSON object again."
+    if found is None:
+        return None
+    total, bad = _check(found, grounding)
+    check = report["number_check"]
+    check.update(numbers=total, grounded=total - sum(len(v) for v in bad.values()))
+    for where, spans in bad.items():
+        kind, _, index = where.partition(":")
+        if kind in ("title", "summary"):
+            found[kind], removed = remove_sentences(found[kind], spans)
+        else:
+            section = found["sections"][int(index)]
+            field = "heading" if kind == "heading" else "text"
+            section[field], removed = remove_sentences(section[field], spans)
+        check["removed"] += removed
+    report["editor"]["status"] = "written"
+    report["title"] = found["title"] or phrase("task_result", lang)
+    report["summary"] = found["summary"]
+    report["sections"] = [dict(section, tables=[]) for section in found["sections"]
+                          if section["heading"] or section["text"]]
+    if letter:
+        # X47: a letter's parts are its paragraphs: no heading, no bullet or number marks
+        report["sections"] = [dict(section, heading="", text="\n".join(
+            _LIST_MARK.sub("", line) for line in section["text"].splitlines()))
+            for section in report["sections"] if section["text"].strip()]
+    if not (report["summary"] or any(section["text"] for section in report["sections"])):
+        return None
+    report["assumptions"] = coverage_notes(result, lang)
+    _fix_english(report, result, store, texts, model)
+    _spell(report, result, model, store, texts)
+    _mark_scripts(report, result, store, texts, engine=False)
+    _mark_instructions(report, result, store, texts)
+    _screen_texts(report)
+    return report
+
+
+def letter_template(result, lang=None, stands_for=(), sender=None):
+    """34/3: the letter worded by the code when the model wrote none (describe_prose gave
+    None twice): salutation, what goes with it (the names of the computed tables with
+    rows), the closing signed by `sender` ({"name", "role", "company"}: the requester's
+    own profile and the company profile; a part not known stays a placeholder). The
+    tables stay with it as its material; the result is partial with the stop
+    letter_template, which says why, and its status line says it is a template to
+    complete."""
+    lang = report_lang(lang or result.get("lang"))
+    report = _base(result, lang)
+    report["not_computed"] = [item for item in report["not_computed"]
+                              if item["name"] not in stands_for]
+    report.update(prose=True, letter=True, status=PARTIAL, stop_code="letter_template",
+                  stopped="the language model gave no usable letter text",
+                  status_line=phrase("status_letter_template", lang),
+                  title=phrase("letter_template_title", lang), summary="",
+                  assumptions=[], not_covered=[])
+    report["editor"]["status"] = "template"
+    left, right = _COLUMN_QUOTES[lang]
+    names = [left + table["name"] + right for table in report["tables"]
+             if table.get("rows") and table.get("name")]
+    body = phrase("letter_template_items", lang, items=", ".join(names)) if names else \
+        phrase("letter_template_plain", lang)
+    sender = {key: " ".join(str(value or "").split())
+              for key, value in (sender or {}).items()}
+    signature = [phrase("letter_template_closing", lang),
+                 sender.get("name") or phrase("letter_template_signer", lang)]
+    if sender.get("name") and sender.get("role"):
+        signature.append(sender["role"])
+    signature.append(sender.get("company") or phrase("letter_template_company", lang))
+    report["sections"] = [{"heading": "", "text": text, "tables": []} for text in (
+        phrase("letter_template_salutation", lang), body,
+        phrase("letter_template_contact", lang), "\n".join(signature))]
+    if report["tables"]:
+        report["sections"].append({"heading": phrase("tables", lang), "text": "",
+                                   "tables": [table["id"] for table in report["tables"]]})
     _screen_texts(report)
     return report
 
@@ -1620,6 +2365,205 @@ def _not_computed_lines(report):
     return lines
 
 
+def _script_sources(result, store, texts):
+    """The text a foreign run of the report may come from: the request, the documents,
+    the source tables and what the result shows, whose texts the engine has already
+    marked (office_agent), never its queries."""
+    parts = [result.get("request")]
+    parts += [part for path, text in texts or () for part in (path, text)]
+    for table in result.get("tables") or []:
+        parts += [table.get("name")] + list(table.get("columns") or [])
+        parts += [cell for row in table.get("rows") or [] for cell in row
+                  if isinstance(cell, str)]
+    plan = result.get("plan") or {}
+    parts += [plan.get("summary")] + list(plan.get("assumptions") or []) + \
+        list(plan.get("not_covered") or [])
+    parts += [question.get("question") for question in result.get("questions") or []]
+    parts += [control.get("rule") for control in result.get("controls") or []]
+    parts += [step.get(key) for step in result.get("steps") or [] for key in ("title", "task")]
+    sources = result.get("sources") or {}
+    parts += list(sources.get("documents") or [])
+    parts += [item.get(key) for item in sources.get("tables") or [] for key in ("path", "sheet")]
+    for table in (store.catalog() if store is not None else ()):
+        if table.get("kind") != "source":
+            continue
+        parts += [column.get("original") for column in table.get("columns") or []]
+        parts += [cell for row in store.table(table["name"])["rows"] for cell in row
+                  if isinstance(cell, str) and answer_guard.has_foreign(cell)]
+    return "\n".join(str(part) for part in parts if part)
+
+
+def _model_ask(model, num_predict, timeout, sampling):
+    def ask(system, user):
+        reply = model(system, user, num_predict=num_predict, timeout=timeout,
+                      sampling=dict(sampling))
+        return reply.get("content") if isinstance(reply, dict) else reply
+    return ask
+
+
+def _fix_english(report, result, store=None, texts=(), model=None):
+    """Test 9 (X40, UC14): the English connectives ("however") left in a Hungarian report's
+    own text after its editor (title, summary, sections, notes), replaced word by word
+    (answer_guard.replace_english); test 10 (33/6, CP-5 "Egy further megállapítás"): with
+    `model` and ADAPTER_SPELLCHECK=fix the other English words too, by the model's
+    corrections (answer_guard.fix_english). The words of the request and the sources stay."""
+    if report["lang"] != "hu" or \
+            answer_guard.names_language(str(result.get("request") or "")):
+        return
+    lang = LANG_NAMES[report["lang"]]
+    allowed = []
+    ask = _model_ask(model, spelling.NUM_PREDICT, spelling.MODEL_TIMEOUT, spelling.SAMPLING) \
+        if model is not None and spelling.mode() == "fix" else None
+
+    def fix(text):
+        if not text or not isinstance(text, str) or not answer_guard.english_words(text):
+            return text
+        if not allowed:
+            allowed.append(_script_sources(result, store, texts))
+        text = answer_guard.replace_english(text, lang, allowed[0])[0]
+        if ask is not None and answer_guard.english_words(text, allowed[0]):
+            text = answer_guard.fix_english(text, lang, allowed[0], ask=ask)[0]
+        return text
+    report["title"] = fix(report["title"])
+    report["summary"] = fix(report["summary"])
+    for section in report["sections"]:
+        section["heading"] = fix(section.get("heading"))
+        section["text"] = fix(section.get("text"))
+    for key in ("assumptions", "not_covered"):
+        report[key] = [fix(item) for item in report[key]]
+    for question in report["open_questions"]:
+        question["question"] = fix(question.get("question"))
+
+
+def _spell(report, result, model, store=None, texts=()):
+    """Tests 6-7 (V4): the misspelt words of the editor's own text (title, summary, section
+    headings and texts; never a table, a cell or a source's words) corrected by one short
+    model call (spelling.py, ADAPTER_SPELLCHECK); `editor.spelling` says what it did. Test
+    10 (33/6): then the broken sentences of a Hungarian report smoothed by one more short
+    call (answer_guard.smooth_texts, ADAPTER_SMOOTH); `editor.smoothed` counts them."""
+    if model is None or report["editor"].get("status") != "written" or \
+            spelling.mode() == "off":
+        return
+    fields = [("title", None), ("summary", None)] + [
+        (key, index) for index in range(len(report["sections"])) for key in ("heading", "text")]
+
+    def get(key, index):
+        return report[key] if index is None else report["sections"][index].get(key) or ""
+
+    allowed = "\n".join([_script_sources(result, store, texts)] + [
+        part for table in report["tables"]
+        for part in [table.get("name") or ""] + list(table.get("columns") or [])])
+
+    ask = _model_ask(model, spelling.NUM_PREDICT, spelling.MODEL_TIMEOUT, spelling.SAMPLING)
+    out, stats = spelling.check_texts([get(key, index) for key, index in fields],
+                                      report["lang"], allowed, ask=ask)
+    smoothed = 0
+    if spelling.mode() == "fix" and answer_guard.smooth_on() and report["lang"] == "hu":
+        # Test 10 (33/6, CP-5 "Jelen leveled … kísérlem meg"): the broken sentences
+        out, smoothed = answer_guard.smooth_texts(
+            out, LANG_NAMES[report["lang"]], allowed,
+            ask=_model_ask(model, answer_guard.SMOOTH_PREDICT, answer_guard.SMOOTH_TIMEOUT,
+                           {"temperature": 0}),
+            unknown=lambda words: spelling.unknown_words(words, report["lang"]),
+            doubtful=(stats or {}).get("kept") or ())
+    if not stats and not smoothed:
+        return
+    for (key, index), value in zip(fields, out):
+        if index is None:
+            report[key] = value
+        else:
+            report["sections"][index][key] = value
+    if smoothed:
+        report["editor"]["smoothed"] = smoothed
+    if not stats:
+        return
+    report["editor"]["spelling"] = {key: stats[key] for key in ("unknown", "fixed", "seconds")
+                                    if stats.get(key)}
+
+
+def _mark_scripts(report, result, store=None, texts=(), engine=True):
+    """A run of a foreign writing system the editor wrote (its title, summary,
+    sections and translations) that no source holds, marked "[…]" (answer_guard); the
+    note among the assumptions counts these and, with `engine`, the engine's marks in
+    the result (its note was left out of the assumptions in _base())."""
+    lang = LANG_NAMES[report["lang"]]
+    if not answer_guard.checked(lang, str(result.get("request") or "")):
+        return
+    mark = answer_guard.Marker(lambda: _script_sources(result, store, texts))
+    report["title"] = mark(report["title"])
+    report["summary"] = mark(report["summary"])
+    for section in report["sections"]:
+        section["heading"] = mark(section.get("heading"))
+        section["text"] = mark(section.get("text"))
+    for table in report["tables"]:
+        table["name"] = mark(table.get("name"))
+        table["columns"] = [mark(column) for column in table.get("columns") or []]
+    report["codes"] = {value: mark(words) for value, words in report["codes"].items()}
+    for control in report["controls"]:
+        control["rule"] = mark(control.get("rule"))
+    for key in ("assumptions", "not_covered"):
+        report[key] = [mark(item) for item in report[key]]
+    for question in report["open_questions"]:
+        question["question"] = mark(question.get("question"))
+    for method in report["methods"]:
+        method["title"] = mark(method.get("title"))
+    for row in report["parameters"]:
+        row["label"] = mark(row.get("label"))
+        if "unit_label" in row:
+            row["unit_label"] = mark(row["unit_label"])
+    for item in report["not_computed"]:
+        item["title"] = mark(item.get("title"))
+    count = mark.count
+    if engine:
+        plan = result.get("plan") or {}
+        count += int(result.get("foreign_marked") or 0) or sum(
+            int(re.search(r"\d+", item).group(0)) for item in plan.get("assumptions") or []
+            if answer_guard.is_foreign_note(item))
+    if count:
+        report["assumptions"].append(answer_guard.foreign_note(lang, count))
+
+
+def _instruction_sources(store, texts):
+    for item in texts or ():
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            yield str(item[0]), str(item[1] or "")
+    for table in (store.catalog() if store is not None else ()):
+        if table.get("kind") != "source":
+            continue
+        origin = table.get("source") or {}
+        name = origin.get("path") or origin.get("file") or table["name"]
+        for row in store.table(table["name"])["rows"]:
+            for cell in row:
+                if isinstance(cell, str) and len(cell) >= 8:
+                    yield name, cell
+
+
+def _mark_instructions(report, result, store=None, texts=()):
+    """22/4: the sources the engine found text addressed to an AI in
+    (result["source_instructions"], office_agent) are named in a note among the
+    assumptions, in the report's language; what the editor copied of that text (its title,
+    summary and sections) is marked as the engine marked the tables, and so is the text
+    in the model's SQL of the exported trace (the result's own steps keep it)."""
+    files = [str(name) for name in result.get("source_instructions") or []]
+    if not files:
+        return
+    lang = report["lang"]
+    count = int(result.get("instructions_marked") or 0)
+    if texts or store is not None:
+        finder = source_instruction.Finder(_instruction_sources(store, texts))
+        if finder:
+            report["title"] = finder.mark(report["title"], lang)[0]
+            report["summary"] = finder.mark(report["summary"], lang)[0]
+            for section in report["sections"]:
+                section["heading"] = finder.mark(section.get("heading"), lang)[0]
+                section["text"] = finder.mark(section.get("text"), lang)[0]
+            count += finder.marked
+            # the exported trace too: the model's SQL may hold the text as a literal
+            for item in report["trace"]["steps"]:
+                item["sql"] = finder.mark(item.get("sql"), lang, counted=False)[0]
+    report["assumptions"].append(source_instruction.task_note(lang, files, count))
+
+
 def _screen_texts(report):
     """The worded texts the task panel shows as the DOCX does (R-M4): the stop reason,
     each table's origin, each method's note, each parameter's value and the steps not
@@ -1627,6 +2571,10 @@ def _screen_texts(report):
     lang = report["lang"]
     report["stop_line"] = _stop_reason(report) if report["stopped"] or \
         report.get("stop_code") else ""
+    if not report["stop_line"] and report.get("status") == FAILED and \
+            report.get("not_computed"):
+        # K1: a result without tables always says why
+        report["stop_line"] = phrase("stop_steps_failed", lang)
     for table in report["tables"]:
         table["origin_text"] = _origin_note(table, lang,
                                             phrase("rows", lang, n=len(table["rows"])), report)
@@ -1663,11 +2611,17 @@ def _origin_note(table, lang, rows, report=None):
             table["method"]
         return phrase("origin_" + table["origin"].replace("recipe_", ""), lang,
                       method=method, version=table["version"], rows=rows)
+    if table.get("working"):
+        return phrase("origin_working", lang, rows=rows)
+    if table.get("restored"):
+        return phrase("origin_restored", lang, rows=rows)
     return phrase("origin_plan", lang, rows=rows)
 
 
 def _stop_reason(report):
     code = report.get("stop_code")
+    if code == "data_missing" and report.get("tables"):
+        return phrase("stop_data_missing_partial", report["lang"])
     return phrase("stop_" + code if code in STOP_CODES else "stop_other", report["lang"])
 
 
@@ -1721,12 +2675,37 @@ def _decimals(value):
     return AUTO_DECIMALS
 
 
+FRACTION_LIMIT = 1.5     # a share above it is not a fraction (0.08 = 8%)
+POINTS_LIMIT = 1000.0    # nor is a value above it a percentage point (8 = 8%)
+
+
+def percent_scale(values):
+    """How a percent column's numbers read: "fraction" (0.08 for 8%, shown times 100),
+    "points" (8 for 8%, shown as it is) or None when the column mixes both or holds
+    figures no percentage reaches (a value column of 0.005, 0.1 and 30): such a column
+    is not shown as a percentage at all (Q7: 0.005 must not read 0.0%)."""
+    numbers = [abs(value) for value in values if _is_number(value) and value]
+    if not numbers or max(numbers) <= FRACTION_LIMIT:
+        return "fraction"
+    if min(numbers) > FRACTION_LIMIT and max(numbers) <= POINTS_LIMIT:
+        return "points"
+    return None
+
+
 def percent_points(values):
     """Whether a percent column's numbers are percentage points already (8 for 8%), not
-    fractions (0.08): most of them are above 1.5. Such a column is shown as it is, never
-    multiplied by 100 again (8% must not read 800%)."""
-    numbers = [abs(value) for value in values if _is_number(value) and value]
-    return bool(numbers) and 2 * sum(1 for value in numbers if value > 1.5) > len(numbers)
+    fractions (0.08). Such a column is shown as it is, never multiplied by 100 again
+    (8% must not read 800%)."""
+    return percent_scale(values) == "points"
+
+
+def percent_format(fmt, values):
+    """The display format of a column given as percent:N: percent:N for fractions,
+    points:N for percentage points, else the plain number (auto), without a % sign."""
+    scale = percent_scale(values)
+    if scale == "points":
+        return "points:" + fmt.split(":", 1)[1]
+    return fmt if scale == "fraction" else "auto"
 
 
 def column_formats(table, codes=None):
@@ -1734,17 +2713,18 @@ def column_formats(table, codes=None):
     decimals: as many as its values need, at most AUTO_DECIMALS, so a value never
     shows fewer digits than on its own. A task query's column passing a method's
     codes on (see _code_columns) shows them as codes. A percent column holding
-    percentage points shows them with a % sign (points:N)."""
+    percentage points shows them with a % sign (points:N); one that mixes both shows the
+    numbers as they are (percent_scale)."""
     coded = set(_code_columns(table, codes)) if codes and table.get("origin") != "recipe" \
         else set()
     found = []
     for index, fmt in enumerate(table["formats"]):
         values = [row[index] for row in table["rows"]
                   if index < len(row) and _is_number(row[index])]
+        if fmt.startswith("percent:"):
+            fmt = percent_format(fmt, values)
         if fmt == "auto" and values:
             fmt = "number:%d" % max(_decimals(value) for value in values)
-        elif fmt.startswith("percent:") and percent_points(values):
-            fmt = "points:" + fmt[8:]
         elif index in coded:
             fmt = "code"
         found.append(fmt)
@@ -1897,15 +2877,17 @@ def local_time(now=None, offset=None):
     return time.gmtime(now + offset * 60) if offset is not None else time.localtime(now)
 
 
-def render_docx(report, frame=None, now=None, offset=None):
+def render_docx(report, frame=None, now=None, offset=None, logo=None):
     """The report as a short .docx (bytes): see the module doc. `frame` is an
-    organisation's templates.DocxFrame or None for the built-in look; `now` dates
-    the footer, at the caller's UTC `offset` (minutes) when given."""
+    organisation's templates.DocxFrame or None for the built-in look, whose page
+    header carries the organisation's `logo` (company_logo.Logo) when given;
+    `now` dates the footer, at the caller's UTC `offset` (minutes) when given."""
     lang = report["lang"]
     frame = report_layout.dress(
         frame if frame is not None else report_layout.builtin_frame(lang), report["title"],
         time.strftime("%Y-%m-%d", local_time(now, offset)),
-        phrase("page", lang, page="{page}", pages="{pages}"))
+        phrase("page", lang, page="{page}", pages="{pages}"),
+        logo=logo if frame is None else None)
     styles = frame.styles
     tables = {table["id"]: table for table in report["tables"]}
     place = placements(report)
@@ -1917,9 +2899,11 @@ def render_docx(report, frame=None, now=None, offset=None):
 
     add(report_layout.paragraph(report["title"], style=styles.get("title") or
                                 report_layout.title_style(frame) or styles.get("h1")))
+    if report.get("notice"):
+        add(report_layout.paragraph(report["notice"]))
     if report["status"] != DONE:
         add(report_layout.paragraph(report["status_line"]))
-    if report["summary"]:
+    if report["summary"] and not report.get("letter"):
         add(docgen.docx_paragraph("h1", phrase("summary", lang), styles) +
             _paragraphs(report["summary"], styles))
     for section in report["sections"]:
@@ -2011,7 +2995,7 @@ def render_docx(report, frame=None, now=None, offset=None):
 def _xlsx_cell(value, fmt, report):
     if fmt in ("flag", "code") or isinstance(value, bool):
         return display(value, fmt, report["lang"], report["codes"])
-    return value
+    return None if _is_null(value) else value
 
 
 _OVERVIEW_WIDTHS = [36, 22, 12, 22, 30]
@@ -2026,7 +3010,8 @@ def _text_height(text, chars):
 
 def _origin_kind(table, lang, report=None):
     kind = phrase({"recipe": "kind_recipe", "recipe_view": "kind_view"}.get(
-        table["origin"], "kind_plan"), lang)
+        table["origin"], "kind_working" if table.get("working") else
+        "kind_restored" if table.get("restored") else "kind_plan"), lang)
     if table["origin"] in ("recipe", "recipe_view") and report is not None:
         return "%s: %s" % (kind, _method_title(report, table["method"]))
     return kind
@@ -2057,6 +3042,8 @@ def _overview(report, sheets, now, offset=None):
         cells["B%d" % number] = "wrap"
 
     line([report["title"]], "title", 30)
+    if report.get("notice"):
+        line([report["notice"]])
     line([])
     labelled(phrase("status", lang), report["status_line"])
     if report["request"]:
@@ -2150,7 +3137,7 @@ def render_xlsx(report, now=None, offset=None):
 # -- PPTX --------------------------------------------------------------------------------
 
 DECK_COLUMNS = pptx_master.TABLE_COLUMNS
-DECK_ROWS = pptx_master.TABLE_ROWS
+DECK_OUTLINE_ROWS = 60      # a table the outline names goes on over slides up to this many rows
 
 
 def _deck_lines(value):
@@ -2168,10 +3155,13 @@ def _deck_lines(value):
     return lines
 
 
-def _deck_table(table, report, place, sheet):
+def _deck_table(table, report, place, sheet, whole=False):
     """(table, note) of a table's slide: at most DECK_COLUMNS columns (the first and the
-    last ones stay) and DECK_ROWS rows (the extract order of the method, else the first
-    rows), the values as the DOCX shows them; the note says what is left out."""
+    last ones stay) and the rows the DOCX shows (`place`): every row of a FULL table, the
+    EXTRACT_ROWS rows of an EXTRACT (the extract order of the method, else the first
+    rows); the values as the DOCX shows them; the note says what is left out. `whole`
+    (a table the deck outline names): every row up to DECK_OUTLINE_ROWS. pptx_master
+    puts the rows on as many slides as they need."""
     lang = report["lang"]
     formats = column_formats(table, report["codes"])
     columns = word_columns(table)[0]
@@ -2181,9 +3171,10 @@ def _deck_table(table, report, place, sheet):
     rows = table["rows"]
     spec = None
     indexes = list(range(len(rows)))
-    if len(rows) > DECK_ROWS:
+    if whole and len(rows) > DECK_OUTLINE_ROWS:
+        indexes = indexes[:DECK_OUTLINE_ROWS]
+    elif not whole and place == EXTRACT:
         indexes, spec = extract_rows(table)
-        indexes = indexes[:DECK_ROWS]
     shown = [[display(rows[index][c] if c < len(rows[index]) else None, formats[c], lang,
                       report["codes"]) for c in columns] for index in indexes]
     notes = []
@@ -2207,10 +3198,10 @@ def _bullet_notes(report):
 
 
 def _outline_slides(report):
-    """The slides of the report's `deck` record: a table the slide names is shown as the
-    other decks' tables are (a slide with bullets and a table is two slides, the bullets
-    first, as a text and a table of a section are); a figure's words are the model's, the
-    rows the stored ones."""
+    """The slides of the report's `deck` record: a slide that names a table is one slide
+    with its text above the table (pptx_master puts the rows on over more slides, the
+    same title "(2/3)" and the header on each, when they do not fit); a figure's words
+    are the model's, the rows the stored ones."""
     lang = report["lang"]
     deck = report["deck"]
     tables = {table["id"]: table for table in report["tables"]}
@@ -2234,20 +3225,21 @@ def _outline_slides(report):
             key = None
         if key and place[key] == EMPTY:
             key = None
-        if lines or not key:
-            slides.append({"title": title, "bullets": lines})
         if key:
-            grid, note = _deck_table(tables[key], report, place[key], sheets[key])
-            slides.append({"title": tables[key]["name"] if lines else title, "table": grid,
-                           "note": note})
+            grid, note = _deck_table(tables[key], report, place[key], sheets[key], whole=True)
+            slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
+        else:
+            slides.append({"title": title, "bullets": lines})
     return slides
 
 
 def deck_slides(report):
     """The report as slides (pptx_master's dicts): the cover, the summary, a slide per
-    section (its text, then each table as an extract of at most DECK_ROWS rows and
-    DECK_COLUMNS columns, "every row is on the sheet of the workbook"), the notes and the
-    sources, which stay last. The words are the report's (the editor's, the checked
+    section (its text with its first table below it, its other tables on a slide each
+    under their names; a table at most DECK_COLUMNS columns and the rows the DOCX shows,
+    an extract saying "every row is on the sheet of the workbook"; pptx_master carries
+    rows that do not fit over to continuation slides), the notes and the sources, which
+    stay last. The words are the report's (the editor's, the checked
     ones), the figures the stored rows' own; the cover has no date (the writer adds it).
     A report with a `deck` (deck_outline: the slides the request or its outline file asked
     for) gets those slides instead, in their order and under their titles."""
@@ -2260,7 +3252,8 @@ def deck_slides(report):
     place = placements(report)
     sheets = sheet_names(report)
     slides = [{"cover": True, "title": report["title"],
-               "body": [report["status_line"]] if report["status"] != DONE else []}]
+               "body": ([report["notice"]] if report.get("notice") else [])
+               + ([report["status_line"]] if report["status"] != DONE else [])}]
     if report["summary"]:
         slides.append({"title": phrase("summary", lang),
                        "bullets": _deck_lines(report["summary"])})
@@ -2274,12 +3267,15 @@ def deck_slides(report):
         if not (lines or shown):
             continue
         heading = section["heading"] or ""
-        if lines:
+        if not shown:
             slides.append({"title": heading or phrase("result", lang), "bullets": lines})
         for number, key in enumerate(shown):
             grid, note = _deck_table(tables[key], report, place[key], sheets[key])
-            title = heading if heading and not lines and number == 0 else tables[key]["name"]
-            slides.append({"title": title, "table": grid, "note": note})
+            if number:
+                slides.append({"title": tables[key]["name"], "table": grid, "note": note})
+                continue
+            title = heading or (phrase("result", lang) if lines else tables[key]["name"])
+            slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
     notes = _bullet_notes(report)
     if notes:
         slides.append({"title": phrase("notes", lang), "bullets": notes})
@@ -2289,11 +3285,12 @@ def deck_slides(report):
     return slides
 
 
-def render_pptx(report, master=None, now=None, offset=None):
+def render_pptx(report, master=None, now=None, offset=None, logo=None):
     """The report as a presentation (bytes): deck_slides() on the slide master of
     `master` (an ooxml_guard.OoxmlPackage of a .pptx/.potx), or, without one or when
-    it cannot carry the slides, on the built-in look (docgen.render_pptx). The cover
-    carries the date, at the caller's UTC `offset` (minutes) when given."""
+    it cannot carry the slides, on the built-in look (docgen.render_pptx) with the
+    organisation's `logo`. The cover carries the date, at the caller's UTC `offset`
+    (minutes) when given."""
     slides = deck_slides(report)
     slides[0]["body"] = slides[0]["body"] + [time.strftime("%Y-%m-%d", local_time(now, offset))]
     if master is not None:
@@ -2301,5 +3298,5 @@ def render_pptx(report, master=None, now=None, offset=None):
             return pptx_master.build(master, slides, report["title"], lang=report["lang"])
         except pptx_master.FillError as e:
             sys.stderr.write("[adapter] slide master not used: %s\n" % e)
-    return docgen.render_pptx("", report["title"],
-                              slides=pptx_master.cap(pptx_master.split_slides(slides))[0])
+    return docgen.render_pptx("", report["title"], slides=pptx_master.cap(
+        pptx_master.split_slides(slides), lang=report["lang"])[0], logo=logo)

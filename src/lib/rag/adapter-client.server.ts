@@ -433,6 +433,8 @@ export type AdapterSaveInput = {
   lang?: string;
   /** "answer": a chat answer, whose opening courtesy line the adapter drops. */
   kind?: "answer";
+  /** The answer's sources (adapter-client.ts SaveSource). */
+  sources?: { rank: number; label: string; where?: string; page?: number }[];
 };
 
 export type AdapterSaveResult = {
@@ -467,6 +469,7 @@ export async function adapterSave(input: AdapterSaveInput): Promise<AdapterSaveR
       title: input.title,
       lang: input.lang,
       kind: input.kind,
+      sources: input.sources,
     }),
     signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
   });

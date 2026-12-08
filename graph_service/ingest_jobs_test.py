@@ -71,6 +71,21 @@ class IngestWorkerTest(unittest.TestCase):
         self.post("/ingest/document", doc("d2", "c2", NOTE_2))
         self.assertTrue(self.state.worker.wait_idle())
 
+    def test_an_import_status_does_not_wait_for_the_queue_lock(self):
+        # Measured on the dev Spark: a running import writes record after record
+        # under the queue lock, and the status call starved until it finished.
+        import threading
+        worker = self.state.worker
+        with worker.import_cond:
+            worker.imports["j1"] = {"job": "j1", "status": "running"}
+        out = {}
+        with worker.cond:
+            reader = threading.Thread(target=lambda: out.update(item=worker.import_result("j1")))
+            reader.start()
+            reader.join(2)
+            self.assertFalse(reader.is_alive())
+        self.assertEqual(out["item"]["status"], "running")
+
     def test_documents_are_extracted_and_stored(self):
         self.ingest_both()
         status = self.post("/ingest/status", {})

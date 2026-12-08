@@ -1,0 +1,397 @@
+"""The Office chat's retrieval (test report K2 / R-K9): which passages of the
+drive go to the model for a plain chat question.
+
+Before, the chat asked the RAG for its best 5 passages over the whole scope and
+then took out our own earlier outputs (the save folder, the task results): a
+saved answer to the same question, the best match of all, left the context
+empty ("nothing found", the J45 swing), and the passages of one case came mixed
+with another's ("UC11" answered from UC01's files): a code or a folder the
+question writes did not count, only a whole file name did.
+
+Now, deterministically and inside the scope the caller passes:
+
+- the files the question names (named_files) are searched, as before;
+- a code the question writes ("UC11", "K-1042") that is the code group of files
+  or the code of a folder ("UC11__karbantartas.xlsx", "UC11_Gyartas/"), or a
+  folder name (named_files.folders): the search runs on those files only
+  (`basis` code / folder), in batches of the RAG's source_paths limit; nothing
+  found there is answered as not found, never from another case's files;
+- otherwise one wider search (POOL_K passages), our own outputs and hidden files
+  taken out BEFORE the cut; the task proposal's weighing picks the files
+  (office_suggest.propose: the names, folders, table headers and period of the
+  files with those passages, by unit, R-M6) and the search runs on them
+  (`basis` focus). When it picks nothing, the wide search's best passages go
+  (`basis` search).
+
+The weighing's pick is a guess, never a limit (test 8, X17: "lejártáig" matched
+the "Lejárat" column of a contract list, and a certificate question was searched
+in the legal folder only): it is dropped for the wide search when a passage of
+the wide search outside it writes clearly more of the question's terms (names,
+codes, words) than the best passage inside it (`fallback` uncertain), or when
+the wide search's best passage lies outside it and writes as many of the
+question's terms as the best one inside (`fallback` weak, X39: a file name
+matched, the answer was elsewhere); the service asks once more over the wide
+search when the answer from it is "not found", or uncited and naming the focus
+folder (`widen`, `fallback` not_found).
+
+A question that sets kinds of documents beside each other (test 9, X42: "Does
+the invoice match the fee table?", office_suggest.DOC_KINDS) gets KIND_PASSAGES
+passages of each kind the focus holds files of, searched on those files, the
+weakest other passages making room within top_k and the budget.
+
+The order is the RAG's (stable for one index); the batches go in path order and
+are merged by score, then path and chunk id. Nothing here widens the scope: every file comes
+from `files` (the caller's scope, its ACL already applied) and every passage
+passes `keep`.
+"""
+import re
+import unicodedata
+
+import named_files
+import office_suggest
+
+# The RAG's /rag/search_context takes at most this many source paths.
+BATCH = 20
+# A focus of more files is searched in at most this many batches; a larger one
+# is narrowed from the wide search instead.
+MAX_BATCHES = 5
+# The wide search of a question that names nothing.
+POOL_K = 20
+POOL_TOKENS = 16000
+# X42: the passages a kind of document the question sets beside another one
+# (office_suggest.DOC_KINDS) gets at least, when the focus holds files of it.
+KIND_PASSAGES = 2
+# R-K11: what the chat's searches ask the RAG for besides the question: the
+# keyword search by word stems ("vivesecboxon" finds "ViVeSecBox").
+SEARCH_OPTIONS = {"lexical_stems": True}
+
+BASIS_NAMED, BASIS_CODE, BASIS_FOLDER = "named", "code", "folder"
+BASIS_FOCUS, BASIS_SEARCH = "focus", "search"
+# Why a weighed focus gave way to the wide search (X17).
+FALLBACK_UNCERTAIN, FALLBACK_NOT_FOUND = "uncertain", "not_found"
+FALLBACK_WEAK = "weak"
+# A passage outside the weighed focus that writes this many more of the question's
+# terms than the best one inside makes the focus uncertain.
+TERM_MARGIN = 2
+
+_CODE_TEXT = re.compile(r"(?<![a-z0-9])([a-z]{1,6})[ \-]?(\d{1,6})([a-z][a-z0-9]{0,5})?(?![a-z0-9])")
+_CODE_KEY = re.compile(r"^([a-z]{1,6})-?(\d{1,6})([a-z0-9]*)$")
+_NOT_CODE = re.compile(r"^(?:q[1-4]|h[12]|kw?\d{1,2}|w\d{1,2}|v\d+|(?:19|20)\d{2}|"
+                       r"iso\d+|en\d+|din\d+|pdf|xlsx?|docx?|csv)$")
+
+
+def estimate_tokens(text):
+    """The RAG's own context budget estimate (rag_service/store.py)."""
+    return int(len((text or "").split()) * 1.3) + 1
+
+
+def _key(code):
+    """(letters, number, suffix) of a code ("uc03v2" -> ("uc", 3, "v2")), or None."""
+    match = _CODE_KEY.match(code or "")
+    if not match or _NOT_CODE.match(code):
+        return None
+    return match.group(1), int(match.group(2)), match.group(3) or ""
+
+
+def question_codes(question):
+    """The codes the question writes, as keys: "UC11", "UC 3", "K-1042". With a
+    space between the letters and the digits only in capitals ("UC 3", not "a 3")."""
+    text = office_suggest.fold(question or "")
+    original = unicodedata.normalize("NFKD", question or "")
+    original = "".join(ch for ch in original if not unicodedata.combining(ch))
+    out = []
+    for match in _CODE_TEXT.finditer(text):
+        letters, digits, suffix = match.group(1), match.group(2), match.group(3) or ""
+        joined = letters + digits + suffix
+        if _NOT_CODE.match(joined) or _NOT_CODE.match(letters + digits):
+            continue
+        written = original[match.start(1):match.end(1)] if len(original) == len(text) else ""
+        if match.group(0)[len(letters):len(letters) + 1] == " " and not written.isupper():
+            continue
+        key = (letters, int(digits), suffix)
+        if key not in out:
+            out.append(key)
+    return out
+
+
+def _codes_of(path, roots, shared=frozenset()):
+    """The code keys of a file: its own code when it names a group (written with a
+    double underscore, "UC11__lapok.xlsx", or shared by two files of its folder:
+    `shared` units), and every code of its folders ("UC11_Gyartas", "v1-UC03"). A
+    product code on one file ("HX-500_kezikonyv.pdf") is not a group."""
+    keys = set()
+    name = path.rsplit("/", 1)[-1]
+    code = office_suggest.group_code(path)
+    if code and ("__" in name or office_suggest.unit(path) in shared):
+        key = _key(code)
+        if key:
+            keys.add(key)
+    for segment in [s for s in relative_folder(path, roots).split("/") if s]:
+        folded = office_suggest.fold(segment)
+        for token in {office_suggest.group_code(segment) or ""} | set(
+                re.split(r"[\s_.\-]+", folded)):
+            key = _key(token)
+            if key:
+                keys.add(key)
+    return keys
+
+
+def _matches(asked, held):
+    """A code the question writes matches a file's code: the same letters and
+    number, and the same suffix when the question writes one."""
+    return any(a[0] == h[0] and a[1] == h[1] and (not a[2] or a[2] == h[2])
+               for a in asked for h in held)
+
+
+def focus(question, files, roots):
+    """The files the question points to by a code or a folder name, inside
+    `files`: (files, basis, labels), or ([], None, []) when it names none."""
+    asked = question_codes(question)
+    by_code = []
+    if asked:
+        count = {}
+        for path in files:
+            count[office_suggest.unit(path)] = count.get(office_suggest.unit(path), 0) + 1
+        shared = {unit for unit, n in count.items() if unit[1] and n >= 2}
+        by_code = [p for p in files if _matches(asked, _codes_of(p, roots, shared))]
+    folders = named_files.folders(question, roots, files)
+    by_folder = [p for p in files if any(p.startswith(f + "/") for f in folders)]
+    if by_code and by_folder:
+        both = [p for p in by_code if p in set(by_folder)]
+        chosen = both or sorted(set(by_code) | set(by_folder))
+        basis = BASIS_CODE
+    elif by_code:
+        chosen, basis = by_code, BASIS_CODE
+    elif by_folder:
+        chosen, basis = by_folder, BASIS_FOLDER
+    else:
+        return [], None, []
+    chosen = sorted(set(chosen))
+    return chosen, basis, folders_of(chosen, roots)
+
+
+def relative_folder(path, roots):
+    """The folder of `path` relative to its drive ("" at a drive's root)."""
+    folder = office_suggest.parent(path)
+    for root in sorted((str(r).rstrip("/") for r in roots or ()), key=len, reverse=True):
+        if folder == root:
+            return ""
+        if folder.startswith(root + "/"):
+            return folder[len(root) + 1:]
+    return folder
+
+
+def folders_of(paths, roots):
+    """The folders of `paths`, relative to their drive ("" for a drive's root)."""
+    return sorted({relative_folder(p, roots) for p in paths})
+
+
+def _cut(contexts, top_k, max_tokens):
+    """The RAG's own cut: best first, a passage over the budget skipped, at most top_k."""
+    out, used = [], 0
+    for context in contexts:
+        est = estimate_tokens(context.get("text"))
+        if out and used + est > max_tokens:
+            continue
+        used += est
+        out.append(context)
+        if len(out) >= top_k:
+            break
+    return out
+
+
+def _searched_in(search, question, top_k, max_tokens, paths):
+    """The best passages of `paths`, searched in batches of BATCH files and merged
+    by score; None when there are too many files to search in batches."""
+    paths = sorted(paths)
+    if len(paths) > BATCH * MAX_BATCHES:
+        return None
+    if len(paths) <= BATCH:
+        return search(question, top_k, max_tokens, paths)
+    found = []
+    for start in range(0, len(paths), BATCH):
+        found += search(question, top_k, max_tokens, paths[start:start + BATCH])
+    found.sort(key=lambda c: (-(c.get("score") or 0.0), c.get("source_path") or "",
+                              str(c.get("chunk_id") or "")))
+    return _cut(found, top_k, max_tokens)
+
+
+def proposed(question, pool, files, roots, headers=None):
+    """The files the task proposal's weighing (office_suggest.propose: names,
+    folders, table headers, period, the pool's passages) picks for the question."""
+    proposal = office_suggest.propose(question, roots, files,
+                                      [c.get("source_path") for c in pool
+                                       if c.get("source_path")],
+                                      max_files=BATCH * MAX_BATCHES,
+                                      max_total=BATCH * MAX_BATCHES, headers=headers)
+    return proposal.get("files") or []
+
+
+def _within(search, question, top_k, max_tokens, paths, wide=None):
+    """The best passages of `paths`: searched in batches, or, for too many files,
+    taken from the wide search (`wide`, else one made here)."""
+    found = _searched_in(search, question, top_k, max_tokens, paths)
+    if found is not None:
+        return found
+    if wide is None:
+        wide = search(question, max(POOL_K, top_k), POOL_TOKENS, None)
+    inside = set(paths)
+    return _cut([c for c in wide if c.get("source_path") in inside], top_k, max_tokens)
+
+
+def _each_kind(naming, search, question, top_k, max_tokens, paths, found, keep, roots):
+    """The passages with KIND_PASSAGES at least of each kind of document the
+    question sets side by side ("Does the invoice match the fee table?", X42),
+    when `paths` hold files of it: the invoice's passages outscored the fee
+    table's, and the model compared the invoice with nothing. A kind's passages
+    are searched in its files only and take the place of the weakest passages
+    no other kind needs; top_k and the token budget still hold."""
+    asked = office_suggest.doc_kinds(naming)
+    if len(asked) < 2 or not found:
+        return found
+    kinds = {path: office_suggest.file_kinds(path, roots) for path in paths}
+    out = list(found)
+    for kind in asked:
+        theirs = sorted(p for p in paths if kind in kinds[p])
+        if not theirs or any(c.get("source_path") in set(theirs) for c in out):
+            continue
+        extra = [c for c in search(question, KIND_PASSAGES, max_tokens, theirs[:BATCH])
+                 if keep(c.get("source_path")) and c.get("source_path") in set(theirs)]
+        for context in extra[:KIND_PASSAGES]:
+            out = _make_room(out, top_k, max_tokens - estimate_tokens(context.get("text")),
+                             asked, kinds)
+            if out is None:
+                return found
+            out.append(context)
+    return out
+
+
+def _make_room(contexts, top_k, budget, asked, kinds):
+    """`contexts` less their weakest passages, none a kind of `asked` needs as its
+    last, until one more fits top_k and `budget` tokens (None when it cannot)."""
+    out = list(contexts)
+
+    def needed(i):
+        path = out[i].get("source_path")
+        return any(kind in kinds.get(path, ()) and
+                   not any(kind in kinds.get(c.get("source_path"), ())
+                           for j, c in enumerate(out) if j != i)
+                   for kind in asked)
+
+    while out and (len(out) >= top_k or
+                   sum(estimate_tokens(c.get("text")) for c in out) > budget):
+        weakest = [i for i in range(len(out)) if not needed(i)]
+        if not weakest:
+            return None
+        del out[weakest[-1]]
+    return out if budget >= 0 else None
+
+
+def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=None,
+             headers=None, naming=None):
+    """The passages of an Office chat question: (contexts, info).
+
+    `search(question, top_k, max_tokens, source_paths)` is the RAG's
+    /rag/search_context for the caller (scope, ACL), returning its contexts;
+    `files` every file of the scope the caller may see, our own outputs left
+    out; `named` the files the question names or the user selected; `keep(path)`
+    False for a passage that must not reach the model (our own earlier output,
+    a hidden file); `headers` ({path: header lines}, or a function returning
+    them, called only when the proposal's weighing runs); `naming` the text the
+    codes and folder names are looked for in (default: the question).
+    info: {basis, folders, codes, units}: `folders` (relative to the drive) say
+    where the passages were searched when the search was narrowed."""
+    keep = keep or (lambda path: True)
+    named = [str(p) for p in named or () if p]
+    if named:
+        contexts = search(question, top_k, max_tokens, named)
+        return contexts, {"basis": BASIS_NAMED, "folders": [], "codes": [], "units": 0}
+    naming = naming or question
+    chosen, basis, folders = focus(naming, files, roots)
+    info = {"basis": basis, "folders": folders, "units": 0,
+            "codes": ["%s%02d%s" % key for key in question_codes(naming)] if chosen else []}
+    if chosen:
+        # The named place only: nothing found there is said as such (where it was
+        # searched), never answered from another case's files.
+        found = _within(search, question, top_k, max_tokens, chosen)
+        found = [c for c in found if keep(c.get("source_path"))]
+        return _each_kind(naming, search, question, top_k, max_tokens, chosen, found,
+                          keep, roots), info
+    wide = search(question, max(POOL_K, top_k), POOL_TOKENS, None)
+    pool = [c for c in wide if keep(c.get("source_path"))]
+    if callable(headers):
+        headers = headers()
+    picked = proposed(naming, pool, files, roots, headers)
+    if picked:
+        found = [c for c in _within(search, question, top_k, max_tokens, picked, wide)
+                 if keep(c.get("source_path"))]
+        if found and uncertain(naming, found, pool, picked):
+            info["fallback"] = FALLBACK_UNCERTAIN
+        elif found and weak(naming, found, pool, picked):
+            info["fallback"] = FALLBACK_WEAK
+        elif found:
+            info.update(basis=BASIS_FOCUS, folders=folders_of(picked, roots),
+                        units=len({office_suggest.unit(p) for p in picked}))
+            return _each_kind(naming, search, question, top_k, max_tokens, picked, found,
+                              keep, roots), info
+    info["basis"] = BASIS_SEARCH
+    return _cut(pool, top_k, max_tokens), info
+
+
+def widen(question, search, top_k, max_tokens, keep=None):
+    """The wide search's best passages over the caller's whole scope (`basis`
+    search): what a weighed focus falls back to when its answer is "not found"."""
+    keep = keep or (lambda path: True)
+    wide = search(question, max(POOL_K, top_k), POOL_TOKENS, None)
+    pool = [c for c in wide if keep(c.get("source_path"))]
+    return _cut(pool, top_k, max_tokens), {"basis": BASIS_SEARCH, "folders": [], "codes": [],
+                                           "units": 0, "fallback": FALLBACK_NOT_FOUND}
+
+
+def question_terms(question):
+    """The terms a passage can share with the question: its words that can name
+    something (office_suggest.keywords) and its codes ("d207")."""
+    words = [w for w in office_suggest.keywords(question)
+             if w not in office_suggest._TASK_VERBS]
+    return words, question_codes(question)
+
+
+def _shared(terms, text):
+    """How many of the question's `terms` a passage's text writes."""
+    words, codes = terms
+    folded = office_suggest.fold(text or "")
+    tokens = set(t for t in re.split(r"[\W_]+", folded) if t)
+    count = sum(1 for w in words if any(office_suggest._same_word(w, t) for t in tokens))
+    if codes:
+        held = {(m.group(1), int(m.group(2))) for m in _CODE_TEXT.finditer(folded)}
+        count += sum(1 for key in codes if (key[0], key[1]) in held)
+    return count
+
+
+def uncertain(question, found, pool, picked):
+    """Is the weighed focus a doubtful guess? A passage of the wide search outside
+    the picked files writes at least TERM_MARGIN more of the question's terms than
+    the best passage found inside them (X17: the certificate list names the
+    person, the ID and the licence; the contracts only "lejárat")."""
+    terms = question_terms(question)
+    if not terms[0] and not terms[1]:
+        return False
+    inside = set(picked)
+    best_in = max([_shared(terms, c.get("text")) for c in found] or [0])
+    best_out = max([_shared(terms, c.get("text")) for c in pool
+                    if c.get("source_path") not in inside] or [0])
+    return best_out >= best_in + TERM_MARGIN
+
+
+def weak(question, found, pool, picked):
+    """Does the weighed focus stand on names rather than on the passages? The wide
+    search's best passage lies outside the picked files and writes at least as many
+    of the question's terms as the best passage inside them (X39: a "Kezdje itt"
+    file whose name writes "partnerportál" took the focus, the lead protection
+    rules in another folder ranked first)."""
+    inside = set(picked)
+    if not pool or not found or pool[0].get("source_path") in inside:
+        return False
+    terms = question_terms(question)
+    best_in = max(_shared(terms, c.get("text")) for c in found)
+    return _shared(terms, pool[0].get("text")) >= best_in

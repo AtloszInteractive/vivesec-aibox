@@ -138,6 +138,9 @@ class DeepTest(unittest.TestCase):
         import confidence
         footer = confidence.footer({"score": 90, "band": "green"}, citations, "a1", "Hungarian")
         self.assertIn("r00.txt, p.1 (OCR 81%)", footer)
+        low = dict(contexts[1], ocr={"quality": 31, "lang": "hu", "low_quality": True})
+        block, _ = llm.build_context([low])
+        self.assertIn("(p.1) [OCR 31%, low quality]", block)
 
     def test_no_match_reads_nothing(self):
         contexts, info, _, calls, _ = self.run_deep(chunks=[])

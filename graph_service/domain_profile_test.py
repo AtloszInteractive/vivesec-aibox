@@ -11,7 +11,7 @@ import domain_profile  # noqa: E402
 class ProfileTest(unittest.TestCase):
     def test_bundled_templates_are_valid(self):
         ids = [t["id"] for t in domain_profile.templates()]
-        self.assertEqual(["bv", "generic", "manufacturing"], ids)
+        self.assertEqual(["bv", "generic", "manufacturing", "sme"], ids)
 
     def test_builtin_relations_are_always_present(self):
         p = domain_profile.load("bv")
@@ -116,6 +116,70 @@ class ProfileTest(unittest.TestCase):
                          re.findall(p["case_number"]["regex"], text))
 
 
+class SmeProfileTest(unittest.TestCase):
+    """X7: the SME template finds the Hungarian business identifiers out of the box."""
+
+    TEXT = ("Kárbejelentés KÁR-2026-4117 (2026-10-01), megrendelés MR-2026/031, fuvar "
+            "FUV-20261103-01, ügy ÜGY-2026-0015. Bejelentő: Varga Péter, +36 30 123 4567, "
+            "06-1-234-5678, +49 301 234 5678. Számla: 11773016-11111018, "
+            "11773016-11111018-00000000, HU42 1177 3016 1111 1018 0000 0000, "
+            "HU42117730161111101800000000, DE89 3704 0044 0532 0130 00. Szállító: Budaörsi "
+            "Kft., adószám 12345678-2-13, Cg. 13-09-123456. Járművek: ABC-123, AA BC-123, "
+            "AABC-123. Nem azonosító: 2026-11-03, 1 250 000 Ft, 12345678-12, A-2026-1.")
+
+    def hits(self, text=None):
+        from extraction import find_identifiers
+        out = {}
+        for subtype, surface, value, *_ in find_identifiers([(1, text or self.TEXT)],
+                                                            domain_profile.load("sme")):
+            out.setdefault(subtype, []).append((surface, value))
+        return out
+
+    def test_identifiers_of_the_five_sme_cases(self):
+        hits = self.hits()
+        self.assertEqual(["KÁR-2026-4117", "MR-2026/031", "FUV-20261103-01", "ÜGY-2026-0015"],
+                         [s for s, _ in hits["reference_number"]])
+        self.assertEqual({"+36301234567", "+3612345678", "+493012345678"},
+                         {v for _, v in hits["phone"]})
+        self.assertEqual(3, len(hits["phone"]))  # +36 is not read twice
+        self.assertEqual([("12345678-2-13", "12345678213")], hits["tax_number"])
+        self.assertEqual([("13-09-123456", "1309123456")], hits["company_reg_number"])
+        self.assertEqual(["ABC-123", "AABC-123", "AABC-123"],
+                         [v for _, v in hits["vehicle_plate"]])
+        # Domestic and IBAN forms of one Hungarian account are one identifier.
+        accounts = [v for _, v in hits["bank_account"]]
+        self.assertEqual(["1177301611111018"] * 4 + ["DE89370400440532013000"], accounts)
+        # A date, an amount, a short number and a one-letter prefix are no identifiers.
+        self.assertEqual({"reference_number", "phone", "tax_number", "company_reg_number",
+                          "vehicle_plate", "bank_account"}, set(hits))
+
+    def test_the_reference_prefix_can_be_narrowed(self):
+        # The customer's own prefix list goes into the pattern's regex (profile editor).
+        with open(os.path.join(domain_profile.PROFILES_DIR, "sme.json"), encoding="utf-8") as f:
+            raw = json.load(f)
+        pattern = next(p for p in raw["identifier_patterns"] if p["id"] == "reference_number")
+        pattern["regex"] = pattern["regex"].replace("[A-ZÁÉÍÓÖŐÚÜŰ]{2,4}",
+                                                    "(?:KÁR|MR|FUV|ESE|TR|ÜGY)")
+        from extraction import find_identifiers
+        found = [h[1] for h in find_identifiers([(1, "KÁR-2026-4117, ISO-9001, TR-2026-7")],
+                                                domain_profile.validate(raw))
+                 if h[0] == "reference_number"]
+        self.assertEqual(["KÁR-2026-4117", "TR-2026-7"], found)
+
+    def test_bank_account_normalizer(self):
+        norm = domain_profile.normalize_value
+        for value in ("11773016-11111018", "11773016-11111018-00000000",
+                      "HU42 1177 3016 1111 1018 0000 0000", "hu42117730161111101800000000"):
+            self.assertEqual("1177301611111018", norm(value, "bank_account_hu"), value)
+        self.assertEqual("117730161111101812345678",
+                         norm("11773016-11111018-12345678", "bank_account_hu"))
+
+    def test_the_sme_wording_has_no_prison_terms(self):
+        text = json.dumps(domain_profile.load("sme"), ensure_ascii=False).casefold()
+        for word in ("zárka", "inmate", "fogvatartott", "informant", "bv-fefo"):
+            self.assertNotIn(word, text)
+
+
 class UiBlockTest(unittest.TestCase):
     """E33: the industry's UI texts live in the profile's optional `ui` block."""
 
@@ -145,7 +209,7 @@ class UiBlockTest(unittest.TestCase):
                          ["template"]["en"])
         self.assertEqual("pl. zárkában", ui["copresence_hint"]["hu"])
         # The neutral templates name no prison wording.
-        for name in ("generic", "manufacturing"):
+        for name in ("generic", "manufacturing", "sme"):
             text = str(domain_profile.load(name)["ui"]).casefold()
             for word in ("zárka", "cell", "inmate", "fogvatartott", "informant"):
                 self.assertNotIn(word, text, name)
@@ -196,7 +260,7 @@ class UiBlockTest(unittest.TestCase):
     def test_ranking_and_subjects_are_opt_in_and_checked(self):
         # E34: the BV profile keeps its fixed order; the neutral ones rank.
         self.assertNotIn("rank_starters", domain_profile.load("bv")["ui"])
-        for name in ("generic", "manufacturing"):
+        for name in ("generic", "manufacturing", "sme"):
             ui = domain_profile.load(name)["ui"]
             self.assertIs(True, ui["rank_starters"], name)
             self.assertTrue(any(s.get("subject") for s in ui["starters"]), name)
@@ -243,6 +307,9 @@ class UiBlockTest(unittest.TestCase):
             text = json.dumps(ui["planner_examples"]).casefold()
             for word in ("inmate", "cell", "visit"):
                 self.assertNotIn(word, text, name)
+        sme = domain_profile.load("sme")["ui"]
+        self.assertEqual(set(domain_profile.PLANNER_EXAMPLE_KEYS), set(sme["planner_examples"]))
+        self.assertEqual(["visitor", "employee"], sme["copresence_subtypes"])
         for ui in ({"planner_examples": []}, {"planner_examples": {"secret_key": "x"}},
                    {"planner_examples": {"two_part": "line one\nline two"}},
                    {"planner_examples": {"two_part": "x" * 601}},

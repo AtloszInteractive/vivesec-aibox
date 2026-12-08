@@ -21,6 +21,14 @@ gate decides (model_gate/, P5): OLLAMA_URL points at it and every model call
 names its class in X-GPU-Class. A call is "chat" unless the thread runs under
 work_class(): the heavy scheduler's jobs are "task", the broker's calls are
 "background". Ollama ignores the header where there is no gate.
+
+34/1 (P1): calls made under exclusive() (the Feladat mode's engine, report and
+proposal calls) also send X-GPU-Exclusive: 1, and the machine gate runs them
+alone on the model server. With OLLAMA_NUM_PARALLEL > 1 a call decoded in one
+batch with another one gets slightly different logits, so at temperature 0 and
+a fixed seed the same task could still take another plan or ask other
+questions. ADAPTER_TASK_EXCLUSIVE=off sends no such header (the calls share the
+model server again, as before).
 """
 import json
 import os
@@ -35,13 +43,59 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PROXIED = frozenset(("/api/chat", "/api/generate", "/v1/chat/completions"))
 MAX_BODY = 16 * 1024 * 1024
 CLASS_HEADER = "X-GPU-Class"
+EXCLUSIVE_HEADER = "X-GPU-Exclusive"
 CLASSES = ("chat", "task", "background")
 _work = threading.local()
+
+
+def parse_exclusive(raw):
+    """(on, error) of ADAPTER_TASK_EXCLUSIVE: on unless "off"; anything unknown is on (the
+    reproducible task), with an error to log."""
+    value = (raw or "").strip().lower()
+    if value in ("", "on", "true", "1", "yes"):
+        return True, None
+    if value in ("off", "false", "0", "no"):
+        return False, None
+    return True, "%r is not on or off" % raw
+
+
+TASK_EXCLUSIVE, _EXCLUSIVE_ERROR = parse_exclusive(os.environ.get("ADAPTER_TASK_EXCLUSIVE"))
+if _EXCLUSIVE_ERROR:
+    sys.stderr.write("[adapter] ADAPTER_TASK_EXCLUSIVE ignored (%s): on applies\n"
+                     % _EXCLUSIVE_ERROR)
 
 
 def current_class():
     """The machine gate class of this thread's model calls (chat by default)."""
     return getattr(_work, "name", "chat")
+
+
+def exclusive_now():
+    """Whether this thread's model calls ask the machine gate to run alone."""
+    return bool(getattr(_work, "exclusive", False))
+
+
+@contextmanager
+def exclusive():
+    """Mark the model calls made by this thread inside the block as ones the machine gate
+    runs alone (when ADAPTER_TASK_EXCLUSIVE is on)."""
+    previous = getattr(_work, "exclusive", None)
+    _work.exclusive = bool(previous) or TASK_EXCLUSIVE
+    try:
+        yield
+    finally:
+        if previous is None:
+            del _work.exclusive
+        else:
+            _work.exclusive = previous
+
+
+def call_headers():
+    """The machine gate headers of a model call made by this thread now."""
+    headers = {CLASS_HEADER: current_class()}
+    if exclusive_now():
+        headers[EXCLUSIVE_HEADER] = "1"
+    return headers
 
 
 @contextmanager

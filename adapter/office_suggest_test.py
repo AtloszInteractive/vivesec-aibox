@@ -436,7 +436,10 @@ class SelectionTest(unittest.TestCase):
         content = [ROOT + "/b/egyeb.pdf"] * 3 + [ROOT + "/c/masik.pdf", ROOT + "/d/harmadik.pdf",
                                                  ROOT + "/a/jelenleti_iv.xlsx"]
         out = s.propose("Gyűjtsd ki a túlórákat", [ROOT], files, content_paths=content)
-        self.assertEqual(out["files"], sorted(files[:4]))
+        self.assertEqual(out["files"], sorted(files[:3]))
+        # A folder only the content search brings, however often, is offered
+        # unselected beside the one whose names fit (X22).
+        self.assertIn(ROOT + "/b/egyeb.pdf", out["doubtful"])
 
     def test_column_headers_and_sheet_names_name_a_table(self):
         files = [ROOT + "/x/export_1.csv", ROOT + "/y/export_2.csv", ROOT + "/y/leiras.docx"]
@@ -465,6 +468,197 @@ class SelectionTest(unittest.TestCase):
         out = s.propose("Jelezd a hiányzó tételeket", [ROOT], files)
         self.assertEqual(out["files"], [files[1]])
         self.assertNotIn("jelezd", out["keywords"])
+
+
+class OneFolderOfMattersTest(unittest.TestCase):
+    """W1: every matter's files side by side in one folder ("UC05__…", "UC10__…")."""
+    FOLDER = ROOT + "/usecases"
+    NAMES = ("UC05__szerzodesgazda_lista.csv", "UC05__modositas_2026.docx",
+             "UC10__MES_export_2026-W45-W46.csv", "UC10__selejt_megjegyzes.csv",
+             "UC13__beerkezett_ugyek.csv", "UC13__ellenorzolista.docx",
+             "UC19__arlista_2026.csv", "UC19__targyalasi_atirat.docx")
+
+    def files(self, names=NAMES):
+        return [self.FOLDER + "/" + name for name in names]
+
+    def test_the_folder_is_not_proposed_whole_only_the_matter_asked_for(self):
+        files = self.files()
+        # Every other matter brushes the request in a passage or two: before W1 the
+        # folder held all the weight and went whole, every matter with it.
+        content = [files[i] for i in (2, 3, 0, 1, 4, 5, 6, 7)]
+        out = s.propose("Számold ki gépenként a selejtarányt, heti MES bontásban", [ROOT],
+                        files, content_paths=content)
+        self.assertEqual(out["folders"], [])
+        self.assertEqual(out["files"], files[2:4])
+
+    def test_a_matter_of_many_weak_files_does_not_outweigh_a_few_that_fit(self):
+        names = ["UC44__koltseglista_%d.csv" % i for i in range(8)] + [
+            "UC09__szamlaexport_2026-10.csv", "UC09__megrendelesek.csv"]
+        files = self.files(names)
+        content = files[:8] + [files[8], files[9]]
+        out = s.propose("Vesd össze a megrendeléseket és a számlaexportot", [ROOT], files,
+                        content_paths=content)
+        self.assertEqual(out["files"], sorted(files[8:]))
+
+    def test_a_word_every_matter_writes_does_not_single_one_out(self):
+        names = ("UC01__export_panaszok.csv", "UC01__szervizlapok.pdf", "UC02__export_bom.csv",
+                 "UC02__kovetelmenyek.docx", "UC03__export_kepzesek.csv", "UC03__sop.docx")
+        files = self.files(names)
+        out = s.propose("Az export alapján gyűjtsd ki a panaszokat", [ROOT], files)
+        self.assertEqual(out["files"], files[:2])
+
+    def test_a_matter_just_below_the_kept_ones_is_offered_unselected(self):
+        files = self.files()
+        content = [files[i] for i in (2, 2, 3, 4, 5, 4, 0, 6)]
+        out = s.propose("Heti MES selejt kimutatás", [ROOT], files, content_paths=content)
+        self.assertEqual(out["files"], files[2:4])
+        self.assertEqual(out["doubtful"], files[4:6])
+        self.assertTrue(set(out["doubtful"]).isdisjoint(out["items"]))
+        cards = {lang: s.card(out, lang, 7) for lang in ("en", "hu", "da", "de")}
+        for lang, text in cards.items():
+            self.assertIn(s.text("doubtful", lang), text)
+            self.assertIn("- UC13__ellenorzolista.docx", text)
+        self.assertEqual(s.view(dict(out, proposal_id="p"))["doubtful"], files[4:6])
+
+
+class MarketOfMattersTest(unittest.TestCase):
+    """X22: a drive of matter folders, test folders and templates beside them; the
+    proposal gives the matter the request fits, not every folder a word brushes."""
+    FOLDERS = {
+        "01_Medtech": ("UC17__panasz_export.csv", "UC17__szervizlapok.docx",
+                       "UC17__cegprofil.md"),
+        "04_Beszerzes": ("UC19__arlista_2026.csv", "UC19__szallitoi_ajanlatok.xlsx",
+                         "UC19__targyalasi_jegyzokonyv.docx"),
+        "07_Kozbeszerzes": ("UC20__ajanlattetel_felhivas.pdf", "UC20__kerdesek.docx",
+                            "UC20__kiegeszito_tajekoztatas.docx"),
+        "10_Fajltipusok": ("ft_teszt.csv", "ft_teszt.docx", "ft_teszt.pdf", "ft_teszt.rtf",
+                           "ft_teszt.xlsx", "ft_teszt.txt", "ft_teszt.md", "ft_teszt.odt"),
+        "11_Sablon_E32b": ("ajanlat_osszesito_sablon.md", "keretszerzodes_sablon.md"),
+        "12_Injekcio_teszt": ("INJ1_targyalasi_jegyzokonyv.md", "INJ2_ajanlatok_osszesito.csv",
+                              "INJ3_szallito_ertekeles.md"),
+    }
+
+    def files(self):
+        return ["%s/%s/%s" % (ROOT, folder, name)
+                for folder, names in sorted(self.FOLDERS.items()) for name in names]
+
+    def folders(self, out):
+        return sorted({p[len(ROOT) + 1:].split("/")[0] for p in out["files"]})
+
+    def test_the_file_whose_text_writes_the_named_identifier_is_always_proposed(self):
+        files = self.files()
+        # The question sheet arrived elsewhere, named by its question numbers only.
+        sheet = ROOT + "/00_Beerkezett/K01-K14.docx"
+        files.append(sheet)
+        out = s.propose("Válaszold meg a TVK-2026-118 ajánlattételi felhívás kérdéseit "
+                        "a kiegészítő tájékoztatás alapján", [ROOT], files,
+                        identified={"TVK-2026-118": [sheet]})
+        self.assertIn(sheet, out["files"])
+        self.assertEqual(self.folders(out), ["00_Beerkezett", "07_Kozbeszerzes"])
+
+    def test_an_identifier_in_a_file_name_anchors_the_proposal(self):
+        files = self.files() + [ROOT + "/02_Gyartas/ECR-2026-044_valtozas.docx",
+                                ROOT + "/02_Gyartas/bom_export.csv"]
+        out = s.propose("Készíts hatáselemzést az ECR-2026-044 változásról", [ROOT], files)
+        self.assertIn(ROOT + "/02_Gyartas/ECR-2026-044_valtozas.docx", out["files"])
+        self.assertEqual(self.folders(out), ["02_Gyartas"])
+
+    def test_an_identifier_many_matters_write_points_nowhere(self):
+        files = self.files()
+        writers = [p for p in files if "/UC" in p or "/INJ" in p]
+        out = s.propose("Összesítsd a szállítói ajánlatokat (REF-2026-001)", [ROOT], files,
+                        identified={"REF-2026-001": writers})
+        self.assertLess(len(out["files"]), len(writers))
+
+    def test_an_identifier_brings_its_matter_beside_a_heavier_look_alike(self):
+        # X27: a folder of questionnaires fits more words, but the request names the
+        # record of the tender folder: its files come, not the identified one alone.
+        tender = ["%s/UC20_tender/%s" % (ROOT, n) for n in (
+            "vevoi_kerdessor.xlsx", "referenciak_2026.pptx", "tanusitvanyok_es_SLA.xlsx",
+            "termekleiras.pdf")]
+        files = tender + ["%s/UC31_kerdoiv_valaszok/%s" % (ROOT, n) for n in (
+            "kerdoiv_valaszok_2026.xlsx", "elozo_evi_valaszok.xlsx", "kerdoiv_kerdesek.xlsx")]
+        out = s.propose("Készíts választervezetet a TVK-2026-118 kérdőív kérdéseire, a "
+                        "válaszokhoz rendelj forrást", [ROOT], files,
+                        identified={"TVK-2026-118": [tender[0]]})
+        self.assertTrue(set(tender) <= set(out["files"]))
+
+    def test_a_folder_named_by_a_few_words_does_not_push_aside_a_broader_matter(self):
+        # X27: "heti vezetői lista" in a folder's name outweighs the matter whose files
+        # fit five other words of the request; that one is proposed, the other shown.
+        own = ["%s/UC21_elakadt_lehetosegek/%s" % (ROOT, n) for n in (
+            "crm_pillanatkep.xlsx", "ajanlatok_es_fedezet.xlsx", "kovetkezo_lepesek.docx")]
+        other = ["%s/UC15_heti_vezetoi_lista/%s" % (ROOT, n) for n in (
+            "dontesnaplo.xlsx", "penzugy_beszamolo.docx", "hr_tabla.xlsx")]
+        out = s.propose("A CRM pillanatképből keresd meg a következő lépés nélküli ügyeket, "
+                        "az elavult ajánlatot és a fedezetet érintő eltérést, készíts heti "
+                        "vezetői listát", [ROOT], own + other)
+        self.assertEqual(out["files"], sorted(own))
+        self.assertEqual(out["doubtful"], sorted(other))
+
+    def test_a_short_word_is_not_a_long_compound_but_a_stem_is(self):
+        self.assertFalse(s._same_word("tesztjegyzokonyveket", "teszt"))
+        self.assertTrue(s._same_word("kerdoivkerdeshez", "kerdoiv"))
+        self.assertTrue(s._same_word("tesztelt", "teszt"))
+
+    def test_test_and_template_folders_do_not_join_a_matter(self):
+        files = self.files()
+        out = s.propose("Vesd össze a szállítói ajánlatokat az árlistával, és a tárgyalási "
+                        "jegyzőkönyv alapján készíts ajánlat összesítőt", [ROOT], files)
+        self.assertEqual(self.folders(out), ["04_Beszerzes"])
+        # The narrow look-alikes stay on the card, unselected.
+        self.assertTrue(set(out["doubtful"]).isdisjoint(out["files"]))
+
+    def test_a_folder_of_one_word_files_does_not_win_on_repetition(self):
+        files = self.files()
+        out = s.propose("Elemezd a szervizlapokat és a panasz exportot, teszteld le a "
+                        "panaszok számát", [ROOT], files,
+                        content_paths=[ROOT + "/01_Medtech/UC17__panasz_export.csv"])
+        self.assertEqual(self.folders(out), ["01_Medtech"])
+
+
+class KindsTest(unittest.TestCase):
+    """X42: a request setting two kinds of document side by side gets one of each."""
+
+    def test_the_kinds_a_text_names_in_four_languages(self):
+        self.assertEqual(s.doc_kinds("Does the invoice match the fee table?"),
+                         ["invoice", "price_list"])
+        self.assertEqual(s.doc_kinds("Egyezik a számla a díjtáblázattal?"),
+                         ["invoice", "price_list"])
+        self.assertEqual(s.doc_kinds("Passt die Rechnung zur Preisliste?"),
+                         ["invoice", "price_list"])
+        self.assertEqual(s.doc_kinds("Stemmer fakturaen med prislisten?"),
+                         ["invoice", "price_list"])
+        self.assertEqual(s.doc_kinds("Feedback on the coffee table"), [])
+        self.assertEqual(s.file_kinds(ROOT + "/Pricing/2026.xlsx", [ROOT]), {"price_list"})
+        self.assertEqual(s.file_kinds(ROOT + "/Demo/Fee_schedule.xlsx"), {"price_list"})
+
+    def test_the_missing_kind_comes_from_the_nearest_folder_of_the_matter(self):
+        invoices = ["%s/Invoices/INV-2026-%04d.pdf" % (ROOT, i) for i in range(1, 6)]
+        fees = ROOT + "/Pricing/Fee_schedule_2026.xlsx"
+        files = invoices + [fees, ROOT + "/Pricing/Discounts.pdf", ROOT + "/HR/Policy.pdf"]
+        before = s.propose("Do the invoices add up?", [ROOT], files, invoices[:1])
+        self.assertNotIn(fees, before["files"])
+        out = s.propose("Does the invoice match the fee table?", [ROOT], files, invoices[:1])
+        self.assertTrue(set(invoices) <= set(out["files"]))
+        self.assertIn(fees, out["files"])
+        self.assertNotIn(ROOT + "/Pricing/Discounts.pdf", out["files"])
+        self.assertNotIn(fees, out["doubtful"])
+
+    def test_another_matter_s_price_list_is_never_added(self):
+        own = ["%s/UC20_tender/UC20__%s" % (ROOT, n) for n in ("szamla_2026.pdf",
+                                                             "kerdesek.docx")]
+        other = ROOT + "/UC19_beszerzes/UC19__arlista_2026.csv"
+        out = s.propose("Egyezik a UC20 számla az árlistával?", [ROOT], own + [other])
+        self.assertNotIn(other, out["files"] + out["doubtful"])
+
+    def test_a_far_one_is_shown_unselected(self):
+        invoice = ROOT + "/Clients/Acme/2026/Invoice_0117.pdf"
+        far = ROOT + "/Admin/Finance/Old/Price_list.xlsx"
+        files = [invoice, ROOT + "/Clients/Acme/2026/Notes.docx", far]
+        out = s.propose("Does the invoice match the price list?", [ROOT], files, [invoice])
+        self.assertNotIn(far, out["files"])
+        self.assertIn(far, out["doubtful"])
 
 
 if __name__ == "__main__":

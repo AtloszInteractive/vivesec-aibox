@@ -1,0 +1,587 @@
+"""Spelling guard of the answers (tests 6-7, V4/W8/B6; stdlib).
+
+The generation model (qwen4 Q4_K_M) writes 5-7 misspelt or made-up Hungarian words per 1000
+("költséexport", "ellenőrizzi", "mennyiségcökkenés"), whatever the sampling. After the
+answer is written:
+
+1. words_of(): the words of its running text. Left out: tables, quotes, quotations, code,
+   links, file names and paths, numbers and codes and the endings written to them
+   ("UC03-ban"), all-capital abbreviations, words with an inner capital, capitalised
+   words inside a sentence (names), short words, and every word the question, the sources
+   or the conversation write (names, terms, the sources' own spelling).
+2. The rag_service's Hunspell (POST /spell; the box's own word list adds correct compounds
+   the dictionary lacks) returns the ones its dictionary rejects, with suggestions; a word
+   an English dictionary takes is left to the English guard (answer_guard.english_words).
+   foreign_words() hands the English guard what the dictionaries tell (test 8, X6): in a
+   Hungarian answer two or more adjacent words only the English dictionary takes
+   ("available details") and any word only the German one takes ("suchen"); a single
+   English term ("timeout") stays.
+3. ADAPTER_SPELLCHECK=mark only logs and labels them. fix asks the model once, briefly:
+   only those words, each with its sentence and Hunspell's suggestions, for a JSON
+   word -> correction. The box replaces a word only with a single word close to it that
+   Hunspell accepts, and only in the running text where it was found; numbers, quotes,
+   source text, file names and [#n] never change. A word the model leaves as it is (or
+   gives no usable correction for) takes the dictionary's only suggestion that differs
+   from it in its accents alone ("teljesülné" -> "teljesülne", test 8, X16).
+
+Any failure (no hunspell, rag_service down, a time-out, an unusable reply) leaves the text
+as it is: the guard never blocks an answer. A text with many unknown words is taken for
+one in another language and left alone.
+"""
+import json
+import os
+import re
+import sys
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.request
+
+MODES = ("off", "mark", "fix")
+DEFAULT_MODE = "off"
+LANG_CODES = {"Hungarian": "hu", "German": "de", "Danish": "da",
+              "hu": "hu", "de": "de", "da": "da"}
+LANG_NAMES = {"hu": "Hungarian", "de": "German", "da": "Danish"}
+RAG_TIMEOUT = 5
+MODEL_TIMEOUT = 90
+NUM_PREDICT = 400
+# The correction is no writing: the same words get the same answer (measured: at 0.2 one
+# run wrote "keltető" for "eltető", another "eltérő").
+SAMPLING = {"temperature": 0}
+MAX_WORDS = 500
+MAX_FIX = 12
+MAX_SUGGESTIONS = 8
+# More unknown words than this share of the checked ones (and than MIN_UNKNOWN_SKIP): not a
+# text of this language.
+MAX_UNKNOWN_SHARE = 0.2
+MIN_UNKNOWN_SKIP = 8
+MIN_LETTERS = 3
+# A case ending or suffix written with a hyphen after a code, a name or a number ("SLA-nak",
+# "UC03-ban"): no word of its own (typo_count.py of the V4 measurement, extended).
+SUFFIXES = frozenset("""ban ben ba be ból ből ra re ról ről nak nek hoz hez höz tól től nál
+    nél val vel al el tal tel kal kel ig ként on en ön os es as ös ja je jei jai ját jét ához
+    éhez ának ének ában ében ából éből ára ére áról éről ánál énél ától étől ával ével beli
+    ek ok ak ök et ot at öt eket okat akat öket jában jében jából jéből jára jére jának jének
+    ját jét jával jével ért ig nként""".split())
+
+WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
+_SINGLE = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
+# Quotes, inline code, links and addresses, citations: never running text.
+_SKIP_SPANS = re.compile(
+    r"„[^”\n]*”|“[^”\n]*”|\"[^\"\n]*\"|»[^«\n]*«|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\)|"
+    r"https?://\S+|www\.\S+|\S+@\S+\.\w+|\[#\d+\]")
+# A word next to one of these is part of a file name, a path, an identifier or an address.
+_NOT_PROSE_EDGE = "./\\_@:#"
+_LINE_START = re.compile(r"^\s*(?:#+\s*|>\s*|[-*+•]\s+|\d+[.)]\s+|\*\*|__)*")
+_SENTENCE_END = re.compile(r"[.!?…]\s*[\"'”»)*_]*\s*$")
+
+SYSTEM = (
+    "You check the spelling of single words of a %s text a language model wrote. A "
+    "dictionary does not know the listed words, and most of them are the model's "
+    "misspellings or made-up words. For each one: if it is misspelt or no real word, give "
+    "the correctly spelt %s word the writer meant in that sentence, in the same grammatical "
+    "form (the same ending, number and person); the dictionary's suggestions may help, but "
+    "choose by the sentence. Keep a word unchanged only when it is correct exactly as "
+    "written (a valid compound, a name, a technical term, an abbreviation or a foreign "
+    "term). Never give a word of another meaning, never add or leave out words. Reply with "
+    "one JSON object only, every listed word as a key: {\"listed word\": \"correct word\"}")
+
+_STATE = threading.local()
+
+
+def mode():
+    value = (os.environ.get("ADAPTER_SPELLCHECK") or DEFAULT_MODE).strip().lower()
+    return value if value in MODES else "off"
+
+
+def lang_code(lang):
+    return LANG_CODES.get(lang or "")
+
+
+def reset():
+    _STATE.last = None
+
+
+def last():
+    """What the last check of this thread did ({"seconds", "unknown", "fixed", ...}), or
+    None; service.py puts it beside the turn timings."""
+    return getattr(_STATE, "last", None)
+
+
+# -- the words of the running text -----------------------------------------------------------
+
+def _source_words(allowed):
+    words = set()
+    for match in WORD.finditer(allowed or ""):
+        token = match.group(0).lower()
+        words.add(token)
+        words.update(token.split("-"))
+    return words
+
+
+# Test 10 (33/6, UC39: "Konyvelt", "szamlazas" in an accented answer): a source's column
+# name ("konyvelt_tetel_db"), file name or code is no spelling of its words; a word the
+# answer lifts from it into its running text still takes its accents.
+_IDENTIFIER = re.compile(r"[^\W\d_]*\w*(?:[_.]\w+)+|\w+\(")
+
+
+def _prose_words(allowed):
+    return _source_words(_IDENTIFIER.sub(" ", allowed or ""))
+
+
+def _sentence_start(line, pos):
+    before = line[:pos]
+    head = _LINE_START.match(before)
+    if head and head.end() == len(before):
+        return True
+    rest = before.rstrip(" *_\"'„“(")
+    return not rest or bool(_SENTENCE_END.search(rest)) or rest.endswith("|")
+
+
+# Test 9 (X40, Matrix M1-4): "| Honap | ..." -- the header row of a table is the model's own
+# words (the cells below are the sources' values, and stay unchecked).
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
+
+
+def _table_header(line, following):
+    return line.strip().startswith("|") and bool(_TABLE_RULE.match(following or ""))
+
+
+def _prose_slash(masked, start, end):
+    """Test 9 (X40, Matrix M5-3): "KYC/szamlaversempontból" -- one slash between two words
+    ("és/vagy", "KYC/számla") is running text; a path, an address or a file name has
+    more marks."""
+    chunk_start = start
+    while chunk_start > 0 and not masked[chunk_start - 1].isspace():
+        chunk_start -= 1
+    chunk_end = end
+    while chunk_end < len(masked) and not masked[chunk_end].isspace():
+        chunk_end += 1
+    chunk = masked[chunk_start:chunk_end].strip(".,;:!?()»”„“\"'*")
+    return chunk.count("/") == 1 and bool(re.fullmatch(
+        r"[^\W\d_]+(?:-[^\W\d_]+)*/[^\W\d_]+(?:-[^\W\d_]+)*", chunk))
+
+
+def tokens(text, allowed=""):
+    """[(start, end, word)] of the words of `text`'s running text that the guard checks
+    (see the module doc), in order; a hyphenated word gives its parts."""
+    return _tokens(text, _source_words(allowed))
+
+
+def accent_tokens(text, allowed=""):
+    """Test 10 (33/6): [(start, end, word)] of the words without an accent that only their
+    accents may change (check_texts: the dictionary's one accent-only suggestion, no model
+    call): the words of the table cells, and the words a source writes only inside an
+    identifier ("konyvelt" of "konyvelt_tetel_db"); tokens() leaves both out."""
+    checked = {(start, end) for start, end, _ in tokens(text, allowed)}
+    return [(start, end, word) for start, end, word in
+            _tokens(text, _prose_words(allowed), cells=True)
+            if (start, end) not in checked and word.isascii() and re.search("[aeiou]", word)]
+
+
+def _tokens(text, known, cells=False):
+    out, offset, fenced = [], 0, False
+    lines = (text or "").split("\n")
+    for index, line in enumerate(lines):
+        start_of_line = offset
+        offset += len(line) + 1
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced or stripped.startswith(">") or stripped.startswith("|") and not cells and \
+                not _table_header(line, lines[index + 1] if index + 1 < len(lines) else ""):
+            continue
+        masked = _SKIP_SPANS.sub(lambda m: " " * len(m.group(0)), line)
+        for match in WORD.finditer(masked):
+            token = match.group(0)
+            before = masked[match.start() - 1:match.start()] if match.start() else ""
+            after = masked[match.end():match.end() + 1]
+            slash = _prose_slash(masked, match.start(), match.end()) \
+                if "/" in (before, after) else False
+            if before and (before in _NOT_PROSE_EDGE and not (before == "/" and slash)
+                           or before.isdigit()) or \
+                    after and (after.isdigit() or after in _NOT_PROSE_EDGE
+                               and not (after == "/" and slash)
+                               and masked[match.end() + 1:match.end() + 2].strip()):
+                continue
+            if before == "-" and match.start() > 1 and not line[match.start() - 2].isspace():
+                continue  # an ending written to a code, a number or a quote: "UC03-ban", "„X”-ből"
+            if token.lower() in known:
+                continue
+            position = match.start()
+            for i, part in enumerate(token.split("-")):
+                end = position + len(part)
+                if i and part.lower() in SUFFIXES:
+                    position = end + 1
+                    continue  # "SLA-nak", "Excel-táblá-ban"
+                if len(part) >= MIN_LETTERS and not part.isupper() and \
+                        not any(c.isupper() for c in part[1:]) and \
+                        part.lower() not in known and \
+                        (not part[0].isupper() or position == match.start()
+                         and (_sentence_start(line, position) or cells and
+                              masked[:position].rstrip().endswith("|"))):
+                    out.append((start_of_line + position, start_of_line + end, part))
+                position = end + 1
+    return out
+
+
+def words_of(text, allowed=""):
+    return list(dict.fromkeys(word for _, _, word in tokens(text, allowed)))
+
+
+# -- rag_service ------------------------------------------------------------------------------
+
+class Unavailable(Exception):
+    pass
+
+
+def _rag_call(code, words, accept=()):
+    url = os.environ.get("RAG_URL", "http://127.0.0.1:8090").rstrip("/") + "/spell"
+    body = {"lang": code, "words": list(words)}
+    if accept:
+        body["accept"] = list(accept)
+    headers = {"Content-Type": "application/json"}
+    key = os.environ.get("RAG_API_KEY", "")
+    if key:
+        headers["X-API-Key"] = key
+    request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
+                                     headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=RAG_TIMEOUT) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise Unavailable("rag_service /spell: %s" % e)
+    if not isinstance(data, dict) or not data.get("available"):
+        raise Unavailable("rag_service /spell: %s" % ((data or {}).get("reason")
+                                                       if isinstance(data, dict) else data))
+    if not isinstance(data.get("unknown"), dict):
+        raise Unavailable("rag_service /spell: no unknown words in the reply")
+    return data
+
+
+def _rag_spell(code, words, accept=()):
+    unknown = _rag_call(code, words, accept)["unknown"]
+    return {word: [s for s in (suggestions or []) if isinstance(s, str)]
+            for word, suggestions in unknown.items() if word in words}
+
+
+# -- words of another language -----------------------------------------------------------------
+
+# Test 8 (X6, Matrix AI): "KÁR-2026-4117 – available details", "consumption record",
+# "suchen" in Hungarian answers. The English guard (answer_guard.english_words) knows only
+# common English function words; any other English word the Hungarian dictionary rejects
+# and the English one takes was nobody's. One such word is mostly a term or an abbreviation
+# ("timeout", "ref.", "max."); two side by side are a switch into English ("further
+# processing", "shortly expiring": ~30 in 577 saved Hungarian qwen4 answers, every one a
+# real switch). A German word no English dictionary takes is none of these.
+FOREIGN_ACCEPT = {"hu": ("en", "de")}
+
+
+def foreign_words(text, lang, allowed=""):
+    """The words of another language in `text`'s running text (lang "hu" only, and only
+    with the guard on): two or more side by side, in lower case, that the Hungarian
+    dictionary rejects and the English one takes, and a German word no English dictionary
+    takes. Words the question, the sources or the conversation write are no prose (see
+    tokens()). [] when nothing is found or the rag_service cannot tell."""
+    code = lang_code(lang)
+    if mode() == "off" or code not in FOREIGN_ACCEPT or not text:
+        return []
+    found = [(start, end, word) for start, end, word in tokens(text, allowed)
+             if word[0].islower()]
+    words = list(dict.fromkeys(word for _, _, word in found))[:MAX_WORDS]
+    if not words:
+        return []
+    try:
+        data = _rag_call(code, words, accept=FOREIGN_ACCEPT[code])
+    except Unavailable as e:
+        sys.stderr.write("[adapter] spelling: foreign words not checked: %s\n" % e)
+        return []
+    foreign = data.get("foreign")
+    if not isinstance(foreign, dict) or not foreign:
+        return []
+    if len(foreign) + len(data["unknown"]) > max(MIN_UNKNOWN_SKIP,
+                                                 MAX_UNKNOWN_SHARE * len(words)):
+        return []  # a text in another language: the language guard's
+    out, run = [], []
+
+    def close():
+        if len(run) >= 2:
+            out.extend(word for _, _, word in run if word not in out)
+    for start, end, word in found:
+        other = foreign.get(word)
+        if other == "de" and word not in out:
+            out.append(word)
+        if other == "en" and (not run or not text[run[-1][1]:start].strip()):
+            run.append((start, end, word))
+            continue
+        close()
+        run = [(start, end, word)] if other == "en" else []
+    close()
+    return out
+
+
+# -- the correction -----------------------------------------------------------------------------
+
+def _distance(a, b):
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1,
+                               previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+def _sentence(text, start, end, limit=220):
+    left = max(text.rfind("\n", 0, start), *(text.rfind(mark, 0, start) for mark in ".!?"))
+    right = len(text)
+    for mark in ".!?\n":
+        found = text.find(mark, end)
+        if found >= 0:
+            right = min(right, found + 1)
+    sentence = " ".join(text[left + 1:right].split())
+    if len(sentence) > limit:
+        at = sentence.find(text[start:end])
+        begin = max(0, at - limit // 2)
+        sentence = "…" + sentence[begin:begin + limit] + "…"
+    return sentence
+
+
+def prompt(code, unknown, contexts):
+    lines = ["WORDS:"]
+    for i, word in enumerate(unknown, 1):
+        suggestions = ", ".join(unknown[word][:MAX_SUGGESTIONS]) or "-"
+        lines.append('%d. "%s" in: "%s" (dictionary suggestions: %s)'
+                     % (i, word, contexts.get(word, ""), suggestions))
+    return SYSTEM % (LANG_NAMES[code], LANG_NAMES[code]), "\n".join(lines)
+
+
+def _json_object(reply):
+    if isinstance(reply, dict):
+        reply = reply.get("content")
+    reply = str(reply or "")
+    start, end = reply.find("{"), reply.rfind("}")
+    if start < 0 or end <= start:
+        return {}
+    try:
+        data = json.loads(reply[start:end + 1])
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _dropped(word, value):
+    """Test 9 (X40; the tester's .50 run: "ténylebb" for "ténylegesebb"): letters the model
+    left out of a longer word: the word is `value` without one to four of its letters."""
+    if len(word) < 5 or not 0 < len(value) - len(word) <= 4:
+        return False
+    letters = iter(value.lower())
+    return all(c in letters for c in word.lower())
+
+
+def _candidate(word, value, suggestions=()):
+    """The model's correction of `word` when the box may use it, else None: one word, not
+    the same, close to it (at most a fifth of its letters, at least two, changed; or the
+    word with letters it left out; or, for a word of seven letters or more, three changes
+    to one of the dictionary's suggestions: "rejltség" -> "rejtettség"), written with the
+    word's initial case."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not _SINGLE.fullmatch(value) or value == word:
+        return None
+    value = (value[0].upper() if word[0].isupper() else value[0].lower()) + value[1:]
+    if value.replace("-", "").lower() == word.replace("-", "").lower():
+        return None  # only a hyphen added or dropped: a matter of style, not a misspelling
+    if value == word:
+        return None
+    distance = _distance(word.lower(), value.lower())
+    if distance > max(2, len(word) // 5) and not _dropped(word, value) and not (
+            len(word) >= 7 and distance <= 3 and
+            value.lower() in {s.lower() for s in suggestions or () if isinstance(s, str)}):
+        return None
+    return value
+
+
+def _accent_only(word, suggestions):
+    """Test 8 (X16): "teljesülné" kept by the model as it was. The dictionary's one
+    suggestion that differs from the word in its accents only ("teljesülne"), when there
+    is exactly one, else None."""
+    folded = _unaccented(word.lower())
+    found = {s for s in suggestions or () if isinstance(s, str) and s != word
+             and len(s) == len(word) and _unaccented(s.lower()) == folded}
+    return _candidate(word, found.pop()) if len(found) == 1 else None
+
+
+def _unaccented(text):
+    return "".join(c for c in unicodedata.normalize("NFKD", text)
+                   if not unicodedata.combining(c))
+
+
+def _accent_restore(word, suggestions):
+    """Test 10 (33/6; UC39 "szamlazas", UC04 "Eleresi"): the dictionary's one suggestion
+    for a word written without any accent that differs from it in its accents alone
+    ("számlázás"; "ertek" has two: "érték", "értek"), in the word's initial case, else
+    None. No distance limit: only accents change."""
+    if not word.isascii():
+        return None
+    folded = word.lower()
+    found = {s for s in suggestions or () if isinstance(s, str) and s.lower() != folded
+             and len(s) == len(word) and _unaccented(s.lower()) == folded}
+    if len({s.lower() for s in found}) != 1:
+        return None
+    value = found.pop()
+    return (value[0].upper() if word[0].isupper() else value[0].lower()) + value[1:]
+
+
+# The scan of 8403 saved answers (33/6): a German or Danish word quoted in a table
+# ("Sensor justiert", "begge") and a source's stem with a Hungarian ending ("lotokra" of
+# "lot") had one accent-only suggestion too ("justiért", "lótokra").
+RESTORE_FOREIGN = ("en", "de", "da")
+MIN_SOURCE_STEM = 3
+MAX_ENDING = 4
+
+
+def _restorable(code, restored, allowed):
+    """`restored` without the words another answer language's dictionary takes and the
+    words that are a word a source writes without an accent with an ending of at most
+    MAX_ENDING letters."""
+    stems = {word for word in _prose_words(allowed)
+             if word.isascii() and len(word) >= MIN_SOURCE_STEM}
+    kept = {word: value for word, value in restored.items()
+            if not any(word.lower()[:size] in stems
+                       for size in range(max(MIN_SOURCE_STEM, len(word) - MAX_ENDING),
+                                         len(word)))}
+    if not kept:
+        return {}
+    rejected = _rag_spell(code, list(kept), accept=RESTORE_FOREIGN)
+    return {word: value for word, value in kept.items() if word in rejected}
+
+
+def _replace(texts, spans, fixes):
+    out = []
+    for text, found in zip(texts, spans):
+        for start, end, word in sorted(found, reverse=True):
+            if word in fixes:
+                text = text[:start] + fixes[word] + text[end:]
+        out.append(text)
+    return out
+
+
+def check_texts(texts, lang, allowed="", ask=None):
+    """(texts, stats): `texts` with the misspelt words corrected (ADAPTER_SPELLCHECK=fix and
+    `ask(system, user)` -> the model's reply) or as they are; stats says what was found, or
+    None when nothing was checked (off, a language without a dictionary, no text)."""
+    reset()
+    texts = list(texts)
+    current = mode()
+    code = lang_code(lang)
+    if current == "off" or not code or not any(texts):
+        return texts, None
+    started = time.time()
+    spans = [tokens(text or "", allowed) for text in texts]
+    accents = [accent_tokens(text or "", allowed) if current == "fix" and code == "hu" else []
+               for text in texts]
+    words = list(dict.fromkeys(word for found in spans for _, _, word in found))[:MAX_WORDS]
+    extra = [word for word in dict.fromkeys(word for found in accents for _, _, word in found)
+             if word not in words][:MAX_WORDS - len(words)]
+    if not words and not extra:
+        return texts, None
+    stats = {"mode": current, "lang": code, "checked": len(words), "unknown": [], "fixed": {}}
+    try:
+        rejected_all = _rag_spell(code, words + extra, accept=("en",))
+        unknown = {word: found for word, found in rejected_all.items() if word in words}
+        if len(unknown) > max(MIN_UNKNOWN_SKIP, MAX_UNKNOWN_SHARE * len(words)):
+            stats["skipped"] = "too many unknown words (%d of %d)" % (len(unknown), len(words))
+            return texts, stats
+        stats["unknown"] = list(unknown)
+        # Test 10 (33/6): a word without its accents the dictionary knows one way only
+        restored = {word: value for word, value in (
+            (word, _accent_restore(word, found)) for word, found in rejected_all.items())
+            if value} if current == "fix" and code == "hu" else {}
+        restored = _restorable(code, restored, allowed)
+        spans = [found + more for found, more in zip(spans, accents)]
+        unknown = {word: found for word, found in unknown.items() if word not in restored}
+        if not unknown or current != "fix" or ask is None:
+            stats["fixed"] = restored
+            return (_replace(texts, spans, restored) if restored else texts), stats
+        chosen = dict(list(unknown.items())[:MAX_FIX])
+        contexts = {}
+        for text, found in zip(texts, spans):
+            for start, end, word in found:
+                if word in chosen and word not in contexts:
+                    contexts[word] = _sentence(text, start, end)
+        system, user = prompt(code, chosen, contexts)
+        try:
+            reply = ask(system, user)
+        except Exception as e:  # noqa: BLE001 -- the text stays as it is
+            if type(e).__name__ == "GenerationCancelled" or getattr(e, "code", None) == \
+                    "cancelled":
+                raise
+            stats["error"] = "model: %s" % str(e)[:200]
+            return texts, stats
+        answers = _json_object(reply)
+        proposed = {}
+        for word in chosen:
+            value = _candidate(word, answers.get(word), chosen[word]) or \
+                (answers and _accent_only(word, chosen[word]))
+            if value:
+                proposed[word] = value
+        if not proposed:
+            stats["fixed"] = restored
+            return (_replace(texts, spans, restored) if restored else texts), stats
+        rejected = _rag_spell(code, sorted(set(proposed.values())))
+        fixes = {word: value for word, value in proposed.items() if value not in rejected}
+        stats["refused"] = {word: value for word, value in proposed.items()
+                            if word not in fixes}
+        fixes.update(restored)
+        stats["fixed"] = fixes
+        return (_replace(texts, spans, fixes) if fixes else texts), stats
+    except Unavailable as e:
+        stats["error"] = str(e)[:200]
+        return texts, stats
+    finally:
+        stats["seconds"] = round(time.time() - started, 2)
+        # 34/6: what is left for the sentence reading (answer_guard.smooth_texts)
+        stats["kept"] = [word for word in stats.get("unknown") or ()
+                         if word not in (stats.get("fixed") or {})]
+        _STATE.last = stats
+        if stats.get("unknown") or stats.get("error") or stats.get("skipped"):
+            sys.stderr.write("[adapter] spelling: %s\n" % json.dumps(
+                {k: v for k, v in stats.items() if v not in (None, [], {})},
+                ensure_ascii=False))
+
+
+def check(text, lang, allowed="", ask=None):
+    """(text, stats) of one text (check_texts)."""
+    out, stats = check_texts([text], lang, allowed, ask)
+    return out[0], stats
+
+
+def unknown_words(words, lang):
+    """The words of `words` the dictionary of `lang` rejects (English ones taken), or None
+    when it cannot tell (no dictionary, the guard off, the rag_service unavailable)."""
+    code = lang_code(lang)
+    words = [word for word in dict.fromkeys(words or ()) if word][:MAX_WORDS]
+    if mode() == "off" or not code:
+        return None
+    if not words:
+        return set()
+    try:
+        return set(_rag_spell(code, words, accept=("en",)))
+    except Unavailable:
+        return None
+
+
+def label(stats):
+    """The backend label of a check that found something, or ""."""
+    if not stats:
+        return ""
+    if stats.get("fixed"):
+        return "(spelling: %d fixed)" % len(stats["fixed"])
+    if stats.get("unknown") and stats.get("mode") == "mark":
+        return "(spelling: %d unknown)" % len(stats["unknown"])
+    return ""

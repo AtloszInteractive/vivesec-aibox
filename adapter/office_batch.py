@@ -573,6 +573,8 @@ def merge(runs, files, max_files):
         model_calls=[dict(call, batch=i + 1) for i, r in enumerate(results)
                      for call in r.get("model_calls") or []],
         seconds=round(sum(r.get("seconds") or 0 for r in results), 3),
+        source_instructions=_union(r.get("source_instructions") for r in results),
+        instructions_marked=sum(int(r.get("instructions_marked") or 0) for r in results),
         batching={"mode": RUN_BATCHES, "files": files, "read": read, "batches": total,
                   "max_files": max_files, "merged": merged_names,
                   "per_batch": per_batch_names,

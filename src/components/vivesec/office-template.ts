@@ -188,6 +188,21 @@ export function noticeLine(notice: TemplateNotice, tm: Tm): NoticeLine | null {
         "warn",
         tm("A data range of the sample stays empty: the task has no rows for it."),
       );
+    case "period_updated":
+      return line(
+        "info",
+        tm("The period named in the sample's texts was changed to the new one: {cells}.").replace(
+          "{cells}",
+          listText(notice.cells),
+        ),
+      );
+    case "period_unfilled":
+      return line(
+        "warn",
+        tm(
+          "The new period could not be told from the request or the data, so the earlier period's text was left open: {cells}.",
+        ).replace("{cells}", listText(notice.cells)),
+      );
     case "formulas_not_computed":
       return line(
         "info",
@@ -244,6 +259,13 @@ export function noticeLine(notice: TemplateNotice, tm: Tm): NoticeLine | null {
         "info",
         tm("From the company profile: {fields}.").replace("{fields}", listText(notice.fields)),
       );
+    case "kept_from_sample":
+      return line(
+        "info",
+        tm(
+          "Kept word for word from the sample, as it is your own organisation's data or its maker: {slots}. Check it if it changed.",
+        ).replace("{slots}", listText(notice.slots)),
+      );
     case "company_party_uncertain":
       return line(
         "warn",
@@ -263,6 +285,14 @@ export function noticeLine(notice: TemplateNotice, tm: Tm): NoticeLine | null {
       return line(
         "warn",
         tm("Slides cut to keep the deck within its limit: {count}.").replace(
+          "{count}",
+          String(notice.count ?? ""),
+        ),
+      );
+    case "rows_cut":
+      return line(
+        "warn",
+        tm("Table rows not shown because the deck reached its slide limit: {count}.").replace(
           "{count}",
           String(notice.count ?? ""),
         ),

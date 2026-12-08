@@ -323,6 +323,33 @@ class SuggestEndpointTest(SuggestHttpCase):
             proposal = self.proposed(query="Számold ki a selejtarányt", force=True)
         self.assertEqual(proposal["files"], [])
 
+    def test_a_named_identifier_proposes_the_visible_files_whose_text_writes_it(self):
+        # X22: through /rag/match_chunks in the caller's scope and ACL.
+        for path in (ROOM + "/beerkezett/K01-K14.txt", ROOM + "/misc/K15.txt"):
+            self.assertEqual(self.upload(path, b"x")[0], 202)
+        self.worker.drain()
+        real, asked = self.service.rag_post_json, []
+
+        def rag(path, body):
+            if path == "/rag/match_chunks":
+                asked.append(body)
+                text = "TVK-2026-118 K01: Mi a teljesitesi hatarido?"
+                return {"chunks": [{"source_path": p, "text": text} for p in (
+                    ROOM + "/beerkezett/K01-K14.txt", ROOM + "/misc/K15.txt",
+                    OTHER + "/q3/K16.txt")]}
+            return real(path, body)
+
+        self.write_rules({"paths": {ROOM + "/misc": {"deny": ["user:anna"]}}})
+        query = "Válaszold meg a TVK-2026-118 felhívás kérdéseit"
+        with patch.object(self.service, "rag_post_json", rag):
+            proposal = self.proposed(query=query, force=True)
+        self.assertEqual(proposal["files"], [ROOM + "/beerkezett/K01-K14.txt"])
+        self.assertEqual((asked[0]["terms"], "access" in asked[0]), (["TVK-2026-118"], True))
+        with patch.object(self.service, "rag_post_json",
+                          side_effect=self.service.RagError(503, "down")):
+            proposal = self.proposed(query=query, force=True)
+        self.assertEqual(proposal["files"], [])
+
 
 class SuggestStartTest(SuggestHttpCase):
     def test_a_started_proposal_runs_on_the_task_path_once(self):
@@ -679,6 +706,8 @@ class FollowUpTest(SuggestHttpCase):
         self.assertIn("REQUEST: Egészítsd ki a Z csoporttal", prompts)
         self.assertIn("PREVIOUS REQUEST: %s" % TASK_QUERY, prompts)
         self.assertIn("X | 15", prompts)
+        # W5: the planner is told to keep what the refinement does not change
+        self.assertIn("THIS REQUEST REFINES THE PREVIOUS RESULT", prompts)
         view = self.task("get", refined)[1]
         self.assertEqual((view["items"], view["refines"], view["root_query"]),
                          ([ROOM + "/q3"], first, TASK_QUERY))
@@ -695,6 +724,17 @@ class FollowUpTest(SuggestHttpCase):
         prompts = self.model.seen()
         self.assertIn("ORIGINAL REQUEST: %s" % TASK_QUERY, prompts)
         self.assertIn("PREVIOUS REQUEST: Egészítsd ki a Z csoporttal", prompts)
+
+    def test_a_correction_the_refined_result_does_not_show_is_partial(self):
+        """T08: the refinement asks to fix a column; the engine computes the same values,
+        so the result is not done whatever the summary says."""
+        first = self.task_in(self.thread())
+        self.assertEqual(self.task("get", first)[1]["task_status"], "done")
+        status, body = self.task("refine", first, query="Javítsd az összegeket")
+        self.assertEqual(status, 202, body)
+        self.wait(body["job_id"])
+        view = self.task("get", body["job_id"])[1]
+        self.assertEqual(view["task_status"], "partial", view)
 
     def test_what_cannot_be_refined(self):
         first = self.task_in(self.thread())

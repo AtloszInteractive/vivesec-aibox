@@ -4,6 +4,423 @@ import type { Lang } from "./i18n";
    and AI agent output text. Keyed by the English source string. */
 type Tri = [hu: string, da: string, de: string];
 const M: Record<string, Tri> = {
+  // ---- F2 (R-M12): scheduled tasks ----
+  "Weekly on {days}, ready by {time}": [
+    "Hetente: {days}, kész: {time}",
+    "Ugentligt: {days}, klar kl. {time}",
+    "Wöchentlich: {days}, fertig um {time}",
+  ],
+  "On the last day of each month, ready by {time}": [
+    "Minden hónap utolsó napján, kész: {time}",
+    "Den sidste dag i hver måned, klar kl. {time}",
+    "Am letzten Tag jedes Monats, fertig um {time}",
+  ],
+  "Monthly on day {day}, ready by {time}": [
+    "Havonta, a hónap {day}. napján, kész: {time}",
+    "Månedligt den {day}., klar kl. {time}",
+    "Monatlich am {day}., fertig um {time}",
+  ],
+  "Monday to Friday, ready by {time}": [
+    "Hétfőtől péntekig, kész: {time}",
+    "Mandag til fredag, klar kl. {time}",
+    "Montag bis Freitag, fertig um {time}",
+  ],
+  "Every day, ready by {time}": [
+    "Minden nap, kész: {time}",
+    "Hver dag, klar kl. {time}",
+    "Jeden Tag, fertig um {time}",
+  ],
+  "the box was off at the time": [
+    "a box akkor ki volt kapcsolva",
+    "boksen var slukket på det tidspunkt",
+    "die Box war zu der Zeit ausgeschaltet",
+  ],
+  "the previous run was still going": [
+    "az előző futás még tartott",
+    "den forrige kørsel var stadig i gang",
+    "der vorherige Lauf lief noch",
+  ],
+  "you no longer have access to a drive of the task": [
+    "már nincs hozzáférése a feladat egyik meghajtójához",
+    "du har ikke længere adgang til et af opgavens drev",
+    "Sie haben keinen Zugriff mehr auf ein Laufwerk der Aufgabe",
+  ],
+  "your access is locked": [
+    "a hozzáférése zárolva van",
+    "din adgang er spærret",
+    "Ihr Zugang ist gesperrt",
+  ],
+  "the files could not be reached": [
+    "a fájlok nem voltak elérhetők",
+    "filerne kunne ikke nås",
+    "die Dateien waren nicht erreichbar",
+  ],
+  "your access could not be checked": [
+    "a hozzáférését nem lehetett ellenőrizni",
+    "din adgang kunne ikke kontrolleres",
+    "Ihr Zugang konnte nicht geprüft werden",
+  ],
+  "too many tasks were waiting": [
+    "túl sok feladat várakozott",
+    "for mange opgaver ventede",
+    "zu viele Aufgaben warteten",
+  ],
+  "paused by you": ["Ön szüneteltette", "sat på pause af dig", "von Ihnen pausiert"],
+  "unknown reason": ["ismeretlen ok", "ukendt årsag", "unbekannter Grund"],
+  "Scheduled task completed and saved: {path}": [
+    "Az ütemezett feladat elkészült és mentve: {path}",
+    "Den planlagte opgave er færdig og gemt: {path}",
+    "Die geplante Aufgabe ist fertig und gespeichert: {path}",
+  ],
+  "Scheduled task completed and saved.": [
+    "Az ütemezett feladat elkészült és mentve.",
+    "Den planlagte opgave er færdig og gemt.",
+    "Die geplante Aufgabe ist fertig und gespeichert.",
+  ],
+  "Scheduled task completed, but it could not be saved to the drive: download it.": [
+    "Az ütemezett feladat elkészült, de nem került a meghajtóra: töltse le.",
+    "Den planlagte opgave er færdig, men kunne ikke gemmes på drevet: download den.",
+    "Die geplante Aufgabe ist fertig, konnte aber nicht auf dem Laufwerk gespeichert werden: Laden Sie sie herunter.",
+  ],
+  "Scheduled task completed; the drive could not be reached, so the box sends it there when the connection is back. You can also download it.":
+    [
+      "Az ütemezett feladat elkészült; a meghajtó nem volt elérhető, ezért a box odaküldi, amint helyreáll a kapcsolat. Addig is letöltheti.",
+      "Den planlagte opgave er færdig; drevet kunne ikke nås, så boksen sender den dertil, når forbindelsen er tilbage. Du kan også downloade den.",
+      "Die geplante Aufgabe ist fertig; das Laufwerk war nicht erreichbar, daher sendet die Box sie dorthin, sobald die Verbindung wieder steht. Sie können sie auch herunterladen.",
+    ],
+  "Scheduled task: partial result, review and approve it.": [
+    "Ütemezett feladat: részeredmény, nézze át és hagyja jóvá.",
+    "Planlagt opgave: delvist resultat, gennemgå og godkend det.",
+    "Geplante Aufgabe: Teilergebnis, bitte prüfen und freigeben.",
+  ],
+  "The scheduled task asked a question: answer it and it continues.": [
+    "Az ütemezett feladat kérdést tett fel: válaszoljon, és a futás folytatódik.",
+    "Den planlagte opgave har stillet et spørgsmål: svar, så fortsætter den.",
+    "Die geplante Aufgabe hat eine Frage gestellt: Antworten Sie, dann läuft sie weiter.",
+  ],
+  "Scheduled task completed, but it was not saved: open it to save it.": [
+    "Az ütemezett feladat elkészült, de nem lett mentve: nyissa meg a mentéshez.",
+    "Den planlagte opgave er færdig, men blev ikke gemt: åbn den for at gemme den.",
+    "Die geplante Aufgabe ist fertig, wurde aber nicht gespeichert: Öffnen Sie sie zum Speichern.",
+  ],
+  "The scheduled task did not run {n} times: {reason}.": [
+    "Az ütemezett feladat {n} alkalommal nem futott: {reason}.",
+    "Den planlagte opgave kørte ikke {n} gange: {reason}.",
+    "Die geplante Aufgabe lief {n}-mal nicht: {reason}.",
+  ],
+  "The scheduled task did not run: {reason}.": [
+    "Az ütemezett feladat nem futott: {reason}.",
+    "Den planlagte opgave kørte ikke: {reason}.",
+    "Die geplante Aufgabe lief nicht: {reason}.",
+  ],
+  "The scheduled task was interrupted (the box restarted).": [
+    "Az ütemezett feladat megszakadt (a box újraindult).",
+    "Den planlagte opgave blev afbrudt (boksen genstartede).",
+    "Die geplante Aufgabe wurde unterbrochen (die Box wurde neu gestartet).",
+  ],
+  "The scheduled task did not complete.": [
+    "Az ütemezett feladat nem készült el.",
+    "Den planlagte opgave blev ikke færdig.",
+    "Die geplante Aufgabe wurde nicht fertig.",
+  ],
+  "Completed late ({time})": [
+    "Késve készült el ({time})",
+    "Færdig for sent ({time})",
+    "Verspätet fertig ({time})",
+  ],
+  "Scheduling is available only in the Office AI opened from the ViVeSecBox for now.": [
+    "Ütemezni egyelőre csak a ViVeSecBoxból megnyitott Office AI-ban lehet.",
+    "Planlægning er indtil videre kun mulig i Office AI åbnet fra ViVeSecBox.",
+    "Die Planung ist vorerst nur in der aus der ViVeSecBox geöffneten Office AI möglich.",
+  ],
+  "Scheduling is not switched on on this box.": [
+    "Az ütemezés ezen a boxon nincs bekapcsolva.",
+    "Planlægning er ikke slået til på denne boks.",
+    "Die Planung ist auf dieser Box nicht eingeschaltet.",
+  ],
+  "Approve the result before scheduling the task.": [
+    "Az ütemezés előtt hagyja jóvá az eredményt.",
+    "Godkend resultatet, før du planlægger opgaven.",
+    "Geben Sie das Ergebnis frei, bevor Sie die Aufgabe planen.",
+  ],
+  "The schedule is not valid: check the days and the time.": [
+    "Az ütemezés nem érvényes: ellenőrizze a napokat és az időpontot.",
+    "Planen er ikke gyldig: kontrollér dagene og tidspunktet.",
+    "Der Zeitplan ist ungültig: Prüfen Sie die Tage und die Uhrzeit.",
+  ],
+  "A drive of the task is outside the rooms you may use.": [
+    "A feladat egyik meghajtója kívül esik az Ön által használható termeken.",
+    "Et af opgavens drev ligger uden for de rum, du må bruge.",
+    "Ein Laufwerk der Aufgabe liegt außerhalb der Räume, die Sie nutzen dürfen.",
+  ],
+  "You have reached the number of schedules allowed on this box.": [
+    "Elérte az ezen a boxon engedélyezett ütemezések számát.",
+    "Du har nået det antal planer, der er tilladt på denne boks.",
+    "Sie haben die auf dieser Box erlaubte Anzahl von Zeitplänen erreicht.",
+  ],
+  "The schedule was not found: it may have been deleted.": [
+    "Az ütemezés nem található: lehet, hogy törölték.",
+    "Planen blev ikke fundet: den er muligvis slettet.",
+    "Der Zeitplan wurde nicht gefunden: Er wurde möglicherweise gelöscht.",
+  ],
+  "Task scheduled": ["Feladat ütemezve", "Opgave planlagt", "Aufgabe geplant"],
+  "The next result is ready by {time} (time of the box).": [
+    "A következő eredmény elkészül: {time} (a box ideje).",
+    "Næste resultat er klar kl. {time} (boksens tid).",
+    "Das nächste Ergebnis ist fertig um {time} (Zeit der Box).",
+  ],
+  "Schedule…": ["Ütemezés…", "Planlæg…", "Planen…"],
+  "Schedule the task": ["A feladat ütemezése", "Planlæg opgaven", "Aufgabe planen"],
+  Repeat: ["Ismétlés", "Gentag", "Wiederholen"],
+  Daily: ["Naponta", "Dagligt", "Täglich"],
+  Weekly: ["Hetente", "Ugentligt", "Wöchentlich"],
+  Monthly: ["Havonta", "Månedligt", "Monatlich"],
+  "Only on weekdays (Monday to Friday)": [
+    "Csak hétköznap (hétfőtől péntekig)",
+    "Kun på hverdage (mandag til fredag)",
+    "Nur an Werktagen (Montag bis Freitag)",
+  ],
+  "Day of the month": ["A hónap napja", "Dag i måneden", "Tag des Monats"],
+  "Last day of the month": [
+    "A hónap utolsó napja",
+    "Månedens sidste dag",
+    "Letzter Tag des Monats",
+  ],
+  "Ready by": ["Kész legyen", "Klar kl.", "Fertig um"],
+  "time of the box ({zone})": [
+    "a box ideje ({zone})",
+    "boksens tid ({zone})",
+    "Zeit der Box ({zone})",
+  ],
+  "The box starts the task earlier, at about {time}.": [
+    "A box korábban, kb. {time}-kor indítja a feladatot.",
+    "Boksen starter opgaven tidligere, ca. kl. {time}.",
+    "Die Box startet die Aufgabe früher, gegen {time}.",
+  ],
+  "During the working day the run waits in line with the other tasks: an early-morning time is better.":
+    [
+      "Napközben a futás a többi feladattal együtt sorban áll: jobb egy kora reggeli időpont.",
+      "I arbejdstiden venter kørslen i kø med de andre opgaver: et tidligt morgentidspunkt er bedre.",
+      "Tagsüber wartet der Lauf mit den anderen Aufgaben in der Warteschlange: Eine frühe Morgenzeit ist besser.",
+    ],
+  "Choose a time in steps of 5 minutes.": [
+    "Az időpontot 5 perces lépésben válassza.",
+    "Vælg et tidspunkt i trin på 5 minutter.",
+    "Wählen Sie eine Uhrzeit in 5-Minuten-Schritten.",
+  ],
+  "Save as": ["Mentés formája", "Gem som", "Speichern als"],
+  "The filled sample ({format})": [
+    "A kitöltött minta ({format})",
+    "Den udfyldte skabelon ({format})",
+    "Die ausgefüllte Vorlage ({format})",
+  ],
+  "Report as DOCX": ["Jelentés DOCX-ként", "Rapport som DOCX", "Bericht als DOCX"],
+  "Report as XLSX": ["Jelentés XLSX-ként", "Rapport som XLSX", "Bericht als XLSX"],
+  "Report as PPTX": ["Jelentés PPTX-ként", "Rapport som PPTX", "Bericht als PPTX"],
+  "The request that runs": ["A futó kérés", "Anmodningen, der køres", "Die ausgeführte Anfrage"],
+  "A week, month or quarter named in the request moves with each run and keeps its distance from the run's day; words like 'last week' are read from the run's day.":
+    [
+      "A kérésben megnevezett hét, hónap vagy negyedév minden futással eltolódik, és megtartja a távolságát a futás napjától; az olyan szavakat, mint a „múlt hét”, a futás napjától értelmezi.",
+      "En uge, måned eller et kvartal nævnt i anmodningen flyttes med hver kørsel og bevarer afstanden til kørselsdagen; ord som »sidste uge« læses ud fra kørselsdagen.",
+      "Eine in der Anfrage genannte Woche, ein Monat oder ein Quartal verschiebt sich mit jedem Lauf und behält den Abstand zum Tag des Laufs; Wörter wie „letzte Woche“ werden vom Tag des Laufs aus gelesen.",
+    ],
+  "Only a complete result is saved automatically, marked 'Scheduled run, without human approval'. A partial result waits for your approval; a question or an error only shows in the task list.":
+    [
+      "Csak a hibátlan (Kész) eredményt menti automatikusan, „Ütemezett futás, emberi jóváhagyás nélkül” jelöléssel. A részeredmény az Ön jóváhagyására vár; a kérdés vagy a hiba csak a feladatlistában jelenik meg.",
+      "Kun et fuldstændigt resultat gemmes automatisk, mærket »Planlagt kørsel, uden menneskelig godkendelse«. Et delvist resultat venter på din godkendelse; et spørgsmål eller en fejl vises kun i opgavelisten.",
+      "Nur ein vollständiges Ergebnis wird automatisch gespeichert, gekennzeichnet mit „Geplanter Lauf, ohne menschliche Freigabe“. Ein Teilergebnis wartet auf Ihre Freigabe; eine Frage oder ein Fehler erscheint nur in der Aufgabenliste.",
+    ],
+  "Each run reads the folders as they are then and checks your access again; without access to a drive the schedule pauses.":
+    [
+      "Minden futás a mappák akkori tartalmát olvassa, és újra ellenőrzi a hozzáférését; egy meghajtóhoz való jog nélkül az ütemezés szünetel.",
+      "Hver kørsel læser mapperne, som de er på det tidspunkt, og kontrollerer din adgang igen; uden adgang til et drev sættes planen på pause.",
+      "Jeder Lauf liest die Ordner so, wie sie dann sind, und prüft Ihren Zugriff erneut; ohne Zugriff auf ein Laufwerk wird der Zeitplan pausiert.",
+    ],
+  Schedule: ["Ütemezés", "Planlæg", "Planen"],
+  "Last run: saved": [
+    "Legutóbbi futás: mentve",
+    "Sidste kørsel: gemt",
+    "Letzter Lauf: gespeichert",
+  ],
+  "Paused: {reason}": ["Szünetel: {reason}", "På pause: {reason}", "Pausiert: {reason}"],
+  "Next result ready by {time}, starts at about {start}": [
+    "Következő eredmény: {time}, indulás kb. {start}",
+    "Næste resultat klar {time}, starter ca. {start}",
+    "Nächstes Ergebnis fertig {time}, Start gegen {start}",
+  ],
+  "Resume the schedule": ["Ütemezés folytatása", "Genoptag planen", "Zeitplan fortsetzen"],
+  "Pause the schedule": ["Ütemezés szüneteltetése", "Sæt planen på pause", "Zeitplan pausieren"],
+  "Delete the schedule": ["Ütemezés törlése", "Slet planen", "Zeitplan löschen"],
+  Schedules: ["Ütemezések", "Planer", "Zeitpläne"],
+  "Times are the box's time ({zone}).": [
+    "Az időpontok a box idejében értendők ({zone}).",
+    "Tidspunkterne er boksens tid ({zone}).",
+    "Die Zeiten sind die Zeit der Box ({zone}).",
+  ],
+  "Saved by the schedule at {time}, without human approval.": [
+    "Az ütemezés mentette ekkor: {time}, emberi jóváhagyás nélkül.",
+    "Gemt af planen {time}, uden menneskelig godkendelse.",
+    "Vom Zeitplan gespeichert am {time}, ohne menschliche Freigabe.",
+  ],
+  "Scheduled task run": ["Ütemezett futás", "Planlagt kørsel", "Geplanter Lauf"],
+  "Scheduled task": ["Ütemezett feladat", "Planlagt opgave", "Geplante Aufgabe"],
+  "Did not run: {reason}": [
+    "Nem futott: {reason}",
+    "Kørte ikke: {reason}",
+    "Nicht gelaufen: {reason}",
+  ],
+  Scheduled: ["Ütemezett", "Planlagt", "Geplant"],
+  "Ready: the schedule saved it without human approval.": [
+    "Kész: az ütemezés emberi jóváhagyás nélkül mentette.",
+    "Klar: planen gemte det uden menneskelig godkendelse.",
+    "Fertig: Der Zeitplan hat es ohne menschliche Freigabe gespeichert.",
+  ],
+  // ---- F2 (R-M12) 2nd round: run now, edit, target, preview, run and schedule ----
+  "The previous run of this schedule is still going.": [
+    "Az ütemezés előző futása még tart.",
+    "Planens forrige kørsel er stadig i gang.",
+    "Der vorige Lauf dieses Zeitplans läuft noch.",
+  ],
+  "The schedule switches on when you approve the first result.": [
+    "Az ütemezés akkor kapcsol be, amikor jóváhagyja az első eredményt.",
+    "Planen slås til, når du godkender det første resultat.",
+    "Der Zeitplan wird aktiv, wenn Sie das erste Ergebnis freigeben.",
+  ],
+  "The schedule paused: your access is locked.": [
+    "Az ütemezés szünetel: a hozzáférése zárolva van.",
+    "Planen er sat på pause: din adgang er låst.",
+    "Der Zeitplan ist pausiert: Ihr Zugang ist gesperrt.",
+  ],
+  "Too many tasks are waiting: try again later.": [
+    "Túl sok feladat várakozik: próbálja újra később.",
+    "For mange opgaver venter: prøv igen senere.",
+    "Zu viele Aufgaben warten: Versuchen Sie es später erneut.",
+  ],
+  "The files cannot be reached right now: try again later.": [
+    "A fájlok most nem érhetők el: próbálja újra később.",
+    "Filerne kan ikke nås lige nu: prøv igen senere.",
+    "Die Dateien sind gerade nicht erreichbar: Versuchen Sie es später erneut.",
+  ],
+  "Your access cannot be checked right now: try again later.": [
+    "A hozzáférését most nem lehet ellenőrizni: próbálja újra később.",
+    "Din adgang kan ikke kontrolleres lige nu: prøv igen senere.",
+    "Ihr Zugang kann gerade nicht geprüft werden: Versuchen Sie es später erneut.",
+  ],
+  "The filled sample": ["A kitöltött minta", "Den udfyldte skabelon", "Die ausgefüllte Vorlage"],
+  "Save to": ["Mentés ide", "Gem i", "Speichern in"],
+  "only the drives you may use": [
+    "csak az Ön számára elérhető meghajtók",
+    "kun de drev, du må bruge",
+    "nur die Laufwerke, die Sie nutzen dürfen",
+  ],
+  "The next run asks (run date: {date})": [
+    "A következő futás kérése (a futás napja: {date})",
+    "Næste kørsel spørger (kørselsdato: {date})",
+    "Der nächste Lauf fragt (Laufdatum: {date})",
+  ],
+  "Periods moved to the run: {shifts}": [
+    "A futáshoz eltolt időszakok: {shifts}",
+    "Perioder flyttet til kørslen: {shifts}",
+    "Auf den Lauf verschobene Zeiträume: {shifts}",
+  ],
+  "Run and schedule": ["Futtatás és ütemezés", "Kør og planlæg", "Ausführen und planen"],
+  "The task runs now; the schedule switches on when you approve its first result.": [
+    "A feladat most lefut; az ütemezés akkor kapcsol be, amikor jóváhagyja az első eredményét.",
+    "Opgaven kører nu; planen slås til, når du godkender dens første resultat.",
+    "Die Aufgabe läuft jetzt; der Zeitplan wird aktiv, wenn Sie ihr erstes Ergebnis freigeben.",
+  ],
+  "The schedule did not switch on": [
+    "Az ütemezés nem kapcsolt be",
+    "Planen blev ikke slået til",
+    "Der Zeitplan wurde nicht aktiviert",
+  ],
+  "Schedule switched on": ["Az ütemezés bekapcsolt", "Planen er slået til", "Zeitplan aktiviert"],
+  "Schedule saved": ["Ütemezés mentve", "Planen er gemt", "Zeitplan gespeichert"],
+  "Save the schedule": ["Ütemezés mentése", "Gem planen", "Zeitplan speichern"],
+  "The scheduled task started": [
+    "Az ütemezett feladat elindult",
+    "Den planlagte opgave er startet",
+    "Die geplante Aufgabe wurde gestartet",
+  ],
+  "The result appears in the task list.": [
+    "Az eredmény a feladatlistában jelenik meg.",
+    "Resultatet vises i opgavelisten.",
+    "Das Ergebnis erscheint in der Aufgabenliste.",
+  ],
+  "Waiting: it switches on when you approve the first result.": [
+    "Várakozik: akkor kapcsol be, amikor jóváhagyja az első eredményt.",
+    "Venter: slås til, når du godkender det første resultat.",
+    "Wartet: wird aktiv, wenn Sie das erste Ergebnis freigeben.",
+  ],
+  "Run now (the next scheduled time stays)": [
+    "Futtatás most (a következő ütemezett időpont nem változik)",
+    "Kør nu (næste planlagte tidspunkt bevares)",
+    "Jetzt ausführen (der nächste geplante Zeitpunkt bleibt)",
+  ],
+  "Edit the schedule": ["Ütemezés szerkesztése", "Rediger planen", "Zeitplan bearbeiten"],
+  "The task started, but the schedule was not kept": [
+    "A feladat elindult, de az ütemezés nem jött létre",
+    "Opgaven er startet, men planen blev ikke gemt",
+    "Die Aufgabe wurde gestartet, aber der Zeitplan wurde nicht gespeichert",
+  ],
+  "Task started and scheduled": [
+    "A feladat elindult és ütemezve van",
+    "Opgaven er startet og planlagt",
+    "Aufgabe gestartet und geplant",
+  ],
+  // ---- F1 (R-M11): the user's own profile in the settings menu ----
+  "My profile": ["Saját profil", "Min profil", "Mein Profil"],
+  "Edit my profile": ["Profil szerkesztése", "Rediger min profil", "Profil bearbeiten"],
+  "The assistant uses your profile only as background: who you are and how you like answers. It is never quoted as a source, and only you can see or change it.":
+    [
+      "Az asszisztens a profilját csak háttérként használja: hogy kicsoda, és milyen válaszokat szeret. Forrásként soha nem idézi, és csak Ön láthatja vagy módosíthatja.",
+      "Assistenten bruger kun din profil som baggrund: hvem du er, og hvordan du foretrækker svar. Den citeres aldrig som kilde, og kun du kan se eller ændre den.",
+      "Der Assistent nutzt Ihr Profil nur als Hintergrund: wer Sie sind und welche Antworten Sie bevorzugen. Es wird nie als Quelle zitiert, und nur Sie können es sehen oder ändern.",
+    ],
+  Responsibilities: ["Felelősségi kör", "Ansvarsområder", "Verantwortungsbereich"],
+  "Frequent tasks": ["Gyakori feladatok", "Hyppige opgaver", "Häufige Aufgaben"],
+  "One task per line, at most {n}.": [
+    "Soronként egy feladat, legfeljebb {n}.",
+    "Én opgave pr. linje, højst {n}.",
+    "Eine Aufgabe pro Zeile, höchstens {n}.",
+  ],
+  "Answer style": ["Válaszstílus", "Svarstil", "Antwortstil"],
+  Default: ["Alapértelmezett", "Standard", "Standard"],
+  Concise: ["Tömör", "Kortfattet", "Knapp"],
+  Detailed: ["Részletes", "Detaljeret", "Ausführlich"],
+  "Bullet points": ["Felsorolás", "Punktopstilling", "Stichpunkte"],
+  "Form of address": ["Megszólítás", "Tiltaleform", "Anrede"],
+  Informal: ["Tegező", "Uformel (du)", "Informell (du)"],
+  Formal: ["Magázó", "Formel (De)", "Formell (Sie)"],
+  "Base language": ["Alapnyelv", "Grundsprog", "Grundsprache"],
+  "Not set": ["Nincs megadva", "Ikke angivet", "Nicht festgelegt"],
+  "Always answer in this language, even when I ask in another one": [
+    "Mindig ezen a nyelven válaszoljon, akkor is, ha más nyelven kérdezek",
+    "Svar altid på dette sprog, også når jeg spørger på et andet",
+    "Immer in dieser Sprache antworten, auch wenn ich in einer anderen frage",
+  ],
+  "Profile saved.": ["Profil mentve.", "Profil gemt.", "Profil gespeichert."],
+  "Your profile was changed in another window. The latest version is shown; make your changes again.":
+    [
+      "A profilja egy másik ablakban módosult. A legfrissebb változat látható; végezze el újra a módosításait.",
+      "Din profil blev ændret i et andet vindue. Den nyeste version vises; foretag dine ændringer igen.",
+      "Ihr Profil wurde in einem anderen Fenster geändert. Die neueste Version wird angezeigt; nehmen Sie Ihre Änderungen erneut vor.",
+    ],
+  "Check this field: {field}.": [
+    "Ellenőrizze ezt a mezőt: {field}.",
+    "Kontrollér dette felt: {field}.",
+    "Prüfen Sie dieses Feld: {field}.",
+  ],
+  "The profile could not be loaded.": [
+    "A profil nem tölthető be.",
+    "Profilen kunne ikke indlæses.",
+    "Das Profil konnte nicht geladen werden.",
+  ],
+  "The profile could not be saved.": [
+    "A profil nem menthető.",
+    "Profilen kunne ikke gemmes.",
+    "Das Profil konnte nicht gespeichert werden.",
+  ],
   // ---- E32 S8b: the sample of an office task ----
   "Not the sample: use it as data": [
     "Nem minta: adatként használja",
@@ -165,6 +582,23 @@ const M: Record<string, Tri> = {
     "Et dataområde i skabelonen forbliver tomt: opgaven har ingen rækker til det.",
     "Ein Datenbereich der Vorlage bleibt leer: Die Aufgabe hat keine Zeilen dafür.",
   ],
+  "The period named in the sample's texts was changed to the new one: {cells}.": [
+    "A minta szövegeiben szereplő időszak az újra módosult: {cells}.",
+    "Perioden i skabelonens tekster blev ændret til den nye: {cells}.",
+    "Der in den Texten der Vorlage genannte Zeitraum wurde auf den neuen geändert: {cells}.",
+  ],
+  "Kept word for word from the sample, as it is your own organisation's data or its maker: {slots}. Check it if it changed.":
+    [
+      "A mintából szó szerint megmaradt, mert a saját szervezet adata vagy a készítője: {slots}. Ellenőrizze, ha változott.",
+      "Bevaret ordret fra skabelonen, da det er jeres egen organisations data eller dens udarbejder: {slots}. Kontrollér det, hvis det er ændret.",
+      "Wörtlich aus der Vorlage übernommen, da es Daten Ihrer eigenen Organisation oder deren Ersteller sind: {slots}. Prüfen Sie es, falls es sich geändert hat.",
+    ],
+  "The new period could not be told from the request or the data, so the earlier period's text was left open: {cells}.":
+    [
+      "Az új időszak sem a kérésből, sem az adatokból nem volt egyértelmű, ezért a korábbi időszak szövege kitöltendő maradt: {cells}.",
+      "Den nye periode kunne ikke udledes af anmodningen eller dataene, så den tidligere periodes tekst blev efterladt åben: {cells}.",
+      "Der neue Zeitraum ließ sich weder aus der Anfrage noch aus den Daten ermitteln, daher blieb der Text des früheren Zeitraums offen: {cells}.",
+    ],
   "{count} formulas were not computed here; Excel calculates them when the file is opened.": [
     "{count} képletet itt nem számoltunk ki; az Excel a fájl megnyitásakor számolja ki őket.",
     "{count} formler blev ikke beregnet her; Excel beregner dem, når filen åbnes.",
@@ -221,6 +655,11 @@ const M: Record<string, Tri> = {
     "A korlát betartásához elhagyott diák: {count}.",
     "Slides fjernet for at holde præsentationen inden for grænsen: {count}.",
     "Zur Einhaltung der Grenze weggelassene Folien: {count}.",
+  ],
+  "Table rows not shown because the deck reached its slide limit: {count}.": [
+    "A diák számának korlátja miatt nem látható táblázatsorok: {count}.",
+    "Tabelrækker, der ikke vises, fordi præsentationen nåede grænsen for antal slides: {count}.",
+    "Wegen des Folienlimits nicht angezeigte Tabellenzeilen: {count}.",
   ],
   "The sample was linked to an external Word template. The box never follows such a link, so it was removed from the file.":
     [
@@ -304,6 +743,11 @@ const M: Record<string, Tri> = {
     "Cégprofil – adminisztrátor által jóváhagyva",
     "Virksomhedsprofil – godkendt af en administrator",
     "Firmenprofil – von einem Administrator freigegeben",
+  ],
+  "Own profile – provided by the user": [
+    "Saját profil – a felhasználó adta meg",
+    "Egen profil – angivet af brugeren",
+    "Eigenes Profil – vom Benutzer angegeben",
   ],
   "it contains macros": ["makrókat tartalmaz", "den indeholder makroer", "sie enthält Makros"],
   "it contains embedded objects": [
@@ -617,12 +1061,12 @@ const M: Record<string, Tri> = {
     "100% lokal auf ViVeSecBox durchsucht",
   ],
   // ---- C7 Save-to-drive (ws-fs) ----
-  "Save to drive": ["Mentés a drive-ra", "Gem på drev", "Auf Laufwerk speichern"],
+  "Save to drive": ["Mentés a meghajtóra", "Gem på drev", "Auf Laufwerk speichern"],
   "Saving…": ["Mentés…", "Gemmer…", "Speichern…"],
-  "Saved to drive": ["Mentve a drive-ra", "Gemt på drevet", "Auf Laufwerk gespeichert"],
+  "Saved to drive": ["Mentve a meghajtóra", "Gemt på drevet", "Auf Laufwerk gespeichert"],
   "Save failed": ["A mentés nem sikerült", "Gem mislykkedes", "Speichern fehlgeschlagen"],
   "File name to save to the drive:": [
-    "Fájlnév a drive-ra mentéshez:",
+    "Fájlnév a meghajtóra mentéshez:",
     "Filnavn til at gemme på drevet:",
     "Dateiname zum Speichern auf dem Laufwerk:",
   ],
@@ -646,12 +1090,12 @@ const M: Record<string, Tri> = {
     "Auf dieses Gerät herunterladen",
   ],
   "Save this answer to the ViVeSecBox drive": [
-    "A válasz mentése a ViVeSecBox drive-ra",
+    "A válasz mentése a ViVeSecBox meghajtójára",
     "Gem dette svar på ViVeSecBox-drevet",
     "Diese Antwort auf dem ViVeSecBox-Laufwerk speichern",
   ],
   "No write permission on the drive — downloading the AIBox copy instead.": [
-    "Nincs írási jog a drive-on — helyette az AIBox-példány letöltése.",
+    "Nincs írási jog a meghajtón — helyette az AIBox-példány letöltése.",
     "Ingen skriverettigheder på drevet — henter AIBox-kopien i stedet.",
     "Keine Schreibrechte auf dem Laufwerk — stattdessen wird die AIBox-Kopie heruntergeladen.",
   ],
@@ -715,6 +1159,21 @@ const M: Record<string, Tri> = {
     "AI Box kan ikke nås — der kan ikke laves noget svar.",
     "AI Box nicht erreichbar — es kann keine Antwort erzeugt werden.",
   ],
+  "The connection to the ViVeSec page was interrupted. Reload this window to continue.": [
+    "Megszakadt a kapcsolat a ViVeSec oldallal. A folytatáshoz töltsd újra ezt az ablakot.",
+    "Forbindelsen til ViVeSec-siden blev afbrudt. Genindlæs dette vindue for at fortsætte.",
+    "Die Verbindung zur ViVeSec-Seite wurde unterbrochen. Laden Sie dieses Fenster neu, um fortzufahren.",
+  ],
+  "Connection lost": [
+    "Megszakadt a kapcsolat",
+    "Forbindelsen er afbrudt",
+    "Verbindung unterbrochen",
+  ],
+  "Connection to the ViVeSec page lost — click to reload": [
+    "Megszakadt a kapcsolat a ViVeSec oldallal — kattints az újratöltéshez",
+    "Forbindelsen til ViVeSec-siden er afbrudt — klik for at genindlæse",
+    "Verbindung zur ViVeSec-Seite unterbrochen — zum Neuladen klicken",
+  ],
   "No drive is available to you. Open the AI Box from a ViVeSecBox room that has a drive, or ask the administrator to give you access to one.":
     [
       "Nincs elérhető meghajtód. Nyisd meg az AI Boxot a ViVeSecBox egy olyan szobájából, amelyhez meghajtó tartozik, vagy kérd a rendszergazdát, hogy adjon hozzáférést egyhez.",
@@ -741,7 +1200,7 @@ const M: Record<string, Tri> = {
     "Frühere laufende Unterhaltung",
   ],
   "The selected drives changed, so a new conversation was started.": [
-    "A kiválasztott drive-ok megváltoztak, ezért új beszélgetés indult.",
+    "A kiválasztott meghajtók megváltoztak, ezért új beszélgetés indult.",
     "De valgte drev er ændret, så en ny samtale er startet.",
     "Die ausgewählten Laufwerke haben sich geändert, daher wurde eine neue Unterhaltung begonnen.",
   ],
@@ -760,6 +1219,18 @@ const M: Record<string, Tri> = {
     "Der er endnu ingen gemte samtaler.",
     "Noch keine gespeicherten Unterhaltungen.",
   ],
+  // R-K10: conversations and tasks kept with other drives.
+  "{n} earlier conversations used drives that are not available here, so they are not listed.": [
+    "{n} korábbi beszélgetés olyan meghajtókat használt, amelyek itt nem érhetők el, ezért nem látszik.",
+    "{n} tidligere samtaler brugte drev, der ikke er tilgængelige her, så de vises ikke.",
+    "{n} frühere Unterhaltungen nutzten Laufwerke, die hier nicht verfügbar sind, und werden daher nicht angezeigt.",
+  ],
+  "{n} more tasks were started on another drive ({drives}). They are listed when that drive is the active one.":
+    [
+      "További {n} feladat másik meghajtón indult ({drives}). Akkor látszanak, amikor az az aktív meghajtó.",
+      "{n} opgaver mere blev startet på et andet drev ({drives}). De vises, når det drev er det aktive.",
+      "{n} weitere Aufgaben wurden auf einem anderen Laufwerk gestartet ({drives}). Sie werden angezeigt, wenn dieses Laufwerk das aktive ist.",
+    ],
   turns: ["kör", "runder", "Runden"],
   "Delete this conversation? This cannot be undone.": [
     "Törlöd ezt a beszélgetést? A művelet nem vonható vissza.",
@@ -840,7 +1311,7 @@ const M: Record<string, Tri> = {
     "Das Laufwerk konnte nicht von der Box gelesen werden.",
   ],
   "This drive has no indexed files.": [
-    "Ezen a drive-on nincs indexelt fájl.",
+    "Ezen a meghajtón nincs indexelt fájl.",
     "Dette drev har ingen indekserede filer.",
     "Auf diesem Laufwerk gibt es keine indizierten Dateien.",
   ],
@@ -1330,6 +1801,30 @@ const M: Record<string, Tri> = {
     "Der Freitext gelangt auch in die Suche.",
   ],
   "Target folder": ["Célmappa", "Målmappe", "Zielordner"],
+  "The target folder was not found. Choose another folder.": [
+    "A célmappa nem található. Válasszon másik mappát.",
+    "Målmappen blev ikke fundet. Vælg en anden mappe.",
+    "Der Zielordner wurde nicht gefunden. Wählen Sie einen anderen Ordner.",
+  ],
+  "You may not import into this folder. Choose another folder.": [
+    "Ebbe a mappába nem tölthet be. Válasszon másik mappát.",
+    "Du må ikke indlæse i denne mappe. Vælg en anden mappe.",
+    "In diesen Ordner dürfen Sie nicht importieren. Wählen Sie einen anderen Ordner.",
+  ],
+  // Test 7, B4: a user in no group the record rules name.
+  "You are in no group the protected records are shared with, so answers and searches leave them out. Ask an administrator to add you to a group.":
+    [
+      "Nem tagja egyetlen olyan csoportnak sem, amellyel a védett rekordok meg vannak osztva, ezért a válaszok és a keresések nem tartalmazzák őket. Kérje meg az adminisztrátort, hogy vegye fel egy csoportba.",
+      "Du er ikke med i nogen gruppe, som de beskyttede poster deles med, så svar og søgninger udelader dem. Bed en administrator om at føje dig til en gruppe.",
+      "Sie gehören keiner Gruppe an, für die die geschützten Datensätze freigegeben sind; Antworten und Suchen lassen sie daher aus. Bitten Sie einen Administrator, Sie einer Gruppe hinzuzufügen.",
+    ],
+  "No group": ["Nincs csoport", "Ingen gruppe", "Keine Gruppe"],
+  "Without a group this user does not see the protected records of the relationship analysis: they are shared by group (domain profile).":
+    [
+      "Csoport nélkül ez a felhasználó nem látja a kapcsolatelemzés védett rekordjait: ezeket a szakterületi profil csoportonként osztja meg.",
+      "Uden en gruppe ser denne bruger ikke relationsanalysens beskyttede poster: de deles pr. gruppe (domæneprofil).",
+      "Ohne Gruppe sieht dieser Benutzer die geschützten Datensätze der Beziehungsanalyse nicht: Sie werden gruppenweise freigegeben (Fachprofil).",
+    ],
   "Whoever may see this folder sees its records too.": [
     "Aki ezt a mappát láthatja, a rekordjait is látja.",
     "Den, der må se denne mappe, ser også dens poster.",
@@ -1358,8 +1853,38 @@ const M: Record<string, Tri> = {
   "as in the profile": ["a profil szerint", "som i profilen", "wie im Profil"],
   Accepted: ["Elfogadott formátumok", "Accepterede formater", "Akzeptierte Formate"],
   "Export file": ["Exportfájl", "Eksportfil", "Exportdatei"],
+  "Source and file": ["Forrás és fájl", "Kilde og fil", "Quelle und Datei"],
+  "Where and when": ["Hová és mikor", "Hvor og hvornår", "Wohin und wann"],
+  "Choose an export file": [
+    "Exportfájl kiválasztása",
+    "Vælg en eksportfil",
+    "Exportdatei auswählen",
+  ],
+  "Choose another file": ["Másik fájl választása", "Vælg en anden fil", "Andere Datei wählen"],
+  "At most 50 MB": ["legfeljebb 50 MB", "højst 50 MB", "höchstens 50 MB"],
+  "Choose an export file first.": [
+    "Először válasszon exportfájlt.",
+    "Vælg først en eksportfil.",
+    "Wählen Sie zuerst eine Exportdatei.",
+  ],
   Import: ["Betöltés", "Importér", "Importieren"],
   "Importing…": ["Betöltés…", "Importerer…", "Wird importiert…"],
+  "Importing part {n} of {total}…": [
+    "Betöltés: {n}. rész / {total}…",
+    "Importerer del {n} af {total}…",
+    "Teil {n} von {total} wird importiert…",
+  ],
+  "Parts imported before the error stay imported.": [
+    "A hiba előtt betöltött részek betöltve maradnak.",
+    "Dele, der blev importeret før fejlen, forbliver importeret.",
+    "Vor dem Fehler importierte Teile bleiben importiert.",
+  ],
+  "This file is too large to send as one whole register. Import it as “Only the changes”, or send a smaller export.":
+    [
+      "Ez a fájl túl nagy ahhoz, hogy egyben, teljes nyilvántartásként menjen át. Töltsd be „Csak a változások” módban, vagy küldj kisebb exportot.",
+      "Denne fil er for stor til at blive sendt som ét samlet register. Importér den som “Kun ændringerne”, eller send et mindre udtræk.",
+      "Diese Datei ist zu groß, um als ein ganzes Register gesendet zu werden. Importieren Sie sie als „Nur die Änderungen“ oder senden Sie einen kleineren Export.",
+    ],
   "Import anyway": ["Betöltés mégis", "Importér alligevel", "Trotzdem importieren"],
   "This full export would remove many records of this folder. Import it anyway only if that is right.":
     [
@@ -1419,6 +1944,29 @@ const M: Record<string, Tri> = {
     "Zweck der Abfragen",
   ],
   "Set the purpose": ["Cél megadása", "Angiv formålet", "Zweck angeben"],
+  // Test 7, B5: the button says what the dialog asks for.
+  "Set the case reference": ["Ügyszám megadása", "Angiv sagsnummeret", "Aktenzeichen angeben"],
+  "Set the legal basis": ["Jogalap megadása", "Angiv retsgrundlaget", "Rechtsgrundlage angeben"],
+  "Set the case reference and legal basis": [
+    "Ügyszám és jogalap megadása",
+    "Angiv sagsnummer og retsgrundlag",
+    "Aktenzeichen und Rechtsgrundlage angeben",
+  ],
+  "Set the case reference or legal basis": [
+    "Ügyszám vagy jogalap megadása",
+    "Angiv sagsnummer eller retsgrundlag",
+    "Aktenzeichen oder Rechtsgrundlage angeben",
+  ],
+  "Expected form: digits only, separated by {sep}, e.g. {example}": [
+    "Elfogadott forma: csak számjegyek, „{sep}” jellel elválasztva, pl. {example}",
+    "Forventet form: kun cifre, adskilt af {sep}, f.eks. {example}",
+    "Erwartete Form: nur Ziffern, getrennt durch {sep}, z. B. {example}",
+  ],
+  "Expected form, e.g. {example}": [
+    "Elfogadott forma, pl. {example}",
+    "Forventet form, f.eks. {example}",
+    "Erwartete Form, z. B. {example}",
+  ],
   "Case reference": ["Ügyszám", "Sagsnummer", "Aktenzeichen"],
   "e.g.": ["pl.", "f.eks.", "z. B."],
   Example: ["Példa", "Eksempel", "Beispiel"],
@@ -2585,6 +3133,25 @@ const M: Record<string, Tri> = {
     "Kun den første del af dokumentet vises her.",
     "Hier wird nur der erste Teil des Dokuments angezeigt.",
   ],
+  "Simplified preview: the formatting of the original is not shown.": [
+    "Egyszerűsített előnézet: az eredeti formázása nem látszik.",
+    "Forenklet visning: originalens formatering vises ikke.",
+    "Vereinfachte Vorschau: Die Formatierung des Originals wird nicht angezeigt.",
+  ],
+  "Download the original": ["Az eredeti letöltése", "Hent originalen", "Original herunterladen"],
+  "Download failed": ["A letöltés nem sikerült", "Download mislykkedes", "Download fehlgeschlagen"],
+  "The document has no text or tables to show.": [
+    "A dokumentumban nincs megjeleníthető szöveg vagy táblázat.",
+    "Dokumentet har ingen tekst eller tabeller at vise.",
+    "Das Dokument enthält keinen Text und keine Tabellen zum Anzeigen.",
+  ],
+  "{shown} of {total} rows": [
+    "{shown} / {total} sor",
+    "{shown} af {total} rækker",
+    "{shown} von {total} Zeilen",
+  ],
+  "Show more rows": ["Több sor", "Vis flere rækker", "Mehr Zeilen anzeigen"],
+  Text: ["Szöveg", "Tekst", "Text"],
   "This format cannot be shown in the browser.": [
     "Ez a formátum nem jeleníthető meg a böngészőben.",
     "Dette format kan ikke vises i browseren.",
@@ -2831,12 +3398,12 @@ const M: Record<string, Tri> = {
       "Es werden nur Laufwerke mit mindestens einer synchronisierten Datei angezeigt. Ein neues oder leeres Laufwerk erscheint, sobald eine Datei darauf synchronisiert wurde.",
     ],
   "1 matching file in this drive": [
-    "1 egyező fájl ebben a drive-ban",
+    "1 egyező fájl ezen a meghajtón",
     "1 matchende fil i dette drev",
     "1 passende Datei in diesem Laufwerk",
   ],
   "matching files in this drive": [
-    "egyező fájl ebben a drive-ban",
+    "egyező fájl ezen a meghajtón",
     "matchende filer i dette drev",
     "passende Dateien in diesem Laufwerk",
   ],
@@ -2929,6 +3496,26 @@ const M: Record<string, Tri> = {
     "A kapcsolatelemző szolgáltatás nem válaszolt.",
     "Relationstjenesten svarede ikke.",
     "Der Beziehungsdienst hat nicht geantwortet.",
+  ],
+  "No room is assigned to you on this AI Box. Ask the administrator to give you one.": [
+    "Ezen az AI Boxon nincs szoba hozzád rendelve. Kérj egyet az adminisztrátortól.",
+    "Der er ikke tildelt dig et rum på denne AI Box. Bed administratoren om et.",
+    "Ihnen ist auf dieser AI Box kein Raum zugewiesen. Bitten Sie den Administrator um einen.",
+  ],
+  "The relationship service did not answer in time. It may still be working — try again shortly.": [
+    "A kapcsolatelemző szolgáltatás nem válaszolt időben. Lehet, hogy még dolgozik — próbáld újra kicsit később.",
+    "Relationstjenesten svarede ikke i tide. Den arbejder måske stadig — prøv igen om lidt.",
+    "Der Beziehungsdienst hat nicht rechtzeitig geantwortet. Er arbeitet vielleicht noch — bitte gleich erneut versuchen.",
+  ],
+  "The relationship service did not find what was asked for.": [
+    "A kapcsolatelemző szolgáltatás nem találta a kért elemet.",
+    "Relationstjenesten fandt ikke det, der blev spurgt om.",
+    "Der Beziehungsdienst hat das Angefragte nicht gefunden.",
+  ],
+  "The relationship service refused the request.": [
+    "A kapcsolatelemző szolgáltatás elutasította a kérést.",
+    "Relationstjenesten afviste anmodningen.",
+    "Der Beziehungsdienst hat die Anfrage abgelehnt.",
   ],
   "Only graph administrators may do this.": [
     "Ezt csak gráf-adminisztrátor teheti meg.",
@@ -5341,6 +5928,11 @@ const M: Record<string, Tri> = {
     "Opdateringer er ikke sat op på denne AI Box.",
     "Updates sind auf dieser AI Box nicht eingerichtet.",
   ],
+  "An update installs the Matrix AI and the Office AI together; both restart while it runs.": [
+    "Egy frissítés együtt telepíti a Matrix AI-t és az Office AI-t; közben mindkettő újraindul.",
+    "En opdatering installerer Matrix AI og Office AI sammen; begge genstarter undervejs.",
+    "Ein Update installiert Matrix AI und Office AI gemeinsam; beide starten dabei neu.",
+  ],
   "Installed version": ["Telepített verzió", "Installeret version", "Installierte Version"],
   Channel: ["Csatorna", "Kanal", "Kanal"],
   "Last check": ["Utolsó ellenőrzés", "Seneste kontrol", "Letzte Prüfung"],
@@ -5391,7 +5983,7 @@ const M: Record<string, Tri> = {
     "Venter på opdateringstjenesten…",
     "Warten auf den Updater…",
   ],
-  "Check now": ["Keresés most", "Søg nu", "Jetzt suchen"],
+  "Check for updates": ["Frissítés keresése", "Søg efter opdateringer", "Nach Updates suchen"],
   "Checking for updates…": [
     "Frissítések keresése…",
     "Søger efter opdateringer…",
@@ -5767,6 +6359,16 @@ const M: Record<string, Tri> = {
     "Filerne kunne ikke læses lige nu. Prøv igen senere.",
     "Die Dateien konnten gerade nicht gelesen werden. Versuchen Sie es später erneut.",
   ],
+  "A table of the chosen files could not be loaded for the task.": [
+    "A kiválasztott fájlok egyik táblázatát nem sikerült betölteni a feladathoz.",
+    "En tabel i de valgte filer kunne ikke indlæses til opgaven.",
+    "Eine Tabelle der gewählten Dateien konnte nicht für die Aufgabe geladen werden.",
+  ],
+  "The task stopped on an internal error of the box. Try again; if it happens again, tell your administrator.": [
+    "A feladat a box belső hibája miatt leállt. Próbálja újra; ha ismét előfordul, szóljon a rendszergazdának.",
+    "Opgaven stoppede på grund af en intern fejl i boksen. Prøv igen; sker det igen, så kontakt din administrator.",
+    "Die Aufgabe wurde wegen eines internen Fehlers der Box abgebrochen. Versuchen Sie es erneut; tritt es wieder auf, wenden Sie sich an Ihren Administrator.",
+  ],
   "This question has already been answered.": [
     "Erre a kérdésre már érkezett válasz.",
     "Dette spørgsmål er allerede besvaret.",
@@ -5831,6 +6433,11 @@ const M: Record<string, Tri> = {
     "A feladat nem adott eredményt.",
     "Opgaven gav intet resultat.",
     "Die Aufgabe hat kein Ergebnis geliefert.",
+  ],
+  "No result: the reason and what is missing": [
+    "Nincs eredmény: az ok és ami hiányzik",
+    "Intet resultat: årsagen og det, der mangler",
+    "Kein Ergebnis: der Grund und was fehlt",
   ],
   "Waiting in the queue (position {n}).": [
     "Várakozik a sorban ({n}. hely).",
@@ -6167,6 +6774,8 @@ const M: Record<string, Tri> = {
     "als Leitfaden befolgt von Abfragen, die für diese Aufgabe geschrieben wurden",
   ],
   Sources: ["Források", "Kilder", "Quellen"],
+  "Source {n}": ["Forrás {n}", "Kilde {n}", "Quelle {n}"],
+  "Source {n}: {name}": ["Forrás {n}: {name}", "Kilde {n}: {name}", "Quelle {n}: {name}"],
   "{n} rows": ["{n} sor", "{n} rækker", "{n} Zeilen"],
   document: ["dokumentum", "dokument", "Dokument"],
   Trace: ["Nyomvonal", "Sporing", "Ablaufprotokoll"],
@@ -6195,6 +6804,12 @@ const M: Record<string, Tri> = {
     "További {n} illeszkedő fájl kimaradt (legfeljebb {max} kerül a javaslatba).",
     "{n} flere matchende filer blev udeladt (der foreslås højst {max}).",
     "{n} weitere passende Dateien wurden weggelassen (höchstens {max} werden vorgeschlagen).",
+  ],
+  // W1: files just below the proposed ones, shown unselected.
+  "Maybe related, not selected (add them if the task needs them)": [
+    "Talán ide tartozik, nincs kijelölve (adja hozzá, ha a feladathoz kell)",
+    "Måske relevant, ikke valgt (tilføj dem, hvis opgaven skal bruge dem)",
+    "Vielleicht zugehörig, nicht ausgewählt (fügen Sie sie hinzu, wenn die Aufgabe sie braucht)",
   ],
   // R-K3: a selection over the file limit of one task run.
   "This selection has {n} files; one run of a task reads at most {max}.": [
@@ -6300,6 +6915,21 @@ const M: Record<string, Tri> = {
   "in the result folder": ["az eredménymappában van", "i resultatmappen", "im Ergebnisordner"],
   "too many files": ["túl sok fájl", "for mange filer", "zu viele Dateien"],
   "too large": ["túl nagy", "for stor", "zu groß"],
+  "the text recognition (OCR) of this scan is still running; run the task again later": [
+    "a szkennelt fájl szövegfelismerése (OCR) még fut; futtasd újra a feladatot később",
+    "tekstgenkendelsen (OCR) af denne scanning kører stadig; kør opgaven igen senere",
+    "die Texterkennung (OCR) dieses Scans läuft noch; führen Sie die Aufgabe später erneut aus",
+  ],
+  "scanned PDF without a text layer": [
+    "szkennelt PDF szövegréteg nélkül",
+    "scannet PDF uden tekstlag",
+    "gescanntes PDF ohne Textebene",
+  ],
+  "image without recognised text": [
+    "kép felismert szöveg nélkül",
+    "billede uden genkendt tekst",
+    "Bild ohne erkannten Text",
+  ],
   "Starting the task": ["A feladat indítása", "Opgaven startes", "Aufgabe wird gestartet"],
   "Reading the files": ["A fájlok beolvasása", "Filerne læses", "Dateien werden gelesen"],
   "Reading the figures from the documents": [
@@ -6644,6 +7274,85 @@ const M: Record<string, Tri> = {
     "nicht geprüft: ihre Abfrage hat keine Zeile des Ergebnisses geprüft",
   ],
   "not met": ["nem teljesült", "ikke opfyldt", "nicht erfüllt"],
+  // R-M4 (3rd part), R-A5: plain step names, the Drive Explorer's counters.
+  "Step {n}": ["{n}. lépés", "Trin {n}", "Schritt {n}"],
+  "{n} folders": ["{n} mappa", "{n} mapper", "{n} Ordner"],
+  "{n} selected": ["{n} kijelölve", "{n} valgt", "{n} ausgewählt"],
+  // R-A2: the "Search in" choice kept on the box, the company details, the logo.
+  "The search choice could not be saved on the box.": [
+    "A keresési hatókör választását nem sikerült a boxon menteni.",
+    "Valget af søgeområde kunne ikke gemmes på boksen.",
+    "Die Auswahl des Suchbereichs konnte auf der Box nicht gespeichert werden.",
+  ],
+  "Company details": ["Cégadatok", "Virksomhedsoplysninger", "Unternehmensdaten"],
+  "What the administrator recorded about your organisation and you may see. The assistant uses it as background, and the files it writes carry the logo.":
+    [
+      "Amit az adminisztrátor a szervezetről rögzített, és Ön láthat. Az asszisztens háttérként használja, az általa készített fájlokon pedig a logó szerepel.",
+      "Det, administratoren har registreret om organisationen, og som du må se. Assistenten bruger det som baggrund, og de filer, den laver, bærer logoet.",
+      "Was der Administrator über Ihre Organisation erfasst hat und Sie sehen dürfen. Der Assistent nutzt es als Hintergrund, und die Dateien, die er erstellt, tragen das Logo.",
+    ],
+  "The company details could not be loaded.": [
+    "A cégadatokat nem sikerült betölteni.",
+    "Virksomhedsoplysningerne kunne ikke indlæses.",
+    "Die Unternehmensdaten konnten nicht geladen werden.",
+  ],
+  "No company details have been recorded yet.": [
+    "Még nincsenek rögzített cégadatok.",
+    "Der er endnu ikke registreret virksomhedsoplysninger.",
+    "Es sind noch keine Unternehmensdaten erfasst.",
+  ],
+  "You can change the company details and the logo in the administration, under Company profile.": [
+    "A cégadatokat és a logót az adminisztrációban, a Cégprofil fülön módosíthatja.",
+    "Du kan ændre virksomhedsoplysningerne og logoet i administrationen under Virksomhedsprofil.",
+    "Unternehmensdaten und Logo ändern Sie in der Administration unter Unternehmensprofil.",
+  ],
+  Logo: ["Logó", "Logo", "Logo"],
+  "The logo was saved.": ["A logó elmentve.", "Logoet er gemt.", "Das Logo wurde gespeichert."],
+  "The logo was removed.": [
+    "A logó eltávolítva.",
+    "Logoet er fjernet.",
+    "Das Logo wurde entfernt.",
+  ],
+  "Replace the logo": ["Logó cseréje", "Udskift logoet", "Logo ersetzen"],
+  "Upload a logo": ["Logó feltöltése", "Upload et logo", "Logo hochladen"],
+  "No logo yet.": ["Még nincs logó.", "Endnu intet logo.", "Noch kein Logo."],
+  "The logo appears in the page header of the Word and PDF files and on the slides the AI Box makes in its built-in look. A Word frame or a default slide master set under Templates replaces the built-in look, with its own logo.":
+    [
+      "A logó az AI Box beépített megjelenésével készített Word- és PDF-fájlok fejlécében és a diákon jelenik meg. A Sablonok fülön beállított Word-keret vagy alapértelmezett diaminta a beépített megjelenés helyébe lép, a saját logójával.",
+      "Logoet vises i sidehovedet i Word- og PDF-filer og på dias, som AI Boxen laver i sit indbyggede udseende. En Word-ramme eller en standard-diasmaster, der er sat under Skabeloner, erstatter det indbyggede udseende med sit eget logo.",
+      "Das Logo erscheint in der Kopfzeile der Word- und PDF-Dateien und auf den Folien, die die AI Box in ihrem eingebauten Erscheinungsbild erstellt. Ein Word-Rahmen oder ein Standard-Folienmaster unter Vorlagen ersetzt das eingebaute Erscheinungsbild samt eigenem Logo.",
+    ],
+  "PNG or JPEG, at most {kb} KB and {px} pixels.": [
+    "PNG vagy JPEG, legfeljebb {kb} KB és {px} képpont.",
+    "PNG eller JPEG, højst {kb} KB og {px} pixel.",
+    "PNG oder JPEG, höchstens {kb} KB und {px} Pixel.",
+  ],
+  "{format}, {w} × {h} pixels, {kb} KB": [
+    "{format}, {w} × {h} képpont, {kb} KB",
+    "{format}, {w} × {h} pixel, {kb} KB",
+    "{format}, {w} × {h} Pixel, {kb} KB",
+  ],
+  "This is not a PNG or JPEG picture.": [
+    "Ez nem PNG- vagy JPEG-kép.",
+    "Dette er ikke et PNG- eller JPEG-billede.",
+    "Das ist kein PNG- oder JPEG-Bild.",
+  ],
+  "The picture is too small for a logo.": [
+    "A kép túl kicsi a logóhoz.",
+    "Billedet er for lille til et logo.",
+    "Das Bild ist für ein Logo zu klein.",
+  ],
+  "The picture has too many pixels. Make it smaller (at most 1000 × 1000).": [
+    "A kép túl sok képpontból áll. Kicsinyítse le (legfeljebb 1000 × 1000).",
+    "Billedet har for mange pixel. Gør det mindre (højst 1000 × 1000).",
+    "Das Bild hat zu viele Pixel. Verkleinern Sie es (höchstens 1000 × 1000).",
+  ],
+  "This kind of picture is not supported. Save it as an 8-bit PNG (not interlaced) or an RGB JPEG.":
+    [
+      "Ez a képtípus nem támogatott. Mentse 8 bites (nem váltottsoros) PNG-ként vagy RGB JPEG-ként.",
+      "Denne billedtype understøttes ikke. Gem det som 8-bit PNG (ikke interlaced) eller RGB-JPEG.",
+      "Diese Bildart wird nicht unterstützt. Speichern Sie es als 8-Bit-PNG (ohne Interlacing) oder als RGB-JPEG.",
+    ],
   // E33: the domain profile editor (ProfileEditor.tsx, profile-editor-model.ts).
   "Industry template": ["Iparági sablon", "Branche-skabelon", "Branchenvorlage"],
   "A template replaces the whole profile with the kinds, relations and questions of an industry. Switching makes every document be read again.":
@@ -6751,6 +7460,11 @@ const M: Record<string, Tri> = {
     "Magyar telefonszám (+36…)",
     "Ungarsk telefonnummer (+36…)",
     "Ungarische Telefonnummer (+36…)",
+  ],
+  "Hungarian bank account (domestic or HU IBAN)": [
+    "Magyar bankszámlaszám (belföldi vagy HU IBAN)",
+    "Ungarsk bankkonto (indenlandsk eller HU-IBAN)",
+    "Ungarisches Bankkonto (inländisch oder HU-IBAN)",
   ],
   "Try it: type an example text": [
     "Próba: írj be egy példaszöveget",

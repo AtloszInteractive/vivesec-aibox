@@ -44,8 +44,21 @@ class KindTest(unittest.TestCase):
         ("Wie hoch ist die Summe der offenen Rechnungen?", fr.TOTAL),
         ("Liste alle Lieferanten mit abgelaufenem Zertifikat auf.", fr.LIST),
         ("Prüfe sämtliche Verträge auf eine Vertragsstrafe.", fr.COMPLETE),
+        ("Hány darab számla érkezett?", fr.COUNT),
+        ("Hány naplóbejegyzés van?", fr.COUNT),
+        ("Mennyi az ajánlatok bruttó összege?", fr.TOTAL),
+        ("Add meg minden számla összegét.", fr.TOTAL),
     ]
     NEGATIVE = [
+        # Test 6, V1/V6: one quantity or one amount, not every file.
+        "Hány nappal az audit napja előtt járt le a Fürjes Műanyagtechnika minősítése?",
+        "Hány napig érvényes az ajánlat?",
+        "Hány százalékkal nőtt a költség?",
+        "Mennyi a szerződés összege?",
+        "Mi a számla végösszege?",
+        "How many days before the audit did the qualification expire?",
+        "Hvor mange dage før auditten udløb certifikatet?",
+        "Wie viele Tage vor dem Audit lief die Qualifikation ab?",
         "Mi a felmondási idő a bérleti szerződésben?",
         "Foglald össze a jegyzőkönyvet!",
         "Ki írta alá a szerződést?",
@@ -194,6 +207,45 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("Full review: of the 2 files in the search scope I read 2 in full",
                       note["text"])
 
+    def test_the_file_answers_are_asked_in_the_answer_language(self):
+        # test 6 (V3): English per-file answers carried English words into the chat answer
+        systems, model = [], Model()
+
+        def chat(system, user, **kwargs):
+            systems.append(system)
+            return model(system, user, **kwargs)
+        for lang, expected in (("Hungarian", "Write every answer and note in Hungarian;"),
+                               (None, "in the language of the QUESTION;")):
+            systems.clear()
+            fr.review(list(corpus_of(2)), "Melyikből hiányzik?", fr.MISSING, lang,
+                      fetcher(corpus_of(2)), chat=chat)
+            self.assertTrue(systems)
+            self.assertTrue(all(expected in system for system in systems), systems[0])
+            self.assertIn(fr._HINTS[fr.MISSING], systems[0])
+
+    def test_a_day_count_of_the_model_s_own_does_not_reach_the_answer_step(self):
+        # V1: the file's answer computed a day count from a date of its own file.
+        files = {"/d/uc03/minositesek.csv": "TAN-FM-19044,Fürjes Kft.,2023-10-19,2026-10-31"}
+
+        class Days(Model):
+            def __call__(self, system, user, **kwargs):
+                self.calls.append((user, None))
+                return json.dumps({
+                    "files": [{"file": 1, "answer": "1090 nappal az audit előtt járt le "
+                                                    "(2023-10-19 – 2026-10-31)"}],
+                    "findings": [{"excerpt": 1, "quote": files["/d/uc03/minositesek.csv"],
+                                  "note": "lejárt 1090 nappal előtte"}]}), 0, 0
+
+        contexts, _, info = fr.review(list(files), "Hány beszállító minősítése járt le?",
+                                      fr.COUNT, "Hungarian", fetcher(files), chat=Days())
+        text = contexts[0]["text"]
+        self.assertNotIn("1090", text)
+        self.assertIn("A fájl válasza: [ellenőrizetlen] nappal az audit előtt", text)
+        self.assertIn("lejárt [ellenőrizetlen] nappal előtte", text)
+        self.assertEqual(info["unchecked_days"], 2)
+        # Only the verbatim quote is evidence for the number check of the answer.
+        self.assertEqual(contexts[0]["evidence"], files["/d/uc03/minositesek.csv"])
+
     def test_settings_fall_back_to_safe_values(self):
         self.assertEqual(fr.settings({}), fr.DEFAULTS)
         cfg = fr.settings({"ADAPTER_FULL_REVIEW": "off", "ADAPTER_FULL_REVIEW_MAX_FILES": "x",
@@ -215,6 +267,36 @@ SCAN = UC + "/alairas.png"
 OUTPUT = ROOM + "/agent_outputs/korabbi_valasz.txt"
 MISSING_Q = "Melyik szerződésből hiányzik a kötbér?"
 PLAIN_Q = "Ki írta alá a B szerződést?"
+# Test 6, V1: the tester's UC03 files, as far as the report shows them.
+UC03 = ROOM + "/uc03"
+AUDIT_FILES = {
+    UC03 + "/UC03__beszallitoi_minositesek.csv":
+        "Tanúsítvány azonosító,Beszállító,Utolsó audit,Minősítés érvényes\n"
+        "TAN-FM-19044,Fürjes Műanyagtechnika Kft.,2023-10-19,2026-10-31\n"
+        "TAN-FM-18213,CellPower GmbH,2024-02-20,2027-03-31",
+    UC03 + "/UC03__audit_ellenorzolista.csv":
+        "Audit napja: 2026-12-08\nKövetelmény,Téma\nA-04,Beszállítói minősítés",
+}
+V1_Q = "Hány nappal az audit napja előtt járt le a Fürjes Műanyagtechnika minősítése?"
+# X34: a system export and an event log whose rows write none of the question's words.
+LAB = ROOM + "/labor"
+LAB_EXPORT = LAB + "/LB07__LIMS_export.csv"
+LAB_LOG = LAB + "/LB07__mintakezelesi_esemenyek.csv"
+LAB_REPORT = LAB + "/LB07__elteresi_bejelentes.md"
+LAB_FILES = {
+    LAB_EXPORT: "Columns: minta_id | beerkezes | statusz\n"
+                "minta_id: M-1; beerkezes: 2026-11-12 07:05; statusz: kész\n"
+                "minta_id: M-2; beerkezes: 2026-11-12 07:18; statusz: kész\n"
+                "minta_id: M-3; beerkezes: 2026-11-12 07:31; statusz: kész",
+    LAB_LOG: "Columns: idopont | minta_id | esemeny\n"
+             "idopont: 2026-11-12 07:05; minta_id: M-1; esemeny: beérkezés\n"
+             "idopont: 2026-11-12 07:40; minta_id: M-1; esemeny: centrifugálás\n"
+             "idopont: 2026-11-12 08:20; minta_id: M-2; esemeny: beérkezés\n"
+             "idopont: 2026-11-12 08:40; minta_id: M-2; esemeny: centrifugálás",
+    LAB_REPORT: "Eltérési bejelentés: a mintakezelés hiányos volt a műszak alatt.",
+}
+LAB_Q = "Melyik mintához hiányzik a mintakezelési eseménynapló bejegyzés a LIMS-hez képest?"
+LAB_CONFLICT_Q = "Melyik mintánál ellentmond a mintakezelési eseménynapló a LIMS-exportnak?"
 
 
 class ServiceReviewTest(StandaloneHttpCase):
@@ -224,13 +306,15 @@ class ServiceReviewTest(StandaloneHttpCase):
         self.hits = [UC + "/szerzodes_b.txt"]
         self.model = Model()
         self.seen = {}
+        self.texts = dict(CONTRACTS)
+        self.reply = "A B és a D szerződésből hiányzik [#2] [#4]."
         for path in list(CONTRACTS) + [SCAN, OUTPUT]:
             self.mirror.upsert(path, file=True, mtime=1, size=1)
 
     def post(self, path, body):
         self.calls.append((path, body))
         if path == "/rag/document_context":
-            text = CONTRACTS.get(body["source_path"]) or (
+            text = self.texts.get(body["source_path"]) or (
                 "korábbi válasz HIÁNYZIK" if body["source_path"] == OUTPUT else None)
             contexts = [] if text is None else [{
                 "text": text, "source_path": body["source_path"],
@@ -240,14 +324,14 @@ class ServiceReviewTest(StandaloneHttpCase):
                                                        "chunks_used": len(contexts),
                                                        "truncated": False}}
         if path == "/rag/search_context":
-            return {"contexts": [{"text": CONTRACTS[p], "source_path": p, "chunk_id": p + "#1",
+            return {"contexts": [{"text": self.texts[p], "source_path": p, "chunk_id": p + "#1",
                                   "score": 0.7} for p in self.hits],
                     "debug": {"retrieval": "hybrid"}}
         return {"ok": True}
 
     def generate(self, question, contexts, **kwargs):
         self.seen.update(kwargs, contexts=contexts)
-        return "A B és a D szerződésből hiányzik [#2] [#4].", "fake"
+        return self.reply, "fake"
 
     def patches(self, office=True, **review):
         patches = [patch.object(self.service, "rag_post_json", self.post),
@@ -385,11 +469,117 @@ class ServiceReviewTest(StandaloneHttpCase):
     def test_a_plain_question_keeps_the_top_k_search(self):
         result, stages = self.ask(PLAIN_Q)
         self.assertEqual(self.read(), [])
-        self.assertEqual([body["top_k"] for body in self.searches()], [5])
+        # R-K9: the Office chat's wider search, then the top k of the files it picks.
+        self.assertEqual([body["top_k"] for body in self.searches()][-1], 5)
+        self.assertEqual(result["retrieval_debug"]["retrieval"], "office-focus")
         self.assertEqual(self.model.calls, [])
         self.assertIsNone(self.seen.get("task"))
         self.assertNotIn("full_review", result)
         self.assertEqual(stages, [])
+
+    def audit_files(self):
+        self.texts.update(AUDIT_FILES)
+        self.hits = list(AUDIT_FILES)
+        for path in AUDIT_FILES:
+            self.mirror.upsert(path, file=True, mtime=1, size=1)
+
+    def lab_files(self):
+        self.texts.update(LAB_FILES)
+        for path in LAB_FILES:
+            self.mirror.upsert(path, file=True, mtime=1, size=1)
+
+    def test_x34_an_anchored_review_reads_the_registers_and_compares_them(self):
+        # The search ranks the report and a contract; the export and the log only
+        # their names and the question share.
+        self.lab_files()
+        self.hits = [LAB_REPORT, UC + "/szerzodes_b.txt"]
+        self.reply = "Az M-3 hiányzik a naplóból, az M-2 beérkezése eltér [#1]."
+        result, _ = self.ask(LAB_Q, max_files=3, anchor_files=3)
+        self.assertEqual(result["full_review"]["basis"], "anchored")
+        self.assertEqual(sorted(self.read()), sorted([LAB_REPORT, LAB_EXPORT, LAB_LOG]))
+        first = self.seen["contexts"][0]
+        self.assertEqual((first["origin"], first["source_path"]),
+                         ("register-compare", LAB_EXPORT))
+        self.assertIn("but not in LB07__mintakezelesi_esemenyek.csv at all: M-3", first["text"])
+        self.assertIn('- M-2: LB07__LIMS_export.csv writes "beerkezes" = 2026-11-12 07:18; '
+                      "LB07__mintakezelesi_esemenyek.csv writes beérkezés at 2026-11-12 08:20",
+                      first["text"])
+        pair = result["retrieval_debug"]["register_compare"]["pairs"][0]
+        self.assertEqual((pair["only"][LAB_EXPORT], pair["conflicts"]), (["M-3"], ["M-2"]))
+        self.assertEqual(self.seen["contexts"][-1]["origin"], "search-note")
+
+    def test_x34_the_office_focus_compares_the_registers_of_its_unit(self):
+        self.lab_files()
+        self.hits = [LAB_EXPORT]
+        self.reply = "Az M-2 beérkezése eltér [#1]."
+        result, _ = self.ask(LAB_CONFLICT_Q)
+        self.assertEqual(result["retrieval_debug"]["retrieval"], "office-focus")
+        self.assertNotIn("full_review", result)
+        self.assertEqual(sorted(self.read()), [LAB_EXPORT, LAB_LOG])
+        self.assertEqual(self.seen["contexts"][0]["origin"], "register-compare")
+        self.assertEqual(result["retrieval_debug"]["register_compare"]["pairs"][0]["conflicts"],
+                         ["M-2"])
+
+    def test_x34_a_question_without_a_comparison_reads_no_register(self):
+        self.lab_files()
+        self.hits = [LAB_EXPORT]
+        result, _ = self.ask("Mikor érkezett be az M-2 minta a LIMS szerint?")
+        self.assertEqual(self.read(), [])
+        self.assertNotIn("register_compare", result["retrieval_debug"])
+
+    def test_v1_a_days_between_question_is_a_search_not_a_full_review(self):
+        # Test 6, V1: "Hány nappal…" read like "how many items" and went to the full
+        # review, where each file was answered on its own and the day count computed there.
+        self.audit_files()
+        self.reply = ("A minősítés 2026-10-31-én járt le [#1], az audit napja 2026-12-08 "
+                      "[#2]: 38 nappal előtte.")
+        result, stages = self.ask(V1_Q)
+        self.assertEqual(self.read(), [])
+        self.assertEqual(self.model.calls, [])
+        self.assertNotIn("full_review", result)
+        self.assertEqual(result["retrieval_debug"]["retrieval"], "office-focus")
+        # The subtraction of the answer's own dates is checked, not suppressed as made up.
+        self.assertTrue(result["answer"].startswith(self.reply))
+        self.assertNotIn("Számolási megjegyzés", result["answer"])
+        self.assertIn("timings", result)
+        self.assertEqual(stages, [])
+
+    def test_v1_a_day_count_no_date_pair_gives_is_suppressed(self):
+        self.audit_files()
+        for reply, shown in (
+                ("A minősítés 1090 nappal az audit napja előtt járt le [#1].",
+                 "nem válaszolható meg"),
+                # X48: the dates it was given stand, verbatim, with no day count
+                ("Utolsó audit 2023-10-19 [#1], lejárat 2026-10-31 [#1]: 1090 nap.",
+                 "számolás nélkül:\n\n- TAN-FM-19044,")):
+            with self.subTest(reply=reply):
+                self.reply = reply
+                result, _ = self.ask(V1_Q)
+                self.assertIn(shown, result["answer"])
+                self.assertNotIn("1090", result["answer"])
+
+    def test_v1_a_review_s_own_day_count_does_not_ground_the_answer(self):
+        # A count question still reads every file; the file answer's day count is the
+        # model's, so the final answer cannot pass it on.
+        self.audit_files()
+
+        class Days(Model):
+            def __call__(self, system, user, **kwargs):
+                if not user.startswith("QUESTION:"):
+                    return "", 0, 0
+                self.calls.append((user, gpu_gate.current_class()))
+                files = re.findall(r"^FILE (\d+): (.+)$", user, re.M)
+                return json.dumps({"files": [
+                    {"file": int(n), "answer": "Fürjes: 1090 nappal az audit előtt járt le"}
+                    for n, _ in files], "findings": []}), 0, 0
+
+        self.model = Days()
+        self.reply = "1 beszállító: a Fürjes minősítése 1090 nappal az audit előtt járt le [#1]."
+        result, _ = self.ask("Hány beszállító minősítése járt le az audit napja előtt?",
+                             files=list(AUDIT_FILES))
+        self.assertEqual(result["full_review"]["kind"], fr.COUNT)
+        self.assertTrue(all("1090" not in c["text"] for c in self.seen["contexts"]))
+        self.assertIn("nem válaszolható meg", result["answer"])
 
     def test_the_matrix_ai_and_a_switched_off_review_keep_the_top_k_search(self):
         for office, review in ((False, {}), (True, {"enabled": False})):
@@ -397,9 +587,27 @@ class ServiceReviewTest(StandaloneHttpCase):
                 self.calls.clear()
                 result, _ = self.ask(office=office, **review)
                 self.assertEqual(self.read(), [])
-                self.assertEqual(len(self.searches()), 1)
+                tops = [body["top_k"] for body in self.searches()]
+                if office:
+                    self.assertEqual(tops[-1], 5)
+                else:
+                    self.assertEqual(tops, [5])
                 self.assertNotIn("full_review", result)
         self.assertEqual(self.model.calls, [])
+
+    def test_adapter_chat_top_k_replaces_the_office_chats_top_k_only(self):
+        with patch.object(self.service, "OFFICE_CHAT_TOP_K", 10):
+            self.ask(PLAIN_Q)
+            self.assertEqual([body["top_k"] for body in self.searches()][-1], 10)
+            self.calls.clear()
+            self.ask(PLAIN_Q, office=False)
+            self.assertEqual([body["top_k"] for body in self.searches()], [5])
+
+    def test_adapter_chat_top_k_values(self):
+        for value, k in (("10", 10), (" 15 ", 15), ("50", 20), (None, None), ("", None),
+                         ("0", None), ("-3", None), ("ten", None), ("7.5", None)):
+            with self.subTest(value=value):
+                self.assertEqual(self.service._chat_top_k(value), k)
 
 
 if __name__ == "__main__":

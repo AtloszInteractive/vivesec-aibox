@@ -86,7 +86,54 @@ class EngineTest(unittest.TestCase):
         with patch.object(ocr, "_tesseract", side_effect=lambda png, *a: "" if "osd" in a
                           else tsv((1, 1, 1, 20, "x7#"))):
             low = ocr.read_image(Image.new("L", (10, 10), 255))
-        self.assertEqual(("low_quality", "", 20), (low["status"], low["text"], low["quality"]))
+        self.assertEqual(("low_quality", "x7#", 20), (low["status"], low["text"], low["quality"]))
+
+    def test_a_word_hyphenated_at_a_line_end_is_joined_and_nothing_else(self):
+        text, _ = ocr.parse_tsv(tsv((1, 1, 1, 90, "a"), (1, 1, 1, 90, "köte-"),
+                                    (1, 1, 2, 90, "lezettség"), (1, 1, 2, 90, "teljesül."),
+                                    (1, 1, 3, 90, "fizet-"), (1, 1, 4, 90, "ni"),
+                                    (1, 1, 5, 90, "kis-"), (1, 1, 6, 90, "és"),
+                                    (1, 1, 6, 90, "EU-"), (1, 1, 7, 90, "tagállam"),
+                                    (1, 1, 7, 90, "2026-"), (1, 1, 8, 90, "ban"),
+                                    (1, 1, 8, 90, "Szép-"), (1, 1, 9, 90, "Ház"),
+                                    (1, 1, 9, 90, "vé-"), (1, 2, 1, 90, "ge")))
+        self.assertEqual("a kötelezettség\nteljesül.\nfizetni\nkis-\nés EU-\ntagállam 2026-\n"
+                         "ban Szép-\nHáz vé-\n\nge", text)
+
+    @unittest.skipIf(Image is None, "PIL/pypdfium2 not installed")
+    def test_a_german_or_danish_page_is_read_again_in_its_language(self):
+        german = [(1, 1, 1, 70, w) for w in "Der Mieter und die Vermieterin ist nicht mit".split()]
+        hungarian = [(1, 1, 1, 90, w) for w in "A bérlő és a bérbeadó nem volt ott".split()]
+        cases = (({}, german, ["hun+eng"], "Der"),   # explicit RAG_OCR_LANGS: one pass
+                 (None, hungarian, ["hun+eng"], "A"),
+                 (None, german, ["hun+eng", "deu+eng"], "Mieterin"))
+        for second_pass, words, passes, first_word in cases:
+            calls = []
+
+            def fake(png, *args):
+                if "osd" in args:
+                    return ""
+                langs = args[args.index("-l") + 1]
+                calls.append(langs)
+                return tsv((1, 1, 1, 88, "Mieterin")) if langs == "deu+eng" else tsv(*words)
+
+            with patch.object(ocr, "_tesseract", side_effect=fake), \
+                    patch.object(ocr, "LANGS", ["hun", "eng"]), \
+                    patch.object(ocr, "SECOND_PASS", ocr.SECOND_PASS if second_pass is None
+                                 else second_pass), \
+                    patch.object(ocr, "installed_languages",
+                                 return_value={"hun", "eng", "deu", "dan", "osd"}):
+                read = ocr.read_image(Image.new("L", (10, 10), 255))
+            self.assertEqual(passes, calls)
+            self.assertEqual(first_word, read["text"].split()[0])
+
+    def test_only_clear_german_or_danish_function_words_ask_for_a_second_pass(self):
+        self.assertEqual("de", ocr.function_word_language("Der Vertrag und die Miete ist fällig"))
+        self.assertEqual("da", ocr.function_word_language("Lejeren og det er til at betale"))
+        self.assertIsNone(ocr.function_word_language("A szerződés és a bérleti díj nem volt az"))
+        self.assertIsNone(ocr.function_word_language("Kőszegi Szűcs Ödön der"))
+        self.assertIsNone(ocr.function_word_language("Die Kaution and the rent is due to the "
+                                                     "landlord und der"))
 
     @unittest.skipIf(Image is None, "PIL/pypdfium2 not installed")
     def test_which_pages_need_reading(self):
@@ -122,7 +169,7 @@ def fake_pages(raw, path, numbers, still_wanted=None):
     out = {}
     for n in numbers:
         if n == 2:
-            out[n] = {"text": "", "quality": 22, "lang": None, "rotation": 0,
+            out[n] = {"text": "Szűcs Ödön a1áírása", "quality": 22, "lang": "hu", "rotation": 0,
                       "status": "low_quality"}
         else:
             out[n] = {"text": "Fazekas Péter meglátogatta Bogdán Balázst.", "quality": 87,
@@ -165,16 +212,17 @@ class StoreTest(unittest.TestCase):
         self.assertEqual({"state": "pending", "pages": 2}, first["ocr"])
         self.assertEqual("ocr_pending", first["warning"])
         self.assertTrue(self.store.ocr_idle(10))
-        self.assertEqual((1, None, "done"), self.document())
+        self.assertEqual((2, None, "done"), self.document())
         chunks, _ = self.store.match_chunks([self.CORPUS], ["Bogdán Balázs"])
         self.assertEqual([{"quality": 87, "lang": "hu"}], [c["ocr"] for c in chunks])
         contexts, _ = self.store.document_context(self.CORPUS, self.PATH)
-        self.assertEqual({"quality": 87, "lang": "hu"}, contexts[0]["ocr"])
-        skipped = self.store.skipped_documents(self.CORPUS)
-        self.assertEqual([{"source_path": self.PATH, "corpus_id": self.CORPUS, "size": 10,
-                           "reason": "ocr_pages_skipped", "ocr_state": "done",
-                           "skipped_pages": [{"page": 2, "reason": "low_quality",
-                                              "quality": 22}]}], skipped)
+        self.assertEqual([{"quality": 87, "lang": "hu"},
+                          {"quality": 22, "lang": "hu", "low_quality": True}],
+                         [c["ocr"] for c in contexts])
+        # O6: the page under the threshold is searchable, marked, and not listed as skipped
+        chunks, _ = self.store.match_chunks([self.CORPUS], ["Szűcs"])
+        self.assertEqual([2], [c["page_number"] for c in chunks])
+        self.assertEqual([], self.store.skipped_documents(self.CORPUS))
         stats = self.store.scope_stats([self.CORPUS])
         self.assertEqual((0, 0, 2), (stats["skipped"], stats["ocr_pending"], stats["pages"]))
 
@@ -271,6 +319,49 @@ class StoreTest(unittest.TestCase):
         self.assertTrue(self.store.ocr_idle(10))
         chunks, _ = self.store.match_chunks([self.CORPUS], ["Fazekas"])
         self.assertEqual([path], [c["source_path"] for c in chunks])
+
+    EVERYONE = {"principals": ["everyone", "user:lars"], "clearance": 1,
+                "membership_known": True, "default_classification": 1}
+
+    def test_the_task_mode_gets_the_recognised_pages_of_the_same_visible_version(self):
+        gate = threading.Event()
+
+        def slow(raw, path, numbers, still_wanted=None):
+            gate.wait(10)
+            return fake_pages(raw, path, numbers)
+
+        with patch.object(ocr, "read_pages", slow):
+            self.ingest()
+            self.assertEqual({"state": "pending"},
+                             self.store.document_ocr(self.CORPUS, self.PATH, 5, 10, self.EVERYONE))
+            gate.set()
+            self.assertTrue(self.store.ocr_idle(10))
+        found = self.store.document_ocr(self.CORPUS, self.PATH, 5, 10, self.EVERYONE)
+        self.assertEqual("done", found["state"])
+        self.assertEqual([(1, "Fazekas Péter meglátogatta Bogdán Balázst.", 87, False),
+                          (2, "Szűcs Ödön a1áírása", 22, True)],
+                         [(p["page"], p["text"], p["quality"], p["low_quality"])
+                          for p in found["pages"]])
+        # another version, or a path it may not see: answered alike
+        for mtime, size, path in ((6, 10, self.PATH), (5, 11, self.PATH), (None, 10, self.PATH),
+                                  (5, 10, "/storage/drives/x/scan.pdf")):
+            self.assertEqual({"state": "none"},
+                             self.store.document_ocr(self.CORPUS, path, mtime, size,
+                                                     self.EVERYONE))
+        hr_only = {"restricted": True, "allow": ["group:hr"], "deny": [], "classification": 1}
+        self.store.update_acl(self.CORPUS, "default", [{"path": self.PATH, "acl": hr_only}])
+        self.assertEqual({"state": "none"},
+                         self.store.document_ocr(self.CORPUS, self.PATH, 5, 10, self.EVERYONE))
+
+    def test_pages_indexed_before_their_text_was_kept_come_from_the_chunks(self):
+        self.ingest()
+        self.assertTrue(self.store.ocr_idle(10))
+        self.store._conn.execute("UPDATE pages SET ocr_text=NULL")
+        found = self.store.document_ocr(self.CORPUS, self.PATH, 5.0, None, self.EVERYONE)
+        self.assertEqual("Fazekas Péter meglátogatta Bogdán Balázst.", found["pages"][0]["text"])
+        join = self.sqlite_store._join_chunks
+        self.assertEqual("a b c d e f g", join(["a b c d", "c d e f", "e f g"]))
+        self.assertEqual("a b a b c", join(["a b a b", "a b c"]))
 
 
 if __name__ == "__main__":

@@ -104,6 +104,35 @@ class AuthLinkTest(unittest.TestCase):
             self.assertEqual(self.link.account("vvs-17"), authlink.NO_ACCOUNT, status)
         self.assertEqual(authlink.AuthLink(None, None, None).account("vvs-17"), authlink.NO_ACCOUNT)
 
+    def test_the_principal_of_a_local_account_fails_closed(self):
+        FakeAuth.replies = {"/auth/link/principal": (200, {
+            "ok": True, "username": "anna", "state": "active", "roles": ["analyst", 7],
+            "groups": ["team"], "drives": ["/storage/local/team"], "vvs_user": "vvs-17"})}
+        self.assertEqual(self.link.principal("anna"),
+                         {"state": "active", "username": "anna", "roles": ["analyst"],
+                          "groups": ["team"], "drives": ["/storage/local/team"],
+                          "vvs_user": "vvs-17"})
+        self.assertEqual(FakeAuth.calls[-1][1:], (KEY, {"username": "anna", "app": "office",
+                                                        "client": "adapter"}))
+        # a locked account carries no rights, whatever the answer says
+        FakeAuth.replies = {"/auth/link/principal": (200, {
+            "ok": True, "state": "suspended", "roles": ["admin"], "drives": ["/x"]})}
+        self.assertEqual(self.link.principal("anna"),
+                         dict(authlink.DELETED_PRINCIPAL, username="anna", state="suspended"))
+        FakeAuth.replies = {"/auth/link/principal": (404, {"ok": False,
+                                                           "error": "user_not_found"})}
+        self.assertEqual(self.link.principal("anna")["state"], "deleted")
+        for status, payload in ((404, {"ok": False, "error": "not_found"}),
+                                (401, {"ok": False, "error": "link_key"}),
+                                (503, {"ok": False, "error": "directory_unavailable"}),
+                                (200, {"ok": True, "state": "maybe"}), (500, b"<html>")):
+            FakeAuth.replies = {"/auth/link/principal": (status, payload)}
+            with self.assertRaises(authlink.LinkError) as caught:
+                self.link.principal("anna")
+            self.assertEqual(caught.exception.status, 503, (status, payload))
+        with self.assertRaises(authlink.LinkError):
+            authlink.AuthLink(None, None, None).principal("anna")
+
     def test_status_names_the_mapped_account(self):
         FakeAuth.replies = {"/auth/link/rooms": (200, {"ok": True, "username": "anna",
                                                        "drives": []})}

@@ -1,6 +1,6 @@
 {
   "id": "variance_bridge",
-  "version": 2,
+  "version": 3,
   "title": "Price, volume, FX and mix bridge of a cost or revenue change",
   "when": "The change of costs or revenues between two periods is to be split per item into volume, price, exchange-rate and mix (new or ended item) effects, with group totals and a control total.",
   "triggers": ["volume effect", "price effect", "price-volume", "price volume", "pvm", "mix effect", "volumenhatás", "volumen-", "árhatás", "árfolyamhatás", "összetételhatás", "fedezetromlás", "mengeneffekt", "preiseffekt", "preis-mengen", "volumeneffekt", "mængdeeffekt", "priseffekt"],
@@ -78,9 +78,9 @@
       }
     ],
     "parameters": [
-      {"name": "period_1", "type": "text", "required": true, "meaning": "the earlier period, as the lines' period values write it"},
-      {"name": "period_2", "type": "text", "required": true, "meaning": "the later period, as the lines' period values write it"},
-      {"name": "home_currency", "type": "text", "required": true, "meaning": "the currency of the report (the ledger's currency), as the pack writes its code"}
+      {"name": "period_1", "type": "text", "required": true, "meaning": "the earlier period, as the lines' period values write it", "derive": {"from": "lines.period", "pick": "earlier"}},
+      {"name": "period_2", "type": "text", "required": true, "meaning": "the later period, as the lines' period values write it", "derive": {"from": "lines.period", "pick": "later"}},
+      {"name": "home_currency", "type": "text", "required": true, "meaning": "the currency of the report (the ledger's currency), as the pack writes its code", "derive": {"from": "lines.currency", "except": "rates.currency", "pick": "only"}}
     ],
     "steps": [
       {

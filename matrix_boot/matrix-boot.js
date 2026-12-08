@@ -303,7 +303,13 @@
       return get(fetcher, "app/manifest")
         .then(function (bytes) {
           var manifest = JSON.parse(new TextDecoder().decode(bytes));
-          if (manifest.format !== 1 || !manifest.bundle || !manifest.bundle.sha256) {
+          // The Matrix tile shows the Matrix app only, never another app's bundle.
+          if (
+            manifest.format !== 1 ||
+            manifest.kind !== "vivesec-matrix-app" ||
+            !manifest.bundle ||
+            !manifest.bundle.sha256
+          ) {
             throw new Error("unknown manifest");
           }
           return bundle(fetcher, manifest.bundle.sha256);

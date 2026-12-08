@@ -48,6 +48,7 @@ MAX_VALUE_LENGTH = 10 * 1024 * 1024
 MAX_NAME_LENGTH = 48
 ROW_COLUMN = "_row"
 KIND_COLUMN = "_row_kind"    # the kind of a summary row: subtotal, total or group
+SUMMARY_SUFFIX = "_totals"   # the name of a table's summary-row table: <table>_totals
 MAX_FILE_TOTALS = 5          # total rows of one table whose figures the catalog keeps
 MAX_LISTED_SUMMARY = 20
 MAX_LISTED_VALUES = 12       # a source text column with this many values or fewer lists them
@@ -323,6 +324,73 @@ def iso_year(value):
     return None if day is None else day.isocalendar()[0]
 
 
+# SQLite's strftime('%W') counts weeks from the year's first Monday, so 2026-11-23
+# (ISO week 48) is its week 47; %U starts on Sunday; %V, %G and %u are missing before
+# SQLite 3.46. The model writes '%W' for "the week" (X1: "11.23-11.28 is week 47"),
+# so a query's strftime() with a week code runs as iso_strftime(): the ISO week.
+_WEEK_FORMAT = re.compile(r"\bstrftime(\s*\(\s*(['\"])[^'\"]*%[WUVGu])", re.IGNORECASE)
+_DAY_CODES = re.compile(r"%[mdjFBb]")
+_AUX = threading.local()
+
+
+def _aux():
+    con = getattr(_AUX, "con", None)
+    if con is None:
+        con = _AUX.con = sqlite3.connect(":memory:", check_same_thread=False)
+    return con
+
+
+def iso_weeks(sql):
+    """The query with its week strftime() calls run as iso_strftime()."""
+    return _WEEK_FORMAT.sub(r"iso_strftime\1", sql)
+
+
+def iso_strftime(fmt, *args):
+    """strftime() whose week codes (%W, %U, %V) are the ISO 8601 week, %G its year,
+    %u the ISO weekday; %Y is the ISO year too when the format names no month or day
+    ('%Y-W%W' of 2027-01-01 is 2026-W53). Other codes and the modifiers are SQLite's."""
+    if fmt is None or not args:
+        return None
+    args = list(args)
+    try:
+        text = _aux().execute("SELECT date(%s)" % ", ".join("?" * len(args)), args).fetchone()[0]
+    except sqlite3.Error:
+        return None
+    if text is None and len(args) == 1:
+        day = _date_arg(args[0])
+        if day is None:
+            return None
+        args = [day.isoformat()]
+        text = args[0]
+    day = _date_arg(text)
+    if day is None:
+        return None
+    year, week, weekday = day.isocalendar()
+    fmt = str(fmt)
+    dated = bool(_DAY_CODES.search(fmt))
+    out, i = [], 0
+    while i < len(fmt):
+        code = fmt[i + 1] if fmt[i] == "%" and i + 1 < len(fmt) else None
+        if code is None:
+            out.append(fmt[i])
+            i += 1
+            continue
+        if code in "WUV":
+            out.append("%02d" % week)
+        elif code == "G" or (code == "Y" and not dated):
+            out.append("%04d" % year)
+        elif code == "u":
+            out.append(str(weekday))
+        else:
+            out.append(fmt[i:i + 2])
+        i += 2
+    try:
+        return _aux().execute("SELECT strftime(?%s)" % (", ?" * len(args)),
+                              ["".join(out)] + args).fetchone()[0]
+    except sqlite3.Error:
+        return None
+
+
 def fold(value):
     """Text as it is compared loosely: no case, no accents, single spaces; a
     number is compared as its text."""
@@ -354,6 +422,7 @@ FUNCTIONS = {
     "add_months": [(2, add_months)],
     "iso_week": [(1, iso_week)],
     "iso_year": [(1, iso_year)],
+    "iso_strftime": [(-1, iso_strftime)],
     "fold": [(1, fold)],
     "in_period": [(2, in_period)],
 }
@@ -361,7 +430,7 @@ FUNCTIONS = {
 FUNCTION_HELP = (
     "round_half_up(x[, digits]) rounds like Excel ROUND; days_between(start, end) = end - start "
     "in days; add_days(date, n); add_months(date, n) like Excel EDATE; iso_week(date), "
-    "iso_year(date); fold(text) drops case, accents and extra spaces, for comparing names; "
+    "iso_year(date) (a week is always the ISO week, strftime's %W too); fold(text) drops case, accents and extra spaces, for comparing names; "
     "in_period(value, period) is 1 when a date or label falls in a period such as '2026-09'. "
     "Dates are ISO text (YYYY-MM-DD).")
 
@@ -506,7 +575,10 @@ class TableStore:
     def _summary_entry(self, table, entry, columns, moved, detection):
         """The catalog entry of a table's summary rows (with its rows under "data"
         and the main table's `summary` under "summary")."""
-        name = _unique(_table_name(table + "_totals", "totals"), self._tables)
+        # Q6: the suffix must survive the length cut, and the main table is not
+        # registered yet, so a long name would otherwise come back unchanged.
+        base = table[:MAX_NAME_LENGTH - len(SUMMARY_SUFFIX)].rstrip("_") + SUMMARY_SUFFIX
+        name = _unique(_table_name(base, "totals"), set(self._tables) | {table})
         typed = [_type_column([row[index] for _, row, _, _ in moved])
                  for index in range(len(columns))]
         data = [[number, kind] + [typed[index][1][i] for index in range(len(columns))]
@@ -548,10 +620,18 @@ class TableStore:
 
     def _create(self, table, columns, data):
         self._con.set_authorizer(None)
-        self._con.execute("CREATE TABLE %s (%s)" % (table, ", ".join(columns)))
+        try:
+            self._con.execute("CREATE TABLE %s (%s)" % (table, ", ".join(columns)))
+        except sqlite3.DatabaseError as error:
+            raise TableError("the table %s could not be created: %s" % (table, error)) from None
         if data:
-            self._con.executemany("INSERT INTO %s VALUES (%s)" % (table, ", ".join("?" * len(columns))),
-                                  data)
+            try:
+                self._con.executemany("INSERT INTO %s VALUES (%s)"
+                                      % (table, ", ".join("?" * len(columns))), data)
+            except sqlite3.DatabaseError as error:
+                self._con.execute("DROP TABLE IF EXISTS %s" % table)
+                raise TableError("the table %s could not be filled: %s" % (table, error)) \
+                    from None
 
     def _register(self, entry):
         self._tables[entry["name"]] = entry
@@ -600,6 +680,7 @@ class TableStore:
             raise TableError("query too long: %d characters (limit %d)" % (len(sql), MAX_SQL_LENGTH))
         if _leading_keyword(sql) not in ("select", "with", "values"):
             raise TableError("only one SELECT (or WITH ... SELECT) statement is allowed")
+        sql = iso_weeks(sql)
         self._reads = set()
         self._deadline = time.monotonic() + self.sql_timeout
         self._con.set_authorizer(self._authorize)
@@ -682,6 +763,74 @@ class TableStore:
             del self._tables[name]
             self._order.remove(name)
             self._total_rows -= entry["rows"]
+
+    def set_cells(self, name, column, values):
+        """Overwrites cells of one column of a result table: {row index: value}, the
+        index in the table's stored order (table()). The engine's own correction of a
+        result (the compliance guard, X26); the model's queries stay read-only."""
+        with self._lock:
+            entry = self._tables.get(name)
+            if entry is None:
+                raise TableError("no such table: %s" % name)
+            if entry["kind"] != "result":
+                raise TableError("only a result table can be corrected: %s" % name)
+            if column not in [item["name"] for item in entry["columns"]]:
+                raise TableError("no such column in %s: %s" % (name, column))
+            rowids = [row[0] for row in
+                      self._con.execute("SELECT rowid FROM %s ORDER BY rowid" % name)]
+            updates = []
+            for index, value in values.items():
+                if not 0 <= index < len(rowids):
+                    raise TableError("no row %s in %s" % (index, name))
+                if isinstance(value, (bytes, bytearray)):
+                    raise TableError("binary values are not supported in a result")
+                updates.append((value, rowids[index]))
+            self._con.set_authorizer(None)
+            self._con.executemany("UPDATE %s SET %s = ? WHERE rowid = ?" % (name, column), updates)
+
+    def probe(self, sql, name, column, index, value):
+        """The number of rows (at most max_result_rows + 1) a read-only query returns when
+        it sees the result table `name` with `value` in the cell of `column` of the row
+        `index` (stored order), the rest as stored. Nothing is stored or traced: the
+        engine's own question whether a query reads that row at all (X33).
+        Raises TableError."""
+        sql = str(sql or "").strip()
+        with self._lock:
+            entry = self._tables.get(name)
+            if entry is None or entry["kind"] != "result":
+                raise TableError("no such result table: %s" % name)
+            columns = [item["name"] for item in entry["columns"]]
+            if column not in columns:
+                raise TableError("no such column in %s: %s" % (name, column))
+            rowids = [row[0] for row in
+                      self._con.execute("SELECT rowid FROM %s ORDER BY rowid" % name)]
+            if not 0 <= index < len(rowids):
+                raise TableError("no row %s in %s" % (index, name))
+            leading = _leading_keyword(sql)
+            if leading not in ("select", "with", "values") or len(sql) > MAX_SQL_LENGTH:
+                raise TableError("only one SELECT statement can be probed")
+            shadow = "%s AS (SELECT %s FROM main.%s ORDER BY rowid)" % (name, ", ".join(
+                "CASE WHEN rowid = %d THEN ? ELSE %s END AS %s" % (rowids[index], item, item)
+                if item == column else item for item in columns), name)
+            if leading == "with":
+                head = re.match(r"\s*with\s+(recursive\s+)?", sql, re.IGNORECASE)
+                sql = "WITH %s%s, %s" % (head.group(1) or "", shadow, sql[head.end():])
+            else:
+                sql = "WITH %s %s" % (shadow, sql)
+            self._deadline = time.monotonic() + self.sql_timeout
+            self._con.set_authorizer(self._authorize)
+            self._con.set_progress_handler(self._progress, 1000)
+            try:
+                cursor = self._con.execute(iso_weeks(sql), (value,))
+                count = len(cursor.fetchmany(self.max_result_rows + 1))
+                cursor.close()
+            except (sqlite3.Warning, sqlite3.DatabaseError) as error:
+                raise TableError(str(error)) from None
+            finally:
+                self._con.set_progress_handler(None, 0)
+                self._con.set_authorizer(None)
+                self._deadline = None
+            return count
 
     # -- reading --
 
@@ -784,6 +933,11 @@ class TableStore:
                 if sample_rows:
                     for row in self.table(name)["rows"][:sample_rows]:
                         lines.append("  " + repr(tuple(row)))
+                    if entry["rows"] > sample_rows:
+                        # X21: the sample is not the table; a planner seeing 3 of 12 rows
+                        # asked whether the rest could be had
+                        lines.append("  (the first %d of its %d rows shown; the table holds "
+                                     "all %d)" % (sample_rows, entry["rows"], entry["rows"]))
                     if entry["kind"] == "source" and entry["rows"] > sample_rows:
                         lines += self._value_lines(name, entry)
             return "\n".join(lines)

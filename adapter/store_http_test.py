@@ -182,6 +182,32 @@ class StandaloneHttpCase(unittest.TestCase):
 
 class StoreHttpTest(StandaloneHttpCase):
     # -- tests -----------------------------------------------------------------
+    def test_a_room_without_files_of_its_own_takes_a_structured_import(self):
+        """Test 7, B3: a room made on disk is not in the mirror until a file
+        lands in it; an import into its root is indexed first, not refused."""
+        self.store.create_room("cases")
+        self.assertIsNone(self.mirror.get(ROOM))
+        sent = []
+
+        class FakeGraph:
+            enabled = True
+            timeout = 30
+
+            def post(self, path, body, **_):
+                sent.append((path, body["folder"]))
+                return {"ok": True, "import": {"status": "queued", "job": "j1"}}
+
+        body = {"source": "fonix_base", "filename": "a.csv", "content_b64": "YQ=="}
+        with patch.object(self.service, "GRAPH", FakeGraph()):
+            status, out = self.call("POST", "/api/v1/ui/graph/import", dict(body, folder=ROOM))
+            self.assertEqual(200, status, out)
+            status, _ = self.call("POST", "/api/v1/ui/graph/import",
+                                  dict(body, folder=ROOM + "/nope"))
+            self.assertEqual(404, status)
+        self.assertEqual([("/import/records", ROOM)], sent)
+        self.assertEqual(False, self.mirror.get(ROOM)["file"])
+        self.assertIn(ROOM, self.rag.paths("/index/upsert/directory"))
+
     def test_vivesecbox_mode_has_no_store_without_local_rooms(self):
         with patch.object(self.service, "INTEGRATION", integration.MODE_VIVESECBOX), \
                 patch.object(self.service.STORE, "root", None):
@@ -269,6 +295,19 @@ class StoreHttpTest(StandaloneHttpCase):
         self.assertEqual(status, 202)
         self.worker.drain()
         self.assertEqual(self.store.read_bytes(name), b"new")
+
+    def test_tile_upload_relayed_as_text_plain(self):
+        # Measured on the dev Spark: the ViVeSecBox frame socket turned the
+        # JSON body's Content-Type into text/plain.
+        name = ROOM + "/relayed.txt"
+        headers = dict(self.headers(), **{"Content-Type": "text/plain; charset=utf-8"})
+        body = json.dumps({"path": name,
+                           "content_b64": base64.b64encode(b"relayed").decode("ascii")})
+        status, raw, _ = self.request("POST", "/api/v1/ui/store/upload",
+                                      body.encode("utf-8"), headers)
+        self.assertEqual(status, 202, raw)
+        self.worker.drain()
+        self.assertEqual(self.store.read_bytes(name), b"relayed")
 
     def test_tile_upload_refusals(self):
         ok = base64.b64encode(b"x").decode("ascii")
@@ -466,6 +505,66 @@ class StoreHttpTest(StandaloneHttpCase):
         with patch.object(self.service, "REPROCESS_SOURCE_DIR", ""):
             self.assertEqual(self.service._reprocess_source(), "store")
             self.assertTrue(self.service._reprocess_source_ready())
+
+    def test_a_saved_answer_goes_into_the_room_and_opens_from_there(self):
+        status, body = self.call("POST", "/api/v1/ui/save",
+                                 {"name": "valasz", "text": "# Cim\n\nSzoveg.", "format": "md"})
+        path = ROOM + "/agent_outputs/valasz.md"
+        self.assertEqual((status, body["transferred"], body["path"]), (200, True, path), body)
+        status, raw, _ = self.request("POST", "/api/v1/ui/file",
+                                      json.dumps({"path": path}).encode("utf-8"), self.headers())
+        self.assertEqual((status, json.loads(raw)["error"]), (409, "scanning"))
+        self.worker.drain()
+        status, raw, _ = self.request("POST", "/api/v1/ui/file",
+                                      json.dumps({"path": path}).encode("utf-8"), self.headers())
+        self.assertEqual(status, 200)
+        self.assertIn(b"Szoveg.", raw)
+
+        status, body = self.call("POST", "/api/v1/ui/save", {"name": "b", "text": "x"},
+                                 user="bob", roles=("reader",))
+        self.assertEqual((status, body["transferred"], body["reason"]),
+                         (200, False, "not_allowed"), body)
+        self.assertTrue(body["download"])
+
+    def test_an_office_document_is_previewed_as_its_tables_and_text(self):
+        status, _ = self.upload(ROOM + "/q1.xlsx", b"PK workbook")
+        self.assertEqual(status, 202)
+        self.upload(ROOM + "/a.txt")
+        self.worker.drain()
+        sent = []
+
+        def extractor(path, body):
+            if path != "/rag/extract_document":
+                return self.rag.post_json(path, body)
+            sent.append(body)
+            if body["path"] == "broken.xlsx":
+                raise self.service.RagError(422, {"ok": False, "error": "not readable"})
+            return {"ok": True, "document": {
+                "file": body["path"], "format": "xlsx", "text": "", "truncated": False,
+                "tables": [{"name": "q1 Munka1", "header": ["Tetel", "Osszeg"],
+                            "rows": [["A", 10]], "row_numbers": [2], "rows_total": 1,
+                            "truncated": False, "source": {"file": "q1.xlsx"}}]}}
+
+        def preview(path, **who):
+            return self.call("POST", "/api/v1/ui/file/preview", {"path": path}, **who)
+
+        with patch.object(self.service, "rag_post_json", extractor):
+            status, body = preview(ROOM + "/q1.xlsx")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["tables"], [{"name": "Munka1", "header": ["Tetel", "Osszeg"],
+                                               "rows": [["A", 10]], "row_numbers": [2],
+                                               "rows_total": 1, "truncated": False}])
+            self.assertEqual((sent[0]["path"], base64.b64decode(sent[0]["content_b64"])),
+                             ("q1.xlsx", b"PK workbook"))
+            self.assertEqual(preview(OTHER + "/q1.xlsx", drives=(ROOM + "/",))[0], 403)
+            self.assertEqual(preview(ROOM + "/a.txt"), (415, {"ok": False,
+                                                             "error": "unsupported"}))
+            self.assertEqual(preview(ROOM + "/missing.xlsx")[0], 404)
+            self.upload(ROOM + "/broken.xlsx", b"PK broken")
+            self.worker.drain()
+            self.assertEqual(preview(ROOM + "/broken.xlsx"),
+                             (422, {"ok": False, "error": "unreadable"}))
+        self.assertEqual(len(sent), 2)
 
 
 class RereadHttpTest(StandaloneHttpCase):

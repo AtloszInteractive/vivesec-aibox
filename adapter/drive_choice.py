@@ -113,3 +113,100 @@ class DriveChoices:
                     os.remove(self.path)
                 except OSError:
                     pass
+
+
+# -- "Search in" (R-K5, R-A2) ----------------------------------------------------------
+# Where the user last chose to search: the active drive alone ("active", the default),
+# every granted drive ("all") or some of them ("pick"). Kept per user (key_of) on the
+# box, so it follows the user to another browser. A preference, never a grant: the
+# app sends the drives it names as a narrowing of the request scope, which the box
+# checks on every request, and the stored drives are only ever offered back when the
+# caller is granted them right then (ScopeChoices.visible).
+SCOPE_MODES = ("active", "all", "pick")
+MAX_SCOPE_DRIVES = 64
+
+
+def clean_scope(raw):
+    """{mode, drives} of a request body, or ValueError. A pick names drive roots
+    (normalized, no duplicates); the other modes name none."""
+    if not isinstance(raw, dict):
+        raise ValueError("expected {mode, drives}")
+    mode = raw.get("mode")
+    if mode not in SCOPE_MODES:
+        raise ValueError("unknown mode %r" % (mode,))
+    drives = raw.get("drives")
+    if drives is None:
+        drives = []
+    if not isinstance(drives, list) or len(drives) > MAX_SCOPE_DRIVES \
+            or not all(isinstance(d, str) for d in drives):
+        raise ValueError("drives must be a list of at most %d paths" % MAX_SCOPE_DRIVES)
+    if mode != "pick":
+        return {"mode": mode, "drives": []}
+    out = []
+    for drive in drives:
+        root = corpus.norm(drive.strip())
+        if ".." in root.split("/") or corpus.drive_root_of_path(root) != root:
+            raise ValueError("not a drive: %s" % drive[:200])
+        if root not in out:
+            out.append(root)
+    if not out:
+        raise ValueError("a pick names at least one drive")
+    return {"mode": "pick", "drives": out}
+
+
+def visible(choice, granted):
+    """The stored `choice` within the `granted` drive roots: the picked drives
+    the caller is not granted now are dropped; a pick left with none is the
+    default (None)."""
+    if not choice:
+        return None
+    if choice["mode"] != "pick":
+        return {"mode": choice["mode"], "drives": []}
+    kept = [root for root in (pick(granted, d) for d in choice["drives"]) if root]
+    return {"mode": "pick", "drives": kept} if kept else None
+
+
+class ScopeChoices(DriveChoices):
+    """The "Search in" choice per user: {key: {mode, drives, at}}."""
+
+    @classmethod
+    def from_env(cls, env=None):
+        env = os.environ if env is None else env
+        sessions = (env.get("ADAPTER_SESSION_DIR") or "").strip()
+        return cls(os.path.join(sessions, "drive-choice", "scope.json") if sessions else None)
+
+    def _load(self):
+        if self._map is not None:
+            return self._map
+        self._map = {}
+        if self.path and os.path.exists(self.path):
+            try:
+                with open(self.path, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+                for key, entry in (data or {}).items():
+                    try:
+                        choice = clean_scope(entry)
+                    except (ValueError, TypeError, AttributeError):
+                        continue
+                    self._map[str(key)] = dict(choice, at=float(entry.get("at") or 0))
+            except (OSError, ValueError, TypeError):
+                self._map = {}
+        return self._map
+
+    def get(self, key):
+        with self._lock:
+            entry = self._load().get(key)
+            return {"mode": entry["mode"], "drives": list(entry["drives"])} if entry else None
+
+    def set(self, key, choice):
+        """Remember a cleaned `choice` for `key`; None forgets it."""
+        with self._lock:
+            entries = self._load()
+            if choice:
+                entries[key] = {"mode": choice["mode"], "drives": list(choice["drives"]),
+                                "at": self._clock()}
+                while len(entries) > MAX_ENTRIES:
+                    del entries[min(entries, key=lambda k: entries[k]["at"])]
+            elif entries.pop(key, None) is None:
+                return
+            self._save()

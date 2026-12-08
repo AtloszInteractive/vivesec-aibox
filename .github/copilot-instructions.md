@@ -8,35 +8,50 @@ commit messages are in English.
 This is an on-premise document Q&A appliance (the "AI Box"). All AI processing is local; the
 appliance has no cloud LLM. It runs in two deployments:
 
-- **Matrix AI on an NVIDIA DGX Spark** (GB10, 128 GB unified memory, arm64, DGX OS) — the current
-  target. The Spark is shared with the partner's **Dokumentum AI** (ViVeTech), which owns the
-  pairing with the **ViVeSecBox** (ports 80/443/8443) and the Ollama on `127.0.0.1:11434`. The
-  Matrix runs standalone (local users, `auth_service/`); the ViVeSecBox embeds its UI through a
-  bootloader and reaches it over its proxy tunnel under `/api/v1/matrix/*` on port 7476.
+- **The AI Box on an NVIDIA DGX Spark** (GB10, 128 GB unified memory, arm64, DGX OS) — the current
+  target, paired with the **ViVeSecBox**. The Spark is ours alone: the partner's Dokumentum AI
+  (ViVeTech) that used to run next to us has been retired. One installation runs several app
+  instances (`MATRIX_INSTANCES`, `/etc/vivesec-matrix/instances/<id>.conf`, containers
+  `vivesec-svc-<id>`), each with its own adapter, RAG, UI and data:
+  - **Matrix AI** (the first instance): standalone (local users, `auth_service/`); the ViVeSecBox
+    embeds its UI through a bootloader (`matrix_boot/`) and reaches it over its proxy tunnel under
+    `/api/v1/matrix/*` on port 7476.
+  - **Office AI** (instance `office`, `MATRIX_INTEGRATION=vivesecbox`): the paired instance. It
+    answers the ViVeSecBox on 80 (pairing) and 443 (mutual TLS: index sync, the wsfs file channel,
+    UI calls) and on UDP 1900 (SSDP); the ViVeSecBox owns its users, drives and files. Its tile
+    loads `office_boot/`. Local accounts reach it through the web front.
+
+  Shared by the instances: the own Ollama (`vivesec-ollama`, loopback `127.0.0.1:11435`; the release
+  kit pins the generation model, today `qwen4:35b-a3b`, `KIT.json` `generation_model`, with
+  `ADAPTER_THINK=off`, and `bge-m3` for embeddings), the GPU gate (`model_gate/`, loopback :8094),
+  the sign-in service, ClamAV, the web front (one nginx on 8443, `/_app/<id>`), the host firewall
+  (`inet vivesec_matrix`) and the root updater (`matrix_updater/`).
 - **The original paired box on an NVIDIA Jetson** (JetPack 6): the ViVeSecBox owns users, drives and
-  file sync. Still supported, but no longer the main target.
+  file sync. Its kit (`scripts/jetson/`) is still supported, but no longer the main target.
 
 ```text
 ViVeSecBox / web UI ──ViVeSec v2 API──▶ adapter ──RAG contract──▶ rag_service ──▶ Ollama (bge-m3 embed)
                                           │
-                                          ├──▶ Ollama (generation)
+                                          ├──▶ Ollama (generation; on the Spark through model_gate)
                                           ├──▶ graph_service ──▶ Neo4j (relationship analysis)
-                                          └──◀ WebSocket file channel (wsfs) ◀── ViVeSecBox (Jetson only)
+                                          └──◀ WebSocket file channel (wsfs) ◀── ViVeSecBox (paired box: Office AI or Jetson)
 
 Spark: ViVeSecBox tunnel ─mTLS─▶ :7476 nginx front ─▶ matrix_tunnel/gateway.py ─▶ adapter /api/v1/ui/*
                                                         └─▶ auth_service /auth/tunnel/token (VVS-User → local user)
+       ViVeSecBox ─▶ :80 pairing, :443 mTLS ─▶ Office AI adapter      browser ─▶ :8443 web front ─▶ UI of <id>
 ```
 
 | Path | Role |
 | --- | --- |
 | `adapter/` | External face of the box, written in **pure stdlib Python** (`ThreadingHTTPServer`, no pip dependencies). Handles scope/ACL, chat profiles, prompts and generation, sessions, durable jobs, the scheduler, exports, audit/feedback, mTLS, SSDP discovery and wsfs. Entry point: `adapter/service.py`. |
 | `rag_service/` | Internal extract → index → retrieve service (JSON, or SQLite + sqlite-vec + FTS5). It returns context, never the final answer. Dependencies: `rag_service/requirements.txt`. Imports chunking and embedding helpers from `poc/`. |
-| `auth_service/` | Standalone mode only (E27): local users, scrypt passwords, TOTP, sessions and the short-lived HS256 identity tokens the adapter verifies. Stdlib-only, loopback-only, called by the web UI server with a service key. Also the tunnel sign-in of ViVeSecBox users (`tunnel.py`, `manage.py tunnel-map`). |
+| `auth_service/` | Local accounts (E27; on the Spark for every instance, P3): local users, scrypt passwords, TOTP, sessions and the short-lived HS256 identity tokens the adapter verifies, per app. Stdlib-only, loopback-only, called by the web UI server with a service key. Also the tunnel sign-in of ViVeSecBox users (`tunnel.py`, `manage.py tunnel-map`). |
 | `graph_service/` | Relationship analysis (E26): extraction into Neo4j, domain profiles (e.g. `bv`), structured imports. Internal, called by the adapter; its own `requirements.txt` and Dockerfile. |
 | `matrix_tunnel/` | Spark only: the tunnel gateway between the nginx front (ViVeSecBox client certificate) and the adapter. Serves the bootloader's app bundle. Stdlib-only. |
 | `model_gate/` | Spark only: the machine-wide GPU gate (P5) in front of the Ollama; every adapter's `OLLAMA_URL` points to it. `MATRIX_GPU_GATE_SLOTS` model calls at a time (P9; one slot kept for chat), by the `X-GPU-Class` the adapter sets (chat, task, background). Stdlib-only, host systemd unit. |
 | `matrix_boot/` | Spark only: the small bootloader app the ViVeSecBox hosts; it loads the single-file Matrix UI (`npm run build:matrix`) through the FrameSocket. |
 | `office_boot/` | Spark only (P8): the `matrix_boot/` variant the ViVeSecBox shows on its tile under the UI version `office`; it loads the single-file Office AI UI (`npm run build:office`) from the paired adapter (`/api/v1/ui/app/*`, `adapter/ui_app.py`). |
+| `ai_select/` | The static selector page of the ViVeSec "AI" tab (Office AI / Matrix AI, dark and light, HU/EN). It loads nothing and posts the choice to the parent page; contract in `ai_select/README.md` (`npm run build:ai-select`). |
 | `matrix_updater/` | Spark only: host-side update client (TUF, `python-tuf`), runs as root under systemd; checks, downloads, installs what an administrator approved, rolls back. |
 | `src/` | Web UI: React 19, TypeScript, TanStack Start/Router, Vite, Tailwind 4, shadcn/Radix. Main screen: `src/components/vivesec/ViveSecApp.tsx`. Model-output parsing: `live-parse.ts`. i18n: `i18n.tsx`, `i18n-data.ts`. Adapter clients: `src/lib/rag/adapter-client*.ts`. UI-facing operations: `src/lib/api/rag.functions.ts`. |
 | `sim/` | ViVeSecBox and drive simulators for integration testing. |
@@ -79,9 +94,14 @@ Changing one does not update the others.
 - Both the Jetson and the Spark have unified memory, so heavy GPU work (generation, embedding) is
   serialized through the adapter scheduler (and its GPU broker for the graph), and on the Spark between the
   apps through the GPU gate (`model_gate/`). Do not bypass them.
-- **The Spark is shared.** Never touch the Dokumentum AI's files, systemd units, containers,
-  firewall table (`vivesec-prep-v2`) or ports. Its Ollama is used read-only: never pull or delete a
-  model there. Our services listen on loopback; only the tunnel front (7476) faces the network.
+- **Network surface on the Spark.** Our services listen on loopback; only the tunnel front (7476),
+  the paired instance (80, 443, UDP 1900) and the web front (8443) face the network, behind the
+  host firewall (`MATRIX_FIREWALL`, on by default).
+- **The retired Dokumentum AI.** Where it ran, its units were stopped and disabled, never deleted;
+  do not remove its files, units, containers, images or firewall tables unless explicitly asked.
+  The Spark installer still has its coexistence modes (`MATRIX_PARTNER=present`, the default, which
+  keeps its ports reserved; `MATRIX_OLLAMA=shared`, read-only, never pull or delete a model there;
+  `MATRIX_TUNNEL_PKI=partner-dev`). Keep them working; removing them is a separate decision.
 - Through the tunnel, `VVS-*` headers are trusted only after the front verified the ViVeSecBox
   client certificate and the gateway checked the forward key. A ViVeSecBox user gets the roles and
   rooms of its local user, never more.
@@ -117,6 +137,7 @@ npm run build         # SSR build
 npm run build:embed   # embed bundle + scripts/embed-config.mjs check
 npm run build:matrix  # single-file Matrix app for the Spark bootloader
 npm run build:office  # single-file Office AI app for the tile bootloader (P8)
+npm run build:ai-select  # the AI tab selector page for the ViVeSec (ai_select/, zip)
 ```
 
 Some updater and installer tests (symlinks in container-writable folders) run only on POSIX and are
@@ -188,3 +209,13 @@ Work is organised by epic (E01, E02, …), with one chat and one branch per epic
   bullet body, then the line `Squash of epic/<branch> (<short sha>).` before the trailer. Merge `main`
   into the epic branch and run the tests first. Work in one checkout; use a separate worktree only
   when two epics really run in parallel.
+
+Fix rounds after a customer test run on an integration branch (`fix/<name>-N`, e.g.
+`fix/office-teszt-7`) instead of an epic branch:
+
+- Each task gets a sub-branch from the integration branch (e.g. `fix/office-teszt-16-topk`) in its own
+  worktree (`..\vivesec_iabox_app_<suffix>`); several chats work in parallel, so touch only the
+  files the task needs.
+- A finished sub-branch goes back with `git merge --no-ff`; run the full tests on a `git archive`
+  snapshot of the result.
+- The integration branch goes to `main` with `git merge --squash`, like an epic.

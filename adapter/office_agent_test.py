@@ -10,6 +10,8 @@ from unittest import mock
 import llm
 import office_agent
 import office_methods
+import task_report
+import task_checks
 from office_agent import Limits, parse_plan, parse_sql, texts_block
 from tablestore import TableStore
 
@@ -62,10 +64,10 @@ class ScriptedModel:
         self.on_call = on_call
 
     def __call__(self, system, user, history=None, num_predict=None, timeout=None,
-                 sampling=None):
+                 sampling=None, think=None):
         self.calls.append({"system": system, "user": user, "history": history,
                            "num_predict": num_predict, "timeout": timeout,
-                           "sampling": sampling})
+                           "sampling": sampling, "think": think})
         if self.clock is not None:
             self.clock.now += self.tick
         if self.on_call:
@@ -148,6 +150,39 @@ class OfficeAgentTest(StoreCase):
         self.assertIn('"percent"', model.calls[1]["system"])
         self.assertIn("never multiply it by 100", model.calls[1]["system"])
 
+    def test_a_percent_column_mixing_shares_and_other_figures_is_not_formatted(self):
+        """Q7: a value column listed under percent (0.005 penalty, 0.1, 0.04 price rise next
+        to 30 days) showed every value with a % sign: 0.0%, 0.1%, 0.0%, 30.0%."""
+        model = ScriptedModel(
+            plan(step("feltetelek", "contract terms", output=True, title="Feltételek")),
+            json.dumps({"sql": "SELECT 'kotber' AS tetel, 0.005 AS ertek UNION ALL "
+                               "SELECT 'elotet', 0.1 UNION ALL SELECT 'aremeles', 0.04 "
+                               "UNION ALL SELECT 'hatarido', 30", "percent": ["ertek"]}))
+        result = self.run_task(model)
+        self.assertIsNone(result["tables"][0]["formats"])
+        self.assertEqual(result["steps"][0]["percent"], ["ertek"])
+
+    def test_only_the_planner_reads_the_documents_with_its_larger_text_budget(self):
+        model = ScriptedModel(
+            plan(step("tetelek", "unique rows"),
+                 step("osszesites", "sum per cost centre", uses=["tetelek"], output=True)),
+            sql(BASE), sql(SUMMARY))
+        texts = [("hatter%d.txt" % n, str(n) * 7000) for n in range(4)] + \
+            [("szabaly.docx", "A duplikált sort ki kell hagyni.")]
+        with mock.patch.object(office_agent, "PLAN_TEXT_FILE_CHARS", 8000), \
+                mock.patch.object(office_agent, "PLAN_TEXT_TOTAL_CHARS", 40000):
+            result = self.run_task(model, texts=texts)
+        self.assertEqual(result["status"], office_agent.DONE)
+        planner, first, second = model.calls
+        self.assertIn("3" * 7000 + "\n\nDOCUMENT szabaly.docx:\nA duplikált sort",
+                      planner["user"])
+        self.assertNotIn("[... cut", planner["user"])
+        for analyst in (first, second):
+            self.assertIn("0" * 6000 + "\n[... cut: 6000 of 7000", analyst["user"])
+            self.assertIn("3" * 2000 + "\n[... cut: 2000 of 7000", analyst["user"])
+            self.assertIn("DOCUMENT szabaly.docx: (left out", analyst["user"])
+            self.assertNotIn("A duplikált sort", analyst["user"])
+
     def test_a_query_alias_naming_a_source_column_shows_the_files_header(self):
         summary = ("SELECT koltseghely, round_half_up(sum(osszeg), 0) AS ossz_ft "
                    "FROM tetelek GROUP BY koltseghely ORDER BY koltseghely")
@@ -161,6 +196,99 @@ class OfficeAgentTest(StoreCase):
         self.assertEqual((table["columns"], table["sourced"], table["keys"]),
                          (["Költséghely", "ossz_ft"], [True, False],
                           ["koltseghely", "ossz_ft"]))
+
+    def test_a_foreign_script_the_model_wrote_into_a_table_is_marked(self):
+        self.store.load("partner", ["Név"], [["\u5317\u4eac Kft."]], source={"file": "p.xlsx"})
+        query = ("SELECT koltseghely, 'Össz\u5408\u8ba1' AS jel, "
+                 "(SELECT nev FROM partner) AS partner FROM szamla GROUP BY koltseghely "
+                 "ORDER BY koltseghely")
+        result = self.run_task(ScriptedModel(
+            plan(step("osszesites", output=True, title="Összesítés\u5408\u8ba1")), sql(query)))
+        table = result["tables"][0]
+        self.assertEqual((table["name"], table["columns"]),
+                         ("Összesítés […]", ["Költséghely", "jel", "partner"]))
+        self.assertEqual(table["rows"][0], ["Gyártás", "Össz […]", "\u5317\u4eac Kft."])
+        self.assertIn("3, nem a válasz nyelvén írt részt kihagytam",
+                      result["plan"]["assumptions"][-1])
+
+    def test_the_strict_profile_asks_for_labels_in_the_request_language(self):
+        for profile, expected in (("standard", False), ("strict", True)):
+            model = ScriptedModel(plan(step("osszesites", output=True)),
+                                  sql("SELECT count(*) AS n FROM szamla"))
+            with mock.patch.object(llm, "PROMPT_PROFILE", profile):
+                self.run_task(model)
+            for call in model.calls:
+                self.assertEqual("LANGUAGE OF THE TABLES" in call["system"], expected, profile)
+                self.assertEqual("correctly spelt word of Hungarian" in call["system"], expected)
+
+    def test_a_plan_cut_at_the_budget_is_asked_again_with_a_larger_one(self):
+        """X26: UC14's plan was cut at 4096 tokens and the "shorter plan" dropped the
+        requirement codes; the same prompt gets a larger budget first."""
+        cut = {"content": '{"summary": "Költség", "steps": [{"name": "a", "task": "',
+               "tokens": office_agent.PLAN_NUM_PREDICT, "cut": True}
+        model = ScriptedModel(cut, plan(step("osszesites", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        first, retry = model.calls[:2]
+        self.assertEqual((retry["user"], retry["history"], retry["num_predict"]),
+                         (first["user"], None, office_agent.PLAN_CUT_NUM_PREDICT))
+
+    def test_a_plan_cut_at_the_larger_budget_is_asked_afresh_for_a_shorter_one(self):
+        cut = {"content": '{"summary": "Költség", "steps": [{"name": "a", "task": "',
+               "tokens": office_agent.PLAN_NUM_PREDICT}
+        longer = dict(cut, tokens=office_agent.PLAN_CUT_NUM_PREDICT)
+        model = ScriptedModel(cut, longer, plan(step("osszesites", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        retry = model.calls[2]
+        self.assertIsNone(retry["history"])
+        self.assertTrue(retry["user"].startswith(model.calls[0]["user"]))
+        self.assertIn("LAST PLAN WAS CUT OFF", retry["user"])
+        self.assertIn("coded list", retry["user"])
+        self.assertEqual(retry["num_predict"], office_agent.PLAN_CUT_NUM_PREDICT)
+
+    def test_a_long_plan_with_reasoning_that_was_not_cut_is_asked_again_as_usual(self):
+        # with thinking the token count holds the reasoning: the done_reason decides
+        long = {"content": "Here is my plan.", "tokens": office_agent.PLAN_NUM_PREDICT + 900,
+                "cut": False, "thinking_chars": 9000}
+        for reply, think in ((long, None), (dict(long, cut=None), "low")):
+            if reply["cut"] is None:
+                del reply["cut"]
+            model = ScriptedModel(reply, plan(step("osszesites", output=True)),
+                                  sql("SELECT count(*) AS n FROM szamla"))
+            with mock.patch.object(office_agent, "TASK_THINK_LEVEL", "low" if think else ""):
+                result = self.run_task(model)
+            self.assertEqual(result["status"], office_agent.DONE)
+            self.assertNotIn("LAST PLAN WAS CUT OFF", model.calls[1]["user"])
+            self.assertEqual(len(model.calls[1]["history"]), 2)
+        self.assertEqual(result["model_calls"][0]["think"], "low")
+
+    def test_a_task_thinking_level_goes_to_the_planner_and_the_sql_retries_only(self):
+        model = ScriptedModel(plan(step("osszesites", output=True)),
+                              sql("SELECT nincs FROM szamla"),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        with mock.patch.object(office_agent, "TASK_THINK_LEVEL", "medium"):
+            result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([call["think"] for call in model.calls], ["medium", None, "medium"])
+        self.assertEqual([call.get("think") for call in result["model_calls"]],
+                         ["medium", None, "medium"])
+
+    def test_task_thinking_settings_fall_back_to_the_global_value(self):
+        self.assertEqual([office_agent._task_think_level(raw) for raw in
+                          (" Medium ", "meduim", "", None, "on", "OFF")],
+                         ["medium", "", "", "", "", "off"])
+        self.assertEqual(office_agent._task_think_roles(None),
+                         frozenset(("plan", "fix", "sql_retry")))
+        self.assertEqual(office_agent._task_think_roles("Plan, check ,bogus"),
+                         frozenset(("plan", "check")))
+        with mock.patch.object(office_agent, "TASK_THINK_LEVEL", "off"), \
+                mock.patch.object(office_agent, "TASK_THINK_ROLES", frozenset(("sql",))):
+            self.assertEqual([office_agent.task_think("sql"), office_agent.task_think("plan"),
+                              office_agent.task_think("sql", retry=True)], [False, None, False])
+        self.assertIsNone(office_agent.task_think("plan"))
 
     def test_an_unusable_plan_is_asked_again_once(self):
         model = ScriptedModel("Here is my plan: first sum.",
@@ -179,6 +307,36 @@ class OfficeAgentTest(StoreCase):
         self.assertEqual(result["error"]["code"], "plan_invalid")
         self.assertEqual(result["tables"], [])
         self.assertEqual(len(result["model_calls"]), 2)
+
+    def test_a_plan_with_nothing_to_compute_over_documents_is_kept_as_text_only(self):
+        """X20 (test 8, UC04): two contract versions to compare, nothing to compute: the
+        planner left the steps empty and named the text parts under not_covered, and the
+        task failed with "no usable calculation plan". The plan is kept and the task is
+        marked text_only (service: written from the documents, prose_task)."""
+        textual = plan(not_covered=["A változástérkép és a szövegjavaslatok szöveges rész."])
+        texts = [("szerzodes_v1.docx", "Fizetési határidő: 30 nap."),
+                 ("szerzodes_v2.docx", "Fizetési határidő: 60 nap.")]
+        model = ScriptedModel(textual, textual)
+        result = self.run_task(model, texts=texts)
+        self.assertTrue(result["text_only"])
+        self.assertIsNone(result["error"])
+        self.assertEqual((result["steps"], result["tables"]), ([], []))
+        self.assertEqual(result["plan"]["not_covered"],
+                         ["A változástérkép és a szövegjavaslatok szöveges rész."])
+        # the retry was asked for steps first, with what to do
+        self.assertIn('empty "steps" list', model.calls[1]["user"])
+        # a second reply with steps wins
+        model = ScriptedModel(textual, plan(step("osszesites", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model, texts=texts)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertFalse(result["text_only"])
+        # no documents, or nothing named as text: the plan stays unusable
+        for kwargs, reply in (({}, textual), ({"texts": texts}, plan())):
+            with self.subTest(texts=bool(kwargs), reply=reply):
+                result = self.run_task(ScriptedModel(reply, reply), **kwargs)
+                self.assertEqual(result["error"]["code"], "plan_invalid")
+                self.assertFalse(result["text_only"])
 
     def test_a_refused_query_is_shown_to_the_analyst_and_corrected(self):
         model = ScriptedModel(plan(step("osszesites", output=True)),
@@ -212,6 +370,42 @@ class OfficeAgentTest(StoreCase):
         self.assertEqual(done["sql"], "SELECT s.koltseghely, 'koltseghelly' AS t FROM szamla s")
         self.assertEqual(done["respelt"], ["szamlak -> szamla", "koltseghelly -> koltseghely"])
 
+    def test_a_comma_before_union_is_corrected_without_the_model(self):
+        """X33: UC04's matrix was refused 4 times for `... AS javaslat,` before UNION ALL;
+        asked again with the error, qwen4 sent the same query back."""
+        model = ScriptedModel(plan(step("matrix", output=True)),
+                              sql("SELECT 'a' AS pont, 1 AS sorrend, UNION ALL "
+                                  "SELECT 'b', 2, UNION ALL SELECT 'c', 3 ORDER BY sorrend"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(len(model.calls), 2)
+        done = result["steps"][0]
+        self.assertEqual((done["rows"], done["attempts"]), (3, 1))
+        self.assertNotIn("2, UNION", done["sql"])
+        self.assertEqual(done["respelt"], ["syntax: a comma before UNION"])
+
+    def test_a_syntax_error_no_repair_helps_shows_where_it_stands(self):
+        model = ScriptedModel(plan(step("matrix", output=True)),
+                              sql("SELECT 'a' AS pont UNION ALL UNION ALL SELECT 'd'"),
+                              sql("SELECT 'a' AS pont UNION ALL SELECT 'b'"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertIn("syntax error", model.calls[2]["user"])
+        self.assertIn("SQLite stopped at", model.calls[2]["user"])
+        self.assertEqual(result["steps"][0]["respelt"], [])
+
+    def test_a_query_cut_at_the_budget_is_asked_again_with_a_larger_one(self):
+        cut = {"content": '{"sql": "SELECT \'a\' AS pont UNION ALL SELECT', "tokens": 3072,
+               "cut": True}
+        model = ScriptedModel(plan(step("osszesites", output=True)), cut,
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        first, again = model.calls[1:]
+        self.assertEqual((again["user"], again["history"], again["num_predict"]),
+                         (first["user"], None, office_agent.SQL_CUT_NUM_PREDICT))
+        self.assertEqual(result["steps"][0]["attempts"], 1)
+
     def test_a_farther_wrong_name_gets_the_nearest_existing_one(self):
         model = ScriptedModel(plan(step("osszesites", output=True)),
                               sql("SELECT koltseg FROM szamla"),
@@ -241,17 +435,74 @@ class OfficeAgentTest(StoreCase):
             self.assertEqual(result["error"]["code"], "model_error")
             self.assertEqual(len(result["model_calls"]), 2)
 
-    def test_a_reply_stopped_in_a_loop_is_tried_at_a_higher_temperature(self):
+    def test_a_crashed_model_runner_is_waited_for_and_tried_twice_more(self):
+        """UC04 (.51): the model server's runner crashed under memory pressure; the one
+        step of the task must not end it without a result."""
+        def crash(text=b"model runner has unexpectedly stopped, this may be due to resource "
+                       b"limitations"):
+            return urllib.error.HTTPError("http://model", 500, "Internal Server Error", {},
+                                          io.BytesIO(b'{"error":"%s"}' % text))
+
+        eof = b"an error was encountered while running the model: unexpected EOF"
+
+        class Cancel(threading.Event):
+            def __init__(self):
+                super().__init__()
+                self.waits = []
+
+            def wait(self, timeout=None):
+                self.waits.append(timeout)
+                return False
+
+        cancel = Cancel()
+        model = ScriptedModel(plan(step("darab", output=True)), crash(), crash(eof),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model, cancel=cancel)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(cancel.waits, [office_agent.RUNNER_RETRY_SECONDS] * 2)
+        result = self.run_task(ScriptedModel(crash(), crash(), crash()), cancel=Cancel())
+        self.assertEqual(result["error"]["code"], "model_error")
+        self.assertEqual(len(result["model_calls"]), 3)
+
+    def test_a_reply_stopped_in_a_loop_is_tried_at_a_low_temperature_and_another_seed(self):
+        # .51 (P1): 0.3 (was 0.7) at another fixed seed, with a rule against repeating
         loop = urllib.error.HTTPError("http://model", 500, "Internal Server Error", {}, io.BytesIO(
             b'{"error":"prediction aborted, token repeat limit reached"}'))
-        with mock.patch.object(office_agent, "MODEL_RETRY_SECONDS", 0):
+        with mock.patch.object(office_agent, "MODEL_RETRY_SECONDS", 0), \
+                mock.patch.object(llm, "SEED", 4242), mock.patch.object(llm, "SAMPLING", {}), \
+                mock.patch.object(llm, "TEMPERATURE", 0.0):
             model = ScriptedModel(loop, plan(step("darab", output=True)),
                                   sql("SELECT count(*) AS n FROM szamla"))
             result = self.run_task(model)
         self.assertEqual(result["status"], office_agent.DONE)
-        self.assertEqual([call["sampling"] for call in model.calls],
-                         [None, office_agent.REPEAT_RETRY_SAMPLING, None])
-        self.assertEqual(result["model_calls"][1]["sampling"], office_agent.REPEAT_RETRY_SAMPLING)
+        retry = {"temperature": 0.3, "seed": 4242 + 7919}
+        self.assertEqual([call["sampling"] for call in model.calls], [None, retry, None])
+        self.assertNotIn(llm.REPEAT_RETRY_RULE, model.calls[0]["system"])
+        self.assertTrue(model.calls[1]["system"].endswith(llm.REPEAT_RETRY_RULE))
+        self.assertNotIn(llm.REPEAT_RETRY_RULE, model.calls[2]["system"])
+        # the audit, call by call
+        self.assertEqual([(c["temperature"], c["seed"], c.get("retry"))
+                          for c in result["model_calls"]],
+                         [(0.0, 4242, None), (0.3, 4242 + 7919, "repeat_limit"),
+                          (0.0, 4242, None)])
+        self.assertEqual(result["sampling"], {"temperature": 0.0, "seed": 4242, "calls": 3,
+                                              "other": [{"temperature": 0.3,
+                                                         "seed": 4242 + 7919, "calls": 1}]})
+
+    def test_the_loop_retry_temperature_stays_at_most_0_3(self):
+        self.assertEqual(llm.parse_retry_temperature(None), (0.3, None))
+        self.assertEqual(llm.parse_retry_temperature("0"), (0.0, None))
+        for raw in ("0.7", "-0.1", "warm", "nan"):
+            value, error = llm.parse_retry_temperature(raw)
+            self.assertEqual(value, 0.3)
+            self.assertTrue(error)
+
+    def test_the_loop_retry_takes_no_seed_when_seeds_are_off(self):
+        with mock.patch.object(llm, "SEED", None), mock.patch.object(llm, "SAMPLING", {}):
+            self.assertEqual(llm.retry_seed(1), {})
+        with mock.patch.object(llm, "SEED", None), \
+                mock.patch.object(llm, "SAMPLING", {"seed": 5}):
+            self.assertEqual(llm.retry_seed(1), {"seed": 5 + 7919})
 
     def test_a_sampling_override_reaches_the_model_server_options(self):
         sent = {}
@@ -335,7 +586,10 @@ class OfficeAgentTest(StoreCase):
                               clock=clock, tick=1000.0)
         result = self.run_task(model, limits=Limits(max_seconds=1500), clock=clock)
         self.assertEqual(result["error"]["code"], "time_limit")
-        self.assertEqual(result["status"], office_agent.FAILED)
+        # K1: the output was not computed: the working step that was is the result
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual([(t["name"], t.get("working"), t["rows"]) for t in result["tables"]],
+                         [("a", True, [[4]])])
         self.assertEqual([s["status"] for s in result["steps"]], ["done", "skipped"])
         self.assertEqual(result["seconds"], 2000.0)
         self.assertEqual([call["seconds"] for call in result["model_calls"]], [1000.0, 1000.0])
@@ -399,24 +653,108 @@ def controls(**queries):
 
 
 class InputsAndControlsTest(StoreCase):
-    def test_an_input_the_pack_lacks_stops_the_task_before_computing(self):
+    def test_a_foreign_script_in_the_plan_controls_and_steps_is_marked(self):
+        # 19/1: qwen4 wrote "同理" into a control and "判定" into an assumption (r2 UC03, UC31)
+        control = dict(CONTROL, rule="A lejárt képzések száma\u540c\u7406 megegyezik.")
+        model = ScriptedModel(
+            plan(step("tetelek", "egyedi sorok,\u4ee5\u53ca a duplikált nélkül"),
+                 step("osszesites", "sum per cost centre", uses=["tetelek"], output=True,
+                      title="Költséghelyek"),
+                 summary="Költség költséghelyenként,\u4ee5\u53ca ellenőrzés.",
+                 assumptions=["Az elavultság\u5224\u5b9ahoz a mai napot vesszük.",
+                              "A partner neve \u5317\u4eac Kft., ahogy a szerződés írja."],
+                 controls=[control]),
+            sql(BASE), sql(SUMMARY), controls(osszeg_egyezik=TOTAL_CONTROL))
+        result = self.run_task(model, texts=[("szerzodes.docx", "Partner: \u5317\u4eac Kft.")])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["plan"]["summary"], "Költség költséghelyenként, […] ellenőrzés.")
+        self.assertEqual(result["plan"]["assumptions"], [
+            "Az elavultság […] hoz a mai napot vesszük.",
+            "A partner neve \u5317\u4eac Kft., ahogy a szerződés írja.",
+            "Megjegyzés: a válaszból 4, nem a válasz nyelvén írt részt kihagytam (jele: […])."])
+        self.assertEqual(result["controls"][0]["rule"], "A lejárt képzések száma […] megegyezik.")
+        self.assertEqual(result["steps"][0]["task"], "egyedi sorok, […] a duplikált nélkül")
+        self.assertEqual(result["foreign_marked"], 4)
+        text = result["text"].replace("\u5317\u4eac", "")
+        self.assertFalse(office_agent.answer_guard.has_foreign(text))
+        self.assertIn("4, nem a válasz nyelvén írt részt kihagytam", result["text"])
+        self.assertIn("száma […] megegyezik.: passed", result["text"])
+
+        unchecked = office_agent.run(
+            "Költség költséghelyenként, a címke legyen \u5408\u8ba1.", self.store, "", (),
+            model=ScriptedModel(plan(step("osszesites", output=True),
+                                     summary="Total\u5408\u8ba1"),
+                                sql("SELECT count(*) AS n FROM szamla")),
+            lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(unchecked["plan"]["summary"], "Total\u5408\u8ba1")
+        self.assertEqual(unchecked["foreign_marked"], 0)
+
+    def test_an_english_connective_in_the_plan_and_a_step_title_is_replaced(self):
+        # test 9 (X40, UC14 Feladat mód): "however" in the Hungarian texts of a result
+        model = ScriptedModel(
+            plan(step("tetelek", "unique rows"),
+                 step("osszesites", "sum per cost centre", uses=["tetelek"], output=True,
+                      title="Költséghelyek, however összesítve"),
+                 summary="Költség költséghelyenként, however ellenőrzéssel.",
+                 assumptions=["A szabály however egyértelmű.",
+                              "A „however” szó a kérésben szerepel."]),
+            sql(BASE), sql(SUMMARY))
+        result = self.run_task(model)
+        self.assertEqual(result["plan"]["summary"],
+                         "Költség költséghelyenként, azonban ellenőrzéssel.")
+        self.assertEqual(result["plan"]["assumptions"][:2], [
+            "A szabály azonban egyértelmű.", "A „however” szó a kérésben szerepel."])
+        self.assertEqual(result["steps"][1]["title"], "Költséghelyek, azonban összesítve")
+
+    def test_an_english_word_in_a_question_and_its_options_is_replaced(self):
+        # test 9, .50 (UC16): "mikor planned pótolni" in a question the user answers
+        model = ScriptedModel(
+            plan(step("tetelek", "unique rows"),
+                 step("osszesites", "sum per cost centre", uses=["tetelek"], output=True),
+                 questions=[{"name": "potlas", "question": "A tanúsítványt mikor planned "
+                                                           "pótolni?",
+                             "options": ["A projekt előtt planned pótolni", "Nem pótolják"],
+                             "default": "A projekt előtt planned pótolni",
+                             "basis": "", "why": "A lejárat számít."}]),
+            sql(BASE), sql(SUMMARY))
+        result = self.run_task(model)
+        question = result["questions"][0]
+        self.assertEqual(question["question"], "A tanúsítványt mikor tervezett pótolni?")
+        self.assertEqual(question["options"], ["A projekt előtt tervezett pótolni",
+                                               "Nem pótolják", "Egyik sem"])
+        self.assertEqual(question["default"], "A projekt előtt tervezett pótolni")
+
+    def test_an_input_the_pack_lacks_is_named_and_the_rest_is_computed(self):
+        """K1: a need no source holds no longer stops the task before computing: it is an
+        open point, every later prompt says nothing may stand in for it, the steps run and
+        the result is partial (data_missing)."""
         for found in ("szamla.mennyiseg", "", "szamla.mennyiseg WHERE tipus = 'db'",
                       "szamla.osszeg (tipus='a', honap='09'), szamla.mennyiseg (honap='09')"):
             with self.subTest(found=found):
                 lacking = two_steps(needs=[
                     {"data": "amount", "found": "szamla.osszeg"},
                     {"data": "quantity", "found": found}])
-                model = ScriptedModel(lacking, lacking)
+                model = ScriptedModel(lacking, lacking, sql(BASE), sql(SUMMARY))
                 result = self.run_task(model)
-                self.assertEqual(result["status"], office_agent.FAILED)
+                self.assertEqual(result["status"], office_agent.PARTIAL)
                 self.assertEqual(result["error"]["code"], "data_missing")
                 self.assertIn("quantity", result["error"]["message"])
-                # R-K6: shown back to the planner once before the task stops
+                # R-K6: shown back to the planner once before it counts as missing
                 self.assertEqual([call["role"] for call in result["model_calls"]],
-                                 ["plan", "plan"])
+                                 ["plan", "plan", "sql", "sql"])
                 self.assertIn("finds no source for these needs of your plan: quantity",
                               model.calls[1]["user"])
-                self.assertEqual({s["status"] for s in result["steps"]}, {"skipped"})
+                self.assertEqual([s["status"] for s in result["steps"]], ["done", "done"])
+                self.assertEqual(result["tables"][0]["rows"],
+                                 [["Gyártás", 150], ["Logisztika", 30]])
+                points = [(q["question"], q["status"]) for q in result["questions"]
+                          if q.get("kind") == "missing_input"]
+                # the engine's detail on a column that does not exist is for the trace
+                self.assertEqual(points, [("quantity", "assumed")])
+                for call in model.calls[2:]:
+                    self.assertIn("MISSING INPUTS", call["user"])
+                    self.assertIn("- quantity", call["user"])
+                self.assertNotIn("MISSING INPUTS", model.calls[0]["user"])
 
     def test_a_need_named_wrong_is_found_on_the_second_look(self):
         """R-K6 (12-03 test, empty results): a reference date the request states, or a
@@ -431,10 +769,12 @@ class InputsAndControlsTest(StoreCase):
         self.assertIn("reference date", model.calls[1]["user"])
         self.assertEqual([call["role"] for call in result["model_calls"]],
                          ["plan", "plan", "sql", "sql"])
-        # an unusable second reply keeps the first plan, and its stop
-        model = ScriptedModel(lacking, "no json")
+        self.assertNotIn("MISSING INPUTS", model.calls[2]["user"])
+        # an unusable second reply keeps the first plan, and its missing input
+        model = ScriptedModel(lacking, "no json", sql(BASE), sql(SUMMARY))
         result = self.run_task(model)
         self.assertEqual(result["error"]["code"], "data_missing")
+        self.assertEqual(result["status"], office_agent.PARTIAL)
 
     def test_the_source_row_number_is_an_input_the_pack_holds(self):
         """R-K6: `table._row` (the source row the description lists) is no missing input,
@@ -451,23 +791,103 @@ class InputsAndControlsTest(StoreCase):
     def test_a_need_no_source_holds_is_an_open_point_for_a_task_with_a_sample(self):
         for sample in (True, False):
             with self.subTest(sample=sample):
-                model = ScriptedModel(two_steps(needs=[
-                    {"data": "amount", "found": "szamla.osszeg"},
-                    {"data": "the quantity", "found": ""}]), sql(BASE), sql(SUMMARY))
+                lacking = two_steps(needs=[{"data": "amount", "found": "szamla.osszeg"},
+                                           {"data": "the quantity", "found": ""}])
+                # without a sample the planner looks once more first (R-K6)
+                model = ScriptedModel(*([lacking] if sample else [lacking, lacking]),
+                                      sql(BASE), sql(SUMMARY))
                 result = self.run_task(model, sample=sample)
                 points = [q for q in result["questions"] if q.get("kind") == "missing_input"]
-                if not sample:
-                    self.assertEqual(result["error"]["code"], "data_missing")
-                    self.assertEqual(points, [])
-                    continue
-                self.assertEqual(result["status"], office_agent.DONE)
-                self.assertIsNone(result["error"])
                 self.assertEqual([(q["question"], q["status"], q["default"]) for q in points],
                                  [("the quantity", "assumed", None)])
                 self.assertEqual(result["tables"][0]["rows"], [["Gyártás", 150], ["Logisztika", 30]])
                 self.assertIn("Not found in the files", result["text"])
                 self.assertEqual([c["role"] for c in result["model_calls"]],
-                                 ["plan", "sql", "sql"])
+                                 ["plan", "sql", "sql"] if sample else
+                                 ["plan", "plan", "sql", "sql"])
+                if not sample:
+                    # K1: without a sample the result says it is not complete
+                    self.assertEqual(result["status"], office_agent.PARTIAL)
+                    self.assertEqual(result["error"]["code"], "data_missing")
+                    continue
+                self.assertEqual(result["status"], office_agent.DONE)
+                self.assertIsNone(result["error"])
+
+    def test_a_request_for_data_no_file_holds_asks_back_when_nothing_is_computed(self):
+        """W3 (T03): the request asks for data no file holds; the steps, run without it,
+        compute nothing (a failed query, no row): the task asks what the user meant
+        instead of ending with no result. Once, and only where it may ask."""
+        lacking = plan(step("kotber", "penalties of 2025", output=True, title="Kötbérek"),
+                       needs=[{"data": "a 2025-ös beszállítói kötbérek", "found": ""}])
+        broken = sql("SELECT kotber FROM szamla")
+        no_row = sql("SELECT cikk, osszeg FROM szamla WHERE 0")
+        one = Limits(sql_attempts=1)
+        for name, reply in (("failed query", broken), ("no row", no_row)):
+            with self.subTest(name):
+                result = self.run_task(ScriptedModel(lacking, lacking, reply), limits=one)
+                self.assertEqual(result["status"], office_agent.QUESTION, result["error"])
+                self.assertIsNone(result["error"])
+                self.assertEqual(result["tables"], [])
+                self.assertEqual(
+                    [(q["name"], q["status"], q["kind"], q["question"]) for q in
+                     result["questions"]],
+                    [("missing_data", "open", "missing_input",
+                      "A kiválasztott fájlokban nem találom: a 2025-ös beszállítói kötbérek. "
+                      "Melyik adatra gondolt, vagy melyik fájl tartalmazza?")])
+                self.assertIn("nem találok ki számot", result["questions"][0]["why"])
+                self.assertIn("nothing is computed until they are answered", result["text"])
+
+        english = office_agent.run("Penalties of 2025 per supplier", self.store, "", (),
+                                   model=ScriptedModel(lacking, lacking, broken), lang="English",
+                                   methods=False, rules=False, limits=one)
+        self.assertEqual(english["questions"][0]["question"],
+                         "The selected files do not hold: a 2025-ös beszállítói kötbérek. "
+                         "Which data did you mean, or which file holds it?")
+
+        # answered once, past the question rounds (assume), or computed in part: as before
+        answered = [{"name": "missing_data", "question": "?", "answer": "a 2024-es"}]
+        for kwargs in ({"answered": answered}, {"ask": office_agent.ASK_ASSUME},
+                       {"ask": office_agent.ASK_UNATTENDED}, {"sample": True}):
+            with self.subTest(**{key: str(value) for key, value in kwargs.items()}):
+                replies = [lacking] if kwargs.get("sample") else [lacking, lacking]
+                result = self.run_task(ScriptedModel(*replies, broken), limits=one, **kwargs)
+                self.assertNotEqual(result["status"], office_agent.QUESTION)
+                self.assertEqual(result["tables"], [])
+                self.assertNotIn("missing_data", [q["name"] for q in result["questions"]])
+        computed = self.run_task(ScriptedModel(lacking, lacking,
+                                               sql("SELECT cikk, osszeg FROM szamla")),
+                                 limits=one)
+        self.assertEqual(computed["status"], office_agent.PARTIAL)
+        self.assertEqual(computed["error"]["code"], "data_missing")
+
+    def test_a_planner_that_asks_without_steps_reaches_the_user_as_a_question(self):
+        """W3 (T03, qwen4 on 12-06): for data no file holds the planner asks back with an
+        empty steps list. That is a question to the user, not a broken plan
+        (plan_invalid, "the task produced no result")."""
+        asking = plan(
+            needs=[{"data": "Havi számlázott összegek (2025)", "found": ""}],
+            questions=[{"name": "szamlak", "question": "Hol találhatók a 2025-ös számlák?",
+                        "options": ["Csatolom a számlatáblát"], "default": "",
+                        "why": "Enélkül nincs miből számolni."}],
+            summary="A kimutatás nem készíthető el a kiválasztott fájlokból.")
+        result = self.run_task(ScriptedModel(asking, asking))
+        self.assertEqual(result["status"], office_agent.QUESTION, result["error"])
+        self.assertIsNone(result["error"])
+        self.assertEqual([(q["name"], q["status"]) for q in result["questions"]
+                          if q.get("kind") != "missing_input"], [("szamlak", "open")])
+        self.assertEqual([call["role"] for call in result["model_calls"]], ["plan", "plan"])
+        # only unfound needs: the engine asks which data was meant
+        lacking = plan(needs=[{"data": "a 2025-ös számlák", "found": ""}])
+        result = self.run_task(ScriptedModel(lacking, lacking))
+        self.assertEqual(result["status"], office_agent.QUESTION, result["error"])
+        self.assertEqual([q["name"] for q in result["questions"]], ["missing_data"])
+        # past the question rounds it ends without a result, with the reason
+        result = self.run_task(ScriptedModel(asking, asking), ask=office_agent.ASK_ASSUME)
+        self.assertEqual(result["status"], office_agent.FAILED)
+        self.assertEqual(result["error"]["code"], "data_missing")
+        # an empty plan that neither asks nor lacks anything is still no plan
+        with self.assertRaises(office_agent._BadReply):
+            parse_plan(plan(), ["szamla"])
 
     def test_inputs_named_by_header_document_or_near_name_are_found(self):
         model = ScriptedModel(two_steps(needs=[
@@ -546,6 +966,22 @@ class InputsAndControlsTest(StoreCase):
         self.assertEqual(result["steps"][0]["sql"], ALL_ROWS)
         self.assertIn("(refused: no such column", model.calls[5]["user"])
         self.assertIn("failed (1 rows break it)", result["text"])
+
+    def test_a_failed_control_of_the_row_order_alone_does_not_stop_the_task(self):
+        # X24: the content is complete; only its order is off
+        rule = dict(CONTROL, rule="A költséghelyek ábécérendben, csökkenő sorrendben vannak.")
+        order = ("SELECT koltseghely FROM osszesites WHERE koltseghely <> "
+                 "(SELECT max(koltseghely) FROM osszesites) LIMIT 1")
+        no_fix = json.dumps({"cause": "?", "fixes": []})
+        model = ScriptedModel(two_steps(controls=[rule]), sql(BASE), sql(SUMMARY),
+                              controls(osszeg_egyezik=order), no_fix, no_fix)
+        result = self.run_task(model)
+        self.assertEqual(result["controls"][0]["status"], "failed")
+        self.assertNotEqual((result["error"] or {}).get("code"), "check_failed")
+        self.assertTrue(task_checks.order_only(rule["rule"]))
+        self.assertFalse(task_checks.order_only(
+            "A sorok sorrendben vannak, és minden feltétel teljesül."))
+        self.assertFalse(task_checks.order_only("A weekly_loss_ranking összege egyezik."))
 
 
 CONTRACT = ("Szerződés. Az árak 2026. január 1-től 2,5%-kal emelkednek. "
@@ -731,11 +1167,33 @@ class RuleSourcesTest(StoreCase):
         result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
                                                   questions=[question]), count),
                                ask=office_agent.ASK_ASSUME)
-        self.assertEqual(result["status"], office_agent.DONE)
+        # X24: an answer nobody gave nor the sources state leaves the result partial
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "assumed")
         self.assertEqual(result["tables"][0]["rows"], [["igen"]])
         self.assertEqual(result["questions"][0]["status"], "assumed")
         self.assertEqual(result["parameters"][0]["source"], "default")
         self.assertIn("Open questions (computed with the assumed answer):", result["text"])
+
+    def test_an_unattended_run_assumes_a_default_and_stops_without_one(self):
+        # F2: a scheduled run has nobody to ask
+        with_default = {"name": "duplikalt", "question": "Kihagyjuk a duplikált sort?",
+                        "options": ["igen", "nem"], "default": "igen", "why": ""}
+        count = sql("SELECT value_text AS valasz FROM task_parameters WHERE name = 'duplikalt'")
+        result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
+                                                  questions=[with_default]), count),
+                               ask=office_agent.ASK_UNATTENDED)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "assumed")
+        self.assertEqual(result["questions"][0]["status"], "assumed")
+        self.store.close()
+        self.setUp()
+        without = dict(with_default, name="hatar", question="Mi a határ?", default=None)
+        result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
+                                                  questions=[with_default, without]), count),
+                               ask=office_agent.ASK_UNATTENDED)
+        self.assertEqual(result["status"], office_agent.QUESTION)
+        self.assertEqual([q["status"] for q in result["questions"]], ["assumed", "open"])
 
     def test_an_unknown_ask_mode_stops_at_a_question(self):
         question = {"name": "x", "question": "Melyik?", "default": "a"}
@@ -772,6 +1230,156 @@ class RuleSourcesTest(StoreCase):
                                answered=answered)
         self.assertEqual(result["status"], office_agent.QUESTION)
 
+    def test_a_question_the_request_or_a_document_answers_does_not_stop_the_task(self):
+        # X23: the request names the rule and the document says "határozatlan"
+        rule = {"name": "duplikalt", "question": "Kihagyjuk a duplikált sort?",
+                "options": ["igen", "nem"], "default": "igen", "why": "",
+                "basis": "a duplikált sor nélkül"}
+        valid = {"name": "hatarozatlan", "question": "A határozatlan igazolás megfelel?",
+                 "options": ["igen", "nem"], "default": "igen", "why": "",
+                 "basis": "Érvényes: határozatlan ideig"}
+        count = sql("SELECT value_text AS valasz FROM task_parameters "
+                    "WHERE name = 'hatarozatlan'")
+        result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
+                                                  questions=[rule, valid]), count),
+                               texts=[("igazolas.docx", "Érvényes:  határozatlan ideig.")])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([(q["status"], q["basis_found"]) for q in result["questions"]],
+                         [("assumed", True), ("assumed", True)])
+        self.assertEqual([(p["name"], p["source"], p["quote"]) for p in result["parameters"]],
+                         [("duplikalt", "default", "a duplikált sor nélkül"),
+                          ("hatarozatlan", "default", "Érvényes: határozatlan ideig")])
+        self.assertEqual(result["tables"][0]["rows"], [["igen"]])
+        lines = [task_report.question_line(item, "hu")
+                 for item in task_report._open_questions(result)]
+        self.assertIn("Kihagyjuk a duplikált sort? Feltételezett válasz: igen (a kérés vagy a "
+                      "dokumentumok szerint: „a duplikált sor nélkül”)", lines)
+
+        # words the sources do not hold are no basis: the question stops it
+        self.store.close()
+        self.setUp()
+        guessed = dict(valid, basis="az igazolás nem jár le soha")
+        result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
+                                                  questions=[guessed])),
+                               texts=[("igazolas.docx", "Érvényes: határozatlan ideig.")])
+        self.assertEqual(result["status"], office_agent.QUESTION)
+        self.assertEqual(result["questions"][0]["status"], "open")
+
+    def test_a_question_asked_again_in_other_words_takes_the_earlier_answer(self):
+        # X23b: the reply to the date question must not bring it back reworded
+        answered = [{"name": "datum", "answer": "Fordulónap (2026-11-20)",
+                     "question": "Melyik dátumot kell alkalmazni az igazolások érvényességének "
+                                 "vizsgálatához: a fordulónapot (2026-11-20) vagy a projektzárás "
+                                 "dátumát (2027-06-30)?"}]
+        again = {"name": "lejarat_datum", "default": None, "why": "",
+                 "question": "A lejárt igazolásnál a fordulónapot vagy a projektzáró dátumot "
+                             "kell-e alkalmazni?",
+                 "options": ["Fordulónap (2026-11-20)", "Projektzárás (2027-06-30)"]}
+        count = sql("SELECT value_text AS valasz FROM task_parameters "
+                    "WHERE name = 'lejarat_datum'")
+        result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
+                                                  questions=[again]), count),
+                               answered=answered)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], [["Fordulónap (2026-11-20)"]])
+        self.assertEqual(result["questions"][0]["status"], "answered")
+
+        # a new question still stops it
+        self.store.close()
+        self.setUp()
+        role = {"name": "szerepkor", "default": None, "why": "",
+                "question": "Melyik szerepkörbe tartozik a D-1062 dolgozó: R01…R06?",
+                "options": ["R01", "R02"]}
+        result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
+                                                  questions=[again, role])),
+                               answered=answered)
+        self.assertEqual(result["status"], office_agent.QUESTION)
+        self.assertEqual([q["status"] for q in result["questions"]], ["answered", "open"])
+
+    def test_the_indefinite_validity_question_reworded_is_not_asked_again(self):
+        # X28 (UC16): round 2 asked the „határozatlan” question of round 1 again with
+        # "tanúsítvány" for "igazolás"; the earlier "Igen" stands and reaches the planner
+        answered = [{"name": "hatarozatlan_igazolas", "answer": "Igen",
+                     "question": "A „határozatlan” érvényességű igazolás megfelel-e a "
+                                 "követelménynek?"}]
+        again = {"name": "hatarozatlan_ervenyes", "default": None, "why": "",
+                 "question": "A „határozatlan” érvényességű belső tanúsítványokat érvényesnek "
+                             "tekintsük a fordulónapon?", "options": ["Igen", "Nem"]}
+        count = sql("SELECT value_text AS valasz FROM task_parameters "
+                    "WHERE name = 'hatarozatlan_ervenyes'")
+        model = ScriptedModel(plan(step("valasz", output=True), questions=[again]), count)
+        result = self.run_task(model, params={"hatarozatlan_igazolas": "Igen"},
+                               answered=answered)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], [["Igen"]])
+        self.assertEqual(result["questions"][0]["status"], "answered")
+        self.assertIn("- A „határozatlan” érvényességű igazolás megfelel-e a követelménynek? -> "
+                      "Igen (parameter hatarozatlan_igazolas)", model.calls[0]["user"])
+
+        # the role question of the same case is new: it still stops the task
+        self.store.close()
+        self.setUp()
+        role = {"name": "szerepkor", "default": None, "why": "",
+                "question": "Melyik szerepkörbe tartozik a D-1062 dolgozó: R01…R06?",
+                "options": ["R01", "R02"]}
+        result = self.run_task(ScriptedModel(plan(step("valasz", output=True),
+                                                  questions=[again, role])),
+                               answered=answered)
+        self.assertEqual(result["status"], office_agent.QUESTION)
+        self.assertEqual([q["status"] for q in result["questions"]], ["answered", "open"])
+
+    def test_repeats_tells_a_reworded_question_from_another_one(self):
+        earlier = "Melyik dátumot kell alkalmazni: a fordulónapot vagy a projektzárás dátumát?"
+        self.assertTrue(office_agent.repeats(
+            "A fordulónapot vagy a projektzárás dátumát alkalmazzuk?", [], earlier, "x"))
+        self.assertFalse(office_agent.repeats(
+            "Melyik szerepkörbe tartozik a D-1062 dolgozó?", ["R01"], earlier, "R01"))
+        self.assertFalse(office_agent.repeats("", [], earlier, "x"))
+        # X28: one meaning in other words (igazolás ~ tanúsítvány), the quoted term kept
+        indefinite = "A „határozatlan” érvényességű igazolás megfelel-e a követelménynek?"
+        for again in ("Hogyan kezeljük a „határozatlan” érvényességű belső tanúsítványokat: "
+                      "érvényesnek tekintsük őket?",
+                      "A határozatlan érvényességű tanúsítványokat érvényesnek tekintsük a "
+                      "fordulónapon?",
+                      "Is a certificate valid „indefinitely” accepted?"):
+            self.assertTrue(office_agent.repeats(again, ["Igen", "Nem"], indefinite, "Igen"),
+                            again)
+        self.assertTrue(office_agent.repeats(
+            "Is a certificate valid indefinitely accepted for the role?", [],
+            "Is an attestation with „indefinite” validity acceptable?", "Yes"))
+        for other in (earlier, "Melyik dátumhoz viszonyítva vizsgáljuk az igazolások "
+                               "érvényességét?",
+                      "A „határozatlan” idejű szerződést hogyan számoljuk a költségben?"):
+            self.assertFalse(office_agent.repeats(other, [], indefinite, "Igen"), other)
+
+    def test_a_question_never_asks_for_an_upload_or_pasted_text(self):
+        # X25b (K2): the files are on the box
+        question = {"name": "kerdessor", "status": "open", "default": None,
+                    "question": "A kérdéssor nincs a kiválasztott fájlok között. Kérjük, töltsük "
+                                "fel a fájlt, vagy másolja be a szöveget.",
+                    "why": "", "options": ["Fájl feltöltése a work packba", "Szöveg beillesztése",
+                                           "Mégsem kell a kérdéssor"]}
+        shown = office_agent.user_question(question, "Hungarian")
+        self.assertEqual(shown["question"],
+                         "A kérdéssor nincs a kiválasztott fájlok között.")
+        self.assertEqual(shown["options"], ["Mégsem kell a kérdéssor", "Egyik sem"])
+        self.assertIn("„Mappák vagy fájlok hozzáadása” gombbal", shown["why"])
+        only = dict(question, question="Please upload the file.", options=[])
+        self.assertIn("“Add folders or files” button",
+                      office_agent.user_question(only, "English")["question"])
+        plain = dict(question, question="Melyik évet nézzük?", options=["2025", "2026"])
+        self.assertEqual(office_agent.user_question(plain, "Hungarian"),
+                         dict(plain, question="Melyik évet nézzük?", why="",
+                              options=["2025", "2026", "Egyik sem"]))
+        self.assertEqual(office_agent.user_question(plain, "German")["options"],
+                         ["2025", "2026", "Keine davon"])
+        # X44b: a list that has its way out already keeps it, without options none is added
+        own = dict(plain, options=["2025", "Egyik sem, más évet"])
+        self.assertEqual(office_agent.user_question(own, "Hungarian")["options"],
+                         ["2025", "Egyik sem, más évet"])
+        self.assertEqual(office_agent.user_question(dict(plain, options=[]),
+                                                    "Hungarian")["options"], [])
+
 
 def oee_binding(downtime="Stop min"):
     return json.dumps({"fits": True, "why": "OEE per line.", "inputs": {"records": [{
@@ -799,8 +1407,9 @@ class RecipeTest(unittest.TestCase):
     def run_task(self, model, **kwargs):
         # one method: nothing for the selector to choose (see test_the_selector_...)
         kwargs.setdefault("methods", shipped("oee"))
+        kwargs.setdefault("lang", "Hungarian")
         return office_agent.run(self.REQUEST, self.store, "WORK PACK: shifts.xlsx", (),
-                                model=model, lang="Hungarian", rules=False, **kwargs)
+                                model=model, rules=False, **kwargs)
 
     def test_a_corrected_binding_runs_the_recipe_and_the_plan_builds_on_its_tables(self):
         output = plan(step("oee_sorok", uses=["oee_by_machine"], output=True, title="OEE"))
@@ -835,9 +1444,10 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("COMPUTED BY METHOD oee v2", analyst["user"])
         self.assertNotIn("SQL hints:", analyst["user"])
         self.assertEqual([method["id"] for method in result["methods"]], ["oee"])
-        # the recipe's output comes first, taken by the code; the plan's is built on it
+        # the recipe's output comes first, taken by the code, in the method's own Hungarian
+        # wording; the plan's is built on it
         self.assertEqual([(t["name"], t["origin"]) for t in result["tables"]],
-                         [("OEE by machine", "recipe"), ("Excluded records", "recipe"),
+                         [("OEE gép szerint", "recipe"), ("Kizárt rekordok", "recipe"),
                           ("OEE", "plan")])
         # 900 * 20 s / 480 min; the selection of the rows is a new output, not a copy
         self.assertEqual(result["tables"][2]["rows"], [["L1", 0.625]])
@@ -857,17 +1467,17 @@ class RecipeTest(unittest.TestCase):
                 by_machine = result["tables"][0]
                 if not ranked:
                     self.assertEqual([(t["name"], t["origin"]) for t in result["tables"]],
-                                     [("OEE by machine", "recipe"),
-                                      ("Excluded records", "recipe")])
+                                     [("OEE gép szerint", "recipe"),
+                                      ("Kizárt rekordok", "recipe")])
                     self.assertEqual(result["copies_left_out"],
                                      [{"step": "oee_sorok", "title": "OEE",
-                                       "copy_of": "OEE by machine"}])
+                                       "copy_of": "OEE gép szerint"}])
                     continue
                 self.assertEqual(result["copies_left_out"], [])
                 view = result["tables"][2]
                 self.assertEqual((view["name"], view["origin"], view["method"], view["step"],
                                   view["view_of"]),
-                                 ("OEE", "recipe_view", "oee", "oee_sorok", "OEE by machine"))
+                                 ("OEE", "recipe_view", "oee", "oee_sorok", "OEE gép szerint"))
                 # the plan's columns and order, the recipe's unrounded figures and labels
                 self.assertEqual(view["keys"], ["oee", "machine"])
                 labels = dict(zip(by_machine["keys"], by_machine["columns"]))
@@ -910,14 +1520,23 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(by_machine["keys"], [name for name in by_machine["keys"]
                                               if name in stored["columns"]])
         self.assertEqual(by_machine["keys"][:3], ["machine", "record_count", "planned"])
-        self.assertEqual(by_machine["columns"][:3], ["Machine", "Records",
-                                                     "Planned time (minutes)"])
+        # the labels in the request's language, the unit parameter worded in it too
+        self.assertEqual(by_machine["columns"][:3], ["Gép", "Rekordok",
+                                                     "Tervezett idő (perc)"])
         self.assertEqual(by_machine["formats"][by_machine["keys"].index("oee")], "percent:1")
         index = [stored["columns"].index(name) for name in by_machine["keys"]]
         self.assertEqual(by_machine["rows"], [[row[i] for i in index] for row in stored["rows"]])
         self.assertEqual(len(by_machine["rows"]), 2)
         self.assertAlmostEqual(by_machine["rows"][1][by_machine["keys"].index("oee")], 5 / 6)
         self.assertEqual(excluded["rows"], [])
+
+        # an English request keeps the method's English wording
+        self.store.close()
+        self.setUp()
+        result = self.run_task(ScriptedModel(oee_binding(), oee_binding(), plan(
+            needs=[{"data": "OEE", "found": "oee_by_machine.oee"}])), lang="English")
+        self.assertEqual((result["tables"][0]["name"], result["tables"][0]["columns"][:3]),
+                         ("OEE by machine", ["Machine", "Records", "Planned time (minutes)"]))
 
     def test_a_plan_with_no_steps_is_refused_without_a_recipes_output(self):
         model = ScriptedModel(json.dumps({"fits": False}), plan(), plan())
@@ -949,7 +1568,7 @@ class RecipeTest(unittest.TestCase):
                      needs=[{"data": "OEE soronként", "found": "oee_by_machine.oee"}])
         query = sql("SELECT machine, oee FROM oee_by_machine")
         for replies, status in (([unfound, named, query], office_agent.DONE),
-                                ([unfound, unfound], office_agent.PARTIAL)):
+                                ([unfound, unfound, query], office_agent.PARTIAL)):
             with self.subTest(status=status):
                 self.setUp()
                 model = ScriptedModel(oee_binding(), oee_binding(), *replies)
@@ -959,9 +1578,11 @@ class RecipeTest(unittest.TestCase):
                 self.assertEqual([call["role"] for call in result["model_calls"]][:4],
                                  ["bind", "bind", "plan", "plan"])
                 if status == office_agent.PARTIAL:
-                    # the stop keeps the recipe's tables, which were computed before it
+                    # K1: the recipe's tables and the steps are computed, the need is named
                     self.assertEqual(result["error"]["code"], "data_missing")
-                    self.assertEqual({t["origin"] for t in result["tables"]}, {"recipe"})
+                    self.assertEqual([t["origin"] for t in result["tables"]][0], "recipe")
+                    self.assertIn("OEE soronként", [q["question"] for q in result["questions"]
+                                                    if q.get("kind") == "missing_input"])
 
     def test_a_control_comparing_only_the_recipes_tables_is_skipped(self):
         inner = {"name": "belso", "rule": "The method's tables agree.",
@@ -981,15 +1602,23 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual([(c["name"], c["status"]) for c in result["controls"]],
                          [("kulso", "passed")])
 
-    def test_a_required_role_still_unbound_after_the_correction_stops_the_task(self):
-        model = ScriptedModel(oee_binding(None), oee_binding(None))
+    def test_a_required_role_still_unbound_after_the_correction_leaves_the_free_plan(self):
+        """K1: the recipe does not run, the task goes on with the free plan, which sees
+        the role as a missing input; the result is partial (data_missing)."""
+        output = plan(step("sorok", uses=["shifts"], output=True))
+        model = ScriptedModel(oee_binding(None), oee_binding(None), output,
+                              sql("SELECT line FROM shifts"))
         result = self.run_task(model)
-        self.assertEqual(result["status"], office_agent.FAILED)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
         self.assertEqual(result["error"]["code"], "data_missing")
         self.assertIn("records.downtime", result["error"]["message"])
         self.assertIn("records.downtime (shifts): required, but not bound", model.calls[1]["user"])
         self.assertEqual(result["recipes"][0]["status"], "missing")
-        self.assertEqual([call["role"] for call in result["model_calls"]], ["bind", "bind"])
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["bind", "bind", "plan", "sql"])
+        self.assertIn("MISSING INPUTS", model.calls[2]["user"])
+        self.assertIn("records.downtime", model.calls[2]["user"])
+        self.assertEqual([t["name"] for t in result["tables"]], ["sorok"])
 
     @staticmethod
     def decisive_shift():
@@ -1027,22 +1656,26 @@ class RecipeTest(unittest.TestCase):
         self.assertFalse(any(entry["name"].startswith("oee_")
                              for entry in self.store.catalog()))
 
-    def test_a_decisive_role_left_null_stops_when_not_asking_or_already_answered(self):
+    def test_a_decisive_role_left_null_is_missing_when_not_asking_or_already_answered(self):
+        """K1: the recipe does not run; the free plan goes on, the result is partial."""
+        output = plan(step("sorok", uses=["shifts"], output=True))
         for kwargs, status in (({"ask": office_agent.ASK_ASSUME}, "open"),
                                ({"params": {"records_shift": "az éjszakai"}}, "answered")):
             with self.subTest(status=status):
                 self.setUp()
-                model = ScriptedModel(oee_binding(), oee_binding(), oee_binding())
+                model = ScriptedModel(oee_binding(), oee_binding(), oee_binding(), output,
+                                      sql("SELECT line FROM shifts"))
                 result = self.run_task(model, methods=self.decisive_shift(), **kwargs)
-                self.assertEqual(result["status"], office_agent.FAILED)
+                self.assertEqual(result["status"], office_agent.PARTIAL)
                 self.assertEqual(result["error"]["code"], "data_missing")
                 self.assertIn("records.shift (shifts)", result["error"]["message"])
                 self.assertEqual(result["recipes"][0]["status"], "undecided")
-                question, = result["questions"]
-                self.assertEqual((question["name"], question["status"]),
-                                 ("records_shift", status))
+                question = [q for q in result["questions"] if q["name"] == "records_shift"][0]
+                self.assertEqual(question["status"], status)
                 self.assertIn("The documents do not state it for shifts", question["question"])
-                self.assertEqual(len(result["model_calls"]), 3)
+                self.assertEqual([c["role"] for c in result["model_calls"]],
+                                 ["bind", "bind", "bind", "plan", "sql"])
+                self.assertIn("MISSING INPUTS", model.calls[3]["user"])
 
     def test_a_decisive_role_bound_after_the_focused_look_runs_the_recipe(self):
         bound = json.loads(oee_binding())
@@ -1193,7 +1826,8 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(parsed["steps"][-1]["title"], "later")
 
     def test_a_plan_without_steps_or_over_the_limit_is_refused(self):
-        for text, message in [("no json", "not a JSON"), (plan(), "no \"steps\""),
+        for text, message in [("no json", "not a JSON"), (plan(), "empty \"steps\" list"),
+                              (plan(steps="x"), "no \"steps\""),
                               (plan(step("a"), step("b")), "at most 1"),
                               (plan({"name": "a"}), "has no task")]:
             with self.subTest(message=message):
@@ -1232,6 +1866,45 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(user_text("Packaging cost per workpackage", "English"),
                          "Packaging cost per workpackage")
 
+    def test_the_selected_files_keep_the_case_the_sentence_needs(self):
+        # X25 (UC20): "A kiválasztott fájlok ez a kérdéssor nem szerepel."
+        user_text = office_agent.user_text
+        for text, want in (
+                ("A munkacsomagban ez a kérdéssor nem szerepel.",
+                 "A kiválasztott fájlokban ez a kérdéssor nem szerepel."),
+                ("A munkacsomagban van, de nem ez a fájl.",
+                 "A kiválasztott fájlokban van, de nem ez a fájl."),
+                ("Hozzáadom a munkacsomaghoz.", "Hozzáadom a kiválasztott fájlokhoz."),
+                ("Másolja a munkacsomagba.", "Másolja a kiválasztott fájlokba."),
+                ("Nem hiányzik a munkacsomagból.", "Nem hiányzik a kiválasztott fájlokból."),
+                ("A munkacsomag nem tartalmazza.", "A kiválasztott fájlok köre nem tartalmazza."),
+                ("Átnéztem a munkacsomagot.", "Átnéztem a kiválasztott fájlokat."),
+                ("Not in the work pack.", "Not in the selected files.")):
+            self.assertEqual(user_text(text, "Hungarian" if "work" not in text else "English"),
+                             want)
+        self.assertEqual(user_text("Die Fragenliste ist nicht im Work Pack.", "German"),
+                         "Die Fragenliste ist nicht in den ausgewählten Dateien.")
+        self.assertEqual(user_text("Fügen Sie sie dem Arbeitspaket hinzu.", "German"),
+                         "Fügen Sie sie den ausgewählten Dateien hinzu.")
+        self.assertEqual(user_text("Den er ikke i arbejdspakken.", "Danish"),
+                         "Den er ikke i de valgte filer.")
+
+    def test_the_prompts_own_words_are_not_shown_to_the_user(self):
+        user_text = office_agent.user_text
+        self.assertEqual(user_text("A határidő a szerződésből (CONTEXT) olvasható.", "Hungarian"),
+                         "A határidő a szerződésből olvasható.")
+        self.assertEqual(user_text("Default opció: napi bontás; default érték 8.", "Hungarian"),
+                         "Alapértelmezett opció: napi bontás; alapértelmezett érték 8.")
+        self.assertEqual(user_text("The default is daily.", "English"), "The default is daily.")
+        self.assertEqual(user_text("`default` stays", "Hungarian"), "`default` stays")
+
+    def test_a_step_title_is_the_plans_or_words_made_of_the_name(self):
+        parsed = parse_plan(plan(
+            step("get_role_requirements", title="Szerepkör-követelmények"),
+            step("check_duplicates", output=True)), self.TABLES)
+        self.assertEqual([s["title"] for s in parsed["steps"]],
+                         ["Szerepkör-követelmények", "Check duplicates"])
+
     def test_document_texts_stay_within_the_budget(self):
         block = texts_block([("a.docx", "x" * 50), ("b.pdf", "  "), ("c.pdf", "y" * 50),
                              ("d.pdf", "z")], per_file=30, total=60)
@@ -1239,6 +1912,15 @@ class ParseTest(unittest.TestCase):
         self.assertNotIn("b.pdf", block)
         self.assertIn("y" * 30 + "\n[... cut: 30 of 50", block)
         self.assertIn("DOCUMENT d.pdf: (left out", block)
+
+    def test_the_planners_text_budget_falls_back_to_the_default_and_is_capped(self):
+        name = "ADAPTER_TASK_PLAN_TEXT_TOTAL_CHARS"
+        for raw, expected in (("", 20000), ("abc", 20000), ("0", 20000), ("-5", 20000),
+                              ("1e5", 20000), (" 50000 ", 50000), ("500000", 100000)):
+            with mock.patch.dict(os.environ, {name: raw}):
+                self.assertEqual(office_agent._env_chars(name, 20000), expected, raw)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(office_agent._env_chars(name, 6000), 6000)
 
 
 class LlmModelTest(unittest.TestCase):
@@ -1267,10 +1949,142 @@ class LlmModelTest(unittest.TestCase):
         self.assertEqual(chat.call_args.kwargs["num_predict"],
                          99 + office_agent.THINK_NUM_PREDICT)
 
+    def test_a_calls_own_thinking_level_replaces_the_global_one_with_its_budget(self):
+        def chat(*args, **kwargs):
+            llm._LAST_CALL.done_reason = "length"
+            llm._LAST_CALL.thinking_chars = 500
+            return "{", 12, 3
+
+        for think_global, think, budget in (("off", "low", 99 + office_agent.THINK_NUM_PREDICT),
+                                            ("on", False, 99)):
+            with mock.patch.object(llm, "GENERATE", "on"), \
+                    mock.patch.object(llm, "THINK", think_global), \
+                    mock.patch.object(llm, "_chat_call", side_effect=chat) as mocked:
+                reply = office_agent.LlmModel()("sys", "user", num_predict=99, think=think)
+            self.assertEqual((mocked.call_args.kwargs["think"],
+                              mocked.call_args.kwargs["num_predict"]), (think, budget))
+            self.assertEqual(reply, {"content": "{", "tokens": 12, "cut": True,
+                                     "thinking_chars": 500})
+
     def test_switched_off_generation_is_refused(self):
         with mock.patch.object(llm, "GENERATE", "off"):
             with self.assertRaises(office_agent.AgentError):
                 office_agent.LlmModel()("sys", "user")
+
+
+class SourceGapTest(unittest.TestCase):
+    """X26: UC14's matrix wrote KOV-04..12 from one "no commitment" template with no
+    source; the request asked for the source of each."""
+
+    REQUEST = "Megfelelési mátrix: minden követelményhez a vállalás és a forrása."
+    TEMPLATED = ("SELECT k.azonosito AS \"Azonosító\", CASE k.azonosito WHEN 'R-1' THEN "
+                 "'50 licenc' ELSE 'nincs vállalás' END AS \"Vállalás\", CASE k.azonosito "
+                 "WHEN 'R-1' THEN 'ajanlat.docx 3.1' ELSE '' END AS \"Forrás\" FROM kov k "
+                 "ORDER BY k.azonosito")
+    LOOKED_UP = ("SELECT k.azonosito AS \"Azonosító\", CASE k.azonosito WHEN 'R-1' THEN "
+                 "'50 licenc' WHEN 'R-2' THEN 'magyar felület' ELSE 'nincs vállalás' END AS "
+                 "\"Vállalás\", CASE k.azonosito WHEN 'R-1' THEN 'ajanlat.docx 3.1' WHEN 'R-2' "
+                 "THEN 'ajanlat.docx 3.4' ELSE '' END AS \"Forrás\" FROM kov k "
+                 "ORDER BY k.azonosito")
+
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.store.load("kov", ["Azonosító", "Követelmény"],
+                        [["R-1", "Licenc"], ["R-2", "Magyar felület"], ["R-3", "Mobil"]],
+                        source={"file": "kovetelmenyek.xlsx"})
+
+    def run_task(self, *replies, request=REQUEST):
+        model = ScriptedModel(plan(step("matrix", "matrix", uses=["kov"], output=True,
+                                        title="Mátrix")), *replies)
+        result = office_agent.run(request, self.store, "WORK PACK: kovetelmenyek.xlsx",
+                                  [("ajanlat.docx", "3.4 Magyar felület.")], model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        return model, result
+
+    def test_rows_with_no_source_are_asked_once_to_be_looked_up(self):
+        model, result = self.run_task(sql(self.TEMPLATED), sql(self.LOOKED_UP))
+        ask = model.calls[2]["user"]
+        self.assertIn("column Forrás names no source in 2 of its 3 rows: R-2, R-3", ask)
+        self.assertIn("A row without a source is not a result", ask)
+        self.assertEqual(result["tables"][0]["rows"][1], ["R-2", "magyar felület",
+                                                          "ajanlat.docx 3.4"])
+        self.assertEqual(result["steps"][0]["attempts"], 2)
+        # R-3 stays without a source: the engine's control marks it
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertTrue(any(control["wording"]["key"] == "control_source_gaps"
+                            for control in result["controls"]))
+
+    def test_the_result_before_the_look_up_stands_when_no_later_query_runs(self):
+        bad = sql("SELECT nincs FROM kov")
+        model, result = self.run_task(sql(self.TEMPLATED), bad, bad, bad)
+        self.assertEqual(len(model.calls), 5)
+        self.assertEqual(result["steps"][0]["status"], office_agent.STEP_DONE)
+        self.assertEqual(result["steps"][0]["sql"], self.TEMPLATED)
+        self.assertEqual(result["tables"][0]["rows"][1], ["R-2", "nincs vállalás", ""])
+
+    def test_a_request_that_names_no_source_is_not_asked(self):
+        model, result = self.run_task(sql(self.TEMPLATED), request="Megfelelési mátrix.")
+        self.assertEqual(len(model.calls), 2)
+        self.assertEqual(result["status"], office_agent.DONE)
+
+
+class ComplianceGuardTest(unittest.TestCase):
+    """X26: the model paired the requirements with commitments by CASE literals that
+    slipped a row; each slipped "met" was counted as met by the summary built on it."""
+
+    MATRIX = ("SELECT k.azonosito AS \"Azonosító\", k.kovetelmeny AS \"Követelmény\", "
+              "CASE k.azonosito WHEN 'R-1' THEN '50 felhasználói licenc' "
+              "WHEN 'R-2' THEN 'Hibaelhárítás nyolc órán belül' "
+              "WHEN 'R-3' THEN 'Magyar nyelvű kezelőfelület' ELSE '' END "
+              "AS \"Ajánlati vállalás\", 'teljesül' AS \"Megfelelés\" FROM kov k "
+              "ORDER BY k.azonosito")
+    SUMMARY = ("SELECT megfeleles AS allapot, count(*) AS db FROM matrix "
+               "GROUP BY megfeleles ORDER BY allapot")
+
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.store.load("kov", ["Azonosító", "Követelmény"],
+                        [["R-1", "Felhasználói licenc legalább 40"],
+                         ["R-2", "Magyar nyelvű felület"],
+                         ["R-3", "Hibaelhárítás négy órán belül"],
+                         ["R-4", "Mobilalkalmazás"]], source={"file": "kovetelmenyek.xlsx"})
+
+    def test_an_unbacked_met_is_downgraded_before_the_summary_reads_it(self):
+        model = ScriptedModel(
+            plan(step("matrix", "compliance matrix", uses=["kov"], output=True,
+                      title="Megfelelési mátrix"),
+                 step("osszesites", "count per status", uses=["matrix"], output=True,
+                      title="Összesítés")),
+            sql(self.MATRIX), sql(self.SUMMARY))
+        result = office_agent.run("Megfelelési mátrix az ajánlatról.", self.store,
+                                  "WORK PACK: kovetelmenyek.xlsx", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        matrix, summary = result["tables"]
+        # The slipped commitments move back to their own requirement, in the stored
+        # table too: R-2 is then backed, R-3 asks for four hours, the offer says eight.
+        self.assertEqual([row[2:] for row in matrix["rows"]],
+                         [["50 felhasználói licenc", "teljesül"],
+                          ["Magyar nyelvű kezelőfelület", "teljesül"],
+                          ["Hibaelhárítás nyolc órán belül", "eltérés"],
+                          ["", "nincs vállalás"]])
+        self.assertEqual(summary["rows"], [["eltérés", 1], ["nincs vállalás", 1],
+                                           ["teljesül", 2]])
+        self.assertEqual([(fix["row"], fix["reason"]) for fix in result["steps"][0]["guarded"]],
+                         [(1, "moved_met"), (2, "moved_deviation"), (3, "no_commitment")])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "incomplete")
+        control = next(control for control in result["controls"]
+                       if control["wording"]["key"] == "control_compliance")
+        self.assertEqual((control["status"], control["rows"]), (office_agent.CHECK_FAILED, 3))
+        self.assertEqual(control["wording"]["column"], "Megfelelés")
+        rule = task_report.phrase("control_compliance", "hu", **{
+            key: value for key, value in control["wording"].items() if key != "key"})
+        self.assertIn("3 sor javítva", rule)
+        self.assertIn("R-2 Magyar nyelvű felület (Hibaelhárítás nyolc órán belül -> "
+                      "Magyar nyelvű kezelőfelület)", rule)
+        self.assertIn("R-3 Hibaelhárítás négy órán belül (teljesül -> eltérés)", rule)
 
 
 if __name__ == "__main__":

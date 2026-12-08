@@ -287,6 +287,22 @@ class StartersHttpTest(unittest.TestCase):
                 out = json.load(response)
         self.assertEqual(("documents", True), (out["source"], out["graph"]))
 
+    @unittest.skipUnless(os.path.exists(BV_PROFILE), "needs graph_service/ next to adapter/")
+    def test_a_caller_no_record_rule_admits_is_told_so_and_nothing_more(self):
+        """Test 7, B4: a yes/no for the UI's notice; the records stay hidden."""
+        import acl
+        with open(BV_PROFILE, encoding="utf-8") as f:
+            bv = json.load(f)
+        for principals, hidden in ((["user:lars"], True),
+                                   (["user:lars", "group:bv-orszagos"], False),
+                                   (["user:lars", "group:bv-intezet-02"], False)):
+            with patch.object(self.service.Handler, "_access",
+                              lambda _self, p=principals: acl.Access(p, 0, True)):
+                status, out = self.request({"lang": "en"}, Graph(), prof=bv)
+            self.assertEqual((200, hidden), (status, out["records_restricted"]), out)
+        status, out = self.request({"lang": "en"}, Graph(enabled=False), prof=None)
+        self.assertEqual((200, False), (status, out["records_restricted"]))
+
     def test_a_drive_outside_the_scope_is_refused(self):
         status, out = self.request({"lang": "en", "drives": ["/storage/drives/hr"]}, Graph(),
                                    prof=profile([starter("a")]))

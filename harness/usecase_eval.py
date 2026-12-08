@@ -15,6 +15,8 @@
                                    [--sets v1 v2] [--questions <jsonl>] [--keep] [--no-upload]
     python usecase_eval.py select --out <folder> [--layout cases|market] [--csv]
                                   [--distractors] [--suggest-module <file>] [--holdout]
+    python usecase_eval.py chat   --out <folder> [--layout cases|market] [--csv]
+                                  [--distractors] [--saved] [--holdout | --all]
 `run` takes each case the way the set's note describes: the source folder goes
 to the box, the test prompt is asked, the answer is compared with the etalon
 (usecase_score.py). One case at a time: its files are uploaded into a folder of
@@ -34,7 +36,8 @@ a model server and scores it (usecase_engine.py); `engine-report` scores its
 saved runs again. `suggest` measures the task proposal of the office agent on a
 standalone box (usecase_suggest.py): the held-out cases are never part of it.
 `select` measures the same file selection without a box or a model, in process
-(usecase_select.py).
+(usecase_select.py); `chat` the Office chat's retrieval the same way, before and
+after R-K9 (usecase_chat.py).
 """
 from __future__ import annotations
 
@@ -352,7 +355,8 @@ def cmd_engine(args) -> int:
              "report": args.report == "on"}
     # the product asks before computing; a measured run assumes, except where the
     # agent must stop for the missing data
-    ask = usecase_engine.office_agent.ASK_STOP if probe == "missing" else None
+    ask = usecase_engine.office_agent.ASK_STOP if probe == "missing" else \
+        usecase_engine.ASK_ANSWER if args.ask == "answer" else None
     summaries = []
     for base in _tuning_cases(args):
         try:
@@ -364,9 +368,11 @@ def cmd_engine(args) -> int:
             for run in range(1, args.runs + 1):
                 sys.stderr.write("[usecase] %s: agent run %d/%d ...\n" % (case.case_id, run,
                                                                           args.runs))
-                record = usecase_engine.run_case(case, limits=limits, ask=ask, **setup)
+                # the box runs a task's model calls as GPU class "task" (model_gate)
+                with usecase_engine.gpu_gate.work_class("task"):
+                    record = usecase_engine.run_case(case, limits=limits, ask=ask, **setup)
                 record["model"] = model
-                record["setup"] = dict(setup, probe=probe)
+                record["setup"] = dict(setup, probe=probe, ask=args.ask)
                 record["renames"] = case.renames
                 _write(os.path.join(out, "%s.engine-%d.json" % (case.case_id, run)), record)
                 _engine_documents(out, "%s.engine-%d" % (case.case_id, run), record)
@@ -470,13 +476,36 @@ def cmd_select(args) -> int:
     out = _out_dir(args.out)
     held = usecase_set.holdout()
     cases = [case for set_id in args.sets for case in usecase_set.load_set(set_id, args.base)
-             if case.sources and (case.case_id in held) == bool(args.holdout)]
+             if case.sources and (args.all or (case.case_id in held) == bool(args.holdout))]
     if not cases:
         raise SystemExit("select: no case")
     setup = {"sets": " ".join(args.sets), "cases": len(cases),
-             "held out": "only" if args.holdout else "left out", "note": args.note or "-"}
+             "held out": "with" if args.all else ("only" if args.holdout else "left out"),
+             "note": args.note or "-"}
     return usecase_select.measure(cases, out, _write, args.layout, args.csv, args.distractors,
                                   args.suggest_module, args.base, setup)
+
+
+def cmd_chat(args) -> int:
+    import usecase_chat
+    out = _out_dir(args.out)
+    held = usecase_set.holdout()
+    cases = [case for set_id in args.sets for case in usecase_set.load_set(set_id, args.base)
+             if case.sources and (args.all or (case.case_id in held) == bool(args.holdout))]
+    if not cases:
+        raise SystemExit("chat: no case")
+    setup = {"sets": " ".join(args.sets), "cases": len(cases),
+             "held out": "with" if args.all else ("only" if args.holdout else "left out"),
+             "note": args.note or "-"}
+    return usecase_chat.measure(cases, out, _write, args.layout, args.csv, args.distractors,
+                                args.saved, args.base, setup, tuple(args.versions))
+
+
+def cmd_faq(args) -> int:
+    import faq_chat
+    out = _out_dir(args.out)
+    return faq_chat.measure(out, _write, args.code, args.saved, {"note": args.note or "-"},
+                            args.folder)
 
 
 def main(argv=None) -> int:
@@ -563,6 +592,10 @@ def main(argv=None) -> int:
     engine.add_argument("--spec", help="the variant spec of the set (local, confidential)")
     engine.add_argument("--holdout", action="store_true",
                         help="measure the held-out cases (usecase_holdout.json), and only them")
+    engine.add_argument("--ask", choices=["assume", "answer"], default="assume",
+                        help="a planner's question: computed with its default (assume), or "
+                             "the box's path: the run stops, the question is answered with "
+                             "its default and the task runs again (answer)")
     engine.set_defaults(run=cmd_engine)
 
     engine_report = commands.add_parser("engine-report", help="score the saved runs of "
@@ -605,9 +638,10 @@ def main(argv=None) -> int:
     select.add_argument("--sets", nargs="+", default=sorted(usecase_set.SETS),
                         choices=sorted(usecase_set.SETS))
     select.add_argument("--out", required=True)
-    select.add_argument("--layout", choices=["cases", "market"], default="cases",
-                        help="one folder per case, or one per target market with the "
-                             "cases' files side by side")
+    select.add_argument("--layout", choices=["cases", "market", "flat", "tree"], default="cases",
+                        help="one folder per case, one per target market with the "
+                             "cases' files side by side, every case's files in one folder, "
+                             "or the set's own tree (UCnn_name/forras/)")
     select.add_argument("--csv", action="store_true", help="workbooks as CSV, one per sheet")
     select.add_argument("--distractors", action="store_true",
                         help="a templates and a file type folder beside the cases")
@@ -615,8 +649,40 @@ def main(argv=None) -> int:
                                                  "the adapter's (an older version)")
     select.add_argument("--holdout", action="store_true",
                         help="the held-out cases (usecase_holdout.json), and only them")
+    select.add_argument("--all", action="store_true", help="every case, held out or not")
     select.add_argument("--note", help="a line for the summary")
     select.set_defaults(run=cmd_select)
+
+    chat = commands.add_parser("chat", help="the Office chat's retrieval in process, before "
+                                            "and after R-K9: no box, no model (K2)")
+    chat.add_argument("--sets", nargs="+", default=sorted(usecase_set.SETS),
+                      choices=sorted(usecase_set.SETS))
+    chat.add_argument("--out", required=True)
+    chat.add_argument("--layout", choices=["cases", "market"], default="market")
+    chat.add_argument("--csv", action="store_true", help="workbooks as CSV, one per sheet")
+    chat.add_argument("--distractors", action="store_true",
+                      help="a templates and a file type folder beside the cases")
+    chat.add_argument("--saved", action="store_true",
+                      help="each case's etalon in the box's save folder, as saved answers")
+    chat.add_argument("--versions", nargs="+", default=["old", "new"], choices=["old", "new"])
+    chat.add_argument("--holdout", action="store_true",
+                      help="the held-out cases (usecase_holdout.json), and only them")
+    chat.add_argument("--all", action="store_true", help="every case, held out or not")
+    chat.add_argument("--note", help="a line for the summary")
+    chat.set_defaults(run=cmd_chat)
+
+    faq = commands.add_parser("faq", help="the Office chat on a synthetic product FAQ: "
+                                          "retrieval and the general-knowledge route, no "
+                                          "box, no model (R-K11)")
+    faq.add_argument("--out", required=True)
+    faq.add_argument("--code", help="the source tree to measure (an older commit's git "
+                                    "archive; default: this tree)")
+    faq.add_argument("--saved", action="store_true",
+                     help="a saved earlier chat answer in the box's save folder")
+    faq.add_argument("--folder", default="Vivesec",
+                     help="the top-level folder of the reseller pack (the tester's: Vivesec)")
+    faq.add_argument("--note", help="a line for the summary")
+    faq.set_defaults(run=cmd_faq)
 
     args = parser.parse_args(argv)
     return args.run(args)

@@ -80,7 +80,11 @@ class DriveProbe:
         with self._guard:
             return self._locks.setdefault(user, threading.Lock())
 
-    def drives_for(self, user):
+    def drives_for(self, user, fresh=False, strict=False):
+        """The drives the box confirms for `user`. `fresh` asks the box even when a
+        remembered answer is still valid (a scheduled run, F2: never on a cached
+        grant); `strict` raises ChannelDown instead of granting nothing, so that the
+        caller can tell an unreachable box from a lost right."""
         if not user:
             return []
         candidates = self._candidates() or {}
@@ -91,7 +95,7 @@ class DriveProbe:
         # requests, and they should share one round of file transfers.
         with self._user_lock(user):
             hit = self._cache.get(user)
-            if hit and hit[1] == roots and self._clock() < hit[0]:
+            if not fresh and hit and hit[1] == roots and self._clock() < hit[0]:
                 return list(hit[2])
             try:
                 granted = [root for root in roots
@@ -99,6 +103,8 @@ class DriveProbe:
             except ChannelDown as e:
                 self._cache.pop(user, None)
                 self._log("box probe for %r failed: %s" % (user, e))
+                if strict:
+                    raise
                 return []
             if self.ttl > 0:
                 self._cache[user] = (self._clock() + self.ttl, roots, tuple(granted))

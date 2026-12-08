@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -295,6 +296,18 @@ class CompanyHttpTest(StandaloneHttpCase):
                 status, _ = self.send(method, path, body)
                 self.assertEqual(status, 404, path)
         self.assertEqual(self.company.facts(), [])
+
+    def test_the_author_of_a_change_is_one_readable_name(self):
+        who = types.SimpleNamespace
+        with patch.object(self.service, "_vvs_account",
+                          return_value={"display_name": "Takács Krisztián"}):
+            self.assertEqual(self.service._actor_label(who(user="vvs-9f2", name="")),
+                             "Takács Krisztián")
+        with patch.object(self.service, "_vvs_account", return_value=None):
+            self.assertEqual(self.service._actor_label(who(user="local:anna", name="")), "anna")
+            self.assertEqual(self.service._actor_label(who(user="local:anna", name="Anna Kiss")),
+                             "Anna Kiss")
+            self.assertEqual(self.service._actor_label(who(user="admin", name="")), "admin")
 
     def test_facts_through_their_states(self):
         status, body = self.send("GET", "/api/v1/ui/admin/company")

@@ -6,6 +6,8 @@
 # Its own Ollama (vivesec-ollama on loopback): the models come on the stick
 # (matrix-models/, pack_models.py) or are downloaded when it has none
 # (MATRIX_MODEL_SOURCE), checked against the signed release kit's pins.
+# The release kit's generation model runs (README "Model swap"); MATRIX_GEN_MODEL counts for
+# a release kit from before that only.
 MATRIX_OLLAMA=own
 MATRIX_OLLAMA_URL=http://127.0.0.1:11435
 MATRIX_MODEL_SOURCE=registry

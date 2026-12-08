@@ -44,6 +44,10 @@ PROFILE_TTL = 60.0
 SUMMARY_LINES = 6
 MAX_JOINED_LISTED = 10
 MAX_TALLY_LINES = 10
+# The holders of shared identifiers whose own contact and kin links are listed.
+MAX_HOLDERS = 10
+# Rows of one count given to the answer; a full page is said to be cut.
+COUNT_ROWS = 15
 # The investigation (graph /query/investigate): levels the planner may ask for,
 # and the links of one person named beside the first one ("also through").
 MAX_INVESTIGATE_LEVELS = 4
@@ -90,9 +94,11 @@ PLANNER = (
     "\"the most\" of one relation use count\n"
     "- find_pattern {start: {kind?, name?}, steps: [{relation?, kind?, name?}], from?, "
     "to?}: chains of up to 3 links, e.g. {ex:find_pattern}{person_chain}\n"
-    "- count {relation?, kind?, name?, other_kind?, group_by, from?, to?}: counts links "
+    "- count {relation?, kind?, name?, other_kind?, in?, group_by, from?, to?}: counts links "
     "and ranks the groups. kind/name pick the side being counted, other_kind the linked "
-    "side. group_by entity ranks the kind/name side ({ex:count_entity}); other ranks what is "
+    "side; in: a place the counted records must name (an institution, site or route, by its name "
+    "or code as the user wrote it), for counts of one place. group_by entity ranks the "
+    "kind/name side ({ex:count_entity}); other ranks what is "
     "linked to them ({ex:count_other}); "
     "month or year counts over time ({ex:count_period}); relation ranks the relation "
     "types (which kinds of links are most common); other_kind ranks the linked kinds\n"
@@ -335,6 +341,19 @@ _TEXT = {
         "da": "%d. %s -- %s: %d forskellige (%d forbindelser)",
         "de": "%d. %s -- %s: %d verschiedene (%d Verbindungen)",
     },
+    # One entity on several dates (a plate on two shipments): each date is an
+    # occurrence of its own, not a duplicate (X5).
+    "count_row_occasions": {
+        "en": "%d. %s -- %s: %d different, %d occurrences in all (%d links; the same one "
+              "on another date is another occurrence, not a duplicate)",
+        "hu": "%d. %s -- %s: %d k\u00fcl\u00f6nb\u00f6z\u0151, \u00f6sszesen %d alkalommal "
+              "(%d kapcsolat; ugyanaz m\u00e1s napon k\u00fcl\u00f6n alkalom, nem "
+              "ism\u00e9tl\u00e9s)",
+        "da": "%d. %s -- %s: %d forskellige, %d forekomster i alt (%d forbindelser; den samme "
+              "p\u00e5 en anden dato er en ny forekomst, ikke en dublet)",
+        "de": "%d. %s -- %s: %d verschiedene, insgesamt %d Vorkommen (%d Verbindungen; "
+              "derselbe an einem anderen Tag ist ein weiteres Vorkommen, kein Duplikat)",
+    },
     "all_links": {"en": "all links", "hu": "minden kapcsolat", "da": "alle forbindelser",
                   "de": "alle Verbindungen"},
     "group": {
@@ -437,14 +456,23 @@ _TEXT = {
     },
     "investigate_answer_rows": {
         "en": "The answer was written from the first %d of the table's %d rows (in level and "
-              "name order); the whole table is in the spreadsheet export and the diagram.",
+              "name order); the whole table is in the spreadsheet export and the diagram. Do "
+              "not conclude from these rows that all, each, none or only one of the people "
+              "holds something: the rows not given may say otherwise.",
         "hu": "A v\u00e1lasz a vizsg\u00e1lati t\u00e1bla %d sor\u00e1b\u00f3l k\u00e9sz\u00fclt "
               "(\u00f6sszesen %d sor, szint \u00e9s n\u00e9v szerinti sorrendben); a teljes "
-              "t\u00e1bla az Excel-exportban \u00e9s az \u00e1br\u00e1n l\u00e1that\u00f3.",
+              "t\u00e1bla az Excel-exportban \u00e9s az \u00e1br\u00e1n l\u00e1that\u00f3. Ezekb\u0151l "
+              "a sorokb\u00f3l ne vonjon le olyan \u00e1ll\u00edt\u00e1st, hogy mindegyik, egyik "
+              "sem vagy csak egy szem\u00e9lyre igaz valami: a ki nem adott sorok m\u00e1st "
+              "mutathatnak.",
         "da": "Svaret er skrevet ud fra de f\u00f8rste %d af tabellens %d r\u00e6kker (efter "
-              "niveau og navn); hele tabellen findes i regnearkseksporten og diagrammet.",
+              "niveau og navn); hele tabellen findes i regnearkseksporten og diagrammet. "
+              "Konklud\u00e9r ikke ud fra disse r\u00e6kker, at noget g\u00e6lder alle, hver, "
+              "ingen eller kun \u00e9n person: de \u00f8vrige r\u00e6kker kan vise andet.",
         "de": "Die Antwort beruht auf den ersten %d der %d Tabellenzeilen (nach Ebene und "
-              "Name); die ganze Tabelle steht im Tabellenexport und im Diagramm.",
+              "Name); die ganze Tabelle steht im Tabellenexport und im Diagramm. Schlie\u00dfen "
+              "Sie aus diesen Zeilen nicht, dass etwas f\u00fcr alle, jeden, keinen oder nur "
+              "eine Person gilt: die \u00fcbrigen Zeilen k\u00f6nnen anderes zeigen.",
     },
     "investigate_row": {
         "en": "Investigation, level %d: %s -- %s -- path: %s%s.",
@@ -567,11 +595,86 @@ _TEXT = {
               "Administrators. Bis dahin werden Verbindungen aus verschiedenen Dokumenten "
               "nicht verkn\u00fcpft, das Ergebnis kann daher unvollst\u00e4ndig sein.",
     },
+    "count_within": {
+        "en": " Only the links stated in records or table rows that also name: %s.",
+        "hu": " Csak azok a kapcsolatok, amelyeket olyan nyilvántartási rekord vagy "
+              "táblázatsor rögzít, amely ezt is megnevezi: %s.",
+        "da": " Kun forbindelser fra poster eller tabelrækker, der også nævner: %s.",
+        "de": " Nur Verbindungen aus Datensätzen oder Tabellenzeilen, die auch Folgendes "
+              "nennen: %s.",
+    },
+    "count_cut": {
+        "en": "Only the first %d groups are listed; more may exist.",
+        "hu": "Csak az első %d csoport szerepel a listában; további csoportok is lehetnek.",
+        "da": "Kun de første %d grupper er vist; der kan være flere.",
+        "de": "Nur die ersten %d Gruppen sind aufgeführt; es kann weitere geben.",
+    },
+    "partial": {
+        "en": "Graph search: the graph results above are partial (not every row or link "
+              "could be given to the answer). Do not conclude from them that all, each, "
+              "none or only one of something holds: what is not listed may still exist. "
+              "Give numbers only from a \u201cGraph count\u201d line.",
+        "hu": "Gráfkeresés: a fenti gráf-eredmény részleges (nem minden sor vagy kapcsolat "
+              "került a válaszba). Ne vonjon le belőle olyan állítást, hogy mindegyik, "
+              "egyik sem vagy csak egy: ami nem szerepel benne, attól még létezhet. Számot "
+              "csak „Gráf-számlálás” sorból adjon meg.",
+        "da": "Grafsøgning: grafresultaterne ovenfor er ufuldstændige (ikke alle rækker eller "
+              "forbindelser kom med i svaret). Konkludér ikke ud fra dem, at alle, hver, "
+              "ingen eller kun én gælder: det, der ikke er nævnt, kan stadig findes. Angiv "
+              "kun tal fra en \u201dGraftælling\u201d-linje.",
+        "de": "Graphsuche: Die obigen Graphergebnisse sind unvollständig (nicht jede Zeile "
+              "oder Verbindung ging in die Antwort ein). Schließen Sie daraus nicht, dass "
+              "alle, jeder, keiner oder nur einer zutrifft: Nicht Aufgeführtes kann trotzdem "
+              "bestehen. Zahlen nur aus einer \u201eGraphzählung\u201c-Zeile.",
+    },
+    "partial_claim": {
+        "en": "Note: the answer makes a general claim (\u201c%s\u201d), but the graph results it "
+              "was written from were partial; it holds only for the rows shown. The whole "
+              "result is in the spreadsheet export and the graph counts.",
+        "hu": "Figyelem: a válasz általános állítást tesz („%s”), de a gráf-eredmény, "
+              "amelyből készült, részleges volt; az állítás csak a látott sorokra igaz. A "
+              "teljes eredmény az Excel-exportban és a gráf-számlálásokban van.",
+        "da": "Bemærk: svaret fremsætter en generel påstand (\u201d%s\u201d), men "
+              "grafresultaterne, det bygger på, var ufuldstændige; den gælder kun for de viste "
+              "rækker. Hele resultatet findes i regnearkseksporten og graftællingerne.",
+        "de": "Hinweis: Die Antwort trifft eine allgemeine Aussage (\u201e%s\u201c), aber die "
+              "zugrunde liegenden Graphergebnisse waren unvollständig; sie gilt nur für die "
+              "gezeigten Zeilen. Das ganze Ergebnis steht im Tabellenexport und in den "
+              "Graphzählungen.",
+    },
+    "namesake_counts": {
+        "en": "Graph count over the whole register, per record named \u201c%s\u201d (separate "
+              "records of one name; the links of each are its own):",
+        "hu": "Gráf-számlálás a teljes nyilvántartásból, a „%s” nevű bejegyzésenként (egy "
+              "név külön bejegyzései; mindegyiknek a saját kapcsolatai):",
+        "da": "Graftælling over hele registret, pr. post med navnet \u201d%s\u201d (separate "
+              "poster med ét navn; hver har sine egne forbindelser):",
+        "de": "Graphzählung über das ganze Register, je Eintrag namens \u201e%s\u201c "
+              "(getrennte Einträge eines Namens; jeder mit seinen eigenen Verbindungen):",
+    },
+    "namesake_count_row": {
+        "en": "- %s: %d different linked people (%d links)",
+        "hu": "- %s: %d különböző kapcsolódó személy (%d kapcsolat)",
+        "da": "- %s: %d forskellige forbundne personer (%d forbindelser)",
+        "de": "- %s: %d verschiedene verbundene Personen (%d Verbindungen)",
+    },
+    "by_number": {
+        "en": "Graph search: of the %d records named \u201c%s\u201d, the one with the number "
+              "the message gives (%s) is meant; the others are different people.",
+        "hu": "Gráfkeresés: %d „%s” nevű bejegyzés közül az üzenetben megadott számú (%s) "
+              "a keresett; a többi más személy.",
+        "da": "Grafsøgning: af de %d poster med navnet \u201d%s\u201d menes den med nummeret i "
+              "beskeden (%s); de øvrige er andre personer.",
+        "de": "Graphsuche: Von den %d Einträgen namens \u201e%s\u201c ist der mit der Nummer aus "
+              "der Nachricht (%s) gemeint; die übrigen sind andere Personen.",
+    },
 }
 LANG_CODES = {"Hungarian": "hu", "English": "en", "Danish": "da", "German": "de"}
 
 
 _QUALIFIED = re.compile(r"^(.*\S) \(([^()]+)\)$")
+# A registry, ID or case number a message may name a person by ("G898358", "NY-301205").
+_NUMBER_RE = re.compile(r"(?<![\w/-])[A-Za-z]{0,4}[-/]?\d[\dA-Za-z/-]{2,}(?![\w/-])")
 
 
 def _t(key, code):
@@ -581,6 +684,71 @@ def _t(key, code):
 def fold(text):
     return "".join(c for c in unicodedata.normalize("NFD", (text or "").casefold())
                    if unicodedata.category(c) != "Mn").strip()
+
+
+def shown_label(node_id, node, code, kind_label=None):
+    """A graph node's name for the model, never its internal id: a person, event
+    or record id is a hash the answer would copy (M2-1: "4de88373..." in place of
+    two orders). Without a label: the value an identifier, place or organisation
+    id is made of, else the node's kind in the user's language."""
+    node = node or {}
+    node_id = node_id or node.get("id")
+    # The graph labels a node no visible document names by its id.
+    if node.get("label") and node["label"] != node_id:
+        return node["label"]
+    prefix, _, rest = str(node_id or "").partition(":")
+    rest = rest.split("@", 1)[0]
+    if prefix == "id" and ":" in rest:
+        return rest.split(":", 1)[1]
+    if prefix in ("organization", "place", "object") and rest:
+        return rest
+    kind = node.get("subtype") or node.get("type") or (prefix if prefix in ENTITY_TYPES else "")
+    if not kind:
+        return "\u2013"
+    return kind_label(kind) if kind_label else _t("types", code).get(kind) or kind
+
+
+# A general claim over a whole set ("mindegyik csak egyhez kapcsolódik") that a
+# partial graph result cannot carry (B1, Q10). Matched on folded text.
+_UNIVERSAL = {
+    "hu": r"\b(mindegyik\w*|mindannyi\w*|valamennyi\w*|egyik\w*\s+sem|egyikuk\s+sem|"
+          r"senki\s+(?:mas|sem)\w*|kivetel\s+nelkul|csak\s+egy(?:hez|et|re|nel|tol|ikhez)\b|"
+          r"kizarolag\s+egy\w*)",
+    "en": r"\b(each of (?:them|these|the \w+)|every one of|all of them|none of (?:them|the)|"
+          r"no other|only one|without exception)\b",
+    "da": r"\b(hver af dem|alle sammen|ingen af dem|ingen andre|kun (?:en|et|een)|"
+          r"uden undtagelse)\b",
+    "de": r"\b(jede[rsn]? von ihnen|alle von ihnen|keine[rsn]? von ihnen|kein(?:e|en)? andere\w*|"
+          r"nur (?:eine[nmrs]?|ein)\b|ausnahmslos)",
+}
+
+
+def universal_claims(text, lang=None):
+    """The general claims ("mindegyik", "egyik sem", "only one") an answer makes,
+    as written (folded), distinct, in order."""
+    code = LANG_CODES.get(lang or "", "en")
+    text = unicodedata.normalize("NFC", text or "")
+    plain = "".join(c for c in unicodedata.normalize("NFD", text.casefold())
+                    if unicodedata.category(c) != "Mn")
+    # Accents removed one for one: the claim is quoted as the answer wrote it.
+    same = len(plain) == len(text)
+    found = []
+    for m in re.finditer(_UNIVERSAL.get(code, _UNIVERSAL["en"]), plain):
+        claim = " ".join((text[m.start():m.end()] if same else m.group(0)).split())
+        if claim not in found:
+            found.append(claim)
+    return found
+
+
+def partial_claim_note(answer, info, lang=None):
+    """The note shown under an answer that draws a general claim from a partial
+    graph result; None otherwise."""
+    if not answer or not (info or {}).get("partial"):
+        return None
+    claims = universal_claims(answer, lang)
+    if not claims:
+        return None
+    return _t("partial_claim", LANG_CODES.get(lang or "", "en")) % ", ".join(claims[:3])
 
 
 # -- the domain profile ----------------------------------------------------------
@@ -775,6 +943,9 @@ def _clean_args(tool, args):
     if tool == "count":
         group = args.get("group_by")
         out["group_by"] = group if group in GROUP_BY else "entity"
+        place = _text(args.get("in"))
+        if place:
+            out["in"] = place
     if tool == "sequence":
         days = args.get("within_days")
         out["within_days"] = days if isinstance(days, int) and 0 <= days <= 3660 else 30
@@ -980,6 +1151,13 @@ class Run:
         # Relation facts given to the answer, and those only named together (proactive.py).
         self.edge_facts = 0
         self.weak_facts = 0
+        # Folded names several separate records carry: their facts name each record
+        # with its number or birth date, so a link is never read as another's (B2).
+        self._shared_labels = set()
+        # The results given to the answer are a part of what the graph found (a
+        # facts cap, a cut table or ranking): said once, and checked under the answer.
+        self.partial = False
+        self._namesakes_counted = set()
 
     def query(self, name, **params):
         if self.name_join and name in ("match", "aggregate", "sequence", "investigate"):
@@ -1198,6 +1376,14 @@ class Run:
                 picked = found
         for node in picked:
             self.nodes[node["id"]] = node
+        if len(picked) > 1:
+            numbered = self._by_stated_number(picked)
+            if numbered:
+                # The message names the person by a registry or ID number: the
+                # namesakes holding another (or none) are other people (B2, Q01).
+                self.notes.append(_t("by_number", self.code) % (
+                    len(picked), picked[0]["label"], ", ".join(numbered[1])))
+                picked = numbered[0]
         if not picked:
             self.notes.append(_t("not_found", self.code) % name)
         elif len(picked) > 1:
@@ -1206,10 +1392,84 @@ class Run:
             # Two people of one name must not read as one: said under the answer too.
             if note not in self._namesake_notes:
                 self._namesake_notes.append(note)
+            self._shared_labels.update(fold(n["label"]) for n in picked)
+            self._count_namesakes(picked)
         self._names[key] = [n["id"] for n in picked]
         if self._round == 1:
             self._asked.update(self._names[key])
         return self._names[key]
+
+    def _id_values(self, node):
+        """{folded, spaceless value: as written} of the registry and ID numbers a
+        node's visible documents state."""
+        out = {}
+        for attr in node.get("attributes") or []:
+            doc = self.documents.get(attr.get("doc_id"))
+            if attr.get("name") in ID_ATTRS and doc is not None \
+                    and self.visible(doc.get("source_path") or ""):
+                value = str(attr.get("value") or "")
+                out[re.sub(r"\s+", "", fold(value))] = value
+        return out
+
+    def _by_stated_number(self, picked):
+        """(the namesakes holding a number the message writes, those numbers), or
+        None when the message gives none of theirs."""
+        stated = {re.sub(r"\s+", "", fold(m)) for m in _NUMBER_RE.findall(self.message)}
+        if not stated:
+            return None
+        kept, numbers = [], []
+        for node in picked:
+            held = self._id_values(node)
+            hits = [held[v] for v in held if v in stated]
+            if hits:
+                kept.append(node)
+                numbers += [h for h in hits if h not in numbers]
+        return (kept, numbers) if kept else None
+
+    def _qualifier(self, node):
+        """What tells one of several same-named records apart: its registry or ID
+        number, else its birth date, as its visible documents state; "" if none."""
+        numbers = list(self._id_values(node).values())
+        if numbers:
+            return ", ".join(sorted(numbers))
+        labels = {k: v.get(self.code) or v["en"] for k, v in DOSSIER_TEXT["attr"].items()}
+        for name in ("birth_date", "birth_place", "mother_name"):
+            for attr in node.get("attributes") or []:
+                doc = self.documents.get(attr.get("doc_id"))
+                if attr.get("name") == name and doc is not None \
+                        and self.visible(doc.get("source_path") or ""):
+                    return "%s: %s" % (labels.get(name, name), attr.get("value"))
+        return ""
+
+    def _count_namesakes(self, picked):
+        """Each same-named record's links counted over the whole register (one
+        aggregate, not the facts the answer gets): which of them is linked to
+        several people is read from here (B1, Q10). Advisory: a graph that cannot
+        answer leaves it out."""
+        ids = [n["id"] for n in picked]
+        key = tuple(sorted(ids))
+        if key in self._namesakes_counted:
+            return
+        self._namesakes_counted.add(key)
+        try:
+            res = self.client.post("/query/aggregate", dict(
+                self.scope, focus={"ids": ids[:50]}, other={"types": ["person"]},
+                group_by="focus", limit=len(ids)))
+        except Exception:  # noqa: BLE001 -- the note is advisory
+            return
+        self.documents.update(res.get("documents") or {})
+        rows = {r.get("key"): r for r in res.get("rows") or [] if r.get("key") in ids}
+        if not rows:
+            return
+        lines = []
+        for node in sorted(picked, key=lambda n: (-(rows.get(n["id"]) or {}).get("distinct", 0),
+                                                  n["id"])):
+            row = rows.get(node["id"]) or {}
+            lines.append(_t("namesake_count_row", self.code) % (
+                self._name(node["id"]), int(row.get("distinct") or 0),
+                int(row.get("count") or 0)))
+        self.notes.append(_t("namesake_counts", self.code) % picked[0]["label"]
+                          + "\n" + "\n".join(lines))
 
     def _evidence(self, edge):
         return [ev for ev in edge.get("evidence") or []
@@ -1236,6 +1496,7 @@ class Run:
 
     def _add(self, text, ev):
         if len(self.contexts) >= self.max_facts or self._call_facts >= self._call_budget:
+            self.partial = True
             return False
         doc = self.documents[ev["doc_id"]]
         key = (text, doc.get("source_path"), ev.get("page"))
@@ -1251,9 +1512,18 @@ class Run:
         self._call_facts += 1
         return True
 
+    def _shown(self, node_id, node=None):
+        node = (self.nodes.get(node_id) or {}) if node is None else node
+        return shown_label(node_id, node, self.code, self._kind_label)
+
     def _name(self, node_id):
         node = self.nodes.get(node_id) or {}
-        return node.get("label") or node_id
+        label = self._shown(node_id, node)
+        if fold(label) in self._shared_labels:
+            qualifier = self._qualifier(node)
+            if qualifier:
+                return "%s (%s)" % (label, qualifier)
+        return label
 
     def _relation_name(self, rtype):
         relations, _ = self._label_maps()
@@ -1333,7 +1603,7 @@ class Run:
                 doc = self.documents[doc_id]
                 # The page of a value this fact states, not of one another document gave.
                 stated = [pages[(doc_id, k)] for k in attrs if (doc_id, k) in pages]
-                out.append({"text": "%s -- %s." % (node.get("label") or eid, "; ".join(parts)),
+                out.append({"text": "%s -- %s." % (self._shown(eid, node), "; ".join(parts)),
                             "source_path": doc.get("source_path"),
                             "corpus_id": doc.get("corpus_id"),
                             "page_number": min(stated) if stated else None,
@@ -1397,8 +1667,18 @@ class Run:
         for eid in self.resolve(args["entity"]):
             res = self.query("neighborhood", id=eid, hops=1, limit=80)
             self._remember(res)
+            if res.get("truncated"):
+                self.partial = True
             facts += self._edges([e for e in res.get("edges") or [] if eid in (e["a"], e["b"])])
+            if (self.nodes.get(eid) or {}).get("type") == "person":
+                # Cellmates and the others of an incident are no direct link: a
+                # person's relations name them too (B2, Q01's cellmate).
+                facts += self._together(eid)
         return facts
+
+    def _presence(self):
+        relations, _ = self._label_maps()
+        return [rid for rid, r in relations.items() if r.get("presence")]
 
     def connection(self, args):
         ids_a, ids_b = self.resolve(args["a"]), self.resolve(args["b"])
@@ -1444,36 +1724,48 @@ class Run:
         return facts
 
     def copresence(self, args):
+        return sum(self._together(eid, args.get("from"), args.get("to"), asked=True)
+                   for eid in self.resolve(args["entity"]))
+
+    def _together(self, eid, date_from=None, date_to=None, asked=False):
+        """Who was at the same place or event as `eid` at the same time. Beside
+        another tool (`asked` false) only when the profile has a presence relation."""
+        if not asked and not self._presence():
+            return 0
         facts = 0
         word = _t("together", self.code)
-        for eid in self.resolve(args["entity"]):
-            items = self.query("copresence", id=eid, date_from=args.get("from"),
-                               date_to=args.get("to")).get("copresence") or []
-            for item in items:
-                evidence = self._evidence({"evidence": item.get("evidence") or []})
-                if not evidence:
-                    continue
-                span = item["from"] + (" - %s" % item["to"] if item.get("to")
-                                       and item["to"] != item["from"] else "")
-                text = "%s, %s %s %s (%s)." % (self._name(eid), item["other"]["label"], word,
-                                                item["place"]["label"], span)
-                for ev in evidence[:2]:
-                    if self._add(text, ev):
-                        facts += 1
-                        self._call_labels.add(item["other"]["label"])
-                        self.nodes.setdefault(item["other"]["id"], item["other"])
-                        self._note_people(item["other"]["id"])
+        items = self.query("copresence", id=eid, date_from=date_from,
+                           date_to=date_to).get("copresence") or []
+        for item in items:
+            evidence = self._evidence({"evidence": item.get("evidence") or []})
+            if not evidence:
+                continue
+            self.nodes.setdefault(item["other"]["id"], item["other"])
+            span = item["from"] + (" - %s" % item["to"] if item.get("to")
+                                   and item["to"] != item["from"] else "")
+            text = "%s, %s %s %s (%s)." % (self._name(eid), self._name(item["other"]["id"]),
+                                            word, self._shown(item["place"].get("id"),
+                                                              item["place"]), span)
+            for ev in evidence[:2]:
+                if self._add(text, ev):
+                    facts += 1
+                    self._call_labels.add(item["other"]["label"])
+                    self._note_people(item["other"]["id"])
         return facts
 
     def shared_identifiers(self, args):
         facts = 0
-        params = {"limit": 20}
+        # Addresses are places: without them a shared address was never found (B2, Q06).
+        params = {"limit": 20, "types": ["identifier", "place"]}
         if args.get("kind"):
             spec = self.kind_spec(args["kind"])
             if spec is None:
                 return 0
             if spec.get("subtypes"):
                 params["subtypes"] = spec["subtypes"]
+            params["types"] = [t for t in self._types_of(spec) or params["types"]
+                               if t in ("identifier", "place")] or params["types"]
+        holders_seen = []
         for item in self.query("shared", **params).get("shared") or []:
             holders = item.get("holders") or []
             # Namesakes (one person split into records) are not "several people".
@@ -1483,14 +1775,31 @@ class Run:
             for holder in holders:
                 self.nodes.setdefault(holder["node"]["id"], holder["node"])
                 facts += sum(self.edge_fact(e) for e in holder.get("edges") or [])
+                if holder["node"]["id"] not in holders_seen:
+                    holders_seen.append(holder["node"]["id"])
+        # Who the holders are: their contact and kin links (the inmates a contact
+        # sharing the address belongs to), each a fact of its own.
+        for hid in holders_seen[:MAX_HOLDERS]:
+            facts += self._person_links(hid)
         return facts
+
+    def _person_links(self, eid):
+        """The investigation's person-to-person links of one person (contact,
+        relative); none without an investigation config or for a non-person."""
+        wanted = set((self.investigate_cfg or {}).get("relations") or ())
+        if not wanted or (self.nodes.get(eid) or {}).get("type") != "person":
+            return 0
+        res = self.query("neighborhood", id=eid, hops=1, limit=80)
+        self._remember(res)
+        return self._edges([e for e in res.get("edges") or []
+                            if e["type"] in wanted and eid in (e["a"], e["b"])])
 
     def most_connected(self, args):
         kind = (args.get("kind") or "person").casefold()
         kind = kind if kind in ENTITY_TYPES else "person"
         ranking = self.query("ranking", types=[kind], limit=10).get("ranking") or []
         if ranking:
-            lines = ["%d. %s -- %d" % (i, r["node"]["label"], r["degree"])
+            lines = ["%d. %s -- %d" % (i, self._shown(r["node"]["id"], r["node"]), r["degree"])
                      for i, r in enumerate(ranking, 1)]
             self.notes.append(_t("ranking", self.code) + "\n" + "\n".join(lines))
             self._call_labels.update(r["node"]["label"] for r in ranking)
@@ -1534,16 +1843,89 @@ class Run:
             return None
         return self._label(self._label_maps()[1], subtypes[0])
 
+    def _coded(self):
+        """{folded code: [name]} of the codes a structured source names an entity by
+        ("01" -> the institution), with the subtypes each source's rows hold beside
+        it: {code: ([name], {subtype})}."""
+        self._label_maps()
+        out = {}
+        for source in (self._profile or {}).get("structured_sources") or []:
+            lists = source.get("codelists") or {}
+            beside = {e.get("subtype") for e in source.get("entities") or [] if e.get("subtype")}
+            for ent in source.get("entities") or []:
+                for code, name in (lists.get(ent.get("codelist")) or {}).items():
+                    names, subtypes = out.setdefault(fold(code), ([], set()))
+                    if name not in names:
+                        names.append(name)
+                    subtypes |= beside
+        return out
+
+    def _record_place(self, word):
+        """The ids of the place a count's `in` names, by name or by a source's code
+        ("01", "01-es intézet"); None when it names nothing the caller sees."""
+        coded = self._coded()
+        key = fold(word)
+        lead = re.match(r"[0-9a-z]+", key)
+        names = (coded.get(key) or (coded.get(lead.group(0)) if lead else None)
+                 or ([word], set()))[0]
+        ids = []
+        for name in names:
+            ids += [i for i in self.resolve(name) if i not in ids]
+        return ids or None
+
+    def _stated_place(self, counted):
+        """A place the message names by a source's code next to its kind's word
+        ("a 01-es intézetben") or by its full name, when a source's rows hold it
+        beside the counted kind; None otherwise. The planner may leave `in` out."""
+        if not counted:
+            return None
+        words = re.findall(r"\w+", fold(self.message))
+        text = " ".join(words)
+        _, subtypes = self._label_maps()
+        for source in (self._profile or {}).get("structured_sources") or []:
+            beside = {e.get("subtype") for e in source.get("entities") or []}
+            if not counted & beside:
+                continue
+            lists = source.get("codelists") or {}
+            for ent in source.get("entities") or []:
+                kind = subtypes.get(ent.get("subtype")) or {}
+                stems = {w for v in (kind.get("label") or {}).values() if isinstance(v, str)
+                         for w in fold(v).split()[:1] if len(w) >= MIN_PREFIX}
+                for code, name in (lists.get(ent.get("codelist")) or {}).items():
+                    if " ".join(re.findall(r"\w+", fold(name))) in text:
+                        return name
+                    for i, w in enumerate(words):
+                        if w == fold(code) and any(
+                                x.startswith(s) for x in words[max(0, i - 2):i + 3]
+                                for s in stems):
+                            return code
+        return None
+
     def count(self, args):
         relations = self.relation_ids(args.get("relation"))
-        focus = self.side(args.get("kind"), args.get("name"))
+        name = args.get("name")
+        place = args.get("in")
+        if name and not place and fold(name) in self._coded():
+            # A bare code is no one's name: the planner meant the place counted in.
+            place, name = name, None
+        focus = self.side(args.get("kind"), name)
         other = self.kind_spec(args.get("other_kind"))
         if relations is None or focus is None or other is None:
             return 0
+        if not place:
+            place = self._stated_place(set((focus or {}).get("subtypes") or [])
+                                       | set((other or {}).get("subtypes") or []))
+        within = None
+        if place:
+            within = self._record_place(place)
+            if within is None:
+                return 0  # an unknown place must not widen the count to everywhere
         group = GROUP_BY[args.get("group_by") or "entity"]
+        extra = {"within": within} if within else {}
         rows = self.query("aggregate", relations=relations or None, focus=focus or None,
-                          other=other or None, group_by=group, limit=15,
-                          date_from=args.get("from"), date_to=args.get("to")).get("rows") or []
+                          other=other or None, group_by=group, limit=COUNT_ROWS,
+                          date_from=args.get("from"), date_to=args.get("to"),
+                          **extra).get("rows") or []
         if not rows:
             return 0
         relations_map, _ = self._label_maps()
@@ -1553,8 +1935,13 @@ class Run:
         # Name the kind the "different" figure counts, when the call fixed it.
         counted = self._spec_label(other if group == "focus" else
                                    focus if group == "other" else None)
+        # Per period, relation or kind: how many different entities of the counted
+        # kind (the ODIN entries of a month), not only how many links.
+        per_entity = self._spec_label(focus) if group not in ("focus", "other") else None
         for i, row in enumerate(rows, 1):
             label = row["label"]
+            if isinstance(row.get("node"), dict):
+                label = self._shown(row["node"].get("id"), row["node"])
             if group == "relation":
                 label = self._label(relations_map, row["key"])
             elif group == "other_kind":
@@ -1562,13 +1949,26 @@ class Run:
             if counted:
                 lines.append(_t("count_row_kind", self.code) % (
                     i, label, counted, row["distinct"], row["count"]))
+            elif per_entity and row.get("entities") is not None:
+                occasions = row.get("occurrences")
+                if occasions is not None and occasions != row["entities"]:
+                    lines.append(_t("count_row_occasions", self.code) % (
+                        i, label, per_entity, row["entities"], occasions, row["count"]))
+                else:
+                    lines.append(_t("count_row_kind", self.code) % (
+                        i, label, per_entity, row["entities"], row["count"]))
             else:
                 lines.append(_t("count_row", self.code) % (
                     i, label, row["count"], row["distinct"]))
             self._call_labels.add(label)
-        self.notes.append(_t("count", self.code) % (
+        if len(rows) >= COUNT_ROWS:
+            self.partial = True
+            lines.append(_t("count_cut", self.code) % COUNT_ROWS)
+        head = _t("count", self.code) % (
             what, _t("group", self.code)[args.get("group_by") or "entity"])
-            + "\n" + "\n".join(lines))
+        if within:
+            head += _t("count_within", self.code) % ", ".join(self._name(i) for i in within)
+        self.notes.append(head + "\n" + "\n".join(lines))
         if group in ("focus", "other"):
             # Per-entity figures are where joining by name changes the numbers.
             self._mark_joined([row.get("node") for row in rows])
@@ -1602,7 +2002,7 @@ class Run:
             self._remember(pair)
             self._mark_joined([pair["focus"], *(pair.get("nodes") or [])])
             lines.append("- %s: %s %s (%s) -> %s %s (%s), %s" % (
-                pair["focus"]["label"],
+                self._shown(pair["focus"]["id"], pair["focus"]),
                 self._relation_name(e1["type"]), self._name(e1["b"] if e1["a"] ==
                                                            pair["focus"]["id"] else e1["a"]),
                 e1["start"], self._relation_name(e2["type"]),
@@ -1642,10 +2042,10 @@ class Run:
         if link.get("shared_contact"):
             # Two records sharing a number are linked through it, not as one person.
             return "%s: %s" % (_t("investigate_contact_link", self.code),
-                               (through or {}).get("label") or (through or {}).get("id"))
+                               self._shown((through or {}).get("id"), through or {}))
         name = self._relation_word(link["edge"]["type"])
         if through:
-            name = "%s: %s" % (name, through.get("label") or through.get("id"))
+            name = "%s: %s" % (name, self._shown(through.get("id"), through))
         return name
 
     def personal_data(self, node_id, names=PERSONAL_ATTRS):
@@ -1678,7 +2078,7 @@ class Run:
             other = item.get("node") or {}
             if not other or not self._evidence(item.get("edge") or {}):
                 continue
-            label = other.get("label") or other.get("id")
+            label = self._shown(other.get("id"), other)
             subtype = other.get("subtype") or ""
             if other.get("type") == "place":
                 values["address"].append(label)
@@ -1760,7 +2160,7 @@ class Run:
                 # the one the name lookup stored first holds only its own.
                 self.nodes[node["id"]] = node
             self._mark_joined([node])
-            label = node.get("label") or node["id"]
+            label = self._name(node["id"])
             path, also = label, []
             if links:
                 parent = kept[links[0]["from"]]
@@ -1810,8 +2210,10 @@ class Run:
             shown = _t("investigate_answer_rows", self.code) % (answer_rows, len(rows))
             tail = "%s %s" % (tail, shown)
             self._table_notes.append(shown)
+            self.partial = True
         if truncated:
             self._table_notes.append(cut)
+            self.partial = True
         self.notes.append(_t("investigate", self.code) % (
             ", ".join(r["name"] for r in rows if r["level"] == 0),
             sum(1 for r in rows if r["type"] == "person"), max(r["level"] for r in rows),
@@ -1821,6 +2223,10 @@ class Run:
         if shared:
             self.investigations[-1]["shared_contact"] = True
         self.investigation_graphs.append(self._sub_graph(sub_nodes, sub_edges, rows, truncated))
+        # A person's cellmates and the others of their incidents are not on the
+        # contact chain the table follows: the starting people's are facts (B2).
+        for row in [r for r in rows if r["level"] == 0 and r["type"] == "person"][:MAX_ALSO]:
+            self._together(row["id"])
         return len(rows)
 
     def _doc_shown(self, doc_id):
@@ -2042,7 +2448,7 @@ class Run:
         bases = {}
         for label in labels:
             m = _QUALIFIED.match(label)
-            if m:
+            if m and fold(m.group(1)) not in self._shared_labels:
                 bases.setdefault(m.group(1), set()).add(label)
         same = sorted(b for b, variants in bases.items() if len(variants) > 1 or b in labels)
         return _t("qualified", self.code) % ", ".join(same[:5]) if same else None
@@ -2051,9 +2457,10 @@ class Run:
         joined = self._joined_note()
         qualified = self._qualified_note()
         tally = self._tally_note()
+        partial = _t("partial", self.code) if self.partial else None
         notes = [{"text": n, "source_path": None, "title": "graph search", "corpus_id": None,
                   "page_number": None, "chunk_id": None, "score": 1.0, "origin": "graph-note"}
-                 for n in self.notes + [x for x in (tally, joined, qualified) if x]]
+                 for n in self.notes + [x for x in (tally, joined, qualified, partial) if x]]
         return notes + self.table + self.contexts + self._identity()
 
     def summary(self):
@@ -2076,6 +2483,8 @@ class Run:
                                    if any(n["id"] in ids for ids in self._names.values())})}
         if self.caveat:
             out["caveat"] = self.caveat
+        if self.partial:
+            out["partial"] = True
         if self.stop:
             out["stop"] = self.stop
         if self.investigations:

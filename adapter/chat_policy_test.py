@@ -179,6 +179,42 @@ class ChatPolicyTest(unittest.TestCase):
         self.assertEqual("English", llm.detect_lang("Who visited a cell?"))
         self.assertEqual("German", llm.detect_lang("Wer hat die Zelle besucht?"))
 
+    def test_a_hungarian_name_does_not_make_a_foreign_question_hungarian(self):
+        self.assertEqual("English", llm.detect_lang("What did the Győr office report?"))
+        self.assertEqual("English", llm.detect_lang(
+            "What is the status of a contract with Kővári Kft.?"))
+        self.assertEqual("German", llm.detect_lang("Was hat das Büro in Győr berichtet?"))
+        self.assertEqual("Danish", llm.detect_lang("Hvad er status for kontoret i Győr?"))
+        # Hungarian stays Hungarian: a name alone, few function words, the shared 'a'/'is'
+        self.assertEqual("Hungarian", llm.detect_lang("Győr?"))
+        self.assertEqual("Hungarian", llm.detect_lang("Mi történt Győrben?"))
+        self.assertEqual("Hungarian", llm.detect_lang("Győr is szerepel a listán?"))
+        self.assertEqual("Hungarian", llm.detect_lang("Mennyi volt a győri iroda bevétele?"))
+        self.assertEqual("Hungarian", llm.detect_lang(
+            "Mennyi volt a gyori iroda bevetele a masodik negyedevben?"))
+        self.assertEqual("Danish", llm.detect_lang("Hvilket anlæg havde flest indgreb?"))
+
+    def test_a_hungarian_question_with_english_terms_stays_hungarian(self):
+        # test 5 (Q1, UC26 Q4): English titles and terms inside a Hungarian question
+        for question in (
+                "Sorold fel a chain of custody és a statute of limitations követelményeit",
+                "Listázd a preservation and deletion obligations tételeit",
+                "Mi a status of the claim a denial notice szerint?",
+                "Rendezd a Requirements of the attorney list tételeit a case intake data mezőibe",
+                "Melyik a Statement of Work a contract-ban?",
+                "Mi van a Notice of Denial for Claim CLM-55821 dokumentumban?",
+                "Mennyi a Q4 report szerint a revenue?"):
+            self.assertEqual("Hungarian", llm.detect_lang(question), question)
+        # English stays English: articles, a Hungarian title or an accented loanword
+        for question in ("Is there a contract with a penalty?",
+                         "What does the Szállítási szerződés say?",
+                         "Which add-on is in the to-be process?",
+                         "Summarise the café-budget for 2026",
+                         "What is the status of the KPI in the Q4 report?"):
+            self.assertEqual("English", llm.detect_lang(question), question)
+        self.assertEqual("German", llm.detect_lang("Was ist im Vertrag über die Größe geregelt?"))
+        self.assertEqual("Danish", llm.detect_lang("Hvad er din idé om kontrakten?"))
+
 
 class ProfilePipelineTest(unittest.TestCase):
     @classmethod

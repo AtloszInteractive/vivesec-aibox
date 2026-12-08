@@ -119,5 +119,87 @@ class AnalyticsTest(unittest.TestCase):
                 service.run_query(state, "match", dict(body, **bad))
 
 
+SHIPMENTS = """Fuvarazonosító;Dátum;Útvonal;Sofőr;Rendszám;Státusz
+FUV-2026-1101;2026-11-03;Budapest - Szeged;Papp Levente;TRK-455;kiszállítva
+FUV-2026-1102;2026-11-05;Budapest - Szeged;Kovács Gábor;MHZ-218;kiszállítva
+FUV-2026-1103;2026-11-05;Budapest - Szeged;Tóth Anna;RKL-903;kiszállítva
+FUV-2026-1104;2026-11-10;Budapest - Szeged;Papp Levente;TRK-455;kiszállítva
+FUV-2026-1105;2026-11-18;Budapest - Szeged;Szabó Márk;NPT-771;kiszállítva
+FUV-2026-1106;2026-11-24;Budapest - Szeged;Varga Éva;JKS-330;kiszállítva
+FUV-2026-1107;2026-11-12;Budapest - Debrecen;Kovács Gábor;MHZ-218;kiszállítva
+FUV-2026-1108;2026-10-28;Budapest - Szeged;Papp Levente;TRK-455;kiszállítva
+FUV-2026-1109;2026-11-26;Budapest - Győr;Tóth Anna;RKL-903;törölve"""
+
+
+def shipment_store():
+    """The shipments of an SME as the table mapping reads a CSV uploaded as a
+    document: one entity per distinct cell, the driver uses the plate on the
+    row's date, each row its own evidence; the route is only named in the row."""
+    entities, mentions, rels = {}, [], []
+
+    def ent(eid, typ, sub, label):
+        if eid not in entities:
+            entities[eid] = Entity(eid, typ, sub, label)
+            mentions.append(Mention("m-" + eid, "fuv", eid, label))
+        return eid
+
+    for n, line in enumerate(SHIPMENTS.splitlines()[1:]):
+        number, date, route, driver, plate, status = line.split(";")
+        ent("R:" + route, "place", "", route)
+        d = ent("P:" + driver, "person", "", driver)
+        p = ent("T:" + plate, "identifier", "license_plate", plate)
+        f = ent("F:" + number, "identifier", "reference", number)
+        rels.append(Relation("u%d" % n, "USES", d, p, date, None, status,
+                             [Evidence("fuv", line, 1, "structured")]))
+        rels.append(Relation("t%d" % n, "PARTICIPATED_IN", d, f, date, None, status,
+                             [Evidence("fuv", line, 1, "structured")]))
+    s = MemoryGraphStore()
+    s.put_document(Document("fuv", "c1", "/kkv/fuvarok.csv"), list(entities.values()),
+                   mentions, rels)
+    return s
+
+
+class ShipmentCountTest(unittest.TestCase):
+    """Matrix KKV test (.46, X5): "how many shipments on the Budapest - Szeged route
+    in November 2026" is 6; Papp Levente drove TRK-455 twice on it (11-03, 11-10)
+    and two drivers set off on 11-05."""
+
+    def setUp(self):
+        self.view = shipment_store().view(Scope(["c1"], BELA))
+
+    def count(self, focus, within=("R:Budapest - Szeged",), relations=("USES",)):
+        return analytics.aggregate(self.view, list(relations), focus, None, "month",
+                                   "2026-11", "2026-11", within=list(within))
+
+    def test_a_reused_plate_is_one_entity_but_one_occurrence_per_day(self):
+        [row] = self.count({"subtypes": ["license_plate"]})
+        self.assertEqual(("2026-11", 6, 5, 6),
+                         (row["key"], row["count"], row["entities"], row["occurrences"]))
+        [row] = self.count({"types": ["person"]})
+        self.assertEqual((6, 5, 6), (row["count"], row["entities"], row["occurrences"]))
+        # The shipment numbers are one each, whatever links they have.
+        [row] = self.count({"subtypes": ["reference"]}, relations=())
+        self.assertEqual((6, 6, 6), (row["count"], row["entities"], row["occurrences"]))
+
+    def test_a_route_named_only_in_the_document_row_narrows_the_count(self):
+        [row] = self.count({"subtypes": ["license_plate"]}, within=("R:Budapest - Debrecen",))
+        self.assertEqual((1, 1), (row["count"], row["occurrences"]))
+        # An unknown place, or none at all, still counts nothing.
+        self.assertEqual([], self.count({"subtypes": ["license_plate"]}, within=("nobody",)))
+        self.assertEqual([], self.count({"subtypes": ["license_plate"]}, within=()))
+
+    def test_an_event_is_one_occurrence_however_many_links_it_has(self):
+        s = MemoryGraphStore()
+        people = [Entity("A", "person", "", "Kiss Ádám"), Entity("B", "person", "", "Nagy Béla"),
+                  Entity("E", "event", "odin_entry", "R-2026/1")]
+        s.put_document(Document("d", "c1", "/o.csv"), people,
+                       [Mention("m" + e.id, "d", e.id, e.label) for e in people],
+                       [rel("i1", "INVOLVED_IN", "A", "E", "2026-11-02", "d"),
+                        rel("i2", "INVOLVED_IN", "B", "E", "2026-11-03", "d")])
+        [row] = analytics.aggregate(s.view(Scope(["c1"], BELA)), ["INVOLVED_IN"],
+                                    {"subtypes": ["odin_entry"]}, None, "month")
+        self.assertEqual((2, 1, 1), (row["count"], row["entities"], row["occurrences"]))
+
+
 if __name__ == "__main__":
     unittest.main()

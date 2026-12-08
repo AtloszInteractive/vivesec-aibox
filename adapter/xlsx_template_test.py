@@ -613,6 +613,61 @@ class FillTest(unittest.TestCase):
             xt.write(ooxml_guard.check(full_book(), "xlsx"), plan, CONF)
         self.assertEqual(caught.exception.reason, "sample_changed")
 
+    TITLE = "Heti jelentés – 47. hét (11.16–11.22)"
+
+    def period_book(self):
+        return workbook([("Data", data_sheet()),
+                         ("Sum", summary_sheet([(6, [c("A6", len(STRINGS), t="s")])]))],
+                        STRINGS + [self.TITLE])
+
+    def test_the_period_of_a_title_follows_the_request_or_the_data(self):
+        """R-M17: the earlier period in a text cell never stays."""
+        (store, inputs), reply, _ = mapped(3)
+        self.addCleanup(store.close)
+        out, plan, notices, _ = fill(self.period_book(), reply, inputs)
+        self.assertEqual(cells(out)["cells"]["Sum"]["A6"]["v"],
+                         "Heti jelentés – 48. hét (11.23–11.29)")
+        self.assertIn({"code": "period_updated", "cells": ["Sum!A6"]}, notices)
+        self.assertNotIn("47. hét", unzip(out)["xl/sharedStrings.xml"])
+        # no week in the request: the dates of the result say it
+        days = [["2026-11-%d" % day, 1] for day in range(23, 30)]
+        store2, by_data = engine({"napok": (["Nap", "Összeg"], [["n", 1]] * 3)},
+                                 [{"name": "Napok", "columns": ["Dátum", "Db"],
+                                   "keys": ["datum", "db"], "rows": days}])
+        self.addCleanup(store2.close)
+        out, _, _, _ = fill(self.period_book(), reply, by_data)
+        self.assertEqual(cells(out)["cells"]["Sum"]["A6"]["v"],
+                         "Heti jelentés – 48. hét (11.23–11.29)")
+
+    def test_a_period_that_cannot_be_told_is_the_placeholder(self):
+        store, inputs = engine({"napok": (["Nap", "Összeg"], [["n", 1]] * 3)}, [])
+        self.addCleanup(store.close)
+        reply = {"ranges": [{"range": "r1", "table": "napok",
+                             "columns": {"A": "nap", "B": "osszeg"}}],
+                 "cells": [{"cell": "Sum!B4", "keep": True}]}
+        out, _, notices, _ = fill(self.period_book(), reply, inputs)
+        values = cells(out)["cells"]["Sum"]
+        self.assertEqual(values["A6"]["v"], "[TO BE FILLED]")
+        self.assertIn({"code": "period_unfilled", "cells": ["Sum!B4", "Sum!A6"]}, notices)
+        self.assertEqual(values["B4"]["v"], "[TO BE FILLED]")   # a kept "W47" input too
+        self.assertNotIn("47", unzip(out)["xl/sharedStrings.xml"])
+
+    def test_the_forms_of_a_period_are_kept(self):
+        import datetime
+        import period_text
+        days = [datetime.date(2026, 11, 23) + datetime.timedelta(days=n) for n in range(7)]
+        period = period_text.Period.of("Heti jelentés", days, "hu")
+        for old, new in (("2026-W47", "2026-W48"), ("KW 47 Bericht", "KW 48 Bericht"),
+                         ("2026.11.16.", "2026.11.23."), ("16.11.2026-22.11.2026",
+                                                          "23.11.2026-29.11.2026"),
+                         ("november 16–22.", "november 23–29."), ("Q4 2026", "Q4 2026"),
+                         ("A mai jelentés", "A mai jelentés"), ("verzió 2.1", "verzió 2.1")):
+            self.assertEqual(period_text.rewrite(old, period, "hu")[0], new, old)
+        december = period_text.Period.of("A 2026. decemberi jelentés", [], "hu")
+        self.assertEqual(period_text.rewrite("2026. november, IV. negyedév", december, "hu")[0],
+                         "2026. december, IV. negyedév")
+        self.assertIsNone(period_text.rewrite("47. hét", december, "hu")[0])
+
 
 class RowInsertTest(unittest.TestCase):
     """E32b: rows inserted or deleted at a range's end; what is below moves."""
@@ -801,6 +856,33 @@ class SampleFillTest(unittest.TestCase):
         for name in ("Vorlage_2026.pptx", "skabelon.xlsx", "Templates/a.xlsx", "Mintája.docx"):
             self.assertIsNotNone(suggest(["/d/" + name]), name)
         self.assertIsNone(suggest(["/d/sablon/a.csv", "/d/mintavetel/b.pdf", "/d/a.xlsx"]))
+
+    def test_a_request_on_its_sample_takes_the_only_suggested_file(self):
+        """V5: the base path (no sample named) fills the sample when the request asks for it."""
+        files = ["/d/adat/W48.xlsx", "/d/Minta/W47.xlsx"]
+        for query in ("Töltsd ki a heti pénzügyi jelentést a W48 adataival a W47-es minta "
+                      "szerint.", "Készítsd el a W48-as riportot a sablon alapján",
+                      "A W48 adatait írd be a mintába", "Töltsd ki a mintát a W48 adataival",
+                      "Frissítsd a W47-es sablont a W48 adataival",
+                      "Fill in the template with the W48 figures",
+                      "Make the weekly report based on the W47 template",
+                      "Fülle die Vorlage mit den Daten von KW 48 aus",
+                      "Lav ugerapporten efter skabelonen"):
+            self.assertEqual(sample_fill.requested_sample(query, files),
+                             {"path": "/d/Minta/W47.xlsx", "by": "folder"}, query)
+        for query in ("Töltsd ki a W48 adataival", "Hasonlítsd össze a W47-es mintát a W48-cal",
+                      "Számold ki a selejtarányt a mintavétel alapján",
+                      "Egyeztesd az azonosítót és időszakot a HR-lista és a jelenlét között; "
+                      "készíts átadásra előkészített csomagot és kivétellistát.",
+                      "Mi a bruttó összeg a W47-es sablonban?"):
+            self.assertIsNone(sample_fill.requested_sample(query, files), query)
+        query = "Töltsd ki a mintát"
+        self.assertIsNone(sample_fill.requested_sample(query, ["/d/a.xlsx", "/d/b.csv"]))
+        # two files of the same rank: the user chooses, the box only suggests
+        self.assertIsNone(sample_fill.requested_sample(
+            query, ["/d/minta/a.xlsx", "/d/minta/b.xlsx", "/d/c.csv"]))
+        self.assertEqual(sample_fill.requested_sample(
+            query, ["/d/minta/a.xlsx", "/d/minta/Heti_minta.xlsx"])["by"], "name")
 
     def test_what_is_not_filled_falls_back_with_its_notice(self):
         (store, inputs), reply, _ = mapped(3)

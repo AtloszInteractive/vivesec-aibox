@@ -1,5 +1,6 @@
 """Tests of task_checks.py (R-K6) and of the office agent's content checks, with a
 scripted model."""
+import datetime
 import json
 import unittest
 
@@ -144,7 +145,9 @@ class ControlTest(Case):
                               "vizsgálta", text)
                 self.assertIn("nincs teljesen ellenőrizve", text)
 
-    def test_a_vacuous_control_beside_a_passed_one_leaves_the_result_done(self):
+    def test_a_vacuous_control_beside_a_passed_one_leaves_the_result_unverified(self):
+        # X24: a control whose query cannot fail on the data proved nothing; in the
+        # measured runs such a "done" report missed required parts
         other = {"name": "minden_panasz", "rule": "Minden panasz szerepel a listában.",
                  "uses": ["lista", "panaszok"]}
         model = ScriptedModel(
@@ -156,7 +159,8 @@ class ControlTest(Case):
                                                  "NOT IN (SELECT panasz FROM lista)"}]}))
         result = self.run_task(model)
         self.assertEqual([c["status"] for c in result["controls"]], ["vacuous", "passed"])
-        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "unverified")
 
     def test_a_control_the_engine_could_not_run_leaves_the_result_unverified(self):
         """Done means the plan's controls passed; one never run proves nothing."""
@@ -174,6 +178,94 @@ class ControlTest(Case):
         self.assertEqual([c["status"] for c in result["controls"]], ["error", "passed"])
         self.assertEqual(result["status"], office_agent.PARTIAL)
         self.assertEqual(result["error"]["code"], "unverified")
+
+
+DEVIATIONS = ["Pont", "Változás", "Tárgyalási kérdés"]
+DEVIATION_CONTROL = {"name": "kerdes_minden_eltereshez",
+                     "rule": "Minden módosult ponthoz van tárgyalási kérdés.",
+                     "uses": ["matrix"]}
+DEVIATION_SQL = ("SELECT pont FROM matrix WHERE valtozas <> 'változatlan' "
+                 "AND targyalasi_kerdes NOT LIKE '%?%'")
+
+
+class FilteredRowsTest(unittest.TestCase):
+    """X33: a deviation matrix whose unchanged rows rightly have no negotiation question;
+    the control tests the changed rows only, and its pass was turned into a failure on
+    the unchanged rows ("partly ready, a control failed")."""
+
+    def run_matrix(self, rows, *fix_replies):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("pontok", DEVIATIONS, rows, source={"file": "elteresek.xlsx"})
+        model = ScriptedModel(
+            plan(step("matrix", output=True, title="Eltérésmátrix"),
+                 controls=[DEVIATION_CONTROL]),
+            sql("SELECT pont, valtozas, targyalasi_kerdes FROM pontok"),
+            json.dumps({"controls": [{"name": DEVIATION_CONTROL["name"],
+                                      "sql": DEVIATION_SQL}]}), *fix_replies)
+        return office_agent.run("Eltérésmátrix a két szerződésváltozatról.", store, "WORK PACK",
+                                (), model=model, lang="Hungarian", methods=False, rules=False)
+
+    def test_rows_the_query_leaves_out_on_purpose_are_not_unchecked(self):
+        no_fix = json.dumps({"cause": "?", "fixes": []})
+        result = self.run_matrix([["P1.1", "változatlan", None],
+                                  ["P1.2", "módosult", "Miért rövidült a határidő?"],
+                                  ["P1.3", "változatlan", ""],
+                                  ["P2.1", "új", "Mi indokolja a kötbért?"]], no_fix, no_fix)
+        self.assertEqual(result["controls"][0]["status"], office_agent.CHECK_PASSED)
+        self.assertIsNone(result["controls"][0]["unchecked"])
+        self.assertEqual(result["status"], office_agent.DONE)
+
+    def test_a_tested_row_without_a_value_still_fails(self):
+        no_fix = json.dumps({"cause": "?", "fixes": []})
+        result = self.run_matrix([["P1.1", "változatlan", None],
+                                  ["P1.2", "módosult", None],
+                                  ["P2.1", "új", "Mi indokolja a kötbért?"]], no_fix, no_fix)
+        control = result["controls"][0]
+        self.assertEqual(control["status"], office_agent.CHECK_FAILED)
+        self.assertEqual((control["rows"], [row[0] for row in control["sample"]["rows"]]),
+                         (1, ["P1.2"]))
+        self.assertEqual(control["unchecked"]["rows"], 1)
+        self.assertEqual(result["error"]["code"], "check_failed")
+
+
+class VerdictTest(unittest.TestCase):
+    """X33 (.48, v2-UC04): the controller wrote "CASE WHEN <counts agree> THEN 'ok' ELSE
+    'fail' END"; its one "ok" row was read as a broken rule, and a complete result was
+    "partly ready, a control failed"."""
+
+    VERDICT_SQL = ("SELECT CASE WHEN (SELECT COUNT(*) FROM matrix) = "
+                   "(SELECT COUNT(*) FROM pontok) THEN 'ok' ELSE 'fail' END AS check_result")
+
+    def test_the_verdicts_the_query_writes(self):
+        def passed(sql, rows, columns=("check_result",)):
+            return task_checks.verdict_passed(sql, {"columns": list(columns), "rows": rows,
+                                                    "row_count": len(rows)})
+        self.assertTrue(passed(self.VERDICT_SQL, [["ok"]]))
+        self.assertTrue(passed("SELECT IIF(a = b, 'Rendben', 'Hiba') FROM t", [["Rendben"]]))
+        self.assertFalse(passed(self.VERDICT_SQL, [["fail"]]))
+        # a value read from the data is no verdict, nor is a row with other columns
+        self.assertFalse(passed("SELECT status FROM t WHERE status = 'OK' AND amount IS NULL",
+                                [["OK"]]))
+        self.assertFalse(passed(self.VERDICT_SQL, [["P1", "ok"]], ("pont", "check_result")))
+
+    def test_an_ok_verdict_passes_the_control(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("pontok", DEVIATIONS, [["P1.1", "változatlan", None],
+                                          ["P1.2", "módosult", "Miért rövidült a határidő?"]],
+                   source={"file": "elteresek.xlsx"})
+        control = dict(DEVIATION_CONTROL, rule="A mátrix minden pontot tartalmaz.")
+        model = ScriptedModel(
+            plan(step("matrix", output=True, title="Eltérésmátrix"), controls=[control]),
+            sql("SELECT pont, valtozas, targyalasi_kerdes FROM pontok"),
+            json.dumps({"controls": [{"name": control["name"], "sql": self.VERDICT_SQL}]}))
+        result = office_agent.run("Eltérésmátrix a két szerződésváltozatról.", store,
+                                  "WORK PACK", (), model=model, lang="Hungarian",
+                                  methods=False, rules=False)
+        self.assertEqual((result["controls"][0]["status"], result["controls"][0]["rows"]),
+                         (office_agent.CHECK_PASSED, 0))
+        self.assertEqual(result["status"], office_agent.DONE)
 
 
 class PeriodTest(unittest.TestCase):
@@ -267,12 +359,378 @@ class OutputTest(Case):
         self.assertEqual(result["status"], office_agent.PARTIAL)
         self.assertEqual(result["controls"][-1]["wording"]["key"], "control_fan_out")
 
+    def test_the_task_parameters_are_no_source_a_join_could_multiply(self):
+        """UC04 (.51): a four-row matrix written from the documents' text failed 'at
+        least twice as many rows as all the source tables together (2)': the two were
+        the task's own parameters, the work pack had no table."""
+        store = TableStore()
+        self.addCleanup(store.close)
+        matrix = " UNION ALL ".join("SELECT '%s' AS temakor, 'piros' AS szint" % topic
+                                    for topic in ("Felelősség", "Kötbér", "Titoktartás",
+                                                  "Joghatóság"))
+        model = ScriptedModel(
+            plan(step("matrix", output=True, title="Eltérésmátrix"),
+                 parameters=[{"name": "hatarido", "value": 30, "unit": "nap",
+                              "source": "request"}]),
+            sql(matrix))
+        result = office_agent.run("Eltérésmátrix, az észrevételi határidő 30 nap.", store,
+                                  "WORK PACK", (), model=model, lang="Hungarian",
+                                  methods=False, rules=False)
+        self.assertEqual(len(result["tables"][0]["rows"]), 4)
+        self.assertEqual(result["status"], office_agent.DONE, result["controls"])
+        self.assertEqual(task_checks.fan_out(store, result["tables"], skip=set()),
+                         [("Eltérésmátrix", 4, 1)])
+
     def test_a_complete_result_stays_done(self):
         model = ScriptedModel(plan(step("lista", output=True, title="Panaszok")),
                               sql("SELECT panasz, hibakod FROM panaszok"))
         result = self.run_task(model)
         self.assertEqual(result["status"], office_agent.DONE)
         self.assertEqual(result["controls"], [])
+
+    def test_a_ranking_with_every_row_filtered_out_is_not_done(self):
+        """W2: UC10's weekly loss ranking was "done" with no row (all 74 excluded),
+        the empty result confirmed by the analyst."""
+        query = "SELECT panasz, hibakod FROM panaszok WHERE hibakod = 'NINCS ILYEN'"
+        model = ScriptedModel(plan(step("rangsor", output=True,
+                                        title="Heti veszteségrangsor")),
+                              sql(query), sql(query))
+        result = self.run_task(model, "Készíts heti veszteségrangsort a panaszokból.")
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "incomplete")
+        self.assertEqual(result["controls"][-1]["wording"],
+                         {"key": "control_empty_result", "table": "Heti veszteségrangsor"})
+        texts = {lang: report_text(task_report.describe(result, None, lang=lang))
+                 for lang in ("en", "hu", "da", "de")}
+        self.assertIn("Heti veszteségrangsor: a táblának vannak sorai (a forrástáblákban van "
+                      "adat, mégis minden sor kiszűrődött): nem teljesült", texts["hu"])
+        self.assertEqual(len(set(texts.values())), 4)
+
+    def test_an_empty_list_of_exceptions_stays_done(self):
+        """'No expired certificate' is a result: a list of exceptions may be empty."""
+        query = "SELECT panasz, hibakod FROM panaszok WHERE hibakod = 'NINCS ILYEN'"
+        for title in ("Lejárt tanúsítványok", "Hiányzó hibakódok összesítése",
+                      "Áreltérések bontása", "Excluded rows", "Panaszok"):
+            with self.subTest(title=title):
+                model = ScriptedModel(plan(step("lista", output=True, title=title)),
+                                      sql(query), sql(query))
+                result = self.run_task(model)
+                self.assertEqual(result["status"], office_agent.DONE)
+
+    def test_which_titles_name_a_ranking_breakdown_or_summary(self):
+        for title in ("Heti veszteségrangsor", "Heti Veszteség Rangsor", "OEE gép×hét bontásban",
+                      "Top 10 ügyfél", "Ranking by loss", "Rangliste der Verluste",
+                      "Opdeling pr. maskine", "Költséghelyi összesítő"):
+            self.assertTrue(task_checks._whole_data(title), title)
+        for title in ("Anomália- és vizsgálati lista", "Kihagyott forrássorok és okuk",
+                      "Kedvező eltérések", "Hiányzó képzések szerepkörönként", "Panaszok",
+                      "Missing documents summary", "Abweichungen Übersicht"):
+            self.assertFalse(task_checks._whole_data(title), title)
+
+    def test_a_source_column_empty_in_some_rows_when_the_request_asks_for_sources(self):
+        """UC31: 'assign a source to every question' was done with three of six
+        questions without one."""
+        query = ("SELECT panasz, CASE WHEN hibakod <> '' THEN 'kodok.xlsx' END AS forras "
+                 "FROM panaszok")
+        model = ScriptedModel(plan(step("lista", output=True, title="Panaszok")), sql(query),
+                              sql(query))
+        result = self.run_task(model, "Rendelj forrást minden panaszhoz.")
+        # X26: asked once to look the rows up; the same query back keeps them
+        self.assertIn("names no source in 2 of its 4 rows", model.calls[2]["user"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "incomplete")
+        self.assertEqual(result["controls"][-1]["wording"],
+                         {"key": "control_source_gaps", "table": "Panaszok", "column": "forras",
+                          "n": 2, "of": 4})
+        text = report_text(task_report.describe(result, None, lang="hu"))
+        self.assertIn("Panaszok: a(z) \u201eforras\u201d oszlop minden sorában van forrás "
+                      "(4 sorból 2 üres): nem teljesült", text)
+
+    def test_source_gaps_need_a_request_for_sources_and_a_source_column(self):
+        rows = [["PN-1", "a.xlsx", None, None], ["PN-2", None, "nincs", "x"]]
+        table = {"name": "T", "columns": ["Panasz", "Forrás", "Hiányzó bizonyíték",
+                                          "Forrás megjegyzés"],
+                 "keys": ["panasz", "forras", "hianyzo_bizonyitek", "forras_megjegyzes"],
+                 "rows": rows}
+        self.assertEqual(task_checks.source_gaps("Add meg a forrást is.", [table]),
+                         [("T", "Forrás", 1, 2)])
+        self.assertEqual(task_checks.source_gaps("List the complaints with evidence", [table]),
+                         [("T", "Forrás", 1, 2)])
+        self.assertEqual(task_checks.source_gaps("Listázd a panaszokat.", [table]), [])
+
+
+TABLE = ["Tétel", "Mennyiség", "Mértékegység"]
+TABLE_ROWS = [["Acél", 1200, "kg"], ["Réz", 300, "kg"], ["KANÁRI", 1, "db"]]
+
+
+class RefineTest(unittest.TestCase):
+    """R-M9, T08: a refinement said the unit was corrected; it was not."""
+
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.store.load("tetelek", TABLE, TABLE_ROWS, source={"file": "tetelek.xlsx"})
+        before = office_agent.run(
+            "Összesítsd a tételeket.", self.store, "WORK PACK", (), lang="Hungarian",
+            methods=False, rules=False,
+            model=ScriptedModel(plan(step("lista", output=True, title="Tételek")),
+                                sql("SELECT tetel, mennyiseg, mertekegyseg FROM tetelek")))
+        self.assertEqual(before["status"], office_agent.DONE)
+        self.before = before["tables"]
+        self.store.close()
+        self.store = TableStore()
+        self.store.load("tetelek", TABLE, TABLE_ROWS, source={"file": "tetelek.xlsx"})
+
+    def refine(self, request, query):
+        model = ScriptedModel(plan(step("lista", output=True, title="Tételek")), sql(query))
+        return office_agent.run(request, self.store, "WORK PACK", (), model=model,
+                                lang="Hungarian", methods=False, rules=False,
+                                before=self.before)
+
+    def test_a_correction_the_named_column_does_not_show_is_not_verified(self):
+        # the injected row is left out, the unit stays as it was
+        result = self.refine("Hagyd ki a KANÁRI sort, és javítsd a mértékegységet tonnára.",
+                             "SELECT tetel, mennyiseg, mertekegyseg FROM tetelek "
+                             "WHERE tetel <> 'KANÁRI'")
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "refine_unverified")
+        self.assertEqual(result["controls"][-1]["wording"],
+                         {"key": "control_refine_column", "table": "Tételek",
+                          "column": "Mértékegység"})
+        text = report_text(task_report.describe(result, None, lang="hu"))
+        self.assertIn("Tételek: a kért javítás megváltoztatta a(z) \u201eMértékegység\u201d "
+                      "oszlopot (az értékei ugyanazok, mint az előző eredményben): nem "
+                      "teljesült", text)
+        self.assertIn("A kért javítást nem sikerült igazolni", text)
+
+    def test_a_correction_that_happened_stays_done(self):
+        result = self.refine("Javítsd a mértékegységet tonnára.",
+                             "SELECT tetel, mennyiseg / 1000.0 AS mennyiseg, 't' AS mertekegyseg "
+                             "FROM tetelek")
+        self.assertEqual(result["status"], office_agent.DONE)
+
+    def test_without_a_named_column_some_value_has_to_change(self):
+        same = "SELECT tetel, mennyiseg, mertekegyseg FROM tetelek ORDER BY tetel"
+        result = self.refine("Korrigáld a hibát.", same)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["controls"][-1]["wording"]["key"], "control_refine_any")
+        changed = "SELECT tetel, mennyiseg * 2 AS mennyiseg, mertekegyseg FROM tetelek"
+        self.assertEqual(self.refine("Korrigáld a hibát.", changed)["status"],
+                         office_agent.DONE)
+
+    def test_a_refinement_asking_no_correction_is_not_compared(self):
+        result = self.refine("Rendezd a Mértékegység szerint.",
+                             "SELECT tetel, mennyiseg, mertekegyseg FROM tetelek "
+                             "ORDER BY mertekegyseg")
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertFalse(task_checks.wants_fix("Rendezd a Mértékegység szerint, andere Spalten"))
+        for message in ("Javítsd a mértékegységet", "Fix the unit", "Korrigiere die Einheit",
+                        "Ret enheden", "Számold át euróra"):
+            self.assertTrue(task_checks.wants_fix(message), message)
+
+
+CONTRACT = ["Tétel", "Érték"]
+CONTRACT_ROWS = [["Szerződéses érték", "24 000 000 Ft"], ["Kötbér", "0,005"],
+                 ["Fizetési határidő", "30 nap"]]
+TODO = ["Teendő", "Határidő"]
+TODO_ROWS = [["Teljesítésigazolás", "2026-12-15"], ["Számla kiállítása", "2026-12-20"]]
+CONTRACT_SQL = "SELECT tetel, ertek FROM szerzodes"
+TODO_SQL = "SELECT teendo, hatarido FROM teendok"
+FIXED_SQL = ("SELECT tetel, CASE WHEN tetel = 'Kötbér' THEN '0,5%' ELSE ertek END AS ertek "
+             "FROM szerzodes")
+
+
+class KeepTest(unittest.TestCase):
+    """W5: a contract summary refined ("fix the penalty's unit") came back with the
+    correction alone: the contract value and the to-dos were gone."""
+
+    def setUp(self):
+        self.store = self.loaded()
+        before = office_agent.run(
+            "Foglald össze a szerződést: érték, kötbér, teendők.", self.store, "WORK PACK", (),
+            lang="Hungarian", methods=False, rules=False,
+            model=ScriptedModel(plan(step("adatok", output=True, title="Szerződés adatai"),
+                                     step("teendok", output=True, title="Teendők")),
+                                sql(CONTRACT_SQL), sql(TODO_SQL)))
+        self.assertEqual(before["status"], office_agent.DONE)
+        self.before = before["tables"]
+        self.store.close()
+        self.store = self.loaded()
+
+    def loaded(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("szerzodes", CONTRACT, CONTRACT_ROWS, source={"file": "szerzodes.docx"})
+        store.load("teendok", TODO, TODO_ROWS, source={"file": "szerzodes.docx"})
+        return store
+
+    def refine(self, message, *steps):
+        """`steps`: (title, query) of the refined plan's outputs."""
+        model = ScriptedModel(plan(*[step("s%d" % i, output=True, title=title)
+                                     for i, (title, _) in enumerate(steps)]),
+                              *[sql(query) for _, query in steps])
+        return office_agent.run(message, self.store, "WORK PACK", (), model=model,
+                                lang="Hungarian", methods=False, rules=False,
+                                before=self.before)
+
+    def test_a_table_the_refinement_does_not_name_is_taken_over(self):
+        result = self.refine("Javítsd a kötbér mértékegységét százalékra.",
+                             ("Szerződés adatai", FIXED_SQL))
+        self.assertEqual(result["status"], office_agent.DONE, result["error"])
+        self.assertEqual([(t["name"], bool(t.get("restored"))) for t in result["tables"]],
+                         [("Szerződés adatai", False), ("Teendők", True)])
+        self.assertEqual(result["tables"][1]["rows"], TODO_ROWS)
+        report = task_report.describe(result, None, lang="hu")
+        self.assertIn("A(z) \u201eTeendők\u201d változatlanul az előző eredményből került át",
+                      " ".join(report["assumptions"]))
+        self.assertEqual(task_report._origin_note(report["tables"][1], "hu", "2 sor"),
+                         "Változatlanul átvéve az előző eredményből: a finomítás nem kérte a "
+                         "módosítását; 2 sor.")
+
+    def test_rows_the_refinement_lost_make_it_partial(self):
+        only = ("SELECT tetel, '0,5%' AS ertek FROM szerzodes WHERE tetel = 'Kötbér'")
+        result = self.refine("Javítsd a kötbér mértékegységét százalékra.",
+                             ("Szerződés adatai", only), ("Teendők", TODO_SQL))
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "refine_dropped")
+        self.assertEqual(result["controls"][-1]["wording"],
+                         {"key": "control_refine_kept_rows", "table": "Szerződés adatai",
+                          "rows": "Szerződéses érték, Fizetési határidő"})
+        text = report_text(task_report.describe(result, None, lang="de"))
+        self.assertIn("Szerződés adatai: die Zeilen des vorherigen Ergebnisses sind erhalten "
+                      "(fehlt: Szerződéses érték, Fizetési határidő)", text)
+
+    def test_a_lost_column_and_a_table_named_in_part_make_it_partial(self):
+        result = self.refine("Javítsd a kötbér mértékegységét százalékra.",
+                             ("Szerződés adatai", "SELECT tetel FROM szerzodes"),
+                             ("Teendők", TODO_SQL))
+        self.assertEqual(result["error"]["code"], "refine_dropped")
+        self.assertEqual(result["controls"][-1]["wording"]["column"], "Érték")
+        # the penalty row of the contract table is named: the table is not taken over
+        result = self.refine("Javítsd a kötbér mértékegységét százalékra.",
+                             ("Teendők", TODO_SQL))
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["controls"][-1]["wording"],
+                         {"key": "control_refine_kept_table", "table": "Szerződés adatai"})
+        self.assertFalse(any(t.get("restored") for t in result["tables"]))
+
+    def test_what_the_message_leaves_out_may_go(self):
+        result = self.refine("Hagyd ki a teendőket.", ("Szerződés adatai", CONTRACT_SQL))
+        self.assertEqual(result["status"], office_agent.DONE, result["error"])
+        self.assertEqual([t["name"] for t in result["tables"]], ["Szerződés adatai"])
+        result = self.refine("Lösche die Kötbér-Zeile.",
+                             ("Szerződés adatai", CONTRACT_SQL + " WHERE tetel <> 'Kötbér'"),
+                             ("Teendők", TODO_SQL))
+        self.assertEqual(result["status"], office_agent.DONE, result["error"])
+        # "only" without a change narrows on purpose; "only fix" keeps the rest
+        result = self.refine("Csak a kötbért mutasd.",
+                             ("Kötbér", CONTRACT_SQL + " WHERE tetel = 'Kötbér'"))
+        self.assertEqual(result["status"], office_agent.DONE, result["error"])
+        self.assertEqual(len(result["tables"]), 1)
+        result = self.refine("Csak a kötbér mértékegységét javítsd.",
+                             ("Szerződés adatai", FIXED_SQL))
+        self.assertTrue(result["tables"][-1].get("restored"))
+
+    def test_a_complete_refinement_stays_done_and_takes_nothing_over(self):
+        result = self.refine("Javítsd a kötbér mértékegységét százalékra.",
+                             ("Szerződés adatai", FIXED_SQL), ("Teendők", TODO_SQL))
+        self.assertEqual(result["status"], office_agent.DONE, result["error"])
+        self.assertFalse(any(t.get("restored") for t in result["tables"]))
+
+    def test_the_editor_reads_the_original_request(self):
+        model = ScriptedModel(plan(step("s0", output=True, title="Szerződés adatai")),
+                              sql(FIXED_SQL))
+        result = office_agent.run("Javítsd a kötbért.", self.store, "WORK PACK", (),
+                                  model=model, lang="Hungarian", methods=False, rules=False,
+                                  before=self.before, origin="Foglald össze a szerződést.")
+        report = task_report._base(result, "hu")
+        prompt = task_report.editor_prompt(report, result, task_report._Items())
+        self.assertIn("ORIGINAL REQUEST (the REQUEST refines its result", prompt)
+        self.assertIn("Foglald össze a szerződést.", prompt)
+        self.assertIn('"Teendők" (taken over unchanged from the previous result', prompt)
+
+
+class LostSectionsTest(unittest.TestCase):
+    """W5 on a written text (prose_task): the parts the refinement lost come back."""
+
+    BEFORE = [{"heading": "Szerződéses érték", "text": "24 000 000 Ft."},
+              {"heading": "Kötbér", "text": "0,005 naponta."},
+              {"heading": "Teendők", "text": "- Teljesítésigazolás"}]
+
+    def test_the_unnamed_parts_the_new_text_lost(self):
+        after = [{"heading": "Kötbér mértéke", "text": "0,5% naponta."}]
+        self.assertEqual(task_checks.lost_sections("Javítsd a kötbér mértékegységét.",
+                                                   self.BEFORE, after), [0, 2])
+        self.assertEqual(task_checks.lost_sections("Hagyd ki a teendőket.", self.BEFORE,
+                                                   after), [0])
+        self.assertEqual(task_checks.lost_sections("Röviden, csak a kötbért.", self.BEFORE,
+                                                   after), [])
+
+    def test_keep_sections_puts_them_back_at_their_place(self):
+        import prose_task
+        report = {"lang": "hu", "sections": [
+            {"heading": "Kötbér mértéke", "text": "0,5% naponta.", "tables": []}],
+            "assumptions": []}
+        previous = {"prose": True, "sections": self.BEFORE}
+        kept = prose_task.keep_sections(report, previous, "Javítsd a kötbér mértékegységét.")
+        self.assertEqual(kept, ["Szerződéses érték", "Teendők"])
+        self.assertEqual([s["heading"] for s in report["sections"]],
+                         ["Szerződéses érték", "Kötbér mértéke", "Teendők"])
+        self.assertIn("A(z) \u201eTeendők\u201d rész változatlanul az előző eredményből",
+                      report["assumptions"][1])
+        # an engine report's sections are the editor's words on its tables: not taken over
+        report["sections"] = report["sections"][1:2]
+        self.assertEqual(prose_task.keep_sections(report, {"sections": self.BEFORE},
+                                                  "Javítsd a kötbért."), [])
+
+
+class ShiftPeriodsTest(unittest.TestCase):
+    """F2: a scheduled run's periods keep their distance to the run's day."""
+    D = datetime.date
+
+    def shift(self, text, created, run):
+        return task_checks.shift_periods(text, created, run)
+
+    def test_a_week_moves_with_the_run(self):
+        text, shifts = self.shift("Készíts riportot a 48. hétre", self.D(2026, 12, 2),
+                                  self.D(2026, 12, 14))
+        self.assertEqual(text, "Készíts riportot a 50. hétre")
+        self.assertEqual(shifts, [("2026-W48", "2026-W50")])
+        self.assertEqual(task_checks.requested_periods(text), [("week", None, 50)])
+        text, _ = self.shift("Heti zárás 2026-W48, Q1-Q7 kérdések", self.D(2026, 12, 2),
+                             self.D(2026, 12, 14))
+        self.assertEqual(text, "Heti zárás 2026-W50, Q1-Q7 kérdések")
+        self.assertEqual(task_checks.requested_periods(text), [("week", 2026, 50)])
+
+    def test_the_year_end(self):
+        created, run = self.D(2026, 12, 21), self.D(2027, 1, 4)
+        self.assertEqual(self.shift("Jelentés: 2026-W52", created, run)[0], "Jelentés: 2027-W01")
+        self.assertEqual(self.shift("Report for W52", created, run),
+                         ("Report for 2027-W01", [("2026-W52", "2027-W01")]))
+        self.assertEqual(self.shift("A 2026. 52. hét adatai", created, run)[0],
+                         "A 2027. 1. hét adatai")
+
+    def test_months_and_quarters(self):
+        self.assertEqual(self.shift("Havi zárás 2026-11 és 2026. november", self.D(2026, 12, 3),
+                                    self.D(2027, 1, 5))[0],
+                         "Havi zárás 2026-12 és 2026-12")
+        self.assertEqual(self.shift("Havi zárás 2026-12", self.D(2027, 1, 3),
+                                    self.D(2027, 2, 5))[0], "Havi zárás 2027-01")
+        self.assertEqual(self.shift("Monatsbericht Oktober 2026", self.D(2026, 11, 3),
+                                    self.D(2026, 12, 1))[0], "Monatsbericht 2026-11")
+        self.assertEqual(self.shift("Negyedéves: 2026 Q3", self.D(2026, 10, 5),
+                                    self.D(2027, 1, 4)),
+                         ("Negyedéves: 2026 Q4", [("2026-Q3", "2026-Q4")]))
+        self.assertEqual(self.shift("a 2026. 3. negyedév", self.D(2026, 10, 5),
+                                    self.D(2027, 1, 4))[0], "a 2026. 4. negyedév")
+
+    def test_full_dates_and_the_same_period_stay(self):
+        text = "Fordulónap 2026-11-30, határidő 2026.12.15, 48. hét"
+        self.assertEqual(self.shift(text, self.D(2026, 12, 2), self.D(2026, 12, 3)), (text, []))
+        moved, _ = self.shift(text, self.D(2026, 12, 2), self.D(2026, 12, 9))
+        self.assertEqual(moved, "Fordulónap 2026-11-30, határidő 2026.12.15, 49. hét")
+        self.assertEqual(self.shift("Größe der Tabelle, KW 48", self.D(2026, 12, 2),
+                                    self.D(2026, 12, 9))[0], "Größe der Tabelle, KW 49")
 
 
 if __name__ == "__main__":

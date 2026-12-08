@@ -71,9 +71,13 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual((conf["MATRIX_UPDATE"], len(warnings)), ("off", 1))
         conf, _ = si.settings("MATRIX_UPDATE=on\nMATRIX_UPDATE_URL=https://updates.example/matrix/\n", env={})
         self.assertEqual(conf["MATRIX_UPDATE_URL"], "https://updates.example/matrix")
-        units = si.updater_units()
+        units = si.updater_units(conf)
         self.assertIn("PathExists=/var/lib/vivesec-matrix/adapter/updates/request.json",
                       units["vivesec-matrix-updater-request.path"])
+        office = si.settings("MATRIX_INSTANCES=office\n", env={}, read_instance={"office": OFFICE}.get)[0]
+        self.assertIn("PathExists=/var/lib/vivesec-matrix/adapter/updates/request.json\n"
+                      "PathExists=/var/lib/vivesec-matrix/instances/office/adapter/updates/request.json\n",
+                      si.updater_units(office)["vivesec-matrix-updater-request.path"])
         self.assertIn("Environment=PYTHONPATH=/opt/vivesec-matrix/updater/lib",
                       units["vivesec-matrix-updater-check.service"])
         self.assertIn("/usr/bin/python3 -S ", units["vivesec-matrix-updater-request.service"])
@@ -333,8 +337,8 @@ class InstancesTest(unittest.TestCase):
         env = self.env_of(adapter)
         self.assertEqual(adapter[:2], ["-v", "%s:/data" % (root / "adapter")])
         self.assertEqual((env["ADAPTER_PORT"], env["RAG_URL"]), ("8188", "http://127.0.0.1:8190"))
-        # Its own behaviour lines, not the Matrix's; no update page of its own.
-        self.assertEqual((env["ADAPTER_APP_MODE"], env["ADAPTER_UPDATES_DIR"]), ("workspace", ""))
+        # Its own behaviour lines, not the Matrix's; its own update folder in its own data folder.
+        self.assertEqual((env["ADAPTER_APP_MODE"], env["ADAPTER_UPDATES_DIR"]), ("workspace", "/data/updates"))
         # The machine's services are shared.
         self.assertEqual((env["ADAPTER_CLAMD"], env["OLLAMA_URL"]), ("127.0.0.1:3310", "http://127.0.0.1:8094"))
         self.assertIn("%s/identity-hs256.key:/run/aibox-auth/identity-hs256.key:ro" % (si.ROOT / "auth"), adapter)
@@ -667,6 +671,33 @@ class InstancesTest(unittest.TestCase):
             self.assertEqual(len((root / "instances" / "office" / "secrets" / "rag-api-key").read_text().strip()), 64)
             self.assertEqual(sorted(p.name for p in (root / "instances" / "office").iterdir()),
                              ["adapter", "rag", "secrets"])
+
+    @unittest.skipUnless(os.name == "posix", "folder descriptors of the box")
+    def test_an_instance_run_makes_the_updater_watch_its_folder(self):
+        conf = self.settings("MATRIX_UPDATE=on\nMATRIX_UPDATE_URL=https://updates.example/m\n"
+                             "MATRIX_INSTANCES=office\n", office=OFFICE)
+        conf["ONLY_INSTANCE"] = "office"
+        with tempfile.TemporaryDirectory() as tmp:
+            root, units = Path(tmp) / "data", Path(tmp) / "units"
+            (root / "secrets").mkdir(parents=True)
+            units.mkdir()
+            calls = []
+            fake_run = lambda *args, **_: calls.append(args)  # noqa: E731
+            with mock.patch.multiple(si, ROOT=root, UNIT_DIR=units, run=fake_run):
+                si.phase_dirs(conf)
+                self.assertEqual(calls, [])  # no updater set up: nothing to watch
+                path_unit = units / "vivesec-matrix-updater-request.path"
+                path_unit.write_text("[Path]\nPathExists=%s/adapter/updates/request.json\n" % root)
+                # A link the Matrix adapter left in place of the office folder is replaced, never followed.
+                (root / "instances" / "office" / "adapter" / "updates").symlink_to(Path(tmp))
+                si.phase_dirs(conf)
+            text = path_unit.read_text()
+            self.assertIn("PathExists=%s/instances/office/adapter/updates/request.json" % root.as_posix(), text)
+            self.assertIn("PathExists=%s/adapter/updates/request.json" % root.as_posix(), text)
+            share = root / "instances" / "office" / "adapter" / "updates"
+            self.assertTrue(share.is_dir() and not share.is_symlink())
+            self.assertEqual(calls, [("systemctl", "daemon-reload"),
+                                     ("systemctl", "restart", "vivesec-matrix-updater-request.path")])
 
 
 class SharedCompanyProfileTest(unittest.TestCase):
@@ -1249,6 +1280,97 @@ class InstallProbeTest(unittest.TestCase):
         self.assertEqual(self.forget("not json"), [])
         # The new probe is refused by its form, so it can never get a user.
         self.assertNotRegex(si.INSTALL_PROBE, r"^[A-Za-z0-9][A-Za-z0-9._@=+-]{0,127}$")
+
+
+class ModelSwapTest(unittest.TestCase):
+    OWN = "MATRIX_OLLAMA=own\nMATRIX_OLLAMA_URL=http://127.0.0.1:11435\n"
+
+    def env_of(self, args):
+        return dict(args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == "-e")
+
+    def pin(self, name):
+        return {"name": name, "manifest": si.model_manifest(name), "sha256": "a" * 64, "bytes": 1}
+
+    def test_todays_model_keeps_todays_image_context_and_think(self):
+        for text in ("", "MATRIX_GEN_MODEL=qwen3.6:35b\n", "MATRIX_GEN_MODEL=some-other:7b\n"):
+            conf, _ = si.settings(text, env={})
+            self.assertEqual((conf["MATRIX_OLLAMA_IMAGE"], conf["MATRIX_NUM_CTX"]), ("ollama/ollama:0.40.18", "65536"))
+            env = self.env_of(si.adapter_args(conf, "k"))
+            self.assertEqual(env["ADAPTER_THINK"], "off")
+            self.assertNotIn("ADAPTER_THINK_LEVEL", env)
+            self.assertEqual((env["ADAPTER_NUM_PREDICT"], env["ADAPTER_PROMPT_PROFILE"]),
+                             ("2048", "standard"))
+            self.assertNotIn("ADAPTER_CHAT_TOP_K", env)
+            self.assertNotIn("ADAPTER_MAX_CONTEXT_TOKENS", env)
+            self.assertNotIn("ADAPTER_SPELLCHECK", env)
+            self.assertEqual(si.think_levels(conf), set())
+
+    def test_qwen4_brings_its_ollama_and_thinking_level_and_matrix_conf_wins(self):
+        conf, _ = si.settings("MATRIX_GEN_MODEL=qwen4:35b-a3b\n", env={})
+        self.assertEqual(conf["MATRIX_OLLAMA_IMAGE"], "ollama/ollama:0.40.21")
+        env = self.env_of(si.adapter_args(conf, "k"))
+        # Measured: qwen4 turns thinking off with think:false; "off" is no level of it.
+        self.assertEqual((env["ADAPTER_GEN_MODEL"], env["ADAPTER_THINK"]), ("qwen4:35b-a3b", "off"))
+        self.assertEqual(env["ADAPTER_PROMPT_PROFILE"], "strict")
+        self.assertEqual(env["ADAPTER_CHAT_TOP_K"], "10")
+        self.assertEqual(env["ADAPTER_MAX_CONTEXT_TOKENS"], "8000")
+        self.assertEqual(env["ADAPTER_SPELLCHECK"], "fix")
+        self.assertNotIn("ADAPTER_THINK_LEVEL", env)
+        self.assertEqual(si.think_levels(conf), set())
+        conf, _ = si.settings("MATRIX_GEN_MODEL=qwen4:35b-a3b\nMATRIX_OLLAMA_IMAGE=ollama/ollama:0.41.0\n"
+                              "MATRIX_NUM_CTX=32768\nADAPTER_THINK_LEVEL=low\n"
+                              "ADAPTER_PROMPT_PROFILE=standard\nADAPTER_CHAT_TOP_K=5\n"
+                              "ADAPTER_MAX_CONTEXT_TOKENS=4000\nADAPTER_SPELLCHECK=off\n", env={})
+        self.assertEqual((conf["MATRIX_OLLAMA_IMAGE"], conf["MATRIX_NUM_CTX"]), ("ollama/ollama:0.41.0", "32768"))
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_SPELLCHECK"], "off")
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_THINK_LEVEL"], "low")
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_PROMPT_PROFILE"], "standard")
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_CHAT_TOP_K"], "5")
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_MAX_CONTEXT_TOKENS"], "4000")
+        self.assertEqual(si.think_levels(conf), {"low"})
+
+    def test_an_ollama_too_old_for_the_model_is_named(self):
+        for image in ("ollama/ollama:0.40.18", "docker.io/ollama/ollama:v0.39.9"):
+            self.assertIn("0.40.21", si.ollama_image_problem("qwen4:35b-a3b", image))
+        for model, image in (("qwen4:35b-a3b", "ollama/ollama:0.40.21"), ("qwen4:35b-a3b", "ollama/ollama:1.0.0"),
+                             ("qwen4:35b-a3b", "mirror.local/ollama:latest"), ("qwen3.6:35b", "ollama/ollama:0.40.18"),
+                             ("qwen3.6:35b", "ollama/ollama:0.40.21")):
+            self.assertIsNone(si.ollama_image_problem(model, image), (model, image))
+
+    def test_with_the_own_ollama_the_release_kit_decides_the_generation_model(self):
+        info = {"generation_model": "qwen4:35b-a3b", "models": [self.pin("qwen4:35b-a3b"), self.pin("bge-m3")]}
+        conf, _ = si.settings(self.OWN + "MATRIX_GEN_MODEL=qwen3.6:35b\nMATRIX_NUM_CTX=65536\n", env={})
+        self.assertIn("this release runs qwen4:35b-a3b", si.release_gen_model(conf, info))
+        self.assertEqual((conf["MATRIX_GEN_MODEL"], conf["MATRIX_NUM_CTX"]), ("qwen4:35b-a3b", "65536"))
+        self.assertNotIn("ADAPTER_THINK_LEVEL", self.env_of(si.adapter_args(conf, "k")))
+        # Rolled back to the previous kit: its model again.
+        info = {"generation_model": "qwen3.6:35b", "models": [self.pin("qwen3.6:35b"), self.pin("bge-m3")]}
+        self.assertIsNotNone(si.release_gen_model(conf, info))
+        self.assertEqual(conf["MATRIX_GEN_MODEL"], "qwen3.6:35b")
+        self.assertNotIn("ADAPTER_THINK_LEVEL", self.env_of(si.adapter_args(conf, "k")))
+
+    def test_shared_ollama_older_kits_and_unpinned_names_keep_matrix_conf(self):
+        info = {"generation_model": "qwen4:35b-a3b", "models": [self.pin("qwen4:35b-a3b")]}
+        conf, _ = si.settings("", env={})
+        self.assertIsNone(si.release_gen_model(conf, info))
+        self.assertEqual(conf["MATRIX_GEN_MODEL"], "qwen3.6:35b")
+        conf, _ = si.settings(self.OWN, env={})
+        self.assertIsNone(si.release_gen_model(conf, {"models": [self.pin("qwen4:35b-a3b")]}))
+        self.assertIsNone(si.release_gen_model(conf, {}))
+        self.assertEqual(conf["MATRIX_GEN_MODEL"], "qwen3.6:35b")
+        self.assertRaises(si.InstallError, si.release_gen_model, conf,
+                          {"generation_model": "qwen4:35b-a3b", "models": [self.pin("bge-m3")]})
+
+    def test_the_thinking_levels_a_model_offers(self):
+        def show(body, status=200):
+            return mock.patch.object(si, "http_status", return_value=(status, body))
+
+        with show(b'{"thinking": {"values": [false, "low", "medium", "high", "xhigh", "max"], "default": "high"}}'):
+            self.assertEqual(si.model_think_values("http://127.0.0.1:11435", "qwen4:35b-a3b"),
+                             [False, "low", "medium", "high", "xhigh", "max"])
+        for body, status in ((b'{"details": {}}', 200), (b"not json", 200), (b"{}", 404)):
+            with show(body, status):
+                self.assertIsNone(si.model_think_values("http://127.0.0.1:11435", "m"))
 
 
 class ReleaseModelsTest(unittest.TestCase):

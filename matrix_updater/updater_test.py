@@ -348,6 +348,60 @@ class UpdateChainTest(unittest.TestCase):
         self.assertEqual(state["status"], "current", state.get("error"))
         self.assertNotIn("interrupted", state)
 
+    def test_every_instance_sees_the_state_and_may_ask(self):
+        self.release("26.11.1")
+        office = self.base / "data" / "instances" / "office" / "adapter"
+        office.mkdir(parents=True)
+        settings = self.settings(MATRIX_INSTANCES="office")
+        self.assertEqual(up.check(settings, has_image=lambda _: False)["status"], "ready")
+        for folder in (settings.share_dir, office / "updates"):
+            shown = json.loads((folder / "state.json").read_text())
+            self.assertEqual((shown["status"], shown["instances"]), ("ready", ["office"]))
+            self.assertNotIn("files", shown["available"])
+        # The Office AI's administrator installs: one release, every instance (one installer run).
+        host = FakeHost({})
+        (office / "updates" / "request.json").write_text(
+            json.dumps({"action": "install", "version": "26.11.1", "by": "local:officeadmin"}))
+        state = up.handle_request(settings, host)
+        self.assertEqual((state["status"], state["installed"]), ("current", "26.11.1"), state.get("error"))
+        self.assertEqual((state["request"]["instance"], state["request"]["by"]), ("office", "local:officeadmin"))
+        self.assertEqual(host.installers, ["26.11.1"])
+        self.assertFalse((office / "updates" / "request.json").exists())
+        self.assertEqual(json.loads((office / "updates" / "state.json").read_text())["installed"], "26.11.1")
+        # A configured instance without its data folder yet: the Matrix's folder only, nothing made up.
+        lonely = self.settings("s2", MATRIX_INSTANCES="office sales")
+        self.assertEqual([name for name, _ in lonely.share_dirs()], ["main", "office"])
+
+    def test_two_requests_at_once_act_once(self):
+        self.release("26.11.1")
+        office = self.base / "data" / "instances" / "office" / "adapter" / "updates"
+        office.mkdir(parents=True)
+        settings = self.settings(MATRIX_INSTANCES="office")
+        up.check(settings, has_image=lambda _: False)
+        (office / "request.json").write_text(json.dumps({"action": "install", "version": "26.11.1", "by": "a"}))
+        os.utime(office / "request.json", (1, 1))  # the older one
+        (settings.share_dir / "request.json").write_text(json.dumps({"action": "rollback", "by": "b"}))
+        host = FakeHost({})
+        state = up.handle_request(settings, host)
+        self.assertEqual((state["status"], state["request"]["instance"]), ("current", "office"), state.get("error"))
+        self.assertEqual(host.installers, ["26.11.1"])
+        self.assertFalse((settings.share_dir / "request.json").exists())  # dropped, not queued
+        self.assertEqual(up.handle_request(settings, host)["installed"], "26.11.1")
+        self.assertEqual(host.installers, ["26.11.1"])
+
+    def test_a_request_written_while_installing_is_dropped(self):
+        self.release("26.11.1")
+        settings = self.settings()
+        up.check(settings, has_image=lambda _: False)
+        host = FakeHost({})
+        host.on_install = lambda: (settings.share_dir / "request.json").write_text(
+            json.dumps({"action": "rollback", "by": "admin"}))
+        state = self.request(settings, host, action="install", version="26.11.1")
+        self.assertEqual(state["status"], "current", state.get("error"))
+        self.assertFalse((settings.share_dir / "request.json").exists())
+        self.assertEqual(up.handle_request(settings, host)["installed"], "26.11.1")
+        self.assertEqual(host.installers, ["26.11.1"])
+
     def test_request_fields_are_checked_before_they_are_kept(self):
         settings = self.settings()
         settings.share_dir.mkdir(parents=True)

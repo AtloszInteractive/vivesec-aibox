@@ -4,6 +4,7 @@ import time
 import unittest
 from unittest import mock
 
+import gpu_gate
 import office_agent
 import office_task
 import scheduler
@@ -117,27 +118,34 @@ class RequestTest(unittest.TestCase):
 class ResultNameTest(unittest.TestCase):
     def test_the_name_is_the_time_and_the_cut_title(self):
         name = office_task.result_name('Költség: "Q3"/2025 *végleges*', "docx", now=0)
-        self.assertRegex(name, r"^\d{4}-\d\d-\d\d \d{4} Költség Q3 2025 végleges\.docx$")
+        self.assertRegex(name, r"^\d{4}-\d\d-\d\d \d\d-\d\d Költség Q3 2025 végleges\.docx$")
         self.assertRegex(office_task.result_name("", "xlsx", now=0), r" result\.xlsx$")
         self.assertRegex(office_task.result_name(" .. ", "xlsx", now=0), r" result\.xlsx$")
         long = office_task.result_name("x" * 300, "docx", now=0)
-        self.assertEqual(len(long), len("2000-01-01 0000 ") + office_task.MAX_TITLE_CHARS + 5)
+        self.assertEqual(len(long), len("2000-01-01 00-00 ") + office_task.MAX_TITLE_CHARS + 5)
         self.assertEqual(office_task.numbered("a b.docx", 1), "a b.docx")
         self.assertEqual(office_task.numbered("a b.docx", 3), "a b (3).docx")
+
+    def test_a_long_title_is_cut_at_a_word_end(self):
+        title = "Beszállítói szerződések összevetése és a kötbérek áttekintése negyedévenként"
+        name = office_task.result_name(title, "docx", now=0)
+        self.assertTrue(name.endswith("a kötbérek.docx"), name)
+        self.assertEqual(office_task.cut_title("a" * 70, 60), "a" * 60)
+        self.assertEqual(office_task.cut_title("short title", 60), "short title")
 
     def test_the_time_is_the_callers_when_the_request_gives_its_offset(self):
         # 2026-12-03 07:04 UTC, saved at 08:04 in Budapest (E57)
         now = 1796281440
         self.assertTrue(office_task.result_name("RFQ", "docx", now=now, offset=60)
-                        .startswith("2026-12-03 0804 RFQ"))
+                        .startswith("2026-12-03 08-04 RFQ"))
         self.assertTrue(office_task.result_name("RFQ", "docx", now=now, offset=-300)
-                        .startswith("2026-12-03 0204 RFQ"))
+                        .startswith("2026-12-03 02-04 RFQ"))
         for raw, expected in ((60, 60), ("-330", -330), (0, 0), (841, None), ("x", None),
                               (None, None), (True, None), ([60], None)):
             self.assertEqual(office_task.parse_offset(raw), expected, raw)
         with mock.patch.object(time, "localtime", return_value=time.gmtime(now)) as local:
             self.assertTrue(office_task.result_name("RFQ", "docx", now=now)
-                            .startswith("2026-12-03 0704"))
+                            .startswith("2026-12-03 07-04"))
         local.assert_called_once_with(now)
 
 
@@ -176,6 +184,22 @@ class SlotModelTest(unittest.TestCase):
         self.assertEqual(model("s2", "u"), "reply")
         self.assertEqual(self.calls, [("s", {"sampling": {"seed": 1}}), ("s2", {})])
         self.assertEqual(seen, [1, 1])
+
+    def test_each_call_asks_the_machine_gate_to_run_alone(self):
+        # 34/1: decoded in one batch with another call, the same step could answer otherwise.
+        seen = []
+
+        def inner(system, user, **kwargs):
+            seen.append(gpu_gate.exclusive_now())
+            return "reply"
+
+        model = office_task.SlotModel(self.slot, threading.Event(), inner)
+        model("s", "u")
+        self.assertEqual(seen, [True])
+        self.assertFalse(gpu_gate.exclusive_now())
+        with mock.patch.object(gpu_gate, "TASK_EXCLUSIVE", False):
+            model("s", "u")
+        self.assertEqual(seen, [True, False])
 
     def test_a_cancel_stops_before_the_call_and_a_slot_cancel_after_it(self):
         cancel = threading.Event()

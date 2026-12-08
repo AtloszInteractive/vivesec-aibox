@@ -2,8 +2,8 @@
 // main, further instances such as the Office AI next to it).
 //
 // * Through the ViVeSecBox tunnel (the Matrix bootloader) the page asks the
-//   tunnel gateway for `apps`, and the choice is kept in local storage: the
-//   calls then go to `<matrix prefix>apps/<id>/...` instead of `<matrix prefix>...`.
+//   tunnel gateway for `apps`; after a switch the calls go to
+//   `<matrix prefix>apps/<id>/...` instead of `<matrix prefix>...`.
 // * On the Office AI tile (its bootloader, no Matrix prefix) the page is the
 //   paired Office AI adapter's. That adapter relays `/api/v1/ui/matrix/*` to the
 //   same gateway (adapter/matrix_relay.py), so the other apps are reached there,
@@ -11,17 +11,27 @@
 // * Behind the web front the `matrix_app` cookie picks the UI server, so the
 //   page is the one of that app; switching is a link to `/_app/<id>`.
 //
-// The app is fixed for the life of the page: a switch reloads it. The page
-// keeps its room, scope, conversations and drafts per app (appKey).
+// The app is fixed for the life of the page: a switch reloads it. On a tile the
+// switch is handed to that one reload only (session storage, per tile, short
+// lived): every other start of a tile shows the tile's own app, so the app the
+// user picked in the ViVeSec always wins over an earlier switch. The page keeps
+// its room, scope, conversations and drafts per app (appKey).
 
 import { fetchGateSession } from "@/lib/auth/client";
 import { MAIN_APP, WEB_APP_COOKIE, type AppSwitch } from "@/lib/auth/protocol";
+import { channelFetch, noteChannel } from "@/lib/rag/frame-channel";
 
 const APP_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const TUNNEL_APP_KEY = "matrix_tunnel_app";
 const OFFICE_APP = "office";
 const OFFICE_TILE_KEY = "office_tile_app";
 const OFFICE_RELAY_PREFIX = "/api/v1/ui/matrix/";
+// How long a switch waits for its reload (the bootloader waits up to 30 s for
+// the frame socket before it fetches the app).
+const SWITCH_HANDOFF_MS = 120_000;
+
+// The app of this page on a tile, read once.
+let pageChoice: string | undefined;
 
 function frameFetcher(): typeof fetch | undefined {
   return (globalThis as { frameSocketFetcher?: typeof fetch }).frameSocketFetcher;
@@ -58,13 +68,45 @@ function tileApp(): string {
   return onOfficeTile() ? OFFICE_APP : MAIN_APP;
 }
 
-function tunnelChoice(): string {
+function reloaded(): boolean {
   try {
-    const saved = window.localStorage.getItem(choiceKey());
-    return saved && APP_RE.test(saved) ? saved : tileApp();
+    const entry = performance.getEntriesByType("navigation")[0] as
+      | PerformanceNavigationTiming
+      | undefined;
+    return entry ? entry.type === "reload" : true;
   } catch {
-    return tileApp();
+    return true;
   }
+}
+
+/** The switch handed to this page by the reload of switchApp, taken once. */
+function takeSwitch(): string | null {
+  try {
+    // Earlier releases kept the switch for good, so a tile kept opening the
+    // other app: such a choice is dropped.
+    window.localStorage.removeItem(TUNNEL_APP_KEY);
+    window.localStorage.removeItem(OFFICE_TILE_KEY);
+  } catch {
+    // No storage: nothing kept.
+  }
+  try {
+    const raw = window.sessionStorage.getItem(choiceKey());
+    if (raw === null) return null;
+    window.sessionStorage.removeItem(choiceKey());
+    const handed = JSON.parse(raw) as { app?: unknown; at?: unknown } | null;
+    const app = handed && typeof handed.app === "string" ? handed.app : "";
+    const age = handed && typeof handed.at === "number" ? Date.now() - handed.at : -1;
+    if (!APP_RE.test(app) || age < 0 || age > SWITCH_HANDOFF_MS) return null;
+    // A new start of the tile (not the switch's reload) shows the tile's app.
+    return reloaded() ? app : null;
+  } catch {
+    return null;
+  }
+}
+
+function tunnelChoice(): string {
+  if (pageChoice === undefined) pageChoice = takeSwitch() ?? tileApp();
+  return pageChoice;
 }
 
 /** Whether a switch can last over the reload: a third-party frame may have
@@ -72,8 +114,8 @@ function tunnelChoice(): string {
 export function canSwitch(): boolean {
   if (!viaTunnel()) return true;
   try {
-    window.localStorage.setItem(`${TUNNEL_APP_KEY}.probe`, "1");
-    window.localStorage.removeItem(`${TUNNEL_APP_KEY}.probe`);
+    window.sessionStorage.setItem(`${TUNNEL_APP_KEY}.probe`, "1");
+    window.sessionStorage.removeItem(`${TUNNEL_APP_KEY}.probe`);
     return true;
   } catch {
     return false;
@@ -122,29 +164,49 @@ export function appTunnelPrefix(): string | undefined {
   return app === MAIN_APP ? base : `${base}apps/${app}/`;
 }
 
-/** Switch to `app`: through the tunnel the choice is stored, behind the web
- *  front the front's own link sets its cookie. Either way the page reloads. */
+/** Switch to `app`: through the tunnel the choice is handed to the reload,
+ *  behind the web front the front's own link sets its cookie. Either way the
+ *  page reloads. */
 export function switchApp(app: string): void {
   if (!APP_RE.test(app)) return;
   if (!viaTunnel()) {
     window.location.assign(`/_app/${app}`);
     return;
   }
+  if (!handOver(app)) return;
+  noteChannel("switch", { detail: `${currentApp()} -> ${app}` });
+  window.location.reload();
+}
+
+/** Hands `app` to the next reload of this tile; false without storage. */
+function handOver(app: string): boolean {
   try {
-    if (app === tileApp()) window.localStorage.removeItem(choiceKey());
-    else window.localStorage.setItem(choiceKey(), app);
+    if (app === tileApp()) window.sessionStorage.removeItem(choiceKey());
+    else window.sessionStorage.setItem(choiceKey(), JSON.stringify({ app, at: Date.now() }));
+    return true;
   } catch {
-    return;
+    return false;
+  }
+}
+
+/** Reloads the page showing the same app: on a tile the app chosen in the
+ *  switcher is handed to the reload again, so a reload after a lost frame
+ *  channel does not fall back to the tile's own app. */
+export function reloadApp(): void {
+  if (viaTunnel()) {
+    handOver(currentApp());
+    noteChannel("reload", { detail: currentApp() });
   }
   window.location.reload();
 }
 
-/** A stored tunnel choice the gateway no longer offers goes back to the tile's app. */
+/** A tunnel choice the gateway no longer offers goes back to the tile's app:
+ *  the reload has no switch handed to it. */
 function forgetTunnelChoice(): void {
   try {
-    window.localStorage.removeItem(choiceKey());
+    window.sessionStorage.removeItem(choiceKey());
   } catch {
-    // Nothing stored.
+    // Nothing handed over.
   }
 }
 
@@ -180,7 +242,7 @@ export async function loadAppSwitch(): Promise<AppSwitch | null> {
   const relayed = office && app !== OFFICE_APP;
   let found: AppSwitch;
   try {
-    const res = await fetcher(`${main}apps`, { signal: AbortSignal.timeout(8000) });
+    const res = await channelFetch(fetcher, `${main}apps`, { signal: AbortSignal.timeout(8000) });
     if (!res.ok) {
       // No relay (any more) or the gateway refuses this user: the tile's own app.
       if (relayed) {

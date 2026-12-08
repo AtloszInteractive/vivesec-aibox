@@ -23,6 +23,7 @@ import sys
 import zipfile
 from xml.sax.saxutils import escape, quoteattr
 
+import aggregate
 import pdffont
 
 FORMATS = ("md", "txt", "pdf", "docx", "pptx")
@@ -189,7 +190,7 @@ _HIDDEN = re.compile("[\ue000-\ue07f]")
 _INLINE = re.compile(
     r"`([^`]+)`"
     r"|\*\*(?=\S)(.+?)(?<=\S)\*\*"
-    r"|__(?=[^\s_])(.+?)(?<=[^\s_])__"
+    r"|(?<![\w_])__(?=[^\s_])(.+?)(?<=[^\s_])__(?![\w_])"
     r"|(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])"
     r"|(?<![\w_])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w_])"
     r"|\[([^\]\n]+)\]\(([^)\s]+)\)")
@@ -258,6 +259,101 @@ _ORDERED_LINE = re.compile(r"^([ \t]*)(\d{1,3})([.)])\s+(.*)$")
 _QUOTE_LINE = re.compile(r"^\s{0,3}>\s?(.*)$")
 _AUDIT_TITLE = re.compile(r"^\W*adatkontroll\b", re.I)
 
+# The answer's source markers ("[#2]", "[#1][#3]", "[#1, #2]") point at the
+# source cards of the chat screen; a saved document has no such cards (X12).
+_CITE_RUN = re.compile(r"([ \t]*)(?:\[#\d+(?:[ \t]*[,;][ \t]*#?\d+)*\][ \t]*)+")
+_INLINE_CODE = re.compile(r"`[^`]+`")
+_CLOSING = ".,;:!?)]}\u00bb\u201d\u2019\u2026"
+_CLOSING_EMPHASIS = re.compile(r"[*_]+(?=$|[\s|.,;:!?)])")
+
+
+def _drop_line_citations(line):
+    code = [m.span() for m in _INLINE_CODE.finditer(line)]
+
+    def cut(m):
+        start, end = m.span()
+        if any(a < end and start < b for a, b in code):
+            return m.group(0)
+        before, after = line[:start], line[end:]
+        if not before.strip():
+            return m.group(1)  # at the line start: the indentation stays
+        spaced = m.group(0)[:1] in " \t" or m.group(0)[-1:] in " \t"
+        closing = not after or after[0] in _CLOSING or _CLOSING_EMPHASIS.match(after)
+        return " " if spaced and not closing else ""
+
+    return _CITE_RUN.sub(cut, line)
+
+
+def drop_citations(text):
+    """The "[#n]" source markers left out, with the spaces around them, so the
+    text reads as if they were never written ("a [#1]." -> "a.", "a [#1] b" ->
+    "a b"). Code (fenced or inline) keeps them as written."""
+    out, fenced = [], False
+    for line in (text or "").split("\n"):
+        if _FENCE.match(line):
+            fenced = not fenced
+        out.append(line if fenced or _FENCE.match(line) else _drop_line_citations(line))
+    return "\n".join(out)
+
+
+SOURCES_TITLE = {"en": "Sources", "hu": "Forr\u00e1sok", "da": "Kilder", "de": "Quellen"}
+_PAGE = {"en": "p. %d", "hu": "%d. o.", "da": "s. %d", "de": "S. %d"}
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]()#|~])")
+_SOURCES_MAX = 100
+
+
+def _short(value, limit):
+    text = " ".join(str(value).split()) if isinstance(value, str) else ""
+    return text[:limit]
+
+
+def clean_sources(value):
+    """A request's sources ([{rank, label, where?, page?}]) checked: a rank is
+    1-999 and a label is required, one rank once; anything else is left out.
+    Not a list (or nothing valid): None, the document without sources."""
+    if not isinstance(value, list):
+        return None
+    out, seen = [], set()
+    for item in value[:_SOURCES_MAX]:
+        if not isinstance(item, dict):
+            continue
+        rank, page = item.get("rank"), item.get("page")
+        label = _short(item.get("label"), 300)
+        if (not isinstance(rank, int) or isinstance(rank, bool) or not 1 <= rank <= 999
+                or rank in seen or not label):
+            continue
+        seen.add(rank)
+        src = {"rank": rank, "label": label}
+        where = _short(item.get("where"), 500)
+        if where:
+            src["where"] = where
+        if isinstance(page, int) and not isinstance(page, bool) and 0 < page <= 100000:
+            src["page"] = page
+        out.append(src)
+    return out or None
+
+
+def sources_section(sources, lang="en", plain=False, escape=True):
+    """The document's list of sources in the source cards' order, one
+    "- label (where, p. N)" item each, under a "Sources" heading in the
+    document's language. The text keeps no source markers (X12), so neither
+    does the list. `plain` (txt) leaves the markdown out; `escape` False (the
+    PPTX, whose slides do not undo markdown escapes) keeps the names as is."""
+    lang = normalize_lang(lang)
+    esc = (lambda s: _MD_SPECIAL.sub(r"\\\1", s)) if escape and not plain else (lambda s: s)
+    lines = []
+    for src in sorted(sources, key=lambda s: s["rank"]):
+        place = [p for p in (src.get("where") or "",
+                             _PAGE[lang] % src["page"] if src.get("page") else "") if p]
+        line = "- " + esc(src["label"])
+        if place:
+            line += " (%s)" % esc(", ".join(place))
+        lines.append(line)
+    if not lines:
+        return ""
+    head = SOURCES_TITLE[lang] if plain else "## " + SOURCES_TITLE[lang]
+    return head + "\n\n" + "\n".join(lines) + "\n"
+
 
 def split_audit(text):
     """(body, audit or None): the adapter's "Adatkontroll & Audit Info" footer
@@ -273,6 +369,47 @@ def split_audit(text):
         items = [strip_markers(re.sub(r"^\s*[-*+\u2022]\s+", "", line)).strip() for line in rest[1:]]
         return "\n".join(lines[:index]).rstrip(), {"title": title, "lines": items}
     return text, None
+
+
+# The title line of the footer, in any wording the box or the UI ever gave it
+# ("**Adatkontroll & Audit Info:**", "Adatkontroll & audit infó").
+_AUDIT_BLOCK_TITLE = re.compile(r"^\W*adatkontroll\b.*\baudit\b", re.I)
+
+
+def has_audit(text):
+    """Does the text carry the box's audit footer (an earlier saved answer)?"""
+    return any(_AUDIT_BLOCK_TITLE.match(strip_markers(line).strip())
+               for line in (text or "").split("\n"))
+
+
+def drop_audit(text):
+    """The text without any "Adatkontroll & Audit Info" block: the title line, the
+    rule line above it and its list lines. The box adds its own footer after the
+    answer; a block the model wrote into the answer (Q10: copied from an earlier
+    saved answer) is never a part of it."""
+    lines = (text or "").split("\n")
+    if not any(_AUDIT_BLOCK_TITLE.match(strip_markers(line).strip()) for line in lines):
+        return text
+    out, index = [], 0
+    while index < len(lines):
+        if not _AUDIT_BLOCK_TITLE.match(strip_markers(lines[index]).strip()):
+            out.append(lines[index])
+            index += 1
+            continue
+        while out and not out[-1].strip():
+            out.pop()
+        if out and _RULE_LINE.match(out[-1]):
+            out.pop()
+        index += 1
+        while index < len(lines):
+            if _BULLET_LINE.match(lines[index]):
+                index += 1
+            elif not lines[index].strip() and index + 1 < len(lines) \
+                    and _BULLET_LINE.match(lines[index + 1]):
+                index += 1
+            else:
+                break
+    return "\n".join(out).rstrip()
 
 
 def doc_blocks(text):
@@ -692,12 +829,13 @@ def _docx_body(blocks, styles, numbering=None):
     return "".join(out)
 
 
-def render_docx(text, title="", frame=None, lang="en"):
+def render_docx(text, title="", frame=None, lang="en", logo=None):
     """Markdown-ish text -> a portable .docx package (bytes). `frame` (a
     templates.DocxFrame) gives the organisation's styles, page setup, headers
     and footers; without one the built-in look applies: Calibri, three heading
     levels, real bullet and numbered lists, the text marked in `lang` for the
-    spelling check. Markdown pipe tables become Word tables; the answer's audit
+    spelling check, and the organisation's `logo` (company_logo.Logo) in the
+    page header. Markdown pipe tables become Word tables; the answer's audit
     footer closes the document in small grey type."""
     blocks = doc_blocks(text)
     if title and not any(b["kind"] == "heading" and b["level"] == 1 for b in blocks):
@@ -706,7 +844,7 @@ def render_docx(text, title="", frame=None, lang="en"):
         return frame.package(_docx_body(blocks, frame.styles), _docx_core(title))
     numbering = _Numbering()
     body = _docx_body(blocks, _ANSWER_STYLES, numbering)
-    return docx_package(body, title, numbering=numbering, lang=lang)
+    return docx_package(body, title, numbering=numbering, lang=lang, logo=logo)
 
 
 _ANSWER_DOCX_STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -747,23 +885,35 @@ w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="60"/><w:contextualSpacing
 </w:styles>"""
 
 
-def docx_package(body, title="", frame=None, numbering=None, lang="en"):
+def docx_package(body, title="", frame=None, numbering=None, lang="en", logo=None):
     """A .docx of body XML (w:p and w:tbl elements), in `frame` when given;
-    `numbering` (a _Numbering) adds the list numbering part."""
+    `numbering` (a _Numbering) adds the list numbering part, `logo` (a
+    company_logo.Logo, the built-in look only) a page header with it."""
     import io
 
     if frame is not None:
         return frame.package(body, _docx_core(title))
+    header_ref, margins = "", ""
+    if logo is not None:
+        header_ref = '<w:headerReference w:type="default" r:id="rId3"/>'
+        margins = ' w:header="567" w:footer="567" w:gutter="0"'
     document = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-        '<w:body>%s<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
-        '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/>'
-        '</w:sectPr></w:body></w:document>' % body)
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<w:body>%s<w:sectPr>%s<w:pgSz w:w="11906" w:h="16838"/>'
+        '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"%s/>'
+        '</w:sectPr></w:body></w:document>' % (body, header_ref, margins))
     types, rels = _DOCX_CONTENT_TYPES, _DOCX_DOCUMENT_RELS
     if numbering is not None:
         types = types.replace("</Types>", _NUMBERING_TYPE + "</Types>")
         rels = rels.replace("</Relationships>", _NUMBERING_REL + "</Relationships>")
+    if logo is not None:
+        media = "media/logo.%s" % logo.extension
+        types = types.replace("</Types>", _HEADER_TYPE + (
+            '<Override PartName="/word/%s" ContentType="%s"/>\n' % (media, logo.content_type))
+            + "</Types>")
+        rels = rels.replace("</Relationships>", _HEADER_REL + "</Relationships>")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", types)
@@ -774,6 +924,14 @@ def docx_package(body, title="", frame=None, numbering=None, lang="en"):
             "lang": _LANG_TAGS[normalize_lang(lang)]})
         if numbering is not None:
             z.writestr("word/numbering.xml", numbering.xml())
+        if logo is not None:
+            import company_logo
+            z.writestr("word/header1.xml", (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:hdr xmlns:w="%s"><w:p><w:pPr><w:spacing w:after="0"/><w:jc w:val="right"/>'
+                '</w:pPr>%s</w:p></w:hdr>') % (_W_NS, company_logo.docx_run(logo, "rId1")))
+            z.writestr("word/_rels/header1.xml.rels", _HEADER_RELS % media)
+            z.writestr("word/" + media, logo.data)
         z.writestr("word/document.xml", document)
     return buf.getvalue()
 
@@ -782,6 +940,14 @@ _NUMBERING_TYPE = ('<Override PartName="/word/numbering.xml" ContentType="applic
                    'vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>\n')
 _NUMBERING_REL = ('<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/'
                   'officeDocument/2006/relationships/numbering" Target="numbering.xml"/>\n')
+_HEADER_TYPE = ('<Override PartName="/word/header1.xml" ContentType="application/'
+                'vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>\n')
+_HEADER_REL = ('<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/'
+               'officeDocument/2006/relationships/header" Target="header1.xml"/>\n')
+_HEADER_RELS = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+                'relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/'
+                'officeDocument/2006/relationships/image" Target="%s"/></Relationships>')
 
 
 _CHART_RE = re.compile(r"^chart\s*[:\-\u2013]\s*(.+)$", re.I)
@@ -1218,7 +1384,11 @@ def _pdf_stream(ops, faces):
         if in_text:
             parts.append(b"ET")
             in_text = False
-        if op[0] == "line":
+        if op[0] == "image":
+            _, x, y, width, height, resource = op
+            parts.append(b"q %s 0 0 %s %s %s cm /%s Do Q" % (
+                _num(width), _num(height), _num(x), _num(y), resource))
+        elif op[0] == "line":
             _, x1, y1, x2, y2, width, gray = op
             parts.append(b"q %s w %s G %s %s m %s %s l S Q" % (
                 _num(width), _num(gray), _num(x1), _num(y1), _num(x2), _num(y2)))
@@ -1250,12 +1420,18 @@ def _build_pdf(objects):
     return bytes(out)
 
 
-def render_pdf(text, title="", footer="", lang="en"):
+# The logo in the PDF page header: right-aligned above the text, at most this big (points).
+_PDF_LOGO_BOX = (140, 28)
+_PDF_LOGO_TOP = 820
+
+
+def render_pdf(text, title="", footer="", lang="en", logo=None):
     """Markdown-ish text -> a text-extractable A4 PDF (bytes): headings,
     bullet and numbered lists, quotes, code, ruled tables (the header repeated
     on every page), the answer's audit footer in small grey type at the end,
     and a footer line with the page number in `lang`. The text is set in an
-    embedded Unicode font (pdffont.py) when the system has one."""
+    embedded Unicode font (pdffont.py) when the system has one. `logo` (a
+    company_logo.Logo) goes in the top right corner of every page."""
     blocks = doc_blocks(text)
     if title:
         blocks.insert(0, {"kind": "heading", "level": 1, "runs": [(title, "")]})
@@ -1264,6 +1440,11 @@ def render_pdf(text, title="", footer="", lang="en"):
     total = len(pages)
     footer = footer or title or "ViVeSec AI Box"
     words = PAGE_WORDS[normalize_lang(lang)]
+    image = None
+    if logo is not None:
+        import company_logo
+        image = company_logo.pdf_image(logo)
+        logo_w, logo_h = logo.fit(*_PDF_LOGO_BOX)
     streams = []
     for number, ops in enumerate(pages, start=1):
         label = words.format(page=number, pages=total)
@@ -1271,6 +1452,9 @@ def render_pdf(text, title="", footer="", lang="en"):
                      ("text", _LEFT, 40, "regular", 8, footer, False, 0.45),
                      ("text", _RIGHT - faces["regular"].width(label, 8), 40, "regular", 8,
                       label, False, 0.45)]
+        if image is not None:
+            ops.append(("image", _RIGHT - logo_w, _PDF_LOGO_TOP - logo_h, logo_w, logo_h,
+                        b"Im1"))
         streams.append(_pdf_stream(ops, faces))
 
     page_ids = list(range(3, 3 + total))
@@ -1281,6 +1465,10 @@ def render_pdf(text, title="", footer="", lang="en"):
         next_id += faces[key].object_count
     fonts = b" ".join(b"/%s %d 0 R" % (resource, font_ids[key])
                       for key, resource in _FONT_RESOURCES)
+    xobjects = b""
+    if image is not None:
+        image_id, mask_id = next_id, next_id + 1
+        xobjects = b" /XObject << /Im1 %d 0 R >>" % image_id
 
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>"]
     kids = b" ".join(b"%d 0 R" % pid for pid in page_ids)
@@ -1288,12 +1476,22 @@ def render_pdf(text, title="", footer="", lang="en"):
     for idx in range(total):
         objects.append(
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
-            b"/Resources << /Font << %s >> >> /Contents %d 0 R >>"
-            % (_PAGE_W, _PAGE_H, fonts, content_ids[idx]))
+            b"/Resources << /Font << %s >>%s >> /Contents %d 0 R >>"
+            % (_PAGE_W, _PAGE_H, fonts, xobjects, content_ids[idx]))
     for stream in streams:
         objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"endstream")
     for key, _ in _FONT_RESOURCES:
         objects += faces[key].objects(font_ids[key])
+    if image is not None:
+        entries, data = image["image"]
+        if image["mask"] is not None:
+            entries += b" /SMask %d 0 R" % mask_id
+        objects.append(b"<< /Type /XObject /Subtype /Image %s /Length %d >>\nstream\n"
+                       % (entries, len(data)) + data + b"\nendstream")
+        if image["mask"] is not None:
+            entries, data = image["mask"]
+            objects.append(b"<< /Type /XObject /Subtype /Image %s /Length %d >>\nstream\n"
+                           % (entries, len(data)) + data + b"\nendstream")
     return _build_pdf(objects)
 
 
@@ -1303,6 +1501,56 @@ def render_pdf(text, title="", footer="", lang="en"):
 
 _EMU_W, _EMU_H = 12192000, 6858000  # 13.333in x 7.5in = 16:9
 _NOTES_W, _NOTES_H = 6858000, 9144000  # the portrait notes page PowerPoint writes
+
+# How much room text and table rows take, estimated on the safe side so that a slide's text
+# and table (pptx_master.split_slides) do not run into each other or off the slide.
+_PT = 12700                 # EMU in a point
+_GLYPH = 0.55               # average glyph width / font size (a little wide)
+_LINE = 1.2                 # line height / font size
+_PARA_GAP = 10              # points before a paragraph (the masters' usual)
+_CELL_MARGIN = 91440        # the cell's top + bottom margin (2 x 45720)
+_CELL_SIDES = 182880        # its left + right margin (2 x 91440)
+_BULLET_INDENT = 285750
+
+
+def wrapped_lines(text, width, size):
+    """Lines `text` takes in a box `width` EMU wide at `size` (1/100 pt)."""
+    per_line = max(1, int(width / _PT / (size / 100.0 * _GLYPH)))
+    total = 0
+    for part in str(text if text is not None else "").split("\n"):
+        count, used = 1, 0
+        for word in part.split():
+            if used and used + 1 + len(word) > per_line:
+                count, used = count + 1, len(word)
+            else:
+                used += len(word) + (1 if used else 0)
+            while used > per_line:
+                count, used = count + 1, used - per_line
+        total += count
+    return total
+
+
+def text_height(paragraphs, width, size):
+    """EMU a text box of `paragraphs` ((text, bulleted) pairs) takes at `size`."""
+    total = 2 * 45720
+    for text, bullet in paragraphs:
+        lines = wrapped_lines(text, width - (_BULLET_INDENT if bullet else 0) - 2 * 91440, size)
+        total += int((lines * size / 100.0 * _LINE + _PARA_GAP) * _PT)
+    return total
+
+
+def table_row_heights(header, rows, width, size):
+    """EMU of the header and of each row of a table `width` EMU wide at `size`: a cell
+    that wraps makes its row taller."""
+    columns = max(len(header), 1)
+    usable = width // columns - _CELL_SIDES
+    heights = []
+    for index, row in enumerate([header] + list(rows)):
+        lines = max((wrapped_lines(row[c] if c < len(row) else "", usable,
+                                   size * (1.1 if index == 0 else 1.0))
+                     for c in range(columns)), default=1)
+        heights.append(int(lines * size / 100.0 * _LINE * _PT) + _CELL_MARGIN)
+    return heights
 
 _PPTX_CONTENT_TYPES_HEAD = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -1346,6 +1594,10 @@ _PPTX_MASTER_RELS = (
     '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>'
     "</Relationships>"
 )
+# The logo on the built-in slide master: in the margin above the title box, top right.
+_PPTX_LOGO_BOX = (1828800, 320040)
+_PPTX_LOGO_TOP = 91440
+_PPTX_LOGO_MARGIN = 457200
 
 _PPTX_LAYOUT = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -1443,9 +1695,6 @@ def _pptx_rect(shape_id, name, x, y, cx, cy, color, alpha=None):
     )
 
 
-TABLE_ROW_EMU = 370840
-
-
 def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
                 head_fill="accent1", head_text="tx1"):
     """A native table (a:tbl) of a header row and the rows -> (xml, its height).
@@ -1465,12 +1714,13 @@ def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
                 % (right, size, ' b="1"' if head else "", color, escape(_xml_clean(text)),
                    "" if head else line, fill))
 
-    body = ['<a:tr h="%d">%s</a:tr>' % (TABLE_ROW_EMU, "".join(
+    heights = table_row_heights(header, rows, width * columns, size)
+    body = ['<a:tr h="%d">%s</a:tr>' % (heights[0], "".join(
         cell(text, i, True) for i, text in enumerate(header)))]
-    for row in rows:
-        body.append('<a:tr h="%d">%s</a:tr>' % (TABLE_ROW_EMU, "".join(
+    for row, row_h in zip(rows, heights[1:]):
+        body.append('<a:tr h="%d">%s</a:tr>' % (row_h, "".join(
             cell(row[i] if i < len(row) else "", i, False) for i in range(columns))))
-    height = TABLE_ROW_EMU * (len(rows) + 1)
+    height = sum(heights)
     xml = ('<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="%d" name="%s"/>'
            '<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/>'
            '</p:nvGraphicFramePr><p:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></p:xfrm>'
@@ -1575,31 +1825,41 @@ def _pptx_chart(chart, shape_id, box=None):
     return shapes, shape_id
 
 
+TABLE_TEXT_SIZE = 1600      # the text above a table on the same slide
+TABLE_GAP = 120000
+PPTX_AREA = (685800, 1828800, _EMU_W - 1371600, _EMU_H - 1828800 - 457200)   # the built-in body
+
+
 def _pptx_slide(slide):
     chart = slide.get("chart")
     table = slide.get("table")
     shapes = [_pptx_textbox(2, "Title", 685800, 457200, _EMU_W - 1371600, 1143000,
                             [(slide.get("title") or "", 3200, True, False)])]
     paragraphs = []
+    size = TABLE_TEXT_SIZE if table else (1800 if not chart else 1400)
     for bullet in slide.get("bullets") or []:
-        paragraphs.append((bullet, 1800 if not chart else 1400, False, True))
+        paragraphs.append((bullet, size, False, True))
     for line in slide.get("body") or []:
-        paragraphs.append((line, 1800 if not chart else 1400, False, False))
+        paragraphs.append((line, size, False, False))
     body_cy = 1000000 if chart else _EMU_H - 2286000
     next_id = 4
     top = 1828800
-    if table:
-        body_cy = min(body_cy, 420000 * len(paragraphs))
+    if table and paragraphs:
+        body_cy = text_height([(text, bullet) for text, _, _, bullet in paragraphs],
+                              _EMU_W - 1371600, size)
+    elif table:
+        body_cy = 0
     if paragraphs or not table:
         shapes.append(_pptx_textbox(3, "Body", 685800, top, _EMU_W - 1371600,
                                     body_cy, paragraphs))
-        top += body_cy
+        top += body_cy + (TABLE_GAP if table else 0)
     if chart:
         chart_shapes, _ = _pptx_chart(chart, 4)
         shapes.extend(chart_shapes)
     if table:
         xml, height = _pptx_table(next_id, "Table", 685800, top, _EMU_W - 1371600,
-                                  table["header"], table["rows"], table.get("align"))
+                                  table["header"], table["rows"], table.get("align"),
+                                  table.get("size") or 1200)
         shapes.append(xml)
         if slide.get("note"):
             shapes.append(_pptx_textbox(next_id + 1, "Note", 685800, top + height + 120000,
@@ -1617,15 +1877,16 @@ def _pptx_slide(slide):
     )
 
 
-def render_pptx(text, title="", slides=None):
+def render_pptx(text, title="", slides=None, logo=None):
     """Markdown-ish deck text -> a 16:9 .pptx package (bytes). `slides` (the
     shape parse_slides returns, plus an optional "table" and "note") replaces
-    the parse of `text`. At most ADAPTER_PPTX_MAX_SLIDES slides."""
+    the parse of `text`. At most ADAPTER_PPTX_MAX_SLIDES slides. `logo` (a
+    company_logo.Logo) sits on the slide master, top right above the titles."""
     import io
     import pptx_master
 
     parsed_title, parsed = parse_slides(text) if slides is None else ("", slides)
-    slides = pptx_master.cap(parsed)[0]
+    slides = pptx_master.cap(pptx_master.split_slides(parsed))[0]
     title = title or parsed_title or "Presentation"
 
     slide_ids = []
@@ -1656,6 +1917,19 @@ def render_pptx(text, title="", slides=None):
         '<Override PartName="/ppt/slides/slide%d.xml" ContentType="application/'
         'vnd.openxmlformats-officedocument.presentationml.slide+xml"/>' % (i + 1)
         for i in range(len(slides))) + "</Types>"
+    master, master_rels = _PPTX_MASTER, _PPTX_MASTER_RELS
+    if logo is not None:
+        import company_logo
+        media = "media/logo.%s" % logo.extension
+        content_types = content_types.replace("</Types>", (
+            '<Override PartName="/ppt/%s" ContentType="%s"/></Types>'
+            % (media, logo.content_type)))
+        master = master.replace("<p:grpSpPr/></p:spTree>", "<p:grpSpPr/>%s</p:spTree>" % (
+            company_logo.pptx_picture(logo, "rId3", 2, _EMU_W - _PPTX_LOGO_MARGIN,
+                                      _PPTX_LOGO_TOP, _PPTX_LOGO_BOX)), 1)
+        master_rels = master_rels.replace("</Relationships>", (
+            '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/'
+            '2006/relationships/image" Target="../%s"/></Relationships>' % media))
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -1664,8 +1938,10 @@ def render_pptx(text, title="", slides=None):
         z.writestr("docProps/core.xml", _pptx_core(title))
         z.writestr("ppt/presentation.xml", presentation)
         z.writestr("ppt/_rels/presentation.xml.rels", presentation_rels)
-        z.writestr("ppt/slideMasters/slideMaster1.xml", _PPTX_MASTER)
-        z.writestr("ppt/slideMasters/_rels/slideMaster1.xml.rels", _PPTX_MASTER_RELS)
+        z.writestr("ppt/slideMasters/slideMaster1.xml", master)
+        z.writestr("ppt/slideMasters/_rels/slideMaster1.xml.rels", master_rels)
+        if logo is not None:
+            z.writestr("ppt/" + media, logo.data)
         z.writestr("ppt/slideLayouts/slideLayout1.xml", _PPTX_LAYOUT)
         z.writestr("ppt/slideLayouts/_rels/slideLayout1.xml.rels", _PPTX_LAYOUT_RELS)
         z.writestr("ppt/theme/theme1.xml", _PPTX_THEME)
@@ -1681,22 +1957,33 @@ def render_pptx(text, title="", slides=None):
     return buf.getvalue()
 
 
-def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None):
+def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None, logo=None,
+           sources=None):
     """Text + format name -> (bytes, format). Unknown format falls back to md.
     `frame` (the organisation's DOCX frame) applies to DOCX only; `lang` is the
     language of the PDF footer and the DOCX spelling check. `master` (an
     ooxml_guard.OoxmlPackage of a .pptx/.potx, E32 S5) is the slide master of a
-    PPTX; one that cannot carry the slides leaves the built-in look. `answer` marks a
+    PPTX; one that cannot carry the slides leaves the built-in look. `logo` (a
+    company_logo.Logo, R-A2) goes in the built-in look only: the PDF, a DOCX
+    without a frame, a PPTX without a master. `answer` marks a
     saved chat answer, whose opening courtesy line is dropped, and whose
     "Adatkontroll & Audit Info" footer stays on the screen only (R-Kö4: the saved
-    document is the customer's; the audit id is in the query log)."""
+    document is the customer's; the audit id is in the query log). The "[#n]" source
+    markers are always left out (X12); `sources` ([{rank, label, where?,
+    page?}], the answer's source cards) are listed at the end (34/5)."""
     fmt = normalize_format(fmt) or "md"
     if answer:
-        text = split_audit(drop_preamble(text).replace("\r\n", "\n"))[0]
+        text = drop_audit(split_audit(aggregate.drop_note(
+            drop_preamble(text).replace("\r\n", "\n")))[0])
+    text = drop_citations(text)
+    tail = sources_section(sources, lang, plain=fmt == "txt",
+                           escape=fmt != "pptx") if sources else ""
+    if tail and fmt != "txt":
+        text = (text or "").rstrip("\n") + "\n\n" + tail
     if fmt == "pdf":
-        return render_pdf(text, title=title, lang=lang), fmt
+        return render_pdf(text, title=title, lang=lang, logo=logo), fmt
     if fmt == "docx":
-        return render_docx(text, title=title, frame=frame, lang=lang), fmt
+        return render_docx(text, title=title, frame=frame, lang=lang, logo=logo), fmt
     if fmt == "pptx":
         text = break_lines(text)
         if master is not None:
@@ -1706,8 +1993,11 @@ def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None
                 return pptx_master.build(master, slides, title or parsed_title, lang=lang), fmt
             except pptx_master.FillError as e:
                 sys.stderr.write("[adapter] slide master not used: %s\n" % e)
-        return render_pptx(text, title=title), fmt
+        return render_pptx(text, title=title, logo=logo), fmt
     if fmt == "txt":
         # a table row's <br> has no line to break in plain text
-        return strip_markers(_BR.sub(" ", break_lines(text or ""))).encode("utf-8"), fmt
+        body = strip_markers(_BR.sub(" ", break_lines(text or "")))
+        if tail:
+            body = body.rstrip("\n") + "\n\n" + tail
+        return body.encode("utf-8"), fmt
     return (text or "").encode("utf-8"), fmt

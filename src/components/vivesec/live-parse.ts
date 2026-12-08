@@ -68,7 +68,8 @@ export type AnswerBlock =
   | { kind: "heading"; text: string }
   | { kind: "note"; text: string }
   | { kind: "list"; items: { text: string; depth: number }[] }
-  | { kind: "table"; head: string[]; rows: string[][] };
+  | { kind: "table"; head: string[]; rows: string[][] }
+  | { kind: "code"; text: string };
 
 /** The cells of one markdown table row ("| a | b |"), line breaks as spaces. */
 function tableCells(line: string): string[] {
@@ -84,15 +85,23 @@ const TABLE_RULER = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
 /** A plain answer as blocks: "- " / "* " lists (indented items one level
  *  deeper), "> " notes (the box's own coverage and graph notes), "#"
- *  headings and pipe tables (a header row, a "---" ruler, rows). Any other
- *  line stays text with its line breaks; nothing is dropped, so the answer
- *  reads the same, just laid out. */
+ *  headings, pipe tables (a header row, a "---" ruler, rows) and "```" fenced
+ *  code, kept as written. Any other line stays text with its line breaks;
+ *  nothing is dropped, so the answer reads the same, just laid out. */
 export function answerBlocks(body: string): AnswerBlock[] {
   const blocks: AnswerBlock[] = [];
   const lines = body.split("\n");
   for (let n = 0; n < lines.length; n++) {
     const line = lines[n].trimEnd();
     const last = blocks[blocks.length - 1];
+    if (/^\s*```/.test(line)) {
+      const code: string[] = [];
+      let m = n + 1;
+      while (m < lines.length && !/^\s*```/.test(lines[m])) code.push(lines[m++].trimEnd());
+      blocks.push({ kind: "code", text: code.join("\n") });
+      n = m;
+      continue;
+    }
     if (line.includes("|") && n + 1 < lines.length && line.trim().length > 1) {
       const ruler = lines[n + 1];
       const head = tableCells(line);
@@ -130,6 +139,97 @@ export function answerBlocks(body: string): AnswerBlock[] {
   return blocks
     .map((b) => (b.kind === "text" || b.kind === "note" ? { ...b, text: b.text.trim() } : b))
     .filter((b) => b.kind === "list" || b.kind === "table" || b.text.length > 0);
+}
+
+/** One run of inline text: plain, bold, italic or code. */
+export type InlineSpan = { kind: "text" | "bold" | "italic" | "code"; text: string };
+
+const INLINE_MARKS =
+  /\*\*([^*]+)\*\*|`([^`]+)`|__([^_]+)__|\*([^*\s](?:[^*]*[^*\s])?)\*|_([^_\s](?:[^_]*[^_\s])?)_/g;
+const WORD = /[\p{L}\p{N}_]/u;
+
+/** The inline markdown the box's answers use (`**bold**`, `*italic*`, `` `code` ``,
+ *  `__bold__`, `_italic_`) as spans, with the signs left out. Single `*` / `_` and
+ *  `__` only count at a word edge, so "2*3", "snake_case" and "UC04__partner" stay
+ *  as written. */
+export function inlineSpans(text: string): InlineSpan[] {
+  const spans: InlineSpan[] = [];
+  let from = 0;
+  INLINE_MARKS.lastIndex = 0;
+  for (let m = INLINE_MARKS.exec(text); m; m = INLINE_MARKS.exec(text)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    const mark = m[0].startsWith("**") || m[0].startsWith("__") ? m[0].slice(0, 2) : m[0][0];
+    if (mark === "__" || mark === "_" || mark === "*") {
+      const before = start > 0 ? text[start - 1] : "";
+      const after = end < text.length ? text[end] : "";
+      const edge = (c: string) => !c || !(WORD.test(c) || c === mark[0]);
+      if (!edge(before) || !edge(after)) {
+        INLINE_MARKS.lastIndex = start + 1;
+        continue;
+      }
+    }
+    if (start > from) spans.push({ kind: "text", text: text.slice(from, start) });
+    if (mark === "**" || mark === "__") spans.push({ kind: "bold", text: m[1] ?? m[3] });
+    else if (mark === "`") spans.push({ kind: "code", text: m[2] });
+    else spans.push({ kind: "italic", text: m[4] ?? m[5] });
+    from = end;
+  }
+  if (from < text.length) spans.push({ kind: "text", text: text.slice(from) });
+  return spans;
+}
+
+/** A run of answer text: plain text, or a group of the box's source markers
+ *  ("[#2]", "[#1][#3]", "[#1, #2]") as the source numbers they point to. */
+export type CitePart = { kind: "text"; text: string } | { kind: "cite"; refs: number[] };
+
+const CITE_RUN = /[ \t]*(?:\[#\d+(?:[ \t]*[,;][ \t]*#?\d+)*\][ \t]*)+/g;
+const CLOSING = /^[.,;:!?)\]}»”’…]/;
+// A marker the text uses as a word, with its ending ("a [#2]-ben"): the ending
+// stays on the marker (X45).
+const ENDING = /^-\p{L}/u;
+
+/** The source markers of a text split out of it. The spaces around a marker
+ *  go with it, and one space comes back only where the marker stood between
+ *  two words, so the text parts joined read as if the markers were never
+ *  written ("a [#1]." -> "a.", "a [#1] b" -> "a b"). A marker with an ending
+ *  keeps the space before it and its ending ("a [#2]-ben" -> "a ", [2], "-ben"). */
+export function citationParts(text: string): CitePart[] {
+  const parts: CitePart[] = [];
+  const pushText = (t: string) => {
+    if (!t) return;
+    const last = parts[parts.length - 1];
+    if (last?.kind === "text") last.text += t;
+    else parts.push({ kind: "text", text: t });
+  };
+  let from = 0;
+  CITE_RUN.lastIndex = 0;
+  for (let m = CITE_RUN.exec(text); m; m = CITE_RUN.exec(text)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    pushText(text.slice(from, start));
+    const before = text.slice(0, start);
+    const after = text.slice(end);
+    const lead = /^[ \t]/.test(m[0]);
+    const refs = [...new Set((m[0].match(/\d+/g) ?? []).map(Number))];
+    if (ENDING.test(after) && !/[ \t]$/.test(m[0])) {
+      if (lead && before && !before.endsWith("\n")) pushText(" ");
+      parts.push({ kind: "cite", refs });
+      from = end;
+      continue;
+    }
+    parts.push({ kind: "cite", refs });
+    const space =
+      (lead || /[ \t]$/.test(m[0])) &&
+      (before ? !before.endsWith("\n") : lead) &&
+      !!after &&
+      !after.startsWith("\n") &&
+      !CLOSING.test(after);
+    if (space) pushText(" ");
+    from = end;
+  }
+  pushText(text.slice(from));
+  return parts;
 }
 
 /** An answer as the text to read out loud: the markdown signs left out, a

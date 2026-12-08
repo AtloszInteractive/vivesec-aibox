@@ -26,6 +26,15 @@ stored or written to disk. Every table fits the adapter's table engine
   its first column is a key-value list without a header (columns col_1,
   col_2 in the engine). Without such formatting the text decides.
 - PPTX: the tables of every slide, with the slide's title and texts.
+- ODS, ODT, ODP (OpenDocument, odf_read.py): as XLSX, DOCX and PPTX. An ODT
+  table's header is its repeated header row, else the text decides.
+- RTF (rtf_text.py): text only.
+- EML, Outlook MSG and ZIP (container_read.py): the message's headers, body
+  and attachment list (an archive's file list) first, then every readable
+  member as a file of its own, its text under a "[letter.eml › attachment.pdf]"
+  line and its tables with that `source["file"]` (and `container`, `member`).
+  A member that is not read is listed with the reason (`member_not_read`), and
+  `parts` lists them all. One level only: an archive in an archive is listed.
 - PDF and the other text formats: text only (PDF pages separated by form
   feeds, as in extract.py). Tables are not read from them here.
 
@@ -49,6 +58,7 @@ import re
 import zipfile
 
 import extract
+import odf_read
 from extract import ExtractionError
 
 
@@ -82,9 +92,10 @@ CONTEXT_BEFORE, CONTEXT_AFTER, CONTEXT_CHARS = 3, 2, 600
 
 SPREADSHEET_EXTS = {".xlsx", ".xlsm"}
 DELIMITED_EXTS = {".csv", ".tsv"}
-TABLE_EXTS = SPREADSHEET_EXTS | DELIMITED_EXTS | {".docx", ".pptx"}
-TEXT_ONLY_EXTS = (extract.TEXT_EXTS | extract.MARKITDOWN_EXTS) - TABLE_EXTS
-SUPPORTED_EXTS = TABLE_EXTS | TEXT_ONLY_EXTS
+TABLE_EXTS = SPREADSHEET_EXTS | DELIMITED_EXTS | {".docx", ".pptx"} | extract.ODF_EXTS
+TEXT_ONLY_EXTS = (extract.TEXT_EXTS | extract.MARKITDOWN_EXTS | {".rtf"}) - TABLE_EXTS
+CONTAINER_EXTS = extract.CONTAINER_EXTS
+SUPPORTED_EXTS = TABLE_EXTS | TEXT_ONLY_EXTS | CONTAINER_EXTS
 
 _WS = re.compile(r"\s+")
 _VALUE_LIKE = re.compile(r"^[\d\s.,:;/%+\-\u00a0\u202f]+$")
@@ -142,6 +153,7 @@ class _Document:
         self.warnings = []
         self.truncated = False
         self.table_count = 0
+        self.parts = []             # the members of a message or archive
 
     def warn(self, code, **fields):
         warning = {"code": code}
@@ -192,9 +204,12 @@ class _Document:
             self.warn("text_truncated", chars_total=len(text), chars_kept=MAX_TEXT_CHARS)
             text = text[:MAX_TEXT_CHARS]
             self.truncated = True
-        return {"file": self.file, "format": self.ext.lstrip("."), "size": self.size,
-                "text": text, "tables": self.tables, "truncated": self.truncated,
-                "warnings": self.warnings}
+        result = {"file": self.file, "format": self.ext.lstrip("."), "size": self.size,
+                  "text": text, "tables": self.tables, "truncated": self.truncated,
+                  "warnings": self.warnings}
+        if self.ext in CONTAINER_EXTS:
+            result["parts"] = self.parts
+        return result
 
 
 # --- shared table post-processing ------------------------------------------------
@@ -798,6 +813,112 @@ def _extract_pptx(doc, raw):
     doc.text.append("\n\n".join(slides))
 
 
+# --- OpenDocument (ODT, ODS, ODP) ------------------------------------------------------
+
+def _odf(name, *args):
+    """odf_read.<name>(*args) within the unpacking limit of the OOXML formats."""
+    try:
+        return getattr(odf_read, name)(*args, max_unpacked=MAX_BYTES * UNPACK_RATIO)
+    except odf_read.OdfTooLarge as exc:
+        raise TooLarge("the OpenDocument file is over the limit: %s" % exc)
+    except odf_read.OdfError as exc:
+        raise ExtractionError("not a readable OpenDocument file: %s" % exc)
+
+
+def _odf_blocks(blocks):
+    """odf_read blocks as _emit_blocks takes them: paragraphs as one line of text."""
+    out = []
+    for block in blocks:
+        if block[0] == "p":
+            text = _label(block[1])
+            if text:
+                out.append(("p", text))
+        else:
+            out.append(block)
+    return out
+
+
+def _extract_odt(doc, raw):
+    blocks = _odf_blocks(_odf("text_blocks", raw))
+    doc.text.append("\n".join(_emit_blocks(doc, blocks, {})))
+
+
+def _extract_odp(doc, raw):
+    slides = []
+    for number, (title, blocks) in enumerate(_odf("slides", raw), start=1):
+        title = _label(title)
+        blocks = ([("p", title)] if title else []) + _odf_blocks(blocks)
+        lines = _emit_blocks(doc, blocks, {"slide": number, "slide_title": title}, title)
+        if title and lines and lines[0] == title:
+            lines = lines[1:]
+        slides.append("\n".join(["Slide %d%s" % (number, ": " + title if title else "")] + lines))
+    doc.text.append("\n\n".join(slides))
+
+
+def _extract_ods(doc, raw):
+    sheets = _odf("sheets", raw, doc.rows_left + HEADER_SCAN + 64)
+    for position, sheet in enumerate(sheets, start=1):
+        if sheet.errors:
+            doc.warn("error_values", sheet=sheet.title, count=len(sheet.errors),
+                     cells=_listed(sheet.errors))
+        if sheet.rows:
+            _sheet_table(doc, sheet, position, sheet.rows, sheet.merges, sheet.overflow)
+
+
+# --- e-mail messages and ZIP archives ---------------------------------------------------
+
+def _member_note(sub, member):
+    if sub["text"].strip() or sub["tables"]:
+        return None
+    if any(w.get("code") == "no_text_layer" for w in sub["warnings"]):
+        return "no text layer (a scanned PDF)"
+    return "no text"
+
+
+def _extract_container(doc, raw):
+    """The message's headers, body and file list, then every readable member
+    as a file of its own: its text under "[letter.eml › file.pdf]", its tables
+    with that source (`source["file"]`, `["container"]`, `["member"]`), its
+    warnings with `member`. A member that cannot be read is listed with the
+    reason (warning `member_not_read`); the rows budget is shared."""
+    container = extract.open_container(raw, doc.file)
+    sections = []
+    for member in container.members:
+        if not member.readable:
+            continue
+        try:
+            sub = extract_document(member.data, member.name, max_rows=doc.rows_left,
+                                   _member=True)
+        except ExtractionError as exc:
+            member.note = "unreadable: %s" % exc
+            continue
+        except Exception as exc:  # noqa: BLE001 -- one bad member does not sink the rest
+            member.note = "unreadable: %s" % (str(exc) or type(exc).__name__)
+            continue
+        finally:
+            member.data = None
+        member.note = _member_note(sub, member)
+        label = container.label(member)
+        if sub["text"].strip():
+            sections.append("[%s]\n%s" % (label, sub["text"].strip()))
+        for table in sub["tables"]:
+            table["source"].update(file=label, container=doc.file, member=member.name)
+            doc.rows_left -= len(table["rows"])
+            doc.tables.append(table)
+        for warning in sub["warnings"]:
+            warning["member"] = member.name
+            doc.warnings.append(warning)
+        doc.truncated = doc.truncated or sub["truncated"]
+    for member in container.members:
+        why = member.reason or member.note
+        if why:
+            doc.warn("member_not_read", member=member.name, reason=why)
+        doc.parts.append({"name": member.name, "size": member.size, "read": not why,
+                          "reason": why})
+    doc.text.append(container.text())
+    doc.text.extend(sections)
+
+
 # --- text only ---------------------------------------------------------------------
 
 def _text_only(doc, raw, reason=None):
@@ -805,6 +926,8 @@ def _text_only(doc, raw, reason=None):
         text = extract._extract_pdf(raw, doc.file)
     elif doc.ext in extract.TEXT_EXTS:
         text = _decode(raw)
+    elif doc.ext == ".rtf":
+        text = extract.rtf_text(raw)
     else:
         text = extract._extract_markitdown(raw, doc.file)
     text = (text or "").strip()
@@ -816,12 +939,13 @@ def _text_only(doc, raw, reason=None):
 
 # --- entry points ------------------------------------------------------------------
 
-def extract_document(raw, path, max_rows=None):
+def extract_document(raw, path, max_rows=None, _member=False):
     """The text and tables of one file. `path` only names the file and its
     type; nothing is read from disk. `max_rows` lowers the row budget shared
-    by the file's tables (never above RAG_EXTRACT_MAX_ROWS)."""
+    by the file's tables (never above RAG_EXTRACT_MAX_ROWS). `_member`: the
+    file is inside a message or archive, which is never opened in turn."""
     ext = extract.ext_of(str(path or ""))
-    if ext not in SUPPORTED_EXTS:
+    if ext not in SUPPORTED_EXTS or (_member and ext in CONTAINER_EXTS):
         raise UnsupportedFormat("unsupported file type: %s" % (ext or "no extension"))
     raw = raw or b""
     if len(raw) > MAX_BYTES:
@@ -837,6 +961,14 @@ def extract_document(raw, path, max_rows=None):
             _extract_docx(doc, raw)
         elif ext == ".pptx":
             _extract_pptx(doc, raw)
+        elif ext == ".odt":
+            _extract_odt(doc, raw)
+        elif ext == ".ods":
+            _extract_ods(doc, raw)
+        elif ext == ".odp":
+            _extract_odp(doc, raw)
+        elif ext in CONTAINER_EXTS:
+            _extract_container(doc, raw)
         else:
             _text_only(doc, raw)
     return doc.result()
