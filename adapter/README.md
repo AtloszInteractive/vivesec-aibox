@@ -76,6 +76,7 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_SMOOTH`             | `on`                       | `off`: no smoothing of broken sentences (below; only with `ADAPTER_SPELLCHECK=fix`; unknown = `off`) |
 | `ADAPTER_SMOOTH_BUDGET`      | `30`                       | seconds the smoothing may take, its GPU wait included; over it the answer goes out unsmoothed, logged (5-600; invalid = 30) |
 | `ADAPTER_LETTER_FINDINGS`    | `on`                       | a task letter's findings control (36/3): `on` asks again, then adds the left-out findings; `mark` only flags the letter partial; `off` none (unknown = `mark`) |
+| `ADAPTER_REASONING_REGEN`    | `on`                       | a matrix row whose reasoning the guard rejects is asked again once and kept only if the guard accepts it (37/1, below); `off`: only the mark (unknown = `off`) |
 | `ADAPTER_WARMUP`             | `on`                       | `off`: the generation model is not loaded ahead (below; unknown = `on`) |
 
 This table lists the most common settings only. Every parameter, with its
@@ -2705,7 +2706,16 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   contradicts the status ("teljesül" beside "Eltérés: …"), and a quote that is not
   in the documents but stands in another row's requirement or commitment (it
   slipped). These rows are named in `content_reasoning_<step>` and sent to the
-  reviewer. A requirement for a count ("legalább 3 referencia") is computed, not
+  reviewer. 37/1 (`reasoning_regen.py`, `ADAPTER_REASONING_REGEN`, default `on`):
+  before that, each such row (at most 8 a matrix) is asked again in one model call
+  (role `regen`, the task's model path behind the GPU gate, in `model_calls` and the
+  `run_trace`) with its requirement row and code, the document lines naming its subject
+  (the offer's commitment) and the problem found ("24 hüvelykes" is not in the
+  requirement). The row written again is checked by the same guard, whatever its status;
+  it replaces the marked row only when the guard finds nothing in it and nothing new in
+  the other rows (the step's `regenerated` log). A failed or timed-out call, an unusable
+  reply or a rejected row keeps the mark (fail-safe). A requirement for a count
+  ("legalább 3 referencia") is computed, not
   judged by its text: the register rows that the reasoning or commitment cites are
   counted, after the rules of the documents filter them ("csak közölhető=igen").
   Too few rows (UC20 K10: REF-09, REF-14) make it a deviation. A list beside the
