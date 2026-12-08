@@ -584,6 +584,55 @@ def _md_tables(texts):
     return found
 
 
+_TABLE_ROW = re.compile(r"^\s*\|(?:[^|\n]*\|){2,}")
+_SHORTENED = ("", "\u2026", "...")
+
+
+def table_cells(columns, labels, rows, texts):
+    """36/2 (UC16 .53): the cells of a result that hold a markdown table's row ("| R01 |
+    Projektvezető | C szintű ... |") instead of one value. When one row of a documents'
+    table repeats its cells (a shortened "…" aside), the cell of the column's header in
+    that row is the value. Returns ({(row, column): value}, [(row, column)] the cells
+    left as they are). `labels`: {column: header}."""
+    tables = _md_tables(texts)
+    fixes, left = {}, []
+    for number, row in enumerate(rows):
+        for position, value in enumerate(row):
+            if not isinstance(value, str) or not _TABLE_ROW.match(value):
+                continue
+            column = columns[position]
+            lines = [line for line in value.strip().splitlines() if line.strip()]
+            cells = [cell.strip() for cell in lines[0].strip().strip("|").split("|")]
+            found = _md_value(cells, labels.get(column) or column, tables) \
+                if len(lines) == 1 else None
+            if found is None:
+                left.append((number, column))
+            else:
+                fixes[(number, column)] = found
+    return fixes, left
+
+
+def _md_value(cells, header, tables):
+    want = fold(header).strip()
+    known = [(index, fold(cell).strip()) for index, cell in enumerate(cells)
+             if cell.strip() not in _SHORTENED]
+    if not want or not known:
+        return None
+    values = set()
+    for _, headers, rows in tables:
+        heads = [fold(name).strip() for name in headers]
+        position = heads.index(want) if want in heads else next(
+            (index for index, name in enumerate(heads) if name and (want in name or name in want)),
+            None)
+        if position is None:
+            continue
+        for row in rows:
+            if position < len(row) and all(index < len(row) and fold(row[index]).strip() == cell
+                                           for index, cell in known):
+                values.add(row[position].strip())
+    return values.pop() if len(values) == 1 else None
+
+
 def _limit(value):
     """(number, percent) of a threshold cell ("50%", "3", "60 %"), or None: one number."""
     text = str(value if value is not None else "").strip()

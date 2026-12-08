@@ -690,6 +690,35 @@ TEXT = {
         "{table}: jeder Status \u201eerfüllt\u201c der Spalte \u201e{column}\u201c beruht auf "
         "einer Zusage zur eigenen Anforderung ({n} Zeilen korrigiert, nicht belegt: "
         "{items})"),
+    # 36/2: a status whose reasoning states a figure the requirement's row does not, opens
+    # with the opposite verdict, quotes another requirement, or counts too few records
+    "control_reasoning": (
+        "{table}: every status of the column \u201c{column}\u201d follows from the "
+        "requirement's own row and the commitment (corrected in {n} rows: {items})",
+        "{table}: a(z) \u201e{column}\u201d oszlop minden állapota a követelmény saját "
+        "sorából és a vállalásból következik ({n} sor javítva: {items})",
+        "{table}: hver status i kolonnen \u00bb{column}\u00ab følger af kravets egen række og "
+        "tilsagnet ({n} rækker rettet: {items})",
+        "{table}: jeder Status der Spalte \u201e{column}\u201c folgt aus der eigenen Zeile der "
+        "Anforderung und der Zusage ({n} Zeilen korrigiert: {items})"),
+    "control_item_aligned": (
+        "{table}: each row holds its own item's content, by its code, as in the matrix "
+        "\u201c{main}\u201d (other or no content: {items})",
+        "{table}: minden sora a saját tételének tartalmát tartalmazza, kód szerint, a(z) "
+        "\u201e{main}\u201d mátrix szerint (más vagy hiányzó tartalom: {items})",
+        "{table}: hver række indeholder sit eget elements indhold efter kode, som i matricen "
+        "\u00bb{main}\u00ab (andet eller intet indhold: {items})",
+        "{table}: jede Zeile enthält den Inhalt ihres eigenen Elements, nach Code, wie in der "
+        "Matrix \u201e{main}\u201c (anderer oder kein Inhalt: {items})"),
+    "control_cell_table": (
+        "{table}: every cell of the column \u201c{column}\u201d holds one value, not a "
+        "table row (table rows: {items})",
+        "{table}: a(z) \u201e{column}\u201d oszlop minden cellája egy értéket tartalmaz, nem "
+        "táblázatsort (táblázatsor: {items})",
+        "{table}: hver celle i kolonnen \u00bb{column}\u00ab indeholder én værdi, ikke en "
+        "tabelrække (tabelrækker: {items})",
+        "{table}: jede Zelle der Spalte \u201e{column}\u201c enthält einen Wert, keine "
+        "Tabellenzeile (Tabellenzeilen: {items})"),
     # 35/3: the tables of one result agree with its matrix
     "control_sync": (
         "{table}: its statuses agree with the matrix \u201c{main}\u201d (set to the matrix's "

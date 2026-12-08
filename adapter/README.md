@@ -2682,7 +2682,25 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   header written as one word ("StandardErtek") reads as its words; a bare standard value
   ("48") is judged by the figure its reasoning names ("48 óra"); a row whose own
   commitment moved away takes "met" from the commitment paired to it (KOV-07,
-  Frankfurt), and a status the guard sets rewrites the reasoning beside it;
+  Frankfurt), and a status the guard sets rewrites the reasoning beside it. 36/2 (the
+  .53 test): a column a header names as the status is one even when no row is "met"
+  (UC14: 0 met, 11 deviations). A reasoning that names as the requirement a figure
+  that is in neither the requirement's row nor the cited documents ("legalább 24
+  hüvelykes", "3 alkalom" for 2) leaves the row "Not verified", unless the
+  requirement's own figures show the deviation. So does a reasoning whose verdict
+  contradicts the status ("teljesül" beside "Eltérés: …"), and a quote that is not
+  in the documents but stands in another row's requirement or commitment (it
+  slipped). These rows are named in `content_reasoning_<step>` and sent to the
+  reviewer. A requirement for a count ("legalább 3 referencia") is computed, not
+  judged by its text: the register rows that the reasoning or commitment cites are
+  counted, after the rules of the documents filter them ("csak közölhető=igen").
+  Too few rows (UC20 K10: REF-09, REF-14) make it a deviation. A list beside the
+  matrix (deviations, checklist) is joined on the item's code (KOV-xx, Kxx), not on
+  the row order. A row that is empty, or that holds only another item's content
+  (the K12 row with the references' "300 db"), fails `item_aligned_<table>` and goes
+  to the reviewer. A cell that holds a raw markdown table row ("| R01 |
+  Projektvezető | …", UC16) takes the value of that column from the documents'
+  table; a cell left that way fails `content_cells_<step>`;
 - an output step whose source column is empty in some rows while the request asks for
   sources (X26: UC14's KOV-04..12 written as "no commitment" from one template) is
   asked once, naming those rows, to look each up in the documents; a row that stays

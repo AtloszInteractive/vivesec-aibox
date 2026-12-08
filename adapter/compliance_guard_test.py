@@ -649,6 +649,102 @@ class DeviationListTest(unittest.TestCase):
                          [guard.TEXT["hu"]["no_match"]])
 
 
+class Reasoning53Test(unittest.TestCase):
+    """36/2 (UC14, UC20 .53): reasonings with a threshold the requirement does not state,
+    against their status, a quote slipped to other rows, a count requirement judged met."""
+
+    COLUMNS = ["kod", "leiras", "vallalas", "allapot", "indoklas"]
+    LABELS = {"kod": "Követelmény", "leiras": "Leírás", "vallalas": "Vállalás",
+              "allapot": "Állapot", "indoklas": "Indoklás"}
+    ITEMS = (("KOV-01", "6 db érintőképernyős sorszámkiadó kioszk",
+              "6 db 21,5 hüvelykes érintőképernyős sorszámkiadó kioszk"),
+             ("KOV-02", "12 db váróterem-kijelző, legalább 43 hüvelyk",
+              "10 db 43 hüvelykes váróterem-kijelző"),
+             ("KOV-05", "Havi rendelkezésre állás legalább 99,5%",
+              "Redundáns architektúra, iparágvezető stabilitás"),
+             ("KOV-09", "SMS-értesítés a beteg sorra kerülése előtt",
+              "SMS-értesítés, beállítható időzítéssel"),
+             ("KOV-10", "Jótállás legalább 36 hónap", "24 hónap teljes körű jótállás"),
+             ("KOV-11", "2 alkalom felhasználói képzés (adminisztrátor, recepció)",
+              "2 alkalom képzés: adminisztrátori és recepciós"),
+             ("KOV-12", "Valós idejű vezetői műszerfal (várakozási idők, terheltség)",
+              "Valós idejű kimutatás a várakozási időkről"))
+
+    def review(self, verdicts):
+        data = [list(item) + list(verdicts[item[0]]) for item in self.ITEMS]
+        return {data[fix["row"]][0]: fix
+                for fix in guard.review(self.COLUMNS, self.LABELS, data, "Hungarian")}
+
+    def test_a_threshold_the_requirement_does_not_state(self):
+        # runs 1-2: every item a deviation, KOV-01 against an invented 24-inch screen
+        verdicts = {code: ("eltérés", "Az ajánlat eltér") for code, _, _ in self.ITEMS}
+        verdicts.update({
+            "KOV-01": ("eltérés", "A követelmény legalább 24 hüvelykes kioszkot ír elő, az "
+                       "ajánlat 21,5 hüvelykes"),
+            "KOV-02": ("eltérés", "12 db helyett 10 db kijelző"),
+            "KOV-10": ("eltérés", "36 hónap helyett 24 hónap"),
+            "KOV-11": ("eltérés", "A követelmény 3 alkalom képzést ír elő, az ajánlat 2")})
+        fixes = self.review(verdicts)
+        self.assertEqual({code: (fix["reason"], fix["new"]) for code, fix in fixes.items()},
+                         {"KOV-01": ("invented", "nem igazolt"),
+                          "KOV-11": ("invented", "nem igazolt")})
+        self.assertIn("24 hüvelyk", fixes["KOV-01"]["cells"][0]["new"])
+        self.assertIn("3 alkalom", fixes["KOV-11"]["cells"][0]["new"])
+
+    def test_reasonings_against_the_status_and_a_slipped_quote(self):
+        # run 3: KOV-11 "teljesül" beside "Eltérés: ...", KOV-05's quote on 09, 10, 12
+        quote = "Csak \u201epiacvezető megbízhatóság\u201d marketingállítás"
+        fixes = self.review({
+            "KOV-01": ("teljesül", "6 db kioszk vállalva"),
+            "KOV-02": ("eltérés", "12 db helyett 10 db"),
+            "KOV-05": ("vállalás nélküli", "Csak \u201eiparágvezető stabilitás\u201d"),
+            "KOV-09": ("hiány", quote), "KOV-10": ("hiány", quote),
+            "KOV-11": ("teljesül", "Eltérés: a képzés nem teljes körű"),
+            "KOV-12": ("hiány", quote)})
+        self.assertEqual({code: (fix["reason"], fix["new"]) for code, fix in fixes.items()},
+                         {"KOV-09": ("slipped", "nem igazolt"),
+                          "KOV-10": ("slipped", "nem igazolt"),
+                          "KOV-11": ("verdict", "nem igazolt"),
+                          "KOV-12": ("slipped", "nem igazolt")})
+
+    def test_the_right_matrix_stays(self):
+        self.assertEqual(self.review({
+            "KOV-01": ("teljesül", "6 db kioszk vállalva"),
+            "KOV-02": ("eltérés", "12 db helyett 10 db"),
+            "KOV-05": ("vállalás nélküli", "Csak \u201eiparágvezető stabilitás\u201d"),
+            "KOV-09": ("teljesül", "SMS-értesítés vállalva"),
+            "KOV-10": ("eltérés", "Eltérés: 36 hónap helyett 24 hónap"),
+            "KOV-11": ("teljesül", "Teljesül: 2 alkalom képzés vállalva"),
+            "KOV-12": ("teljesül", "Valós idejű kimutatás vállalva")}), {})
+
+    def test_a_count_of_a_registers_rows(self):
+        # UC20 K10: 3 references of 2021-2026 with 50+ meters each; REF-07 is of 2020,
+        # REF-10 has 45 meters, REF-12 may not be named (AS-05: "csak közölhető=igen")
+        register = {"name": "referencialista",
+                    "headers": ["ref_azon", "ugyfel", "ev", "mero_db", "kozolheto"],
+                    "rows": [["REF-07", "Alföldi", "2020", "300", "igen"],
+                             ["REF-09", "Mecsekvidéki", "2023", "120", "igen"],
+                             ["REF-10", "Balatonparti", "2022", "45", "igen"],
+                             ["REF-12", "Északi", "2024", "200", "nem (nem járult hozzá)"],
+                             ["REF-14", "Rábamenti", "2025", "64", "igen"]]}
+        texts = [("AS-05.md", "3. Referencia csak közölhető=igen jelöléssel nevezhető meg.")]
+        columns = ["kod", "kerdes", "vallalas", "allapot", "indoklas"]
+        data = rows(("K09", "Jótállás legalább 24 hónap", "36 hónap jótállás", "igazolható",
+                     "36 hónap"),
+                    ("K10", "3 db referencia az elmúlt 5 évből (2021-2026), egyenként "
+                     "legalább 50 db mérő", "REF-07, REF-09, REF-10, REF-12, REF-14",
+                     "igazolható", "Öt referencia áll rendelkezésre"))
+        fixes = guard.review(columns, {column: column for column in columns}, data,
+                             "Hungarian", records=[register], texts=texts)
+        self.assertEqual([(fix["row"], fix["reason"], fix["new"]) for fix in fixes],
+                         [(1, "count", "eltérés")])
+        self.assertIn("REF-09, REF-14", fixes[0]["cells"][0]["new"])
+        # without the rule line REF-12 counts, three rows meet it: no count shortfall
+        self.assertNotIn("count", [fix["reason"] for fix in guard.review(
+            columns, {column: column for column in columns}, data, "Hungarian",
+            records=[register])])
+
+
 class CrossCheckTest(unittest.TestCase):
     """35/3 (UC20 fix2): the submission checklist said "kész" where the matrix said "nem
     igazolt"; the list of unverified claims left out K05 and named met items; (UC14) the
@@ -695,8 +791,21 @@ class CrossCheckTest(unittest.TestCase):
                                ("K12", "nem teljesíthető"))
         self.assertEqual(guard.cross_check([self.MATRIX, checklist]),
                          {"main": "Megfelelési mátrix", "changes": [], "omitted": [],
-                          "contradicted": []})
+                          "contradicted": [], "misaligned": []})
         self.assertIsNone(guard.cross_check([checklist]))
+
+    def test_a_list_out_of_step_with_the_matrix(self):
+        # UC20 .53: K05's row of the list of deviations empty, K12's holding the references
+        deviations = {"name": "Eltéréslista", "columns": ["kod", "elteres", "javaslat"],
+                      "labels": {"kod": "Kód", "elteres": "Eltérés", "javaslat": "Javaslat"},
+                      "rows": rows(("K05", "", ""),
+                                   ("K12", "REF-07: 300 db, REF-12: 200 db", "egyeztetés"),
+                                   ("K02", "IP68 helyett IP67", "egyeztetés"))}
+        self.assertEqual(guard.cross_check([self.MATRIX, deviations])["misaligned"],
+                         [("Eltéréslista", ["K05", "K12"])])
+        deviations["rows"] = rows(("K05", "MID csak DN50-DN300", "tanúsítvány bővítése"),
+                                  ("K12", "48 óra a kért 24 óra helyett", "SLA egyeztetése"))
+        self.assertEqual(guard.cross_check([self.MATRIX, deviations])["misaligned"], [])
 
 
 if __name__ == "__main__":

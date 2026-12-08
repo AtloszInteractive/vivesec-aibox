@@ -809,6 +809,20 @@ def _shown(value):
     return "NULL" if value is None else str(value)
 
 
+# 36/2: the guard's corrections of a reasoning, reported apart from an unbacked "met"
+_REASONED = ("invented", "verdict", "slipped", "count")
+
+
+def _reasoned_item(fix):
+    """"KOV-01 ... (old -> new)" of a correction of compliance_guard.review; a commitment
+    moved back to its own requirement keeps the status: the item names the cell it had
+    and gets."""
+    old, new = fix["old"], fix["new"]
+    if old == new and fix["cells"]:
+        old, new = fix["cells"][0]["old"], fix["cells"][0]["new"]
+    return "%s (%s -> %s)" % (fix["requirement"].strip() or fix["row"] + 1, old, new)
+
+
 def _control_state(control):
     status = control.get("status")
     if status == CHECK_PASSED:
@@ -2283,13 +2297,20 @@ class Task:
         if self._registers is None:
             # the source tables are the registers a "met" row's record is checked in
             self._registers = [
-                {"headers": headers, "rows": rows}
-                for _, headers, rows in item_checks._source_tables(
+                {"name": name, "headers": headers, "rows": rows}
+                for name, headers, rows in item_checks._source_tables(
                     self.store, {self.params_table, self.rules_table} - {None})]
-        fixes = compliance_guard.review(result["columns"], labels, result["rows"], self.lang,
-                                        records=self._registers)
-        step["guarded"] = fixes
         changes = {}
+        # 36/2 (UC16 .53): a markdown table's row pasted into a cell takes its own value
+        piped, left = item_checks.table_cells(result["columns"], labels, result["rows"],
+                                              self.sources)
+        step["piped"] = [{"row": row, "column": column} for row, column in left]
+        for (row, column), value in piped.items():
+            changes.setdefault(column, {})[row] = value
+            result["rows"][row][result["columns"].index(column)] = value
+        fixes = compliance_guard.review(result["columns"], labels, result["rows"], self.lang,
+                                        records=self._registers, texts=self.sources)
+        step["guarded"] = fixes
         for fix in fixes:
             for cell in [{"column": fix["column"], "new": fix["new"]}] + fix.get("cells", []):
                 changes.setdefault(cell["column"], {})[fix["row"]] = cell["new"]
@@ -2805,7 +2826,7 @@ class Task:
                 if record["method"] not in self.plan["methods"]:
                     self.plan["methods"].append(record["method"])
             steps = [dict(step, status=STEP_PENDING, sql=None, table=None, rows=None,
-                          attempts=0, respelt=[], error=None, percent=[], guarded=[])
+                          attempts=0, respelt=[], error=None, percent=[], guarded=[], piped=[])
                      for step in self.plan["steps"]]
             self.plan["steps"] = steps
             missing = self._missing_inputs()
@@ -2930,7 +2951,8 @@ class Task:
         the requirement open takes the matrix's status, in the stored table too, kept for
         the report. Returns ([(title, [codes], main title)] the codes a list of exceptions
         leaves out, [(title, [codes], main title)] the codes met in the matrix that a table
-        holds open)."""
+        holds open, [(title, [codes], main title)] the codes whose row of a list of
+        exceptions holds another item's content or none, 36/2)."""
         tables, stored = [], {}
         for step in steps:
             if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
@@ -2953,7 +2975,7 @@ class Task:
                     != change["new"]:
                 del self._synced[key]
         if not found:
-            return [], []
+            return [], [], []
         changes = {}
         for change in found["changes"]:
             name = stored[change["table"]]
@@ -2965,10 +2987,11 @@ class Task:
         for (name, column), values in changes.items():
             self.store.set_cells(name, column, values)
         return ([(title, codes, found["main"]) for title, codes in found["omitted"]],
-                [(title, codes, found["main"]) for title, codes in found["contradicted"]])
+                [(title, codes, found["main"]) for title, codes in found["contradicted"]],
+                [(title, codes, found["main"]) for title, codes in found["misaligned"]])
 
     def _item_findings(self, steps):
-        omitted, contradicted = self._cross_check(steps)
+        omitted, contradicted, misaligned = self._cross_check(steps)
         outputs = []
         for step in steps:
             if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
@@ -3071,6 +3094,46 @@ class Task:
                 "holds: build this table's verdicts from the matrix's rows (join it on the " \
                 "item's code), so a met item is not listed as open; change the matrix only " \
                 "if its own source does not back the item."
+        # 36/2 (UC20 .53): K05's row of the list of gaps empty, K12's holding the references
+        for title, codes, main in misaligned:
+            items = ", ".join(codes)
+            add("item_aligned_" + title, "control_item_aligned",
+                "%s: the rows of %s hold another item's content or none, set against the "
+                "matrix %s" % (title, items, main), len(codes), table=title, items=items,
+                main=main)
+            findings[-1]["hint"] = "Build this list's rows by joining the matrix on the " \
+                "item's code (not by the order of the rows): each row takes its status, " \
+                "requirement and reasoning from the matrix row of its own code."
+        # 36/2 (UC14 .53): a reasoning with a threshold the requirement does not state, a
+        # verdict against the status, a quote slipped to other rows, a count left short
+        for step in steps:
+            fixes = [fix for fix in step.get("guarded") or () if fix["reason"] in _REASONED] \
+                if step["status"] == STEP_DONE else []
+            if fixes:
+                title = step["title"] or step["name"]
+                items = "; ".join(_reasoned_item(fix) for fix in fixes)
+                add("content_reasoning_" + step["name"], "control_reasoning",
+                    "%s: the reasoning of %d rows does not follow from the requirement's own "
+                    "row and the commitment: %s" % (title, len(fixes), items), len(fixes),
+                    table=title, items=items)
+                findings[-1]["hint"] = "Take each threshold (pieces, inches, hours, months, " \
+                    "occasions) only from the requirement's own row and each commitment only " \
+                    "from the offer, and compare the two by rule: a figure the requirement " \
+                    "does not state is not a requirement. Give each row its own item's code " \
+                    "and status, the reasoning starting with that status; join the tables by " \
+                    "the code, not by the order of the rows. A requirement that asks for a " \
+                    "number of records (e.g. 3 references of the last 5 years) is a count: " \
+                    "filter the register by its conditions and count the rows."
+            piped = step.get("piped") if step["status"] == STEP_DONE else None
+            if piped:
+                title = step["title"] or step["name"]
+                add("content_cells_" + step["name"], "control_cell_table",
+                    "%s: %d cells hold a table row instead of one value" % (title, len(piped)),
+                    len(piped), table=title, column=piped[0]["column"],
+                    items=", ".join(str(cell["row"] + 1) for cell in piped))
+                findings[-1]["hint"] = "Put one value in each cell: the value of the source " \
+                    "table's column the cell stands for, not the whole row of that table " \
+                    "('| R01 | ... |')."
         # 34/6 (UC16 .52): R03's 10% availability against the required 50%, shown as data
         for title, labels in item_checks.shortfalls(
                 self.store, self.sources, outputs,
@@ -3192,22 +3255,37 @@ class Task:
         for step in steps:
             # X26: the engine downgraded a "met" nothing backed; the result shows the
             # corrected status, and is not done: the pairing of the step was wrong
-            fixes = step.get("guarded") if step["status"] == STEP_DONE else None
-            if not fixes:
+            done = step["status"] == STEP_DONE
+            every = (step.get("guarded") or []) if done else []
+            if not (every or (done and step.get("piped"))):
                 continue
             title = step["title"] or step["name"]
             labels = {label["name"]: label["label"]
                       for label in self.store.column_labels(step["table"])}
+            # 36/2: a cell holding a table row the guard could not take a value of
+            piped = step.get("piped") if done else None
+            if piped:
+                column = labels.get(piped[0]["column"]) or piped[0]["column"]
+                items = ", ".join(sorted({labels.get(cell["column"]) or cell["column"]
+                                          for cell in piped}))
+                add("content_cells_" + step["name"], "control_cell_table",
+                    "%s: %d cells hold a table row instead of one value (%s)" % (
+                        title, len(piped), items), rows=len(piped),
+                    table=title, column=column, items=items)
+            reasoned = [fix for fix in every if fix["reason"] in _REASONED]
+            if reasoned:
+                column = labels.get(reasoned[0]["column"]) or reasoned[0]["column"]
+                items = "; ".join(_reasoned_item(fix) for fix in reasoned)
+                add("content_reasoning_" + step["name"], "control_reasoning",
+                    "%s: the reasoning of %d rows of the column %s does not follow from the "
+                    "requirement's own row and the commitment: %s" % (
+                        title, len(reasoned), column, items), rows=len(reasoned),
+                    table=title, column=column, n=len(reasoned), items=items)
+            fixes = [fix for fix in every if fix["reason"] not in _REASONED]
+            if not fixes:
+                continue
             column = labels.get(fixes[0]["column"]) or fixes[0]["column"]
-
-            def item(fix):
-                # a commitment moved back to its own requirement keeps the status: the
-                # item names the commitment it had and gets
-                old, new = fix["old"], fix["new"]
-                if old == new and fix["cells"]:
-                    old, new = fix["cells"][0]["old"], fix["cells"][0]["new"]
-                return "%s (%s -> %s)" % (fix["requirement"].strip() or fix["row"] + 1, old, new)
-            items = "; ".join(item(fix) for fix in fixes)
+            items = "; ".join(_reasoned_item(fix) for fix in fixes)
             add("content_compliance_" + step["name"], "control_compliance",
                 "%s: %d \"met\" statuses of the column %s rest on no commitment of their own "
                 "requirement: %s" % (title, len(fixes), column, items), rows=len(fixes),
@@ -3725,7 +3803,7 @@ class Task:
             "extraction": self.extraction,
             "steps": [{key: step.get(key) for key in
                        ("name", "title", "task", "uses", "output", "status", "sql", "table",
-                        "rows", "attempts", "respelt", "percent", "guarded", "error")}
+                        "rows", "attempts", "respelt", "percent", "guarded", "piped", "error")}
                       for step in steps],
             "trace": self.store.trace(),
             "sources": self._source_list(),

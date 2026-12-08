@@ -258,6 +258,35 @@ class ShortfallTest(StoreCase):
                          [("Lista", ["K02: 12 / 10 (Legfeljebb késés (nap))"])])
 
 
+class TableCellsTest(unittest.TestCase):
+    """36/2 (UC16 .53): the "Kötelező igazolás" cell held the requirements table's raw
+    markdown row ("| R01 | Projektvezető | ... |")."""
+
+    DOC = [("/d/UC16__szerepkori_kovetelmenyek.md", "\n".join([
+        "| Szerepkör | Megnevezés | Kötelező igazolás | Gyakorlat |",
+        "|---|---|---|---|",
+        "| R01 | Projektvezető | C szintű projektvezetői tanúsítvány | legalább 5 év |",
+        "| R02 | Vezető villamostervező | V-T jogosultság | legalább 8 év |"]))]
+    COLUMNS = ["szerepkor", "kotelezo_igazolas", "jelolt"]
+    LABELS = {"szerepkor": "Szerepkör", "kotelezo_igazolas": "Kötelező igazolás",
+              "jelolt": "Jelölt"}
+
+    def test_the_cell_takes_its_columns_value_of_the_row(self):
+        rows = [["R01", "| R01 | Projektvezető | C szintű projektvezetői tanúsítvány | "
+                 "legalább 5 év |", "Kiss Anna"],
+                ["R02", "| R02 | \u2026 | V-T jogosultság | \u2026 |", "Nagy Béla"],
+                ["R03", "B kategóriás jogosítvány", "Tóth Ede"]]
+        self.assertEqual(item_checks.table_cells(self.COLUMNS, self.LABELS, rows, self.DOC),
+                         ({(0, "kotelezo_igazolas"): "C szintű projektvezetői tanúsítvány",
+                           (1, "kotelezo_igazolas"): "V-T jogosultság"}, []))
+
+    def test_a_row_of_no_documents_table_is_left(self):
+        rows = [["R09", "| R09 | Ismeretlen | X | Y |", "Kiss Anna"],
+                ["R01", "Tanúsítvány | érvényes", "Nagy Béla"]]
+        self.assertEqual(item_checks.table_cells(self.COLUMNS, self.LABELS, rows, self.DOC),
+                         ({}, [(0, "kotelezo_igazolas")]))
+
+
 class AgentTest(StoreCase):
     """The checks in a task run: the result is partial with the engine's controls."""
 
@@ -366,6 +395,70 @@ class AgentTest(StoreCase):
         self.assertNotIn("item_missing_", model.calls[2]["user"])
         self.assertEqual(result["status"], office_agent.DONE)
         self.assertEqual(len(result["tables"][0]["rows"]), 6)
+
+    def test_a_table_row_in_a_cell_is_set_or_goes_to_the_reviewer(self):
+        # 36/2 (UC16 .53): the source table's row gives the cell's value; one it does not
+        # hold goes to the reviewer, and is reported if it stays
+        self.store.load("jeloltek", ["Szerepkör", "Jelölt"], [["R01", "Kiss Anna"]],
+                        source={"file": "jeloltek.csv"})
+        matrix = ("SELECT 'R01' AS \"Szerepkör\", '| R01 | Projektvezető | C szintű "
+                  "projektvezetői tanúsítvány | legalább 5 év |' AS \"Kötelező igazolás\", "
+                  "'Kiss Anna' AS \"Jelölt\"")
+        model = ScriptedModel(
+            plan(step("matrix", "matrix", uses=["jeloltek"], output=True, title="Mátrix")),
+            sql(matrix))
+        result = office_agent.run("Szerepkör-mátrix.", self.store, "WORK PACK: jeloltek.csv",
+                                  TableCellsTest.DOC, model=model, lang="Hungarian",
+                                  methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"],
+                         [["R01", "C szintű projektvezetői tanúsítvány", "Kiss Anna"]])
+        unknown = matrix.replace("| R01 | Projektvezető", "| R07 | Projektvezető")
+        model = ScriptedModel(
+            plan(step("matrix", "matrix", uses=["jeloltek"], output=True, title="Mátrix")),
+            sql(unknown), json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run("Szerepkör-mátrix.", self.store, "WORK PACK: jeloltek.csv",
+                                  TableCellsTest.DOC, model=model, lang="Hungarian",
+                                  methods=False, rules=False)
+        self.assertIn("Put one value in each cell", model.calls[2]["user"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        keys = {control["wording"]["key"]: control for control in result["controls"]
+                if control.get("engine")}
+        self.assertEqual(keys["control_cell_table"]["wording"]["items"], "Kötelező igazolás")
+
+    def test_a_reasoning_with_an_invented_threshold_goes_to_the_reviewer(self):
+        # 36/2 (UC14 .53): "legalább 24 hüvelykes" for the bare "6 db kioszk"
+        self.store.load("kovetelmenyek", ["Kód", "Leírás"],
+                        [["KOV-01", "6 db érintőképernyős sorszámkiadó kioszk"],
+                         ["KOV-02", "12 db váróterem-kijelző, legalább 43 hüvelyk"]],
+                        source={"file": "kovetelmenyek.csv"})
+        matrix = ("SELECT 'KOV-01' AS \"Kód\", '6 db érintőképernyős sorszámkiadó kioszk' AS "
+                  "\"Leírás\", '6 db 21,5 hüvelykes érintőképernyős kioszk' AS \"Vállalás\", "
+                  "'eltérés' AS \"Állapot\", 'A követelmény legalább 24 hüvelykes kioszkot ír "
+                  "elő' AS \"Indoklás\" UNION ALL SELECT 'KOV-02', '12 db váróterem-kijelző, "
+                  "legalább 43 hüvelyk', '10 db 43 hüvelykes kijelző', 'eltérés', '12 db "
+                  "helyett 10 db'")
+        model = ScriptedModel(
+            plan(step("matrix", "matrix", uses=["kovetelmenyek"], output=True,
+                      title="Megfelelési mátrix")),
+            sql(matrix), json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run("Megfelelési mátrix.", self.store,
+                                  "WORK PACK: kovetelmenyek.csv", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertIn("- content_reasoning_matrix: Megfelelési mátrix: the reasoning of 1 rows",
+                      model.calls[2]["user"])
+        self.assertIn("a figure the requirement does not state is not a requirement",
+                      model.calls[2]["user"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["tables"][0]["rows"][0][3], "nem igazolt")
+        keys = {control["wording"]["key"]: control for control in result["controls"]
+                if control.get("engine")}
+        self.assertIn("KOV-01", keys["control_reasoning"]["wording"]["items"])
+        self.assertNotIn("control_compliance", keys)
+        self.assertIn("követelmény saját sorából", task_report.phrase(
+            "control_reasoning", "hu", **{key: value for key, value in
+                                          keys["control_reasoning"]["wording"].items()
+                                          if key != "key"}))
 
     def test_without_dates_the_prompts_and_the_result_are_as_before(self):
         self.store.load("t", ["Azonosító", "Név"], [["TAN-0412", "PMP"]],
