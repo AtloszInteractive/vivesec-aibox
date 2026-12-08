@@ -1053,6 +1053,36 @@ from the installation after the one that brought it. The kit in
 runs its installer. After installing a development kit by hand, put that kit
 there (keep the release kit aside) before the next update.
 
+### Virus definitions (`MATRIX_CLAMAV_ONLINE`, Y1)
+
+Every installation (and so every release) brings the definitions of its ClamAV
+image: `pack_release.py` pulls the image at build time, and the `clamav` phase
+(`clamav_deploy.py deploy`) installs the image's `.cvd` files that are newer than
+the ones in `/var/lib/aibox/clamav`, after the same signature and content check
+as an update. The installed definitions are never replaced by older ones.
+
+Between releases an administrator updates them on the administration page
+(Overview, *Virus scanning*), whatever `MATRIX_UPDATE` is:
+
+- *Download now* (only with `MATRIX_CLAMAV_ONLINE=on`, the default): the host runs
+  freshclam in a throwaway container into an empty folder (`fetch-defs`), at most
+  once an hour, failed tries included. Traffic goes to `database.clamav.net` only.
+- *Upload .cvd files*: `main.cvd`, `daily.cvd`, `bytecode.cvd` (whole files, e.g.
+  from another machine's `fetch-defs`), in 2 MiB chunks through the adapter into
+  the instance's updates folder, then *Install the uploaded files*.
+
+The adapter only writes the files and a `clamav-request.json`;
+`vivesec-matrix-clamav-defs.path` starts the root service
+(`matrix_updater/clamav_defs.py request`), which treats the folder as hostile: it
+copies at most three plain files (no links, 256 MiB each) into its own folder,
+removes the uploads, then `update-defs` checks each ClamAV signature with
+`sigtool` in a container without network, refuses a file whose content is another
+database than its name, installs only newer versions, reloads clamd and checks
+EICAR; any failure puts the previous files back. It does not run while an update
+is being installed (`busy`). The result is `clamav-state.json` in every updates
+folder and `/var/lib/vivesec-matrix/updater/clamav-state.json`; the page shows
+it with the version of each file. `python3 clamav_defs.py status` prints it.
+
 ## Model swap (`MATRIX_GEN_MODEL`)
 
 The generation model is one setting, `MATRIX_GEN_MODEL` of the build Spark. The

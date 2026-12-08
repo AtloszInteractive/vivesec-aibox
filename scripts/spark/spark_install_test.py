@@ -82,6 +82,35 @@ class SettingsTest(unittest.TestCase):
                       units["vivesec-matrix-updater-check.service"])
         self.assertIn("/usr/bin/python3 -S ", units["vivesec-matrix-updater-request.service"])
 
+    def test_virus_definition_requests_are_watched_whatever_the_updater(self):
+        conf, _ = si.settings("", env={})
+        self.assertEqual(conf["MATRIX_CLAMAV_ONLINE"], "on")
+        conf, warnings = si.settings("MATRIX_CLAMAV_ONLINE=sometimes\n", env={})
+        self.assertEqual((conf["MATRIX_CLAMAV_ONLINE"], len(warnings)), ("off", 1))
+        office = si.settings("MATRIX_INSTANCES=office\n", env={}, read_instance={"office": OFFICE}.get)[0]
+        units = si.clamav_defs_units(office)
+        self.assertIn("PathExists=/var/lib/vivesec-matrix/adapter/updates/clamav-request.json\n"
+                      "PathExists=/var/lib/vivesec-matrix/instances/office/adapter/updates/clamav-request.json\n",
+                      units[si.CLAMAV_DEFS_PATH])
+        self.assertIn("ExecStart=/usr/bin/python3 -S -B /opt/vivesec-matrix-kit/src/matrix_updater/clamav_defs.py "
+                      "request", units["vivesec-matrix-clamav-defs.service"])
+        self.assertIn(si.CLAMAV_DEFS_PATH, si.VAULT_REARM)
+        self.assertIn("vivesec-matrix-clamav-defs.service", si.VAULT_DEPENDENTS)
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+            fake_run = lambda *args, **_: calls.append(args)  # noqa: E731
+            with mock.patch.multiple(si, ROOT=Path(tmp), UNIT_DIR=Path(tmp), run=fake_run,
+                                     prepare_update_share=lambda share: None):
+                si.phase_updater(conf)  # MATRIX_UPDATE=off
+                self.assertTrue((Path(tmp) / si.CLAMAV_DEFS_PATH).is_file())
+                self.assertIn(("systemctl", "enable", si.CLAMAV_DEFS_PATH), calls)
+                self.assertTrue(any(call[-1] == "publish" for call in calls))
+                calls.clear()
+                si.watch_instance_updates(office)  # the updater is off, the definitions' unit is there
+            self.assertIn("instances/office/adapter/updates/clamav-request.json",
+                          (Path(tmp) / si.CLAMAV_DEFS_PATH).read_text())
+            self.assertEqual(calls[-1], ("systemctl", "restart", si.CLAMAV_DEFS_PATH))
+
     def test_vault_is_off_unless_asked_and_unclear_values_stop(self):
         conf, _ = si.settings("", env={})
         self.assertEqual((conf["MATRIX_VAULT"], conf["MATRIX_VAULT_UNLOCK"]), ("off", "keyfile"))
@@ -102,7 +131,7 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(text.count("AIBOX_VAULT_SIZE="), 1)
         self.assertIn("AIBOX_VAULT_SIZE=1T\n", text)
         self.assertIn("AIBOX_VAULT_LINKS=/var/lib/vivesec-matrix\n", text)
-        self.assertIn("AIBOX_VAULT_REARM=vivesec-matrix-updater-request.path\n", text)
+        self.assertIn("AIBOX_VAULT_REARM=vivesec-matrix-updater-request.path vivesec-matrix-clamav-defs.path\n", text)
         self.assertIn("Requires=aibox-vault.service", si.vault_dropin_text())
 
     def test_graph_is_off_unless_asked_and_unknown_values_fall_back(self):

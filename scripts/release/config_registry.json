@@ -6606,6 +6606,23 @@
       ]
     },
     {
+      "name": "MATRIX_CLAMAV_ONLINE",
+      "component": "install",
+      "category": "install",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Anything else falls back to off: the administration page offers only the upload of .cvd files.",
+      "impact": "Virus definitions from the administration page (Y1, matrix_updater/clamav_defs.py): on lets an administrator have the host download them with freshclam from database.clamav.net, at most once an hour; off keeps the box offline. Uploaded .cvd files are installed in both cases, only after their ClamAV signature and content were checked and only when newer.",
+      "change": "install",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
       "name": "MATRIX_UPDATE_URL",
       "component": "install",
       "category": "install",
