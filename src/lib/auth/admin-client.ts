@@ -427,7 +427,7 @@ async function adapterUpload<T>(endpoint: string, file: File): Promise<T> {
 export type TemplateNotice = { code: string; detail?: string };
 
 /** The file as base64, read in the browser (no call stack limit on big files). */
-function fileBase64(file: File): Promise<string> {
+function fileBase64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error);
@@ -718,3 +718,77 @@ export const rollbackUpdate = (restoreData: boolean) =>
 
 /** Asks the host updater to check the update server now instead of at its next timer run. */
 export const checkUpdate = () => adapterAdmin<{ update: UpdateState }>("update/check", {});
+
+/* ------------------------------------------------------------------ virus definitions (Y1) */
+
+export const CLAMAV_FILES = ["main.cvd", "daily.cvd", "bytecode.cvd"] as const;
+export type ClamavFile = (typeof CLAMAV_FILES)[number];
+
+/** The host's definition state as the adapter passes it on (adapter/clamav_defs.py clean_state). */
+export type ClamavHostState = {
+  status: "running" | "updated" | "up_to_date" | "failed" | null;
+  action: "download" | "upload" | null;
+  by: string | null;
+  at: string | null;
+  finished_at: string | null;
+  error: string | null;
+  detail: string | null;
+  files: Partial<Record<ClamavFile, number>>;
+  clamd: string | null;
+  online: boolean;
+  last_download_at: string | null;
+  download_every_seconds: number;
+};
+
+/** An uploaded file; version and build are what its header claims, checked only on installation. */
+export type ClamavUpload = {
+  name: ClamavFile;
+  size: number;
+  complete: boolean;
+  version: number | null;
+  build: string | null;
+};
+
+export type ClamavDefs =
+  | { available: false }
+  | {
+      available: true;
+      host: ClamavHostState;
+      pending: { since_seconds: number; stuck: boolean; action: string | null } | null;
+      uploads: ClamavUpload[];
+      file_max: number;
+      chunk_max: number;
+    };
+
+export const readClamavDefs = () => adapterAdmin<ClamavDefs>("clamav");
+
+// Raw bytes per call: its base64 JSON stays far below the relays' body limits.
+const CLAMAV_CHUNK = 2 * 1024 * 1024;
+
+/** Uploads a .cvd file in chunks; `onProgress` gets the bytes sent so far. */
+export async function uploadClamavFile(
+  file: File,
+  name: ClamavFile,
+  onProgress: (sent: number) => void,
+): Promise<ClamavUpload> {
+  let offset = 0;
+  for (;;) {
+    const end = Math.min(file.size, offset + CLAMAV_CHUNK);
+    const data = await fileBase64(file.slice(offset, end));
+    const { upload } = await adapterAdmin<{ upload: ClamavUpload }>("clamav/upload", {
+      name,
+      offset,
+      total: file.size,
+      data,
+    });
+    onProgress(end);
+    if (end >= file.size) return upload;
+    offset = end;
+  }
+}
+
+export const discardClamavUploads = () => adapterAdmin<ClamavDefs>("clamav/discard", {});
+
+export const downloadClamavDefs = () => adapterAdmin<ClamavDefs>("clamav/download", {});
+
+export const installClamavUploads = () => adapterAdmin<ClamavDefs>("clamav/install", {});
