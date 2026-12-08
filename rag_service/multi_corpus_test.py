@@ -144,6 +144,67 @@ class MultiCorpusSearchTest(unittest.TestCase):
     def _fresh_store(self):
         return store.RagStore()
 
+    # -- the same question, the same passages (36/1, Z1) ---------------------
+    def test_passages_of_an_equal_score_come_in_the_same_order_whatever_the_index_order(self):
+        paths = ["/storage/drives/ops/copy%d.txt" % index for index in range(6)]
+        orders = []
+        for indexed in (paths, list(reversed(paths))):
+            ops = self._fresh_store()
+            with patch.object(ops, "_embed", side_effect=lambda texts: [[1.0, 0.0] for _ in texts]):
+                for path in indexed:
+                    ops._index_document("ops-4444", "default", path, path.rsplit("/", 1)[-1],
+                                        [(1, "root", "Canteen menu for Monday, %s" % path[-5])],
+                                        None, None)
+                contexts, _ = ops.search_context("ops-4444", "canteen menu", top_k=4)
+            orders.append([context["chunk_id"] for context in contexts])
+        self.assertEqual(len(orders[0]), 4)
+        self.assertEqual(orders[0], orders[1])
+
+    def test_a_question_is_embedded_once_and_asked_again_with_the_same_vector(self):
+        calls = []
+
+        def embed(texts):
+            calls.append(list(texts))
+            return [[1.0, 0.0] for _ in texts]
+
+        ops = self._fresh_store()
+        with patch.object(ops, "_embed", side_effect=embed):
+            ops._index_document("ops-4444", "default", self.NOISE, "canteen.txt",
+                                [(1, "root", "Canteen menu for Monday")], None, None)
+            calls.clear()
+            first, _ = ops.search_context("ops-4444", "canteen menu", top_k=3)
+            asked = len(calls)
+            second, _ = ops.search_context("ops-4444", "canteen menu", top_k=3)
+            self.assertEqual(len(calls), asked)
+            self.assertEqual(first, second)
+            ops.search_context("ops-4444", "monday", top_k=3)
+            self.assertGreater(len(calls), asked)
+
+
+class QueryVectorsTest(unittest.TestCase):
+    def test_a_failed_vector_is_asked_again_and_the_oldest_question_leaves_first(self):
+        import retrieval
+        calls = []
+
+        def embed(texts):
+            calls.append(list(texts))
+            return [[] if text == "down" else [float(len(text))] for text in texts]
+
+        cache = retrieval.QueryVectors(size=2)
+        self.assertEqual(cache.get("b", ["a", "down", "a"], embed), [[1.0], [], [1.0]])
+        self.assertEqual(calls, [["a", "down"]])
+        self.assertEqual(cache.get("b", ["down"], embed), [[]])
+        cache.get("b", ["bb", "ccc"], embed)
+        cache.get("b", ["bb", "a"], embed)
+        cache.get("other", ["bb"], embed)
+        self.assertEqual(calls[2:], [["bb", "ccc"], ["a"], ["bb"]])
+
+    def test_a_tie_is_decided_by_the_chunk_id_below_the_reported_precision(self):
+        import retrieval
+        hits = [(0.8000000001, "c"), (0.8, "a"), (0.9, "z"), (0.7999999999, "b")]
+        hits.sort(key=lambda hit: retrieval.rank_key(*hit))
+        self.assertEqual([chunk_id for _, chunk_id in hits], ["z", "a", "b", "c"])
+
 
 class SqliteHybridSearchTest(MultiCorpusSearchTest):
     def setUp(self):
