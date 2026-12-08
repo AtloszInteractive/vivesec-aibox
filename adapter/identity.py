@@ -60,6 +60,8 @@ MIN_RSA_BITS = 2048
 MAX_TOKEN_BYTES = 16384
 LOCAL_USER_PREFIX = "local:"
 MAX_VVS_USER_CHARS = 256
+# The `amr` value of the auth service's Matrix tunnel tokens (auth_service/tunnel.py).
+TUNNEL_AMR = "vivesecbox-tunnel"
 
 # ASN.1 DigestInfo prefix for SHA-256 (RFC 8017 sec 9.2, note 1).
 _SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
@@ -80,7 +82,7 @@ class Identity:
 
     def __init__(self, user, source, upn=None, groups=None, roles=None,
                  session=None, expires=None, drives=None, name=None,
-                 vvs_user=None, local=False):
+                 vvs_user=None, local=False, tunnel=False):
         self.user = user or ""
         # The display name the identity assertion carries; for the UI only.
         self.name = name or ""
@@ -97,6 +99,9 @@ class Identity:
         self.vvs_user = vvs_user or None
         # A caller of the box's own web channel (as_local), not of the ViVeSecBox.
         self.local = bool(local)
+        # A token of the ViVeSecBox's Matrix tunnel (amr vivesecbox-tunnel): its
+        # vvs_user is the ViVeSecBox user making this very request.
+        self.tunnel = bool(tunnel)
 
     def as_local(self):
         """This identity as a web-channel caller: a separate user namespace, so a
@@ -107,7 +112,7 @@ class Identity:
         return Identity(LOCAL_USER_PREFIX + self.user, self.source, upn=None,
                         groups=self.groups, roles=self.roles, session=self.session,
                         expires=self.expires, drives=drives, name=self.name,
-                        vvs_user=self.vvs_user, local=True)
+                        vvs_user=self.vvs_user, local=True, tunnel=self.tunnel)
 
     @property
     def directory_key(self):
@@ -475,13 +480,15 @@ class Verifier:
                     or any(ord(c) < 32 or ord(c) == 127 for c in vvs_user):
                 raise IdentityError("token vvs_user claim is invalid")
             vvs_user = vvs_user.strip()
+        amr = claims.get("amr")
+        tunnel = isinstance(amr, list) and TUNNEL_AMR in amr
         return Identity(user, SOURCE_TOKEN, upn=upn, name=display_name,
                         groups=_as_list(claims.get("groups")),
                         roles=_as_list(claims.get("roles")),
                         session=str(token_session) if token_session is not None else header_session,
                         expires=claims.get("exp"),
                         drives=None if drives is None else _as_list(drives),
-                        vvs_user=vvs_user)
+                        vvs_user=vvs_user, tunnel=tunnel)
 
 
 def web_verifier(base, env=None, two_channel=False, warn=None):

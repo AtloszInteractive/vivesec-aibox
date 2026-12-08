@@ -88,6 +88,9 @@ class Settings:
         self.tunnel_autocreate_roles = TUNNEL_AUTOCREATE_MODES.get(self.tunnel_autocreate)
         # The ViVeSecBox owner (VVS-Permissions: owner) administers the box.
         self.tunnel_owner_admin = values.get("tunnel_owner_admin", False) is True
+        # The tunnel front checks the paired app's ViVeSecBox (MATRIX_TUNNEL_PKI=paired), so a
+        # tunnel identity is that box's user: a paired app's tunnel token names it (vvs_user).
+        self.tunnel_paired_box = values.get("tunnel_paired_box", False) is True
         # Rooms every automatically created tunnel user starts with.
         self.tunnel_default_drives = list(values.get("tunnel_default_drives") or [])
         # Apps (P3): main first; a paired app's tokens carry the linked VVS user.
@@ -178,6 +181,10 @@ class Settings:
         if owner not in ("on", "off"):
             warn("invalid AUTH_TUNNEL_OWNER_ADMIN=%r, using off" % owner)
         values["tunnel_owner_admin"] = owner == "on"
+        paired_box = text("AUTH_TUNNEL_PAIRED_BOX", "off").lower()
+        if paired_box not in ("on", "off"):
+            warn("invalid AUTH_TUNNEL_PAIRED_BOX=%r, using off" % paired_box)
+        values["tunnel_paired_box"] = paired_box == "on"
         codes = text("AUTH_LINK_CODES", "off").lower()
         if codes not in ("on", "off"):
             warn("invalid AUTH_LINK_CODES=%r, using off" % codes)

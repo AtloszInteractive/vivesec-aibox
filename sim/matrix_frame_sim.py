@@ -12,7 +12,9 @@ request to /__tunnel/<path>, and relays those to the gateway the way the tunnel
 front does after a verified client certificate: the forward key,
 `X-Matrix-Client-Verify: SUCCESS` and the ViVeSecBox identity headers. Like the
 real frame socket it carries only Content-Type and Accept from the page, so a
-UI change that relies on another header shows up here. Development only.
+UI change that relies on another header shows up here. `--vvs-drive` adds the
+drive the user is on (the gateway hands it to another app, e.g. the Office AI
+of the app switcher, when its adapter lists that drive). Development only.
 
 The Office AI bootloader (P8) loads from the paired adapter instead:
 
@@ -96,8 +98,9 @@ def handler_for(args, forward_key, context=None):
             if context is None:
                 headers.update({"X-Matrix-Forward-Key": forward_key, "X-Matrix-Client-Verify": "SUCCESS",
                                 "X-Matrix-Peer": "frame-sim"})
-            elif args.vvs_drive:
-                # Like the ViVeSecBox: the urlsafe base64 of the UTF-8 drive path.
+            if args.vvs_drive:
+                # Like the ViVeSecBox: the urlsafe base64 of the UTF-8 drive path. Through the
+                # tunnel the gateway uses it only for another app (Y2: the Office AI's room).
                 headers["VVS-Drive"] = base64.urlsafe_b64encode(args.vvs_drive.encode("utf-8")).decode("ascii")
             # The real tunnel drops the query string of a GET.
             path = self.path[len("/__tunnel"):]
@@ -142,7 +145,8 @@ def main():
                         help="paired adapter TLS URL: relay over mutual TLS instead of the Matrix tunnel")
     parser.add_argument("--pki", default="", help="the box PKI of sim/box_pairing.py (with --adapter)")
     parser.add_argument("--vvs-drive", default="",
-                        help="drive path for the VVS-Drive header, e.g. /storage/drives/demo/ (with --adapter)")
+                        help="drive path for the VVS-Drive header, e.g. /storage/drives/demo/ (the drive "
+                             "the user is on in the ViVeSecBox)")
     parser.add_argument("--vvs-user", required=True)
     parser.add_argument("--vvs-session", default="frame-sim")
     parser.add_argument("--port", type=int, default=8199)

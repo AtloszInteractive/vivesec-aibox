@@ -173,6 +173,37 @@ class ChannelHttpTest(StandaloneHttpCase):
                          (200, [HR, TEAM], "vvs-17"))
         self.assertEqual(self.send("GET", "/api/v1/ui/rooms", self.box())[0], 404)
 
+    def test_a_tunnel_caller_of_a_paired_box_gets_the_drives_its_box_confirms(self):
+        # Y2: the Matrix app switcher's token names the ViVeSecBox user (amr
+        # vivesecbox-tunnel); the box decides its drives, as on the tile.
+        asked = []
+
+        class Probe:
+            def drives_for(self, user, fresh=False, strict=False):
+                asked.append(user)
+                return [FINANCE] if user == "lars" else []
+
+        with patch.object(self.service, "DRIVE_PROBE", Probe()), \
+                patch.object(self.service, "SCOPE_BOX_PROBE", True):
+            tunnel = dict(vvs_user="lars", amr=["vivesecbox-tunnel"])
+            headers = self.web(**tunnel)
+            del headers["VVS-Drive"]
+            status, body = self.send("GET", "/api/v1/ui/rooms", headers)
+            self.assertEqual((status, body["drives"]), (200, [TEAM, FINANCE]))
+            self.assertEqual(self.scope_of(self.web(drive=FINANCE, **tunnel)), [FINANCE, TEAM])
+            self.assertEqual(self.send("GET", "/api/v1/ui/scope", self.web(drive=HR, **tunnel))[0], 403)
+            # A web sign-in (no tunnel amr) and a tunnel token without its user get no probe.
+            self.assertEqual(self.send("GET", "/api/v1/ui/scope",
+                                       self.web(drive=FINANCE, vvs_user="lars"))[0], 403)
+            self.assertEqual(self.send("GET", "/api/v1/ui/scope",
+                                       self.web(drive=FINANCE, amr=["vivesecbox-tunnel"]))[0], 403)
+            self.assertEqual(set(asked), {"lars"})
+            asked.clear()
+            with patch.object(self.service, "SCOPE_BOX_PROBE", False):
+                self.assertEqual(self.send("GET", "/api/v1/ui/scope",
+                                           self.web(drive=FINANCE, **tunnel))[0], 403)
+            self.assertEqual(asked, [])
+
     # -- the mutual-TLS channel ------------------------------------------------
     def test_the_vivesecbox_names_only_its_own_users_and_drives(self):
         status, body = self.send("GET", "/api/v1/ui/init", self.box("lars"))
