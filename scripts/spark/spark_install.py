@@ -1818,7 +1818,10 @@ def auth_app_env(conf):
     return {"AUTH_APPS": ",".join(instance["id"] for instance in all_instances(conf)),
             # Empty overrides what an older container had (auth_deploy.py keeps unset AUTH_* lines).
             "AUTH_PAIRED_APPS": paired["id"] if paired else "",
-            "AUTH_LINK_KEY_FILE": "/data/auth/" + LINK_KEY if paired else ""}
+            "AUTH_LINK_KEY_FILE": "/data/auth/" + LINK_KEY if paired else "",
+            # The tunnel front checks the paired ViVeSecBox: its users reach their drives in the
+            # paired app through the Matrix app switcher too (Y2).
+            "AUTH_TUNNEL_PAIRED_BOX": "on" if paired and matrix_relay_on(conf, paired) else "off"}
 
 
 def phase_auth(conf):

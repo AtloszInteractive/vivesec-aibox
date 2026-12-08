@@ -249,6 +249,13 @@ POST /auth/tunnel/token   X-Auth-Service-Key + X-Auth-Tunnel-Key
   rooms), with `sid = tunnel-<hash of VVS-User and VVS-Session>` and
   `amr = ["vivesecbox-tunnel"]`. The ViVeSecBox sign-in stands in for the
   password and the TOTP code; whether that is acceptable is a customer decision.
+- A token of the paired app (`AUTH_PAIRED_APPS`, the app switcher of the Matrix
+  tunnel) names the ViVeSecBox user (`vvs_user`) when that user's own link names
+  this identity, or with `AUTH_TUNNEL_PAIRED_BOX=on` (default off; the Spark
+  installer sets it when `MATRIX_TUNNEL_PKI=paired`, i.e. the tunnel front checks
+  the paired ViVeSecBox's certificate, so the tunnel identity is that box's user).
+  The paired adapter then asks the ViVeSecBox which drives that user reaches
+  (its box probe), as on its own tile; a main token never carries it.
 
 ```bash
 docker exec -it vivesec-auth python /app/auth_service/manage.py tunnel-map set <VVS-User> anna

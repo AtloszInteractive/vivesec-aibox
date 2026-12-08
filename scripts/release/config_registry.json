@@ -5018,6 +5018,23 @@
       ]
     },
     {
+      "name": "AUTH_TUNNEL_PAIRED_BOX",
+      "component": "auth",
+      "category": "security",
+      "type": "enum",
+      "default": "off",
+      "allowed": "off, on",
+      "fail_safe": "Anything else is off (with a warning): a paired app's tunnel token names the ViVeSecBox user only when that user's own link names the identity, so the Matrix app switcher reaches only the paired app's local rooms (and linked drives).",
+      "impact": "on: a tunnel token of the paired app (AUTH_PAIRED_APPS) names its ViVeSecBox user (vvs_user claim), and the paired adapter asks that ViVeSecBox which drives the user reaches (ADAPTER_SCOPE_BOX_PROBE), as on its own tile. Only right when the tunnel front checks the paired ViVeSecBox's certificate: the Spark installer sets it on exactly when MATRIX_TUNNEL_PKI=paired and a paired instance exists.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "off",
+        "on"
+      ]
+    },
+    {
       "name": "AUTH_LINK_CODES",
       "component": "auth",
       "category": "security",

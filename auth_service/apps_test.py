@@ -284,6 +284,20 @@ class TunnelAppTest(AppsTestCase):
         self.assertNotIn("vvs_user", self.verifier(config.DEFAULT_AUDIENCE).verify_token(
             self.auth.issue_tunnel_token(VVS_USER)["token"]))
 
+    def test_a_paired_box_tunnel_names_its_vivesecbox_user_to_the_paired_app(self):
+        # Y2: the tunnel front checks the paired ViVeSecBox, so its user reaches its drives
+        # in the paired app without a link; main and an unpaired box stay as they were.
+        self.office_user("anna")
+        tunnel.write_map(self.auth.settings.tunnel_users_file, {VVS_USER: "anna", OTHER_VVS: "anna"})
+        verifier = self.verifier(self.auth.settings.app_audience("office"))
+        self.assertNotIn("vvs_user", verifier.verify_token(
+            self.auth.issue_tunnel_token(OTHER_VVS, app="office")["token"]))
+        self.auth.settings.tunnel_paired_box = True
+        self.assertEqual(verifier.verify_token(
+            self.auth.issue_tunnel_token(OTHER_VVS, app="office")["token"])["vvs_user"], OTHER_VVS)
+        self.assertNotIn("vvs_user", self.verifier(config.DEFAULT_AUDIENCE).verify_token(
+            self.auth.issue_tunnel_token(OTHER_VVS)["token"]))
+
     def test_only_main_creates_tunnel_users_or_makes_the_owner_an_administrator(self):
         self.auth.settings = config.Settings(data_dir=self.dir, apps=["office"], paired_apps=["office"],
                                              tunnel_autocreate="analyst", tunnel_owner_admin=True)

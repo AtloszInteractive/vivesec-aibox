@@ -626,8 +626,10 @@ class Authenticator:
         its own channel, link_account); another app needs the mapped user to be
         its member already. The identity's automatic account joins main once
         (`_auto_join`), also when the paired app created it. A paired app's
-        token carries `vvs_user` only when the user's own link names this very
-        identity."""
+        token carries `vvs_user` when the user's own link names this very
+        identity, or with AUTH_TUNNEL_PAIRED_BOX=on (the tunnel front checks the
+        paired ViVeSecBox's certificate, so the identity is that box's user): its
+        adapter then asks that box for the user's drives (Y2)."""
         app = self._app(app)
         identity = tunnel.normalize_vvs_user(vvs_user)
         if identity is None:
@@ -643,7 +645,8 @@ class Authenticator:
         user = self._tunnel_visit(user, app)
         claims = tunnel.token_claims(self.settings, user, tunnel.session_id(identity, vvs_session or ""),
                                      self.clock(), app)
-        if app in self.settings.paired_apps and self._active_link(user["username"]) == identity:
+        if app in self.settings.paired_apps and (
+                self.settings.tunnel_paired_box or self._active_link(user["username"]) == identity):
             claims["vvs_user"] = identity
         return {"token": tunnel.sign(claims, self.jwt_secret), "expires_at": claims["exp"],
                 "user": session_user(user), "app": app, "apps": self._member_apps(user)}
