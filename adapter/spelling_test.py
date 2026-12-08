@@ -36,8 +36,17 @@ MISSPELT = {
     "ertek": ["érték", "értek", "érte"],
     "justiert": ["justiért"],
     "lotokra": ["lótokra", "lotokba"],
+    # 35/4: the 6-3 rule
+    "börtönkapcsolattartóval": ["kapcsolatorientált"],
+    "labdarúgóvilágbajnokság": [],
+    "tűzvédelmiszakértő": ["tűzvédelmi-szakértő"],
 }
 GERMAN = {"justiert"}
+# What the stub's rag_service names as the 6-3 rule's spellings (35/4).
+HYPHENS = {
+    "börtönkapcsolattartóval": ["börtön-kapcsolattartóval"],
+    "labdarúgóvilágbajnokság": ["labdarúgó-világbajnokság", "labdarúgóvilág-bajnokság"],
+}
 
 
 class Stub(BaseHTTPRequestHandler):
@@ -51,6 +60,9 @@ class Stub(BaseHTTPRequestHandler):
             out = {"ok": True, "available": True, "unknown": {
                 word: MISSPELT[word] for word in body["words"] if word in MISSPELT and
                 not (word in GERMAN and "de" in body.get("accept", []))}}
+            if body.get("hyphen"):
+                out["hyphen"] = {word: HYPHENS[word] for word in out["unknown"]
+                                 if word in HYPHENS}
         else:
             out = {"ok": True, "available": False, "reason": "no hunspell"}
         data = json.dumps(out).encode("utf-8")
@@ -211,6 +223,47 @@ class CheckTest(Base):
                                          "Hungarian", ask=self.ask({}))
         self.assertIn("skipped", stats)
         self.assertEqual(self.asked, [])
+
+    def test_a_verb_form_the_dictionary_takes_wrongly_is_set_right(self):
+        # 35/4 (34/6): hu_HU takes "Javasolom"; "javasolja" and a quoted form stay
+        text = ("Javasolom a cserét, és a csapat is javasolja. Érezem a súlyát, "
+                "„javasolom” idézve, és elemezi a fájlat.")
+        out, stats = spelling.check(text, "Hungarian", ask=self.ask({"fájlat": "fájlt"}))
+        self.assertEqual(out, "Javaslom a cserét, és a csapat is javasolja. Érzem a súlyát, "
+                              "„javasolom” idézve, és elemzi a fájlt.")
+        self.assertEqual(stats["fixed"], {"Javasolom": "Javaslom", "Érezem": "Érzem",
+                                          "elemezi": "elemzi", "fájlat": "fájlt"})
+        self.assertNotIn("Javasolom", Stub.calls[0]["words"])
+        # without the dictionary too; mark only names them; a source's form stays
+        Stub.available = False
+        self.assertEqual(spelling.check("Javasolom.", "Hungarian")[0], "Javaslom.")
+        Stub.available = True
+        with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "mark"}):
+            out, stats = spelling.check("Javasolom.", "Hungarian")
+        self.assertEqual((out, stats["unknown"]), ("Javasolom.", ["Javasolom"]))
+        self.assertEqual(spelling.check("Javasolom.", "Hungarian", "javasolom")[0],
+                         "Javasolom.")
+
+    def test_a_long_compound_gets_the_hyphen_of_the_6_3_rule(self):
+        # 35/4 (34/6): "börtönkapcsolattartó"; the model's own hyphen went wrong
+        text = ("A börtönkapcsolattartóval egyeztet a labdarúgóvilágbajnokság előtt a "
+                "tűzvédelmiszakértő.")
+        reply = {"labdarúgóvilágbajnokság": "labdarúgó-világbajnokság",
+                 "tűzvédelmiszakértő": "tűzvédelmi-szakértő"}
+        out, stats = spelling.check(text, "Hungarian", ask=self.ask(reply))
+        self.assertEqual(out, "A börtön-kapcsolattartóval egyeztet a labdarúgó-világbajnokság "
+                              "előtt a tűzvédelmiszakértő.")
+        self.assertEqual(stats["kept"], ["tűzvédelmiszakértő"])
+        self.assertTrue(Stub.calls[0]["hyphen"])
+        # one spelling: no model call for it; several: the model picks one of them
+        user = self.asked[0][1]
+        self.assertNotIn('"börtönkapcsolattartóval"', user)
+        self.assertIn("one of: labdarúgó-világbajnokság, labdarúgóvilág-bajnokság", user)
+        # a hyphen the rule does not give is no correction
+        out, stats = spelling.check(text, "Hungarian", ask=self.ask(
+            {"labdarúgóvilágbajnokság": "labdarúgóvi-lágbajnokság"}))
+        self.assertIn("a labdarúgóvilágbajnokság előtt", out)
+        self.assertIn("A börtön-kapcsolattartóval", out)
 
 
 class LlmTest(Base):

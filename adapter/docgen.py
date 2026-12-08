@@ -259,9 +259,10 @@ _ORDERED_LINE = re.compile(r"^([ \t]*)(\d{1,3})([.)])\s+(.*)$")
 _QUOTE_LINE = re.compile(r"^\s{0,3}>\s?(.*)$")
 _AUDIT_TITLE = re.compile(r"^\W*adatkontroll\b", re.I)
 
-# The answer's source markers ("[#2]", "[#1][#3]", "[#1, #2]") point at the
-# source cards of the chat screen; a saved document has no such cards (X12).
-_CITE_RUN = re.compile(r"([ \t]*)(?:\[#\d+(?:[ \t]*[,;][ \t]*#?\d+)*\][ \t]*)+")
+# The answer's source markers ("[#2]", "[#1][#3]", "[#1, #2]", "[#1]-[#3]") point at
+# the source cards of the chat screen; a saved document has no such cards (X12).
+_CITE_MARK = r"\[#\d+(?:[ \t]*[,;\-\u2013][ \t]*#?\d+)*\]"
+_CITE_RUN = re.compile(r"([ \t]*)%s(?:[ \t]*[-\u2013]?[ \t]*%s)*[ \t]*" % (_CITE_MARK, _CITE_MARK))
 _INLINE_CODE = re.compile(r"`[^`]+`")
 _CLOSING = ".,;:!?)]}\u00bb\u201d\u2019\u2026"
 _CLOSING_EMPHASIS = re.compile(r"[*_]+(?=$|[\s|.,;:!?)])")

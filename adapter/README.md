@@ -227,6 +227,17 @@ Matrix) passes `answer_guard.py` after the model wrote it, on every model:
   source's unaccented word with an ending of at most four letters ("lotokra" of "Lot").
   Scan of 8403 saved Hungarian texts (no sources given): 171 words would change, most of
   them column names a real answer's sources protect, the rest true fixes ("proza").
+  35/4 (34/6, "Javasolom"; the 6-3 rule): hu_HU takes a few verb forms that keep a stem
+  vowel the language drops; a fixed table (`WRONG_FORMS`: "javasolom" → "javaslom",
+  "érezem" → "érzem", "elemezi" → "elemzi", …) replaces them with `fix` before the
+  dictionary, without a model call and without the rag_service, keeping the initial
+  case; quotes and a source's own word stay; `mark` lists them as unknown. A Hungarian
+  word Hunspell rejects that is a long compound (`POST /spell` with `"hyphen": true`:
+  two parts it takes, more than six syllables, three or more members) gets the rule's
+  hyphen: with one spelling it is replaced without the model ("börtönkapcsolattartó" →
+  "börtön-kapcsolattartó"), with several the model is offered them and may pick only one
+  of them; any other added hyphen is refused as before. An adjective and a noun written
+  together ("tűzvédelmiszakértő") get no spelling and go on to the model and the smoothing.
 - **Smoothing** (test 10, 33/6; UC38 "ki van töltve nélkülözve", "érdemes mielőtt
   intéznie", CP-5 "Egy further megállapítás"; `ADAPTER_SMOOTH`, default `on`, only with
   `ADAPTER_SPELLCHECK=fix`): the model breaks a Hungarian sentence now and then while it
@@ -3133,6 +3144,13 @@ total, a list, all of something) and its files are read whole instead
   of an equation of the answer, or one operation of two other figures of the answer; a
   two-group figure ("226 00") only before a currency (Ft, HUF, forint, EUR, USD, DKK, kr,
   €, $), so times and columns ("10 20") stay. No such reading, or several: it stays.
+  35/4 (X45 remainder): the figure may be bold, end in ",-", have `[#n]` markers before
+  its currency ("forint", "euró" with endings too); a further reading is the sum of the
+  column above it or the sum or difference of two source figures of at least 1000 (the
+  UC39 "T-200 + T-220 = 226 00 Ft" with no equation the answer writes). A figure a
+  digit short that no reading restores stays in the answer, and a note under it says a
+  figure's grouping is broken, to be checked against the source (backend label `(number
+  grouping: noted)`); a phone-number-like grouping that no digit fixes is not noted.
 - **Names of organisations** (test 9, X32, Matrix M5-4: "Nemzeti Bank Pénzügyi Nyomozati
   Iroda", then "Szankciós Iroda"): the grounding rules (`NAMES_RULE`) let the model name
   an authority, institution, court or bank only as CONTEXT writes it, else in general
@@ -3297,7 +3315,9 @@ accent-folded):
   `office_grounding.drawn_from`: at least 6 content words beyond the question's,
   60% of them in a passage; backend `(uncited, drawn from the passages)`, held to
   the sources' figures like a cited answer). Grouped markers ("[#1, #3]",
-  "[#2-#4]") are written as single ones (`split_citations`) before every check, so
+  "[#2-#4]", and since 35/4 the range of two markers "[#1]-[#3]", at most 10, in the UI
+  too: `live-parse.ts` `citeRefs`, for stored answers) are written as single ones
+  (`split_citations`) before every check, so
   they count as citations (X41: the note stood under a sourced answer), and a marker
   between a number and its ending moves after the ending ("2 [#1]-ben" -> "2-ben
   [#1]"), one glued to a number or code gets a space (`place_citations`, X45); when it

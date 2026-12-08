@@ -257,7 +257,14 @@ class Handler(BaseHTTPRequestHandler):
             unknown, foreign = spell.classify(lang, words, accept)
         except spell.Unavailable as e:
             return self._ok(available=False, reason=str(e))
-        self._ok(available=True, unknown=unknown, foreign=foreign)
+        extra = {}
+        if body.get("hyphen") is True and unknown:
+            # 35/4: the 6-3 rule's hyphenated spellings of the rejected words
+            try:
+                extra["hyphen"] = spell.hyphen_splits(lang, list(unknown))
+            except spell.Unavailable as e:
+                sys.stderr.write("[rag] spell: hyphen check skipped: %s\n" % e)
+        self._ok(available=True, unknown=unknown, foreign=foreign, **extra)
 
     # ----- structured extraction (A2) ---------------------------------------
     def _extract_document(self):

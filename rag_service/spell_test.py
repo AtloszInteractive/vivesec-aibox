@@ -93,6 +93,21 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(hu.seen, [["premises", "ellenőrizzi", "fájlat", "rendben", "suchen",
                                     "details"]])
 
+    def test_the_hyphen_splits_of_a_long_compound_come_on_request(self):
+        # 35/4: the 6-3 rule ("börtön-kapcsolattartó")
+        words = {"börtön", "kapcsolat", "tartó", "kapcsolattartó", "börtönkapcsolat"}
+        hu = FakeChecker({"börtönkapcsolattartó"})
+        rejected = lambda lang, parts: {p for p in parts if p not in words}  # noqa: E731
+        with patch.dict(spell._CHECKERS, {"hu": hu}, clear=True), \
+                patch.object(spell, "_rejected", rejected):
+            _, plain = self.post({"lang": "hu", "words": ["börtönkapcsolattartó"]})
+            status, body = self.post({"lang": "hu", "words": ["börtönkapcsolattartó", "rendben"],
+                                      "hyphen": True})
+        self.assertNotIn("hyphen", plain)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["hyphen"], {"börtönkapcsolattartó": [
+            "börtön-kapcsolattartó", "börtönkapcsolat-tartó"]})
+
 
 @unittest.skipUnless(spell.status().get("hu"), "hunspell with hu_HU is not installed")
 class HunspellTest(unittest.TestCase):
@@ -110,6 +125,17 @@ class HunspellTest(unittest.TestCase):
                                                  "megerítenek"], accept=["en", "de"])
         self.assertEqual(foreign, {"available": "en", "details": "en", "suchen": "de"})
         self.assertEqual(list(unknown), ["megerítenek"])
+
+    def test_the_6_3_rule_splits_a_long_compound_but_not_an_adjective_and_a_noun(self):
+        # 35/4: hu_HU rejects these without a hyphen and suggests none or a wrong one
+        found = spell.hyphen_splits("hu", ["börtönkapcsolattartóval", "tűzvédelmiszakértő",
+                                           "adatvédelmiincidens", "költségvetéstervezés",
+                                           "mennyiségcökkenés"])
+        self.assertIn("börtön-kapcsolattartóval", found["börtönkapcsolattartóval"])
+        self.assertEqual(sorted(found["költségvetéstervezés"]),
+                         ["költség-vetéstervezés", "költségvetés-tervezés"])
+        self.assertEqual(sorted(found), ["börtönkapcsolattartóval", "költségvetéstervezés"])
+        self.assertEqual(spell.unknown_words("hu", ["börtön-kapcsolattartóval"]), {})
 
     def test_a_stopped_process_is_started_again(self):
         checker = spell.checker("hu")

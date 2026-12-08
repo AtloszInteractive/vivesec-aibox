@@ -1093,11 +1093,44 @@ def unsourced_malformed(text, sources):
 
 
 # Test 9 (X34, UC39 Q2): "T-200 + T-220 = 226 00 Ft" -- a digit of a group lost. Two groups
-# are a broken figure only with a currency after them ("10 20" may be a time, a column).
+# are a broken figure only with a currency after them ("10 20" may be a time, a column);
+# 35/4: also "226 00,- Ft", "226 00 forintot", "226 00 [#1] Ft", "**226 00** Ft".
 _SHORT_GROUPED = re.compile(
-    r"(?<![\w.,\-])(?<!\d[ \u00a0\u202f])\d{1,3}[ \u00a0\u202f]\d{1,2}(?=[ \u00a0\u202f]?(?:Ft|HUF|forint|EUR|USD|"
-    r"DKK|kr\.?|€|\$)(?![^\W\d_]))", re.IGNORECASE)
+    r"(?<![\w.,\-])(?<!\d[ \u00a0\u202f])\d{1,3}[ \u00a0\u202f]\d{1,2}(?=(?:,-)?[*_]*"
+    r"(?:[ \u00a0\u202f]*\[#\d+\])*[ \u00a0\u202f]?(?:(?:Ft|HUF|EUR|USD|DKK|kr\.?|€|\$)"
+    r"(?![^\W\d_])|forint|eur[oó]))", re.IGNORECASE)
 _MAX_REPAIRS = 30
+
+
+def _source_pair(value, have):
+    """Whether two different source figures (1000 or more) add up to `value`, or one is
+    `value` more than the other: "T-200 + T-220 = 226 00 Ft" with 100 000 and 126 000 in
+    the sources."""
+    whole = {v for v in have if v >= _MIN_ANSWER_WIDE and not _year(v)}
+    return any((value - a in whole and value - a != a) or a + value in whole for a in whole)
+
+
+def _broken(text, written):
+    """[(figure, start, end)] of `text` (NFC): the broken groupings no source writes so."""
+    found = [(m.group(0), m.start(), m.end()) for m in _SHORT_GROUPED.finditer(text)]
+    found += [f for f in malformed(text) if not any(s < f[2] and f[1] < e for _, s, e in found)]
+    out = []
+    for figure, start, end in found:
+        exact = re.compile(r"(?<![\d])%s(?![\d])" % re.escape(_spaced(figure)))
+        if not any(exact.search(source) for source in written):
+            out.append((figure, start, end))
+    return sorted(out, key=lambda f: f[1])
+
+
+def broken_figures(text, sources):
+    """The figures of `text` with a group a digit short ("226 00 Ft", "2 34 000") that no
+    source writes so, as written: what `fix_grouping()` left. Other odd groupings (a
+    phone number) are not named."""
+    out = []
+    for figure, _, _ in _broken(_nfc(text or ""), [_spaced(s) for s in sources]):
+        if figure not in out and _repairs(figure):
+            out.append(figure)
+    return out
 
 
 def _repairs(figure):
@@ -1125,31 +1158,31 @@ def fix_grouping(text, sources):
     """(text, {written: fixed}): the figures with a broken space grouping ("226 00 Ft",
     "2 34 000") that no source writes so, replaced by the one figure a digit more in a
     short group makes that a source gives, an equation of the answer proves (checked with
-    the figure in place) or one operation of two other figures of the answer gives. A
-    figure with no such reading, or with several, stays."""
+    the figure in place), one operation of two other figures of the answer gives, three
+    or more of them add up to (a column's total) or two source figures add up to or
+    differ by. A figure with no such reading, or with several, stays (`broken_figures()`
+    names it)."""
     text = _nfc(text)
     if not text:
         return text, {}
     written = [_spaced(source) for source in sources]
-    found = [(m.group(0), m.start(), m.end()) for m in _SHORT_GROUPED.finditer(text)]
-    found += [f for f in malformed(text) if not any(s < f[2] and f[1] < e for _, s, e in found)]
     have = None
     fixes = {}
-    for figure, start, end in sorted(found, key=lambda f: f[1], reverse=True):
-        exact = re.compile(r"(?<![\d])%s(?![\d])" % re.escape(_spaced(figure)))
-        if any(exact.search(source) for source in written):
-            continue
+    for figure, start, end in reversed(_broken(text, written)):
         if have is None:
             have = source_values(sources)
-        good = set()
+        options = [(o, Decimal(o.replace(" ", ""))) for o in _repairs(figure)]
         rest = [v for v in source_values([text[:start] + " " + text[end:]]) if v >= _MIN_SUM]
-        for option in _repairs(figure):
-            value = Decimal(option.replace(" ", ""))
+        good = set()
+        for option, value in options:
             trial = text[:start] + option + text[end:]
             result = check(trial, sources)
             if (value in have or option.replace(" ", "") in result.proven
                     or _derivable(value, rest)):
                 good.add(option)
+        if not good:
+            # a wider reading only when the close ones give none
+            good = {o for o, v in options if _line_sum([v], rest) or _source_pair(v, have)}
         if len(good) == 1:
             fixed = good.pop()
             text = text[:start] + fixed + text[end:]

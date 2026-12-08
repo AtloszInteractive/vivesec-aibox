@@ -1555,6 +1555,27 @@ def lead_note(left, lang):
 
 
 GROUPING_FIXED_LABEL = "(number grouping: fixed)"
+GROUPING_NOTED_LABEL = "(number grouping: noted)"
+# 35/4: a broken grouping no reading restores does not go out unmarked.
+GROUPING_NOTES = {
+    "Hungarian": "A válaszban hibásan tagolt szám szerepel (%s): egy számjegy hiányozhat "
+                 "belőle, és a forrásokból nem állítható helyre. Az értéket ellenőrizze a "
+                 "dokumentumban.",
+    "German": "Die Antwort enthält eine falsch gegliederte Zahl (%s): Möglicherweise fehlt "
+              "eine Ziffer, und die Quellen stellen sie nicht eindeutig wieder her. Prüfen "
+              "Sie den Wert im Dokument.",
+    "Danish": "Svaret indeholder et forkert grupperet tal (%s): der mangler muligvis et "
+              "ciffer, og kilderne kan ikke entydigt genskabe det. Kontrollér værdien i "
+              "dokumentet.",
+    "English": "The answer contains a wrongly grouped figure (%s): a digit may be missing, "
+               "and the sources do not restore it. Check the value in the document.",
+}
+
+
+def grouping_note(left, lang):
+    return GROUPING_NOTES.get(lang, GROUPING_NOTES["English"]) % ", ".join(left)
+
+
 CUT_LABEL = "(cut at the length limit)"
 NAMES_LABEL = "(organisation names: asked again)"
 NAMES_LEFT_LABEL = "(organisation names: not in the sources)"
@@ -1831,6 +1852,11 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
         if regrouped:
             sys.stderr.write("[adapter] answer: number grouping fixed %s\n" % regrouped)
             labels.append(GROUPING_FIXED_LABEL)
+        unfixed = arith_check.broken_figures(content, [allowed] if allowed else [])
+        if unfixed:
+            sys.stderr.write("[adapter] answer: number grouping noted %s\n" % unfixed)
+            labels.append(GROUPING_NOTED_LABEL)
+            notes.append(grouping_note(unfixed, script_lang))
         # also one only the second call wrote (UC07 Q2: asked again for its "Várjunk")
         if arith_check.wrong_equations(content):
             content, set_right = arith_check.fix_wrong(content, sources)

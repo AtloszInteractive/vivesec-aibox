@@ -473,6 +473,17 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertIn(llm.ENGLISH_FIXED_LABEL, backend)
         self.assertIn(llm.GROUPING_FIXED_LABEL, backend)
 
+    def test_a_broken_figure_no_reading_restores_is_noted(self):
+        # 35/4 (X45, UC39 Q2): "226 00 Ft" went out unmarked
+        contexts = [{"text": "T-200 többlet: 100 000 Ft. T-220 többlet: 125 000 Ft.",
+                     "source_path": "/d/a.txt"}]
+        first = "A két tétel többlete összesen 226 00 Ft [#1]."
+        answer, backend, _ = self.generate([first], lang="Hungarian", office=OFFICE,
+                                           contexts=contexts)
+        self.assertTrue(answer.startswith(first), answer)
+        self.assertIn("hibásan tagolt szám szerepel (226 00)", answer)
+        self.assertIn(llm.GROUPING_NOTED_LABEL, backend)
+        self.assertNotIn(llm.GROUPING_FIXED_LABEL, backend)
     def test_the_rules_name_organisations_only_as_the_sources_do(self):
         # test 9 (X32, Matrix M5-4): a made-up authority name
         self.assertIn("only as CONTEXT writes its name", llm._build_guard("Hungarian"))
@@ -566,7 +577,7 @@ class AnswerGuardTest(unittest.TestCase):
                    "consumption": "en", "record": "en"}
         rag = []
 
-        def rag_call(code, words, accept=()):
+        def rag_call(code, words, accept=(), hyphen=False):
             rag.append((code, list(words), tuple(accept)))
             return {"available": True, "unknown": {},
                     "foreign": {w: foreign[w] for w in words if w in foreign}}

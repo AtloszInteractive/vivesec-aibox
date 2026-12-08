@@ -76,6 +76,22 @@ _NOT_PROSE_EDGE = "./\\_@:#"
 _LINE_START = re.compile(r"^\s*(?:#+\s*|>\s*|[-*+•]\s+|\d+[.)]\s+|\*\*|__)*")
 _SENTENCE_END = re.compile(r"[.!?…]\s*[\"'”»)*_]*\s*$")
 
+# 35/4 (34/6, "Javasolom"): verb forms hu_HU takes (it lets the stem keep its vowel) but
+# the language writes without it: "javasol" -> "javaslom", "érez" -> "érzem", "elemez" ->
+# "elemzi". Only forms with no other reading; the replacement keeps the initial case.
+WRONG_FORMS = {"hu": {
+    "javasolom": "javaslom", "javasolod": "javaslod", "javasolok": "javaslok",
+    "érezem": "érzem", "érezed": "érzed", "érezi": "érzi",
+    "megérezem": "megérzem", "megérezed": "megérzed", "megérezi": "megérzi",
+    "elemezem": "elemzem", "elemezed": "elemzed", "elemezi": "elemzi",
+}}
+# The languages whose rag_service check names the 6-3 rule's hyphenated spellings.
+HYPHEN_LANGS = ("hu",)
+
+
+def _cased(word, value):
+    return (value[0].upper() if word[0].isupper() else value[0]) + value[1:]
+
 SYSTEM = (
     "You check the spelling of single words of a %s text a language model wrote. A "
     "dictionary does not know the listed words, and most of them are the model's "
@@ -237,11 +253,13 @@ class Unavailable(Exception):
     pass
 
 
-def _rag_call(code, words, accept=()):
+def _rag_call(code, words, accept=(), hyphen=False):
     url = os.environ.get("RAG_URL", "http://127.0.0.1:8090").rstrip("/") + "/spell"
     body = {"lang": code, "words": list(words)}
     if accept:
         body["accept"] = list(accept)
+    if hyphen:
+        body["hyphen"] = True
     headers = {"Content-Type": "application/json"}
     key = os.environ.get("RAG_API_KEY", "")
     if key:
@@ -261,10 +279,17 @@ def _rag_call(code, words, accept=()):
     return data
 
 
-def _rag_spell(code, words, accept=()):
-    unknown = _rag_call(code, words, accept)["unknown"]
-    return {word: [s for s in (suggestions or []) if isinstance(s, str)]
-            for word, suggestions in unknown.items() if word in words}
+def _rag_spell(code, words, accept=(), hyphen=False):
+    data = _rag_call(code, words, accept, hyphen)
+    unknown = {word: [s for s in (suggestions or []) if isinstance(s, str)]
+               for word, suggestions in data["unknown"].items() if word in words}
+    if not hyphen:
+        return unknown
+    splits = data.get("hyphen") if isinstance(data.get("hyphen"), dict) else {}
+    return unknown, {word: [s for s in found if isinstance(s, str) and "-" in s
+                            and s.replace("-", "", 1) == word]
+                     for word, found in splits.items()
+                     if word in unknown and isinstance(found, list)}
 
 
 # -- words of another language -----------------------------------------------------------------
@@ -350,12 +375,18 @@ def _sentence(text, start, end, limit=220):
     return sentence
 
 
-def prompt(code, unknown, contexts):
+def prompt(code, unknown, contexts, hyphens=None):
     lines = ["WORDS:"]
     for i, word in enumerate(unknown, 1):
         suggestions = ", ".join(unknown[word][:MAX_SUGGESTIONS]) or "-"
-        lines.append('%d. "%s" in: "%s" (dictionary suggestions: %s)'
-                     % (i, word, contexts.get(word, ""), suggestions))
+        line = '%d. "%s" in: "%s" (dictionary suggestions: %s)' % (
+            i, word, contexts.get(word, ""), suggestions)
+        if (hyphens or {}).get(word):
+            # 35/4: the 6-3 rule; the box takes only one of these spellings
+            line += (" (a compound of three or more members and more than six syllables: "
+                     "if it is spelt right otherwise, write it with a hyphen at its main "
+                     "boundary, one of: %s)" % ", ".join(hyphens[word]))
+        lines.append(line)
     return SYSTEM % (LANG_NAMES[code], LANG_NAMES[code]), "\n".join(lines)
 
 
@@ -382,12 +413,13 @@ def _dropped(word, value):
     return all(c in letters for c in word.lower())
 
 
-def _candidate(word, value, suggestions=()):
+def _candidate(word, value, suggestions=(), hyphenated=()):
     """The model's correction of `word` when the box may use it, else None: one word, not
     the same, close to it (at most a fifth of its letters, at least two, changed; or the
     word with letters it left out; or, for a word of seven letters or more, three changes
     to one of the dictionary's suggestions: "rejltség" -> "rejtettség"), written with the
-    word's initial case."""
+    word's initial case. Only a hyphen added is taken when it is one of `hyphenated`, the
+    6-3 rule's spellings of the word (35/4)."""
     if not isinstance(value, str):
         return None
     value = value.strip()
@@ -395,6 +427,8 @@ def _candidate(word, value, suggestions=()):
         return None
     value = (value[0].upper() if word[0].isupper() else value[0].lower()) + value[1:]
     if value.replace("-", "").lower() == word.replace("-", "").lower():
+        if value in hyphenated:
+            return value
         return None  # only a hyphen added or dropped: a matter of style, not a misspelling
     if value == word:
         return None
@@ -483,16 +517,30 @@ def check_texts(texts, lang, allowed="", ask=None):
         return texts, None
     started = time.time()
     spans = [tokens(text or "", allowed) for text in texts]
+    # 35/4: a verb form the dictionary takes though the language drops its stem's vowel
+    table = WRONG_FORMS.get(code) or {}
+    forms = {word: _cased(word, table[word.lower()]) for found in spans
+             for _, _, word in found if word.lower() in table}
+    if forms and current == "fix":
+        texts = _replace(texts, spans, forms)
+        spans = [tokens(text or "", allowed) for text in texts]
     accents = [accent_tokens(text or "", allowed) if current == "fix" and code == "hu" else []
                for text in texts]
-    words = list(dict.fromkeys(word for found in spans for _, _, word in found))[:MAX_WORDS]
+    words = [word for word in dict.fromkeys(word for found in spans for _, _, word in found)
+             if word not in forms][:MAX_WORDS]
     extra = [word for word in dict.fromkeys(word for found in accents for _, _, word in found)
              if word not in words][:MAX_WORDS - len(words)]
-    if not words and not extra:
+    if not words and not extra and not forms:
         return texts, None
     stats = {"mode": current, "lang": code, "checked": len(words), "unknown": [], "fixed": {}}
     try:
-        rejected_all = _rag_spell(code, words + extra, accept=("en",))
+        if not words and not extra:
+            return texts, stats
+        hyphens = {}
+        if current == "fix" and code in HYPHEN_LANGS:
+            rejected_all, hyphens = _rag_spell(code, words + extra, accept=("en",), hyphen=True)
+        else:
+            rejected_all = _rag_spell(code, words + extra, accept=("en",))
         unknown = {word: found for word, found in rejected_all.items() if word in words}
         if len(unknown) > max(MIN_UNKNOWN_SKIP, MAX_UNKNOWN_SHARE * len(words)):
             stats["skipped"] = "too many unknown words (%d of %d)" % (len(unknown), len(words))
@@ -503,8 +551,13 @@ def check_texts(texts, lang, allowed="", ask=None):
             (word, _accent_restore(word, found)) for word, found in rejected_all.items())
             if value} if current == "fix" and code == "hu" else {}
         restored = _restorable(code, restored, allowed)
+        # 35/4: the 6-3 rule's only spelling of a long compound
+        restored.update({word: found[0] for word, found in hyphens.items()
+                         if len(found) == 1 and word in unknown and word not in restored})
+        hyphens = {word: found for word, found in hyphens.items() if len(found) > 1}
         spans = [found + more for found, more in zip(spans, accents)]
-        unknown = {word: found for word, found in unknown.items() if word not in restored}
+        unknown = {word: list(dict.fromkeys(hyphens.get(word, []) + found))
+                   for word, found in unknown.items() if word not in restored}
         if not unknown or current != "fix" or ask is None:
             stats["fixed"] = restored
             return (_replace(texts, spans, restored) if restored else texts), stats
@@ -514,7 +567,7 @@ def check_texts(texts, lang, allowed="", ask=None):
             for start, end, word in found:
                 if word in chosen and word not in contexts:
                     contexts[word] = _sentence(text, start, end)
-        system, user = prompt(code, chosen, contexts)
+        system, user = prompt(code, chosen, contexts, hyphens)
         try:
             reply = ask(system, user)
         except Exception as e:  # noqa: BLE001 -- the text stays as it is
@@ -526,8 +579,8 @@ def check_texts(texts, lang, allowed="", ask=None):
         answers = _json_object(reply)
         proposed = {}
         for word in chosen:
-            value = _candidate(word, answers.get(word), chosen[word]) or \
-                (answers and _accent_only(word, chosen[word]))
+            value = _candidate(word, answers.get(word), chosen[word], hyphens.get(word, ())) \
+                or (answers and _accent_only(word, chosen[word]))
             if value:
                 proposed[word] = value
         if not proposed:
@@ -545,6 +598,10 @@ def check_texts(texts, lang, allowed="", ask=None):
         return texts, stats
     finally:
         stats["seconds"] = round(time.time() - started, 2)
+        if forms and current == "fix":
+            stats["fixed"] = {**forms, **(stats.get("fixed") or {})}
+        elif forms:
+            stats["unknown"] = list(forms) + list(stats.get("unknown") or ())
         # 34/6: what is left for the sentence reading (answer_guard.smooth_texts)
         stats["kept"] = [word for word in stats.get("unknown") or ()
                          if word not in (stats.get("fixed") or {})]
