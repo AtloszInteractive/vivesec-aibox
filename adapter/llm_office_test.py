@@ -577,7 +577,7 @@ class AnswerGuardTest(unittest.TestCase):
                    "consumption": "en", "record": "en"}
         rag = []
 
-        def rag_call(code, words, accept=()):
+        def rag_call(code, words, accept=(), hyphen=False):
             rag.append((code, list(words), tuple(accept)))
             return {"available": True, "unknown": {},
                     "foreign": {w: foreign[w] for w in words if w in foreign}}
