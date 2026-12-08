@@ -1736,6 +1736,23 @@
       ]
     },
     {
+      "name": "ADAPTER_REASONING_REGEN",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Unknown values are off: the row keeps the guard's mark (\"Not verified\", to be checked) and the model writes nothing into it. A failed or timed-out call, an unusable reply, or a row the same guard still rejects (or that makes another row fail) also keeps the mark; a task bound (model calls, time) stops the rest; a cancel stops the task.",
+      "impact": "Test .53 UC14 (37/1): a compliance matrix row whose reasoning the guard rejects (a threshold its requirement row does not state, a verdict against the status, a quote slipped from another requirement) is asked again once, in one model call (role regen, task class, behind the GPU gate) with the requirement row and code, the offer lines naming its subject and the problem found; the row the guard then accepts replaces it. At most 8 rows a matrix; each call is in model_calls and the run_trace. off: only the mark, as before.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
       "name": "ADAPTER_SMOOTH",
       "component": "adapter",
       "category": "generation",

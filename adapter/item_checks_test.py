@@ -441,14 +441,21 @@ class AgentTest(StoreCase):
         model = ScriptedModel(
             plan(step("matrix", "matrix", uses=["kovetelmenyek"], output=True,
                       title="Megfelelési mátrix")),
-            sql(matrix), json.dumps({"cause": "-", "fixes": []}))
+            sql(matrix),
+            # 37/1: the row asked again still invents the threshold: the mark stays
+            json.dumps({"cells": {"Állapot": "eltérés", "Indoklás": "A követelmény legalább "
+                                  "24 hüvelykes kioszkot kér"}}, ensure_ascii=False),
+            json.dumps({"cause": "-", "fixes": []}))
         result = office_agent.run("Megfelelési mátrix.", self.store,
                                   "WORK PACK: kovetelmenyek.csv", (), model=model,
                                   lang="Hungarian", methods=False, rules=False)
+        self.assertIn("REQUIREMENT (KOV-01): 6 db érintőképernyős sorszámkiadó kioszk",
+                      model.calls[2]["user"])
+        self.assertEqual(result["steps"][0]["regenerated"][0]["outcome"], "rejected")
         self.assertIn("- content_reasoning_matrix: Megfelelési mátrix: the reasoning of 1 rows",
-                      model.calls[2]["user"])
+                      model.calls[3]["user"])
         self.assertIn("a figure the requirement does not state is not a requirement",
-                      model.calls[2]["user"])
+                      model.calls[3]["user"])
         self.assertEqual(result["status"], office_agent.PARTIAL)
         self.assertEqual(result["tables"][0]["rows"][0][3], "nem igazolt")
         keys = {control["wording"]["key"]: control for control in result["controls"]
@@ -459,6 +466,38 @@ class AgentTest(StoreCase):
             "control_reasoning", "hu", **{key: value for key, value in
                                           keys["control_reasoning"]["wording"].items()
                                           if key != "key"}))
+
+    def test_a_reasoning_the_reviewer_wrote_again_and_the_guard_accepts_is_kept(self):
+        # 37/1 (UC14 .53): one call for the rejected row; the guard checks the new row
+        self.store.load("kovetelmenyek", ["Kód", "Leírás"],
+                        [["KOV-01", "6 db érintőképernyős sorszámkiadó kioszk"]],
+                        source={"file": "kovetelmenyek.csv"})
+        matrix = ("SELECT 'KOV-01' AS \"Kód\", '6 db érintőképernyős sorszámkiadó kioszk' AS "
+                  "\"Leírás\", '6 db 21,5 hüvelykes érintőképernyős kioszk' AS \"Vállalás\", "
+                  "'eltérés' AS \"Állapot\", 'A követelmény legalább 24 hüvelykes kioszkot ír "
+                  "elő' AS \"Indoklás\"")
+        model = ScriptedModel(
+            plan(step("matrix", "matrix", uses=["kovetelmenyek"], output=True,
+                      title="Megfelelési mátrix")),
+            sql(matrix),
+            json.dumps({"cells": {"Állapot": "Teljesül", "Indoklás": "Teljesül: 6 db "
+                                  "kioszkot vállal, a követelmény 6 db kioszkot kér."}},
+                       ensure_ascii=False))
+        result = office_agent.run("Megfelelési mátrix.", self.store,
+                                  "WORK PACK: kovetelmenyek.csv", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"][0][3:],
+                         ["Teljesül", "Teljesül: 6 db kioszkot vállal, a követelmény 6 db "
+                          "kioszkot kér."])
+        self.assertEqual(len(model.calls), 3)
+        self.assertEqual([(call["role"], call["step"]) for call in result["model_calls"]][2],
+                         ("regen", "matrix"))
+        self.assertEqual(result["steps"][0]["guarded"], [])
+        self.assertEqual(result["steps"][0]["regenerated"][0]["outcome"], "accepted")
+        keys = {control["wording"]["key"] for control in result["controls"]
+                if control.get("engine")}
+        self.assertNotIn("control_reasoning", keys)
 
     def test_without_dates_the_prompts_and_the_result_are_as_before(self):
         self.store.load("t", ["Azonosító", "Név"], [["TAN-0412", "PMP"]],

@@ -147,6 +147,7 @@ import llm
 import office_extract
 import office_methods
 import office_recipes
+import reasoning_regen
 import source_instruction
 import spelling
 import sql_repair
@@ -2311,6 +2312,16 @@ class Task:
             result["rows"][row][result["columns"].index(column)] = value
         fixes = compliance_guard.review(result["columns"], labels, result["rows"], self.lang,
                                         records=self._registers, texts=self.sources)
+        # 37/1 (UC14 .53): a row whose reasoning the guard rejected is asked once more;
+        # the row the guard then accepts replaces it, else its mark stays
+        regenerated, step["regenerated"] = self._regenerate(step, result, labels, fixes)
+        if regenerated:
+            fixes = [fix for fix in fixes if fix["row"] not in regenerated]
+            for number, row in regenerated.items():
+                for position, column in enumerate(result["columns"]):
+                    if row[position] != result["rows"][number][position]:
+                        changes.setdefault(column, {})[number] = row[position]
+                result["rows"][number] = list(row)
         step["guarded"] = fixes
         for fix in fixes:
             for cell in [{"column": fix["column"], "new": fix["new"]}] + fix.get("cells", []):
@@ -2320,6 +2331,22 @@ class Task:
         for column, values in changes.items():
             self.store.set_cells(result["name"], column, values)
         return result
+
+    def _regenerate(self, step, result, labels, fixes):
+        """({row: new row}, log) of reasoning_regen for the guard's reasoning corrections:
+        one reviewer call a row (role "regen", the task's own model path, GPU gate and
+        bounds), none with ADAPTER_REASONING_REGEN=off."""
+        if reasoning_regen.mode() != "on" or not any(
+                fix["reason"] in reasoning_regen.REASONS for fix in fixes):
+            return {}, []
+
+        def ask(system, user):
+            return self._call("regen", step["name"], system, user, None,
+                              reasoning_regen.NUM_PREDICT)
+
+        return reasoning_regen.regenerate(result["columns"], labels, result["rows"], fixes,
+                                          self.lang, ask, texts=self.sources,
+                                          records=self._registers)
 
     def _empty_inputs(self, step, result):
         if result["row_count"]:
@@ -3855,7 +3882,8 @@ class Task:
             "extraction": self.extraction,
             "steps": [{key: step.get(key) for key in
                        ("name", "title", "task", "uses", "output", "status", "sql", "table",
-                        "rows", "attempts", "respelt", "percent", "guarded", "piped", "error")}
+                        "rows", "attempts", "respelt", "percent", "guarded", "regenerated",
+                        "piped", "error")}
                       for step in steps],
             "trace": self.store.trace(),
             "sources": self._source_list(),

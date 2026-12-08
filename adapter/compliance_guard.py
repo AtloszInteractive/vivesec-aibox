@@ -1037,7 +1037,17 @@ def _roles(columns, labels, rows):
             "headers": headers, "others": others, "inline": inline}
 
 
-def review(columns, labels, rows, lang="", records=None, texts=None):
+def row_roles(columns, labels, rows):
+    """The roles of a matrix's columns ({status, requirement, commitment, source, reasons,
+    ids, inline}), None when the table is not a compliance matrix."""
+    roles = _roles(columns, labels or {}, rows)
+    if roles is None:
+        return None
+    return {key: roles[key] for key in ("status", "requirement", "commitment", "source",
+                                        "reasons", "ids", "inline")}
+
+
+def review(columns, labels, rows, lang="", records=None, texts=None, strict=()):
     """The corrections of a result table: [{row, column, old, new, reason, requirement,
     cells, moved_from}] (row: the index in `rows`; cells: the row's other corrected cells,
     [{column, old, new}]; moved_from: the row whose commitment was moved here), or []
@@ -1054,7 +1064,9 @@ def review(columns, labels, rows, lang="", records=None, texts=None):
     register record does not (invented); one whose reasoning opens with the opposite
     verdict (verdict); one quoting a text that stands in another row too and shares no
     subject with its requirement (slipped): "Not verified", to be checked; an invented
-    figure beside a deviation the requirement's own figures show keeps the deviation."""
+    figure beside a deviation the requirement's own figures show keeps the deviation.
+    `strict`: the indexes of rows whose reasoning is checked whatever their open status
+    ("Not verified" too; 37/1: a row the model wrote again)."""
     roles = _roles(columns, labels or {}, rows)
     if roles is None:
         return []
@@ -1256,12 +1268,13 @@ def review(columns, labels, rows, lang="", records=None, texts=None):
                 _is_met(old, yes):
             continue
         state = fold(old).strip()
-        if not state.startswith(_DEVIATION_VALUES + _MISSING_VALUES):
+        checked = number in strict
+        if not checked and not state.startswith(_DEVIATION_VALUES + _MISSING_VALUES):
             continue
         if opposed(row, False):
             decisions[number] = "verdict"
             continue
-        if not state.startswith(_DEVIATION_VALUES):
+        if not checked and not state.startswith(_DEVIATION_VALUES):
             continue
         made_up = invented(number, row)
         if made_up and _figure_check(terms[number]["asked_text"],
@@ -1385,6 +1398,8 @@ def review(columns, labels, rows, lang="", records=None, texts=None):
         fixes.append({"row": number, "column": status_column, "old": old, "new": new,
                       "reason": reason, "requirement": named[:120], "moved_from": donor,
                       "cells": changed})
+        if reason == "invented":
+            fixes[-1]["found"] = notes[number][0]
     _align_answers(rows, index, roles, terms, fixes, lang)
     return fixes
 
