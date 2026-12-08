@@ -91,6 +91,22 @@ class LocalTreeTest(unittest.TestCase):
         self.assertEqual(states["prices.csv"], ("ready", None))
         self.assertEqual(pack.rows, 5)
 
+    def test_the_fingerprint_changes_with_what_the_engine_reads_and_nothing_else(self):
+        """36/1 (Z1): two runs on the same files get the same hashes; a changed file
+        changes its own hash and the pack's. Hashes only, no text."""
+        first = self.build([ALPHA + "/task"]).fingerprint()
+        self.assertEqual(self.build([ALPHA + "/task"]).fingerprint(), first)
+        self.assertEqual([path for path, _ in first["files"]], [
+            ALPHA + "/task/notes.txt", ALPHA + "/task/photo.png", ALPHA + "/task/prices.csv",
+            ALPHA + "/task/scan.pdf", ALPHA + "/task/sub/old.csv"])
+        self.assertNotIn("Reference", str(first))
+        self.write("alpha/task/prices.csv", "item,discount\nA-1,0.25\nA-2,0.2\n")
+        second = self.build([ALPHA + "/task"]).fingerprint()
+        self.assertNotEqual(second["pack"], first["pack"])
+        changed = [path for (path, old), (_, new) in zip(first["files"], second["files"])
+                   if old != new]
+        self.assertEqual(changed, [ALPHA + "/task/prices.csv"])
+
     def test_scans_take_the_recognised_text_of_the_index(self):
         """O3: a scanned PDF and an image get the index's OCR pages (the image is
         never fetched); a scan the index still reads is unreadable for now, with a

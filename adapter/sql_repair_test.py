@@ -43,6 +43,19 @@ class RepairTest(unittest.TestCase):
                     "SELECT sum(x) OVER (ORDER BY y) FROM t UNION ALL SELECT 1"):
             self.assertIsNone(sql_repair.repair(sql), sql)
 
+    def test_full_width_punctuation_outside_literals_is_written_in_ascii(self):
+        """36/1 (Z1): "，" between two columns stops SQLite ("unrecognized token")."""
+        bad = ("SELECT 1 AS a，2 AS b、'x，y' AS c，\"d，e\"　AS f "
+               "UNION ALL SELECT 3，4，'z'，5 -- ok，")
+        with self.assertRaises(sqlite3.OperationalError):
+            rows(bad)
+        fixed, done = sql_repair.repair(bad)
+        self.assertEqual(rows(fixed), [(1, 2, "x，y", "d，e"), (3, 4, "z", 5)])
+        self.assertEqual(done, ["full-width punctuation (U+FF0C, U+3001, U+3000)"])
+        self.assertEqual(sql_repair.narrow(bad), (fixed, done))
+        # letters and digits are left alone: an unquoted name may hold them
+        self.assertIsNone(sql_repair.narrow("SELECT ｘ１, 'a，' FROM t"))
+
 
 class SyntaxHintTest(unittest.TestCase):
     def test_the_hint_shows_what_stands_before_the_token_sqlite_names(self):

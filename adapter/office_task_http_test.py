@@ -21,6 +21,7 @@ import company_profile
 import corpus
 import gpu_gate
 import jobstore
+import llm
 import office_agent
 import office_task
 import ooxml_guard
@@ -510,6 +511,63 @@ class TaskRunTest(TaskHttpCase):
         status, jobs = self.call("GET", "/api/v1/ui/jobs", user="bela")
         self.assertEqual(jobs["jobs"], [])
         self.assertEqual(self.task("get", "../" + job_id)[0], 404)
+
+
+class TracingModel(RoleModel):
+    """RoleModel that answers as office_agent.LlmModel does over llm._chat_call: each
+    call traced (llm.traced_calls) and its reply with the hashes of the call."""
+
+    def __call__(self, system, user, history=None, num_predict=None, timeout=None,
+                 sampling=None):
+        content = super().__call__(system, user, history=history, num_predict=num_predict,
+                                   timeout=timeout, sampling=sampling)
+        entry = {"in": llm.digest([system, user, history, num_predict]),
+                 "out": llm.digest(content), "tokens": 5, "done": "stop"}
+        if llm.traced() is not None:
+            llm.traced().append(entry)
+        return {"content": content, "tokens": 5, "input_sha": entry["in"],
+                "output_sha": entry["out"]}
+
+
+class TaskTraceTest(TaskHttpCase):
+    """36/1 (Z1): where two runs of the same task part, from the job and the log alone:
+    the pack's hash and each model call's input and output hash, no text."""
+
+    def test_two_runs_of_the_same_task_leave_the_same_trace_and_the_log_no_text(self):
+        traces, logs = [], []
+        for _ in range(2):
+            self.model = TracingModel(group_plan())
+            log = io.StringIO()
+            with patch.object(sys, "stderr", log):
+                view = self.task("get", self.finished())[1]
+            traces.append(view["run_trace"])
+            logs.append(log.getvalue())
+        first, second = traces
+        self.assertEqual(first, second)
+        self.assertEqual([call["role"] for call in first["calls"]],
+                         ["select", "plan", "sql", None])
+        self.assertEqual([path for path, _ in first["files"]], [ROOM + "/q3/koltseg.csv"])
+        self.assertTrue(first["pack"] and first["run"])
+        lines = [line for line in logs[0].splitlines() if " trace " in line or " call " in line]
+        self.assertEqual(len(lines), 5, logs[0])
+        self.assertIn("run=%s pack=%s" % (first["run"], first["pack"]), lines[-1])
+        for text in ("koltseg", "Csoport", QUERY, "Koltseg csoportonkent"):
+            self.assertNotIn(text, "\n".join(lines))
+
+    def test_a_reply_that_differs_shows_in_the_run_hash_and_that_call_only(self):
+        self.model = TracingModel(group_plan())
+        first = self.task("get", self.finished())[1]["run_trace"]
+        self.model = TracingModel(group_plan(), sql_replies=(
+            sql('SELECT csoport AS "Csoport", sum(osszeg) AS "Osszeg" FROM koltseg '
+                'GROUP BY csoport ORDER BY 1'),))
+        second = self.task("get", self.finished())[1]["run_trace"]
+        self.assertNotEqual(first["run"], second["run"])
+        self.assertEqual(first["pack"], second["pack"])
+        parted = [number for number, (one, other) in enumerate(zip(first["calls"],
+                                                                     second["calls"]))
+                  if one != other]
+        self.assertEqual(parted[0], 2)
+        self.assertEqual(first["calls"][2]["in"], second["calls"][2]["in"])
 
 
 class TaskQuestionTest(TaskHttpCase):

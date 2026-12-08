@@ -115,6 +115,7 @@ class SqliteVecStore:
         self._pending = {}  # token -> {corpus_id, tenant_id, source_path, ...} (ephemeral)
         self._use_ollama = embeddings.use_ollama_embed()
         self._backend = embeddings.backend_name(self._use_ollama)
+        self._query_vectors = retrieval.QueryVectors()
         self._dim = None
         self._vec_ready = False
         self._vocabularies = {}  # corpus_id -> (chunk signature, Vocabulary)
@@ -278,6 +279,10 @@ class SqliteVecStore:
         """Embed texts. Safe to call without the store lock: this only talks to
         the model server and touches no shared state."""
         return embeddings.embed_many(texts, self._use_ollama)
+
+    def _embed_queries(self, texts):
+        """The questions' vectors, each computed once (retrieval.QueryVectors)."""
+        return self._query_vectors.get(self._backend, texts, self._embed)
 
     def _note_dim(self, vectors):
         """Record the embedding width the first time we see it (lock held)."""
@@ -950,8 +955,9 @@ class SqliteVecStore:
                     vocabulary = self._vocabulary(scope)
                 queries = [vocabulary.repair(q) for q in queries]
             # The question is embedded ONCE for the whole scope: the embedding
-            # is the expensive step, the per-partition scan is not.
-            qvecs = [v for v in self._embed(queries) if v]
+            # is the expensive step, the per-partition scan is not. 36/1: and once per
+            # process, so the same question finds the same passages.
+            qvecs = [v for v in self._embed_queries(queries) if v]
             if not qvecs:
                 return [], {"chunk_hits_count": total, "estimated_tokens": 0}
 
@@ -989,7 +995,7 @@ class SqliteVecStore:
                             "SELECT c.chunk_id, vec_distance_cosine(v.embedding, ?) AS distance "
                             "FROM chunks c JOIN documents d ON d.doc_id=c.doc_id "
                             "JOIN chunk_vectors v ON v.rowid=c.vec_rowid WHERE " + clause +
-                            " AND c.corpus_id=? ORDER BY distance LIMIT ?",
+                            " AND c.corpus_id=? ORDER BY distance, c.chunk_id LIMIT ?",
                             [blob] + bindings + [cid, wide_size]).fetchall()
                     else:
                         rows = self._conn.execute(
@@ -1007,7 +1013,7 @@ class SqliteVecStore:
                 # Corpora compete on one cosine scale per sub-question; the
                 # sub-questions themselves are interleaved afterwards, so a
                 # strong corpus cannot take every slot from a sub-question.
-                kept.sort(key=lambda hit: hit[1], reverse=True)
+                kept.sort(key=lambda hit: retrieval.rank_key(hit[1], hit[0]))
                 runs.append(kept[:wide_size])
             dense = query_split.interleave([run[:pool_size] for run in runs], pool_size)
             ranked_ids = {chunk_id for chunk_id, _ in dense}

@@ -12,6 +12,7 @@ inventing figures. If Ollama is unreachable (e.g. dev machine) generation is
 skipped gracefully and the caller still gets the raw hits.
 """
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -158,6 +159,55 @@ def recorded_calls():
 def recorded():
     """The calls noted in this thread's recorded_calls() block; None outside one."""
     return getattr(_RECORDING, "calls", None)
+
+
+# 36/1 (Z1): where two runs of the same work part, call by call. Each model call is
+# known by the hash of exactly what was sent (model, messages, options, format, think)
+# and of what came back; the hashes hold no text. Same input, other output: the model
+# server decided differently (batching, cache, a reloaded model); other input: the box
+# did (the work pack, the retrieved passages, an earlier reply).
+DIGEST_CHARS = 16
+_TRACING = threading.local()
+
+
+def digest(value):
+    """The short hash of `value` (text, or anything JSON can write: sorted keys)."""
+    if not isinstance(value, str):
+        value = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:DIGEST_CHARS]
+
+
+def request_digest(payload):
+    """The hash of a model request: everything that decides the reply (not `stream`)."""
+    return digest({key: value for key, value in payload.items() if key != "stream"})
+
+
+@contextlib.contextmanager
+def traced_calls():
+    """Inside the block, every model call this thread makes adds {"in", "out", "tokens",
+    "done"} to the list it yields ("out" None for a call that brought no reply)."""
+    previous = getattr(_TRACING, "calls", None)
+    _TRACING.calls = []
+    try:
+        yield _TRACING.calls
+    finally:
+        _TRACING.calls = previous
+
+
+def traced():
+    """The calls of this thread's traced_calls() block; None outside one."""
+    return getattr(_TRACING, "calls", None)
+
+
+def last_digests():
+    """(input, output) hashes of the last model call of this thread (None unknown)."""
+    return (getattr(_LAST_CALL, "input_sha", None), getattr(_LAST_CALL, "output_sha", None))
+
+
+def run_digest(calls):
+    """One hash of a sequence of traced calls: equal only when every call got the same
+    input and gave the same output, in the same order."""
+    return digest([[call.get("in"), call.get("out")] for call in calls or []])
 
 
 def sampling_of(options):
@@ -1941,6 +1991,11 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
     elif THINK in ("on", "true", "1"):
         payload["think"] = True
     data = json.dumps(payload).encode("utf-8")
+    entry = {"in": request_digest(payload), "out": None, "tokens": None, "done": None}
+    _LAST_CALL.input_sha, _LAST_CALL.output_sha = entry["in"], None
+    trace = traced()
+    if trace is not None:
+        trace.append(entry)
     timeout = gpu_gate.time_left(timeout)
     with gpu_gate.watch_call(OLLAMA_URL) as ticket:
         req = urllib.request.Request(OLLAMA_URL + "/api/chat", data=data,
@@ -1966,6 +2021,9 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
     _LAST_CALL.done_reason = out.get("done_reason")
     _LAST_CALL.thinking_chars = len(thinking)
     _LAST_CALL.content_chars = len(content)
+    entry.update(out=digest(content), tokens=out.get("eval_count"),
+                 done=out.get("done_reason"))
+    _LAST_CALL.output_sha = entry["out"]
     if not content and thinking:
         # Reasoning models spend num_predict on `thinking` first; if the budget
         # runs out there the answer is empty. Fail loudly -- the callers fall

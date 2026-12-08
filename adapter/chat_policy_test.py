@@ -351,6 +351,25 @@ class ProfilePipelineTest(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertEqual(polled["profile"], "hybrid")
 
+    def test_an_answer_names_its_passages_by_a_hash_of_their_ids_in_order(self):
+        # 36/1 (Z1): two answers to one question that got other passages (UC07: +3, +1)
+        # differ in the hash; the trace holds no text
+        second = dict(self.contexts[0], text="The director is Anna.", chunk_id="c-2",
+                      score=0.6)
+        self.contexts[0].update(chunk_id="c-1")
+        self.contexts.append(second)
+        traces = []
+        with patch.dict(os.environ, {"ADAPTER_CHAT_POLICY": "locked_grounded"}):
+            for contexts in (list(self.contexts), list(self.contexts),
+                             list(reversed(self.contexts))):
+                self.contexts[:] = contexts
+                code, result = self.request("query", {"query": "Who is the director?"})
+                self.assertEqual(code, 200, result)
+                traces.append(result["run_trace"])
+        self.assertEqual(traces[0], traces[1])
+        self.assertNotEqual(traces[0]["hits"], traces[2]["hits"])
+        self.assertNotIn("Anna", json.dumps(traces))
+
     def test_explicit_filename_is_sent_before_retrieval(self):
         self.contexts = []
         code, result = self.request("query", {"query": 'Check "annual report.docx"'})

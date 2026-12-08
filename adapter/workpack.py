@@ -30,6 +30,8 @@ Stdlib only. The limits are constructor arguments; the settings that set
 them come with the adapter integration (A8).
 """
 import base64
+import hashlib
+import json
 import os
 import re
 import stat
@@ -618,6 +620,28 @@ class WorkPack:
         return {"source": self.source, "requested": list(self.requested),
                 "files": [f.as_dict() for f in self.files], "skipped": list(self.skipped),
                 "bytes": self.bytes, "rows": self.rows, "seconds": round(self.seconds, 3)}
+
+    def fingerprint(self):
+        """36/1 (Z1): {"pack": hash, "files": [[path, hash]]} of what the engine reads of
+        each file (status, text, tables): two runs on the same pack get the same hashes,
+        so a run that parts from another can be told from one whose files changed. Hashes
+        only, never the text."""
+        files = []
+        for pack_file in self.files:
+            content = {"status": pack_file.status, "reason": pack_file.reason_code,
+                       "text": pack_file.text,
+                       "tables": [{"name": table.get("name"), "header": table.get("header"),
+                                   "rows": table.get("rows"),
+                                   "row_numbers": table.get("row_numbers")}
+                                  for table in pack_file.tables]}
+            files.append([pack_file.path, _digest(content)])
+        return {"pack": _digest([files, self.skipped]), "files": files}
+
+
+def _digest(value):
+    text = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                      default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 def _table_notes(entry):

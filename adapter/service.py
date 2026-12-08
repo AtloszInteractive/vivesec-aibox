@@ -2460,7 +2460,7 @@ def _answer(*args, **kwargs):
     with llm.organisation_for(query, _clearance_of(kwargs["access"])), \
             llm.user_background(user_profile.prompt_block(mine),
                                 user_profile.clean_or_empty(mine)["address"]), \
-            llm.recorded_calls():
+            llm.recorded_calls(), llm.traced_calls():
         return _answer_turn(*args, **kwargs)
 
 
@@ -3277,8 +3277,13 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         timings["review_calls"] = review_info.get("calls")
     timings["total"] = round(time.time() - started, 1)
     result["timings"] = timings
+    result["run_trace"] = _chat_trace(hits)
     sys.stderr.write("[adapter] turn timings: %s; %s\n" % (
         " ".join("%s=%s" % item for item in sorted(timings.items())), backend))
+    sys.stderr.write("[adapter] turn trace %s: run=%s hits=%s(%d) calls=%s\n" % (
+        aid, result["run_trace"]["run"], result["run_trace"]["hits"], len(hits),
+        " ".join("%s>%s" % (call[0], call[1] or "-") for call in result["run_trace"]["calls"])
+        or "-"))
     if office_focus is not None:
         result["office_focus"] = office_focus
     if office_bound:
@@ -4029,6 +4034,43 @@ def _letter_sender(profile, access):
 
 
 def _task_worker(job_id, user, drive, cancel_event=None):
+    """One office agent task (_task_job), its model calls traced (36/1: run_trace)."""
+    with llm.traced_calls():
+        return _task_job(job_id, user, drive, cancel_event)
+
+
+def _run_trace(pack, result):
+    """36/1 (Z1): where two runs of the same task part: the hash of the work pack (and
+    of each file), and of each model call's input and output, in order, with the role
+    and step of the engine's calls (the report's, the deck's and the sample's have
+    none). Hashes and names only, never a text or a figure."""
+    named = {}
+    for call in (result or {}).get("model_calls") or []:
+        if call.get("input_sha"):
+            named.setdefault(call["input_sha"], (call.get("role"), call.get("step")))
+    calls = []
+    for call in llm.traced() or []:
+        role, step = named.get(call.get("in"), (None, None))
+        calls.append({"role": role, "step": step, "in": call.get("in"), "out": call.get("out"),
+                      "tokens": call.get("tokens"), "done": call.get("done")})
+    out = {"run": llm.run_digest(calls), "calls": calls}
+    if pack is not None:
+        out.update(pack.fingerprint())
+    return out
+
+
+def _log_run_trace(job_id, trace):
+    for number, call in enumerate(trace["calls"], 1):
+        sys.stderr.write("[adapter] task %s call %d %s/%s in=%s out=%s tokens=%s done=%s\n" % (
+            job_id, number, call["role"] or "-", call["step"] or "-", call["in"],
+            call["out"] or "-", call["tokens"], call["done"] or "-"))
+    # the files by their place in the pack (sorted by path), not by name
+    sys.stderr.write("[adapter] task %s trace run=%s pack=%s files=%s\n" % (
+        job_id, trace["run"], trace.get("pack") or "-",
+        ",".join(sha for _path, sha in trace.get("files") or []) or "-"))
+
+
+def _task_job(job_id, user, drive, cancel_event=None):
     """One office agent task: the work pack is built again, inside the scope of
     the request, the engine runs on it and a finished task gets its report
     description (the draft). Nothing is saved here (see /ui/task/save), except
@@ -4310,6 +4352,10 @@ def _task_worker(job_id, user, drive, cancel_event=None):
         if store is not None and store not in stores:
             store.close()
     summary = office_task.log_summary(payload, code, pack, office_task.sample_label(request))
+    trace = _run_trace(pack, result)
+    if code == 200:
+        payload["run_trace"] = trace
+    summary["run"] = trace["run"]
     # Whether the task read the conversation, never what it read; the files of
     # the results it followed count among its sources.
     summary.update(follow_up=bool(request.get("context")), refines=request.get("refines"))
@@ -4324,6 +4370,7 @@ def _task_worker(job_id, user, drive, cancel_event=None):
         job_id, user, code, payload.get("task_status") or payload.get("error"),
         len(pack.files) if pack is not None else 0,
         len((result or {}).get("model_calls") or [])))
+    _log_run_trace(job_id, trace)
     extra = {}
     if request.get("schedule_id"):
         extra = _schedule_finished(user, drive, job_id, request, code, payload, req_scope,
@@ -5256,6 +5303,16 @@ def _swap_contexts(contexts, old, new):
         else:
             out.append(context)
     return out if placed else list(new) + out
+
+
+def _chat_trace(hits):
+    """36/1 (Z1): where two answers to the same question part: the hash of the passages
+    retrieved (their chunk ids, in order) and of each model call's input and output.
+    Hashes only, never a text."""
+    calls = [[call.get("in"), call.get("out")] for call in llm.traced() or []]
+    return {"run": llm.digest([[hit.get("chunk_id") for hit in hits or []], calls]),
+            "hits": llm.digest([hit.get("chunk_id") for hit in hits or []]),
+            "calls": calls}
 
 
 def _context_hits(contexts):
