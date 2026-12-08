@@ -251,15 +251,34 @@ class GroupingTest(unittest.TestCase):
                 ("T-200 (100 000 Ft) és T-220 (126 000 Ft), összesen 226 00 Ft.",
                  "T-200 (100 000 Ft) és T-220 (126 000 Ft), összesen 226 000 Ft."),
                 ("A T-200 többlete 100 00 Ft.", "A T-200 többlete 100 000 Ft."),
-                ("Ajánlat: 2 340 00 Ft.", "Ajánlat: 2 340 000 Ft.")):
+                ("Ajánlat: 2 340 00 Ft.", "Ajánlat: 2 340 000 Ft."),
+                # 35/4: the sum named only by its items' codes (two source figures)
+                ("A többlet összesen 226 00 Ft.", "A többlet összesen 226 000 Ft."),
+                ("T-200 + T-220 = **226 00** Ft [#1]", "T-200 + T-220 = **226 000** Ft [#1]"),
+                ("Összesen 226 00,- Ft.", "Összesen 226 000,- Ft."),
+                ("Összesen 226 00 forintot tesz ki.", "Összesen 226 000 forintot tesz ki."),
+                ("Összesen 226 00 [#1][#2] Ft.", "Összesen 226 000 [#1][#2] Ft.")):
             out, fixes = arith_check.fix_grouping(text, sources + SOURCES)
             self.assertEqual(out, fixed, text)
             self.assertEqual(len(fixes), 1, text)
+        # a column's total: three or more figures of the answer add up to it
+        table = ("| Tétel | Összeg |\n|---|---|\n| A | 40 000 Ft |\n| B | 60 000 Ft |\n"
+                 "| C | 126 000 Ft |\n| Összesen | 226 00 Ft |")
+        self.assertEqual(arith_check.fix_grouping(table, [])[0],
+                         table.replace("226 00 Ft", "226 000 Ft"))
         # no reading, a source that writes it so, a time, no currency, a longer figure
-        for text in ("A többlet összesen 226 00 Ft.", "Ár: 55 00 Ft", "Kezdés 10 20, 09 12",
-                     "Összesen 1 226 00 Ft", "Kód: 2 340 00 Ft"):
+        for text in ("A többlet összesen 227 00 Ft.", "Ár: 55 00 Ft", "Kezdés 10 20, 09 12",
+                     "Összesen 1 226 00 Ft", "Kód: 2 340 00 Ft", "Fizetés 10 20 forduló"):
             self.assertEqual(arith_check.fix_grouping(text, sources + ["Kód: 2 340 00"]),
                              (text, {}), text)
+
+    def test_a_broken_figure_left_unfixed_is_named(self):
+        sources = ["T-200 többlet: 100 000 Ft", "Kód: 2 340 00"]
+        self.assertEqual(arith_check.broken_figures(
+            "Összesen 227 00 Ft, kód 2 340 00, rendben 2 340 000 Ft, idő 10 20.", sources),
+            ["227 00"])
+        self.assertEqual(arith_check.broken_figures("226 000 Ft és 1 2 3, tel. 06 1 234 5678",
+                                                    sources), [])
 
 
 class WrongEquationsTest(unittest.TestCase):
