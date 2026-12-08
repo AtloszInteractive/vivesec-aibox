@@ -641,6 +641,33 @@ TEXT = {
         "{items})",
         "{table}: jedes Element der nummerierten Liste der Quellen hat seine Zeile (fehlt: "
         "{items})"),
+    "control_item_codes": (
+        "{table}: every item the request lists has exactly one row (missing: {missing}; "
+        "more than once: {repeated})",
+        "{table}: a kérésben felsorolt minden tételhez pontosan egy sor tartozik (hiányzik: "
+        "{missing}; többször szerepel: {repeated})",
+        "{table}: hvert element, som anmodningen nævner, har præcis én række (mangler: "
+        "{missing}; mere end én gang: {repeated})",
+        "{table}: jedes Element, das die Anfrage nennt, hat genau eine Zeile (fehlt: "
+        "{missing}; mehrfach: {repeated})"),
+    "control_item_listed": (
+        "{table}: the list holds every item of its kind that the matrix \u201c{main}\u201d "
+        "does not hold met (missing: {items})",
+        "{table}: a lista tartalmazza a(z) \u201e{main}\u201d mátrix minden, nem teljesülő "
+        "és a listához illő tételét (hiányzik: {items})",
+        "{table}: listen indeholder alle elementer af sin art, som matricen "
+        "\u00bb{main}\u00ab ikke anser for opfyldt (mangler: {items})",
+        "{table}: die Liste enthält jedes Element ihrer Art, das die Matrix \u201e{main}\u201c "
+        "nicht als erfüllt führt (fehlt: {items})"),
+    "control_item_against": (
+        "{table}: holds no item open that the matrix \u201c{main}\u201d holds met "
+        "(contradicted: {items})",
+        "{table}: nem tart nyitottnak olyan tételt, amely a(z) \u201e{main}\u201d mátrix "
+        "szerint teljesül (ellentmond: {items})",
+        "{table}: angiver intet element som åbent, som matricen \u00bb{main}\u00ab anser for "
+        "opfyldt (modstrid: {items})",
+        "{table}: führt kein Element als offen, das die Matrix \u201e{main}\u201c als erfüllt "
+        "führt (Widerspruch: {items})"),
     "control_item_shortfall": (
         "{table}: every figure beyond the threshold the sources set for its item is marked "
         "as not met (unmarked: {items})",
@@ -662,6 +689,16 @@ TEXT = {
         "{table}: jeder Status \u201eerfüllt\u201c der Spalte \u201e{column}\u201c beruht auf "
         "einer Zusage zur eigenen Anforderung ({n} Zeilen korrigiert, nicht belegt: "
         "{items})"),
+    # 35/3: the tables of one result agree with its matrix
+    "control_sync": (
+        "{table}: its statuses agree with the matrix \u201c{main}\u201d (set to the matrix's "
+        "status in {n} rows: {items})",
+        "{table}: az állapotai egyeznek a(z) \u201e{main}\u201d mátrixéval ({n} sorban a "
+        "mátrix ítélete került be: {items})",
+        "{table}: dens statusser stemmer overens med matricen \u00bb{main}\u00ab (sat til "
+        "matricens status i {n} rækker: {items})",
+        "{table}: ihre Status stimmen mit der Matrix \u201e{main}\u201c überein (in {n} "
+        "Zeilen auf den Status der Matrix gesetzt: {items})"),
     # R-M9: a refinement's correction, compared with the result it refines
     "control_refine_column": (
         "{table}: the requested correction changed the column \u201c{column}\u201d (its values "

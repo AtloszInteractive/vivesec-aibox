@@ -2086,6 +2086,45 @@ class ComplianceGuardTest(unittest.TestCase):
                       "Magyar nyelvű kezelőfelület)", rule)
         self.assertIn("R-3 Hibaelhárítás négy órán belül (teljesül -> eltérés)", rule)
 
+    def test_a_checklist_agrees_with_the_matrix(self):
+        # 35/3 (UC20 fix2): the submission checklist said "kész" where the matrix said
+        # "Nem igazolt", and "hiányos" where the matrix said "teljesül"
+        matrix = ("SELECT 'K01' AS \"Azonosító\", 'Jótállás legalább 24 hónap' AS "
+                  "\"Követelmény\", '24 hónap jótállás' AS \"Ajánlati vállalás\", 'teljesül' AS "
+                  "\"Megfelelés\" UNION ALL SELECT 'K02', 'MID tanúsítvány', 'MID tanúsítvány', "
+                  "'Nem igazolt' UNION ALL SELECT 'K03', 'IP68 védettség', 'IP68 védettség', "
+                  "'teljesül'")
+        checklist = ("SELECT 'K01' AS \"Kód\", 'kész' AS \"Ellenőrzés állapota\" UNION ALL "
+                     "SELECT 'K02', 'kész' UNION ALL SELECT 'K03', 'hiányos'")
+        fixed = checklist.replace("'hiányos'", "'kész'")
+        model = ScriptedModel(
+            plan(step("matrix", "compliance matrix", uses=["kov"], output=True,
+                      title="Megfelelési mátrix"),
+                 step("lista", "submission checklist", uses=["matrix"], output=True,
+                      title="Beadási ellenőrzőlista")),
+            sql(matrix), sql(checklist),
+            json.dumps({"cause": "wrong", "fixes": [{"kind": "step", "name": "lista",
+                                                     "sql": fixed}]}))
+        result = office_agent.run("Megfelelési mátrix és beadási ellenőrzőlista.", self.store,
+                                  "WORK PACK: kovetelmenyek.xlsx", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(len(model.calls), 4)
+        self.assertIn("- item_against_beadasi_ellenorzolista: Beadási ellenőrzőlista: holds "
+                      "K03 open (or lists them as exceptions), though the matrix Megfelelési "
+                      "mátrix holds them met", model.calls[3]["user"])
+        main, listed = result["tables"]
+        # the matrix is not rewritten by another table's verdict
+        self.assertEqual([row[3] for row in main["rows"]],
+                         ["teljesül", "Nem igazolt", "teljesül"])
+        self.assertEqual([row[1] for row in listed["rows"]], ["kész", "Nem igazolt", "kész"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        control = next(control for control in result["controls"]
+                       if control["wording"]["key"] == "control_sync")
+        self.assertEqual(control["name"], "content_sync_beadasi_ellenorzolista")
+        rule = task_report.phrase("control_sync", "hu", **{
+            key: value for key, value in control["wording"].items() if key != "key"})
+        self.assertIn("1 sorban a mátrix ítélete került be: K02 (kész -> Nem igazolt)", rule)
+
 
 if __name__ == "__main__":
     unittest.main()

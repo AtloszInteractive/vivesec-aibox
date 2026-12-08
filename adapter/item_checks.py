@@ -32,6 +32,11 @@ So:
 - missing_codes(store, texts, request, outputs): a numbered code list of the sources
   (K01..K14) of which an output names most, or, when the request asks for every item
   and the output holds a status column, any: the codes it left out.
+- code_rows(store, texts, request, outputs): the codes the request names as a range
+  ("R01-R06", "K01-K14"), or, when it asks for one row per item ("szerepkörönként",
+  "per role") without a range, the numbered list of the sources: an output keyed by them
+  (its first column of codes) leaves none out, and when the request asks per item it
+  holds each once (X44, UC16 .52: a one-row R01 matrix; .49: R04 in two rows).
 - shortfalls(store, texts, outputs): a numbered item's figure in an output beyond the
   threshold a source table or a document's markdown table sets for it (UC16 R03: 10%
   monthly availability against the required 50%) that no output row marks as not met.
@@ -116,9 +121,21 @@ _EVERY = _words(r"minden\b", r"mindegyik", r"osszes", r"every", r"each", r"all\b
 # questions): the items without one have no row there by design.
 _EXCEPTIONS = _words("deviation", "discrepanc", "exception", "missing", "gaps?\\b",
                      "clarif", "open question", "afvig", "mangl", "undtag", "afklar",
+                     "unverif", "not verifi", "ikke dokumenter", "unchecked", "ukontroller",
                      inner=("elteres", "hiany", "kivetel", "tisztazand", "nyitott kerdes",
                             "abweich", "ausnahme", "fehlend", "offene frage", "klarung",
-                            "klaerung"))
+                            "klaerung", "nem igazol", "nicht beleg", "nicht nachweis",
+                            "ellenorizetlen", "igazolatlan", "ungepruft"))
+# A range of codes the request names: "R01-R06", "K01–K14", "KOV-01…KOV-12", "R01-tól
+# R06-ig".
+_CODE_RANGE = re.compile(r"(?<![\w-])([A-Z]{1,4})(-?)(\d{2,3})\s*(?:-\s*t[óo]l|-|\u2013|\u2014|"
+                         r"\.{2,3}|\u2026|\bto\b|\bbis\b|\btil\b)\s*(?:([A-Z]{1,4})(-?))?"
+                         r"(\d{2,3})(?!\d)")
+# A request that asks for one row per item: "szerepkörönként", "követelményenként",
+# "per role", "for each", "je Rolle", "for hver".
+_PER_ITEM = re.compile(r"[a-z]{3,}(?:onkent|enkent|ankent)\b|\bper\b|\beach\b|\bje\b|"
+                       r"\bhver\b")
+MAX_RANGE = 200         # a longer range of codes is no list of items
 
 
 def _norm(token):
@@ -677,11 +694,9 @@ def shortfalls(store, texts, outputs, skip=()):
     return out
 
 
-def missing_codes(store, texts, request, outputs, skip=()):
-    """[(title, [codes])]: the codes of a numbered list of the sources (at least
-    MIN_FAMILY codes filling most of their range from 1) an output names partly: most of
-    them, or any when the request asks for every item and the output has a status
-    column."""
+def _lists(store, texts, skip):
+    """{(prefix, dash, width): {numbers}}: the numbered code lists of the sources (at
+    least MIN_FAMILY codes filling most of their range from 1)."""
     families = {}
     for _, headers, rows in _source_tables(store, set(skip or ())):
         for row in rows:
@@ -691,9 +706,87 @@ def missing_codes(store, texts, request, outputs, skip=()):
     for _, line in _lines(texts):
         for prefix, dash, width, number in _codes(line):
             families.setdefault((prefix, dash, width), set()).add(number)
-    lists = {family: numbers for family, numbers in families.items()
-             if len(numbers) >= MIN_FAMILY and min(numbers) <= 2 and
-             len(numbers) >= FAMILY_FILL * (max(numbers) - min(numbers) + 1)}
+    return {family: numbers for family, numbers in families.items()
+            if len(numbers) >= MIN_FAMILY and min(numbers) <= 2 and
+            len(numbers) >= FAMILY_FILL * (max(numbers) - min(numbers) + 1)}
+
+
+def requested_codes(request):
+    """{(prefix, dash, width): {numbers}}: the code ranges the request names."""
+    found = {}
+    for m in _CODE_RANGE.finditer(str(request or "")):
+        prefix, dash, low, other, other_dash, high = m.groups()
+        if other and (other != prefix or other_dash != dash):
+            continue
+        first, last = int(low), int(high)
+        if not first < last <= first + MAX_RANGE:
+            continue
+        found.setdefault((prefix, dash, len(low)), set()).update(range(first, last + 1))
+    return found
+
+
+def _code_column(rows, families):
+    """The first column most of whose values open with a code of `families`."""
+    width = max((len(row) for row in rows), default=0)
+    for index in range(width):
+        values = [str(row[index]).strip() for row in rows
+                  if index < len(row) and row[index] not in (None, "")]
+        if not values:
+            continue
+        leading = [_codes(value)[:1] for value in values if _CODE.match(value)]
+        if sum(1 for codes in leading if codes and codes[0][:3] in families) \
+                >= COVERED_SHARE * len(values):
+            return index
+    return None
+
+
+def code_rows(store, texts, request, outputs, skip=()):
+    """[(title, [missing], [repeated])]: the outputs keyed by the codes the request names
+    as a range (or, when it asks for one row per item, by a numbered list of the sources)
+    that leave some out, or, asked per item, hold one in more rows (X44). An output that
+    lists only the exceptions (deviations, gaps, unverified claims) is not judged."""
+    families = requested_codes(request)
+    per_item = bool(_PER_ITEM.search(fold(request)))
+    if not families and per_item:
+        families = _lists(store, texts, skip)
+    if not families:
+        return []
+    out = []
+    for output in outputs:
+        if _EXCEPTIONS.search(fold(output.get("name"))):
+            continue
+        rows = [list(row) for row in output.get("rows") or []]
+        key = _code_column(rows, families)
+        if key is None:
+            continue
+        counts = {}
+        for row in rows:
+            codes = _codes(row[key] if key < len(row) else "")[:1]
+            for prefix, dash, width, number in codes:
+                family = (prefix, dash, width)
+                if family in families:
+                    seen = counts.setdefault(family, {})
+                    seen[number] = seen.get(number, 0) + 1
+        missing, repeated = [], []
+        for family, seen in sorted(counts.items()):
+            numbers = families[family]
+            if not set(seen) & numbers:
+                continue
+            missing += [_spell(family, number) for number in sorted(numbers - set(seen))]
+            if per_item:
+                repeated += [_spell(family, number) for number, count in sorted(seen.items())
+                             if count > 1 and number in numbers]
+        if missing or repeated:
+            out.append((output["name"], missing, repeated))
+    return out
+
+
+def missing_codes(store, texts, request, outputs, skip=()):
+    """[(title, [codes])]: the codes of a numbered list of the sources (at least
+    MIN_FAMILY codes filling most of their range from 1) an output names partly: most of
+    them, or any when the request asks for every item and the output has a status
+    column."""
+    lists = _lists(store, texts, skip)
     if not lists:
         return []
     every = bool(_EVERY.search(fold(request)))

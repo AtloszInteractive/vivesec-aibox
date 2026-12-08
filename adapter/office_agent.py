@@ -1412,6 +1412,7 @@ class Task:
         self.fixes = []
         self.validity = False       # X43: the dated validity of the sources' items, once
         self._registers = None      # the source tables, for the compliance guard
+        self._synced = {}           # 35/3: the cells the cross-check set, by (table, row, column)
 
     # -- model calls --
 
@@ -2914,7 +2915,51 @@ class Task:
                 break
         return findings
 
+    def _cross_check(self, steps):
+        """35/3: the output tables that judge the matrix's requirements agree with it
+        (compliance_guard.cross_check): a "met" of another table where the matrix leaves
+        the requirement open takes the matrix's status, in the stored table too, kept for
+        the report. Returns ([(title, [codes], main title)] the codes a list of exceptions
+        leaves out, [(title, [codes], main title)] the codes met in the matrix that a table
+        holds open)."""
+        tables, stored = [], {}
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = {label["name"]: label["label"]
+                      for label in self.store.column_labels(step["table"])}
+            title = step["title"] or step["name"]
+            stored[title] = step["table"]
+            tables.append({"name": title, "columns": table["columns"], "labels": labels,
+                           "rows": table["rows"]})
+        found = compliance_guard.cross_check(tables)
+        # a correction step wrote a table again: what was set there before is gone
+        current = {table["name"]: table for table in tables}
+        for key, change in list(self._synced.items()):
+            table = current.get(change["table"])
+            if table is None or change["column"] not in table["columns"] or \
+                    change["row"] >= len(table["rows"]) or \
+                    table["rows"][change["row"]][table["columns"].index(change["column"])] \
+                    != change["new"]:
+                del self._synced[key]
+        if not found:
+            return [], []
+        changes = {}
+        for change in found["changes"]:
+            name = stored[change["table"]]
+            changes.setdefault((name, change["column"]), {})[change["row"]] = change["new"]
+            key = (change["table"], change["row"], change["column"])
+            if key in self._synced:
+                change = dict(change, old=self._synced[key]["old"])
+            self._synced[key] = change
+        for (name, column), values in changes.items():
+            self.store.set_cells(name, column, values)
+        return ([(title, codes, found["main"]) for title, codes in found["omitted"]],
+                [(title, codes, found["main"]) for title, codes in found["contradicted"]])
+
     def _item_findings(self, steps):
+        omitted, contradicted = self._cross_check(steps)
         outputs = []
         for step in steps:
             if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
@@ -2970,13 +3015,53 @@ class Task:
                 "expires only within the period: mark it as expiring, with its date" % (
                     title, items, found["start"].isoformat()), len(labels),
                 table=title, items=items)
+        # X44 (UC16 .52): a matrix asked per role (R01-R06) with one row, or a role twice
+        listed = set()
+        for title, missing, repeated in item_checks.code_rows(
+                self.store, self.sources, self.request, outputs,
+                skip={self.params_table, self.rules_table} - {None}):
+            listed.add(title)
+            items = "; ".join(part for part in (
+                "missing: %s" % ", ".join(missing) if missing else "",
+                "more than once: %s" % ", ".join(repeated) if repeated else "") if part)
+            add("item_codes_" + title, "control_item_codes",
+                "%s: the request asks for a row of each of its items, but %s" % (title, items),
+                len(missing) + len(repeated), table=title,
+                missing=", ".join(missing) or "-", repeated=", ".join(repeated) or "-")
+            findings[-1]["hint"] = "Give each item of the request's list exactly one row: " \
+                "select from the list of the items (the source table of the codes) and LEFT " \
+                "JOIN the evidence to it, so an item without evidence keeps its row (as " \
+                "missing); an item with more rows of evidence (two competences of one " \
+                "person) gets one row that joins them (GROUP_CONCAT) with its worst status."
         for title, codes in item_checks.missing_codes(
                 self.store, self.sources, self.request, outputs,
                 skip={self.params_table, self.rules_table} - {None}):
+            if title in listed:
+                continue
             items = ", ".join(codes)
             add("item_missing_" + title, "control_item_missing",
                 "%s: no row for %s, though the sources list them with the others" % (
                     title, items), len(codes), table=title, items=items)
+        # 35/3 (UC14, UC20): a list of exceptions without a requirement the matrix leaves open
+        for title, codes, main in omitted:
+            items = ", ".join(codes)
+            add("item_listed_" + title, "control_item_listed",
+                "%s: no row for %s, though the matrix %s does not hold them met" % (
+                    title, items, main), len(codes), table=title, items=items, main=main)
+            findings[-1]["hint"] = "This list holds the matrix's exceptions of its kind: " \
+                "add a row for each of these items, built from the matrix's rows (its " \
+                "status and reasoning), so the two tables agree."
+        # 35/3 (UC20 34/2): K04/K06/K08 met in the matrix, "not verified" in another table
+        for title, codes, main in contradicted:
+            items = ", ".join(codes)
+            add("item_against_" + title, "control_item_against",
+                "%s: holds %s open (or lists them as exceptions), though the matrix %s holds "
+                "them met" % (title, items, main), len(codes), table=title, items=items,
+                main=main)
+            findings[-1]["hint"] = "The matrix's verdict, checked against the sources, " \
+                "holds: build this table's verdicts from the matrix's rows (join it on the " \
+                "item's code), so a met item is not listed as open; change the matrix only " \
+                "if its own source does not back the item."
         # 34/6 (UC16 .52): R03's 10% availability against the required 50%, shown as data
         for title, labels in item_checks.shortfalls(
                 self.store, self.sources, outputs,
@@ -3118,6 +3203,18 @@ class Task:
                 "%s: %d \"met\" statuses of the column %s rest on no commitment of their own "
                 "requirement: %s" % (title, len(fixes), column, items), rows=len(fixes),
                 table=title, column=column, n=len(fixes), items=items)
+        # 35/3: a table's "met" set to the matrix's open verdict
+        synced = {}
+        for change in self._synced.values():
+            if change["old"] != change["new"]:
+                synced.setdefault((change["table"], change["against"]), []).append(change)
+        for (title, main), changes in synced.items():
+            items = "; ".join("%s (%s -> %s)" % (change["code"], change["old"], change["new"])
+                              for change in sorted(changes, key=lambda item: item["row"]))
+            add("content_sync_" + title, "control_sync",
+                "%s: %d statuses contradicted the matrix %s and were set to its status: "
+                "%s" % (title, len(changes), main, items), rows=len(changes),
+                table=title, main=main, n=len(changes), items=items)
         if self.before:
             for title, column in task_checks.unchanged(self.request, self.before,
                                                        self._output_tables(steps)):

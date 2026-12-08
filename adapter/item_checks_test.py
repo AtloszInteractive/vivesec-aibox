@@ -168,6 +168,51 @@ class MissingCodesTest(StoreCase):
                          [("Beadási ellenőrzőlista", ["K14"])])
 
 
+class CodeRowsTest(StoreCase):
+    """X44 (UC16 .52): the matrix asked "szerepkörönként (R01-R06)" held R01 only; .49:
+    R04 came back in two rows."""
+
+    REQUEST = "Készíts szerepkörönként (R01-R06) forrásolt követelmény-bizonyíték mátrixot."
+
+    def output(self, *codes, name="Mátrix"):
+        return {"name": name, "columns": ["Szerepkör", "Állapot"],
+                "rows": [[code, "teljesül"] for code in codes]}
+
+    def test_the_requested_range(self):
+        self.assertEqual(item_checks.requested_codes("K01–K14, KOV-01…KOV-12, R01-tól R06-ig, "
+                                                     "2021-2026, R01-K05"),
+                         {("K", "", 2): set(range(1, 15)), ("KOV", "-", 2): set(range(1, 13)),
+                          ("R", "", 2): set(range(1, 7))})
+
+    def test_a_one_row_matrix_and_a_role_twice(self):
+        self.assertEqual(item_checks.code_rows(self.store, (), self.REQUEST,
+                                               [self.output("R01")]),
+                         [("Mátrix", ["R02", "R03", "R04", "R05", "R06"], [])])
+        twice = self.output("R01", "R02", "R03", "R04 Munkavédelmi koordinátor", "R04", "R05",
+                            "R06")
+        self.assertEqual(item_checks.code_rows(self.store, (), self.REQUEST, [twice]),
+                         [("Mátrix", [], ["R04"])])
+
+    def test_lists_of_exceptions_and_requests_without_a_range(self):
+        gaps = self.output("R03", name="Hiányok és eltérések listája")
+        unchecked = self.output("R05", name="Ellenőrizetlen kompetenciasorok")
+        self.assertEqual(item_checks.code_rows(self.store, (), self.REQUEST, [gaps, unchecked]),
+                         [])
+        # a range without "per item": every item, but a code may have more rows
+        self.assertEqual(item_checks.code_rows(self.store, (), "Választervezet (R01-R06).", [
+            self.output("R01", "R01", "R02", "R03", "R04", "R05")]), [("Mátrix", ["R06"], [])])
+        self.assertEqual(item_checks.code_rows(self.store, (), "Szerepkör-mátrix.",
+                                               [self.output("R01")]), [])
+
+    def test_per_item_without_a_range_reads_the_sources_list(self):
+        self.store.load("szerepkorok", ["Kód", "Név"],
+                        [["R%02d" % n, "szerepkör %d" % n] for n in range(1, 7)],
+                        source={"file": "szerepkorok.csv"})
+        self.assertEqual(item_checks.code_rows(self.store, (), "Mátrix szerepkörönként.",
+                                               [self.output("R01", "R02")]),
+                         [("Mátrix", ["R03", "R04", "R05", "R06"], [])])
+
+
 class ShortfallTest(StoreCase):
     """34/6 (UC16 .52): R03's monthly availability (10%, written 10 or 0.1) shown as data
     beside the required 50% of the requirements document's markdown table, never marked."""
@@ -301,6 +346,27 @@ class AgentTest(StoreCase):
             "control_item_shortfall", "hu", table="Mátrix",
             items=keys["control_item_shortfall"]["wording"]["items"]))
 
+    def test_a_one_row_matrix_of_a_range_goes_to_the_reviewer(self):
+        # X44 (UC16 .52): "szerepkörönként (R01-R06)", one row came back
+        self.store.load("szerepkorok", ["Kód", "Név"],
+                        [["R%02d" % n, "szerepkör %d" % n] for n in range(1, 7)],
+                        source={"file": "szerepkorok.csv"})
+        one = "SELECT kod AS \"Szerepkör\", nev AS \"Név\" FROM szerepkorok WHERE kod = 'R01'"
+        model = ScriptedModel(
+            plan(step("matrix", "matrix", uses=["szerepkorok"], output=True, title="Mátrix")),
+            sql(one),
+            json.dumps({"cause": "filtered", "fixes": [{"kind": "step", "name": "matrix",
+                                                        "sql": one.split(" WHERE")[0]}]}))
+        result = office_agent.run("Mátrix szerepkörönként (R01-R06).", self.store,
+                                  "WORK PACK: szerepkorok.csv", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertIn("- item_codes_matrix: Mátrix: the request asks for a row of each of its "
+                      "items, but missing: R02, R03, R04, R05, R06", model.calls[2]["user"])
+        self.assertIn("LEFT JOIN the evidence", model.calls[2]["user"])
+        self.assertNotIn("item_missing_", model.calls[2]["user"])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(len(result["tables"][0]["rows"]), 6)
+
     def test_without_dates_the_prompts_and_the_result_are_as_before(self):
         self.store.load("t", ["Azonosító", "Név"], [["TAN-0412", "PMP"]],
                         source={"file": "t.xlsx"})
@@ -319,7 +385,9 @@ class SourceQuestionTest(StoreCase):
     end, with two options neither true; the files answer it (TAN-0630 expires on
     2027-02-28)."""
 
-    REQUEST = ("Készíts szerepkörönként (R01-R06) forrásolt követelmény-bizonyíték mátrixot. "
+    # the request's range of roles (R01-R06) is left out: the fixtures hold R04 only, and
+    # code_rows() would ask for the other roles' rows
+    REQUEST = ("Készíts szerepkörönként forrásolt követelmény-bizonyíték mátrixot. "
                "Jelöld a hiányzó, lejárt vagy ellenőrizetlen igazolást, és írj tisztázó "
                "kérdéseket.")
     R04 = {"name": "r04_elsosegely", "default": "Igen, minden R04-jelölt rendelkezik vele",
