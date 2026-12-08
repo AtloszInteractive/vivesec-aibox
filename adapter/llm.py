@@ -461,7 +461,9 @@ GROUNDING_RULES = (
     "material AND a status), check EVERY condition on each row; list each row "
     "you use with the values of all its condition fields, and say how many "
     "rows the answer is based on.\n"
-    "- Cite the source of each fact with its [#n] marker.\n"
+    "- Cite the source of each fact with its [#n] marker, right after the fact. A marker is "
+    "never a word of the sentence: not 'the [#2] only lists' or 'as [#1] says', but 'the "
+    "invoice list only covers September [#2]'.\n"
     "- Do not repeat sentences; answer once and concisely.\n"
 )
 # Test 9 (X32, Matrix M5-4): asked whom to report to, qwen4 named a non-existent authority
@@ -781,7 +783,8 @@ STRICT_LANGUAGE_RULE = (
 STRICT_LABEL_RULE = (
     "- CONTEXT, DOCUMENTS, CURRENT REQUEST, QUESTION, SEARCH NOTES, SEARCH SCOPE and SEARCHED "
     "FOLDERS are labels of this prompt, not words for the user: never write them in the "
-    "answer; call the material %s.\n")
+    "answer; call the material %s, and mention it only to say which part of the question it "
+    "does or does not cover.\n")
 # Test 5 (Q1): qwen4 carried the prompt's English words into Hungarian sentences
 # ("relevant", "searched passages", "taskként", "contents").
 STRICT_WORDS_RULE = (

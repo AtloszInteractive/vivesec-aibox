@@ -201,6 +201,28 @@ class ReasonTest(unittest.TestCase):
                      "Szám 12 [#1]-2 között", "", None):
             self.assertEqual(og.place_citations(text), text)
 
+    def test_a_marker_used_as_a_noun_gets_a_word(self):
+        # test 10 (Z8, UC17): "a [#2] csak ... tartalmazza" read "a csak ... tartalmazza"
+        hu = "Hungarian"
+        self.assertEqual(og.noun_citations(
+            "A lejárat 2031-ben van, a [#2] csak a teljesítés és a lejárat közötti 1826 "
+            "napot tartalmazza.", hu),
+            "A lejárat 2031-ben van, a forrás [#2] csak a teljesítés és a lejárat közötti "
+            "1826 napot tartalmazza.")
+        self.assertEqual(og.noun_citations("Az [#1] szerint 12 nap. A [#2]-ben és a [#3]-ből "
+                                           "is, az [#4][#5]-tel.", hu),
+                         "A forrás [#1] szerint 12 nap. A forrásban [#2] és a forrásból [#3] "
+                         "is, a forrással [#4][#5].")
+        self.assertEqual(og.noun_citations("Lásd a [#1] táblázatot és az [#2] adatlapot.", hu),
+                         "Lásd a táblázatot [#1] és az adatlapot [#2].")
+        self.assertEqual(og.noun_citations("As the [#1] says, the [#2] file.", "English"),
+                         "As the source [#1] says, the file [#2].")
+        for text, lang in (("A díj 12 Ft [#1], a határidő 30 nap [#2].", hu),
+                           ("Lásd: [#1]. Pont a[#1] és a [#2]-xyz.", hu),
+                           ("| a | [#1] |", hu), ("Der [#1] sagt.", "German"),
+                           ("", hu), (None, hu)):
+            self.assertEqual(og.noun_citations(text, lang), text)
+
     def test_markers_in_parentheses_are_written_bare_and_empty_ones_go(self):
         # 34/6 (.52 UC38, M1-5): "([#1], [#2])" reads "(, )" on the screen, and is
         # left so when the markers of no source are dropped
@@ -212,6 +234,21 @@ class ReasonTest(unittest.TestCase):
                      "Összesen (2 db) [#1].", "", None):
             self.assertEqual(og.bare_citations(text), text)
 
+    def test_the_passage_an_unmarked_figure_came_from_is_named(self):
+        # test 10 (Z6, UC07): the 341 Ft came from the October lines, only September was marked
+        passages = ["2026-09 számlasorok: 1 200,00 Ft; 15%", "Módszertan: átlag, 15%",
+                    "2026-10 számlasorok: 341,00 Ft; 15%", "Egyéb: 341 kg"]
+        answer = "A szeptemberi összeg 1 200 Ft [#1], az októberi 341 Ft, az arány 15% [#2]."
+        self.assertEqual(og.figure_refs(answer, passages, {"1", "2"}), ["3"])
+        # a figure a cited passage holds, a short one or one in too many passages: nothing
+        self.assertEqual(og.figure_refs("Az összeg 1 200 Ft [#1].", passages, {"1"}), [])
+        self.assertEqual(og.figure_refs("Az arány 15% [#1].", passages, {"1"}), [])
+        passages.append("Napló: 341 Ft")
+        self.assertEqual(og.figure_refs(answer, passages + ["341 Ft"], {"1"}), [])
+        self.assertEqual(og.figure_refs("", passages, {"1"}), [])
+        # a table cell without its unit
+        self.assertEqual(og.figure_refs("Októberben 4 512 Ft [#1].",
+                                        ["Szeptember", "| 2026-10 | 4 512,00 |"], {"1"}), ["2"])
     def test_an_uncited_answer_in_the_passages_words_is_drawn_from_them(self):
         passages = [LEAD_TEXT]
         question = "Hogyan kérek leadvédelmet a partnerportálon?"
@@ -415,6 +452,18 @@ class ServiceTest(StandaloneHttpCase):
         result = self.ask(query)
         self.assertIn("> Általános tudásból válaszoltam", result["answer"])
         self.assertTrue(result["office_general"])
+
+    def test_the_passage_of_an_unmarked_figure_stays_among_the_sources(self):
+        # test 10 (Z6, UC07): the figure's file was missing from the cards and the export
+        self.ranked = [POLICY, FEE]
+        self.reply = ("A jelszót a helpdesk állítja vissza [#1], a befizetett összeg "
+                      "864 000 Ft.")
+        result = self.ask("Mi a teendő és mennyit fizettek?", office=False)
+        self.assertIn("864 000 Ft", result["answer"])
+        self.assertEqual([c["path"] for c in result["citations"]], [POLICY, FEE])
+        self.reply = "A jelszót a helpdesk állítja vissza [#1]."
+        result = self.ask("Mi a teendő és mennyit fizettek?", office=False)
+        self.assertEqual([c["path"] for c in result["citations"]], [POLICY])
 
     def test_a_cited_hybrid_answer_is_held_to_the_figures_of_its_sources(self):
         # test 5 (Q3): the number check runs on the hybrid path once the answer cites

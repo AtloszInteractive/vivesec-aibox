@@ -474,6 +474,71 @@ def place_citations(text):
     return _GLUED.sub(" ", text)
 
 
+# Test 10 (Z8, UC17): the model wrote a marker as the word of its sentence ("a [#2] csak
+# a teljesítés és a lejárat közötti napot tartalmazza"); the screen draws the marker as a
+# superscript and the saved document drops it, so both read "a csak ... tartalmazza".
+# The marker gets a word to stand by: "a forrás [#2]", "a forrásban [#2]" ("a [#2]-ben"),
+# or the document word it was put before ("a [#2] táblázat" -> "a táblázat [#2]").
+_NOUN_MARKER = {
+    "Hungarian": re.compile(
+        r"(?<![\w\-\[\]#])(a|az|A|Az)[ \t]+((?:\[#\d+\])+)(?:-([^\W\d_]{1,5})(?![\w-]))?"
+        r"(?=([ \t]+[^\W\d_][\w-]*|[ \t]*[.,;:!?)]|[ \t]*$))", re.MULTILINE),
+    "English": re.compile(
+        r"(?<![\w\-\[\]#])(the|The)[ \t]+((?:\[#\d+\])+)()"
+        r"(?=([ \t]+[^\W\d_][\w-]*|[ \t]*[.,;:!?)]|[ \t]*$))", re.MULTILINE),
+}
+_SOURCE_WORD = {"Hungarian": "forrás", "English": "source"}
+_DOCUMENT_WORDS = {
+    "Hungarian": ("dokumentum", "fájl", "file", "táblázat", "tábla", "jelentés",
+                  "jegyzőkönyv", "szerződés", "számla", "levél", "kimutatás", "lista",
+                  "forrás", "részlet", "melléklet", "adatlap", "nyilvántartás", "napló"),
+    "English": ("document", "file", "table", "report", "list", "sheet", "source", "passage",
+                "invoice", "contract", "letter", "record", "log"),
+}
+# "forrás" with the ending the model gave the marker; an ending not here keeps the text.
+_HU_SOURCE_ENDINGS = {
+    "ban": "ban", "ben": "ban", "ból": "ból", "ből": "ból", "ba": "ba", "be": "ba",
+    "ra": "ra", "re": "ra", "ról": "ról", "ről": "ról", "nak": "nak", "nek": "nak",
+    "hoz": "hoz", "hez": "hoz", "höz": "hoz", "tól": "tól", "től": "tól",
+    "t": "t", "et": "t", "at": "t", "ot": "t",
+    "öt": "t", "on": "on", "en": "on", "ön": "on", "n": "on", "nál": "nál", "nél": "nál",
+    "ig": "ig", "ként": "ként",
+}
+
+
+def noun_citations(text, lang):
+    """`text` with each source marker the model used as a noun given its word (see
+    _NOUN_MARKER): "a [#2] csak" -> "a forrás [#2] csak", "A [#2]-ben" -> "A forrásban
+    [#2]", "az [#1] adatlap" -> "az adatlap [#1]". Other languages, and text without
+    such a marker, stay as they are."""
+    pattern = _NOUN_MARKER.get(lang or "")
+    if not text or pattern is None:
+        return text
+    word, documents = _SOURCE_WORD[lang], _DOCUMENT_WORDS[lang]
+    out, last = [], 0
+    for match in pattern.finditer(text):
+        article, markers, ending, after = match.groups()
+        noun = after.strip()
+        out.append(text[last:match.start()])
+        last = match.end()
+        if not ending and noun.lower().startswith(documents):
+            out.append("%s %s %s" % (article, noun, markers))
+            last += len(after)
+            continue
+        if ending:
+            # "-val", "-tel", "-al": the instrumental, written after the marker's own letter
+            ending = "sal" if re.fullmatch(r"[^\W\d_]?[ae]l", ending.lower()) else \
+                _HU_SOURCE_ENDINGS.get(ending.lower())
+            if ending is None:
+                out.append(match.group(0))
+                continue
+        if lang == "Hungarian":
+            article = article[0]
+        out.append("%s %s%s %s" % (article, word, ending or "", markers))
+    out.append(text[last:])
+    return "".join(out)
+
+
 # 34/6 (.52, UC38 and Matrix M1-5): the model puts its markers in parentheses
 # ("([#1], [#2])"); the UI draws the marker digits by CSS, so the text read or copied
 # from the screen is "(, )", and so is the answer once the markers of no source (a
@@ -580,3 +645,55 @@ def figures_note(lang, figures, button):
     """The line under an uncited hybrid Office answer with figures of its own."""
     template = _FIGURES_NOTE.get(lang or "", _FIGURES_NOTE["English"])
     return template % (", ".join(figures), button)
+
+
+# Test 10 (Z6, UC07): the 341 Ft of a hybrid answer came from the October invoice lines,
+# but the model marked only the September ones; the cards and the saved document's
+# source list left the file the figure came from out.
+_FIGURE_MIN_DIGITS = 3
+_FIGURE_MAX_HOLDERS = 2
+
+
+def _whole(digits_of, text):
+    """The digits of a number and of its whole part ("341,00" -> "34100", "341")."""
+    match = re.match(r"(.*?)[.,]\d{1,2}$", text.strip())
+    return {digits_of(text)} | ({digits_of(match.group(1))} if match else set())
+
+
+def _numbers_of(texts, pattern):
+    out = []
+    for text in texts:
+        numbers = set()
+        for match in pattern.finditer(text or ""):
+            number = re.search(_NUMBER, match.group(0))
+            if number:
+                numbers |= _whole(_digits, number.group(0))
+        out.append(numbers)
+    return out
+
+
+def figure_refs(answer, passages, cited):
+    """The refs (1-based positions in `passages`, as strings) of the passages holding an
+    amount or a percentage of `answer` that no `cited` passage holds: those writing it as
+    an amount or a percentage, else those writing its number (a table cell). A figure of
+    fewer than _FIGURE_MIN_DIGITS digits ("5%") or held by more than _FIGURE_MAX_HOLDERS
+    passages names no source."""
+    passages = list(passages or ())
+    held = _numbers_of(passages, re.compile(_NUMBER))
+    as_figure = _numbers_of(passages, _FIGURE)
+    out = []
+    for match in _FIGURE.finditer(answer or ""):
+        number = re.search(_NUMBER, match.group(0))
+        if not number:
+            continue
+        figure = {d for d in _whole(_digits, number.group(0)) if len(d) >= _FIGURE_MIN_DIGITS}
+        if not figure or any(figure & held[int(ref) - 1] for ref in cited
+                             if ref.isdigit() and 0 < int(ref) <= len(held)):
+            continue
+        holders = [str(position) for position, numbers in enumerate(as_figure, 1)
+                   if figure & numbers] or [str(position) for position, numbers
+                                            in enumerate(held, 1) if figure & numbers]
+        if len(holders) > _FIGURE_MAX_HOLDERS:
+            continue
+        out += [ref for ref in holders if ref not in cited and ref not in out]
+    return out

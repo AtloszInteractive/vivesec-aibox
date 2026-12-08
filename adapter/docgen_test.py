@@ -233,6 +233,21 @@ class SavedAnswerTest(unittest.TestCase):
         self.assertIn("Ajanlat_v2*.pdf", texts)
         no_marks(texts, "pptx")
 
+    def test_a_file_cited_in_several_passages_is_listed_once(self):
+        # test 10 (Z6): "ViVeSec_02_Certifications_EN.md" four times, one per passage card
+        sources = [{"rank": 1, "label": "Cert.md", "where": "Docs", "page": 1},
+                   {"rank": 2, "label": "Args.md", "where": "Docs", "page": 1},
+                   {"rank": 3, "label": "Cert.md", "where": "Docs", "page": 1},
+                   {"rank": 4, "label": "Cert.md", "where": "Docs", "page": 3},
+                   {"rank": 5, "label": "Cert.md", "where": "Other"},
+                   {"rank": 6, "label": "Args.md", "where": "Docs"}]
+        self.assertEqual(docgen.sources_section(sources, "hu", plain=True),
+                         "Forr\u00e1sok\n\n- Cert.md (Docs, 1., 3. o.)\n- Args.md (Docs, 1. o.)\n"
+                         "- Cert.md (Other)\n")
+        self.assertIn("- Cert.md (Docs, pp. 1, 3)\n",
+                      docgen.sources_section(sources, "en", plain=True))
+        self.assertIn("- Cert.md (Docs, S. 1, 3)\n",
+                      docgen.sources_section(sources, "de", plain=True))
 class ChartParsingTest(unittest.TestCase):
     def test_data_line_becomes_points_and_unit(self):
         chart = docgen.parse_chart(

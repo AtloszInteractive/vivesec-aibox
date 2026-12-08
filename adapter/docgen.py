@@ -299,6 +299,8 @@ def drop_citations(text):
 
 SOURCES_TITLE = {"en": "Sources", "hu": "Forr\u00e1sok", "da": "Kilder", "de": "Quellen"}
 _PAGE = {"en": "p. %d", "hu": "%d. o.", "da": "s. %d", "de": "S. %d"}
+_PAGES = {"en": "pp. %s", "hu": "%s. o.", "da": "s. %s", "de": "S. %s"}
+_PAGE_SEP = {"hu": "., "}
 _MD_SPECIAL = re.compile(r"([\\`*_\[\]()#|~])")
 _SOURCES_MAX = 100
 
@@ -336,17 +338,28 @@ def clean_sources(value):
 
 def sources_section(sources, lang="en", plain=False, escape=True):
     """The document's list of sources in the source cards' order, one
-    "- label (where, p. N)" item each, under a "Sources" heading in the
+    "- label (where, p. N)" item per file, under a "Sources" heading in the
     document's language. The text keeps no source markers (X12), so neither
-    does the list. `plain` (txt) leaves the markdown out; `escape` False (the
-    PPTX, whose slides do not undo markdown escapes) keeps the names as is."""
+    does the list. A file the answer cites in several passages (one card each)
+    is listed once, with its pages together ("pp. 1, 3"; test 10, Z6).
+    `plain` (txt) leaves the markdown out; `escape` False (the PPTX, whose
+    slides do not undo markdown escapes) keeps the names as is."""
     lang = normalize_lang(lang)
     esc = (lambda s: _MD_SPECIAL.sub(r"\\\1", s)) if escape and not plain else (lambda s: s)
-    lines = []
+    files = {}
     for src in sorted(sources, key=lambda s: s["rank"]):
-        place = [p for p in (src.get("where") or "",
-                             _PAGE[lang] % src["page"] if src.get("page") else "") if p]
-        line = "- " + esc(src["label"])
+        pages = files.setdefault((src["label"], src.get("where") or ""), [])
+        if src.get("page") and src["page"] not in pages:
+            pages.append(src["page"])
+    lines = []
+    for (label, where), pages in files.items():
+        pages = sorted(pages)
+        if len(pages) > 1:
+            page = _PAGES[lang] % _PAGE_SEP.get(lang, ", ").join(str(p) for p in pages)
+        else:
+            page = _PAGE[lang] % pages[0] if pages else ""
+        place = [p for p in (where, page) if p]
+        line = "- " + esc(label)
         if place:
             line += " (%s)" % esc(", ".join(place))
         lines.append(line)
