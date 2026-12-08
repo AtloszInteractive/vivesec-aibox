@@ -574,6 +574,9 @@ not grant is still refused.
 | Endpoint | What it does |
 | --- | --- |
 | `GET /api/v1/ui/admin/system` | clamd: reachable, engine, definitions version and date (`VERSION`), age in days and `stale` above `ADAPTER_CLAMAV_MAX_AGE_DAYS` (default 7); the scan mode; the rules file state (`ACL.settings()` + `configured`). |
+| `GET /api/v1/ui/admin/clamav` | Virus definitions (Y1, `clamav_defs.py`): `available` only when the host's root service published `clamav-state.json` in `ADAPTER_UPDATES_DIR` (Spark); the host state (versions, last action, error, `online`), a waiting request, the uploaded files. |
+| `POST /api/v1/ui/admin/clamav/upload {name, offset, total, data}` | One base64 chunk (at most 4 MiB) of `main.cvd`, `daily.cvd` or `bytecode.cvd` (at most 256 MiB), appended at `offset` (`409 offset_mismatch` otherwise); a complete file must start with a ClamAV header (`not_cvd`). Nothing is checked or installed here. |
+| `POST /api/v1/ui/admin/clamav/discard`, `.../download`, `.../install` | Drop the uploads; ask the host to download the definitions (`403 online_off`, `429 downloaded_recently`) or to check and install the uploads (`no_upload`). `409 request_pending` / `running` while one is in progress. Audited. |
 | `GET /api/v1/ui/admin/rooms` | Every room: on disk in the store and/or in the index (a corpus synced before standalone mode), with its number of indexed files. |
 | `POST /api/v1/ui/admin/rooms/create {name}` | One strict path segment (the store's rules, NFC). Creates the room folder and indexes it; `409 exists` when the store or the index has it. |
 | `POST /api/v1/ui/admin/rooms/delete {path}` | An **empty** room only (folders at most): `409 not_empty` with a file on disk or in the index, `409 busy` with an unfinished upload. Removes it from the index, the disk and the rules file. Users and roles that list it keep it until changed. |

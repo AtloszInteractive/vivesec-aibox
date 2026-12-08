@@ -130,6 +130,37 @@ class AdminHttpTest(StandaloneHttpCase):
         status, body = self.admin("GET", "/api/v1/ui/admin/system")
         self.assertEqual((body["clamd"]["reachable"], body["clamd"]["age_days"]), (False, None))
 
+    # -- virus definitions (Y1) -----------------------------------------------------
+    def test_virus_definitions_upload_and_install_request(self):
+        import base64
+        import clamav_defs
+        folder = os.path.join(self.dir.name, "updates")
+        os.makedirs(folder)
+        channel = clamav_defs.DefsChannel(folder)
+        with patch.object(self.service, "CLAMAV_DEFS", channel):
+            status, body = self.admin("GET", "/api/v1/ui/admin/clamav")
+            self.assertEqual((status, body), (200, {"ok": True, "available": False}))
+            with open(os.path.join(folder, clamav_defs.STATE), "w") as handle:
+                json.dump({"status": "updated", "online": False, "files": {"daily.cvd": 28188}}, handle)
+            data = b"ClamAV-VDB:06 Dec 2026 07-11 +0000:28203:1:90:m:d:b:1".ljust(700, b"\0")
+            chunk = {"name": "daily.cvd", "offset": 0, "total": len(data),
+                     "data": base64.b64encode(data).decode("ascii")}
+            status, body = self.admin("POST", "/api/v1/ui/admin/clamav/upload", chunk, roles=("analyst",))
+            self.assertEqual(status, 403)
+            status, body = self.admin("POST", "/api/v1/ui/admin/clamav/upload", dict(chunk, data="%%"))
+            self.assertEqual((status, body["error"]), (400, "invalid_chunk"))
+            status, body = self.admin("POST", "/api/v1/ui/admin/clamav/upload", chunk)
+            self.assertEqual((status, body["upload"]["version"]), (200, 28203))
+            status, body = self.admin("POST", "/api/v1/ui/admin/clamav/download", {})
+            self.assertEqual((status, body["error"]), (403, "online_off"))
+            status, body = self.admin("POST", "/api/v1/ui/admin/clamav/install", {})
+            self.assertEqual((status, body["request"]["action"], body["pending"]["action"]), (202, "upload", "upload"))
+            status, body = self.admin("POST", "/api/v1/ui/admin/clamav/install", {})
+            self.assertEqual((status, body["error"]), (409, "request_pending"))
+        actions = [e["action"] for e in self.store.tail_events()]
+        self.assertIn("clamav_upload", actions)
+        self.assertIn("clamav_install", actions)
+
     # -- rooms -------------------------------------------------------------------
     def test_create_list_and_delete_rooms(self):
         status, body = self.admin("POST", "/api/v1/ui/admin/rooms/create", {"name": "Ügyek"})
