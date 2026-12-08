@@ -148,6 +148,7 @@ import office_extract
 import office_methods
 import office_recipes
 import reasoning_regen
+import requirement_register
 import source_instruction
 import spelling
 import sql_repair
@@ -812,7 +813,7 @@ def _shown(value):
 
 
 # 36/2: the guard's corrections of a reasoning, reported apart from an unbacked "met"
-_REASONED = ("invented", "verdict", "slipped", "count")
+_REASONED = ("invented", "verdict", "slipped", "count", "requirement")
 
 
 def _reasoned_item(fix):
@@ -2310,8 +2311,17 @@ class Task:
         for (row, column), value in piped.items():
             changes.setdefault(column, {})[row] = value
             result["rows"][row][result["columns"].index(column)] = value
+        # 38/1 (UC14 .54): the requirement cells verbatim from the register's row of their
+        # code; a row that had described another requirement keeps no verdict of its own
+        restored, step["restored"] = requirement_register.restore(
+            result["columns"], labels, result["rows"], self._registers)
+        for (row, column), value in restored.items():
+            changes.setdefault(column, {})[row] = value
+            result["rows"][row][result["columns"].index(column)] = value
         fixes = compliance_guard.review(result["columns"], labels, result["rows"], self.lang,
                                         records=self._registers, texts=self.sources)
+        fixes = requirement_register.marked(result["columns"], labels, result["rows"], fixes,
+                                            step["restored"], self.lang)
         # 37/1 (UC14 .53): a row whose reasoning the guard rejected is asked once more;
         # the row the guard then accepts replaces it, else its mark stays
         regenerated, step["regenerated"] = self._regenerate(step, result, labels, fixes)
@@ -2854,7 +2864,8 @@ class Task:
                 if record["method"] not in self.plan["methods"]:
                     self.plan["methods"].append(record["method"])
             steps = [dict(step, status=STEP_PENDING, sql=None, table=None, rows=None,
-                          attempts=0, respelt=[], error=None, percent=[], guarded=[], piped=[])
+                          attempts=0, respelt=[], error=None, percent=[], guarded=[], piped=[],
+                          restored=[])
                      for step in self.plan["steps"]]
             self.plan["steps"] = steps
             missing = self._missing_inputs()
@@ -3883,7 +3894,7 @@ class Task:
             "steps": [{key: step.get(key) for key in
                        ("name", "title", "task", "uses", "output", "status", "sql", "table",
                         "rows", "attempts", "respelt", "percent", "guarded", "regenerated",
-                        "piped", "error")}
+                        "restored", "piped", "error")}
                       for step in steps],
             "trace": self.store.trace(),
             "sources": self._source_list(),

@@ -39,6 +39,7 @@ import time
 
 import corpus
 import drivestore
+import requirement_register
 import source_instruction
 import wsfs
 from tablestore import TableError
@@ -604,7 +605,10 @@ class WorkPack:
             if _holds_instruction(store, pack_file):
                 lines.append(INSTRUCTION_NOTE)
             for name in pack_file.loaded:
-                lines.append(store.schema_text([name], sample_rows=SAMPLE_ROWS))
+                # 38/1 (UC14 .54): a small register keyed by codes (KOV-01..KOV-12) is shown
+                # whole: with three rows the model guessed what the other codes ask
+                lines.append(store.schema_text(
+                    [name], sample_rows=requirement_register.shown(store, name) or SAMPLE_ROWS))
                 lines.extend(_table_notes(catalog.get(name) or {}))
                 lines.extend(_summary_notes(store, catalog.get(name) or {}))
             if pack_file.text.strip():

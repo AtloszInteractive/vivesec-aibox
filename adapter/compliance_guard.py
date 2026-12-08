@@ -76,6 +76,8 @@ import os
 import re
 import unicodedata
 
+import requirement_register  # imports this module back; both read each other at call time
+
 MIN_WORD = 4            # a shorter word is not a subject word (an acronym is)
 STEM = 6                # a word this long found inside another matches it (not állás / jótállás)
 PREFIX = 5              # two words sharing a prefix this long, and all but SUFFIX letters
@@ -1136,6 +1138,15 @@ def review(columns, labels, rows, lang="", records=None, texts=None, strict=()):
                     continue
                 if label not in found:
                     found.append(label)
+            # 38/1 (UC14 .54): a condition stated as the requirement that its row does not
+            # name ("a követelmény hazai szerverhelyszín"); a cell no role took may hold the
+            # requirement the roles missed
+            taken = set(explain + requirement + commitment + roles["source"] + roles["ids"])
+            stated = " ".join([terms[number]["asked_text"], joined(
+                row, [other for other in roles["others"] if other not in taken])])
+            for label in requirement_register.unstated(row[index[column]], stated):
+                if label not in found:
+                    found.append(label)
         code = joined(row, roles["ids"]).strip()
         held = [record for record in registers if code and code in record["ids"]]
         asked_text = terms[number]["asked_text"]
@@ -1284,6 +1295,13 @@ def review(columns, labels, rows, lang="", records=None, texts=None, strict=()):
     # stands in several rows leaves those whose requirement it says nothing of
     slipped = {}
     for number, column in _slipped(rows, index, explain, terms).items():
+        if number in decisions or number in moved or number in set(moved.values()):
+            continue
+        decisions[number] = "slipped"
+        slipped[number] = column
+    # 38/1 (UC14 .54): a reasoning about another row's requirement (the kiosk on KOV-04)
+    for number, column in requirement_register.foreign(rows, index, explain, terms,
+                                                       roles["ids"]).items():
         if number in decisions or number in moved or number in set(moved.values()):
             continue
         decisions[number] = "slipped"
