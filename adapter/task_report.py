@@ -87,6 +87,7 @@ import answer_guard
 import arith_check
 import docgen
 import gpu_gate
+import letter_findings
 import pptx_master
 import report_layout
 import source_instruction
@@ -291,6 +292,34 @@ TEXT = {
                                 "Mit freundlichen Grüßen"),
     "letter_template_signer": ("[signer]", "[aláíró]", "[underskriver]", "[Unterzeichner]"),
     "letter_template_company": ("[company]", "[cég]", "[virksomhed]", "[Firma]"),
+    "letter_findings_rule": (
+        "The letter states every finding of the task ({n} checked by their identifiers)",
+        "A levél a feladat minden megállapítását tartalmazza ({n} ellenőrizve az "
+        "azonosítóik alapján)",
+        "Brevet nævner alle opgavens konstateringer ({n} kontrolleret ud fra deres "
+        "identifikatorer)",
+        "Der Brief nennt alle Feststellungen der Aufgabe ({n} anhand ihrer Kennungen "
+        "geprüft)"),
+    "letter_findings_added": (
+        "The letter writer left out findings of the task even when asked again; the code "
+        "added them from the findings list (check the wording): {items}",
+        "A levélíró újrakérésre is kihagyta a feladat egyes megállapításait; ezeket a kód "
+        "a megállapításlistából pótolta (a megfogalmazást ellenőrizze): {items}",
+        "Brevskriveren udelod nogle af opgavens konstateringer, også efter en ny "
+        "anmodning; koden tilføjede dem fra listen over konstateringer (kontrollér "
+        "formuleringen): {items}",
+        "Der Briefschreiber hat Feststellungen der Aufgabe auch auf erneute Anfrage "
+        "ausgelassen; der Code hat sie aus der Liste der Feststellungen ergänzt (bitte "
+        "die Formulierung prüfen): {items}"),
+    "letter_findings_missing": (
+        "The letter does not state these findings of the task: {items}. Complete it "
+        "before sending.",
+        "A levél nem tartalmazza a feladat ezen megállapításait: {items}. Küldés előtt "
+        "egészítse ki.",
+        "Brevet nævner ikke disse konstateringer fra opgaven: {items}. Udfyld det, før "
+        "det sendes.",
+        "Der Brief nennt diese Feststellungen der Aufgabe nicht: {items}. Ergänzen Sie "
+        "ihn vor dem Versand."),
     "status_prose": ("Written from the text of the selected files; nothing was calculated.",
                      "A kiválasztott fájlok szövegéből készült; számítás nem történt.",
                      "Skrevet ud fra teksten i de valgte filer; intet blev beregnet.",
@@ -2230,12 +2259,15 @@ PROSE_TABLE_ROWS = 40   # the rows of a table given to the writer of a letter
 _LIST_MARK = re.compile(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+")
 
 
-def prose_prompt(result, texts, context=None):
+def prose_prompt(result, texts, context=None, findings=()):
     import office_agent
     lines = ["REQUEST:", str(result.get("request") or "")[:3000]]
     if context:
         # W5: a refinement rewrites the result it refines (task_context.build)
         lines += ["", str(context)]
+    if findings:
+        # 36/3 (Z4): the letter is written from the task's findings
+        lines += ["", letter_findings.prompt_block(findings)]
     filled = [table for table in result.get("tables") or [] if table.get("rows")]
     if filled:
         # X47: a letter's points the steps put in a table are material for its text
@@ -2253,7 +2285,8 @@ def prose_prompt(result, texts, context=None):
 
 
 def describe_prose(result, model, lang=None, store=None, texts=(), background="",
-                   context=None, letter=False, stands_for=()):
+                   context=None, letter=False, stands_for=(), findings=None,
+                   findings_error=None):
     """R-M16: the report of a task that calculates nothing: its text written from the
     documents (`texts`, [(path, text)]) by one model call and one correction, every
     number checked against the sources and the request (a sentence holding one they do
@@ -2263,7 +2296,12 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     (X47): the text is a running letter (PROSE_LETTER), its parts without headings and
     the .docx without the summary. `stands_for` (34/3): the names of the steps the text
     itself stands for (a letter the planner planned as a step): they are not listed as
-    not computed."""
+    not computed. `findings` (36/3, Z4): a letter's findings (letter_findings_of): the
+    writer gets them, a finding its letter leaves out is asked for in the correction,
+    then added by the code or flagged (_settle_findings); `findings_error`: why the list
+    could not be made."""
+    checking = bool(letter) and findings is not None
+    findings = list(findings or []) if checking else []
     lang = report_lang(lang or result.get("lang"))
     report = _base(result, lang)
     report["not_computed"] = [item for item in report["not_computed"]
@@ -2281,7 +2319,7 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     system = PROSE_SYSTEM.replace("LANGUAGE", LANG_NAMES[lang]) + \
         (PROSE_LETTER.replace("LANGUAGE", LANG_NAMES[lang]) if letter else "") + \
         ("\n\n" + background if background else "")
-    user = prose_prompt(result, texts, context)
+    user = prose_prompt(result, texts, context, findings)
     editor = report["editor"]
     found, prompt, history = None, user, None
     for attempt in range(1, EDITOR_ATTEMPTS + 1):
@@ -2307,7 +2345,8 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
             report["number_check"]["first"] = {
                 "numbers": total, "grounded": total - sum(len(v) for v in bad.values())}
         english = _english_words(report, found, user)
-        if not bad and not english:
+        left = letter_findings.missing(findings, found["sections"])
+        if not bad and not english and not left:
             break
         asks = []
         if bad:
@@ -2321,6 +2360,10 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
             editor["english"] = list(english)
             asks.append("Your %s text carries English words (%s): write them in %s."
                         % (LANG_NAMES[lang], ", ".join(english[:8]), LANG_NAMES[lang]))
+        if left:
+            # 36/3 (Z4): a finding of the task the letter left out
+            editor["findings_asked"] = len(left)
+            asks.append(letter_findings.ask_again(left))
         prompt = " ".join(asks) + " Reply with the whole JSON object again."
     if found is None:
         return None
@@ -2349,22 +2392,99 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     if not (report["summary"] or any(section["text"] for section in report["sections"])):
         return None
     report["assumptions"] = coverage_notes(result, lang)
+    if letter and findings:
+        _add_findings(report, findings, grounding)
     _fix_english(report, result, store, texts, model)
     _spell(report, result, model, store, texts)
     _mark_scripts(report, result, store, texts, engine=False)
     _mark_instructions(report, result, store, texts)
+    if checking:
+        _settle_findings(report, findings, findings_error)
     _screen_texts(report)
     return report
 
 
-def letter_template(result, lang=None, stands_for=(), sender=None):
+def letter_findings_of(result, model, texts, context=None):
+    """36/3 (Z4): (findings, error) of a letter (letter_findings.collect: the model's
+    list from the writer's own prompt, then the tables' problem rows), or (None, None)
+    when ADAPTER_LETTER_FINDINGS is off."""
+    if letter_findings.mode() == "off":
+        return None, None
+    lang = report_lang(result.get("lang"))
+    return letter_findings.collect(result, texts, model, LANG_NAMES[lang],
+                                   prose_prompt(result, texts, context))
+
+
+def _grounded_statements(findings, grounding):
+    """The model's findings whose statement, its sentences with a number the sources do
+    not write removed, still writes every identifier: [(finding, text)]. A table row's
+    finding is no sentence for a letter and is never added by the code."""
+    out = []
+    for finding in findings:
+        if finding.get("origin") != "model":
+            continue
+        text = remove_sentences(finding["statement"],
+                                ungrounded(finding["statement"], grounding))[0].strip()
+        if text and letter_findings.covered(finding, text):
+            out.append((finding, text))
+    return out
+
+
+def _add_findings(report, findings, grounding):
+    """36/3 (Z4): the findings the letter still leaves out after its correction, added
+    by the code as one paragraph before the closing (ADAPTER_LETTER_FINDINGS=on)."""
+    if letter_findings.mode() != "on":
+        return
+    left = letter_findings.missing(findings, report["sections"])
+    added = _grounded_statements(left, grounding)
+    if not added:
+        return
+    sections = report["sections"]
+    sections.insert(len(sections) - 1 if len(sections) >= 2 else len(sections), {
+        "heading": "", "tables": [], "findings_added": True,
+        "text": letter_findings.paragraph([text for _, text in added], report["lang"])})
+    report["editor"]["findings_added"] = [text for _, text in added]
+
+
+def _settle_findings(report, findings, error=None):
+    """36/3 (Z4): the control that the letter states every finding of the task: passed,
+    or failed with the findings it leaves out (the result is then partial,
+    prose_task.finish); skipped when the list could not be made. The findings the code
+    added and those left out are named among the notes."""
+    lang = report["lang"]
+    left = letter_findings.missing(findings, report["sections"])
+    added = report["editor"].get("findings_added") or []
+    report["findings"] = {"items": [dict(finding) for finding in findings], "added": added,
+                          "missing": [finding["statement"] for finding in left],
+                          "error": error}
+    if findings:
+        report["controls"].append({
+            "kind": "task", "rule": phrase("letter_findings_rule", lang, n=len(findings)),
+            "status": "failed" if left else "passed", "rows": len(left) or None,
+            "worded": True})
+    elif error:
+        report["controls"].append({"kind": "task", "rule": phrase(
+            "letter_findings_rule", lang, n=0), "status": "skipped", "rows": None,
+            "worded": True})
+    if added:
+        report["assumptions"].append(phrase("letter_findings_added", lang,
+                                            items="; ".join(added)))
+    if left:
+        report["assumptions"].append(phrase("letter_findings_missing", lang, items="; ".join(
+            finding["statement"] for finding in left)))
+
+
+def letter_template(result, lang=None, stands_for=(), sender=None, findings=None,
+                    texts=()):
     """34/3: the letter worded by the code when the model wrote none (describe_prose gave
     None twice): salutation, what goes with it (the names of the computed tables with
     rows), the closing signed by `sender` ({"name", "role", "company"}: the requester's
     own profile and the company profile; a part not known stays a placeholder). The
     tables stay with it as its material; the result is partial with the stop
     letter_template, which says why, and its status line says it is a template to
-    complete."""
+    complete. 36/3 (Z4): the model's `findings` whose statements the sources (`texts`)
+    ground follow the body as one paragraph; the control says whether every finding is
+    in it."""
     lang = report_lang(lang or result.get("lang"))
     report = _base(result, lang)
     report["not_computed"] = [item for item in report["not_computed"]
@@ -2390,6 +2510,14 @@ def letter_template(result, lang=None, stands_for=(), sender=None):
     report["sections"] = [{"heading": "", "text": text, "tables": []} for text in (
         phrase("letter_template_salutation", lang), body,
         phrase("letter_template_contact", lang), "\n".join(signature))]
+    if findings is not None:
+        added = _grounded_statements(findings, grounding_of(result, None, texts)) \
+            if letter_findings.mode() == "on" else []
+        if added:
+            report["sections"].insert(2, {
+                "heading": "", "tables": [], "findings_added": True,
+                "text": letter_findings.paragraph([text for _, text in added], lang)})
+        _settle_findings(report, findings)
     if report["tables"]:
         report["sections"].append({"heading": phrase("tables", lang), "text": "",
                                    "tables": [table["id"] for table in report["tables"]]})

@@ -67,7 +67,7 @@ class LetterTest(unittest.TestCase):
         self.assertFalse(prose_task.applies(dict(failed, request="Foglald össze az ajánlatot.",
                                                  plan={"not_covered": ["a szöveg"]})))
         self.assertFalse(prose_task.applies(dict(failed, error={"code": "model_error"})))
-        writer = ScriptedModel(json.dumps({
+        writer = ScriptedModel(NO_FINDINGS, json.dumps({
             "title": "Ajánlatunk", "summary": "Kísérőlevél az ajánlathoz.",
             "sections": [{"heading": "Megszólítás", "text": "Tisztelt Bérczi Kft.!"},
                          {"heading": "Törzs", "text": "- Ajánlatunkat mellékeljük.\n"
@@ -75,8 +75,8 @@ class LetterTest(unittest.TestCase):
                          {"heading": "", "text": "Üdvözlettel:\nFenyőliget Fémtechnika Kft."}]},
             ensure_ascii=False))
         report = prose_task.finish(result, writer, SOURCES)
-        self.assertIn("THE TEXT IS A LETTER", writer.calls[0]["system"])
-        self.assertIn("1 | megszólítás | Tisztelt Bérczi Kft.!", writer.calls[0]["user"])
+        self.assertIn("THE TEXT IS A LETTER", writer.calls[1]["system"])
+        self.assertIn("1 | megszólítás | Tisztelt Bérczi Kft.!", writer.calls[1]["user"])
         self.assertTrue(report["letter"])
         self.assertEqual(report["tables"], [])
         self.assertEqual([(section["heading"], section["text"]) for section in report["sections"]],
@@ -103,6 +103,7 @@ class LetterTest(unittest.TestCase):
         self.assertEqual(report["sections"][0]["text"], "- 2027-01-15")
 
 
+NO_FINDINGS = json.dumps({"findings": []})
 LETTER_REPLY = json.dumps({
     "title": "Heti hibacsoport-lista", "summary": "Kísérőlevél a listához.",
     "sections": [{"heading": "", "text": "Tisztelt Minőségügyi Vezető!"},
@@ -134,20 +135,20 @@ class FailedLetterStepTest(unittest.TestCase):
         result = cp5_result(other_failed=False)
         self.assertTrue(prose_task.applies(result))
         self.assertEqual(prose_task.letter_steps(result), ["kiserolevel"])
-        writer = ScriptedModel(LETTER_REPLY)
+        writer = ScriptedModel(NO_FINDINGS, LETTER_REPLY)
         report = prose_task.finish(result, writer, SOURCES)
         self.assertEqual((result["status"], result["prose"], result["error"]),
                          ("done", True, None))
         self.assertEqual((report["status"], report["stop_line"], report["not_computed"]),
                          ("done", "", []))
-        self.assertIn("HK-KIJ | 5", writer.calls[0]["user"])
+        self.assertIn("HK-KIJ | 5", writer.calls[1]["user"])
         self.assertEqual(report["sections"][1]["text"],
                          "Mellékelten küldjük a 46. heti hibacsoport-listát.")
         self.assertEqual(office_task.outcome(result), "done")
 
     def test_a_letter_written_while_another_step_failed_is_partial(self):
         result = cp5_result()
-        report = prose_task.finish(result, ScriptedModel(LETTER_REPLY), SOURCES)
+        report = prose_task.finish(result, ScriptedModel(NO_FINDINGS, LETTER_REPLY), SOURCES)
         self.assertEqual((result["status"], result["prose"]), ("partial", True))
         self.assertEqual((report["status"], report["status_line"]),
                          ("partial", task_report.phrase("status_partial", "hu")))
@@ -157,17 +158,18 @@ class FailedLetterStepTest(unittest.TestCase):
 
     def test_a_letter_the_model_did_not_write_is_asked_again_without_the_tables(self):
         result = cp5_result(other_failed=False)
-        writer = ScriptedModel(RuntimeError("model timeout"), LETTER_REPLY)
+        writer = ScriptedModel(NO_FINDINGS, RuntimeError("model timeout"), LETTER_REPLY)
         report = prose_task.finish(result, writer, SOURCES)
-        self.assertEqual(len(writer.calls), 2)
-        self.assertIn("TABLES", writer.calls[0]["user"])
-        self.assertNotIn("TABLES", writer.calls[1]["user"])
+        self.assertEqual(len(writer.calls), 3)
+        self.assertIn("TABLES", writer.calls[1]["user"])
+        self.assertNotIn("TABLES", writer.calls[2]["user"])
         self.assertEqual((result["status"], report["letter"]), ("done", True))
         self.assertEqual(report["sections"][2]["text"], "Üdvözlettel:\nHalvora Medikai Kft.")
 
     def test_without_any_letter_text_a_template_letter_says_it_is_one(self):
         result = cp5_result()
-        writer = ScriptedModel(RuntimeError("model timeout"), RuntimeError("model timeout"))
+        writer = ScriptedModel(NO_FINDINGS, RuntimeError("model timeout"),
+                               RuntimeError("model timeout"))
         report = prose_task.finish(result, writer, SOURCES, sender={
             "name": "Kovács Anna", "role": "minőségügyi vezető",
             "company": "Halvora Medikai Kft."})
@@ -199,7 +201,7 @@ class FailedLetterStepTest(unittest.TestCase):
                  "Üdvözlettel:\n[aláíró]\nHalvora Medikai Kft."),
                 ({"name": "Kovács Anna", "role": "", "company": ""},
                  "Üdvözlettel:\nKovács Anna\n[cég]")):
-            writer = ScriptedModel(RuntimeError("timeout"), RuntimeError("timeout"))
+            writer = ScriptedModel(NO_FINDINGS, RuntimeError("timeout"), RuntimeError("timeout"))
             report = prose_task.finish(cp5_result(), writer, SOURCES, sender=sender)
             self.assertEqual(report["sections"][3]["text"], closing, sender)
 
