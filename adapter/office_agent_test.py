@@ -2125,6 +2125,38 @@ class ComplianceGuardTest(unittest.TestCase):
             key: value for key, value in control["wording"].items() if key != "key"})
         self.assertIn("1 sorban a mátrix ítélete került be: K02 (kész -> Nem igazolt)", rule)
 
+    def test_a_list_of_deviations_out_of_step_goes_to_the_reviewer(self):
+        # 36/2 (UC20 .53): the list's K05 row empty, K12's holding the references' "300 db"
+        matrix = ("SELECT 'K01' AS \"Azonosító\", 'Jótállás legalább 24 hónap' AS "
+                  "\"Követelmény\", '24 hónap jótállás' AS \"Ajánlati vállalás\", 'teljesül' AS "
+                  "\"Megfelelés\" UNION ALL SELECT 'K05', 'MID tanúsítvány DN100-DN400', "
+                  "'MID tanúsítvány DN50-DN300', 'Nem igazolt' UNION ALL SELECT 'K12', "
+                  "'Hibaelhárítás 24 órán belül', 'Hibaelhárítás 48 órán belül', 'eltérés'")
+        listed = ("SELECT 'K05' AS \"Kód\", '' AS \"Eltérés\", '' AS \"Javaslat\" UNION ALL "
+                  "SELECT 'K12', 'REF-07: 300 db mérő', 'egyeztetés'")
+        fixed = ("SELECT 'K05' AS \"Kód\", 'MID csak DN50-DN300' AS \"Eltérés\", 'bővítés' AS "
+                 "\"Javaslat\" UNION ALL SELECT 'K12', '48 óra a kért 24 óra helyett', "
+                 "'egyeztetés'")
+        model = ScriptedModel(
+            plan(step("matrix", "compliance matrix", uses=["kov"], output=True,
+                      title="Megfelelési mátrix"),
+                 step("lista", "list of deviations", uses=["matrix"], output=True,
+                      title="Eltéréslista")),
+            sql(matrix), sql(listed),
+            json.dumps({"cause": "joined by order", "fixes": [
+                {"kind": "step", "name": "lista", "sql": fixed}]}))
+        result = office_agent.run("Megfelelési mátrix és eltéréslista.", self.store,
+                                  "WORK PACK: kovetelmenyek.xlsx", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(len(model.calls), 4)
+        self.assertIn("- item_aligned_eltereslista: Eltéréslista: the rows of K05, K12 hold "
+                      "another item's content or none", model.calls[3]["user"])
+        self.assertIn("joining the matrix on the item's code", model.calls[3]["user"])
+        self.assertNotIn("control_item_aligned", [control["wording"]["key"]
+                                                  for control in result["controls"]
+                                                  if control.get("engine")])
+        self.assertEqual(result["tables"][1]["rows"][1][1], "48 óra a kért 24 óra helyett")
+
 
 if __name__ == "__main__":
     unittest.main()
