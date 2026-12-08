@@ -86,6 +86,7 @@ from xml.sax.saxutils import escape
 import answer_guard
 import arith_check
 import docgen
+import gpu_gate
 import pptx_master
 import report_layout
 import source_instruction
@@ -2462,8 +2463,10 @@ def _spell(report, result, model, store=None, texts=()):
         # Test 10 (33/6, CP-5 "Jelen leveled … kísérlem meg"): the broken sentences
         out, smoothed = answer_guard.smooth_texts(
             out, LANG_NAMES[report["lang"]], allowed,
-            ask=_model_ask(model, answer_guard.SMOOTH_PREDICT, answer_guard.SMOOTH_TIMEOUT,
+            ask=gpu_gate.bounded(
+                _model_ask(model, answer_guard.SMOOTH_PREDICT, answer_guard.SMOOTH_TIMEOUT,
                            {"temperature": 0}),
+                answer_guard.smooth_budget(), "report smoothing"),
             unknown=lambda words: spelling.unknown_words(words, report["lang"]),
             doubtful=(stats or {}).get("kept") or ())
     if not stats and not smoothed:

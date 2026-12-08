@@ -21,6 +21,7 @@ import difflib
 import json
 import os
 import re
+import sys
 
 LATIN_LANGS = ("Hungarian", "English", "Danish", "German")
 
@@ -1380,6 +1381,25 @@ MIN_SMOOTH_SIMILARITY = 0.5
 SMOOTH_LENGTH = (0.6, 1.5)
 SMOOTH_TIMEOUT = 60
 SMOOTH_PREDICT = 1200
+SMOOTH_BUDGET = 30
+
+
+def smooth_budget():
+    """ADAPTER_SMOOTH_BUDGET: seconds the smoothing call may take, its wait for the GPU
+    included (35/5: 46-139 s on a busy GPU); one that does not fit leaves the text as the
+    guards made it. Unset or invalid: SMOOTH_BUDGET (logged)."""
+    raw = (os.environ.get("ADAPTER_SMOOTH_BUDGET") or "").strip()
+    if not raw:
+        return SMOOTH_BUDGET
+    try:
+        value = int(raw)
+    except ValueError:
+        value = None
+    if value is None or not 5 <= value <= 600:
+        sys.stderr.write("[adapter] ADAPTER_SMOOTH_BUDGET=%r is not 5-600 seconds: %d\n"
+                         % (raw, SMOOTH_BUDGET))
+        return SMOOTH_BUDGET
+    return value
 
 
 def smooth_on():

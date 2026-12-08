@@ -3346,9 +3346,18 @@ def _title_thread(user, session_scope, conversation_id, question, answer, lang):
     threading.Thread(target=work, daemon=True).start()
 
 
-def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
-                files=None, params=None, agent=None, history_snapshot=None,
-                cancel_event=None):
+def _job_worker(job_id, user, drive, *args, **kwargs):
+    """Run one job; while its model calls wait for their turn at the machine GPU gate, the job
+    record says where (gpu_wait, 35/5 M1-4), so the UI's poll can show it."""
+    def report(state):
+        JOBS.update(user, drive, job_id, gpu_wait=state)
+    with gpu_gate.report_wait(report):
+        return _run_job(job_id, user, drive, *args, **kwargs)
+
+
+def _run_job(job_id, user, drive, query, top_k, lang, action=None, mode=None,
+             files=None, params=None, agent=None, history_snapshot=None,
+             cancel_event=None):
     # A lifecycle lock may arrive while the job waits in the queue.
     if _user_locked(user):
         JOBS.finish(user, drive, job_id, 499, {"ok": False, "error": "user access locked"})
@@ -6922,7 +6931,8 @@ class Handler(BaseHTTPRequestHandler):
                              "progress_phase": job.get("progress_phase"),
                              "progress_done": job.get("progress_done", 0),
                              "progress_total": job.get("progress_total", 0),
-                             "queue_position": _task_position(job, user, drive)})
+                             "queue_position": _task_position(job, user, drive),
+                             "gpu_wait": job.get("gpu_wait")})
             return
         code = job.get("code") or (200 if job.get("status") in
                        ("done", "cancelled", "interrupted") else 500)

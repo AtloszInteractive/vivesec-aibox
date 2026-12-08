@@ -74,6 +74,7 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_SAMPLING`           | *(unset: the model's defaults)* | sampling options on top of the temperature, e.g. `top_p=0.8,top_k=20,min_p=0.05`, also `seed=` (anything invalid: ignored) |
 | `ADAPTER_SPELLCHECK`         | `off` (Spark qwen4: `fix`) | `mark` / `fix`: the spelling guard (below; unknown = `off`) |
 | `ADAPTER_SMOOTH`             | `on`                       | `off`: no smoothing of broken sentences (below; only with `ADAPTER_SPELLCHECK=fix`; unknown = `off`) |
+| `ADAPTER_SMOOTH_BUDGET`      | `30`                       | seconds the smoothing may take, its GPU wait included; over it the answer goes out unsmoothed, logged (5-600; invalid = 30) |
 
 This table lists the most common settings only. Every parameter, with its
 default, allowed range, fail-safe behaviour and impact, is in the configuration
@@ -239,8 +240,11 @@ Matrix) passes `answer_guard.py` after the model wrote it, on every model:
   times as long, shares half its words with the original, adds no English word and no
   word Hunspell rejects (`answer_guard.smooth`, backend label `(wording: N sentences
   smoothed)`; the task report's `editor.smoothed`). ~1 s when nothing is broken, 3-6 s
-  with fixes on an idle Spark; a busy GPU makes it longer (time-out 60 s: the answer
-  stays as it is). An answer without accents is left to the accent restoring.
+  with fixes on an idle Spark; a busy GPU makes it longer (46-139 s measured, 35/5):
+  `ADAPTER_SMOOTH_BUDGET` (default 30 s, 5-600, invalid = 30) bounds the call, its wait
+  for the GPU included (`gpu_gate.within`/`bounded`); one that does not fit leaves the
+  guarded answer as it is and logs `smoothing skipped: not done within its Ns budget`.
+  An answer without accents is left to the accent restoring.
 
 The Office task engine marks a foreign script the same way, without asking again, in
 every text of its result the user reads: the tables (titles, column labels, text cells),
@@ -1511,6 +1515,13 @@ Off unless `GRAPH_URL` points at the internal `graph_service`. Then:
   `background` for the broker's calls. Code that calls the model outside these
   must run under `gpu_gate.work_class(...)`, or it counts as `chat`. Without a
   gate (Jetson) Ollama ignores the header.
+- **Where a question waits (35/5, M1-4)**: a job's model calls (chat questions
+  and heavy jobs, `_job_worker` under `gpu_gate.report_wait`) send an
+  `X-GPU-Ticket`; while one waits at the machine gate a thread asks
+  `GET /ticket/<ticket>` (after 1 s, then every 2 s) and the pending
+  `/api/v1/ui/poll` reply carries `gpu_wait: {position, waiting, waited}` (null
+  once it runs). The UI shows "the model is busy – position N" and polls every
+  5 s meanwhile. Without a gate (Ollama: 404) nothing is reported.
 - **Reproducible tasks (34/1)**: with `ADAPTER_TASK_EXCLUSIVE` on (the default;
   an unknown value is on, logged) every model call of an office task (the
   engine's steps, the report and the file proposal, `gpu_gate.exclusive()`)

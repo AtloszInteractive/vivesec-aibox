@@ -1707,8 +1707,8 @@
       "type": "enum",
       "default": "on",
       "allowed": "on | off",
-      "fail_safe": "Unknown values are off. Only with ADAPTER_SPELLCHECK=fix. A time-out (60 s), a failed call or an unusable reply leaves the answer unchanged; a correction that changes a number, a [#n] marker, a quote, a code, a name or adds an English or unknown word is refused; it never blocks an answer.",
-      "impact": "Test 10 (33/6): one more short model call (temperature 0, JSON; chat class for a chat, task class for a task report) reads the prose sentences of a Hungarian answer or report text and corrects only the broken ones (\"ki van töltve nélkülözve\", \"érdemes mielőtt intéznie\"). ~1 s when nothing is broken, 3-6 s with fixes on an idle GPU, longer on a busy one. Backend label (wording: N sentences smoothed), editor.smoothed in a report.",
+      "fail_safe": "Unknown values are off. Only with ADAPTER_SPELLCHECK=fix. A call over its time budget (ADAPTER_SMOOTH_BUDGET, the wait for the GPU included), a failed call or an unusable reply leaves the answer unchanged; a correction that changes a number, a [#n] marker, a quote, a code, a name or adds an English or unknown word is refused; it never blocks an answer.",
+      "impact": "Test 10 (33/6): one more short model call (temperature 0, JSON; chat class for a chat, task class for a task report) reads the prose sentences of a Hungarian answer or report text and corrects only the broken ones (\"ki van töltve nélkülözve\", \"érdemes mielőtt intéznie\"). ~1 s when nothing is broken, 3-6 s with fixes on an idle GPU, longer on a busy one (46-139 s measured before ADAPTER_SMOOTH_BUDGET). Backend label (wording: N sentences smoothed), editor.smoothed in a report.",
       "change": "restart",
       "secret": false,
       "internal": false,
@@ -1716,6 +1716,19 @@
         "on",
         "off"
       ]
+    },
+    {
+      "name": "ADAPTER_SMOOTH_BUDGET",
+      "component": "adapter",
+      "category": "generation",
+      "type": "int",
+      "default": "30",
+      "allowed": "5-600 (seconds)",
+      "fail_safe": "Empty, non-numeric or out of range gives the default 30 (logged). A smoothing call that does not get its GPU turn and its reply within the budget is given up: the answer or report text goes out unsmoothed but with every other guard applied, and the log says \"smoothing skipped: not done within its Ns budget\". The machine gate ends the abandoned model call.",
+      "impact": "35/5 (X38/X40): bounds the ADAPTER_SMOOTH call of a chat answer and of a task report, its wait for the GPU (the adapter's GPU gate and the machine gate) included; it took 46-139 s on a busy GPU. Lower: faster answers under load, fewer smoothed sentences then; higher: more smoothing, longer waits.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
     },
     {
       "name": "ADAPTER_TEMPLATES_DIR",
