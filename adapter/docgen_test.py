@@ -149,6 +149,7 @@ class SavedAnswerTest(unittest.TestCase):
             "Total: 5 [#1].": "Total: 5.",
             "x [#1][#2], y": "x, y",
             "x [#1, #2] y": "x y",
+            "x [#1]-[#3]. y [#2] – [#4] z [#5-#6]": "x. y z",
             "a [#1] [#2] b": "a b",
             "[#1] Start": "Start",
             "  - item [#3]": "  - item",

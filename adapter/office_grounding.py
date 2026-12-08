@@ -427,11 +427,15 @@ def general_note(lang):
 # saved document read them as the single markers, the box's checks only "[#n]".
 _MARKER_RUN = re.compile(r"\[#\s*(\d+)((?:\s*[,;\-\u2013]\s*#?\s*\d+)*)\s*\]")
 _MAX_RANGE = 10
+# 35/4: a range written with two markers ("[#1]-[#3]", "[#1] – [#3]"): on the screen
+# the dash stood between two superscripts and the sources between them were missing.
+_MARKER_SPAN = re.compile(r"\[#(\d+)\][ \t]*[-\u2013][ \t]*(?=\[#(\d+)\])")
 
 
 def split_citations(text):
     """`text` with each grouped source marker written as single ones: "[#1, #3]" ->
-    "[#1][#3]", "[#2-#4]" -> "[#2][#3][#4]"; a single "[#n]" stays as it is."""
+    "[#1][#3]", "[#2-#4]" -> "[#2][#3][#4]", "[#1]-[#3]" -> "[#1][#2][#3]"; a single
+    "[#n]" stays as it is."""
     def single(match):
         refs = [int(match.group(1))]
         for sep, number in re.findall(r"\s*([,;\-\u2013])\s*#?\s*(\d+)", match.group(2)):
@@ -441,7 +445,16 @@ def split_citations(text):
             else:
                 refs.append(number)
         return "".join("[#%d]" % ref for ref in refs)
-    return _MARKER_RUN.sub(single, text or "") if text else text
+
+    def span(match):
+        first, last = int(match.group(1)), int(match.group(2))
+        if first < last <= first + _MAX_RANGE:
+            return "".join("[#%d]" % ref for ref in range(first, last))
+        return "[#%d]" % first
+
+    if not text:
+        return text
+    return _MARKER_SPAN.sub(span, _MARKER_RUN.sub(single, text))
 
 
 # X45: a marker between a number and its ending ("2 [#1]-ben") parts them on the screen

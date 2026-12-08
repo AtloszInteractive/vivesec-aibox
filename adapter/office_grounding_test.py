@@ -180,6 +180,17 @@ class ReasonTest(unittest.TestCase):
         self.assertEqual(og.split_citations("Egy forrás [#1]."), "Egy forrás [#1].")
         self.assertEqual(og.split_citations("Nincs jelölő [1, 2]."), "Nincs jelölő [1, 2].")
 
+    def test_a_range_of_two_markers_is_written_as_single_ones(self):
+        # 35/4: "[#1]-[#3]" showed a dash between two superscripts, without source 2.
+        self.assertEqual(og.split_citations("A díj 226 000 Ft [#1]-[#3]."),
+                         "A díj 226 000 Ft [#1][#2][#3].")
+        self.assertEqual(og.split_citations("Lásd [#2] – [#4] és [#6]–[#7]-[#8]"),
+                         "Lásd [#2][#3][#4] és [#6][#7][#8]")
+        self.assertEqual(og.split_citations("Fordítva [#4]-[#2], túl messze [#1]-[#40]"),
+                         "Fordítva [#4][#2], túl messze [#1][#40]")
+        self.assertEqual(og.split_citations("A [#2]-ben és a [#3]-[#4]-ben"),
+                         "A [#2]-ben és a [#3][#4]-ben")
+
     def test_a_marker_never_splits_a_number_from_its_ending_or_sticks_to_it(self):
         # X45 (.50 M1-5, UC24, M4-2): "2 -ben", "11848", "FUV-22231" on the screen
         self.assertEqual(og.place_citations("Hibák: 2 [#1]-ben, 3[#2][#4]-ban és 5%[#3]-kal."),

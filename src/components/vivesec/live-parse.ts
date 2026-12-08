@@ -180,14 +180,38 @@ export function inlineSpans(text: string): InlineSpan[] {
 }
 
 /** A run of answer text: plain text, or a group of the box's source markers
- *  ("[#2]", "[#1][#3]", "[#1, #2]") as the source numbers they point to. */
+ *  ("[#2]", "[#1][#3]", "[#1, #2]", "[#1]-[#3]") as the source numbers they point to. */
 export type CitePart = { kind: "text"; text: string } | { kind: "cite"; refs: number[] };
 
-const CITE_RUN = /[ \t]*(?:\[#\d+(?:[ \t]*[,;][ \t]*#?\d+)*\][ \t]*)+/g;
+const CITE_MARK = String.raw`\[#\d+(?:[ \t]*[,;\-–][ \t]*#?\d+)*\]`;
+// "[#1]-[#3]" and "[#2-#4]" name the sources from the first to the last (35/4).
+const CITE_RUN = new RegExp(String.raw`[ \t]*${CITE_MARK}(?:[ \t]*[-–]?[ \t]*${CITE_MARK})*[ \t]*`, "g");
+const MAX_RANGE = 10;
 const CLOSING = /^[.,;:!?)\]}»”’…]/;
 // A marker the text uses as a word, with its ending ("a [#2]-ben"): the ending
 // stays on the marker (X45).
 const ENDING = /^-\p{L}/u;
+
+/** The source numbers a run of markers names, a dash between two numbers as the
+ *  range from one to the other ("[#1]-[#3]" -> 1, 2, 3). */
+function citeRefs(run: string): number[] {
+  const refs: number[] = [];
+  let ranged = false;
+  for (const tok of run.match(/\d+|[-–]/g) ?? []) {
+    if (tok === "-" || tok === "–") {
+      ranged = refs.length > 0;
+      continue;
+    }
+    const n = Number(tok);
+    const last = refs[refs.length - 1];
+    if (ranged && last < n && n <= last + MAX_RANGE) {
+      for (let r = last + 1; r < n; r++) refs.push(r);
+    }
+    refs.push(n);
+    ranged = false;
+  }
+  return [...new Set(refs)];
+}
 
 /** The source markers of a text split out of it. The spaces around a marker
  *  go with it, and one space comes back only where the marker stood between
@@ -211,7 +235,7 @@ export function citationParts(text: string): CitePart[] {
     const before = text.slice(0, start);
     const after = text.slice(end);
     const lead = /^[ \t]/.test(m[0]);
-    const refs = [...new Set((m[0].match(/\d+/g) ?? []).map(Number))];
+    const refs = citeRefs(m[0]);
     if (ENDING.test(after) && !/[ \t]$/.test(m[0])) {
       if (lead && before && !before.endsWith("\n")) pushText(" ");
       parts.push({ kind: "cite", refs });
