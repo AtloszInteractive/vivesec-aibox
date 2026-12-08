@@ -166,6 +166,13 @@ MATRIX_UPDATE=off
 # stable | pilot | labor; anything else turns updates off
 #MATRIX_UPDATE_CHANNEL=stable
 
+# --- Virus definitions (Y1) ------------------------------------------------------
+# on (default): an administrator may have the box download the ClamAV definitions
+# (freshclam, database.clamav.net, at most once an hour) on the administration page.
+# off (or anything else): offline, only uploaded .cvd files; they are installed
+# only after their ClamAV signature was checked, and only when newer.
+#MATRIX_CLAMAV_ONLINE=on
+
 # --- ViVeSecBox users -------------------------------------------------------------
 # analyst (default): a ViVeSecBox user's first visit through the tunnel creates its
 # own user (vvs-..., role analyst, in the default rooms below).

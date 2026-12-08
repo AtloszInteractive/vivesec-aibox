@@ -6364,11 +6364,12 @@ const M: Record<string, Tri> = {
     "En tabel i de valgte filer kunne ikke indlæses til opgaven.",
     "Eine Tabelle der gewählten Dateien konnte nicht für die Aufgabe geladen werden.",
   ],
-  "The task stopped on an internal error of the box. Try again; if it happens again, tell your administrator.": [
-    "A feladat a box belső hibája miatt leállt. Próbálja újra; ha ismét előfordul, szóljon a rendszergazdának.",
-    "Opgaven stoppede på grund af en intern fejl i boksen. Prøv igen; sker det igen, så kontakt din administrator.",
-    "Die Aufgabe wurde wegen eines internen Fehlers der Box abgebrochen. Versuchen Sie es erneut; tritt es wieder auf, wenden Sie sich an Ihren Administrator.",
-  ],
+  "The task stopped on an internal error of the box. Try again; if it happens again, tell your administrator.":
+    [
+      "A feladat a box belső hibája miatt leállt. Próbálja újra; ha ismét előfordul, szóljon a rendszergazdának.",
+      "Opgaven stoppede på grund af en intern fejl i boksen. Prøv igen; sker det igen, så kontakt din administrator.",
+      "Die Aufgabe wurde wegen eines internen Fehlers der Box abgebrochen. Versuchen Sie es erneut; tritt es wieder auf, wenden Sie sich an Ihren Administrator.",
+    ],
   "This question has already been answered.": [
     "Erre a kérdésre már érkezett válasz.",
     "Dette spørgsmål er allerede besvaret.",
@@ -8033,6 +8034,150 @@ const M: Record<string, Tri> = {
     "Egy szoba kérdései újrakészítve",
     "Et rums spørgsmål lavet igen",
     "Fragen eines Raums neu erstellt",
+  ],
+  "An update of the AI Box was being installed. Try again when it is finished.": [
+    "Éppen az AI Box frissítése települt. Próbálja újra, ha befejeződött.",
+    "En opdatering af AI Box blev installeret. Prøv igen, når den er færdig.",
+    "Gerade wurde ein Update der AI Box installiert. Versuchen Sie es erneut, wenn es abgeschlossen ist.",
+  ],
+  "Downloading definitions is switched off on this AI Box (MATRIX_CLAMAV_ONLINE).": [
+    "Ezen az AI Boxon a definíciók letöltése ki van kapcsolva (MATRIX_CLAMAV_ONLINE).",
+    "Download af definitioner er slået fra på denne AI Box (MATRIX_CLAMAV_ONLINE).",
+    "Das Herunterladen von Definitionen ist auf dieser AI Box ausgeschaltet (MATRIX_CLAMAV_ONLINE).",
+  ],
+  "The definitions were downloaded less than an hour ago. Try again later.": [
+    "A definíciók letöltése egy óránál nem régebben történt. Próbálja újra később.",
+    "Definitionerne blev hentet for mindre end en time siden. Prøv igen senere.",
+    "Die Definitionen wurden vor weniger als einer Stunde heruntergeladen. Versuchen Sie es später erneut.",
+  ],
+  "The download failed.": [
+    "A letöltés nem sikerült.",
+    "Downloadet mislykkedes.",
+    "Der Download ist fehlgeschlagen.",
+  ],
+  "An uploaded file was refused: it is not a plain file or it is too large.": [
+    "Egy feltöltött fájl el lett utasítva: nem közönséges fájl, vagy túl nagy.",
+    "En uploadet fil blev afvist: den er ikke en almindelig fil, eller den er for stor.",
+    "Eine hochgeladene Datei wurde abgelehnt: Sie ist keine normale Datei oder zu groß.",
+  ],
+  "There is no uploaded file to install.": [
+    "Nincs telepíthető feltöltött fájl.",
+    "Der er ingen uploadet fil at installere.",
+    "Es gibt keine hochgeladene Datei zum Installieren.",
+  ],
+  "The files were refused: the ClamAV signature is not valid, a file is not the database its name says, or none is newer than the installed one.":
+    [
+      "A fájlok el lettek utasítva: a ClamAV-aláírás érvénytelen, egy fájl nem az az adatbázis, amit a neve mond, vagy egyik sem újabb a telepítettnél.",
+      "Filerne blev afvist: ClamAV-signaturen er ugyldig, en fil er ikke den database, dens navn angiver, eller ingen er nyere end den installerede.",
+      "Die Dateien wurden abgelehnt: Die ClamAV-Signatur ist ungültig, eine Datei ist nicht die Datenbank, die ihr Name angibt, oder keine ist neuer als die installierte.",
+    ],
+  "The installation failed. The previous definitions stay in use.": [
+    "A telepítés nem sikerült. A korábbi definíciók maradnak használatban.",
+    "Installationen mislykkedes. De tidligere definitioner forbliver i brug.",
+    "Die Installation ist fehlgeschlagen. Die bisherigen Definitionen bleiben in Gebrauch.",
+  ],
+  "Choose the files main.cvd, daily.cvd or bytecode.cvd (under these names).": [
+    "A main.cvd, daily.cvd vagy bytecode.cvd fájlokat válassza (ezeken a neveken).",
+    "Vælg filerne main.cvd, daily.cvd eller bytecode.cvd (under disse navne).",
+    "Wählen Sie die Dateien main.cvd, daily.cvd oder bytecode.cvd (unter diesen Namen).",
+  ],
+  "Uploaded. Install them to put them in use.": [
+    "Feltöltve. A használatba vételhez telepítse őket.",
+    "Uploadet. Installer dem for at tage dem i brug.",
+    "Hochgeladen. Installieren Sie sie, um sie zu verwenden.",
+  ],
+  "in progress…": ["folyamatban…", "i gang…", "läuft…"],
+  installed: ["telepítve", "installeret", "installiert"],
+  "nothing newer: the installed definitions stay": [
+    "nincs újabb: a telepített definíciók maradnak",
+    "intet nyere: de installerede definitioner bevares",
+    "nichts Neueres: die installierten Definitionen bleiben",
+  ],
+  "Uploaded files": ["Feltöltött fájlok", "Uploadede filer", "Hochgeladene Dateien"],
+  "The virus definitions are old. Update them here.": [
+    "A vírusdefiníciók elavultak. Itt frissítheti őket.",
+    "Virusdefinitionerne er gamle. Opdater dem her.",
+    "Die Virendefinitionen sind veraltet. Aktualisieren Sie sie hier.",
+  ],
+  "Update the virus definitions": [
+    "A vírusdefiníciók frissítése",
+    "Opdater virusdefinitionerne",
+    "Virendefinitionen aktualisieren",
+  ],
+  "Last: {action}, {status} ({time}, {user})": [
+    "Utoljára: {action}, {status} ({time}, {user})",
+    "Senest: {action}, {status} ({time}, {user})",
+    "Zuletzt: {action}, {status} ({time}, {user})",
+  ],
+  "The request has waited {n} s. The definitions service of the AI Box may not run (vivesec-matrix-clamav-defs).":
+    [
+      "A kérés {n} mp óta vár. Lehet, hogy az AI Box definíciós szolgáltatása nem fut (vivesec-matrix-clamav-defs).",
+      "Anmodningen har ventet i {n} s. AI Box' definitionstjeneste kører muligvis ikke (vivesec-matrix-clamav-defs).",
+      "Die Anfrage wartet seit {n} s. Der Definitionsdienst der AI Box läuft möglicherweise nicht (vivesec-matrix-clamav-defs).",
+    ],
+  "The AI Box is working on the request…": [
+    "Az AI Box dolgozik a kérésen…",
+    "AI Box arbejder på anmodningen…",
+    "Die AI Box bearbeitet die Anfrage…",
+  ],
+  "Download now": ["Letöltés most", "Hent nu", "Jetzt herunterladen"],
+  "Upload .cvd files": [".cvd fájlok feltöltése", "Upload .cvd-filer", ".cvd-Dateien hochladen"],
+  "Download fetches the signed files from database.clamav.net, at most once an hour. Without internet access, upload main.cvd, daily.cvd and bytecode.cvd (e.g. from another machine's freshclam).":
+    [
+      "A letöltés a database.clamav.net-ről hozza az aláírt fájlokat, legfeljebb óránként egyszer. Internet nélkül töltse fel a main.cvd, daily.cvd és bytecode.cvd fájlt (pl. egy másik gép freshclam-jából).",
+      "Download henter de signerede filer fra database.clamav.net, højst én gang i timen. Uden internetadgang skal du uploade main.cvd, daily.cvd og bytecode.cvd (f.eks. fra en anden maskines freshclam).",
+      "Der Download holt die signierten Dateien von database.clamav.net, höchstens einmal pro Stunde. Ohne Internetzugang laden Sie main.cvd, daily.cvd und bytecode.cvd hoch (z. B. aus dem freshclam eines anderen Rechners).",
+    ],
+  "This AI Box does not download definitions. Upload main.cvd, daily.cvd and bytecode.cvd (e.g. from another machine's freshclam).":
+    [
+      "Ez az AI Box nem tölt le definíciókat. Töltse fel a main.cvd, daily.cvd és bytecode.cvd fájlt (pl. egy másik gép freshclam-jából).",
+      "Denne AI Box henter ikke definitioner. Upload main.cvd, daily.cvd og bytecode.cvd (f.eks. fra en anden maskines freshclam).",
+      "Diese AI Box lädt keine Definitionen herunter. Laden Sie main.cvd, daily.cvd und bytecode.cvd hoch (z. B. aus dem freshclam eines anderen Rechners).",
+    ],
+  "Uploading {name}: {p}%": [
+    "{name} feltöltése: {p}%",
+    "Uploader {name}: {p}%",
+    "{name} wird hochgeladen: {p}%",
+  ],
+  "{name}: version {v}, built {b} (checked when installed)": [
+    "{name}: {v}. verzió, készült: {b} (telepítéskor ellenőrizzük)",
+    "{name}: version {v}, bygget {b} (kontrolleres ved installation)",
+    "{name}: Version {v}, erstellt {b} (wird bei der Installation geprüft)",
+  ],
+  "{name}: incomplete ({mb} MB)": [
+    "{name}: hiányos ({mb} MB)",
+    "{name}: ufuldstændig ({mb} MB)",
+    "{name}: unvollständig ({mb} MB)",
+  ],
+  "Install the uploaded files": [
+    "A feltöltött fájlok telepítése",
+    "Installer de uploadede filer",
+    "Hochgeladene Dateien installieren",
+  ],
+  "Virus definitions cannot be updated from here on this AI Box.": [
+    "Ezen az AI Boxon a vírusdefiníciók innen nem frissíthetők.",
+    "Virusdefinitioner kan ikke opdateres herfra på denne AI Box.",
+    "Virendefinitionen können auf dieser AI Box nicht von hier aus aktualisiert werden.",
+  ],
+  "The AI Box is still working on the previous request.": [
+    "Az AI Box még az előző kérésen dolgozik.",
+    "AI Box arbejder stadig på den forrige anmodning.",
+    "Die AI Box bearbeitet noch die vorherige Anfrage.",
+  ],
+  "Only main.cvd, daily.cvd and bytecode.cvd can be uploaded.": [
+    "Csak main.cvd, daily.cvd és bytecode.cvd tölthető fel.",
+    "Kun main.cvd, daily.cvd og bytecode.cvd kan uploades.",
+    "Nur main.cvd, daily.cvd und bytecode.cvd können hochgeladen werden.",
+  ],
+  "The upload was interrupted. Remove the files and upload them again.": [
+    "A feltöltés megszakadt. Távolítsa el a fájlokat, és töltse fel őket újra.",
+    "Uploadet blev afbrudt. Fjern filerne, og upload dem igen.",
+    "Der Upload wurde unterbrochen. Entfernen Sie die Dateien und laden Sie sie erneut hoch.",
+  ],
+  "The file is not a ClamAV database (.cvd).": [
+    "A fájl nem ClamAV-adatbázis (.cvd).",
+    "Filen er ikke en ClamAV-database (.cvd).",
+    "Die Datei ist keine ClamAV-Datenbank (.cvd).",
   ],
 };
 

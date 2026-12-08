@@ -12,6 +12,7 @@ import {
 } from "./status";
 import { Badge, Button, Card, fill, formatTime, levelLabel } from "./ui";
 import { ClientCertificateCard } from "./ClientCertificateCard";
+import { VirusDefinitionsPanel } from "./VirusDefinitionsPanel";
 
 const TONE: Record<Level, "ok" | "warn" | "bad" | "neutral"> = {
   ok: "ok",
@@ -152,13 +153,7 @@ export function OverviewTab({
                 })
               : "—"}
           </Row>
-          {adapter?.clamd.stale && (
-            <p className="mt-2 text-[11px] text-amber-800/90 dark:text-amber-100/90">
-              {tm(
-                "The virus definitions are old. Install the latest definitions with the update package (USB).",
-              )}
-            </p>
-          )}
+          {adapter && <VirusDefinitionsPanel stale={!!adapter.clamd.stale} onChanged={onRefresh} />}
         </Card>
 
         <Card

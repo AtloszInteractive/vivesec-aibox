@@ -111,6 +111,10 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/admin/update/install      {version}  (approve the offered release; 202)
     POST /api/v1/ui/admin/update/rollback     {restore_data}  (back to the previous release; 202)
     POST /api/v1/ui/admin/update/check        (check the channel now, at most once a minute; 202)
+    GET  /api/v1/ui/admin/clamav              (Y1 clamav_defs.py: the host's definition state, uploads)
+    POST /api/v1/ui/admin/clamav/upload       {name, offset, total, data}  a .cvd chunk (base64, <= 4 MiB)
+    POST /api/v1/ui/admin/clamav/discard      {}  (drop the uploaded files)
+    POST /api/v1/ui/admin/clamav/download | install   {}  (freshclam / the uploaded files; 202)
     POST /api/v1/ui/profile/get               (F1 user_profile.py: the caller's own profile)
     POST /api/v1/ui/profile/save              {profile, base}  (409 profile_changed)
 The VVS-Drive header is urlsafe base64 of the UTF-8 drive path (corpus.py).
@@ -188,6 +192,7 @@ import analysis_checkpoint  # noqa: E402
 import authlink  # noqa: E402
 import build_info  # noqa: E402
 import clamd  # noqa: E402
+import clamav_defs  # noqa: E402
 import confidence  # noqa: E402
 import conversations  # noqa: E402
 import corpus  # noqa: E402
@@ -1397,6 +1402,8 @@ if INTEGRATION != integration.MODE_STANDALONE and not corpus.LOCAL_PREFIX:
     STORE.root = None
 # Update approval (E07): state and requests of the host updater, nothing is installed here.
 UPDATES = updates.UpdateChannel.from_env()
+# Virus definitions (Y1 clamav_defs.py): uploads and requests for the host, nothing is installed here.
+CLAMAV_DEFS = clamav_defs.DefsChannel.from_env()
 STORE_WRITERS = drivestore.parse_writers(os.environ.get("ADAPTER_STORE_WRITERS"))
 UPLOAD_SCAN = drivestore.parse_scan_mode(os.environ.get("ADAPTER_UPLOAD_SCAN"))
 CLAMD = clamd.Clamd.from_env()
@@ -6162,6 +6169,7 @@ class Handler(BaseHTTPRequestHandler):
                        "/api/v1/ui/admin/company": self._admin_company,
                        "/api/v1/ui/admin/company/history": self._admin_company_history,
                        "/api/v1/ui/admin/update": self._admin_update,
+                       "/api/v1/ui/admin/clamav": self._admin_clamav,
                        "/api/v1/ui/admin/company/documents": self._admin_company_documents}.get(path)
         if admin_route is not None:
             try:
@@ -6315,6 +6323,11 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/update/install": self._admin_update_install,
                 "/api/v1/ui/admin/update/rollback": self._admin_update_rollback,
                 "/api/v1/ui/admin/update/check": self._admin_update_check,
+                "/api/v1/ui/admin/clamav": self._admin_clamav,
+                "/api/v1/ui/admin/clamav/upload": self._admin_clamav_upload,
+                "/api/v1/ui/admin/clamav/discard": self._admin_clamav_discard,
+                "/api/v1/ui/admin/clamav/download": self._admin_clamav_download,
+                "/api/v1/ui/admin/clamav/install": self._admin_clamav_install,
                 "/api/v1/ui/admin/questions/list": self._admin_questions_list,
                 "/api/v1/ui/admin/questions/hide": self._admin_questions_hide,
                 "/api/v1/ui/admin/questions/regenerate": self._admin_questions_regenerate,
@@ -10497,6 +10510,80 @@ class Handler(BaseHTTPRequestHandler):
 
     def _admin_update_check(self):
         self._admin_update_request("check")
+
+    def _admin_clamav(self, _query=""):
+        """Virus definitions: the host's state, the uploaded files, what may be asked (Y1)."""
+        if self._admin_caller() is None:
+            return
+        self._send(200, dict(CLAMAV_DEFS.state(), ok=True))
+
+    def _clamav_refused(self, e):
+        self._send(e.status, dict(e.detail, ok=False, error=e.code))
+
+    def _admin_clamav_upload(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json_within(clamav_defs.BODY_MAX)
+        if payload is None:
+            return
+        payload = payload if isinstance(payload, dict) else {}
+        data = clamav_defs.decode_chunk(payload.get("data"))
+        if data is None:
+            self._send(400, {"ok": False, "error": "invalid_chunk"})
+            return
+        try:
+            entry = CLAMAV_DEFS.upload(payload.get("name"), payload.get("offset"), payload.get("total"), data)
+        except clamav_defs.DefsRefused as e:
+            self._clamav_refused(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] clamav upload not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "defs_unavailable"})
+            return
+        if entry["complete"]:
+            self._admin_event("clamav_upload", caller, entry["name"], version=entry["version"], size=entry["size"])
+        self._send(200, {"ok": True, "upload": entry})
+
+    def _admin_clamav_discard(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        self._read_json()
+        try:
+            CLAMAV_DEFS.discard()
+        except clamav_defs.DefsRefused as e:
+            self._clamav_refused(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] clamav uploads not removed: %s\n" % e)
+            self._send(503, {"ok": False, "error": "defs_unavailable"})
+            return
+        self._admin_event("clamav_discard", caller, "-")
+        self._send(200, dict(CLAMAV_DEFS.state(), ok=True))
+
+    def _admin_clamav_request(self, action):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        self._read_json()
+        try:
+            body = CLAMAV_DEFS.request(action, caller.user)
+        except clamav_defs.DefsRefused as e:
+            self._clamav_refused(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] clamav request not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "defs_unavailable"})
+            return
+        self._admin_event("clamav_" + ("download" if action == "download" else "install"), caller, "-")
+        self._send(202, dict(CLAMAV_DEFS.state(), ok=True, request=body))
+
+    def _admin_clamav_download(self):
+        self._admin_clamav_request("download")
+
+    def _admin_clamav_install(self):
+        self._admin_clamav_request("upload")
 
     def _admin_system(self, _query=""):
         """Virus scanner and definitions, the rules file, the box time."""

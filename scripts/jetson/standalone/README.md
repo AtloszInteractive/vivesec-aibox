@@ -287,6 +287,12 @@ then `docker load -i clamav-image.tar` on the box.
 The administration page shows the age of the loaded definitions and warns after
 `ADAPTER_CLAMAV_MAX_AGE_DAYS` (7): that is the reminder to bring a new stick.
 
+Every `deploy` also installs the image's definitions that are newer than the
+installed ones (same checks as `update-defs`), so a newer image brings newer
+definitions; an older image never replaces them. On the Spark the administration
+page can download or upload them too (`scripts/spark/README.md`, *Virus
+definitions*); `update_defs()` returns `{result, files, installed, clamd}` for it.
+
 The adapter's defaults match (`ADAPTER_CLAMD=127.0.0.1:3310`,
 `ADAPTER_UPLOAD_SCAN=required`), so no adapter setting has to change. While
 clamd is down, uploads stay in quarantine and the web UI says so.

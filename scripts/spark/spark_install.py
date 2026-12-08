@@ -135,17 +135,17 @@ VAULT_UNIT = "aibox-vault.service"
 # Every service that reads or writes ROOT starts only once the volume is open.
 VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service", WEB_UNIT,
                     "vivesec-matrix-pki-sync.service", "vivesec-matrix-updater-check.service",
-                    "vivesec-matrix-updater-request.service")
+                    "vivesec-matrix-updater-request.service", "vivesec-matrix-clamav-defs.service")
 # Their timers and path unit only start those services, so they need no drop-in, and must not get
 # one: timers.target and paths.target come before basic.target, every service (aibox-vault too)
 # after it, so ordering a timer or path unit after aibox-vault is a cycle. systemd breaks it by
 # dropping a job of its own choice: paths.target at boot, docker's stop at shutdown (the
 # Dokumentum AI's containers then die uncleanly). They are only stopped while the data moves.
 VAULT_TRIGGERS = ("vivesec-matrix-pki-sync.timer", "vivesec-matrix-updater-check.timer",
-                  "vivesec-matrix-updater-request.path")
+                  "vivesec-matrix-updater-request.path", "vivesec-matrix-clamav-defs.path")
 # A path unit started at boot, before the volume opened, watches the folder below the mount point
 # and never sees the requests written on the volume: vault.py restarts it once mounted.
-VAULT_REARM = ("vivesec-matrix-updater-request.path",)
+VAULT_REARM = ("vivesec-matrix-updater-request.path", "vivesec-matrix-clamav-defs.path")
 VAULT_DROPIN = "vivesec-matrix-vault.conf"
 PARTNER_PKI = Path("/run/vivetech-vivesec-adapter/pki")
 PARTNER_ADAPTER_UNIT = "vivetech-vivesec-adapter.service"
@@ -216,6 +216,8 @@ DEFAULTS = {
     "MATRIX_UI_PORT": "8080",
     "MATRIX_AUTH_PORT": "8097",
     "MATRIX_CLAMAV_PORT": "3310",
+    # Y1: an administrator may download virus definitions (freshclam, database.clamav.net) from the admin page.
+    "MATRIX_CLAMAV_ONLINE": "on",
     "MATRIX_GATEWAY_PORT": "18476",
     "MATRIX_TUNNEL_PORT": "7476",
     "MATRIX_TUNNEL_PKI": "off",
@@ -527,7 +529,8 @@ def settings(conf_text="", env=None, read_instance=None):
                          ("MATRIX_GRAPH", GRAPH_MODES), ("MATRIX_UPDATE", UPDATE_MODES),
                          ("MATRIX_TUNNEL_AUTOCREATE", AUTOCREATE_MODES),
                          ("MATRIX_TUNNEL_OWNER_ADMIN", OWNER_ADMIN_MODES),
-                         ("MATRIX_TUNNEL_ROOM_CHOICE", ROOM_CHOICE_MODES)):
+                         ("MATRIX_TUNNEL_ROOM_CHOICE", ROOM_CHOICE_MODES),
+                         ("MATRIX_CLAMAV_ONLINE", UPDATE_MODES)):
         values[key] = values[key].strip().lower()
         if values[key] not in allowed:
             warnings.append("unknown %s=%r -> off" % (key, values[key]))
@@ -3368,22 +3371,73 @@ def prepare_update_share(share):
 
 
 def watch_instance_updates(conf):
-    """After `--instance`: the path unit watches the new instance's update folder too (else its
-    page's request would wait for the next full installation). Nothing when the updater is not set up."""
-    path_unit = UNIT_DIR / "vivesec-matrix-updater-request.path"
-    if conf["MATRIX_UPDATE"] == "off" or not path_unit.is_file():
+    """After `--instance`: the path units watch the new instance's update folder too (else its
+    page's request would wait for the next full installation). Nothing for a unit not set up."""
+    texts = {}
+    if conf["MATRIX_UPDATE"] != "off" and (UNIT_DIR / "vivesec-matrix-updater-request.path").is_file():
+        texts["vivesec-matrix-updater-request.path"] = updater_units(conf)["vivesec-matrix-updater-request.path"]
+    if (UNIT_DIR / CLAMAV_DEFS_PATH).is_file():
+        texts[CLAMAV_DEFS_PATH] = clamav_defs_units(conf)[CLAMAV_DEFS_PATH]
+    if not texts:
         return
     for share in updater_shares(conf):
         prepare_update_share(share)
-    write_file(path_unit, updater_units(conf)["vivesec-matrix-updater-request.path"])
+    for name, text in texts.items():
+        write_file(UNIT_DIR / name, text)
     run("systemctl", "daemon-reload")
-    run("systemctl", "restart", "vivesec-matrix-updater-request.path")
+    for name in texts:
+        run("systemctl", "restart", name)
     log("UPDATER_WATCH %s" % " ".join(share.as_posix() for share in updater_shares(conf)))
+
+
+CLAMAV_DEFS_PATH = "vivesec-matrix-clamav-defs.path"
+
+
+def clamav_defs_units(conf):
+    """Y1: virus definitions on an administrator's request (download or uploaded .cvd files),
+    matrix_updater/clamav_defs.py as root. Set up whether or not MATRIX_UPDATE is on."""
+    command = "/usr/bin/python3 -S -B %s/src/matrix_updater/clamav_defs.py" % INSTALLED_KIT.as_posix()
+    return {
+        "vivesec-matrix-clamav-defs.service": """[Unit]
+Description=Matrix AI virus definitions on an administrator's request
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=%s request
+TimeoutStartSec=1h
+Nice=10
+""" % command,
+        CLAMAV_DEFS_PATH: """[Unit]
+Description=Matrix AI virus definition requests from the administration pages
+
+[Path]
+%sMakeDirectory=yes
+DirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target
+""" % "".join("PathExists=%s/clamav-request.json\n" % share.as_posix() for share in updater_shares(conf)),
+    }
+
+
+def install_clamav_defs(conf):
+    for name, text in clamav_defs_units(conf).items():
+        write_file(UNIT_DIR / name, text)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", CLAMAV_DEFS_PATH)
+    # restart: a new instance's folder is watched at once.
+    run("systemctl", "restart", CLAMAV_DEFS_PATH)
+    # Every page learns at once whether it may offer a download (MATRIX_CLAMAV_ONLINE).
+    run(sys.executable, "-S", "-B", str(SRC / "matrix_updater" / "clamav_defs.py"), "publish", check=False)
+    log("CLAMAV_DEFS_OK online=%s" % conf["MATRIX_CLAMAV_ONLINE"])
 
 
 def phase_updater(conf):
     for share in updater_shares(conf):
         prepare_update_share(share)
+    install_clamav_defs(conf)
     if conf["MATRIX_UPDATE"] == "off":
         for unit in UPDATER_UNITS:
             run("systemctl", "disable", "--now", unit, check=False)
@@ -3546,6 +3600,8 @@ def phase_verify(conf):
     if conf.get("MATRIX_WEB_PORT"):
         verify_web(conf, check)
     verify_firewall(conf, check)
+    if (UNIT_DIR / CLAMAV_DEFS_PATH).is_file():
+        check("%s active" % CLAMAV_DEFS_PATH, unit_active(CLAMAV_DEFS_PATH))
     if conf["MATRIX_UPDATE"] == "on":
         for unit in UPDATER_UNITS:
             check("%s active" % unit, unit_active(unit))
