@@ -11,6 +11,7 @@ from http.server import ThreadingHTTPServer
 
 import gpu_gate
 import jobstore
+import model_warmup
 import scheduler
 import service
 import session
@@ -46,6 +47,8 @@ class SchedulerHttpTest(unittest.TestCase):
                                 {"ok": True, "answer": "interactive"})
 
         service._job_worker = interactive_worker
+        self.original_warmup = service.WARMUP
+        service.WARMUP = model_warmup.Warmup("", "")  # off: no model server here
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -56,6 +59,7 @@ class SchedulerHttpTest(unittest.TestCase):
     def tearDown(self):
         self.release.set()
         service._job_worker = self.original_job_worker
+        service.WARMUP = self.original_warmup
         service.HEAVY_SCHEDULER.stop()
         self.server.shutdown()
         self.server.server_close()
@@ -165,6 +169,69 @@ class SchedulerHttpTest(unittest.TestCase):
             self.assertEqual((code, polled["status"]), (200, "done"))
         finally:
             service._run_job = original_run
+
+    def test_a_question_to_an_unloaded_model_loads_it_and_the_poll_says_so(self):
+        # 36/4 (M1-4): the first question after a pause loaded the model inside its own
+        # calls, silently; now the ask starts the load and the poll names it.
+        loads, loaded, started = [], threading.Event(), threading.Event()
+
+        def post_json(url, payload, headers, timeout):
+            loads.append((url, payload["model"], headers))
+            loaded.wait(3)
+            return {}
+
+        service.WARMUP = model_warmup.Warmup(
+            "http://gate", "qwen4:35b-a3b", get_json=lambda url, timeout: {"models": []},
+            post_json=post_json)
+
+        def run_job(job_id, user, drive, *_args, **_kwargs):
+            service.JOBS.start(user, drive, job_id)
+            started.set()
+            self.release.wait(3)
+            service.JOBS.finish(user, drive, job_id, 200, {"ok": True, "answer": "x"})
+
+        service._job_worker = self.original_job_worker
+        original_run = service._run_job
+        service._run_job = run_job
+        try:
+            code, asked = self.request("/api/v1/ui/ask", {"query": "cold model"})
+            self.assertEqual(code, 202)
+            self.assertTrue(started.wait(2))
+            for _ in range(100):
+                if loads:
+                    break
+                time.sleep(0.01)
+            self.assertEqual([("http://gate/api/generate", "qwen4:35b-a3b",
+                               {gpu_gate.CLASS_HEADER: "chat"})], loads)
+            code, polled = self.request("/api/v1/ui/poll", {"job_id": asked["job_id"], "timeout": 0})
+            self.assertEqual((code, polled["status"], polled["progress_phase"]),
+                             (200, "pending", "model_loading"))
+            loaded.set()
+            for _ in range(100):
+                if not service.WARMUP.loading():
+                    break
+                time.sleep(0.01)
+            code, polled = self.request("/api/v1/ui/poll", {"job_id": asked["job_id"], "timeout": 0})
+            self.assertEqual((code, polled["progress_phase"]), (200, None))
+            self.release.set()
+        finally:
+            loaded.set()
+            service._run_job = original_run
+
+    def test_opening_the_ui_loads_an_unloaded_model(self):
+        loads = []
+        service.WARMUP = model_warmup.Warmup(
+            "http://gate", "qwen4:35b-a3b", get_json=lambda url, timeout: {"models": []},
+            post_json=lambda url, payload, headers, timeout: loads.append(url) or {},
+            start=lambda target: target())
+        original_status = service.status_payload
+        service.status_payload = lambda **_kwargs: {"ok": True}
+        try:
+            code, _ = self.request("/api/v1/ui/status", {})
+        finally:
+            service.status_payload = original_status
+        self.assertEqual(code, 200)
+        self.assertEqual(["http://gate/api/generate"], loads)
 
     def test_delete_removes_finished_jobs_only(self):
         code, job = self.request("/api/v1/ui/ask",

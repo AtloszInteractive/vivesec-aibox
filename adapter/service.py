@@ -220,6 +220,7 @@ import jobstore  # noqa: E402
 import lifecycle  # noqa: E402
 import llm  # noqa: E402
 import matrix_relay  # noqa: E402
+import model_warmup  # noqa: E402
 import named_files  # noqa: E402
 import negative_claim  # noqa: E402
 import chat_focus  # noqa: E402
@@ -1661,6 +1662,11 @@ JOB_QUEUE_MAX = int(os.environ.get("ADAPTER_JOB_QUEUE_MAX", "5") or 5)
 # Heavy jobs (and office tasks, in their own queue) running at once; each model call
 # of theirs is still a "task" call of the machine's GPU gate, which bounds them.
 HEAVY_WORKERS = _bounded_int("ADAPTER_HEAVY_WORKERS", 1, 1, 8)
+# 36/4 (M1-4): the generation model is loaded when the UI opens or a question comes in
+# and the model server has unloaded it, not by the first answer call.
+WARMUP = model_warmup.Warmup(llm.OLLAMA_URL, llm.GEN_MODEL, llm.NUM_CTX,
+                             enabled=model_warmup.enabled_from_env(),
+                             available=lambda: llm.GENERATE != "off")
 # E10a: the parts of a whole-document analysis read so far, so that one that
 # stopped before its end continues where it stopped.
 ANALYSIS_CHECKPOINTS = analysis_checkpoint.CheckpointStore.from_env()
@@ -6444,6 +6450,7 @@ class Handler(BaseHTTPRequestHandler):
         """The UI's readiness probe on the tile: the ViVeSecBox frame relays only
         /api/v1/ui/*. The user's view of /api/v1/status, never a presence poll."""
         self._read_json()
+        WARMUP.nudge()
         self._send(200, status_payload(trusted=False, presence=False))
 
     def _ui_app(self, path):
@@ -6966,6 +6973,7 @@ class Handler(BaseHTTPRequestHandler):
             request["office_mode"] = (OFFICE_MODE_TASK if payload.get("office_mode")
                                       == OFFICE_MODE_TASK else OFFICE_MODE_CHAT)
         JOBS.create(job_id, user, drive, request)
+        WARMUP.nudge()
         action, mode = parsed[5], parsed[6]
         heavy = action is not None and not (action == "search" and mode == "files")
         queue_position = None
@@ -7007,7 +7015,8 @@ class Handler(BaseHTTPRequestHandler):
                              "job_status": job.get("status"),
                              "progress_chars": job.get("progress_chars", 0),
                              "progress_tokens": job.get("progress_tokens", 0),
-                             "progress_phase": job.get("progress_phase"),
+                             "progress_phase": job.get("progress_phase") or (
+                                 "model_loading" if WARMUP.loading() else None),
                              "progress_done": job.get("progress_done", 0),
                              "progress_total": job.get("progress_total", 0),
                              "queue_position": _task_position(job, user, drive),
@@ -8904,6 +8913,7 @@ class Handler(BaseHTTPRequestHandler):
         if vvs is None:
             return
         user, drive = vvs
+        WARMUP.nudge()
         payload = self._read_json()
         req_scope = self._scope_for(user, drive, payload)
         if req_scope is None:

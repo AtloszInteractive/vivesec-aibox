@@ -6450,6 +6450,11 @@ const M: Record<string, Tri> = {
     "Modellen arbejder på andet lige nu – spørgsmålet venter i køen (plads {n})…",
     "Das Modell ist gerade mit anderen Aufgaben beschäftigt – die Frage wartet in der Warteschlange (Position {n})…",
   ],
+  "Loading the language model – the first answer after a pause takes longer…": [
+    "A nyelvi modell betöltése folyamatban – szünet után az első válasz tovább tart…",
+    "Sprogmodellen indlæses – det første svar efter en pause tager længere tid…",
+    "Das Sprachmodell wird geladen – die erste Antwort nach einer Pause dauert länger…",
+  ],
   "Waiting in the queue.": [
     "Várakozik a sorban.",
     "Venter i køen.",
