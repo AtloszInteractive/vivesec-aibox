@@ -503,6 +503,7 @@ def view(job, queue_position=None):
             "questions": list(result.get("questions") or []),
             "text": result.get("text"), "draft": result.get("report"),
             "result": result.get("result"), "pack": result.get("pack"),
+            "run_trace": result.get("run_trace"),
             "approved": job.get("task_approved"), "saves": list(job.get("task_saves") or []),
             "schedule_id": request.get("schedule_id"), "schedule": job.get("schedule_run"),
             "sample": request.get("sample"), "with_report": bool(request.get("with_report")),

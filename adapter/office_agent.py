@@ -694,6 +694,7 @@ class LlmModel:
             num_predict += THINK_NUM_PREDICT
         llm._LAST_CALL.done_reason = None
         llm._LAST_CALL.thinking_chars = llm._LAST_CALL.content_chars = 0
+        llm._LAST_CALL.input_sha = llm._LAST_CALL.output_sha = None
         with self.gate.background():
             content, tokens, _ = llm._chat_call(system, user, history,
                                                 timeout=timeout or MODEL_TIMEOUT, stream=False,
@@ -701,6 +702,9 @@ class LlmModel:
                                                 sampling=sampling,
                                                 **({"think": think} if think is not None else {}))
         reply = {"content": content, "tokens": tokens}
+        sent, came = llm.last_digests()
+        if sent:
+            reply.update(input_sha=sent, output_sha=came)
         done = llm.last_done_reason()
         if done is not None:
             reply["cut"] = done == "length"
@@ -1490,7 +1494,7 @@ class Task:
             record["seconds"] = round(self.clock() - began, 3)
         if isinstance(reply, dict):
             record["tokens"] = reply.get("tokens")
-            for key in ("cut", "thinking_chars"):
+            for key in ("cut", "thinking_chars", "input_sha", "output_sha"):
                 if key in reply:
                     record[key] = reply[key]
             reply = reply.get("content")
@@ -2245,6 +2249,11 @@ class Task:
         sql_repair.py) are corrected without asking the model. A repaired query runs
         through the same store.query, under the same rules."""
         repaired = False
+        wide = sql_repair.narrow(sql)
+        if wide:
+            # 36/1: never valid where it stands; written in ASCII before the first run
+            sql = wide[0]
+            step["respelt"].append("syntax: %s" % "; ".join(wide[1]))
         for _ in range(RESPELL_ROUNDS + 1):
             step["sql"] = sql
             try:
@@ -3625,8 +3634,11 @@ class Task:
         for item in result["controls"]:
             item["rule"] = mark(item.get("rule"))
         for item in result["steps"]:
-            for key in ("title", "task", "error"):
+            for key in ("title", "task"):
                 item[key] = mark(item.get(key))
+            # 36/1: an error quotes the engine (SQLite naming the model's character): a
+            # mark there hides no part of the result, so the note does not count it
+            item["error"] = mark(item.get("error"), counted=False)
         if isinstance(result["error"], dict):
             result["error"] = dict(result["error"],
                                    message=mark(result["error"].get("message"), counted=False))

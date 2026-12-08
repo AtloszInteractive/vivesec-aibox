@@ -3402,6 +3402,25 @@ one final result of that unit, or the one whose label shares a word with the ope
 (`(opening figure: set to its calculation)`), else a note under the answer
 (`(opening figure against its calculation: noted)`).
 
+36/1 (Z1, where two runs of the same request part): every model call of a task or a
+chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its
+request (messages, model, options, format; not the `stream` flag) and of its reply
+(`llm.traced_calls`). A finished task's result (`run_trace`, also in `/ui/task/get`)
+holds `run` (a hash over all calls), `pack` (the work pack: each file's status, text
+and tables, `WorkPack.fingerprint`), `files` (`[path, hash]`) and `calls`
+(`{role, step, in, out, tokens, done}`); each entry of `result.model_calls` carries
+its `input_sha` and `output_sha`. A chat answer's `run_trace` holds `run`, `hits`
+(a hash of the retrieved chunk ids, in order, and their number) and `calls`. The
+adapter's stderr gets one `task <id> call N role/step in=… out=… tokens=… done=…` line
+per call and a `task <id> trace run=… pack=… files=…` line (a chat: `turn trace`), hashes only,
+no path or text. Reading two runs: the same `pack` and `hits` with another `in` means
+an earlier reply already differed; the same `in` with another `out` is the model
+server (batching, cache, a reloaded model), not the box. A full-width punctuation mark
+a model writes into a step's SQL ("，", "（", U+3000) is written in ASCII before the
+query runs (`sql_repair.narrow`, outside literals and quoted names; `step.respelt`),
+and a foreign character in a failed step's error message is no longer counted as a
+left-out part of the answer.
+
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `ADAPTER_OFFICE_OWN_TERMS` | empty | Further product or company names (comma separated) that make an Office chat question source-bound; the built-in names, the company profile's name and the topics bind without it. |

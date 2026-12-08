@@ -934,6 +934,48 @@ class SamplingTest(unittest.TestCase):
             self.assertEqual(llm.sampling_line(llm.sampling_summary([])),
                              "Sampling: temperature 0.2, seed off; model calls: 0")
 
+    def test_a_traced_call_is_known_by_the_hash_of_its_input_and_output(self):
+        # 36/1 (Z1): the same request gets the same input hash, another reply another
+        # output hash; the hashes hold no text and a call outside the block is not kept
+        import io
+        import json
+        replies = iter(["kint", "egy", "egy", "kettő"])
+
+        def urlopen(request, timeout=None):
+            return io.BytesIO(json.dumps({"message": {"content": next(replies)},
+                                          "eval_count": 3, "done_reason": "stop"})
+                              .encode("utf-8"))
+
+        with mock.patch.object(llm.urllib.request, "urlopen", urlopen), \
+                mock.patch.object(llm, "SAMPLING", {}), \
+                mock.patch.object(llm, "TEMPERATURE", 0.0), mock.patch.object(llm, "SEED", 4242):
+            llm._chat_call("sys", "outside", stream=False)
+            self.assertIsNone(llm.traced())
+            with llm.traced_calls() as calls:
+                llm._chat_call("sys", "titkos kérdés", stream=False)
+                llm._chat_call("sys", "titkos kérdés", stream=False)
+                llm._chat_call("sys", "titkos kérdés", stream=False)
+                self.assertEqual(llm.last_digests(), (calls[-1]["in"], calls[-1]["out"]))
+            self.assertIsNone(llm.traced())
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len({call["in"] for call in calls}), 1)
+        self.assertEqual(calls[0]["out"], calls[1]["out"])
+        self.assertNotEqual(calls[1]["out"], calls[2]["out"])
+        self.assertEqual((calls[0]["tokens"], calls[0]["done"]), (3, "stop"))
+        self.assertNotIn("titkos", json.dumps(calls))
+        self.assertEqual(llm.run_digest(calls[:2]), llm.run_digest(calls[:2]))
+        self.assertNotEqual(llm.run_digest(calls[:2]), llm.run_digest(calls[1:]))
+
+    def test_the_input_hash_changes_with_what_decides_the_reply(self):
+        base = {"model": "m", "messages": [{"role": "user", "content": "x"}],
+                "options": {"temperature": 0, "seed": 4242}, "stream": False}
+        same = dict(base, stream=True, options={"seed": 4242, "temperature": 0})
+        self.assertEqual(llm.request_digest(base), llm.request_digest(same))
+        for other in (dict(base, options={"temperature": 0, "seed": 1}),
+                      dict(base, messages=[{"role": "user", "content": "y"}]),
+                      dict(base, model="n"), dict(base, think=False)):
+            self.assertNotEqual(llm.request_digest(base), llm.request_digest(other))
+
 
 if __name__ == "__main__":
     unittest.main()

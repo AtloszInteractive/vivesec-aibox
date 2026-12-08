@@ -7,6 +7,7 @@ import urllib.error
 from contextlib import contextmanager
 from unittest import mock
 
+import answer_guard
 import llm
 import office_agent
 import office_methods
@@ -138,6 +139,34 @@ class OfficeAgentTest(StoreCase):
         self.assertEqual(result["sources"], {
             "tables": [{"table": "szamla", "rows": 4, "path": "szamla.xlsx", "sheet": None}],
             "documents": ["szabaly.docx"]})
+
+    def test_full_width_punctuation_of_a_query_is_written_in_ascii_before_it_runs(self):
+        # 36/1 (Z1): the UC04 run that ended empty: "，" between two columns stops SQLite
+        # ("unrecognized token"), and asked again the model may send it back; a string
+        # literal keeps its own
+        model = ScriptedModel(
+            plan(step("osszesites", output=True, title="Költséghelyek")),
+            sql("SELECT koltseghely AS \"Költséghely\"，count（*） AS n，'a，b' AS jel "
+                "FROM szamla GROUP BY koltseghely ORDER BY koltseghely"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(len(model.calls), 2)
+        self.assertEqual(result["tables"][0]["rows"][0][:2], ["Gyártás", 2])
+        self.assertEqual(result["steps"][0]["respelt"],
+                         ["syntax: full-width punctuation (U+FF0C, U+FF08, U+FF09)"])
+        self.assertIn("count(*) AS n,'a，b' AS jel", result["steps"][0]["sql"])
+
+    def test_a_foreign_character_in_a_steps_error_is_not_counted_as_a_left_out_part(self):
+        # 36/1 (Z1): the note says a part of the result was left out; an error that quotes
+        # the engine hides none
+        bad = sql("SELECT 合计 FROM szamla")
+        model = ScriptedModel(plan(step("osszesites", output=True)), bad, bad, bad, bad, bad)
+        result = self.run_task(model)
+        errors = [s["error"] for s in result["steps"] if s.get("error")]
+        self.assertTrue(errors and "合计" not in errors[0], errors)
+        self.assertEqual(result["foreign_marked"], 0)
+        self.assertFalse(any(answer_guard.is_foreign_note(item)
+                             for item in result["plan"]["assumptions"]))
 
     def test_a_column_the_analyst_lists_under_percent_is_shown_as_a_percentage(self):
         model = ScriptedModel(
@@ -1970,6 +1999,29 @@ class LlmModelTest(unittest.TestCase):
         with mock.patch.object(llm, "GENERATE", "off"):
             with self.assertRaises(office_agent.AgentError):
                 office_agent.LlmModel()("sys", "user")
+
+    def test_a_reply_carries_the_hashes_of_its_call_into_the_model_calls(self):
+        # 36/1 (Z1): the run's model calls say which input each got and what came back
+        def chat(*args, **kwargs):
+            llm._LAST_CALL.input_sha, llm._LAST_CALL.output_sha = "in-1", "out-1"
+            return "{}", 12, 3
+
+        with mock.patch.object(llm, "GENERATE", "on"), \
+                mock.patch.object(llm, "_chat_call", side_effect=chat):
+            reply = office_agent.LlmModel()("sys", "user", num_predict=99)
+        self.assertEqual(reply, {"content": "{}", "tokens": 12, "input_sha": "in-1",
+                                 "output_sha": "out-1"})
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("szamla", HEADER, ROWS, source={"file": "szamla.xlsx"})
+        model = ScriptedModel(dict(reply, content=plan(step("osszesites", output=True))),
+                              dict(reply, content=sql("SELECT count(*) AS n FROM szamla"),
+                                   input_sha="in-2", output_sha="out-2"))
+        result = office_agent.run("Hány sor?", store, "WORK PACK", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual([(call["role"], call["input_sha"], call["output_sha"])
+                          for call in result["model_calls"]],
+                         [("plan", "in-1", "out-1"), ("sql", "in-2", "out-2")])
 
 
 class SourceGapTest(unittest.TestCase):
