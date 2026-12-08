@@ -1701,6 +1701,24 @@
       ]
     },
     {
+      "name": "ADAPTER_LETTER_FINDINGS",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | mark | off",
+      "fail_safe": "Unknown values are mark: the letter is checked and flagged, the code writes nothing into it. A failed or unusable findings list skips the control and the letter is written as before; a finding naming no identifier the sources hold is dropped; the code adds only the model's finding sentences whose numbers the sources hold, never a table row.",
+      "impact": "Test 10 Z4 (36/3): one more model call (temperature 0, JSON, task class) before a task letter lists the task's findings (missing, wrong, not covered, overdue, duplicate, mismatch, with identifiers), plus the tables' problem rows. The writer gets the list; a finding the letter leaves out is asked for again, then (on) added as one paragraph before the closing, else the control fails and the result is partial with a note. off: no list, no control.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "mark",
+        "off"
+      ]
+    },
+    {
       "name": "ADAPTER_SMOOTH",
       "component": "adapter",
       "category": "generation",

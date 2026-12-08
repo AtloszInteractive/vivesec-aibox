@@ -75,6 +75,7 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_SPELLCHECK`         | `off` (Spark qwen4: `fix`) | `mark` / `fix`: the spelling guard (below; unknown = `off`) |
 | `ADAPTER_SMOOTH`             | `on`                       | `off`: no smoothing of broken sentences (below; only with `ADAPTER_SPELLCHECK=fix`; unknown = `off`) |
 | `ADAPTER_SMOOTH_BUDGET`      | `30`                       | seconds the smoothing may take, its GPU wait included; over it the answer goes out unsmoothed, logged (5-600; invalid = 30) |
+| `ADAPTER_LETTER_FINDINGS`    | `on`                       | a task letter's findings control (36/3): `on` asks again, then adds the left-out findings; `mark` only flags the letter partial; `off` none (unknown = `mark`) |
 
 This table lists the most common settings only. Every parameter, with its
 default, allowed range, fail-safe behaviour and impact, is in the configuration
@@ -3728,6 +3729,27 @@ sample's old one.
   `text_only: true` and the text is written from the documents as above. An
   empty plan with nothing named as not covered, or without documents, is still
   `plan_invalid`.
+- **A letter states every finding** (36/3, test 10 Z4, `letter_findings.py`;
+  `ADAPTER_LETTER_FINDINGS`, default `on`). A cover letter wrote the greeting,
+  the subject and one overdue deadline, but left out a complaint's wrong serial
+  number and an action whose scope covers one product type only. Before the
+  writer, one model call (temperature 0, JSON, the writer's own prompt) lists the
+  task's findings: a missing, wrong, not covered, overdue, duplicate or
+  mismatching item, each with the identifiers the request, the documents or the
+  tables write (a finding naming none, or an identifier no source holds, is
+  dropped; at most 12); the computed tables' rows whose cell names a problem
+  ("hiányzik", "hibás", "lejárt", "missing", ...; not "nincs eltérés") are
+  findings too, keyed by their identifiers. The writer gets the list (FINDINGS)
+  and must state each. A finding is stated when the letter writes its
+  identifiers, in full, short (`PN-0404` for `PN-2026-0404`) or listed after the
+  prefix ("PN-2026-0404, 0407 és 0412"). One it leaves out is asked for again by
+  name within the correction; still missing, `on` adds the model's findings as
+  one paragraph before the closing (only a sentence whose numbers the sources
+  hold; a note names them), `mark` adds nothing; a finding still left out (a
+  table row is never pasted) fails the control "the letter states every finding"
+  and the result is `partial` with a note naming it. A failed list skips the
+  control; the template letter carries the findings as its second paragraph.
+  `off` writes the letter as before (no extra call).
 - **Default master.** An administrator marks one presentation of the library
   as the instance's default master: `POST /api/v1/ui/admin/templates/library/default
   {id | null}` (admin only; 422 `not_presentation` for another format, 404
