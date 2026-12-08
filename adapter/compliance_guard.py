@@ -1127,3 +1127,169 @@ def _pairing(decisions, terms, open_rows=()):
         if (len(rows) == 1 or rows[0][0] > rows[1][0]) and rows[0][0] > rest:
             moved[rows[0][1]] = donor
     return moved
+
+
+# -- 35/3: the tables of one result agree with its matrix --
+
+KEY_SHARE = 0.6         # the share of a column's values opening with a code (K01, KOV-07)
+_KEY = re.compile(r"\s*([A-Z]{1,4}-?\d{2,3})(?![\w-])")
+# A checklist's "ready" ("kész", "rendben"): met, unless denied.
+_READY = ("kesz", "rendben", "ready", "done", "complete", "completed", "fertig", "bereit",
+          "erledigt", "klar", "faerdig", "parat")
+_CHECK_HEADERS = ("ellenorz", "check", "kesz", "ready", "prufung", "kontrol", "bereit")
+_OPEN_STEMS = _DEVIATION_VALUES + ("hiany", "missing", "fehl", "mangl", "nincs", "tisztaz",
+                                   "ellenorz", "marketing", "partial", "reszben", "reszleg",
+                                   "teilw", "delvis", "unverif", "kein", "ingen", "intet")
+# What a list of exceptions holds, by its name; a requirement not "met" in the matrix
+# belongs to the lists of its kind ("Eltéréslista": the deviations).
+_LIST_KINDS = (
+    ("unverified", ("nem igazol", "unverif", "not verif", "nicht beleg", "nicht nachweis",
+                    "ikke dokumenter", "ellenorizetlen", "igazolatlan", "unchecked",
+                    "ungepruft", "ukontroller")),
+    ("deviation", ("elteres", "eltero", "deviat", "discrepan", "abweich", "afvig")),
+    ("missing", ("hiany", "missing", "gap", "fehlend", "fehlt", "lucke", "mangl")),
+)
+
+
+def _keys(columns, rows):
+    """(index, {row: code}): the first column most of whose values open with a code."""
+    for index in range(len(columns)):
+        values = {number: str(row[index]).strip() for number, row in enumerate(rows)
+                  if index < len(row) and row[index] not in (None, "")}
+        codes = {number: m.group(1) for number, value in values.items()
+                 for m in [_KEY.match(value)] if m}
+        if values and len(codes) >= KEY_SHARE * len(values):
+            return index, codes
+    return None
+
+
+def _state(value, yes):
+    """"met", "open" or None (no verdict) of a status cell."""
+    if not isinstance(value, str):
+        return None
+    text = fold(value).strip()
+    words = _WORD.findall(text)
+    if not words:
+        return None
+    negative = any(word in _NEGATIVE for word in words)
+    if _is_met(value, yes) or (words[0] in _READY and not negative):
+        return "met"
+    if negative or words[0].startswith(_OPEN_STEMS) or text.startswith(_UNVERIFIED_VALUES):
+        return "open"
+    return None
+
+
+def _kind(value):
+    text = fold(value).strip()
+    if text.startswith(_DEVIATION_VALUES):
+        return "deviation"
+    if text.startswith(_MISSING_VALUES) or text.startswith("nincs"):
+        return "missing"
+    return "unverified"
+
+
+def _list_kinds(name):
+    text = " ".join(_WORD.findall(fold(_CAMEL.sub(" ", str(name or "")))))
+    return {kind for kind, stems in _LIST_KINDS if any(stem in text for stem in stems)}
+
+
+def _check_column(columns, labels, rows):
+    """(column, yes): a table's status column: the matrix's, else a checklist's ("Ellenőrzés
+    állapota": kész / hiányos), by its header and its values."""
+    roles = _roles(columns, labels, rows)
+    if roles is not None:
+        return roles["status"], roles["yes"]
+    for position, column in enumerate(columns):
+        header = _header(column, labels.get(column))
+        if not (_has(header, _STATUS_HEADERS) or _has(header, _CHECK_HEADERS)):
+            continue
+        values = [row[position] for row in rows
+                  if isinstance(row[position], str) and row[position].strip()]
+        if values and sum(1 for value in values if _state(value, False)) \
+                >= VERDICT_SHARE * len(values):
+            return column, False
+    return None
+
+
+def cross_check(tables):
+    """The tables of one result that judge the same requirements agree with its matrix
+    (35/3, UC20: K05 "Nem igazolt" in the matrix, "kész" in the submission checklist; UC14:
+    the list of gaps without KOV-07). `tables`: [{name, columns, labels, rows}]. The matrix
+    is the compliance matrix (review()) keyed by the most codes; another table keyed by
+    its codes ("K05") with a status column, or a list of its exceptions (deviations, gaps,
+    unverified claims, by its name), is set against it, code by code. The matrix is the
+    one source of the verdicts: its "met" passed review() (a commitment backs it) and the
+    item checks, the other tables' verdicts nothing.
+
+    - the matrix does not hold the requirement met, the other table does: its cell takes
+      the matrix's status;
+    - the matrix holds it met, the other table not (or lists it as an exception): nothing
+      is rewritten (UC20 34/2: the list of unverified claims named K04/K06/K08, met by
+      the product sheet); the codes are returned as contradicted, to be set right.
+
+    Returns {"main": name, "changes": [{table, row, column, old, new, code, against}],
+    "omitted": [(list name, [codes])], "contradicted": [(table name, [codes])]}: omitted,
+    the codes a list of exceptions leaves out whose matrix status is of its kind (a "not
+    verified" counts as a gap); None without a matrix."""
+    keyed = []
+    for table in tables:
+        rows = [list(row) for row in table.get("rows") or []]
+        found = _keys(table["columns"], rows)
+        if found:
+            keyed.append((table, rows, found[1]))
+    matrices = [(len(set(codes.values())), position)
+                for position, (table, rows, codes) in enumerate(keyed)
+                if _roles(table["columns"], table.get("labels") or {}, rows) is not None]
+    if not matrices:
+        return None
+    main, main_rows, main_codes = keyed[max(matrices, key=lambda item: (item[0], -item[1]))[1]]
+    labels = main.get("labels") or {}
+    roles = _roles(main["columns"], labels, main_rows)
+    status = main["columns"].index(roles["status"])
+    yes = roles["yes"]
+    verdicts = {}
+    for number, key in main_codes.items():
+        state = _state(main_rows[number][status], yes)
+        if state is None:
+            continue
+        held = verdicts.get(key)
+        if held is None or (held[0] == "met" and state == "open"):
+            verdicts[key] = (state, number)
+    changes, omitted, contradicted = [], [], []
+    others = [item for item in keyed if item[0] is not main]
+    for table, rows, codes in others:
+        kinds = _list_kinds(table["name"])
+        found = _check_column(table["columns"], table.get("labels") or {}, rows)
+        position = table["columns"].index(found[0]) if found else None
+
+        def contradicts(number):
+            state = _state(rows[number][position], found[1]) if found else None
+            return state != "met" if kinds else state == "open"
+        against = sorted({key for number, key in codes.items()
+                          if verdicts.get(key, ("",))[0] == "met" and contradicts(number)})
+        if against:
+            contradicted.append((table["name"], against))
+        if kinds:
+            if "missing" in kinds:
+                kinds = kinds | {"unverified"}
+            listed = set(codes.values())
+            left = sorted(key for key, (state, number) in verdicts.items()
+                          if state == "open" and key not in listed
+                          and _kind(main_rows[number][status]) in kinds)
+            if left:
+                omitted.append((table["name"], left))
+            continue
+        if found is None:
+            continue
+        column, column_yes = found
+        for number, key in codes.items():
+            if verdicts.get(key, ("",))[0] != "open" or \
+                    _state(rows[number][position], column_yes) != "met":
+                continue
+            new = str(main_rows[verdicts[key][1]][status]).split(";")[0].strip()
+            changes.append({"table": table["name"], "row": number, "column": column,
+                            "old": rows[number][position], "new": new, "code": key,
+                            "against": main["name"]})
+            rows[number][position] = new
+    return {"main": main["name"], "changes": changes, "omitted": omitted,
+            "contradicted": contradicted}

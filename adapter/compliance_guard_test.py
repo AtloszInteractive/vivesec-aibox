@@ -649,5 +649,55 @@ class DeviationListTest(unittest.TestCase):
                          [guard.TEXT["hu"]["no_match"]])
 
 
+class CrossCheckTest(unittest.TestCase):
+    """35/3 (UC20 fix2): the submission checklist said "kész" where the matrix said "nem
+    igazolt"; the list of unverified claims left out K05 and named met items; (UC14) the
+    list of gaps left out KOV-07."""
+
+    MATRIX = {"name": "Megfelelési mátrix", "columns": COLUMNS, "labels": LABELS,
+              "rows": rows(("K01", "Jótállás legalább 24 hónap", "24 hónap jótállás", "teljesül"),
+                           ("K02", "IP68 védettség", "IP68", "teljesül"),
+                           ("K05", "MID tanúsítvány DN100-DN400", "MID DN50-DN300",
+                            "Nem igazolt"),
+                           ("K12", "SLA 24 órán belül", "48 óra", "Eltérés"))}
+
+    def table(self, name, *items, header="Ellenőrzés állapota"):
+        return {"name": name, "columns": ["kod", "allapot"],
+                "labels": {"kod": "Kód", "allapot": header}, "rows": rows(*items)}
+
+    def test_a_checklist_takes_the_matrix_verdict(self):
+        checklist = self.table("Beadási ellenőrzőlista", ("K01", "hiányos"), ("K02", "kész"),
+                               ("K05", "kész"), ("K12", "nem teljesíthető"))
+        found = guard.cross_check([self.MATRIX, checklist])
+        self.assertEqual(found["main"], "Megfelelési mátrix")
+        self.assertEqual([(c["table"], c["code"], c["new"]) for c in found["changes"]],
+                         [("Beadási ellenőrzőlista", "K05", "Nem igazolt")])
+        # K01, met in the matrix, open in the checklist: not rewritten, contradicted
+        self.assertEqual(found["contradicted"], [("Beadási ellenőrzőlista", ["K01"])])
+        self.assertEqual(found["omitted"], [])
+
+    def test_lists_of_exceptions(self):
+        # UC20 34/2: K04/K06/K08, met by the product sheet, in the list of unverified claims
+        unverified = self.table("Felelősök nem igazolható állításhoz", ("K02", "Kardos"),
+                                header="Felelős")
+        deviations = self.table("Eltérések", ("K12", "Eltérés"))
+        found = guard.cross_check([self.MATRIX, unverified, deviations])
+        self.assertEqual(found["changes"], [])
+        self.assertEqual(found["contradicted"],
+                         [("Felelősök nem igazolható állításhoz", ["K02"])])
+        self.assertEqual(found["omitted"], [("Felelősök nem igazolható állításhoz", ["K05"])])
+        gaps = self.table("Hiányos és eltérő követelmények", ("K12", "Eltérés"))
+        self.assertEqual(guard.cross_check([self.MATRIX, gaps])["omitted"],
+                         [("Hiányos és eltérő követelmények", ["K05"])])
+
+    def test_agreeing_tables_and_no_matrix(self):
+        checklist = self.table("Beadási ellenőrzőlista", ("K01", "kész"), ("K05", "hiányos"),
+                               ("K12", "nem teljesíthető"))
+        self.assertEqual(guard.cross_check([self.MATRIX, checklist]),
+                         {"main": "Megfelelési mátrix", "changes": [], "omitted": [],
+                          "contradicted": []})
+        self.assertIsNone(guard.cross_check([checklist]))
+
+
 if __name__ == "__main__":
     unittest.main()
