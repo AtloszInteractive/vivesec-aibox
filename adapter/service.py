@@ -2924,9 +2924,11 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                             **({"profile": gen_profile} if gen_profile == "hybrid" else {}))
         # X41: "[#1, #3]" counts as the two sources it names in every check below;
         # X45: a marker never splits a number from its ending or sticks to its digits;
-        # 34/6: "([#1], [#2])" reads "(, )" on the screen.
-        return office_grounding.place_citations(office_grounding.bare_citations(
-            office_grounding.split_citations(text))), label
+        # 34/6: "([#1], [#2])" reads "(, )" on the screen; test 10 (Z8): "a [#2] csak"
+        # reads "a csak" once the marker is a superscript or dropped.
+        return office_grounding.place_citations(office_grounding.noun_citations(
+            office_grounding.bare_citations(office_grounding.split_citations(text)),
+            lang)), label
     answer, backend = generate_answer(contexts)
     if (focused is not None and office_arg is not None
             and _focus_unanswered(answer, contexts, lang, office_arg)):
@@ -3159,6 +3161,9 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             r"[ \t]*\[#(\d+)\]", lambda match: match.group(0)
             if match.group(1) in valid_refs else "", answer))
         used_refs = set(re.findall(r"\[#(\d+)\]", answer))
+        if used_refs:
+            used_refs |= set(office_grounding.figure_refs(
+                answer, [context.get("text") for context in contexts or []], used_refs))
         citations = [citation for citation in citations if str(citation["ref"]) in used_refs]
     # Only completed exchanges go into the conversation memory (an empty answer
     # from a disabled/unreachable model is not a turn worth remembering). The
