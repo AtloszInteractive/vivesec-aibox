@@ -1040,7 +1040,13 @@ a header:
 A local account reaches the local rooms its token grants (under
 `ADAPTER_LOCAL_PREFIX`, kept in `ADAPTER_STORE_DIR`) and, once linked to a
 ViVeSecBox user (the token's `vvs_user` claim), that user's drives from
-`ADAPTER_ENTITLEMENTS`, read on every request. Locking the ViVeSecBox user
+`ADAPTER_ENTITLEMENTS`, read on every request. A token of the Matrix tunnel
+(`amr` `vivesecbox-tunnel`: the Matrix app switcher of a paired Spark, auth
+`AUTH_TUNNEL_PAIRED_BOX`) names the ViVeSecBox user making the request; that
+caller also reaches the drives the ViVeSecBox confirms for the user (the box
+probe below, as a tile request without a drive list), so the Office AI opened
+from the Matrix AI shows the user's drives (Y2). A web sign-in never gets the
+box probe. Locking the ViVeSecBox user
 (lifecycle) locks the linked account too. The document ACL judges a linked
 account as the ViVeSecBox user, an unlinked one only as itself; the
 administrator and store-writer roles are the local token's own. Only local
@@ -2971,7 +2977,9 @@ A finished and **approved** task can run again by itself (`recurrence.py`,
   grants what its web channel would give it now (`_web_drives`: its rooms and
   its linked ViVeSecBox user's entitled drives, no box probe); its roles are the
   account's (ACL, store writer), its file channel user the ViVeSecBox user it is
-  linked to now. A suspended, revoked or deleted account pauses the schedule
+  linked to now. A schedule made through the Matrix app switcher on a drive only
+  the box probe granted is paused at its run (the drive counts as no longer granted).
+  A suspended, revoked or deleted account pauses the schedule
   (`user_locked`); an auth service that cannot answer is tried again
   (`lifecycle_unavailable`). Without the link (or in standalone mode) a web
   account gets 403 `schedule_unsupported`.

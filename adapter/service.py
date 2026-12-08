@@ -539,21 +539,30 @@ def _granted_drives(headers, user, caller=None):
 def _web_drives(caller):
     """Every drive a local (web-channel) caller may read: the box's own rooms
     its token grants, and -- once linked to a ViVeSecBox user -- that user's
-    drives from the entitlements file, read on every request (never cached)."""
+    drives from the entitlements file, read on every request (never cached).
+    A Matrix tunnel caller whose token names its ViVeSecBox user (the app
+    switcher of a paired box, AUTH_TUNNEL_PAIRED_BOX) also gets the drives that
+    box confirms for that user (the box probe, as a tile request without a
+    drive list gets them; Y2). A web sign-in never does."""
     drives = []
     for raw in caller.drives or ():
         root = corpus.norm(str(raw or ""))
         if corpus.is_local(root) and root not in drives:
             drives.append(root)
+    box = []
     if caller.vvs_user and ENTITLEMENTS is not None:
-        for raw in ENTITLEMENTS.drives_for(caller.vvs_user):
-            root = corpus.norm(str(raw or ""))
-            try:
-                corpus.corpus_id_of_drive(root)
-            except ValueError:
-                continue
-            if not corpus.is_local(root) and root not in drives:
-                drives.append(root)
+        box.extend(ENTITLEMENTS.drives_for(caller.vvs_user))
+    if caller.vvs_user and getattr(caller, "tunnel", False) and SCOPE_BOX_PROBE \
+            and integration.vivesecbox_surfaces(INTEGRATION):
+        box.extend(DRIVE_PROBE.drives_for(caller.vvs_user))
+    for raw in box:
+        root = corpus.norm(str(raw or ""))
+        try:
+            corpus.corpus_id_of_drive(root)
+        except ValueError:
+            continue
+        if not corpus.is_local(root) and root not in drives:
+            drives.append(root)
     return drives
 
 
