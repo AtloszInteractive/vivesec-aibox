@@ -7,8 +7,9 @@ inside one SELECT of the compound, or a SELECT of the compound in parentheses. S
 refuses each ("near "UNION": syntax error", "ORDER BY clause should come after UNION ALL
 not before"), and asked again with the error the model tends to send the same query back.
 
-repair() rewrites only these patterns, outside string literals, quoted names and
-comments, and returns None when there is nothing to rewrite. The query it returns runs
+repair() rewrites only these patterns (and, 36/1, full-width punctuation: narrow()),
+outside string literals, quoted names and comments, and returns None when there is
+nothing to rewrite. The query it returns runs
 through the same store.query() as any other (one read-only SELECT, the authorizer), so
 the rules of what a query may do stay as they are. syntax_hint() tells the model where a
 syntax error is when no repair helps: SQLite names only the token.
@@ -37,6 +38,16 @@ HINT_CHARS = 80
 COMMA = "a comma before %s"
 ORDER_IN_PART = "ORDER BY or LIMIT inside a part of a %s"
 PART_IN_PARENTHESES = "a part of a %s in parentheses"
+WIDE = "full-width punctuation (%s)"
+
+# 36/1 (Z1): qwen4 now and then writes a CJK comma, parenthesis or space between the
+# columns of a query ("1，2"); SQLite stops at it ("unrecognized token"), and asked
+# again the model may send it back. Outside string literals, quoted names and comments
+# such a character is never valid, so its ASCII form is what was meant. Letters and
+# digits are left alone: an unquoted name may hold them.
+_WIDE = {0x3000: " ", 0x3001: ",", 0x3002: "."}
+_WIDE.update({code: chr(code - 0xFEE0) for code in range(0xFF01, 0xFF5F)
+              if not chr(code - 0xFEE0).isalnum()})
 
 
 def _tokens(sql):
@@ -163,11 +174,36 @@ def _compound(items, done):
     return out
 
 
+def narrow(sql):
+    """(the query with its full-width punctuation outside string literals, quoted names
+    and comments in ASCII, [what was rewritten]) or None when there is none."""
+    text = str(sql or "")
+    out, found = [], []
+    for kind, part in _tokens(text):
+        if kind not in ("str", "qid", "cmt"):
+            for character in part:
+                if ord(character) in _WIDE:
+                    name = "U+%04X" % ord(character)
+                    if name not in found:
+                        found.append(name)
+            part = part.translate(_WIDE)
+        out.append(part)
+    if not found:
+        return None
+    return "".join(out), [WIDE % ", ".join(found)]
+
+
 def repair(sql):
     """(the rewritten query, [what was rewritten]) or None when nothing is."""
     text = str(sql or "")
     done = []
-    tokens = _drop_commas(_tokens(text), done)
+    wide = narrow(text)
+    if wide:
+        text_in = wide[0]
+        done.extend(wide[1])
+    else:
+        text_in = text
+    tokens = _drop_commas(_tokens(text_in), done)
     nested = _nest(tokens)
     if nested is not None:
         tokens = _flat(_compound(nested, done))
