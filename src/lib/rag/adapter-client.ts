@@ -440,11 +440,20 @@ export type AdapterTaskEstimate =
   | { known: true; low: number; high: number; basis: string }
   | { known: false; reason: string };
 
+export type AdapterGpuWait = {
+  /** 1: next in turn at the machine GPU gate. */
+  position: number;
+  waiting: number | null;
+  waited: number | null;
+};
+
 export type AdapterJobProgress = {
   phase: string | null;
   done: number;
   total: number;
   queuePosition: number | null;
+  /** 35/5 (M1-4): the job's model call waits for its turn at the machine GPU gate. */
+  gpuWait?: AdapterGpuWait | null;
 };
 
 export type AdapterJobSubmission = {
@@ -1243,6 +1252,7 @@ export async function adapterPollJob(
         done: typeof j.progress_done === "number" ? j.progress_done : 0,
         total: typeof j.progress_total === "number" ? j.progress_total : 0,
         queuePosition,
+        gpuWait: gpuWaitOf(j.gpu_wait),
       },
     };
   }
@@ -1251,6 +1261,23 @@ export async function adapterPollJob(
     answer: answerFromJson(j),
     queuePosition: null,
   };
+}
+
+function gpuWaitOf(value: unknown): AdapterGpuWait | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.position !== "number" || v.position < 1) return null;
+  return {
+    position: v.position,
+    waiting: typeof v.waiting === "number" ? v.waiting : null,
+    waited: typeof v.waited === "number" ? v.waited : null,
+  };
+}
+
+/** The next long-poll: short while the job reports a phase or waits for the GPU, so the
+ *  user sees it move. */
+function pollTimeout(progress?: AdapterJobProgress): number {
+  return progress?.phase || progress?.gpuWait ? 5 : POLL_TIMEOUT_S;
 }
 
 /** The caller's tasks kept under its other granted drives (R-K10). */
@@ -1498,7 +1525,7 @@ export async function adapterAsk(
     const polled = await adapterPollJob(submitted.jobId, input, timeout);
     if (polled.answer) return polled.answer;
     if (polled.progress && onProgress) onProgress(polled.progress);
-    timeout = polled.progress?.phase ? 5 : POLL_TIMEOUT_S;
+    timeout = pollTimeout(polled.progress);
   }
   throw new AdapterJobContinuesError(submitted.jobId);
 }
@@ -1540,7 +1567,7 @@ export async function adapterFollowJob(
     failures = 0;
     if (polled.answer) return polled.answer;
     if (polled.progress && onProgress) onProgress(polled.progress);
-    timeout = polled.progress?.phase ? 5 : POLL_TIMEOUT_S;
+    timeout = pollTimeout(polled.progress);
   }
 }
 
