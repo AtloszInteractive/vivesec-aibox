@@ -148,6 +148,7 @@ import office_extract
 import office_methods
 import office_recipes
 import source_instruction
+import spelling
 import sql_repair
 import task_checks
 import task_report
@@ -3597,6 +3598,57 @@ class Task:
         for item in result["steps"]:
             item["title"] = fix(item.get("title"))
 
+    def _spell(self, result):
+        """Test 10 (Z8, UC04 "javintézkedések", "Elerasi"): the misspelt words the model
+        wrote into the texts of `result` (the tables' names, column labels and text cells,
+        the plan's texts, the questions, the steps' titles) corrected as a chat answer's
+        are (spelling.check_texts, ADAPTER_SPELLCHECK): one dictionary check and at most
+        one short model call. The words of the request and the sources stay; any failure
+        leaves the texts as they are. `result["spelling"]` says what it did."""
+        if spelling.mode() == "off" or not spelling.lang_code(self.lang):
+            return
+        slots = []
+
+        def add(holder, key):
+            if isinstance(holder.get(key), str) and holder[key].strip():
+                slots.append((holder, key))
+        for table in result["tables"]:
+            add(table, "name")
+            for holder in [table.get("columns") or []] + list(table.get("rows") or []):
+                for index, cell in enumerate(holder):
+                    if isinstance(cell, str) and cell.strip():
+                        slots.append((holder, index))
+        plan = result["plan"]
+        add(plan, "summary")
+        for key in ("assumptions", "not_covered"):
+            items = plan[key]
+            slots += [(items, index) for index, item in enumerate(items)
+                      if isinstance(item, str) and item.strip()]
+        for question in result["questions"]:
+            for key in ("question", "why", "default"):
+                add(question, key)
+        for item in result["steps"]:
+            add(item, "title")
+        if not slots:
+            return
+
+        def ask(system, user):
+            return self._call_once("spelling", None, system, user, None, spelling.NUM_PREDICT,
+                                   sampling=dict(spelling.SAMPLING))
+        try:
+            out, stats = spelling.check_texts([holder[key] for holder, key in slots],
+                                              self.lang, self._english_sources(), ask=ask)
+        except _Stop:
+            return
+        if not stats:
+            return
+        result["model_calls"] = [dict(call) for call in self.calls]
+        result["sampling"] = llm.sampling_summary(self.calls)
+        for (holder, key), value in zip(slots, out):
+            holder[key] = value
+        result["spelling"] = {key: stats[key] for key in ("unknown", "fixed", "seconds")
+                              if stats.get(key)}
+
     def _mark_scripts(self, result):
         """The runs of a foreign writing system the model wrote into the texts of `result`
         the user reads (answer_guard) that neither the request, the documents nor the
@@ -3722,6 +3774,7 @@ class Task:
             "seconds": round(self.clock() - self.started, 3),
         }
         self._fix_english(result)
+        self._spell(result)
         mark = self._mark_scripts(result)
         note = [answer_guard.foreign_note(self.lang, mark.count)] if mark and mark.count else []
         instruction = self._mark_instructions(result)

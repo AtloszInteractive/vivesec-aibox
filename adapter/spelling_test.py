@@ -43,6 +43,10 @@ MISSPELT = {
     "börtönkapcsolattartóval": ["kapcsolatorientált"],
     "labdarúgóvilágbajnokság": [],
     "tűzvédelmiszakértő": ["tűzvédelmi-szakértő"],
+    # test 10 (Z8): a word glued to a code's hyphen, two words run together
+    "eshetet": ["esetet", "eshet"],
+    "javintézkedések": ["javítóintézkedések"],
+    "Elerasi": ["Elérési"],
 }
 GERMAN = {"justiert"}
 # What the stub's rag_service names as the 6-3 rule's spellings (35/4).
@@ -268,6 +272,38 @@ class CheckTest(Base):
         self.assertIn("a labdarúgóvilágbajnokság előtt", out)
         self.assertIn("A börtön-kapcsolattartóval", out)
 
+    def test_a_word_glued_to_a_code_and_two_words_run_together(self):
+        # test 10 (Z8, UC04): "9HV-IP200-eshetet", "javintézkedések"
+        text = ("A 9HV-IP200-eshetet és az UC03-ban, az IP200-asokat, a 10-szeresére "
+                "nőtt tételt javintézkedések követik.")
+        self.assertEqual(spelling.words_of(text), ["eshetet", "nőtt", "tételt",
+                                                   "javintézkedések", "követik"])
+        out, stats = spelling.check(text, "Hungarian", ask=self.ask(
+            {"eshetet": "esetet", "javintézkedések": "javító intézkedések"}))
+        self.assertEqual(out, "A 9HV-IP200-esetet és az UC03-ban, az IP200-asokat, a "
+                              "10-szeresére nőtt tételt javító intézkedések követik.")
+        self.assertEqual(stats["fixed"], {"eshetet": "esetet",
+                                          "javintézkedések": "javító intézkedések"})
+        # two words of another meaning, or one the dictionary rejects: no correction
+        for reply in ({"javintézkedések": "rossz intézkedések"},
+                      {"javintézkedések": "javintézkedések után"},
+                      {"javintézkedések": "eshetet intézkedések"}):
+            out, _ = spelling.check(text, "Hungarian", ask=self.ask(reply))
+            self.assertIn(" javintézkedések ", out)
+
+    def test_a_full_stop_glued_inside_a_sentence(self):
+        # test 10 (Z8, Matrix M1-4): "2026-ban.decemberre"
+        text = ("A zárás 2026-ban.decemberre, a riport 2026.decemberben készül; "
+                "a fájl: UC03-ban.docx, és 12.decemberre.")
+        out, stats = spelling.check(text, "Hungarian")
+        self.assertEqual(out, "A zárás 2026-ban decemberre, a riport 2026. decemberben "
+                              "készül; a fájl: UC03-ban.docx, és 12.decemberre.")
+        self.assertEqual(stats["fixed"], {"2026-ban.decemberre": "2026-ban decemberre",
+                                          "2026.decemberben": "2026. decemberben"})
+        with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "mark"}):
+            out, stats = spelling.check(text, "Hungarian")
+        self.assertEqual(out, text)
+        self.assertIn("2026-ban.decemberre", stats["unknown"])
 
 class LlmTest(Base):
     def test_a_word_without_its_accents_gets_the_dictionary_s_only_spelling(self):
@@ -414,6 +450,24 @@ class ReportTest(Base):
                          {"költséexport", "Összerzés", "ellenőrizzi"})
         self.assertEqual(replies, [(spelling.NUM_PREDICT, {"temperature": 0})])
 
+    def test_the_notes_and_questions_are_checked_too(self):
+        # test 10 (Z8, UC04): "javintézkedések" in a note under the matrix
+        report = {"lang": "hu", "editor": {"status": "written"}, "title": "Mátrix",
+                  "summary": "", "sections": [], "tables": [],
+                  "assumptions": ["A javintézkedések a forrásból hiányoznak."],
+                  "not_covered": ["Az eshetet nem vizsgáltam."],
+                  "open_questions": [{"question": "Kérem, ellenőrizzi a dátumot?"}]}
+        result = {"request": "Készíts mátrixot", "tables": []}
+
+        def model(system, user, num_predict=None, timeout=None, sampling=None):
+            return {"content": json.dumps({"javintézkedések": "javító intézkedések",
+                                           "eshetet": "esetet",
+                                           "ellenőrizzi": "ellenőrizze"},
+                                          ensure_ascii=False)}
+        task_report._spell(report, result, model)
+        self.assertEqual(report["assumptions"], ["A javító intézkedések a forrásból hiányoznak."])
+        self.assertEqual(report["not_covered"], ["Az esetet nem vizsgáltam."])
+        self.assertEqual(report["open_questions"][0]["question"], "Kérem, ellenőrizze a dátumot?")
     def test_the_letter_s_english_words_and_broken_sentences_are_fixed(self):
         # test 10 (33/6, CP-5): the task mode's cover letter
         report = {"lang": "hu", "editor": {"status": "written"}, "title": "Kísérőlevél",

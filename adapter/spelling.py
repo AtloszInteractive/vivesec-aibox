@@ -67,6 +67,7 @@ SUFFIXES = frozenset("""ban ben ba be ból ből ra re ról ről nak nek hoz hez 
 
 WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 _SINGLE = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
+_PAIR = re.compile(r"[^\W\d_]+ [^\W\d_]+")
 # Quotes, inline code, links and addresses, citations: never running text.
 _SKIP_SPANS = re.compile(
     r"„[^”\n]*”|“[^”\n]*”|\"[^\"\n]*\"|»[^«\n]*«|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\)|"
@@ -164,6 +165,21 @@ def _table_header(line, following):
     return line.strip().startswith("|") and bool(_TABLE_RULE.match(following or ""))
 
 
+# Test 10 (Z8, UC04 "9HV-IP200-eshetet"): what follows a hyphen after a code or a number is
+# its ending ("UC03-ban", "IP200-asokat", "10-szeresére", "3-adik"), not a word; a longer
+# run no chain of endings makes is a word the model glued there, and is checked.
+_ENDING_CHAIN = re.compile(
+    r"(?:[aáeéoóöő]?s|[aeoö]?dik|sz[eo]r(?:[aeo]s)?|beli|féle|i)?"
+    r"(?:[aáeéoóöőuúüű]?(?:k|t|n|ban|ben|ba|be|ból|ből|ra|re|ról|ről|nak|nek|hoz|hez|höz|"
+    r"tól|től|nál|nél|val|vel|al|el|ig|ként|ja|je|jai|jei|ai|ei|i|a|e|á|é))*")
+_MIN_GLUED_WORD = 5
+
+
+def _glued_ending(part):
+    part = part.lower()
+    return part in SUFFIXES or len(part) < _MIN_GLUED_WORD or bool(_ENDING_CHAIN.fullmatch(part))
+
+
 def _prose_slash(masked, start, end):
     """Test 9 (X40, Matrix M5-3): "KYC/szamlaversempontból" -- one slash between two words
     ("és/vagy", "KYC/számla") is running text; a path, an address or a file name has
@@ -222,7 +238,8 @@ def _tokens(text, known, cells=False):
                                and not (after == "/" and slash)
                                and masked[match.end() + 1:match.end() + 2].strip()):
                 continue
-            if before == "-" and match.start() > 1 and not line[match.start() - 2].isspace():
+            if before == "-" and match.start() > 1 and not line[match.start() - 2].isspace() \
+                    and _glued_ending(token.split("-")[0]):
                 continue  # an ending written to a code, a number or a quote: "UC03-ban", "„X”-ből"
             if token.lower() in known:
                 continue
@@ -423,6 +440,13 @@ def _candidate(word, value, suggestions=(), hyphenated=()):
     if not isinstance(value, str):
         return None
     value = value.strip()
+    if _PAIR.fullmatch(value) and len(word) >= _MIN_GLUED_WORD:
+        # Test 10 (Z8): "javintézkedések" -> "javító intézkedések": two words, judged as
+        # one; the dictionary then has to take both
+        joined = value.replace(" ", "")
+        if joined.lower() != word.lower() and _candidate(word, joined, suggestions) is None:
+            return None
+        return (value[0].upper() if word[0].isupper() else value[0].lower()) + value[1:]
     if not _SINGLE.fullmatch(value) or value == word:
         return None
     value = (value[0].upper() if word[0].isupper() else value[0].lower()) + value[1:]
@@ -505,6 +529,34 @@ def _replace(texts, spans, fixes):
     return out
 
 
+# Test 10 (Z8, Matrix M1-4): "2026-ban.decemberre" -- a full stop glued between a number's
+# ending and a lower-case word ends no sentence: it goes; "2026.decemberre" -- a year's
+# full stop before its month takes the space after it.
+_HU_MONTHS = ("január|február|március|április|május|június|július|augusztus|szeptember|"
+              "október|november|december")
+_GLUED_STOP = re.compile(
+    r"(?<![\w./\\-])(\d{1,4}-([^\W\d_]{1,5}))\.([a-záéíóöőúüű]{3,})(?![\w.@/\\])"
+    r"|(?<![\w./\\-])((?:19|20)\d\d)\.((?:%s)[^\W\d_]*)(?![\w.@/\\])" % _HU_MONTHS)
+_EXTENSIONS = frozenset("""doc docx xls xlsx xlsm csv txt pdf ppt pptx md json xml html htm
+    odt ods rtf eml msg zip png jpg jpeg""".split())
+
+
+def _glued_stops(texts, fix):
+    """(texts, {as written: as corrected}) of _GLUED_STOP; `fix` False leaves the texts."""
+    found = {}
+
+    def one(match):
+        if match.group(1):
+            if match.group(2).lower() not in SUFFIXES or match.group(3) in _EXTENSIONS:
+                return match.group(0)
+            value = "%s %s" % (match.group(1), match.group(3))
+        else:
+            value = "%s. %s" % (match.group(4), match.group(5))
+        found[match.group(0)] = value
+        return value if fix else match.group(0)
+    return [_GLUED_STOP.sub(one, text) if text else text for text in texts], found
+
+
 def check_texts(texts, lang, allowed="", ask=None):
     """(texts, stats): `texts` with the misspelt words corrected (ADAPTER_SPELLCHECK=fix and
     `ask(system, user)` -> the model's reply) or as they are; stats says what was found, or
@@ -524,6 +576,12 @@ def check_texts(texts, lang, allowed="", ask=None):
     if forms and current == "fix":
         texts = _replace(texts, spans, forms)
         spans = [tokens(text or "", allowed) for text in texts]
+    stops = {}
+    if code == "hu":
+        texts, stops = _glued_stops(texts, current == "fix")
+        if stops and current == "fix":
+            spans = [tokens(text or "", allowed) for text in texts]
+    forms.update(stops)
     accents = [accent_tokens(text or "", allowed) if current == "fix" and code == "hu" else []
                for text in texts]
     words = [word for word in dict.fromkeys(word for found in spans for _, _, word in found)
@@ -586,8 +644,10 @@ def check_texts(texts, lang, allowed="", ask=None):
         if not proposed:
             stats["fixed"] = restored
             return (_replace(texts, spans, restored) if restored else texts), stats
-        rejected = _rag_spell(code, sorted(set(proposed.values())))
-        fixes = {word: value for word, value in proposed.items() if value not in rejected}
+        rejected = _rag_spell(code, sorted({part for value in proposed.values()
+                                            for part in value.split()}))
+        fixes = {word: value for word, value in proposed.items()
+                 if not any(part in rejected for part in value.split())}
         stats["refused"] = {word: value for word, value in proposed.items()
                             if word not in fixes}
         fixes.update(restored)

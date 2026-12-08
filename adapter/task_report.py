@@ -2475,7 +2475,8 @@ def _fix_english(report, result, store=None, texts=(), model=None):
 
 def _spell(report, result, model, store=None, texts=()):
     """Tests 6-7 (V4): the misspelt words of the editor's own text (title, summary, section
-    headings and texts; never a table, a cell or a source's words) corrected by one short
+    headings and texts; test 10, Z8: the notes and open questions too; never a table, a
+    cell or a source's words) corrected by one short
     model call (spelling.py, ADAPTER_SPELLCHECK); `editor.spelling` says what it did. Test
     10 (33/6): then the broken sentences of a Hungarian report smoothed by one more short
     call (answer_guard.smooth_texts, ADAPTER_SMOOTH); `editor.smoothed` counts them."""
@@ -2484,6 +2485,11 @@ def _spell(report, result, model, store=None, texts=()):
         return
     fields = [("title", None), ("summary", None)] + [
         (key, index) for index in range(len(report["sections"])) for key in ("heading", "text")]
+    # Test 10 (Z8): the notes and the questions the user reads are the model's words too
+    notes = [(report[key], index) for key in ("assumptions", "not_covered")
+             for index, item in enumerate(report.get(key) or []) if isinstance(item, str)] + [
+        (question, "question") for question in report.get("open_questions") or []
+        if isinstance(question.get("question"), str)]
 
     def get(key, index):
         return report[key] if index is None else report["sections"][index].get(key) or ""
@@ -2493,8 +2499,12 @@ def _spell(report, result, model, store=None, texts=()):
         for part in [table.get("name") or ""] + list(table.get("columns") or [])])
 
     ask = _model_ask(model, spelling.NUM_PREDICT, spelling.MODEL_TIMEOUT, spelling.SAMPLING)
-    out, stats = spelling.check_texts([get(key, index) for key, index in fields],
+    out, stats = spelling.check_texts([get(key, index) for key, index in fields] +
+                                      [holder[key] for holder, key in notes],
                                       report["lang"], allowed, ask=ask)
+    for (holder, key), value in zip(notes, out[len(fields):]):
+        holder[key] = value
+    out = out[:len(fields)]
     smoothed = 0
     if spelling.mode() == "fix" and answer_guard.smooth_on() and report["lang"] == "hu":
         # Test 10 (33/6, CP-5 "Jelen leveled … kísérlem meg"): the broken sentences

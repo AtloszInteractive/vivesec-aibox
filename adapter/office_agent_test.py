@@ -10,6 +10,7 @@ from unittest import mock
 import llm
 import office_agent
 import office_methods
+import spelling
 import task_report
 import task_checks
 from office_agent import Limits, parse_plan, parse_sql, texts_block
@@ -706,6 +707,40 @@ class InputsAndControlsTest(StoreCase):
             "A szabály azonban egyértelmű.", "A „however” szó a kérésben szerepel."])
         self.assertEqual(result["steps"][1]["title"], "Költséghelyek, azonban összesítve")
 
+    def test_a_misspelt_word_of_the_result_is_corrected_the_sources_stay(self):
+        # test 10 (Z8, UC04 Feladat mód): "javintézkedések" in a task's texts; a chat
+        # answer's spelling guard did not reach them
+        model = ScriptedModel(
+            plan(step("tetelek", "unique rows"),
+                 step("osszesites", "sum per cost centre", uses=["tetelek"], output=True,
+                      title="Javintézkedések költséghelyenként"),
+                 summary="A javintézkedések költsége."),
+            sql(BASE), sql(SUMMARY),
+            {"content": json.dumps({"javintézkedések": "javító intézkedések",
+                                    "Javintézkedések": "Javító intézkedések"},
+                                   ensure_ascii=False)})
+        unknown = {"javintézkedések", "Javintézkedések", "Logisztika"}
+
+        def rag(code, words, accept, hyphen):
+            data = {"unknown": {word: [] for word in words if word in unknown}}
+            return dict(data, hyphen={}) if hyphen else data
+        with mock.patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "fix"}), \
+                mock.patch.object(spelling, "_rag_call", side_effect=rag):
+            result = self.run_task(model)
+        self.assertEqual(result["plan"]["summary"], "A javító intézkedések költsége.")
+        self.assertEqual(result["steps"][1]["title"], "Javító intézkedések költséghelyenként")
+        self.assertEqual(result["tables"][0]["rows"], [["Gyártás", 150], ["Logisztika", 30]])
+        self.assertEqual(result["model_calls"][-1]["role"], "spelling")
+        self.assertIn("javintézkedések", result["spelling"]["fixed"])
+        self.assertNotIn("Logisztika", model.calls[-1]["user"])
+        # off: no check, no call
+        model = ScriptedModel(
+            plan(step("osszesites", "sum", output=True, title="Javintézkedések")), sql(SUMMARY))
+        with mock.patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "off"}), \
+                mock.patch.object(spelling, "_rag_call", side_effect=AssertionError):
+            result = self.run_task(model)
+        self.assertEqual(result["steps"][0]["title"], "Javintézkedések")
+        self.assertNotIn("spelling", result)
     def test_an_english_word_in_a_question_and_its_options_is_replaced(self):
         # test 9, .50 (UC16): "mikor planned pótolni" in a question the user answers
         model = ScriptedModel(
