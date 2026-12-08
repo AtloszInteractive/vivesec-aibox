@@ -75,6 +75,7 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_SPELLCHECK`         | `off` (Spark qwen4: `fix`) | `mark` / `fix`: the spelling guard (below; unknown = `off`) |
 | `ADAPTER_SMOOTH`             | `on`                       | `off`: no smoothing of broken sentences (below; only with `ADAPTER_SPELLCHECK=fix`; unknown = `off`) |
 | `ADAPTER_SMOOTH_BUDGET`      | `30`                       | seconds the smoothing may take, its GPU wait included; over it the answer goes out unsmoothed, logged (5-600; invalid = 30) |
+| `ADAPTER_WARMUP`             | `on`                       | `off`: the generation model is not loaded ahead (below; unknown = `on`) |
 
 This table lists the most common settings only. Every parameter, with its
 default, allowed range, fail-safe behaviour and impact, is in the configuration
@@ -1528,6 +1529,18 @@ Off unless `GRAPH_URL` points at the internal `graph_service`. Then:
   earliest job of a user with none running, so one user's queue does not hold
   back another's. Their model calls stay `task` calls of the machine gate, which
   bounds them (`MATRIX_GPU_GATE_MAX_TASK`).
+- **Model warm-up (36/4, M1-4)**: the model server unloads an idle model after
+  its keep-alive (`OLLAMA_KEEP_ALIVE`, 5 minutes on the Spark), and loading it
+  again took 65-90 s on the dev Spark after a long pause. When the UI opens
+  (`/api/v1/ui/status`, `/api/v1/ui/starters`) or a question comes in
+  (`/api/v1/ui/ask`), `model_warmup.py` asks the model server which models are
+  loaded (`GET /api/ps`, passed by the gate) and, when the generation model is
+  not, loads it with an empty `/api/generate` (same model, same
+  `ADAPTER_NUM_CTX`) through `OLLAMA_URL` as a `chat` call. At most one check a
+  minute and one load at a time; never when `ADAPTER_GENERATE=off` or the server
+  does not answer `/api/ps`. While it loads, `/api/v1/ui/poll` reports
+  `progress_phase: "model_loading"` for a question without a phase of its own,
+  and the UI says so. `ADAPTER_WARMUP=off` turns it off.
 - **Machine GPU gate (P5)**: every model call names its class in the
   `X-GPU-Class` header for the Spark's machine-wide gate (`model_gate/`, the
   adapter's `OLLAMA_URL` there): `chat` for answers and titles, `task` for jobs

@@ -1074,6 +1074,23 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_WARMUP",
+      "component": "adapter",
+      "category": "jobs",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Unknown: on (it only loads the model the next question would load anyway). Never loads when ADAPTER_GENERATE=off or when the model server does not list its loaded models (GET /api/ps).",
+      "impact": "36/4 (M1-4): when the UI opens or a question comes in and the model server has unloaded the generation model (OLLAMA_KEEP_ALIVE), it is loaded through OLLAMA_URL (the GPU gate, chat class) with the answer calls' context size; the poll shows the model_loading phase meanwhile. At most one check a minute, one load at a time.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
       "name": "ADAPTER_JOB_RETENTION_DAYS",
       "component": "adapter",
       "category": "jobs",

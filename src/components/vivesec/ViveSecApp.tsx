@@ -6473,6 +6473,8 @@ function stageLabel(
     );
   }
   switch (stage?.phase) {
+    case "model_loading":
+      return tm("Loading the language model – the first answer after a pause takes longer…");
     case "queued":
       return stage.queuePosition
         ? tm("Waiting in the queue (position {n}).").replace("{n}", String(stage.queuePosition))
