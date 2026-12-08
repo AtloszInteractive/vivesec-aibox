@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
+import gpu_gate
 import jobstore
 import scheduler
 import service
@@ -136,6 +137,34 @@ class SchedulerHttpTest(unittest.TestCase):
                                      {"job_id": first["job_id"]})
         self.assertEqual((code, running["status"], running.get("cancel_requested")),
                  (202, "running", True))
+
+    def test_the_poll_says_where_a_question_waits_for_the_gpu(self):
+        # 35/5 (M1-4): the job worker hears the machine gate's place of its model call
+        told = threading.Event()
+
+        def run_job(job_id, user, drive, *_args, **_kwargs):
+            service.JOBS.start(user, drive, job_id)
+            gpu_gate._work.report({"position": 2, "waiting": 3, "waited": 4.5})
+            told.set()
+            self.release.wait(3)
+            gpu_gate._work.report(None)
+            service.JOBS.finish(user, drive, job_id, 200, {"ok": True, "answer": "x"})
+
+        service._job_worker = self.original_job_worker
+        original_run = service._run_job
+        service._run_job = run_job
+        try:
+            code, asked = self.request("/api/v1/ui/ask", {"query": "busy model"})
+            self.assertEqual(code, 202)
+            self.assertTrue(told.wait(2))
+            code, polled = self.request("/api/v1/ui/poll", {"job_id": asked["job_id"], "timeout": 0})
+            self.assertEqual((code, polled["status"], polled["gpu_wait"]),
+                             (200, "pending", {"position": 2, "waiting": 3, "waited": 4.5}))
+            self.release.set()
+            code, polled = self.request("/api/v1/ui/poll", {"job_id": asked["job_id"], "timeout": 2})
+            self.assertEqual((code, polled["status"]), (200, "done"))
+        finally:
+            service._run_job = original_run
 
     def test_delete_removes_finished_jobs_only(self):
         code, job = self.request("/api/v1/ui/ask",

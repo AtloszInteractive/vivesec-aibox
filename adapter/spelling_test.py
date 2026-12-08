@@ -4,14 +4,17 @@ server, the model a function.
 
     python -m unittest spelling_test
 """
+import io
 import json
 import os
+import socket
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import answer_guard
+import gpu_gate
 import llm
 import spelling
 import task_report
@@ -340,6 +343,36 @@ class LlmTest(Base):
                  "chunk_id": "1"}], lang="Hungarian")
         self.assertIn("mielőtt intéznie", answer)
 
+    def test_a_smoothing_that_does_not_fit_its_budget_keeps_the_answer(self):
+        # 35/5 (X38/X40): 46-139 s on a busy GPU; the guarded answer goes out as it is
+        budgets = []
+
+        def chat_call(system, user, *args, **kwargs):
+            if kwargs.get("num_predict") == answer_guard.SMOOTH_PREDICT:
+                budgets.append(gpu_gate.remaining())
+                raise socket.timeout("timed out")
+            return "Ha a határidő közeleg, érdemes mielőtt intéznie a bejelentést [#1].", \
+                50, 10 ** 9
+        with patch.object(llm, "_chat_call", chat_call), \
+                patch.dict(os.environ, {"ADAPTER_SMOOTH_BUDGET": "12"}), \
+                patch.object(llm, "GENERATE", "on"), \
+                patch("sys.stderr", new_callable=io.StringIO) as err:
+            answer, backend = llm.generate("Mit tegyek?", [
+                {"text": "A bejelentés határideje 60 nap.", "source_path": "/d/a.txt",
+                 "chunk_id": "1"}], lang="Hungarian")
+        self.assertIn("mielőtt intéznie", answer)
+        self.assertNotIn(llm.SMOOTHED_LABEL % 1, backend)
+        self.assertTrue(0 < budgets[0] <= 12)
+        self.assertIn("smoothing skipped: not done within its 12s budget", err.getvalue())
+
+    def test_the_smoothing_budget_falls_back_to_its_default(self):
+        for raw in ("", "abc", "2", "601"):
+            with patch.dict(os.environ, {"ADAPTER_SMOOTH_BUDGET": raw}), \
+                    patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(answer_guard.smooth_budget(), answer_guard.SMOOTH_BUDGET)
+        with patch.dict(os.environ, {"ADAPTER_SMOOTH_BUDGET": " 90 "}):
+            self.assertEqual(answer_guard.smooth_budget(), 90)
+
     def test_a_word_the_spelling_check_kept_is_named_to_the_sentence_reading(self):
         # 34/6 (.52 M2-1): the model kept "pótszámla" (here: unknown) as a compound
         users = []
@@ -405,6 +438,26 @@ class ReportTest(Base):
             "szól, ezért a pótlásukat az alábbiakban kérem."))
         self.assertEqual(report["editor"]["smoothed"], 1)
         self.assertEqual(replies, [spelling.NUM_PREDICT, answer_guard.SMOOTH_PREDICT])
+
+    def test_a_report_smoothing_out_of_its_budget_keeps_the_text(self):
+        # 35/5: the report's smoothing waited for the GPU first (up to 240 s), then ran
+        text = "Jelen leveled a hiányosságokról szól, ezért a pótlást az alábbiakban kísérlem meg."
+        report = {"lang": "hu", "editor": {"status": "written"}, "title": "Kísérőlevél",
+                  "summary": "", "sections": [{"heading": "", "tables": [], "text": text}],
+                  "tables": [], "assumptions": [], "not_covered": [], "open_questions": []}
+        budgets = []
+
+        def model(system, user, num_predict=None, timeout=None, sampling=None):
+            if "SENTENCES" in user:
+                budgets.append(gpu_gate.remaining())
+                raise gpu_gate.OutOfTime("no GPU turn within the budget")
+            return {"content": "{}"}
+        with patch("sys.stderr", new_callable=io.StringIO) as err:
+            task_report._spell(report, {"request": "Írj kísérőlevelet", "tables": []}, model)
+        self.assertEqual(report["sections"][0]["text"], text)
+        self.assertNotIn("smoothed", report["editor"])
+        self.assertTrue(0 < budgets[0] <= answer_guard.SMOOTH_BUDGET)
+        self.assertIn("report smoothing skipped", err.getvalue())
 
 
 if __name__ == "__main__":

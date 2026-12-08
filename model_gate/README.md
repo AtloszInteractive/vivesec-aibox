@@ -33,7 +33,12 @@ Rules:
 - a call that has waited `MATRIX_GPU_GATE_MAX_WAIT` seconds goes next whatever
   its class (no starvation), but still within the slots and its class limit;
 - a caller that hangs up while waiting leaves the queue; one that hangs up while
-  the answer streams ends the upstream call;
+  its call runs (even before the first token) ends the upstream call and frees
+  the slot (35/5);
+- a call may name itself with `X-GPU-Ticket: <8–64 of A-Z a-z 0-9 _ ->`; while
+  it waits, `GET /ticket/<ticket>` tells its place (see Paths). The adapter does
+  this for the chat questions the UI waits on, so the UI can show "the model is
+  busy, position N" (35/5, M1-4);
 - a call with `X-GPU-Exclusive: 1` (the Office AI task's steps and its file
   proposal, 34/1; the adapter's `ADAPTER_TASK_EXCLUSIVE`) runs alone: it starts
   only when no call runs (and after the grace), nothing starts while it runs,
@@ -59,6 +64,7 @@ restarts it).
 | `POST /api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` | queued by class, then streamed through |
 | `GET /api/tags`, `/api/version`, `/api/ps`, `/v1/models`; `POST /api/show` | passed through, not queued |
 | `GET /health` | the slots and class limits, the running calls per class, the waiting calls, the exclusive calls (running, waiting, total) and per class: calls, forced, abandoned, total and longest wait |
+| `GET /ticket/<ticket>` | where the call with that `X-GPU-Ticket` is: `{"state": "waiting", "position": 1-based place in turn, "waiting", "running", "class", "waited": seconds}`, `{"state": "running"}` or `{"state": "unknown"}` (not arrived or done); 400 for an invalid ticket |
 | anything else (`/api/pull`, `/api/delete`, `/api/create`, `/api/copy`, ...) | 404 |
 
 The upstream unreachable: 502. Every queued call writes one line to stderr

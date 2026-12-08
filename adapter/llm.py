@@ -1885,7 +1885,8 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
         # Test 10 (33/6): a sentence the model broke while correcting itself
         if spelling.mode() == "fix" and answer_guard.smooth_on():
             content, smoothed = answer_guard.smooth(
-                content, spelled, allowed, ask=_smooth_ask,
+                content, spelled, allowed,
+                ask=gpu_gate.bounded(_smooth_ask, answer_guard.smooth_budget(), "smoothing"),
                 unknown=lambda words: spelling.unknown_words(words, spelled),
                 doubtful=(stats or {}).get("kept") or ())
             if smoothed:
@@ -1940,23 +1941,25 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
     elif THINK in ("on", "true", "1"):
         payload["think"] = True
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(OLLAMA_URL + "/api/chat", data=data,
-                                 headers=dict(gpu_gate.call_headers(),
-                                              **{"Content-Type": "application/json"}))
-    if not use_stream:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            out = json.loads(r.read().decode("utf-8"))
-    else:
-        response = urllib.request.urlopen(req, timeout=timeout)
-        if not hasattr(response, "readline"):
-            try:
-                out = json.loads(response.read().decode("utf-8"))
-            finally:
-                if hasattr(response, "close"):
-                    response.close()
+    timeout = gpu_gate.time_left(timeout)
+    with gpu_gate.watch_call(OLLAMA_URL) as ticket:
+        req = urllib.request.Request(OLLAMA_URL + "/api/chat", data=data,
+                                     headers=dict(gpu_gate.call_headers(), **ticket,
+                                                  **{"Content-Type": "application/json"}))
+        if not use_stream:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                out = json.loads(r.read().decode("utf-8"))
         else:
-            out = _read_stream(response, cancel_event=cancel_event,
-                               progress_callback=progress_callback)
+            response = urllib.request.urlopen(req, timeout=timeout)
+            if not hasattr(response, "readline"):
+                try:
+                    out = json.loads(response.read().decode("utf-8"))
+                finally:
+                    if hasattr(response, "close"):
+                        response.close()
+            else:
+                out = _read_stream(response, cancel_event=cancel_event,
+                                   progress_callback=progress_callback)
     message = out.get("message") or {}
     content = (message.get("content") or "").strip()
     thinking = (message.get("thinking") or "").strip()

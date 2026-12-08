@@ -6452,14 +6452,31 @@ function MessageView({
   );
 }
 
-/** The phase of a multi-step job (a full reading), or null for a plain one. */
+/** The phase of a multi-step job (a full reading), or null for a plain one. A job
+ *  waiting for the machine's GPU (35/5, M1-4) says so, with its place in turn. */
 function stageLabel(
   tm: (text: string) => string,
-  stage: { phase?: string | null; done?: number; total?: number } | undefined,
+  stage:
+    | {
+        phase?: string | null;
+        done?: number;
+        total?: number;
+        queuePosition?: number | null;
+        gpuWait?: AdapterJobProgress["gpuWait"];
+      }
+    | undefined,
 ): string | null {
+  if (stage?.gpuWait) {
+    return tm("The model is busy with other work – waiting in the queue (position {n})…").replace(
+      "{n}",
+      String(stage.gpuWait.position),
+    );
+  }
   switch (stage?.phase) {
     case "queued":
-      return tm("Waiting for the analysis slot…");
+      return stage.queuePosition
+        ? tm("Waiting in the queue (position {n}).").replace("{n}", String(stage.queuePosition))
+        : tm("Waiting for the analysis slot…");
     case "collect":
       return tm("Collecting every matching passage…");
     case "read":

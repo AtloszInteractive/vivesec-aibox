@@ -6445,6 +6445,11 @@ const M: Record<string, Tri> = {
     "Venter i køen (plads {n}).",
     "Wartet in der Warteschlange (Position {n}).",
   ],
+  "The model is busy with other work – waiting in the queue (position {n})…": [
+    "A modell most más munkán dolgozik – a kérdés a sorban várakozik ({n}. hely)…",
+    "Modellen arbejder på andet lige nu – spørgsmålet venter i køen (plads {n})…",
+    "Das Modell ist gerade mit anderen Aufgaben beschäftigt – die Frage wartet in der Warteschlange (Position {n})…",
+  ],
   "Waiting in the queue.": [
     "Várakozik a sorban.",
     "Venter i køen.",

@@ -34,10 +34,17 @@ There is no way around it: the adapters' OLLAMA_URL is this gate, so while it is
 (systemd restarts it). Only model calls and the read-only model list pass; pulling, copying or deleting a
 model does not.
 
+35/5 (M1-4): a call may name itself with X-GPU-Ticket (8-64 letters, digits, "-" or "_"); while it waits,
+GET /ticket/<ticket> says its place in the queue (state waiting, position, waiting, running, class,
+waited), then state running, and unknown before and after (the adapter shows the place to the user). A
+caller that hangs up while its call runs (an adapter call past its time budget) ends the upstream call at
+once, so the model server does not go on with an answer nobody reads.
+
 GET /health: the slots and limits, the running and waiting calls and, per class, the calls, the forced and
 abandoned ones and the waits (seconds).
 Every gated call writes one line to stderr: class, wait, run time, status (no content).
 """
+import http.client
 import itertools
 import json
 import os
@@ -47,14 +54,16 @@ import socket
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CLASSES = ("chat", "task", "background")
 CLASS_HEADER = "X-GPU-Class"
 EXCLUSIVE_HEADER = "X-GPU-Exclusive"
+TICKET_HEADER = "X-GPU-Ticket"
+TICKET = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+HANGUP_CHECK_SECONDS = 0.5
 GATED = frozenset(("/api/chat", "/api/generate", "/api/embed", "/api/embeddings",
                    "/v1/chat/completions", "/v1/completions", "/v1/embeddings"))
 PASS_GET = frozenset(("/api/tags", "/api/version", "/api/ps", "/v1/models"))
@@ -89,6 +98,7 @@ class ClassGate:
         self.exclusive_running = 0
         self.exclusive_calls = 0
         self.queue = []
+        self.tickets_running = set()
         self.seq = itertools.count()
         self.last_end = {name: float("-inf") for name in CLASSES}
         self.counts = {name: {"calls": 0, "forced": 0, "abandoned": 0, "wait_total": 0.0, "wait_max": 0.0}
@@ -115,31 +125,34 @@ class ClassGate:
             return False
         return forced or active + 1 < self.slots or self._settled(ticket["rank"], now)
 
+    def _turn(self, ticket, now):
+        """The sort key of a waiting call: the ones that waited MAX_WAIT (forced) by arrival, then by class
+        and arrival."""
+        due = now - ticket["since"] >= self.max_wait
+        return (0, 0, ticket["seq"]) if due else (1, ticket["rank"], ticket["seq"])
+
     def _next(self, now):
         """The ticket the next free slot goes to, or None while none of the waiting calls may start.
-        The waiting calls in turn: the ones that waited MAX_WAIT (forced) by arrival, then by class and
-        arrival. A call that may not start yet is skipped, except an exclusive one: the calls after it
-        wait too, so the running ones drain and it gets the model server to itself."""
-        def turn(ticket):
-            due = now - ticket["since"] >= self.max_wait
-            return (0, 0, ticket["seq"]) if due else (1, ticket["rank"], ticket["seq"])
-
-        for ticket in sorted(self.queue, key=turn):
-            forced = turn(ticket)[0] == 0
+        The waiting calls in turn (_turn). A call that may not start yet is skipped, except an exclusive
+        one: the calls after it wait too, so the running ones drain and it gets the model server to
+        itself."""
+        for ticket in sorted(self.queue, key=lambda ticket: self._turn(ticket, now)):
+            forced = self._turn(ticket, now)[0] == 0
             if self._admissible(ticket, now, forced):
                 return ticket, forced
             if ticket["exclusive"]:
                 break
         return None, False
 
-    def acquire(self, name, gone=None, exclusive=False):
+    def acquire(self, name, gone=None, exclusive=False, ticket_id=None):
         """Wait for a slot; returns (seconds waited, forced). Abandoned when gone() turns true first.
-        An exclusive call runs alone: it starts when nothing runs and nothing starts while it runs."""
+        An exclusive call runs alone: it starts when nothing runs and nothing starts while it runs.
+        `ticket_id` (X-GPU-Ticket) lets where() find the call."""
         rank = CLASSES.index(name)
         exclusive = bool(exclusive) and self.slots > 1
         with self.cond:
             ticket = {"rank": rank, "since": self.clock(), "seq": next(self.seq),
-                      "exclusive": exclusive}
+                      "exclusive": exclusive, "id": ticket_id}
             self.queue.append(ticket)
             try:
                 while True:
@@ -155,6 +168,8 @@ class ClassGate:
                 self.queue.remove(ticket)
                 self.cond.notify_all()
             self.running[name] += 1
+            if ticket_id:
+                self.tickets_running.add(ticket_id)
             if exclusive:
                 self.exclusive_running += 1
                 self.exclusive_calls += 1
@@ -166,21 +181,38 @@ class ClassGate:
             count["wait_max"] = max(count["wait_max"], waited)
             return waited, forced
 
-    def release(self, name, exclusive=False):
+    def release(self, name, exclusive=False, ticket_id=None):
         with self.cond:
             self.running[name] = max(0, self.running[name] - 1)
             if exclusive and self.slots > 1:
                 self.exclusive_running = max(0, self.exclusive_running - 1)
+            self.tickets_running.discard(ticket_id)
             self.last_end[name] = self.clock()
             self.cond.notify_all()
 
     @contextmanager
-    def slot(self, name, gone=None, exclusive=False):
-        waited, forced = self.acquire(name, gone, exclusive)
+    def slot(self, name, gone=None, exclusive=False, ticket_id=None):
+        waited, forced = self.acquire(name, gone, exclusive, ticket_id)
         try:
             yield waited, forced
         finally:
-            self.release(name, exclusive)
+            self.release(name, exclusive, ticket_id)
+
+    def where(self, ticket_id):
+        """Where the call named `ticket_id` is: {"state": "waiting", "position": its place in the
+        queue (1: next), "waiting": calls waiting, "running": calls running, "class", "waited":
+        seconds}, {"state": "running"}, or {"state": "unknown"} (not arrived yet, or done)."""
+        with self.cond:
+            if ticket_id in self.tickets_running:
+                return {"state": "running"}
+            now = self.clock()
+            ordered = sorted(self.queue, key=lambda ticket: self._turn(ticket, now))
+            for position, ticket in enumerate(ordered, 1):
+                if ticket["id"] == ticket_id:
+                    return {"state": "waiting", "position": position, "waiting": len(ordered),
+                            "running": self.active(), "class": CLASSES[ticket["rank"]],
+                            "waited": round(max(0.0, now - ticket["since"]), 1)}
+            return {"state": "unknown"}
 
     def stats(self):
         with self.cond:
@@ -232,28 +264,51 @@ def make_handler(gate, upstream, timeout=UPSTREAM_TIMEOUT):
             except (OSError, ValueError):
                 return True
 
-        def _forward(self, method, path, body=None):
-            """Relay the upstream answer as it comes (a stream stays a stream); returns the status."""
-            req = urllib.request.Request(upstream + path, data=body, method=method,
-                                         headers={"Content-Type": "application/json"})
+        def _forward(self, method, path, body=None, watch=False):
+            """Relay the upstream answer as it comes (a stream stays a stream); returns the status.
+            `watch`: a caller that hangs up before the answer is through ends the upstream call (499)."""
+            target = urllib.parse.urlsplit(upstream)
+            conn = http.client.HTTPConnection(target.hostname, target.port or 80, timeout=timeout)
+            done, hung = threading.Event(), threading.Event()
+
+            def watcher():
+                while not done.wait(HANGUP_CHECK_SECONDS):
+                    if self._gone():
+                        hung.set()
+                        sock = conn.sock
+                        if sock is not None:
+                            # shutdown wakes a blocked read on Linux; on Windows only closing the
+                            # handle does, and the response's file object would defer sock.close()
+                            try:
+                                sock.shutdown(socket.SHUT_RDWR)
+                            except OSError:
+                                pass
+                            try:
+                                socket.close(sock.detach())
+                            except OSError:
+                                pass
+                        return
+
             try:
-                resp = urllib.request.urlopen(req, timeout=timeout)
-            except urllib.error.HTTPError as e:
-                self._reply(e.code, e.read(), e.headers.get("Content-Type", "application/json"))
-                return e.code
-            except (urllib.error.URLError, OSError) as e:
-                self._error(502, "model server unreachable: %s" % type(e).__name__)
-                return 502
-            with resp:
-                self.send_response(resp.status)
-                self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
-                length = resp.headers.get("Content-Length")
-                if length:
-                    self.send_header("Content-Length", length)
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.close_connection = True
                 try:
+                    conn.request(method, path, body=body, headers={"Content-Type": "application/json"})
+                    if watch:
+                        threading.Thread(target=watcher, daemon=True, name="gpu-gate-hangup").start()
+                    resp = conn.getresponse()
+                except (OSError, ValueError, http.client.HTTPException) as e:
+                    if hung.is_set():
+                        return 499
+                    self._error(502, "model server unreachable: %s" % type(e).__name__)
+                    return 502
+                try:
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
+                    length = resp.headers.get("Content-Length")
+                    if length:
+                        self.send_header("Content-Length", length)
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
                     while True:
                         chunk = resp.read1(CHUNK)
                         if not chunk:
@@ -261,12 +316,24 @@ def make_handler(gate, upstream, timeout=UPSTREAM_TIMEOUT):
                         self.wfile.write(chunk)
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     return 499
-            return resp.status
+                except (OSError, ValueError, http.client.HTTPException):
+                    if hung.is_set():
+                        return 499
+                    raise
+                return 499 if hung.is_set() else resp.status
+            finally:
+                done.set()
+                conn.close()
 
         def do_GET(self):
             path = self.path.split("?", 1)[0]
             if path == "/health":
                 return self._reply(200, json.dumps(dict(gate.stats(), ok=True)).encode("utf-8"))
+            if path.startswith("/ticket/"):
+                ticket_id = path[len("/ticket/"):]
+                if not TICKET.match(ticket_id):
+                    return self._error(400, "invalid ticket")
+                return self._reply(200, json.dumps(gate.where(ticket_id)).encode("utf-8"))
             if path in PASS_GET:
                 return self._forward("GET", path)
             self._error(404, "not found")
@@ -286,10 +353,12 @@ def make_handler(gate, upstream, timeout=UPSTREAM_TIMEOUT):
                 return self._forward("POST", path, body)
             name = call_class(self.headers.get(CLASS_HEADER))
             exclusive = call_exclusive(self.headers.get(EXCLUSIVE_HEADER))
+            ticket_id = (self.headers.get(TICKET_HEADER) or "").strip()
+            ticket_id = ticket_id if TICKET.match(ticket_id) else None
             try:
-                with gate.slot(name, self._gone, exclusive) as (waited, forced):
+                with gate.slot(name, self._gone, exclusive, ticket_id) as (waited, forced):
                     started = time.monotonic()
-                    status = self._forward("POST", path, body)
+                    status = self._forward("POST", path, body, watch=True)
                     ran = time.monotonic() - started
             except Abandoned:
                 sys.stderr.write("[gpu-gate] class=%s abandoned while waiting\n" % name)
