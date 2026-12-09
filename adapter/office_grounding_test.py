@@ -217,9 +217,23 @@ class ReasonTest(unittest.TestCase):
                          "Lásd a táblázatot [#1] és az adatlapot [#2].")
         self.assertEqual(og.noun_citations("As the [#1] says, the [#2] file.", "English"),
                          "As the source [#1] says, the file [#2].")
+        # 38/3 (AA8): markers apart, a no-break space, an adjective ending, the article
+        self.assertEqual(og.noun_citations("Ezt a [#2] [#3] csak becsli, a [#1], [#4] "
+                                           "pedig nem; a\u00a0[#5] és [#6] sem.", hu),
+                         "Ezt a forrás [#2][#3] csak becsli, a forrás [#1][#4] pedig nem; "
+                         "a forrás [#5][#6] sem.")
+        self.assertEqual(og.noun_citations("A [#2]-es sor és az [#3] táblázat, az [#1] "
+                                           "és a [#4] szerint.", hu),
+                         "A sor [#2] és a táblázat [#3], a forrás [#1] és a forrás [#4] "
+                         "szerint.")
+        self.assertEqual(og.noun_citations("a [#1] adatlap, the [#1] and [#2] say", hu),
+                         "az adatlap [#1], the [#1] and [#2] say")
+        self.assertEqual(og.noun_citations("the [#1] and [#2] say", "English"),
+                         "the source [#1][#2] say")
         for text, lang in (("A díj 12 Ft [#1], a határidő 30 nap [#2].", hu),
                            ("Lásd: [#1]. Pont a[#1] és a [#2]-xyz.", hu),
                            ("| a | [#1] |", hu), ("Der [#1] sagt.", "German"),
+                           ("A [#2]-es.", hu), ("A 2. [#1] pont.", hu),
                            ("", hu), (None, hu)):
             self.assertEqual(og.noun_citations(text, lang), text)
 

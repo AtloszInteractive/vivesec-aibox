@@ -479,13 +479,19 @@ def place_citations(text):
 # superscript and the saved document drops it, so both read "a csak ... tartalmazza".
 # The marker gets a word to stand by: "a forrás [#2]", "a forrásban [#2]" ("a [#2]-ben"),
 # or the document word it was put before ("a [#2] táblázat" -> "a táblázat [#2]").
+# 38/3 (AA8): the markers of one such noun may come apart ("a [#2] [#3] csak", "a [#2],
+# [#3]", "a [#2] és [#3]"), the space before them may be a no-break one, and a Hungarian
+# adjective ending ("a [#2]-es sor") reads "a -es sor": the noun takes the markers' place.
+_SP = "[ \\t\\u00a0]"
 _NOUN_MARKER = {
     "Hungarian": re.compile(
-        r"(?<![\w\-\[\]#])(a|az|A|Az)[ \t]+((?:\[#\d+\])+)(?:-([^\W\d_]{1,5})(?![\w-]))?"
-        r"(?=([ \t]+[^\W\d_][\w-]*|[ \t]*[.,;:!?)]|[ \t]*$))", re.MULTILINE),
+        r"(?<![\w\-\[\]#])(a|az|A|Az){sp}+(\[#\d+\](?:(?:{sp}*[,;]{sp}*|{sp}+(?:és|meg|"
+        r"valamint|vagy){sp}+|{sp}*)\[#\d+\])*)(?:-([^\W\d_]{{1,5}})(?![\w-]))?"
+        r"(?=({sp}+[^\W\d_][\w-]*|{sp}*[.,;:!?)]|{sp}*$))".format(sp=_SP), re.MULTILINE),
     "English": re.compile(
-        r"(?<![\w\-\[\]#])(the|The)[ \t]+((?:\[#\d+\])+)()"
-        r"(?=([ \t]+[^\W\d_][\w-]*|[ \t]*[.,;:!?)]|[ \t]*$))", re.MULTILINE),
+        r"(?<![\w\-\[\]#])(the|The){sp}+(\[#\d+\](?:(?:{sp}*[,;]{sp}*|{sp}+(?:and|or)"
+        r"{sp}+|{sp}*)\[#\d+\])*)()"
+        r"(?=({sp}+[^\W\d_][\w-]*|{sp}*[.,;:!?)]|{sp}*$))".format(sp=_SP), re.MULTILINE),
 }
 _SOURCE_WORD = {"Hungarian": "forrás", "English": "source"}
 _DOCUMENT_WORDS = {
@@ -504,13 +510,24 @@ _HU_SOURCE_ENDINGS = {
     "öt": "t", "on": "on", "en": "on", "ön": "on", "n": "on", "nál": "nál", "nél": "nál",
     "ig": "ig", "ként": "ként",
 }
+_HU_ADJECTIVE_ENDINGS = ("es", "as", "os", "ös", "s", "beli")
+_HU_VOWELS = "aáeéiíoóöőuúüű"
+
+
+def _article_for(article, noun, lang):
+    """The Hungarian article agreed with the noun it now stands before ("az adatlap",
+    "a táblázat"), its capital kept; other languages keep theirs."""
+    if lang != "Hungarian":
+        return article
+    agreed = "az" if noun[:1].lower() in _HU_VOWELS else "a"
+    return agreed.capitalize() if article[:1].isupper() else agreed
 
 
 def noun_citations(text, lang):
     """`text` with each source marker the model used as a noun given its word (see
     _NOUN_MARKER): "a [#2] csak" -> "a forrás [#2] csak", "A [#2]-ben" -> "A forrásban
-    [#2]", "az [#1] adatlap" -> "az adatlap [#1]". Other languages, and text without
-    such a marker, stay as they are."""
+    [#2]", "az [#1] táblázat" -> "a táblázat [#1]", "a [#2]-es sor" -> "a sor [#2]".
+    Other languages, and text without such a marker, stay as they are."""
     pattern = _NOUN_MARKER.get(lang or "")
     if not text or pattern is None:
         return text
@@ -518,11 +535,14 @@ def noun_citations(text, lang):
     out, last = [], 0
     for match in pattern.finditer(text):
         article, markers, ending, after = match.groups()
+        markers = "".join(re.findall(r"\[#\d+\]", markers))
         noun = after.strip()
         out.append(text[last:match.start()])
         last = match.end()
-        if not ending and noun.lower().startswith(documents):
-            out.append("%s %s %s" % (article, noun, markers))
+        adjective = bool(ending) and ending.lower() in _HU_ADJECTIVE_ENDINGS
+        if noun[:1].isalpha() and (adjective or (
+                not ending and noun.lower().startswith(documents))):
+            out.append("%s %s %s" % (_article_for(article, noun, lang), noun, markers))
             last += len(after)
             continue
         if ending:

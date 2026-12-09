@@ -3315,8 +3315,20 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
   names two or more kinds of documents (`office_suggest.DOC_KINDS`) and the focus
   (a code, a folder or the weighing's pick) holds files of them, each kind gets at
   least 2 passages (`KIND_PASSAGES`, searched on its files) within the top-k and
-  the token budget; the weakest passages make room, never the last one of a kind.- The reply carries `office_focus` `{basis (named|code|folder|focus|search),
-  folders, codes, units[, fallback, narrowed]}` and `retrieval_debug.retrieval:
+  the token budget; the weakest passages make room, never the last one of a kind.
+- **A translation counts once** (38/3, AA9: demo 08 in Hungarian on a drive with the
+  demo's Hungarian and English documents lost 3 of 9 clauses; in English, on a
+  drive with the English set only, all 9 came): a passage in another language than
+  the answer's (`llm.detect_lang` of the file's passages) gives way to the next one
+  when its file is a translation of a file in the answer's language among the
+  candidates: the same file name but for its language mark (`_EN`, `Angol`), or every
+  figure of the passage (at least 3: clause numbers, amounts, days; not a digit
+  alone or a bare year) found in that file's passages too, and no other version or
+  date in the names. A clause with a figure of its own, and a document only the
+  other language holds, stay; named or selected files are never touched. The
+  reply's `office_focus.translations` counts the passages that gave way.
+- The reply carries `office_focus` `{basis (named|code|folder|focus|search),
+  folders, codes, units[, fallback, narrowed, translations]}` and `retrieval_debug.retrieval:
   "office-focus"`.
 - **How many passages**: the request's `top_k` (the UI sends 5), or
   `ADAPTER_CHAT_TOP_K` when set (1..20, larger values capped at 20; empty,
