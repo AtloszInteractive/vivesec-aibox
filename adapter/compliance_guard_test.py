@@ -873,6 +873,50 @@ class Deviation54Test(unittest.TestCase):
         self.assertEqual(sorted(fixes), ["K13"])
 
 
+class ExceptedTest(unittest.TestCase):
+    """40/5 (UC14 .57, KOV-03): a requirement asked in the offer's price whose subject an
+    exception of the offer bills apart is a deviation, not an unverified claim."""
+
+    COLUMNS = ["kod", "leiras", "vallalas", "forras", "allapot", "indoklas"]
+    LABELS = {"kod": "Követelmény", "leiras": "Leírás", "vallalas": "Vállalás",
+              "forras": "Forrás", "allapot": "Állapot", "indoklas": "Indoklás"}
+    EXCEPTIONS = ("/d/UC14__ajanlat_kivetelek_feltetelek.md", "\n".join([
+        "# Kivételek és feltételek", "",
+        "1. **HIS-integráció:** az ajánlati ár a HL7 interfész szabványos változatát "
+        "tartalmazza. A kórházi információs",
+        "   rendszer egyedi adatmezőihez szükséges illesztés külön megrendelés alapján, a "
+        "tényleges ráfordítás szerint",
+        "   kerül számlázásra.",
+        "2. **Kijelzők:** további kijelzők egységáron rendelhetők az árlap szerint."]))
+
+    def review(self, status, texts):
+        data = rows(
+            ("KOV-01", "6 db érintőképernyős sorszámkiadó kioszk",
+             "6 db 21,5 hüvelykes érintőképernyős sorszámkiadó kioszk", "3.1.", "teljesül",
+             "A vállalás teljesíti"),
+            ("KOV-03", "Integráció a kórházi információs rendszerrel (HIS) HL7 alapon, az "
+             "ajánlati árban", "HL7 alapú interfésszel kapcsolódik a kórházi információs "
+             "rendszerhez", "3.4.", status, "A HL7 interfész az árlapon"))
+        return {data[fix["row"]][0]: fix for fix in guard.review(
+            self.COLUMNS, self.LABELS, data, "Hungarian", texts=texts)}
+
+    def test_an_exception_billing_the_subject_apart_makes_it_a_deviation(self):
+        for status in ("nem igazolt", "teljesül"):
+            fixes = self.review(status, [self.EXCEPTIONS])
+            self.assertEqual(sorted(fixes), ["KOV-03"], status)
+            self.assertEqual((fixes["KOV-03"]["reason"], fixes["KOV-03"]["new"]),
+                             ("excepted", "eltérés"))
+            note = fixes["KOV-03"]["cells"][0]["new"]
+            self.assertIn("külön megrendelés alapján", note)
+            self.assertTrue(note.startswith("Az ajánlat egy kivétele szűkíti („HIS-"), note)
+
+    def test_without_such_an_exception_it_stands(self):
+        plain = (self.EXCEPTIONS[0], self.EXCEPTIONS[1].replace(
+            "külön megrendelés alapján, a", "az ajánlati árban, a").replace(
+            "kerül számlázásra", "kerül átadásra"))
+        self.assertEqual(self.review("nem igazolt", [plain]), {})
+
+
 class ReshapedTest(unittest.TestCase):
     """39/2 (UC20 .56): a correction of the matrix that lost its status column (and
     shifted its rows) or the rows of its codes may not replace it."""
@@ -938,6 +982,16 @@ class CrossCheckTest(unittest.TestCase):
         self.assertEqual(found["contradicted"], [("Beadási ellenőrzőlista", ["K01"])])
         self.assertEqual(found["omitted"], [])
 
+    def test_a_table_of_risks_takes_a_met_the_matrix_verified(self):
+        # 40/5 (UC14 .57): KOV-12 "nem igazolt" in the table of risks, "teljesül" in the matrix
+        risks = self.table("Kockázati tábla", ("K01", "Nem igazolt"), ("K05", "nem igazolt"),
+                           ("K12", "eltérés"), header="Állapot")
+        found = guard.cross_check([self.MATRIX, risks])
+        self.assertEqual([(c["code"], c["old"], c["new"]) for c in found["changes"]],
+                         [("K01", "Nem igazolt", "teljesül")])
+        self.assertEqual(found["contradicted"], [])
+        self.assertEqual(list(risks["rows"][0]), ["K01", "Nem igazolt"])
+
     def test_lists_of_exceptions(self):
         # UC20 34/2: K04/K06/K08, met by the product sheet, in the list of unverified claims
         unverified = self.table("Felelősök nem igazolható állításhoz", ("K02", "Kardos"),
@@ -990,14 +1044,32 @@ class CrossCheckTest(unittest.TestCase):
                          ([], [("Eltéréslista", ["K07", "K10"])]))
 
     def test_agreeing_tables_and_no_matrix(self):
-        checklist = self.table("Beadási ellenőrzőlista", ("K01", "kész"), ("K05", "hiányos"),
-                               ("K12", "nem teljesíthető"))
+        checklist = self.table("Beadási ellenőrzőlista", ("K01", "kész"), ("K02", "kész"),
+                               ("K05", "hiányos"), ("K12", "nem teljesíthető"))
         self.assertEqual(guard.cross_check([self.MATRIX, checklist]),
                          {"main": "Megfelelési mátrix", "changes": [], "omitted": [],
                           "contradicted": [], "misaligned": [], "additions": [],
                           "tally": [("teljesül", ["K01", "K02"]), ("Nem igazolt", ["K05"]),
                                     ("Eltérés", ["K12"])]})
         self.assertIsNone(guard.cross_check([checklist]))
+
+    def test_a_checklist_takes_the_codes_it_left_out_in_its_own_words(self):
+        # 40/5 (AC6, UC20 .57): K14 left out of the submission checklist 5/5; a list of
+        # exceptions only was completed (38/2)
+        checklist = self.table("Beadási ellenőrzőlista", ("K01", "kész"), ("K05", "hiányos"),
+                               ("K12", "hiányos"))
+        found = guard.cross_check([self.MATRIX, checklist])
+        self.assertEqual(found["additions"], [{"table": "Beadási ellenőrzőlista", "code": "K02",
+                                               "row": ["K02", "kész"],
+                                               "against": "Megfelelési mátrix"}])
+        self.assertEqual(found["omitted"], [])
+        checklist = self.table("Beadási ellenőrzőlista", ("K01", "kész"), ("K02", "kész"),
+                               ("K12", "hiányos"))
+        self.assertEqual(guard.cross_check([self.MATRIX, checklist])["additions"][0]["row"],
+                         ["K05", "hiányos"])
+        # a table naming few of the matrix's codes is a selection, not completed
+        checklist = self.table("Beadási ellenőrzőlista", ("K12", "hiányos"))
+        self.assertEqual(guard.cross_check([self.MATRIX, checklist])["additions"], [])
 
     def test_a_list_out_of_step_with_the_matrix(self):
         # UC20 .53: K05's row of the list of deviations empty, K12's holding the references

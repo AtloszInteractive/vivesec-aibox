@@ -180,6 +180,24 @@ class NumberTest(unittest.TestCase):
 
 
 class DescribeTest(unittest.TestCase):
+    def test_a_consistent_claim_beside_a_failed_control_is_left_out(self):
+        # 40/5 (UC14 .57): "az árrészlet konzisztens", though the price list's control failed
+        model = agent_test.ScriptedModel(editor(
+            summary="Az L1 sor OEE-je 84,6%. Az árrészlet konzisztens.",
+            sections=[{"heading": "Ellenőrzés", "text": "A sorok nem konzisztensek a "
+                       "végösszeggel. Minden ellenőrzés teljesült.", "tables": ["t1"]}]))
+        report = tr.describe(fake_result(), model)
+        self.assertEqual(report["summary"], "Az L1 sor OEE-je 84,6%.")
+        self.assertEqual(report["sections"][0]["text"],
+                         "A sorok nem konzisztensek a végösszeggel.")
+        self.assertEqual(report["editor"]["contradicted"],
+                         ["Az árrészlet konzisztens.", "Minden ellenőrzés teljesült."])
+        passed = fake_result()
+        passed["controls"][0]["status"] = "passed"
+        report = tr.describe(passed, agent_test.ScriptedModel(editor(
+            summary="Az L1 sor OEE-je 84,6%. Az árrészlet konzisztens.")))
+        self.assertEqual(report["summary"], "Az L1 sor OEE-je 84,6%. Az árrészlet konzisztens.")
+
     def test_a_foreign_script_the_editor_wrote_is_marked_with_one_note(self):
         # 19/1: the report's texts (DOCX, XLSX, PPTX, the panel) hold no unsourced CJK
         engine_note = office_agent.answer_guard.foreign_note("Hungarian", 2)
@@ -584,6 +602,16 @@ class RenderTest(unittest.TestCase):
         table = {"formats": ["auto", "auto", "auto", "text"],
                  "rows": [[1, 2.5, 0.123456, "a"], [3, 1.25, 2, "b"]]}
         self.assertEqual(tr.column_formats(table), ["number:0", "number:2", "number:4", "text"])
+
+    def test_a_year_column_shows_no_thousands_grouping(self):
+        # 40/5 (AC6, UC20 .57): a reference's year read "2 020"
+        table = {"columns": ["Referencia azonosító", "ev", "Mérő db", "Év összeg"],
+                 "formats": ["text", "auto", "auto", "number:0"],
+                 "rows": [["REF-07", 2020, 3000, 2025.5], ["REF-09", 2023, 120, 1999]]}
+        formats = tr.column_formats(table)
+        self.assertEqual(formats, ["text", "year", "number:0", "number:0"])
+        self.assertEqual(tr.display(2020, formats[1], "hu"), "2020")
+        self.assertEqual(tr.display(3000, formats[2], "hu"), "3\u00a0000")
 
     def test_a_task_querys_column_of_method_codes_shows_them_as_codes(self):
         table = {"formats": ["auto", "text", "auto", "auto"],

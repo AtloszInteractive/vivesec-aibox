@@ -379,7 +379,11 @@ PLANNER = (
     "its dates, whether it is valid, expired, expires within the period, verified or "
     "missing. Those are findings: a step reads them and marks what is missing, expired, "
     "expiring or unverified. Clarifying questions the request asks you to write are part "
-    "of the result, never questions under questions. The options of a question are the "
+    "of the result, never questions under questions. A commitment that differs from its "
+    "requirement (fewer items, a longer deadline, a shorter warranty, an exception that "
+    "narrows it) is a finding, a deviation: whether to accept it or ask the bidder is the "
+    "reader's decision, written among the result's clarifying questions, never asked "
+    "under questions. The options of a question are the "
     "values the sources hold, as written; an answer \"none of these\" (or the user's own "
     "words) means that no option holds.\n"
     "{methods_rule}"
@@ -1339,6 +1343,27 @@ def no_value(value):
     return isinstance(value, str) and bool(_NO_VALUE_ANSWER.match(fold_question(value)))
 
 
+# 40/5 (UC14 .57): "10 kijelző a 12 helyett: elfogadja vagy hiánypótlást kér?" asked before
+# the matrix was computed. A commitment that differs from its requirement is a finding (a
+# deviation); whether the buyer accepts it is the reader's decision, written among the
+# result's questions to clarify, never a question that stops the task. A missing input
+# (UC20 K13: the approved price calculation) is still asked.
+_ACCEPT_WORD = re.compile(r"\b(?:elfogad|accept|akzept|godkend|tolerer|toleriert)")
+_DEVIATION_ACTION = re.compile(r"\b(?:hianypotl|felvilagosit|elter|deviat|clarif|nachforder"
+                               r"|nachbesser|abweich|afvig|supplement|rectif|berigtig)")
+JUDGED_NOTE = ("%s: a commitment that differs from its requirement is a finding (a "
+               "deviation), not a question to the user; whether to accept it belongs among "
+               "the questions to clarify")
+
+
+def judges_deviation(question):
+    """True for a question that asks the user to accept a commitment's difference from its
+    requirement or ask the bidder (40/5)."""
+    text = fold_question(" ".join([str(question.get("question") or "")] +
+                                  [str(option) for option in question.get("options") or []]))
+    return bool(_ACCEPT_WORD.search(text) and _DEVIATION_ACTION.search(text))
+
+
 def user_question(question, lang):
     """A question of the plan as the user reads it (user_text), without asking for an
     upload or pasted text (X25b); a list of options ends with "none of these" (X44b)."""
@@ -1660,6 +1685,19 @@ class Task:
                          asked, [user_text(option, self.lang)
                                  for option in question["options"]],
                          item["question"], item["answer"])), None)
+
+    def _drop_judgements(self, plan):
+        """40/5: the plan's questions that ask the user to judge a commitment's difference
+        from its requirement leave the questions; an assumption says why. A question the
+        caller answered stays."""
+        kept = []
+        for question in plan["questions"]:
+            if question["name"] not in self.params and \
+                    self._earlier_answer(question) is None and judges_deviation(question):
+                plan["assumptions"].append(JUDGED_NOTE % question["name"])
+            else:
+                kept.append(question)
+        plan["questions"] = kept
 
     def _source_questions(self, plan):
         """X44b (UC16 .51): the questions of a plan that would stop the task though they
@@ -2068,6 +2106,7 @@ class Task:
                     return unsure
                 textual = self._textual_plan(reply, tables, error) or textual
             else:
+                self._drop_judgements(plan)
                 if unsure:
                     return plan
                 recomputing = [] if kept else self._recomputing(plan)
@@ -3840,6 +3879,11 @@ class Task:
                 add(question, key)
         for item in result["steps"]:
             add(item, "title")
+        # 40/5 (AC6, UC20 .57 "Referencia-shűrés"): the rule the model wrote for a control
+        # is shown too; the engine's own (worded) controls are the box's text
+        for item in result.get("controls") or []:
+            if not item.get("engine") and not item.get("wording"):
+                add(item, "rule")
         if not slots:
             return
 

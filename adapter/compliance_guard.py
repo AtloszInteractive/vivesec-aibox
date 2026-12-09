@@ -158,7 +158,7 @@ _DEVIATION_VALUES = ("elteres", "deviation", "abweich", "afvig")
 # The guard's reasons whose row the sources show to deviate (38/2: a record that may not
 # back it, a count left short, a sole source missing, as well as a figure).
 _DEVIATING = ("deviation", "moved_deviation", "range", "shared_deviation", "count",
-              "status", "unsourced")
+              "status", "unsourced", "excepted")
 _CAMEL = re.compile(r"(?<=[a-záéíóöőúüűäåæø])(?=[A-ZÁÉÍÓÖŐÚÜŰÄÅÆØ])")
 # A deviation column's "met": there is none (UC20 .52: "nincs eltérés" beside a 48-hour SLA
 # asked within 24 hours).
@@ -279,6 +279,8 @@ TEXT = {
                   "{asked}; to be checked",
          "unsourced": "A rule allows only one source for it (\"{rule}\"), and the selected "
                       "files hold none; to be checked",
+         "excepted": "An exception of the offer narrows it (\"{rule}\"): not wholly in "
+                     "the offer's price; to be checked",
          "answer": "{status}; to be checked",
          "tally": "The verdicts of the matrix \"{table}\", counted from its rows: {items}"},
     "hu": {"missing": "Nincs vállalás", "unverified": "Nem igazolt", "deviation": "Eltérés",
@@ -304,6 +306,8 @@ TEXT = {
                     "{asked}; ellenőrizendő",
            "unsourced": "Egy szabály szerint csak egy forrásból adható meg („{rule}”), és "
                         "ilyen forrás nincs a kiválasztott fájlok között; ellenőrizendő",
+           "excepted": "Az ajánlat egy kivétele szűkíti („{rule}”): nincs teljesen az "
+                       "ajánlati árban; ellenőrizendő",
            "answer": "{status}; ellenőrizendő",
            "tally": "A(z) „{table}” mátrix ítéletei a sorai alapján: {items}"},
     "de": {"missing": "Keine Zusage", "unverified": "Nicht belegt", "deviation": "Abweichung",
@@ -329,6 +333,8 @@ TEXT = {
                     "verlangt {asked}; zu prüfen",
            "unsourced": "Eine Regel lässt dafür nur eine Quelle zu („{rule}“), und die "
                         "ausgewählten Dateien enthalten keine; zu prüfen",
+           "excepted": "Eine Ausnahme des Angebots schränkt es ein („{rule}“): nicht ganz im "
+                       "Angebotspreis; zu prüfen",
            "answer": "{status}; zu prüfen",
            "tally": "Die Bewertungen der Matrix „{table}“, aus ihren Zeilen gezählt: {items}"},
     "da": {"missing": "Intet tilsagn", "unverified": "Ikke dokumenteret",
@@ -353,6 +359,8 @@ TEXT = {
                     "{asked}; skal kontrolleres",
            "unsourced": "En regel tillader kun én kilde til det (»{rule}«), og de valgte "
                         "filer indeholder ingen; skal kontrolleres",
+           "excepted": "En undtagelse i tilbuddet indskrænker det (»{rule}«): ikke helt i "
+                       "tilbudsprisen; skal kontrolleres",
            "answer": "{status}; skal kontrolleres",
            "tally": "Vurderingerne i matricen »{table}«, talt ud fra dens rækker: {items}"},
 }
@@ -941,6 +949,56 @@ def _unsourced(asked_text, code, records, texts):
     return None
 
 
+# 40/5 (UC14 .57, KOV-03): a requirement asked "in the offer's price" whose subject an
+# exception of the offer bills apart ("külön megrendelés alapján ... kerül számlázásra")
+# deviates: the exception narrows it (the rules: "eltérés ... vagy kivétel szűkíti").
+_IN_PRICE = re.compile(r"\b(?:ajanlati )?arban\b|\bin the (?:offer(?:ed)? )?price\b|"
+                       r"\bincluded in the price\b|\bim (?:angebots)?preis\b|"
+                       r"\bi (?:tilbuds)?prisen\b")
+_BILLED_APART = re.compile(r"\bkulon (?:megrendel|dij|szamlaz|aron|arert|felar)|\bkulon\w* "
+                           r"szamlaz|\bfelar|\bseparately (?:ordered|invoiced|charged|billed|"
+                           r"priced)|\bnot included in the price\b|\bextra charge|"
+                           r"\bgesondert (?:berechnet|in rechnung|bestellt)|\baufpreis|"
+                           r"\bsepar(?:at|ately) (?:faktur|bestil|afregn)")
+_LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)]|#+)\s")
+
+
+def _clauses(text):
+    """The paragraphs and list items of a document, their wrapped lines joined."""
+    found, current = [], []
+    for line in str(text or "").splitlines():
+        if not line.strip() or _LIST_ITEM.match(line):
+            if current:
+                found.append(" ".join(current))
+            current = [line.strip()] if line.strip() else []
+        else:
+            current.append(line.strip())
+    if current:
+        found.append(" ".join(current))
+    return found
+
+
+def _excepted(asked_text, texts):
+    """40/5: the clause of the documents that bills apart the subject of a requirement
+    asked in the offer's price (it shares two of the requirement's subjects); None
+    otherwise."""
+    if not texts or not _IN_PRICE.search(fold(asked_text)):
+        return None
+    asked = {word for word in _subjects(asked_text) if not _IN_PRICE.search(word)}
+    if len(asked) < 2:
+        return None
+    for _, text in texts:
+        for clause in _clauses(text):
+            if clause.count("|") >= 2 or not _BILLED_APART.search(fold(clause)):
+                continue
+            said = _subjects(clause)
+            shared = [word for word in asked if any(_same(word, other) for other in said)]
+            if len(shared) >= 2:
+                clause = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s*", "", clause).replace("**", "")
+                return clause.strip()[:300]
+    return None
+
+
 def _same(a, b):
     if a == b:
         return True
@@ -1435,6 +1493,10 @@ def review(columns, labels, rows, lang="", records=None, texts=None, strict=()):
                               texts)
             if rule:
                 found = ("unsourced", (rule,))
+        if found is None:
+            clause = _excepted(term["asked_text"], texts)
+            if clause:
+                found = ("excepted", (clause,))
         if found:
             decisions[number], notes[number] = found
             slipped.pop(number, None)
@@ -1488,14 +1550,15 @@ def review(columns, labels, rows, lang="", records=None, texts=None, strict=()):
             parts = notes[number]
             cells[reasons[0]] = (words["status"].format(status=parts[0]) if reason == "status"
                                  else words["range"].format(asked=parts[0], said=parts[1]))
-        elif reason in ("invented", "verdict", "count", "unsourced") and (explain or inline):
+        elif reason in ("invented", "verdict", "count", "unsourced", "excepted") and (
+                explain or inline):
             if reason == "invented":
                 note = words["invented"].format(said=notes[number][0])
             elif reason == "count":
                 count, asked, ids = notes[number]
                 note = words["count"].format(count=count, asked=asked, said=ids)
-            elif reason == "unsourced":
-                note = words["unsourced"].format(rule=notes[number][0])
+            elif reason in ("unsourced", "excepted"):
+                note = words[reason].format(rule=notes[number][0])
             else:
                 note = words["verdict"]
             # an inline verdict's cell without a reasoning column takes the note itself
@@ -1532,7 +1595,7 @@ def review(columns, labels, rows, lang="", records=None, texts=None, strict=()):
             if status_column in cells:
                 content = cells.pop(status_column)
                 if reason not in ("off_subject", "moved_away", "invented", "verdict",
-                                  "count", "slipped", "unsourced"):
+                                  "count", "slipped", "unsourced", "excepted"):
                     content = (content if reason == "moved_met" and donor is not None
                                else _content(content))
             else:
@@ -1836,7 +1899,7 @@ def cross_check(tables):
             return state != "met" if kinds else state == "open"
         against = sorted({key for number, key in codes.items()
                           if verdicts.get(key, ("",))[0] == "met" and contradicts(number)})
-        if against:
+        if against and (kinds or found is None):
             contradicted.append((table["name"], against))
         if kinds:
             if "missing" in kinds:
@@ -1866,17 +1929,70 @@ def cross_check(tables):
             continue
         column, column_yes = found
         for number, key in codes.items():
-            if verdicts.get(key, ("",))[0] != "open" or \
-                    _state(rows[number][position], column_yes) != "met":
+            verdict = verdicts.get(key, ("",))[0]
+            cell = rows[number][position]
+            state = _state(cell, column_yes)
+            if verdict == "open" and state == "met":
+                new = str(main_rows[verdicts[key][1]][status]).split(";")[0].strip()
+            elif verdict == "met" and state == "open" and \
+                    fold(str(cell)).strip().startswith(_UNVERIFIED_VALUES):
+                # 40/5 (UC14 .57): KOV-12 "nem igazolt" in the table of risks, met in the
+                # matrix, whose "met" passed review(): the evidence is there. Another
+                # "open" ("hiányos" of a checklist) may judge something else: contradicted.
+                new = str(main_rows[verdicts[key][1]][status]).split(";")[0].strip()
+            else:
                 continue
-            new = str(main_rows[verdicts[key][1]][status]).split(";")[0].strip()
             changes.append({"table": table["name"], "row": number, "column": column,
-                            "old": rows[number][position], "new": new, "code": key,
+                            "old": cell, "new": new, "code": key,
                             "against": main["name"]})
             rows[number][position] = new
+        against = [key for key in against
+                   if any(code == key and _state(rows[number][position], column_yes) == "open"
+                          for number, code in codes.items())]
+        if against:
+            contradicted.append((table["name"], against))
+        # 40/5 (AC6, UC20 .57): a checklist keyed by most of the matrix's codes takes the
+        # rows it left out (K14 of the submission checklist), like a list of exceptions
+        listed = set(codes.values())
+        left = [key for key in sorted(verdicts) if key not in listed]
+        if not left or len(listed & set(verdicts)) < KEY_SHARE * len(verdicts):
+            continue
+        wording = _list_wording(rows, position, column_yes)
+        completed = []
+        for key in left:
+            state, number = verdicts[key]
+            row = _completion(main, main_rows[number], roles, table, rows, key_column, key,
+                              found)
+            if row is None:
+                continue
+            if wording.get(state):
+                row[position] = wording[state]
+            completed.append(key)
+            additions.append({"table": table["name"], "code": key, "row": row,
+                              "against": main["name"]})
+            rows.append(row)
+            codes[len(rows) - 1] = key
+        left = [key for key in left if key not in completed]
+        if left:
+            omitted.append((table["name"], left))
     return {"main": main["name"], "changes": changes, "omitted": omitted,
             "contradicted": contradicted, "misaligned": misaligned, "additions": additions,
             "tally": _tally(main_rows, main_codes, status) if others else []}
+
+
+def _list_wording(rows, position, yes):
+    """{"met": value, "open": value}: the words a list's own status column uses most for
+    each state ("kész", "hiányos"), so a completed row reads like its siblings."""
+    counts = {}
+    for row in rows:
+        value = row[position] if position < len(row) else None
+        state = _state(value, yes)
+        if state:
+            text = str(value).strip()
+            counts.setdefault(state, {}).setdefault(text, 0)
+            counts[state][text] += 1
+    return {state: max(seen.items(), key=lambda item: (item[1], -len(item[0])))[0]
+            for state, seen in counts.items()}
 
 
 def _tally(rows, codes, status):

@@ -1016,6 +1016,8 @@ def display(value, fmt, lang, codes=None):
             return body + ("%" if lang in ("en", "hu") else "\u00a0%")
         if fmt == "auto":
             return _auto_text(value, lang)
+        if fmt == "year":
+            return str(int(value))
     return str(value)
 
 
@@ -1201,6 +1203,25 @@ def ungrounded(text, grounding):
 
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])[ \t]+|\n")
+# 40/5 (UC14 .57): "az árrészlet konzisztens" in the summary of a run whose control of the
+# price list failed. Beside a failed control, the editor's words that the result is
+# consistent, flawless or passed every control are left out.
+_CLEAN_CLAIM = re.compile(
+    r"(?<![\w-])(?:konzisztens\w*|ellentmondásmentes\w*|hibátlan\w*|consistent|"
+    r"konsistent\w*|konsistens|flawless|fehlerfrei\w*|fejlfri\w*|"
+    r"minden (?:ellenőrzés|kontroll)\w* (?:teljesült|rendben|sikeres)\w*|"
+    r"all (?:the )?(?:controls|checks) (?:passed|were met)|"
+    r"alle (?:Kontrollen|Prüfungen) (?:bestanden|erfüllt)|"
+    r"alle kontroller (?:bestået|opfyldt|er opfyldt))", re.IGNORECASE)
+_NEGATED = re.compile(r"(?<![\w-])(?:nem|not|nicht|ikke|kein\w*|never|soha)\s+$", re.IGNORECASE)
+
+
+def clean_claims(text):
+    """The spans of `text` that call the result consistent or every control passed (40/5),
+    not negated ("nem konzisztens")."""
+    return [(match.start(), match.end(), match.group(0))
+            for match in _CLEAN_CLAIM.finditer(text or "")
+            if not _NEGATED.search(text[max(0, match.start() - 12):match.start()])]
 
 
 def remove_sentences(text, spans):
@@ -2190,6 +2211,20 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
                     field = "heading" if kind == "heading" else "text"
                     section[field], removed = remove_sentences(section[field], spans)
                 check["removed"] += removed
+            if any(control.get("status") == "failed" for control in report["controls"]):
+                # 40/5: no "consistent" beside a failed control
+                for where, value in _texts(found):
+                    spans = clean_claims(value)
+                    if not spans:
+                        continue
+                    kind, _, index = where.partition(":")
+                    if kind in ("title", "summary"):
+                        found[kind], removed = remove_sentences(found[kind], spans)
+                    else:
+                        section = found["sections"][int(index)]
+                        field = "heading" if kind == "heading" else "text"
+                        section[field], removed = remove_sentences(section[field], spans)
+                    report["editor"].setdefault("contradicted", []).extend(removed)
     report["editor"]["status"] = "written" if found is not None else \
         ("failed" if model is not None and result.get("status") != QUESTION else "none")
     _apply_translations(report, items, refs, translations)
@@ -2929,6 +2964,18 @@ def percent_format(fmt, values):
     return fmt if scale == "fraction" else "auto"
 
 
+# 40/5 (AC6, UC20): a reference's year read "2 020": a column named a year whose values
+# are whole years is shown without thousands grouping
+_YEAR_HEADER = re.compile(r"(?:^|[\W_])(?:év|éve|ev|evszam|évszám|year|jahr|år|årstal)"
+                          r"(?:$|[\W_])", re.I)
+
+
+def _year_column(column, values):
+    name = column.get("name") if isinstance(column, dict) else column
+    return bool(values) and bool(_YEAR_HEADER.search(str(name or ""))) and all(
+        float(value).is_integer() and 1000 <= value <= 2999 for value in values)
+
+
 def column_formats(table, codes=None):
     """The display formats of a table, an "auto" number column given one number of
     decimals: as many as its values need, at most AUTO_DECIMALS, so a value never
@@ -2939,12 +2986,16 @@ def column_formats(table, codes=None):
     coded = set(_code_columns(table, codes)) if codes and table.get("origin") != "recipe" \
         else set()
     found = []
+    columns = table.get("columns") or []
     for index, fmt in enumerate(table["formats"]):
         values = [row[index] for row in table["rows"]
                   if index < len(row) and _is_number(row[index])]
         if fmt.startswith("percent:"):
             fmt = percent_format(fmt, values)
-        if fmt == "auto" and values:
+        if fmt in ("auto", "number:0") and index < len(columns) \
+                and _year_column(columns[index], values):
+            fmt = "year"
+        elif fmt == "auto" and values:
             fmt = "number:%d" % max(_decimals(value) for value in values)
         elif index in coded:
             fmt = "code"

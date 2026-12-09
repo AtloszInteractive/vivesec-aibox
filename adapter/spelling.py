@@ -403,6 +403,9 @@ def prompt(code, unknown, contexts, hyphens=None):
             line += (" (a compound of three or more members and more than six syllables: "
                      "if it is spelt right otherwise, write it with a hyphen at its main "
                      "boundary, one of: %s)" % ", ".join(hyphens[word]))
+        if word.lower() in (FOREIGN_SLIPS.get(code) or ()):
+            line += (" (a word of another language, no term: give the %s word it means "
+                     "in that sentence)" % LANG_NAMES[code])
         lines.append(line)
     return SYSTEM % (LANG_NAMES[code], LANG_NAMES[code]), "\n".join(lines)
 
@@ -595,6 +598,97 @@ def _unit_tails(texts, words):
     return [pattern.sub(one, text) if text else text for text in texts], found
 
 
+# 40/5 (AC8): fixes the box makes itself, without the model, outside quotes, code and
+# links. A glued compound the correction call kept (CP-5 "javintézkedések"), every form
+# of it by its stem; an English noun hyphenated to a Hungarian word (UC14
+# "consistency-ellenőrzés": each dictionary takes its own part).
+GLUED_STEMS = {"hu": {"javintézked": "javító intézked"}}
+ENGLISH_STEMS = {"hu": {"consistency": "konzisztencia", "completeness": "teljesség",
+                        "compliance": "megfelelőség", "plausibility": "hihetőség"}}
+# A code's article by how its first letter is read (UC14/CP-5 "az HV-IP200"): only the
+# letters every reading starts the same way (H: "há", HV as a word; F: "ef" or "f" is left).
+_CONSONANT_CODE = "BCDGHJKPQTVWZ"
+_VOWEL_CODE = "AÁEÉIÍOÓÖŐUÚÜŰ"
+_CODE_AFTER = r"(?=[%s](?:[A-ZÁÉÍÓÖŐÚÜŰ]+[\d-]?|[A-ZÁÉÍÓÖŐÚÜŰ]*[\d-])[\w-]*)"
+_ARTICLE_AZ = re.compile(r"(?<![\w-])([Aa])z " + _CODE_AFTER % _CONSONANT_CODE)
+_ARTICLE_A = re.compile(r"(?<![\w-])([Aa]) " + _CODE_AFTER % _VOWEL_CODE)
+# Matrix M5-4 "bejelentésről,Suspicious": a comma glued between two words takes its space.
+_GLUED_COMMA = re.compile(r"(?<=[^\W\d_]{2}),(?=[^\W\d_]{2})")
+
+
+def _outside(text, pattern, one):
+    """`text` with `pattern` replaced by `one` outside fenced code, quotes, inline code,
+    links and addresses (_SKIP_SPANS)."""
+    out, fenced = [], False
+    for line in text.split("\n"):
+        if line.strip().startswith("```"):
+            fenced = not fenced
+        if fenced or line.strip().startswith("```"):
+            out.append(line)
+            continue
+        parts, last = [], 0
+        for match in _SKIP_SPANS.finditer(line):
+            parts += [pattern.sub(one, line[last:match.start()]), match.group(0)]
+            last = match.end()
+        parts.append(pattern.sub(one, line[last:]))
+        out.append("".join(parts))
+    return "\n".join(out)
+
+
+def _own_fixes(texts, code, fix, allowed=""):
+    """(texts, {as written: as corrected}) of the box's own fixes (40/5, above); a form a
+    source writes itself stays. `fix` False leaves the texts."""
+    found = {}
+    known = (allowed or "").lower()
+
+    def rule(pattern, value_of, sourced=False):
+        def one(match):
+            written = match.group(0)
+            if sourced and written.lower() in known:
+                return written
+            value = value_of(match)
+            if value == written:
+                return written
+            found[written] = value
+            return value if fix else written
+        return lambda text: _outside(text, pattern, one) if text else text
+
+    rules = []
+    stems = GLUED_STEMS.get(code) or {}
+    if stems:
+        rules.append(rule(re.compile(r"(?<![\w-])(%s)([^\W\d_]*)" % "|".join(
+            map(re.escape, stems)), re.IGNORECASE),
+            lambda m: _cased(m.group(1), stems[m.group(1).lower()]) + m.group(2), True))
+    english = ENGLISH_STEMS.get(code) or {}
+    if english:
+        rules.append(rule(re.compile(r"(?<![\w./\\@#-])(%s)-(?=[^\W\d_])" % "|".join(
+            map(re.escape, english)), re.IGNORECASE),
+            lambda m: _cased(m.group(1), english[m.group(1).lower()]) + "-", True))
+    if code == "hu":
+        rules.append(rule(_ARTICLE_AZ, lambda m: m.group(1) + " "))
+        rules.append(rule(_ARTICLE_A, lambda m: m.group(1) + "z "))
+    rules.append(rule(_GLUED_COMMA, lambda m: ", "))
+    for apply in rules:
+        texts = [apply(text) for text in texts]
+    return texts, found
+
+
+# 40/5 (AC8, UC35 "bisa"): words of another language the model slips into a Hungarian
+# answer that are no word of it and no term; the model's translation is taken whatever its
+# distance (the dictionary still has to take it).
+FOREIGN_SLIPS = {"hu": frozenset("bisa yang dengan untuk tidak sudah karena juga".split())}
+
+
+def _translation(word, value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if value.lower() == word.lower() or not (_SINGLE.fullmatch(value) or
+                                             _PAIR.fullmatch(value)):
+        return None
+    return (value[0].upper() if word[0].isupper() else value[0].lower()) + value[1:]
+
+
 def check_texts(texts, lang, allowed="", ask=None):
     """(texts, stats): `texts` with the misspelt words corrected (ADAPTER_SPELLCHECK=fix and
     `ask(system, user)` -> the model's reply) or as they are; stats says what was found, or
@@ -632,6 +726,10 @@ def _check_texts(texts, lang, allowed="", ask=None):
     # 39/4 (AB7, Matrix M1-4 "Megjegyzés:.decemberben"): any language
     texts, marks = _stacked_marks(texts, current == "fix")
     stops.update(marks)
+    # 40/5 (AC8): the box's own fixes (glued stems, English stems, a code's article, a
+    # glued comma)
+    texts, own = _own_fixes(texts, code, current == "fix", allowed)
+    stops.update(own)
     if stops and current == "fix":
         spans = [tokens(text or "", allowed) for text in texts]
     forms.update(stops)
@@ -689,9 +787,11 @@ def _check_texts(texts, lang, allowed="", ask=None):
             return texts, stats
         answers = _json_object(reply)
         proposed = {}
+        slips = FOREIGN_SLIPS.get(code) or frozenset()
         for word in chosen:
             value = _candidate(word, answers.get(word), chosen[word], hyphens.get(word, ())) \
-                or (answers and _accent_only(word, chosen[word]))
+                or (answers and _accent_only(word, chosen[word])) \
+                or (word.lower() in slips and _translation(word, answers.get(word)))
             if value:
                 proposed[word] = value
         if not proposed:

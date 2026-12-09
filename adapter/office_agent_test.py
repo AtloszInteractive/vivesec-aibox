@@ -738,16 +738,14 @@ class InputsAndControlsTest(StoreCase):
 
     def test_a_misspelt_word_of_the_result_is_corrected_the_sources_stay(self):
         # test 10 (Z8, UC04 Feladat mód): "javintézkedések" in a task's texts; a chat
-        # answer's spelling guard did not reach them
+        # answer's spelling guard did not reach them. 40/5: the box fixes this word itself,
+        # without a correction call
         model = ScriptedModel(
             plan(step("tetelek", "unique rows"),
                  step("osszesites", "sum per cost centre", uses=["tetelek"], output=True,
                       title="Javintézkedések költséghelyenként"),
                  summary="A javintézkedések költsége."),
-            sql(BASE), sql(SUMMARY),
-            {"content": json.dumps({"javintézkedések": "javító intézkedések",
-                                    "Javintézkedések": "Javító intézkedések"},
-                                   ensure_ascii=False)})
+            sql(BASE), sql(SUMMARY))
         unknown = {"javintézkedések", "Javintézkedések", "Logisztika"}
 
         def rag(code, words, accept, hyphen):
@@ -759,9 +757,8 @@ class InputsAndControlsTest(StoreCase):
         self.assertEqual(result["plan"]["summary"], "A javító intézkedések költsége.")
         self.assertEqual(result["steps"][1]["title"], "Javító intézkedések költséghelyenként")
         self.assertEqual(result["tables"][0]["rows"], [["Gyártás", 150], ["Logisztika", 30]])
-        self.assertEqual(result["model_calls"][-1]["role"], "spelling")
+        self.assertNotEqual(result["model_calls"][-1]["role"], "spelling")
         self.assertIn("javintézkedések", result["spelling"]["fixed"])
-        self.assertNotIn("Logisztika", model.calls[-1]["user"])
         # off: no check, no call
         model = ScriptedModel(
             plan(step("osszesites", "sum", output=True, title="Javintézkedések")), sql(SUMMARY))
@@ -770,6 +767,25 @@ class InputsAndControlsTest(StoreCase):
             result = self.run_task(model)
         self.assertEqual(result["steps"][0]["title"], "Javintézkedések")
         self.assertNotIn("spelling", result)
+
+    def test_a_misspelt_word_of_a_control_s_rule_is_corrected(self):
+        # 40/5 (AC6, UC20 .57): "Referencia-shűrés" was left in a control's text
+        control = dict(CONTROL, rule="A Referencia-shűrés után az összeg egyezik.")
+        model = ScriptedModel(
+            two_steps(controls=[control]), sql(BASE), sql(SUMMARY),
+            controls(osszeg_egyezik=TOTAL_CONTROL),
+            {"content": json.dumps({"shűrés": "szűrés"}, ensure_ascii=False)})
+
+        def rag(code, words, accept, hyphen):
+            data = {"unknown": {word: ["szűrés"] for word in words if word == "shűrés"}}
+            return dict(data, hyphen={}) if hyphen else data
+        with mock.patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "fix"}), \
+                mock.patch.object(spelling, "_rag_call", side_effect=rag):
+            result = self.run_task(model)
+        self.assertEqual(result["controls"][0]["rule"],
+                         "A Referencia-szűrés után az összeg egyezik.")
+        self.assertEqual(result["model_calls"][-1]["role"], "spelling")
+
     def test_an_english_word_in_a_question_and_its_options_is_replaced(self):
         # test 9, .50 (UC16): "mikor planned pótolni" in a question the user answers
         model = ScriptedModel(
@@ -1214,6 +1230,30 @@ class RuleSourcesTest(StoreCase):
         self.assertEqual(result["questions"][0]["status"], "open")
         self.assertIn("Kihagyjuk a duplikált sort?", result["text"])
         self.assertEqual([entry["name"] for entry in self.store.catalog()], ["szamla"])
+
+    def test_a_question_judging_a_deviation_is_a_finding_a_missing_input_is_asked(self):
+        # 40/5 (UC14 .57): "10 kijelző a 12 helyett: elfogadja vagy hiánypótlást kér?"
+        judging = {"name": "kijelzo", "question": "Az ajánlat 10 kijelzőt vállal a 12 helyett. "
+                   "Elfogadja az eltérést, vagy hiánypótlást kér?",
+                   "options": ["Elfogadom", "Hiánypótlást kérek"], "default": "Hiánypótlást kérek"}
+        missing = {"name": "arkalkulacio", "question": "A K13 egységárához hiányzik a "
+                   "jóváhagyott árkalkuláció. Melyik dokumentum tartalmazza?",
+                   "options": [], "default": None}
+        result = self.run_task(ScriptedModel(plan(step("osszesites", output=True),
+                                                  questions=[judging, missing])))
+        self.assertEqual(result["status"], office_agent.QUESTION)
+        self.assertEqual([q["name"] for q in result["questions"]], ["arkalkulacio"])
+        self.assertIn(office_agent.JUDGED_NOTE % "kijelzo", result["plan"]["assumptions"])
+        # alone, it does not stop the task; answered, it stays the user's answer
+        count = sql("SELECT count(*) AS n FROM szamla")
+        result = self.run_task(ScriptedModel(plan(step("osszesites", output=True),
+                                                  questions=[judging]), count))
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["questions"], [])
+        result = self.run_task(ScriptedModel(plan(step("osszesites", output=True),
+                                                  questions=[judging]), count),
+                               params={"kijelzo": "Elfogadom"})
+        self.assertEqual([q["name"] for q in result["questions"]], ["kijelzo"])
 
     def test_an_answered_question_runs_and_an_assumed_one_is_reported(self):
         question = {"name": "duplikalt", "question": "Kihagyjuk a duplikált sort?",
