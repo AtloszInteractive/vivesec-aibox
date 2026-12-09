@@ -1865,14 +1865,20 @@ def translation_ok(source, translated):
 
 
 def _apply_translations(report, items, refs, translations):
-    def pick(key, fallback):
+    """Puts the editor's translations in place; [(holder, key, index)] of the labels it
+    took from the editor (41/5: spelling-checked by _spell, never a source's header)."""
+    edited = []
+
+    def pick(key, fallback, where=None):
         value = translations.get(key) if key else None
         if key and translation_ok(items.items[key], value):
+            if where is not None:
+                edited.append(where)
             return value.strip()
         return fallback
 
-    def column(key, label, origin):
-        picked = pick(key, label)
+    def column(key, label, origin, where):
+        picked = pick(key, label, where)
         # a task query's alias, even one the editor gave back as it was, reads as a label
         return pretty_label(picked) if origin == "plan" else picked
 
@@ -1882,17 +1888,18 @@ def _apply_translations(report, items, refs, translations):
         own = wording.get("labels") or []
         sourced = table.get("sourced") or []
         table["name"] = (wording.get("title") or {}).get(lang) or (
-            pick(title, table["name"]) if table["origin"] == "recipe"
-            else pretty_label(pick(title, table["name"])))
+            pick(title, table["name"], (table, "name", None)) if table["origin"] == "recipe"
+            else pretty_label(pick(title, table["name"], (table, "name", None))))
         table["columns"] = [
             (own[index].get(lang) if index < len(own) else None) or
             (label if _kept_header(sourced, index, label) else
-             column(key, label, "plan" if _identifier(label) else table["origin"]))
+             column(key, label, "plan" if _identifier(label) else table["origin"],
+                    (table, "columns", index)))
             for index, (key, label) in enumerate(zip(labels, table["columns"]))]
-    report["codes"] = {value: pick(key, value.replace("_", " "))
+    report["codes"] = {value: pick(key, value.replace("_", " "), (report, "codes", value))
                        for value, key in refs["codes"].items()}
     for control, key in zip(report["controls"], refs["controls"]):
-        control["rule"] = pick(key, control["rule"])
+        control["rule"] = pick(key, control["rule"], (control, "rule", None))
     report["assumptions"] = [pick(key, item) for key, item in
                              zip(refs["assumptions"], report["assumptions"])]
     report["not_covered"] = [pick(key, item) for key, item in
@@ -1900,10 +1907,11 @@ def _apply_translations(report, items, refs, translations):
     for question, key in zip(report["open_questions"], refs["questions"]):
         question["question"] = pick(key, question["question"])
     for method, key in zip(report["methods"], refs["methods"]):
-        method["title"] = pick(key, method["title"])
+        method["title"] = pick(key, method["title"], (method, "title", None))
     for row, (name_key, unit_key) in zip(report["parameters"], refs["parameters"]):
-        row["label"] = pretty_label(pick(name_key, row["label"]))
-        row["unit_label"] = pick(unit_key, param_unit(row))
+        row["label"] = pretty_label(pick(name_key, row["label"], (row, "label", None)))
+        row["unit_label"] = pick(unit_key, param_unit(row), (row, "unit_label", None))
+    return edited
 
 
 # -- the editor ------------------------------------------------------------------------
@@ -2304,7 +2312,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
                     report["editor"].setdefault("contradicted", []).extend(removed)
     report["editor"]["status"] = "written" if found is not None else \
         ("failed" if model is not None and result.get("status") != QUESTION else "none")
-    _apply_translations(report, items, refs, translations)
+    edited = _apply_translations(report, items, refs, translations)
     _readable_headers(report, _source_headers(store), lang)
     _accented_headers(report, store, texts, result.get("request"), lang)
     names = plain_names(report, result)
@@ -2341,7 +2349,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
         report["sections"].append({"heading": phrase("tables", lang), "text": "",
                                    "tables": rest})
     _fix_english(report, result, store, texts, model)
-    _spell(report, result, model, store, texts)
+    _spell(report, result, model, store, texts, labels=edited)
     _mark_scripts(report, result, store, texts, engine=True)
     _mark_instructions(report, result, store, texts)
     _screen_texts(report)
@@ -2756,10 +2764,12 @@ def _fix_english(report, result, store=None, texts=(), model=None):
         question["question"] = fix(question.get("question"))
 
 
-def _spell(report, result, model, store=None, texts=()):
+def _spell(report, result, model, store=None, texts=(), labels=()):
     """Tests 6-7 (V4): the misspelt words of the editor's own text (title, summary, section
-    headings and texts; test 10, Z8: the notes and open questions too; never a table, a
-    cell or a source's words) corrected by one short
+    headings and texts; test 10, Z8: the notes and open questions too; 41/5, AD9 UC04
+    "Elterési szint": the table names, column labels, codes, control rules and parameter
+    labels it translated, `labels` [(holder, key, index)] of _apply_translations; never a
+    source's header, the box's own wording, a cell or a source's words) corrected by one short
     model call (spelling.py, ADAPTER_SPELLCHECK); `editor.spelling` says what it did. Test
     10 (33/6): then the broken sentences of a Hungarian report smoothed by one more short
     call (answer_guard.smooth_texts, ADAPTER_SMOOTH); `editor.smoothed` counts them."""
@@ -2774,18 +2784,40 @@ def _spell(report, result, model, store=None, texts=()):
         (question, "question") for question in report.get("open_questions") or []
         if isinstance(question.get("question"), str)]
 
+    def label_of(holder, key, index):
+        try:
+            value = holder.get(key) if index is None else holder[key][index]
+        except (KeyError, IndexError, TypeError):
+            return ""
+        return value if isinstance(value, str) else ""
+
+    labels = [where for where in labels or () if label_of(*where)]
+
     def get(key, index):
         return report[key] if index is None else report["sections"][index].get(key) or ""
 
+    # a translated label is the editor's word, not the sources'
+    translated = {(id(holder), key, index) for holder, key, index in labels}
     allowed = "\n".join([_script_sources(result, store, texts)] + [
         part for table in report["tables"]
-        for part in [table.get("name") or ""] + list(table.get("columns") or [])])
+        for part in ([table.get("name") or ""] if (id(table), "name", None) not in translated
+                     else []) + [
+            column for index, column in enumerate(table.get("columns") or [])
+            if (id(table), "columns", index) not in translated]])
 
     ask = _model_ask(model, spelling.NUM_PREDICT, spelling.MODEL_TIMEOUT, spelling.SAMPLING)
     out, stats = spelling.check_texts([get(key, index) for key, index in fields] +
-                                      [holder[key] for holder, key in notes],
+                                      [holder[key] for holder, key in notes] +
+                                      [label_of(*where) for where in labels],
                                       report["lang"], allowed, ask=ask)
-    for (holder, key), value in zip(notes, out[len(fields):]):
+    for (holder, key, index), value in zip(labels, out[len(fields) + len(notes):]):
+        if value == label_of(holder, key, index):
+            continue
+        if index is None:
+            holder[key] = value
+        else:
+            holder[key][index] = value
+    for (holder, key), value in zip(notes, out[len(fields):len(fields) + len(notes)]):
         holder[key] = value
     out = out[:len(fields)]
     smoothed = 0

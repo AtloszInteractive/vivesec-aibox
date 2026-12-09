@@ -491,10 +491,12 @@ _ENGLISH_WORDS = frozenset("""
     usually generally probably mainly
     further furthermore moreover nevertheless nonetheless meanwhile whereas hence
     instead besides nearly almost exactly safely need needs based
+    completely entirely partially clearly particularly
 """.split()) | _ENGLISH_TERMS
 # Test 9 (X40): "physically" -- an English adverb no ASCII-only Hungarian word ends like.
+# 41/5 (AD9, UC29 "completely hiányoznak"): "-etely", "-utely", "-irely", "-arly" too.
 _ENGLISH_ADVERB = re.compile(r"[a-z]{3,}(?:ically|ously|ively|fully|ingly|ately|ently|antly"
-                             r"|ally)")
+                             r"|ally|etely|utely|irely|arly)")
 
 
 def _is_english(word):
@@ -940,7 +942,10 @@ _ENGLISH_FIX = {"Hungarian": {
     # test 10 (33/6, CP-5 "Egy further megállapítás")
     "further": "további", "furthermore": "továbbá", "moreover": "ráadásul",
     "nevertheless": "ennek ellenére", "nonetheless": "ennek ellenére",
-    "meanwhile": "eközben", "whereas": "míg", "hence": "ezért"}}
+    "meanwhile": "eközben", "whereas": "míg", "hence": "ezért",
+    # 41/5 (AD9, UC29 "completely hiányoznak")
+    "completely": "teljesen", "entirely": "teljesen", "fully": "teljesen",
+    "partially": "részben", "clearly": "egyértelműen", "particularly": "különösen"}}
 _SENTENCE_GAP = re.compile(r"((?<=[.!?;])\s+)")
 
 
@@ -1363,7 +1368,11 @@ SMOOTH_SYSTEM = (
     "You proofread Hungarian sentences a language model wrote. Most are correct. A few may "
     "be ungrammatical or make no sense: a wrong or missing word, a wrongly formed word (a "
     "wrong conjugation, ending or compound), a broken construction, a word of another "
-    "language, a garbled phrase. For each such sentence give the corrected "
+    "language, a garbled phrase, a wrong conjunction (\"hol\" where \"holott\" is meant). "
+    "A text addresses its reader one way throughout: when most of its sentences use the "
+    "formal address (\"Önök\", \"tekintsék\"), a sentence in the informal one "
+    "(\"tekintsétek\", \"nektek\") is wrong, and the other way round. For each such sentence "
+    "give the corrected "
     "sentence with the smallest change that makes it correct, natural Hungarian with the "
     "meaning the writer intended. Keep every number, date, code, name, file name, quoted "
     "text and [#n] marker exactly as written; never add or leave out information. Leave a "

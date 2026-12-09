@@ -222,7 +222,7 @@ Matrix) passes `answer_guard.py` after the model wrote it, on every model:
   hunspell (a dev machine), with the rag_service down, on a time-out or an unusable reply
   the answer stays as it is; a text mostly of unknown words (another language) is left
   alone. The task report's own text (title, summary, section headings and texts; never
-  a table, a label or a cell) gets the same check in the task's GPU class
+  a source's header or a cell) gets the same check in the task's GPU class
   (`editor.spelling`), which reaches the DOCX, PPTX and XLSX.
   Test 10 (33/6; UC39 "szamlazas", "Konyvelt" in an otherwise accented answer): with
   `fix`, a Hungarian word written without any accent takes Hunspell's only suggestion
@@ -259,6 +259,20 @@ Matrix) passes `answer_guard.py` after the model wrote it, on every model:
   glued between two words ("bejelentésről,Suspicious"). A word of another language that is
   no term ("bisa", `FOREIGN_SLIPS`) takes the model's translation whatever its distance.
   The rule texts of the model's own controls are checked too ("Referencia-shűrés").
+  41/5 (the .58 test, AD9): the labels the report editor translated (table names, column
+  labels, codes, control rules, parameter labels: UC04 "Elterési szint", "Összoglaló")
+  are checked with the report's text, and no longer let the same word through in it; a
+  source's header and the box's own wording stay unchecked. When the model gives no
+  correction (no reply, a failed call, nothing for the word) or there is no model, a word
+  takes Hunspell's certain one: its only accent-only suggestion of an accented word
+  ("Elterési" → "Eltérési"), or its only suggestion that puts back one to four letters
+  ("Összoglaló" → "Összefoglaló"); "Gyakratév" ("Gyakran") stays for the smoothing. Of
+  several accent-only suggestions of an unaccented word, the one a source or the question
+  writes is taken ("Felelos" → "Felelős"). A word Hunspell takes but that is one letter
+  off a long term of the question or the sources ("Elérésmátrix" for "eltérésmátrix",
+  nine letters or more, the difference in the first 60%) goes to the correction call
+  with that term (`stats.near`); only the term itself is taken, and only when the model
+  gives it.
 - **Smoothing** (test 10, 33/6; UC38 "ki van töltve nélkülözve", "érdemes mielőtt
   intéznie", CP-5 "Egy further megállapítás"; `ADAPTER_SMOOTH`, default `on`, only with
   `ADAPTER_SPELLCHECK=fix`): the model breaks a Hungarian sentence now and then while it
@@ -275,7 +289,9 @@ Matrix) passes `answer_guard.py` after the model wrote it, on every model:
   `ADAPTER_SMOOTH_BUDGET` (default 30 s, 5-600, invalid = 30) bounds the call, its wait
   for the GPU included (`gpu_gate.within`/`bounded`); one that does not fit leaves the
   guarded answer as it is and logs `smoothing skipped: not done within its Ns budget`.
-  An answer without accents is left to the accent restoring.
+  An answer without accents is left to the accent restoring. 41/5 (AD9, CP-5): the prompt
+  names a mixed form of address ("tekintsétek" in a formal letter) and a wrong
+  conjunction ("hol" for "holott") as broken too.
 
 The Office task engine marks a foreign script the same way, without asking again, in
 every text of its result the user reads: the tables (titles, column labels, text cells),

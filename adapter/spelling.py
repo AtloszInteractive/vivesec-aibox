@@ -392,12 +392,17 @@ def _sentence(text, start, end, limit=220):
     return sentence
 
 
-def prompt(code, unknown, contexts, hyphens=None):
+def prompt(code, unknown, contexts, hyphens=None, near=None):
     lines = ["WORDS:"]
     for i, word in enumerate(unknown, 1):
         suggestions = ", ".join(unknown[word][:MAX_SUGGESTIONS]) or "-"
         line = '%d. "%s" in: "%s" (dictionary suggestions: %s)' % (
             i, word, contexts.get(word, ""), suggestions)
+        if (near or {}).get(word):
+            # 41/5: a real word one letter off the sources' term
+            line = '%d. "%s" in: "%s" (the dictionary knows this word, but the request or ' \
+                'a source writes "%s": give that when the sentence means it, else keep the ' \
+                'word)' % (i, word, contexts.get(word, ""), near[word])
         if (hyphens or {}).get(word):
             # 35/4: the 6-3 rule; the box takes only one of these spellings
             line += (" (a compound of three or more members and more than six syllables: "
@@ -477,21 +482,41 @@ def _accent_only(word, suggestions):
     return _candidate(word, found.pop()) if len(found) == 1 else None
 
 
+def _dictionary_fix(word, suggestions):
+    """41/5 (AD9, UC04 "Elterési", "Összoglaló"): the dictionary's certain correction of a
+    word the model gave no correction for (no reply, a failed call, a word past MAX_FIX):
+    its one accent-only suggestion ("Elterési" -> "Eltérési"; a word without any accent
+    went through _accent_restore and its guards), or its only suggestion when that is the
+    word with the letters it left out ("Összoglaló" -> "Összefoglaló")."""
+    value = None if word.isascii() else _accent_only(word, suggestions)
+    if value:
+        return value
+    found = [s for s in suggestions or () if isinstance(s, str)]
+    if len(found) == 1 and len(word) >= _MIN_GLUED_WORD and " " not in found[0] and \
+            _dropped(word, found[0]):
+        return _candidate(word, found[0])
+    return None
+
+
 def _unaccented(text):
     return "".join(c for c in unicodedata.normalize("NFKD", text)
                    if not unicodedata.combining(c))
 
 
-def _accent_restore(word, suggestions):
+def _accent_restore(word, suggestions, preferred=()):
     """Test 10 (33/6; UC39 "szamlazas", UC04 "Eleresi"): the dictionary's one suggestion
     for a word written without any accent that differs from it in its accents alone
     ("számlázás"; "ertek" has two: "érték", "értek"), in the word's initial case, else
-    None. No distance limit: only accents change."""
+    None. No distance limit: only accents change. 41/5 (AD9, demo 01 "Felelos": "Felelős",
+    "Felélős", "Félélős"): of several, the one `preferred` (the sources' words, lower case)
+    holds, when it holds only one."""
     if not word.isascii():
         return None
     folded = word.lower()
     found = {s for s in suggestions or () if isinstance(s, str) and s.lower() != folded
              and len(s) == len(word) and _unaccented(s.lower()) == folded}
+    if len({s.lower() for s in found}) > 1:
+        found = {s for s in found if s.lower() in preferred}
     if len({s.lower() for s in found}) != 1:
         return None
     value = found.pop()
@@ -520,6 +545,49 @@ def _restorable(code, restored, allowed):
         return {}
     rejected = _rag_spell(code, list(kept), accept=RESTORE_FOREIGN)
     return {word: value for word, value in kept.items() if word in rejected}
+
+
+# 41/5 (AD9, UC04 "Elérésmátrix" for the request's "eltérésmátrix"): a long word the
+# dictionary takes as a compound of its own, one letter off a term the request or a source
+# writes, the difference in its first part (an ending differs at the end: "kifizetése").
+# Another real word may be meant ("felszámolás" / "elszámolás"): never replaced by the box,
+# only named to the correction call beside the term; the model decides.
+NEAR_MIN_LETTERS = 9
+NEAR_HEAD_SHARE = 0.6
+MAX_NEAR = 4
+
+
+def _near_terms(words, allowed):
+    """{word: the term it is one letter off} of the `words` (the dictionary takes them),
+    each with one such term of `allowed` (the term with its ending cut off when it has one
+    and the word has not)."""
+    long_words = [word for word in words if len(word) >= NEAR_MIN_LETTERS and "-" not in word]
+    if not long_words:
+        return {}
+    stems = {}
+    for term in _prose_words(allowed):
+        if len(term) < NEAR_MIN_LETTERS or "-" in term:
+            continue
+        for cut in range(NEAR_MIN_LETTERS - 1, len(term) + 1):
+            if cut == len(term) or _glued_ending(term[cut:]):
+                stems.setdefault(term[cut - 3:cut], set()).add(term[:cut])
+    found = {}
+    for word in long_words:
+        folded = word.lower()
+        near = set()
+        for stem in stems.get(folded[-3:], ()):
+            if abs(len(stem) - len(folded)) > 1 or stem == folded or \
+                    _distance(folded, stem) != 1:
+                continue
+            first = next((i for i, (a, b) in enumerate(zip(folded, stem)) if a != b),
+                         min(len(folded), len(stem)))
+            if first < NEAR_HEAD_SHARE * len(folded):
+                near.add(stem)
+        if len(near) == 1:
+            found[word] = _cased(word, near.pop())
+        if len(found) >= MAX_NEAR:
+            break
+    return found
 
 
 def _replace(texts, spans, fixes):
@@ -756,8 +824,11 @@ def _check_texts(texts, lang, allowed="", ask=None):
             return texts, stats
         stats["unknown"] = list(unknown)
         # Test 10 (33/6): a word without its accents the dictionary knows one way only
+        # (41/5: or one way the sources write)
+        preferred = _prose_words(allowed) if current == "fix" and code == "hu" else set()
         restored = {word: value for word, value in (
-            (word, _accent_restore(word, found)) for word, found in rejected_all.items())
+            (word, _accent_restore(word, found, preferred))
+            for word, found in rejected_all.items())
             if value} if current == "fix" and code == "hu" else {}
         restored = _restorable(code, restored, allowed)
         # 35/4: the 6-3 rule's only spelling of a long compound
@@ -767,32 +838,49 @@ def _check_texts(texts, lang, allowed="", ask=None):
         spans = [found + more for found, more in zip(spans, accents)]
         unknown = {word: list(dict.fromkeys(hyphens.get(word, []) + found))
                    for word, found in unknown.items() if word not in restored}
-        if not unknown or current != "fix" or ask is None:
+        near = _near_terms([word for word in words if word not in rejected_all], allowed) \
+            if current == "fix" and code == "hu" and ask is not None else {}
+        if near:
+            stats["near"] = dict(near)
+        if not (unknown or near) or current != "fix" or ask is None:
+            if current == "fix":
+                # 41/5: without a model, the dictionary's certain corrections
+                restored.update({word: value for word, value in (
+                    (word, _dictionary_fix(word, found)) for word, found in unknown.items())
+                    if value})
             stats["fixed"] = restored
             return (_replace(texts, spans, restored) if restored else texts), stats
         chosen = dict(list(unknown.items())[:MAX_FIX])
+        chosen.update({word: [term] for word, term in near.items()})
         contexts = {}
         for text, found in zip(texts, spans):
             for start, end, word in found:
                 if word in chosen and word not in contexts:
                     contexts[word] = _sentence(text, start, end)
-        system, user = prompt(code, chosen, contexts, hyphens)
+        system, user = prompt(code, chosen, contexts, hyphens, near)
         try:
             reply = ask(system, user)
-        except Exception as e:  # noqa: BLE001 -- the text stays as it is
+        except Exception as e:  # noqa: BLE001 -- only the dictionary's certain fixes then
             if type(e).__name__ == "GenerationCancelled" or getattr(e, "code", None) == \
                     "cancelled":
                 raise
             stats["error"] = "model: %s" % str(e)[:200]
-            return texts, stats
-        answers = _json_object(reply)
+            reply = None
+        answers = _json_object(reply) if reply is not None else {}
         proposed = {}
         slips = FOREIGN_SLIPS.get(code) or frozenset()
-        for word in chosen:
-            value = _candidate(word, answers.get(word), chosen[word], hyphens.get(word, ())) \
-                or (answers and _accent_only(word, chosen[word])) \
-                or (word.lower() in slips and _translation(word, answers.get(word)))
+        for word in unknown:
+            given = answers.get(word) if word in chosen else None
+            value = _candidate(word, given, unknown[word], hyphens.get(word, ())) \
+                or (word in chosen and answers and _accent_only(word, unknown[word])) \
+                or (not isinstance(given, str) and _dictionary_fix(word, unknown[word])) \
+                or (word.lower() in slips and _translation(word, given))
             if value:
+                proposed[word] = value
+        for word, term in near.items():
+            # only the sources' term itself, and only when the model chose it
+            value = _candidate(word, answers.get(word), [term])
+            if value and value.lower() == term.lower():
                 proposed[word] = value
         if not proposed:
             stats["fixed"] = restored

@@ -282,6 +282,11 @@ class EnglishSlipTest(unittest.TestCase):
                                            "all employees with a contract."),
                 ("A dokumentum physically nem érhető el a mappában.", ["physically"],
                  "A dokumentum fizikailag nem érhető el a mappában."),
+                # 41/5 (AD9, UC29)
+                ("A szerződésszámok completely hiányoznak a táblából.", ["completely"],
+                 "A szerződésszámok teljesen hiányoznak a táblából."),
+                ("Az export particularly a márciusi tételeknél hiányos.", ["particularly"],
+                 "Az export különösen a márciusi tételeknél hiányos."),
                 ("A gépen az állásidő aránya consistently magasabb maradt.", ["consistently"],
                  None),
                 # an English stem with a Hungarian ending: asked again, never guessed
