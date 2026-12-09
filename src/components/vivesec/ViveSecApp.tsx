@@ -39,6 +39,7 @@ import {
   splitAuditFooter,
   speakableText,
   auditLines,
+  SAMPLING_TERMS,
 } from "./live-parse";
 import {
   askRag,
@@ -7025,7 +7026,9 @@ function LiveFooter({ meta }: { meta: LiveMeta }) {
             <li key={i}>
               {line.kind === "sources" && `${tm("Sources")}: `}
               {line.kind === "audit" && `${tm("Audit ID")}: `}
-              {renderInline(line.text)}
+              {line.kind === "sampling"
+                ? `${tm("Sampling")}: ${line.text.replace(SAMPLING_TERMS, (w) => tm(w))}`
+                : renderInline(line.text)}
             </li>
           ))}
         </ul>

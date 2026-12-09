@@ -107,6 +107,19 @@ def _table_name(hint, fallback):
     return "t_" + name if name.startswith("sqlite_") else name
 
 
+def _repeats_header(row, columns):
+    """A result row that only repeats its own column names ('"Kód"', '"Állapot"'): a header
+    row the model wrote as data (40/5, UC14 .57: the table of risks), no row of the result."""
+    matched = 0
+    for value, column in zip(row, columns):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        if not isinstance(value, str) or clean_name(value, "") != clean_name(column, ""):
+            return False
+        matched += 1
+    return matched >= 2
+
+
 def _unique(name, taken):
     if name not in taken:
         return name
@@ -732,6 +745,7 @@ class TableStore:
             taken.add(cleaned)
             names.append(cleaned)
         rows = [list(row) for row in rows]
+        rows = [row for row in rows if not _repeats_header(row, columns)]
         self._create(table, names, rows)
         self._register({"name": table, "kind": "result", "sql": sql, "sources": sources,
                         "columns": [{"name": column, "original": original,

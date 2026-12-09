@@ -96,6 +96,16 @@ class TableStoreTest(unittest.TestCase):
         with self.assertRaisesRegex(TableError, "no such table"):
             self.store.column_labels("nincs")
 
+    def test_a_header_row_the_model_wrote_as_data_is_left_out(self):
+        # 40/5 (UC14 .57): a raw, quoted header row in the table of risks
+        result = self.store.query(
+            "SELECT '\"Kód\"' AS \"Kód\", '\"Állapot\"' AS \"Állapot\", NULL AS megjegyzes "
+            "UNION ALL SELECT 'KOV-12', 'teljesül', 'Kód' "
+            "UNION ALL SELECT 'Kód', 'Kód', NULL", name="kockazat")
+        self.assertEqual(result["rows"], [["KOV-12", "teljesül", "Kód"], ["Kód", "Kód", None]])
+        self.assertEqual(self.store.table("kockazat")["rows"],
+                         [["KOV-12", "teljesül", "Kód"], ["Kód", "Kód", None]])
+
     def test_a_result_nothing_derives_from_can_be_dropped_and_redone(self):
         self.store.query("SELECT cikk FROM szamlaexport_2026_10", name="cikkek")
         self.store.query("SELECT count(*) AS n FROM cikkek", name="darab")

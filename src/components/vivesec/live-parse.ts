@@ -26,10 +26,11 @@ export type ParsedSlide = {
  *  every displayed answer. Split it off so it can be rendered as a real footer
  *  block instead of raw markdown inside the answer body. */
 export function splitAuditFooter(answer: string): { body: string; audit: string[] } {
-  const i = answer.indexOf("\n---\n");
+  // 40/5 (AC8): the footer follows the last rule; an answer with a rule of its own
+  // ("---" between its sections) showed the whole footer as raw English text.
+  const i = answer.lastIndexOf("\n---\n**Adatkontroll");
   if (i < 0) return { body: answer, audit: [] };
   const tail = answer.slice(i + 5).trim();
-  if (!tail.startsWith("**Adatkontroll")) return { body: answer, audit: [] };
   return {
     body: answer.slice(0, i).trimEnd(),
     audit: tail
@@ -43,7 +44,11 @@ export function splitAuditFooter(answer: string): { body: string; audit: string[
 /** One line of the audit footer as the screen shows it (E62): the confidence and the
  *  profile have their own badges, the sources and the audit id get a label in the
  *  screen's language, and the band message loses its internal "[degraded: …]" codes. */
-export type AuditLine = { kind: "sources" | "audit" | "note"; text: string };
+export type AuditLine = { kind: "sources" | "audit" | "sampling" | "note"; text: string };
+
+/** 40/5 (AC8): the terms of the adapter's sampling line ("Sampling: temperature 0, seed
+ *  4242; model calls: 2; 1 at temperature 0.3, seed 7"), each looked up on its own. */
+export const SAMPLING_TERMS = /\b(model calls|temperature|seed|off|at)\b/g;
 
 export function auditLines(lines: string[]): AuditLine[] {
   const out: AuditLine[] = [];
@@ -52,8 +57,10 @@ export function auditLines(lines: string[]): AuditLine[] {
     if (!line || /^(confidence score|profile)\s*:/i.test(line)) continue;
     const sources = /^(?:felhasznált források\s*\(sources\)|sources)\s*:\s*(.*)$/i.exec(line);
     const audit = /^audit id\s*:\s*(.*)$/i.exec(line);
+    const sampling = /^sampling\s*:\s*(.*)$/i.exec(line);
     if (sources) out.push({ kind: "sources", text: sources[1] });
     else if (audit) out.push({ kind: "audit", text: audit[1] });
+    else if (sampling) out.push({ kind: "sampling", text: sampling[1] });
     else {
       const note = line.replace(/\s*\[degraded:[^\]]*\]/i, "").trim();
       if (note) out.push({ kind: "note", text: note });

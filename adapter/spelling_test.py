@@ -287,11 +287,17 @@ class CheckTest(Base):
         self.assertEqual(stats["fixed"], {"eshetet": "esetet",
                                           "javintézkedések": "javító intézkedések"})
         # two words of another meaning, or one the dictionary rejects: no correction
-        for reply in ({"javintézkedések": "rossz intézkedések"},
-                      {"javintézkedések": "javintézkedések után"},
-                      {"javintézkedések": "eshetet intézkedések"}):
-            out, _ = spelling.check(text, "Hungarian", ask=self.ask(reply))
-            self.assertIn(" javintézkedések ", out)
+        # (40/5: "javintézkedések" is the box's own fix now; another glued word)
+        text = text.replace("javintézkedések", "karbintézkedések")
+        for reply in ({"karbintézkedések": "rossz intézkedések"},
+                      {"karbintézkedések": "karbintézkedések után"},
+                      {"karbintézkedések": "eshetet intézkedések"}):
+            with patch.dict(MISSPELT, {"karbintézkedések": ["karbantartási"]}):
+                out, _ = spelling.check(text, "Hungarian", ask=self.ask(reply))
+            self.assertIn(" karbintézkedések ", out)
+        out, _ = spelling.check(text.replace("karb", "jav"), "Hungarian",
+                                ask=self.ask({"javintézkedések": "rossz intézkedések"}))
+        self.assertIn(" javító intézkedések ", out)
 
     def test_a_full_stop_glued_inside_a_sentence(self):
         # test 10 (Z8, Matrix M1-4): "2026-ban.decemberre"
@@ -335,6 +341,36 @@ class CheckTest(Base):
         with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "mark"}):
             self.assertIn("Ft/oszlallag", spelling.check(text, "Hungarian")[0])
 
+    def test_the_box_s_own_fixes(self):
+        # 40/5 (AC8): CP-5 "javintézkedések" kept by the model, "az HV-IP200", UC14
+        # "consistency-ellenőrzés", Matrix M5-4 "bejelentésről,Suspicious"
+        text = ("Az HV-IP200 javintézkedéseit és a Javintézkedések listáját a "
+                "consistency-ellenőrzés után az IP300 és a UC14 mellett az F-12 és az "
+                "Hegyalja is írja a bejelentésről,Suspicious Activity Report szerint; "
+                "a „javintézkedés” idézet, az 1,5 és a `a,b` marad.")
+        out, stats = spelling.check(text, "Hungarian", ask=self.ask({}))
+        self.assertEqual(out, "A HV-IP200 javító intézkedéseit és a Javító intézkedések "
+                              "listáját a konzisztencia-ellenőrzés után az IP300 és az UC14 "
+                              "mellett az F-12 és az Hegyalja is írja a bejelentésről, "
+                              "Suspicious Activity Report szerint; a „javintézkedés” idézet, "
+                              "az 1,5 és a `a,b` marad.")
+        self.assertIn("javintézkedéseit", stats["fixed"])
+        # a source's own spelling stays; mark only reports
+        self.assertIn("javintézkedéseit", spelling.check(
+            "A javintézkedéseit.", "Hungarian", "javintézkedéseit")[0])
+        with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "mark"}):
+            out, stats = spelling.check(text, "Hungarian")
+        self.assertEqual(out, text)
+        self.assertIn("Az ", stats["unknown"])
+
+    def test_a_foreign_slip_takes_the_model_s_translation(self):
+        # 40/5 (AC8, UC35 "bisa"): no Hungarian word, far from its translation
+        text = "A riport alapján a csapat bisa teljesíteni a határidőt."
+        with patch.dict(MISSPELT, {"bisa": ["bisz"]}):
+            out, stats = spelling.check(text, "Hungarian", ask=self.ask({"bisa": "tudja"}))
+        self.assertEqual(out, "A riport alapján a csapat tudja teljesíteni a határidőt.")
+        self.assertIn("another language", self.asked[0][1])
+        self.assertEqual(stats["fixed"], {"bisa": "tudja"})
 class LlmTest(Base):
     def test_a_word_without_its_accents_gets_the_dictionary_s_only_spelling(self):
         # test 10 (33/6, UC39): "szamlazas", "Konyvelt" in an accented answer, a table cell

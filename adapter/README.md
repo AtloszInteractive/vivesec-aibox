@@ -249,6 +249,15 @@ Matrix) passes `answer_guard.py` after the model wrote it, on every model:
   a space (not between digits or in a code); a made-up word after a number's unit and a
   slash that the model cannot fix ("4 950 000 Ft/oszlallag") is dropped with its slash
   ("4 950 000 Ft"; "Ft/db" stays). The task notes are checked as well.
+  40/5 (the .57 test, AC8): with `fix`, in Hungarian, the box makes some fixes itself,
+  without the model, outside quotes, code and links: a glued stem the correction kept
+  ("javintézkedések" → "javító intézkedések", every form), an English noun hyphenated to a
+  Hungarian word ("consistency-ellenőrzés" → "konzisztencia-ellenőrzés"; a form a source
+  writes stays), a code's article by its first letter ("az HV-IP200" → "a HV-IP200", only
+  for letters read the same way by everyone: F, L, M, N, R, S, X, Y are left), and a comma
+  glued between two words ("bejelentésről,Suspicious"). A word of another language that is
+  no term ("bisa", `FOREIGN_SLIPS`) takes the model's translation whatever its distance.
+  The rule texts of the model's own controls are checked too ("Referencia-shűrés").
 - **Smoothing** (test 10, 33/6; UC38 "ki van töltve nélkülözve", "érdemes mielőtt
   intéznie", CP-5 "Egy further megállapítás"; `ADAPTER_SMOOTH`, default `on`, only with
   `ADAPTER_SPELLCHECK=fix`): the model breaks a Hungarian sentence now and then while it
@@ -2794,7 +2803,24 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   is refused when its result is no matrix any more (its status column is gone), has
   fewer columns, or lacks the row of a code the matrix held
   (`compliance_guard.reshaped`); the correction is logged with its `error` and the
-  earlier query runs again;
+  earlier query runs again. 40/5 (the .57 test): a requirement asked "in the offer's
+  price" (UC14 KOV-03, HL7) that a document's paragraph or list item on the same subject
+  bills apart ("külön megrendelés alapján … számlázásra") is a deviation, not "met" nor
+  "not verified" (`excepted`, the note in the reasoning). A checklist keyed by most of
+  the matrix's codes takes the codes it left out (UC20 K14) in its own words ("kész",
+  "hiányos"). A table beside the matrix that holds a requirement "not verified" which
+  the matrix holds met (UC14 KOV-12 in the table of risks) takes the matrix's status;
+  another open verdict there ("hiányos" of a checklist) stays and is reported as
+  contradicted. A result row that only repeats its own column names (a quoted header
+  row the model wrote as data) is left out of the stored table (`tablestore`). The
+  planner's question whether to accept a deviation or ask for clarification ("10
+  kijelző a 12 helyett: elfogadja vagy hiánypótlást kér?") is dropped with a note: a
+  deviation is a finding, its acceptance one of the report's open questions; a missing
+  input (UC20 K13's price calculation) is still asked. The report's editor text may not
+  call the result consistent ("az árrészlet konzisztens", "minden ellenőrzés
+  teljesült") while a control of the result failed: such sentences are left out and
+  listed in `editor.contradicted`. A column named a year whose values are whole years
+  is shown without thousands grouping ("2020", `year`);
 - an output step whose source column is empty in some rows while the request asks for
   sources (X26: UC14's KOV-04..12 written as "no commitment" from one template) is
   asked once, naming those rows, to look each up in the documents; a row that stays

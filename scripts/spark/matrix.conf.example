@@ -149,7 +149,9 @@ MATRIX_GRAPH_ADMINS=admin
 #ADAPTER_APP_MODE=analyst
 #ADAPTER_DEFAULT_LANG=hu
 #ADAPTER_UI_LANGUAGE=hu
-#ADAPTER_PURPOSE=required
+# optional: queries are logged, a case reference is not required; required
+# (the BV pilot) refuses a query without one.
+#ADAPTER_PURPOSE=optional
 #ADAPTER_PURPOSE_FIELDS=case_ref
 #ADAPTER_CASE_REF_PATTERN='(?:19|20)\d{2}/\d{1,7}(?:/\d{1,5})?'
 #ADAPTER_CASE_REF_EXAMPLE=2026/1113/2310
