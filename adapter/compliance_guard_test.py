@@ -916,6 +916,48 @@ class CrossCheckTest(unittest.TestCase):
     igazolt"; the list of unverified claims left out K05 and named met items; (UC14) the
     list of gaps left out KOV-07."""
 
+    def test_a_check_column_is_no_verdict_of_the_matrix(self):
+        # 40/4 (UC16 .57): "HR-ellenőrzés állapota" (ellenőrzött) was read as the matrix's
+        # open status: rows of R01, R03, R06 were added to the list of gaps, and the tally
+        # said "ellenőrzött 5"
+        matrix = {"name": "Mátrix", "columns": ["kod", "nev", "igazolas", "hr", "hiany"],
+                  "labels": {"kod": "Szerepkód", "nev": "Szerepkör megnevezése",
+                             "igazolas": "Bizonyítékok", "hr": "HR-ellenőrzés állapota",
+                             "hiany": "Hiányállapot"},
+                  "rows": [["R01", "Projektvezető", "Projektvezetői tanúsítvány, C szint",
+                            "ellenőrzött", "teljes"],
+                           ["R02", "Vezető villamostervező", "Villamos tervezői jogosultság",
+                            "ellenőrzött", "lejárt"],
+                           ["R03", "PLC-programozó", "IEC 61131-3 programozói tanúsítvány",
+                            "ellenőrzött", "teljes"],
+                           ["R05", "Minőségbiztosítási mérnök", "ISO 9001 belső auditor",
+                            "ellenőrizetlen", "ellenőrizetlen"]]}
+        gaps = {"name": "Hiányzó, lejárt vagy ellenőrizetlen igazolások", "columns":
+                ["kod", "tipus", "leiras"], "labels": {"kod": "Szerepkód", "tipus":
+                                                       "Hiány típusa", "leiras": "Leírás"},
+                "rows": [["R02", "lejárt", "TAN-0412 lejárt"],
+                         ["R05", "ellenőrizetlen", "HR nem ellenőrizte"]]}
+        self.assertIsNone(guard.cross_check([matrix, gaps]))
+        self.assertEqual(guard._state("ellenőrzött", False), "met")
+        self.assertEqual(guard._state("ellenőrizetlen", False), "open")
+        self.assertEqual(guard._state("ellenőrzendő", False), "open")
+
+    def test_verdicts_by_criteria_are_no_status_of_the_matrix(self):
+        # 40/4 (UC16, fix run 2): "Gyakorlat teljesül" (igen everywhere) was read as the
+        # matrix's status, so the list of gaps "held R02..R06 open, though met"
+        matrix = {"name": "Mátrix", "columns": ["kod", "nev", "tgy", "gyak", "allas", "hiany"],
+                  "labels": {"kod": "Szerepkör", "nev": "Szerepkör megnevezés",
+                             "tgy": "Tényleges gyakorlat (év)", "gyak": "Gyakorlat teljesül",
+                             "allas": "Állás teljesül", "hiany": "Hiány"},
+                  "rows": [["R01", "Projektvezető", 9, "igen", "igen", ""],
+                           ["R02", "Vezető villamostervező", 12, "igen", "igen",
+                            "Lejárt igazolás"],
+                           ["R03", "PLC-programozó", 6, "igen", "nem", "Állás küszöb alatt"]]}
+        gaps = {"name": "Hiányzó, lejárt vagy ellenőrizetlen igazolások", "columns":
+                ["kod", "tipus"], "labels": {"kod": "Szerepkör", "tipus": "Hiány típusa"},
+                "rows": [["R02", "Lejárt igazolás"], ["R03", "Állás küszöb alatt"]]}
+        self.assertIsNone(guard.cross_check([matrix, gaps]))
+
     MATRIX = {"name": "Megfelelési mátrix", "columns": COLUMNS, "labels": LABELS,
               "rows": rows(("K01", "Jótállás legalább 24 hónap", "24 hónap jótállás", "teljesül"),
                            ("K02", "IP68 védettség", "IP68", "teljesül"),

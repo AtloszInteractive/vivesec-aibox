@@ -40,6 +40,17 @@ So:
 - shortfalls(store, texts, outputs): a numbered item's figure in an output beyond the
   threshold a source table or a document's markdown table sets for it (UC16 R03: 10%
   monthly availability against the required 50%) that no output row marks as not met.
+- unregistered(store, skip): an id a source table refers to (kompetencia's igazolas_azon
+  TAN-0577) that the register of such ids (the certificate export keyed by
+  tanusitvany_azon, holding most of the referred ids) does not hold (UC16 R06, 40/4);
+  unregistered_unmarked() names the outputs no row of which says so.
+- availability(store, texts, request, skip): from a capacity plan (a person's booked or
+  available percentage per month), the months of the work's period in which an item's
+  holder is available less than the item's threshold (UC16 R03: 10% in 2027-02 and
+  2027-03 against 50%, hidden by an average); availability_unmarked() names the outputs
+  that do not mark them.
+- contradictions(outputs): a row whose status contradicts its own finding ("Lejárt
+  igazolás" beside "Teljesül", "Nincs hiányosság" beside "Nem teljesül").
 
 The office agent (office_agent.py) runs them after its steps; a finding goes to the
 reviewer for one round of corrections, and one still found makes the result partial with
@@ -202,11 +213,12 @@ def source_ids(store, texts, skip=()):
 
 # -- the reference date and the period --
 
-def _period(request, texts, tables):
+def _period(request, texts, tables, work=False):
     """(start, end, where): the task's reference date, the end of its period (or None)
     and what stated the reference date. A submission or reference date wins over a start
     date, the request over the documents over the tables; the earliest of the first kind
-    found. A date range under a period word is a start and an end."""
+    found. A date range under a period word is a start and an end. `work`: the start of
+    the work (a start date or the period's) wins over a submission date (40/4)."""
     starts, ends = [], []
 
     def read(line, where, rank):
@@ -248,7 +260,8 @@ def _period(request, texts, tables):
             starts.append((0, 0, only[0], "request"))
     if not starts:
         return None, None, None
-    _, _, start, where = min(starts)
+    _, _, start, where = min(starts, key=lambda item: (item[0] != 1, item[1], item[2])) \
+        if work else min(starts)
     end = max([day for day in ends if day > start], default=None)
     return start, end, where
 
@@ -902,4 +915,392 @@ def missing_codes(store, texts, request, outputs, skip=()):
                 missed += [_spell(family, number) for number in left]
         if missed:
             out.append((output["name"], missed))
+    return out
+
+
+# -- 40/4 (UC16 .57): references missing from their register --
+
+REGISTER_SHARE = 0.75   # the share of a column's ids its register must hold
+MIN_REGISTERED = 2      # ... and at least this many
+
+# A cell that says the record is not there ("nincs a nyilvántartásban", "missing").
+_ABSENT = _words("hiany", "missing", "nincs", "not found", "not in ", "not listed",
+                 "unregist", "unknown", "ismeretlen", "fehl", "nicht ", "unbekannt", "mangl",
+                 "ikke ", "ukendt", inner=("nem szerepel", "nem talal", "nem lelheto",
+                                           "nyilvantartatlan", "nicht vorhanden"))
+
+
+def _id_column(rows, index):
+    values = [str(row[index]).strip() for row in rows
+              if index < len(row) and row[index] not in (None, "")]
+    if not values or not all(_ITEM.fullmatch(value) and "-" in value for value in values):
+        return None
+    return values
+
+
+def _family(value):
+    return re.sub(r"\d", "#", value)
+
+
+def unregistered(store, skip=()):
+    """[{"token", "column", "source", "register", "key", "context"}]: the ids a source
+    table's column refers to (UC16 kompetencia_nyilvantartas.igazolas_azon: TAN-0577)
+    that its register leaves out: another source table whose column holds each of its
+    ids once (tanusitvanyok.tanusitvany_azon) and most of this column's ids
+    (REGISTER_SHARE). `context`: the other ids and codes of the referring row (its role
+    R06, its holder D-1047). Decided by matching the ids, not by a model."""
+    tables = _source_tables(store, set(skip or ()))
+    registers = []
+    for name, headers, rows in tables:
+        # a register is keyed by its first column of ids (tanusitvany_azon), not by an id
+        # it refers to further right (kompetencia's igazolas_azon)
+        for index, header in enumerate(headers):
+            values = _id_column(rows, index)
+            if not values:
+                continue
+            if len(values) == len(rows) and len(set(values)) == len(values):
+                registers.append((name, header, set(values)))
+            break
+    out, seen = [], set()
+    for name, headers, rows in tables:
+        for index, header in enumerate(headers):
+            values = _id_column(rows, index)
+            if not values:
+                continue
+            distinct = set(values)
+            families = {_family(value) for value in distinct}
+            best = None
+            for other, key, listed in registers:
+                if other == name or not families & {_family(value) for value in listed}:
+                    continue
+                matches = len(distinct & listed)
+                share = matches / float(len(distinct))
+                if matches >= MIN_REGISTERED and share >= REGISTER_SHARE and \
+                        (best is None or share > best[0]):
+                    best = (share, other, key, listed)
+            if best is None:
+                continue
+            _, other, key, listed = best
+            for row in rows:
+                token = str(row[index]).strip() if index < len(row) and \
+                    row[index] not in (None, "") else ""
+                if not token or token in listed or token in seen:
+                    continue
+                seen.add(token)
+                context = sorted({token_ for token_ in ids(_row_text(row))
+                                  if token_ != token and ("-" in token_ or
+                                                          _CODE.fullmatch(token_))})
+                out.append({"token": token, "column": header, "source": name,
+                            "register": other, "key": key, "context": context})
+    return out[:MAX_ITEMS]
+
+
+def unregistered_lines(found):
+    """The unregistered references as facts for a prompt (empty without any)."""
+    if not found:
+        return []
+    lines = ["", "Records referred to but missing from their register (computed by the "
+             "engine by matching the ids of the source tables):"]
+    for item in found:
+        lines.append("- %s (%s, column %s%s): not in the register %s (column %s)" % (
+            item["token"], item["source"], item["column"],
+            ", row of %s" % ", ".join(item["context"]) if item["context"] else "",
+            item["register"], item["key"]))
+    lines.append("A requirement whose evidence is such a record is not verified: name the "
+                 "record and that the register does not hold it as the reason in the row of "
+                 "its item, and never put another record of the same holder in its place. "
+                 "These facts are written in English for you only: say them in the words of "
+                 "the answer's language, never quoting this heading or its English words.")
+    return lines
+
+
+def _negative(row):
+    return any(isinstance(value, str) and not _no_gap(value) and
+               (verdict_checks.verdict(value) == "not_met" or _ABSENT.search(fold(value)))
+               for value in row)
+
+
+def unregistered_unmarked(found, outputs):
+    """[(title, [tokens])]: the unregistered references no output row names as missing
+    (a row naming the id with a negative verdict or a word of absence), though an output
+    row names their item or holder (R06's row built on another certificate, TAN-0560).
+    Reported for the first output naming the context."""
+    if not found:
+        return []
+    out = {}
+    for item in found:
+        marked, first = False, None
+        for output in outputs:
+            for row in output.get("rows") or []:
+                named = ids(_row_text(row))
+                if item["token"] in named and _negative(row):
+                    marked = True
+                elif first is None and named.intersection(item["context"]):
+                    first = output["name"]
+        if not marked and first is not None:
+            out.setdefault(first, []).append(item["token"])
+    return list(out.items())
+
+
+# -- 40/4 (UC16 .57): availability by month, from the capacity plan --
+
+# A header of the share booked elsewhere ("mas_projekt_foglaltsag_szazalek") or of the
+# availability itself.
+_BOOKED = _words("booked", "booking", "occupied", "allocat", "utiliz", "auslast", "belegt",
+                 "gebucht", "optaget", "belagt", "belaeg",
+                 inner=("foglalt", "lekot", "lefoglal"))
+_AVAILABLE = _words("availab", "verfugbar", "verfuegbar", "radighed", "tilgaeng",
+                    inner=("rendelkezesre all", "rendelkezesre_all", "rendelkezesreall"))
+_PERCENT_HEADER = _words("percent", "prozent", "procent", inner=("szazalek", "%"))
+_YEAR_MONTH = re.compile(r"^\s*((?:19|20)\d{2})\s?[-./]\s?(\d{1,2})\b")
+
+
+def _month_column(rows):
+    for index in range(max((len(row) for row in rows), default=0)):
+        values = [str(row[index]) if index < len(row) and row[index] is not None else ""
+                  for row in rows]
+        months = [_YEAR_MONTH.match(value) for value in values]
+        if all(months) and all(1 <= int(m.group(2)) <= 12 for m in months):
+            return index, [(int(m.group(1)), int(m.group(2))) for m in months]
+    return None
+
+
+def _holder_column(rows):
+    """The first column of ids that repeat (a person with a row per month)."""
+    for index in range(max((len(row) for row in rows), default=0)):
+        values = _id_column(rows, index)
+        if values and len(values) == len(rows) and len(set(values)) < len(values):
+            return index, values
+    return None
+
+
+def _share_column(headers, rows):
+    """(index, header, booked): the column of the share booked elsewhere (booked True)
+    or available, in percent (0-100): by its header, all its values numbers."""
+    for index, header in enumerate(headers):
+        folded = fold(header).replace("_", " ")
+        booked = bool(_BOOKED.search(folded))
+        if not booked and not _AVAILABLE.search(folded):
+            continue
+        numbers = [verdict_checks._number(row[index]) if index < len(row) else None
+                   for row in rows]
+        if any(number is None or not 0 <= number <= 100 for number in numbers):
+            continue
+        if not (_PERCENT_HEADER.search(folded) or max(numbers) > 1 or
+                any("%" in str(row[index]) for row in rows)):
+            continue
+        return index, header, booked
+    return None
+
+
+def availability(store, texts, request, skip=()):
+    """{"source", "column", "booked", "items": [{"code", "holder", "header", "limit",
+    "months": [(month, available)]}]}: the months of the period in which a numbered item's
+    holder is available for less than the threshold the sources set (UC16 R03, D-1043:
+    2027-02 and 2027-03 10% against the required 50%). The availability is read from a
+    capacity plan (a source table of a holder, a month and the share booked elsewhere or
+    available), as 100 minus the share booked elsewhere; the threshold from a column of
+    the item's minimal availability; the item's holder from a source row naming both.
+    None when any of them is missing (nothing is guessed)."""
+    skip = set(skip or ())
+    tables = _source_tables(store, skip)
+    plan = None
+    for name, headers, rows in tables:
+        if len(rows) < 2:
+            continue
+        months, holders = _month_column(rows), _holder_column(rows)
+        share = _share_column(headers, rows)
+        if months and holders and share and len({months[0], holders[0], share[0]}) == 3:
+            plan = (name, months[1], holders[1], share, rows)
+            break
+    if plan is None:
+        return None
+    name, months, holders, (index, column, booked), rows = plan
+    limits = {}
+    for code, entries in _limits(store, texts, skip).items():
+        for header, _topic, bound, number, percent in entries:
+            if bound == "ge" and _AVAILABLE.search(fold(header).replace("_", " ")):
+                limits.setdefault(code, (header, number * 100 if not percent and
+                                         number <= 1 else number))
+    if not limits:
+        return None
+    people = set(holders)
+    owners = {}
+    for _, _, table_rows in tables:
+        for row in table_rows:
+            text = _row_text(row)
+            codes = {m.group(0) for m in _CODE.finditer(text)} & set(limits)
+            named = {token for token in _ITEM.findall(text)} & people
+            if len(codes) == 1 and named:
+                owners.setdefault(codes.pop(), set()).update(named)
+    start, end, _ = _period(request, texts, tables, work=True)
+    items = []
+    for code in sorted(owners):
+        header, limit = limits[code]
+        for holder in sorted(owners[code]):
+            short = []
+            for (year, month), person, row in zip(months, holders, rows):
+                if person != holder:
+                    continue
+                first = datetime.date(year, month, 1)
+                last = datetime.date(year, month, calendar.monthrange(year, month)[1])
+                if (start is not None and last < start) or (end is not None and first > end):
+                    continue
+                value = verdict_checks._number(row[index])
+                available = 100 - value if booked else value
+                if available < limit:
+                    short.append(("%04d-%02d" % (year, month), available))
+            if short:
+                items.append({"code": code, "holder": holder, "header": header,
+                              "limit": limit, "months": sorted(short)})
+    if not items:
+        return None
+    return {"source": name, "column": column, "booked": booked, "items": items[:MAX_ITEMS]}
+
+
+def availability_lines(found):
+    """The months below the availability threshold as facts for a prompt."""
+    if not found:
+        return []
+    lines = ["", "Monthly availability below the threshold (computed by the engine from %s: "
+             "availability = %s in that month, in percent, months of the period):" % (
+                 found["source"], "100%% minus the column %s" % found["column"]
+                 if found["booked"] else "the column %s" % found["column"])]
+    for item in found["items"]:
+        lines.append("- %s (%s): %s; required at least %s%% (%s)" % (
+            item["code"], item["holder"], "; ".join(
+                "%s: %s%%" % (month, _shown(value)) for month, value in item["months"]),
+            _shown(item["limit"]), item["header"]))
+    lines.append("A month below the threshold means the requirement is not met: mark it in "
+                 "the row of the item, with the months and their figures, never only an "
+                 "average over the months. Write every availability and threshold as a "
+                 "percentage (10%, 50%), never as a fraction (0.1). These facts are written "
+                 "in English for you only: say them in the words of the answer's language, "
+                 "never quoting this heading or its English words.")
+    return lines
+
+
+def availability_unmarked(found, outputs):
+    """[(title, [labels])]: the items below their availability threshold in a month that
+    no output row marks (a negative verdict about the availability, or next to its month
+    or its figure), though an output row names the item or its holder. Labels: "R03:
+    2027-02 10% / 50%"."""
+    if not found:
+        return []
+    out = {}
+    for item in found["items"]:
+        names = {item["code"], item["holder"]}
+        months = [month for month, _ in item["months"]]
+        figures = {_shown(value) for _, value in item["months"]}
+        marked, first = False, None
+        for output in outputs:
+            headers = list(output.get("columns") or [])
+            for row in output.get("rows") or []:
+                if not ids(_row_text(row)) & names:
+                    continue
+                first = first or output["name"]
+                values = [value for value in row if isinstance(value, str)]
+                about = any(_AVAILABLE.search(fold(value)) or
+                            any(month in value for month in months) or
+                            any(re.search(r"(?<![\d,.])%s\s?%%" % re.escape(figure), value)
+                                for figure in figures) for value in values)
+                for position, value in enumerate(row):
+                    if not isinstance(value, str) or \
+                            verdict_checks.verdict(value) != "not_met":
+                        continue
+                    header = headers[position] if position < len(headers) else ""
+                    if about or _AVAILABLE.search(fold(header)):
+                        marked = True
+        if not marked and first is not None:
+            out.setdefault(first, []).append("%s: %s / %s%%" % (
+                item["code"], ", ".join("%s %s%%" % (month, _shown(value))
+                                        for month, value in item["months"]),
+                _shown(item["limit"])))
+    return list(out.items())
+
+
+# -- 40/4 (UC16 .57): a row whose status contradicts its own finding --
+
+# A finding cell that says there is nothing wrong ("Nincs hiányosság", "no gap").
+_NO_GAP = ("nincs hiany", "nincs elteres", "nincs problema", "nincs eszrevetel", "no gap",
+           "no deviation", "no issue", "no shortfall", "none", "keine abweichung",
+           "kein mangel", "keine", "ingen afvig", "ingen mangl", "ingen")
+_GAP_HEADER = _words("gap", "shortfall", "deviation", "issue", "mangel", "abweich", "afvig",
+                     "mangl", inner=("hiany", "elteres", "problema"))
+
+
+def _no_gap(value):
+    text = " ".join(re.findall(r"[a-z0-9]+", fold(value)))
+    return any(text == words or text.startswith(words + " ") or
+               (len(words) > 6 and text.startswith(words)) for words in _NO_GAP)
+
+
+def _status_columns(headers, rows):
+    """The status columns of a table: a status header, most of its values a verdict."""
+    out = []
+    for index, header in enumerate(headers):
+        if not _STATUS.search(fold(header)):
+            continue
+        values = [row[index] for row in rows if index < len(row)
+                  and isinstance(row[index], str) and row[index].strip()]
+        if values and sum(1 for value in values if verdict_checks.verdict(value)) \
+                >= 0.6 * len(values):
+            out.append(index)
+    return out
+
+
+def contradictions(outputs):
+    """[(title, [labels])]: rows whose status says one thing and their own finding the
+    other (UC16 .57: R02 "Lejárt igazolás" next to "Teljesül", R03 "Nincs hiányosság"
+    next to "Nem teljesül"): a met status beside a short finding that is negative (an
+    item called expired, or a "not met" verdict in a gap, status or validity column); a
+    not met status beside a gap column saying in words that there is none, with no
+    not met status beside a gap column saying in words that there is none, with no
+    negative finding in the row. The last status column is the row's status; a table whose
+    status columns rate criteria and disagree in a row has none. Labels:
+    "R02 (Lejárt igazolás / Teljesül)"."""
+    out = []
+    for output in outputs:
+        headers = list(output.get("columns") or [])
+        rows = [list(row) for row in output.get("rows") or []]
+        status = _status_columns(headers, rows)
+        if not status:
+            continue
+        # verdicts by criteria ("Gyakorlat teljesül", "Állás teljesül") at odds in a row:
+        # none of them is the row's status
+        if any(len({verdict_checks.verdict(row[index]) for index in status
+                    if index < len(row)} - {None}) > 1 for row in rows):
+            continue
+        status = status[-1]
+        key = _key_column(headers, rows)
+        labels = []
+        for row in rows:
+            state = verdict_checks.verdict(row[status]) if status < len(row) else None
+            if state is None:
+                continue
+            negative, clear = None, None
+            for position, value in enumerate(row):
+                header = fold(headers[position] if position < len(headers) else "")
+                if position == status or not isinstance(value, str) or not value.strip() \
+                        or len(value) > LONG_TEXT or _EXPLAIN.search(header):
+                    continue
+                folded = fold(value)
+                gap = bool(_GAP_HEADER.search(header))
+                if gap and _no_gap(value):
+                    clear = clear or value
+                elif (_EXPIRED.search(folded) and not _EXPIRING.search(folded)) or \
+                        (verdict_checks.verdict(value) == "not_met" and
+                         (gap or _STATUS.search(header) or _VALID.search(header))):
+                    negative = negative or value
+            if state == "met" and negative:
+                finding = negative
+            elif state == "not_met" and clear and not negative:
+                finding = clear
+            else:
+                continue
+            name = str(row[key]).strip() if key is not None and key < len(row) else ""
+            labels.append("%s (%s / %s)" % (name or "?", finding.strip(),
+                                             str(row[status]).strip()))
+        if labels:
+            out.append((output["name"], labels))
     return out
