@@ -25,6 +25,7 @@ import urllib.request
 import gpu_gate
 import answer_guard
 import arith_check
+import figure_owner
 import name_guard
 import self_correction
 import spelling
@@ -1792,7 +1793,12 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
     asked_corrected = bool(corrected)
     sources = [allowed] if allowed else []
     lead = arith_check.lead_clashes(content, sources) if content else []
-    if foreign or english or bare or clash or wrong or verdict or corrected or lead:
+    # 39/3 (AB5, UC38): "Héder Bálint ... 50 000 Ft", the amount of the name before it
+    documents = [str(c.get("text") or "") for c in contexts or []
+                 if c.get("origin") not in answer_guard.MODEL_ORIGINS]
+    owned = figure_owner.clashes(content, documents) if content and documents else []
+    asked_owned = bool(owned)
+    if foreign or english or bare or clash or wrong or verdict or corrected or lead or owned:
         sys.stderr.write("[adapter] answer: %s, asked again\n" % " and ".join(
             what for what, found in (("foreign script", foreign),
                                      ("English words %s" % english, english),
@@ -1802,7 +1808,8 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
                                      ("verdict against its result %s" % verdict, verdict),
                                      ("self-correction %s" % corrected, corrected),
                                      ("opening figure against its calculation %s"
-                                      % [c[2:] for c in lead], lead))
+                                      % [c[2:] for c in lead], lead),
+                                     ("amount of another person %s" % owned, owned))
             if found))
         rules = ([answer_guard.retry_rule(script_lang)] if foreign else []) + \
             ([answer_guard.english_rule(script_lang, english)] if english else []) + \
@@ -1811,7 +1818,8 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
             ([arith_rule(wrong)] if wrong else []) + \
             ([threshold_check.rule(verdict)] if verdict else []) + \
             ([self_correction.rule(corrected)] if corrected else []) + \
-            ([lead_rule(lead)] if lead else [])
+            ([lead_rule(lead)] if lead else []) + \
+            ([figure_owner.rule(owned)] if owned else [])
         _LAST_CALL.done_reason = None
         try:
             again, ec2, ed2 = call("\n".join(rules))
@@ -1828,9 +1836,10 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
                     3 * len(arith_check.wrong_equations(again)) + \
                     3 * bool(threshold_check.clash(again, question)) + \
                     3 * len(again_corrected) + \
-                    3 * len(arith_check.lead_clashes(again, sources)) < \
+                    3 * len(arith_check.lead_clashes(again, sources)) + \
+                    3 * len(figure_owner.clashes(again, documents)) < \
                     len(english) + 5 * bool(bare) + 3 * bool(clash) + 3 * len(wrong) + \
-                    3 * bool(verdict) + 3 * len(corrected) + 3 * len(lead):
+                    3 * bool(verdict) + 3 * len(corrected) + 3 * len(lead) + 3 * len(owned):
                 content, ec, ed = again, ec2, ed2
                 corrected = again_corrected
                 cut = last_done_reason() == "length"
@@ -1848,6 +1857,8 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
                 labels.append(self_correction.LABEL)
             if lead:
                 labels.append(LEAD_LABEL)
+            if asked_owned:
+                labels.append(figure_owner.LABEL)
     if hungarian and content:
         # Test 8 (X14): a connective the second call wrote again goes word by word; test 9
         # (X40): also one only the second call wrote.
@@ -1885,6 +1896,11 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
         # still correcting itself after the second call: said under the answer
         labels.append(self_correction.NOTED_LABEL)
         notes.append(self_correction.note(corrected, script_lang))
+    owned = figure_owner.clashes(content, documents) if owned and content else []
+    if owned:
+        # still another person's amount after the second call: said, not replaced
+        labels.append(figure_owner.NOTED_LABEL)
+        notes.append(figure_owner.note(owned, script_lang))
     if foreign:
         content, marked = answer_guard.mark_foreign(content, allowed)
         if marked:

@@ -3,6 +3,7 @@ import os
 import unittest
 from unittest import mock
 
+import figure_owner
 import llm
 import self_correction
 import spelling
@@ -321,6 +322,42 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertIn(self_correction.NOTED_LABEL, backend)
         # an answer that does not correct itself asks nothing
         _, _, calls = self.generate([fixed], lang="Hungarian")
+        self.assertEqual(len(calls), 1)
+
+    def test_a_correction_line_of_the_result_first_format_is_asked_again(self):
+        # 39/3 (AB4, .56 retest, UC39): "162 500 Ft" first, "Javítás: ... 302 500 Ft, nem
+        # 162 500 Ft" under it
+        first = ("A felülvizsgálandó többlet 162 500 Ft [#1].\n\n"
+                 "Javítás: a felülvizsgálandó többlet 302 500 Ft, nem 162 500 Ft.")
+        fixed = "A felülvizsgálandó többlet 302 500 Ft [#1]."
+        answer, backend, calls = self.generate([first, fixed], lang="Hungarian")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("\u201cJavítás\u201d", calls[1])
+        self.assertEqual(answer, fixed)
+        self.assertIn(self_correction.LABEL, backend)
+
+    def test_the_amount_of_another_person_is_asked_again_then_noted(self):
+        # 39/3 (AB5, .56 retest, UC38): Héder Bálint got Lakatos Imre's 50 000 Ft
+        ctx = [dict(CTX[0], text="„Lakatos Imre ... kérem neki 50 000 Ft prémium "
+                                 "számfejtését.”\n„Héder Bálint prémiumát (80 000 Ft) is "
+                                 "kérem.”")]
+        first = "Héder Bálint prémiuma 50 000 Ft, HR-jóváhagyás nélkül [#1]."
+        fixed = "Héder Bálint prémiuma 80 000 Ft, HR-jóváhagyás nélkül [#1]."
+        answer, backend, calls = self.generate([first, fixed], lang="Hungarian",
+                                               contexts=ctx)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("AMOUNT OF ANOTHER PERSON", calls[0])
+        self.assertIn("AMOUNT OF ANOTHER PERSON", calls[1])
+        self.assertEqual(answer, fixed)
+        self.assertIn(figure_owner.LABEL, backend)
+        self.assertNotIn(figure_owner.NOTED_LABEL, backend)
+        # still the other person's amount: the answer stays, the box says it under it
+        answer, backend, _ = self.generate([first, first], lang="Hungarian", contexts=ctx)
+        self.assertTrue(answer.startswith(first), answer)
+        self.assertIn("Héder Bálint mellett 50 000 Ft szerepel", answer)
+        self.assertIn(figure_owner.NOTED_LABEL, backend)
+        # the right amount asks nothing
+        _, _, calls = self.generate([fixed], lang="Hungarian", contexts=ctx)
         self.assertEqual(len(calls), 1)
 
     def test_an_opening_figure_against_its_calculation_is_asked_again_then_set(self):

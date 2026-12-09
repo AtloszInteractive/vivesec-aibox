@@ -239,6 +239,27 @@ class DerivedFigureScoreTest(unittest.TestCase):
             self.assertEqual(confidence.unchecked_figures(c["components"]), figures, answer)
             self.assertEqual(c["band"], confidence.AMBER, answer)
 
+    def test_the_result_put_first_is_marked_with_its_calculation(self):
+        # 39/3 (AB3, .56 retest, UC24): the result first, its calculation under it, was
+        # withheld ("99,57%" above the equation read as a fabricated figure)
+        for answer, unchecked in (
+                ("Augusztusban a rendelkezésre állás 99,57%, a 99,8%-os vállalás nem "
+                 "teljesült.\n\nSzámolás: 120 + 73 = 193 perc kiesés [#1]; "
+                 "(44 640 − 193) / 44 640 = 99,57%. A riport 99,92%-ot közöl [#2].",
+                 ["44640", "9957"]),
+                ("Augusztus 31 napos, azaz 44 640 perces hónap; a kiesés 193 perc [#1].",
+                 ["31"])):
+            c = self.score(self.LOG, answer)
+            self.assertFalse(c["suppress"], answer)
+            adherence = c["components"]["context_adherence"]
+            self.assertEqual((adherence["points"], adherence["unchecked"]), (10, unchecked),
+                             answer)
+            self.assertNotIn("ungrounded", adherence, answer)
+        # a result put first that no calculation of the answer gives is still withheld
+        c = self.score(self.LOG, "Augusztusban 31 napos hónapban 99,61% [#2].")
+        self.assertTrue(c["suppress"])
+        self.assertEqual(c["components"]["context_adherence"]["ungrounded"], ["31", "9961"])
+
     def test_a_figure_the_sources_give_no_way_is_still_suppressed(self):
         for contexts, answer, bad in (
                 (self.LOG, "A rendelkezésre állás 99,95% [#2].", ["9995"]),

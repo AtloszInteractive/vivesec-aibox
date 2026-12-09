@@ -1,0 +1,58 @@
+"""39/3 (AB5, UC38): an amount the answer gives a person the sources give another one.
+
+    python -m unittest figure_owner_test
+"""
+import unittest
+
+import figure_owner as fo
+
+# the .56 retest's sources (UC38), as the RAG service gives a CSV row and the e-mails
+HR = ("valtozas_id: HRV-2026-11-06; torzsszam: 10239; nev: Héder Bálint; tipus: Egyszeri "
+      "prémium; hatalyos_tol: 2026-11-01; hatalyos_ig: 2026-11-30; uj_ertek: 80000; "
+      "megjegyzes: üzemvezetői kérés alapján\n"
+      "valtozas_id: HRV-2026-11-01; torzsszam: 10231; nev: Molnár Ákos; tipus: Alapbér-"
+      "változás; uj_ertek: 465000; jovahagyta: Bodnár Krisztina")
+MAIL = ("## 2026-11-18 · Pálfi Sándor üzemvezető → berszamfejtes@ (Rezeda)\n"
+        "„Lakatos Imre a novemberi szezonkezdésben sokat túlórázott, kérem neki 50 000 Ft "
+        "prémium számfejtését a novemberi bérrel.”\n"
+        "## 2026-11-19 · Pálfi Sándor üzemvezető → berszamfejtes@ (Rezeda)\n"
+        "„Héder Bálint prémiumát (80 000 Ft) is kérem, Krisztina szóban rendben van vele.”")
+SOURCES = [HR, MAIL]
+
+
+class ClashesTest(unittest.TestCase):
+    def test_the_retest_answer_gives_hederbalint_the_amount_of_lakatos_imre(self):
+        for text in ("- Héder Bálint: egyszeri prémium 50 000 Ft, HR-jóváhagyás nincs [#1].",
+                     "| 10239 | Héder Bálint | Egyszeri prémium | 50 000 Ft | nincs |",
+                     "Pálfi Sándor kérte Héder Bálint 50 000 Ft-os prémiumát [#2]."):
+            found = fo.clashes(text, SOURCES)
+            self.assertEqual(found, [("Héder Bálint", "50 000 Ft", ["80000"],
+                                      ["Lakatos Imre"])], text)
+
+    def test_the_right_amounts_and_unknown_names_are_none(self):
+        for text in ("- Héder Bálint: egyszeri prémium 80 000 Ft [#1].\n"
+                     "- Lakatos Imre: 50 000 Ft prémium, csak e-mailben kérve [#2].",
+                     "Molnár Ákos új alapbére 465 000 Ft, jóváhagyta Bodnár Krisztina.",
+                     # a name the sources give no amount, an amount no name owns
+                     "Pálfi Sándor 50 000 Ft-ot kért.",
+                     "Héder Bálint prémiuma 70 000 Ft.",
+                     # an amount before any name
+                     "50 000 Ft: Lakatos Imre prémiuma."):
+            self.assertEqual(fo.clashes(text, SOURCES), [], text)
+        self.assertEqual(fo.clashes("Héder Bálint 50 000 Ft.", []), [])
+
+    def test_rule_and_note_name_both_people(self):
+        found = fo.clashes("Héder Bálint prémiuma 50 000 Ft.", SOURCES)
+        self.assertIn("50 000 Ft to Héder Bálint", fo.rule(found))
+        self.assertIn("80 000 for Héder Bálint", fo.rule(found))
+        note = fo.note(found, "Hungarian")
+        self.assertIn("Héder Bálint mellett 50 000 Ft szerepel", note)
+        self.assertIn("Héder Bálint összege 80 000", note)
+        self.assertIn("Lakatos Imre", note)
+        for lang in ("German", "Danish", "English", "Klingon"):
+            self.assertIn("Lakatos Imre", fo.note(found, lang))
+        self.assertIn("Please verify", fo.note(found, "Klingon"))
+
+
+if __name__ == "__main__":
+    unittest.main()
