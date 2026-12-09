@@ -24,10 +24,14 @@ import unicodedata
 import urllib.request
 
 import gpu_gate
+import absence_check
 import answer_guard
 import arith_check
+import asked_figures
+import billed_offset
 import figure_owner
 import name_guard
+import record_twice
 import self_correction
 import secondary_source
 import spelling
@@ -1851,6 +1855,19 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
     return out
 
 
+def _absent_weight(found):
+    """A missing claim of a whole range weighs like three, not like each of its records."""
+    return 3 * min(len(found), 3)
+
+
+def _faults_41(answer, question, contexts):
+    """The 41/3 checks' weight of an answer asked again (see _checked_answer)."""
+    return 3 * (len(asked_figures.missing(answer, question))
+                + len(record_twice.found(answer, contexts) if contexts else [])
+                + len(billed_offset.found(answer, contexts or ()))) + \
+        _absent_weight(absence_check.found(answer, contexts) if contexts else [])
+
+
 def _checked_answer(call, lang, question, contexts, history, names, content, ec, ed, cut):
     """_guarded_answer after the first call (inside the checks' time budget)."""
     # 34/4: what strip_reasoning drops ("Várjunk, nézzük újra.") still tells a self-correction
@@ -1885,7 +1902,16 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                  if c.get("origin") not in answer_guard.MODEL_ORIGINS]
     owned = figure_owner.clashes(content, documents) if content and documents else []
     asked_owned = bool(owned)
-    if foreign or english or bare or clash or wrong or verdict or corrected or lead or owned:
+    # 41/3 (AD3, UC39): a figure the question asks for left out, one source row counted
+    # twice from two overlapping passages, a billed amount taken off the unbilled one;
+    # (AD6, UC29) a record called missing from a file that holds it
+    unasked = asked_figures.missing(content, question) if content else []
+    twice = record_twice.found(content, contexts) if content and contexts else []
+    offset = billed_offset.found(content, contexts or ()) if content else []
+    absent = absence_check.found(content, contexts) if content and contexts else []
+    asked_41 = (bool(unasked), bool(twice), bool(offset), bool(absent))
+    if foreign or english or bare or clash or wrong or verdict or corrected or lead or owned \
+            or any(asked_41):
         sys.stderr.write("[adapter] answer: %s, asked again\n" % " and ".join(
             what for what, found in (("foreign script", foreign),
                                      ("English words %s" % english, english),
@@ -1896,7 +1922,14 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                                      ("self-correction %s" % corrected, corrected),
                                      ("opening figure against its calculation %s"
                                       % [c[2:] for c in lead], lead),
-                                     ("amount of another person %s" % owned, owned))
+                                     ("amount of another person %s" % owned, owned),
+                                     ("asked figure missing %s" % unasked, unasked),
+                                     ("source row counted twice %s"
+                                      % [p for p, _ in twice], twice),
+                                     ("billed amount taken off the unbilled %s" % offset,
+                                      offset),
+                                     ("missing record the source holds %s"
+                                      % [a[0] for a in absent], absent))
             if found))
         rules = ([answer_guard.retry_rule(script_lang)] if foreign else []) + \
             ([answer_guard.english_rule(script_lang, english)] if english else []) + \
@@ -1906,7 +1939,12 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
             ([threshold_check.rule(verdict)] if verdict else []) + \
             ([self_correction.rule(corrected)] if corrected else []) + \
             ([lead_rule(lead)] if lead else []) + \
-            ([figure_owner.rule(owned)] if owned else [])
+            ([figure_owner.rule(owned)] if owned else []) + \
+            ([record_twice.rule(twice)] if twice else []) + \
+            ([billed_offset.rule(offset)] if offset else []) + \
+            ([asked_figures.rule(unasked)] if unasked else []) + \
+            ([absence_check.rule(absent, absence_check.empty_cells(content))]
+             if absent else [])
         _LAST_CALL.done_reason = None
         try:
             again, ec2, ed2 = call("\n".join(rules))
@@ -1927,9 +1965,11 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                     3 * bool(threshold_check.clash(again, question)) + \
                     3 * len(again_corrected) + \
                     3 * len(arith_check.lead_clashes(again, sources)) + \
-                    3 * len(figure_owner.clashes(again, documents)) + 3 * unmarked < \
+                    3 * len(figure_owner.clashes(again, documents)) + 3 * unmarked + \
+                    _faults_41(again, question, contexts) < \
                     len(english) + 5 * bool(bare) + 3 * bool(clash) + 3 * len(wrong) + \
-                    3 * bool(verdict) + 3 * len(corrected) + 3 * len(lead) + 3 * len(owned):
+                    3 * bool(verdict) + 3 * len(corrected) + 3 * len(lead) + 3 * len(owned) + \
+                    3 * (len(unasked) + len(twice) + len(offset)) + _absent_weight(absent):
                 content, ec, ed = again, ec2, ed2
                 corrected = again_corrected
                 cut = last_done_reason() == "length"
@@ -1949,6 +1989,10 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                 labels.append(LEAD_LABEL)
             if asked_owned:
                 labels.append(figure_owner.LABEL)
+            for flagged, module in zip(asked_41, (asked_figures, record_twice, billed_offset,
+                                                  absence_check)):
+                if flagged:
+                    labels.append(module.LABEL)
     if hungarian and content:
         # Test 8 (X14): a connective the second call wrote again goes word by word; test 9
         # (X40): also one only the second call wrote.
@@ -1991,6 +2035,19 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
         # still another person's amount after the second call: said, not replaced
         labels.append(figure_owner.NOTED_LABEL)
         notes.append(figure_owner.note(owned, script_lang))
+    if any(asked_41) and content:
+        # 41/3: still so after the second call: said under the answer, never changed
+        left = (asked_figures.missing(content, question) if asked_41[0] else [],
+                record_twice.found(content, contexts) if asked_41[1] else [],
+                billed_offset.found(content, contexts) if asked_41[2] else [],
+                absence_check.found(content, contexts) if asked_41[3] else [])
+        for found_, module in zip(left, (asked_figures, record_twice, billed_offset,
+                                         absence_check)):
+            if found_:
+                labels.append(module.NOTED_LABEL)
+                notes.append(absence_check.note(found_, script_lang,
+                                                absence_check.empty_cells(content))
+                             if module is absence_check else module.note(found_, script_lang))
     if foreign:
         content, marked = answer_guard.mark_foreign(content, allowed)
         if marked:

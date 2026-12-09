@@ -3676,6 +3676,28 @@ belongs to another person too, "Pálfi Sándor üzemvezető kérte az 50 000 Ft-
 person whose heading or bold item opens the section, and leaves the relaying name out
 of the note (UC38). The real answers and passages are in
 `testdata/ac2_real_answers.json`.
+41/3 (.58 retest, the real model's answers in `testdata/ad3_ad6_real_answers.json`):
+four more rules of the same ask-once-then-note chain. `asked_figures.py`: each quantity
+the question asks for ("mennyi a nem számlázott többlet és mekkora az ügyfél fedezete",
+how much / what is, wie viel, hvor meget) that the answer gives no figure for, and does
+not say cannot be worked out, is asked once more, with its calculation from the
+sources' figures (UC39 left out the margin). `record_twice.py`: one source row counted twice in a sum because two
+overlapping passages both hold it (same code and date in [#8] and [#9]; "6,5 óra
+[#8] + 6,5 óra [#9]", UC39's 393 500). `billed_offset.py`: an amount the sources mark
+as already billed or paid ("számlázva", "kiszámlázott átalánydíj", invoiced, bezahlt)
+taken off an unbilled or extra total ("302 500 − 140 000 = 162 500"); the billed
+amount belongs in the margin, not the extra. `absence_check.py`: a record the answer
+calls missing from a table ("teljes hiány az eseménynaplóból") while the register
+comparison found it in both, or while the answer itself quotes a row of that table for
+it (UC29: M-26-04423's "beérkezés 10:20"), and, beside such a claim, an empty cell of
+the answer's summary table (a total row aside). Each is asked again once; the answer
+whose weighted faults are fewer stays, and one left gets a note in the answer's
+language. The register comparison's context now also lists the records found in both
+tables and which events of each were checked (its `register` record, at most 2 000
+identifiers, stays in the adapter). The number check also takes a source figure
+times a decimal a source writes ("6,5 óra" × "14 000 Ft/óra" = 91 000 Ft) as an
+unchecked operand of a sum, so such a sum is marked instead of withheld; a figure no
+source decimal gives stays unsupported.
 
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its

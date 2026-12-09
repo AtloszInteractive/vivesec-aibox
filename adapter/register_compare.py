@@ -25,7 +25,10 @@ event naming a column only later ("tárolás hűtőben analízisig") does not co
 and an export column fewer than half of the shared records have such an event
 for is not compared. The result is a
 context the answer cites (the first table's path) and the other table's rows of
-the flagged records (its own path). Pure stdlib.
+the flagged records (its own path). The first context also lists the records in
+both and the log events checked for every one of them (41/3: the answer read a
+record the passages showed no row of as missing from the log), and keeps what
+the box computed under "register" for absence_check. Pure stdlib.
 """
 import datetime
 import re
@@ -37,6 +40,8 @@ ORIGIN = "register-compare"
 MAX_TABLES = 6
 MAX_PAIRS = 3
 MAX_LISTED = 30
+# The record identifiers a comparison keeps for the box's own checks (absence_check).
+MAX_KNOWN = 2000
 MAX_ROWS_PER_ID = 8
 # A column of identifiers: this share of its values look like one, and two
 # tables share this share (of the smaller one's) of them, two at least.
@@ -181,7 +186,7 @@ def _pair(a, b):
     if a.is_log and not b.is_log:
         a, b = b, a
         ids_a, ids_b = ids_b, ids_a
-    conflicts, gaps = [], []
+    conflicts, gaps, checked = [], [], []
     if not a.is_log and not b.is_log:
         common = [h for h in a.sheet.headers if h != a.key
                   and any(fold(h) == fold(o) for o in b.sheet.headers if o != b.key)]
@@ -203,6 +208,7 @@ def _pair(a, b):
                     named[ident] = rows
             if len(named) < EVENT_SHARE * len(shared):
                 continue
+            checked.append(column)
             for ident in sorted(shared):
                 value = (a.by_id[ident][0].get(column) or "").strip()
                 mine = parse_moment(value)
@@ -221,7 +227,8 @@ def _pair(a, b):
     else:
         return None
     return {"a": a, "b": b, "shared": sorted(shared), "only_a": sorted(ids_a - ids_b),
-            "only_b": sorted(ids_b - ids_a), "conflicts": conflicts, "gaps": gaps}
+            "only_b": sorted(ids_b - ids_a), "conflicts": conflicts, "gaps": gaps,
+            "checked": checked}
 
 
 def _incomplete(table, document):
@@ -251,7 +258,13 @@ def _contexts(result, documents):
                  "" if fold(a.key) == fold(b.key) else " / \"%s\"" % b.key,
                  len(result["shared"])),
              "In %s but not in %s at all: %s" % (a.name, b.name, _listed(result["only_a"])),
-             "In %s but not in %s at all: %s" % (b.name, a.name, _listed(result["only_b"]))]
+             "In %s but not in %s at all: %s" % (b.name, a.name, _listed(result["only_b"])),
+             # 41/3: the records in both, so no answer reads one of them as missing
+             "In both tables: %s" % _listed(result["shared"])]
+    if result.get("checked"):
+        lines.append("Every record in both was checked for a %s event in %s; the ones without "
+                     "such an event are listed below, all others have it." % (
+                         " / ".join("\"%s\"" % c for c in result["checked"]), b.name))
     if result["conflicts"]:
         lines.append("Contradicting entries:")
         for ident, column, value, theirs in result["conflicts"][:MAX_LISTED]:
@@ -277,7 +290,14 @@ def _contexts(result, documents):
         lines.extend("- " + line for line in rows_a)
     first = {"text": "\n".join(lines), "display": "\n".join(rows_a[:3]),
              "source_path": a.path, "title": a.path.rsplit("/", 1)[-1], "corpus_id": None,
-             "page_number": None, "chunk_id": None, "score": 1.0, "origin": ORIGIN}
+             "page_number": None, "chunk_id": None, "score": 1.0, "origin": ORIGIN,
+             # 41/3: what the box computed, for absence_check (never shown)
+             "register": {"tables": [a.path, b.path], "shared": result["shared"][:MAX_KNOWN],
+                          "only": {a.path: result["only_a"][:MAX_KNOWN],
+                                   b.path: result["only_b"][:MAX_KNOWN]},
+                          "checked": list(result.get("checked") or ()),
+                          "gaps": sorted({g[0] for g in result["gaps"]}),
+                          "complete": not gaps and len(result["shared"]) <= MAX_KNOWN}}
     out = [first]
     rows_b = [_row_line(r, b.sheet.headers) for i in flagged
               for r in b.by_id.get(i, [])[:MAX_ROWS_PER_ID]]

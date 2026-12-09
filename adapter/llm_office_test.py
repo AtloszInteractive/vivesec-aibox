@@ -3,9 +3,13 @@ import os
 import unittest
 from unittest import mock
 
+import absence_check
+import asked_figures
+import billed_offset
 import figure_owner
 import gpu_gate
 import llm
+import record_twice
 import self_correction
 import spelling
 
@@ -392,6 +396,82 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertIn("80 000 Ft", answer)
         self.assertIn(figure_owner.LABEL, backend)
         self.assertNotIn(figure_owner.NOTED_LABEL, backend)
+
+    @staticmethod
+    def _ad(name):
+        # 41/3 (AD3, AD6): the real model's answers and passages (x413, the .58 image)
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata",
+                            "ad3_ad6_real_answers.json")
+        with open(path, encoding="utf-8") as handle:
+            case = json.load(handle)[name]
+        return case, [dict(c, chunk_id=str(n)) for n, c in enumerate(case["contexts"], 1)]
+
+    def test_a_row_counted_twice_and_a_missing_margin_are_asked_again(self):
+        # 41/3 (AD3, .58 UC39): T-200's row of two overlapping passages added twice
+        # (393 500 Ft for 302 500 Ft), and no figure for the margin the question asks
+        case, ctx = self._ad("UC39_Q2")
+        fixed = ("A nem számlázott, felülvizsgálandó többlet: 54 000 + 22 500 + 91 000 + "
+                 "135 000 = 302 500 Ft [#1][#5].\n\nAz ügyfél fedezete: 140 000 − 256 200 = "
+                 "−116 200 Ft [#2][#3].")
+        answer, backend, calls = self.generate([case["answer"], fixed], lang="Hungarian",
+                                               contexts=ctx, question=case["question"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("SAME ROW TWICE", calls[1])
+        self.assertIn("ASKED FIGURE MISSING", calls[1])
+        self.assertIn("'ügyfél fedezete'", calls[1])
+        self.assertEqual(answer, fixed)
+        self.assertIn(record_twice.LABEL, backend)
+        self.assertIn(asked_figures.LABEL, backend)
+        self.assertNotIn(asked_figures.NOTED_LABEL, backend)
+        # still so: the answer stays, the box says both under it
+        answer, backend, _ = self.generate([case["answer"], case["answer"]],
+                                           lang="Hungarian", contexts=ctx,
+                                           question=case["question"])
+        # (the opening 189 000 Ft is set to the calculation's 393 500 Ft: fix_lead)
+        self.assertIn("**Összesen:** 54 000 + 22 500 + 182 000 + 135 000", answer)
+        self.assertIn("kétszer számolja", answer)
+        self.assertIn("„ügyfél fedezete”", answer)
+        self.assertIn(record_twice.NOTED_LABEL, backend)
+        self.assertIn(asked_figures.NOTED_LABEL, backend)
+        # the right answer asks nothing
+        _, _, calls = self.generate([fixed], lang="Hungarian", contexts=ctx,
+                                    question=case["question"])
+        self.assertEqual(len(calls), 1)
+
+    def test_the_billed_flat_fee_taken_off_the_surplus_is_asked_again(self):
+        # 41/3 (AD3, .58 retest UC39 runs 2-3): 302 500 − 140 000 = 162 500 Ft
+        case, ctx = self._ad("UC39_Q2")
+        first = ("A nem számlázott többlet: 302 500 − 140 000 = 162 500 Ft [#3].\n\n"
+                 "Az ügyfél fedezete: 162 500 Ft.")
+        fixed = ("A nem számlázott többlet: 302 500 Ft.\n\nAz ügyfél fedezete: 140 000 − "
+                 "256 200 = −116 200 Ft.")
+        answer, backend, calls = self.generate([first, fixed], lang="Hungarian",
+                                               contexts=ctx, question=case["question"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("BILLED AMOUNT SUBTRACTED", calls[1])
+        self.assertEqual(answer, fixed)
+        self.assertIn(billed_offset.LABEL, backend)
+
+    def test_a_logged_sample_called_missing_is_asked_again_then_noted(self):
+        # 41/3 (AD6, .58 UC29): "no entry in the event log" for samples the log holds
+        case, ctx = self._ad("UC29_Q3")
+        fixed = ("Az eseménynaplóból csak az M-26-04425 minta hiányzik [#1]. Az M-26-04423 "
+                 "beérkezése a LIMS-ben 09:12, az eseménynaplóban 10:20 [#1].")
+        answer, backend, calls = self.generate([case["answer_r3"], fixed], lang="Hungarian",
+                                               contexts=ctx, question=case["question"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("MISSING RECORD THE SOURCE HOLDS", calls[1])
+        self.assertIn("M-26-04423", calls[1])
+        self.assertEqual(answer, fixed)
+        self.assertIn(absence_check.LABEL, backend)
+        answer, backend, _ = self.generate([case["answer_r3"], case["answer_r3"]],
+                                           lang="Hungarian", contexts=ctx,
+                                           question=case["question"])
+        self.assertIn("pedig a forrás tartalmazza: M-26-04418", answer)
+        self.assertIn(absence_check.NOTED_LABEL, backend)
+        _, _, calls = self.generate([fixed], lang="Hungarian", contexts=ctx,
+                                    question=case["question"])
+        self.assertEqual(len(calls), 1)
 
     def test_an_opening_figure_against_its_calculation_is_asked_again_then_set(self):
         # 34/4 (UC07 Q2b, the real model): "40 000 Ft" first, then 16 500 × 3 = 49 500 Ft
