@@ -414,6 +414,22 @@ class OfficeAgentTest(StoreCase):
         self.assertNotIn("2, UNION", done["sql"])
         self.assertEqual(done["respelt"], ["syntax: a comma before UNION"])
 
+    def test_a_postgres_values_matrix_is_corrected_without_the_model(self):
+        """40/1 (AC1): on the .57 the UC04 matrix came as `FROM (VALUES ...) AS
+        tema("pont", ...)` with `tema['pont']`; the model sent it back three times, the
+        matrix failed and every step and control after it was skipped."""
+        model = ScriptedModel(plan(step("matrix", output=True)),
+                              sql("SELECT tema['pont'] AS \"pont\", tema.sorrend FROM "
+                                  "(VALUES ('a', 1), ('b', 2)) AS tema(\"pont\", sorrend)"))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(len(model.calls), 2)
+        done = result["steps"][0]
+        self.assertEqual((done["rows"], done["attempts"]), (2, 1))
+        self.assertEqual(done["respelt"], [
+            "syntax: a column written as tema['name']; "
+            "a column list after the alias of a subquery (tema)"])
+
     def test_a_syntax_error_no_repair_helps_shows_where_it_stands(self):
         model = ScriptedModel(plan(step("matrix", output=True)),
                               sql("SELECT 'a' AS pont UNION ALL UNION ALL SELECT 'd'"),
