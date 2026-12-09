@@ -123,6 +123,16 @@ class TableStoreTest(unittest.TestCase):
             self.store.set_cells("matrix", "nincs", {0: "x"})
         with self.assertRaisesRegex(TableError, "no row 3"):
             self.store.set_cells("matrix", "allapot", {3: "x"})
+        # 38/2: the engine completes a result with rows; the model's queries still only read
+        self.store.append_rows("matrix", [["K07", "eltérés"]])
+        self.assertEqual(self.store.table("matrix")["rows"][-1], ["K07", "eltérés"])
+        self.assertEqual(self.store.query("SELECT count(*) AS n FROM matrix")["rows"], [[4]])
+        with self.assertRaisesRegex(TableError, "only a result"):
+            self.store.append_rows("szamlaexport_2026_10", [["x"]])
+        with self.assertRaisesRegex(TableError, "needs 2 values"):
+            self.store.append_rows("matrix", [["K08"]])
+        with self.assertRaises(TableError):
+            self.store.query("INSERT INTO matrix VALUES ('K09', 'x')")
 
     def test_a_probe_sees_one_cell_replaced_and_leaves_no_trace(self):
         self.store.query("SELECT cikk, koltseghely, NULL AS megjegyzes FROM "

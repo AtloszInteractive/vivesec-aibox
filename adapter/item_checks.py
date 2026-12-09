@@ -601,15 +601,59 @@ def table_cells(columns, labels, rows, texts):
             if not isinstance(value, str) or not _TABLE_ROW.match(value):
                 continue
             column = columns[position]
+            header = labels.get(column) or column
             lines = [line for line in value.strip().splitlines() if line.strip()]
             cells = [cell.strip() for cell in lines[0].strip().strip("|").split("|")]
-            found = _md_value(cells, labels.get(column) or column, tables) \
-                if len(lines) == 1 else None
+            found = _md_value(cells, header, tables) if len(lines) == 1 else None
+            if found is None:
+                # 38/2 (UC16 .54): the row's code (R01) names the documents' row when the
+                # model shortened or reworded its other cells; the result row's own code
+                # first, then the one code of the pasted rows.
+                own = {cell for index, cell in enumerate(row)
+                       if index != position and _whole_code(cell)}
+                pasted = {cell.strip() for line in lines
+                          for cell in line.strip().strip("|").split("|")
+                          if _whole_code(cell)}
+                found = _md_coded(own, header, tables) if len(own) == 1 else None
+                if found is None and len(pasted) == 1:
+                    found = _md_coded(pasted, header, tables)
             if found is None:
                 left.append((number, column))
             else:
                 fixes[(number, column)] = found
     return fixes, left
+
+
+def _whole_code(value):
+    """A cell that is one item code ("R01"), nothing else."""
+    text = str(value or "").strip()
+    return isinstance(value, str) and bool(_CODE.fullmatch(text))
+
+
+def _header_index(headers, header):
+    want = fold(header).strip()
+    heads = [fold(name).strip() for name in headers]
+    if not want:
+        return None
+    if want in heads:
+        return heads.index(want)
+    return next((index for index, name in enumerate(heads)
+                 if name and (want in name or name in want)), None)
+
+
+def _md_coded(codes, header, tables):
+    """The cell of `header` in the one documents' table row whose code cell is the code."""
+    code = next(iter(codes)).strip()
+    values = set()
+    for _, headers, rows in tables:
+        position = _header_index(headers, header)
+        if position is None:
+            continue
+        for row in rows:
+            if position < len(row) and any(cell.strip() == code for cell in row[:position]
+                                           if _whole_code(cell)):
+                values.add(row[position].strip())
+    return values.pop() if len(values) == 1 and next(iter(values)) else None
 
 
 def _md_value(cells, header, tables):

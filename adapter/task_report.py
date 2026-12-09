@@ -758,6 +758,16 @@ TEXT = {
         "matricens status i {n} rækker: {items})",
         "{table}: ihre Status stimmen mit der Matrix \u201e{main}\u201c überein (in {n} "
         "Zeilen auf den Status der Matrix gesetzt: {items})"),
+    # 38/2: a list of exceptions completed from its matrix
+    "control_completed": (
+        "{table}: it lists every item the matrix \u201c{main}\u201d does not hold met "
+        "({n} missing rows added from the matrix: {items})",
+        "{table}: felsorol minden tételt, amelyet a(z) \u201e{main}\u201d mátrix nem tekint "
+        "teljesültnek ({n} hiányzó sor került be a mátrixból: {items})",
+        "{table}: den oplister alle elementer, som matricen \u00bb{main}\u00ab ikke anser for "
+        "opfyldt ({n} manglende rækker tilføjet fra matricen: {items})",
+        "{table}: sie führt jedes Element auf, das die Matrix \u201e{main}\u201c nicht als "
+        "erfüllt ansieht ({n} fehlende Zeilen aus der Matrix ergänzt: {items})"),
     # R-M9: a refinement's correction, compared with the result it refines
     "control_refine_column": (
         "{table}: the requested correction changed the column \u201c{column}\u201d (its values "

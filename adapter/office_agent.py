@@ -1434,6 +1434,8 @@ class Task:
         self.validity = False       # X43: the dated validity of the sources' items, once
         self._registers = None      # the source tables, for the compliance guard
         self._synced = {}           # 35/3: the cells the cross-check set, by (table, row, column)
+        self._completed = {}        # 38/2: the rows it added to a list, by (table, code)
+        self._tally = None          # 38/2: (matrix title, [(status, [codes])]) of its lists
 
     # -- model calls --
 
@@ -2991,7 +2993,9 @@ class Task:
         the report. Returns ([(title, [codes], main title)] the codes a list of exceptions
         leaves out, [(title, [codes], main title)] the codes met in the matrix that a table
         holds open, [(title, [codes], main title)] the codes whose row of a list of
-        exceptions holds another item's content or none, 36/2)."""
+        exceptions holds another item's content or none, 36/2). A list of exceptions takes
+        the rows it left out from the matrix (38/2, kept in self._completed for the report),
+        and self._tally holds the matrix's verdicts counted for the text."""
         tables, stored = [], {}
         for step in steps:
             if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
@@ -3013,8 +3017,14 @@ class Task:
                     table["rows"][change["row"]][table["columns"].index(change["column"])] \
                     != change["new"]:
                 del self._synced[key]
+        for key in list(self._completed):
+            table = current.get(key[0])
+            if table is None or not any(key[1] in row for row in table["rows"]):
+                del self._completed[key]
         if not found:
+            self._tally = None
             return [], [], []
+        self._tally = (found["main"], found["tally"]) if found.get("tally") else None
         changes = {}
         for change in found["changes"]:
             name = stored[change["table"]]
@@ -3025,6 +3035,18 @@ class Task:
             self._synced[key] = change
         for (name, column), values in changes.items():
             self.store.set_cells(name, column, values)
+        # 38/2: the rows a list of exceptions left out, built from the matrix
+        added = {}
+        for addition in found.get("additions") or ():
+            added.setdefault(addition["table"], []).append(addition)
+        for title, items in added.items():
+            try:
+                self.store.append_rows(stored[title], [item["row"] for item in items])
+            except TableError:
+                found["omitted"].append((title, [item["code"] for item in items]))
+                continue
+            for item in items:
+                self._completed[(title, item["code"])] = item
         return ([(title, codes, found["main"]) for title, codes in found["omitted"]],
                 [(title, codes, found["main"]) for title, codes in found["contradicted"]],
                 [(title, codes, found["main"]) for title, codes in found["misaligned"]])
@@ -3341,6 +3363,16 @@ class Task:
                 "%s: %d statuses contradicted the matrix %s and were set to its status: "
                 "%s" % (title, len(changes), main, items), rows=len(changes),
                 table=title, main=main, n=len(changes), items=items)
+        # 38/2: a list of exceptions completed with the matrix rows it left out
+        completed = {}
+        for item in self._completed.values():
+            completed.setdefault((item["table"], item["against"]), []).append(item["code"])
+        for (title, main), codes in completed.items():
+            items = ", ".join(sorted(codes))
+            add("content_completed_" + title, "control_completed",
+                "%s: %d rows of items the matrix %s does not hold met were missing and were "
+                "added from the matrix: %s" % (title, len(codes), main, items),
+                rows=len(codes), table=title, main=main, n=len(codes), items=items)
         if self.before:
             for title, column in task_checks.unchanged(self.request, self.before,
                                                        self._output_tables(steps)):
@@ -3908,6 +3940,10 @@ class Task:
         note = [answer_guard.foreign_note(self.lang, mark.count)] if mark and mark.count else []
         instruction = self._mark_instructions(result)
         note += [instruction] if instruction else []
+        # 38/2: the text that sums the matrix up counts from its rows, as its lists do
+        tally = compliance_guard.tally_note(self.lang, *self._tally) \
+            if self._tally and tables and not waiting else ""
+        note += [tally] if tally else []
         result["plan"]["assumptions"] += note
         result["foreign_marked"] = mark.count if mark else 0
         text = self._text(steps, note)

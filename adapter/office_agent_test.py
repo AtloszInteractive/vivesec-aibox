@@ -2332,6 +2332,39 @@ class ComplianceGuardTest(unittest.TestCase):
                                                   if control.get("engine")])
         self.assertEqual(result["tables"][1]["rows"][1][1], "48 óra a kért 24 óra helyett")
 
+    def test_a_list_of_deviations_takes_the_rows_it_left_out(self):
+        # 38/2 (UC20 .54): the text named six deviations, the list held three; the rows
+        # it left out are built from the matrix, the text gets the matrix's counts
+        matrix = ("SELECT 'K03' AS \"Azonosító\", 'Pontosság ±0,3%' AS \"Követelmény\", "
+                  "'Pontosság ±0,5%' AS \"Ajánlati vállalás\", 'eltérés' AS \"Megfelelés\" "
+                  "UNION ALL SELECT 'K04', 'IP68 védettség', 'IP68 védettség', 'teljesül' "
+                  "UNION ALL SELECT 'K07', 'Ex kivitel 2-es zóna', 'Ex kivitel megújítás "
+                  "alatt', 'eltérés' UNION ALL SELECT 'K10', '3 db referencia', '2 db "
+                  "referencia', 'eltérés'")
+        listed = ("SELECT 'K03' AS \"Kód\", 'Pontosság ±0,3%' AS \"Követelmény\", "
+                  "'eltérés' AS \"Megfelelés\"")
+        model = ScriptedModel(
+            plan(step("matrix", "compliance matrix", uses=["kov"], output=True,
+                      title="Megfelelési mátrix"),
+                 step("lista", "list of deviations", uses=["matrix"], output=True,
+                      title="Eltéréslista")),
+            sql(matrix), sql(listed))
+        result = office_agent.run("Megfelelési mátrix és eltéréslista.", self.store,
+                                  "WORK PACK: kovetelmenyek.xlsx", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(len(model.calls), 3)
+        self.assertEqual(result["tables"][1]["rows"],
+                         [["K03", "Pontosság ±0,3%", "eltérés"],
+                          ["K07", "Ex kivitel 2-es zóna", "eltérés"],
+                          ["K10", "3 db referencia", "eltérés"]])
+        control = next(control for control in result["controls"]
+                       if control["wording"]["key"] == "control_completed")
+        rule = task_report.phrase("control_completed", "hu", **{
+            key: value for key, value in control["wording"].items() if key != "key"})
+        self.assertIn("2 hiányzó sor került be a mátrixból: K07, K10", rule)
+        self.assertIn("A(z) „Megfelelési mátrix” mátrix ítéletei a sorai alapján: eltérés 3: "
+                      "K03, K07, K10; teljesül 1: K04", result["plan"]["assumptions"])
+
 
 if __name__ == "__main__":
     unittest.main()
