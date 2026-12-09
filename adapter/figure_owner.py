@@ -40,6 +40,9 @@ _HEAD = re.compile(r"^\s*(?:#{1,6}\s|\*\*|\d{1,2}[.)]\s|[-*•]\s+\*\*)")
 _ID_LABEL = re.compile(r"(?:^|[\s;,|(])[^\W_]*(?:id|azonosító|azonosito|szám|szam|kód|kod|code"
                        r"|nr|no|nummer|number)\.?\s*:\s*$", re.IGNORECASE)
 _MIN = 100
+# 40/3: the identifier label is looked for in this many characters before a figure, not
+# in the whole sentence before it (a long table line made it quadratic)
+_LABEL_WINDOW = 48
 
 RULE = ("AMOUNT OF ANOTHER PERSON: your previous answer gave %s. Write the answer again "
         "from the start and give every person the amount of their own row or sentence in "
@@ -91,7 +94,8 @@ def owners(sources):
                     continue
                 for match in _SOURCE_FIG.finditer(sentence):
                     digits = _digits(match.group(0))
-                    if int(digits) < _MIN or _ID_LABEL.search(sentence[:match.start()]):
+                    if int(digits) < _MIN or _ID_LABEL.search(
+                            sentence[max(0, match.start() - _LABEL_WINDOW):match.start()]):
                         continue
                     by_figure.setdefault(digits, set()).update(names)
                     for name in names:

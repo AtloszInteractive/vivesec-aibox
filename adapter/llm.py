@@ -19,6 +19,7 @@ import re
 import socket
 import sys
 import threading
+import time
 import unicodedata
 import urllib.request
 
@@ -1731,6 +1732,43 @@ def _spell_ask(system, user):
 # Test 9 (X38): the answer's text written again with its accents is about as long as it.
 RESTORE_TIMEOUT = 180
 RESTORE_MAX_PREDICT = 4096
+# 40/3 (AC3, .57 demo 01/02): the model calls after an answer's first one (asked again,
+# word fixes, accents, names, spelling, smoothing) each had a time-out of their own
+# (600, 180, 90, 60 s), none a common one; a long letter asked again for its wording
+# outlasted the UI's 420 s. They share this many seconds, their GPU waits included; one
+# that does not fit is skipped and the answer keeps what the guards made of it.
+CHECK_BUDGET = 120
+# 40/3: the answer's first call had only the 600 s socket time-out of one read; a streamed
+# one had no end at all. It must be done within this many seconds, its GPU wait included;
+# with the checks' budget a chat answer ends well before the UI's 420 s.
+ANSWER_TIMEOUT = 240
+
+
+def _seconds_env(name, default, low, high):
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = None
+    if value is None or not low <= value <= high:
+        sys.stderr.write("[adapter] %s=%r is not %d-%d seconds: %d\n"
+                         % (name, raw, low, high, default))
+        return default
+    return value
+
+
+def check_budget():
+    """ADAPTER_ANSWER_CHECK_BUDGET: seconds the model calls after an answer's first one may
+    take together. Unset or invalid: CHECK_BUDGET (logged)."""
+    return _seconds_env("ADAPTER_ANSWER_CHECK_BUDGET", CHECK_BUDGET, 10, 600)
+
+
+def answer_timeout():
+    """ADAPTER_ANSWER_TIMEOUT: seconds an answer's first model call may take. Unset or
+    invalid: ANSWER_TIMEOUT (logged)."""
+    return _seconds_env("ADAPTER_ANSWER_TIMEOUT", ANSWER_TIMEOUT, 30, 1800)
 
 
 def _restore_ask(system, user):
@@ -1762,10 +1800,27 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
     still left is marked (answer_guard); `names` (the grounded answer): an organisation
     name no source writes is asked again, and noted when left (_name_check); the prompt's
     labels are worded for the user; an answer the model stopped at its token budget ends
-    at a complete line, with a note."""
+    at a complete line, with a note. 40/3: every model call after the first one (asked
+    again, word fixes, accents, names, spelling, smoothing) shares check_budget(); the
+    first one has answer_timeout()."""
     _LAST_CALL.done_reason = None
-    content, ec, ed = call(None)
+    with gpu_gate.within(answer_timeout()):
+        content, ec, ed = call(None)
     cut = last_done_reason() == "length"
+    budget = check_budget()
+    started = time.monotonic()
+    with gpu_gate.within(budget):
+        out = _checked_answer(call, lang, question, contexts, history, names,
+                              content, ec, ed, cut)
+    spent = time.monotonic() - started
+    if spent >= budget - gpu_gate.MIN_CALL_SECONDS:
+        sys.stderr.write("[adapter] answer: checks used their %ss budget (%.1f s); the "
+                         "calls left were skipped\n" % (budget, spent))
+    return out
+
+
+def _checked_answer(call, lang, question, contexts, history, names, content, ec, ed, cut):
+    """_guarded_answer after the first call (inside the checks' time budget)."""
     # 34/4: what strip_reasoning drops ("Várjunk, nézzük újra.") still tells a self-correction
     raw = content
     content = strip_reasoning(content)
@@ -2016,6 +2071,7 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
     if trace is not None:
         trace.append(entry)
     timeout = gpu_gate.time_left(timeout)
+    deadline = time.monotonic() + timeout if timeout else None
     with gpu_gate.watch_call(OLLAMA_URL) as ticket:
         req = urllib.request.Request(OLLAMA_URL + "/api/chat", data=data,
                                      headers=dict(gpu_gate.call_headers(), **ticket,
@@ -2033,7 +2089,8 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
                         response.close()
             else:
                 out = _read_stream(response, cancel_event=cancel_event,
-                                   progress_callback=progress_callback)
+                                   progress_callback=progress_callback,
+                                   deadline=deadline, timeout=timeout)
     message = out.get("message") or {}
     content = (message.get("content") or "").strip()
     thinking = (message.get("thinking") or "").strip()
@@ -2054,10 +2111,19 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
     return content, out.get("eval_count"), out.get("eval_duration")
 
 
-def _read_stream(response, cancel_event=None, progress_callback=None):
+def _read_stream(response, cancel_event=None, progress_callback=None, deadline=None,
+                 timeout=None):
     """Read Ollama's newline-delimited JSON stream and aggregate its final
     metadata. A short socket timeout lets cancellation become responsive even
-    when the model pauses between chunks."""
+    when the model pauses between chunks. 40/3: `deadline` (time.monotonic())
+    bounds the whole call: the socket time-out only bounded one read, and a stream
+    that kept sending, or one that stalled (a read that timed out was read again),
+    ran without an end; past it the call fails with a TimeoutError."""
+    def out_of_time():
+        if deadline is not None and time.monotonic() >= deadline:
+            raise socket.timeout("the model call was not done within its %ss"
+                                 % (round(timeout) if timeout else "?"))
+
     content_parts, thinking_parts = [], []
     final = {}
     chars = 0
@@ -2085,6 +2151,7 @@ def _read_stream(response, cancel_event=None, progress_callback=None):
             except (socket.timeout, OSError, ValueError):
                 if closed_by_cancel.is_set() or (cancel_event is not None and cancel_event.is_set()):
                     raise GenerationCancelled("generation cancelled")
+                out_of_time()
                 continue
             if not line:
                 if closed_by_cancel.is_set() or (cancel_event is not None and cancel_event.is_set()):
@@ -2109,6 +2176,7 @@ def _read_stream(response, cancel_event=None, progress_callback=None):
                 progress_callback(chars, final.get("eval_count"))
             if chunk.get("done"):
                 break
+            out_of_time()
     finally:
         response.close()
     final["message"] = {"content": "".join(content_parts),
