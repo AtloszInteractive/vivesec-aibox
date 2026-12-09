@@ -29,7 +29,13 @@ _SOURCE_FIG = re.compile(r"(?<![\w.,\-/])(?:\d{1,3}(?:[%s]\d{3})+|\d{3,})(?![\w\
 _AMOUNT = re.compile(r"(?<![\w.,\-/])(\d{1,3}(?:[%s]\d{3})+|\d{3,})[%s]?"
                      r"(?:Ft|HUF|forint|EUR|euró|euro|€|DKK|kr\.?)(?![^\W\d_])"
                      % (_SPACE, _SPACE), re.IGNORECASE)
-_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[\"„“A-ZÁÉÍÓÖŐÚÜŰ])")
+# 40/2 (AC2, UC38): a sentence also ends after its closing quote or bracket (".” (HR"),
+# and a heading written inline ("… ## 2026-11-19 · Pálfi Sándor") starts a new one: an
+# e-mail digest extracted onto one line is one sentence per letter, not one for all.
+_SENTENCE = re.compile(r"(?:(?<=[.!?])|(?<=[.!?][\"”’»)]))\s+(?=[\"„“(A-ZÁÉÍÓÖŐÚÜŰ])"
+                       r"|\s+(?=#{1,6}\s)")
+# A line of the answer that opens a person's section: a heading, a bold or numbered item.
+_HEAD = re.compile(r"^\s*(?:#{1,6}\s|\*\*|\d{1,2}[.)]\s|[-*•]\s+\*\*)")
 # The cell of an identifier, not an amount ("torzsszam: 10239", "ID: 4471").
 _ID_LABEL = re.compile(r"(?:^|[\s;,|(])[^\W_]*(?:id|azonosító|azonosito|szám|szam|kód|kod|code"
                        r"|nr|no|nummer|number)\.?\s*:\s*$", re.IGNORECASE)
@@ -93,26 +99,47 @@ def owners(sources):
     return by_name, by_figure
 
 
+def _relays(by_name, by_figure):
+    """The names of the sources that only pass on other people's amounts: each of their
+    amounts is another name's too, and no one other name shares them all ("Pálfi Sándor"
+    requesting Lakatos Imre's 50 000 Ft in one letter and Héder Bálint's 80 000 Ft in the
+    next)."""
+    out = set()
+    for name, own in by_name.items():
+        others = [(by_figure.get(digits) or set()) - {name} for digits in own]
+        if len(others) >= 2 and all(others) and not set.intersection(*others):
+            out.add(name)
+    return out
+
+
 def clashes(text, sources):
     """[(name, amount as written, own amounts, other names)] of `text`: an amount after a
     name (the nearest one before it on its line) that the sources give another name only,
-    while they write the name's own amounts."""
+    while they write the name's own amounts. With no name before it on its line, or only
+    a name that passes on other people's amounts (the requester of a letter), the amount
+    is the person's whose section it stands in (the name of the heading or item above;
+    40/2, UC38: "### 1. Héder Bálint …" over "Pálfi Sándor … kérte az 50 000 Ft-ot")."""
     by_name, by_figure = owners(sources)
     if not by_name:
         return []
+    relays = _relays(by_name, by_figure)
     out = []
+    subject = None
     for line in _nfc(text).split("\n"):
         names = [(m.start(), m.group(0)) for m in _NAME.finditer(line) if m.group(0) in by_name]
-        if not names:
-            continue
+        if _HEAD.match(line):
+            subject = next((name for _, name in names if name not in relays), None)
         for match in _AMOUNT.finditer(line):
             before = [name for start, name in names if start < match.start()]
-            if not before:
+            name = before[-1] if before else None
+            if (name is None or name in relays) and subject is not None:
+                name = subject
+            if name is None:
                 continue
-            name = before[-1]
             digits = _digits(match.group(1))
             own = by_name.get(name) or set()
             others = by_figure.get(digits) or set()
+            others = others - relays if others - relays else others
             if not own or digits in own or not others or name in others:
                 continue
             item = (name, match.group(0).strip(), sorted(own), sorted(others))

@@ -383,7 +383,11 @@ def _equations(text):
         if len(sides) < 2 or not all(sides) or not any(
                 t[0] == "op" and t[1] not in "()" for s in sides for t in s):
             continue
-        out.append(_Equation(start, end, sides))
+        equation = _Equation(start, end, sides)
+        trimmed = _label_first(equation)
+        if trimmed is not None and _solve(equation) is None and _solve(trimmed) is not None:
+            equation = trimmed
+        out.append(equation)
     return out
 
 
@@ -400,6 +404,20 @@ def _after_label(text, equation):
         return None
     return _Equation(colon + 1 + len(text[colon + 1:]) - len(text[colon + 1:].lstrip()),
                      equation.end, [first[2:]] + equation.sides[1:])
+
+
+def _label_first(equation):
+    """40/2 (AC2, UC24): "Augusztus 31 nap = 31 × 24 × 60 = 44 640 perc" opens with the
+    label's figure, an operand of the next side, not a value the chain claims: the chain
+    from the second side on, or None. The span stays the whole chain."""
+    sides = equation.sides
+    if len(sides) < 3 or len(sides[0]) != 1 or sides[0][0][0] != "num":
+        return None
+    label = _digits(sides[0][0][1])
+    if not any(t[0] == "num" and _digits(t[1]) == label for t in sides[1]):
+        return None
+    return _Equation(equation.start, equation.end, sides[1:])
+
 
 def _evaluate(equation, comma_decimal, percent_fraction):
     """[(value, tolerance, parser)] per side, or None when a side does not parse."""

@@ -3009,6 +3009,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     office_figures = []
     calc_figures = []
     withheld_text = None
+    withheld_refs = set()
     if office_arg is not None and action is None and gen_profile == "hybrid" and answer:
         cited = set(re.findall(r"\[#(\d+)\]", answer)) & {
             str(position) for position in range(1, len(contexts) + 1)}
@@ -3042,8 +3043,10 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                 bad = (check["components"].get("context_adherence") or {}).get("ungrounded")
                 sys.stderr.write("[adapter] suppress (hybrid): ungrounded=%s answer=%r\n"
                                  % (bad, answer[:400]))
-                # X48 (UC13): the data the passages hold, verbatim and with no result,
-                # rather than a bare refusal with no source
+                # X48 (UC13), 40/2 (AC2): why, and the task suggestion -- never a bare
+                # refusal, nor source rows in the answer's place; the passages the
+                # withheld answer cited stay among the sources
+                withheld_refs = set(re.findall(r"\[#(\d+)\]", answer))
                 answer = confidence.withheld(
                     office_lang, answer, contexts, bad or (),
                     llm.task_button(office_lang)) or confidence.standard_refusal(lang)
@@ -3174,6 +3177,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             r"[ \t]*\[#(\d+)\]", lambda match: match.group(0)
             if match.group(1) in valid_refs else "", answer))
         used_refs = set(re.findall(r"\[#(\d+)\]", answer))
+        if withheld_text and answer == withheld_text:
+            used_refs = withheld_refs & valid_refs
         if used_refs:
             used_refs |= set(office_grounding.figure_refs(
                 answer, [context.get("text") for context in contexts or []], used_refs))

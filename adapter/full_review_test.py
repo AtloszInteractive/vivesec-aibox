@@ -546,16 +546,14 @@ class ServiceReviewTest(StandaloneHttpCase):
 
     def test_v1_a_day_count_no_date_pair_gives_is_suppressed(self):
         self.audit_files()
-        for reply, shown in (
-                ("A minősítés 1090 nappal az audit napja előtt járt le [#1].",
-                 "nem válaszolható meg"),
-                # X48: the dates it was given stand, verbatim, with no day count
-                ("Utolsó audit 2023-10-19 [#1], lejárat 2026-10-31 [#1]: 1090 nap.",
-                 "számolás nélkül:\n\n- TAN-FM-19044,")):
+        # 40/2: the withheld answer says why and suggests a task, no source row
+        for reply in ("A minősítés 1090 nappal az audit napja előtt járt le [#1].",
+                      "Utolsó audit 2023-10-19 [#1], lejárat 2026-10-31 [#1]: 1090 nap."):
             with self.subTest(reply=reply):
                 self.reply = reply
                 result, _ = self.ask(V1_Q)
-                self.assertIn(shown, result["answer"])
+                self.assertIn("Futtassa a kérdést feladatként", result["answer"])
+                self.assertNotIn("TAN-FM-19044", result["answer"])
                 self.assertNotIn("1090", result["answer"])
 
     def test_v1_a_review_s_own_day_count_does_not_ground_the_answer(self):
@@ -579,7 +577,8 @@ class ServiceReviewTest(StandaloneHttpCase):
                              files=list(AUDIT_FILES))
         self.assertEqual(result["full_review"]["kind"], fr.COUNT)
         self.assertTrue(all("1090" not in c["text"] for c in self.seen["contexts"]))
-        self.assertIn("nem válaszolható meg", result["answer"])
+        self.assertIn("Futtassa a kérdést feladatként", result["answer"])
+        self.assertNotIn("1090", result["answer"])
 
     def test_the_matrix_ai_and_a_switched_off_review_keep_the_top_k_search(self):
         for office, review in ((False, {}), (True, {"enabled": False})):

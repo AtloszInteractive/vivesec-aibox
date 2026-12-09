@@ -2,6 +2,8 @@
 
     python -m unittest figure_owner_test
 """
+import json
+import os
 import unittest
 
 import figure_owner as fo
@@ -52,6 +54,49 @@ class ClashesTest(unittest.TestCase):
         for lang in ("German", "Danish", "English", "Klingon"):
             self.assertIn("Lakatos Imre", fo.note(found, lang))
         self.assertIn("Please verify", fo.note(found, "Klingon"))
+
+
+class RealAnswerTest(unittest.TestCase):
+    """40/2 (AC2, .57 UC38 3/3): the real model's answer and passages (x402 measurement,
+    testdata/ac2_real_answers.json). The e-mail digest comes as one line, its letters
+    joined by inline "##" headings; the answer writes the requester's name, not Héder
+    Bálint's, before the 50 000 Ft, under Héder Bálint's heading."""
+
+    @classmethod
+    def setUpClass(cls):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata",
+                            "ac2_real_answers.json")
+        with open(path, encoding="utf-8") as handle:
+            case = json.load(handle)["UC38_Q3"]
+        cls.answer = case["answer"]
+        cls.sources = [c["text"] for c in case["contexts"]]
+
+    def test_the_one_line_digest_binds_each_amount_to_its_own_letter(self):
+        by_name, by_figure = fo.owners(self.sources)
+        self.assertEqual(by_figure["50000"], {"Pálfi Sándor", "Lakatos Imre"})
+        self.assertEqual(by_figure["80000"], {"Pálfi Sándor", "Héder Bálint"})
+        self.assertNotIn("50000", by_name["Héder Bálint"])
+
+    def test_the_real_answer_gives_heder_balint_the_requested_50000(self):
+        self.assertIn("Pálfi Sándor üzemvezető kérte az 50 000 Ft-ot", self.answer)
+        self.assertEqual(fo.clashes(self.answer, self.sources),
+                         [("Héder Bálint", "50 000 Ft", ["371000", "80000"],
+                           ["Lakatos Imre"])])
+
+    def test_the_requester_in_the_right_section_and_the_right_amounts_are_none(self):
+        for text in ("**2. Lakatos Imre (törzsszám: 10224) – Prémiumkérés e-mailben**\n"
+                     "* **A hiba:** Az e-mail-kivonatban szerepel Pálfi Sándor üzemvezető "
+                     "kérése 50 000 Ft prémiumra [#7][#4].",
+                     "1. **Héder Bálint (törzsszám 10239) – Egyszeri prémium, 80 000 Ft** "
+                     "(HRV-2026-11-06) [#4].",
+                     "### 1. Héder Bálint – Egyszeri prémium\n"
+                     "Pálfi Sándor üzemvezető kérte a 80 000 Ft-ot [#7].\n"
+                     "### Összesítés\nPálfi Sándor 50 000 Ft-ot kért Lakatos Imrének."):
+            self.assertEqual(fo.clashes(text, self.sources), [], text)
+
+    def test_an_amount_with_no_name_on_its_line_is_its_sections(self):
+        text = "### 1. Héder Bálint – Egyszeri prémium\n- Összeg: 50 000 Ft [#7]"
+        self.assertEqual([c[0] for c in fo.clashes(text, self.sources)], ["Héder Bálint"])
 
 
 if __name__ == "__main__":

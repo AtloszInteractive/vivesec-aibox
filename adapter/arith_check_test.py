@@ -282,6 +282,20 @@ class GroupingTest(unittest.TestCase):
 
 
 class WrongEquationsTest(unittest.TestCase):
+    def test_a_label_figure_opening_the_chain_is_no_side(self):
+        # 40/2 (AC2, .57 UC24, the real model): "Augusztus 31 nap = 31 × 24 × 60 = 44 640
+        # perc" was read as 31 = 44 640 and the answer withheld
+        text = "**Augusztus 31 nap = 31 × 24 × 60 = 44 640 perc**"
+        result = arith_check.check(text, ["augusztus, 31 nap"])
+        self.assertEqual(result.bad, [])
+        self.assertEqual(result.wrong, [])
+        self.assertIn("44640", result.proven)
+        self.assertEqual(arith_check.wrong_equations(text), [])
+        # a first figure that is no operand of the next side, or a chain wrong after it,
+        # is still a wrong calculation
+        for wrong in ("500 = 200 + 250 = 450", "31 nap = 31 × 24 × 60 = 44 000 perc"):
+            self.assertTrue(arith_check.check(wrong, ["200, 250, 500, 31"]).wrong, wrong)
+
     def test_a_calculation_that_does_not_hold_gets_its_right_value(self):
         # X51 (UC24): the sum the answer wrote was one short
         text = ("Kiesés: 118 + 51 = 168 perc. 31 × 24 × 60 = 44 640 perc. "
