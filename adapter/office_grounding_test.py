@@ -298,6 +298,10 @@ class ReasonTest(unittest.TestCase):
         self.assertFalse(og.drawn_from(
             "Az ISO-9001 és az EN-60601 szabvány szerint a gyártó vizsgálja ki a panaszt, "
             "és tájékoztatja az ügyfelet a megtett intézkedésekről.", passages, question))
+        # a date's ending is no code
+        dated = passages + ["A készülék november 15-én érkezett, 22-én visszaszállítható."]
+        self.assertEqual(og.held_codes("A készüléket 15-én átvettük, 22-én visszaküldjük.",
+                                       dated, question), [])
 
     def test_unsourced_figures_recomputes_small_sums_and_reads_broken_groupings(self):
         # Test 6, V7: a sum of the question's amounts, written out, is checked, not noted

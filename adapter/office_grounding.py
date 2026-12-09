@@ -599,8 +599,9 @@ _CODE_MIN_LEN = 4
 
 
 def _is_code(token):
+    # the letters lead ("hv2026-08814", "bt-5521"): a date's ending ("22-én") is no code
     return len(token) >= _CODE_MIN_LEN and re.search(r"\d", token) is not None and \
-        re.search(r"[^\W\d_]", token) is not None
+        re.search(r"[^\W\d_]", token.split("-")[0]) is not None
 
 
 def _codes(text, prefixes=False):
