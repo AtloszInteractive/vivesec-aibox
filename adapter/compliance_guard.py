@@ -1117,6 +1117,31 @@ def row_roles(columns, labels, rows):
                                         "reasons", "ids", "inline")}
 
 
+def reshaped(before, after):
+    """39/2 (UC20 .56): why a correction of a compliance matrix may not replace it, None
+    when it may. `before`, `after`: {columns, labels, rows}. The reviewer wrote the matrix
+    again by the order of its rows: the status column was gone, the guard saw no matrix,
+    and K07 held K05's "MID B+D". A matrix keeps its status column, its columns and the
+    rows of every code it held; a table that is no matrix is not judged."""
+    if _roles(before["columns"], before.get("labels") or {}, before["rows"]) is None:
+        return None
+    labels = after.get("labels") or {}
+    if _roles(after["columns"], labels, after["rows"]) is None:
+        return "the compliance matrix lost its status column: keep every column and " \
+            "correct only the rows that break the check"
+    if len(after["columns"]) < len(before["columns"]):
+        return "the compliance matrix lost %d of its %d columns" % (
+            len(before["columns"]) - len(after["columns"]), len(before["columns"]))
+    held = _keys(before["columns"], before["rows"])
+    if held:
+        kept = _keys(after["columns"], after["rows"])
+        lost = sorted(set(held[1].values()) - set(kept[1].values() if kept else ()))
+        if lost:
+            return "the compliance matrix lost the rows of %s: keep a row for every item, " \
+                "joined on its code" % ", ".join(lost)
+    return None
+
+
 def review(columns, labels, rows, lang="", records=None, texts=None, strict=()):
     """The corrections of a result table: [{row, column, old, new, reason, requirement,
     cells, moved_from}] (row: the index in `rows`; cells: the row's other corrected cells,

@@ -1239,6 +1239,24 @@ class RuleSourcesTest(StoreCase):
         self.assertEqual(result["parameters"][0]["source"], "default")
         self.assertIn("Open questions (computed with the assumed answer):", result["text"])
 
+    def test_a_none_of_these_answer_gives_no_value_and_the_task_goes_on(self):
+        # 39/2 (UC20 .56): the deadline no source holds, answered "Egyik sem"
+        question = {"name": "hatarido", "question": "Mi a beadási határidő?",
+                    "options": ["2026-12-15", "2026-12-31"], "default": None, "why": ""}
+        read = sql("SELECT count(*) AS db, count(value_text) + count(value) AS ertek "
+                   "FROM task_parameters WHERE name = 'hatarido'")
+        model = ScriptedModel(plan(step("valasz", output=True), questions=[question]), read)
+        result = self.run_task(model, params={"hatarido": "Egyik sem"},
+                               answered=[{"name": "hatarido", "question": question["question"],
+                                          "answer": "Egyik sem"}])
+        self.assertEqual((result["status"], result["error"]), (office_agent.DONE, None))
+        self.assertEqual(result["tables"][0]["rows"], [[1, 0]])
+        self.assertEqual(result["questions"][0]["status"], "answered")
+        self.assertIn(office_agent.NO_VALUE_NOTE % "hatarido", result["plan"]["assumptions"])
+        self.assertIn("PARAMETERS WITHOUT A VALUE (the user chose none of the offered answers",
+                      model.calls[1]["user"])
+        self.assertIn("): hatarido", model.calls[1]["user"])
+
     def test_an_unattended_run_assumes_a_default_and_stops_without_one(self):
         # F2: a scheduled run has nobody to ask
         with_default = {"name": "duplikalt", "question": "Kihagyjuk a duplikált sort?",
@@ -2391,6 +2409,80 @@ class ComplianceGuardTest(unittest.TestCase):
                                                   for control in result["controls"]
                                                   if control.get("engine")])
         self.assertEqual(result["tables"][1]["rows"][1][1], "48 óra a kért 24 óra helyett")
+
+    def test_a_correction_that_drops_the_status_column_and_shifts_the_rows_is_refused(self):
+        # 39/2 (UC20 .56): the reviewer, sent a list out of step, wrote the matrix again by
+        # the order of its rows without the status column: K07 held K05's "MID B+D", K14
+        # K12's "SLA 48 óra", and the guard saw no matrix any more
+        matrix = ("SELECT 'K04' AS \"Azonosító\", 'IP68 védettség' AS \"Követelmény\", "
+                  "'IP68 védettség' AS \"Ajánlati vállalás\", 'teljesül' AS \"Megfelelés\" "
+                  "UNION ALL SELECT 'K05', 'MID tanúsítvány DN100-DN400', 'MID B+D "
+                  "DN50-DN300', 'eltérés' UNION ALL SELECT 'K07', 'Robbanásbiztos kivitel', "
+                  "'Ex tanúsítvány megújítás alatt', 'eltérés' UNION ALL SELECT 'K12', "
+                  "'Hibaelhárítás 24 órán belül', 'SLA 48 óra', 'eltérés' UNION ALL SELECT "
+                  "'K14', 'Kezelői oktatás', 'Kezelői oktatás 2 alkalom', 'teljesül'")
+        listed = ("SELECT 'K05' AS \"Kód\", '' AS \"Eltérés\", '' AS \"Javaslat\" UNION ALL "
+                  "SELECT 'K07', 'Ex tanúsítvány megújítás alatt', 'pótlás' UNION ALL "
+                  "SELECT 'K12', '48 óra a kért 24 óra helyett', 'egyeztetés'")
+        shifted = ("SELECT 'K04' AS \"Azonosító\", 'IP68 védettség' AS \"Követelmény\", "
+                   "'DN50-DN400 mérettartomány' AS \"Ajánlati vállalás\" UNION ALL SELECT "
+                   "'K05', 'MID tanúsítvány DN100-DN400', 'IP68 védettség' UNION ALL SELECT "
+                   "'K07', 'Robbanásbiztos kivitel', 'MID B+D' UNION ALL SELECT 'K12', "
+                   "'Hibaelhárítás 24 órán belül', 'Ex tanúsítvány' UNION ALL SELECT 'K14', "
+                   "'Kezelői oktatás', 'SLA 48 óra'")
+        fixed = listed.replace("'' AS \"Eltérés\", '' AS \"Javaslat\"",
+                               "'MID csak DN50-DN300' AS \"Eltérés\", 'bővítés' AS "
+                               "\"Javaslat\"")
+        model = ScriptedModel(
+            plan(step("matrix", "compliance matrix", uses=["kov"], output=True,
+                      title="Megfelelési mátrix"),
+                 step("lista", "list of deviations", uses=["matrix"], output=True,
+                      title="Eltéréslista")),
+            sql(matrix), sql(listed),
+            json.dumps({"cause": "joined by order", "fixes": [
+                {"kind": "step", "name": "matrix", "sql": shifted},
+                {"kind": "step", "name": "lista", "sql": fixed}]}, ensure_ascii=False))
+        result = office_agent.run("Megfelelési mátrix és eltéréslista.", self.store,
+                                  "WORK PACK: kovetelmenyek.xlsx", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(len(model.calls), 4)
+        refused = {fix["name"]: fix for fix in result["fixes"][0]["fixes"]}
+        self.assertIn("lost its status column", refused["matrix"]["error"])
+        self.assertIsNone(refused["lista"]["error"])
+        main, listed_ = result["tables"]
+        self.assertEqual(main["columns"][-1], "Megfelelés")
+        self.assertEqual([(row[0], row[2], row[3]) for row in main["rows"]],
+                         [("K04", "IP68 védettség", "teljesül"),
+                          ("K05", "MID B+D DN50-DN300", "eltérés"),
+                          ("K07", "Ex tanúsítvány megújítás alatt", "eltérés"),
+                          ("K12", "SLA 48 óra", "eltérés"),
+                          ("K14", "Kezelői oktatás 2 alkalom", "teljesül")])
+        self.assertEqual(result["steps"][0]["sql"], matrix)
+        self.assertEqual(listed_["rows"][0], ["K05", "MID csak DN50-DN300", "bővítés"])
+
+    def test_guard_corrected_reasonings_and_counts_are_not_sent_to_the_reviewer(self):
+        # 39/2 (UC20 .56): the guard's per-row corrections (here a count left short) are
+        # reported, the matrix is not handed to the reviewer to be written again
+        matrix = ("SELECT 'K10' AS \"Azonosító\", '3 db referencia az elmúlt 5 évből' AS "
+                  "\"Követelmény\", '3 db referencia' AS \"Ajánlati vállalás\", 'teljesül' AS "
+                  "\"Megfelelés\", 'Teljesül: 3 db referencia' AS \"Indoklás\"")
+        fix = {"row": 0, "column": "indoklas", "old": "x", "new": "y", "reason": "count",
+               "requirement": "K10", "cells": []}
+        model = ScriptedModel(
+            plan(step("matrix", "compliance matrix", uses=["kov"], output=True,
+                      title="Megfelelési mátrix")),
+            sql(matrix))
+        with mock.patch.object(office_agent.compliance_guard, "review",
+                               return_value=[fix]):
+            result = office_agent.run("Megfelelési mátrix.", self.store,
+                                      "WORK PACK: kovetelmenyek.xlsx", (), model=model,
+                                      lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(len(model.calls), 2)
+        self.assertEqual(result["fixes"], [])
+        keys = {control["wording"]["key"] for control in result["controls"]
+                if control.get("engine")}
+        self.assertIn("control_reasoning", keys)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
 
     def test_a_list_of_deviations_takes_the_rows_it_left_out(self):
         # 38/2 (UC20 .54): the text named six deviations, the list held three; the rows
