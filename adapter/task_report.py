@@ -707,6 +707,35 @@ TEXT = {
         "markeret som ikke opfyldt (umarkeret: {items})",
         "{table}: jeder Wert, der den in den Quellen festgelegten Schwellenwert seines "
         "Elements nicht einhält, ist als nicht erfüllt markiert (nicht markiert: {items})"),
+    # 40/4 (UC16 .57): facts the engine computed from the source tables
+    "control_item_unregistered": (
+        "{table}: every record the evidence refers to that its register does not hold is "
+        "marked as missing (unmarked: {items})",
+        "{table}: minden olyan igazolás, amelyre a bizonyíték hivatkozik, de a "
+        "nyilvántartásban nem szerepel, hiányzóként van jelölve (jelöletlen: {items})",
+        "{table}: hver post, som dokumentationen henviser til, men som ikke findes i "
+        "registret, er markeret som manglende (umarkeret: {items})",
+        "{table}: jeder Nachweis, auf den sich der Beleg bezieht, der aber im Register "
+        "fehlt, ist als fehlend markiert (nicht markiert: {items})"),
+    "control_item_availability": (
+        "{table}: every month whose availability, computed from the capacity plan, is "
+        "below the item's threshold is marked as not met (unmarked: {items})",
+        "{table}: minden hónap, amelyben a kapacitástervből számolt rendelkezésre állás a "
+        "tétel küszöbe alatt van, nem teljesülőként van jelölve (jelöletlen: {items})",
+        "{table}: hver måned, hvor rådigheden beregnet ud fra kapacitetsplanen ligger under "
+        "elementets tærskel, er markeret som ikke opfyldt (umarkeret: {items})",
+        "{table}: jeder Monat, in dem die aus dem Kapazitätsplan berechnete Verfügbarkeit "
+        "unter dem Schwellenwert des Elements liegt, ist als nicht erfüllt markiert (nicht "
+        "markiert: {items})"),
+    "control_item_state": (
+        "{table}: the status of every row agrees with its own finding (contradicted: "
+        "{items})",
+        "{table}: minden sor állapota összhangban van a saját megállapításával "
+        "(ellentmond: {items})",
+        "{table}: hver rækkes status stemmer med dens egen konstatering (modstrid: "
+        "{items})",
+        "{table}: der Status jeder Zeile stimmt mit ihrem eigenen Befund überein "
+        "(Widerspruch: {items})"),
     # X26: a compliance matrix's "met" without a commitment of its own requirement
     "control_compliance": (
         "{table}: every \u201cmet\u201d status of the column \u201c{column}\u201d rests on a "

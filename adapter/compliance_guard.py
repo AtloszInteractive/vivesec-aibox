@@ -986,6 +986,11 @@ def _status(columns, headers, values):
         if not texts:
             continue
         named = _has(headers[column], _STATUS_HEADERS)
+        # 40/4 (UC16 .57): a column of whether the row was checked ("HR-ellenőrzés
+        # állapota": ellenőrzött / ellenőrizetlen) is no verdict on the requirement
+        if named and _has(headers[column], _CHECK_HEADERS) and \
+                not _has(headers[column], _VERDICT_HEADERS):
+            continue
         # a deviation column ("Eltérés": "nincs eltérés" / "eltérés: 48 óra") rates the
         # row too, after a status column of its own
         deviating = not named and _has(headers[column], _DEVIATION_VALUES)
@@ -1699,6 +1704,14 @@ _KEY = re.compile(r"\s*([A-Z]{1,4}-?\d{2,3})(?![\w-])")
 _READY = ("kesz", "rendben", "ready", "done", "complete", "completed", "fertig", "bereit",
           "erledigt", "klar", "faerdig", "parat")
 _CHECK_HEADERS = ("ellenorz", "check", "kesz", "ready", "prufung", "kontrol", "bereit")
+# A status header that names a verdict, not just a state ("Ellenőrzés eredménye").
+_VERDICT_HEADERS = tuple(stem for stem in _STATUS_HEADERS
+                         if stem not in ("statusz", "status", "allapot", "state", "zustand",
+                                         "tilstand"))
+# A check's value: done ("ellenőrzött") or not done ("ellenőrizetlen"; 40/4, UC16 .57).
+_CHECKED_VALUES = ("ellenorzott", "ellenorizve", "ellenorizett", "verified", "checked",
+                   "gepruft", "kontrolliert", "kontrolleret")
+_UNCHECKED_VALUES = ("ellenorizetlen", "unchecked", "ungepruft", "ukontrolleret")
 _OPEN_STEMS = _DEVIATION_VALUES + ("hiany", "missing", "fehl", "mangl", "nincs", "tisztaz",
                                    "ellenorz", "marketing", "partial", "reszben", "reszleg",
                                    "teilw", "delvis", "unverif", "kein", "ingen", "intet")
@@ -1734,6 +1747,10 @@ def _state(value, yes):
     if not words:
         return None
     negative = any(word in _NEGATIVE for word in words)
+    if text.startswith(_UNCHECKED_VALUES):
+        return "open"
+    if not negative and text.startswith(_CHECKED_VALUES):
+        return "met"
     if _is_met(value, yes) or (words[0] in _READY and not negative):
         return "met"
     if negative or words[0].startswith(_OPEN_STEMS) or text.startswith(_UNVERIFIED_VALUES):
@@ -1773,6 +1790,25 @@ def _check_column(columns, labels, rows):
     return None
 
 
+def _split_verdicts(columns, labels, rows):
+    """A matrix rating its rows by criteria (40/4, UC16: "Gyakorlat teljesül", "Állás
+    teljesül") without a verdict of its own: two named verdict columns at odds in a row.
+    Its first verdict column is no row's status, so it is set against no other table."""
+    headers = {column: _header(column, labels.get(column)) for column in columns}
+    found = []
+    for position, column in enumerate(columns):
+        header = headers[column]
+        if not _has(header, _STATUS_HEADERS) or (_has(header, _CHECK_HEADERS) and
+                                                 not _has(header, _VERDICT_HEADERS)):
+            continue
+        states = [_state(row[position], _has(header, _YES_HEADERS))
+                  if position < len(row) else None for row in rows]
+        if sum(1 for state in states if state) >= VERDICT_SHARE * max(1, len(rows)):
+            found.append(states)
+    return any(len({column[number] for column in found} - {None}) > 1
+               for number in range(len(rows)))
+
+
 def cross_check(tables):
     """The tables of one result that judge the same requirements agree with its matrix
     (35/3, UC20: K05 "Nem igazolt" in the matrix, "kész" in the submission checklist; UC14:
@@ -1806,7 +1842,8 @@ def cross_check(tables):
             keyed.append((table, rows, found[1], found[0]))
     matrices = [(len(set(codes.values())), position)
                 for position, (table, rows, codes, _) in enumerate(keyed)
-                if _roles(table["columns"], table.get("labels") or {}, rows) is not None]
+                if _roles(table["columns"], table.get("labels") or {}, rows) is not None
+                and not _split_verdicts(table["columns"], table.get("labels") or {}, rows)]
     if not matrices:
         return None
     main, main_rows, main_codes, _ = keyed[max(matrices, key=lambda item: (item[0], -item[1]))[1]]

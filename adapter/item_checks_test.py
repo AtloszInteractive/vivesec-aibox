@@ -258,6 +258,100 @@ class ShortfallTest(StoreCase):
                          [("Lista", ["K02: 12 / 10 (Legfeljebb késés (nap))"])])
 
 
+class Uc16FactsTest(StoreCase):
+    """40/4 (UC16 .57): R06's TAN-0577 is not in the certificate export (the model matched
+    the holder's other certificate, TAN-0560, and called the row complete); R03's holder
+    is 90% booked elsewhere in 2027-02 and 2027-03 (10% available against the required
+    50%), hidden by an average over the months; R02 "Lejárt igazolás" beside "Teljesül"."""
+
+    REQUEST = "Szerepkör-mátrix a PRJ-2026-041 projekthez.\n" \
+        "Beadás (fordulónap): 2026-11-20.\nA projekt időszaka: 2027-01-04 – 2027-06-30."
+
+    def load(self):
+        self.store.load("kompetencia", ["dolgozo_azon", "jelolt_szerepkor", "igazolas_azon"],
+                        [["D-1038", "R01", "TAN-0390"], ["D-1043", "R03", "TAN-0455"],
+                         ["D-1055", "R04", "TAN-0628"], ["D-1055", "R04", "TAN-0630"],
+                         ["D-1047", "R06", "TAN-0577"]], source={"file": "k.csv"})
+        self.store.load("tanusitvanyok", ["tanusitvany_azon", "dolgozo_azon", "ervenyes_ig"],
+                        [["TAN-0390", "D-1038", "2028-03-31"],
+                         ["TAN-0455", "D-1043", "2027-11-30"],
+                         ["TAN-0560", "D-1047", "határozatlan"],
+                         ["TAN-0628", "D-1055", "határozatlan"],
+                         ["TAN-0630", "D-1055", "2027-02-28"]], source={"file": "t.csv"})
+        months = ["2026-12", "2027-01", "2027-02", "2027-03", "2027-04"]
+        self.store.load("kapacitas", ["dolgozo_azon", "honap",
+                                      "mas_projekt_foglaltsag_szazalek"],
+                        [["D-1043", month, booked] for month, booked in
+                         zip(months, [95, 0, 90, 90, 10])] +
+                        [["D-1038", month, 30] for month in months],
+                        source={"file": "kapacitas.csv"})
+
+    def test_a_reference_missing_from_its_register(self):
+        self.load()
+        found = item_checks.unregistered(self.store)
+        self.assertEqual([(item["token"], item["register"], item["context"])
+                          for item in found], [("TAN-0577", "tanusitvanyok", ["D-1047", "R06"])])
+        self.assertIn("- TAN-0577 (kompetencia, column igazolas_azon, row of D-1047, R06): "
+                      "not in the register tanusitvanyok (column tanusitvany_azon)",
+                      item_checks.unregistered_lines(found))
+        matrix = {"name": "Mátrix", "columns": ["Szerepkör", "Igazolás", "Hiányállapot"],
+                  "rows": [["R06", "TAN-0560", "teljes"]]}
+        self.assertEqual(item_checks.unregistered_unmarked(found, [matrix]),
+                         [("Mátrix", ["TAN-0577"])])
+        marked = {"name": "Hiányok", "columns": ["Szerepkör", "Igazolás", "Hiány"],
+                  "rows": [["R06", "TAN-0577", "nem szerepel a nyilvántartásban"]]}
+        self.assertEqual(item_checks.unregistered_unmarked(found, [matrix, marked]), [])
+
+    def test_the_months_below_the_availability_threshold(self):
+        self.load()
+        found = item_checks.availability(self.store, ShortfallTest.DOC, self.REQUEST)
+        # 2026-12 is before the period, R01 (70%) keeps its 60%
+        self.assertEqual([(item["code"], item["holder"], item["months"], item["limit"])
+                          for item in found["items"]],
+                         [("R03", "D-1043", [("2027-02", 10.0), ("2027-03", 10.0)], 50.0)])
+        self.assertIn("- R03 (D-1043): 2027-02: 10%; 2027-03: 10%; required at least 50% "
+                      "(Min. rendelkezésre állás a projektre (havonta))",
+                      item_checks.availability_lines(found))
+        average = {"name": "Mátrix", "columns": ["Szerepkör", "Átlagos rendelkezésre állás",
+                                                 "Hiányállapot"],
+                   "rows": [["R03", 0.5667, "teljes"]]}
+        self.assertEqual(item_checks.availability_unmarked(found, [average]),
+                         [("Mátrix", ["R03: 2027-02 10%, 2027-03 10% / 50%"])])
+        marked = {"name": "Hiányok", "columns": ["Szerepkör", "Hiány"],
+                  "rows": [["R03", "nem teljesül: 2027-02 és 2027-03 csak 10%"]]}
+        self.assertEqual(item_checks.availability_unmarked(found, [average, marked]), [])
+
+    def test_no_capacity_plan_no_fact(self):
+        self.store.load("kompetencia", ["dolgozo_azon", "jelolt_szerepkor"],
+                        [["D-1043", "R03"], ["D-1038", "R01"]], source={"file": "k.csv"})
+        self.assertIsNone(item_checks.availability(self.store, ShortfallTest.DOC,
+                                                   self.REQUEST))
+        self.assertEqual(item_checks.unregistered(self.store), [])
+
+    def test_a_status_against_its_own_finding(self):
+        matrix = {"name": "Mátrix", "columns": ["Szerepkör", "Hiány", "Teljesítési állapot"],
+                  "rows": [["R01", "Nincs hiányosság", "Teljesül"],
+                           ["R02", "Lejárt igazolás", "Teljesül"],
+                           ["R03", "Nincs hiányosság", "Nem teljesül"],
+                           ["R04", "Projekt közben lejáró igazolás", "Nem teljesül"],
+                           ["R05", "Ellenőrizetlen kompetenciasor", "Nem teljesül"]]}
+        self.assertEqual(item_checks.contradictions([matrix]), [("Mátrix", [
+            "R02 (Lejárt igazolás / Teljesül)", "R03 (Nincs hiányosság / Nem teljesül)"])])
+        notes = {"name": "Mátrix", "columns": ["Szerepkör", "Megjegyzés", "Állapot"],
+                 "rows": [["R01", "nem kritikus", "Teljesül"],
+                          ["R02", "-", "Nem teljesül"]]}
+        self.assertEqual(item_checks.contradictions([notes]), [])
+        # (fix run 2) verdicts by criteria, no row status: "Igazolás érvényes: nem" beside
+        # "Állás teljesül: igen" is no contradiction
+        criteria = {"name": "Mátrix", "columns": ["Szerepkör", "Gyakorlat teljesül",
+                                                  "Állás teljesül", "Igazolás érvényes",
+                                                  "Hiány"],
+                    "rows": [["R01", "igen", "igen", "igen", ""],
+                             ["R02", "igen", "igen", "nem", "Lejárt igazolás"],
+                             ["R03", "igen", "nem", "igen", "Állás küszöb alatt"]]}
+        self.assertEqual(item_checks.contradictions([criteria]), [])
+
+
 class TableCellsTest(unittest.TestCase):
     """36/2 (UC16 .53): the "Kötelező igazolás" cell held the requirements table's raw
     markdown row ("| R01 | Projektvezető | ... |")."""
@@ -391,6 +485,34 @@ class AgentTest(StoreCase):
         self.assertIn("jelöletlen: R03: 10 / 50%", task_report.phrase(
             "control_item_shortfall", "hu", table="Mátrix",
             items=keys["control_item_shortfall"]["wording"]["items"]))
+
+    def test_the_engines_facts_reach_the_prompts_and_the_reviewer(self):
+        # 40/4 (UC16 .57): TAN-0577 not in the register, R03 10% in two months
+        Uc16FactsTest.load(self)
+        matrix = ("SELECT 'R03' AS \"Szerepkör\", 0.5667 AS \"Átlagos rendelkezésre állás\", "
+                  "'TAN-0455' AS \"Igazolás\", 'teljes' AS \"Hiányállapot\" UNION ALL SELECT "
+                  "'R06', 0.7, 'TAN-0560', 'teljes'")
+        model = ScriptedModel(
+            plan(step("matrix", "role matrix", uses=["kompetencia"], output=True,
+                      title="Mátrix")),
+            sql(matrix), json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run(Uc16FactsTest.REQUEST, self.store, "WORK PACK: k.csv",
+                                  ShortfallTest.DOC, model=model, lang="Hungarian",
+                                  methods=False, rules=False)
+        for call in model.calls[:2]:
+            self.assertIn("- TAN-0577 (kompetencia, column igazolas_azon", call["user"])
+            self.assertIn("- R03 (D-1043): 2027-02: 10%; 2027-03: 10%", call["user"])
+        self.assertIn("no row says that TAN-0577 is missing from its register",
+                      model.calls[2]["user"])
+        self.assertIn("rows do not mark the months whose availability is below",
+                      model.calls[2]["user"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        keys = {control["wording"]["key"]: control for control in result["controls"]
+                if control.get("engine")}
+        self.assertEqual(keys["control_item_unregistered"]["wording"]["items"], "TAN-0577")
+        self.assertIn("jelöletlen: R03: 2027-02 10%, 2027-03 10% / 50%", task_report.phrase(
+            "control_item_availability", "hu", table="Mátrix",
+            items=keys["control_item_availability"]["wording"]["items"]))
 
     def test_a_one_row_matrix_of_a_range_goes_to_the_reviewer(self):
         # X44 (UC16 .52): "szerepkörönként (R01-R06)", one row came back
