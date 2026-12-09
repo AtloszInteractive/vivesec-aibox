@@ -41,6 +41,10 @@ company/history.jsonl (every change with its before/after, append-only). A
 change names the revision it was made on; another change in between is a
 conflict. The organisation card of the first step is taken over once.
 
+profile.json also keeps per-app settings of the administrator (`settings`,
+keyed by the app): `case_ref_required` (AB8), whether a question or a task of
+that app needs a case reference (purpose.effective; unset: ADAPTER_PURPOSE).
+
 ADAPTER_COMPANY_DIR names a folder of its own instead, which several adapters
 may share (R-K7: the Matrix AI and the Office AI on one Spark keep one
 profile). A change then holds a file lock (`.lock`) across the processes, reads
@@ -753,6 +757,8 @@ class CompanyProfile:
                           "facts": [f for f in data["facts"] if isinstance(f, dict)
                                     and (f.get("group"), f.get("field")) in FIELDS
                                     and f.get("state") in STATES and _ID.match(f.get("id") or "")]}
+                if isinstance(data.get("settings"), dict) and data["settings"]:
+                    cached["settings"] = data["settings"]
             except (OSError, ValueError, TypeError) as e:
                 return {"revision": 0, "facts": [], "error": "unreadable: %s" % e}
             self._cache = (key, cached)
@@ -760,6 +766,42 @@ class CompanyProfile:
 
     def facts(self):
         return self.state()["facts"]
+
+    @property
+    def app_key(self):
+        """The app a per-app setting belongs to (a shared folder serves several)."""
+        return self.app or "main"
+
+    def case_ref_required(self):
+        """AB8: this app's "a question or a task needs a case reference" choice:
+        True, False, or None when the administrator has not chosen (and when the
+        profile cannot be read): the caller's configuration decides then."""
+        state = self.state()
+        if state.get("error"):
+            return None
+        value = ((state.get("settings") or {}).get("case_ref_required") or {}).get(self.app_key)
+        return value if isinstance(value, bool) else None
+
+    def set_case_ref_required(self, required, user, base, now=None):
+        """Keep this app's choice (AB8) in the profile; recorded in its history."""
+        if not isinstance(required, bool):
+            raise ProfileInvalid("case_ref_required must be true or false")
+        stamp = _now(now)
+
+        def work(state):
+            settings = state.setdefault("settings", {})
+            chosen = settings.get("case_ref_required")
+            chosen = dict(chosen) if isinstance(chosen, dict) else {}
+            before = chosen.get(self.app_key)
+            if before is required:
+                return []
+            chosen[self.app_key] = required
+            settings["case_ref_required"] = chosen
+            return [{"ts": stamp, "user": user, "action": "setting", "fact": None,
+                     "setting": "case_ref_required", "app": self.app_key,
+                     "before": before, "after": required}]
+
+        return self._change(base, work)
 
     def history(self, fact_id=None, limit=MAX_HISTORY_READ):
         """The newest history entries (of one fact), newest first, with their

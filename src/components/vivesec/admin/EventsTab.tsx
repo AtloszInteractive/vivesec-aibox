@@ -58,6 +58,7 @@ const EVENT_TEXT: Record<string, string> = {
   company_delete: "Company profile fact deleted",
   company_restore: "Company profile fact restored",
   company_extract: "Company profile reading started",
+  company_settings: "Case reference setting changed",
   update_install: "Update approved",
   update_rollback: "Rollback requested",
   update_check: "Update check requested",

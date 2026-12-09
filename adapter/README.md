@@ -885,6 +885,7 @@ the own folders are not touched).
 | `POST /api/v1/ui/admin/company/state {base, id, state}` | Approve (`effective`), expire, archive or reopen (`draft`). |
 | `POST /api/v1/ui/admin/company/delete {base, id}` | Drops a fact not in effect; its history stays. |
 | `POST /api/v1/ui/admin/company/restore {base, id, seq}` | A draft with the content of a history entry. |
+| `POST /api/v1/ui/admin/company/settings {base, case_ref_required}` | AB8: whether a question or a task of **this app** needs a case reference (the **Questions and tasks** card). Kept in `profile.json` under `settings.case_ref_required.<app>` and in the history (`action: setting`); `GET .../company` reports the app's current state as `case_ref_required`. See "Purpose-bound queries" below. |
 | `GET /api/v1/ui/admin/company/history?id=` | The history of a fact, newest first. Also `POST {id}`: the ViVeSecBox tunnel drops a GET's query string. |
 | `GET /api/v1/ui/admin/company/documents?q=` | Indexed files of this adapter the administrator may read, filtered by name, sorted, at most 300 (`truncated` says when a search should narrow it). Also `POST {q}`. |
 | `POST /api/v1/ui/admin/company/extract {paths}` | Starts a reading (`409 busy` while one runs, `404` for a file the administrator cannot see). |
@@ -2439,6 +2440,20 @@ require, legal_bases, case_ref_pattern, case_ref_example}` (`require`: `any` or
 chip in the chat header, a dialog showing only the fields asked for; the
 relationship view says at once that it is missing and opens the dialog on a
 428) and sends it with every such call.
+
+The administrator may override `ADAPTER_PURPOSE` per app in the company profile
+(AB8, the **Questions and tasks** card: "Case reference required for questions
+and tasks"; `POST /api/v1/ui/admin/company/settings`). On: the app requires a
+purpose; where `ADAPTER_PURPOSE` did not require one, a case reference is asked
+for (`ADAPTER_PURPOSE_FIELDS=any` becomes `case_ref`; the other values, the
+pattern and the legal bases stay). Off: `required` becomes `optional` (the user
+may still give one, and the query is logged; nothing is asked for before a
+question). Never chosen (a new installation, a box after the update): the
+configuration decides as before, so a box with `ADAPTER_PURPOSE=required` (BV)
+keeps requiring it and a new one (`off`, the default) asks for nothing. An
+unreadable profile also leaves it to the configuration. The choice is per app
+(`ADAPTER_IDENTITY_APP`), so in a profile shared by the Matrix AI and the Office
+AI one app's choice does not change the other.
 
 With `optional` or `required` each of those queries is written to the query log
 (`querylog.py`): an append-only daily JSONL under `ADAPTER_QUERY_LOG_DIR` with

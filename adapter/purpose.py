@@ -15,6 +15,9 @@ log (querylog.py); neither changes what the caller may see.
                              (empty: any); an invalid pattern matches nothing
   ADAPTER_CASE_REF_EXAMPLE   a case reference shown as the example of the form
                              (e.g. 2026/1113/2310); one the pattern refuses is not shown
+
+The administrator may override ADAPTER_PURPOSE per app in the company profile
+(AB8, "a question or a task needs a case reference"): see effective().
 """
 import os
 import re
@@ -74,6 +77,22 @@ def offered(config):
     """The purpose fields a request carries: ["case_ref", "legal_basis"] or one."""
     fields = config.get("fields", "any")
     return [f for f in ("case_ref", "legal_basis") if fields in ("any", "both", f)]
+
+
+def effective(config, required):
+    """The settings with the administrator's company-profile choice (AB8,
+    company_profile.case_ref_required) applied. None (never chosen, as after
+    an update): the configuration as it is, so a box that requires a purpose
+    today (BV) keeps requiring it. True: required; where the configuration
+    did not require it, a case reference is what is asked for. False: a
+    required purpose becomes optional (it may still be given and is logged)."""
+    mode = config["mode"]
+    if required is None or (required and mode == "required"):
+        return config
+    if required:
+        fields = "case_ref" if config.get("fields", "any") == "any" else config["fields"]
+        return dict(config, mode="required", fields=fields)
+    return dict(config, mode="optional") if mode == "required" else config
 
 
 def public(config):
