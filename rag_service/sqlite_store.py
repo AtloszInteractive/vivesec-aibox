@@ -1137,6 +1137,7 @@ class SqliteVecStore:
                                     lexical_rank=lambda c: lexical_rank.get(c["chunk_id"]))
             if SECONDARY_ACTIVE:
                 source_kind.mark(pool, self._source_kind)
+                source_kind.mark_guides(pool, question)
                 pool = source_kind.primary_first(pool, k, SECONDARY_MARGIN)
 
             contexts = []

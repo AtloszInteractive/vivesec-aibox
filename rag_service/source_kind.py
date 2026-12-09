@@ -27,14 +27,29 @@ What counts as secondary, conservatively (in doubt a document stays primary):
 
 The adapter (adapter/secondary_source.py) holds the same rules for the whole files of a task;
 keep the two in step.
+
+A guide (41/4, AD4) is told per question: a demo walkthrough or test script that quotes
+the question itself ("Type this question into the chat, in Chat mode: ..."). On the .58 a
+dense walkthrough PDF passed none of the rules above; its passage held every word of the
+question, so it ranked first and the Office chat's focus on the case's folder gave way to
+it (chat_focus.uncertain), and the answer quoted the instruction. A document is a guide
+for a question when one of its passages writes the question nearly word for word
+(GUIDE_MIN_TOKENS words at least, GUIDE_COVER of them in runs of GUIDE_RUN, close
+together) right after an instruction to ask or type it (`type`, `enter`, `ask`,
+`prompt`, `Írja be`, `kérdezze`, `geben Sie ... ein`, `skriv`...). Its passages carry
+`source_kind` "guide" and give their slots to primary candidates within GUIDE_FACTOR
+times the margin. A quote without such an instruction, a short question or a paraphrase
+marks nothing.
 """
+import difflib
 import os
 import re
 import unicodedata
 
 PRESENTATION = "presentation"
 SUMMARY = "summary"
-KINDS = (PRESENTATION, SUMMARY)
+GUIDE = "guide"
+KINDS = (PRESENTATION, SUMMARY, GUIDE)
 
 PRESENTATION_EXTS = frozenset((".pptx", ".ppt", ".pps", ".ppsx", ".pptm", ".odp", ".key"))
 TABLE_EXTS = frozenset((".xlsx", ".xlsm", ".xls", ".csv", ".tsv", ".ods"))
@@ -65,6 +80,23 @@ SLIDE_MAX_WORDS = 200
 # score less this margin (cosine), or less twice the margin when the candidate's
 # document already has a slot.
 MARGIN_DEFAULT = 0.10
+# A guide's passage scores high because it copies the question (bge-m3 on the 41/4
+# material: 0.80-0.85 against 0.60-0.81 for the case's own documents): it gives way to
+# a primary candidate within this many margins.
+GUIDE_FACTOR = 3
+
+GUIDE_MIN_TOKENS = 6
+GUIDE_COVER = 0.85
+GUIDE_RUN = 3
+# How far before the quoted question its instruction may stand (characters).
+GUIDE_CUE_WINDOW = 160
+# Instructions to ask or type a question, folded (no accents, lower case): EN, HU, DE, DA.
+_GUIDE_CUES = re.compile(
+    r"\b(?:type|enter|ask|paste|prompt|(?:chat|task)\s+mode"
+    r"|irja\s+be|ird\s+be|irjuk\s+be|gepelje|gepeld|kerdezze|kerdezd|masolja\s+be"
+    r"|ezt\s+a\s+kerdest|chat\s+modban|feladat\s+modban"
+    r"|eingeben|geben\s+sie|tippen\s+sie|fragen\s+sie|skriv|sporg)\b"
+    r"|\b(?:question|kerdes|frage|sporgsmal)\s*:")
 
 
 def active(env=None):
@@ -180,13 +212,57 @@ def mark(pool, kind_of):
     return pool
 
 
+def fold(text):
+    """`text` lower case, accents and the Danish and German letters spelt out."""
+    text = (text or "").casefold()
+    for letter, spelt in (("\u00e6", "ae"), ("\u00f8", "o"), ("\u00df", "ss")):
+        text = text.replace(letter, spelt)
+    text = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in text if not unicodedata.combining(ch))
+
+
+_WORD = re.compile(r"\w+")
+
+
+def quotes_question(question, text):
+    """Does `text` write `question` nearly word for word (see GUIDE_COVER) right after
+    an instruction to ask or type it? In doubt, no."""
+    asked = _WORD.findall(fold(question))
+    if len(asked) < GUIDE_MIN_TOKENS or not text:
+        return False
+    folded = fold(text)
+    spans = [(m.start(), m.group(0)) for m in _WORD.finditer(folded)]
+    words = [w for _, w in spans]
+    matcher = difflib.SequenceMatcher(None, asked, words, autojunk=False)
+    runs = [b for b in matcher.get_matching_blocks() if b.size >= GUIDE_RUN]
+    if not runs or sum(b.size for b in runs) < GUIDE_COVER * len(asked):
+        return False
+    first, last = runs[0].b, runs[-1].b + runs[-1].size
+    if last - first > 1.5 * len(asked):
+        return False
+    start = spans[first][0]
+    return bool(_GUIDE_CUES.search(folded[max(0, start - GUIDE_CUE_WINDOW):start]))
+
+
+def mark_guides(pool, question, document=None):
+    """Set `source_kind` GUIDE on every context of `pool` whose document has a passage
+    in `pool` that quotes `question` (quotes_question); returns `pool`."""
+    document = document or (lambda c: c.get("doc_id") or c.get("source_path"))
+    guides = {document(c) for c in pool if quotes_question(question, c.get("text"))}
+    for context in pool:
+        if document(context) in guides:
+            context["source_kind"] = GUIDE
+    return pool
+
+
 def primary_first(pool, k, margin_value=MARGIN_DEFAULT, document=None):
     """`pool`: candidate contexts in rank order, a secondary one carrying `source_kind`.
     Returns them reordered: the k to use first (the primary ones, then the secondary
     ones, each in rank order), then the rest in rank order. A secondary passage among
     the first k gives its slot to the best-ranked unused primary candidate that scores
     at least its score less `margin_value` (twice that when the candidate's document
-    already has a slot); with none, it keeps the slot."""
+    already has a slot; GUIDE_FACTOR times it for a guide's passage); with none, it
+    keeps the slot."""
     document = document or (lambda c: c.get("doc_id") or c.get("source_path"))
     if k < 1 or not pool:
         return pool
@@ -196,7 +272,8 @@ def primary_first(pool, k, margin_value=MARGIN_DEFAULT, document=None):
     taken = set(head)
     held = {document(pool[i]) for i in head if not pool[i].get("source_kind")}
     for s in sorted((i for i in head if pool[i].get("source_kind")), reverse=True):
-        floor = float(pool[s].get("score") or 0.0) - margin_value
+        floor = float(pool[s].get("score") or 0.0) - margin_value * (
+            GUIDE_FACTOR if pool[s].get("source_kind") == GUIDE else 1)
         for i, candidate in enumerate(pool):
             if i in taken or candidate.get("source_kind"):
                 continue

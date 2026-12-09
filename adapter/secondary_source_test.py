@@ -104,6 +104,58 @@ class ChatMergeTest(unittest.TestCase):
         self.assertEqual(["deck.pdf#1"], [c["chunk_id"] for c in cut])
 
 
+QUESTION = ("Helix Components asked to move the delivery deadline of order PO-2026-0418. "
+            "Based on the supply contract and the delivery schedule, should we accept the "
+            "request?")
+WALK = "AI_Box_demo_cases_EN.pdf"
+
+
+class GuideTest(unittest.TestCase):
+    """41/4 (AD4): the RAG marks a walkthrough that quotes the question as a guide."""
+
+    def guide(self, score=0.85):
+        return ctx(WALK + "#6", score, "guide",
+                   "Type this question into the chat, in Chat mode: \"%s\"" % QUESTION)
+
+    def test_the_guide_is_labelled_and_its_own_rule_names_it(self):
+        contexts = [ctx("06/Helix_request.md#1", 0.81), self.guide(),
+                    ctx("deck.pdf#1", 0.6, "presentation")]
+        block, citations = llm.build_context(contexts)
+        self.assertIn("[#2] %s/%s [guide]\nType this question" % (D, WALK), block)
+        self.assertEqual("guide", citations[1]["source_kind"])
+        rules = llm.secondary_rules(contexts)
+        self.assertIn("GUIDE PASSAGES: [#2] come from a guide", rules)
+        self.assertIn("Never answer with its text or its instructions", rules)
+        self.assertIn("SECONDARY SOURCES: [#3] come from a presentation", rules)
+        self.assertNotIn("[#2]", rules.split("GUIDE PASSAGES")[0])
+        self.assertEqual("", llm.secondary_rules([self.guide()]))    # alone: as any other
+        with patch.object(secondary_source, "ACTIVE", False):
+            self.assertEqual("", llm.secondary_rules(contexts))
+
+    def test_the_cut_puts_the_case_documents_before_the_guide(self):
+        contexts = [self.guide(0.85), ctx(WALK + "#7", 0.70, "guide"),
+                    ctx("06/Helix_request.md#1", 0.81), ctx("06/contract.docx#1", 0.60),
+                    ctx("other.md#1", 0.30)]
+        cut = chat_focus._cut(contexts, 3, 10000)
+        self.assertEqual(["06/Helix_request.md#1", "06/contract.docx#1", WALK + "#6"],
+                         [c["chunk_id"] for c in cut])
+        alone = [self.guide(0.85), ctx("other.md#1", 0.50)]
+        self.assertEqual([WALK + "#6"], [c["chunk_id"] for c in chat_focus._cut(alone, 1, 10000)])
+
+    def test_the_weighed_focus_does_not_give_way_to_the_guide(self):
+        picked = [D + "/06/Helix_request.md", D + "/06/contract.docx"]
+        found = [ctx("06/Helix_request.md#1", 0.81,
+                     text="Helix asks to move the delivery of PO-2026-0418 to 22 December.")]
+        pool = [self.guide(), found[0]]
+        self.assertFalse(chat_focus.uncertain(QUESTION, found, pool, picked))
+        self.assertFalse(chat_focus.weak(QUESTION, found, pool, picked))
+        unmarked = [dict(pool[0], source_kind=None), found[0]]
+        self.assertTrue(chat_focus.uncertain(QUESTION, found, unmarked, picked))
+        self.assertTrue(chat_focus.weak(QUESTION, found, unmarked, picked))
+        with patch.object(secondary_source, "ACTIVE", False):
+            self.assertTrue(chat_focus.uncertain(QUESTION, found, pool, picked))
+
+
 class TaskTextsTest(unittest.TestCase):
     def test_primary_files_first_the_secondary_one_marked(self):
         block = office_agent.texts_block([("a/Demo_presentation.pdf", "deck text"),

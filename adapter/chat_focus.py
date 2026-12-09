@@ -489,8 +489,11 @@ def uncertain(question, found, pool, picked):
         return False
     inside = set(picked)
     best_in = max([_shared(terms, c.get("text")) for c in found] or [0])
+    # 41/4: a guide writes the question itself, every term of it; it says nothing of
+    # where the answer lies.
     best_out = max([_shared(terms, c.get("text")) for c in pool
-                    if c.get("source_path") not in inside] or [0])
+                    if c.get("source_path") not in inside
+                    and not secondary_source.is_guide(c)] or [0])
     return best_out >= best_in + TERM_MARGIN
 
 
@@ -499,8 +502,9 @@ def weak(question, found, pool, picked):
     search's best passage lies outside the picked files and writes at least as many
     of the question's terms as the best passage inside them (X39: a "Kezdje itt"
     file whose name writes "partnerportál" took the focus, the lead protection
-    rules in another folder ranked first)."""
+    rules in another folder ranked first). A guide's passage (41/4) is passed over."""
     inside = set(picked)
+    pool = [c for c in pool if not secondary_source.is_guide(c)]
     if not pool or not found or pool[0].get("source_path") in inside:
         return False
     terms = question_terms(question)

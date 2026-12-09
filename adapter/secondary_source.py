@@ -16,6 +16,13 @@ passage of a presentation or summary with `source_kind`. Here:
 
 In doubt a document stays primary. ADAPTER_SECONDARY_SOURCES=off ignores the RAG's
 marks and marks nothing here. Keep the rules in step with rag_service/source_kind.py.
+
+A guide (41/4, AD4) is the RAG's per-question mark of a demo walkthrough or test script
+that quotes the question itself ("Type this question into the chat..."). Its passages
+give way to primary ones within GUIDE_FACTOR margins (as the RAG), the model is told it
+describes the question and is not a data source (llm.secondary_rules), and the Office
+chat's weighed focus does not give way to it (chat_focus.uncertain, weak). Only the RAG
+tells a guide: a task's whole files have no question to compare.
 """
 import os
 import re
@@ -23,7 +30,8 @@ import unicodedata
 
 PRESENTATION = "presentation"
 SUMMARY = "summary"
-KINDS = (PRESENTATION, SUMMARY)
+GUIDE = "guide"
+KINDS = (PRESENTATION, SUMMARY, GUIDE)
 
 PRESENTATION_EXTS = frozenset((".pptx", ".ppt", ".pps", ".ppsx", ".pptm", ".odp", ".key"))
 TABLE_EXTS = frozenset((".xlsx", ".xlsm", ".xls", ".csv", ".tsv", ".ods"))
@@ -51,6 +59,7 @@ PAGE_BREAK = "\f"
 
 # As the RAG's default RAG_SECONDARY_MARGIN: the chat's merges keep the RAG's order.
 MARGIN = 0.10
+GUIDE_FACTOR = 3
 
 
 def _active(env=None):
@@ -128,11 +137,17 @@ def of_context(context):
     return found if ACTIVE and found in KINDS else None
 
 
+def is_guide(context):
+    """Did the RAG find the passage's document quoting the question (a guide)?"""
+    return of_context(context) == GUIDE
+
+
 def primary_first(contexts, k, margin=MARGIN):
     """rag_service/source_kind.primary_first over passages the RAG marked: the k to
     use first (primary, then secondary), then the rest; a marked passage among the
     first k gives its slot to an unused primary one scoring at least its score less
-    `margin` (twice that when that passage's file already has a slot)."""
+    `margin` (twice that when that passage's file already has a slot; GUIDE_FACTOR
+    times it for a guide's passage)."""
     if not ACTIVE or k < 1 or not contexts:
         return contexts
     head = list(range(min(k, len(contexts))))
@@ -141,7 +156,8 @@ def primary_first(contexts, k, margin=MARGIN):
     taken = set(head)
     held = {contexts[i].get("source_path") for i in head if not of_context(contexts[i])}
     for s in sorted((i for i in head if of_context(contexts[i])), reverse=True):
-        floor = float(contexts[s].get("score") or 0.0) - margin
+        floor = float(contexts[s].get("score") or 0.0) - margin * (
+            GUIDE_FACTOR if of_context(contexts[s]) == GUIDE else 1)
         for i, candidate in enumerate(contexts):
             if i in taken or of_context(candidate):
                 continue
