@@ -151,6 +151,7 @@ import offer_lookup
 import reasoning_regen
 import requirement_register
 import source_instruction
+import source_kind
 import spelling
 import sql_repair
 import task_checks
@@ -754,21 +755,39 @@ def with_sample(description, name, asks=()):
 
 def texts_block(texts, per_file=TEXT_FILE_CHARS, total=TEXT_TOTAL_CHARS):
     """The documents' text for the model, within a character budget; a cut
-    text says so."""
+    text says so. A presentation or summary beside primary documents (40/7,
+    source_kind) comes after them, marked, under a rule that the primary ones are
+    authoritative."""
+    texts = list(texts or ())
+    secondary = source_kind.of_texts(texts)
+    if secondary:
+        texts = ([t for t in texts if t[0] not in secondary] +
+                 [t for t in texts if t[0] in secondary])
     parts, left = [], total
+    if secondary:
+        parts.append(SECONDARY_NOTE)
     for path, text in texts:
         text = (text or "").strip()
         if not text:
             continue
+        label = "%s (secondary: %s)" % (path, secondary[path]) if path in secondary else path
         if left <= 0:
-            parts.append("DOCUMENT %s: (left out, the text budget is used up)" % path)
+            parts.append("DOCUMENT %s: (left out, the text budget is used up)" % label)
             continue
         limit = min(per_file, left)
         shown = text if len(text) <= limit else text[:limit].rstrip() + \
             "\n[... cut: %d of %d characters shown]" % (limit, len(text))
         left -= min(len(text), limit)
-        parts.append("DOCUMENT %s:\n%s" % (path, shown))
+        parts.append("DOCUMENT %s:\n%s" % (label, shown))
     return "\n\n".join(parts)
+
+
+SECONDARY_NOTE = (
+    "SECONDARY DOCUMENTS: a document marked (secondary: presentation) or (secondary: "
+    "summary) restates the primary documents. Take facts, quotes, figures and "
+    "calculations from the primary documents. Use a secondary one only for a point no "
+    "primary document covers; where it differs from a primary document, the primary one "
+    "is authoritative and the difference may be noted.")
 
 
 # -- replies -----------------------------------------------------------------------

@@ -55,6 +55,7 @@ import unicodedata
 
 import named_files
 import office_suggest
+import source_kind
 
 # The RAG's /rag/search_context takes at most this many source paths.
 BATCH = 20
@@ -193,9 +194,10 @@ def folders_of(paths, roots):
 
 
 def _cut(contexts, top_k, max_tokens):
-    """The RAG's own cut: best first, a passage over the budget skipped, at most top_k."""
+    """The RAG's own cut: best first, a passage over the budget skipped, at most top_k;
+    a presentation's or summary's passage after the primary ones (source_kind, 40/7)."""
     out, used = [], 0
-    for context in contexts:
+    for context in source_kind.primary_first(contexts, top_k):
         est = estimate_tokens(context.get("text"))
         if out and used + est > max_tokens:
             continue

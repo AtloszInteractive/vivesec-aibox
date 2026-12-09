@@ -39,6 +39,7 @@ import ocr  # noqa: E402
 import query_split  # noqa: E402
 import reaccent  # noqa: E402
 import retrieval
+import source_kind  # noqa: E402
 
 # Shared helpers / constants / exception, single source of truth in store.py.
 from store import (  # noqa: E402
@@ -49,6 +50,8 @@ from store import (  # noqa: E402
     MIN_SCORE_ACTIVE,
     REACCENT_ACTIVE,
     REACCENT_MAX_CHUNKS,
+    SECONDARY_ACTIVE,
+    SECONDARY_MARGIN,
     SPREAD_MARGIN,
     TABLE_HEADER_LIMIT,
     TOKEN_TTL_SECONDS,
@@ -73,6 +76,8 @@ OCR_QUEUE_BYTES = max(1, int(os.environ.get("RAG_OCR_QUEUE_MB", "512") or 512)) 
 # documents.ocr_state -> skip_reason of a document that has no text (yet).
 _OCR_SKIP = {"pending": "ocr_pending", "deferred": "ocr_deferred", "failed": "ocr_failed",
              "interrupted": "ocr_interrupted", "done": "ocr_no_text"}
+# The documents whose source_kind is remembered (by version) between searches.
+SOURCE_KINDS_MAX = 4096
 
 
 def _like_escape(value):
@@ -119,6 +124,7 @@ class SqliteVecStore:
         self._dim = None
         self._vec_ready = False
         self._vocabularies = {}  # corpus_id -> (chunk signature, Vocabulary)
+        self._source_kinds = {}  # doc_id -> ((path, mtime, size), source_kind.kind)
 
         db_path = persist_path if persist_path else ":memory:"
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
@@ -909,6 +915,26 @@ class SqliteVecStore:
         self._vocabularies[key] = (signature, vocabulary)
         return vocabulary
 
+    def _source_kind(self, context):
+        """source_kind.kind of a hit's document (40/7): its name, else the word counts
+        of its pages, kept per document version. Called under the store lock."""
+        doc_id = context.get("doc_id")
+        meta = context.get("metadata") or {}
+        version = (context.get("source_path"), meta.get("mtime"), meta.get("size"))
+        cached = self._source_kinds.get(doc_id)
+        if cached is not None and cached[0] == version:
+            return cached[1]
+
+        def page_words():
+            return source_kind.page_word_counts(self._conn.execute(
+                "SELECT page_number, text FROM chunks WHERE doc_id=? ORDER BY rowid",
+                (doc_id,)).fetchall())
+        found = source_kind.kind(context.get("source_path"), page_words)
+        if len(self._source_kinds) >= SOURCE_KINDS_MAX:
+            self._source_kinds.clear()
+        self._source_kinds[doc_id] = (version, found)
+        return found
+
     def search_context(self, corpus_id, question, top_k=3, max_context_tokens=4000,
                        corpus_ids=None, source_paths=None, evidence_chunk_ids=None,
                        access=None, lexical_stems=False):
@@ -1109,6 +1135,9 @@ class SqliteVecStore:
                 })
             pool = retrieval.spread(pool, k, SPREAD_MARGIN,
                                     lexical_rank=lambda c: lexical_rank.get(c["chunk_id"]))
+            if SECONDARY_ACTIVE:
+                source_kind.mark(pool, self._source_kind)
+                pool = source_kind.primary_first(pool, k, SECONDARY_MARGIN)
 
             contexts = []
             used_tokens = 0
