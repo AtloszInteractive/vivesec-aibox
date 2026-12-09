@@ -656,6 +656,11 @@ class _Transient(Exception):
     """The model server failed in a way that may pass."""
 
 
+class _Reshaped(Exception):
+    """39/2: a correction's result lost what the step's table held (a compliance matrix's
+    status column, columns, the rows of its codes): refused, the earlier query stays."""
+
+
 def _error_body(e):
     """The start of an HTTP error's body (the model server says there why it
     failed), or ""."""
@@ -1318,6 +1323,19 @@ ADD_FILES_HINT_EN = ("If the missing information is in another file on the box, 
 NONE_OPTION = {"Hungarian": "Egyik sem", "Danish": "Ingen af dem", "German": "Keine davon"}
 NONE_OPTION_EN = "None of these"
 _NONE_ANSWER = re.compile(r"^(?:egyik sem|egyiksem|none|neither|ingen af|keine)\b")
+# 39/2 (UC20 .56): an answer that gives no value ("Egyik sem" to a deadline no source
+# holds, "nincs adat"): the parameter has none, the task goes on with an open assumption
+_NO_VALUE_ANSWER = re.compile(
+    r"^(?:egyik sem|egyiksem|none|neither|ingen af|keine|nincs adat|nincs ilyen|nincs megadva"
+    r"|no data|not given|not known|unknown|ingen data|ikke angivet|keine angabe|keine daten"
+    r"|unbekannt)\b")
+NO_VALUE_NOTE = ("%s: the user chose none of the offered answers, and no source gives it: "
+                 "computed without it, an open point")
+
+
+def no_value(value):
+    """True for an answer that gives no value (39/2)."""
+    return isinstance(value, str) and bool(_NO_VALUE_ANSWER.match(fold_question(value)))
 
 
 def user_question(question, lang):
@@ -1527,6 +1545,16 @@ class Task:
         lines = ["REQUEST: %s" % self.request]
         if self.params:
             lines.append("PARAMETERS: %s" % json.dumps(self.params, ensure_ascii=False))
+        unset = sorted(({clean_name(str(name), "") for name, value in self.params.items()
+                         if no_value(value)} | {item["name"] or item["question"]
+                                                for item in self.answered
+                                                if no_value(item["answer"])}) - {""})
+        if unset:
+            # 39/2: "Egyik sem" is no value to filter or compute with
+            lines.append("PARAMETERS WITHOUT A VALUE (the user chose none of the offered "
+                         "answers and no source gives them; never ask them again, never "
+                         "filter or compute with them, keep every row and column; name each "
+                         "as an open assumption): %s" % ", ".join(unset))
         lines += self._answered_lines()
         if self.context:
             lines += ["", self.context]
@@ -1664,6 +1692,10 @@ class Task:
             if not isinstance(value, (str, int, float)) or isinstance(value, bool):
                 value = json.dumps(value, ensure_ascii=False)
             number, text = _scalar(value)
+            if no_value(value):
+                # 39/2: no literal "Egyik sem" for the queries to filter or compute with
+                number = text = None
+                self.plan["assumptions"].append(NO_VALUE_NOTE % key)
             names.add(key)
             rows.append({"name": key, "value": number, "value_text": text, "unit": None,
                          "source": "user", "quote": None})
@@ -1686,6 +1718,9 @@ class Task:
             if earlier is not None:
                 # Asked again: the earlier answer stands (R-M13, X23b).
                 number, text = _scalar(earlier)
+                if no_value(earlier):
+                    number = text = None
+                    self.plan["assumptions"].append(NO_VALUE_NOTE % question["name"])
                 names.add(question["name"])
                 rows.append({"name": question["name"], "value": number, "value_text": text,
                              "unit": None, "source": "user", "quote": None})
@@ -2263,10 +2298,11 @@ class Task:
                         for index, part in enumerate(parts))
         return (fixed, wrong, near[0]) if fixed != sql else None
 
-    def _query(self, step, sql):
+    def _query(self, step, sql, shape=None):
         """Runs the step's query; misspelt names and the usual slips of a UNION (X33,
         sql_repair.py) are corrected without asking the model. A repaired query runs
-        through the same store.query, under the same rules."""
+        through the same store.query, under the same rules. `shape(result)`: a reason to
+        refuse the result before the guard reads it (39/2), raised as _Reshaped."""
         repaired = False
         wide = sql_repair.narrow(sql)
         if wide:
@@ -2276,7 +2312,8 @@ class Task:
         for _ in range(RESPELL_ROUNDS + 1):
             step["sql"] = sql
             try:
-                return self._guard(step, self.store.query(sql, name=step["name"]))
+                return self._guard(step, self._shaped(self.store.query(sql, name=step["name"]),
+                                                      shape))
             except TableError as e:
                 respelt = self._respell(sql, e)
                 if respelt:
@@ -2290,7 +2327,22 @@ class Task:
                 repaired, sql = True, fixed[0]
                 step["respelt"].append("syntax: %s" % "; ".join(fixed[1]))
         step["sql"] = sql
-        return self._guard(step, self.store.query(sql, name=step["name"]))
+        return self._guard(step, self._shaped(self.store.query(sql, name=step["name"]), shape))
+
+    def _shaped(self, result, shape):
+        problem = shape(result) if shape else None
+        if problem:
+            self.store.drop(result["name"])
+            raise _Reshaped(problem)
+        return result
+
+    def _table_shape(self, name, table=None):
+        """{columns, labels, rows} of a stored table, for compliance_guard.reshaped."""
+        table = table or self.store.table(name)
+        return {"columns": list(table["columns"]),
+                "labels": {label["name"]: label["label"]
+                           for label in self.store.column_labels(name)},
+                "rows": [list(row) for row in table["rows"]]}
 
     def _guard(self, step, result):
         """X26: a compliance matrix's "met" that no commitment of its own requirement
@@ -2797,9 +2849,11 @@ class Task:
     def _recompute(self, steps, fixed, record):
         """Runs the corrected steps (a refused correction keeps the earlier query) and
         recomputes every step built on them with its own query, or the analyst's when that
-        is refused now."""
+        is refused now. 39/2 (UC20 .56): a correction of a compliance matrix that loses its
+        status column, a column or the rows of its codes is refused
+        (compliance_guard.reshaped)."""
         catalog = {entry["name"]: entry for entry in self.store.catalog()}
-        affected, tables, sources = [], set(), {}
+        affected, tables, sources, shapes = [], set(), {}, {}
         for step in steps:
             if step["status"] != STEP_DONE:
                 continue
@@ -2807,6 +2861,8 @@ class Task:
             if step["name"] in fixed or sources[step["name"]] & tables:
                 affected.append(step)
                 tables.add(step["table"])
+            if step["name"] in fixed and step["table"]:
+                shapes[step["name"]] = self._table_shape(step["table"])
         for step in reversed(affected):
             self.store.drop(step["table"])
         tables = {step["name"]: step["table"] for step in affected}
@@ -2828,9 +2884,16 @@ class Task:
                 record["fixes"].append(fix)
             ok = False
             for query in [sql, before] if sql else [before]:
+                shape = None
+                if fix and query is sql and step["name"] in shapes:
+                    earlier = shapes[step["name"]]
+
+                    def shape(result, earlier=earlier):
+                        return compliance_guard.reshaped(
+                            earlier, self._table_shape(result["name"], result))
                 try:
-                    result = self._query(step, query)
-                except TableError as e:
+                    result = self._query(step, query, shape)
+                except (TableError, _Reshaped) as e:
                     if fix and query is sql:
                         fix["error"] = str(e)
                     continue
@@ -3165,26 +3228,12 @@ class Task:
             findings[-1]["hint"] = "Build this list's rows by joining the matrix on the " \
                 "item's code (not by the order of the rows): each row takes its status, " \
                 "requirement and reasoning from the matrix row of its own code."
-        # 36/2 (UC14 .53): a reasoning with a threshold the requirement does not state, a
-        # verdict against the status, a quote slipped to other rows, a count left short
+        # 39/2 (UC20 .56): the rows whose reasoning the guard corrected (an invented
+        # threshold, a verdict against the status, a slipped quote, a count left short) are
+        # not sent to the reviewer: the guard and reasoning_regen set them right row by row,
+        # and a rewrite of the whole matrix lost its status column and shifted its rows.
+        # _content_checks reports them (control_reasoning).
         for step in steps:
-            fixes = [fix for fix in step.get("guarded") or () if fix["reason"] in _REASONED] \
-                if step["status"] == STEP_DONE else []
-            if fixes:
-                title = step["title"] or step["name"]
-                items = "; ".join(_reasoned_item(fix) for fix in fixes)
-                add("content_reasoning_" + step["name"], "control_reasoning",
-                    "%s: the reasoning of %d rows does not follow from the requirement's own "
-                    "row and the commitment: %s" % (title, len(fixes), items), len(fixes),
-                    table=title, items=items)
-                findings[-1]["hint"] = "Take each threshold (pieces, inches, hours, months, " \
-                    "occasions) only from the requirement's own row and each commitment only " \
-                    "from the offer, and compare the two by rule: a figure the requirement " \
-                    "does not state is not a requirement. Give each row its own item's code " \
-                    "and status, the reasoning starting with that status; join the tables by " \
-                    "the code, not by the order of the rows. A requirement that asks for a " \
-                    "number of records (e.g. 3 references of the last 5 years) is a count: " \
-                    "filter the register by its conditions and count the rows."
             piped = step.get("piped") if step["status"] == STEP_DONE else None
             if piped:
                 title = step["title"] or step["name"]

@@ -443,8 +443,9 @@ class AgentTest(StoreCase):
                 if control.get("engine")}
         self.assertEqual(keys["control_cell_table"]["wording"]["items"], "Kötelező igazolás")
 
-    def test_a_reasoning_with_an_invented_threshold_goes_to_the_reviewer(self):
-        # 36/2 (UC14 .53): "legalább 24 hüvelykes" for the bare "6 db kioszk"
+    def test_a_reasoning_with_an_invented_threshold_is_reported_not_sent_to_the_reviewer(self):
+        # 36/2 (UC14 .53): "legalább 24 hüvelykes" for the bare "6 db kioszk"; 39/2 (UC20
+        # .56): the guard and the row asked again set it, the reviewer gets no matrix
         self.store.load("kovetelmenyek", ["Kód", "Leírás"],
                         [["KOV-01", "6 db érintőképernyős sorszámkiadó kioszk"],
                          ["KOV-02", "12 db váróterem-kijelző, legalább 43 hüvelyk"]],
@@ -461,18 +462,15 @@ class AgentTest(StoreCase):
             sql(matrix),
             # 37/1: the row asked again still invents the threshold: the mark stays
             json.dumps({"cells": {"Állapot": "eltérés", "Indoklás": "A követelmény legalább "
-                                  "24 hüvelykes kioszkot kér"}}, ensure_ascii=False),
-            json.dumps({"cause": "-", "fixes": []}))
+                                  "24 hüvelykes kioszkot kér"}}, ensure_ascii=False))
         result = office_agent.run("Megfelelési mátrix.", self.store,
                                   "WORK PACK: kovetelmenyek.csv", (), model=model,
                                   lang="Hungarian", methods=False, rules=False)
         self.assertIn("REQUIREMENT (KOV-01): 6 db érintőképernyős sorszámkiadó kioszk",
                       model.calls[2]["user"])
         self.assertEqual(result["steps"][0]["regenerated"][0]["outcome"], "rejected")
-        self.assertIn("- content_reasoning_matrix: Megfelelési mátrix: the reasoning of 1 rows",
-                      model.calls[3]["user"])
-        self.assertIn("a figure the requirement does not state is not a requirement",
-                      model.calls[3]["user"])
+        self.assertEqual(len(model.calls), 3)
+        self.assertEqual(result["fixes"], [])
         self.assertEqual(result["status"], office_agent.PARTIAL)
         self.assertEqual(result["tables"][0]["rows"][0][3], "nem igazolt")
         keys = {control["wording"]["key"]: control for control in result["controls"]

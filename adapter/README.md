@@ -2705,8 +2705,11 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   requirement's own figures show the deviation. So does a reasoning whose verdict
   contradicts the status ("teljesül" beside "Eltérés: …"), and a quote that is not
   in the documents but stands in another row's requirement or commitment (it
-  slipped). These rows are named in `content_reasoning_<step>` and sent to the
-  reviewer. 37/1 (`reasoning_regen.py`, `ADAPTER_REASONING_REGEN`, default `on`):
+  slipped). These rows are named in `content_reasoning_<step>` (a result's control;
+  39/2, the .56 test, UC20: they are no longer sent to the reviewer, whose rewrite of
+  the whole matrix lost its status column and shifted its rows; the guard and the
+  rows asked again set them right one by one). 37/1 (`reasoning_regen.py`,
+  `ADAPTER_REASONING_REGEN`, default `on`):
   before that, each such row (at most 8 a matrix) is asked again in one model call
   (role `regen`, the task's model path behind the GPU gate, in `model_calls` and the
   `run_trace`) with its requirement row and code, the document lines naming its subject
@@ -2753,7 +2756,12 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   owner, a deadline) goes to the reviewer as before (`item_listed_<table>`). When the
   matrix has such lists, its verdicts counted from its rows ("eltérés 6: K03, K05, …")
   stand among the assumptions, so the text that sums them up counts what the tables
-  hold;
+  hold. 39/2 (the .56 test, UC20: "K07 robbanásbiztos" holding K05's "MID B+D", no
+  status column): a reviewer's correction of a step whose table is a compliance matrix
+  is refused when its result is no matrix any more (its status column is gone), has
+  fewer columns, or lacks the row of a code the matrix held
+  (`compliance_guard.reshaped`); the correction is logged with its `error` and the
+  earlier query runs again;
 - an output step whose source column is empty in some rows while the request asks for
   sources (X26: UC14's KOV-04..12 written as "no commitment" from one template) is
   asked once, naming those rows, to look each up in the documents; a row that stays
@@ -2796,7 +2804,11 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   tanúsítvány = certificate, érvényes = hatályos = valid, and a quoted term of both
   questions, „határozatlan", with 40% of the stems shared, is the same question); and no question asks for an upload or pasted text (X25b, K2): such
   sentences and options are left out and the question points to "Add folders or
-  files" instead;
+  files" instead. An answer that gives no value ("Egyik sem" / "None of these", the
+  way out of every choice list, or "nincs adat"; 39/2, UC20 .56: a submission deadline
+  no source holds) is no parameter value: the parameter is stored empty, the prompts
+  list it under PARAMETERS WITHOUT A VALUE (never asked again, never filtered or
+  computed with), and the assumptions name it as an open point;
 - `incomplete` (partial): the request names a period (an ISO week such as
   "2026-W46" or "46. hét", a month, a quarter) and no source table has a date in it
   (another week's data stood in for it); an output column of the plan is empty in

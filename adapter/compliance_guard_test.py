@@ -873,6 +873,44 @@ class Deviation54Test(unittest.TestCase):
         self.assertEqual(sorted(fixes), ["K13"])
 
 
+class ReshapedTest(unittest.TestCase):
+    """39/2 (UC20 .56): a correction of the matrix that lost its status column (and
+    shifted its rows) or the rows of its codes may not replace it."""
+
+    COLUMNS = ["Azonosító", "Követelmény", "Ajánlati vállalás", "Megfelelés"]
+    ROWS = [["K04", "IP68 védettség", "IP68 védettség", "teljesül"],
+            ["K05", "MID tanúsítvány DN100-DN400", "MID B+D DN50-DN300", "eltérés"],
+            ["K07", "Robbanásbiztos kivitel", "Ex tanúsítvány megújítás alatt", "eltérés"]]
+
+    def table(self, columns=None, rows=None):
+        return {"columns": columns or self.COLUMNS, "labels": {},
+                "rows": [list(row) for row in (rows or self.ROWS)]}
+
+    def test_a_matrix_without_its_status_column_is_refused(self):
+        shifted = [["K04", "IP68 védettség", "DN50-DN400 mérettartomány"],
+                   ["K05", "MID tanúsítvány DN100-DN400", "IP68 védettség"],
+                   ["K07", "Robbanásbiztos kivitel", "MID B+D"]]
+        self.assertIn("lost its status column",
+                      guard.reshaped(self.table(), self.table(self.COLUMNS[:3], shifted)))
+
+    def test_a_matrix_without_the_rows_of_its_codes_is_refused(self):
+        self.assertIn("lost the rows of K07",
+                      guard.reshaped(self.table(), self.table(rows=self.ROWS[:2])))
+
+    def test_a_matrix_without_a_column_is_refused(self):
+        columns = ["Azonosító", "Követelmény", "Ajánlati vállalás", "Forrás", "Megfelelés"]
+        rows = [row[:3] + ["termekleiras.pdf"] + row[3:] for row in self.ROWS]
+        self.assertIn("lost 1 of its 5 columns",
+                      guard.reshaped(self.table(columns, rows), self.table()))
+
+    def test_a_kept_matrix_and_a_table_that_is_no_matrix_pass(self):
+        corrected = [list(row) for row in self.ROWS]
+        corrected[2][3] = "nem igazolt"
+        self.assertIsNone(guard.reshaped(self.table(), self.table(rows=corrected)))
+        plain = {"columns": ["Kód", "Darab"], "labels": {}, "rows": [["K01", 1]]}
+        self.assertIsNone(guard.reshaped(plain, {"columns": ["Darab"], "labels": {},
+                                                 "rows": [[1]]}))
+
 class CrossCheckTest(unittest.TestCase):
     """35/3 (UC20 fix2): the submission checklist said "kész" where the matrix said "nem
     igazolt"; the list of unverified claims left out K05 and named met items; (UC14) the
