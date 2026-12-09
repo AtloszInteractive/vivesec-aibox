@@ -443,7 +443,9 @@ class AnswerGuardTest(unittest.TestCase):
         case, ctx = self._ad("UC39_Q2")
         first = ("A nem számlázott többlet: 302 500 − 140 000 = 162 500 Ft [#3].\n\n"
                  "Az ügyfél fedezete: 162 500 Ft.")
-        fixed = ("A nem számlázott többlet: 302 500 Ft.\n\nAz ügyfél fedezete: 140 000 − "
+        # the retry keeps its source marker: one that drops every marker weighs as a
+        # fault (41/2) and would tie with the first
+        fixed = ("A nem számlázott többlet: 302 500 Ft [#3].\n\nAz ügyfél fedezete: 140 000 − "
                  "256 200 = −116 200 Ft.")
         answer, backend, calls = self.generate([first, fixed], lang="Hungarian",
                                                contexts=ctx, question=case["question"])
