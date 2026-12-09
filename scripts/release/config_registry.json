@@ -1796,6 +1796,19 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_ANSWER_TIMEOUT",
+      "component": "adapter",
+      "category": "generation",
+      "type": "int",
+      "default": "240",
+      "allowed": "30-1800 (seconds)",
+      "fail_safe": "Empty, non-numeric or out of range gives the default 240 (logged): the first call always has a bound. A first call not done within it (GPU wait included) fails with a time-out and the turn ends as with an unreachable model (no answer text, the passages found, backend \"error: ...\"), instead of waiting without an end.",
+      "impact": "40/3 (AC3, .57 Hungarian demo 01): the first model call of a chat answer (grounded, hybrid or conversational) must be done within this many seconds, its GPU wait included. Before, a streamed call had only the time-out of one socket read, read again on every time-out, so a stream that kept sending or stalled had no end. Together with ADAPTER_ANSWER_CHECK_BUDGET a chat answer ends before the UI's 420 s. Every streamed model call now also ends at its own time-out. Lower: a slow GPU gives up sooner; higher: longer waits under load.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_TEMPLATES_DIR",
       "component": "adapter",
       "category": "files",
