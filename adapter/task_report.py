@@ -312,14 +312,14 @@ TEXT = {
         "ausgelassen; der Code hat sie aus der Liste der Feststellungen ergänzt (bitte "
         "die Formulierung prüfen): {items}"),
     "letter_findings_missing": (
-        "The letter does not state these findings of the task: {items}. Complete it "
-        "before sending.",
-        "A levél nem tartalmazza a feladat ezen megállapításait: {items}. Küldés előtt "
-        "egészítse ki.",
-        "Brevet nævner ikke disse konstateringer fra opgaven: {items}. Udfyld det, før "
-        "det sendes.",
-        "Der Brief nennt diese Feststellungen der Aufgabe nicht: {items}. Ergänzen Sie "
-        "ihn vor dem Versand."),
+        "To check: the letter does not state these findings of the task: {items}. "
+        "Complete it before sending.",
+        "Ellenőrizendő: a levél nem tartalmazza a feladat ezen megállapításait: {items}. "
+        "Küldés előtt egészítse ki.",
+        "Skal kontrolleres: brevet nævner ikke disse konstateringer fra opgaven: {items}. "
+        "Udfyld det, før det sendes.",
+        "Zu prüfen: der Brief nennt diese Feststellungen der Aufgabe nicht: {items}. "
+        "Ergänzen Sie ihn vor dem Versand."),
     "status_prose": ("Written from the text of the selected files; nothing was calculated.",
                      "A kiválasztott fájlok szövegéből készült; számítás nem történt.",
                      "Skrevet ud fra teksten i de valgte filer; intet blev beregnet.",
@@ -2405,24 +2405,28 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     if letter and findings:
         _add_findings(report, findings, grounding)
     _fix_english(report, result, store, texts, model)
+    if checking:
+        # 39/4 (AB7): before the spelling check, so the notes naming the findings (the
+        # model's own words) are checked too
+        _settle_findings(report, findings, findings_error)
     _spell(report, result, model, store, texts)
     _mark_scripts(report, result, store, texts, engine=False)
     _mark_instructions(report, result, store, texts)
-    if checking:
-        _settle_findings(report, findings, findings_error)
     _screen_texts(report)
     return report
 
 
-def letter_findings_of(result, model, texts, context=None):
+def letter_findings_of(result, model, texts, context=None, store=None):
     """36/3 (Z4): (findings, error) of a letter (letter_findings.collect: the model's
-    list from the writer's own prompt, then the tables' problem rows), or (None, None)
-    when ADAPTER_LETTER_FINDINGS is off."""
+    list from the writer's own prompt, then the tables' problem rows, then (39/4) the
+    problems the code finds in the sources' tables, `store`'s and the texts'), or
+    (None, None) when ADAPTER_LETTER_FINDINGS is off."""
     if letter_findings.mode() == "off":
         return None, None
     lang = report_lang(result.get("lang"))
     return letter_findings.collect(result, texts, model, LANG_NAMES[lang],
-                                   prose_prompt(result, texts, context))
+                                   prose_prompt(result, texts, context), store=store,
+                                   code=lang)
 
 
 def _grounded_statements(findings, grounding):
