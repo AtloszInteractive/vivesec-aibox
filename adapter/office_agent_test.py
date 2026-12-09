@@ -2204,6 +2204,66 @@ class RequirementRegisterTest(unittest.TestCase):
                       model.calls[4]["user"])
 
 
+class OfferLookupTest(unittest.TestCase):
+    """39/1 (UC14 .56): the matrix joined the register on the extracted parameters and
+    wrote "Hiány" for the SMS the offer's 3.7 commits to; the true gap (WCAG) stays."""
+
+    HEADERS = ["követelmény", "típus", "leírás", "terület"]
+    ROWS = [["KOV-08", "kötelező", "Akadálymentes betegfelület (WCAG 2.1 AA)", "Felület"],
+            ["KOV-09", "értékelt", "SMS-értesítés a beteg sorra kerülése előtt", "Funkció"]]
+    MATRIX = (
+        "SELECT k.kovetelmeny AS \"Kód\", k.leiras AS \"Követelmény\", 'nincs vállalás' "
+        "AS \"Ajánlati vállalás\", 'Hiány' AS \"Állapot\", 'Hiány: nincs vállalás az "
+        "ajánlatban' AS \"Indoklás\" FROM kov k ORDER BY k.kovetelmeny")
+    OFFER = ("**3.3. Nyelvek.** A betegfelület magyar, angol és német nyelven érhető el.\n"
+             "**3.7. Értesítés.** SMS-értesítés a beteg sorra kerülése előtt, beállítható "
+             "időzítéssel.")
+
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.store.load("kov", self.HEADERS, self.ROWS, source={"file": "kovetelmenyek.csv"})
+
+    def run_task(self, *replies):
+        model = ScriptedModel(
+            plan(step("matrix", "compliance matrix", uses=["kov"], output=True,
+                      title="Megfelelési mátrix")),
+            sql(self.MATRIX), *replies)
+        result = office_agent.run("Megfelelési mátrix az ajánlatról.", self.store,
+                                  "WORK PACK: kovetelmenyek.csv, ajanlat.md",
+                                  [("ajanlat.md", self.OFFER)], model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        return model, result
+
+    def test_a_missing_commitment_the_offer_names_is_not_verified(self):
+        with mock.patch.dict(os.environ, {"ADAPTER_REASONING_REGEN": "off"}):
+            _, result = self.run_task(json.dumps({"cause": "-", "fixes": []}))
+        rows = result["tables"][0]["rows"]
+        self.assertEqual([row[3] for row in rows], ["Hiány", "Nem igazolt"])
+        self.assertIn("Az ajánlat említi a tárgyát („**3.7. Értesítés.** SMS", rows[1][4])
+        step_ = result["steps"][0]
+        self.assertEqual([(entry["code"], entry["path"]) for entry in step_["overlooked"]],
+                         [("KOV-09", "ajanlat.md")])
+        keys = {control["wording"]["key"]: control for control in result["controls"]
+                if control.get("engine")}
+        self.assertIn("KOV-09", keys["control_reasoning"]["wording"]["items"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+
+    def test_the_overlooked_row_is_judged_again_from_the_offer(self):
+        model, result = self.run_task(
+            json.dumps({"cells": {"Ajánlati vállalás": "SMS-értesítés a beteg sorra "
+                                  "kerülése előtt (3.7)", "Állapot": "Teljesül",
+                                  "Indoklás": "Teljesül: a 3.7 pont vállalja"}},
+                       ensure_ascii=False),
+            json.dumps({"cause": "-", "fixes": []}))
+        self.assertEqual([row[3] for row in result["tables"][0]["rows"]],
+                         ["Hiány", "Teljesül"])
+        self.assertEqual([(entry["row"], entry["reason"], entry["outcome"])
+                          for entry in result["steps"][0]["regenerated"]],
+                         [(1, "overlooked", "accepted")])
+        self.assertIn("**3.7. Értesítés.** SMS-értesítés", model.calls[2]["user"])
+
+
 class ComplianceGuardTest(unittest.TestCase):
     """X26: the model paired the requirements with commitments by CASE literals that
     slipped a row; each slipped "met" was counted as met by the summary built on it."""

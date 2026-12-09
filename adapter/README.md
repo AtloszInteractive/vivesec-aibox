@@ -2707,7 +2707,7 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   in the documents but stands in another row's requirement or commitment (it
   slipped). These rows are named in `content_reasoning_<step>` and sent to the
   reviewer. 37/1 (`reasoning_regen.py`, `ADAPTER_REASONING_REGEN`, default `on`):
-  before that, each such row (at most 8 a matrix) is asked again in one model call
+  before that, each such row (at most 12 a matrix) is asked again in one model call
   (role `regen`, the task's model path behind the GPU gate, in `model_calls` and the
   `run_trace`) with its requirement row and code, the document lines naming its subject
   (the offer's commitment) and the problem found ("24 hüvelykes" is not in the
@@ -2726,7 +2726,18 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   a reasoning that states as the requirement a condition its row does not name ("a
   követelmény hazai szerverhelyszín": `invented`), and one about another row's
   requirement only (another row's code or a subject word of exactly one other row:
-  `slipped`). A requirement for a count
+  `slipped`). 39/1 (`offer_lookup.py`, the UC14 .56 test: KOV-04, 06, 07, 09-12 "Hiány -
+  nincs vállalás" beside an offer committing to each, because the matrix was joined on
+  the extracted parameters only): a row whose status is the missing wording is checked
+  against the documents' lines. When a line names a subject word distinctive of its
+  requirement (one no other requirement row names: not "betegfelület", shared by KOV-04
+  and KOV-08), the "missing" is not established: "Not verified" with the line quoted
+  (reason `overlooked`, the step's `overlooked` log), asked again like the others
+  (at most 12 rows a matrix); the row written again as missing keeps the mark. Lines
+  naming a requirement code, a line that is only a requirement's text and a document
+  naming half of the matrix's codes (the register) are not the offer's. A source cell
+  such as "(nincs forrás)", "—" or "n/a" counts as no source for `control_source_gaps`
+  and the one look-up request. A requirement for a count
   ("legalább 3 referencia") is computed, not
   judged by its text: the register rows that the reasoning or commitment cites are
   counted, after the rules of the documents filter them ("csak közölhető=igen").
@@ -4209,6 +4220,8 @@ computed, working tables when no output was, the report of an empty task; X33: e
 rows the control filters out, an "ok" verdict), `requirement_register_test` (38/1: UC14's
 requirements back verbatim from their register, the fail-safe cases, a condition or
 another row's subject in the reasoning, and the false alarms of measured matrices),
+`offer_lookup_test` (39/1: UC14's "no commitment" rows the offer names, the true WCAG
+gap, the register's and the rules' lines left out),
 `compliance_guard_test` (X26: an unbacked or slipped
 "met" in a compliance matrix, a matrix under unknown headers, commitments moved back
 by content; 33/2: a "met" without source, figure or with a denying cell, an answer
