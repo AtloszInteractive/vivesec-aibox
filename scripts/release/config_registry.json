@@ -2331,7 +2331,7 @@
       "default": "on",
       "allowed": "off (or 0, false, no) disables; any other value enables",
       "fail_safe": "Unknown values keep it on: primary documents ranked first.",
-      "impact": "40/7 (AC10): a presentation or summary (a .pptx/.odp/.key file; a file name with presentation, prezentacio, bemutato, slides, deck, diasor, Praesentation, Foliensatz, summary, osszefoglalo, overview, attekintes, Zusammenfassung, Uebersicht, sammenfatning, oversigt; a slide-like PDF of at least 6 short pages; never a table file) gives its top-k slot in search_context to a primary candidate within RAG_SECONDARY_MARGIN, the primary passages come first, and its passages carry source_kind (the adapter marks them for the model). Alone it is still returned. Text stays verbatim; scope and ACL are unchanged. off: the old ranking, nothing marked.",
+      "impact": "40/7 (AC10): a presentation or summary (a .pptx/.odp/.key file; a file name with presentation, prezentacio, bemutato, slides, deck, diasor, Praesentation, Foliensatz, summary, osszefoglalo, overview, attekintes, Zusammenfassung, Uebersicht, sammenfatning, oversigt; a slide-like PDF of at least 6 short pages; never a table file) gives its top-k slot in search_context to a primary candidate within RAG_SECONDARY_MARGIN, the primary passages come first, and its passages carry source_kind (the adapter marks them for the model). Alone it is still returned. 41/4 (AD4): a document with a passage that quotes the question near-verbatim right after an instruction (Type this question into the chat, Irja be ezt a kerdest, Question:) is a guide or demo script: its passages carry source_kind guide and give their slot to a primary candidate within three times the margin. Text stays verbatim; scope and ACL are unchanged. off: the old ranking, nothing marked.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -2357,7 +2357,7 @@
       "default": "on",
       "allowed": "off (or 0, false, no) disables; any other value enables",
       "fail_safe": "Unknown values keep it on: primary documents are authoritative.",
-      "impact": "40/7 (AC10): the chat labels a passage the RAG marked as presentation or summary ([#n] path [presentation]) and, beside primary passages, tells the model to take facts and figures from the primary ones (they win where the two differ); the Office chat's merges keep primary passages in the top-k; the task mode (office_agent documents, work pack) puts primary files first and marks a secondary one by the same rules. off: the RAG's marks are ignored and nothing is marked.",
+      "impact": "40/7 (AC10): the chat labels a passage the RAG marked as presentation or summary ([#n] path [presentation]) and, beside primary passages, tells the model to take facts and figures from the primary ones (they win where the two differ); the Office chat's merges keep primary passages in the top-k; the task mode (office_agent documents, work pack) puts primary files first and marks a secondary one by the same rules. 41/4 (AD4): a guide passage (it quotes the question) is labelled [guide], is not quoted as the answer or used for facts beside primary passages, gives way to a primary one within three times the margin, and does not make the Office chat abandon its folder focus. off: the RAG's marks are ignored and nothing is marked.",
       "change": "restart",
       "secret": false,
       "internal": false

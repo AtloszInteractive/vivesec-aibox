@@ -186,5 +186,140 @@ class StoreTest(unittest.TestCase):
                 self.assertIsNone(kinds[self.CONTRACT])
 
 
+QUESTION = ("Helix Components asked to move the delivery deadline of order PO-2026-0418. "
+            "Should we accept the request?")
+
+
+def _ids(pool):
+    return [c["chunk_id"] for c in pool]
+
+
+def _factories():
+    import sqlite_store
+    return (("json", store.RagStore), ("sqlite", sqlite_store.SqliteVecStore))
+
+
+class GuideTest(unittest.TestCase):
+    """41/4 (AD4): a walkthrough that quotes the demo question is a guide for it."""
+
+    def test_an_instruction_then_the_question_in_every_ui_language(self):
+        for text in (
+                "Case 06. Type this question into the chat, in Chat mode:\n\"%s\"" % QUESTION,
+                "06. eset. Írja be ezt a kérdést a chatbe, Chat módban: „%s”" % QUESTION,
+                "Fall 06. Geben Sie diese Frage im Chat ein: %s" % QUESTION,
+                "Sag 06. Skriv dette spørgsmål i chatten: %s" % QUESTION,
+                "Question: %s Expected result: decline." % QUESTION):
+            self.assertTrue(source_kind.quotes_question(QUESTION, text), text)
+
+    def test_a_small_edit_still_quotes_it(self):
+        edited = QUESTION.replace("Should we", "Should we really").replace("order ", "")
+        self.assertTrue(source_kind.quotes_question(
+            QUESTION, "Ask the box: \"%s\"" % edited))
+
+    def test_in_doubt_nothing_is_a_guide(self):
+        cue = "Type this question into the chat: "
+        for question, text in (
+                # the question copies a contract sentence: no instruction before it
+                ("The Supplier delivers on the delivery date stated in the order.",
+                 "7.1 The Supplier delivers on the delivery date stated in the order."),
+                # a letter quoting it, without an instruction to ask it
+                (QUESTION, "As we wrote: \"%s\"" % QUESTION),
+                # too short a question
+                ("What is the penalty?", cue + "What is the penalty?"),
+                # the instruction too far before it
+                (QUESTION, cue + "x " * 120 + QUESTION),
+                # a paraphrase
+                (QUESTION, cue + "Can Helix deliver PO-2026-0418 later, do we agree?"),
+                # its words scattered over the passage
+                (QUESTION, cue + " lorem ipsum dolor ".join(QUESTION.split())),
+                (QUESTION, ""), (QUESTION, None)):
+            self.assertFalse(source_kind.quotes_question(question, text), text)
+
+    def test_every_passage_of_the_guide_is_marked(self):
+        pool = [ctx("walk#1", 0.85), ctx("walk#2", 0.6), ctx("contract#1", 0.7),
+                ctx("deck#1", 0.5, "presentation")]
+        pool[0]["text"] = "Type this question into the chat: %s" % QUESTION
+        pool[2]["text"] = "7.3 A delay of more than 10 days needs approval."
+        source_kind.mark_guides(pool, QUESTION)
+        self.assertEqual(["guide", "guide", None, "presentation"],
+                         [c.get("source_kind") for c in pool])
+        self.assertEqual("Type this question into the chat: %s" % QUESTION, pool[0]["text"])
+
+    def test_a_guide_gives_way_within_three_margins_alone_it_stays(self):
+        pool = [ctx("walk#1", 0.85, "guide"), ctx("walk#2", 0.70, "guide"),
+                ctx("request#1", 0.81), ctx("contract#1", 0.60), ctx("other#1", 0.30)]
+        self.assertEqual(["request#1", "contract#1", "walk#1", "walk#2", "other#1"],
+                         _ids(source_kind.primary_first(pool, 3)))
+        far = [ctx("walk#1", 0.85, "guide"), ctx("other#1", 0.50)]
+        self.assertEqual(["walk#1", "other#1"], _ids(source_kind.primary_first(far, 1)))
+        alone = [ctx("walk#1", 0.85, "guide"), ctx("walk#2", 0.70, "guide")]
+        self.assertEqual(["walk#1", "walk#2"], _ids(source_kind.primary_first(alone, 1)))
+
+
+class GuideStoreTest(unittest.TestCase):
+    """Both stores: the walkthrough quoting the question scores first, yet the case's
+    documents come first and the walkthrough's passages are marked."""
+    WALK = DRIVE + "/AI_Box_demo_cases_EN.pdf"
+    REQUEST = DRIVE + "/06/Helix_request.md"
+    ASKED = "zzquery " + QUESTION
+
+    @staticmethod
+    def _vector(text):
+        if text.startswith("zzquery"):
+            return [1.0, 0.0]
+        if text.startswith("Case 06"):
+            return [0.95, 0.312]
+        if text.startswith("Request"):
+            return [0.75, 0.661] if "far" not in text else [0.3, 0.954]
+        return [-1.0, 0.0]
+
+    def _store(self, factory, request="Request"):
+        result = factory()
+        if hasattr(result, "_conn"):
+            self.addCleanup(result._conn.close)
+        embed = patch.object(result, "_embed",
+                             side_effect=lambda texts: [self._vector(t) for t in texts])
+        embed.start()
+        self.addCleanup(embed.stop)
+        result._index_document(CORPUS, "default", self.WALK, "AI_Box_demo_cases_EN.pdf",
+                               [(1, "root", "Case 06. Type this question into the chat, in "
+                                            "Chat mode: \"%s\"" % self.ASKED),
+                                (2, "root", "Case 06 expected result: decline.")], None, None)
+        result._index_document(CORPUS, "default", self.REQUEST, "Helix_request.md",
+                               [(1, "root", "%s: lorem ipsum dolor sit amet." % request)],
+                               None, None)
+        return result
+
+    def test_the_case_documents_first_the_guide_marked_and_verbatim(self):
+        for name, factory in _factories():
+            with self.subTest(store=name):
+                contexts, _ = self._store(factory).search_context(CORPUS, self.ASKED, top_k=2)
+                self.assertEqual([self.REQUEST, self.WALK],
+                                 [c["source_path"] for c in contexts])
+                self.assertEqual("guide", contexts[1].get("source_kind"))
+                self.assertIsNone(contexts[0].get("source_kind"))
+                self.assertTrue(contexts[1]["text"].startswith("Case 06. Type this question"))
+                contexts, _ = self._store(factory).search_context(
+                    CORPUS, "zzquery penalty?", top_k=2)     # another question: no guide
+                self.assertTrue(all("source_kind" not in c for c in contexts))
+
+    def test_the_guide_alone_answers_when_nothing_comes_close(self):
+        for name, factory in _factories():
+            with self.subTest(store=name):
+                contexts, _ = self._store(factory, "Request far").search_context(
+                    CORPUS, self.ASKED, top_k=1)
+                self.assertEqual([self.WALK], [c["source_path"] for c in contexts])
+
+    def test_off_marks_nothing(self):
+        for name, factory in _factories():
+            with self.subTest(store=name):
+                rag = self._store(factory)
+                with patch.object(sys.modules[type(rag).__module__], "SECONDARY_ACTIVE", False):
+                    contexts, _ = rag.search_context(CORPUS, self.ASKED, top_k=2)
+                self.assertEqual(self.WALK, contexts[0]["source_path"])
+                self.assertTrue(all("source_kind" not in c for c in contexts))
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -62,7 +62,7 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_WATCHDOG_SECONDS`   | `90`                    | status watchdog window           |
 | `ADAPTER_MAX_CONTEXT_TOKENS` | `4000`                  | query context budget             |
 | `ADAPTER_CHAT_TOP_K`         | *(unset: the request's)* | passages of an Office chat question (1..20; Spark qwen4: `10`) |
-| `ADAPTER_SECONDARY_SOURCES`  | `on`                    | `off`: presentations and summaries are not set apart from the primary documents (40/7, below) |
+| `ADAPTER_SECONDARY_SOURCES`  | `on`                    | `off`: presentations, summaries and guides are not set apart from the primary documents (40/7, 41/4, below) |
 | `ADAPTER_INTEGRATION`        | `vivesecbox`            | `vivesecbox` or `standalone` (E27) |
 | `ADAPTER_THINK` / `ADAPTER_THINK_LEVEL` | *(unset)*  | `think: false/true`, or a named level (`think: "low"`) in place of it |
 | `ADAPTER_TASK_THINK_LEVEL`   | *(unset)*               | Feladat mode: a level of its own (`off`, `low`, `medium`, `high`, `xhigh`, `max`) for the calls in `ADAPTER_TASK_THINK_ROLES`; unset or unknown = the global value everywhere |
@@ -1370,6 +1370,22 @@ rules (a PDF's pages at the form feed): `office_agent.texts_block` puts the
 primary files first, marks `DOCUMENT path (secondary: presentation)` under a
 `SECONDARY DOCUMENTS` rule, and the work pack's description adds a note to the
 secondary file. A pack or selection of secondary files only is left as it was.
+
+A guide (41/4, AD4) is a third kind, decided per question: a demo walkthrough
+or test script that quotes the user's question. The RAG marks every pool passage
+of a document with `source_kind` `guide` when one of its passages holds the
+question (at least 6 words, 85% of its words in runs of 3 or more, within 1.5
+times its length, accents and case folded) with an instruction just before it
+(`Type this question into the chat`, `in Chat mode`, `Írja be ezt a kérdést`,
+`Geben Sie … ein`, `Skriv …`, `Question:`...). Without the instruction a quote is
+not enough (a letter or contract quoting a sentence stays primary). A guide
+passage gives its slot to a primary candidate within three times
+`RAG_SECONDARY_MARGIN`; the adapter labels it `[guide]` and a `GUIDE PASSAGES`
+rule tells the model not to answer with its text or take facts from it while
+primary passages stand beside it. The Office chat's focus checks (`uncertain`,
+`weak`) ignore guide passages, so a walkthrough naming every question term no
+longer pulls the chat off the case folder onto the whole drive. Alone a guide is
+used as before. The task mode does not tell guides apart.
 
 `RAG_SECONDARY_SOURCES=off` restores the old ranking without marks;
 `ADAPTER_SECONDARY_SOURCES=off` ignores the marks and marks nothing in the task
