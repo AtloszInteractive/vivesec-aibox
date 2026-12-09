@@ -788,6 +788,36 @@ class TableStore:
             self._con.set_authorizer(None)
             self._con.executemany("UPDATE %s SET %s = ? WHERE rowid = ?" % (name, column), updates)
 
+    def append_rows(self, name, rows):
+        """Appends rows to a result table ([value per column], the table's column order):
+        the engine's own completion of a result (38/2: a list of exceptions takes the rows
+        its matrix holds and it left out). Raises TableError."""
+        with self._lock:
+            entry = self._tables.get(name)
+            if entry is None:
+                raise TableError("no such table: %s" % name)
+            if entry["kind"] != "result":
+                raise TableError("only a result table can be completed: %s" % name)
+            columns = [item["name"] for item in entry["columns"]]
+            rows = [list(row) for row in rows]
+            if not rows:
+                return
+            for row in rows:
+                if len(row) != len(columns):
+                    raise TableError("a row of %s needs %d values" % (name, len(columns)))
+                if any(isinstance(value, (bytes, bytearray)) for value in row):
+                    raise TableError("binary values are not supported in a result")
+            if entry["rows"] + len(rows) > self.max_result_rows:
+                raise TableError("result too large: more than %d rows" % self.max_result_rows)
+            if self._total_rows + len(rows) > self.max_total_rows:
+                raise TableError("tables too large: more than %d rows in total"
+                                 % self.max_total_rows)
+            self._con.set_authorizer(None)
+            self._con.executemany("INSERT INTO %s (%s) VALUES (%s)" % (
+                name, ", ".join(columns), ", ".join("?" for _ in columns)), rows)
+            entry["rows"] += len(rows)
+            self._total_rows += len(rows)
+
     def probe(self, sql, name, column, index, value):
         """The number of rows (at most max_result_rows + 1) a read-only query returns when
         it sees the result table `name` with `value` in the cell of `column` of the row

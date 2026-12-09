@@ -2724,7 +2724,24 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   (the K12 row with the references' "300 db"), fails `item_aligned_<table>` and goes
   to the reviewer. A cell that holds a raw markdown table row ("| R01 |
   Projektvezető | …", UC16) takes the value of that column from the documents'
-  table; a cell left that way fails `content_cells_<step>`;
+  table; when the model reworded that row, the table row whose code cell matches the
+  pasted row's own code (or, without one, its only code) gives the value (38/2); a
+  cell left that way (two pasted codes, none its own) fails `content_cells_<step>`.
+  38/2 (the .54 test, UC20): a row the model left "not verified" (or "met") whose
+  register shows the deviation is a deviation: a record under renewal or expired
+  (K07, TAN-ATX-07 "megújítás folyamatban"; the topical record of the best score
+  decides, so the word "tanúsítvány" in a certifier's name does not mask it), too few
+  rows of a count (K10), or a rule that allows only one source ("Ár kizárólag …
+  jóváhagyott árkalkulációból", K13) none of whose words names a selected file or
+  register (no price calculation among the files). A list of exceptions (deviations,
+  gaps, unverified claims) takes the rows it left out from the matrix: each column
+  takes the matrix column of the same header or of its role (status, requirement,
+  commitment, source, reasoning; "Eltérés leírása" the reasoning), noted in
+  `content_completed_<table>`; a list half of whose columns the matrix cannot fill (an
+  owner, a deadline) goes to the reviewer as before (`item_listed_<table>`). When the
+  matrix has such lists, its verdicts counted from its rows ("eltérés 6: K03, K05, …")
+  stand among the assumptions, so the text that sums them up counts what the tables
+  hold;
 - an output step whose source column is empty in some rows while the request asks for
   sources (X26: UC14's KOV-04..12 written as "no commitment" from one template) is
   asked once, naming those rows, to look each up in the documents; a row that stays

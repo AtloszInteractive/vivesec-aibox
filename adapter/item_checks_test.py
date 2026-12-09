@@ -286,6 +286,23 @@ class TableCellsTest(unittest.TestCase):
         self.assertEqual(item_checks.table_cells(self.COLUMNS, self.LABELS, rows, self.DOC),
                          ({}, [(0, "kotelezo_igazolas")]))
 
+    def test_a_reworded_row_is_found_by_its_code(self):
+        # 38/2 (UC16 .54): the pasted row's other cells were shortened without "…", and
+        # one cell held two rows; the code names the documents' row.
+        rows = [["R01", "| R01 | Projektvezető (PM) | C szintű tanúsítvány | 5 év |",
+                 "Kiss Anna"],
+                ["R02", "| R01 | Projektvezető | X |\n| R02 | Villamos | Y |", "Nagy Béla"],
+                ["", "| R02 | Vezető tervező | V-T |", "Tóth Ede"]]
+        self.assertEqual(item_checks.table_cells(self.COLUMNS, self.LABELS, rows, self.DOC),
+                         ({(0, "kotelezo_igazolas"): "C szintű projektvezetői tanúsítvány",
+                           (1, "kotelezo_igazolas"): "V-T jogosultság",
+                           (2, "kotelezo_igazolas"): "V-T jogosultság"}, []))
+
+    def test_two_pasted_codes_and_no_own_code_are_left(self):
+        rows = [["", "| R01 | a | b |\n| R02 | c | d |", "Kiss Anna"]]
+        self.assertEqual(item_checks.table_cells(self.COLUMNS, self.LABELS, rows, self.DOC),
+                         ({}, [(0, "kotelezo_igazolas")]))
+
 
 class AgentTest(StoreCase):
     """The checks in a task run: the result is partial with the engine's controls."""
@@ -413,7 +430,7 @@ class AgentTest(StoreCase):
         self.assertEqual(result["status"], office_agent.DONE)
         self.assertEqual(result["tables"][0]["rows"],
                          [["R01", "C szintű projektvezetői tanúsítvány", "Kiss Anna"]])
-        unknown = matrix.replace("| R01 | Projektvezető", "| R07 | Projektvezető")
+        unknown = matrix.replace("R01", "R07")
         model = ScriptedModel(
             plan(step("matrix", "matrix", uses=["jeloltek"], output=True, title="Mátrix")),
             sql(unknown), json.dumps({"cause": "-", "fixes": []}))
