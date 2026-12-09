@@ -1351,6 +1351,12 @@ const M: Record<string, Tri> = {
   ],
   "Analyse file": ["Fájl elemzése", "Analysér filen", "Datei analysieren"],
   "Audit ID": ["Audit-azonosító", "Audit-id", "Audit-ID"],
+  Sampling: ["Mintavételezés", "Sampling", "Sampling"],
+  temperature: ["hőmérséklet", "temperatur", "Temperatur"],
+  seed: ["véletlenmag", "seed", "Seed"],
+  "model calls": ["modellhívások", "modelkald", "Modellaufrufe"],
+  off: ["ki", "fra", "aus"],
+  at: ["hívás itt:", "kald ved", "Aufrufe bei"],
   "Resume analysis": ["Elemzés folytatása", "Genoptag analysen", "Analyse fortsetzen"],
   "Continues the analysis; the parts already read are not read again": [
     "Folytatja az elemzést; a már elolvasott részeket nem olvassa újra",

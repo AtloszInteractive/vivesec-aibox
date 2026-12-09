@@ -526,10 +526,27 @@ function percentScale(values: number[]): "fraction" | "points" | null {
   return null;
 }
 
+/** 40/5 (AC6): a column named a year whose values are whole years, as
+ *  task_report._year_column: shown without thousands grouping ("2020", not "2 020"). */
+const YEAR_HEADER = /(?:^|[\W_])(?:év|éve|ev|evszam|évszám|year|jahr|år|årstal)(?:$|[\W_])/i;
+
+function yearColumn(name: string | undefined, values: number[]) {
+  return (
+    !!values.length &&
+    YEAR_HEADER.test(name ?? "") &&
+    values.every((v) => Number.isInteger(v) && v >= 1000 && v <= 2999)
+  );
+}
+
 /** The display formats of a table's columns, as task_report.column_formats: an "auto"
  *  number column gets the decimals its values need (at most 4); a percent column holding
  *  percentage points (8 for 8%) is shown as it is (points:N), never multiplied again. */
-export function columnFormats(formats: string[], rows: unknown[][], width: number): string[] {
+export function columnFormats(
+  formats: string[],
+  rows: unknown[][],
+  width: number,
+  columns: string[] = [],
+): string[] {
   return Array.from({ length: width }, (_, i) => {
     let fmt = formats[i] || "auto";
     const values = rows.map((row) => row[i]).filter(isNumber);
@@ -539,6 +556,7 @@ export function columnFormats(formats: string[], rows: unknown[][], width: numbe
       if (scale === "points") return `points:${percent[1]}`;
       if (scale === null) fmt = "auto";
     }
+    if ((fmt === "auto" || fmt === "number:0") && yearColumn(columns[i], values)) return "year";
     if (fmt === "auto" && values.length) {
       return `number:${Math.max(...values.map(decimalsOf))}`;
     }
@@ -2309,6 +2327,7 @@ function PreviewTable({
     Array.isArray(table.formats) ? table.formats.map(text) : [],
     rows,
     columns.length,
+    columns,
   );
   const shown = rows.slice(0, PREVIEW_ROWS);
   const numeric = formats.map((fmt) => /^(number|percent|points):/.test(fmt));
