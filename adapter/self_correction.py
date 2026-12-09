@@ -56,6 +56,25 @@ _TAKEN_BACK = re.compile(
 def _digits(figure):
     return re.sub(r"\D", "", figure)
 
+
+# 41/2 (AD2, .58 demo 01): "**Elvégzett javítás:** modulcsere" is the service report's own
+# field (javítás = repair), not a correction; asked again for it, the Hungarian answer took
+# a second whole call and said that it had corrected itself.
+_LABEL_WORDS = {"helyesbites", "javitas", "pontositas", "correction", "korrektur", "rettelse"}
+_EMPHASIS = re.compile(r"[*_]+")
+
+
+def _label(line, match, source):
+    """Is the "<word>:" `match` a field label? Named by a word before it ("Elvégzett
+    javítás:"), or a bold label ("**Javítás:**") of a word the sources write."""
+    word = _fold(match.group(0)).strip(" :")
+    if word not in _LABEL_WORDS:
+        return False
+    if re.search(r"[^\W\d_]\s+$", _EMPHASIS.sub("", line[:match.start()])):
+        return True
+    bold = line[match.end():].startswith(("**", "__"))
+    return bold and bool(source) and re.search(r"(?<!\w)%s" % re.escape(word), source) is not None
+
 RULE = ("SELF-CORRECTION: your previous answer corrected itself in its text (%s): it wrote a "
         "figure or a statement and then took it back. Write the answer again from the start: "
         "first work out every figure silently from the sources (the rows of the period the "
@@ -107,7 +126,10 @@ def found(text, allowed=""):
             said = match.group(0).strip(" ,.!:;…\u2013\u2014-")
             if not (figure or any(ch.isdigit() for ch in line[:match.start()])):
                 continue
-            if source and _fold(line[match.start():match.end() + 8]) in source:
+            if source and _fold(_EMPHASIS.sub("", line[match.start():match.end() + 10])[
+                    :len(match.group(0)) + 8]) in source:
+                continue
+            if _label(line, match, source):
                 continue
             out.append(said)
         spans = [(f.start(), f.end()) for f in re.finditer(_FIG, line)]

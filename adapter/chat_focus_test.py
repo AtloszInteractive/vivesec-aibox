@@ -678,6 +678,23 @@ class ServiceTest(StandaloneHttpCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(result["office_focus"]["basis"], "focus")
 
+    def test_an_uncited_answer_with_the_focus_s_codes_is_not_asked_again(self):
+        # 41/2 (AD2, .58 demo 01): an uncited reply letter naming the folder but writing
+        # the focus passages' serial and job numbers used the focus: no second answer
+        calls = []
+        self.generate = lambda question, contexts, **kwargs: (calls.append(1) or (
+            "Tisztelt Partnerünk! A 05_Gyartas lapjai szerint a HX2026-0412 sorozatszámú "
+            "gépet a KJ-2026-17 munkalapon javítottuk.", "fake"))
+        self.ranked = [UC + "/UC11__karbantartasi_lapok.xlsx", MED + "/UC01__szervizlapok.pdf",
+                       UC + "/UC11__kezikonyv.pdf"]
+        with patch.dict(TEXTS, {UC + "/UC11__karbantartasi_lapok.xlsx":
+                                "Gépcsalád HX; sorozatszám HX2026-0412; munkalap KJ-2026-17; "
+                                "tünet: túlmelegedés; javítás."}):
+            result = self.ask("túlmelegedés karbantartási lapok")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("focus widened", result["backend"])
+        self.assertEqual(result["office_focus"]["basis"], "focus")
+
     def test_a_not_found_the_whole_scope_confirms_names_the_drive(self):
         # X39: the wide search brought the same passages: it was searched over the
         # drive, and the footnote does not send the user to the folder.

@@ -1773,6 +1773,7 @@ CHECK_BUDGET = 120
 # one had no end at all. It must be done within this many seconds, its GPU wait included;
 # with the checks' budget a chat answer ends well before the UI's 420 s.
 ANSWER_TIMEOUT = 240
+_MARKER = re.compile(r"\[#\d+\]")
 
 
 def _seconds_env(name, default, low, high):
@@ -1917,13 +1918,16 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
         if again and again.strip():
             again_corrected = self_correction.found(again, allowed)
             again = strip_reasoning(again)
+            # 41/2 (AD7): an answer asked again that dropped every source marker of the
+            # first one reads as general knowledge; it weighs as a fault
+            unmarked = bool(_MARKER.search(content or "")) and not _MARKER.search(again)
             # an answer asked again for its wording is kept when it is better
             if foreign or _wording_faults(again, script_lang, question, allowed) + \
                     3 * len(arith_check.wrong_equations(again)) + \
                     3 * bool(threshold_check.clash(again, question)) + \
                     3 * len(again_corrected) + \
                     3 * len(arith_check.lead_clashes(again, sources)) + \
-                    3 * len(figure_owner.clashes(again, documents)) < \
+                    3 * len(figure_owner.clashes(again, documents)) + 3 * unmarked < \
                     len(english) + 5 * bool(bare) + 3 * bool(clash) + 3 * len(wrong) + \
                     3 * bool(verdict) + 3 * len(corrected) + 3 * len(lead) + 3 * len(owned):
                 content, ec, ed = again, ec2, ed2
