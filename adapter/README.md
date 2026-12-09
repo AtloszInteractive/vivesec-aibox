@@ -3507,6 +3507,20 @@ calculation's result in its place when it is clear which one the opening meant (
 one final result of that unit, or the one whose label shares a word with the opening)
 (`(opening figure: set to its calculation)`), else a note under the answer
 (`(opening figure against its calculation: noted)`).
+39/3 (.56 retest): a correction line of the result-first format ("Javítás: … 302 500 Ft,
+nem 162 500 Ft", "Pontosítás:", "X, not / nicht / ikke Y" where the answer wrote Y
+before it and no source writes it) is a self-correction too (UC39). An amount the
+answer gives a person while the sources give it another one ("Héder Bálint … 50 000
+Ft", the sources' 50 000 Ft being Lakatos Imre's and Héder Bálint's 80 000 Ft;
+`figure_owner.py`: a source amount belongs to the names of its sentence or row, an
+answer amount to the name before it on its line; an identifier cell is no amount) is
+asked once more (`(amount of another person: asked again)`); one still left gets a note
+naming both in the answer's language (`(amount of another person: noted)`), never a
+replaced figure (UC38). The number check marks instead of withholding the result put
+first that repeats the unchecked result of the answer's own calculation ("99,57%" over
+"(44 640 − 193) / 44 640 = 99,57%") and a month's day count beside its minutes or hours
+("31 napos, azaz 44 640 perces"), so the report's own figure no longer replaces the
+computed answer (UC24); a figure no calculation gives is still withheld.
 
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its

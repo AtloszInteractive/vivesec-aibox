@@ -206,6 +206,8 @@ ADHERENCE_MINOR_RATIO = float(
     os.environ.get("ADAPTER_CONF_ADHERENCE_MINOR", "0.2") or 0.2)
 ADHERENCE_MIN_NUMBERS = int(
     os.environ.get("ADAPTER_CONF_ADHERENCE_MIN_NUMBERS", "6") or 6)
+# The days of a month: "31 napos" beside the month's 44 640 minutes (744 hours).
+_PERIOD_DAYS = (28, 29, 30, 31)
 
 
 def _cosine_points(contexts):
@@ -343,6 +345,13 @@ def _grounding(answer, contexts, question, history=None):
         bad.remove(digits)
         unchecked.append(digits)
         shown.append(figure)
+    # 39/3 (AB3, UC24): the result put first ("A rendelkezésre állás 99,57% ...") repeats
+    # the unchecked result of the calculation below it: marked with it, not a fabrication
+    echoed = {re.sub(r"\D", "", figure) for figure in arithmetic.unchecked_results}
+    for digits in [n for n in bad if n in echoed]:
+        bad.remove(digits)
+        unchecked.append(digits)
+    written = need | arithmetic.numbers
     for value, start, _ in date_check.unsupported(cleaned, evidence):
         digits = str(value)
         if digits in arithmetic.constants or (
@@ -350,6 +359,14 @@ def _grounding(answer, contexts, question, history=None):
                 and any(s <= start < e for s, e in arithmetic.spans)):
             # X48: "6,5 + 6,5 = 13 óra" sums two source figures (UC39); "egy 31 napos
             # hónap" is the month of "31 × 24 × 60 = 44 640 perc" (UC24)
+            continue
+        if value in _PERIOD_DAYS and any(str(value * per) in written for per in (24, 1440)):
+            # 39/3 (AB3, UC24): "31 napos, azaz 44 640 perces hónap" without the
+            # "31 × 24 × 60" written out: a calendar factor, marked, not a fabrication
+            if digits not in unchecked:
+                unchecked.append(digits)
+            if digits in bad:
+                bad.remove(digits)
             continue
         # X13: a day factor of a calculation the box could not check is marked instead
         if digits not in bad and digits not in unchecked:
