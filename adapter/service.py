@@ -2943,7 +2943,10 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             office_grounding.bare_citations(office_grounding.split_citations(text)),
             lang)), label
     answer, backend = generate_answer(contexts)
-    if (focused is not None and office_arg is not None
+    # 40/3 (AC3): a second whole answer only while the first left room for it; the
+    # first one's time (its checks included) past the checks' budget keeps its answer
+    widen_room = time.time() - generating < llm.check_budget()
+    if (focused is not None and office_arg is not None and widen_room
             and _focus_unanswered(answer, contexts, lang, office_arg)):
         # X17: the weighed focus is a guess; its "not found" is asked once more over
         # the caller's whole scope (the same search, ACL and access), and the box then

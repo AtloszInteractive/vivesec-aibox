@@ -628,6 +628,26 @@ class ServiceTest(StandaloneHttpCase):
         self.assertIn("A keresés nem hozott a kérdéshez releváns részletet", result["answer"])
         self.assertNotIn("(mappa:", result["answer"])
 
+    def test_no_second_answer_once_the_first_used_the_checks_budget(self):
+        # 40/3 (AC3): the widened answer is a whole second one; after a first answer that
+        # took the checks' budget (llm.check_budget) it is not asked, the focus's stays.
+        calls = []
+
+        def generate(question, contexts, **kwargs):
+            calls.append(1)
+            office = kwargs["office"]
+            return llm.office_not_found("Hungarian", office["drives"],
+                                        office.get("folders")), "fake"
+
+        self.generate = generate
+        self.ranked = [UC + "/UC11__karbantartasi_lapok.xlsx", MED + "/UC01__szervizlapok.pdf",
+                       UC + "/UC11__kezikonyv.pdf"]
+        with patch.object(llm, "check_budget", lambda: 0):
+            result = self.ask("túlmelegedés karbantartási lapok")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("focus widened", result["backend"])
+        self.assertIn("A keresés nem hozott a kérdéshez releváns részletet", result["answer"])
+
     def test_the_model_s_own_searched_in_the_folder_is_asked_again(self):
         # X39: the model wrote its own not-found naming the folder ("A keresés a …
         # 05_Gyartas mappában futott"), uncited: no answer from the focus.

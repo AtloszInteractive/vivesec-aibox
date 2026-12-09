@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 import figure_owner
+import gpu_gate
 import llm
 import self_correction
 import spelling
@@ -443,6 +444,37 @@ class AnswerGuardTest(unittest.TestCase):
                 mock.patch.object(spelling, "foreign_words", lambda *a, **k: []):
             answer, backend, calls = self.generate(replies, **kwargs)
         return answer, backend, calls, asked
+
+    def test_the_calls_after_the_first_share_one_time_budget(self):
+        # 40/3 (AC3, .57 demo 01/02): a letter asked again for its wording took the
+        # time the accent call then also took; past the UI's 420 s. The calls after the
+        # first one share check_budget(): one that does not fit is skipped, noted.
+        clock = [1000.0]
+        spent = {1: 40.0, 2: llm.CHECK_BUDGET + 10.0}
+        calls, ran = [], []
+
+        def fake(system, user, **kw):
+            calls.append(system)
+            gpu_gate.time_left(600)
+            clock[0] += spent.get(len(calls), 0.0)
+            llm._LAST_CALL.done_reason = None
+            return UC37_BARE, 10, 10 ** 9
+
+        def chat_call(system, user, *args, **kw):
+            gpu_gate.time_left(kw.get("timeout") or 600)
+            ran.append(system)
+            return "{}", 5, 10 ** 9
+        with mock.patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "fix", "ADAPTER_SMOOTH": "off"}), \
+                mock.patch("time.monotonic", lambda: clock[0]), \
+                mock.patch.object(llm, "_chat", fake), \
+                mock.patch.object(llm, "_chat_call", chat_call), \
+                mock.patch.object(llm, "GENERATE", "on"), \
+                mock.patch.object(spelling, "check", lambda text, *a, **k: (text, None)), \
+                mock.patch.object(spelling, "foreign_words", lambda *a, **k: []):
+            answer, backend = llm.generate(UC37_QUESTION, CTX, lang="Hungarian", office=OFFICE)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(ran, [])
+        self.assertTrue(answer)
 
     def test_an_answer_still_without_accents_gets_them_for_its_words(self):
         # test 9 (X38, UC37 Q2): the second call wrote it without accents again

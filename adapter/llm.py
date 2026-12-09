@@ -19,6 +19,7 @@ import re
 import socket
 import sys
 import threading
+import time
 import unicodedata
 import urllib.request
 
@@ -1731,6 +1732,29 @@ def _spell_ask(system, user):
 # Test 9 (X38): the answer's text written again with its accents is about as long as it.
 RESTORE_TIMEOUT = 180
 RESTORE_MAX_PREDICT = 4096
+# 40/3 (AC3, .57 demo 01/02): the model calls after an answer's first one (asked again,
+# word fixes, accents, names, spelling, smoothing) each had a time-out of their own
+# (600, 180, 90, 60 s), none a common one; a long letter asked again for its wording
+# outlasted the UI's 420 s. They share this many seconds, their GPU waits included; one
+# that does not fit is skipped and the answer keeps what the guards made of it.
+CHECK_BUDGET = 120
+
+
+def check_budget():
+    """ADAPTER_ANSWER_CHECK_BUDGET: seconds the model calls after an answer's first one may
+    take together. Unset or invalid: CHECK_BUDGET (logged)."""
+    raw = (os.environ.get("ADAPTER_ANSWER_CHECK_BUDGET") or "").strip()
+    if not raw:
+        return CHECK_BUDGET
+    try:
+        value = int(raw)
+    except ValueError:
+        value = None
+    if value is None or not 10 <= value <= 600:
+        sys.stderr.write("[adapter] ADAPTER_ANSWER_CHECK_BUDGET=%r is not 10-600 seconds: "
+                         "%d\n" % (raw, CHECK_BUDGET))
+        return CHECK_BUDGET
+    return value
 
 
 def _restore_ask(system, user):
@@ -1762,10 +1786,25 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
     still left is marked (answer_guard); `names` (the grounded answer): an organisation
     name no source writes is asked again, and noted when left (_name_check); the prompt's
     labels are worded for the user; an answer the model stopped at its token budget ends
-    at a complete line, with a note."""
+    at a complete line, with a note. 40/3: every model call after the first one (asked
+    again, word fixes, accents, names, spelling, smoothing) shares check_budget()."""
     _LAST_CALL.done_reason = None
     content, ec, ed = call(None)
     cut = last_done_reason() == "length"
+    budget = check_budget()
+    started = time.monotonic()
+    with gpu_gate.within(budget):
+        out = _checked_answer(call, lang, question, contexts, history, names,
+                              content, ec, ed, cut)
+    spent = time.monotonic() - started
+    if spent >= budget - gpu_gate.MIN_CALL_SECONDS:
+        sys.stderr.write("[adapter] answer: checks used their %ss budget (%.1f s); the "
+                         "calls left were skipped\n" % (budget, spent))
+    return out
+
+
+def _checked_answer(call, lang, question, contexts, history, names, content, ec, ed, cut):
+    """_guarded_answer after the first call (inside the checks' time budget)."""
     # 34/4: what strip_reasoning drops ("Várjunk, nézzük újra.") still tells a self-correction
     raw = content
     content = strip_reasoning(content)

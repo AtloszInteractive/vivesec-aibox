@@ -90,7 +90,8 @@ def found(text, allowed=""):
     out = []
     source = _fold(allowed)
     held = {_digits(f) for f in re.findall(_FIG, allowed or "")}
-    before = []
+    # 40/3: the figures of the lines before, gathered once (not joined again per match)
+    seen = set()
     fenced = False
     figure = False
     for line in _THINK.sub("", text or "").split("\n"):
@@ -100,7 +101,7 @@ def found(text, allowed=""):
             continue
         if fenced or stripped.startswith(">") or stripped.startswith("|"):
             figure = figure or any(ch.isdigit() for ch in line)
-            before.append(line)
+            seen.update(_digits(f) for f in re.findall(_FIG, line))
             continue
         for match in _MARKERS.finditer(line):
             said = match.group(0).strip(" ,.!:;…\u2013\u2014-")
@@ -109,14 +110,22 @@ def found(text, allowed=""):
             if source and _fold(line[match.start():match.end() + 8]) in source:
                 continue
             out.append(said)
+        spans = [(f.start(), f.end()) for f in re.finditer(_FIG, line)]
         for match in _TAKEN_BACK.finditer(line):
             back = _digits(match.group("back"))
-            earlier = "\n".join(before + [line[:match.start()]])
-            if (len(back) >= 3 and back not in held
-                    and back in {_digits(f) for f in re.findall(_FIG, earlier)}):
+            if len(back) < 3 or back in held:
+                continue
+            cut = match.start()
+            earlier = set()
+            for start, end in spans:
+                if end <= cut:
+                    earlier.add(_digits(line[start:end]))
+                elif start < cut:
+                    earlier.update(_digits(f) for f in re.findall(_FIG, line[start:cut]))
+            if back in seen or back in earlier:
                 out.append(match.group(0).strip())
         figure = figure or any(ch.isdigit() for ch in line)
-        before.append(line)
+        seen.update(_digits(line[start:end]) for start, end in spans)
     return out
 
 

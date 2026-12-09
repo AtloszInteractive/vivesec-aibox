@@ -1783,6 +1783,19 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_ANSWER_CHECK_BUDGET",
+      "component": "adapter",
+      "category": "generation",
+      "type": "int",
+      "default": "120",
+      "allowed": "10-600 (seconds)",
+      "fail_safe": "Empty, non-numeric or out of range gives the default 120 (logged): the checks always have a bound. A model call after the answer's first one that does not get its GPU turn and its reply within what is left of the budget is skipped: the answer keeps what the guards made of it (the notes of what is still wrong included), and the log says \"answer: checks used their Ns budget\".",
+      "impact": "40/3 (AC3, .57 demo 01/02): the model calls after a chat answer's first one (asked again for its wording, English word fixes, accent restoring, names, spelling, smoothing within ADAPTER_SMOOTH_BUDGET) share this budget, their GPU waits included; each had only its own time-out before (600, 180, 90, 60 s) and a long letter outlasted the UI's 420 s. An Office chat's focus widened to the scope (X17, a second whole answer) is only asked when the first answer took less than this. Lower: faster worst case, fewer corrections under load; higher: more corrections, longer waits.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_TEMPLATES_DIR",
       "component": "adapter",
       "category": "files",

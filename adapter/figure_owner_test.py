@@ -2,6 +2,7 @@
 
     python -m unittest figure_owner_test
 """
+import time
 import unittest
 
 import figure_owner as fo
@@ -52,6 +53,16 @@ class ClashesTest(unittest.TestCase):
         for lang in ("German", "Danish", "English", "Klingon"):
             self.assertIn("Lakatos Imre", fo.note(found, lang))
         self.assertIn("Please verify", fo.note(found, "Klingon"))
+
+    def test_a_long_table_line_is_read_in_linear_time(self):
+        # 40/3 (AC3): each figure's identifier label was looked for in the whole line
+        # before it; a 60 000 character table line took seconds a call (three a chat answer)
+        row = "Seregi Albert | torzsszam: 10239 | 48 500 Ft | HV-IP200 | "
+        line = row * (60000 // len(row))
+        started = time.monotonic()
+        by_name, _ = fo.owners([line])
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertEqual(by_name, {"Seregi Albert": {"48500"}})
 
 
 if __name__ == "__main__":
