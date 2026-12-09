@@ -49,6 +49,11 @@ MISSPELT = {
     "Elerasi": ["Elérési"],
     # 39/4 (AB7, Matrix M5-4): a made-up word after a unit and a slash
     "oszlallag": ["oszlallal"],
+    # 41/5 (AD9): the .161's hu_HU suggestions
+    "Összoglaló": ["Összefoglaló"],
+    "Elterési": ["Eltérési", "Eltermési"],
+    "Felelos": ["Felelős", "Felélős", "Félélős", "Felelés"],
+    "gyakratév": ["gyakran"],
 }
 GERMAN = {"justiert"}
 # What the stub's rag_service names as the 6-3 rule's spellings (35/4).
@@ -212,9 +217,61 @@ class CheckTest(Base):
                 Stub.available = case != "unavailable"
                 with patch.dict(os.environ, env):
                     text, stats = spelling.check(ANSWER, "Hungarian", ask=ask)
+                if case in ("model error", "no json"):
+                    # 41/5: only the dictionary's certain fix (its one suggestion, the word
+                    # with a letter left out); the words of several suggestions stay
+                    self.assertEqual(text, ANSWER.replace("mennyiségcökkenés",
+                                                          "mennyiségcsökkenés"))
+                    self.assertEqual(stats["fixed"],
+                                     {"mennyiségcökkenés": "mennyiségcsökkenés"})
+                    continue
                 self.assertEqual(text, ANSWER)
                 self.assertFalse(stats["fixed"])
                 self.assertEqual(spelling.label(stats), "")
+
+    def test_the_dictionary_s_certain_fixes_without_the_model_s(self):
+        # 41/5 (AD9, UC04 "Összoglaló", "Elterési szint"; UC16 "Gyakratév"): the model's
+        # call failed or it said nothing of them; "Gyakran" is no certain fix
+        text = "## Összoglaló\nElterési szint: a gyakratév-követelmény."
+        for ask in (self.ask(RuntimeError("busy")), self.ask({}), None):
+            with self.subTest(ask=ask):
+                out, stats = spelling.check(text, "Hungarian", ask=ask)
+                self.assertEqual(out, "## Összefoglaló\nEltérési szint: a "
+                                      "gyakratév-követelmény.")
+                self.assertEqual(stats["fixed"], {"Összoglaló": "Összefoglaló",
+                                                  "Elterési": "Eltérési"})
+        # the model's own correction still comes first
+        out, _ = spelling.check(text, "Hungarian", ask=self.ask(
+            {"gyakratév": "gyakorlatiév", "Elterési": "Eltérési"}))
+        self.assertIn("gyakorlatiév-követelmény", out)
+
+    def test_an_unaccented_word_takes_the_spelling_the_sources_write(self):
+        # 41/5 (AD9, demo 01 "| Felelos |": three accent-only suggestions)
+        text = "| Feladat | Felelos |\n|---|---|\n| Bérszámfejtés | Kovács Anna |\n"
+        out, stats = spelling.check(text, "Hungarian", "Felelős: Kovács Anna")
+        self.assertIn("| Felelős |", out)
+        self.assertEqual(stats["fixed"], {"Felelos": "Felelős"})
+        self.assertEqual(spelling.check(text, "Hungarian", "Kovács Anna")[0], text)
+
+    def test_a_real_word_one_letter_off_the_request_s_term_goes_to_the_model(self):
+        # 41/5 (AD9, UC04 "Elérésmátrix" for the request's "eltérésmátrix"): the dictionary
+        # takes it; the model is asked whether the term was meant, and only it decides
+        text = "## Elérésmátrix\nA táblázat a szerződések eltéréseit mutatja."
+        request = "Készíts eltérésmátrixot a szerződésekről."
+        out, stats = spelling.check(text, "Hungarian", request, ask=self.ask(
+            {"Elérésmátrix": "Eltérésmátrix"}))
+        self.assertTrue(out.startswith("## Eltérésmátrix\n"))
+        self.assertEqual(stats["near"], {"Elérésmátrix": "Eltérésmátrix"})
+        self.assertIn('the request or a source writes "Eltérésmátrix"', self.asked[0][1])
+        for reply in ({"Elérésmátrix": "Elérésmátrix"}, {"Elérésmátrix": "Mátrix"},
+                      RuntimeError("busy")):
+            out, _ = spelling.check(text, "Hungarian", request, ask=self.ask(reply))
+            self.assertEqual(out, text)
+        # no such term: no call at all
+        self.asked = []
+        self.assertEqual(spelling.check(text, "Hungarian", "Készíts mátrixot.",
+                                        ask=self.ask({}))[0], text)
+        self.assertEqual(self.asked, [])
 
     def test_mark_off_other_languages_and_foreign_text(self):
         with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "mark"}):
@@ -515,6 +572,35 @@ class ReportTest(Base):
         self.assertEqual(set(report["editor"]["spelling"]["fixed"]),
                          {"költséexport", "Összerzés", "ellenőrizzi"})
         self.assertEqual(replies, [(spelling.NUM_PREDICT, {"temperature": 0})])
+
+    def test_the_labels_the_editor_translated_are_checked_too(self):
+        # 41/5 (AD9, UC04 "Elterési szint", "Összoglaló"): the editor's table name, column
+        # label, code and control rule; a source's header and the box's own label stay
+        report = {"lang": "hu", "editor": {"status": "written"}, "title": "Mátrix",
+                  "summary": "Elterési szint a forrásokból.", "sections": [],
+                  "tables": [{"name": "Összoglaló", "columns": ["Elterési szint", "fájlat",
+                                                                 "pótszámla"]}],
+                  "codes": {"magas": "Elterési magas"},
+                  "controls": [{"rule": "Elterési szint kitöltve"}]}
+        table = report["tables"][0]
+        labels = [(table, "name", None), (table, "columns", 0), (report, "codes", "magas"),
+                  (report["controls"][0], "rule", None)]
+        result = {"request": "Készíts mátrixot", "tables": []}
+
+        def model(system, user, num_predict=None, timeout=None, sampling=None):
+            return {"content": "{}"}
+        task_report._spell(report, result, model, labels=labels)
+        self.assertEqual(table, {"name": "Összefoglaló", "columns": [
+            "Eltérési szint", "fájlat", "pótszámla"]})
+        self.assertEqual(report["codes"], {"magas": "Eltérési magas"})
+        self.assertEqual(report["controls"][0]["rule"], "Eltérési szint kitöltve")
+        # the summary's word is no longer let through as a label's
+        self.assertEqual(report["summary"], "Eltérési szint a forrásokból.")
+        # without the editor's labels the table stays as it is
+        report["tables"][0] = {"name": "Összoglaló", "columns": ["Elterési szint"]}
+        task_report._spell(report, result, model)
+        self.assertEqual(report["tables"][0], {"name": "Összoglaló",
+                                               "columns": ["Elterési szint"]})
 
     def test_the_notes_and_questions_are_checked_too(self):
         # test 10 (Z8, UC04): "javintézkedések" in a note under the matrix
