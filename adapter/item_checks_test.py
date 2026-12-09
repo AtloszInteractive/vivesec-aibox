@@ -167,6 +167,16 @@ class MissingCodesTest(StoreCase):
         self.assertEqual(item_checks.missing_codes(self.store, (), request, outputs),
                          [("Beadási ellenőrzőlista", ["K14"])])
 
+    def test_a_code_past_the_end_of_a_listed_kind(self):
+        beyond = item_checks.beyond_lists
+        self.assertEqual(beyond(self.store, "Van-e K15 a BESZ-2026-07 jegyzékben, és K15?"),
+                         ["K15"])
+        self.assertEqual(beyond(self.store, "Mi a K07 határideje?"), [])
+        self.assertEqual(beyond(self.store, "Van-e K15 és K07?"), [])
+        self.store.load("potlas", ["Kód", "Követelmény"], [["K15", "pótlólagos"]],
+                        source={"file": "potlas.xlsx"})
+        self.assertEqual(beyond(self.store, "Van-e K15?"), [])
+
 
 class CodeRowsTest(StoreCase):
     """X44 (UC16 .52): the matrix asked "szerepkörönként (R01-R06)" held R01 only; .49:

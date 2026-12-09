@@ -569,6 +569,16 @@ TEXT = {
         "{where}: az adatsorok összege megegyezik a fájl saját végösszegsorával",
         "{where}: datarækkerne summerer til filens egen totalrække",
         "{where}: die Datenzeilen ergeben die eigene Summenzeile der Datei"),
+    # 41/1 (UC14 .58: the 380 000 Ft of the price list): a failed total names its figures
+    "control_file_total_off": (
+        "{where}: the data rows add up to the file's own total row (the rows give {rows}, "
+        "the total row {total}, difference {difference})",
+        "{where}: az adatsorok összege megegyezik a fájl saját végösszegsorával (a sorok "
+        "összege {rows}, a végösszegsor {total}, eltérés {difference})",
+        "{where}: datarækkerne summerer til filens egen totalrække (rækkerne giver {rows}, "
+        "totalrækken {total}, forskel {difference})",
+        "{where}: die Datenzeilen ergeben die eigene Summenzeile der Datei (die Zeilen "
+        "ergeben {rows}, die Summenzeile {total}, Differenz {difference})"),
     # R-K6: the engine's checks of what the result holds
     "control_period": (
         "The selected files hold data of the period the request names ({period}; their "
@@ -797,6 +807,16 @@ TEXT = {
         "opfyldt ({n} manglende rækker tilføjet fra matricen: {items})",
         "{table}: sie führt jedes Element auf, das die Matrix \u201e{main}\u201c nicht als "
         "erfüllt ansieht ({n} fehlende Zeilen aus der Matrix ergänzt: {items})"),
+    # 41/1: a list completed by rule from the table listing all the items
+    "control_completed_items": (
+        "{table}: it holds every item of \u201c{main}\u201d it should by the rules of the "
+        "documents ({n} missing rows added: {items})",
+        "{table}: tartalmazza a(z) \u201e{main}\u201d minden tételét, amelyet a dokumentumok "
+        "szabályai szerint tartalmaznia kell ({n} hiányzó sor került be: {items})",
+        "{table}: den indeholder alle elementer i \u00bb{main}\u00ab, som den ifølge "
+        "dokumenternes regler skal indeholde ({n} manglende rækker tilføjet: {items})",
+        "{table}: sie enthält jedes Element von \u201e{main}\u201c, das sie nach den Regeln "
+        "der Dokumente enthalten muss ({n} fehlende Zeilen ergänzt: {items})"),
     # R-M9: a refinement's correction, compared with the result it refines
     "control_refine_column": (
         "{table}: the requested correction changed the column \u201c{column}\u201d (its values "
@@ -1484,6 +1504,29 @@ def _code_values(tables):
     return values
 
 
+def _total_figures(sample, lang):
+    """{rows, total, difference} of a failed file total control's rows (41/1), each
+    measure's figures joined; None without them."""
+    sample = sample or {}
+    columns = sample.get("columns") or []
+    wanted = ("engine_total", "file_total", "difference")
+    if not all(name in columns for name in wanted):
+        return None
+    found = {name: [] for name in wanted}
+    for row in sample.get("rows") or []:
+        values = [row[columns.index(name)] if columns.index(name) < len(row) else None
+                  for name in wanted]
+        if not all(_is_number(value) for value in values):
+            continue
+        for name, value in zip(wanted, values):
+            decimals = 0 if float(value) == int(value) else 2
+            found[name].append(number_text(value, decimals, lang))
+    if not found["difference"]:
+        return None
+    return {"rows": "; ".join(found["engine_total"]), "total": "; ".join(found["file_total"]),
+            "difference": "; ".join(found["difference"])}
+
+
 def _controls(result, lang="en"):
     controls = []
     for record in result.get("recipes") or []:
@@ -1496,11 +1539,16 @@ def _controls(result, lang="en"):
         wording = control.get("wording") or {}
         if wording.get("key") in TEXT:
             # the engine's own control is worded by the code, not by the editor
-            controls.append({"kind": "task", "rule": phrase(
-                wording["key"], lang, **{key: value for key, value in wording.items()
-                                         if key != "key"}),
-                "status": control.get("status"), "rows": control.get("rows"),
-                "worded": True})
+            key, values = wording["key"], {key: value for key, value in wording.items()
+                                           if key != "key"}
+            if key == "control_file_total" and control.get("status") == "failed":
+                figures = _total_figures(control.get("sample"), lang)
+                if figures:
+                    key = "control_file_total_off"
+                    values.update(figures)
+            controls.append({"kind": "task", "rule": phrase(key, lang, **values),
+                             "status": control.get("status"), "rows": control.get("rows"),
+                             "worded": True})
             continue
         controls.append({"kind": "task", "rule": str(control.get("rule") or ""),
                          "status": control.get("status"), "rows": control.get("rows")})

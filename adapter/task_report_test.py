@@ -1344,5 +1344,32 @@ class PptxReportTest(unittest.TestCase):
         self.assertIn("rules.docx", slides[-1])
 
 
+class FileTotalFiguresTest(unittest.TestCase):
+    """41/1 (UC14 .58): the price list's total row was 380 000 Ft off its rows; the failed
+    control named only the file, the difference was missing from the answer 3 of 4."""
+
+    def control(self, status, sample):
+        return {"name": "file_total_arlap", "status": status, "rows": 1, "sample": sample,
+                "engine": True, "rule": "x",
+                "wording": {"key": "control_file_total", "where": "arlap.xlsx"}}
+
+    def test_a_failed_file_total_names_its_figures(self):
+        sample = {"columns": ["file_row", "measure", "engine_total", "file_total",
+                              "difference"],
+                  "rows": [[9, "ertek_ft_netto", 21360000.0, 20980000.0, 380000.0]]}
+        result = fake_result(controls=[self.control("failed", sample)], recipes=[])
+        rule = tr._controls(result, "hu")[0]["rule"]
+        self.assertEqual(rule, "arlap.xlsx: az adatsorok összege megegyezik a fájl saját "
+                         "végösszegsorával (a sorok összege 21\u00a0360\u00a0000, a "
+                         "végösszegsor 20\u00a0980\u00a0000, eltérés 380\u00a0000)")
+        for lang in ("en", "da", "de"):
+            self.assertIn("380", tr._controls(result, lang)[0]["rule"], lang)
+        # a passed one, or one without its figures, keeps the short wording
+        for control in (self.control("passed", None), self.control("failed", None)):
+            self.assertEqual(tr._controls(fake_result(controls=[control], recipes=[]), "hu")[0]["rule"],
+                             "arlap.xlsx: az adatsorok összege megegyezik a fájl saját "
+                             "végösszegsorával")
+
+
 if __name__ == "__main__":
     unittest.main()
