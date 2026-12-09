@@ -62,6 +62,7 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_WATCHDOG_SECONDS`   | `90`                    | status watchdog window           |
 | `ADAPTER_MAX_CONTEXT_TOKENS` | `4000`                  | query context budget             |
 | `ADAPTER_CHAT_TOP_K`         | *(unset: the request's)* | passages of an Office chat question (1..20; Spark qwen4: `10`) |
+| `ADAPTER_SECONDARY_SOURCES`  | `on`                    | `off`: presentations and summaries are not set apart from the primary documents (40/7, below) |
 | `ADAPTER_INTEGRATION`        | `vivesecbox`            | `vivesecbox` or `standalone` (E27) |
 | `ADAPTER_THINK` / `ADAPTER_THINK_LEVEL` | *(unset)*  | `think: false/true`, or a named level (`think: "low"`) in place of it |
 | `ADAPTER_TASK_THINK_LEVEL`   | *(unset)*               | Feladat mode: a level of its own (`off`, `low`, `medium`, `high`, `xhigh`, `max`) for the calls in `ADAPTER_TASK_THINK_ROLES`; unset or unknown = the global value everywhere |
@@ -1331,6 +1332,50 @@ remains untrusted task input, not verified evidence. Async jobs snapshot both
 the effective profile and its history at submission. Switching the UI does not
 change submitted jobs; polling an existing hybrid job still returns its original
 hybrid result even after the policy is locked.
+
+### Presentations and summaries beside the documents (40/7, AC10)
+
+A drive often holds a slide deck or an overview of the same cases next to the
+primary documents (the .57 demo drives: a presentation PDF beside the demo
+files; demo 08 cited the "presentation material" and lost clauses 9.2, 11.2 and
+14.2). Such a file is a **secondary source**; in doubt a document stays primary:
+
+- a presentation file (`.pptx`, `.ppt`, `.pps(x)`, `.pptm`, `.odp`, `.key`);
+- a file name with a presentation or summary word, as a word of its own or at
+  the end of a long compound (`presentation`, `prezentáció`, `bemutató`,
+  `slides`, `deck`, `diasor`, `Präsentation`, `Foliensatz`, `summary`,
+  `összefoglaló`, `overview`, `áttekintés`, `Zusammenfassung`, `Übersicht`,
+  `sammenfatning`, `oversigt`...); never a table file (`Invoice summary.xlsx`
+  holds the figures) and never `kivonat` (a cégkivonat or a bank statement);
+- a slide-like PDF: at least 6 pages with text, a median of 15–80 words per
+  page, nearly all under 120 and none over 200 words.
+
+The RAG (`rag_service/source_kind.py`, `search_context` of both stores) marks
+the passages of a secondary document with `source_kind` (`presentation` or
+`summary`). A secondary passage in the top-k gives its slot to the best unused
+primary candidate within `RAG_SECONDARY_MARGIN` (0.10 cosine; twice that when
+the candidate's document already has a slot), and the primary passages come
+first. With no primary candidate close, the secondary passage stays: a question
+only the presentation answers is answered from it. Chunk text stays verbatim;
+scope, file filters and ACL are applied before and are unchanged.
+
+The adapter (`adapter/source_kind.py`) labels such a passage
+(`[#n] path [presentation]`, `source_kind` on the citation) and, when primary
+passages stand beside it, adds a `SECONDARY SOURCES` rule to the grounded and
+hybrid prompts: facts, quotes, figures and calculations come from the primary
+passages; where they differ the primary document is authoritative and the
+answer may note the difference. The Office chat's own merges (`chat_focus`)
+keep the same order. In the task mode the whole files are told by the same
+rules (a PDF's pages at the form feed): `office_agent.texts_block` puts the
+primary files first, marks `DOCUMENT path (secondary: presentation)` under a
+`SECONDARY DOCUMENTS` rule, and the work pack's description adds a note to the
+secondary file. A pack or selection of secondary files only is left as it was.
+
+`RAG_SECONDARY_SOURCES=off` restores the old ranking without marks;
+`ADAPTER_SECONDARY_SOURCES=off` ignores the marks and marks nothing in the task
+mode. Known risk: a primary document whose name holds one of the words (for
+example a `*_osszefoglalo.md` that is the only source of its case) ranks after
+the other primary documents of about the same score; alone it is used as before.
 
 ### Rollout and Rollback
 
