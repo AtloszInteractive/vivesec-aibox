@@ -653,6 +653,21 @@ def _names_source(words):
     return any(word.startswith(stem) for word in words for stem in SOURCE_STEMS)
 
 
+# 39/1 (UC14 .56): "(nincs forrás)" written by the query names no source either
+NO_SOURCE = ("nincs", "none", "no source", "not found", "n a", "na", "keine", "ingen",
+             "nem talalhato", "ismeretlen", "unknown", "nicht", "ikke")
+
+
+def _no_source(value):
+    if _empty(value):
+        return True
+    if not isinstance(value, str):
+        return False
+    text = " ".join(_words(value))
+    return not text or text in NO_SOURCE or text.startswith(
+        tuple(stem + " " for stem in NO_SOURCE))
+
+
 def source_gaps(request, tables):
     """[(table title, column header, empty rows, rows)]: the request asks for sources or
     evidence, and an output column of the plan that holds them is empty in some of its
@@ -671,7 +686,7 @@ def source_gaps(request, tables):
             if not _names_source(words) or \
                     any(stem in word for word in words for stem in NOT_SOURCE):
                 continue
-            empty = sum(1 for row in rows if i < len(row) and _empty(row[i]))
+            empty = sum(1 for row in rows if i < len(row) and _no_source(row[i]))
             if 0 < empty < len(rows):
                 found.append((table["name"], str(header), empty, len(rows)))
     return found

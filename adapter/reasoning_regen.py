@@ -5,14 +5,16 @@ compliance_guard.review marks a row whose reasoning states a threshold its requi
 row does not give (invented: "legalább 24 hüvelyk" for KOV-01, "3 alkalom" for KOV-11),
 opens with the verdict opposite to its status (verdict) or quotes another requirement's
 text (slipped): "Not verified", to be checked; requirement_register.marked does the same for
-a row written for another requirement than its code's (requirement, 38/1). Here the
-reviewer asks the model once more
+a row written for another requirement than its code's (requirement, 38/1), and
+offer_lookup.overlooked for a "no commitment" whose subject the offer's lines name
+(overlooked, 39/1). Here the reviewer asks the model once more
 for that row alone, with the requirement's own row and code, the lines of the documents
 that name its subject (the offer's commitment) and the problem found. The row it writes
 is checked by the same guard (review, the row strict) against the rest of the table; it
 takes the marked row's place only when the guard finds nothing in it and nothing new in
-the other rows. A failed call, an unusable reply or a row the guard rejects leaves the
-mark (fail-safe):
+the other rows; an overlooked row written again as missing keeps its mark (the offer's
+line named its subject: a person checks it). A failed call, an unusable reply or a row the
+guard rejects leaves the mark (fail-safe):
 
     mode()                  ADAPTER_REASONING_REGEN: "on" (unset) or "off"; an unknown
                             value is "off" (the row keeps the mark, no model text)
@@ -29,11 +31,13 @@ Each log entry: {"row", "requirement", "reason", "outcome": "accepted" | "reject
 """
 import json
 import os
+import re
 
 import compliance_guard
 
-REASONS = ("invented", "verdict", "slipped", "requirement")
-MAX_ROWS = 8
+_WORDS = re.compile(r"[a-z0-9]+")
+REASONS = ("invented", "verdict", "slipped", "requirement", "overlooked")
+MAX_ROWS = 12
 NUM_PREDICT = 1200
 EXCERPT_CHARS = 2400
 EXCERPT_LINES = 12
@@ -95,6 +99,11 @@ def problem(fix, labels):
         return ("The row was written for another requirement (\"%s\"); the REQUIREMENT is "
                 "its register's own text: judge this requirement alone." % _text(
                     fix.get("found") or ""))
+    if reason == "overlooked":
+        # 39/1: "no commitment", yet the offer names the subject (offer_lookup)
+        return ("The row says the offer makes no commitment, but the OFFER EXCERPTS name "
+                "its subject (\"%s\"): judge the row from them; the missing wording only "
+                "when none of them commits to the subject." % _text(fix.get("found") or ""))
     column = (fix.get("cells") or [{}])[0].get("column") or fix["column"]
     return ("The text quoted in %s stands in another requirement's row too and says nothing "
             "of this requirement: it belongs to another requirement." % (
@@ -103,9 +112,12 @@ def problem(fix, labels):
 
 def excerpt(texts, asked_text, code):
     """The lines of the documents that name the requirement's subject, best first kept
-    in their order, the requirement's own line left out: [(path, [line])]."""
+    in their order, the requirement's own line left out (its register's: the line with
+    its code or only its text; 39/1: an offer quoting it word by word commits to it):
+    [(path, [line])]."""
     asked = compliance_guard._subjects(asked_text)
     own = compliance_guard.fold(_text(asked_text))[:60]
+    own_words = _WORDS.findall(compliance_guard.fold(asked_text))
     folded_code = compliance_guard.fold(code).strip()
     scored = []
     for order, (path, text) in enumerate(texts or ()):
@@ -114,7 +126,9 @@ def excerpt(texts, asked_text, code):
             if len(line) < 8:
                 continue
             folded = compliance_guard.fold(line)
-            if own and own in " ".join(folded.split()):
+            if own and own in " ".join(folded.split()) and (
+                    (folded_code and folded_code in folded)
+                    or _WORDS.findall(folded) == own_words):
                 continue
             score = compliance_guard._score(compliance_guard._subjects(line), asked) \
                 if asked else 0
@@ -255,6 +269,10 @@ def regenerate(columns, labels, rows, fixes, lang, ask, texts=None, records=None
             candidate[index[column]] = value
         if candidate == base[row_number]:
             entry["outcome"], entry["detail"] = "rejected", "unchanged"
+            continue
+        if fix["reason"] == "overlooked" and compliance_guard.fold(
+                cells[status_column]).strip().startswith(compliance_guard._MISSING_VALUES):
+            entry["outcome"], entry["detail"] = "rejected", "still missing"
             continue
         trial = [list(row) for row in base]
         trial[row_number] = candidate

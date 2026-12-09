@@ -147,6 +147,7 @@ import llm
 import office_extract
 import office_methods
 import office_recipes
+import offer_lookup
 import reasoning_regen
 import requirement_register
 import source_instruction
@@ -813,7 +814,7 @@ def _shown(value):
 
 
 # 36/2: the guard's corrections of a reasoning, reported apart from an unbacked "met"
-_REASONED = ("invented", "verdict", "slipped", "count", "requirement")
+_REASONED = ("invented", "verdict", "slipped", "count", "requirement", "overlooked")
 
 
 def _reasoned_item(fix):
@@ -2324,6 +2325,10 @@ class Task:
                                         records=self._registers, texts=self.sources)
         fixes = requirement_register.marked(result["columns"], labels, result["rows"], fixes,
                                             step["restored"], self.lang)
+        # 39/1 (UC14 .56): a "no commitment" whose subject the offer's lines name is not
+        # established; the reviewer judges it again from those lines
+        fixes, step["overlooked"] = offer_lookup.overlooked(
+            result["columns"], labels, result["rows"], fixes, self.sources, self.lang)
         # 37/1 (UC14 .53): a row whose reasoning the guard rejected is asked once more;
         # the row the guard then accepts replaces it, else its mark stays
         regenerated, step["regenerated"] = self._regenerate(step, result, labels, fixes)
@@ -3184,7 +3189,9 @@ class Task:
                     "and status, the reasoning starting with that status; join the tables by " \
                     "the code, not by the order of the rows. A requirement that asks for a " \
                     "number of records (e.g. 3 references of the last 5 years) is a count: " \
-                    "filter the register by its conditions and count the rows."
+                    "filter the register by its conditions and count the rows. A " \
+                    "requirement whose subject the offer's text names is not missing: take " \
+                    "its commitment from that text, not only from the extracted parameters."
             piped = step.get("piped") if step["status"] == STEP_DONE else None
             if piped:
                 title = step["title"] or step["name"]
@@ -3926,7 +3933,7 @@ class Task:
             "steps": [{key: step.get(key) for key in
                        ("name", "title", "task", "uses", "output", "status", "sql", "table",
                         "rows", "attempts", "respelt", "percent", "guarded", "regenerated",
-                        "restored", "piped", "error")}
+                        "restored", "overlooked", "piped", "error")}
                       for step in steps],
             "trace": self.store.trace(),
             "sources": self._source_list(),
