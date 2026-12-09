@@ -717,6 +717,32 @@ class Reasoning53Test(unittest.TestCase):
             "KOV-11": ("teljesül", "Teljesül: 2 alkalom képzés vállalva"),
             "KOV-12": ("teljesül", "Valós idejű kimutatás vállalva")}), {})
 
+    def test_a_condition_the_requirement_does_not_name_and_another_rows_reasoning(self):
+        # 38/1 (UC14 .54): no figure, but a requirement of its own ("hazai
+        # szerverhelyszín"), and the kiosk of KOV-01 on the training row
+        fixes = self.review({
+            "KOV-01": ("teljesül", "6 db kioszk vállalva"),
+            "KOV-02": ("eltérés", "12 db helyett 10 db"),
+            "KOV-05": ("vállalás nélküli", "Csak marketingállítás"),
+            "KOV-09": ("teljesül", "Teljesül: a követelmény hazai SMS-szolgáltató, az "
+                       "ajánlat SMS-értesítést vállal"),
+            "KOV-10": ("eltérés", "Eltérés: 36 hónap helyett 24 hónap"),
+            "KOV-11": ("teljesül", "Teljesül: 6 db érintőképernyős kioszk"),
+            "KOV-12": ("teljesül", "Teljesül: a követelmény hazai szerverhelyszín")})
+        self.assertEqual({code: (fix["reason"], fix["new"]) for code, fix in fixes.items()},
+                         {"KOV-11": ("slipped", "nem igazolt"),
+                          "KOV-12": ("invented", "nem igazolt")})
+        self.assertIn("hazai szerverhelyszín", fixes["KOV-12"]["cells"][0]["new"])
+        # a cell no role took may hold the requirement (a measured matrix, x50: the
+        # roles took the question column for it): its words are not invented
+        columns = ["kod", "leiras", "allapot", "indoklas", "kerdes"]
+        data = [["KOV-03", "Integráció a kórházi információs rendszerrel (HIS) HL7 alapon, "
+                           "az ajánlati árban", "eltérés",
+                 "A követelmény az ajánlati árban kéri az integrációt; az egyedi illesztés "
+                 "extra költség", "Hiánypótlás: felvilágosítás kérése, mert az ajánlat "
+                 "eltér a kötelező követelménytől"]]
+        self.assertEqual(guard.review(columns, {}, data, "Hungarian"), [])
+
     def test_a_count_of_a_registers_rows(self):
         # UC20 K10: 3 references of 2021-2026 with 50+ meters each; REF-07 is of 2020,
         # REF-10 has 45 meters, REF-12 may not be named (AS-05: "csak közölhető=igen")

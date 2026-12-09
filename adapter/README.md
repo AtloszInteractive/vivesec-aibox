@@ -2714,7 +2714,19 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   requirement). The row written again is checked by the same guard, whatever its status;
   it replaces the marked row only when the guard finds nothing in it and nothing new in
   the other rows (the step's `regenerated` log). A failed or timed-out call, an unusable
-  reply or a rejected row keeps the mark (fail-safe). A requirement for a count
+  reply or a rejected row keeps the mark (fail-safe). 38/1 (`requirement_register.py`,
+  the UC14 .54 test: invented requirements, reasonings of other rows): a small coded
+  register (2-40 rows, a code per row, a text column) is shown to the analyst whole, not
+  as a 3-row sample. The matrix's requirement cells are then taken verbatim from the
+  register row of their code (KOV-xx; a code prefix in the cell stays), when exactly one
+  register holds the codes and the cells resemble one of its text columns; otherwise the
+  model's cells stay (fail-safe, the step's `restored` log). A row whose replaced text
+  named another subject or a figure the register does not hold keeps no verdict: "Not
+  verified" (reason `requirement`, asked again like the others). The guard also marks
+  a reasoning that states as the requirement a condition its row does not name ("a
+  követelmény hazai szerverhelyszín": `invented`), and one about another row's
+  requirement only (another row's code or a subject word of exactly one other row:
+  `slipped`). A requirement for a count
   ("legalább 3 referencia") is computed, not
   judged by its text: the register rows that the reasoning or commitment cites are
   counted, after the rules of the documents filter them ("csak közölhető=igen").
@@ -4165,7 +4177,10 @@ card and at the start, a batched run added up, the inventory in chat and task),
 passing on untested empty rows, a vacuous or unrun control, another period, an
 empty output column, a multiplying join; K1: a missing input named and the rest
 computed, working tables when no output was, the report of an empty task; X33: empty
-rows the control filters out, an "ok" verdict), `compliance_guard_test` (X26: an unbacked or slipped
+rows the control filters out, an "ok" verdict), `requirement_register_test` (38/1: UC14's
+requirements back verbatim from their register, the fail-safe cases, a condition or
+another row's subject in the reasoning, and the false alarms of measured matrices),
+`compliance_guard_test` (X26: an unbacked or slipped
 "met" in a compliance matrix, a matrix under unknown headers, commitments moved back
 by content; 33/2: a "met" without source, figure or with a denying cell, an answer
 column that follows the verdict; 34/2: a deviation list against standard values, the

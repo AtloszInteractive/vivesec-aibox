@@ -2116,6 +2116,94 @@ class SourceGapTest(unittest.TestCase):
         self.assertEqual(result["status"], office_agent.DONE)
 
 
+class RequirementRegisterTest(unittest.TestCase):
+    """38/1 (UC14 .54): the matrix's requirements written by the model ("legalább 24
+    hüvelyk" for KOV-01, "hazai szerverhelyszín" for KOV-08) and a reasoning of another row
+    (the kiosk on KOV-04): the requirements come back verbatim from the register by their
+    code, and the rows written against another requirement lose their verdict."""
+
+    HEADERS = ["követelmény", "típus", "leírás", "terület"]
+    ROWS = [["KOV-01", "kötelező", "6 db érintőképernyős sorszámkiadó kioszk", "Eszközök"],
+            ["KOV-04", "kötelező", "Magyar és angol nyelvű betegfelület", "Felület"],
+            ["KOV-07", "kötelező", "Adatok tárolása kizárólag az EU területén", "Adatvédelem"],
+            ["KOV-08", "kötelező", "Akadálymentes betegfelület (WCAG 2.1 AA)", "Felület"],
+            ["KOV-10", "értékelt", "Jótállás legalább 36 hónap", "Támogatás"]]
+    MATRIX = (
+        "SELECT k.kovetelmeny AS \"Kód\", CASE k.kovetelmeny "
+        "WHEN 'KOV-01' THEN 'Legalább 24 hüvelykes kioszk' "
+        "WHEN 'KOV-04' THEN 'Magyar és angol nyelvű felület' "
+        "WHEN 'KOV-07' THEN 'Adatok tárolása kizárólag az EU területén' "
+        "WHEN 'KOV-08' THEN 'Hazai szerverhelyszín' "
+        "ELSE 'Jótállás legalább 36 hónap' END AS \"Követelmény\", CASE k.kovetelmeny "
+        "WHEN 'KOV-01' THEN '6 db kioszk, 21,5 hüvelykes' "
+        "WHEN 'KOV-04' THEN 'Magyar, angol és német felület' "
+        "WHEN 'KOV-07' THEN 'Frankfurt (EU) adatközpont' "
+        "WHEN 'KOV-08' THEN '' ELSE '24 hónap jótállás' END AS \"Ajánlati vállalás\", "
+        "CASE k.kovetelmeny WHEN 'KOV-01' THEN 'Eltérés' WHEN 'KOV-08' THEN 'Hiány' "
+        "WHEN 'KOV-10' THEN 'Eltérés' ELSE 'Teljesül' END AS \"Állapot\", CASE k.kovetelmeny "
+        "WHEN 'KOV-01' THEN 'Eltérés: a követelmény legalább 24 hüvelyk, az ajánlat 21,5' "
+        "WHEN 'KOV-04' THEN 'Teljesül: 6 db kioszk vállalva' "
+        "WHEN 'KOV-07' THEN 'Teljesül: az adatok az EU-ban maradnak' "
+        "WHEN 'KOV-08' THEN 'Hiány: a követelmény hazai szerverhelyszín' "
+        "ELSE 'Eltérés: 24 hónap a 36 helyett' END AS \"Indoklás\" "
+        "FROM kov k ORDER BY k.kovetelmeny")
+
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.store.load("kov", self.HEADERS, self.ROWS, source={"file": "kovetelmenyek.csv"})
+
+    def run_task(self, *replies):
+        model = ScriptedModel(
+            plan(step("matrix", "compliance matrix", uses=["kov"], output=True,
+                      title="Megfelelési mátrix")),
+            sql(self.MATRIX), *replies)
+        result = office_agent.run("Megfelelési mátrix az ajánlatról.", self.store,
+                                  "WORK PACK: kovetelmenyek.csv", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        return model, result
+
+    def test_requirements_come_from_the_register_and_invented_rows_are_not_verified(self):
+        with mock.patch.dict(os.environ, {"ADAPTER_REASONING_REGEN": "off"}):
+            _, result = self.run_task(json.dumps({"cause": "-", "fixes": []}))
+        rows = result["tables"][0]["rows"]
+        self.assertEqual([row[1] for row in rows], [row[2] for row in self.ROWS])
+        step_ = result["steps"][0]
+        self.assertEqual([(entry["code"], entry["suspect"]) for entry in step_["restored"]],
+                         [("KOV-01", True), ("KOV-04", False), ("KOV-08", True)])
+        self.assertEqual([(fix["row"], fix["reason"]) for fix in step_["guarded"]],
+                         [(0, "invented"), (1, "slipped"), (3, "requirement")])
+        self.assertEqual([row[3] for row in rows],
+                         ["Nem igazolt", "Nem igazolt", "Teljesül", "Nem igazolt", "Eltérés"])
+        self.assertIn("Hazai szerverhelyszín", rows[3][4])
+        keys = {control["wording"]["key"]: control for control in result["controls"]
+                if control.get("engine")}
+        self.assertIn("KOV-08", keys["control_reasoning"]["wording"]["items"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+
+    def test_a_row_written_for_another_requirement_is_asked_again(self):
+        model, result = self.run_task(
+            json.dumps({"cells": {"Állapot": "Eltérés", "Indoklás": "Eltérés: 6 db kioszk, "
+                                  "de 21,5 hüvelykes"}}, ensure_ascii=False),
+            json.dumps({"cells": {"Állapot": "Teljesül", "Indoklás": "Teljesül: magyar és "
+                                  "angol felület vállalva"}}, ensure_ascii=False),
+            json.dumps({"cells": {"Állapot": "Hiány", "Indoklás": "Hiány: az ajánlat nem "
+                                  "vállal WCAG 2.1 AA akadálymentességet"}},
+                       ensure_ascii=False),
+            json.dumps({"cause": "-", "fixes": []}))
+        step_ = result["steps"][0]
+        self.assertEqual([(entry["row"], entry["reason"], entry["outcome"])
+                          for entry in step_["regenerated"]],
+                         [(0, "invented", "accepted"), (1, "slipped", "accepted"),
+                          (3, "requirement", "accepted")])
+        self.assertEqual([row[3] for row in result["tables"][0]["rows"]],
+                         ["Eltérés", "Teljesül", "Teljesül", "Hiány", "Eltérés"])
+        self.assertIn("The row was written for another requirement (\"Hazai "
+                      "szerverhelyszín\")", model.calls[4]["user"])
+        self.assertIn("REQUIREMENT (KOV-08): Akadálymentes betegfelület (WCAG 2.1 AA)",
+                      model.calls[4]["user"])
+
+
 class ComplianceGuardTest(unittest.TestCase):
     """X26: the model paired the requirements with commitments by CASE literals that
     slipped a row; each slipped "met" was counted as met by the summary built on it."""

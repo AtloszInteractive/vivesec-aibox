@@ -4,7 +4,9 @@ model (37/1, UC14 .53).
 compliance_guard.review marks a row whose reasoning states a threshold its requirement's
 row does not give (invented: "legalább 24 hüvelyk" for KOV-01, "3 alkalom" for KOV-11),
 opens with the verdict opposite to its status (verdict) or quotes another requirement's
-text (slipped): "Not verified", to be checked. Here the reviewer asks the model once more
+text (slipped): "Not verified", to be checked; requirement_register.marked does the same for
+a row written for another requirement than its code's (requirement, 38/1). Here the
+reviewer asks the model once more
 for that row alone, with the requirement's own row and code, the lines of the documents
 that name its subject (the offer's commitment) and the problem found. The row it writes
 is checked by the same guard (review, the row strict) against the rest of the table; it
@@ -30,7 +32,7 @@ import os
 
 import compliance_guard
 
-REASONS = ("invented", "verdict", "slipped")
+REASONS = ("invented", "verdict", "slipped", "requirement")
 MAX_ROWS = 8
 NUM_PREDICT = 1200
 EXCERPT_CHARS = 2400
@@ -88,6 +90,11 @@ def problem(fix, labels):
     if reason == "verdict":
         return ("The reasoning opens with a verdict that contradicts the status (%s)."
                 % _text(fix["old"]))
+    if reason == "requirement":
+        # 38/1: the requirement cell was restored from the register (requirement_register)
+        return ("The row was written for another requirement (\"%s\"); the REQUIREMENT is "
+                "its register's own text: judge this requirement alone." % _text(
+                    fix.get("found") or ""))
     column = (fix.get("cells") or [{}])[0].get("column") or fix["column"]
     return ("The text quoted in %s stands in another requirement's row too and says nothing "
             "of this requirement: it belongs to another requirement." % (
