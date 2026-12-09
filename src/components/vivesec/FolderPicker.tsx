@@ -4,6 +4,7 @@ import { useLang } from "./i18n";
 import { listDriveChildren, listScope, type ScopeDrive } from "@/lib/api/rag.functions";
 import { storeList } from "@/lib/rag/adapter-client";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
+import { ExcludedTag, isExcludedPath } from "./drive-scope";
 
 /** Where a path sits, for people: "Room › folder › folder". */
 function folderLabel(path: string, rooms: ScopeDrive[]): string {
@@ -31,6 +32,8 @@ export function FolderPicker({
 }) {
   const { tm } = useLang();
   const [rooms, setRooms] = useState<ScopeDrive[]>([]);
+  // AC9: name prefixes the box leaves out of a task's sources.
+  const [markers, setMarkers] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
   const [room, setRoom] = useState("");
   const [current, setCurrent] = useState("");
@@ -40,7 +43,10 @@ export function FolderPicker({
   useEffect(() => {
     let cancelled = false;
     void listScope(drive).then((scope) => {
-      if (!cancelled) setRooms(scope.drives);
+      if (!cancelled) {
+        setRooms(scope.drives);
+        setMarkers(scope.excludeMarkers);
+      }
     });
     return () => {
       cancelled = true;
@@ -190,6 +196,7 @@ export function FolderPicker({
               >
                 <FolderOpen className="h-3.5 w-3.5 shrink-0 text-ink/50" />
                 <span className="truncate">{f.name}</span>
+                {isExcludedPath(f.path, markers, rooms) && <ExcludedTag className="ml-auto" />}
               </button>
             ))}
           </div>

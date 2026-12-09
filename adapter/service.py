@@ -252,6 +252,7 @@ import register_tally  # noqa: E402
 import record_pin  # noqa: E402
 import provision  # noqa: E402
 import sample_fill  # noqa: E402
+import source_exclude  # noqa: E402
 import source_instruction  # noqa: E402
 import spelling  # noqa: E402
 import schedstore  # noqa: E402
@@ -2806,9 +2807,10 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                              source_paths, office_focus)
     contexts = _visible_contexts(contexts, access)
     if action is None and not source_paths and doc_target is None:
-        # Our own earlier outputs are not sources of a new question, unless the
-        # user named or selected one (then `source_paths` is set).
-        contexts = [c for c in contexts if not workpack.is_ai_output(
+        # Our own earlier outputs and what the drive marks as not a source (AC9)
+        # are not sources of a new question, unless the user named or selected
+        # one (then `source_paths` is set).
+        contexts = [c for c in contexts if not workpack.not_a_source(
             c.get("source_path") or "", OFFICE_TASK["result_folder"], req_scope.drive_roots)
             and not docgen.has_audit(c.get("text"))]
     # X17: the passages of a weighed focus, swapped for the wide search's when the
@@ -3575,7 +3577,8 @@ def _doc_questions_docs(drive):
     cache = {}
     metas = [m for m in MIRROR.find(drive, "", files_only=True, limit=5000,
                                     visible=lambda p: _open_to_drive(p, cache))
-             if not workpack.is_hidden(m.get("path") or "")]
+             if not workpack.is_hidden(m.get("path") or "")
+             and not source_exclude.is_excluded(m.get("path") or "")]
     metas.sort(key=lambda m: (-(m.get("mtime") or 0), m.get("path") or ""))
     baseline = ACL.access_for(None, None, None)
     corpus_id = corpus.corpus_id_of_path(drive)
@@ -5121,7 +5124,8 @@ SUGGEST_MODEL = _suggest_chat
 def _suggest_files(req_scope, access, named=()):
     """Every file of the scope the caller may see, without hidden and lock
     files and our own earlier outputs (the tasks' result folder, the box's
-    save folder) unless the user named them: what a proposal can name."""
+    save folder) and what the drive marks as not a source (AC9) unless the
+    user named them: what a proposal can name."""
     check = _visible(access)
     result_folder = OFFICE_TASK["result_folder"]
     named = [corpus.norm(path).rstrip("/") for path in named]
@@ -5132,7 +5136,7 @@ def _suggest_files(req_scope, access, named=()):
             path = meta.get("path") or ""
             if (req_scope.contains_path(path) and not workpack.invalid(path)
                     and not workpack.is_hidden(path)
-                    and (not workpack.is_ai_output(path, result_folder, req_scope.drive_roots)
+                    and (not workpack.not_a_source(path, result_folder, req_scope.drive_roots)
                          or any(workpack.under(path, item) for item in named))):
                 out.add(path)
     return sorted(out)
@@ -5249,7 +5253,7 @@ def _office_chat_contexts(query, question, top_k, req_scope, access, source_path
     search = _office_search(req_scope, access)
     named = [str(path) for path in source_paths or () if path]
     files = [] if named else _suggest_files(req_scope, access)
-    keep = (lambda path: True) if named else (lambda path: not workpack.is_ai_output(
+    keep = (lambda path: True) if named else (lambda path: not workpack.not_a_source(
         path or "", result_folder, roots))
     naming = query if question == query else "%s\n%s" % (query, question)
     return chat_focus.retrieve(question, search, top_k, MAX_CONTEXT_TOKENS, files, roots,
@@ -5267,7 +5271,7 @@ def _office_widened(question, top_k, req_scope, access, lang=None):
     roots = list(req_scope.drive_roots)
     contexts, info = chat_focus.widen(
         question, _office_search(req_scope, access), top_k, MAX_CONTEXT_TOKENS,
-        keep=lambda path: not workpack.is_ai_output(path or "", result_folder, roots),
+        keep=lambda path: not workpack.not_a_source(path or "", result_folder, roots),
         lang=lang, lang_of=llm.detect_lang)
     return [c for c in contexts if not docgen.has_audit(c.get("text"))], info
 
@@ -8582,7 +8586,10 @@ class Handler(BaseHTTPRequestHandler):
             # The caller's last "Search in" choice (POST /ui/scope/search) within
             # the drives above; null: none (the active drive alone).
             "search": drive_choice.visible(
-                SCOPE_CHOICES.get(drive_choice.key_of(self._caller)), roots)})
+                SCOPE_CHOICES.get(drive_choice.key_of(self._caller)), roots),
+            # AC9: a folder or file whose name starts with one of these is left
+            # out of the search (source_exclude); the file panel marks them.
+            "exclude_markers": list(source_exclude.MARKERS)})
 
     def _scope_search(self):
         """{mode: active|all|pick, drives}: the caller's "Search in" choice, kept

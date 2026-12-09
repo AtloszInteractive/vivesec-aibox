@@ -6958,6 +6958,22 @@ const M: Record<string, Tri> = {
     "versteckte oder temporäre Datei",
   ],
   "in the result folder": ["az eredménymappában van", "i resultatmappen", "im Ergebnisordner"],
+  "left out of search by its name": [
+    "a neve miatt kimarad a keresésből",
+    "udeladt af søgningen på grund af navnet",
+    "wegen des Namens von der Suche ausgeschlossen",
+  ],
+  "Not searched": ["Keresésen kívül", "Uden for søgning", "Nicht in der Suche"],
+  "Left out of search because of its name or its folder's name. Select it to use it anyway.": [
+    "A saját vagy a mappája neve miatt kimarad a keresésből. Jelöld ki, ha mégis használni szeretnéd.",
+    "Udeladt af søgningen på grund af sit eget navn eller mappens navn. Vælg den for alligevel at bruge den.",
+    "Wegen des eigenen Namens oder des Ordnernamens von der Suche ausgeschlossen. Wählen Sie es aus, um es trotzdem zu verwenden.",
+  ],
+  "Left out of search: folders and files whose name starts with": [
+    "Kimarad a keresésből minden mappa és fájl, amelynek neve így kezdődik:",
+    "Udeladt af søgningen: mapper og filer, hvis navn begynder med",
+    "Von der Suche ausgeschlossen: Ordner und Dateien, deren Name beginnt mit",
+  ],
   "too many files": ["túl sok fájl", "for mange filer", "zu viele Dateien"],
   "too large": ["túl nagy", "for stor", "zu groß"],
   "the text recognition (OCR) of this scan is still running; run the task again later": [

@@ -40,6 +40,7 @@ import time
 import corpus
 import drivestore
 import requirement_register
+import source_exclude
 import source_instruction
 import wsfs
 from tablestore import TableError
@@ -86,6 +87,7 @@ UNREADABLE = "unreadable"
 SKIP_HIDDEN = "hidden"
 SKIP_RESULT_FOLDER = "result_folder"
 SKIP_SAMPLE = "sample"          # the task's sample (E32): never data
+SKIP_EXCLUDED = "excluded"      # marked on the drive as not a source (AC9)
 
 
 class WorkPackError(Exception):
@@ -216,6 +218,13 @@ def is_ai_output(path, result_folder, drive_roots=()):
     folder. They are left out of proposals, work packs and chat retrieval
     unless the user names or selects them."""
     return _in_result_folder(path, result_folder) or in_box_save_folder(path, drive_roots)
+
+
+def not_a_source(path, result_folder, drive_roots=()):
+    """Left out of proposals, work packs and chat retrieval unless the user
+    names or selects it: our own earlier outputs (is_ai_output) and what the
+    drive marks as not a source (source_exclude, AC9)."""
+    return is_ai_output(path, result_folder, drive_roots) or source_exclude.is_excluded(path)
 
 
 # -- sources -----------------------------------------------------------------------
@@ -729,7 +738,7 @@ def inventory(source, items, scope, visible=None, result_folder=None, exclude=()
     entries, skipped, seen = [], [], set()
     roots = getattr(scope, "drive_roots", ())
 
-    def take(entry, named):
+    def take(entry, named, chosen):
         path = entry["path"]
         if path in seen:
             return
@@ -742,25 +751,28 @@ def inventory(source, items, scope, visible=None, result_folder=None, exclude=()
             skipped.append({"path": path, "reason": SKIP_HIDDEN})
         elif not named and is_ai_output(path, result_folder, roots):
             skipped.append({"path": path, "reason": SKIP_RESULT_FOLDER})
+        elif not chosen and source_exclude.is_excluded(path):
+            skipped.append({"path": path, "reason": SKIP_EXCLUDED})
         else:
             entries.append(entry)
 
     for path in requested:
         # An output folder or file the user named is wanted; one met only
-        # while walking a wider folder is not.
+        # while walking a wider folder is not. So is a marked folder (AC9).
         named = (_in_result_folder(path + "/x", result_folder)
                  or names_box_save_folder(path, roots))
+        chosen = source_exclude.is_excluded(path)
         kind = source.kind(path)
         if kind == "file":
             entry = source.stat(path)
             if entry is None or not check(path):
                 missing.append({"path": path, "reason": "not-found"})
             else:
-                take(entry, True)
+                take(entry, True, True)
         elif kind == "folder" and check(path):
             for entry in source.list_files(path):
                 if under(entry["path"], path):
-                    take(entry, named)
+                    take(entry, named, chosen)
         else:
             missing.append({"path": path, "reason": "not-found"})
     if missing:

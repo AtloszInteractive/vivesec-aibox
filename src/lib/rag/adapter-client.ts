@@ -859,6 +859,9 @@ export type AdapterScope = {
   /** The stored "Search in" choice (null: none); undefined from a box that
    *  does not keep it, where the browser keeps it as before. */
   search?: AdapterSearchChoice | null;
+  /** AC9: a folder or file whose name starts with one of these (case and
+   *  accents folded) is left out of the search; [] from an older box. */
+  excludeMarkers: string[];
 };
 
 function readSearchChoice(value: unknown): AdapterSearchChoice | null | undefined {
@@ -887,6 +890,7 @@ export async function adapterScope(input?: {
     drives: [],
     choosable: false,
     chosen: false,
+    excludeMarkers: [],
   };
   try {
     const res = await apiFetch(`${adapterUrl()}/api/v1/ui/scope`, {
@@ -908,6 +912,9 @@ export async function adapterScope(input?: {
       choosable: j.choosable === true,
       chosen: j.chosen === true,
       search: readSearchChoice(j.search),
+      excludeMarkers: Array.isArray(j.exclude_markers)
+        ? j.exclude_markers.filter((m: unknown) => typeof m === "string" && m)
+        : [],
     };
   } catch {
     return empty;

@@ -5367,6 +5367,19 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_SOURCE_EXCLUDE",
+      "component": "adapter",
+      "category": "retrieval",
+      "type": "string",
+      "default": "_kizart,_exclude,_udeluk,_ausgeschlossen",
+      "allowed": "comma-separated name prefixes (3..60 characters, no slash, no backslash, no '..', not starting with a dot; at most 20), or off/none/0/false/no",
+      "fail_safe": "Unset or empty gives the defaults; an invalid marker is dropped with a warning, and with none left the defaults apply. It only takes sources away, never adds one.",
+      "impact": "Folders and files whose name starts with a marker (case and accents ignored), and everything below them, are left out of the chat's passages, the Office chat's focus, the task proposals, the document questions and a task's folder inventory (AC9). Named or selected files are still read.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_TASK_MAX_FILES",
       "component": "adapter",
       "category": "limits",

@@ -2,7 +2,9 @@
    files and a task's items name their drive once the search scope spans more
    than one drive, or when a file is not on the active drive. */
 import { createContext, useContext } from "react";
+import { EyeOff } from "lucide-react";
 import type { ScopeDrive } from "@/lib/api/rag.functions";
+import { useLang } from "./i18n";
 
 export type DriveScopeValue = {
   /** The drives of the scope as /ui/scope reports them (with display names). */
@@ -44,6 +46,25 @@ export function useDriveLabel(): (path: string) => string {
   return (path: string) => driveLabel(path, scope);
 }
 
+const fold = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** AC9: is a folder or file left out of the search by its name or a folder's
+ *  name below the drive root (adapter/source_exclude.py)? `markers` come
+ *  folded from /ui/scope; the box decides, this only marks it on screen. */
+export function isExcludedPath(path: string, markers: string[], drives: ScopeDrive[]): boolean {
+  if (!markers.length || !path) return false;
+  const clean = trim(path);
+  const root = rootOf(clean, drives);
+  const rest = root && clean.startsWith(`${root}/`) ? clean.slice(root.length + 1) : clean;
+  return rest
+    .split("/")
+    .filter(Boolean)
+    .some((part) => {
+      const name = fold(part);
+      return markers.some((marker) => name.startsWith(marker));
+    });
+}
+
 /** A small badge with the drive's name; nothing when it need not be shown. */
 export function DriveTag({ path, className = "" }: { path: string; className?: string }) {
   const label = useDriveLabel()(path);
@@ -58,3 +79,20 @@ export function DriveTag({ path, className = "" }: { path: string; className?: s
     </span>
   );
 }
+
+/** AC9: says that the search leaves this folder or file out (by its name). */
+export function ExcludedTag({ className = "" }: { className?: string }) {
+  const { tm } = useLang();
+  return (
+    <span
+      title={tm(EXCLUDED_HINT)}
+      className={`inline-flex shrink-0 items-center gap-1 rounded-full border border-ink/10 bg-shade/30 px-1.5 py-0.5 text-[10px] text-ink/60 ${className}`}
+    >
+      <EyeOff className="h-2.5 w-2.5" />
+      {tm("Not searched")}
+    </span>
+  );
+}
+
+const EXCLUDED_HINT =
+  "Left out of search because of its name or its folder's name. Select it to use it anyway.";

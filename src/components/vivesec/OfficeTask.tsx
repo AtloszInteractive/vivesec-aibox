@@ -287,6 +287,7 @@ const REASONS: Record<string, string> = {
   out_of_scope: "outside your rooms",
   hidden: "hidden or temporary file",
   result_folder: "in the result folder",
+  excluded: "left out of search by its name",
   count: "too many files",
   size: "too large",
 };

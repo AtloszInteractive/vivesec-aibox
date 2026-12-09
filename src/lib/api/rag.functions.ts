@@ -930,6 +930,8 @@ export type ScopeInfo = {
   /** The user's "Search in" choice kept on the box (null: none); undefined
    *  when the box does not keep it (an older adapter). */
   search?: SearchChoice | null;
+  /** AC9: name prefixes the search leaves out (drive-scope `isExcludedPath`). */
+  excludeMarkers: string[];
 };
 
 /** The drives this session may search. Server-resolved: the entitlement never
@@ -944,9 +946,17 @@ export async function listScope(drive?: string): Promise<ScopeInfo> {
       choosable: scope.choosable,
       source: scope.source,
       search: scope.search,
+      excludeMarkers: scope.excludeMarkers,
     };
   } catch {
-    return { ok: false, activeDrive: drive ?? "", drives: [], choosable: false, source: "" };
+    return {
+      ok: false,
+      activeDrive: drive ?? "",
+      drives: [],
+      choosable: false,
+      source: "",
+      excludeMarkers: [],
+    };
   }
 }
 
