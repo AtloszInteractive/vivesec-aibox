@@ -233,7 +233,14 @@ import {
   useOffice,
 } from "./OfficeTask";
 import { ACCENT, ACCENT_TEXT, DANGER_TEXT, inkA, inkText, ON_ACCENT } from "./brand";
-import { DriveScopeProvider, DriveTag, useDriveLabel, type DriveScopeValue } from "./drive-scope";
+import {
+  DriveScopeProvider,
+  DriveTag,
+  ExcludedTag,
+  isExcludedPath,
+  useDriveLabel,
+  type DriveScopeValue,
+} from "./drive-scope";
 import { asksForPresentation } from "./presentation-request";
 import { ThemeLogo, ThemeMenuItems } from "./ThemeControls";
 import { UserProfileDialog, UserProfileMenuItems } from "./UserProfileDialog";
@@ -1507,6 +1514,8 @@ function ViveSecAppInner() {
   // The drives came from the box probe: a drive without a synced file is not
   // among them yet (it cannot be confirmed), which the UI says.
   const [scopeProbed, setScopeProbed] = useState(false);
+  // AC9: name prefixes the box leaves out of the search (/ui/scope).
+  const [excludeMarkers, setExcludeMarkers] = useState<string[]>([]);
   const [drivePicking, setDrivePicking] = useState(false);
   const activeRoot = (drive || "").replace(/\/+$/, "");
   const driveName = activeRoot.split("/").pop() ?? "";
@@ -1597,6 +1606,7 @@ function ViveSecAppInner() {
       setScopeDrives(scope.drives);
       setDriveChoosable(scope.choosable);
       setScopeProbed(scope.choosable && scope.source === "box-probe");
+      setExcludeMarkers(scope.excludeMarkers);
       if (scope.ok && scope.search !== undefined) {
         scopeOnBoxRef.current = true;
         if (scope.search) {
@@ -5090,6 +5100,7 @@ function ViveSecAppInner() {
                 onToggleScopeDrive={toggleScopeDrive}
                 onClearScope={() => changeScopeSelection({ mode: "all", drives: [] })}
                 scopeProbed={scopeProbed}
+                excludeMarkers={excludeMarkers}
                 onInsertFile={(f) => {
                   setPickerOpen(false);
                   setMessages((m) => [
@@ -9303,6 +9314,8 @@ function DrivePanel(props: {
   onClearScope: () => void;
   /** The drives came from the box probe (DRIVE_PROBE_HINT). */
   scopeProbed?: boolean;
+  /** AC9: name prefixes the search leaves out (from /ui/scope). */
+  excludeMarkers?: string[];
 }) {
   const {
     open,
@@ -9321,6 +9334,8 @@ function DrivePanel(props: {
   } = props;
   const { folders, cwd, onOpenFolder, searching, searchTruncated, drive } = props;
   const { browseRoot, browseName, browseMulti, browseLabel } = props;
+  const excludeMarkers = props.excludeMarkers ?? [];
+  const excluded = (path: string) => isExcludedPath(path, excludeMarkers, props.scopeDrives);
 
   // Breadcrumb from the browsed drive's root down to the folder on screen;
   // with several drives the common root comes first.
@@ -9607,6 +9622,16 @@ function DrivePanel(props: {
               {tm(DRIVE_PROBE_HINT)}
             </div>
           )}
+          {excludeMarkers.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 border-t border-ink/5 px-3 py-1.5 text-[10.5px] leading-snug text-ink/50">
+              <span>{tm("Left out of search: folders and files whose name starts with")}</span>
+              {excludeMarkers.map((m) => (
+                <code key={m} className="rounded bg-ink/5 px-1 text-ink/70">
+                  {m}
+                </code>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Breadcrumb — hidden while searching, which spans the selected drives */}
@@ -9697,6 +9722,7 @@ function DrivePanel(props: {
                   )}
                 </div>
                 <div className="min-w-0 flex-1 truncate text-[13px] font-medium">{d.name}</div>
+                {!d.drive && excluded(d.path) && <ExcludedTag />}
                 {d.active && (
                   <span
                     className="inline-flex shrink-0 items-center gap-1 text-[10.5px] text-ink/55"
@@ -9769,6 +9795,7 @@ function DrivePanel(props: {
                             <div className="flex min-w-0 items-center gap-1.5">
                               <span className="truncate text-[13px] font-medium">{f.name}</span>
                               {searching && <DriveTag path={f.id} />}
+                              {excluded(f.id) && <ExcludedTag />}
                             </div>
                             <div className="truncate text-[11px] text-ink/45">
                               {f.folder ? `${f.folder} · ` : ""}
@@ -9834,6 +9861,7 @@ function DrivePanel(props: {
                     <div className="truncate text-[12.5px] font-medium">{f.name}</div>
                     <div className="mt-0.5 text-[10.5px] text-ink/45">{f.size}</div>
                     {searching && <DriveTag path={f.id} className="mt-1 inline-block" />}
+                    {excluded(f.id) && <ExcludedTag className="mt-1" />}
                   </button>
                 );
               })}
