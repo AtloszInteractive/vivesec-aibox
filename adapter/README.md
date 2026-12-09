@@ -1359,7 +1359,7 @@ first. With no primary candidate close, the secondary passage stays: a question
 only the presentation answers is answered from it. Chunk text stays verbatim;
 scope, file filters and ACL are applied before and are unchanged.
 
-The adapter (`adapter/source_kind.py`) labels such a passage
+The adapter (`adapter/secondary_source.py`) labels such a passage
 (`[#n] path [presentation]`, `source_kind` on the citation) and, when primary
 passages stand beside it, adds a `SECONDARY SOURCES` rule to the grounded and
 hybrid prompts: facts, quotes, figures and calculations come from the primary

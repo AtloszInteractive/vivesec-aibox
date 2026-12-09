@@ -25,7 +25,7 @@ What counts as secondary, conservatively (in doubt a document stays primary):
   (median SLIDE_MEDIAN_WORDS words, nearly all under SLIDE_PAGE_WORDS, none over
   SLIDE_MAX_WORDS) but more than a drawing's few labels.
 
-The adapter (adapter/source_kind.py) holds the same rules for the whole files of a task;
+The adapter (adapter/secondary_source.py) holds the same rules for the whole files of a task;
 keep the two in step.
 """
 import os

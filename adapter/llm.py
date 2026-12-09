@@ -29,7 +29,7 @@ import arith_check
 import figure_owner
 import name_guard
 import self_correction
-import source_kind
+import secondary_source
 import spelling
 import threshold_check
 
@@ -1447,7 +1447,7 @@ def build_context(contexts):
                                 (" [OCR %s%%%s]" % (quality, ", low quality" if low else ""))
                                 if quality is not None else "")
         # 40/7: a presentation or summary says so (secondary_rules tells what it means)
-        secondary = source_kind.of_context(c)
+        secondary = secondary_source.of_context(c)
         if secondary:
             tag += " [%s]" % secondary
         blocks.append("%s\n%s" % (tag, (c.get("text") or "").strip()))
@@ -1507,7 +1507,7 @@ def secondary_rules(contexts):
     primary one is authoritative."""
     marked, primary = [], False
     for i, c in enumerate(contexts or [], 1):
-        if source_kind.of_context(c):
+        if secondary_source.of_context(c):
             marked.append("[#%d]" % i)
         elif c.get("source_path") and not c.get("origin"):
             primary = True

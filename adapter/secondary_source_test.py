@@ -11,7 +11,7 @@ import chat_focus
 import llm
 import office_agent
 import scope
-import source_kind
+import secondary_source
 import workpack
 from tablestore import TableStore
 from workpack_test import fake_extract
@@ -29,24 +29,24 @@ def ctx(name, score, secondary=None, text=None):
 
 class KindTest(unittest.TestCase):
     def test_the_rules_of_the_rag(self):
-        self.assertEqual("presentation", source_kind.kind("a/Demo bemutató.pdf"))
-        self.assertEqual("presentation", source_kind.kind("a/x.pptx"))
-        self.assertEqual("summary", source_kind.kind("a/UC27__osszefoglalo.md"))
-        self.assertIsNone(source_kind.kind("a/Invoice summary.xlsx"))
-        self.assertIsNone(source_kind.kind("a/cegkivonat.pdf"))
+        self.assertEqual("presentation", secondary_source.kind("a/Demo bemutató.pdf"))
+        self.assertEqual("presentation", secondary_source.kind("a/x.pptx"))
+        self.assertEqual("summary", secondary_source.kind("a/UC27__osszefoglalo.md"))
+        self.assertIsNone(secondary_source.kind("a/Invoice summary.xlsx"))
+        self.assertIsNone(secondary_source.kind("a/cegkivonat.pdf"))
         deck = "\f".join("Slide %d: deadline, penalty and the next steps of the case for "
                          "the meeting of the team today" % i for i in range(8))
-        self.assertEqual("presentation", source_kind.kind("a/meeting.pdf", deck))
-        self.assertIsNone(source_kind.kind("a/meeting.pdf", deck.replace("\f", " ")))
-        self.assertIsNone(source_kind.kind("a/meeting.docx", deck))
+        self.assertEqual("presentation", secondary_source.kind("a/meeting.pdf", deck))
+        self.assertIsNone(secondary_source.kind("a/meeting.pdf", deck.replace("\f", " ")))
+        self.assertIsNone(secondary_source.kind("a/meeting.docx", deck))
 
     def test_secondary_files_are_set_apart_only_beside_a_primary_one(self):
         texts = [("a/contract.pdf", "x"), ("a/Demo_presentation.pdf", "y")]
         self.assertEqual({"a/Demo_presentation.pdf": "presentation"},
-                         source_kind.of_texts(texts))
-        self.assertEqual({}, source_kind.of_texts(texts[1:]))
-        with patch.object(source_kind, "ACTIVE", False):
-            self.assertEqual({}, source_kind.of_texts(texts))
+                         secondary_source.of_texts(texts))
+        self.assertEqual({}, secondary_source.of_texts(texts[1:]))
+        with patch.object(secondary_source, "ACTIVE", False):
+            self.assertEqual({}, secondary_source.of_texts(texts))
 
 
 class ChatContextTest(unittest.TestCase):
@@ -66,7 +66,7 @@ class ChatContextTest(unittest.TestCase):
         self.assertEqual("", llm.secondary_rules([ctx("contract.pdf#1", 0.8)]))
         self.assertEqual("", llm.secondary_rules([ctx("deck.pdf#1", 0.8, "presentation")]))
         contexts = [ctx("contract.pdf#1", 0.8), ctx("deck.pdf#1", 0.7, "summary")]
-        with patch.object(source_kind, "ACTIVE", False):
+        with patch.object(secondary_source, "ACTIVE", False):
             self.assertEqual("", llm.secondary_rules(contexts))
             block, citations = llm.build_context(contexts)
         self.assertNotIn("[summary]", block)
@@ -94,7 +94,7 @@ class ChatMergeTest(unittest.TestCase):
                     ctx("contract.pdf#1", 0.75), ctx("contract.pdf#2", 0.74)]
         cut = chat_focus._cut(contexts, 2, 10000)
         self.assertEqual(["contract.pdf#1", "contract.pdf#2"], [c["chunk_id"] for c in cut])
-        with patch.object(source_kind, "ACTIVE", False):
+        with patch.object(secondary_source, "ACTIVE", False):
             cut = chat_focus._cut(contexts, 2, 10000)
         self.assertEqual(["deck.pdf#1", "deck.pdf#2"], [c["chunk_id"] for c in cut])
 

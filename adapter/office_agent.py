@@ -151,7 +151,7 @@ import offer_lookup
 import reasoning_regen
 import requirement_register
 import source_instruction
-import source_kind
+import secondary_source
 import spelling
 import sql_repair
 import task_checks
@@ -763,7 +763,7 @@ def texts_block(texts, per_file=TEXT_FILE_CHARS, total=TEXT_TOTAL_CHARS):
     source_kind) comes after them, marked, under a rule that the primary ones are
     authoritative."""
     texts = list(texts or ())
-    secondary = source_kind.of_texts(texts)
+    secondary = secondary_source.of_texts(texts)
     if secondary:
         texts = ([t for t in texts if t[0] not in secondary] +
                  [t for t in texts if t[0] in secondary])

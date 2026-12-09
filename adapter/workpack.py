@@ -42,7 +42,7 @@ import drivestore
 import requirement_register
 import source_exclude
 import source_instruction
-import source_kind
+import secondary_source
 import wsfs
 from tablestore import TableError
 
@@ -608,7 +608,7 @@ class WorkPack:
         lines = ["WORK PACK: %d file(s), %d table(s), %d row(s)" % (
             len(self.files), sum(len(f.loaded) for f in self.files), self.rows)]
         # 40/7 (AC10): a presentation or summary beside primary files is marked
-        secondary = source_kind.of_texts(
+        secondary = secondary_source.of_texts(
             [(f.path, f.text) for f in self.files if f.status != UNREADABLE])
         for pack_file in self.files:
             lines.append("")
