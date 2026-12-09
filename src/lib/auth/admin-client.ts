@@ -576,6 +576,8 @@ export type CompanyState = {
   /** The organisation's logo (R-A2), in the built-in look of every written file. */
   logo?: CompanyLogo | null;
   logo_limits?: { max_bytes: number; max_side: number; max_pixels: number; formats: string[] };
+  /** AB8: this app asks for a case reference before every question and task. */
+  case_ref_required?: boolean;
 };
 
 export type CompanyLogo = {
@@ -592,7 +594,7 @@ export type FactHistoryEntry = {
   seq: number;
   ts: number;
   user: string;
-  action: "create" | "edit" | "state" | "delete" | "propose" | "import";
+  action: "create" | "edit" | "state" | "delete" | "propose" | "import" | "setting";
   fact: string;
   before: CompanyFact | null;
   after: CompanyFact | null;
@@ -615,6 +617,10 @@ export const deleteFact = (base: number, id: string) =>
 
 export const restoreFact = (base: number, id: string, seq: number) =>
   adapterAdmin<CompanyState>("company/restore", { base, id, seq });
+
+/** AB8: whether this app asks for a case reference before every question and task. */
+export const setCaseRefRequired = (base: number, required: boolean) =>
+  adapterAdmin<CompanyState>("company/settings", { base, case_ref_required: required });
 
 // POST, not GET: inside the ViVeSecBox (tile, Matrix bootloader) the tunnel
 // drops the query string of a GET.

@@ -287,6 +287,8 @@ class CompanyHttpTest(StandaloneHttpCase):
                  ("POST", "/api/v1/ui/admin/company/state", {"base": 0, "id": "x"}),
                  ("POST", "/api/v1/ui/admin/company/delete", {"base": 0, "id": "x"}),
                  ("POST", "/api/v1/ui/admin/company/restore", {"base": 0, "id": "x", "seq": 1}),
+                 ("POST", "/api/v1/ui/admin/company/settings",
+                  {"base": 0, "case_ref_required": True}),
                  ("POST", "/api/v1/ui/admin/company/extract", {"paths": ["/x"]}),
                  ("POST", "/api/v1/ui/admin/company/extract/cancel", {}))
         for method, path, body in calls:
@@ -296,6 +298,36 @@ class CompanyHttpTest(StandaloneHttpCase):
                 status, _ = self.send(method, path, body)
                 self.assertEqual(status, 404, path)
         self.assertEqual(self.company.facts(), [])
+        self.assertIsNone(self.company.case_ref_required())
+
+    def test_the_case_reference_choice_of_this_app(self):
+        """AB8: the administrator turns the case reference on and off; the
+        configuration decides until then."""
+        def mode():
+            return self.send("GET", "/api/v1/status")[1]["app"]["purpose"]
+
+        required = self.service.purpose.settings({"ADAPTER_PURPOSE": "required",
+                                                  "ADAPTER_PURPOSE_FIELDS": "case_ref"})
+        with patch.object(self.service, "PURPOSE", required):
+            status, body = self.send("GET", "/api/v1/ui/admin/company")
+            self.assertEqual((status, body["case_ref_required"]), (200, True))
+            status, body = self.send("POST", "/api/v1/ui/admin/company/settings",
+                                     {"base": 0, "case_ref_required": "no"})
+            self.assertEqual((status, body["error"]), (400, "invalid_profile"))
+            status, body = self.send("POST", "/api/v1/ui/admin/company/settings",
+                                     {"base": 0, "case_ref_required": False})
+            self.assertEqual((status, body["case_ref_required"], body["revision"]),
+                             (200, False, 1), body)
+            self.assertEqual(mode()["mode"], "optional")
+        with patch.object(self.service, "PURPOSE", self.service.purpose.settings({})):
+            self.assertEqual(mode()["mode"], "off")
+            status, body = self.send("POST", "/api/v1/ui/admin/company/settings",
+                                     {"base": 1, "case_ref_required": True})
+            self.assertEqual((status, body["case_ref_required"]), (200, True), body)
+            self.assertEqual((mode()["mode"], mode()["fields"]), ("required", ["case_ref"]))
+        events = [(e["action"], e.get("case_ref_required"))
+                  for e in reversed(self.store.tail_events())]
+        self.assertEqual(events, [("company_settings", False), ("company_settings", True)])
 
     def test_the_author_of_a_change_is_one_readable_name(self):
         who = types.SimpleNamespace
@@ -467,6 +499,28 @@ class SharedProfileTest(unittest.TestCase):
         self.assertEqual([(h["action"], h["user"], h["app"]) for h in matrix.history()],
                          [("state", "bela", "office"), ("create", "anna", "main")])
         self.assertFalse(os.path.exists(os.path.join(self.dir, "main", "templates")))
+
+    def test_the_case_reference_choice_is_per_app(self):
+        """AB8: one app's choice does not change the other's; facts keep it."""
+        matrix, office = self.instance("main"), self.instance("office")
+        self.assertIsNone(matrix.case_ref_required())
+        matrix.set_case_ref_required(True, "anna", 0)
+        fid = office.save_fact(fact(), "bela", 1)["facts"][0]["id"]
+        office.set_case_ref_required(False, "bela", 2)
+        self.assertEqual((matrix.case_ref_required(), office.case_ref_required()), (True, False))
+        # The same choice again changes nothing.
+        self.assertEqual(matrix.set_case_ref_required(True, "anna", 3)["revision"], 3)
+        with self.assertRaises(cp.ProfileInvalid):
+            matrix.set_case_ref_required(None, "anna", 3)
+        self.assertEqual([(h["action"], h["app"], h.get("after") if h["action"] == "setting"
+                           else None) for h in matrix.history()],
+                         [("setting", "office", False), ("create", "office", None),
+                          ("setting", "main", True)])
+        self.assertEqual([h["action"] for h in matrix.history(fid)], ["create"])
+        # An unreadable profile leaves it to the configuration.
+        with open(matrix._path(), "w") as handle:
+            handle.write("{broken")
+        self.assertIsNone(matrix.case_ref_required())
 
     def test_concurrent_changes_lose_nothing(self):
         profiles = [self.instance("main"), self.instance("office")]

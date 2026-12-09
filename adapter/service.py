@@ -100,6 +100,7 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/admin/templates/xlsx      {columns|null}
     GET  /api/v1/ui/admin/company             (E12 company_profile.py: facts, schema, reading)
     POST /api/v1/ui/admin/company/fact | state | delete | restore   {base, ...}
+    POST /api/v1/ui/admin/company/settings    {base, case_ref_required}  (AB8, this app)
     GET  /api/v1/ui/admin/company/history?id= | documents?q=
     POST /api/v1/ui/admin/company/extract {paths} | extract/cancel  (proposals from documents)
     POST /api/v1/ui/admin/company/logo        {content_b64}  (R-A2 company_logo.py: PNG/JPEG)
@@ -1299,10 +1300,15 @@ PURPOSE = purpose.settings()
 QUERY_LOG = querylog.QueryLog.from_env()
 
 
+def _purpose():
+    """PURPOSE with this app's company-profile choice applied (AB8)."""
+    return purpose.effective(PURPOSE, COMPANY.case_ref_required())
+
+
 def app_settings():
     analyst = APP_MODE == APP_ANALYST
     return {"mode": APP_MODE, "drive_browser": not analyst, "quick_actions": not analyst,
-            "orchestrator": analyst and GRAPH.enabled, "purpose": purpose.public(PURPOSE),
+            "orchestrator": analyst and GRAPH.enabled, "purpose": purpose.public(_purpose()),
             # E33: relationship analysis exists here (GRAPH_URL); the UI hides its
             # view and the questions that need it otherwise.
             "graph": GRAPH.enabled,
@@ -1325,7 +1331,8 @@ def _answer_summary(result):
 def _log_query(user, drive, req_scope, kind, bound, question, result, access=None):
     """Record one bound query (purpose on). False only when the log is required
     and could not be written -- the caller then withholds the answer."""
-    if PURPOSE["mode"] == "off":
+    mode = _purpose()["mode"]
+    if mode == "off":
         return True
     entry = {"user": user, "drive": corpus.norm(drive),
              "drives": list(req_scope.drive_roots) if req_scope is not None else [],
@@ -1338,7 +1345,7 @@ def _log_query(user, drive, req_scope, kind, bound, question, result, access=Non
         return True
     except OSError as e:
         sys.stderr.write("[adapter] query log: %s\n" % e)
-        return PURPOSE["mode"] != "required"
+        return mode != "required"
 
 
 def _protected_path(path):
@@ -6399,6 +6406,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/company/state": self._admin_company_state,
                 "/api/v1/ui/admin/company/delete": self._admin_company_delete,
                 "/api/v1/ui/admin/company/restore": self._admin_company_restore,
+                "/api/v1/ui/admin/company/settings": self._admin_company_settings,
                 "/api/v1/ui/admin/company/extract": self._admin_company_extract,
                 "/api/v1/ui/admin/company/extract/cancel": self._admin_company_extract_cancel,
                 # The tile and the Matrix bootloader drop a GET's query string.
@@ -6780,14 +6788,15 @@ class Handler(BaseHTTPRequestHandler):
         """The request's purpose ({} when none is needed), or None after the
         refusal: 428 when one is required but missing, 400 when it is not
         acceptable, 503 when it is required and the query log cannot be written."""
+        config = _purpose()
         try:
-            bound = purpose.parse(payload, PURPOSE)
+            bound = purpose.parse(payload, config)
         except purpose.PurposeError as e:
             self._send(428 if e.code == "purpose_required" else 400,
                        {"ok": False, "error": e.code, "message": str(e),
-                        "purpose": purpose.public(PURPOSE)})
+                        "purpose": purpose.public(config)})
             return None
-        if PURPOSE["mode"] == "required" and not QUERY_LOG.available():
+        if config["mode"] == "required" and not QUERY_LOG.available():
             self._send(503, {"ok": False, "error": "query log unavailable"})
             return None
         return bound
@@ -7840,7 +7849,7 @@ class Handler(BaseHTTPRequestHandler):
             if root not in kept and root not in extra:
                 extra.append(root)
         req_scope = current.narrow(kept + extra)
-        if PURPOSE["mode"] == "required" and not QUERY_LOG.available():
+        if _purpose()["mode"] == "required" and not QUERY_LOG.available():
             self._send(503, {"ok": False, "error": "query log unavailable"})
             return
         items = list(dict.fromkeys(list(original.get("items") or []) + added))
@@ -8780,7 +8789,7 @@ class Handler(BaseHTTPRequestHandler):
                            "total": out["total"], "leader": leader}, access=self._access()):
             self._send(503, {"ok": False, "error": "query log unavailable"})
             return
-        self._send(200, {"ok": True, "enabled": PURPOSE["mode"] != "off" and QUERY_LOG.enabled,
+        self._send(200, {"ok": True, "enabled": _purpose()["mode"] != "off" and QUERY_LOG.enabled,
                          "role": "leader" if leader else "analyst",
                          "retention_days": QUERY_LOG.retention_days,
                          "keeps_text": QUERY_LOG.keep_text, "from": view["from"],
@@ -11342,6 +11351,8 @@ class Handler(BaseHTTPRequestHandler):
                            "max_value": company_profile.MAX_VALUE,
                            "max_documents": company_extract.MAX_DOCUMENTS},
                 "logo": self._logo_meta(),
+                # AB8: whether a question or a task of this app needs a case reference.
+                "case_ref_required": _purpose()["mode"] == "required",
                 "logo_limits": {"max_bytes": company_logo.MAX_BYTES,
                                 "max_side": company_logo.MAX_SIDE,
                                 "max_pixels": company_logo.MAX_PIXELS,
@@ -11471,6 +11482,9 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write("[adapter] company profile: not written: %s\n" % e)
             self._send(503, {"ok": False, "error": "templates_unwritable"})
             return
+        if isinstance(fact_id, tuple):
+            fact_id, extra = fact_id
+            detail = dict(detail, **extra)
         self._admin_event(event, caller, "company", fact=fact_id, **detail)
         self._send(200, self._company_view())
 
@@ -11592,6 +11606,14 @@ class Handler(BaseHTTPRequestHandler):
             COMPANY.restore(str(payload.get("id") or ""), seq, user, base)
             return payload.get("id")
         self._company_change(work, "company_restore")
+
+    def _admin_company_settings(self):
+        """{base, case_ref_required}: this app's choice whether a question or a
+        task needs a case reference (AB8)."""
+        def work(payload, user, base):
+            COMPANY.set_case_ref_required(payload.get("case_ref_required"), user, base)
+            return None, {"case_ref_required": payload.get("case_ref_required")}
+        self._company_change(work, "company_settings")
 
     def _company_param(self, query, key):
         """`key` of the query string, or of the JSON body of a POST."""

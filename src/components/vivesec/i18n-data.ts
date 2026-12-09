@@ -5811,6 +5811,29 @@ const M: Record<string, Tri> = {
     "Overtaget fra organisationskortet",
     "Von der Organisationskarte übernommen",
   ],
+  "Setting changed": ["Beállítás módosítva", "Indstilling ændret", "Einstellung geändert"],
+  "Questions and tasks": ["Kérdések és feladatok", "Spørgsmål og opgaver", "Fragen und Aufgaben"],
+  "Case reference required for questions and tasks": [
+    "Feladat/kérdés kötelező ügyszámmal",
+    "Sagsnummer påkrævet for spørgsmål og opgaver",
+    "Aktenzeichen für Fragen und Aufgaben erforderlich",
+  ],
+  "A case reference is now asked for before every question and task.": [
+    "Mostantól minden kérdés és feladat előtt ügyszámot kér a rendszer.",
+    "Der bedes nu om et sagsnummer før hvert spørgsmål og hver opgave.",
+    "Vor jeder Frage und Aufgabe wird jetzt ein Aktenzeichen verlangt.",
+  ],
+  "A case reference is no longer required.": [
+    "Az ügyszám megadása már nem kötelező.",
+    "Et sagsnummer er ikke længere påkrævet.",
+    "Ein Aktenzeichen ist nicht mehr erforderlich.",
+  ],
+  "When this is on, users of this app give a case reference before every question and task, and it is kept in the query log. When it is off, no case reference is asked for. The setting applies to this app only.":
+    [
+      "Bekapcsolva az alkalmazás felhasználói minden kérdés és feladat előtt ügyszámot adnak meg, amely a lekérdezési naplóba kerül. Kikapcsolva a rendszer nem kér ügyszámot. A beállítás csak erre az alkalmazásra vonatkozik.",
+      "Når den er slået til, angiver brugerne af denne app et sagsnummer før hvert spørgsmål og hver opgave, og det gemmes i forespørgselsloggen. Når den er slået fra, bedes der ikke om et sagsnummer. Indstillingen gælder kun for denne app.",
+      "Wenn diese Option aktiviert ist, geben die Benutzer dieser App vor jeder Frage und Aufgabe ein Aktenzeichen an, das im Abfrageprotokoll gespeichert wird. Ist sie deaktiviert, wird kein Aktenzeichen verlangt. Die Einstellung gilt nur für diese App.",
+    ],
   "Legal details": ["Jogi adatok", "Juridiske oplysninger", "Rechtliche Angaben"],
   "Short name": ["Rövid név", "Kort navn", "Kurzname"],
   "Registered office": ["Székhely", "Hjemsted", "Sitz"],
@@ -5910,6 +5933,11 @@ const M: Record<string, Tri> = {
     "Cégprofil-beolvasás elindítva",
     "Læsning til virksomhedsprofilen startet",
     "Einlesen für das Unternehmensprofil gestartet",
+  ],
+  "Case reference setting changed": [
+    "Ügyszám-beállítás módosítva",
+    "Indstilling for sagsnummer ændret",
+    "Aktenzeichen-Einstellung geändert",
   ],
   "Only the first {n} matches are shown; narrow the search.": [
     "Csak az első {n} találat látszik; szűkítse a keresést.",

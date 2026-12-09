@@ -4335,7 +4335,7 @@
         "required"
       ],
       "fail_safe": "An unknown value means required (the stricter one).",
-      "impact": "Concept 5.2: questions, file-name search, graph queries, the review list and dossier exports must carry a case reference (case_ref) and/or legal basis (legal_basis) when required (428 otherwise); with optional or required every such query is written to the query log; off keeps the old behaviour without a log.",
+      "impact": "Concept 5.2: questions, file-name search, graph queries, the review list and dossier exports must carry a case reference (case_ref) and/or legal basis (legal_basis) when required (428 otherwise); with optional or required every such query is written to the query log; off keeps the old behaviour without a log. AB8: the administrator's per-app choice in the company profile (case reference required for questions and tasks) overrides it once made: on requires a purpose (a case reference when this was not required and ADAPTER_PURPOSE_FIELDS is any), off turns required into optional; never chosen leaves this value in force.",
       "change": "restart",
       "secret": false,
       "internal": false

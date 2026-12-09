@@ -29,6 +29,7 @@ import {
   readFactHistory,
   restoreFact,
   saveFact,
+  setCaseRefRequired,
   setFactState,
   startExtraction,
   type CompanyFact,
@@ -81,6 +82,7 @@ const ACTION_TEXT: Record<FactHistoryEntry["action"], string> = {
   delete: "Deleted",
   propose: "Proposed from a document",
   import: "Taken over from the organisation card",
+  setting: "Setting changed",
 };
 
 const READING = new Set<Extraction["state"]>(["queued", "running"]);
@@ -765,6 +767,29 @@ export function CompanyTab() {
         onError={(err) => setFeedback({ tone: "error", text: errorText(err, tm) })}
       />
       <CompanyLogoCard state={state} onState={setState} />
+      {state.case_ref_required !== undefined && (
+        <Card title={tm("Questions and tasks")} icon={<FileSearch className="h-4 w-4" />}>
+          <Checkbox
+            label={tm("Case reference required for questions and tasks")}
+            checked={state.case_ref_required}
+            disabled={busy !== null || !!state.error}
+            onChange={(on) =>
+              void change(
+                "case_ref",
+                (base) => setCaseRefRequired(base, on),
+                on
+                  ? tm("A case reference is now asked for before every question and task.")
+                  : tm("A case reference is no longer required."),
+              )
+            }
+          />
+          <p className="mt-2 text-xs text-ink/65">
+            {tm(
+              "When this is on, users of this app give a case reference before every question and task, and it is kept in the query log. When it is off, no case reference is asked for. The setting applies to this app only.",
+            )}
+          </p>
+        </Card>
+      )}
       {drafts.length > 0 && (
         <Card title={tm("Waiting for approval")} icon={<Check className="h-4 w-4" />}>
           <ul className="space-y-2">{drafts.map(row)}</ul>
