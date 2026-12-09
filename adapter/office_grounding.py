@@ -589,11 +589,50 @@ def _content_words(text):
     return {w for w in re.findall(r"[^\W\d_]+", fold(text)) if len(w) >= _DRAWN_MIN_LEN}
 
 
+# 41/2 (AD7, .58 demo 01): an uncited Hungarian reply letter written wholly from the drive
+# (serial HV2026-08814, lot L2026-07B, CAPA-2026-007) holds about half of its words in the
+# passages (the letter's own wording, the inflected forms), and was said to be general
+# knowledge. Codes of letters and digits the passages write are no general knowledge.
+DRAWN_MIN_CODES = 2
+_CODE = re.compile(r"[^\W_](?:[\w./-]*[^\W_])?")
+_CODE_MIN_LEN = 4
+
+
+def _is_code(token):
+    return len(token) >= _CODE_MIN_LEN and re.search(r"\d", token) is not None and \
+        re.search(r"[^\W\d_]", token) is not None
+
+
+def _codes(text, prefixes=False):
+    """The codes of `text` (folded): tokens of letters and digits ("hv2026-08814"); with
+    `prefixes`, also each one's part before an ending ("hv2026-08814-es": "hv2026-08814")."""
+    out = set()
+    for token in _CODE.findall(fold(text)):
+        parts = token.split("-")
+        for end in range(1, len(parts) + 1) if prefixes else (len(parts),):
+            code = "-".join(parts[:end])
+            if _is_code(code):
+                out.add(code)
+    return out
+
+
+def held_codes(answer, passages, question=""):
+    """The codes the answer writes that a passage writes as a whole and the question does
+    not (sorted)."""
+    held = set()
+    for text in passages or ():
+        held |= _codes(text)
+    return sorted((_codes(answer, prefixes=True) & held) - _codes(question, prefixes=True))
+
+
 def drawn_from(answer, passages, question=""):
     """Is an uncited answer drawn from the passages' texts? Of its content words not in
     the question, at least _DRAWN_SHARE (and _DRAWN_MIN_WORDS) are written in a passage
     (the same word, or the same first _DRAWN_STEM letters: "leadvédelmet" and
-    "leadvédelem")."""
+    "leadvédelem"); or (41/2) it writes DRAWN_MIN_CODES of the passages' own codes
+    (held_codes)."""
+    if len(held_codes(answer, passages, question)) >= DRAWN_MIN_CODES:
+        return True
     asked = _content_words(question)
     asked_stems = {a[:_DRAWN_STEM] for a in asked}
     own = {w for w in _content_words(answer) if w not in asked and w[:_DRAWN_STEM] not in asked_stems}

@@ -277,6 +277,28 @@ class ReasonTest(unittest.TestCase):
         self.assertFalse(og.drawn_from("A partner a Leadek menüben rögzíti az ügyfelet, a "
                                        "kérelmet elbírálják.", [], question))
 
+    def test_an_uncited_letter_with_the_passages_codes_is_drawn_from_them(self):
+        # 41/2 (AD7, .58 demo 01): a reply letter wholly from the drive, in its own words
+        passages = ["Készülék: HV-IP200 infúziós pumpa, sorozatszám: HV2026-08814, gyártási "
+                    "tétel (lot): L2026-07B. Gyökérok: a beszállítói tétel (BT-5521) hibás "
+                    "gyári kalibrációja.", "CAPA azonosító: CAPA-2026-007; Felelős: Molnár Péter"]
+        question = "Írj válaszlevelet a PN-2026-0418 panaszra."
+        letter = ("Tisztelt Főorvos Asszony! Köszönjük levelét. Megvizsgáltuk a HV2026-08814-es "
+                  "készüléket: a hibát a BT-5521 tételből származó modul okozta. Intézkedéseinket "
+                  "a CAPA-2026-007 keretében haladéktalanul megkezdtük, és tájékoztatjuk "
+                  "önöket a további lépésekről. Üdvözlettel")
+        self.assertEqual(og.held_codes(letter, passages, question),
+                         ["bt-5521", "capa-2026-007", "hv2026-08814"])
+        self.assertTrue(og.drawn_from(letter, passages, question))
+        # the question's own code, one code alone, or codes no passage writes are not enough
+        self.assertFalse(og.drawn_from(
+            "Tisztelt Főorvos Asszony! Köszönjük levelét a PN-2026-0418 ügyben, a HV2026-08814 "
+            "készüléket megvizsgáljuk, és hamarosan tájékoztatjuk önöket a teendőkről.",
+            passages, question))
+        self.assertFalse(og.drawn_from(
+            "Az ISO-9001 és az EN-60601 szabvány szerint a gyártó vizsgálja ki a panaszt, "
+            "és tájékoztatja az ügyfelet a megtett intézkedésekről.", passages, question))
+
     def test_unsourced_figures_recomputes_small_sums_and_reads_broken_groupings(self):
         # Test 6, V7: a sum of the question's amounts, written out, is checked, not noted
         prices = ["Mennyi a 12 000 Ft és a 8 500 Ft összesen?"]

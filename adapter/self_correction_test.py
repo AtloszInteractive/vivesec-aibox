@@ -50,6 +50,21 @@ class FoundTest(unittest.TestCase):
         self.assertEqual(sc.found("Az árhatás 0 Ft.\nElnézést, az árhatás 553 900 Ft.",
                                   allowed=letter), ["Elnézést"])
 
+    def test_a_field_label_is_none(self):
+        # 41/2 (AD2, .58 demo 01): the service report's "Elvégzett javítás:" (repair) field
+        report = ("Elvégzett javítás: a nyomásérzékelő modul cseréje (új modul tétele: BT-5590), "
+                  "24 órás terheléses próba hiba nélkül.")
+        for text in ("| HV2026-08814 | BT-5521 | javítva |\n"
+                     "**Elvégzett javítás:** Modulcsere (BT-5590), 24 órás próba.",
+                     "A pumpa 2026. 11. 15-én érkezett.\nElvégzett javítás: modulcsere, 24 órás próba.",
+                     "Sorozatszám: HV2026-08814\n**Javítás:** modulcsere, 24 órás próba."):
+            self.assertEqual(sc.found(text, allowed=report), [], text)
+        # a bold one the sources do not write, and one at the start of a line, stay
+        self.assertEqual(sc.found("Az összeg 48 nap.\n**Pontosítás:** 49 nap.", allowed=report),
+                         ["Pontosítás"])
+        self.assertEqual(sc.found("Az összeg 48 nap.\nJavítás: 49 nap.", allowed=report),
+                         ["Javítás"])
+
     def test_a_correction_line_of_the_result_first_format(self):
         # 39/3 (AB4, .56 retest, UC39): the result first, then "Javítás: ..., nem ..."
         text = ("A Kőröshegyi Asztalosüzem Kft. októberi többlete 162 500 Ft [#1].\n\n"

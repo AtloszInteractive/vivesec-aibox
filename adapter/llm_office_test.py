@@ -325,6 +325,21 @@ class AnswerGuardTest(unittest.TestCase):
         _, _, calls = self.generate([fixed], lang="Hungarian")
         self.assertEqual(len(calls), 1)
 
+    def test_an_answer_asked_again_that_drops_its_sources_does_not_win(self):
+        # 41/2 (AD7): the second answer lost every [#n]: it would read as general
+        # knowledge, so the sourced first one stays, with the box's note
+        first = ("Az árhatás 309 400 Ft [#1].\n\n"
+                 "Várjon – az októberi egységár is 312 Ft, így az árhatás 0 Ft [#2].")
+        answer, backend, calls = self.generate([first, "Az árhatás 553 900 Ft."],
+                                               lang="Hungarian", office=OFFICE)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(answer.startswith("Az árhatás 309 400 Ft [#1]."), answer)
+        self.assertIn(self_correction.NOTED_LABEL, backend)
+        # unmarked from the start: the better second answer is kept
+        answer, _, _ = self.generate(["Az árhatás 309 400 Ft.\n\nVárjon – így 0 Ft.",
+                                      "Az árhatás 553 900 Ft."], lang="Hungarian")
+        self.assertEqual(answer, "Az árhatás 553 900 Ft.")
+
     def test_a_correction_line_of_the_result_first_format_is_asked_again(self):
         # 39/3 (AB4, .56 retest, UC39): "162 500 Ft" first, "Javítás: ... 302 500 Ft, nem
         # 162 500 Ft" under it

@@ -5316,6 +5316,12 @@ def _focus_unanswered(answer, contexts, lang, office_arg):
         str(position) for position in range(1, len(contexts) + 1)}
     if cited:
         return False
+    # 41/2 (AD2): an uncited answer that writes the focus passages' own codes (a reply
+    # letter with the serial and lot numbers) used the focus; asked again over the whole
+    # scope, it took a second whole answer's time
+    if len(office_grounding.held_codes(text, [c.get("text") for c in contexts])) >= \
+            office_grounding.DRAWN_MIN_CODES:
+        return False
     folded = office_grounding.fold(text)
     return any(office_grounding.fold(name) in folded
                for folder in office_arg.get("folders") or []
