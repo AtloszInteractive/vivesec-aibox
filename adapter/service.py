@@ -2779,7 +2779,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     else:
         if action is None and not evidence_ids and _office_agent_on():
             contexts, office_focus = _office_chat_contexts(
-                query, retrieval_query, top_k, req_scope, access, source_paths)
+                query, retrieval_query, top_k, req_scope, access, source_paths, lang)
             res = {"debug": {"retrieval": "office-focus", **office_focus}}
         else:
             res = rag_post_json("/rag/search_context",
@@ -2941,7 +2941,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         # X17: the weighed focus is a guess; its "not found" is asked once more over
         # the caller's whole scope (the same search, ACL and access), and the box then
         # says it searched there, not in the guessed folders.
-        wide, wide_info = _office_widened(retrieval_query, top_k, req_scope, access)
+        wide, wide_info = _office_widened(retrieval_query, top_k, req_scope, access, lang)
         narrowed = list(office_focus.get("folders") or [])
         if wide and [c.get("chunk_id") for c in wide] != [c.get("chunk_id") for c in focused]:
             sys.stderr.write("[adapter] office chat: focus %s not found, widened to the scope\n"
@@ -5219,13 +5219,15 @@ def _office_search(req_scope, access):
     return search
 
 
-def _office_chat_contexts(query, question, top_k, req_scope, access, source_paths):
+def _office_chat_contexts(query, question, top_k, req_scope, access, source_paths,
+                          lang=None):
     """The passages of an Office chat question (R-K9, chat_focus.retrieve): the
     named or selected files; else the files the question points to by a code
     ("UC11") or a folder name; else the files the proposal's weighing picks from
     a wider search, our own outputs taken out before the cut. Everything inside
-    the caller's scope and access. ADAPTER_CHAT_TOP_K, when set, replaces the
-    request's top_k. Returns (contexts, info)."""
+    the caller's scope and access; a translation of a file in the answer's
+    language `lang` gives way to it (AA9). ADAPTER_CHAT_TOP_K, when set, replaces
+    the request's top_k. Returns (contexts, info)."""
     top_k = OFFICE_CHAT_TOP_K or top_k
     result_folder = OFFICE_TASK["result_folder"]
     roots = list(req_scope.drive_roots)
@@ -5238,10 +5240,10 @@ def _office_chat_contexts(query, question, top_k, req_scope, access, source_path
     return chat_focus.retrieve(question, search, top_k, MAX_CONTEXT_TOKENS, files, roots,
                                named=named, keep=keep,
                                headers=lambda: _suggest_headers(req_scope, access, files),
-                               naming=naming)
+                               naming=naming, lang=lang, lang_of=llm.detect_lang)
 
 
-def _office_widened(question, top_k, req_scope, access):
+def _office_widened(question, top_k, req_scope, access, lang=None):
     """X17: the wide search's passages over the caller's whole scope (its ACL and
     access, never wider), our own outputs left out as on the first search:
     (contexts, info) of chat_focus.widen."""
@@ -5250,7 +5252,8 @@ def _office_widened(question, top_k, req_scope, access):
     roots = list(req_scope.drive_roots)
     contexts, info = chat_focus.widen(
         question, _office_search(req_scope, access), top_k, MAX_CONTEXT_TOKENS,
-        keep=lambda path: not workpack.is_ai_output(path or "", result_folder, roots))
+        keep=lambda path: not workpack.is_ai_output(path or "", result_folder, roots),
+        lang=lang, lang_of=llm.detect_lang)
     return [c for c in contexts if not docgen.has_audit(c.get("text"))], info
 
 

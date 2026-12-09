@@ -278,6 +278,101 @@ class RetrieveTest(unittest.TestCase):
                                        files, found, lambda p: True, [D]), found)
 
 
+HU_CLAUSES = [
+    "%s pont: A Szállító a hibát %d napon belül köteles kijavítani, és a késedelmi kötbér "
+    "naponta %d 000 Ft, amelyet a Megrendelő a számlából levonhat." % (n, 10 + i, 100 + i)
+    for i, n in enumerate(("3.1", "5.4", "7.3", "9.2", "11.2", "14.2"))]
+EN_CLAUSES = [
+    "Clause %s: The Supplier shall fix the defect within %d days, and the penalty for delay "
+    "is HUF %d,000 per day, which the Customer may deduct from the invoice." % (n, 10 + i, 100 + i)
+    for i, n in enumerate(("3.1", "5.4", "7.3", "9.2", "11.2", "14.2"))]
+
+
+class TranslationTest(unittest.TestCase):
+    """AA9 (test 11, .54 demo 08): a Hungarian question on a drive holding the demo's
+    contract in Hungarian and in English. The ranking is a fake: the English passages
+    rank between the Hungarian ones, as a multilingual embedding ranks a translation."""
+
+    DEMO = D + "/Demo_08"
+    HU = DEMO + "/ViVeSec_08_Szerzodes_HU.md"
+    EN = DEMO + "/ViVeSec_08_Contract_EN.md"
+    Q = "Demo_08: mik a szerződés főbb pontjai?"
+
+    def ranked(self, en_path=None):
+        out = []
+        for i, (hu, en) in enumerate(zip(HU_CLAUSES, EN_CLAUSES)):
+            out.append(ctx(self.HU, 0.9 - i / 10.0, hu, chunk=i))
+            out.append(ctx(en_path or self.EN, 0.89 - i / 10.0, en, chunk=i))
+        return out
+
+    def clauses(self, contexts):
+        return [c["text"].split(" ", 1)[0] if c["source_path"] == self.HU else
+                "EN " + c["text"].split(" ")[1].rstrip(":") for c in contexts]
+
+    def test_a_translation_gives_way_to_the_question_language(self):
+        files = [self.HU, self.EN]
+        contexts, info = cf.retrieve(self.Q, FakeSearch(self.ranked()), 6, 4000, files, [D],
+                                     lang="Hungarian", lang_of=llm.detect_lang)
+        self.assertEqual(self.clauses(contexts),
+                         ["3.1", "5.4", "7.3", "9.2", "11.2", "14.2"])
+        self.assertGreater(info["translations"], 0)
+        self.assertEqual(info["basis"], cf.BASIS_FOLDER)
+        # Without the language (the old call) the two share top_k: 9.2 and later go.
+        contexts, info = cf.retrieve(self.Q, FakeSearch(self.ranked()), 6, 4000, files, [D])
+        self.assertEqual(self.clauses(contexts),
+                         ["3.1", "EN 3.1", "5.4", "EN 5.4", "7.3", "EN 7.3"])
+        self.assertNotIn("translations", info)
+
+    def test_the_figures_tell_a_translation_under_another_name(self):
+        en = self.DEMO + "/Supply_agreement.md"
+        contexts, _ = cf.widen(self.Q, FakeSearch(self.ranked(en)), 6, 4000,
+                               lang="Hungarian", lang_of=llm.detect_lang)
+        self.assertEqual({c["source_path"] for c in contexts}, {self.HU})
+        # A clause the Hungarian text lacks (a figure of its own) stays.
+        extra = ctx(en, 0.95, "Clause 15.1: The warranty is 36 months from handover, "
+                    "HUF 500,000 cap per claim.", chunk=9)
+        contexts, _ = cf.widen(self.Q, FakeSearch(self.ranked(en) + [extra]), 6, 4000,
+                               lang="Hungarian", lang_of=llm.detect_lang)
+        self.assertEqual(contexts[0]["text"], extra["text"])
+
+    def test_a_document_only_another_language_holds_stays(self):
+        ranked = [c for c in self.ranked() if c["source_path"] == self.EN]
+        contexts, info = cf.widen(self.Q, FakeSearch(ranked), 5, 4000,
+                                  lang="Hungarian", lang_of=llm.detect_lang)
+        self.assertEqual(len(contexts), 5)
+        self.assertNotIn("translations", info)
+
+    def test_an_english_question_keeps_the_english_and_drops_the_hungarian(self):
+        contexts, _ = cf.widen("What are the main clauses?", FakeSearch(self.ranked()), 6,
+                               4000, lang="English", lang_of=llm.detect_lang)
+        self.assertEqual({c["source_path"] for c in contexts}, {self.EN})
+        self.assertEqual(len(contexts), 6)
+
+    def test_another_version_of_the_document_is_not_a_translation(self):
+        en = self.DEMO + "/ViVeSec_08_Szerzodes_v2_EN.md"
+        hu = self.DEMO + "/ViVeSec_08_Szerzodes_v1_HU.md"
+        ranked = [dict(c, source_path=hu if c["source_path"] == self.HU else en)
+                  for c in self.ranked()]
+        contexts, info = cf.widen(self.Q, FakeSearch(ranked), 6, 4000,
+                                  lang="Hungarian", lang_of=llm.detect_lang)
+        self.assertEqual(len({c["source_path"] for c in contexts}), 2)
+        self.assertNotIn("translations", info)
+
+    def test_named_files_are_never_touched(self):
+        contexts, _ = cf.retrieve(self.Q, FakeSearch(self.ranked()), 6, 4000, [], [D],
+                                  named=[self.HU, self.EN], lang="Hungarian",
+                                  lang_of=llm.detect_lang)
+        self.assertIn(self.EN, {c["source_path"] for c in contexts})
+
+    def test_the_figures_of_a_text(self):
+        self.assertEqual(cf.figures("9.2 pont: 15 napon belül, 1 200 000 Ft, 2026-ban, 3 fő"),
+                         {"9.2", "15", "1200000"})
+        self.assertEqual(cf.figures("Clause 9.2: within 15 days, HUF 1,200,000, in 2026"),
+                         {"9.2", "15", "1200000"})
+        self.assertEqual(cf._name_key(D + "/ViVeSec_08_Contract_EN.md"),
+                         cf._name_key(D + "/vivesec-08-contract.pdf"))
+
+
 class UploadFilterTest(unittest.TestCase):
     def test_requests_go_in_four_languages(self):
         for text in ("A fájl tartalma nincs meg, másold be.",

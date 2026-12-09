@@ -39,6 +39,12 @@ the invoice match the fee table?", office_suggest.DOC_KINDS) gets KIND_PASSAGES
 passages of each kind the focus holds files of, searched on those files, the
 weakest other passages making room within top_k and the budget.
 
+A document the drive holds in the question's language and in another one (test 11,
+AA9: the Hungarian and the English contract of a demo on one drive) counts once: a
+passage of the other language whose file is a translation of a file in the question's
+language (translations) gives its place to the next passage, so the two languages do not
+share top_k and the later clauses are not cut.
+
 The order is the RAG's (stable for one index); the batches go in path order and
 are merged by score, then path and chunk id. Nothing here widens the scope: every file comes
 from `files` (the caller's scope, its ACL already applied) and every passage
@@ -288,7 +294,7 @@ def _make_room(contexts, top_k, budget, asked, kinds):
 
 
 def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=None,
-             headers=None, naming=None):
+             headers=None, naming=None, lang=None, lang_of=None):
     """The passages of an Office chat question: (contexts, info).
 
     `search(question, top_k, max_tokens, source_paths)` is the RAG's
@@ -298,9 +304,12 @@ def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=N
     False for a passage that must not reach the model (our own earlier output,
     a hidden file); `headers` ({path: header lines}, or a function returning
     them, called only when the proposal's weighing runs); `naming` the text the
-    codes and folder names are looked for in (default: the question).
+    codes and folder names are looked for in (default: the question); `lang` the
+    answer's language and `lang_of(text)` the language a text is written in (both
+    given: a translation of a file in `lang` gives way, see translations).
     info: {basis, folders, codes, units}: `folders` (relative to the drive) say
-    where the passages were searched when the search was narrowed."""
+    where the passages were searched when the search was narrowed; `translations`
+    how many passages of a translation gave way."""
     keep = keep or (lambda path: True)
     named = [str(p) for p in named or () if p]
     if named:
@@ -315,6 +324,10 @@ def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=N
         # searched), never answered from another case's files.
         found = _within(search, question, top_k, max_tokens, chosen)
         found = [c for c in found if keep(c.get("source_path"))]
+        if found and translations(found, lang, lang_of):
+            more = _within(search, question, min(POOL_K, 2 * top_k), max_tokens, chosen)
+            found = _one_language([c for c in more if keep(c.get("source_path"))],
+                                  top_k, max_tokens, lang, lang_of, info)
         return _each_kind(naming, search, question, top_k, max_tokens, chosen, found,
                           keep, roots), info
     wide = search(question, max(POOL_K, top_k), POOL_TOKENS, None)
@@ -332,20 +345,116 @@ def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=N
         elif found:
             info.update(basis=BASIS_FOCUS, folders=folders_of(picked, roots),
                         units=len({office_suggest.unit(p) for p in picked}))
+            gone = {id(c) for c in translations(found + pool, lang, lang_of)}
+            if any(id(c) in gone for c in found):
+                inside, seen = set(picked), {_passage_key(c) for c in found}
+                found = _one_language(
+                    found + [c for c in pool if c.get("source_path") in inside
+                             and _passage_key(c) not in seen],
+                    top_k, max_tokens, lang, lang_of, info)
             return _each_kind(naming, search, question, top_k, max_tokens, picked, found,
                               keep, roots), info
     info["basis"] = BASIS_SEARCH
-    return _cut(pool, top_k, max_tokens), info
+    return _one_language(pool, top_k, max_tokens, lang, lang_of, info), info
 
 
-def widen(question, search, top_k, max_tokens, keep=None):
+def widen(question, search, top_k, max_tokens, keep=None, lang=None, lang_of=None):
     """The wide search's best passages over the caller's whole scope (`basis`
     search): what a weighed focus falls back to when its answer is "not found"."""
     keep = keep or (lambda path: True)
     wide = search(question, max(POOL_K, top_k), POOL_TOKENS, None)
     pool = [c for c in wide if keep(c.get("source_path"))]
-    return _cut(pool, top_k, max_tokens), {"basis": BASIS_SEARCH, "folders": [], "codes": [],
-                                           "units": 0, "fallback": FALLBACK_NOT_FOUND}
+    info = {"basis": BASIS_SEARCH, "folders": [], "codes": [], "units": 0,
+            "fallback": FALLBACK_NOT_FOUND}
+    return _one_language(pool, top_k, max_tokens, lang, lang_of, info), info
+
+
+# AA9 (test 11, .54 demo 08): the drive of a Hungarian partner holds the demo's
+# documents in Hungarian and in English. Asked in Hungarian, the English contract's
+# passages took half of top_k and three of the nine clauses were cut; in English (a drive
+# with the English set only) all nine came. A passage in another language than the
+# answer's gives way when its file is a translation of a file in the answer's language
+# among the candidates: the same file name but for its language mark ("_EN", "Angol"),
+# or every figure of the passage (at least TWIN_FIGURES of them: clause numbers,
+# amounts, days) written in that file's passages too, and no other version or date in
+# its name. A changed clause has a figure of its own and stays; a document only the other
+# language holds stays.
+TWIN_FIGURES = 3
+_LANG_MARKS = frozenset((
+    "en", "eng", "english", "angol", "hu", "hun", "hungarian", "magyar", "de", "deu", "ger",
+    "german", "deutsch", "nemet", "da", "dan", "danish", "dansk"))
+_VERSION_MARK = re.compile(r"(?<![a-z0-9])(v\d+|(?:19|20)\d{2}(?:[-_.]\d{2}){0,2})(?![0-9])")
+_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f.,]\d{3})+(?![\d])")
+_FIGURE = re.compile(r"\d+(?:[.,:/\-]\d+)*%?")
+
+
+def _passage_key(context):
+    return (context.get("source_path"), str(context.get("chunk_id")), context.get("text"))
+
+
+def figures(text):
+    """The figures of a text that a translation writes the same way: clause numbers
+    ("9.2"), amounts ("1 200 000" and "1,200,000" alike), days, percentages. A digit alone
+    and a bare year say nothing of the document and are left out."""
+    text = _THOUSANDS.sub(lambda m: re.sub(r"\D", "", m.group(0)), text or "")
+    out = set()
+    for match in _FIGURE.finditer(text):
+        figure = match.group(0)
+        if re.fullmatch(r"\d", figure) or re.fullmatch(r"(?:19|20)\d{2}", figure):
+            continue
+        out.add(re.sub(r"(?<=\d),(?=\d)", ".", figure))
+    return out
+
+
+def _name_key(path):
+    """A file's name less its extension and its language marks, folded."""
+    name = office_suggest.fold((path or "").rsplit("/", 1)[-1].rsplit(".", 1)[0])
+    return "-".join(t for t in re.split(r"[\s_.\-]+", name) if t and t not in _LANG_MARKS)
+
+
+def _versions(path):
+    return set(_VERSION_MARK.findall(office_suggest.fold((path or "").rsplit("/", 1)[-1])))
+
+
+def translations(contexts, lang, lang_of):
+    """The passages of `contexts` that give way to the answer's language `lang` (see
+    TWIN_FIGURES): [] without `lang` or `lang_of`, or when no file is written in it."""
+    if not lang or lang_of is None or not contexts:
+        return []
+    by_file = {}
+    for context in contexts:
+        by_file.setdefault(context.get("source_path") or "", []).append(context)
+    language = {path: lang_of(" ".join(c.get("text") or "" for c in passages)[:4000]) or ""
+                for path, passages in by_file.items()}
+    native = [path for path in by_file if language[path] == lang]
+    if not native:
+        return []
+    held = {path: set().union(*(figures(c.get("text")) for c in by_file[path]))
+            for path in native}
+    out = []
+    for path, passages in by_file.items():
+        if not language[path] or language[path] == lang:
+            continue
+        key, versions = _name_key(path), _versions(path)
+        twins = [n for n in native
+                 if not (versions and _versions(n) and versions != _versions(n))]
+        if key and any(_name_key(n) == key for n in twins):
+            out += passages
+            continue
+        for context in passages:
+            own = figures(context.get("text"))
+            if len(own) >= TWIN_FIGURES and any(own <= held[n] for n in twins):
+                out.append(context)
+    return out
+
+
+def _one_language(contexts, top_k, max_tokens, lang, lang_of, info):
+    """_cut of `contexts` with the passages of a translation (translations) left out;
+    info["translations"] says how many when any."""
+    gone = {id(c) for c in translations(contexts, lang, lang_of)}
+    if gone:
+        info["translations"] = len(gone)
+    return _cut([c for c in contexts if id(c) not in gone], top_k, max_tokens)
 
 
 def question_terms(question):
