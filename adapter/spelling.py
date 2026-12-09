@@ -557,10 +557,60 @@ def _glued_stops(texts, fix):
     return [_GLUED_STOP.sub(one, text) if text else text for text in texts], found
 
 
+# 39/4 (AB7, Matrix M1-4: "Megjegyzés:.decemberben"): a full stop right after a colon, a
+# semicolon or a comma that follows a word, before a word: a stray mark; it goes, and
+# the word after the first mark takes a space. An ellipsis (":...") stays.
+_STACKED_MARK = re.compile(r"(?<=[^\W\d_])([:;,])\.(?!\.)[ \t]*(?=[^\W\d_])")
+
+
+def _stacked_marks(texts, fix):
+    """(texts, {as written: as corrected}) of _STACKED_MARK; `fix` False leaves the
+    texts."""
+    found = {}
+
+    def one(match):
+        found[match.group(0)] = match.group(1) + " "
+        return match.group(1) + " " if fix else match.group(0)
+    return [_STACKED_MARK.sub(one, text) if text else text for text in texts], found
+
+
+# 39/4 (AB7, Matrix M5-4: "4 950 000 Ft/oszlallag"): a word after a number's unit and a
+# slash ("Ft/…", "kg/…", "%/…") that the dictionary rejects and the correction could not
+# fix is no unit anyone writes: "/word" goes, the amount stays.
+_UNIT_TAIL = r"(?<=\d)(\s?(?:[^\W\d_]{1,4}|%%))/(%s)(?![\w/-])"
+
+
+def _unit_tails(texts, words):
+    """(texts, {as written: as corrected}) without the `words` written after a number's
+    unit and a slash."""
+    words = [word for word in words or () if word]
+    if not words:
+        return texts, {}
+    pattern = re.compile(_UNIT_TAIL % "|".join(map(re.escape, words)))
+    found = {}
+
+    def one(match):
+        found[match.group(0)] = match.group(1)
+        return match.group(1)
+    return [pattern.sub(one, text) if text else text for text in texts], found
+
+
 def check_texts(texts, lang, allowed="", ask=None):
     """(texts, stats): `texts` with the misspelt words corrected (ADAPTER_SPELLCHECK=fix and
     `ask(system, user)` -> the model's reply) or as they are; stats says what was found, or
-    None when nothing was checked (off, a language without a dictionary, no text)."""
+    None when nothing was checked (off, a language without a dictionary, no text). 39/4:
+    a word left unknown after a number's unit and a slash is dropped (_unit_tails)."""
+    texts, stats = _check_texts(texts, lang, allowed, ask)
+    if stats and stats.get("mode") == "fix" and stats.get("kept"):
+        texts, dropped = _unit_tails(texts, stats["kept"])
+        if dropped:
+            gone = {match.split("/", 1)[1] for match in dropped}
+            stats["fixed"] = dict(stats.get("fixed") or {}, **dropped)
+            stats["kept"] = [word for word in stats["kept"] if word not in gone]
+    return texts, stats
+
+
+def _check_texts(texts, lang, allowed="", ask=None):
     reset()
     texts = list(texts)
     current = mode()
@@ -579,8 +629,11 @@ def check_texts(texts, lang, allowed="", ask=None):
     stops = {}
     if code == "hu":
         texts, stops = _glued_stops(texts, current == "fix")
-        if stops and current == "fix":
-            spans = [tokens(text or "", allowed) for text in texts]
+    # 39/4 (AB7, Matrix M1-4 "Megjegyzés:.decemberben"): any language
+    texts, marks = _stacked_marks(texts, current == "fix")
+    stops.update(marks)
+    if stops and current == "fix":
+        spans = [tokens(text or "", allowed) for text in texts]
     forms.update(stops)
     accents = [accent_tokens(text or "", allowed) if current == "fix" and code == "hu" else []
                for text in texts]

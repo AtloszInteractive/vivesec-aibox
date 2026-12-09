@@ -162,7 +162,7 @@ def finish(result, model, texts, store=None, background="", context=None, previo
     is_letter = letter(result.get("request"))
     stands_for = letter_steps(result) if is_letter else []
     findings, findings_error = task_report.letter_findings_of(
-        written, model, texts, context) if is_letter else (None, None)
+        written, model, texts, context, store=store) if is_letter else (None, None)
     report = task_report.describe_prose(written, model, store=store, texts=texts,
                                         background=background, context=context,
                                         letter=is_letter, stands_for=stands_for,

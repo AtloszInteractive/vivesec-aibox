@@ -242,6 +242,11 @@ Matrix) passes `answer_guard.py` after the model wrote it, on every model:
   "börtön-kapcsolattartó"), with several the model is offered them and may pick only one
   of them; any other added hyphen is refused as before. An adjective and a noun written
   together ("tűzvédelmiszakértő") get no spelling and go on to the model and the smoothing.
+  39/4 (test 12 AB7): with `fix`, in every language, a full stop stacked after a colon,
+  semicolon or comma before a word ("Megjegyzés:.decemberben") becomes the first mark and
+  a space (not between digits or in a code); a made-up word after a number's unit and a
+  slash that the model cannot fix ("4 950 000 Ft/oszlallag") is dropped with its slash
+  ("4 950 000 Ft"; "Ft/db" stays). The task notes are checked as well.
 - **Smoothing** (test 10, 33/6; UC38 "ki van töltve nélkülözve", "érdemes mielőtt
   intéznie", CP-5 "Egy further megállapítás"; `ADAPTER_SMOOTH`, default `on`, only with
   `ADAPTER_SPELLCHECK=fix`): the model breaks a Hungarian sentence now and then while it
@@ -3851,6 +3856,18 @@ sample's old one.
   and the result is `partial` with a note naming it. A failed list skips the
   control; the template letter carries the findings as its second paragraph.
   `off` writes the letter as before (no extra call).
+  Since 39/4 (test 12 AB6, `source_findings.py`) the code checks the sources
+  itself too and adds what the model left out: a code that another table's
+  unique list does not hold (a serial number missing from the batch list), an
+  empty code cell, the same column with another value in the record the row
+  names (a serial number differing from the service sheet), a duplicate code
+  with the same date, and a scope (CAPA "Hatókör") that leaves out a product
+  the records of its own failure code also name (at most 8, origin `source`).
+  They are never pasted into the letter: one the writer still leaves out fails
+  the control and the result is `partial` with a "To check: ..." note. A finding
+  is stated only when its identifiers stand in one sentence or two adjacent
+  ones, not anywhere in the letter. The notes are now written before the
+  spelling guard, so they are corrected too ("javintézkedések").
 - **Default master.** An administrator marks one presentation of the library
   as the instance's default master: `POST /api/v1/ui/admin/templates/library/default
   {id | null}` (admin only; 422 `not_presentation` for another format, 404

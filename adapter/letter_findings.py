@@ -19,24 +19,36 @@ and the written letter is checked against it:
                                  the problems one model call lists from the request, the
                                  tables and the sources; each identifier it gives must be
                                  written by the sources, the tables or the request
-    collect(result, texts, model, lang)
-                                 both, the model's first; (findings, error)
+    collect(result, texts, model, lang, prompt, store, code)
+                                 the model's, then the tables', then (39/4, .56 CP-5) the
+                                 problems the code finds in the sources' own tables
+                                 (source_findings: a serial number not in the batch list, a
+                                 CAPA scope not covering a product) that no finding already
+                                 holds; (findings, error)
     prompt_block(findings)       the FINDINGS block of the writer's prompt
     missing(findings, sections)  the findings whose identifiers the letter does not all
-                                 write (a "PN-2026-0404" may be written "PN-0404"; in a
-                                 list after its prefix, "PN-2026-0404, 0407": by its number)
+                                 write in one sentence or two following ones (39/4: a
+                                 "CAPA-2026-007" in one paragraph and a "HV-IP300" in
+                                 another state no scope gap); a "PN-2026-0404" may be
+                                 written "PN-0404"; in a list after its prefix,
+                                 "PN-2026-0404, 0407": by its number
     ask_again(findings)          the writer's correction request for them
     paragraph(statements, lang)  the paragraph the code adds to the letter
 
-A finding: {"kind", "statement", "keys", "origin": "model" | "table"}. Pure stdlib.
+A finding: {"kind", "statement", "keys", "origin": "model" | "table" | "source"}; only the
+model's are ever added to a letter by the code (a code-worded source finding is asked for,
+then flagged). Pure stdlib.
 """
 import json
 import os
 import re
 import unicodedata
 
+import source_findings
+
 KINDS = ("missing", "wrong", "not_covered", "overdue", "duplicate", "mismatch")
 MAX_FINDINGS = 12
+MAX_TOTAL = MAX_FINDINGS + source_findings.MAX_FINDINGS
 MAX_KEYS = 6
 MAX_STATEMENT = 400
 TABLE_ROWS = 40             # the rows of a table the writer sees (task_report.PROSE_TABLE_ROWS)
@@ -60,6 +72,9 @@ figures written as in the sources.
 - "ids": the identifiers a reader needs to recognise the problem (codes, document, \
 complaint or serial numbers, product or batch ids), written exactly as the sources write \
 them, the main one first, at most 6.
+- Check every identifier against the list or register it belongs to (a serial number \
+against the serial or batch list, a reference against the records it names), and every \
+scope (of a corrective action, a contract, a rule) against the records of the same code.
 - At most 12 findings, the most important first; an empty list when there is none.
 Reply with one JSON object only:
 {"findings": [{"kind": "...", "statement": "...", "ids": ["..."]}]}"""
@@ -211,10 +226,11 @@ def extract(result, texts, model, lang_name, prompt):
     return parse(reply, _corpus(result, texts))
 
 
-def collect(result, texts, model, lang_name, prompt):
+def collect(result, texts, model, lang_name, prompt, store=None, code="en"):
     """(findings, error): the model's findings, then the tables' problem rows whose first
-    identifier no finding of the model's has. A failed call leaves the tables' only and
-    its error; a cancel is raised."""
+    identifier no finding of the model's has, then the sources' problems the code finds
+    (source_findings, worded in the language `code`) whose identifiers no finding holds
+    all. A failed call leaves the others and its error; a cancel is raised."""
     error, found = None, []
     if model is not None and texts:
         try:
@@ -228,6 +244,16 @@ def collect(result, texts, model, lang_name, prompt):
         if fold(finding["keys"][0]) not in named and len(found) < MAX_FINDINGS:
             found.append(finding)
             named.update(fold(key) for key in finding["keys"])
+    try:
+        checked = source_findings.collect(store, texts, code)
+    except Exception as e:  # noqa: BLE001 -- the letter is checked without them
+        checked = []
+        error = error or "source check: %s" % str(e)[:200]
+    for finding in checked:
+        keys = {fold(key) for key in finding["keys"]}
+        if len(found) < MAX_TOTAL and not any(
+                keys <= {fold(key) for key in other["keys"]} for other in found):
+            found.append(finding)
     return found, error
 
 
@@ -246,10 +272,39 @@ def covered(finding, text):
     return all(_written(fold(key), folded) for key in finding["keys"])
 
 
+# A sentence ends at ".", "!" or "?" before an upper-case letter (after a quote or a
+# bracket too), or at a line break; "2026. 11. 11." and "0409/0415, és" do not end it.
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[\"'\u201e\u201c\u00bb(]?[^\W\d_])|\s*\n+\s*")
+
+
+def _sentences(text):
+    out, start = [], 0
+    for match in _SENTENCE_END.finditer(text):
+        following = text[match.end():match.end() + 2].lstrip("\"'\u201e\u201c\u00bb(")
+        if "\n" not in match.group(0) and not following[:1].isupper():
+            continue
+        out.append(text[start:match.start()])
+        start = match.end()
+    out.append(text[start:])
+    return [part for part in out if part.strip()]
+
+
+def _windows(text):
+    """The letter's sentences, each with the next one: the stretches a finding's
+    identifiers must all be written in."""
+    sentences = _sentences(text)
+    if len(sentences) <= 1:
+        return [text]
+    return [" ".join(sentences[i:i + 2]) for i in range(len(sentences) - 1)]
+
+
 def missing(findings, sections):
-    """The findings the letter's sections ({"text"}) do not state."""
+    """The findings the letter's sections ({"text"}) do not state: one whose identifiers
+    no sentence of the letter, with the one after it, writes all."""
     text = "\n".join(str(section.get("text") or "") for section in sections or ())
-    return [finding for finding in findings if finding["keys"] and not covered(finding, text)]
+    windows = _windows(text)
+    return [finding for finding in findings if finding["keys"] and
+            not any(covered(finding, window) for window in windows)]
 
 
 def ask_again(findings):

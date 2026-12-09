@@ -47,6 +47,8 @@ MISSPELT = {
     "eshetet": ["esetet", "eshet"],
     "javintézkedések": ["javítóintézkedések"],
     "Elerasi": ["Elérési"],
+    # 39/4 (AB7, Matrix M5-4): a made-up word after a unit and a slash
+    "oszlallag": ["oszlallal"],
 }
 GERMAN = {"justiert"}
 # What the stub's rag_service names as the 6-3 rule's spellings (35/4).
@@ -304,6 +306,34 @@ class CheckTest(Base):
             out, stats = spelling.check(text, "Hungarian")
         self.assertEqual(out, text)
         self.assertIn("2026-ban.decemberre", stats["unknown"])
+
+    def test_a_full_stop_after_a_colon_or_comma_is_a_stray_mark(self):
+        # 39/4 (AB7, Matrix M1-4): "Megjegyzés:.decemberben"
+        text = ("Megjegyzés:.decemberben nincs adat; a tételek,.amelyek hiányoznak;. "
+                "Lásd: ... és a 10:.30 meg az M1-4:.x marad.")
+        out, stats = spelling.check(text, "Hungarian")
+        self.assertEqual(out, "Megjegyzés: decemberben nincs adat; a tételek, amelyek "
+                              "hiányoznak; Lásd: ... és a 10:.30 meg az M1-4:.x marad.")
+        self.assertEqual(set(stats["fixed"].values()), {": ", ", ", "; "})
+        with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "mark"}):
+            self.assertEqual(spelling.check(text, "Hungarian")[0], text)
+        # every language with a dictionary, not only Hungarian
+        self.assertEqual(spelling.check("Hinweis:.im Dezember", "German")[0],
+                         "Hinweis: im Dezember")
+
+    def test_a_made_up_word_after_a_unit_and_a_slash_goes(self):
+        # 39/4 (AB7, Matrix M5-4): "4 950 000 Ft/oszlallag"; the model could not fix it
+        text = "Mindhárom utalás 4 950 000 Ft/oszlallag, a díj 12 Ft/db. Az oszlallag marad."
+        out, stats = spelling.check(text, "Hungarian", ask=self.ask({"oszlallag": "oszlallag"}))
+        self.assertEqual(out, "Mindhárom utalás 4 950 000 Ft, a díj 12 Ft/db. Az oszlallag "
+                              "marad.")
+        self.assertEqual(stats["fixed"], {" Ft/oszlallag": " Ft"})
+        self.assertEqual(stats["kept"], [])
+        # a correction the dictionary takes is used instead
+        out, _ = spelling.check(text, "Hungarian", ask=self.ask({"oszlallag": "oszlallal"}))
+        self.assertIn("4 950 000 Ft/oszlallal", out)
+        with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "mark"}):
+            self.assertIn("Ft/oszlallag", spelling.check(text, "Hungarian")[0])
 
 class LlmTest(Base):
     def test_a_word_without_its_accents_gets_the_dictionary_s_only_spelling(self):

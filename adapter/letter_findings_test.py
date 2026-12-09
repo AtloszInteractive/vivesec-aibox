@@ -27,6 +27,9 @@ SCOPE = {"kind": "not_covered", "statement": "Az INT-2027-002 hatóköre csak AX
                                              "nem fedi le.",
          "ids": ["INT-2027-002", "AX-200", "RK-2027-0032", "RK-2027-0035"]}
 INVENTED = {"kind": "missing", "statement": "Az RK-2027-0099 hiányzik.", "ids": ["RK-2027-0099"]}
+# the sources without the wrong serial number the code finds itself (39/4)
+CLEAN = [(SOURCES[0][0], SOURCES[0][1].replace("\nRK-2027-0036;AX-100;AX27-5599", ""))] + \
+    SOURCES[1:]
 
 
 def task_result(**extra):
@@ -53,10 +56,10 @@ WITH_SERIAL = "Az RK-2027-0036 reklamáció AX27-5599 sorozatszáma nem szerepel
 
 
 class FindingsTest(unittest.TestCase):
-    def finish(self, *replies):
+    def finish(self, *replies, sources=SOURCES):
         writer = ScriptedModel(*replies)
         result = task_result()
-        return result, prose_task.finish(result, writer, SOURCES), writer
+        return result, prose_task.finish(result, writer, sources), writer
 
     def test_a_left_out_finding_is_asked_for_again_then_added_by_the_code(self):
         result, report, writer = self.finish(
@@ -111,7 +114,7 @@ class FindingsTest(unittest.TestCase):
                                     "RK-2027-0032, RK-2027-0035 reklamációit, 4321 darabot.")
         for finding, added in ((wrong, True), (bad, False)):
             result, report, _ = self.finish(findings_reply(finding), letter_reply(PLAIN),
-                                            letter_reply(PLAIN))
+                                            letter_reply(PLAIN), sources=CLEAN)
             text = "\n".join(section["text"] for section in report["sections"])
             self.assertNotIn("4321", text)
             self.assertEqual(result["status"], "done" if added else "partial", finding)
@@ -125,10 +128,36 @@ class FindingsTest(unittest.TestCase):
         self.assertNotIn("findings", report)
 
     def test_a_failed_list_skips_the_control_and_the_letter_is_written(self):
-        result, report, _ = self.finish(RuntimeError("timeout"), letter_reply(PLAIN))
+        result, report, _ = self.finish(RuntimeError("timeout"), letter_reply(PLAIN),
+                                        sources=CLEAN)
         self.assertEqual(result["status"], "done")
         self.assertEqual(report["controls"][0]["status"], "skipped")
         self.assertIn("timeout", report["findings"]["error"])
+
+    def test_a_source_problem_the_model_missed_is_asked_for_then_flagged_to_check(self):
+        # 39/4 (.56 CP-5: PN-2026-0418 left out, the control "passed (4 checked)")
+        result, report, writer = self.finish(
+            findings_reply(SCOPE), letter_reply(PLAIN, SCOPE["statement"]),
+            letter_reply(PLAIN, SCOPE["statement"]))
+        self.assertIn("FINDINGS", writer.calls[1]["user"])
+        self.assertIn("RK-2027-0036", writer.calls[1]["user"])
+        self.assertIn("AX27-5599", writer.calls[2]["user"])
+        self.assertEqual([finding["origin"] for finding in report["findings"]["items"]],
+                         ["model", "source"])
+        # a statement the code worded is never pasted into the letter
+        self.assertFalse(any(section.get("findings_added") for section in report["sections"]))
+        self.assertEqual((result["status"], report["status"]), ("partial", "partial"))
+        self.assertEqual((report["controls"][0]["status"], report["controls"][0]["rows"]),
+                         ("failed", 1))
+        self.assertIn("2 ellenőrizve", report["controls"][0]["rule"])
+        self.assertTrue(any(note.startswith("Ellenőrizendő:") and "RK-2027-0036" in note
+                            for note in report["assumptions"]))
+
+    def test_a_source_problem_the_letter_states_passes(self):
+        result, report, writer = self.finish(findings_reply(), letter_reply(WITH_SERIAL))
+        self.assertEqual(len(writer.calls), 2)
+        self.assertEqual((result["status"], report["controls"][0]["status"]),
+                         ("done", "passed"))
 
     def test_the_template_letter_carries_the_findings(self):
         result, report, _ = self.finish(findings_reply(SERIAL), RuntimeError("t"))
@@ -182,6 +211,20 @@ class WrittenTest(unittest.TestCase):
         # an identifier ending in a letter takes a Hungarian ending
         self.assertTrue(letter_findings.covered({"keys": ["AX-200"]}, "az AX-200-as sorozat"))
         self.assertFalse(letter_findings.covered({"keys": ["AX-200"]}, "az AX-2001 sorozat"))
+
+    def test_a_finding_is_stated_in_one_sentence_or_the_next(self):
+        # 39/4 (.56 CP-5): the CAPA in one paragraph, the product it leaves out in another
+        finding = {"keys": ["CAPA-2026-007", "HV-IP300"]}
+        far = [{"text": "A CAPA-2026-007 határideje 2026. 12. 15. Ezt követjük."},
+               {"text": "Köszönjük."}, {"text": "A HV-IP300 panaszai külön listán vannak."}]
+        near = [{"text": "A CAPA-2026-007 hatóköre csak a HV-IP200. A HV-IP300 panaszait "
+                         "nem fedi le."}, {"text": "Köszönjük."}]
+        self.assertEqual(letter_findings.missing([finding], far), [finding])
+        self.assertEqual(letter_findings.missing([finding], near), [])
+        # a date's full stops or a list of numbers end no sentence
+        listed = [{"text": "A 2026. 11. 11. napon a PN-2026-0409, 0415 panasz azonos."}]
+        self.assertEqual(letter_findings.missing(
+            [{"keys": ["PN-2026-0409", "PN-2026-0415"]}], listed), [])
 
 
 if __name__ == "__main__":
