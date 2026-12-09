@@ -790,7 +790,9 @@ along: `--instance <name>.conf` (repeatable), checked with it and installed unde
 `/etc/vivesec-matrix/instances/` unless the box has one. `usb/standalone/` is the
 template of a Spark of its own paired with the ViVeSecBox (no Dokumentum AI,
 `MATRIX_PARTNER=absent`, own Ollama, the paired instance `office` on 80/443, the
-firewall on, the web front on 8443):
+firewall on, the web front on 8443). Its `ADAPTER_PURPOSE=optional` logs every query
+without requiring a case reference (the BV pilot's template keeps `required`; on a box
+already installed the administrator switches it in the company profile). Packed as:
 
 ```bash
 python3 pack_usb.py --kit <release kit> --conf my-box.conf \
