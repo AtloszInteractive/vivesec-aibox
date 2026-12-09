@@ -58,6 +58,22 @@ class CompareTest(unittest.TestCase):
         # The log's own rows of the flagged record travel along, verbatim.
         self.assertIn("idopont: 2026-03-02 09:40; tetel_id: T-0002", out["contexts"][1]["text"])
 
+    def test_the_records_in_both_and_the_events_checked_are_said_and_kept(self):
+        # 41/3 (AD6): the answer called records the passages showed no row of missing
+        out = rc.compare(QUESTION, [export(), log(without=("T-0003",))])
+        first = out["contexts"][0]
+        self.assertIn("In both tables: T-0001, T-0002, T-0003", first["text"])
+        self.assertIn('Every record in both was checked for a "atvetel" / "feldolgozas" event '
+                      "in R1__esemenynaplo.csv", first["text"])
+        self.assertEqual(first["register"], {
+            "tables": [EXPORT, LOG], "shared": ["T-0001", "T-0002", "T-0003"],
+            "only": {EXPORT: ["T-0004"], LOG: []}, "checked": ["atvetel", "feldolgozas"],
+            "gaps": ["T-0003"], "complete": True})
+        self.assertNotIn("register", out["contexts"][1])
+        incomplete = rc.compare(QUESTION, [
+            export(note="(12 further rows of this sheet were not indexed)"), log()])
+        self.assertFalse(incomplete["contexts"][0]["register"]["complete"])
+
     def test_agreeing_registers_list_nothing_but_the_missing(self):
         info = rc.compare(QUESTION, [log(), export()])["info"]["pairs"][0]
         self.assertEqual((info["tables"], info["conflicts"], info["only"][EXPORT]),

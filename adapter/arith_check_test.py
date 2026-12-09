@@ -120,6 +120,19 @@ class UncheckedCalculationTest(unittest.TestCase):
         self.assertEqual(arith_check.implicit("Különbség: 29 Ft.\n(312 → 341)", self.PRICES,
                                               {"29"}), [])
 
+    def test_an_hours_times_rate_operand_of_a_sum_is_unchecked(self):
+        # 41/3 (AD3, UC39): 91 000 = 6,5 óra of a log row × 14 000 Ft/óra of the fee list
+        sources = ["feladat_kod: T-200; ora: 6,5; szamlazas: nem",
+                   "feladat_kod: T-220; ora: 9,0; szamlazas: nem",
+                   "T-200 | Eseti tanácsadás | 14 000 Ft / óra",
+                   "T-220 | Pályázati elszámolás | 15 000 Ft / óra"]
+        result = arith_check.check("91 000 + 135 000 = 226 000 Ft", sources)
+        self.assertEqual(result.bad, [])
+        self.assertEqual(result.unchecked, ["91000", "135000"])
+        # a figure no source decimal and rate give stays unsupported
+        self.assertEqual(arith_check.check("92 000 + 135 000 = 227 000 Ft", sources).bad,
+                         ["92000", "135000"])
+
 
 class DerivedFigureTest(unittest.TestCase):
     """X13 (test 8): figures the sources give without writing them are proven; a figure

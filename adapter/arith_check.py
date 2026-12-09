@@ -522,16 +522,24 @@ _MAX_POOL = 40
 # per quarter... per year, days per week, hours per day, weeks and days per year.
 _CALENDAR = {Decimal(v) for v in (3, 4, 6, 7, 12, 24, 52, 365)}
 _SCALED_MIN = Decimal(100)
+_DECIMAL_MIN = Decimal(1)
 
 
 def _scaled(value, have):
     """Whether `value` is a figure of the sources (100 or more) multiplied or divided by a
-    calendar factor or by a small whole number the sources write ("12 × 4 850 000")."""
+    calendar factor or by a small whole number the sources write ("12 × 4 850 000"). 41/3
+    (AD3, UC39): or multiplied by a small decimal the sources write ("91 000 Ft": 6,5 óra
+    of a row and 14 000 Ft/óra of the fee list), an operand of a sum of such products."""
     factors = _CALENDAR | {v for v in have
                            if v == v.to_integral_value() and 2 <= v <= 100}
     for factor in factors:
         for base in (value / factor, value * factor):
             if base >= _SCALED_MIN and base in have:
+                return True
+    for factor in have:
+        if factor != factor.to_integral_value() and _DECIMAL_MIN < factor <= 100 \
+                and factor * 100 == (factor * 100).to_integral_value():
+            if value / factor >= _SCALED_MIN and value / factor in have:
                 return True
     return False
 
