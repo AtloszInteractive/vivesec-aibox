@@ -3038,6 +3038,7 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | --- | --- | --- |
 | `ADAPTER_OFFICE_AGENT` | `off` | `on`/`true`/`1`/`yes` turns the office agent on (workspace mode only); anything else is off. On the Spark the installer sets it on for the Office AI (a further instance in workspace mode) unless its instance file says `off`. |
 | `ADAPTER_TASK_RESULT_FOLDER` | `agent_outputs` | The folder at a room's root approved results are saved into; one plain folder name. |
+| `ADAPTER_SOURCE_EXCLUDE` | `_kizart,_exclude,_udeluk,_ausgeschlossen` | Name prefixes of folders and files left out of the sources (AC9); `off` turns it off. |
 | `ADAPTER_TASK_MAX_FILES` | `100` | Files of one work pack (1..1000): one run of a task; a larger selection runs in batches or on its first files, by the user's choice (R-K3). |
 | `ADAPTER_TASK_MAX_BYTES` | `104857600` | Total bytes of one work pack (up to 1 GiB). |
 | `ADAPTER_TASK_MAX_ROWS` | `100000` | Table rows of one work pack (up to 200000); more refuses the pack, never cuts it. |
@@ -3404,6 +3405,33 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
 No new variable. The Matrix AI is unchanged. Measured without a box by
 `harness/usecase_eval.py chat` (fallback embedding; the real embedding's ranking
 decides the absolute figures).
+
+### Folders and files left out of the search (AC9)
+
+A drive may hold files that must not become sources (test 13: a demo
+description with the expected answers made the answers worse). Whoever keeps
+the drive marks them by name: a folder or file whose name starts with one of the
+`ADAPTER_SOURCE_EXCLUDE` markers (default `_kizart`, `_exclude`, `_udeluk`,
+`_ausgeschlossen`; case and accents do not count, `_Kizárt_demo/` matches) is
+left out, with everything below it (`source_exclude.py`). The drive's own name
+never counts.
+
+- Left out where our own earlier outputs are (`workpack.not_a_source`): the
+  chat's passages (every basis of the Office chat and the Matrix AI's search),
+  the Office chat's focus and widening, the task proposal's files, the document
+  questions, and the files a task collects from a folder (skipped with the reason
+  `excluded`).
+- It only takes sources away: it runs after the scope and the ACL decided what
+  the caller may read, and takes no client input, so it cannot widen a scope or
+  reach another drive. A file the user names or selects, or a marked folder a
+  task names, is still read.
+- `/ui/scope` returns the markers (`exclude_markers`); the file panel and the
+  task's folder picker mark such folders and files "Not searched".
+- `off` (or `none`, `0`, `false`, `no`) turns it off; a marker shorter than 3 or
+  longer than 60 characters, with a slash, a backslash or `..`, or starting with
+  a dot is dropped with a warning; with none left the defaults apply.
+- The passages are filtered after the search, so a question whose best passages
+  were in marked files gets fewer of them; the index still holds the files.
 
 ### Source-bound questions in the hybrid Office chat (R-K11)
 

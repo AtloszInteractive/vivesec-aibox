@@ -92,6 +92,12 @@ class ScopeHttpTest(StandaloneHttpCase):
                               drives=(ROOM + "/",))
         self.assertEqual(status, 403)
 
+    def test_the_scope_names_the_exclusion_markers(self):
+        # AC9: the file panel marks what the search leaves out.
+        with patch.object(self.service.source_exclude, "MARKERS", ("_kizart",)):
+            status, body = self.call("GET", "/api/v1/ui/scope", drives=(ROOM + "/",))
+        self.assertEqual((status, body["exclude_markers"]), (200, ["_kizart"]))
+
 
 if __name__ == "__main__":
     unittest.main()

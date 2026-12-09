@@ -221,6 +221,28 @@ class LocalTreeTest(unittest.TestCase):
                           (ALPHA + "/ViveSec/2026-12", False)):
             self.assertEqual(workpack.in_box_save_folder(path, [ALPHA]), own, path)
 
+    def test_a_folder_or_file_marked_on_the_drive_is_left_out_unless_named(self):
+        # AC9: the demo description with the expected answers sat beside the data.
+        self.write("alpha/task/_kizart/use_case.txt", "expected answers")
+        self.write("alpha/task/_Kizárt_bemutato.txt", "expected answers")
+        wide = self.build([ALPHA + "/task"])
+        paths = [f.path for f in wide.files]
+        self.assertNotIn(ALPHA + "/task/_kizart/use_case.txt", paths)
+        self.assertNotIn(ALPHA + "/task/_Kizárt_bemutato.txt", paths)
+        self.assertIn(ALPHA + "/task/notes.txt", paths)
+        self.assertIn({"path": ALPHA + "/task/_kizart/use_case.txt", "reason": "excluded"},
+                      wide.skipped)
+        self.assertIn({"path": ALPHA + "/task/_Kizárt_bemutato.txt", "reason": "excluded"},
+                      wide.skipped)
+        for item in (ALPHA + "/task/_kizart", ALPHA + "/task/_kizart/use_case.txt"):
+            pack = self.build([item])
+            self.assertEqual([f.path for f in pack.files],
+                             [ALPHA + "/task/_kizart/use_case.txt"], item)
+        # Naming a marked folder never reaches past the scope.
+        with self.assertRaises(WorkPackError) as ctx:
+            self.build([ALPHA + "/task/_kizart/../../../beta/task"])
+        self.assertEqual(ctx.exception.status, 400)
+
     def test_other_drive_and_dot_dot_are_refused(self):
         with self.assertRaises(WorkPackError) as ctx:
             self.build([ALPHA + "/task", BETA + "/task"])
