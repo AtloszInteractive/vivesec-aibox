@@ -2865,7 +2865,25 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   call the result consistent ("az árrészlet konzisztens", "minden ellenőrzés
   teljesült") while a control of the result failed: such sentences are left out and
   listed in `editor.contradicted`. A column named a year whose values are whole years
-  is shown without thousands grouping ("2020", `year`);
+  is shown without thousands grouping ("2020", `year`). 41/1 (the .58 test): the
+  documents' table listing every item (UC20's 14-row commitment draft without a status
+  column) completes the checklist by rule: a code it left out (K14) is "kész" when its
+  commitment is written and no list of exceptions names it, open otherwise; a code
+  whose only allowed source is missing (K13, `_unsourced`) joins the list of deviations
+  with that reasoning even when no table judged it, and a "kész" for it becomes the
+  list's open word. With no table of verdicts at all (the .58 run's checklist only
+  asks "igazolás elérhető-e": igen / nem, a column a table named a checklist is read
+  by), the item table still completes the lists this way; a matrix holding most of
+  the items takes those it left out too, and a code it holds open without its only
+  source (K13) joins the list of deviations. Rows added by rule are reported as
+  `control_completed_items` (the result stays partial, so the added rows are reviewed).
+  The planner's question about a code past the last one of a list the
+  documents hold ("Van-e KOV-13?" beside KOV-01..KOV-12, `item_checks.beyond_lists`) is
+  dropped with a note; a gap inside the list is still asked. A question whether to
+  accept a figure "instead of" the requirement's ("16 óra helyett 8 óra", a code and a
+  figure) is a finding too, unless it names a missing input. A failed file-total
+  control names its figures (row, engine total, file total, difference: UC14's
+  380 000 Ft);
 - an output step whose source column is empty in some rows while the request asks for
   sources (X26: UC14's KOV-04..12 written as "no commitment" from one template) is
   asked once, naming those rows, to look each up in the documents; a row that stays

@@ -1370,17 +1370,45 @@ def no_value(value):
 _ACCEPT_WORD = re.compile(r"\b(?:elfogad|accept|akzept|godkend|tolerer|toleriert)")
 _DEVIATION_ACTION = re.compile(r"\b(?:hianypotl|felvilagosit|elter|deviat|clarif|nachforder"
                                r"|nachbesser|abweich|afvig|supplement|rectif|berigtig)")
+# 41/1 (UC14 .58, 2nd round): "KOV-02: elfogadható-e a 10 kijelző (12 helyett)?"
+_INSTEAD = re.compile(r"\bhelyett|\binstead of\b|\brather than\b|\bstatt\b|\banstelle\b"
+                      r"|\bi stedet\b")
+_FIGURE = re.compile(r"(?<![\w-])\d+(?:[.,]\d+)?(?![\w-])")
+# A question naming an input the files lack ("hiányzik a jóváhagyott árkalkuláció") asks
+# for it: it stays, whatever else it says.
+_MISSING_INPUT = re.compile(r"\bhianyz|\bnem talalhato|\bnincs meg\b|\bnem all rendelkezes"
+                            r"|\bmissing\b|\bnot found\b|\bnot available\b|\bfehlt|\bfehlend"
+                            r"|\bnicht vorhanden|\bmangler\b|\bfindes ikke")
 JUDGED_NOTE = ("%s: a commitment that differs from its requirement is a finding (a "
                "deviation), not a question to the user; whether to accept it belongs among "
                "the questions to clarify")
+# 41/1 (UC14 .58): "Is there a KOV-13 in the list?" of a list holding KOV-01..KOV-12.
+BEYOND_NOTE = ("%s: the source list ends before %s; the list is taken as the selected files "
+               "hold it")
 
 
 def judges_deviation(question):
     """True for a question that asks the user to accept a commitment's difference from its
-    requirement or ask the bidder (40/5)."""
-    text = fold_question(" ".join([str(question.get("question") or "")] +
-                                  [str(option) for option in question.get("options") or []]))
-    return bool(_ACCEPT_WORD.search(text) and _DEVIATION_ACTION.search(text))
+    requirement or ask the bidder (40/5): beside its word of acceptance, a word of the
+    deviation, a figure set against another ("10 a 12 helyett") or a requirement's code
+    with a figure (41/1, "KOV-06: elfogadható-e a 8 óra?"). Without a word of the deviation,
+    one naming a missing input is not one."""
+    asked = str(question.get("question") or "")
+    text = fold_question(" ".join([asked] + [str(option)
+                                             for option in question.get("options") or []]))
+    if not _ACCEPT_WORD.search(text):
+        return False
+    if _DEVIATION_ACTION.search(text):
+        return True
+    if _MISSING_INPUT.search(text):
+        return False
+    if _INSTEAD.search(text):
+        return True
+    codes = item_checks.ids(asked)
+    plain = asked
+    for code in codes:
+        plain = plain.replace(code, " ")
+    return bool(codes) and bool(_FIGURE.search(plain))
 
 
 def user_question(question, lang):
@@ -1734,13 +1762,21 @@ class Task:
 
     def _drop_judgements(self, plan):
         """40/5: the plan's questions that ask the user to judge a commitment's difference
-        from its requirement leave the questions; an assumption says why. A question the
-        caller answered stays."""
+        from its requirement leave the questions; an assumption says why. 41/1: so do the
+        questions whether a list has an item past its last code (UC14 .58: "KOV-13?",
+        item_checks.beyond_lists). A question the caller answered stays."""
         kept = []
         for question in plan["questions"]:
-            if question["name"] not in self.params and \
-                    self._earlier_answer(question) is None and judges_deviation(question):
+            asked = question["name"] not in self.params and \
+                self._earlier_answer(question) is None
+            beyond = item_checks.beyond_lists(
+                self.store, question.get("question"), self.sources,
+                skip={self.params_table, self.rules_table} - {None}) if asked else []
+            if asked and judges_deviation(question):
                 plan["assumptions"].append(JUDGED_NOTE % question["name"])
+            elif beyond:
+                plan["assumptions"].append(BEYOND_NOTE % (question["name"],
+                                                          ", ".join(beyond)))
             else:
                 kept.append(question)
         plan["questions"] = kept
@@ -3160,7 +3196,13 @@ class Task:
             stored[title] = step["table"]
             tables.append({"name": title, "columns": table["columns"], "labels": labels,
                            "rows": table["rows"]})
-        found = compliance_guard.cross_check(tables)
+        if self._registers is None:
+            self._registers = [
+                {"name": name, "headers": headers, "rows": rows}
+                for name, headers, rows in item_checks._source_tables(
+                    self.store, {self.params_table, self.rules_table} - {None})]
+        found = compliance_guard.cross_check(tables, records=self._registers,
+                                             texts=self.sources, lang=self.lang)
         # a correction step wrote a table again: what was set there before is gone
         current = {table["name"]: table for table in tables}
         for key, change in list(self._synced.items()):
@@ -3535,9 +3577,17 @@ class Task:
         # 38/2: a list of exceptions completed with the matrix rows it left out
         completed = {}
         for item in self._completed.values():
-            completed.setdefault((item["table"], item["against"]), []).append(item["code"])
-        for (title, main), codes in completed.items():
+            completed.setdefault((item["table"], item["against"], bool(item.get("register"))),
+                                 []).append(item["code"])
+        for (title, main, register), codes in completed.items():
             items = ", ".join(sorted(codes))
+            if register:
+                # 41/1: by rule, from the table listing all the items (K13, K14 of UC20)
+                add("content_completed_" + title, "control_completed_items",
+                    "%s: %d rows of items of the table %s were missing and were added by "
+                    "rule: %s" % (title, len(codes), main, items),
+                    rows=len(codes), table=title, main=main, n=len(codes), items=items)
+                continue
             add("content_completed_" + title, "control_completed",
                 "%s: %d rows of items the matrix %s does not hold met were missing and were "
                 "added from the matrix: %s" % (title, len(codes), main, items),

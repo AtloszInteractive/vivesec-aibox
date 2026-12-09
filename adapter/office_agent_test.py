@@ -1271,6 +1271,38 @@ class RuleSourcesTest(StoreCase):
                                params={"kijelzo": "Elfogadom"})
         self.assertEqual([q["name"] for q in result["questions"]], ["kijelzo"])
 
+    def test_a_question_past_the_last_code_of_a_list_is_no_question(self):
+        # 41/1 (UC14 .58): "Van-e KOV-13?" of a list holding KOV-01..KOV-12
+        self.store.load("kov", ["kod", "kovetelmeny"],
+                        [["KOV-%02d" % n, "követelmény %d" % n] for n in range(1, 13)
+                         if n != 7], source={"file": "kovetelmenyek.xlsx"})
+        beyond = {"name": "kov_13", "question": "A jegyzék 13. sora (KOV-13) nem szerepel a "
+                  "kiválasztott fájlokban. Van-e KOV-13?", "options": ["Nincs", "Van"],
+                  "default": "Nincs"}
+        gap = {"name": "kov_07", "question": "Hol van a KOV-07 követelmény szövege?",
+               "options": [], "default": None}
+        result = self.run_task(ScriptedModel(plan(step("osszesites", output=True),
+                                                  questions=[beyond, gap])))
+        # KOV-07, a gap inside the list, is a missing input: still asked
+        self.assertEqual([q["name"] for q in result["questions"]], ["kov_07"])
+        self.assertIn(office_agent.BEYOND_NOTE % ("kov_13", "KOV-13"),
+                      result["plan"]["assumptions"])
+
+    def test_a_requirements_alternative_figure_to_accept_is_a_finding(self):
+        # 41/1 (UC14 .58, 2nd round): "KOV-02: elfogadható-e a 10 kijelző (12 helyett)?"
+        for asked in ("KOV-02: elfogadható-e a 10 kijelző (12 helyett)?",
+                      "KOV-06: elfogadja-e a 8 órás helyszíni reakcióidőt?",
+                      # UC14 41/1 run: "hiányzó" names the deviation, not a missing input
+                      "A 2 db hiányzó kijelző pótlása elfogadható-e, vagy eltérésnek minősül?"):
+            self.assertTrue(office_agent.judges_deviation(
+                {"question": asked, "options": ["Igen", "Nem"]}), asked)
+        for asked in ("A K13 egységárához hiányzik a jóváhagyott árkalkuláció. Elfogadja "
+                      "a 12 helyett a 10 kijelzőt?",
+                      "Elfogadja a duplikált sor kihagyását?",
+                      "Elfogadjuk a KOV-04 követelményt?"):
+            self.assertFalse(office_agent.judges_deviation(
+                {"question": asked, "options": ["Igen", "Nem"]}), asked)
+
     def test_an_answered_question_runs_and_an_assumed_one_is_reported(self):
         question = {"name": "duplikalt", "question": "Kihagyjuk a duplikált sort?",
                     "options": ["igen", "nem"], "default": "igen", "why": ""}

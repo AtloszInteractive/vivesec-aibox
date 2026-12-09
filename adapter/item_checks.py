@@ -211,6 +211,42 @@ def source_ids(store, texts, skip=()):
     return found
 
 
+LIST_CODES = 3          # a source table listing fewer codes of a kind is no list of them
+
+
+def beyond_lists(store, text, texts=(), skip=()):
+    """41/1 (UC14 .58: "Van-e a jegyzékben KOV-13?", the list holds KOV-01..KOV-12): the
+    codes `text` names past the last one of a source table that lists at least LIST_CODES
+    codes of their kind in a column; [] when it names a code of such a list the sources
+    hold, or a gap inside the list (a row left out is a missing input, still asked). The
+    list is what the files hold: whether it has a further row is no question to the user.
+    Codes of other kinds (the tender's id) do not count."""
+    named = [(m.group(0), m.group(1), m.group(2), int(m.group(3)))
+             for m in _CODE.finditer(str(text or ""))]
+    if not named:
+        return []
+    last = {}
+    for _, _, rows in _source_tables(store, set(skip or ())):
+        for position in range(max((len(row) for row in rows), default=0)):
+            found = {}
+            for row in rows:
+                value = row[position] if position < len(row) else None
+                m = _CODE.fullmatch(str(value).strip()) if value is not None else None
+                if m:
+                    found.setdefault((m.group(1), m.group(2)), set()).add(int(m.group(3)))
+            for kind, numbers in found.items():
+                if len(numbers) >= LIST_CODES:
+                    last[kind] = max(last.get(kind, 0), max(numbers))
+    listed = [(code, number > last[(prefix, dash)])
+              for code, prefix, dash, number in named if (prefix, dash) in last]
+    if not listed or not all(past for _, past in listed):
+        return []
+    held = source_ids(store, texts, skip)
+    if any(code in held for code, _ in listed):
+        return []
+    return sorted({code for code, _ in listed})
+
+
 # -- the reference date and the period --
 
 def _period(request, texts, tables, work=False):
