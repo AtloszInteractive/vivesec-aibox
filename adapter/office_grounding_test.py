@@ -490,9 +490,10 @@ class ServiceTest(StandaloneHttpCase):
         self.assertNotIn("149 850", result["answer"])
         self.assertIn("suppressed: ungrounded numbers", result["backend"])
 
-    def test_a_withheld_calculation_leaves_the_data_of_its_sources(self):
+    def test_a_withheld_calculation_says_why_and_keeps_its_sources(self):
         # X48 (test 9, UC13): a wrong fee was withheld, and only a "System message" with
-        # no source was left, though the passage held every input.
+        # no source was left. 40/2 (AC2): no source rows in the answer's place either --
+        # why, the task suggestion, and the passage among the sources.
         self.ranked = [FEE]
         for profile in ("hybrid", "grounded"):
             self.reply = ("A díj 24 m² × 30 nap × 1 350 Ft = 1 134 000 Ft [#1]; befizetve "
@@ -500,12 +501,10 @@ class ServiceTest(StandaloneHttpCase):
             result = self.ask("Mennyi a KH-2026/0412 kérelem szerinti díj?", profile=profile)
             answer = result["answer"]
             self.assertIn("suppressed: ungrounded numbers", result["backend"])
-            self.assertIn("számolás nélkül:", answer)
-            self.assertIn("- Díjtétel: 1 350 Ft/m²/nap. [#1]", answer)
-            self.assertIn("- Befizetett összeg: 864 000 Ft. [#1]", answer)
-            self.assertIn("- Igénybe vett terület: 24 m², időszak: 30 nap. [#1]", answer)
-            self.assertNotIn("1 134 000", answer)
-            self.assertNotIn("270 000", answer)
+            self.assertIn("Futtassa a kérdést feladatként", answer)
+            self.assertIn("„Futtatás feladatként” gombot", answer)
+            for figure in ("1 350", "864 000", "1 134 000", "270 000", "[#1]"):
+                self.assertNotIn(figure, answer)
             self.assertNotIn("Számolási megjegyzés", answer)
             self.assertEqual([c["path"] for c in result["citations"]], [FEE])
 

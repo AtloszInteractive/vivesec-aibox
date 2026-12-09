@@ -360,6 +360,23 @@ class AnswerGuardTest(unittest.TestCase):
         _, _, calls = self.generate([fixed], lang="Hungarian", contexts=ctx)
         self.assertEqual(len(calls), 1)
 
+    def test_the_real_answer_giving_the_requested_amount_is_asked_again(self):
+        # 40/2 (AC2, .57 UC38 3/3): the real model's answer and passages (x402); under
+        # Héder Bálint's heading the requester's name stands before Lakatos Imre's 50 000 Ft
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata",
+                            "ac2_real_answers.json")
+        with open(path, encoding="utf-8") as handle:
+            case = json.load(handle)["UC38_Q3"]
+        ctx = [dict(CTX[0], chunk_id=str(n), text=c["text"], source_path=c["source_path"])
+               for n, c in enumerate(case["contexts"], 1)]
+        answer, backend, calls = self.generate([case["answer"], case["answer_right"]],
+                                               lang="Hungarian", contexts=ctx)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("50 000 Ft to Héder Bálint", calls[1])
+        self.assertIn("80 000 Ft", answer)
+        self.assertIn(figure_owner.LABEL, backend)
+        self.assertNotIn(figure_owner.NOTED_LABEL, backend)
+
     def test_an_opening_figure_against_its_calculation_is_asked_again_then_set(self):
         # 34/4 (UC07 Q2b, the real model): "40 000 Ft" first, then 16 500 × 3 = 49 500 Ft
         first = ("**A KRT-0310 árhatása októberre: 40 000 Ft.**\n\n"

@@ -3541,6 +3541,22 @@ first that repeats the unchecked result of the answer's own calculation ("99,57%
 "(44 640 − 193) / 44 640 = 99,57%") and a month's day count beside its minutes or hours
 ("31 napos, azaz 44 640 perces"), so the report's own figure no longer replaces the
 computed answer (UC24); a figure no calculation gives is still withheld.
+40/2 (.57 retest, the real model's answers): a chain that opens with its label's figure
+("Augusztus 31 nap = 31 × 24 × 60 = 44 640 perc") is checked from its second side, when
+the first side is that one figure and an operand of the second (`arith_check._label_first`),
+so the month's minutes no longer withhold the answer (UC24). A verdict sentence that
+names only the commitment ("Igen, a 99,8%-os vállalás teljesült") is held to the
+answer's results when they all fall on one side of it (99,57% and a what-if 99,62%,
+`threshold_check.clash`); results on both sides still leave it open. A withheld chat
+answer says why and suggests running the question as a task (`confidence.withheld`),
+never source rows or figures in its place; the passages the withheld answer cited stay
+among the sources. `figure_owner` splits a source line at a closing quote or
+bracket and at an inline heading (the e-mail digest comes as one line), gives an amount
+with no name before it on its line, or only a relaying name (one whose every amount
+belongs to another person too, "Pálfi Sándor üzemvezető kérte az 50 000 Ft-ot"), to the
+person whose heading or bold item opens the section, and leaves the relaying name out
+of the note (UC38). The real answers and passages are in
+`testdata/ac2_real_answers.json`.
 
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its

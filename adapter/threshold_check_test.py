@@ -4,6 +4,8 @@ box's check, not how well a model answers.
 
     python -m unittest threshold_check_test
 """
+import json
+import os
 import unittest
 
 import threshold_check as tc
@@ -70,6 +72,22 @@ class ThresholdTest(unittest.TestCase):
     def test_no_commitment_or_no_calculation_leaves_it(self):
         self.assertIsNone(tc.clash("A 99,8%-os vállalás teljesült [#2].", QUESTION))
         self.assertIsNone(tc.clash(CALC + "A vállalás teljesült.", "Mennyi volt?"))
+
+    def test_the_real_headline_beside_a_second_result_below_the_commitment(self):
+        # 40/2 (AC2, x402 g2 r2, the real model): "Igen, ... teljesült", 99,57% and a
+        # what-if 99,62% further down -- both below 99,8%, yet the answer went out unasked
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata",
+                            "ac2_real_answers.json")
+        with open(path, encoding="utf-8") as handle:
+            case = json.load(handle)["UC24_Q2_verdict"]
+        found = tc.clash(case["answer"], case["question"])
+        self.assertEqual(found["sentence"], "Igen, a 99,8%-os vállalás teljesült az "
+                                            "eseménynapló szolgáltatáskiesési adatai szerint.")
+        self.assertFalse(found["met"])
+        # results on both sides of the commitment leave a sentence that names none open
+        both = (CALC + "Csak a P1 kiesésekkel (44 640 − 20) / 44 640 = 99,96%.\n\n"
+                "A 99,8%-os vállalás teljesült.")
+        self.assertIsNone(tc.clash(both, QUESTION))
 
 
 if __name__ == "__main__":

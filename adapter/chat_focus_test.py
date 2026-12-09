@@ -565,9 +565,12 @@ class ServiceTest(StandaloneHttpCase):
                 self.assertIn("unchecked calculation noted", result["backend"])
                 self.reply = "Árhatás: 650 000 Ft [#1]."
                 result = self.ask("UC11 árhatás", office=office)
+                # 40/2: the Office chat says why and suggests a task, no figure
                 self.assertTrue(result["answer"].startswith(
+                    "A válasz egyes számait (számolását) a box nem tudta" if office else
                     "A megadott vállalati dokumentumok alapján a kérdés nem válaszolható meg"),
                     result["answer"])
+                self.assertNotIn("650 000", result["answer"])
                 self.assertNotIn("számolt értékét", result["answer"])
 
     def test_an_upload_request_is_taken_out_and_the_box_says_what_to_do(self):
