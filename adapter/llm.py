@@ -1877,9 +1877,15 @@ def _absent_weight(found):
     return 3 * min(len(found), 3)
 
 
+def _source_texts(contexts):
+    """The texts of the passages that are documents (not the box's own notes)."""
+    return [str(c.get("text") or "") for c in contexts or []
+            if c.get("origin") not in answer_guard.MODEL_ORIGINS]
+
+
 def _faults_41(answer, question, contexts):
     """The 41/3 checks' weight of an answer asked again (see _checked_answer)."""
-    return 3 * (len(asked_figures.missing(answer, question))
+    return 3 * (len(asked_figures.missing(answer, question, _source_texts(contexts)))
                 + len(record_twice.found(answer, contexts) if contexts else [])
                 + len(billed_offset.found(answer, contexts or ()))) + \
         _absent_weight(absence_check.found(answer, contexts) if contexts else [])
@@ -1915,14 +1921,13 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
     sources = [allowed] if allowed else []
     lead = arith_check.lead_clashes(content, sources) if content else []
     # 39/3 (AB5, UC38): "Héder Bálint ... 50 000 Ft", the amount of the name before it
-    documents = [str(c.get("text") or "") for c in contexts or []
-                 if c.get("origin") not in answer_guard.MODEL_ORIGINS]
+    documents = _source_texts(contexts)
     owned = figure_owner.clashes(content, documents) if content and documents else []
     asked_owned = bool(owned)
     # 41/3 (AD3, UC39): a figure the question asks for left out, one source row counted
     # twice from two overlapping passages, a billed amount taken off the unbilled one;
     # (AD6, UC29) a record called missing from a file that holds it
-    unasked = asked_figures.missing(content, question) if content else []
+    unasked = asked_figures.missing(content, question, documents) if content else []
     twice = record_twice.found(content, contexts) if content and contexts else []
     offset = billed_offset.found(content, contexts or ()) if content else []
     absent = absence_check.found(content, contexts) if content and contexts else []
@@ -2053,8 +2058,21 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
         labels.append(figure_owner.NOTED_LABEL)
         notes.append(figure_owner.note(owned, script_lang))
     if any(asked_41) and content:
-        # 41/3: still so after the second call: said under the answer, never changed
-        left = (asked_figures.missing(content, question) if asked_41[0] else [],
+        # 41/3: still so after the second call: said under the answer; 42/2 (AE4): a
+        # missing claim the box's complete comparison contradicts is put right instead
+        if asked_41[3]:
+            content, fixed = absence_check.repair(content, contexts, script_lang)
+            if fixed:
+                sys.stderr.write("[adapter] answer: missing claims corrected %s\n" % fixed)
+                labels.append(absence_check.FIXED_LABEL)
+        if asked_41[2]:
+            # 42/2 (AE2): the unbilled amount written as the unbilled items' sum
+            content, fixed = billed_offset.repair(content, contexts, script_lang)
+            if fixed:
+                sys.stderr.write("[adapter] answer: billed amount no longer taken off\n")
+                labels.append(billed_offset.FIXED_LABEL)
+                notes.extend(fixed)
+        left = (asked_figures.missing(content, question, documents) if asked_41[0] else [],
                 record_twice.found(content, contexts) if asked_41[1] else [],
                 billed_offset.found(content, contexts) if asked_41[2] else [],
                 absence_check.found(content, contexts) if asked_41[3] else [])

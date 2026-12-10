@@ -275,6 +275,7 @@ import updates  # noqa: E402
 import user_profile  # noqa: E402
 import voice  # noqa: E402
 import watch  # noqa: E402
+import whole_table  # noqa: E402
 import workpack  # noqa: E402
 import wsfs  # noqa: E402
 from meta import MetaMirror, under as _under_path  # noqa: E402
@@ -2336,6 +2337,40 @@ def _register_compare(query, files, req_scope, access, fetched=None):
         return None
 
 
+def _whole_tables(contexts, req_scope, access, reads=None):
+    """whole_table.whole over the passages, each table file read whole from the RAG
+    (its document_context response kept in `reads`, {path: response}, for the register
+    comparison after it); the passages unchanged when the RAG cannot be read."""
+    check = _visible(access)
+
+    def read(path):
+        if not (req_scope.contains_path(path) and check(path)):
+            return [], None
+        try:
+            corpus_id = req_scope.corpus_id_for_path(path)
+        except ValueError:
+            return [], None
+        res = rag_post_json("/rag/document_context",
+                            {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                             "source_path": corpus.norm(path),
+                             "max_context_tokens": ANALYZE_DOC_MAX_TOKENS,
+                             "access": access.as_rag()})
+        if reads is not None:
+            reads[path] = res
+        document = res.get("document") or {}
+        # The RAG falls back to a same-named file elsewhere: only this one counts.
+        if corpus.norm(document.get("source_path") or path) != corpus.norm(path):
+            return [], None
+        return [c for c in _visible_contexts(res.get("contexts") or [], access)
+                if corpus.norm(c.get("source_path") or "") == corpus.norm(path)], document
+
+    try:
+        return whole_table.whole(contexts, read)
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] whole table unavailable: %s\n" % e)
+        return contexts, []
+
+
 def _focus_tables(contexts, req_scope, access, source_paths):
     """The files an Office chat's focus compares registers in (X34): the named or
     selected files, else every visible file of the scope in a unit
@@ -2716,6 +2751,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     review_plan = None
     review_info = None
     pin_info = None
+    table_reads = {}
     if (action is None and not analysing and chat_sample is None and not chat_only
             and reshape is None
             and planned is None and FULL_REVIEW["enabled"] and llm.GENERATE != "off"
@@ -2805,6 +2841,12 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             naming = query if retrieval_query == query else "%s\n%s" % (query, retrieval_query)
             contexts, pin_info = _record_pin(naming, contexts, req_scope, access,
                                              source_paths, office_focus)
+        if action is None and not evidence_ids:
+            # 42/2 (AE2): a small table's passages overlap and miss rows; it is given
+            # whole, every row once.
+            contexts, given = _whole_tables(contexts, req_scope, access, table_reads)
+            if given:
+                res.setdefault("debug", {})["whole_tables"] = given
     contexts = _visible_contexts(contexts, access)
     if action is None and not source_paths and doc_target is None:
         # Our own earlier outputs and what the drive marks as not a source (AC9)
@@ -2826,10 +2868,16 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             query if retrieval_query == query else "%s\n%s" % (query, retrieval_query),
             review_plan["files"] if review_plan is not None
             else _focus_tables(contexts, req_scope, access, source_paths),
-            req_scope, access, (review_plan or {}).get("fetched"))
+            req_scope, access,
+            dict(table_reads, **((review_plan or {}).get("fetched") or {})))
         if compared is not None:
             contexts = compared["contexts"] + contexts
             res.setdefault("debug", {})["register_compare"] = compared["info"]
+            # 42/2 (AE4): a file reading's "not in the excerpts" gives way to the
+            # comparison over every row
+            contexts, settled = register_compare.settle(contexts)
+            if settled:
+                res["debug"]["register_compare"]["settled"] = settled
     if chat_sample is not None:
         # E32 S7: the approved company fields this caller may see, a source the
         # answer cites (not the background), on this path only.

@@ -34,6 +34,7 @@ import datetime
 import re
 import unicodedata
 
+import absence_check
 import register_tally
 
 ORIGIN = "register-compare"
@@ -297,6 +298,14 @@ def _contexts(result, documents):
                                    b.path: result["only_b"][:MAX_KNOWN]},
                           "checked": list(result.get("checked") or ()),
                           "gaps": sorted({g[0] for g in result["gaps"]}),
+                          # 42/2: what absence_check.repair writes in place of a wrong claim
+                          "names": [a.name, b.name], "key": a.key,
+                          "conflicts": [{"id": ident, "column": column, "value": value,
+                                         "other": "; ".join(
+                                             re.sub(r" at (?=\d)", " ", str(v)) if k == "event"
+                                             else "%s = %s" % (k, v) for k, v in theirs)}
+                                        for ident, column, value, theirs
+                                        in result["conflicts"][:MAX_LISTED]],
                           "complete": not gaps and len(result["shared"]) <= MAX_KNOWN}}
     out = [first]
     rows_b = [_row_line(r, b.sheet.headers) for i in flagged
@@ -342,3 +351,44 @@ def compare(question, tables, documents=None):
         contexts += found
         infos.append(info)
     return {"contexts": contexts, "info": {"pairs": infos}}
+
+
+READING_ORIGINS = ("review", "deep")
+SETTLED = ("(The box compared this file with %s over every row; its REGISTER COMPARISON "
+           "decides which records are missing or contradict. What this reading said was "
+           "missing came from parts of the file only and was left out: %d sentences.)")
+_SENTENCE = re.compile(r"(?<=[.!?;])\s+")
+
+
+def settle(contexts):
+    """42/2 (AE4, UC29): the model's reading of a file the box compared over every row
+    ("the excerpts have no entry for M-26-04418…M-26-04425") loses its sentences saying
+    a record is missing; the comparison says it. Only a complete comparison does so.
+    Returns (contexts, sentences left out)."""
+    registers = [c["register"] for c in contexts or ()
+                 if isinstance(c.get("register"), dict) and c["register"].get("complete")]
+    if not registers:
+        return contexts, 0
+    out, total = [], 0
+    for context in contexts:
+        path = context.get("source_path") or ""
+        register = next((r for r in registers if path in (r.get("tables") or ())), None)
+        if register is None or context.get("origin") not in READING_ORIGINS:
+            out.append(context)
+            continue
+        lines, dropped = [], 0
+        for line in str(context.get("text") or "").split("\n"):
+            parts = _SENTENCE.split(line)
+            kept = [s for s in parts if not (absence_check.absent_claim(s)
+                                             and absence_check.identifiers(s))]
+            dropped += len(parts) - len(kept)
+            if kept:
+                lines.append(" ".join(kept))
+        if not dropped:
+            out.append(context)
+            continue
+        other = [p.rsplit("/", 1)[-1] for p in register.get("tables") or () if p != path]
+        lines.append(SETTLED % (", ".join(other) or "the other table", dropped))
+        total += dropped
+        out.append(dict(context, text="\n".join(lines)))
+    return out, total
