@@ -1993,7 +1993,8 @@ _READY = ("kesz", "rendben", "ready", "done", "complete", "completed", "fertig",
 _CHECK_HEADERS = ("ellenorz", "check", "kesz", "ready", "prufung", "kontrol", "bereit")
 # 41/1: a checklist's name, and its column asking whether the proof is at hand
 _CHECKLIST_NAMES = ("ellenorzolista", "checklist", "checkliste", "tjekliste")
-_AVAILABLE_HEADERS = ("elerhet", "available", "verfugbar", "vorhanden", "tilgaeng")
+_AVAILABLE_HEADERS = ("elerhet", "available", "verfugbar", "vorhanden", "tilgaeng",
+                      "elokeszit", "prepared", "vorbereit", "forberedt")
 # A status header that names a verdict, not just a state ("Ellenőrzés eredménye").
 _VERDICT_HEADERS = tuple(stem for stem in _STATUS_HEADERS
                          if stem not in ("statusz", "status", "allapot", "state", "zustand",
@@ -2115,6 +2116,14 @@ def _split_verdicts(columns, labels, rows):
 
 # A source cell saying there is none ("forrás hiányzik", "no source"), 42/3.
 _NO_SOURCE = re.compile(r"\b(?:hiany\w*|nincs|missing|none|fehlt|keine|mangler|ingen)\b")
+# 42/3 (UC20 .59: "elvart_ertek" / "allaso_ertek"): a list of deviations naming its
+# commitment only as a value, beside the value asked for
+_VALUE_HEADERS = ("ertek", "value", "wert", "vaerdi")
+_ASKED_VALUE_HEADERS = ("elvar", "kert", "kovetelm", "expect", "requir", "asked", "erwart",
+                        "gefordert", "soll", "forvent", "krav")
+# a checklist's column of what to supply, beside its reasons, takes the computed note
+_SUPPLY_HEADERS = ("hianypotl", "potland", "nachreich", "nachzureich", "supplement",
+                   "eftersend")
 
 
 def _cleared(keyed, skip, verdicts, extra, matrix, records, texts):
@@ -2139,7 +2148,11 @@ def _cleared(keyed, skip, verdicts, extra, matrix, records, texts):
         taken = set(requirement) | set(roles["commitment"]) | set(roles["source"])
         reasons = [column for column in columns if column not in taken and
                    _has(_header(column, labels.get(column)), reasons_headers)]
-        if not requirement or not roles["commitment"]:
+        commitment = roles["commitment"] or [
+            column for column in columns if column not in taken and column not in reasons
+            and _has(_header(column, labels.get(column)), _VALUE_HEADERS)
+            and not _has(_header(column, labels.get(column)), _ASKED_VALUE_HEADERS)]
+        if not requirement or not commitment:
             continue
         for number, code in codes.items():
             if code in found or (matrix and verdicts.get(code, ("met",))[0] == "open") or \
@@ -2152,7 +2165,7 @@ def _cleared(keyed, skip, verdicts, extra, matrix, records, texts):
                                 if not _empty(row[columns.index(name)]))
             asked = cells(requirement)
             said = " ".join(_without_deviation(row[columns.index(name)])
-                            for name in roles["commitment"]
+                            for name in commitment
                             if not _empty(row[columns.index(name)]))
             if not asked.strip() or not said.strip():
                 continue
@@ -2396,6 +2409,7 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
     changes, omitted, contradicted, misaligned, additions = [], [], [], [], []
     cleared = _cleared(keyed, main if matrix else None, verdicts, extra, matrix, records,
                        texts)
+    documents = texts
     texts = {key: " ".join(str(value) for value in main_rows[number] if value not in (None, ""))
              for key, (_, number) in verdicts.items()}
     others = [item for item in keyed if item[0] is not main]
@@ -2487,6 +2501,16 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
         if found is None and not checklist:
             continue
         column, column_yes = found or (None, False)
+        asked_columns = [
+            name for name in _register_roles(table["columns"], table.get("labels") or {})[
+                "requirement"] if table["columns"].index(name) != key_column]
+
+        def asked_of(number, rows=rows):
+            text = " ".join(str(rows[number][table["columns"].index(name)])
+                            for name in asked_columns
+                            if not _empty(rows[number][table["columns"].index(name)]))
+            counted = _counted(text, records, documents) if text.strip() else None
+            return counted if counted and counted[2] != "-" else None
         for number, key in (codes.items() if found else ()):
             verdict = verdicts.get(key, ("",))[0]
             cell = rows[number][position]
@@ -2512,29 +2536,42 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
                 # "hiányos" may still mean a missing document
                 new = _list_wording(rows, position, column_yes).get("met") or \
                     str(main_rows[verdicts[key][1]][status]).split(";")[0].strip()
-            elif key in cleared and verdict != "open" and state == "open":
-                # 42/3: "HIÁNYPÓTLÁS" of an item the engine took off the list of deviations
+            elif key in cleared and checklist and verdict != "open" and state == "open":
+                # 42/3: "HIÁNYPÓTLÁS" of an item the engine took off the list of deviations;
+                # another table's state ("nincs tanúsítvány") is no verdict of the item
                 new = _list_wording(rows, position, column_yes).get("met") or words["met"]
-                freed = True
+                freed = (words["computed"].format(said=cleared[key][0], asked=cleared[key][1]),
+                         cleared[key][2])
+            elif checklist and records and verdict != "open" and state == "met" and \
+                    asked_of(number):
+                # 42/3 (AE3, UC20 .59 K10 "igen" with REF-12, which may not be named):
+                # fewer of a register's rows meet the conditions than the item asks for
+                count, asked, ids = asked_of(number)
+                new = _list_wording(rows, position, column_yes).get("open") or \
+                    words["deviation"]
+                first = ids.split(",")[0].strip()
+                freed = (words["count"].format(count=count, asked=asked, said=ids),
+                         next((record["name"] for record in records
+                               if any(first in row for row in record["rows"])),
+                              table["name"]))
             else:
                 continue
             changes.append({"table": table["name"], "row": number, "column": column,
                             "old": cell, "new": new, "code": key,
-                            "against": cleared[key][2] if freed else main["name"]
+                            "against": freed[1] if freed else main["name"]
                             if key in verdicts else register[0]["name"]})
             rows[number][position] = new
             if freed:
-                note = words["computed"].format(said=cleared[key][0], asked=cleared[key][1])
                 for name in table["columns"]:
                     at = table["columns"].index(name)
                     if at in (position, key_column) or not _has(
                             _header(name, (table.get("labels") or {}).get(name)),
-                            dict(_LIST_ROLES)["reasons"]):
+                            dict(_LIST_ROLES)["reasons"] + _SUPPLY_HEADERS):
                         continue
                     changes.append({"table": table["name"], "row": number, "column": name,
-                                    "old": rows[number][at], "new": note, "code": key,
-                                    "against": cleared[key][2], "note": True})
-                    rows[number][at] = note
+                                    "old": rows[number][at], "new": freed[0], "code": key,
+                                    "against": freed[1], "note": True})
+                    rows[number][at] = freed[0]
         against = [key for key in against if found and
                    any(code == key and _state(rows[number][position], column_yes) == "open"
                        for number, code in codes.items())]
@@ -2630,8 +2667,17 @@ def _list_wording(rows, position, yes):
             text = str(value).strip()
             counts.setdefault(state, {}).setdefault(text, 0)
             counts[state][text] += 1
-    return {state: max(seen.items(), key=lambda item: (item[1], -len(item[0])))[0]
-            for state, seen in counts.items()}
+    found = {state: max(seen.items(), key=lambda item: (item[1], -len(item[0])))[0]
+             for state, seen in counts.items()}
+    if yes and len(found) < 2:
+        # a yes/no column holding one of its words names the other in the same language
+        words = {fold(text).strip() for seen in counts.values() for text in seen}
+        for pair in (("igen", "nem"), ("yes", "no"), ("ja", "nein"), ("ja", "nej")):
+            if words & set(pair):
+                found.setdefault("met", pair[0])
+                found.setdefault("open", pair[1])
+                break
+    return found
 
 
 def _tally(rows, codes, status):

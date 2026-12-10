@@ -1554,6 +1554,51 @@ class Computed59Test(unittest.TestCase):
         self.assertEqual(changed[("K11", "allapot")], "KÉSZ")
         self.assertIn("a rendszer számolta", changed[("K11", "megjegyzes")])
 
+    def test_a_list_of_values_and_a_prepared_checklist_take_the_engines_verdicts(self):
+        # UC20 .59 run 3: the list names the commitment only as a value; the checklist
+        # asks "előkészített-e" (igen / nem) and says "igen" for K10, whose references
+        # include REF-12, which may not be named; the certificate table's "nincs
+        # tanúsítvány" is no verdict of K11
+        register = {"name": "referencialista.csv",
+                    "headers": ["ref_azon", "ugyfel", "ev", "mero_db", "kozolheto"],
+                    "rows": [["REF-09", "Mecsekvidéki", "2023", "120", "igen"],
+                             ["REF-12", "Északi", "2024", "200", "nem (nem járult hozzá)"],
+                             ["REF-14", "Rábamenti", "2025", "64", "igen"]]}
+        texts = [("AS-05.md", "3. Referencia csak közölhető=igen jelöléssel nevezhető meg.")]
+        deviations = {"name": "Eltéréslista",
+                      "columns": ["kerdes_azon", "kerdes", "elvart_ertek", "allaso_ertek",
+                                  "elteres_tipusa"], "labels": {},
+                      "rows": rows(("K11", "85 db szállítása 8 héten belül",
+                                    "85 db, 8 héten belül",
+                                    "Standard vállalás: 100 db-ig 6 hét", "nem teljesül"))}
+        certificates = {"name": "Tanúsítvány-állapotlista",
+                        "columns": ["kerdes_azon", "allapot", "megjegyzes"], "labels": {},
+                        "rows": rows(("K10", "nincs tanúsítvány", "Referencia"),
+                                     ("K11", "nincs tanúsítvány", "Kereskedelmi"))}
+        question = ("3 db referencia az elmúlt 5 évből (2021-2026), egyenként legalább 50 "
+                    "db mérő")
+        checklist = {"name": "Beadási ellenőrzőlista",
+                     "columns": ["kerdes_azon", "kerdes", "elokeszitett_e",
+                                 "hianypotlas_hozzavaloja"], "labels": {},
+                     "rows": rows(("K10", question, "igen", ""),
+                                  ("K11", "85 db szállítása 8 héten belül", "nem",
+                                   "a standard nem teljesíti a 8 hetet"))}
+        found = guard.cross_check([deviations, certificates, checklist], records=[register],
+                                  texts=texts, lang="Hungarian")
+        self.assertEqual([(item["table"], item["code"]) for item in found["removals"]],
+                         [("Eltéréslista", "K11")])
+        changed = {(change["table"], change["code"], change["column"]): change["new"]
+                   for change in found["changes"]}
+        self.assertEqual(sorted(changed), [
+            ("Beadási ellenőrzőlista", "K10", "elokeszitett_e"),
+            ("Beadási ellenőrzőlista", "K10", "hianypotlas_hozzavaloja"),
+            ("Beadási ellenőrzőlista", "K11", "elokeszitett_e"),
+            ("Beadási ellenőrzőlista", "K11", "hianypotlas_hozzavaloja")])
+        self.assertEqual(changed[("Beadási ellenőrzőlista", "K10", "elokeszitett_e")], "nem")
+        self.assertIn("REF-09, REF-14", changed[("Beadási ellenőrzőlista", "K10",
+                                                 "hianypotlas_hozzavaloja")])
+        self.assertEqual(changed[("Beadási ellenőrzőlista", "K11", "elokeszitett_e")], "igen")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2914,7 +2914,11 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   belül" against "6 hét, 100 db-ig") leaves that list and the lists of exceptions joined
   to it, and an open checklist status of the code turns done with a "computed by the
   system" note (`cross_check` "removals", `tablestore.delete_rows`); this works without
-  a matrix too, and is reported as `control_cleared`.
+  a matrix too, and is reported as `control_cleared`. A list naming the commitment only
+  as a value ("elvart_ertek" / "allaso_ertek") is read the same way, and a checklist
+  asking whether the proof is prepared ("előkészített-e": igen / nem) is a status
+  column. A checklist's "igen" / "kész" for an item asking a number of a register's
+  rows turns open when fewer rows meet its conditions (the engine's count, K10).
   The planner's question about a code past the last one of a list the
   documents hold ("Van-e KOV-13?" beside KOV-01..KOV-12, `item_checks.beyond_lists`) is
   dropped with a note; a gap inside the list is still asked. A question whether to
