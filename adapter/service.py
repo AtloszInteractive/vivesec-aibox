@@ -195,6 +195,8 @@ import build_info  # noqa: E402
 import clamd  # noqa: E402
 import clamav_defs  # noqa: E402
 import confidence  # noqa: E402
+import cost_margin  # noqa: E402
+import answer_guard  # noqa: E402
 import conversations  # noqa: E402
 import corpus  # noqa: E402
 import deck_outline  # noqa: E402
@@ -2390,6 +2392,65 @@ def _whole_tables(contexts, req_scope, access, reads=None):
         return contexts, []
 
 
+def _cost_margin(query, contexts, files, req_scope, access, fetched):
+    """cost_margin.precompute over the table files among the passages and `files` (the
+    focus or the review's files), each read whole from the RAG or taken from `fetched`
+    ({path: document_context response}, extended here); the cost rate from the passages,
+    else from the other `files`. None when nothing is worked out or the RAG cannot be read
+    (43/1, AE2)."""
+    if not cost_margin.asks(query):
+        return None
+    check = _visible(access)
+    paths = [c.get("source_path") for c in contexts if c.get("source_path")]
+    paths = [p for p in dict.fromkeys(paths + list(files or ())) if p]
+
+    def read(path):
+        if not (req_scope.contains_path(path) and check(path)):
+            return [], None
+        try:
+            corpus_id = req_scope.corpus_id_for_path(path)
+        except ValueError:
+            return [], None
+        res = fetched.get(path)
+        if res is None:
+            res = rag_post_json("/rag/document_context",
+                                {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                                 "source_path": corpus.norm(path),
+                                 "max_context_tokens": ANALYZE_DOC_MAX_TOKENS,
+                                 "access": access.as_rag()})
+            fetched[path] = res
+        document = res.get("document") or {}
+        # The RAG falls back to a same-named file elsewhere: only this one counts.
+        if corpus.norm(document.get("source_path") or path) != corpus.norm(path):
+            return [], None
+        return [c for c in _visible_contexts(res.get("contexts") or [], access)
+                if corpus.norm(c.get("source_path") or "") == corpus.norm(path)], document
+
+    tables = [p for p in paths if workpack.extension(p) in office_suggest.TABLE_EXTENSIONS]
+    others = [p for p in dict.fromkeys(files or ()) if p not in tables]
+    texts = [(c.get("source_path") or "", c.get("text") or "") for c in contexts
+             if c.get("origin") not in answer_guard.MODEL_ORIGINS]
+
+    def more_texts():
+        out = []
+        for path in others[:cost_margin.MAX_TEXT_FILES]:
+            chunks, _ = read(path)
+            out.extend((path, c.get("text") or "") for c in chunks)
+        return out
+
+    try:
+        read_tables = []
+        for path in tables[:cost_margin.MAX_TABLE_FILES]:
+            chunks, document = read(path)
+            if chunks and document is not None:
+                read_tables.append((path, chunks, document))
+                texts.extend((path, c.get("text") or "") for c in chunks)
+        return cost_margin.precompute(query, read_tables, texts, more_texts)
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] cost pre-calculation unavailable: %s\n" % e)
+        return None
+
+
 def _focus_tables(contexts, req_scope, access, source_paths):
     """The files an Office chat's focus compares registers in (X34): the named or
     selected files, else every visible file of the scope in a unit
@@ -2897,6 +2958,20 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             contexts, settled = register_compare.settle(contexts)
             if settled:
                 res["debug"]["register_compare"]["settled"] = settled
+    if (action is None and reshape is None and not chat_only and not analysing
+            and chat_sample is None and deep_call is None and cost_margin.asks(query)):
+        # 43/1 (AE2): the cost of a client's hours and its margin, worked out by the box
+        # over every row of the time sheet, first: the answer cites them.
+        focus_files = review_plan["files"] if review_plan is not None else \
+            _focus_tables(contexts, req_scope, access, source_paths) \
+            if office_focus is not None else []
+        costed = _cost_margin(
+            query if retrieval_query == query else "%s\n%s" % (query, retrieval_query),
+            contexts, focus_files, req_scope, access,
+            dict(table_reads, **((review_plan or {}).get("fetched") or {})))
+        if costed is not None:
+            contexts = costed["contexts"] + contexts
+            res.setdefault("debug", {})["cost_margin"] = costed["info"]
     if chat_sample is not None:
         # E32 S7: the approved company fields this caller may see, a source the
         # answer cites (not the background), on this path only.
