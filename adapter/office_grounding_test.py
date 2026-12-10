@@ -342,7 +342,7 @@ class ServiceTest(StandaloneHttpCase):
         for path in TEXTS:
             self.mirror.upsert(path, file=True, mtime=1, size=1)
 
-    def post(self, path, body):
+    def post(self, path, body, timeout=None):
         self.calls.append((path, body))
         if path == "/rag/search_context":
             allowed = set(body.get("source_paths") or [])
