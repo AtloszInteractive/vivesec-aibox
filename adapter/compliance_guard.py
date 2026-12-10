@@ -1390,8 +1390,17 @@ def review(columns, labels, rows, lang="", records=None, texts=None, strict=()):
     for row in rows:
         asked_text, said_text = joined(row, requirement), joined(row, commitment)
         asked, said = _subjects(asked_text), _subjects(said_text)
+        own = bool(asked and said) and _score(said, asked) > 0
+        if asked and said and not own and source:
+            # 42/3 (UC20 .59 K11, K14): a commitment of figures only ("6 hét 100 db-ig",
+            # "1 alkalom 4 óra") whose source cell names the subject and holds its figures
+            # ("Szállítási határidő | 100 db-ig 6 hét") is its own requirement's
+            cited = joined(row, source)
+            figures, held = set(_figures(said_text)), set(_figures(cited))
+            own = bool(figures & held) and figures <= held | set(_figures(asked_text)) and \
+                _score(_subjects(cited), asked) > 0
         terms.append({"asked_text": asked_text, "said_text": said_text, "asked": asked,
-                      "said": said, "own": bool(asked and said) and _score(said, asked) > 0,
+                      "said": said, "own": own,
                       "empty": all(_empty(row[index[column]]) for column in commitment)})
 
     def denied(row):

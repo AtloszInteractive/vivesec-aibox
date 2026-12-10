@@ -1662,6 +1662,24 @@ class Computed59Test(unittest.TestCase):
         added = {item["code"]: item["row"] for item in found["additions"]}
         self.assertEqual(added["K14"][2:4], ["IGAZ", "igen"])
 
+    def test_a_commitment_of_figures_its_source_names_the_subject_of_is_its_own(self):
+        # UC20 .59 (42/3 run q20_1): "Igen, standard 6 hét 100 db-ig" beside the source
+        # "Szállítási határidő | 100 db-ig 6 hét" was taken for another requirement's
+        columns = ["kerdes_azon", "kerdes", "allapot", "tervezett_vallalas", "forras"]
+        plan = rows(("K11", "85 db szállítása 8 héten belül", "IGAZOLHATÓ",
+                     "Igen, standard 6 hét 100 db-ig, 8 hét kérés teljesíthető",
+                     "AS-05, Standard vállalások táblázat: Szállítási határidő | 100 db-ig "
+                     "6 hét"),
+                    ("K14", "Helyszíni kezelői oktatás", "IGAZOLHATÓ",
+                     "Igen, 1 alkalom 4 óra (nem kötelező)",
+                     "AS-05, Standard vállalások táblázat: Helyszíni oktatás | 1 alkalom, "
+                     "4 óra"),
+                    ("K09", "Jótállás legalább 24 hónap", "IGAZOLHATÓ", "Igen, 6 hét",
+                     "AS-05, Standard vállalások táblázat: Jótállás | 24 hónap"))
+        fixes = guard.review(columns, {}, plan, "hu")
+        self.assertEqual([(plan[fix["row"]][0], fix["reason"]) for fix in fixes],
+                         [("K09", "off_subject")])
+
 
 if __name__ == "__main__":
     unittest.main()

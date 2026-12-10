@@ -2925,7 +2925,10 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   list judging such an item met puts it on the lists of deviations with the count.
   A status written as true ("IGAZ", "true", "wahr", "sandt") reads met like "kész" unless
   denied, and a checklist's "forrás rendelkezésre áll" igen / nem is its at-hand column,
-  so a row completed into such a list takes the list's own words.
+  so a row completed into such a list takes the list's own words. A commitment of figures
+  only ("Igen, standard 6 hét 100 db-ig") is its own requirement's, not `off_subject`,
+  when its source cell names the requirement's subject and holds one of its figures, the
+  others being the requirement's ("Szállítási határidő | 100 db-ig 6 hét").
   The planner's question about a code past the last one of a list the
   documents hold ("Van-e KOV-13?" beside KOV-01..KOV-12, `item_checks.beyond_lists`) is
   dropped with a note; a gap inside the list is still asked. A question whether to
