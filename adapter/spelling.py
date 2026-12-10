@@ -392,7 +392,7 @@ def _sentence(text, start, end, limit=220):
     return sentence
 
 
-def prompt(code, unknown, contexts, hyphens=None, near=None):
+def prompt(code, unknown, contexts, hyphens=None, near=None, foreign=()):
     lines = ["WORDS:"]
     for i, word in enumerate(unknown, 1):
         suggestions = ", ".join(unknown[word][:MAX_SUGGESTIONS]) or "-"
@@ -411,6 +411,12 @@ def prompt(code, unknown, contexts, hyphens=None, near=None):
         if word.lower() in (FOREIGN_SLIPS.get(code) or ()):
             line += (" (a word of another language, no term: give the %s word it means "
                      "in that sentence)" % LANG_NAMES[code])
+        elif word in (foreign or ()):
+            # 42/7 (AE17): "hazır", "observationlódik", "observable"
+            line += (" (a word of another language, or an English stem with a %s ending: "
+                     "give the %s word it means in that sentence, in the same form; keep it "
+                     "only when it is a term %s texts write as it is)"
+                     % (LANG_NAMES[code], LANG_NAMES[code], LANG_NAMES[code]))
         lines.append(line)
     return SYSTEM % (LANG_NAMES[code], LANG_NAMES[code]), "\n".join(lines)
 
@@ -673,6 +679,19 @@ def _unit_tails(texts, words):
 GLUED_STEMS = {"hu": {"javintézked": "javító intézked"}}
 ENGLISH_STEMS = {"hu": {"consistency": "konzisztencia", "completeness": "teljesség",
                         "compliance": "megfelelőség", "plausibility": "hihetőség"}}
+# 42/7 (AE8, the .59 run): the model's own misformed words, by the stem every form of them
+# starts with; the dictionary rejects them but suggests no word meant ("Elérségi adatok",
+# demo 01's signature: "Elértségi") or takes them ("addicionálisan", UC04 chat: a word no
+# Hungarian text writes). A form a source writes stays.
+WRONG_STEMS = {"hu": {"elérség": "elérhetőség", "összoglal": "összefoglal",
+                      "addicionálisan": "emellett", "addicionális": "további"}}
+# 42/7 (AE8, UC29 "8 fájtra"): "fájt" (the past of "fáj", it hurt) with a noun's case
+# ending is "fájl"; "fájtok", "fájtak", "fájtam" are the verb's own forms and stay.
+_FILE_SLIP = re.compile(r"(?<![\w-])([Ff])ájt(ra|ba|ban|ból|ról|hoz|tól|nál|nak|on|ként|ja|"
+                        r"jának|jában|jából|jára|ját|jai|jaiban|jainak)(?![\w-])")
+# 42/7 (AE8, CP-5 "Ezrei levél"): "Ezrei" (its thousands) never starts a sentence; the
+# model meant "Ez a".
+_EZREI = re.compile(r"(?m)(?:^|(?<=[.!?]\s))Ezrei (?=[a-záéíóöőúüű])")
 # A code's article by how its first letter is read (UC14/CP-5 "az HV-IP200"): only the
 # letters every reading starts the same way (H: "há", HV as a word; F: "ef" or "f" is left).
 _CONSONANT_CODE = "BCDGHJKPQTVWZ"
@@ -732,7 +751,14 @@ def _own_fixes(texts, code, fix, allowed=""):
         rules.append(rule(re.compile(r"(?<![\w./\\@#-])(%s)-(?=[^\W\d_])" % "|".join(
             map(re.escape, english)), re.IGNORECASE),
             lambda m: _cased(m.group(1), english[m.group(1).lower()]) + "-", True))
+    wrong = WRONG_STEMS.get(code) or {}
+    if wrong:
+        rules.append(rule(re.compile(r"(?<![\w./\\@#-])(%s)([^\W\d_]*)" % "|".join(
+            map(re.escape, sorted(wrong, key=len, reverse=True))), re.IGNORECASE),
+            lambda m: _cased(m.group(1), wrong[m.group(1).lower()]) + m.group(2), True))
     if code == "hu":
+        rules.append(rule(_FILE_SLIP, lambda m: m.group(1) + "ájl" + m.group(2), True))
+        rules.append(rule(_EZREI, lambda m: "Ez a ", True))
         rules.append(rule(_ARTICLE_AZ, lambda m: m.group(1) + " "))
         rules.append(rule(_ARTICLE_A, lambda m: m.group(1) + "z "))
     rules.append(rule(_GLUED_COMMA, lambda m: ", "))
@@ -745,6 +771,64 @@ def _own_fixes(texts, code, fix, allowed=""):
 # answer that are no word of it and no term; the model's translation is taken whatever its
 # distance (the dictionary still has to take it).
 FOREIGN_SLIPS = {"hu": frozenset("bisa yang dengan untuk tidak sudah karena juga".split())}
+# 42/7 (AE17, real files: "hazır", "observationlódik", "observable"): a word the dictionary
+# rejects that is written with a letter no Hungarian word has ("ı", "ş"), or that is an
+# English stem with a Hungarian ending, is another language's too; so is an English word
+# with an English suffix the Hungarian dictionary itself rejects (the check takes English
+# words, _foreign_english asks again without them).
+_HU_ALPHABET = frozenset("abcdefghijklmnopqrstuvwxyzáéíóöőúüű")
+_ENGLISH_SUFFIX = r"(?:tion|sion|ment|ness|ship|ance|ence|able|ible|ity|ous|ful|less)"
+_ENGLISH_STEM_HU = re.compile(r"[a-z]{3,}%s(?=[a-záéíóöőúüű]{2,}$)" % _ENGLISH_SUFFIX)
+_ENGLISH_DERIVED = re.compile(r"[a-z]{3,}%ss?" % _ENGLISH_SUFFIX)
+# Only a word of a Hungarian sentence (two lower-case accented words or more; names do not
+# count) is asked about: an English sentence (a quotation, an English source's line), a
+# table row, a quoted or bracketed part (a gloss: "variancia-híd (variance bridge)"), a
+# lone item of a comma list (data values: "no_receipt, quantity, no_order") and a word
+# naming a column or a code ("a difference oszlop") stay as they are.
+_SENTENCE = re.compile(r"[^.!?;\n]+")
+_ACCENTED_WORD = re.compile(r"(?<!\w)[a-záéíóöőúüű]*[áéíóöőúüű][a-záéíóöőúüű]*")
+_SET_APART = re.compile(r"\([^()]*\)|\[[^\[\]]*\]|'[^']*'|\"[^\"]*\"|[„“”][^„“”]*[“”]|`[^`]*`")
+_NAMING = re.compile(r"[a-z]+(?=\s+(?:oszlop|mező|táblá|tábla|kód|érték|típus)\w*)")
+FOREIGN_LANGS = ("hu",)
+
+
+def _foreign_form(word):
+    lower = word.lower()
+    return any(c.isalpha() and c not in _HU_ALPHABET for c in lower) or \
+        bool(_ENGLISH_STEM_HU.match(lower))
+
+
+def _hungarian_sentence_words(texts):
+    """The words of the sentences of `texts` written in Hungarian (_SENTENCE's rule)."""
+    found = set()
+    for text in texts:
+        for line in (text or "").split("\n"):
+            if line.lstrip().startswith("|"):
+                continue
+            for sentence in _SENTENCE.findall(_SET_APART.sub(" , ", line)):
+                if len(_ACCENTED_WORD.findall(sentence)) < 2:
+                    continue
+                naming = set(_NAMING.findall(sentence))
+                for part in sentence.split(","):
+                    words = re.findall(r"(?<![-\w])[^\W\d_]+(?![-\w])", part)
+                    if len(words) > 1 and "_" not in part:
+                        found.update(word for word in words if word not in naming)
+    return found
+
+
+def _foreign_english(code, words, rejected, texts=()):
+    """The lower-case English words with an English suffix (_ENGLISH_DERIVED) of `words`
+    in a Hungarian sentence of `texts` the dictionary of `code` rejects without the
+    English one; {} when it cannot tell."""
+    inside = _hungarian_sentence_words(texts)
+    asked = [word for word in words if word not in rejected and word.islower() and
+             _ENGLISH_DERIVED.fullmatch(word) and word in inside]
+    if not asked:
+        return {}
+    try:
+        return _rag_spell(code, asked)
+    except Unavailable:
+        return {}
 
 
 def _translation(word, value):
@@ -823,6 +907,16 @@ def _check_texts(texts, lang, allowed="", ask=None):
             stats["skipped"] = "too many unknown words (%d of %d)" % (len(unknown), len(words))
             return texts, stats
         stats["unknown"] = list(unknown)
+        foreign = set()
+        if current == "fix" and code in FOREIGN_LANGS and ask is not None:
+            # 42/7 (AE17): another language's words, given to the model to translate
+            foreign = {word for word in unknown if _foreign_form(word)}
+            for word, found in _foreign_english(code, words, rejected_all, texts).items():
+                unknown[word] = found
+                foreign.add(word)
+                stats["unknown"].append(word)
+            if foreign:
+                stats["foreign"] = sorted(foreign)
         # Test 10 (33/6): a word without its accents the dictionary knows one way only
         # (41/5: or one way the sources write)
         preferred = _prose_words(allowed) if current == "fix" and code == "hu" else set()
@@ -857,7 +951,7 @@ def _check_texts(texts, lang, allowed="", ask=None):
             for start, end, word in found:
                 if word in chosen and word not in contexts:
                     contexts[word] = _sentence(text, start, end)
-        system, user = prompt(code, chosen, contexts, hyphens, near)
+        system, user = prompt(code, chosen, contexts, hyphens, near, foreign)
         try:
             reply = ask(system, user)
         except Exception as e:  # noqa: BLE001 -- only the dictionary's certain fixes then
@@ -873,8 +967,9 @@ def _check_texts(texts, lang, allowed="", ask=None):
             given = answers.get(word) if word in chosen else None
             value = _candidate(word, given, unknown[word], hyphens.get(word, ())) \
                 or (word in chosen and answers and _accent_only(word, unknown[word])) \
-                or (not isinstance(given, str) and _dictionary_fix(word, unknown[word])) \
-                or (word.lower() in slips and _translation(word, given))
+                or ((not isinstance(given, str) or given.strip() == word) and
+                    word not in foreign and _dictionary_fix(word, unknown[word])) \
+                or ((word.lower() in slips or word in foreign) and _translation(word, given))
             if value:
                 proposed[word] = value
         for word, term in near.items():

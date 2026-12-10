@@ -57,6 +57,25 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(out["contexts"][0]["origin"], rc.ORIGIN)
         # The log's own rows of the flagged record travel along, verbatim.
         self.assertIn("idopont: 2026-03-02 09:40; tetel_id: T-0002", out["contexts"][1]["text"])
+        self.assertEqual(out["contexts"][0]["register"]["conflicts"], [
+            {"id": "T-0002", "column": "atvetel", "value": "2026-03-02 08:10",
+             "other": "átvétel, regisztráció 2026-03-02 09:40"}])
+
+    def test_a_file_readings_missing_claim_gives_way_to_the_comparison(self):
+        # 42/2 (AE4): a full review's reading of the log "M-… is not in the excerpts"
+        out = rc.compare(QUESTION, [export(), log()])
+        reading = {"source_path": LOG, "origin": "review",
+                   "text": "A T-0001 átvétele 08:00. A T-0002 nem szerepel a részletekben. "
+                           "A T-0004 nem szerepel a naplóban."}
+        other = dict(reading, source_path="/storage/drives/lab/jegyzet.docx")
+        contexts, settled = rc.settle(out["contexts"] + [reading, other])
+        self.assertEqual(settled, 2)
+        text = contexts[-2]["text"]
+        self.assertIn("A T-0001 átvétele 08:00.", text)
+        self.assertNotIn("T-0002 nem szerepel", text)
+        self.assertNotIn("T-0004 nem szerepel", text)
+        self.assertIn(rc.SETTLED.split("%")[0][:20], text)
+        self.assertEqual(contexts[-1], other)
 
     def test_the_records_in_both_and_the_events_checked_are_said_and_kept(self):
         # 41/3 (AD6): the answer called records the passages showed no row of missing
@@ -68,7 +87,9 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(first["register"], {
             "tables": [EXPORT, LOG], "shared": ["T-0001", "T-0002", "T-0003"],
             "only": {EXPORT: ["T-0004"], LOG: []}, "checked": ["atvetel", "feldolgozas"],
-            "gaps": ["T-0003"], "complete": True})
+            "gaps": ["T-0003"], "complete": True,
+            "names": ["R1__rendszer_export.csv", "R1__esemenynaplo.csv"], "key": "tetel_id",
+            "conflicts": []})
         self.assertNotIn("register", out["contexts"][1])
         incomplete = rc.compare(QUESTION, [
             export(note="(12 further rows of this sheet were not indexed)"), log()])

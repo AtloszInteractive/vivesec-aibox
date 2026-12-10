@@ -42,10 +42,41 @@ class MissingTest(unittest.TestCase):
                        "A többlet 302 500 Ft; a fedezet nem állapítható meg a forrásokból."):
             self.assertEqual(af.missing(answer, UC39), [], answer)
 
+    def test_the_billed_flat_fee_as_the_margin_misses_it(self):
+        # 42/2 (AE2): the x422 measurement's answer (the .59 retest's first run alike)
+        answer = ("**Nem számlázott többlet:** 54 000 + 22 500 + 91 000 + 135 000 = "
+                  "**302 500 Ft**\n\n"
+                  "**Ügyfél fedezete:** az átalánydíj 140 000 Ft/hó [#2], ez már "
+                  "kiszámlázva [#3]. A fenti 302 500 Ft a fedezeten felüli, jóváhagyásra "
+                  "váró többlet.")
+        self.assertEqual(af.missing(answer, UC39), ["ügyfél fedezete"])
+        self.assertEqual(af.missing("A többlet 302 500 Ft.\n\n| Tétel | Fedezet |\n|---|---|\n"
+                                    "| Átalánydíj (kiszámlázva) | 140 000 Ft |", UC39),
+                         ["ügyfél fedezete"])
+        self.assertEqual(af.missing("A többlet 302 500 Ft. Fedezet: a kiszámlázott 140 000 Ft "
+                                    "mínusz 30,5 óra × 8 400 Ft = −116 200 Ft.", UC39), [])
+        self.assertIn("not the billed or flat fee itself", af.rule(["ügyfél fedezete"]))
+        self.assertNotIn("flat fee", af.rule(["nem számlázott többlete"]))
+
+    def test_a_margin_hedged_over_sources_with_a_cost_rate_misses_it(self):
+        # 42/2 (AE2): the x422 measurement's third run read "fedezet" as a collateral
+        answer = ("**Nem számlázott többlet:** 54 000 + 22 500 + 226 000 = **302 500 Ft**\n\n"
+                  "**Ügyfél fedezete:** A keresés nem hozott a kérdéshez releváns részletet "
+                  "az ügyfél fedezetéről. A mappában sem a fedezetre vonatkozó adat nem "
+                  "szerepelt.")
+        sources = ["Megbízási szerződés EF-02\nBelső önköltség (tervezéshez): 8 400 Ft/óra"]
+        self.assertEqual(af.missing(answer, UC39), [])
+        self.assertEqual(af.missing(answer, UC39, ["Átalánydíj 140 000 Ft/hó"]), [])
+        self.assertEqual(af.missing(answer, UC39, sources), ["ügyfél fedezete"])
+        # the surplus' hedge still answers it; a worked-out margin answers it
+        self.assertEqual(af.missing("A többlet nem állapítható meg. Fedezet: 140 000 − "
+                                    "256 200 = −116 200 Ft.", UC39, sources), [])
+
     def test_rule_and_note_quote_the_question(self):
         found = ["ügyfél fedezete"]
         self.assertIn("'ügyfél fedezete'", af.rule(found))
         self.assertIn("„ügyfél fedezete”", af.note(found, "Hungarian"))
+        self.assertIn("„Futtatás feladatként”", af.note(found, "Hungarian"))
         self.assertIn("'ügyfél fedezete'", af.note(found, "Klingon"))
 
 

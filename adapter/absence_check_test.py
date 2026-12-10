@@ -117,5 +117,44 @@ class RuleNoteTest(unittest.TestCase):
         self.assertTrue(ac.note(items, "Klingon"))
 
 
+class RepairTest(unittest.TestCase):
+    def test_the_real_answers_lose_the_wrong_rows_and_get_the_box_comparison(self):
+        # 42/2 (AE4): the .58/.59 answer's "no event entry at all" table of 8 samples
+        case = _real()
+        for key in ("answer_r1", "answer_r3"):
+            fixed, removed = ac.repair(case[key], case["contexts"], "Hungarian")
+            self.assertEqual(sorted(removed), ["M-26-%05d" % n for n in range(4418, 4425)], key)
+            self.assertEqual(ac.found(fixed, case["contexts"]), [], key)
+            self.assertIn("M-26-04425", fixed, key)
+            self.assertIn("**A doboz összevetése** (a(z) UC29__LIMS_export_2026-11-12.csv és "
+                          "a(z) UC29__mintakezelesi_esemenyek_2026-11-12.csv minden sora): "
+                          "14 rekord mindkét táblában szerepel.", fixed, key)
+            self.assertIn("hiányzik: M-26-04425.", fixed, key)
+            self.assertNotIn("\n\n\n", fixed)
+
+    def test_a_mixed_row_keeps_the_record_the_box_found_missing(self):
+        text = ("Hiányzó bejegyzések:\n\n| Minta | Megjegyzés |\n|---|---|\n"
+                "| M-26-04418, M-26-04425 | Nincs bejegyzés az eseménynaplóban [#2] |\n\n"
+                "Az M-26-04423 beérkezése ellentmondásos.")
+        register = dict(REGISTER, key="minta_id", conflicts=[
+            {"id": "M-26-04423", "column": "beerkezes", "value": "2026-11-12 09:12",
+             "other": "beérkezés 2026-11-12 10:20"}])
+        contexts = [dict(CONTEXTS[0], register=register)] + CONTEXTS[1:]
+        fixed, removed = ac.repair(text, contexts, "Hungarian")
+        self.assertEqual(removed, ["M-26-04418"])
+        self.assertIn("| M-26-04425 | Nincs bejegyzés az eseménynaplóban [#2] |", fixed)
+        self.assertIn("azonosító: minta_id", fixed)
+        self.assertIn("M-26-04423", fixed.split("**A doboz összevetése**")[1])
+        self.assertTrue(fixed.endswith("Az M-26-04423 beérkezése ellentmondásos."))
+
+    def test_without_a_complete_comparison_nothing_changes(self):
+        text = "Az M-26-04418 nem szerepel az eseménynaplóban."
+        contexts = [dict(CONTEXTS[0], register=dict(REGISTER, complete=False))] + CONTEXTS[1:]
+        self.assertEqual(ac.repair(text, contexts, "Hungarian"), (text, []))
+        self.assertEqual(ac.repair("Csak az M-26-04425 hiányzik az eseménynaplóból.",
+                                   CONTEXTS, "Hungarian"),
+                         ("Csak az M-26-04425 hiányzik az eseménynaplóból.", []))
+
+
 if __name__ == "__main__":
     unittest.main()

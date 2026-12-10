@@ -63,5 +63,40 @@ class FoundTest(unittest.TestCase):
         self.assertTrue(bo.note(found, "Klingon"))
 
 
+class RepairTest(unittest.TestCase):
+    def test_the_retest_answer_gives_the_unbilled_items_sum(self):
+        fixed, notes = bo.repair(RETEST, _contexts(), "Hungarian")
+        self.assertIn("**302 500 Ft**.", fixed.split("\n")[0])
+        self.assertNotIn("162 500", fixed)
+        self.assertNotIn("Levonva", fixed)
+        self.assertIn("| **Nem számlázott többlet** | **302 500 Ft** |", fixed)
+        self.assertIn("| Összesen | 302 500 Ft |", fixed)
+        self.assertEqual(bo.found(fixed, _contexts()), [])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("302 500 Ft", notes[0])
+        self.assertIn("162 500 Ft", notes[0])
+
+    def test_a_calculation_and_a_deducting_clause(self):
+        contexts = _contexts()
+        fixed, _ = bo.repair("Nem számlázott többlet: 302 500 − 140 000 = 162 500 Ft [#5].",
+                             contexts, "Hungarian")
+        self.assertEqual(fixed, "Nem számlázott többlet: 302 500 Ft [#5].")
+        fixed, _ = bo.repair("A nem számlázott többlet 302 500 Ft, ebből levonva a már "
+                             "kiszámlázott 140 000 Ft átalánydíjat, 162 500 Ft marad.",
+                             contexts, "Hungarian")
+        self.assertEqual(fixed, "A nem számlázott többlet 302 500 Ft, 302 500 Ft marad.")
+
+    def test_a_right_answer_is_left_alone(self):
+        self.assertEqual(bo.repair(RIGHT, _contexts(), "Hungarian"), (RIGHT, []))
+
+    def test_the_margin_keeps_the_billed_amount(self):
+        answer = ("Nem számlázott többlet: 302 500 − 140 000 = 162 500 Ft.\n"
+                  "| Fedezet: átalány mínusz önköltség | 140 000 Ft [#5] |")
+        fixed, notes = bo.repair(answer, _contexts(), "Hungarian")
+        self.assertEqual(fixed.split("\n"), ["Nem számlázott többlet: 302 500 Ft.",
+                                             answer.split("\n")[1]])
+        self.assertTrue(notes)
+
+
 if __name__ == "__main__":
     unittest.main()
