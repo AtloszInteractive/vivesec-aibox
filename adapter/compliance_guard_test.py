@@ -1599,6 +1599,44 @@ class Computed59Test(unittest.TestCase):
                                                  "hianypotlas_hozzavaloja")])
         self.assertEqual(changed[("Beadási ellenőrzőlista", "K11", "elokeszitett_e")], "igen")
 
+    def test_a_register_item_the_engine_counts_short_joins_the_list_of_deviations(self):
+        # UC20 .59 (42/3 run p20_1): the commitment plan names REF-09 and REF-14 for the 3
+        # references K10 asks; the list of deviations leaves K10 out, the checklist says
+        # "igazolható"
+        register = {"name": "referencialista.csv",
+                    "headers": ["ref_azon", "ugyfel", "ev", "mero_db", "kozolheto"],
+                    "rows": [["REF-09", "Mecsekvidéki", "2023", "120", "igen"],
+                             ["REF-12", "Északi", "2024", "200", "nem (nem járult hozzá)"],
+                             ["REF-14", "Rábamenti", "2025", "64", "igen"]]}
+        texts = [("AS-05.md", "3. Referencia csak közölhető=igen jelöléssel nevezhető meg.")]
+        question = ("3 db referencia az elmúlt 5 évből (2021-2026), egyenként legalább 50 "
+                    "db mérő")
+        plan = {"name": "Kérdés-forrás vállalás-tervezet",
+                "columns": ["kerdes_azon", "kerdes", "vallalas_ertek", "forras"], "labels": {},
+                "rows": rows(("K09", "Jótállás legalább 24 hónap", "36 hónap", "AS-05"),
+                             ("K10", question, "REF-09 (2023, 120 db), REF-14 (2025, 64 db)",
+                              "REF-09, REF-14"),
+                             ("K12", "Hibaelhárítás 24 órán belül", "48 óra SLA", "AS-05"))}
+        deviations = {"name": "Eltéréslista",
+                      "columns": ["kerdes_azon", "kerdes", "elteres_leirasa"], "labels": {},
+                      "rows": rows(("K12", "Hibaelhárítás 24 órán belül",
+                                    "48 óra a standard"))}
+        checklist = {"name": "Beadási ellenőrzőlista",
+                     "columns": ["kerdes_azon", "forras_allapota", "teendo"], "labels": {},
+                     "rows": rows(("K09", "igazolható", "nincs teendő"),
+                                  ("K10", "igazolható", "nincs teendő"),
+                                  ("K12", "eltérés", "jóváhagyás"))}
+        found = guard.cross_check([plan, deviations, checklist], records=[register],
+                                  texts=texts, lang="Hungarian")
+        self.assertEqual([(item["table"], item["code"]) for item in found["additions"]],
+                         [("Eltéréslista", "K10")])
+        self.assertIn("REF-09, REF-14", " ".join(str(cell)
+                                                 for cell in found["additions"][0]["row"]))
+        changed = {(change["code"], change["column"]): change["new"]
+                   for change in found["changes"]}
+        self.assertEqual(list(changed), [("K10", "forras_allapota")])
+        self.assertNotEqual(guard._state(changed[("K10", "forras_allapota")], False), "met")
+
 
 if __name__ == "__main__":
     unittest.main()

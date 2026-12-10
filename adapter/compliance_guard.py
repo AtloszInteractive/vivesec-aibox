@@ -2184,7 +2184,9 @@ def _register(keyed, main, verdicts, records, texts, wanted=()):
     """41/1: (register, {code: (state, kind, row number, rule)}) for the codes of the table
     listing all the items (more codes than the matrix, every code of the matrix among them,
     no status of its own) that the matrix does not judge: "open" "deviation" with the rule
-    line when a rule allows only one source the files lack (_unsourced); else "met" when
+    line when a rule allows only one source the files lack (_unsourced), a record under
+    renewal backs it or fewer of a register's rows meet its conditions (_counted); else
+    "met" when
     its commitment is written and no list of exceptions names it, "open" otherwise. A code
     the matrix holds open is there too when it lacks such a source (K13 "nem").
     (None, {}) without such a table. register: (table, rows, codes, key column, roles)."""
@@ -2252,6 +2254,12 @@ def _register(keyed, main, verdicts, records, texts, wanted=()):
                 prepared)
             if checked and checked[0] == "status":
                 rule = checked
+        if rule is None and records and not listed:
+            # 42/3 (UC20 .59 K10: "REF-09, REF-14" for 3 references asked, written as a
+            # commitment): fewer of a register's rows meet the conditions than asked
+            counted = _counted(asked, records, texts)
+            if counted and counted[2] != "-":
+                rule = ("count", counted)
         if code in judged:
             # an open item of the matrix ("nem" of a checklist) without its only source
             if rule is not None:
@@ -2301,6 +2309,8 @@ def _asked(register, code, records):
 def _rule_note(words, rule):
     """The reasoning of an item a rule judges: a record that may not back it (42/3,
     ("status", value)), or the rule line allowing only one source (41/1)."""
+    if isinstance(rule, tuple) and rule[0] == "count":
+        return words["count"].format(count=rule[1][0], asked=rule[1][1], said=rule[1][2])
     if isinstance(rule, tuple):
         return words["status"].format(status=rule[1])
     return words["unsourced"].format(rule=rule)
@@ -2523,6 +2533,9 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
                 # 41/1: "kész" for an item without the only source a rule allows
                 new = _list_wording(rows, position, column_yes).get("open") or \
                     words["deviation"]
+                if isinstance(extra[key][3], tuple) and extra[key][3][0] == "count":
+                    # 42/3: the count the checklist's "igen" leaves out goes beside it
+                    freed = (_rule_note(words, extra[key][3]), register[0]["name"])
             elif verdict == "met" and state == "open" and \
                     fold(str(cell)).strip().startswith(_UNVERIFIED_VALUES):
                 # 40/5 (UC14 .57): KOV-12 "nem igazolt" in the table of risks, met in the
