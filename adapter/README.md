@@ -3847,6 +3847,24 @@ calculation ("az átalánydíj 140 000 Ft, ez már kiszámlázva") is not given;
 margin it says it cannot work out when the passages give a cost rate ("Belső
 önköltség 8 400 Ft/óra"). It is asked again with the rule that a margin is the billed
 revenue minus the cost of the work, and noted when it is still missing.
+43/1 (AE2 UC39 still unstable after 42/2: 302 500 or 226 000 for the margin, the
+right −116 200 once in seven): `cost_margin.py` works the margin out before the model
+answers. When a chat question asks for a margin, cost or profitability (`fedezet`,
+`önköltség`, margin, Deckungsbeitrag, dækningsbidrag …), the scope holds exactly one
+hour-based table (one hours column and one clear client column, indexed whole) and the
+sources give exactly one internal cost rate ("Belső önköltség … 8 400 Ft/óra", cost
+rate per hour, quoted by its clause), the box adds up every hour of the client the
+question names (matched on the name written after the client code; every client, at
+most 12, when it names none), billed and unbilled alike, and works out the
+cost (hours × rate); when exactly one billing table of the same months gives the
+client's billed revenue, also the margin (billed − cost). It goes to the model as an
+English note after the passages (put first, it drew the answer away from the other
+figures asked for), with the hours, the sums and the sources; the note says it changes
+no other figure. The answer is still the model's, but `asked_figures` asks again (and
+notes when still missing) when a two-part question's answer gives no margin the note
+worked out. Anything unclear (two rates or hours columns, no client
+column, a table not indexed whole, billing of other months or in two tables) means no
+note and the earlier path. The answer debug holds it under `cost_margin`.
 
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its

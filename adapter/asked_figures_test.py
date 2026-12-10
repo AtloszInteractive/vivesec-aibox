@@ -72,6 +72,30 @@ class MissingTest(unittest.TestCase):
         self.assertEqual(af.missing("A többlet nem állapítható meg. Fedezet: 140 000 − "
                                     "256 200 = −116 200 Ft.", UC39, sources), [])
 
+    def test_a_margin_other_than_the_box_s_misses_it(self):
+        # 43/1 (AE2): the x431 measurement's first run read "fedezet" as the fees over the
+        # client's quota, beside the box's note
+        answer = ("**Összegzés:** Az októberi nem számlázott, felülvizsgálandó többlet "
+                  "forintban **226 000 Ft**. Az ügyfél keretszerű fedezete (keretek "
+                  "túllépése miatti számlázható többlet) **54 000 + 22 500 = 76 500 Ft**.")
+        contexts = [{"origin": "cost-margin", "margins": ["−116 200 Ft"]},
+                    {"text": "Belső önköltség 8 400 Ft/óra"}]
+        margins = af.box_margins(contexts)
+        self.assertEqual(margins, ["−116 200 Ft"])
+        self.assertEqual(af.missing(answer, UC39), [])
+        self.assertEqual(af.missing(answer, UC39, (), margins), ["ügyfél fedezete"])
+        for right in ("Fedezet: 140 000 − 256 200 = −116 200 Ft [#1].",
+                      "| Ügyfél | Fedezet |\n|---|---|\n| EF-02 | -116\u00a0200 Ft |",
+                      "Fedezet: 140 000 Ft − 256 200 Ft = 116200 Ft veszteség."):
+            self.assertEqual(af.missing("A többlet 226 000 Ft.\n" + right, UC39, (), margins),
+                             [], right)
+        # a figure that only starts or ends like the box's is not it
+        self.assertEqual(af.missing("A többlet 226 000 Ft. Fedezet: 1 116 200 Ft.", UC39, (),
+                                    margins), ["ügyfél fedezete"])
+        self.assertIn("−116 200 Ft", af.rule(["ügyfél fedezete"], margins))
+        self.assertNotIn("PRE-CALCULATION", af.rule(["ügyfél fedezete"]))
+        self.assertEqual(af.box_margins([{"origin": "register-compare", "margins": ["1"]}]), [])
+
     def test_rule_and_note_quote_the_question(self):
         found = ["ügyfél fedezete"]
         self.assertIn("'ügyfél fedezete'", af.rule(found))

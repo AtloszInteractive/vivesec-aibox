@@ -1886,7 +1886,8 @@ def _source_texts(contexts):
 
 def _faults_41(answer, question, contexts):
     """The 41/3 checks' weight of an answer asked again (see _checked_answer)."""
-    return 3 * (len(asked_figures.missing(answer, question, _source_texts(contexts)))
+    return 3 * (len(asked_figures.missing(answer, question, _source_texts(contexts),
+                                          asked_figures.box_margins(contexts)))
                 + len(record_twice.found(answer, contexts) if contexts else [])
                 + len(billed_offset.found(answer, contexts or ()))) + \
         _absent_weight(absence_check.found(answer, contexts) if contexts else [])
@@ -1928,7 +1929,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
     # 41/3 (AD3, UC39): a figure the question asks for left out, one source row counted
     # twice from two overlapping passages, a billed amount taken off the unbilled one;
     # (AD6, UC29) a record called missing from a file that holds it
-    unasked = asked_figures.missing(content, question, documents) if content else []
+    unasked = asked_figures.missing(content, question, documents,
+                                    asked_figures.box_margins(contexts)) if content else []
     twice = record_twice.found(content, contexts) if content and contexts else []
     offset = billed_offset.found(content, contexts or ()) if content else []
     absent = absence_check.found(content, contexts) if content and contexts else []
@@ -1969,7 +1971,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
             ([figure_owner.rule(owned)] if owned else []) + \
             ([record_twice.rule(twice)] if twice else []) + \
             ([billed_offset.rule(offset)] if offset else []) + \
-            ([asked_figures.rule(unasked)] if unasked else []) + \
+            ([asked_figures.rule(unasked, asked_figures.box_margins(contexts))]
+             if unasked else []) + \
             ([absence_check.rule(absent, absence_check.empty_cells(content))]
              if absent else []) + \
             ([net_gross.rule(mixed)] if mixed else [])
@@ -2082,7 +2085,9 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                 sys.stderr.write("[adapter] answer: billed amount no longer taken off\n")
                 labels.append(billed_offset.FIXED_LABEL)
                 notes.extend(fixed)
-        left = (asked_figures.missing(content, question, documents) if asked_41[0] else [],
+        left = (asked_figures.missing(content, question, documents,
+                                      asked_figures.box_margins(contexts))
+                if asked_41[0] else [],
                 record_twice.found(content, contexts) if asked_41[1] else [],
                 billed_offset.found(content, contexts) if asked_41[2] else [],
                 absence_check.found(content, contexts) if asked_41[3] else [])
