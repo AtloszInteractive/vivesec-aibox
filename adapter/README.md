@@ -2846,7 +2846,10 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   (reason `overlooked`, the step's `overlooked` log), asked again like the others
   (at most 12 rows a matrix); the row written again as missing keeps the mark. Lines
   naming a requirement code, a line that is only a requirement's text and a document
-  naming half of the matrix's codes (the register) are not the offer's. A source cell
+  naming half of the matrix's codes (the register) are not the offer's. 42/3: a matrix
+  holding only the requirement's area in its place ("Üzemeltetés", "Felhasználói
+  felület") is read with the register row's own text, so the offer's "3.5. Üzemeltetés"
+  or "3.3. Nyelvek" line no longer marks KOV-05's or KOV-08's true gap. A source cell
   such as "(nincs forrás)", "—" or "n/a" counts as no source for `control_source_gaps`
   and the one look-up request. A requirement for a count
   ("legalább 3 referencia") is computed, not

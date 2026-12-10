@@ -25,7 +25,9 @@ words are left as the model wrote them.
 42/3 (UC14 .59): a word is distinctive against the requirement register among `records`
 too (a list of exceptions holds a few requirements: KOV-08's "betegfelület" is KOV-04's as
 well), and a line's word matches it only by its own stem ("rendelők" is no
-"rendelkezésre", KOV-05 quoting "3.2. Kijelzők").
+"rendelkezésre", KOV-05 quoting "3.2. Kijelzők"). A matrix holding only the requirement's
+area ("Felhasználói felület", KOV-04's and KOV-08's) is read with the register row's own
+text (_register_text).
 
 Stdlib only.
 """
@@ -117,6 +119,32 @@ def _register_rows(records, codes, code, asked):
     return out
 
 
+def _register_text(records, codes, code, asked):
+    """42/3 (UC14 .59, a matrix without the requirement's text): the requirement register
+    row of `code` gives its longest text when the matrix row's own "requirement" is only a
+    shorter cell of it (its area, "Felhasználói felület", which KOV-04 and KOV-08 share
+    and the offer's "betegfelület" line matches), else `asked`."""
+    own = _letters(asked)
+    if not code or not own:
+        return asked
+    for record in records or ():
+        rows = record.get("rows") or []
+        named = {found.upper() for row in rows for cell in row
+                 for found in _CODE.findall(str(cell or "")) if found.upper() in codes}
+        if not codes or len(named) < max(2, REGISTER_SHARE * len(codes)):
+            continue
+        for row in rows:
+            cells = [_text(cell) for cell in row if _text(cell)]
+            if code.upper() not in {found.upper() for cell in cells
+                                    for found in _CODE.findall(cell)}:
+                continue
+            texts = [cell for cell in cells if not _CODE.fullmatch(cell)]
+            longest = max(texts, key=len, default="")
+            if own in {_letters(cell) for cell in texts} and len(longest) > len(asked):
+                return longest
+    return asked
+
+
 def overlooked(columns, labels, rows, fixes, texts, lang="", records=None):
     out = list(fixes or ())
     if not texts or not rows:
@@ -151,8 +179,9 @@ def overlooked(columns, labels, rows, fixes, texts, lang="", records=None):
             continue
         others = [words for other, words in enumerate(subjects)
                   if other != number and asked[other] != asked[number]]
-        others += _register_rows(records, codes, joined(row, roles["ids"]), asked[number])
-        own = _distinctive(asked[number], others)
+        own_text = _register_text(records, codes, joined(row, roles["ids"]), asked[number])
+        others += _register_rows(records, codes, joined(row, roles["ids"]), own_text)
+        own = _distinctive(own_text, others)
         if not own:
             continue
         scored = [(sum(1 for word in words if any(_alike(word, mine) for mine in own)),
