@@ -1456,6 +1456,70 @@ class Computed59Test(unittest.TestCase):
         self.assertEqual({item["code"]: item["row"][2] for item in found["additions"]},
                          {"K13": "eltérés", "K14": "teljesíthető"})
 
+    def test_without_a_matrix_a_record_under_renewal_is_a_deviation(self):
+        # UC20 .59 run: only owners, a checklist "Kész" for K07 and a list of deviations
+        owners = {"name": "Felelősök",
+                  "columns": ["kerdes_azono", "kategoria", "felelos", "teendo"],
+                  "labels": {},
+                  "rows": rows(("K04", "Műszaki", "H. B.", ""),
+                               ("K07", "Megfelelőség", "Sz. N.", "megerősítés"),
+                               ("K09", "Kereskedelmi", "P. G.", ""))}
+        checklist = {"name": "Beadási ellenőrzőlista",
+                     "columns": ["kerdes_azonosito", "kerdes", "allapot", "felelos"],
+                     "labels": {"allapot": "Állapot"},
+                     "rows": rows(("K04", "IP68 védettség", "Kész", "H. B."),
+                                  ("K07", "Robbanásbiztos kivitel", "Kész", "Sz. N."),
+                                  ("K09", "Jótállás", "Kész", "P. G."))}
+        deviations = {"name": "Eltéréslista",
+                      "columns": ["kerdes_azono", "kerdes", "elteres_leiras", "felelos"],
+                      "labels": {},
+                      "rows": rows(("K03", "Pontosság ±0,3%", "±0,5% a termék", "H. B."))}
+        records = [Deviation54Test.KERDESSOR, Deviation54Test.TANUSITVANY]
+        found = guard.cross_check([owners, checklist, deviations], records=records,
+                                  texts=[], lang="Hungarian")
+        self.assertEqual([(item["code"], item["new"]) for item in found["changes"]],
+                         [("K07", "Eltérés")])
+        added = {item["code"]: item["row"] for item in found["additions"]}
+        self.assertEqual(sorted(added), ["K07"])
+        self.assertEqual(added["K07"][1], "Robbanásbiztos (2-es zóna) kivitel 10 db átemelőhöz")
+        self.assertIn("megújítás folyamatban", added["K07"][2])
+
+    def test_an_item_the_plan_filtered_out_comes_from_the_source_list(self):
+        # UC20 .59 run: "WHERE kotelezo = 'igen'" left K14 out of every table
+        questions = {"name": "kerdessor",
+                     "headers": ["kerdes_azon", "kategoria", "kerdes", "kotelezo"],
+                     "rows": [["K01", "Műszaki", "IP68 védettség", "igen"],
+                              ["K02", "Kereskedelmi", "Jótállás legalább 24 hónap", "igen"],
+                              ["K03", "Szerviz", "Hibaelhárítás 24 órán belül", "igen"],
+                              ["K04", "Szerviz", "Helyszíni kezelői oktatás", "nem"]]}
+        matrix = {"name": "Vállalástervezet",
+                  "columns": ["kerdes_azon", "kerdes", "vallalas", "forras", "allapot"],
+                  "labels": {"allapot": "Állapot", "vallalas": "Vállalás",
+                             "forras": "Forrás"},
+                  "rows": rows(("K01", "IP68 védettség", "IP68 (TAN-IP-02)", "TAN-IP-02",
+                                "igazolható"),
+                               ("K02", "Jótállás legalább 24 hónap", "24 hónap jótállás",
+                                "AS-05", "igazolható"),
+                               ("K03", "Hibaelhárítás 24 órán belül", "48 óra SLA", "AS-05",
+                                "eltérés"))}
+        checklist = {"name": "Beadási ellenőrzőlista",
+                     "columns": ["kerdes_azon", "kerdes", "allapot"],
+                     "labels": {"allapot": "Állapot"},
+                     "rows": rows(("K01", "IP68", "kész"), ("K02", "Jótállás", "kész"),
+                                  ("K03", "SLA", "eltérés"))}
+        found = guard.cross_check([matrix, checklist], records=[questions], texts=[],
+                                  lang="Hungarian", wanted={"K01", "K02", "K03", "K04"})
+        added = {(item["table"], item["code"]): item["row"] for item in found["additions"]}
+        self.assertEqual(sorted(added), [("Beadási ellenőrzőlista", "K04"),
+                                         ("Vállalástervezet", "K04")])
+        self.assertEqual(added[("Vállalástervezet", "K04")],
+                         ["K04", "Helyszíni kezelői oktatás", None, None, "Nem igazolt"])
+        self.assertEqual(added[("Beadási ellenőrzőlista", "K04")][2], "Nem igazolt")
+        # a request naming only some of the items: the matrix holds what it asks for
+        found = guard.cross_check([matrix, checklist], records=[questions], texts=[],
+                                  lang="Hungarian", wanted={"K01", "K02", "K03"})
+        self.assertEqual(found["additions"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3210,8 +3210,12 @@ class Task:
                 {"name": name, "headers": headers, "rows": rows}
                 for name, headers, rows in item_checks._source_tables(
                     self.store, {self.params_table, self.rules_table} - {None})]
+        wanted = {item_checks._spell(family, number)
+                  for family, numbers in item_checks.requested_codes(self.request).items()
+                  for number in numbers}
         found = compliance_guard.cross_check(tables, records=self._registers,
-                                             texts=self.sources, lang=self.lang)
+                                             texts=self.sources, lang=self.lang,
+                                             wanted=wanted)
         # a correction step wrote a table again: what was set there before is gone
         current = {table["name"]: table for table in tables}
         for key, change in list(self._synced.items()):
