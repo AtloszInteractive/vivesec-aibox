@@ -2128,6 +2128,11 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
     if cut and content:
         content = answer_guard.trim_cut(content, script_lang)
         labels.append(CUT_LABEL)
+    if content:
+        # 42/7 (AE18): ",,,,,,," and a word group in a loop
+        content, collapsed = answer_guard.collapse_degenerate(content)
+        if collapsed:
+            sys.stderr.write("[adapter] answer: %d degenerate runs collapsed\n" % collapsed)
     if content and spelling.mode() != "off":
         spelled = lang or detect_lang(answer_guard.prose(content)) or script_lang
         content, stats = spelling.check(content, spelled, allowed, ask=_spell_ask)

@@ -54,8 +54,13 @@ MISSPELT = {
     "Elterési": ["Eltérési", "Eltermési"],
     "Felelos": ["Felelős", "Felélős", "Félélős", "Felelés"],
     "gyakratév": ["gyakran"],
+    # 42/7 (AE17): another language's words; "observable" only without the English one
+    "observationlódik": [],
+    "hazır": ["hazug"],
+    "observable": [],
 }
 GERMAN = {"justiert"}
+ENGLISH = {"observable"}
 # What the stub's rag_service names as the 6-3 rule's spellings (35/4).
 HYPHENS = {
     "börtönkapcsolattartóval": ["börtön-kapcsolattartóval"],
@@ -73,7 +78,8 @@ class Stub(BaseHTTPRequestHandler):
         if Stub.available:
             out = {"ok": True, "available": True, "unknown": {
                 word: MISSPELT[word] for word in body["words"] if word in MISSPELT and
-                not (word in GERMAN and "de" in body.get("accept", []))}}
+                not (word in GERMAN and "de" in body.get("accept", [])) and
+                not (word in ENGLISH and "en" in body.get("accept", []))}}
             if body.get("hyphen"):
                 out["hyphen"] = {word: HYPHENS[word] for word in out["unknown"]
                                  if word in HYPHENS}
@@ -244,6 +250,49 @@ class CheckTest(Base):
         out, _ = spelling.check(text, "Hungarian", ask=self.ask(
             {"gyakratév": "gyakorlatiév", "Elterési": "Eltérési"}))
         self.assertIn("gyakorlatiév-követelmény", out)
+
+    def test_the_box_s_own_fixes_of_the_59_run(self):
+        # 42/7 (AE8): the model's misformed words the dictionary rejects without a meant
+        # word or takes ("Elérségi adatok", "Ezrei levél", "8 fájtra", "addicionálisan")
+        text = ("## Összoglaló\nElérségi adatok: lent. Ezrei levél a 8 fájtra vonatkozik, "
+                "addicionálisan a mellékletre. A fejek fájtak.")
+        out, stats = spelling.check(text, "Hungarian")
+        self.assertEqual(out, "## Összefoglaló\nElérhetőségi adatok: lent. Ez a levél a 8 "
+                              "fájlra vonatkozik, emellett a mellékletre. A fejek fájtak.")
+        self.assertEqual(stats["fixed"]["fájtra"], "fájlra")
+        # a form a source writes stays
+        sourced = "Az Ezrei levél a 8 fájtra."
+        self.assertEqual(spelling.check("Ezrei levél a 8 fájtra.", "Hungarian", sourced)[0],
+                         "Ezrei levél a 8 fájtra.")
+
+    def test_the_dictionary_s_certain_fix_when_the_model_kept_the_word(self):
+        # 42/7 (AE8): the model gave the misspelt word back as it was
+        text = "A mennyiségcökkenés 12,5%."
+        out, stats = spelling.check(text, "Hungarian", ask=self.ask(
+            {"mennyiségcökkenés": "mennyiségcökkenés"}))
+        self.assertEqual(out, "A mennyiségcsökkenés 12,5%.")
+
+    def test_another_language_s_words_go_to_the_model_to_translate(self):
+        # 42/7 (AE17, real files): a Turkish word, an English stem with a Hungarian ending
+        # and an English word the Hungarian dictionary rejects
+        text = "A minta observationlódik, a lista hazır, az állapot observable."
+        out, stats = spelling.check(text, "Hungarian", ask=self.ask(
+            {"observationlódik": "megfigyelődik", "hazır": "kész",
+             "observable": "megfigyelhető"}))
+        self.assertEqual(out, "A minta megfigyelődik, a lista kész, az állapot "
+                              "megfigyelhető.")
+        self.assertEqual(stats["foreign"], ["hazır", "observable", "observationlódik"])
+        user = self.asked[0][1]
+        self.assertIn('"hazır"', user)
+        self.assertIn("an English stem with a Hungarian ending", user)
+        # without a model nothing is guessed
+        self.assertEqual(spelling.check(text, "Hungarian")[0], text)
+        # an English sentence and a bracketed data value stay unasked
+        quoted = ("Az eltérés típusa mennyiségi (observable). A forrás szerint: "
+                  "the state is observable. Rácz Ottó's state is observable. Az összes "
+                  "hiba: no_receipt, observable, no_order. Ellenőrzött az observable oszlop.")
+        _, stats = spelling.check(quoted, "Hungarian", ask=self.ask({}))
+        self.assertNotIn("foreign", stats or {})
 
     def test_an_unaccented_word_takes_the_spelling_the_sources_write(self):
         # 41/5 (AD9, demo 01 "| Felelos |": three accent-only suggestions)
