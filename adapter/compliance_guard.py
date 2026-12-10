@@ -2117,6 +2117,56 @@ def _split_verdicts(columns, labels, rows):
 _NO_SOURCE = re.compile(r"\b(?:hiany\w*|nincs|missing|none|fehlt|keine|mangler|ingen)\b")
 
 
+def _cleared(keyed, skip, verdicts, extra, matrix, records, texts):
+    """42/3 (UC20 .59 run: no matrix, K11 on the list of deviations, "Nem eltérés: a
+    standard 6 hét jobb, mint a kért 8 hét"): {code: (said, asked, list name)} for the rows
+    of a list of deviations whose own commitment keeps the requirement by the engine's
+    comparison (_kept: "Standard: 6 hét (100 db-ig)" for "85 db szállítása 8 héten
+    belül"), unless the matrix holds the item open, a rule judges it (extra) or a record,
+    count or clause of the documents may say otherwise, as review() does."""
+    reasons_headers = dict(_LIST_ROLES)["reasons"]
+    prepared = _records(records)
+    found = {}
+    for table, rows, codes, key_column in keyed:
+        if table is skip or "deviation" not in _list_kinds(table["name"]):
+            continue
+        labels = table.get("labels") or {}
+        columns = table["columns"]
+        roles = _register_roles(columns, labels)
+        requirement = [column for column in roles["requirement"]
+                       if columns.index(column) != key_column and
+                       not _id_like([row[columns.index(column)] for row in rows])]
+        taken = set(requirement) | set(roles["commitment"]) | set(roles["source"])
+        reasons = [column for column in columns if column not in taken and
+                   _has(_header(column, labels.get(column)), reasons_headers)]
+        if not requirement or not roles["commitment"]:
+            continue
+        for number, code in codes.items():
+            if code in found or (matrix and verdicts.get(code, ("met",))[0] == "open") or \
+                    (code in extra and extra[code][3] is not None):
+                continue
+            row = rows[number]
+
+            def cells(names):
+                return " ".join(str(row[columns.index(name)]) for name in names
+                                if not _empty(row[columns.index(name)]))
+            asked = cells(requirement)
+            said = " ".join(_without_deviation(row[columns.index(name)])
+                            for name in roles["commitment"]
+                            if not _empty(row[columns.index(name)]))
+            if not asked.strip() or not said.strip():
+                continue
+            kept = _kept(asked, said, cells(reasons))
+            if kept is None or (_counted(asked, records, texts) if records else None) or \
+                    _unsourced(asked, code, records, texts) or _excepted(asked, texts):
+                continue
+            if prepared and _record_check(_subjects(asked), asked, " ".join(
+                    str(value) for value in row if not _empty(value)), prepared):
+                continue
+            found[code] = kept + (table["name"],)
+    return found
+
+
 def _register(keyed, main, verdicts, records, texts, wanted=()):
     """41/1: (register, {code: (state, kind, row number, rule)}) for the codes of the table
     listing all the items (more codes than the matrix, every code of the matrix among them,
@@ -2281,7 +2331,13 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
     is a deviation by rule too. When no table lists all the items, a source list holding
     the matrix's codes and more is that table for the codes the request names
     (`wanted`, "K01-K14"): an item the plan filtered out (K14, not mandatory) is added to
-    the matrix and the checklist as not verified, unless a rule judges it."""
+    the matrix and the checklist as not verified, unless a rule judges it.
+
+    A row of a list of deviations whose own commitment keeps the requirement by the
+    engine's comparison (_cleared, UC20 K11 "Nem eltérés: a standard 6 hét jobb") leaves
+    the lists of exceptions ("removals": [{table, row, code, against}], only when there
+    are any; the rows in the table's order as given) and a checklist's open status of the item takes its "met"
+    word, its reasoning the computed note; also without a matrix."""
     keyed = []
     for table in tables:
         rows = [list(row) for row in table.get("rows") or []]
@@ -2297,8 +2353,13 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
         # items still completes the lists by rule (K13 a deviation, K14 checked)
         register, extra = _register(keyed, None, {}, records, texts)
         if register is None:
-            return None
-        main, main_rows, main_codes, main_key = register[:4]
+            # 42/3: no table to complete by; a list of deviations may still hold an item
+            # the engine computes kept
+            if not _cleared(keyed, None, {}, {}, False, records, texts):
+                return None
+            main, main_rows, main_codes, main_key = {"name": "", "columns": []}, [], {}, None
+        else:
+            main, main_rows, main_codes, main_key = register[:4]
         roles, status, yes, verdicts, matrix = None, None, False, {}, False
     else:
         main, main_rows, main_codes, main_key = \
@@ -2333,9 +2394,40 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
             if row[main["columns"].index(name)] not in (None, "")),
             cells(roles["reasons"])) is not None
     changes, omitted, contradicted, misaligned, additions = [], [], [], [], []
+    cleared = _cleared(keyed, main if matrix else None, verdicts, extra, matrix, records,
+                       texts)
     texts = {key: " ".join(str(value) for value in main_rows[number] if value not in (None, ""))
              for key, (_, number) in verdicts.items()}
     others = [item for item in keyed if item[0] is not main]
+    # 42/3: a row of a list of exceptions whose item the engine computes kept is no
+    # exception; the item leaves every list of exceptions that holds no commitment of its
+    # own, or one it keeps too
+    removals = []
+    for table, rows, codes, key_column in others:
+        if not cleared or not _list_kinds(table["name"]):
+            continue
+        columns = table["columns"]
+        commitment = _register_roles(columns, table.get("labels") or {})["commitment"]
+        gone = set()
+        for number, key in codes.items():
+            if key not in cleared:
+                continue
+            said = " ".join(_without_deviation(rows[number][columns.index(name)])
+                            for name in commitment
+                            if not _empty(rows[number][columns.index(name)]))
+            if said.strip() and table["name"] != cleared[key][2] and \
+                    _kept(cleared[key][1], said) is None:
+                continue
+            gone.add(number)
+            removals.append({"table": table["name"], "row": number, "code": key,
+                             "against": cleared[key][2]})
+        if gone:
+            kept_rows = [row for number, row in enumerate(rows) if number not in gone]
+            shifted = {number - sum(1 for other in gone if other < number): key
+                       for number, key in codes.items() if number not in gone}
+            rows[:] = kept_rows
+            codes.clear()
+            codes.update(shifted)
     for table, rows, codes, key_column in others:
         kinds = _list_kinds(table["name"])
         found = _check_column(table["columns"], table.get("labels") or {}, rows,
@@ -2399,6 +2491,7 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
             verdict = verdicts.get(key, ("",))[0]
             cell = rows[number][position]
             state = _state(cell, column_yes)
+            freed = False
             if verdict == "open" and state == "met":
                 new = str(main_rows[verdicts[key][1]][status]).split(";")[0].strip()
             elif key not in verdicts and key in extra and extra[key][3] is not None \
@@ -2419,13 +2512,29 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
                 # "hiányos" may still mean a missing document
                 new = _list_wording(rows, position, column_yes).get("met") or \
                     str(main_rows[verdicts[key][1]][status]).split(";")[0].strip()
+            elif key in cleared and verdict != "open" and state == "open":
+                # 42/3: "HIÁNYPÓTLÁS" of an item the engine took off the list of deviations
+                new = _list_wording(rows, position, column_yes).get("met") or words["met"]
+                freed = True
             else:
                 continue
             changes.append({"table": table["name"], "row": number, "column": column,
                             "old": cell, "new": new, "code": key,
-                            "against": main["name"] if key in verdicts
-                            else register[0]["name"]})
+                            "against": cleared[key][2] if freed else main["name"]
+                            if key in verdicts else register[0]["name"]})
             rows[number][position] = new
+            if freed:
+                note = words["computed"].format(said=cleared[key][0], asked=cleared[key][1])
+                for name in table["columns"]:
+                    at = table["columns"].index(name)
+                    if at in (position, key_column) or not _has(
+                            _header(name, (table.get("labels") or {}).get(name)),
+                            dict(_LIST_ROLES)["reasons"]):
+                        continue
+                    changes.append({"table": table["name"], "row": number, "column": name,
+                                    "old": rows[number][at], "new": note, "code": key,
+                                    "against": cleared[key][2], "note": True})
+                    rows[number][at] = note
         against = [key for key in against if found and
                    any(code == key and _state(rows[number][position], column_yes) == "open"
                        for number, code in codes.items())]
@@ -2502,9 +2611,12 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
                 continue
             additions.append({"table": main["name"], "code": key, "row": row,
                               "against": register[0]["name"], "register": True})
-    return {"main": main["name"], "changes": changes, "omitted": omitted,
-            "contradicted": contradicted, "misaligned": misaligned, "additions": additions,
-            "tally": _tally(main_rows, main_codes, status) if matrix and others else []}
+    found = {"main": main["name"], "changes": changes, "omitted": omitted,
+             "contradicted": contradicted, "misaligned": misaligned, "additions": additions,
+             "tally": _tally(main_rows, main_codes, status) if matrix and others else []}
+    if removals:
+        found["removals"] = removals
+    return found
 
 
 def _list_wording(rows, position, yes):

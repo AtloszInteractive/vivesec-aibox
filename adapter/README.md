@@ -2909,6 +2909,12 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   the items takes those it left out too, and a code it holds open without its only
   source (K13) joins the list of deviations. Rows added by rule are reported as
   `control_completed_items` (the result stays partial, so the added rows are reviewed).
+  A row of a list of deviations whose own commitment the engine computes as keeping
+  the requirement (a quantity and deadline within a stated threshold: "85 db 8 héten
+  belül" against "6 hét, 100 db-ig") leaves that list and the lists of exceptions joined
+  to it, and an open checklist status of the code turns done with a "computed by the
+  system" note (`cross_check` "removals", `tablestore.delete_rows`); this works without
+  a matrix too, and is reported as `control_cleared`.
   The planner's question about a code past the last one of a list the
   documents hold ("Van-e KOV-13?" beside KOV-01..KOV-12, `item_checks.beyond_lists`) is
   dropped with a note; a gap inside the list is still asked. A question whether to

@@ -1539,6 +1539,7 @@ class Task:
         self._registers = None      # the source tables, for the compliance guard
         self._synced = {}           # 35/3: the cells the cross-check set, by (table, row, column)
         self._completed = {}        # 38/2: the rows it added to a list, by (table, code)
+        self._cleared = {}          # 42/3: the rows it took off a list, by (table, code)
         self._tally = None          # 38/2: (matrix title, [(status, [codes])]) of its lists
 
     # -- model calls --
@@ -3196,6 +3197,7 @@ class Task:
         holds open, [(title, [codes], main title)] the codes whose row of a list of
         exceptions holds another item's content or none, 36/2). A list of exceptions takes
         the rows it left out from the matrix (38/2, kept in self._completed for the report),
+        loses the rows of the items the engine computes kept (42/3, self._cleared),
         and self._tally holds the matrix's verdicts counted for the text."""
         tables, stored = [], {}
         for step in steps:
@@ -3232,6 +3234,9 @@ class Task:
             table = current.get(key[0])
             if table is None or not any(key[1] in row for row in table["rows"]):
                 del self._completed[key]
+        for key in list(self._cleared):
+            if key[0] not in current:
+                del self._cleared[key]
         if not found:
             self._tally = None
             return [], [], []
@@ -3246,6 +3251,17 @@ class Task:
             self._synced[key] = change
         for (name, column), values in changes.items():
             self.store.set_cells(name, column, values)
+        # 42/3: the rows of a list of exceptions whose item the engine computes kept
+        removed = {}
+        for removal in found.get("removals") or ():
+            removed.setdefault(removal["table"], []).append(removal)
+        for title, items in removed.items():
+            try:
+                self.store.delete_rows(stored[title], [item["row"] for item in items])
+            except TableError:
+                continue
+            for item in items:
+                self._cleared[(title, item["code"])] = item
         # 38/2: the rows a list of exceptions left out, built from the matrix
         added = {}
         for addition in found.get("additions") or ():
@@ -3581,7 +3597,7 @@ class Task:
         # 35/3: a table's "met" set to the matrix's open verdict
         synced = {}
         for change in self._synced.values():
-            if change["old"] != change["new"]:
+            if change["old"] != change["new"] and not change.get("note"):
                 synced.setdefault((change["table"], change["against"]), []).append(change)
         for (title, main), changes in synced.items():
             items = "; ".join("%s (%s -> %s)" % (change["code"], change["old"], change["new"])
@@ -3608,6 +3624,16 @@ class Task:
                 "%s: %d rows of items the matrix %s does not hold met were missing and were "
                 "added from the matrix: %s" % (title, len(codes), main, items),
                 rows=len(codes), table=title, main=main, n=len(codes), items=items)
+        # 42/3: a list of exceptions without the items the engine computes kept
+        cleared = {}
+        for item in self._cleared.values():
+            cleared.setdefault(item["table"], []).append(item["code"])
+        for title, codes in cleared.items():
+            items = ", ".join(sorted(codes))
+            add("content_cleared_" + title, "control_cleared",
+                "%s: %d rows held items whose commitment keeps the requirement by the "
+                "system's computation and were taken off: %s" % (title, len(codes), items),
+                rows=len(codes), table=title, n=len(codes), items=items)
         if self.before:
             for title, column in task_checks.unchanged(self.request, self.before,
                                                        self._output_tables(steps)):

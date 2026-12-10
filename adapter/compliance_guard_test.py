@@ -1520,6 +1520,40 @@ class Computed59Test(unittest.TestCase):
                                   lang="Hungarian", wanted={"K01", "K02", "K03"})
         self.assertEqual(found["additions"], [])
 
+    def test_a_listed_deviation_the_engine_computes_kept_leaves_the_lists(self):
+        # UC20 .59 run: no matrix; K11 on the list of deviations "Nem eltérés", the
+        # checklist joined to it "HIÁNYPÓTLÁS"
+        deviations = {"name": "Eltéréslista",
+                      "columns": ["kerdes_azon", "kerdes", "tenyleges_ertek",
+                                  "elteres_leiras"],
+                      "labels": {},
+                      "rows": rows(("K11", "85 db szállítása 8 héten belül",
+                                    "Standard: 6 hét (100 db-ig)",
+                                    "Nem eltérés: a standard 6 hét jobb, mint a kért 8 hét"),
+                                   ("K12", "Hibaelhárítás a bejelentéstől számított 24 órán "
+                                    "belül", "Standard SLA: 48 óra",
+                                    "A kért 24 óra nem teljesül"))}
+        owners = {"name": "Felelőslista nem igazolható állításhoz",
+                  "columns": ["kerdes_azon", "felelos", "teendo"], "labels": {},
+                  "rows": rows(("K11", "Pásztor Gergely", "Nem eltérés"),
+                               ("K12", "Kardos Tibor", "SLA jóváhagyás"))}
+        checklist = {"name": "Beadási ellenőrzőlista",
+                     "columns": ["kerdes_azon", "allapot", "megjegyzes"], "labels": {},
+                     "rows": rows(("K09", "KÉSZ", "Forrás rendben"),
+                                  ("K11", "HIÁNYPÓTLÁS", "Eltérés az eltéréslistán"),
+                                  ("K12", "HIÁNYPÓTLÁS", "Eltérés az eltéréslistán"))}
+        found = guard.cross_check([deviations, owners, checklist], records=[], texts=[],
+                                  lang="Hungarian")
+        self.assertEqual([(item["table"], item["row"], item["code"])
+                          for item in found["removals"]],
+                         [("Eltéréslista", 0, "K11"),
+                          ("Felelőslista nem igazolható állításhoz", 0, "K11")])
+        changed = {(change["code"], change["column"]): change["new"]
+                   for change in found["changes"]}
+        self.assertEqual(sorted(changed), [("K11", "allapot"), ("K11", "megjegyzes")])
+        self.assertEqual(changed[("K11", "allapot")], "KÉSZ")
+        self.assertIn("a rendszer számolta", changed[("K11", "megjegyzes")])
+
 
 if __name__ == "__main__":
     unittest.main()

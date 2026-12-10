@@ -832,6 +832,29 @@ class TableStore:
             entry["rows"] += len(rows)
             self._total_rows += len(rows)
 
+    def delete_rows(self, name, indexes):
+        """Deletes rows of a result table by their index in the stored order (table()): the
+        engine's own correction of a result (42/3: a list of exceptions loses an item the
+        engine computes kept). Raises TableError."""
+        with self._lock:
+            entry = self._tables.get(name)
+            if entry is None:
+                raise TableError("no such table: %s" % name)
+            if entry["kind"] != "result":
+                raise TableError("only a result table can be corrected: %s" % name)
+            rowids = [row[0] for row in
+                      self._con.execute("SELECT rowid FROM %s ORDER BY rowid" % name)]
+            gone = sorted(set(indexes))
+            if any(not 0 <= index < len(rowids) for index in gone):
+                raise TableError("no such row in %s" % name)
+            if not gone:
+                return
+            self._con.set_authorizer(None)
+            self._con.executemany("DELETE FROM %s WHERE rowid = ?" % name,
+                                  [(rowids[index],) for index in gone])
+            entry["rows"] -= len(gone)
+            self._total_rows -= len(gone)
+
     def probe(self, sql, name, column, index, value):
         """The number of rows (at most max_result_rows + 1) a read-only query returns when
         it sees the result table `name` with `value` in the cell of `column` of the row
