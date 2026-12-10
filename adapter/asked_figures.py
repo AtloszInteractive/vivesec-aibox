@@ -84,6 +84,9 @@ MARGIN_RULE = (" A margin (profit; in Hungarian bookkeeping the 'fedezet') is th
                "revenue minus the cost of the work (for example every recorded hour times "
                "the cost rate the sources give), not the billed or flat fee itself and not a "
                "collateral; when the sources give a cost rate, work it out.")
+BOX_MARGIN_RULE = (" The box's COST AND MARGIN PRE-CALCULATION passage works the margin out "
+                   "over every row of the time sheet: %s. Give the margin with it and its "
+                   "calculation; an amount billable but not yet billed is no margin.")
 
 # 42/2 (AE2, UC39): "Az ügyfél fedezete: az átalánydíj 140 000 Ft, ez már kiszámlázva" is
 # no margin. A margin's figure written only as a billed amount, without a calculation,
@@ -211,23 +214,50 @@ def _has(stem, folded_text, no_hedge=False):
     return False
 
 
-def missing(answer, question, sources=()):
+def box_margins(contexts):
+    """The margins the box worked out over every row (cost_margin's note, 43/1)."""
+    return [m for c in contexts or () if c.get("origin") == "cost-margin"
+            for m in c.get("margins") or ()]
+
+
+def _digits(text):
+    return re.sub(r"(?<=\d)[\s\u00a0\u202f.](?=\d{3}(?!\d))", "", text or "")
+
+
+def _gives_box_margin(answer, margins):
+    """True when the answer writes one of the box's margins (its digits, any sign)."""
+    text = _digits(unicodedata.normalize("NFC", answer or ""))
+    for margin in margins:
+        number = re.search(r"\d[\d\s\u00a0\u202f.,]*", margin)
+        if number and re.search(r"(?<![\d,.])%s(?![\d]|[,.]\d)" % re.escape(
+                _digits(number.group(0).strip())), text):
+            return True
+    return False
+
+
+def missing(answer, question, sources=(), margins=()):
     """[phrase as the question writes it] of the figures asked for and not given. With
     `sources` (the passages' texts) that give a cost rate, a margin the answer says it
-    cannot work out is not given either: the sources allow it (42/2, AE2)."""
+    cannot work out is not given either: the sources allow it (42/2, AE2). With `margins`
+    (box_margins: the box worked the margin out over every row), a margin is given only
+    with one of them (43/1, AE2: "fedezet" read as the fees over a quota)."""
     parts = asked(question)
     if not parts or not (answer or "").strip():
         return []
     text = _fold(_CITE.sub(" ", unicodedata.normalize("NFC", answer)))
     costed = any(_COST_RATE.search(_fold(str(s or ""))) for s in sources or ())
+    boxed = bool(margins) and not _gives_box_margin(answer, margins)
     return [phrase for phrase, stem in parts
-            if not _has(stem, text, costed and stem.startswith(_MARGIN_STEMS))][:_MAX]
+            if (boxed and stem.startswith(_MARGIN_STEMS))
+            or not _has(stem, text, costed and stem.startswith(_MARGIN_STEMS))][:_MAX]
 
 
-def rule(found):
+def rule(found, margins=()):
     text = RULE % ", ".join("'%s'" % phrase for phrase in found)
     if any(_stem(phrase.split()[-1]).startswith(_MARGIN_STEMS) for phrase in found if phrase):
         text += MARGIN_RULE
+        if margins:
+            text += BOX_MARGIN_RULE % ", ".join(margins)
     return text
 
 

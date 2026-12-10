@@ -439,6 +439,32 @@ class AnswerGuardTest(unittest.TestCase):
                                     question=case["question"])
         self.assertEqual(len(calls), 1)
 
+    def test_a_margin_other_than_the_box_s_is_asked_again_with_it(self):
+        # 43/1 (AE2, x431): beside the box's cost and margin note, "fedezet" read as the
+        # fees billable over the client's quota
+        case, ctx = self._ad("UC39_Q2")
+        note = {"origin": "cost-margin", "source_path": ctx[0]["source_path"],
+                "chunk_id": None, "margins": ["\u2212116 200 Ft"],
+                "text": "COST AND MARGIN PRE-CALCULATION ... margin = 140 000 \u2212 256 200 "
+                        "= \u2212116 200 Ft."}
+        quota = ("A nem számlázott, felülvizsgálandó többlet: 91 000 + 135 000 = 226 000 Ft "
+                 "[#2].\n\nAz ügyfél fedezete (keretek túllépése): 54 000 + 22 500 = "
+                 "76 500 Ft [#3].")
+        fixed = ("A nem számlázott, felülvizsgálandó többlet: 226 000 Ft [#2].\n\nAz ügyfél "
+                 "fedezete: 140 000 − 256 200 = −116 200 Ft [#1].")
+        answer, backend, calls = self.generate([quota, fixed], lang="Hungarian",
+                                               contexts=[note] + ctx,
+                                               question=case["question"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("COST AND MARGIN PRE-CALCULATION passage", calls[1])
+        self.assertIn("\u2212116 200 Ft", calls[1])
+        self.assertEqual(answer, fixed)
+        self.assertIn(asked_figures.LABEL, backend)
+        # without the box's note the quota reading passes this check
+        _, _, calls = self.generate([quota], lang="Hungarian", contexts=ctx,
+                                    question=case["question"])
+        self.assertNotIn("PRE-CALCULATION", "".join(calls[1:]))
+
     def test_the_billed_flat_fee_taken_off_the_surplus_is_asked_again(self):
         # 41/3 (AD3, .58 retest UC39 runs 2-3): 302 500 − 140 000 = 162 500 Ft
         case, ctx = self._ad("UC39_Q2")

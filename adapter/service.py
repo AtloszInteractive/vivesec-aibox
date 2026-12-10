@@ -2961,16 +2961,18 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     if (action is None and reshape is None and not chat_only and not analysing
             and chat_sample is None and deep_call is None and cost_margin.asks(query)):
         # 43/1 (AE2): the cost of a client's hours and its margin, worked out by the box
-        # over every row of the time sheet, first: the answer cites them.
+        # over every row of the time sheet, after the passages: first, it drew the answer
+        # away from the other figures the question asks for (the cap overruns of UC39).
         focus_files = review_plan["files"] if review_plan is not None else \
             _focus_tables(contexts, req_scope, access, source_paths) \
             if office_focus is not None else []
+        # The client comes from the question itself: the planned search adds words of its
+        # own that can name every client of the time sheet.
         costed = _cost_margin(
-            query if retrieval_query == query else "%s\n%s" % (query, retrieval_query),
-            contexts, focus_files, req_scope, access,
+            query, contexts, focus_files, req_scope, access,
             dict(table_reads, **((review_plan or {}).get("fetched") or {})))
         if costed is not None:
-            contexts = costed["contexts"] + contexts
+            contexts = contexts + costed["contexts"]
             res.setdefault("debug", {})["cost_margin"] = costed["info"]
     if chat_sample is not None:
         # E32 S7: the approved company fields this caller may see, a source the

@@ -64,6 +64,15 @@ class PrecomputeTest(unittest.TestCase):
         self.assertIn("margin = 150 000 − 197 800 = \u221247 800 Ft", text)
         self.assertIn("Átlagos munkatársi önköltség: 9 200 Ft/óra", text)
         self.assertNotIn("KL-03", text)
+        self.assertEqual(context["margins"], ["\u221247 800 Ft"])
+
+    def test_a_rate_on_a_flattened_table_line_is_quoted_by_its_clause(self):
+        # x431: the index gave the contract's markdown as one line, quoted whole
+        flat = CONTRACT_TEXT.replace("\n", " ")
+        out = cm.precompute(QUESTION, tables(), [(CONTRACT, flat)])
+        self.assertEqual(list(out["info"]["clients"]), ["KL-07"])
+        self.assertIn("(szerzodesek.md: \"Belső önköltség Átlagos munkatársi önköltség: "
+                      "9 200 Ft/óra (bér + járulék + rezsi)\")", out["contexts"][0]["text"])
 
     def test_the_cost_rate_is_read_from_the_other_files_when_the_passages_lack_it(self):
         out = cm.precompute(QUESTION, tables(), [(CONTRACT, CONTRACT_TEXT.split("##")[0])],
@@ -128,7 +137,7 @@ class ChatTest(StandaloneHttpCase):
                     + files[ROOM + "/k/szamlak.csv"], "debug": {}}
         return {"ok": True}
 
-    def test_the_model_gets_the_box_cost_and_margin_first(self):
+    def test_the_model_gets_the_box_cost_and_margin_after_the_passages(self):
         seen = {}
 
         def generate(question, contexts, **kwargs):
@@ -140,9 +149,10 @@ class ChatTest(StandaloneHttpCase):
             access = self.service.ACL.access_for("anna", None, None)
             result = self.service._answer("anna", ROOM + "/", QUESTION, 5, "Hungarian",
                                           access=access)
-        first = seen["contexts"][0]
-        self.assertEqual(first["origin"], cm.ORIGIN)
-        self.assertIn("margin = 150 000 − 197 800 = \u221247 800 Ft", first["text"])
+        note = seen["contexts"][-1]
+        self.assertEqual(note["origin"], cm.ORIGIN)
+        self.assertNotEqual(seen["contexts"][0].get("origin"), cm.ORIGIN)
+        self.assertIn("margin = 150 000 − 197 800 = \u221247 800 Ft", note["text"])
         self.assertEqual(result["retrieval_debug"]["cost_margin"]["clients"]["KL-07"]["margin"],
                          -47800.0)
 

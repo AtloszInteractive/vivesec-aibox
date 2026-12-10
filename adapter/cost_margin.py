@@ -161,18 +161,31 @@ def _complete(sheet, document):
     return not sheet.not_indexed and not (document or {}).get("truncated")
 
 
+def _quote(line, folded, match):
+    """The clause of the source line that gives the rate (a markdown table or a passage
+    flattened to one line would be quoted whole)."""
+    if len(folded) != len(line):
+        return line.strip()[:160]
+    start = max(line.rfind(sep, 0, match.start()) for sep in ("|", "#", ". ", "; ", "\n"))
+    ends = [i for i in (line.find(sep, match.end()) for sep in ("|", "#", ". ", "; "))
+            if i >= 0]
+    clause = line[start + 1:min(ends) if ends else len(line)].strip(" .;#|")
+    return clause if len(clause) <= 160 else line[match.start():match.end()]
+
+
 def cost_rates(texts):
-    """{rate: (path, the source line)} of the internal cost rates per hour the texts give."""
+    """{rate: (path, the source clause)} of the internal cost rates per hour the texts give."""
     out = {}
     for path, text in texts or ():
-        for line in str(text or "").split("\n"):
-            for match in _RATE.finditer(fold(line)):
+        for line in str(text or "").replace("**", "").split("\n"):
+            folded = fold(line)
+            for match in _RATE.finditer(folded):
                 value = _decimal(match.group(1))
                 if value is None or value <= 0:
                     continue
                 currency = (match.group(2) or "").strip()
                 key = (value, "Ft" if currency in ("ft", "huf", "forint", "") else currency.upper())
-                out.setdefault(key, (path, line.strip().replace("**", "")))
+                out.setdefault(key, (path, _quote(line, folded, match)))
     return out
 
 
@@ -206,7 +219,8 @@ def _same_word(a, b):
 
 def _named(question, clients, lines):
     """The clients the question names: by the key itself, or by the proper words of the
-    question found on the lines that write the key (its name in a contract or a list)."""
+    question found after the key on the lines that write it (its name in a contract or a
+    list), up to the next client's key: an index can give a whole table as one line."""
     folded = fold(question)
     direct = [c for c in clients
               if re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(fold(c)), folded)]
@@ -219,14 +233,19 @@ def _named(question, clients, lines):
                 proper.add(fold(word))
     if not proper:
         return []
-    scores = {}
-    for client in clients:
-        key = re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(fold(client)))
-        words = set()
-        for line in lines:
-            if key.search(fold(line)):
-                words |= _words(line)
-        scores[client] = sum(any(_same_word(p, w) for w in words) for p in proper)
+    keys = re.compile(r"(?<![\w-])(%s)(?![\w-])" % "|".join(
+        re.escape(fold(c)) for c in sorted(clients, key=len, reverse=True)))
+    near = {client: set() for client in clients}
+    by_fold = {fold(c): c for c in clients}
+    for line in lines:
+        text = fold(line)
+        found = list(keys.finditer(text))
+        for i, match in enumerate(found):
+            stop = found[i + 1].start() if i + 1 < len(found) else len(text)
+            near[by_fold[match.group(1)]] |= _words(text[match.end():min(stop,
+                                                                       match.end() + 160)])
+    scores = {client: sum(any(_same_word(p, w) for w in near[client]) for p in proper)
+              for client in clients}
     best = max(scores.values() or [0])
     return [c for c in clients if best and scores[c] == best]
 
@@ -314,18 +333,19 @@ def precompute(question, tables, texts, more_texts=None):
     style = _decimals([raw for client in chosen for _, raw in rows_by_client[client]])
     name = path.replace("\\", "/").rsplit("/", 1)[-1]
     out = ["COST AND MARGIN PRE-CALCULATION by the box over every row of %s (%d rows), not "
-           "from a sample of passages. The hours are summed per client over ALL its rows, "
-           "billed and unbilled alike; cost = hours × the internal cost rate." % (
+           "from a sample of passages. For the cost, the hours are summed per client over "
+           "ALL its rows, billed and unbilled; cost = hours × the internal cost rate." % (
                name, len(sheet.rows)),
            "Internal cost rate: %s %s/hour (%s: \"%s\")." % (
                _money(rate), currency, rate_path.replace("\\", "/").rsplit("/", 1)[-1],
                rate_line)]
     if billed is not None:
-        out.append("Billed revenue: the sum of the \"%s\" column of %s per client. Margin = "
-                   "billed revenue − cost. Amounts not yet billed (unbilled surplus) are no "
-                   "revenue: they stay a separate figure, neither added to the margin nor "
-                   "taken off it." % (amount, bill_path.replace("\\", "/").rsplit("/", 1)[-1]))
+        out.append("Billed revenue: the sum of the \"%s\" column of %s per client. Margin "
+                   "(Hungarian 'fedezet', German 'Deckungsbeitrag', Danish "
+                   "'dækningsbidrag') = billed revenue − cost of all its hours." % (
+                       amount, bill_path.replace("\\", "/").rsplit("/", 1)[-1]))
     info = {"table": path, "rate": float(rate), "rate_source": rate_path, "clients": {}}
+    margins = []
     for client in chosen:
         values = rows_by_client[client]
         total = sum((v for v, _ in values), Decimal(0))
@@ -343,13 +363,17 @@ def precompute(question, tables, texts, more_texts=None):
                 _money(billed[client]), currency, _money(billed[client]), _money(cost),
                 _money(margin), currency)
             item.update(billed=float(billed[client]), margin=float(margin))
+            margins.append("%s %s" % (_money(margin), currency))
         elif billed is not None:
             line += "; no invoice row for this client, margin not worked out"
         out.append(line + ".")
         info["clients"][client] = item
-    out.append("Use these figures for the cost, margin or profitability the question asks "
-               "for and write the calculation in the answer.")
+    out.append("These figures answer only the cost, margin or profitability the question "
+               "asks for: give them with the calculation written out (hours × rate, billed − "
+               "cost) and cite this passage. They change no other figure: work out any other "
+               "amount asked for (e.g. what is billable but not yet billed) from the sources "
+               "and their rules, as without this passage.")
     context = {"text": "\n".join(out), "display": "\n".join(out[2:5]),
                "source_path": path, "title": name, "corpus_id": None, "page_number": None,
-               "chunk_id": None, "score": 1.0, "origin": ORIGIN}
+               "chunk_id": None, "score": 1.0, "origin": ORIGIN, "margins": margins}
     return {"contexts": [context], "info": info}
