@@ -1046,7 +1046,7 @@ class SqliteVecStore:
             further = [hit for hit in query_split.interleave(runs, wide_size)
                        if hit[0] not in ranked_ids]
             dense_scores = dict(dense + further)
-            query_terms = retrieval.terms(question)
+            query_terms = retrieval.lexical_terms(question, queries)
             lexical = []
             if query_terms:
                 scope_expression = " OR ".join('"' + cid.replace('"', '""') + '"' for cid in scope)
@@ -1054,7 +1054,7 @@ class SqliteVecStore:
                     # R-K11: an inflected word finds its stem's other forms.
                     text_expression = " OR ".join(
                         '"%s"%s' % (text, "*" if prefix else "")
-                        for text, prefix in retrieval.stems(question))
+                        for text, prefix in retrieval.lexical_terms(question, queries, True))
                 else:
                     text_expression = " OR ".join('"' + term + '"' for term in query_terms)
                 expression = "corpus_id:(" + scope_expression + ") AND text:(" + text_expression + ")"

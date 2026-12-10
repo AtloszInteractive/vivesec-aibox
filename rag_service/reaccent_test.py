@@ -121,5 +121,65 @@ class DanishAndGermanTest(unittest.TestCase):
         self.assertEqual("godtgoerelse", vocabulary.repair("godtgoerelse"))
 
 
+class TypoTest(unittest.TestCase):
+    """42/6 (AE12, AE13): a one-letter typo of a corpus word is read as that word."""
+
+    def setUp(self):
+        self.vocabulary = reaccent.build([
+            "Sheet: Villas\nÜgyfél | Nettó | ÁFA | Bruttó",
+            "Árak/Árajánlatok: az árajánlatok nettó és bruttó összege.",
+            "Sheet: Bramac\nkocka kocsi számla",
+        ])
+
+    def test_a_left_out_letter_is_read_as_the_corpus_word(self):
+        self.assertEqual("Mennyi a Villas forgalma?",
+                         self.vocabulary.repair("Mennyi a Vilas forgalma?"))
+
+    def test_swapped_letters_get_the_word_and_its_accents(self):
+        self.assertEqual("az árajánlatok mappa",
+                         self.vocabulary.repair("az arajanaltok mappa"))
+
+    def test_an_ending_after_the_typo_is_kept(self):
+        self.assertEqual("Villasnál", self.vocabulary.repair("Vilasnál"))
+        self.assertEqual("Villasnak", self.vocabulary.repair("Vilasnak"))
+
+    def test_an_accented_typo_is_read_too(self):
+        self.assertEqual("az Árajánlatok mappa",
+                         self.vocabulary.repair("az Árajánaltok mappa"))
+        self.assertEqual("Árajánlatok", self.vocabulary.repair("Árajánlatok"))
+
+    def test_another_ending_is_no_typo(self):
+        # A different last letter is a different form, which the prefix rule reads.
+        self.assertIsNone(self.vocabulary.typo("villa"))
+        self.assertIsNone(self.vocabulary.typo("villat"))
+
+    def test_short_words_and_short_substitutions_stay(self):
+        self.assertEqual("vila", self.vocabulary.repair("vila"))
+        self.assertEqual("kocka kocsa", self.vocabulary.repair("kocka kocsa"))
+
+    def test_a_known_word_or_opening_is_not_rewritten(self):
+        self.assertEqual("Bramac", self.vocabulary.repair("Bramac"))
+        self.assertIsNone(self.vocabulary.typo("arajanlat"))
+
+    def test_two_candidates_leave_the_token_as_typed(self):
+        vocabulary = reaccent.build(["kartya kantya"])
+        self.assertEqual("katya", vocabulary.repair("katya"))
+        vocabulary = reaccent.build(["mappaxa mappaya"])
+        self.assertEqual("mappaa", vocabulary.repair("mappaa"))
+
+    def test_a_corpus_without_accents_still_repairs_typos(self):
+        vocabulary = reaccent.build(["Sheet: Villas", "Sheet: Bramac"])
+        self.assertEqual("Villas", vocabulary.repair("Vilas"))
+
+    def test_typo_pair_rules(self):
+        self.assertTrue(reaccent.typo_pair("vilas", "villas"))
+        self.assertTrue(reaccent.typo_pair("vilaas", "villas"))
+        self.assertTrue(reaccent.typo_pair("arajanaltok", "arajanlatok"))
+        self.assertFalse(reaccent.typo_pair("bramack", "bramac"))
+        self.assertFalse(reaccent.typo_pair("wilas", "villas"))
+        self.assertFalse(reaccent.typo_pair("kelte", "kelet"))
+        self.assertFalse(reaccent.typo_pair("vilos", "vilas"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
