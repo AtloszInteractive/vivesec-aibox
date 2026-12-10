@@ -2415,6 +2415,19 @@ function controlText(control: Rec, tm: Tm) {
   return tm("not checked");
 }
 
+function controlSummary(controls: Rec[], tm: Tm) {
+  const passed = controls.filter((c) => text(c.status) === "passed").length;
+  const failed = controls.filter((c) => text(c.status) === "failed").length;
+  const n = String(controls.length);
+  if (passed === controls.length)
+    return tm("{n} checks of the result, all passed.").replace("{n}", n);
+  return tm("{n} checks of the result: {passed} passed, {failed} not met, {other} not checked.")
+    .replace("{n}", n)
+    .replace("{passed}", String(passed))
+    .replace("{failed}", String(failed))
+    .replace("{other}", String(controls.length - passed - failed));
+}
+
 export function TaskPreview({
   draft,
   fallbackLang,
@@ -2513,28 +2526,35 @@ export function TaskPreview({
 
       {controls.length > 0 && (
         <PreviewSection title={tm("Controls")}>
-          <ul className="space-y-1 text-[12px]">
-            {controls.map((c, i) => (
-              <li key={i} className="flex items-start gap-2">
-                <span className="mt-0.5">
-                  {stepIcon(
-                    text(c.status) === "passed"
-                      ? "done"
-                      : text(c.status) === "failed"
-                        ? "failed"
-                        : "skipped",
-                  )}
-                </span>
-                <span className="min-w-0">
-                  <span className="text-ink/85">{text(c.rule)}</span>{" "}
-                  <span className="text-ink/50">
-                    ({tm(text(c.kind) === "method" ? "method check" : "task control")}:{" "}
-                    {controlText(c, tm)})
+          {/* 42/7 (AE6): one summary line; the raw control rows only on demand */}
+          <p className="text-[12px] text-ink/75">{controlSummary(controls, tm)}</p>
+          <details className="rounded-lg border border-ink/10 p-2">
+            <summary className="cursor-pointer text-[11px] text-ink/55">
+              {tm("Show the checks")}
+            </summary>
+            <ul className="mt-2 space-y-1 text-[12px]">
+              {controls.map((c, i) => (
+                <li key={i} className="flex items-start gap-2">
+                  <span className="mt-0.5">
+                    {stepIcon(
+                      text(c.status) === "passed"
+                        ? "done"
+                        : text(c.status) === "failed"
+                          ? "failed"
+                          : "skipped",
+                    )}
                   </span>
-                </span>
-              </li>
-            ))}
-          </ul>
+                  <span className="min-w-0">
+                    <span className="text-ink/85">{text(c.rule)}</span>{" "}
+                    <span className="text-ink/50">
+                      ({tm(text(c.kind) === "method" ? "method check" : "task control")}:{" "}
+                      {controlText(c, tm)})
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </details>
         </PreviewSection>
       )}
 
