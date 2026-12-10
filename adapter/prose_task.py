@@ -49,7 +49,7 @@ import task_report
 PROSE_FAILED = "failed"
 NO_TEXT = "no_text"
 # A stop the text cannot make up for: the model is gone, a limit is reached.
-_HARD_STOPS = ("model_error", "cancelled", "model_call_limit", "time_limit")
+_HARD_STOPS = ("model_error", "model_timeout", "cancelled", "model_call_limit", "time_limit")
 _DOC_WORD = re.compile(
     r"\b(?:word\b|docx\b|dotx\b|dokument|document|osszefoglal|summary|zusammenfass|"
     r"resume\b|sammendrag|level\b|levelet|letter\b|brief\b|memo\b|jegyzokonyv|minutes\b|"

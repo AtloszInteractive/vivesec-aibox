@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import socket
 import threading
 import unittest
 import urllib.error
@@ -480,6 +481,16 @@ class OfficeAgentTest(StoreCase):
             result = self.run_task(ScriptedModel(failure(), failure()))
             self.assertEqual(result["error"]["code"], "model_error")
             self.assertEqual(len(result["model_calls"]), 2)
+
+    def test_ae9_a_call_past_its_time_out_is_not_a_model_out_of_reach(self):
+        for error in (socket.timeout("timed out"),
+                      urllib.error.URLError(socket.timeout("timed out"))):
+            result = self.run_task(ScriptedModel(error))
+            self.assertEqual(result["error"]["code"], "model_timeout")
+            self.assertEqual(len(result["model_calls"]), 1)
+        result = self.run_task(ScriptedModel(urllib.error.HTTPError(
+            "http://model", 400, "Bad Request", {}, None)))
+        self.assertEqual(result["error"]["code"], "model_error")
 
     def test_a_crashed_model_runner_is_waited_for_and_tried_twice_more(self):
         """UC04 (.51): the model server's runner crashed under memory pressure; the one

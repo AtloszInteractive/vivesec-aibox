@@ -3292,7 +3292,11 @@ total, a list, all of something) and its files are read whole instead
 - **The files**: the named or selected files (a selected folder: its files), else
   the folder the question names, else every file of the request's scope; always
   inside the server-side scope and visible to the caller, our own earlier outputs
-  only when named. More than `ADAPTER_FULL_REVIEW_MAX_FILES`: only
+  only when named. AE15 (test 15): when the question's words name several folders
+  ("Árajánlatok", "2021"), the task proposal's weighing (`office_suggest.propose`)
+  decides which of them, so the chat's file count is the proposal's; only a
+  proposal of whole folders narrows, any other keeps them all. More than
+  `ADAPTER_FULL_REVIEW_MAX_FILES`: only
   `ADAPTER_FULL_REVIEW_ANCHOR_FILES` files are read, those the task proposal's
   weighing picks (`office_suggest.propose`: names, folders, table headers,
   identifiers, passages) first, the ones with search passages leading, then the
@@ -3651,7 +3655,10 @@ the trace and the query log also carry. In Feladat mode every entry of
 `result.model_calls` holds its `temperature`, `seed` and `retry` (`repeat_limit`: a
 reply stopped in a token loop, asked once more at `ADAPTER_REPEAT_RETRY_TEMPERATURE`
 with another seed and a rule against repeating; `model_error`), and `result.sampling`
-and the query log sum them up. A chat answer whose calculation does not hold
+and the query log sum them up. AE9: a task's model call that ran past its time-out
+(`MODEL_TIMEOUT`, 600 s, the wait at the GPU gate included) stops the task as
+`model_timeout` ("did not answer in time"), not as `model_error` ("could not be
+reached"). A chat answer whose calculation does not hold
 ("118 + 51 = 168") is asked once more with the right values
 (`(wrong calculation: asked again)`, `arith_check.wrong_equations`), at the same
 temperature and seed, before the number check would withhold it. A calculation the
@@ -4402,9 +4409,19 @@ silently (`office_batch.py`):
   share, a ratio, a `COUNT(DISTINCT)`, a `HAVING` or `LIMIT`, a recipe's table, or
   a table one batch lacks is kept per batch (`name [2/3]`). The result's
   `batching` ({`mode`, `files`, `read`, `batches`, `merged`, `per_batch`, `runs`,
-  `types`}) says what was read and combined, and the report says it in the user's
+  `types`, `amounts`}) says what was read and combined, and the report says it in the user's
   language (the first lines of the assumptions). The job shows `batch` /
   `batches` while it runs, and `run`, `types`, `selected_files`.
+- **The documents' amounts, by code** (AE9, `doc_amounts.py`). When the request
+  asks for a count or a total (`aggregate.asks_for_count`), the code reads every
+  batch's documents (not spreadsheets) for their labelled net, VAT and gross
+  amounts (EN, HU, DA, DE labels; a total line wins; a percentage is never an
+  amount; net + VAT = gross checked). When at least two documents and half of
+  those with text write one, the merged result starts with three tables computed
+  by the code: the count and totals per currency, every document's amounts with
+  the line they stand on, and the files without a text or a labelled amount. A run
+  whose batches all stopped (a model call past its time-out) is then `partial`
+  with these tables instead of `failed` without any.
 - **The file inventory** (`office_inventory.py`). A question about the files
   themselves ("how many PDFs are there", "how many files in which folder", "list
   the files"; EN, HU, DA, DE), not about their content (an amount, a value, what
@@ -4459,7 +4476,9 @@ run directly), `office_suggest_test`, `office_suggest_http_test` (recognition,
 the proposal inside the scope, start, dismiss, another user's proposal, the chat
 unchanged with the switch off), `office_batch_test`, `office_inventory_test`,
 `office_batch_http_test` (R-K3: a generated folder of 272 files, the limit on the
-card and at the start, a batched run added up, the inventory in chat and task),
+card and at the start, a batched run added up, the inventory in chat and task; AE9:
+130 text quotes whose every model call times out still counted and added up),
+`doc_amounts_test`,
 `office_agent_test`, `task_report_test`, `task_checks_test` (R-K6: a control
 passing on untested empty rows, a vacuous or unrun control, another period, an
 empty output column, a multiplying join; K1: a missing input named and the rest

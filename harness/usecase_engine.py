@@ -76,7 +76,7 @@ KINDS = (
     ("done", "every step ran; the case has no etalon tables"),
     ("silent", "every step ran, but the figures are wrong or missing, with no warning"),
 )
-MODEL_STOPS = ("model_error", "plan_invalid", "model_off")
+MODEL_STOPS = ("model_error", "model_timeout", "plan_invalid", "model_off")
 LIMIT_STOPS = ("model_call_limit", "time_limit")
 
 

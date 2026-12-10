@@ -134,6 +134,7 @@ import difflib
 import json
 import os
 import re
+import socket
 import threading
 import time
 import unicodedata
@@ -677,6 +678,14 @@ def _error_body(e):
     except Exception:  # noqa: BLE001 -- the body is only a diagnostic
         return ""
     return " (%s)" % body if body else ""
+
+
+def _timed_out(e):
+    """Did a model call fail by running past its time-out (a socket time-out, also
+    one urllib wrapped in a URLError)?"""
+    if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError):
+        e = e.reason
+    return isinstance(e, (TimeoutError, socket.timeout))
 
 
 
@@ -1601,6 +1610,11 @@ class Task:
             if (isinstance(e, urllib.error.HTTPError) and e.code >= 500) or \
                     isinstance(e, ConnectionError):
                 raise _Transient(record["error"])
+            if _timed_out(e):
+                # AE9: a call that waited for the GPU and ran past its time-out is not a
+                # model that could not be reached
+                raise _Stop("model_timeout", "the model call did not finish within %.0f s: %s"
+                            % (min(MODEL_TIMEOUT, max(1.0, left)), record["error"]))
             raise _Stop("model_error", "the model call failed: %s" % record["error"])
         finally:
             record["seconds"] = round(self.clock() - began, 3)

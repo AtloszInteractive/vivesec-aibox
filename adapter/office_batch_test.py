@@ -142,6 +142,27 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(merged["status"], "partial")
         self.assertEqual(merged["error"], {"code": "time_limit", "message": "batch 2/2: late"})
 
+    def test_ae9_the_code_s_amounts_stand_when_every_batch_s_model_call_stopped(self):
+        import doc_amounts
+        quote = "Nettó összesen: 1 000 Ft\nÁFA (27%): 270 Ft\nBruttó összesen: 1 270 Ft"
+        stopped = {"code": "model_timeout", "message": "late"}
+        amounts = doc_amounts.add(
+            doc_amounts.collect([("a/1.pdf", quote, None), ("a/2.pdf", "", "scanned")]),
+            doc_amounts.collect([("b/3.pdf", quote.replace("1 270", "1 280"), None)]))
+        merged = b.merge(self.runs(result([], [], "failed", stopped),
+                                   result([], [], "failed", stopped)), 3, 100, amounts)
+        self.assertEqual(merged["status"], "partial")
+        self.assertEqual(merged["error"]["code"], "model_timeout")
+        summary, detail, missing = merged["tables"]
+        self.assertEqual(summary["rows"], [["HUF", 3, 2, 0, 1, 2000, 540, 2550, 1]])
+        self.assertEqual(len(detail["rows"]), 3)
+        self.assertEqual(missing["rows"], [["a/2.pdf", "nincs szöveg (szkennelt?)"]])
+        self.assertEqual(merged["batching"]["amounts"], [t["name"] for t in merged["tables"]])
+        # without them the run stays failed, as before
+        self.assertEqual(b.merge(self.runs(result([], [], "failed", stopped),
+                                           result([], [], "failed", stopped)), 3, 100)["status"],
+                         "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

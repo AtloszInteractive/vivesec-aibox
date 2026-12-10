@@ -122,9 +122,9 @@ FULL, EXTRACT, WORKBOOK, EMPTY = "full", "extract", "workbook", "empty"
 ROLE_DETAIL = "detail"
 
 DONE, PARTIAL, FAILED, QUESTION = "done", "partial", "failed", "question"
-STOP_CODES = ("model_error", "cancelled", "model_call_limit", "time_limit", "data_missing",
-              "plan_invalid", "check_failed", "incomplete", "unverified", "refine_unverified",
-              "refine_dropped", "no_text", "assumed", "letter_template")
+STOP_CODES = ("model_error", "model_timeout", "cancelled", "model_call_limit", "time_limit",
+              "data_missing", "plan_invalid", "check_failed", "incomplete", "unverified",
+              "refine_unverified", "refine_dropped", "no_text", "assumed", "letter_template")
 
 
 class ReportError(Exception):
@@ -160,6 +160,14 @@ TEXT = {
                          "A nyelvi modell nem volt elérhető.",
                          "Sprogmodellen kunne ikke nås.",
                          "Das Sprachmodell war nicht erreichbar."),
+    "stop_model_timeout": ("The language model did not answer in time (it was busy, or the "
+                           "answer grew too long).",
+                           "A nyelvi modell nem válaszolt időben (foglalt volt, vagy a válasz "
+                           "túl hosszú lett).",
+                           "Sprogmodellen svarede ikke i tide (den var optaget, eller svaret "
+                           "blev for langt).",
+                           "Das Sprachmodell hat nicht rechtzeitig geantwortet (es war "
+                           "ausgelastet, oder die Antwort wurde zu lang)."),
     "stop_cancelled": ("The task was cancelled.", "A feladatot megszakították.",
                        "Opgaven blev annulleret.", "Die Aufgabe wurde abgebrochen."),
     "stop_model_call_limit": ("The task reached its limit of model calls.",
