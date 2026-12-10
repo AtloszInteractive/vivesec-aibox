@@ -580,6 +580,16 @@ TEXT = {
         "{where}: die Datenzeilen ergeben die eigene Summenzeile der Datei (die Zeilen "
         "ergeben {rows}, die Summenzeile {total}, Differenz {difference})"),
     # R-K6: the engine's checks of what the result holds
+    # 42/5 (AE10): rows with a summary word that the figures did not confirm
+    "control_summary_suspect": (
+        "{where}: no row that looks like a subtotal or total (source rows {rows}) is "
+        "counted as a record",
+        "{where}: egyetlen rész- vagy végösszegnek látszó sor (forrássorok: {rows}) sem "
+        "számít adatsornak",
+        "{where}: ingen række, der ligner en subtotal eller total (kilderækker {rows}), "
+        "tælles som en post",
+        "{where}: keine Zeile, die wie eine Zwischen- oder Gesamtsumme aussieht "
+        "(Quellzeilen {rows}), wird als Datensatz gezählt"),
     "control_period": (
         "The selected files hold data of the period the request names ({period}; their "
         "dates: {found})",
