@@ -1307,6 +1307,14 @@ class RuleSourcesTest(StoreCase):
                       "Elfogadjuk a KOV-04 követelményt?"):
             self.assertFalse(office_agent.judges_deviation(
                 {"question": asked, "options": ["Igen", "Nem"]}), asked)
+        # 42/3 (UC14 .59): the plan's reason names the deviation
+        asked = ("Elfogadja-e, hogy a HIS-integráció egyedi adatmezőinek illesztése az "
+                 "ajánlati áron felül kerül számlázásra?")
+        why = "Ha nem fogadja el, a KOV-03 eltérésből hiánnyá válik."
+        self.assertTrue(office_agent.judges_deviation(
+            {"question": asked, "options": ["Igen", "Nem"], "why": why}))
+        self.assertFalse(office_agent.judges_deviation(
+            {"question": asked, "options": ["Igen", "Nem"]}))
 
     def test_an_answered_question_runs_and_an_assumed_one_is_reported(self):
         question = {"name": "duplikalt", "question": "Kihagyjuk a duplikált sort?",

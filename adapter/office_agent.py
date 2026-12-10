@@ -1406,7 +1406,10 @@ def judges_deviation(question):
                                              for option in question.get("options") or []]))
     if not _ACCEPT_WORD.search(text):
         return False
-    if _DEVIATION_ACTION.search(text):
+    # 42/3 (UC14 .59): "Elfogadja-e, hogy ... az ajánlati áron felül kerül számlázásra?",
+    # why: "Ha nem fogadja el, a KOV-03 eltérésből hiánnyá válik"
+    if _DEVIATION_ACTION.search(text) or \
+            _DEVIATION_ACTION.search(fold_question(str(question.get("why") or ""))):
         return True
     if _MISSING_INPUT.search(text):
         return False
