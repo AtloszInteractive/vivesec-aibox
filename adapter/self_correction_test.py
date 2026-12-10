@@ -64,6 +64,12 @@ class FoundTest(unittest.TestCase):
                          ["Pontosítás"])
         self.assertEqual(sc.found("Az összeg 48 nap.\nJavítás: 49 nap.", allowed=report),
                          ["Javítás"])
+        # 42/1 (AE1, .59 demo 01): a field of the record at the start of a line, its
+        # figures the sources' own, is no correction either; with no sources it stays one
+        for text in ("A pumpa 2026. 11. 15-én érkezett.\nJavítás: modulcsere, 24 órás próba.",
+                     "Az átvétel 2026. 11. 15.\n- Javítás: a modul cseréje (BT-5590)."):
+            self.assertEqual(sc.found(text, allowed=report), [], text)
+            self.assertEqual(sc.found(text), ["Javítás"], text)
 
     def test_a_correction_line_of_the_result_first_format(self):
         # 39/3 (AB4, .56 retest, UC39): the result first, then "Javítás: ..., nem ..."

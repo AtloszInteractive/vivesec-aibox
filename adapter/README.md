@@ -273,6 +273,37 @@ Matrix) passes `answer_guard.py` after the model wrote it, on every model:
   nine letters or more, the difference in the first 60%) goes to the correction call
   with that term (`stats.near`); only the term itself is taken, and only when the model
   gives it.
+  42/7 (the .59 test, AE8): UC04's "Összoglaló" (5/5) was the planner's own table name:
+  the report counted the plan's table names and column labels as source words
+  (`_script_sources`), so the check passed them in the name and in every heading that
+  repeats them. The spelling now takes only the source-held columns of a plan table as
+  sources (`_spelling_sources`; a column's lower-case identifier such as "difference"
+  stays one, the text names the column by it), and checks the table names and column
+  labels the planner wrote in the report's language itself (`_plan_labels`) like the
+  translated ones. A word of such a label that is no word of the request, the documents or
+  the source headers, but one of their words (seven letters or more) with one inner letter
+  left out, not one of its last three ("teljesítések" is no slip of "teljesítésnek"),
+  takes that word (UC20 "Elérés" → "Eltérés"; both are real words, the dictionary cannot
+  tell). The
+  box's own fixes add the model's misformed stems (`WRONG_STEMS`: "Elérségi" →
+  "Elérhetőségi", "Összoglaló", "addicionálisan" → "emellett"), "fájt" with a noun's case
+  ending ("8 fájtra" → "fájlra"; "fájtak" stays) and "Ezrei" at a sentence's start ("Ez
+  a"); a form a source writes stays. A word the model gives back unchanged takes the
+  dictionary's certain fix too. AE17 (real files): a rejected word with a letter no
+  Hungarian word has ("hazır"), an English stem with a Hungarian ending
+  ("observationlódik") and a lower-case English word with an English suffix the Hungarian
+  dictionary rejects ("observable") go to the correction call as another language's
+  words (`stats.foreign`), the English one only in a Hungarian sentence (two lower-case
+  accented words), not in a table row, a quoted or bracketed part, a lone item of a comma
+  list or before "oszlop"/"kód"/"érték"; its translation is taken when the dictionary
+  takes it, without a model they stay.
+- **Degenerate runs** (42/7, AE18, the .59 chat "… tartalmat közvetít,,,,,,,"):
+  `answer_guard.collapse_degenerate`, in every chat answer (after the cut note) and in the
+  report editor's texts, keeps one of a run of three or more of the same `,` `;` `:`
+  (a full stop at a line's end) and once a group of one to four words written three times
+  or more in a row (with commas between them only six times or more: a list may name one
+  value a few times); code, quotes, quotations and table rows stay. The smoothing prompt
+  names a looping phrase and a mixed English-Hungarian word as broken too.
 - **Smoothing** (test 10, 33/6; UC38 "ki van töltve nélkülözve", "érdemes mielőtt
   intéznie", CP-5 "Egy further megállapítás"; `ADAPTER_SMOOTH`, default `on`, only with
   `ADAPTER_SPELLCHECK=fix`): the model breaks a Hungarian sentence now and then while it
@@ -2709,10 +2740,18 @@ the figures, over two rows at least, so a partner called "Total" or "Total Kft."
 stays a record. Those rows are not data: they go to the table `<name>_totals`
 (column `_row_kind`: subtotal, total or group heading), so a SUM over the table
 counts every record once and a top list never holds "Összeredmény"; a pivot's
-blank repeated labels are filled down and "(üres)" is an empty cell. The planner
+blank repeated labels are filled down and "(üres)" is an empty cell. A numeric
+column is a label, not a figure, when it holds a summary word, when it is a whole
+number key left of a text column before the figures (an SAP customer number) or
+when it holds only years ahead of the figures (42/5); a summary row is then
+verified against the rows since the previous summary row of its level, or since
+the group's first row. A summary word in a column that is no label (a note right
+of the figures) moves the row only when its figures add up; otherwise the row
+stays data and the table lists it as a suspect (`summary.suspect`). The planner
 reads what was moved and the file's total; the engine adds a control of its own
-(no model) that the data rows add up to the file's total row, and a difference
-leaves the result partial (`check_failed`). The report says, in its four
+(no model) that the data rows add up to the file's total row, and another that no
+suspect row is counted as data; a difference or a suspect leaves the result
+partial (`check_failed`). The report says, in its four
 languages, which summary rows were not counted and which labels were filled down.
 
 What "done" means (R-K6): `done` is a result whose every step ran, whose plan
@@ -2944,7 +2983,11 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   documents hold ("Van-e KOV-13?" beside KOV-01..KOV-12, `item_checks.beyond_lists`) is
   dropped with a note; a gap inside the list is still asked. A question whether to
   accept a figure "instead of" the requirement's ("16 óra helyett 8 óra", a code and a
-  figure) is a finding too, unless it names a missing input. A failed file-total
+  figure) is a finding too, unless it names a missing input. 42/7 (AE6): the report
+  shows these two notes in its own language without the question's internal name
+  (`task_report.engine_notes`, each once), and a matrix cell holding only the engine's
+  English placeholder ("no commitment", "missing") in the report's language
+  (`_placeholder_cells`); the result keeps the English word its guards read. A failed file-total
   control names its figures (row, engine total, file total, difference: UC14's
   380 000 Ft);
 - an output step whose source column is empty in some rows while the request asks for
@@ -3323,7 +3366,11 @@ total, a list, all of something) and its files are read whole instead
 - **The files**: the named or selected files (a selected folder: its files), else
   the folder the question names, else every file of the request's scope; always
   inside the server-side scope and visible to the caller, our own earlier outputs
-  only when named. More than `ADAPTER_FULL_REVIEW_MAX_FILES`: only
+  only when named. AE15 (test 15): when the question's words name several folders
+  ("Árajánlatok", "2021"), the task proposal's weighing (`office_suggest.propose`)
+  decides which of them, so the chat's file count is the proposal's; only a
+  proposal of whole folders narrows, any other keeps them all. More than
+  `ADAPTER_FULL_REVIEW_MAX_FILES`: only
   `ADAPTER_FULL_REVIEW_ANCHOR_FILES` files are read, those the task proposal's
   weighing picks (`office_suggest.propose`: names, folders, table headers,
   identifiers, passages) first, the ones with search passages leading, then the
@@ -3682,7 +3729,17 @@ the trace and the query log also carry. In Feladat mode every entry of
 `result.model_calls` holds its `temperature`, `seed` and `retry` (`repeat_limit`: a
 reply stopped in a token loop, asked once more at `ADAPTER_REPEAT_RETRY_TEMPERATURE`
 with another seed and a rule against repeating; `model_error`), and `result.sampling`
-and the query log sum them up. A chat answer whose calculation does not hold
+and the query log sum them up. AE9: a task's model call that ran past its time-out
+(`MODEL_TIMEOUT`, 600 s, the wait at the GPU gate included) stops the task as
+`model_timeout` ("did not answer in time"), not as `model_error` ("could not be
+reached"); one whose time-out was only what was left of the task's time
+(`ADAPTER_TASK_MAX_SECONDS`) stops as `time_limit`. A planner prompt the model
+server refuses as longer than its context (HTTP 400 "context length"; a batch of
+~90 quotes with the planner's 100000-character document text past a num_ctx of
+65536) is asked again with the text budget of the other calls, then, when the
+extracted items hold the documents' data, without the texts (`result.plan_texts`:
+`shared` / `none`); else, and for any other call, the task stops as
+`model_context` ("select fewer files"). A chat answer whose calculation does not hold
 ("118 + 51 = 168") is asked once more with the right values
 (`(wrong calculation: asked again)`, `arith_check.wrong_equations`), at the same
 temperature and seed, before the number check would withhold it. A calculation the
@@ -3761,6 +3818,35 @@ identifiers, stays in the adapter). The number check also takes a source figure
 times a decimal a source writes ("6,5 óra" × "14 000 Ft/óra" = 91 000 Ft) as an
 unchecked operand of a sum, so such a sum is marked instead of withheld; a figure no
 source decimal gives stays unsupported.
+42/2 (.59 retest, AE2 UC39 and AE4 UC29: the box noted the fault, the number stayed
+wrong): the box now puts it right. `whole_table.py`: when a chat's passages (search or
+office focus) come from a table file (CSV, TSV, workbook) the index holds whole and its
+text is at most 8 000 characters, its passages give way to one passage at the place of
+the first: the `Columns:` line and every row once, verbatim, in the file's order (the
+overlap a chunk repeats from the one before read once, rows the file itself repeats
+kept); the answer debug lists them under `whole_tables`. UC39's time sheet came in five
+overlapping passages that missed the client's first rows (T-200 counted twice, the
+margin with no hours). A larger table, one the index truncated or with rows not
+indexed, keeps its passages. `billed_offset.repair`: still A − B = C after the second
+call, C is written as A (the unbilled items' sum), the "− B" of the calculation and a
+table row or clause that only takes B off go (a margin line keeps B), and a note says
+the box corrected it; when the check still finds the fault, the answer keeps its note
+instead. `absence_check.repair`: still calling a record missing that the box's
+complete register comparison has in both tables (or an event it checked), the claim
+goes (its table row or sentence; a row naming also a record really missing keeps that
+one; a summary row of the same claim too), and the box's own comparison stands after
+the first such table or paragraph ("**A doboz összevetése** …": the records in both,
+the ones missing from either table, the contradicting entries and the events checked).
+`register_compare.settle`: the full review's or deep reading's per-file readings of a
+table the box compared over every row lose their sentences calling a record missing
+(they saw parts of the file only); a line says so. The register record now also holds
+the file names, the key column and the contradicting entries. A table the chat read
+whole is not read again for the register comparison. `asked_figures`: a margin
+(`fedezet`, margin, profit) the answer gives only as a billed amount without a
+calculation ("az átalánydíj 140 000 Ft, ez már kiszámlázva") is not given; nor is a
+margin it says it cannot work out when the passages give a cost rate ("Belső
+önköltség 8 400 Ft/óra"). It is asked again with the rule that a margin is the billed
+revenue minus the cost of the work, and noted when it is still missing.
 
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its
@@ -4433,9 +4519,21 @@ silently (`office_batch.py`):
   share, a ratio, a `COUNT(DISTINCT)`, a `HAVING` or `LIMIT`, a recipe's table, or
   a table one batch lacks is kept per batch (`name [2/3]`). The result's
   `batching` ({`mode`, `files`, `read`, `batches`, `merged`, `per_batch`, `runs`,
-  `types`}) says what was read and combined, and the report says it in the user's
+  `types`, `amounts`, `left_out`}) says what was read and combined, and the report says it in the user's
   language (the first lines of the assumptions). The job shows `batch` /
   `batches` while it runs, and `run`, `types`, `selected_files`.
+- **The documents' amounts, by code** (AE9, `doc_amounts.py`). When the request
+  asks for a count or a total (`aggregate.asks_for_count`), the code reads every
+  batch's documents (not spreadsheets) for their labelled net, VAT and gross
+  amounts (EN, HU, DA, DE labels; a total line wins; a percentage is never an
+  amount; net + VAT = gross checked). When at least two documents and half of
+  those with text write one, the merged result starts with three tables computed
+  by the code: the count and totals per currency, every document's amounts with
+  the line they stand on, and the files without a text or a labelled amount. A run
+  whose batches all stopped (a model call past its time-out) is then `partial`
+  with these tables instead of `failed` without any. Beside them, the tables of a
+  batch that did not finish are left out (`left_out`; measured: an unfinished
+  batch's own count of 0 under the code's 300), and the report says both.
 - **The file inventory** (`office_inventory.py`). A question about the files
   themselves ("how many PDFs are there", "how many files in which folder", "list
   the files"; EN, HU, DA, DE), not about their content (an amount, a value, what
@@ -4490,7 +4588,9 @@ run directly), `office_suggest_test`, `office_suggest_http_test` (recognition,
 the proposal inside the scope, start, dismiss, another user's proposal, the chat
 unchanged with the switch off), `office_batch_test`, `office_inventory_test`,
 `office_batch_http_test` (R-K3: a generated folder of 272 files, the limit on the
-card and at the start, a batched run added up, the inventory in chat and task),
+card and at the start, a batched run added up, the inventory in chat and task; AE9:
+130 text quotes whose every model call times out still counted and added up),
+`doc_amounts_test`,
 `office_agent_test`, `task_report_test`, `task_checks_test` (R-K6: a control
 passing on untested empty rows, a vacuous or unrun control, another period, an
 empty output column, a multiplying join; K1: a missing input named and the rest

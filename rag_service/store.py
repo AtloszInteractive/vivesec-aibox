@@ -732,6 +732,7 @@ class RagStore:
         with self._lock:
             for cid in scope:
                 self._corpus_embedding_guard(cid, self._corpora.get(cid, {}).get("tenant_id", "default"))
+            typed = question
             if question and REACCENT_ACTIVE:
                 question = self._vocabulary(scope, access).repair(question)
             qvec = self._embed_queries([question])[0] if question else None
@@ -757,8 +758,9 @@ class RagStore:
         dense = above[:pool_size]
         # Further dense hits only feed spreading (retrieval.spread), not the ranking.
         further = above[pool_size:wide_size]
-        query_terms = set(retrieval.stems(question) if lexical_stems
-                          else ((term, False) for term in retrieval.terms(question)))
+        query_terms = set(retrieval.lexical_terms(typed, [question], True) if lexical_stems
+                          else ((term, False)
+                                for term in retrieval.lexical_terms(typed, [question])))
         frequencies = {}
         matches = {}
         for score, doc, chunk in candidates:

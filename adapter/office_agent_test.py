@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import socket
 import threading
 import unittest
 import urllib.error
@@ -480,6 +481,43 @@ class OfficeAgentTest(StoreCase):
             result = self.run_task(ScriptedModel(failure(), failure()))
             self.assertEqual(result["error"]["code"], "model_error")
             self.assertEqual(len(result["model_calls"]), 2)
+
+    def test_ae9_a_call_past_its_time_out_is_not_a_model_out_of_reach(self):
+        for error in (socket.timeout("timed out"),
+                      urllib.error.URLError(socket.timeout("timed out"))):
+            result = self.run_task(ScriptedModel(error))
+            self.assertEqual(result["error"]["code"], "model_timeout")
+            self.assertEqual(len(result["model_calls"]), 1)
+        result = self.run_task(ScriptedModel(urllib.error.HTTPError(
+            "http://model", 400, "Bad Request", {}, None)))
+        self.assertEqual(result["error"]["code"], "model_error")
+
+    def test_ae9_a_call_cut_short_by_the_task_s_time_is_its_time_limit(self):
+        with mock.patch.object(office_agent, "MODEL_TIMEOUT", 600):
+            result = self.run_task(ScriptedModel(socket.timeout("timed out")),
+                                   limits=Limits(max_seconds=120))
+        self.assertEqual(result["error"]["code"], "time_limit")
+
+    def test_ae9_a_planner_prompt_past_the_context_is_asked_with_less_text(self):
+        def too_long():
+            body = io.BytesIO(b'{"error":"the prompt is longer than the context length '
+                              b'currently available to the model"}')
+            return urllib.error.HTTPError("http://model", 400, "Bad Request", {}, body)
+
+        texts = [("hatter%d.txt" % n, str(n) * 7000) for n in range(4)]
+        model = ScriptedModel(too_long(), plan(step("darab", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        with mock.patch.object(office_agent, "PLAN_TEXT_FILE_CHARS", 8000), \
+                mock.patch.object(office_agent, "PLAN_TEXT_TOTAL_CHARS", 40000):
+            result = self.run_task(model, texts=texts)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["plan_texts"], "shared")
+        self.assertNotIn("[... cut", model.calls[0]["user"])
+        self.assertIn("0" * 6000 + "\n[... cut: 6000 of 7000", model.calls[1]["user"])
+
+        # no smaller text and no extracted items: the task says what happened
+        result = self.run_task(ScriptedModel(too_long()), texts=[("rovid.txt", "Rövid.")])
+        self.assertEqual(result["error"]["code"], "model_context")
 
     def test_a_crashed_model_runner_is_waited_for_and_tried_twice_more(self):
         """UC04 (.51): the model server's runner crashed under memory pressure; the one
@@ -1969,6 +2007,29 @@ class FileTotalTest(unittest.TestCase):
         self.assertEqual((control["status"], control["rows"]), ("failed", 1))
         self.assertEqual(control["sample"]["rows"], [[4, "netto", 130.0, 999.0, -869.0]])
         self.assertEqual(result["tables"][0]["rows"], [["Bramac", 100], ["Villas", 30]])
+
+    def test_a_row_with_a_summary_word_that_does_not_add_up_leaves_the_result_partial(self):
+        # 42/5 (AE10): never counted twice in silence
+        store = TableStore()
+        self.addCleanup(store.close)
+        entry = store.load("forgalom", ["Partner", "Nettó", "Megjegyzés"],
+                           [["Bramac", 100, None], ["Villas", 30, None],
+                            ["Alfa", 999, "Eredmény"]], summaries=True,
+                           source={"file": "f.xlsx", "path": "/d/f.xlsx", "sheet": "COM"})
+        self.assertEqual((entry["rows"], entry["summary"]["suspect"]), (3, [4]))
+        model = ScriptedModel(plan(step("partnerek", "net per partner", uses=["forgalom"],
+                                        output=True, title="Partnerek")), sql(self.TOP))
+        result = office_agent.run("Top partnerek", store, "WORK PACK", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "check_failed")
+        control = next(c for c in result["controls"] if c["name"] == "summary_suspect_forgalom")
+        self.assertEqual((control["status"], control["rows"]), ("failed", 1))
+        import task_report
+        report = task_report.describe(result)
+        self.assertIn("/d/f.xlsx, COM: egyetlen rész- vagy végösszegnek látszó sor "
+                      "(forrássorok: 4) sem számít adatsornak",
+                      [c["rule"] for c in report["controls"]])
 
 
 class ParseTest(unittest.TestCase):

@@ -697,10 +697,23 @@ def _summary_notes(store, entry):
                       ("group", "group heading")):
         if summary.get(key):
             parts.append("%d %s row%s" % (summary[key], word, "" if summary[key] == 1 else "s"))
-    out = ["  summary rows: the file's %s are NOT in %s, so a SUM over it counts every record "
-           "once. Sum, count and rank its rows only; never add the summary rows to them. They "
-           "are in the table %s (_row_kind: subtotal, total or group), only to reconcile with."
-           % (", ".join(parts), entry["name"], summary["table"])]
+    out = []
+    if parts:
+        out.append("  summary rows: the file's %s are NOT in %s, so a SUM over it counts "
+                   "every record once. Sum, count and rank its rows only; never add the "
+                   "summary rows to them. They are in the table %s (_row_kind: subtotal, "
+                   "total or group), only to reconcile with."
+                   % (", ".join(parts), entry["name"], summary["table"]))
+    if summary.get("suspect"):
+        # 42/5: kept as data, the engine's control reports them
+        out.append("  rows that look like summary rows: %d row(s) of %s carry a subtotal or "
+                   "total word (source rows %s) but their figures do not add up to a group, "
+                   "so they stayed in the data; leave them out of sums and rankings "
+                   "(filter on that word) and say so in the result"
+                   % (summary.get("suspect_count") or len(summary["suspect"]), entry["name"],
+                      ", ".join(str(number) for number in summary["suspect"])))
+    if not parts:
+        return out
     for total in summary.get("totals") or []:
         out.append("  file total (row %s%s): %s" % (
             total["row"], ", \"%s\"" % _excerpt(total["label"], 40) if total.get("label") else "",

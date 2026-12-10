@@ -524,7 +524,9 @@ class ServiceReviewTest(StandaloneHttpCase):
         self.lab_files()
         self.hits = [LAB_EXPORT]
         result, _ = self.ask("Mikor érkezett be az M-2 minta a LIMS szerint?")
-        self.assertEqual(self.read(), [])
+        # 42/2: only the small export the search found is read, whole, for its rows
+        self.assertEqual(self.read(), [LAB_EXPORT])
+        self.assertEqual(result["retrieval_debug"]["whole_tables"], [LAB_EXPORT])
         self.assertNotIn("register_compare", result["retrieval_debug"])
 
     def test_v1_a_days_between_question_is_a_search_not_a_full_review(self):
@@ -607,6 +609,36 @@ class ServiceReviewTest(StandaloneHttpCase):
                          ("0", None), ("-3", None), ("ten", None), ("7.5", None)):
             with self.subTest(value=value):
                 self.assertEqual(self.service._chat_top_k(value), k)
+
+    def test_ae15_a_question_naming_several_folders_counts_the_proposal_s_folder(self):
+        # "Árajánlatok ... 2021" names every Árajánlatok folder and the 2021 one;
+        # the chat counted all of them (824) while the proposal card took the one
+        # folder the request fits (292).
+        quotes = ROOM + "/ADM 2021/Árak/Árajánlatok"
+        other = [ROOM + "/ADM 2022/Árak/Árajánlatok/ajanlat_2022_%d.pdf" % i for i in range(3)] \
+            + [ROOM + "/Projektek/2021/jegyzet_%d.txt" % i for i in range(4)]
+        mine = [quotes + "/arajanlat_2021_%02d.pdf" % i for i in range(5)]
+        for path in mine + other:
+            self.mirror.upsert(path, file=True, mtime=1, size=1)
+        self.texts = {}
+        self.hits = []
+        query = "Mennyi az Árajánlatok mappában lévő 2021-es árajánlatok bruttó összege, " \
+                "és hány darab van?"
+        patches = self.patches()
+        for patcher in patches:
+            patcher.start()
+        try:
+            access = self.service.ACL.access_for("anna", None, None)
+            req_scope = self.service.scope.resolve(ROOM + "/")
+            plan = self.service._review_plan(query, req_scope, access, [])
+            _, record = self.service._suggest("anna", ROOM + "/", query, req_scope, access,
+                                              force=True)
+        finally:
+            for patcher in reversed(patches):
+                patcher.stop()
+        self.assertEqual(plan["basis"], "folder")
+        self.assertEqual(sorted(plan["files"]), sorted(record["files"]))
+        self.assertEqual(sorted(plan["files"]), mine)
 
 
 if __name__ == "__main__":

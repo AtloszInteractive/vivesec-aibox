@@ -24,6 +24,11 @@ correctly: it is kept per batch, named so ("[2/3]"), and the report says so. A
 free-text analysis is not batched at all: the user is told before the start that
 only the first `max_files` files would be read.
 
+The amounts written on the documents (AE9): when the request asks for a count or a
+total, the code reads every batch's labelled net, VAT and gross amounts
+(doc_amounts) and the merged result starts with their count, totals and the files
+that could not be processed, whatever the batches' model calls did.
+
 Stdlib only.
 """
 import math
@@ -31,6 +36,7 @@ import re
 import unicodedata
 
 import aggregate
+import doc_amounts
 import office_inventory
 import workpack
 
@@ -488,10 +494,13 @@ def _signature(table):
     return (str(table.get("name") or "").casefold(), tuple(table.get("keys") or ()))
 
 
-def merge(runs, files, max_files):
+def merge(runs, files, max_files, amounts=None):
     """One result (office_agent.Task.result's shape) from the batches' results.
     `runs`: [{"result", "files": [paths]}] in batch order; `files` the selection's
-    file count. See the module doc for what is combined."""
+    file count. See the module doc for what is combined. `amounts` (AE9): the rows
+    doc_amounts.collect() read from every batch's documents; when they are worth it,
+    the code's count, totals and unprocessable files come first, and a run whose
+    batches all stopped still has them (partial)."""
     total = len(runs)
     results = [run["result"] for run in runs]
     base = dict(results[0])
@@ -536,6 +545,21 @@ def merge(runs, files, max_files):
                                                          total),
                                merged=PER_BATCH, batch=index + 1, table=None))
         per_batch_names.append(table.get("name"))
+    coded = doc_amounts.tables(amounts["rows"], base.get("lang")) \
+        if amounts and doc_amounts.worth(amounts) else []
+    left_out = []
+    if coded:
+        # the 42/4 measurement: an unfinished batch's own count ("0", "2 of 92") stood under
+        # the code's count of every document and contradicted it
+        kept = []
+        for table in tables:
+            if table.get("merged") == PER_BATCH and \
+                    results[table["batch"] - 1].get("status") != "done":
+                left_out.append(table.get("name"))
+            else:
+                kept.append(table)
+        tables = kept
+    tables[0:0] = coded
     statuses = [r.get("status") for r in results]
     if all(status == "done" for status in statuses):
         status = "done"
@@ -578,6 +602,8 @@ def merge(runs, files, max_files):
         batching={"mode": RUN_BATCHES, "files": files, "read": read, "batches": total,
                   "max_files": max_files, "merged": merged_names,
                   "per_batch": per_batch_names,
+                  "amounts": [table.get("name") for table in coded],
+                  "left_out": left_out,
                   "runs": [{"index": i + 1, "files": len(run["files"]),
                             "status": run["result"].get("status"),
                             "tables": len(run["result"].get("tables") or []),

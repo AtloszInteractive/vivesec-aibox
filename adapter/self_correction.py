@@ -64,16 +64,25 @@ _LABEL_WORDS = {"helyesbites", "javitas", "pontositas", "correction", "korrektur
 _EMPHASIS = re.compile(r"[*_]+")
 
 
-def _label(line, match, source):
+def _label(line, match, source, held=frozenset()):
     """Is the "<word>:" `match` a field label? Named by a word before it ("Elvégzett
-    javítás:"), or a bold label ("**Javítás:**") of a word the sources write."""
+    javítás:"), a bold label ("**Javítás:**") of a word the sources write, or (42/1, AE1)
+    one at the start of a line of a word the sources write whose line gives only figures
+    the sources hold ("- Javítás: mandzsettacsere, 24 órás próba" copies the record and
+    takes nothing back; "Javítás: 49 nap" after "48 nap" still does)."""
     word = _fold(match.group(0)).strip(" :")
     if word not in _LABEL_WORDS:
         return False
-    if re.search(r"[^\W\d_]\s+$", _EMPHASIS.sub("", line[:match.start()])):
+    before = _EMPHASIS.sub("", line[:match.start()])
+    if re.search(r"[^\W\d_]\s+$", before):
         return True
-    bold = line[match.end():].startswith(("**", "__"))
-    return bold and bool(source) and re.search(r"(?<!\w)%s" % re.escape(word), source) is not None
+    if not source or re.search(r"(?<!\w)%s" % re.escape(word), source) is None:
+        return False
+    rest = line[match.end():]
+    if rest.startswith(("**", "__")):
+        return True
+    return not re.search(r"[^\W\d_]", before) and all(
+        _digits(f) in held for f in re.findall(_FIG, rest))
 
 RULE = ("SELF-CORRECTION: your previous answer corrected itself in its text (%s): it wrote a "
         "figure or a statement and then took it back. Write the answer again from the start: "
@@ -129,7 +138,7 @@ def found(text, allowed=""):
             if source and _fold(_EMPHASIS.sub("", line[match.start():match.end() + 10])[
                     :len(match.group(0)) + 8]) in source:
                 continue
-            if _label(line, match, source):
+            if _label(line, match, source, held):
                 continue
             out.append(said)
         spans = [(f.start(), f.end()) for f in re.finditer(_FIG, line)]

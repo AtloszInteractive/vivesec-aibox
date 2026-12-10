@@ -7032,6 +7032,17 @@ const M: Record<string, Tri> = {
   "Working on the task": ["A feladat fut", "Opgaven er i gang", "Die Aufgabe läuft"],
   "method check": ["módszerkontroll", "metodekontrol", "Methodenprüfung"],
   "task control": ["feladatkontroll", "opgavekontrol", "Aufgabenkontrolle"],
+  "{n} checks of the result, all passed.": [
+    "Az eredmény {n} ellenőrzése, mind rendben.",
+    "{n} kontroller af resultatet, alle bestået.",
+    "{n} Prüfungen des Ergebnisses, alle bestanden.",
+  ],
+  "{n} checks of the result: {passed} passed, {failed} not met, {other} not checked.": [
+    "Az eredmény {n} ellenőrzése: {passed} rendben, {failed} eltérést jelzett, {other} nem ellenőrzött.",
+    "{n} kontroller af resultatet: {passed} bestået, {failed} ikke opfyldt, {other} ikke kontrolleret.",
+    "{n} Prüfungen des Ergebnisses: {passed} bestanden, {failed} nicht erfüllt, {other} nicht geprüft.",
+  ],
+  "Show the checks": ["Az ellenőrzések részletei", "Vis kontrollerne", "Prüfungen anzeigen"],
   "Choose at least one folder or file for the task.": [
     "Válasszon legalább egy mappát vagy fájlt a feladathoz.",
     "Vælg mindst én mappe eller fil til opgaven.",

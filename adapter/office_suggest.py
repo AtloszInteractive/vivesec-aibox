@@ -70,6 +70,7 @@ import uuid
 
 import aggregate
 import record_pin
+import typo_match
 import workpack
 
 QUESTION, TASK, UNCERTAIN = "question", "task", "uncertain"
@@ -544,7 +545,9 @@ def _same_word(keyword, token):
     """Two forms of one word: a long common start ("szamlakat", "szamlaexport").
     The longer one may run on past it by a suffix or one short word only: a short
     word at the start of a compound is not the compound ("teszt" is not
-    "tesztjegyzokonyveket", X22), a long one is ("kerdoiv", "kerdoivkerdeshez")."""
+    "tesztjegyzokonyveket", X22), a long one is ("kerdoiv", "kerdoivkerdeshez").
+    42/6 (AE12): or the request's word is a one-letter typo of the name's
+    ("vilas", "vilasnak" for "villas"; typo_match)."""
     shorter = min(len(keyword), len(token))
     if shorter < MIN_PREFIX:
         return keyword == token
@@ -553,9 +556,10 @@ def _same_word(keyword, token):
         if a != b:
             break
         common += 1
-    return (common >= max(MIN_PREFIX, shorter - 3)
-            and (max(len(keyword), len(token)) - common <= MAX_TAIL
-                 or shorter >= MIN_STEM))
+    return ((common >= max(MIN_PREFIX, shorter - 3)
+             and (max(len(keyword), len(token)) - common <= MAX_TAIL
+                  or shorter >= MIN_STEM))
+            or typo_match.reads(keyword, token))
 
 
 def _matched(words, tokens):
