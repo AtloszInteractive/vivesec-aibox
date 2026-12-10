@@ -127,6 +127,16 @@ class ProposeTest(unittest.TestCase):
         out = s.propose("riport keszlet", [ROOT], files)
         self.assertEqual(out["items"], [ROOT + "/q1/keszlet.xlsx", ROOT + "/q2/keszlet_2.xlsx"])
 
+    def test_a_one_letter_typo_names_the_file_as_the_word_does(self):
+        # 42/6 (AE12): "Vilas" for "Villas".
+        files = [ROOT + "/forgalom/Villas_forgalom.xlsx", ROOT + "/arak/Bramac.xlsx",
+                 ROOT + "/hr/berek.xlsx"]
+        for query in ("Osszesitsd a Villas forgalmat", "Osszesitsd a Vilas forgalmat",
+                      "Összesítsd a Vilasnál a forgalmat"):
+            self.assertEqual(s.propose(query, [ROOT], files)["files"],
+                             [ROOT + "/forgalom/Villas_forgalom.xlsx"], query)
+        self.assertFalse(s._same_word("kelte", "kelet"))
+
     def test_a_folder_far_ahead_of_the_others_is_proposed_whole(self):
         files = [ROOT + "/a/berek.xlsx", ROOT + "/a/sub/szabadsag.xlsx", ROOT + "/b/berek.csv",
                  ROOT + "/c/szabadsag.csv", ROOT + "/d/egyeb.txt"]

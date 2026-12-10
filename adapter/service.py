@@ -2228,6 +2228,25 @@ def _review_plan(query, req_scope, access, source_paths, question=None):
             "question": question}
 
 
+def _folder_notice(query, req_scope, access, narrowed, lang):
+    """42/6 (AE13): what an Office chat says about the folder its question names:
+    a one-letter typo read as a folder that narrowed the search, or a folder name
+    found nowhere on the drive (the name narrowed nothing). (note, info); ("", None)
+    when there is nothing to say. Never changes the scope."""
+    readings = named_files.folder_readings(query, req_scope.drive_roots,
+                                           _suggest_files(req_scope, access))
+    if readings["folders"]:
+        typos = readings["typos"] if narrowed else []
+        if not typos:
+            return "", None
+        return (named_files.typo_note(lang, typos, req_scope.drive_roots),
+                {"typos": [{"typed": typed, "folder": folder} for folder, typed in typos]})
+    unknown = named_files.unnamed_folder(query)
+    if unknown is None:
+        return "", None
+    return named_files.unknown_note(lang, unknown), {"unknown": unknown}
+
+
 def _review_anchor(question, req_scope, access, files):
     """The FULL_REVIEW["anchor_files"] files a review of too many files reads (X34):
     those the task proposal's weighing picks (office_suggest.propose: the names,
@@ -2891,6 +2910,18 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                  for r in req_scope.drive_roots]}
         if office_focus and office_focus.get("folders"):
             office_arg["folders"] = list(office_focus["folders"])
+    folder_note, folder_info = "", None
+    if (office_arg is not None and action is None and not chat_only and reshape is None
+            and not analysing and chat_sample is None and not source_paths):
+        narrowed = (office_focus or {}).get("basis") == chat_focus.BASIS_FOLDER or (
+            review_plan or {}).get("basis") == full_review.BASIS_FOLDER
+        try:
+            folder_note, folder_info = _folder_notice(
+                query, req_scope, access, narrowed,
+                lang if lang is not None else llm.ANSWER_LANG)
+        except (OSError, ValueError) as e:
+            sys.stderr.write("[adapter] folder notice unavailable: %s\n" % e)
+            folder_note, folder_info = "", None
     # R-K11: on the hybrid profile, a question about the box, its products, the
     # company or its documents (or a security or product attribute) is answered
     # from the documents only, never filled in from general knowledge.
@@ -3238,6 +3269,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             llm.task_button(office_lang) if office_arg is not None else None)
     if display and office_hint:
         display = display + "\n\n> " + office_hint
+    if display and folder_note:
+        display = display + "\n\n> " + folder_note
     if display and office_general and (answer or "").strip() != (office_text or "").strip():
         # R-K11: general knowledge, said as such under the answer.
         display = display + "\n\n> " + office_grounding.general_note(office_lang)
@@ -3314,6 +3347,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         or "-"))
     if office_focus is not None:
         result["office_focus"] = office_focus
+    if folder_info:
+        result["folder_reading"] = folder_info
     if office_bound:
         # R-K11: why a hybrid chat question was answered from the documents only.
         result["office_source_bound"] = office_bound
