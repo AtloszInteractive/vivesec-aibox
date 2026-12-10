@@ -155,6 +155,10 @@ _UNUSABLE_VALUES = ("folyamatban", "megujitas", "nem felhasznalhato", "nem haszn
                     "ausgesetzt", "abgelaufen", "ungultig", "under fornyelse", "fornyelse",
                     "tilbagekaldt", "suspenderet", "udlobet", "ugyldig")
 _DEVIATION_VALUES = ("elteres", "deviation", "abweich", "afvig")
+# 42/3: a phrase calling the item optional, not a negation of its verdict
+_OPTIONAL = re.compile(r"\b(?:nem kotelezo|nem kotelezoen|not mandatory|not required|"
+                       r"non-mandatory|nicht verpflichtend|nicht obligatorisch|"
+                       r"ikke obligatorisk|ikke pakr(?:ae|\u00e6)vet)\b")
 # The guard's reasons whose row the sources show to deviate (38/2: a record that may not
 # back it, a count left short, a sole source missing, as well as a figure).
 _DEVIATING = ("deviation", "moved_deviation", "range", "shared_deviation", "count",
@@ -282,6 +286,9 @@ TEXT = {
          "excepted": "An exception of the offer narrows it (\"{rule}\"): not wholly in "
                      "the offer's price; to be checked",
          "answer": "{status}; to be checked",
+         "met": "Met",
+         "computed": "The commitment ({said}) keeps the requirement ({asked}), computed by "
+                     "the system",
          "tally": "The verdicts of the matrix \"{table}\", counted from its rows: {items}"},
     "hu": {"missing": "Nincs vállalás", "unverified": "Nem igazolt", "deviation": "Eltérés",
            "no_match": "Nincs a követelményhez tartalmilag illő vállalás; ellenőrizendő",
@@ -309,6 +316,9 @@ TEXT = {
            "excepted": "Az ajánlat egy kivétele szűkíti („{rule}”): nincs teljesen az "
                        "ajánlati árban; ellenőrizendő",
            "answer": "{status}; ellenőrizendő",
+           "met": "Teljesül",
+           "computed": "A vállalás ({said}) teljesíti a követelményt ({asked}), a rendszer "
+                       "számolta",
            "tally": "A(z) „{table}” mátrix ítéletei a sorai alapján: {items}"},
     "de": {"missing": "Keine Zusage", "unverified": "Nicht belegt", "deviation": "Abweichung",
            "no_match": "Keine inhaltlich passende Zusage zu dieser Anforderung; zu prüfen",
@@ -336,6 +346,9 @@ TEXT = {
            "excepted": "Eine Ausnahme des Angebots schränkt es ein („{rule}“): nicht ganz im "
                        "Angebotspreis; zu prüfen",
            "answer": "{status}; zu prüfen",
+           "met": "Erfüllt",
+           "computed": "Die Zusage ({said}) erfüllt die Anforderung ({asked}), vom System "
+                       "berechnet",
            "tally": "Die Bewertungen der Matrix „{table}“, aus ihren Zeilen gezählt: {items}"},
     "da": {"missing": "Intet tilsagn", "unverified": "Ikke dokumenteret",
            "deviation": "Afvigelse",
@@ -362,6 +375,8 @@ TEXT = {
            "excepted": "En undtagelse i tilbuddet indskrænker det (»{rule}«): ikke helt i "
                        "tilbudsprisen; skal kontrolleres",
            "answer": "{status}; skal kontrolleres",
+           "met": "Opfyldt",
+           "computed": "Tilsagnet ({said}) opfylder kravet ({asked}), beregnet af systemet",
            "tally": "Vurderingerne i matricen »{table}«, talt ud fra dens rækker: {items}"},
 }
 _LANG_NAMES = {"hungarian": "hu", "german": "de", "danish": "da"}
@@ -404,8 +419,15 @@ def _has(header, stems):
                for word in words for stem in stems)
 
 
+def _verdict_words(value):
+    """The words of a status, without a phrase calling its item optional ("Igen, 4 óra
+    oktatás (nem kötelező kérdés)": no negation of the verdict, 42/3 UC20 .59 K14)."""
+    text = _OPTIONAL.sub(" ", fold(value))
+    return _WORD.findall(text)
+
+
 def _is_met(value, yes):
-    words = _WORD.findall(fold(value))
+    words = _verdict_words(value)
     if words and " ".join(words).startswith(_NO_DEVIATION):
         return True
     if not words or any(word in _NEGATIVE for word in words):
@@ -466,8 +488,9 @@ def _figures(text):
             value = re.sub(r"\D", "", whole) + ("." + decimals if decimals else "")
             found.add(_scaled(float(value), unit))
     tokens = _WORD.findall(folded)
-    for word, after in zip(tokens, tokens[1:]):
-        unit = _unit(after) if word in _NUMBER_WORDS else None
+    for before, word, after in zip([""] + tokens, tokens, tokens[1:]):
+        # a number word after a figure is its unit ("6 hét szállítási": weeks, not seven)
+        unit = _unit(after) if word in _NUMBER_WORDS and not before.isdigit() else None
         if unit and not (unit.startswith("~") and after in _NUMBER_WORDS):
             found.add(_scaled(float(_NUMBER_WORDS[word]), unit))
     return found
@@ -538,6 +561,104 @@ def _figure_check(asked_text, said_text):
                 return "deviation"
             found = "figures"
     return found
+
+
+# 42/3: the units whose bound the engine compares itself (a percent may be a tolerance,
+# "±0,3%", and a price is the approved calculation's: the model's verdict stands there).
+_KEPT_UNITS = ("count", "h", "min", "d", "mo")
+_PARTIAL_VALUES = ("reszben", "reszleges", "partial", "partly", "teilweise", "delvis")
+_COORDINATED = re.compile(r"\b((?:[a-z]+\s*,\s*)*[a-z]+)\s+(?:es|and|und|og|valamint|illetve)"
+                          r"\s+([a-z]+)(?:\s+([a-z]+))?")
+# Words of a commitment that narrow it (an exception, a condition, a negation).
+_NARROWING = ("nem", "not", "nicht", "ikke", "kiveve", "kivetel", "except", "excluding",
+              "ausser", "ausgenommen", "undtagen", "csak", "kizarolag", "only", "nur", "kun",
+              "felar", "kulon", "separately", "gesondert", "separat")
+
+
+def _figure_rule(asked_text, unit):
+    """"ge", "le" or None: the direction a commitment's figure of `unit` keeps the
+    requirement in (see _figure_check)."""
+    folded = fold(asked_text)
+    bound = _bound(asked_text)
+    tokens = set(_BOUND_TOKEN.findall(folded))
+    within = bound == "le" and tokens & set(_AT_MOST) <= set(_WITHIN) \
+        and not _MAX_FIGURE.search(folded) and "at most" not in folded
+    counted = unit == "count" or unit.startswith("~")
+    return ("ge" if within and counted else bound) or _UNIT_BOUND.get(unit)
+
+
+def _kept_figures(asked_text, said_text, told):
+    """(said, asked) labels when the requirement's figures (a period at least one, a count
+    or a period beside it) each have a figure of their unit in the commitment and every
+    figure of those units in the commitment and the reasoning (`told`) keeps the
+    requirement's bound ("100 db-ig 6 hét" for "85 db 8 héten belül"); None otherwise: a
+    range, a percent, a price or a figure without a known bound is the model's to judge."""
+    asked = _figures(asked_text)
+    units = {unit for _, unit in asked}
+    if not asked or not units <= set(_KEPT_UNITS) or units == {"count"} or \
+            len(units) != len(asked) or _ranges(asked_text) or _ranges(said_text):
+        return None
+    said = _figures(said_text)
+    if not said or {unit for _, unit in said} - units or \
+            {unit for _, unit in _figures(told)} - units:
+        return None
+    for value, unit in asked:
+        rule = _figure_rule(asked_text, unit)
+        offered = [figure for figure, kind in said if kind == unit]
+        stated = offered + [figure for figure, kind in _figures(told) if kind == unit]
+        if rule not in ("ge", "le") or not offered:
+            return None
+        if not all(figure >= value - EPSILON if rule == "ge" else figure <= value + EPSILON
+                   for figure in stated):
+            return None
+    return (_figure_labels(said_text, units), _figure_labels(asked_text, units))
+
+
+def _coordinated(text):
+    """The coordinated lists of a text ("magyar, angol és német nyelven"): [(items, noun)],
+    items the list's words, noun the word after it."""
+    found = []
+    for match in _COORDINATED.finditer(fold(text)):
+        items = [word for word in re.split(r"\s*,\s*", match.group(1))
+                 if word] + [match.group(2)]
+        items = [item.split()[-1] for item in items]
+        found.append((items, match.group(3) or ""))
+    return found
+
+
+def _kept_items(asked_text, said_text):
+    """(said, asked) when the requirement asks for a list of items ("Magyar és angol nyelvű
+    felület") and a list of the commitment names each of them, of the same noun, without
+    a word that narrows it (AE5, UC14 KOV-04: three languages offered); None otherwise."""
+    if _figures(asked_text) or _ranges(asked_text):
+        return None
+    words = set(_WORD.findall(fold(said_text)))
+    if words & set(_NARROWING):
+        return None
+    for items, noun in _coordinated(asked_text):
+        if len(items) < 2 or any(len(item) < MIN_WORD or item.startswith(_GENERIC)
+                                 for item in items):
+            continue
+        for offered, other in _coordinated(said_text):
+            if len(offered) < len(items) or not all(
+                    any(_same(item, word) for word in offered) for item in items):
+                continue
+            if noun and other and not _same(noun, other):
+                continue
+            listed = set(items) | {noun}
+            rest = {word for word in _subjects(asked_text)
+                    if not any(_same(word, item) for item in listed)}
+            said = _subjects(said_text)
+            if rest and not _score(rest, said):
+                continue
+            return (", ".join(offered), ", ".join(items))
+    return None
+
+
+def _kept(asked_text, said_text, told=""):
+    """42/3: (said, asked) when the commitment keeps the requirement by the engine's own
+    comparison (_kept_figures, _kept_items); None otherwise."""
+    return _kept_figures(asked_text, said_text, told) or _kept_items(asked_text, said_text)
 
 
 def _covered(asked_text, said_text):
@@ -1025,6 +1146,27 @@ def _mean_length(values):
     return sum(len(text) for text in texts) / len(texts) if texts else 0
 
 
+def _met_wording(values, yes, fallback, lower):
+    """The column's own shortest "met" value (42/3), else the fallback."""
+    found = sorted((value.split("(")[0].split(":")[0].strip() for value in values
+                    if isinstance(value, str) and _is_met(value, yes)), key=len)
+    if found and found[0] and len(found[0].split()) <= 3:
+        return found[0]
+    return fallback.lower() if lower else fallback
+
+
+_DEVIATION_CLAUSE = re.compile(r"\s*(?:[\u2013\u2014;]|\s-)\s*(?:ELT[EÉ]R[EÉ]S|elt[eé]r[eé]s|"
+                               r"Deviation|deviation|DEVIATION|Abweichung|ABWEICHUNG|"
+                               r"Afvigelse|AFVIGELSE)\b.*$", re.S)
+
+
+def _without_deviation(value):
+    """A commitment without the deviation the model appended to it ("6 hét 100 db-ig –
+    ELTÉRÉS: az elvárt 8 hét"), 42/3."""
+    text = _DEVIATION_CLAUSE.sub("", str(value or "")).strip()
+    return text or str(value or "")
+
+
 def _wording(values, stems, fallback, lower):
     """The column's own wording of a status (its shortest value of the stem, without a
     qualifier in brackets: not "Nem igazolt (marketingállítás)"), else the fallback."""
@@ -1505,6 +1647,61 @@ def review(columns, labels, rows, lang="", records=None, texts=None, strict=()):
         if found:
             decisions[number], notes[number] = found
             slipped.pop(number, None)
+    # 42/3 (AE3, UC20 .59 K10: "csak REF-09 felel meg", REF-09 and REF-14 qualify): a
+    # deviation the engine's count backs, whose reasoning leaves out an item it counts,
+    # takes the engine's count, so the matrix, its lists and the text tell the same
+    for number, row in enumerate(rows):
+        old = row[index[status_column]]
+        if number in decisions or number in moved or number in donors or not records or \
+                not isinstance(old, str) or _state(old, yes) != "open":
+            continue
+        counted = _counted(terms[number]["asked_text"], records, texts)
+        if not counted or counted[2] == "-":
+            continue
+        told = " ".join([_content(old)] + [str(row[index[column]]) for column in explain
+                                           if row[index[column]] not in (None, "")])
+        whole = " ".join(str(cell) for cell in row if isinstance(cell, str))
+        if re.search(r"(?<![\w.,\-])%d(?![\w.,\-])" % counted[0], fold(whole)):
+            continue    # the row states the engine's count ("Eltérés: 2 referencia")
+        items = [item.strip() for item in counted[2].split(",") if item.strip()]
+        if not re.search(r"\d", told) and not any(item in told for item in items):
+            continue    # a bare verdict tells no count to correct
+        if any(item not in told for item in items):
+            decisions[number], notes[number] = "count", counted
+    # 42/3 (AE3, UC20 .59 K11: "85 db 8 héten belül" against "6 hét 100 db-ig", judged a
+    # deviation 5/5; AE5, UC14 KOV-04: Hungarian and English asked, three languages
+    # offered): an open row whose own commitment keeps every figure of the requirement by
+    # its bound, or names every item of its list, is met. The engine compares, not the
+    # model; a row any check above finds deviating keeps its verdict.
+    for number, row in enumerate(rows):
+        old = row[index[status_column]]
+        if number in decisions or number in moved or number in donors or \
+                not isinstance(old, str) or _state(old, yes) != "open":
+            continue
+        state = fold(old).strip()
+        term = terms[number]
+        if state.startswith(_MISSING_VALUES + _PARTIAL_VALUES) or term["empty"] or \
+                not term["own"] or denied(row) or \
+                (source and all(_empty(row[index[column]]) for column in source)):
+            continue
+        told = " ".join([_content(old) if not inline else ""] + [
+            str(row[index[column]]) for column in reasons if row[index[column]] not in
+            (None, "")])
+        kept = _kept(term["asked_text"], " ".join(
+            _without_deviation(row[index[column]]) for column in commitment
+            if row[index[column]] not in (None, "")), told)
+        if kept is None:
+            continue
+        if _counted(term["asked_text"], records, texts) if records else None:
+            continue
+        if _record_check(term["asked"], term["asked_text"], joined(
+                row, [column for column in columns
+                      if column not in requirement + [status_column]]), registers):
+            continue
+        if _unsourced(term["asked_text"], joined(row, roles["ids"]).strip(), records,
+                      texts) or _excepted(term["asked_text"], texts):
+            continue
+        decisions[number], notes[number] = "computed", kept
     status_values = [row[index[status_column]] for row in rows]
     donors = set(moved.values())
     fixes = []
@@ -1570,6 +1767,17 @@ def review(columns, labels, rows, lang="", records=None, texts=None, strict=()):
             cells[explain[0] if explain else status_column] = note
         elif reason == "slipped":
             cells[slipped[number]] = words["slipped"]
+        elif reason == "computed":
+            said, asked = notes[number]
+            note = words["computed"].format(said=said, asked=asked)
+            for column in commitment:
+                value = row[index[column]]
+                if isinstance(value, str) and column != status_column:
+                    cells[column] = _without_deviation(value)
+            if reasons:
+                cells[reasons[0]] = note
+            if inline:
+                cells[status_column] = _without_deviation(_content(old))
         elif reason in ("uncovered", "no_source", "conflict", "deviation") and reasons:
             # the reasoning of the old verdict ("a követelménynek megfelel") would deny it
             asked_text = terms[number]["asked_text"]
@@ -1591,16 +1799,28 @@ def review(columns, labels, rows, lang="", records=None, texts=None, strict=()):
             new = old
         elif reason == "no_commitment":
             new = _wording(status_values, _MISSING_VALUES, words["missing"], lower)
+        elif reason == "computed":
+            new = _met_wording(status_values, yes, words["met"], lower)
         elif reason in _DEVIATING:
             new = _wording(status_values, _DEVIATION_VALUES, words["deviation"], lower)
         else:
             new = _wording(status_values, _UNVERIFIED_VALUES, words["unverified"], lower)
+        if reason in ("count", "computed") and not inline and not explain and \
+                isinstance(old, str) and len(_WORD.findall(fold(old))) > 3:
+            # the status cell held the old verdict's reasoning: it takes the engine's note
+            if reason == "count":
+                note = words["count"].format(count=notes[number][0], asked=notes[number][1],
+                                             said=notes[number][2])
+            else:
+                note = words["computed"].format(said=notes[number][0],
+                                                asked=notes[number][1])
+            new = "%s: %s" % (new.split(":")[0].strip(), note)
         if inline:
             # the verdict and the commitment share the cell: "Eltérés: 48 órán belül"
             if status_column in cells:
                 content = cells.pop(status_column)
                 if reason not in ("off_subject", "moved_away", "invented", "verdict",
-                                  "count", "slipped", "unsourced", "excepted"):
+                                  "count", "slipped", "unsourced", "excepted", "computed"):
                     content = (content if reason == "moved_met" and donor is not None
                                else _content(content))
             else:
@@ -1809,7 +2029,7 @@ def _state(value, yes):
     if not isinstance(value, str):
         return None
     text = fold(value).strip()
-    words = _WORD.findall(text)
+    words = _verdict_words(value)
     if not words:
         return None
     negative = any(word in _NEGATIVE for word in words)
@@ -1889,6 +2109,10 @@ def _split_verdicts(columns, labels, rows):
                for number in range(len(rows)))
 
 
+# A source cell saying there is none ("forrás hiányzik", "no source"), 42/3.
+_NO_SOURCE = re.compile(r"\b(?:hiany\w*|nincs|missing|none|fehlt|keine|mangler|ingen)\b")
+
+
 def _register(keyed, main, verdicts, records, texts):
     """41/1: (register, {code: (state, kind, row number, rule)}) for the codes of the table
     listing all the items (more codes than the matrix, every code of the matrix among them,
@@ -1908,6 +2132,13 @@ def _register(keyed, main, verdicts, records, texts):
             continue
         if found is None or len(held) > len(set(found[2].values())):
             found = (table, rows, codes, key_column, _register_roles(table["columns"], labels))
+    if found is None and main is not None:
+        # 42/3 (UC20 .59 run 3: K14 "nem kötelező", no verdict): the matrix lists every
+        # item itself; the rule judges the rows it holds no verdict on
+        for table, rows, codes, key_column in keyed:
+            if table is main and set(codes.values()) - judged:
+                found = (table, rows, codes, key_column,
+                         _register_roles(table["columns"], table.get("labels") or {}))
     if found is None:
         return None, {}
     table, rows, codes, key_column, roles = found
@@ -1931,6 +2162,13 @@ def _register(keyed, main, verdicts, records, texts):
             extra[code] = ("open", "deviation", number, rule)
             continue
         committed = any(not _empty(row[index[column]]) for column in roles["commitment"])
+        if not roles["commitment"]:
+            # a table without a commitment column names it with its source ("standard
+            # vállalás AS-05 (1 alkalom, 4 óra)"); "forrás hiányzik" names none
+            committed = any(not _empty(row[index[column]]) and
+                            _state(row[index[column]], False) != "open" and
+                            not _NO_SOURCE.search(fold(str(row[index[column]])))
+                            for column in roles["source"])
         extra[code] = ("met" if committed and code not in excepted else "open",
                        "unverified" if committed else "missing", number, None)
     return found, extra
@@ -2005,6 +2243,20 @@ def cross_check(tables, records=None, texts=None, lang=""):
         register, extra = _register(keyed, main, verdicts, records, texts)
         matrix = True
     words = TEXT[_lang(lang)]
+
+    def computed(number):
+        if not matrix:
+            return False
+        row = main_rows[number]
+
+        def cells(names):
+            return " ".join(str(row[main["columns"].index(name)]) for name in names
+                            if row[main["columns"].index(name)] not in (None, ""))
+        return _kept(cells(roles["requirement"]), " ".join(
+            _without_deviation(row[main["columns"].index(name)])
+            for name in roles["commitment"]
+            if row[main["columns"].index(name)] not in (None, "")),
+            cells(roles["reasons"])) is not None
     changes, omitted, contradicted, misaligned, additions = [], [], [], [], []
     texts = {key: " ".join(str(value) for value in main_rows[number] if value not in (None, ""))
              for key, (_, number) in verdicts.items()}
@@ -2062,10 +2314,12 @@ def cross_check(tables, records=None, texts=None, lang=""):
             if off:
                 misaligned.append((table["name"], off))
             continue
-        if found is None:
+        checklist = _has(" ".join(_WORD.findall(fold(_CAMEL.sub(" ", str(table["name"]))))),
+                         _CHECKLIST_NAMES)
+        if found is None and not checklist:
             continue
-        column, column_yes = found
-        for number, key in codes.items():
+        column, column_yes = found or (None, False)
+        for number, key in (codes.items() if found else ()):
             verdict = verdicts.get(key, ("",))[0]
             cell = rows[number][position]
             state = _state(cell, column_yes)
@@ -2082,6 +2336,13 @@ def cross_check(tables, records=None, texts=None, lang=""):
                 # matrix, whose "met" passed review(): the evidence is there. Another
                 # "open" ("hiányos" of a checklist) may judge something else: contradicted.
                 new = str(main_rows[verdicts[key][1]][status]).split(";")[0].strip()
+            elif verdict == "met" and state == "open" and _kind(cell) == "deviation" and \
+                    computed(verdicts[key][1]):
+                # 42/3 (AE3, UC20 .59 K11 "ELTÉRÉS" in the checklist): a "met" the engine
+                # computes from the matrix row's own figures is no judgement to weigh; a
+                # "hiányos" may still mean a missing document
+                new = _list_wording(rows, position, column_yes).get("met") or \
+                    str(main_rows[verdicts[key][1]][status]).split(";")[0].strip()
             else:
                 continue
             changes.append({"table": table["name"], "row": number, "column": column,
@@ -2089,9 +2350,9 @@ def cross_check(tables, records=None, texts=None, lang=""):
                             "against": main["name"] if key in verdicts
                             else register[0]["name"]})
             rows[number][position] = new
-        against = [key for key in against
-                   if any(code == key and _state(rows[number][position], column_yes) == "open"
-                          for number, code in codes.items())]
+        against = [key for key in against if found and
+                   any(code == key and _state(rows[number][position], column_yes) == "open"
+                       for number, code in codes.items())]
         if against:
             contradicted.append((table["name"], against))
         # 40/5 (AC6, UC20 .57): a checklist keyed by most of the matrix's codes takes the
@@ -2102,13 +2363,15 @@ def cross_check(tables, records=None, texts=None, lang=""):
         left = [key for key in sorted(judged) if key not in listed]
         if not left or len(listed & judged) < KEY_SHARE * len(judged):
             continue
-        wording = _list_wording(rows, position, column_yes)
+        wording = _list_wording(rows, position, column_yes) if found else {}
         completed = []
         for key in left:
+            # 42/3 (UC20 .59 AE3): a checklist takes the item even with cells left empty
+            # (an owner, a deadline): left out, the text only called it "to be added"
             if key in verdicts:
                 state, number = verdicts[key]
                 row = _completion(main, main_rows[number], roles, table, rows, key_column,
-                                  key, found)
+                                  key, found, sparse=checklist)
                 source = main["name"]
             else:
                 state, _, number, rule = extra[key]
@@ -2117,11 +2380,12 @@ def cross_check(tables, records=None, texts=None, lang=""):
                     given = {"status": wording.get("open") or words["deviation"],
                              "reasons": words["unsourced"].format(rule=rule)}
                 row = _completion(register[0], register[1][number], register[4], table,
-                                  rows, key_column, key, found, given=given)
+                                  rows, key_column, key, found, given=given,
+                                  sparse=checklist)
                 source = register[0]["name"]
             if row is None:
                 continue
-            if wording.get(state) and key in verdicts:
+            if found and wording.get(state) and key in verdicts:
                 row[position] = wording[state]
             completed.append(key)
             addition = {"table": table["name"], "code": key, "row": row, "against": source}
@@ -2232,13 +2496,42 @@ def _register_roles(columns, labels):
     return roles
 
 
-def _completion(main, row, roles, table, rows, key_column, code, found, given=None):
+def _available(row, columns, roles, given):
+    """42/3: whether the proof of a completed row is at hand, for a yes/no column of its
+    list ("Forrás_elérhető"): a source (else a commitment) is named, and no rule found it
+    missing."""
+    if "reasons" in given:
+        return False
+    for role in ("source", "commitment"):
+        picked = [name for name in roles.get(role) or () if name in columns]
+        if picked:
+            return any(not _empty(row[columns.index(name)]) and
+                       not fold(row[columns.index(name)]).strip().startswith(_NONE_PREFIXES)
+                       for name in picked)
+    return None
+
+
+def _flag_word(rows, position, wanted):
+    """The yes or no word a list's own column uses ("igen" / "nem"); None when its values
+    are no flags."""
+    values = [row[position] for row in rows if position < len(row)
+              and isinstance(row[position], str) and row[position].strip()]
+    flags = [(value.strip(), _flag(value)) for value in values]
+    if not values or sum(1 for _, flag in flags if flag is not None) < VERDICT_SHARE * len(values):
+        return None
+    return next((value for value, flag in flags if flag is wanted), "")
+
+
+def _completion(main, row, roles, table, rows, key_column, code, found, given=None,
+                sparse=False):
     """38/2 (UC20 .54): the row a list of exceptions lacks, built from the matrix row of
     its code: a column of the same header takes its value, another one the value of its
     role (status, reasoning, requirement, commitment, source; a list's "Eltérés" its
     reasoning). None when half of the list's other columns would stay empty (an owner, a
-    deadline): the model completes it. `given`: {role: value} a role takes instead (41/1:
-    the status and the reasoning of a row built from the item list)."""
+    deadline): the model completes it; `sparse` (42/3, a checklist) keeps the row with
+    them empty. `given`: {role: value} a role takes instead (41/1: the status and the
+    reasoning of a row built from the item list). A column of yes/no values (42/3:
+    "Forrás_elérhető") takes its own word for whether the row's source is at hand."""
     given = given or {}
     columns, labels = table["columns"], table.get("labels") or {}
     main_labels = main.get("labels") or {}
@@ -2250,6 +2543,7 @@ def _completion(main, row, roles, table, rows, key_column, code, found, given=No
             for position, column in enumerate(main["columns"])}
     width = len(row)
     status = found[0] if found else None
+    available = _available(row, main["columns"], roles, given)
     values, filled = [], 0
     for position, column in enumerate(columns):
         if position == key_column:
@@ -2257,8 +2551,12 @@ def _completion(main, row, roles, table, rows, key_column, code, found, given=No
             continue
         value = None
         match = same.get(own(column, labels.get(column)))
+        flag = _flag_word(rows, position, available) \
+            if column != status and available is not None else None
         if column == status and "status" in given:
             value = given["status"]
+        elif flag is not None:
+            value = flag
         elif match is not None and match < width:
             value = row[match]
         else:
@@ -2270,6 +2568,8 @@ def _completion(main, row, roles, table, rows, key_column, code, found, given=No
                     continue
                 if role in given:
                     value = given[role]
+                    break
+                if role == "status" and roles["status"] is None:
                     break
                 if role == "status":
                     picked = [roles["status"]]
@@ -2283,7 +2583,7 @@ def _completion(main, row, roles, table, rows, key_column, code, found, given=No
         if value not in (None, ""):
             filled += 1
         values.append(value)
-    if len(columns) < 2 or filled * 2 < len(columns) - 1:
+    if len(columns) < 2 or (filled * 2 < len(columns) - 1 and not sparse):
         return None
     return values
 

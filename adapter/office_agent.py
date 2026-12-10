@@ -841,8 +841,10 @@ def _shown(value):
     return "NULL" if value is None else str(value)
 
 
-# 36/2: the guard's corrections of a reasoning, reported apart from an unbacked "met"
-_REASONED = ("invented", "verdict", "slipped", "count", "requirement", "overlooked")
+# 36/2: the guard's corrections of a reasoning, reported apart from an unbacked "met";
+# 42/3: an open status the engine's own comparison shows met ("computed")
+_REASONED = ("invented", "verdict", "slipped", "count", "requirement", "overlooked",
+             "computed")
 
 
 def _reasoned_item(fix):
@@ -1369,7 +1371,13 @@ def no_value(value):
 # (UC20 K13: the approved price calculation) is still asked.
 _ACCEPT_WORD = re.compile(r"\b(?:elfogad|accept|akzept|godkend|tolerer|toleriert)")
 _DEVIATION_ACTION = re.compile(r"\b(?:hianypotl|felvilagosit|elter|deviat|clarif|nachforder"
-                               r"|nachbesser|abweich|afvig|supplement|rectif|berigtig)")
+                               r"|nachbesser|abweich|afvig|supplement|rectif|berigtig"
+                               # 42/3 (UC14 .59): "Elfogadható-e ez a szűkítés a 4 órás
+                               # követelményhez képest?"
+                               r"|szukit|korlatoz|restrict|narrow|einschrank|begraens"
+                               r"|indskraenk)"
+                               r"|\bkovetelmeny\w* kepest|\bcompared (?:to|with) the requirement"
+                               r"|\bgegenuber der anforderung|\bi forhold til kravet")
 # 41/1 (UC14 .58, 2nd round): "KOV-02: elfogadható-e a 10 kijelző (12 helyett)?"
 _INSTEAD = re.compile(r"\bhelyett|\binstead of\b|\brather than\b|\bstatt\b|\banstelle\b"
                       r"|\bi stedet\b")
@@ -2501,7 +2509,8 @@ class Task:
         # 39/1 (UC14 .56): a "no commitment" whose subject the offer's lines name is not
         # established; the reviewer judges it again from those lines
         fixes, step["overlooked"] = offer_lookup.overlooked(
-            result["columns"], labels, result["rows"], fixes, self.sources, self.lang)
+            result["columns"], labels, result["rows"], fixes, self.sources, self.lang,
+            records=self._registers)
         # 37/1 (UC14 .53): a row whose reasoning the guard rejected is asked once more;
         # the row the guard then accepts replaces it, else its mark stays
         regenerated, step["regenerated"] = self._regenerate(step, result, labels, fixes)
