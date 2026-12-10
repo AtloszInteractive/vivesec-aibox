@@ -1989,12 +1989,14 @@ KEY_SHARE = 0.6         # the share of a column's values opening with a code (K0
 _KEY = re.compile(r"\s*([A-Z]{1,4}-?\d{2,3})(?![\w-])")
 # A checklist's "ready" ("kész", "rendben"): met, unless denied.
 _READY = ("kesz", "rendben", "ready", "done", "complete", "completed", "fertig", "bereit",
-          "erledigt", "klar", "faerdig", "parat")
+          "erledigt", "klar", "faerdig", "parat",
+          # 42/3 (UC20 .59): a status written as true/false ("IGAZ" / "ELTÉRÉS")
+          "igaz", "true", "wahr", "sandt")
 _CHECK_HEADERS = ("ellenorz", "check", "kesz", "ready", "prufung", "kontrol", "bereit")
 # 41/1: a checklist's name, and its column asking whether the proof is at hand
 _CHECKLIST_NAMES = ("ellenorzolista", "checklist", "checkliste", "tjekliste")
 _AVAILABLE_HEADERS = ("elerhet", "available", "verfugbar", "vorhanden", "tilgaeng",
-                      "elokeszit", "prepared", "vorbereit", "forberedt")
+                      "elokeszit", "prepared", "vorbereit", "forberedt", "rendelkezesre")
 # A status header that names a verdict, not just a state ("Ellenőrzés eredménye").
 _VERDICT_HEADERS = tuple(stem for stem in _STATUS_HEADERS
                          if stem not in ("statusz", "status", "allapot", "state", "zustand",

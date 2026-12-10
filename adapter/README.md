@@ -2920,6 +2920,9 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   column. A checklist's "igen" / "kész" for an item asking a number of a register's
   rows turns open when fewer rows meet its conditions (the engine's count, K10); an item
   list judging such an item met puts it on the lists of deviations with the count.
+  A status written as true ("IGAZ", "true", "wahr", "sandt") reads met like "kész" unless
+  denied, and a checklist's "forrás rendelkezésre áll" igen / nem is its at-hand column,
+  so a row completed into such a list takes the list's own words.
   The planner's question about a code past the last one of a list the
   documents hold ("Van-e KOV-13?" beside KOV-01..KOV-12, `item_checks.beyond_lists`) is
   dropped with a note; a gap inside the list is still asked. A question whether to

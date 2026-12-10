@@ -1637,6 +1637,31 @@ class Computed59Test(unittest.TestCase):
         self.assertEqual(list(changed), [("K10", "forras_allapota")])
         self.assertNotEqual(guard._state(changed[("K10", "forras_allapota")], False), "met")
 
+    def test_a_true_false_status_and_an_at_hand_column_word_a_completed_checklist_row(self):
+        # UC20 .59 (42/3 run p20_3): the checklist, filtered to the mandatory items, says
+        # "IGAZ" / "ELTÉRÉS" and "forrás rendelkezésre áll" igen / nem; K14 came back blank
+        plan = {"name": "Vállalások forráshoz kötve",
+                "columns": ["kerdesazon", "kerdes", "kotelezo", "vallalasallapot",
+                            "vallalasreszletek"], "labels": {},
+                "rows": rows(("K09", "Jótállás legalább 24 hónap", "igen", "IGAZ", "24 hónap"),
+                             ("K12", "Hibaelhárítás 24 órán belül", "igen", "ELTÉRÉS",
+                              "48 óra"),
+                             ("K14", "Helyszíni kezelői oktatás", "nem", "IGAZ",
+                              "1 alkalom, 4 óra"))}
+        checklist = {"name": "Beadási ellenőrzőlista",
+                     "columns": ["kerdes_azon", "kerdes", "allas_allapot",
+                                 "forras_rendelkezesre_all", "megjegyzes"],
+                     "labels": {"forras_rendelkezesre_all": "forras_rendelkezésre_all"},
+                     "rows": rows(("K09", "Jótállás legalább 24 hónap", "IGAZ", "igen",
+                                   "24 hónap"),
+                                  ("K12", "Hibaelhárítás 24 órán belül", "ELTÉRÉS", "nem",
+                                   "48 óra"))}
+        self.assertEqual(guard._state("IGAZ", False), "met")
+        self.assertEqual(guard._state("nem igaz", False), "open")
+        found = guard.cross_check([plan, checklist], lang="Hungarian")
+        added = {item["code"]: item["row"] for item in found["additions"]}
+        self.assertEqual(added["K14"][2:4], ["IGAZ", "igen"])
+
 
 if __name__ == "__main__":
     unittest.main()
