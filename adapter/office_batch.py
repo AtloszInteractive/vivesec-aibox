@@ -547,6 +547,18 @@ def merge(runs, files, max_files, amounts=None):
         per_batch_names.append(table.get("name"))
     coded = doc_amounts.tables(amounts["rows"], base.get("lang")) \
         if amounts and doc_amounts.worth(amounts) else []
+    left_out = []
+    if coded:
+        # the 42/4 measurement: an unfinished batch's own count ("0", "2 of 92") stood under
+        # the code's count of every document and contradicted it
+        kept = []
+        for table in tables:
+            if table.get("merged") == PER_BATCH and \
+                    results[table["batch"] - 1].get("status") != "done":
+                left_out.append(table.get("name"))
+            else:
+                kept.append(table)
+        tables = kept
     tables[0:0] = coded
     statuses = [r.get("status") for r in results]
     if all(status == "done" for status in statuses):
@@ -591,6 +603,7 @@ def merge(runs, files, max_files, amounts=None):
                   "max_files": max_files, "merged": merged_names,
                   "per_batch": per_batch_names,
                   "amounts": [table.get("name") for table in coded],
+                  "left_out": left_out,
                   "runs": [{"index": i + 1, "files": len(run["files"]),
                             "status": run["result"].get("status"),
                             "tables": len(run["result"].get("tables") or []),

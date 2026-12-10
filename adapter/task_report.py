@@ -933,6 +933,24 @@ TEXT = {
         "Diese Tabellen ließen sich nicht über die Stapel zusammenführen (ein Durchschnitt, "
         "ein Anteil oder eine Rangfolge, oder nicht jeder Stapel hat sie berechnet) und "
         "stehen je Stapel da: {names}."),
+    "batch_amounts": (
+        "The count and the totals of the documents were computed by the code from the "
+        "amounts their texts write (first tables), not by the language model.",
+        "A dokumentumok darabszámát és összegeit a rendszer számolta ki a szövegükben "
+        "szereplő összegekből (első táblák), nem a nyelvi modell.",
+        "Dokumenternes antal og summer blev beregnet af systemet ud fra de beløb, deres "
+        "tekster angiver (første tabeller), ikke af sprogmodellen.",
+        "Anzahl und Summen der Dokumente hat das System aus den Beträgen in ihren Texten "
+        "berechnet (erste Tabellen), nicht das Sprachmodell."),
+    "batch_left_out": (
+        "Left out, as their batch did not finish and the tables above count every "
+        "document: {names}.",
+        "Kimaradtak, mert a kötegük nem fejeződött be, és a fenti táblák minden "
+        "dokumentumot számba vesznek: {names}.",
+        "Udeladt, da deres portion ikke blev færdig, og tabellerne ovenfor tæller alle "
+        "dokumenter: {names}.",
+        "Weggelassen, da ihr Stapel nicht fertig wurde und die Tabellen oben jedes Dokument "
+        "zählen: {names}."),
     "first_files": (
         "The selection has {files} files; only the first {read} of them (in path order) were "
         "read, the limit of one run.",
@@ -2279,6 +2297,11 @@ def coverage_notes(result, lang):
         if batching.get("per_batch"):
             notes.append(phrase("per_batch", lang, names=", ".join(
                 str(name) for name in batching["per_batch"])))
+        if batching.get("amounts"):
+            notes.append(phrase("batch_amounts", lang))
+        if batching.get("left_out"):
+            notes.append(phrase("batch_left_out", lang, names=", ".join(
+                str(name) for name in batching["left_out"])))
     elif batching.get("mode") == "first":
         notes.append(phrase("first_files", lang, files=batching.get("files") or 0,
                             read=batching.get("read") or 0))

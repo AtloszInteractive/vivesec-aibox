@@ -4416,7 +4416,7 @@ silently (`office_batch.py`):
   share, a ratio, a `COUNT(DISTINCT)`, a `HAVING` or `LIMIT`, a recipe's table, or
   a table one batch lacks is kept per batch (`name [2/3]`). The result's
   `batching` ({`mode`, `files`, `read`, `batches`, `merged`, `per_batch`, `runs`,
-  `types`, `amounts`}) says what was read and combined, and the report says it in the user's
+  `types`, `amounts`, `left_out`}) says what was read and combined, and the report says it in the user's
   language (the first lines of the assumptions). The job shows `batch` /
   `batches` while it runs, and `run`, `types`, `selected_files`.
 - **The documents' amounts, by code** (AE9, `doc_amounts.py`). When the request
@@ -4428,7 +4428,9 @@ silently (`office_batch.py`):
   by the code: the count and totals per currency, every document's amounts with
   the line they stand on, and the files without a text or a labelled amount. A run
   whose batches all stopped (a model call past its time-out) is then `partial`
-  with these tables instead of `failed` without any.
+  with these tables instead of `failed` without any. Beside them, the tables of a
+  batch that did not finish are left out (`left_out`; measured: an unfinished
+  batch's own count of 0 under the code's 300), and the report says both.
 - **The file inventory** (`office_inventory.py`). A question about the files
   themselves ("how many PDFs are there", "how many files in which folder", "list
   the files"; EN, HU, DA, DE), not about their content (an amount, a value, what

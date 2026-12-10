@@ -270,6 +270,7 @@ class DocumentAmountsTest(SuggestHttpCase):
                                             200 * 127, sum(1000 + i for i in read), 0]])
         self.assertEqual(len(job["result"]["tables"][2]["rows"]), 3)
         self.assertIn("nem válaszolt időben", json.dumps(job["draft"], ensure_ascii=False))
+        self.assertIn("a rendszer számolta ki", " ".join(job["draft"]["assumptions"]))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 """R-K3: a selection over the file limit of one run: what a run would read, the
 batches, and the code's merge of the batches' results."""
 import unittest
-
 import office_batch as b
+import task_report
 
 ROOT = "/drives/sales"
 SUM_SQL = 'SELECT count(*) AS db, ROUND(SUM(osszeg), 2) AS "osszeg", max(datum) AS utolso FROM a'
@@ -162,6 +162,27 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(b.merge(self.runs(result([], [], "failed", stopped),
                                            result([], [], "failed", stopped)), 3, 100)["status"],
                          "failed")
+
+    def test_ae9_an_unfinished_batch_s_own_count_gives_way_to_the_code_s(self):
+        import doc_amounts
+        quote = "Nettó összesen: 1 000 Ft\nÁFA (27%): 270 Ft\nBruttó összesen: 1 270 Ft"
+        amounts = doc_amounts.collect([("a/1.pdf", quote, None), ("b/2.pdf", quote, None)])
+        done = result([table("Lista", "l", ["fajl"], [["a/1.pdf"]])],
+                      [step("l", "SELECT fajl FROM a")])
+        unfinished = result([table("Darab", "d", ["db"], [[0]])],
+                            [step("d", "SELECT count(*) AS db FROM a")],
+                            status="partial", error={"code": "incomplete", "message": "x"})
+        merged = b.merge(self.runs(done, unfinished), 2, 100, amounts)
+        names = [t["name"] for t in merged["tables"]]
+        self.assertEqual(names[2:], ["Lista [1/2]"])
+        self.assertEqual(merged["batching"]["left_out"], ["Darab [2/2]"])
+        notes = " ".join(task_report.coverage_notes(merged, "hu"))
+        self.assertIn("a rendszer számolta ki", notes)
+        self.assertIn("Kimaradtak, mert a kötegük nem fejeződött be", notes)
+        # without the code's tables nothing is left out
+        plain = b.merge(self.runs(done, unfinished), 2, 100)
+        self.assertEqual(len(plain["tables"]), 2)
+        self.assertEqual(plain["batching"]["left_out"], [])
 
 
 if __name__ == "__main__":
