@@ -23,6 +23,8 @@ _MAX = 3
 # a VAT rate between 0 and 30 %; 1 unit or 0.5 % of the gross, whichever is larger
 _MAX_RATE = 30.0
 _TOLERANCE = 0.005
+# a prose figure belongs to the label it starts at most this many characters after
+_NEAR = 25
 
 _NUMBER = re.compile(r"(?<![\w.,\-/:])(\d{1,3}(?:(?:[ \u00a0\u202f]|\.(?=\d{3}\b))\d{3})+"
                      r"|\d+)(,\d{1,2}|\.\d{1,2}(?!\d))?(?![\d\-/:])")
@@ -170,12 +172,18 @@ def _table_rows(lines):
 
 
 def _labelled_amount(pattern, text, *others):
-    """The amount right after a label `pattern` matches (and no `others` label), or None."""
-    folded = _fold(text)
+    """The amount that starts right after a label `pattern` matches (within _NEAR
+    characters, before any `others` label), or None. A citation ("[#5]") is no amount, and
+    a figure further on belongs to something else ("nettó értékű ajánlat az AJ-2021/031
+    (7 304 100 Ft nettó / ...)", a real answer of the 42/6 measurement)."""
+    folded = re.sub(r"\[#[^\]]*\]", lambda m: " " * len(m.group(0)), _fold(text))
     for match in pattern.finditer(folded):
-        stretch = folded[match.end():match.end() + 40]
-        cut = min([m.start() for o in others for m in [o.search(stretch)] if m] or [40])
-        value = _amount(stretch[:cut])
+        rest = folded[match.end():]
+        cut = min([m.start() for o in others for m in [o.search(rest)] if m] or [len(rest)])
+        number = _NUMBER.search(rest[:cut])
+        if number is None or number.start() > _NEAR:
+            continue
+        value = _amount(rest[number.start():cut])
         if value is not None:
             return value
     return None

@@ -49,6 +49,11 @@ class FoundTest(unittest.TestCase):
         self.assertEqual(net_gross.found(
             "A 2021/014 ajánlat nettó 1 250 000 Ft, bruttó 1 587 500 Ft (27% ÁFA)."), [])
         self.assertEqual(net_gross.found("Mennyi a nettó árrés? 2021-ben 15%."), [])
+        # 42/6 measurement: a figure further on and a citation are not the labelled amounts
+        self.assertEqual(net_gross.found(
+            "A legmagasabb nettó értékű ajánlat az **AJ-2021/031** (7 304 100 Ft nettó / "
+            "9 276 207 Ft bruttó) [#5], míg a legalacsonyabb az **AJ-2021/019** (385 800 Ft "
+            "nettó / 489 966 Ft bruttó) [#3]."), [])
 
     def test_the_blame_stands_when_a_source_is_itself_inverted(self):
         inverted = [{"text": "Nettó: 900 000 Ft\nBruttó: 800 000 Ft"}]
