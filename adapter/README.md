@@ -3658,7 +3658,14 @@ with another seed and a rule against repeating; `model_error`), and `result.samp
 and the query log sum them up. AE9: a task's model call that ran past its time-out
 (`MODEL_TIMEOUT`, 600 s, the wait at the GPU gate included) stops the task as
 `model_timeout` ("did not answer in time"), not as `model_error` ("could not be
-reached"). A chat answer whose calculation does not hold
+reached"); one whose time-out was only what was left of the task's time
+(`ADAPTER_TASK_MAX_SECONDS`) stops as `time_limit`. A planner prompt the model
+server refuses as longer than its context (HTTP 400 "context length"; a batch of
+~90 quotes with the planner's 100000-character document text past a num_ctx of
+65536) is asked again with the text budget of the other calls, then, when the
+extracted items hold the documents' data, without the texts (`result.plan_texts`:
+`shared` / `none`); else, and for any other call, the task stops as
+`model_context` ("select fewer files"). A chat answer whose calculation does not hold
 ("118 + 51 = 168") is asked once more with the right values
 (`(wrong calculation: asked again)`, `arith_check.wrong_equations`), at the same
 temperature and seed, before the number check would withhold it. A calculation the
