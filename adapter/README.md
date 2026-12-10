@@ -2709,10 +2709,18 @@ the figures, over two rows at least, so a partner called "Total" or "Total Kft."
 stays a record. Those rows are not data: they go to the table `<name>_totals`
 (column `_row_kind`: subtotal, total or group heading), so a SUM over the table
 counts every record once and a top list never holds "Összeredmény"; a pivot's
-blank repeated labels are filled down and "(üres)" is an empty cell. The planner
+blank repeated labels are filled down and "(üres)" is an empty cell. A numeric
+column is a label, not a figure, when it holds a summary word, when it is a whole
+number key left of a text column before the figures (an SAP customer number) or
+when it holds only years ahead of the figures (42/5); a summary row is then
+verified against the rows since the previous summary row of its level, or since
+the group's first row. A summary word in a column that is no label (a note right
+of the figures) moves the row only when its figures add up; otherwise the row
+stays data and the table lists it as a suspect (`summary.suspect`). The planner
 reads what was moved and the file's total; the engine adds a control of its own
-(no model) that the data rows add up to the file's total row, and a difference
-leaves the result partial (`check_failed`). The report says, in its four
+(no model) that the data rows add up to the file's total row, and another that no
+suspect row is counted as data; a difference or a suspect leaves the result
+partial (`check_failed`). The report says, in its four
 languages, which summary rows were not counted and which labels were filled down.
 
 What "done" means (R-K6): `done` is a result whose every step ran, whose plan
