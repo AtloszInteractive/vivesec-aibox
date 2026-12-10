@@ -9,6 +9,7 @@ import billed_offset
 import figure_owner
 import gpu_gate
 import llm
+import net_gross
 import record_twice
 import self_correction
 import spelling
@@ -453,6 +454,33 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertIn("BILLED AMOUNT SUBTRACTED", calls[1])
         self.assertEqual(answer, fixed)
         self.assertIn(billed_offset.LABEL, backend)
+
+    def test_net_and_gross_swapped_and_blamed_on_the_source(self):
+        # 42/6 (AE11): unaccented question, three rows with net and gross swapped, "the
+        # labels seem swapped"; asked again, then set back from the sources and noted
+        ctx = [{"text": "Árajánlat 2021/014\nNettó összesen: 1 250 000 Ft\nÁFA (27%): "
+                        "337 500 Ft\nBruttó összesen: 1 587 500 Ft", "chunk_id": "1"},
+               {"text": "Árajánlat 2021/015\nNettó összesen: 480 000 Ft\nÁFA (27%): "
+                        "129 600 Ft\nBruttó összesen: 609 600 Ft", "chunk_id": "2"}]
+        question = "mennyi az arajanlatok netto es brutto osszege?"
+        table = ("| Ajánlat | Nettó (Ft) | Bruttó (Ft) |\n|---|---|---|\n"
+                 "| 2021/014 | %s | %s |\n| 2021/015 | 480 000 | 609 600 |")
+        first = (table % ("1 587 500 [#1]", "1 250 000 [#1]") + "\n\nA forrásban a nettó "
+                 "és bruttó feliratok felcseréltnek tűnnek.")
+        good = table % ("1 250 000 [#1]", "1 587 500 [#1]")
+        answer, backend, calls = self.generate([first, good], lang="Hungarian",
+                                               contexts=ctx, question=question)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("NET AND GROSS", calls[1])
+        self.assertEqual(answer, good)
+        self.assertIn(net_gross.LABEL, backend)
+        answer, backend, _ = self.generate([first, first], lang="Hungarian",
+                                           contexts=ctx, question=question)
+        self.assertIn("| 2021/014 | 1 250 000 [#1] | 1 587 500 [#1] |", answer)
+        self.assertNotIn("felcseréltnek", answer)
+        self.assertIn(net_gross.FIXED_LABEL, backend)
+        _, _, calls = self.generate([good], lang="Hungarian", contexts=ctx, question=question)
+        self.assertEqual(len(calls), 1)
 
     def test_a_logged_sample_called_missing_is_asked_again_then_corrected(self):
         # 41/3 (AD6, .58 UC29): "no entry in the event log" for samples the log holds;

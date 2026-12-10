@@ -505,6 +505,26 @@ class ServiceTest(StandaloneHttpCase):
         self.assertEqual(self.seen["office"]["folders"], ["05_Gyartas"])
         self.assertEqual(result["office_focus"]["basis"], "code")
         self.assertNotIn("office_weak", result)
+        self.assertNotIn("folder_reading", result)
+
+    def test_a_typo_d_folder_name_narrows_and_is_said(self):
+        # 42/6 (AE13): "Árajánaltok" searched the whole drive; now its folder, said.
+        offer = ROOM + "/Arak/Arajanlatok/ajanlat_01.pdf"
+        self.mirror.upsert(offer, file=True, mtime=1, size=1)
+        self.ranked = [offer] + self.ranked
+        self.reply = "Az ajánlat nettó összege 100 000 Ft [#1]."
+        result = self.ask("mi a nettó az Arajanaltok mappában lévő ajánlatban?")
+        self.assertTrue(self.searched())
+        self.assertTrue(all(body["source_paths"] == [offer] for body in self.searched()))
+        self.assertEqual(result["folder_reading"],
+                         {"typos": [{"typed": "Arajanaltok", "folder": ROOM + "/Arak/Arajanlatok"}]})
+        self.assertIn("„Arajanaltok” mappanevet a(z) „Arak/Arajanlatok” mappaként",
+                      result["answer"])
+
+    def test_a_folder_name_found_nowhere_is_said(self):
+        result = self.ask("mi a nettó a Szerzodesek mappában lévő ajánlatban?")
+        self.assertEqual(result["folder_reading"], {"unknown": "Szerzodesek"})
+        self.assertIn("„Szerzodesek” mappát nem találtam", result["answer"])
 
     def test_a_saved_answer_does_not_empty_the_context(self):
         # J45: saved answers to the same question rank first; the old cut of 5 then
