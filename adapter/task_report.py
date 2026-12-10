@@ -597,6 +597,16 @@ TEXT = {
         "{where}: die Datenzeilen ergeben die eigene Summenzeile der Datei (die Zeilen "
         "ergeben {rows}, die Summenzeile {total}, Differenz {difference})"),
     # R-K6: the engine's checks of what the result holds
+    # 42/5 (AE10): rows with a summary word that the figures did not confirm
+    "control_summary_suspect": (
+        "{where}: no row that looks like a subtotal or total (source rows {rows}) is "
+        "counted as a record",
+        "{where}: egyetlen rész- vagy végösszegnek látszó sor (forrássorok: {rows}) sem "
+        "számít adatsornak",
+        "{where}: ingen række, der ligner en subtotal eller total (kilderækker {rows}), "
+        "tælles som en post",
+        "{where}: keine Zeile, die wie eine Zwischen- oder Gesamtsumme aussieht "
+        "(Quellzeilen {rows}), wird als Datensatz gezählt"),
     "control_period": (
         "The selected files hold data of the period the request names ({period}; their "
         "dates: {found})",
@@ -965,6 +975,25 @@ TEXT = {
         "A kijelölésből csak ezeket a fájltípusokat olvasta: {types}.",
         "Kun disse filtyper i udvalget blev læst: {types}.",
         "Nur diese Dateitypen der Auswahl wurden gelesen: {types}."),
+    # 42/7 (AE6): office_agent's JUDGED_NOTE and BEYOND_NOTE, worded by the code
+    "judged_deviation": (
+        "A commitment that differs from its requirement is shown as a deviation, not asked "
+        "as a question; whether to accept it is among the questions to clarify.",
+        "A követelménytől eltérő vállalás eltérésként szerepel, nem kérdésként; az "
+        "elfogadásáról a tisztázandó kérdések között lehet dönteni.",
+        "Et tilsagn, der afviger fra sit krav, vises som en afvigelse, ikke som et "
+        "spørgsmål; om det kan accepteres, hører til de spørgsmål, der skal afklares.",
+        "Eine Zusage, die von ihrer Anforderung abweicht, steht als Abweichung da, nicht als "
+        "Frage; ob sie akzeptiert wird, gehört zu den zu klärenden Fragen."),
+    "beyond_list": (
+        "The source list has no item {codes}; the list is taken as the selected files hold "
+        "it.",
+        "A forráslistában nincs {codes} tétel; a lista úgy szerepel, ahogy a kijelölt "
+        "fájlok tartalmazzák.",
+        "Kildelisten har ingen post {codes}; listen er taget, som de valgte filer indeholder "
+        "den.",
+        "Die Quellliste hat keinen Eintrag {codes}; die Liste gilt so, wie die ausgewählten "
+        "Dateien sie enthalten."),
     "table": ("table {table}", "{table} tábla", "tabel {table}", "Tabelle {table}"),
     "document": ("document", "dokumentum", "dokument", "Dokument"),
     # F2 (R-M12): a scheduled run, and the mark of a file saved without approval
@@ -1661,6 +1690,16 @@ def _step_label(item):
 # office_agent.UNVERIFIED_NOTE, as the engine writes it into the plan's assumptions
 _UNVERIFIED = re.compile(r"^\w+: the value could not be found in the request or the "
                          r"documents$")
+# office_agent.JUDGED_NOTE and BEYOND_NOTE: an internal question name and English words
+# (42/7, AE6, UC14 "kov_13_kovetelmeny: the source list ends before KOV-13"), worded by
+# the code instead (engine_notes)
+_JUDGED = re.compile(r"^\w+: a commitment that differs from its requirement is a finding\b")
+_BEYOND = re.compile(r"^\w+: the source list ends before (.+?); the list is taken as the "
+                     r"selected files hold it$")
+# 42/7 (AE6, UC14 "no commitment"): the English placeholders office_agent's prompt has the
+# model write into a matrix cell, as a report in another language shows them
+_PLACEHOLDERS = {"no commitment": ("nincs vállalás", "intet tilsagn", "keine Zusage"),
+                 "missing": ("hiányzik", "mangler", "fehlt")}
 # Units that are a value's type rather than its unit, and the unit of a share.
 _TYPE_UNITS = frozenset(("date", "text", "string", "number", "integer", "int", "float",
                          "bool", "boolean", "flag", "code", "none", "null"))
@@ -1713,6 +1752,7 @@ def _base(result, lang):
         # an AI in a source (_mark_instructions())
         "assumptions": [str(item) for item in plan.get("assumptions") or []
                         if not _UNVERIFIED.match(str(item)) and
+                        not _JUDGED.match(str(item)) and not _BEYOND.match(str(item)) and
                         not answer_guard.is_foreign_note(str(item)) and
                         not source_instruction.is_note(str(item))],
         "not_covered": [str(item) for item in plan.get("not_covered") or []],
@@ -2285,6 +2325,41 @@ def replace_names(text, names):
     return pattern.sub(lambda match: names[match.group(1)], text)
 
 
+def engine_notes(result, lang):
+    """42/7 (AE6): office_agent's notes on the questions it dropped (JUDGED_NOTE,
+    BEYOND_NOTE: an internal question name and English words), worded by the code in the
+    report's language, each once."""
+    notes = []
+    for item in (result.get("plan") or {}).get("assumptions") or []:
+        beyond = _BEYOND.match(str(item))
+        note = phrase("judged_deviation", lang) if _JUDGED.match(str(item)) else \
+            phrase("beyond_list", lang, codes=beyond.group(1)) if beyond else None
+        if note and note not in notes:
+            notes.append(note)
+    return notes
+
+
+def _placeholder_cells(report):
+    """42/7 (AE6, UC14 "no commitment"): a text cell that is only one of the English
+    placeholders the engine's prompt asks for, in the report's language; the result keeps
+    the English one (compliance_guard and offer_lookup read it)."""
+    if report["lang"] == "en":
+        return
+    index = LANGS.index(report["lang"]) - 1
+    for table in report["tables"]:
+        formats = table.get("formats") or []
+        texts = [column for column, fmt in enumerate(formats) if fmt in ("auto", "text")]
+        for row in table["rows"]:
+            for column in texts:
+                cell = row[column] if column < len(row) else None
+                words = _PLACEHOLDERS.get(cell.strip().lower()) \
+                    if isinstance(cell, str) else None
+                if words:
+                    word = words[index]
+                    row[column] = word[:1].upper() + word[1:] if cell.strip()[:1].isupper() \
+                        else word
+
+
 def coverage_notes(result, lang):
     """What a task over a large selection read (R-K3), worded by the code: the batches
     and what was combined, the first files only, the file types only."""
@@ -2370,6 +2445,8 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
                               for row in report["parameters"]
                               if row.get("source") == "unverified"]
     report["assumptions"] += summary_notes(report["sources"], lang)
+    report["assumptions"] += engine_notes(result, lang)
+    _placeholder_cells(report)
     report["assumptions"] += [phrase("refine_restored", lang, table=table["name"])
                               for table in report["tables"] if table.get("restored")]
     if found is not None:
@@ -2388,8 +2465,11 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     if rest:
         report["sections"].append({"heading": phrase("tables", lang), "text": "",
                                    "tables": rest})
+    _collapse(report)
     _fix_english(report, result, store, texts, model)
-    _spell(report, result, model, store, texts, labels=edited)
+    planned = _plan_labels(report, edited, store)
+    _near_source_labels(report, result, store, texts, planned)
+    _spell(report, result, model, store, texts, labels=list(edited) + planned)
     _mark_scripts(report, result, store, texts, engine=True)
     _mark_instructions(report, result, store, texts)
     _screen_texts(report)
@@ -2564,6 +2644,7 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     report["assumptions"] = coverage_notes(result, lang)
     if letter and findings:
         _add_findings(report, findings, grounding)
+    _collapse(report)
     _fix_english(report, result, store, texts, model)
     if checking:
         # 39/4 (AB7): before the spelling check, so the notes naming the findings (the
@@ -2762,12 +2843,145 @@ def _script_sources(result, store, texts):
     return "\n".join(str(part) for part in parts if part)
 
 
+_IDENTIFIER = re.compile(r"[a-z0-9_]+")
+
+
+def _spelling_sources(result, store, texts):
+    """_script_sources without the words the planner wrote itself: a plan table's name and
+    the labels of its columns no source holds (42/7, AE8 UC04 .59 "Összoglaló" 5/5: the
+    plan's table name counted as a source's word, so the spelling check passed it in the
+    name and in every heading that repeats it). A column's identifier ("difference",
+    "tervezett_uzemido_min") stays: the report's text names the column by it."""
+    tables = []
+    for table in result.get("tables") or []:
+        if (table.get("origin") or "plan") == "plan":
+            sourced = table.get("sourced") or []
+            table = dict(table, name="", columns=[
+                column for index, column in enumerate(table.get("columns") or [])
+                if (index < len(sourced) and sourced[index]) or
+                _IDENTIFIER.fullmatch(str(column))])
+        tables.append(table)
+    return _script_sources(dict(result, tables=tables), store, texts)
+
+
 def _model_ask(model, num_predict, timeout, sampling):
     def ask(system, user):
         reply = model(system, user, num_predict=num_predict, timeout=timeout,
                       sampling=dict(sampling))
         return reply.get("content") if isinstance(reply, dict) else reply
     return ask
+
+
+def _plan_labels(report, edited, store=None):
+    """42/7 (AE8, UC04 .59 "Összoglaló" 5/5): [(holder, key, index)] of the table names and
+    column labels the planner wrote in the report's language itself, so the editor had
+    nothing to translate (_apply_translations gave them back as they were): the model's
+    words too, checked by _spell like the translated ones. Never a source's header, the
+    box's own wording or a recipe's name."""
+    if report["lang"] == "en":
+        return []
+    lang = report["lang"]
+    have = {(id(holder), key, index) for holder, key, index in edited or ()}
+    headers = set(_source_headers(store).values())
+    found = []
+    for table in report["tables"]:
+        wording = table.get("wording") or {}
+        own = wording.get("labels") or []
+        sourced = table.get("sourced") or []
+        heads = table.get("columns_source") or table["columns"]
+        if table.get("origin") != "recipe" and not (wording.get("title") or {}).get(lang) \
+                and (id(table), "name", None) not in have and table.get("name"):
+            found.append((table, "name", None))
+        for index, label in enumerate(table["columns"]):
+            head = heads[index] if index < len(heads) else label
+            if (id(table), "columns", index) in have or not isinstance(label, str) or \
+                    (index < len(own) and own[index].get(lang)) or \
+                    _kept_header(sourced, index, head) or table.get("origin") == "recipe" or \
+                    label in headers:
+                continue
+            found.append((table, "columns", index))
+    return found
+
+
+NEAR_LABEL_LETTERS = 6
+
+
+def _term_words(result, store, texts):
+    """The words (lower case) of the request, the documents and the source headers."""
+    words = set()
+    left = MAX_ACCENT_TEXT
+    for item in [result.get("request")] + list(texts or ()):
+        text = item[1] if isinstance(item, (list, tuple)) and len(item) > 1 else item
+        text = str(text or "")[:left]
+        words.update(word.lower() for word in _WORD.findall(text))
+        left -= len(text)
+        if left <= 0:
+            break
+    for table in (store.catalog() if store is not None else ()):
+        if table.get("kind") == "source":
+            for column in table.get("columns") or []:
+                words.update(word.lower() for word in
+                             _WORD.findall(str(column.get("original") or "")))
+    return words
+
+
+def _near_source_labels(report, result, store, texts, labels):
+    """42/7 (AE8, UC20 .59 "Elérés" for "Eltérés"): a word of a label the model wrote
+    (`labels`, _plan_labels) that is no word of the request, the documents or the source
+    headers, but one of their words of NEAR_LABEL_LETTERS letters or more without one
+    inner letter (not its first, not one of its last three: an ending stays, "teljesítések"
+    is no slip of "teljesítésnek"), and only one such word, takes that word. Both are real
+    words, so the dictionary cannot tell them apart."""
+    if report["lang"] == "en" or not labels:
+        return
+    terms = _term_words(result, store, texts)
+    if not terms:
+        return
+    shorter = {}
+    for term in terms:
+        if len(term) <= NEAR_LABEL_LETTERS:
+            continue
+        for position in range(1, len(term) - 3):
+            shorter.setdefault(term[:position] + term[position + 1:], set()).add(term)
+
+    def swap(match):
+        word = match.group(0)
+        lower = word.lower()
+        if len(lower) < NEAR_LABEL_LETTERS or lower in terms:
+            return word
+        found = shorter.get(lower) or ()
+        if len(found) != 1:
+            return word
+        term = next(iter(found))
+        if word.isupper():
+            return term.upper()
+        return term[:1].upper() + term[1:] if word[:1].isupper() else term
+
+    for holder, key, index in labels:
+        value = holder.get(key) if index is None else holder[key][index]
+        if not isinstance(value, str):
+            continue
+        value = _WORD.sub(swap, value)
+        if index is None:
+            holder[key] = value
+        else:
+            holder[key][index] = value
+
+
+def _collapse(report):
+    """42/7 (AE18): the degenerate runs of the editor's own text (answer_guard.
+    collapse_degenerate): its title, summary, sections, notes and questions."""
+    def one(text):
+        return answer_guard.collapse_degenerate(text)[0] if isinstance(text, str) else text
+    report["title"] = one(report["title"])
+    report["summary"] = one(report["summary"])
+    for section in report["sections"]:
+        section["heading"] = one(section.get("heading"))
+        section["text"] = one(section.get("text"))
+    for key in ("assumptions", "not_covered"):
+        report[key] = [one(item) for item in report[key]]
+    for question in report["open_questions"]:
+        question["question"] = one(question.get("question"))
 
 
 def _fix_english(report, result, store=None, texts=(), model=None):
@@ -2838,7 +3052,7 @@ def _spell(report, result, model, store=None, texts=(), labels=()):
 
     # a translated label is the editor's word, not the sources'
     translated = {(id(holder), key, index) for holder, key, index in labels}
-    allowed = "\n".join([_script_sources(result, store, texts)] + [
+    allowed = "\n".join([_spelling_sources(result, store, texts)] + [
         part for table in report["tables"]
         for part in ([table.get("name") or ""] if (id(table), "name", None) not in translated
                      else []) + [

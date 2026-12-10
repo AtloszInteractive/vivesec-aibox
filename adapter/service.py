@@ -276,6 +276,7 @@ import updates  # noqa: E402
 import user_profile  # noqa: E402
 import voice  # noqa: E402
 import watch  # noqa: E402
+import whole_table  # noqa: E402
 import workpack  # noqa: E402
 import wsfs  # noqa: E402
 from meta import MetaMirror, under as _under_path  # noqa: E402
@@ -2257,6 +2258,25 @@ def _review_folders(query, req_scope, access, scope_files, folders, files):
     return narrowed or files
 
 
+def _folder_notice(query, req_scope, access, narrowed, lang):
+    """42/6 (AE13): what an Office chat says about the folder its question names:
+    a one-letter typo read as a folder that narrowed the search, or a folder name
+    found nowhere on the drive (the name narrowed nothing). (note, info); ("", None)
+    when there is nothing to say. Never changes the scope."""
+    readings = named_files.folder_readings(query, req_scope.drive_roots,
+                                           _suggest_files(req_scope, access))
+    if readings["folders"]:
+        typos = readings["typos"] if narrowed else []
+        if not typos:
+            return "", None
+        return (named_files.typo_note(lang, typos, req_scope.drive_roots),
+                {"typos": [{"typed": typed, "folder": folder} for folder, typed in typos]})
+    unknown = named_files.unnamed_folder(query)
+    if unknown is None:
+        return "", None
+    return named_files.unknown_note(lang, unknown), {"unknown": unknown}
+
+
 def _review_anchor(question, req_scope, access, files):
     """The FULL_REVIEW["anchor_files"] files a review of too many files reads (X34):
     those the task proposal's weighing picks (office_suggest.propose: the names,
@@ -2363,6 +2383,40 @@ def _register_compare(query, files, req_scope, access, fetched=None):
     except (RagError, OSError, ValueError) as e:
         sys.stderr.write("[adapter] register comparison unavailable: %s\n" % e)
         return None
+
+
+def _whole_tables(contexts, req_scope, access, reads=None):
+    """whole_table.whole over the passages, each table file read whole from the RAG
+    (its document_context response kept in `reads`, {path: response}, for the register
+    comparison after it); the passages unchanged when the RAG cannot be read."""
+    check = _visible(access)
+
+    def read(path):
+        if not (req_scope.contains_path(path) and check(path)):
+            return [], None
+        try:
+            corpus_id = req_scope.corpus_id_for_path(path)
+        except ValueError:
+            return [], None
+        res = rag_post_json("/rag/document_context",
+                            {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                             "source_path": corpus.norm(path),
+                             "max_context_tokens": ANALYZE_DOC_MAX_TOKENS,
+                             "access": access.as_rag()})
+        if reads is not None:
+            reads[path] = res
+        document = res.get("document") or {}
+        # The RAG falls back to a same-named file elsewhere: only this one counts.
+        if corpus.norm(document.get("source_path") or path) != corpus.norm(path):
+            return [], None
+        return [c for c in _visible_contexts(res.get("contexts") or [], access)
+                if corpus.norm(c.get("source_path") or "") == corpus.norm(path)], document
+
+    try:
+        return whole_table.whole(contexts, read)
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] whole table unavailable: %s\n" % e)
+        return contexts, []
 
 
 def _focus_tables(contexts, req_scope, access, source_paths):
@@ -2745,6 +2799,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     review_plan = None
     review_info = None
     pin_info = None
+    table_reads = {}
     if (action is None and not analysing and chat_sample is None and not chat_only
             and reshape is None
             and planned is None and FULL_REVIEW["enabled"] and llm.GENERATE != "off"
@@ -2834,6 +2889,12 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             naming = query if retrieval_query == query else "%s\n%s" % (query, retrieval_query)
             contexts, pin_info = _record_pin(naming, contexts, req_scope, access,
                                              source_paths, office_focus)
+        if action is None and not evidence_ids:
+            # 42/2 (AE2): a small table's passages overlap and miss rows; it is given
+            # whole, every row once.
+            contexts, given = _whole_tables(contexts, req_scope, access, table_reads)
+            if given:
+                res.setdefault("debug", {})["whole_tables"] = given
     contexts = _visible_contexts(contexts, access)
     if action is None and not source_paths and doc_target is None:
         # Our own earlier outputs and what the drive marks as not a source (AC9)
@@ -2855,10 +2916,16 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             query if retrieval_query == query else "%s\n%s" % (query, retrieval_query),
             review_plan["files"] if review_plan is not None
             else _focus_tables(contexts, req_scope, access, source_paths),
-            req_scope, access, (review_plan or {}).get("fetched"))
+            req_scope, access,
+            dict(table_reads, **((review_plan or {}).get("fetched") or {})))
         if compared is not None:
             contexts = compared["contexts"] + contexts
             res.setdefault("debug", {})["register_compare"] = compared["info"]
+            # 42/2 (AE4): a file reading's "not in the excerpts" gives way to the
+            # comparison over every row
+            contexts, settled = register_compare.settle(contexts)
+            if settled:
+                res["debug"]["register_compare"]["settled"] = settled
     if chat_sample is not None:
         # E32 S7: the approved company fields this caller may see, a source the
         # answer cites (not the background), on this path only.
@@ -2920,6 +2987,18 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                  for r in req_scope.drive_roots]}
         if office_focus and office_focus.get("folders"):
             office_arg["folders"] = list(office_focus["folders"])
+    folder_note, folder_info = "", None
+    if (office_arg is not None and action is None and not chat_only and reshape is None
+            and not analysing and chat_sample is None and not source_paths):
+        narrowed = (office_focus or {}).get("basis") == chat_focus.BASIS_FOLDER or (
+            review_plan or {}).get("basis") == full_review.BASIS_FOLDER
+        try:
+            folder_note, folder_info = _folder_notice(
+                query, req_scope, access, narrowed,
+                lang if lang is not None else llm.ANSWER_LANG)
+        except (OSError, ValueError) as e:
+            sys.stderr.write("[adapter] folder notice unavailable: %s\n" % e)
+            folder_note, folder_info = "", None
     # R-K11: on the hybrid profile, a question about the box, its products, the
     # company or its documents (or a security or product attribute) is answered
     # from the documents only, never filled in from general knowledge.
@@ -2975,26 +3054,48 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             lang)), label
     answer, backend = generate_answer(contexts)
     # 40/3 (AC3): a second whole answer only while the first left room for it; the
-    # first one's time (its checks included) past the checks' budget keeps its answer
-    widen_room = time.time() - generating < llm.check_budget()
-    if (focused is not None and office_arg is not None and widen_room
+    # first one's time (its checks included) past the checks' budget keeps its answer.
+    # 42/1 (AE1): the wide search and the second answer share what is left of that
+    # budget; one that does not fit or fails keeps the first answer
+    widen_until = time.monotonic() + llm.check_budget() - (time.time() - generating)
+    if (focused is not None and office_arg is not None
+            and widen_until - time.monotonic() > gpu_gate.MIN_CALL_SECONDS
             and _focus_unanswered(answer, contexts, lang, office_arg)):
         # X17: the weighed focus is a guess; its "not found" is asked once more over
         # the caller's whole scope (the same search, ACL and access), and the box then
         # says it searched there, not in the guessed folders.
-        wide, wide_info = _office_widened(retrieval_query, top_k, req_scope, access, lang)
+        try:
+            wide, wide_info = _office_widened(retrieval_query, top_k, req_scope, access, lang,
+                                              deadline=widen_until)
+        except Exception as e:  # noqa: BLE001 -- the focus's answer stays
+            sys.stderr.write("[adapter] office chat: wide search skipped, the focus's answer "
+                             "stays (%s: %s)\n" % (type(e).__name__, e))
+            wide, wide_info = [], None
         narrowed = list(office_focus.get("folders") or [])
         if wide and [c.get("chunk_id") for c in wide] != [c.get("chunk_id") for c in focused]:
-            sys.stderr.write("[adapter] office chat: focus %s not found, widened to the scope\n"
-                             % (narrowed,))
-            contexts = _swap_contexts(contexts, focused, wide)
-            hits = _context_hits(contexts)
-            office_focus = dict(wide_info, narrowed=narrowed)
-            res = {"debug": {"retrieval": "office-focus", **office_focus}}
-            office_arg.pop("folders", None)
-            spelling.reset()
-            answer, backend = generate_answer(contexts)
-            backend = (backend or "") + " (focus widened)"
+            left = widen_until - time.monotonic()
+            folders = office_arg.pop("folders", None)
+            second, second_backend = None, "skipped"
+            if left > gpu_gate.MIN_CALL_SECONDS:
+                wide_contexts = _swap_contexts(contexts, focused, wide)
+                spelling.reset()
+                with gpu_gate.within(left):
+                    second, second_backend = generate_answer(wide_contexts)
+            if (second or "").strip() and not str(second_backend or "").startswith(
+                    ("error", "unavailable")):
+                sys.stderr.write("[adapter] office chat: focus %s not found, widened to the "
+                                 "scope\n" % (narrowed,))
+                contexts = wide_contexts
+                hits = _context_hits(contexts)
+                office_focus = dict(wide_info, narrowed=narrowed)
+                res = {"debug": {"retrieval": "office-focus", **office_focus}}
+                answer, backend = second, (second_backend or "") + " (focus widened)"
+            else:
+                sys.stderr.write("[adapter] office chat: focus %s not found, the widened "
+                                 "answer did not fit its %.0f s (%s); the focus's answer "
+                                 "stays\n" % (narrowed, max(left, 0), second_backend))
+                if folders is not None:
+                    office_arg["folders"] = folders
         elif wide:
             # X39: the whole scope's search holds the same passages: it was searched
             # there, so the box's not-found text names the drive, not the folder.
@@ -3267,6 +3368,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             llm.task_button(office_lang) if office_arg is not None else None)
     if display and office_hint:
         display = display + "\n\n> " + office_hint
+    if display and folder_note:
+        display = display + "\n\n> " + folder_note
     if display and office_general and (answer or "").strip() != (office_text or "").strip():
         # R-K11: general knowledge, said as such under the answer.
         display = display + "\n\n> " + office_grounding.general_note(office_lang)
@@ -3343,6 +3446,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         or "-"))
     if office_focus is not None:
         result["office_focus"] = office_focus
+    if folder_info:
+        result["folder_reading"] = folder_info
     if office_bound:
         # R-K11: why a hybrid chat question was answered from the documents only.
         result["office_source_bound"] = office_bound
@@ -5258,17 +5363,25 @@ def _scope_readable(req_scope, access):
                for path in _suggest_files(req_scope, access))
 
 
-def _office_search(req_scope, access):
+def _office_search(req_scope, access, deadline=None):
     """The Office chat's RAG search for the caller: search(question, top_k,
     max_tokens, source_paths) inside its scope and access (empty source_paths:
-    the whole scope)."""
+    the whole scope). `deadline` (time.monotonic()): every search must end by
+    then (TimeoutError once it passed)."""
     def search(text, k, tokens, paths):
+        bound = {}
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("no time left for the search")
+            bound = {"timeout": left}
         res = rag_post_json("/rag/search_context",
                             {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
                              "corpus_ids": list(req_scope.corpus_ids),
                              "question": text, "top_k": k, "max_context_tokens": tokens,
                              "source_paths": list(paths or []), "evidence_chunk_ids": [],
-                             "access": access.as_rag(), **chat_focus.SEARCH_OPTIONS})
+                             "access": access.as_rag(), **chat_focus.SEARCH_OPTIONS},
+                            **bound)
         return _visible_contexts(res.get("contexts") or [], access)
     return search
 
@@ -5297,18 +5410,32 @@ def _office_chat_contexts(query, question, top_k, req_scope, access, source_path
                                naming=naming, lang=lang, lang_of=llm.detect_lang)
 
 
-def _office_widened(question, top_k, req_scope, access, lang=None):
+def _office_widened(question, top_k, req_scope, access, lang=None, deadline=None):
     """X17: the wide search's passages over the caller's whole scope (its ACL and
     access, never wider), our own outputs left out as on the first search:
-    (contexts, info) of chat_focus.widen."""
+    (contexts, info) of chat_focus.widen; done by `deadline` (_office_search)."""
     top_k = OFFICE_CHAT_TOP_K or top_k
     result_folder = OFFICE_TASK["result_folder"]
     roots = list(req_scope.drive_roots)
     contexts, info = chat_focus.widen(
-        question, _office_search(req_scope, access), top_k, MAX_CONTEXT_TOKENS,
+        question, _office_search(req_scope, access, deadline), top_k, MAX_CONTEXT_TOKENS,
         keep=lambda path: not workpack.not_a_source(path or "", result_folder, roots),
         lang=lang, lang_of=llm.detect_lang)
     return [c for c in contexts if not docgen.has_audit(c.get("text"))], info
+
+
+def _office_boxed(text, lang, office_arg):
+    """Is `text` the box's own not-found text or the refusal?"""
+    office_lang = lang if lang is not None else llm.ANSWER_LANG
+    return text in {llm.office_not_found(code, office_arg["drives"], office_arg.get("folders"))
+                    for code in (lang, office_lang)} | {llm.refusal(lang),
+                                                        confidence.standard_refusal(lang)}
+
+
+def _cited(text, contexts):
+    """The passage numbers `text` cites ([#n] of one of `contexts`)."""
+    return set(re.findall(r"\[#(\d+)\]", text)) & {
+        str(position) for position in range(1, len(contexts) + 1)}
 
 
 def _office_missing(answer, contexts, lang, office_arg):
@@ -5317,14 +5444,10 @@ def _office_missing(answer, contexts, lang, office_arg):
     text = (answer or "").strip()
     if not text:
         return False
-    office_lang = lang if lang is not None else llm.ANSWER_LANG
-    if text in {llm.office_not_found(code, office_arg["drives"], office_arg.get("folders"))
-                for code in (lang, office_lang)} | {llm.refusal(lang),
-                                                    confidence.standard_refusal(lang)}:
+    if _office_boxed(text, lang, office_arg):
         return True
-    cited = set(re.findall(r"\[#(\d+)\]", text)) & {
-        str(position) for position in range(1, len(contexts) + 1)}
-    return not cited and office_grounding.admits_missing(_without_places(text, office_arg))
+    return not _cited(text, contexts) and office_grounding.admits_missing(
+        _without_places(text, office_arg))
 
 
 def _without_places(text, office_arg):
@@ -5342,21 +5465,22 @@ def _focus_unanswered(answer, contexts, lang, office_arg):
     """Is the answer from a weighed focus no answer (X17, X39)? It says the passages do
     not cover the question (_office_missing), or, uncited, it names a focus folder (the
     model's own "I searched in <folder>"). A cited answer stays: it used the focus."""
-    if _office_missing(answer, contexts, lang, office_arg):
-        return True
     text = (answer or "").strip()
     if not text:
         return False
-    cited = set(re.findall(r"\[#(\d+)\]", text)) & {
-        str(position) for position in range(1, len(contexts) + 1)}
-    if cited:
+    if _office_boxed(text, lang, office_arg):
+        return True
+    if _cited(text, contexts):
         return False
     # 41/2 (AD2): an uncited answer that writes the focus passages' own codes (a reply
     # letter with the serial and lot numbers) used the focus; asked again over the whole
-    # scope, it took a second whole answer's time
+    # scope, it took a second whole answer's time. 42/1 (AE1): before its "not in the
+    # documents" too: a letter's "a részletes … nem szerepel" is no not-found
     if len(office_grounding.held_codes(text, [c.get("text") for c in contexts])) >= \
             office_grounding.DRAWN_MIN_CODES:
         return False
+    if office_grounding.admits_missing(_without_places(text, office_arg)):
+        return True
     folded = office_grounding.fold(text)
     return any(office_grounding.fold(name) in folded
                for folder in office_arg.get("folders") or []
@@ -5961,11 +6085,11 @@ def _rag_headers(extra=None):
     return h
 
 
-def rag_post_json(path, obj):
+def rag_post_json(path, obj, timeout=600):
     data = json.dumps(obj).encode("utf-8")
     req = urllib.request.Request(RAG_URL + path, data=data, method="POST",
                                  headers=_rag_headers({"Content-Type": "application/json"}))
-    return _rag_call(req)
+    return _rag_call(req, timeout)
 
 
 def rag_post_raw(path, raw):

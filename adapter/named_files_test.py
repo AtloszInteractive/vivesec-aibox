@@ -124,5 +124,83 @@ class NamedFoldersTest(unittest.TestCase):
         self.assertEqual(self.folders("everything in cases folder"), [])
 
 
+class TypoFoldersTest(unittest.TestCase):
+    """42/6 (AE13): a folder name with one typo'd word narrows as the name does."""
+    ROOT = "/storage/drives/albi"
+    OFFERS = ROOT + "/Albi ADM/ADM 2021/Árak/Árajánlatok"
+    FILES = [OFFERS + "/ajanlat_01.pdf", OFFERS + "/ajanlat_02.pdf",
+        ROOT + "/Albi ADM/ADM 2021/Árak/arlista.xlsx",
+        ROOT + "/Albi ADM/Szamlak/szamla.pdf", ROOT + "/Forgalmak/Villas/forgalom.xlsx"]
+
+    def readings(self, question, files=None):
+        return named_files.folder_readings(question, [self.ROOT], files or self.FILES)
+
+    def test_a_typo_next_to_a_folder_word_names_the_folder(self):
+        for question in ("Sorold fel az Árajánaltok mappában lévő ajánlatokat",
+                         "sorold fel az arajanaltok mappaban levo ajanlatokat",
+                         "list the offers in the Arajanlatk folder"):
+            out = self.readings(question)
+            self.assertEqual(out["folders"], [self.OFFERS], question)
+            self.assertEqual([f for f, _ in out["typos"]], [self.OFFERS])
+        self.assertEqual(self.readings("az Árajánaltok mappában")["typos"],
+                         [(self.OFFERS, "Árajánaltok")])
+
+    def test_a_step_of_a_written_path_names_the_folder(self):
+        self.assertEqual(self.readings("mi van az Arak/Arajanaltok alatt?")["folders"],
+                         [self.OFFERS])
+        self.assertEqual(self.readings("mi van az Arak/Arajanlatok alatt?")["folders"],
+                         [self.OFFERS])
+        self.assertEqual(self.readings("mi van az Arak/Arajanlatok alatt?")["typos"], [])
+
+    def test_a_typo_with_an_ending_and_in_a_name_of_several_words(self):
+        self.assertEqual(self.readings("az Arajanlatk mappaban")["folders"], [self.OFFERS])
+        files = self.FILES + [self.ROOT + "/Albi ADM/Bejovo szamlak/x.pdf"]
+        self.assertEqual(self.readings("a bejovo szamlk mappa", files)["folders"],
+                         [self.ROOT + "/Albi ADM/Bejovo szamlak"])
+        self.assertEqual(self.readings("a Vilasnal mappa fájljai")["folders"],
+                         [self.ROOT + "/Forgalmak/Villas"])
+
+    def test_without_a_folder_word_a_typo_names_nothing(self):
+        self.assertEqual(self.readings("Mennyi a Vilas forgalma?")["folders"], [])
+
+    def test_a_name_written_as_it_is_wins_over_a_typo_reading(self):
+        files = self.FILES + [self.ROOT + "/Vilas/x.pdf"]
+        out = self.readings("a Vilas mappa", files)
+        self.assertEqual(out, {"folders": [self.ROOT + "/Vilas"], "typos": []})
+
+    def test_two_names_one_typo_away_name_neither(self):
+        files = [self.ROOT + "/Villas/a.pdf", self.ROOT + "/Vilmas/b.pdf"]
+        self.assertEqual(self.readings("a Vilas mappa", files),
+                         {"folders": [], "typos": []})
+
+    def test_another_ending_or_a_short_name_is_no_typo(self):
+        files = [self.ROOT + "/Ajanlat/a.pdf", self.ROOT + "/Arak/b.pdf"]
+        self.assertEqual(self.readings("az ajanlata mappa", files)["folders"], [])
+        self.assertEqual(self.readings("az Arrak mappa", files)["folders"], [])
+
+
+class FolderNoteTest(unittest.TestCase):
+    """42/6 (AE13): the line under the answer about the folder the question names."""
+    ROOT = TypoFoldersTest.ROOT
+
+    def test_the_name_next_to_a_folder_word(self):
+        for question, name in (("Sorold fel az Árajánlatk mappában lévő ajánlatokat",
+                                "Árajánlatk"),
+                               ("list the files in the 'offers' folder", "offers"),
+                               ("mi van a Szerzodesek mappaban?", "Szerzodesek")):
+            self.assertEqual(named_files.unnamed_folder(question), name, question)
+        for question in ("mi van a mappában?", "Mappa: mi van benne?",
+                         "Mennyi a Villas forgalma?", "az ADM 2021 mappa"):
+            self.assertIsNone(named_files.unnamed_folder(question), question)
+
+    def test_the_notes_name_the_typed_and_the_read_folder(self):
+        typos = [(TypoFoldersTest.OFFERS, "Árajánaltok")]
+        hu = named_files.typo_note("Hungarian", typos, [self.ROOT])
+        self.assertIn("„Árajánaltok”", hu)
+        self.assertIn("„Albi ADM/ADM 2021/Árak/Árajánlatok”", hu)
+        self.assertEqual(named_files.typo_note("Hungarian", [], [self.ROOT]), "")
+        self.assertIn("\"Arajanlatk\"", named_files.unknown_note("Klingon", "Arajanlatk"))
+
+
 if __name__ == "__main__":
     unittest.main()

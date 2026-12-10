@@ -3496,6 +3496,25 @@ class Task:
         failed = []
         for entry in self.store.catalog():
             summary = entry.get("summary") or {}
+            if entry["kind"] == "source" and summary.get("suspect"):
+                # 42/5 (AE10): a row with a summary word whose figures add up to no group
+                # stayed data; the result is not complete until someone looks at it
+                origin = entry.get("source") or {}
+                where = ", ".join(str(origin[key]) for key in ("path", "sheet")
+                                  if origin.get(key)) or str(origin.get("file") or entry["name"])
+                rows = ", ".join(str(number) for number in summary["suspect"])
+                control = {
+                    "name": clean_name("summary_suspect_" + entry["name"]),
+                    "rule": "%s: no row that looks like a subtotal or total (source rows %s) "
+                            "is counted as a record" % (where, rows),
+                    "uses": [entry["name"]], "engine": True,
+                    "wording": {"key": "control_summary_suspect", "where": where,
+                                "rows": rows},
+                    "sql": None, "table": None,
+                    "rows": summary.get("suspect_count") or len(summary["suspect"]),
+                    "sample": None, "status": CHECK_FAILED, "error": None, "unchecked": None}
+                self.controls.append(control)
+                failed.append(control)
             if entry["kind"] != "source" or not summary.get("totals") or \
                     (entry.get("source") or {}).get("truncated"):
                 continue
@@ -3526,8 +3545,8 @@ class Task:
                 failed.append(control)
         if failed and not self.stop:
             self.stop = {"code": "check_failed", "message": "the data rows do not add up to the "
-                         "file's own total: %s" % "; ".join(control["wording"]["where"]
-                                                            for control in failed)}
+                         "file's own total, or rows look like its summary rows: %s"
+                         % "; ".join(control["wording"]["where"] for control in failed)}
 
     def _content_checks(self, steps):
         """R-K6: the engine's checks of what the result holds, without a model

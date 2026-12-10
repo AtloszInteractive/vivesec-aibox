@@ -108,6 +108,65 @@ class DetectTest(unittest.TestCase):
         self.assertEqual([row[0] for row, kind in zip(found.rows, found.kinds) if kind == DATA],
                          ["Bramac", "Bramac", "Villas"])
 
+    def test_sap_export_with_a_numeric_customer_key_and_year_rows(self):
+        # 42/5 (AE10): the key (a number on 80% of its cells) and the year are labels,
+        # not figures; the "Eredmény" in the key and the year column closes a region and
+        # a customer, and the key shown on a customer's first row only is filled down
+        header = ["Vevőkörzet", "Megrendelő", None, "Naptári év", "Nettó érték"]
+        rows, data, grand = [], [], 0
+        for region, base in (("BARANYA", 1000100), ("ZALA", 1000200)):
+            region_sum = 0
+            for k in range(4):
+                key, name = base + k, "Partner %d" % (base + k)
+                years = ((2022, 10 + k), (2023, 20 + k)) if k != 2 else ((2023, 7),)
+                for n, (year, value) in enumerate(years):
+                    rows.append([region if not region_sum and not n else None,
+                                 key if not n else None, name if not n else None, year, value])
+                    data.append([region, key, name, year, value])
+                    region_sum += value
+                rows.append([None, None, None, "Eredmény", sum(v for _, v in years)])
+            rows.append([None, "Eredmény", None, None, region_sum])
+            grand += region_sum
+        rows.append(["Összeredmény", None, None, None, grand])
+        found = sr.detect(header, rows)
+        self.assertEqual([row for row, kind in zip(found.rows, found.kinds) if kind == DATA],
+                         data)
+        self.assertEqual((found.count(SUBTOTAL), found.count(TOTAL)), (10, 1))
+        self.assertTrue(all(ok for ok, kind in zip(found.verified, found.kinds)
+                            if kind != DATA))
+        self.assertEqual(found.figures, [4])
+
+    def test_sap_export_without_result_rows_for_single_records_and_named_regions(self):
+        header = ["Vevőkörzet", "Megrendelő", None, "Naptári év", "Nettó érték", "Mennyiség"]
+        rows = [["BARANYA", 1000101, "Alfa Kft.", 2022, 100, 1],
+                [None, None, None, 2023, 50, 2], [None, None, None, "Eredmény", 150, 3],
+                [None, 1000107, "Béta Bt.", 2023, 30, 4],
+                [None, 1000109, "Delta Kft.", 2022, 5, 1],
+                [None, None, None, 2023, 6, 1], [None, None, None, "Eredmény", 11, 2],
+                ["BARANYA Eredmény", None, None, None, 191, 9],
+                ["ZALA", 1000200, "Gamma Zrt.", 2022, 70, 1],
+                ["ZALA Eredmény", None, None, None, 70, 1],
+                ["Összeredmény", None, None, None, 261, 10]]
+        found = sr.detect(header, rows)
+        self.assertEqual(found.kinds, [DATA, DATA, SUBTOTAL, DATA, DATA, DATA, SUBTOTAL,
+                                       SUBTOTAL, DATA, SUBTOTAL, TOTAL])
+        self.assertTrue(all(ok for ok, kind in zip(found.verified, found.kinds)
+                            if kind != DATA))
+        self.assertEqual([row[1] for row, kind in zip(found.rows, found.kinds) if kind == DATA],
+                         [1000101, 1000101, 1000107, 1000109, 1000109, 1000200])
+
+    def test_a_summary_word_right_of_the_figures_needs_the_figures(self):
+        header = ["Partner", "Nettó", "Megjegyzés"]
+        rows = [["Alfa", 100, None], ["Béta", 50, None], ["Gamma", 150, "Eredmény"],
+                ["Delta", 999, "Eredmény"]]
+        found = sr.detect(header, rows)
+        self.assertEqual(found.kinds, [DATA, DATA, SUBTOTAL, DATA])
+        self.assertEqual(found.suspects, [3])
+        found = sr.detect(header, [["Alfa", 100, None], ["Béta", 50, "Összesen"]])
+        self.assertEqual(found.kinds, [DATA, DATA])
+        self.assertEqual(found.suspects, [1])
+        self.assertTrue(found.found)
+
     def test_plain_tables_are_left_alone(self):
         rows = [["Alfa", "megjegyzés", 10], [None, None, 20], ["Béta", None, 5]]
         found = sr.detect(["Partner", "Megjegyzés", "Összeg"], rows)

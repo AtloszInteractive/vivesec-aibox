@@ -9,6 +9,7 @@ import uuid
 from unittest.mock import patch
 
 import chat_focus as cf
+import gpu_gate
 import jobstore
 import llm
 import office_task
@@ -437,6 +438,7 @@ class ServiceTest(StandaloneHttpCase):
     def setUp(self):
         super().setUp()
         self.calls = []
+        self.timeouts = []
         self.ranked = [MED + "/UC01__szervizlapok.pdf", UC + "/UC11__karbantartasi_lapok.xlsx",
                        UC + "/UC11__kezikonyv.pdf"]
         self.seen = {}
@@ -444,8 +446,12 @@ class ServiceTest(StandaloneHttpCase):
         for path in list(TEXTS) + [SAVED + "/2026-12-04 2041 valasz.docx"]:
             self.mirror.upsert(path, file=True, mtime=1, size=1)
 
-    def post(self, path, body):
+    def post(self, path, body, timeout=None):
         self.calls.append((path, body))
+        if timeout is not None:
+            self.timeouts.append(timeout)
+            if getattr(self, "slow_wide", False) and not body.get("source_paths"):
+                raise TimeoutError("timed out")
         if path == "/rag/search_context":
             allowed = set(body.get("source_paths") or [])
             hits = [p for p in self.ranked if not allowed or p in allowed][:body["top_k"]]
@@ -499,6 +505,26 @@ class ServiceTest(StandaloneHttpCase):
         self.assertEqual(self.seen["office"]["folders"], ["05_Gyartas"])
         self.assertEqual(result["office_focus"]["basis"], "code")
         self.assertNotIn("office_weak", result)
+        self.assertNotIn("folder_reading", result)
+
+    def test_a_typo_d_folder_name_narrows_and_is_said(self):
+        # 42/6 (AE13): "Árajánaltok" searched the whole drive; now its folder, said.
+        offer = ROOM + "/Arak/Arajanlatok/ajanlat_01.pdf"
+        self.mirror.upsert(offer, file=True, mtime=1, size=1)
+        self.ranked = [offer] + self.ranked
+        self.reply = "Az ajánlat nettó összege 100 000 Ft [#1]."
+        result = self.ask("mi a nettó az Arajanaltok mappában lévő ajánlatban?")
+        self.assertTrue(self.searched())
+        self.assertTrue(all(body["source_paths"] == [offer] for body in self.searched()))
+        self.assertEqual(result["folder_reading"],
+                         {"typos": [{"typed": "Arajanaltok", "folder": ROOM + "/Arak/Arajanlatok"}]})
+        self.assertIn("„Arajanaltok” mappanevet a(z) „Arak/Arajanlatok” mappaként",
+                      result["answer"])
+
+    def test_a_folder_name_found_nowhere_is_said(self):
+        result = self.ask("mi a nettó a Szerzodesek mappában lévő ajánlatban?")
+        self.assertEqual(result["folder_reading"], {"unknown": "Szerzodesek"})
+        self.assertIn("„Szerzodesek” mappát nem találtam", result["answer"])
 
     def test_a_saved_answer_does_not_empty_the_context(self):
         # J45: saved answers to the same question rank first; the old cut of 5 then
@@ -694,6 +720,49 @@ class ServiceTest(StandaloneHttpCase):
         self.assertEqual(len(calls), 1)
         self.assertNotIn("focus widened", result["backend"])
         self.assertEqual(result["office_focus"]["basis"], "focus")
+        # 42/1 (AE1, .59 demo 01): its "a részletes … nem szerepel" reads as no not-found
+        # once it writes the focus's codes
+        calls.clear()
+        self.generate = lambda question, contexts, **kwargs: (calls.append(1) or (
+            "Tisztelt Partnerünk! A HX2026-0412 sorozatszámú gépet a KJ-2026-17 munkalapon "
+            "javítottuk; a részletes mérési jegyzőkönyv a levélben nem szerepel.", "fake"))
+        with patch.dict(TEXTS, {UC + "/UC11__karbantartasi_lapok.xlsx":
+                                "Gépcsalád HX; sorozatszám HX2026-0412; munkalap KJ-2026-17; "
+                                "tünet: túlmelegedés; javítás."}):
+            result = self.ask("túlmelegedés karbantartási lapok")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("focus widened", result["backend"])
+
+    def test_a_widening_that_does_not_fit_keeps_the_focus_s_answer(self):
+        # 42/1 (AE1): the wide search and the second answer share what is left of the
+        # checks' budget; a search past it or a failed second answer keeps the first one
+        first = llm.office_not_found("Hungarian", ["room"], ["05_Gyartas"])
+        calls = []
+
+        def generate(question, contexts, **kwargs):
+            calls.append(gpu_gate.remaining())
+            if len(calls) == 1:
+                return first, "fake"
+            return None, "error: timed out"
+
+        self.generate = generate
+        self.ranked = [UC + "/UC11__karbantartasi_lapok.xlsx", MED + "/UC01__szervizlapok.pdf",
+                       UC + "/UC11__kezikonyv.pdf"]
+        with patch.object(llm, "check_budget", lambda: 100):
+            result = self.ask("túlmelegedés karbantartási lapok")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(0 < calls[1] <= 100, calls)
+        self.assertTrue(self.timeouts and all(0 < t <= 100 for t in self.timeouts),
+                        self.timeouts)
+        self.assertEqual(result["answer"].split("\n")[0], first.split("\n")[0])
+        self.assertNotIn("focus widened", result["backend"])
+        self.assertEqual(result["office_focus"]["basis"], "focus")
+        calls.clear()
+        self.slow_wide = True
+        result = self.ask("túlmelegedés karbantartási lapok")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("focus widened", result["backend"])
+        self.assertEqual(result["answer"].split("\n")[0], first.split("\n")[0])
 
     def test_a_not_found_the_whole_scope_confirms_names_the_drive(self):
         # X39: the wide search brought the same passages: it was searched over the

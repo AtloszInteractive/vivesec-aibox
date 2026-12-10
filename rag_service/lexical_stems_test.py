@@ -66,6 +66,24 @@ class JsonStoreTest(unittest.TestCase):
         self.assertEqual(contexts[0]["text"], FAQ)
         self.assertEqual(contexts[0]["score_breakdown"]["keyword"], 1.0)
 
+    def test_a_one_letter_typo_finds_the_corpus_word(self):
+        # 42/6 (AE12): "Vilas" for the sheet "Villas" found no passage.
+        self.store._index_document(
+            corpus_id=CORPUS, tenant_id="default", source_path=ROOT + "/forgalmak.xlsx",
+            title="forgalmak.xlsx", pages=[(1, "Villas", "Sheet: Villas\nÜgyfél | Nettó")],
+            mtime=None, size=None, acl=None)
+        for stems in (False, True):
+            contexts, debug = self.store.search_context(CORPUS, "Vilas", top_k=2,
+                                                        lexical_stems=stems)
+            self.assertEqual(debug["lexical_candidates"], 1)
+            self.assertEqual(contexts[0]["source_path"], ROOT + "/forgalmak.xlsx")
+
+    def test_repaired_terms_add_only_the_typo_reading(self):
+        self.assertEqual(retrieval.repaired_terms("arajanlatok Vilas", ["árajánlatok Villas"]),
+                         ["villas"])
+        self.assertEqual(retrieval.lexical_terms("a Vilas", ["a Villas"]),
+                         ["vilas", "villas"])
+
 
 class SqliteStoreTest(JsonStoreTest):
     def make_store(self):

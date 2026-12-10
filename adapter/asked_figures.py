@@ -9,7 +9,9 @@ that asks for two or more quantities ("mennyi …, és mennyi …", "how much �
 number after it, a "Head:" line followed by a figure, or a table column headed by it. A
 part the answer says cannot be worked out ("nem állapítható meg", "cannot be
 determined") is answered. What is missing is asked again with RULE, and noted under the
-answer when it is still missing. A single-part question is left alone. Stdlib only.
+answer when it is still missing. A single-part question is left alone. 42/2 (AE2): a
+margin given only as a billed amount, or hedged over sources that give a cost rate, is
+missing too (see _MARGIN_STEMS). Stdlib only.
 """
 import re
 import unicodedata
@@ -78,12 +80,33 @@ RULE = ("ASKED FIGURE MISSING: the question asks for more than one figure, and y
         "and give each figure the question asks for, with its calculation from the "
         "sources' figures, under the question's own words; when the sources do not allow "
         "one, say so for that one.")
+MARGIN_RULE = (" A margin (profit; in Hungarian bookkeeping the 'fedezet') is the billed "
+               "revenue minus the cost of the work (for example every recorded hour times "
+               "the cost rate the sources give), not the billed or flat fee itself and not a "
+               "collateral; when the sources give a cost rate, work it out.")
+
+# 42/2 (AE2, UC39): "Az ügyfél fedezete: az átalánydíj 140 000 Ft, ez már kiszámlázva" is
+# no margin. A margin's figure written only as a billed amount, without a calculation,
+# does not answer it; nor does "nem állapítható meg" (read as a collateral) when the
+# sources give the cost rate ("Belső önköltség 8 400 Ft/óra") to work it out from.
+_MARGIN_STEMS = ("fedez", "margi", "profi", "nyereseg", "deckung", "dakning", "dækning",
+                 "avance")
+_BILLED_WORD = re.compile(r"atalany|szamlazott|szamlan|invoiced|billed|flat[\s-]fee|retainer"
+                          r"|pauschal|abgerechnet|fakturer")
+_CALCULATION = re.compile(r"\d\s*[-−–×x*/+]\s*[-−–]?\d|=")
+_COST_RATE = re.compile(r"(?:onkoltseg|cost\s+rate|hourly\s+cost|internal\s+cost|selbstkost"
+                        r"|kostpris|kostsats)[^\n]{0,60}?\d[^\n]{0,25}?(?:/\s*(?:ora|h|hour"
+                        r"|stunde|std|time)\b|per\s+(?:hour|ora|stunde|time)\b|orankent)")
 
 _NOTES = {
-    "Hungarian": "A kérdés erre is rákérdez, de a válasz nem ad rá számot: %s.",
-    "German": "Die Frage fragt auch danach, aber die Antwort nennt dafür keine Zahl: %s.",
-    "Danish": "Spørgsmålet spørger også om dette, men svaret giver intet tal for det: %s.",
-    "English": "The question also asks for this, but the answer gives no figure for it: %s.",
+    "Hungarian": "A kérdés erre is rákérdez, de a válasz nem ad rá számot: %s. A pontos, "
+                 "ellenőrzött számításhoz használja a „Futtatás feladatként” gombot.",
+    "German": "Die Frage fragt auch danach, aber die Antwort nennt dafür keine Zahl: %s. "
+              "Für eine genaue, geprüfte Berechnung nutzen Sie „Als Aufgabe ausführen“.",
+    "Danish": "Spørgsmålet spørger også om dette, men svaret giver intet tal for det: %s. "
+              "Brug „Kør som opgave“ til en præcis, kontrolleret beregning.",
+    "English": "The question also asks for this, but the answer gives no figure for it: %s. "
+               "For an exact, checked calculation, use 'Run as a task'.",
 }
 
 
@@ -136,10 +159,19 @@ def asked(question):
     return out
 
 
-def _has(stem, folded_text):
-    """True when the answer writes the stem next to a figure."""
+def _has(stem, folded_text, no_hedge=False):
+    """True when the answer writes the stem next to a figure (or, unless `no_hedge`, says
+    it cannot be worked out)."""
     lines = folded_text.split("\n")
     pattern = re.compile(r"\b[\w-]*?" + re.escape(stem))
+    margin = stem.startswith(_MARGIN_STEMS)
+
+    def billed_only(text):
+        return margin and bool(_BILLED_WORD.search(text)) and not _CALCULATION.search(text)
+
+    def hedged(text):
+        return not no_hedge and bool(_HEDGE.search(text))
+
     for i, line in enumerate(lines):
         if line.lstrip().startswith("|"):
             continue
@@ -147,11 +179,13 @@ def _has(stem, folded_text):
             match = pattern.search(sentence)
             if not match:
                 continue
-            if _HEDGE.search(sentence) or _FIGURE.search(sentence, match.end()):
+            if hedged(sentence) or (_FIGURE.search(sentence, match.end())
+                                    and not billed_only(sentence[match.end():])):
                 return True
         if pattern.search(line) and line.rstrip(" *_#").endswith(":"):
             following = next((l for l in lines[i + 1:i + 4] if l.strip()), "")
-            if re.match(r"[\s>*_#-]*[-−–+]?\d", following) or _HEDGE.search(following):
+            if (re.match(r"[\s>*_#-]*[-−–+]?\d", following) and not billed_only(following)) \
+                    or hedged(following):
                 return True
     # a table: the stem in a row that holds a figure after it, or in the column head
     rows = [line for line in lines if line.lstrip().startswith("|")]
@@ -164,28 +198,37 @@ def _has(stem, folded_text):
             columns = [j for j, cell in enumerate(cells) if pattern.search(cell)]
             if pattern.search(line) and any(_FIGURE.search(c) for c in cells[1:]):
                 match = pattern.search(line)
-                if _FIGURE.search(line, match.end()):
+                if _FIGURE.search(line, match.end()) and not billed_only(line):
                     return True
             continue
         match = pattern.search(line)
-        if match and (_FIGURE.search(line, match.end()) or _HEDGE.search(line)):
+        if match and ((_FIGURE.search(line, match.end()) and not billed_only(line))
+                      or hedged(line)):
             return True
-        if any(j < len(cells) and _FIGURE.search(cells[j]) for j in columns):
+        if any(j < len(cells) and _FIGURE.search(cells[j]) for j in columns) \
+                and not billed_only(line):
             return True
     return False
 
 
-def missing(answer, question):
-    """[phrase as the question writes it] of the figures asked for and not given."""
+def missing(answer, question, sources=()):
+    """[phrase as the question writes it] of the figures asked for and not given. With
+    `sources` (the passages' texts) that give a cost rate, a margin the answer says it
+    cannot work out is not given either: the sources allow it (42/2, AE2)."""
     parts = asked(question)
     if not parts or not (answer or "").strip():
         return []
     text = _fold(_CITE.sub(" ", unicodedata.normalize("NFC", answer)))
-    return [phrase for phrase, stem in parts if not _has(stem, text)][:_MAX]
+    costed = any(_COST_RATE.search(_fold(str(s or ""))) for s in sources or ())
+    return [phrase for phrase, stem in parts
+            if not _has(stem, text, costed and stem.startswith(_MARGIN_STEMS))][:_MAX]
 
 
 def rule(found):
-    return RULE % ", ".join("'%s'" % phrase for phrase in found)
+    text = RULE % ", ".join("'%s'" % phrase for phrase in found)
+    if any(_stem(phrase.split()[-1]).startswith(_MARGIN_STEMS) for phrase in found if phrase):
+        text += MARGIN_RULE
+    return text
 
 
 def note(found, lang):

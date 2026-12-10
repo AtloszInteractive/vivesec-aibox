@@ -536,12 +536,13 @@ class TableStore:
             if any(_classify(cell)[0] for cell in row):
                 kept.append((int(number), row))
                 kept_levels.append(levels[index] if levels else None)
-        moved = []
+        moved, suspects = [], []
         detection = None
         if summaries and kept:
             detection = summary_rows.detect(header, [row for _, row in kept],
                                             kept_levels if levels else None)
             if detection.found:
+                suspects = [kept[i][0] for i in detection.suspects]
                 pairs = list(zip([number for number, _ in kept], detection.rows,
                                  detection.kinds, detection.verified))
                 kept = [(number, row) for number, row, kind, _ in pairs
@@ -571,7 +572,8 @@ class TableStore:
                      "rows": len(data)}
             summary_entry = None
             if detection is not None:
-                summary_entry = self._summary_entry(table, entry, columns, moved, detection)
+                summary_entry = self._summary_entry(table, entry, columns, moved, detection,
+                                                     suspects)
                 entry["summary"] = summary_entry.pop("summary")
             self._create(table, [ROW_COLUMN] + [column["name"] for column in columns], data)
             self._register(entry)
@@ -585,7 +587,7 @@ class TableStore:
                 self._total_rows += len(values)
             return self._public(entry)
 
-    def _summary_entry(self, table, entry, columns, moved, detection):
+    def _summary_entry(self, table, entry, columns, moved, detection, suspects=()):
         """The catalog entry of a table's summary rows (with its rows under "data"
         and the main table's `summary` under "summary")."""
         # Q6: the suffix must survive the length cut, and the main table is not
@@ -622,6 +624,10 @@ class TableStore:
             "blanks": detection.blanks,
             "totals": totals,
         }
+        if suspects:
+            # 42/5: rows with a summary word whose figures do not add up stay data
+            summary["suspect"] = suspects[:MAX_LISTED_SUMMARY]
+            summary["suspect_count"] = len(suspects)
         source = {key: value for key, value in entry["source"].items()
                   if key in ("file", "sheet", "path", "format")}
         source["summary_of"] = table

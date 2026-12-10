@@ -1995,6 +1995,29 @@ class FileTotalTest(unittest.TestCase):
         self.assertEqual(control["sample"]["rows"], [[4, "netto", 130.0, 999.0, -869.0]])
         self.assertEqual(result["tables"][0]["rows"], [["Bramac", 100], ["Villas", 30]])
 
+    def test_a_row_with_a_summary_word_that_does_not_add_up_leaves_the_result_partial(self):
+        # 42/5 (AE10): never counted twice in silence
+        store = TableStore()
+        self.addCleanup(store.close)
+        entry = store.load("forgalom", ["Partner", "Nettó", "Megjegyzés"],
+                           [["Bramac", 100, None], ["Villas", 30, None],
+                            ["Alfa", 999, "Eredmény"]], summaries=True,
+                           source={"file": "f.xlsx", "path": "/d/f.xlsx", "sheet": "COM"})
+        self.assertEqual((entry["rows"], entry["summary"]["suspect"]), (3, [4]))
+        model = ScriptedModel(plan(step("partnerek", "net per partner", uses=["forgalom"],
+                                        output=True, title="Partnerek")), sql(self.TOP))
+        result = office_agent.run("Top partnerek", store, "WORK PACK", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "check_failed")
+        control = next(c for c in result["controls"] if c["name"] == "summary_suspect_forgalom")
+        self.assertEqual((control["status"], control["rows"]), ("failed", 1))
+        import task_report
+        report = task_report.describe(result)
+        self.assertIn("/d/f.xlsx, COM: egyetlen rész- vagy végösszegnek látszó sor "
+                      "(forrássorok: 4) sem számít adatsornak",
+                      [c["rule"] for c in report["controls"]])
+
 
 class ParseTest(unittest.TestCase):
     TABLES = ["szamla", "partner"]

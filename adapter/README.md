@@ -273,6 +273,37 @@ Matrix) passes `answer_guard.py` after the model wrote it, on every model:
   nine letters or more, the difference in the first 60%) goes to the correction call
   with that term (`stats.near`); only the term itself is taken, and only when the model
   gives it.
+  42/7 (the .59 test, AE8): UC04's "Összoglaló" (5/5) was the planner's own table name:
+  the report counted the plan's table names and column labels as source words
+  (`_script_sources`), so the check passed them in the name and in every heading that
+  repeats them. The spelling now takes only the source-held columns of a plan table as
+  sources (`_spelling_sources`; a column's lower-case identifier such as "difference"
+  stays one, the text names the column by it), and checks the table names and column
+  labels the planner wrote in the report's language itself (`_plan_labels`) like the
+  translated ones. A word of such a label that is no word of the request, the documents or
+  the source headers, but one of their words (seven letters or more) with one inner letter
+  left out, not one of its last three ("teljesítések" is no slip of "teljesítésnek"),
+  takes that word (UC20 "Elérés" → "Eltérés"; both are real words, the dictionary cannot
+  tell). The
+  box's own fixes add the model's misformed stems (`WRONG_STEMS`: "Elérségi" →
+  "Elérhetőségi", "Összoglaló", "addicionálisan" → "emellett"), "fájt" with a noun's case
+  ending ("8 fájtra" → "fájlra"; "fájtak" stays) and "Ezrei" at a sentence's start ("Ez
+  a"); a form a source writes stays. A word the model gives back unchanged takes the
+  dictionary's certain fix too. AE17 (real files): a rejected word with a letter no
+  Hungarian word has ("hazır"), an English stem with a Hungarian ending
+  ("observationlódik") and a lower-case English word with an English suffix the Hungarian
+  dictionary rejects ("observable") go to the correction call as another language's
+  words (`stats.foreign`), the English one only in a Hungarian sentence (two lower-case
+  accented words), not in a table row, a quoted or bracketed part, a lone item of a comma
+  list or before "oszlop"/"kód"/"érték"; its translation is taken when the dictionary
+  takes it, without a model they stay.
+- **Degenerate runs** (42/7, AE18, the .59 chat "… tartalmat közvetít,,,,,,,"):
+  `answer_guard.collapse_degenerate`, in every chat answer (after the cut note) and in the
+  report editor's texts, keeps one of a run of three or more of the same `,` `;` `:`
+  (a full stop at a line's end) and once a group of one to four words written three times
+  or more in a row (with commas between them only six times or more: a list may name one
+  value a few times); code, quotes, quotations and table rows stay. The smoothing prompt
+  names a looping phrase and a mixed English-Hungarian word as broken too.
 - **Smoothing** (test 10, 33/6; UC38 "ki van töltve nélkülözve", "érdemes mielőtt
   intéznie", CP-5 "Egy further megállapítás"; `ADAPTER_SMOOTH`, default `on`, only with
   `ADAPTER_SPELLCHECK=fix`): the model breaks a Hungarian sentence now and then while it
@@ -2709,10 +2740,18 @@ the figures, over two rows at least, so a partner called "Total" or "Total Kft."
 stays a record. Those rows are not data: they go to the table `<name>_totals`
 (column `_row_kind`: subtotal, total or group heading), so a SUM over the table
 counts every record once and a top list never holds "Összeredmény"; a pivot's
-blank repeated labels are filled down and "(üres)" is an empty cell. The planner
+blank repeated labels are filled down and "(üres)" is an empty cell. A numeric
+column is a label, not a figure, when it holds a summary word, when it is a whole
+number key left of a text column before the figures (an SAP customer number) or
+when it holds only years ahead of the figures (42/5); a summary row is then
+verified against the rows since the previous summary row of its level, or since
+the group's first row. A summary word in a column that is no label (a note right
+of the figures) moves the row only when its figures add up; otherwise the row
+stays data and the table lists it as a suspect (`summary.suspect`). The planner
 reads what was moved and the file's total; the engine adds a control of its own
-(no model) that the data rows add up to the file's total row, and a difference
-leaves the result partial (`check_failed`). The report says, in its four
+(no model) that the data rows add up to the file's total row, and another that no
+suspect row is counted as data; a difference or a suspect leaves the result
+partial (`check_failed`). The report says, in its four
 languages, which summary rows were not counted and which labels were filled down.
 
 What "done" means (R-K6): `done` is a result whose every step ran, whose plan
@@ -2913,7 +2952,11 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   documents hold ("Van-e KOV-13?" beside KOV-01..KOV-12, `item_checks.beyond_lists`) is
   dropped with a note; a gap inside the list is still asked. A question whether to
   accept a figure "instead of" the requirement's ("16 óra helyett 8 óra", a code and a
-  figure) is a finding too, unless it names a missing input. A failed file-total
+  figure) is a finding too, unless it names a missing input. 42/7 (AE6): the report
+  shows these two notes in its own language without the question's internal name
+  (`task_report.engine_notes`, each once), and a matrix cell holding only the engine's
+  English placeholder ("no commitment", "missing") in the report's language
+  (`_placeholder_cells`); the result keeps the English word its guards read. A failed file-total
   control names its figures (row, engine total, file total, difference: UC14's
   380 000 Ft);
 - an output step whose source column is empty in some rows while the request asks for
@@ -3744,6 +3787,35 @@ identifiers, stays in the adapter). The number check also takes a source figure
 times a decimal a source writes ("6,5 óra" × "14 000 Ft/óra" = 91 000 Ft) as an
 unchecked operand of a sum, so such a sum is marked instead of withheld; a figure no
 source decimal gives stays unsupported.
+42/2 (.59 retest, AE2 UC39 and AE4 UC29: the box noted the fault, the number stayed
+wrong): the box now puts it right. `whole_table.py`: when a chat's passages (search or
+office focus) come from a table file (CSV, TSV, workbook) the index holds whole and its
+text is at most 8 000 characters, its passages give way to one passage at the place of
+the first: the `Columns:` line and every row once, verbatim, in the file's order (the
+overlap a chunk repeats from the one before read once, rows the file itself repeats
+kept); the answer debug lists them under `whole_tables`. UC39's time sheet came in five
+overlapping passages that missed the client's first rows (T-200 counted twice, the
+margin with no hours). A larger table, one the index truncated or with rows not
+indexed, keeps its passages. `billed_offset.repair`: still A − B = C after the second
+call, C is written as A (the unbilled items' sum), the "− B" of the calculation and a
+table row or clause that only takes B off go (a margin line keeps B), and a note says
+the box corrected it; when the check still finds the fault, the answer keeps its note
+instead. `absence_check.repair`: still calling a record missing that the box's
+complete register comparison has in both tables (or an event it checked), the claim
+goes (its table row or sentence; a row naming also a record really missing keeps that
+one; a summary row of the same claim too), and the box's own comparison stands after
+the first such table or paragraph ("**A doboz összevetése** …": the records in both,
+the ones missing from either table, the contradicting entries and the events checked).
+`register_compare.settle`: the full review's or deep reading's per-file readings of a
+table the box compared over every row lose their sentences calling a record missing
+(they saw parts of the file only); a line says so. The register record now also holds
+the file names, the key column and the contradicting entries. A table the chat read
+whole is not read again for the register comparison. `asked_figures`: a margin
+(`fedezet`, margin, profit) the answer gives only as a billed amount without a
+calculation ("az átalánydíj 140 000 Ft, ez már kiszámlázva") is not given; nor is a
+margin it says it cannot work out when the passages give a cost rate ("Belső
+önköltség 8 400 Ft/óra"). It is asked again with the rule that a margin is the billed
+revenue minus the cost of the work, and noted when it is still missing.
 
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its

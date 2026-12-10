@@ -40,6 +40,31 @@ def stem_matches(key, words):
     return any(word.startswith(text) for word in words) if prefix else text in words
 
 
+# 42/6 (AE12): the query repair (reaccent) reads a one-letter typo of a corpus word
+# as that word; the keyword search looks for both, the typed word and the repaired one.
+REPAIRED_TERMS = 8
+
+
+def repaired_terms(question, repaired):
+    """The terms() of the repaired questions that the question itself does not have
+    (accents do not count: terms() drops them), at most REPAIRED_TERMS."""
+    typed = set(terms(question, limit=None))
+    extra = []
+    for text in repaired:
+        extra += [term for term in terms(text or "", limit=None)
+                  if term not in typed and term not in extra]
+    return extra[:REPAIRED_TERMS]
+
+
+def lexical_terms(question, repaired=(), with_stems=False):
+    """The keywords the lexical search runs with: the question's terms() (or
+    stems()) and those of its repaired forms (repaired_terms)."""
+    extra = repaired_terms(question, repaired)
+    if with_stems:
+        return list(dict.fromkeys(stems(question) + [stem(term) for term in extra]))
+    return list(dict.fromkeys(terms(question) + extra))
+
+
 def match_source(path, sources):
     normalized = (path or "").replace("\\", "/").casefold()
     return not sources or any(
