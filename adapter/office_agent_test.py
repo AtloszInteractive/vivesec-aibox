@@ -1331,7 +1331,12 @@ class RuleSourcesTest(StoreCase):
         for asked in ("KOV-02: elfogadható-e a 10 kijelző (12 helyett)?",
                       "KOV-06: elfogadja-e a 8 órás helyszíni reakcióidőt?",
                       # UC14 41/1 run: "hiányzó" names the deviation, not a missing input
-                      "A 2 db hiányzó kijelző pótlása elfogadható-e, vagy eltérésnek minősül?"):
+                      "A 2 db hiányzó kijelző pótlása elfogadható-e, vagy eltérésnek minősül?",
+                      # 42/3 (UC14 .59): a narrowed commitment, set against the requirement
+                      "A helyszíni hibaelhárítás 8 órás reakcióideje csak az 50 km-es "
+                      "körzeten belüli telephelyekre vonatkozik. Elfogadható-e ez a "
+                      "szűkítés a 4 órás követelményhez képest?",
+                      "Is the 8-hour response time acceptable compared to the requirement?"):
             self.assertTrue(office_agent.judges_deviation(
                 {"question": asked, "options": ["Igen", "Nem"]}), asked)
         for asked in ("A K13 egységárához hiányzik a jóváhagyott árkalkuláció. Elfogadja "
@@ -1340,6 +1345,14 @@ class RuleSourcesTest(StoreCase):
                       "Elfogadjuk a KOV-04 követelményt?"):
             self.assertFalse(office_agent.judges_deviation(
                 {"question": asked, "options": ["Igen", "Nem"]}), asked)
+        # 42/3 (UC14 .59): the plan's reason names the deviation
+        asked = ("Elfogadja-e, hogy a HIS-integráció egyedi adatmezőinek illesztése az "
+                 "ajánlati áron felül kerül számlázásra?")
+        why = "Ha nem fogadja el, a KOV-03 eltérésből hiánnyá válik."
+        self.assertTrue(office_agent.judges_deviation(
+            {"question": asked, "options": ["Igen", "Nem"], "why": why}))
+        self.assertFalse(office_agent.judges_deviation(
+            {"question": asked, "options": ["Igen", "Nem"]}))
 
     def test_an_answered_question_runs_and_an_assumed_one_is_reported(self):
         question = {"name": "duplikalt", "question": "Kihagyjuk a duplikált sort?",

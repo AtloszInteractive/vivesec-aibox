@@ -19,11 +19,19 @@ half of the matrix's codes (the register) are not the offer's. Fail-safe: a tabl
 not a compliance matrix, a row with no distinctive word, or documents that name none of its
 words are left as the model wrote them.
 
-    overlooked(columns, labels, rows, fixes, texts, lang="")
+    overlooked(columns, labels, rows, fixes, texts, lang="", records=None)
         -> (fixes with the new ones, log [{"row", "code", "line", "path"}])
+
+42/3 (UC14 .59): a word is distinctive against the requirement register among `records`
+too (a list of exceptions holds a few requirements: KOV-08's "betegfelület" is KOV-04's as
+well), and a line's word matches it only by its own stem ("rendelők" is no
+"rendelkezésre", KOV-05 quoting "3.2. Kijelzők"). A matrix holding only the requirement's
+area ("Felhasználói felület", KOV-04's and KOV-08's) is read with the register row's own
+text (_register_text).
 
 Stdlib only.
 """
+import os
 import re
 
 import compliance_guard as guard
@@ -78,7 +86,66 @@ def _distinctive(asked, others):
             if not any(guard._same(word, other) for words in others for other in words)}
 
 
-def overlooked(columns, labels, rows, fixes, texts, lang=""):
+def _alike(a, b):
+    """guard._same, without a prefix shared by words of other stems: "rendelők" (the
+    surgeries) is no "rendelkezésre" (availability), 42/3 UC14 .59 KOV-05."""
+    if not guard._same(a, b):
+        return False
+    short, long_ = sorted((a, b), key=len)
+    if a == b or guard._group(a) is not None or \
+            (len(short) >= guard.STEM and short in long_):
+        return True
+    return len(os.path.commonprefix((a, b))) >= len(long_) - 2 * guard.SUFFIX
+
+
+def _register_rows(records, codes, code, asked):
+    """The subject words of the requirement register's other rows (a source table naming
+    at least half of the matrix's codes), 42/3: a list of exceptions holds a few of the
+    requirements, and "betegfelület" of KOV-08 is not its own when KOV-04 names it too."""
+    out = []
+    own = _letters(asked)
+    for record in records or ():
+        rows = record.get("rows") or []
+        named = {found.upper() for row in rows for cell in row
+                 for found in _CODE.findall(str(cell or "")) if found.upper() in codes}
+        if not codes or len(named) < max(2, REGISTER_SHARE * len(codes)):
+            continue
+        for row in rows:
+            text = " ".join(_text(cell) for cell in row if _text(cell))
+            if (code and code.upper() in {found.upper() for found in _CODE.findall(text)}) \
+                    or (own and own in _letters(text)):
+                continue
+            out.append(guard._subjects(text))
+    return out
+
+
+def _register_text(records, codes, code, asked):
+    """42/3 (UC14 .59, a matrix without the requirement's text): the requirement register
+    row of `code` gives its longest text when the matrix row's own "requirement" is only a
+    shorter cell of it (its area, "Felhasználói felület", which KOV-04 and KOV-08 share
+    and the offer's "betegfelület" line matches), else `asked`."""
+    own = _letters(asked)
+    if not code or not own:
+        return asked
+    for record in records or ():
+        rows = record.get("rows") or []
+        named = {found.upper() for row in rows for cell in row
+                 for found in _CODE.findall(str(cell or "")) if found.upper() in codes}
+        if not codes or len(named) < max(2, REGISTER_SHARE * len(codes)):
+            continue
+        for row in rows:
+            cells = [_text(cell) for cell in row if _text(cell)]
+            if code.upper() not in {found.upper() for cell in cells
+                                    for found in _CODE.findall(cell)}:
+                continue
+            texts = [cell for cell in cells if not _CODE.fullmatch(cell)]
+            longest = max(texts, key=len, default="")
+            if own in {_letters(cell) for cell in texts} and len(longest) > len(asked):
+                return longest
+    return asked
+
+
+def overlooked(columns, labels, rows, fixes, texts, lang="", records=None):
     out = list(fixes or ())
     if not texts or not rows:
         return out, []
@@ -112,10 +179,13 @@ def overlooked(columns, labels, rows, fixes, texts, lang=""):
             continue
         others = [words for other, words in enumerate(subjects)
                   if other != number and asked[other] != asked[number]]
-        own = _distinctive(asked[number], others)
+        own_text = _register_text(records, codes, joined(row, roles["ids"]), asked[number])
+        others += _register_rows(records, codes, joined(row, roles["ids"]), own_text)
+        own = _distinctive(own_text, others)
         if not own:
             continue
-        scored = [(guard._score(words, own), -order, path, line)
+        scored = [(sum(1 for word in words if any(_alike(word, mine) for mine in own)),
+                   -order, path, line)
                   for order, (path, line, words) in enumerate(lines)]
         best = max(scored, default=None)
         if best is None or best[0] <= 0:

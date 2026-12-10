@@ -844,6 +844,16 @@ TEXT = {
         "dokumenternes regler skal indeholde ({n} manglende rækker tilføjet: {items})",
         "{table}: sie enthält jedes Element von \u201e{main}\u201c, das sie nach den Regeln "
         "der Dokumente enthalten muss ({n} fehlende Zeilen ergänzt: {items})"),
+    # 42/3: a list of exceptions without the items the engine computes kept
+    "control_cleared": (
+        "{table}: it lists no item whose commitment keeps the requirement by the system's "
+        "computation ({n} rows taken off: {items})",
+        "{table}: nem szerepel benne olyan tétel, amelynek a vállalása a rendszer számítása "
+        "szerint teljesíti a követelményt ({n} sor került ki: {items})",
+        "{table}: den indeholder ingen elementer, hvis tilsagn opfylder kravet ifølge "
+        "systemets beregning ({n} rækker fjernet: {items})",
+        "{table}: sie enthält kein Element, dessen Zusage die Anforderung nach der "
+        "Berechnung des Systems erfüllt ({n} Zeilen entfernt: {items})"),
     # R-M9: a refinement's correction, compared with the result it refines
     "control_refine_column": (
         "{table}: the requested correction changed the column \u201c{column}\u201d (its values "

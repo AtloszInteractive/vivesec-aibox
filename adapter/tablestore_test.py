@@ -143,6 +143,16 @@ class TableStoreTest(unittest.TestCase):
             self.store.append_rows("matrix", [["K08"]])
         with self.assertRaises(TableError):
             self.store.query("INSERT INTO matrix VALUES ('K09', 'x')")
+        # 42/3: the engine takes rows off a result
+        self.store.delete_rows("matrix", [0, 3])
+        self.assertEqual(self.store.table("matrix")["rows"], [
+            ["KAR-008", "nem igazolt"], ["GYÁ-001", "teljesül"]])
+        with self.assertRaisesRegex(TableError, "only a result"):
+            self.store.delete_rows("szamlaexport_2026_10", [0])
+        with self.assertRaisesRegex(TableError, "no such row"):
+            self.store.delete_rows("matrix", [2])
+        with self.assertRaises(TableError):
+            self.store.query("DELETE FROM matrix")
 
     def test_a_probe_sees_one_cell_replaced_and_leaves_no_trace(self):
         self.store.query("SELECT cikk, koltseghely, NULL AS megjegyzes FROM "

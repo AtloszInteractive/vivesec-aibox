@@ -2885,7 +2885,10 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   (reason `overlooked`, the step's `overlooked` log), asked again like the others
   (at most 12 rows a matrix); the row written again as missing keeps the mark. Lines
   naming a requirement code, a line that is only a requirement's text and a document
-  naming half of the matrix's codes (the register) are not the offer's. A source cell
+  naming half of the matrix's codes (the register) are not the offer's. 42/3: a matrix
+  holding only the requirement's area in its place ("Üzemeltetés", "Felhasználói
+  felület") is read with the register row's own text, so the offer's "3.5. Üzemeltetés"
+  or "3.3. Nyelvek" line no longer marks KOV-05's or KOV-08's true gap. A source cell
   such as "(nincs forrás)", "—" or "n/a" counts as no source for `control_source_gaps`
   and the one look-up request. A requirement for a count
   ("legalább 3 referencia") is computed, not
@@ -2948,6 +2951,34 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   the items takes those it left out too, and a code it holds open without its only
   source (K13) joins the list of deviations. Rows added by rule are reported as
   `control_completed_items` (the result stays partial, so the added rows are reviewed).
+  A row of a list of deviations whose own commitment the engine computes as keeping
+  the requirement (a quantity and deadline within a stated threshold: "85 db 8 héten
+  belül" against "6 hét, 100 db-ig") leaves that list and the lists of exceptions joined
+  to it, and an open checklist status of the code turns done with a "computed by the
+  system" note (`cross_check` "removals", `tablestore.delete_rows`); this works without
+  a matrix too, and is reported as `control_cleared`. A list naming the commitment only
+  as a value ("elvart_ertek" / "allaso_ertek") is read the same way, and a checklist
+  asking whether the proof is prepared ("előkészített-e": igen / nem) is a status
+  column. A checklist's "igen" / "kész" for an item asking a number of a register's
+  rows turns open when fewer rows meet its conditions (the engine's count, K10); an item
+  list judging such an item met puts it on the lists of deviations with the count.
+  A status written as true ("IGAZ", "true", "wahr", "sandt") reads met like "kész" unless
+  denied, and a checklist's "forrás rendelkezésre áll" igen / nem is its at-hand column,
+  so a row completed into such a list takes the list's own words. A commitment of figures
+  only ("Igen, standard 6 hét 100 db-ig") is its own requirement's, not `off_subject`,
+  when its source cell names the requirement's subject and holds one of its figures, the
+  others being the requirement's ("Szállítási határidő | 100 db-ig 6 hét").
+  A checklist row whose state the engine sets keeps one verdict across its cells: a
+  sentence-long verdict of the matrix ("Eltérés: A feltételeknek 2 tétel felel meg ...")
+  goes into its "teendő" / note columns beside the list's own state word, a computed
+  "met" brings its "computed by the system" note there, and its at-hand yes/no column
+  ("igazolás előkészítve") turns "nem" for an open item and "igen" for a met one whose
+  source the matrix names.
+  A commitment column headed only "állítás" (statement) is a commitment too; a
+  commitment naming no subject but the requirement itself ("standard 6 hét (100 db-ig),
+  a kérdés 8 hétben 85 db-ot kér") is its own requirement's when its figures cover the
+  requirement's units, and an inline verdict made met takes the column's own yes word
+  ("Igen: ...").
   The planner's question about a code past the last one of a list the
   documents hold ("Van-e KOV-13?" beside KOV-01..KOV-12, `item_checks.beyond_lists`) is
   dropped with a note; a gap inside the list is still asked. A question whether to

@@ -118,6 +118,41 @@ class OverlookedTest(unittest.TestCase):
         self.assertNotIn(0, [fix["row"] for fix in fixes])
         self.assertNotIn(4, [fix["row"] for fix in fixes])
 
+    def test_a_list_of_exceptions_weighs_its_words_against_the_register(self):
+        # 42/3 (UC14 .59): the list holds KOV-03, KOV-05, KOV-08 only; "betegfelület" is
+        # KOV-04's too (the register), "rendelők" of 3.2 is no "rendelkezésre"
+        rows = [row for row in matrix() if row[0] in ("KOV-03", "KOV-05", "KOV-08")]
+        rows[1][2:6] = list(MISSING) + ["Hiány: nincs vállalás"]
+        register = [{"name": "kovetelmenyjegyzek", "headers": ["követelmény", "leírás"],
+                     "rows": [list(item) for item in REGISTER]}]
+        self.assertEqual(offer_lookup.overlooked(COLUMNS, LABELS, rows, [], TEXTS,
+                                                 records=register), ([], []))
+        fixes, _ = offer_lookup.overlooked(COLUMNS, LABELS, rows, [], TEXTS)
+        self.assertEqual([rows[fix["row"]][0] for fix in fixes], ["KOV-08"])
+
+    def test_a_matrix_holding_the_area_reads_the_registers_requirement(self):
+        # 42/3 (UC14 .59 run p14_1): a matrix without the requirement's text, its area in its
+        # place ("Üzemeltetés", "Felhasználói felület"): 3.5 and 3.3 named the area only
+        areas = {"KOV-04": "Felhasználói felület", "KOV-05": "Üzemeltetés",
+                 "KOV-08": "Felhasználói felület", "KOV-10": "Támogatás"}
+        register = [{"name": "kovetelmenyjegyzek",
+                     "headers": ["követelmény", "leírás", "terület"],
+                     "rows": [[code, text, areas.get(code, "Eszközök")]
+                              for code, text in REGISTER]}]
+        columns = ["kovetelmeny", "terulet", "vallalas", "minosites", "indoklas"]
+        rows = [["KOV-04", "Felhasználói felület", "magyar, angol és német", "teljesül",
+                 "a kértet tartalmazza"],
+                ["KOV-05", "Üzemeltetés", "iparágvezető stabilitás", "hiány",
+                 "marketingállítás"],
+                ["KOV-08", "Felhasználói felület", "nincs vállalás", "hiány",
+                 "nincs WCAG nyilatkozat"],
+                ["KOV-10", "Támogatás", "nincs vállalás", "hiány", "nincs vállalás"]]
+        fixes, _ = offer_lookup.overlooked(columns, {}, rows, [], TEXTS, "Hungarian",
+                                           records=register)
+        marked = {rows[fix["row"]][0]: fix["found"] for fix in fixes}
+        self.assertEqual(list(marked), ["KOV-10"])
+        self.assertIn("3.10. Jótállás", marked["KOV-10"])
+
     def test_english_wording_and_not_a_matrix(self):
         rows = [["R-1", "Dashboard of waiting times", "none", "", "Missing", "Missing"],
                 ["R-2", "Accessible patient interface", "none", "", "Missing", "Missing"],
