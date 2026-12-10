@@ -114,11 +114,16 @@ _QUESTION_HEADERS = ("kerdes", "question", "frage", "sporgsmal")
 _COMMITMENT_HEADERS = ("vallal", "ajanlat", "ajanlott", "commitment", "offer", "idezet",
                        "quote", "zusage", "angebot", "tilbud", "tilsagn", "citat", "zitat",
                        "valasz", "answer", "antwort", "svar", "bizonyit", "evidence",
-                       "nachweis", "bevis", "tenyleges", "actual", "tatsachl", "faktisk")
+                       "nachweis", "bevis", "tenyleges", "actual", "tatsachl", "faktisk",
+                       # 42/3 (UC20 .59 run: "allitas", the commitment to state)
+                       "allitas", "statement", "aussage", "udsagn")
 # a commitment's header that may name a requirement too ("Műszaki követelmény")
 _COMMITMENT_WEAK = ("megold", "muszak", "modja", "proposal", "proposed", "solution", "losung",
                     "losning", "vendor", "supplier", "szallit")
 _SOURCE_HEADERS = ("forras", "hivatkoz", "source", "reference", "quelle", "kilde", "fundst")
+# words a commitment names the requirement itself by ("a kérdés 8 hetet kér"), no subject
+_REQUIREMENT_WORDS = ("kerdes", "kovetelm", "kert", "elvar", "question", "requir", "asked",
+                      "frage", "anforder", "geforder", "sporgsmal", "krav")
 _REASON_HEADERS = ("indokl", "magyaraz", "reason", "rationale", "justif", "explanation",
                    "begrund", "erklar", "forklar")
 _NOTE_HEADERS = ("megjegyz", "comment", "note", "remark", "bemerk", "kommentar", "tisztaz",
@@ -215,8 +220,8 @@ _UNITS = {
     "d": ("nap", "napos", "napon", "napig", "napot", "napban", "napra", "napja", "munkanap",
           "munkanapon", "munkanapos", "munkanapig", "day", "days", "tag", "tage", "tagen",
           "werktag", "werktage", "werktagen", "dag", "dage", "hverdag", "hverdage"),
-    "w": ("het", "hetes", "heten", "hetig", "hetet", "week", "weeks", "woche", "wochen",
-          "uge", "uger"),
+    "w": ("het", "hetes", "heten", "hetig", "hetet", "hetben", "hetre", "week", "weeks",
+          "woche", "wochen", "uge", "uger"),
     "mo": ("honap", "honapos", "honapig", "honapot", "honapra", "honapban", "month",
            "months", "monat", "monate", "monaten", "maned", "maneder"),
     "y": ("ev", "eves", "evig", "evet", "evre", "evben", "year", "years", "jahr", "jahre",
@@ -1151,9 +1156,11 @@ def _mean_length(values):
 
 
 def _met_wording(values, yes, fallback, lower):
-    """The column's own shortest "met" value (42/3), else the fallback."""
-    found = sorted((value.split("(")[0].split(":")[0].strip() for value in values
-                    if isinstance(value, str) and _is_met(value, yes)), key=len)
+    """The column's own shortest "met" value (42/3), else the fallback; an inline verdict
+    ("Igen, IP68 védettség") gives its first part ("Igen")."""
+    found = sorted((value.split("(")[0].split(":")[0].split(",")[0].strip()
+                    for value in values if isinstance(value, str) and _is_met(value, yes)),
+                   key=len)
     if found and found[0] and len(found[0].split()) <= 3:
         return found[0]
     return fallback.lower() if lower else fallback
@@ -1399,6 +1406,13 @@ def review(columns, labels, rows, lang="", records=None, texts=None, strict=()):
             figures, held = set(_figures(said_text)), set(_figures(cited))
             own = bool(figures & held) and figures <= held | set(_figures(asked_text)) and \
                 _score(_subjects(cited), asked) > 0
+        if asked and said and not own and all(
+                word.startswith(_REQUIREMENT_WORDS) for word in said) and \
+                _covered(asked_text, said_text):
+            # 42/3 (UC20 .59 run: "standard 6 hét (100 db-ig), a kérdés 8 hét/85 db-ot
+            # kér"): a commitment naming no subject but the requirement itself ("a kérdés")
+            # whose figures cover the requirement's units is its own requirement's
+            own = True
         terms.append({"asked_text": asked_text, "said_text": said_text, "asked": asked,
                       "said": said, "own": own,
                       "empty": all(_empty(row[index[column]]) for column in commitment)})
@@ -2135,6 +2149,33 @@ _ASKED_VALUE_HEADERS = ("elvar", "kert", "kovetelm", "expect", "requir", "asked"
 # a checklist's column of what to supply, beside its reasons, takes the computed note
 _SUPPLY_HEADERS = ("hianypotl", "potland", "nachreich", "nachzureich", "supplement",
                    "eftersend")
+# 42/3 (UC20 .59 "Teendő"): a checklist's column of what to do takes it too
+_ACTION_HEADERS = ("teendo", "action", "todo", "massnahm", "aufgabe", "opgave", "handling")
+
+
+def _align_available(table, rows, number, position, key_column, yes, new, at_hand, key,
+                     changes, against):
+    """42/3 (UC20 .59: K11 "kész" beside "igazolás előkészítve: nem"): a checklist row the
+    engine set a state of takes the matching word in its yes/no column asking whether the
+    proof is at hand: "no" for an open item, "yes" for a met one whose source is named."""
+    state = _state(new, yes)
+    if state == "met" and not at_hand:
+        return
+    if state not in ("met", "open"):
+        return
+    wanted = state == "met"
+    labels = table.get("labels") or {}
+    for at, name in enumerate(table["columns"]):
+        if at in (position, key_column) or \
+                not _has(_header(name, labels.get(name)), _AVAILABLE_HEADERS):
+            continue
+        word = _flag_word(rows, at, wanted)
+        if not word or _flag(rows[number][at]) is wanted:
+            continue
+        changes.append({"table": table["name"], "row": number, "column": name,
+                        "old": rows[number][at], "new": word, "code": key,
+                        "against": against, "note": True})
+        rows[number][at] = word
 
 
 def _cleared(keyed, skip, verdicts, extra, matrix, records, texts):
@@ -2416,7 +2457,7 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
 
     def computed(number):
         if not matrix:
-            return False
+            return None
         row = main_rows[number]
 
         def cells(names):
@@ -2426,7 +2467,7 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
             _without_deviation(row[main["columns"].index(name)])
             for name in roles["commitment"]
             if row[main["columns"].index(name)] not in (None, "")),
-            cells(roles["reasons"])) is not None
+            cells(roles["reasons"]))
     changes, omitted, contradicted, misaligned, additions = [], [], [], [], []
     cleared = _cleared(keyed, main if matrix else None, verdicts, extra, matrix, records,
                        texts)
@@ -2539,6 +2580,18 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
             freed = False
             if verdict == "open" and state == "met":
                 new = str(main_rows[verdicts[key][1]][status]).split(";")[0].strip()
+                word = _list_wording(rows, position, column_yes).get("open")
+                if checklist and word and fold(word).strip() != fold(new).strip() and \
+                        len(_WORD.findall(fold(new))) > 3:
+                    # 42/3 (UC20 .59 K10 "Eltérés: A feltételeknek 2 tétel felel meg ..."
+                    # as the checklist's state): the list's own word, the matrix's text
+                    # beside it, where the model's "Kész" would stay
+                    told = " ".join(str(main_rows[verdicts[key][1]][main["columns"].index(
+                        name)]) for name in roles["reasons"] if not _empty(
+                            main_rows[verdicts[key][1]][main["columns"].index(name)]))
+                    freed = (told.strip() or str(main_rows[verdicts[key][1]][status]).strip(),
+                             main["name"])
+                    new = word
             elif key not in verdicts and key in extra and extra[key][3] is not None \
                     and state == "met":
                 # 41/1: "kész" for an item without the only source a rule allows
@@ -2554,12 +2607,15 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
                 # "open" ("hiányos" of a checklist) may judge something else: contradicted.
                 new = str(main_rows[verdicts[key][1]][status]).split(";")[0].strip()
             elif verdict == "met" and state == "open" and _kind(cell) == "deviation" and \
-                    computed(verdicts[key][1]):
+                    (kept := computed(verdicts[key][1])):
                 # 42/3 (AE3, UC20 .59 K11 "ELTÉRÉS" in the checklist): a "met" the engine
                 # computes from the matrix row's own figures is no judgement to weigh; a
                 # "hiányos" may still mean a missing document
                 new = _list_wording(rows, position, column_yes).get("met") or \
                     str(main_rows[verdicts[key][1]][status]).split(";")[0].strip()
+                if checklist:
+                    freed = (words["computed"].format(said=kept[0], asked=kept[1]),
+                             main["name"])
             elif key in cleared and checklist and verdict != "open" and state == "open":
                 # 42/3: "HIÁNYPÓTLÁS" of an item the engine took off the list of deviations;
                 # another table's state ("nincs tanúsítvány") is no verdict of the item
@@ -2590,12 +2646,18 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
                     at = table["columns"].index(name)
                     if at in (position, key_column) or not _has(
                             _header(name, (table.get("labels") or {}).get(name)),
-                            dict(_LIST_ROLES)["reasons"] + _SUPPLY_HEADERS):
+                            dict(_LIST_ROLES)["reasons"] + _SUPPLY_HEADERS + _ACTION_HEADERS):
                         continue
                     changes.append({"table": table["name"], "row": number, "column": name,
                                     "old": rows[number][at], "new": freed[0], "code": key,
                                     "against": freed[1], "note": True})
                     rows[number][at] = freed[0]
+            if checklist:
+                _align_available(table, rows, number, position, key_column, column_yes, new,
+                                 key in verdicts and _available(
+                                     main_rows[verdicts[key][1]], main["columns"], roles, {}),
+                                 key, changes,
+                                 freed[1] if freed else main["name"])
         against = [key for key in against if found and
                    any(code == key and _state(rows[number][position], column_yes) == "open"
                        for number, code in codes.items())]

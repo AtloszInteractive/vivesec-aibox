@@ -1432,6 +1432,52 @@ class Computed59Test(unittest.TestCase):
         # a "met" the engine cannot compute is the matrix's word against the list's
         self.assertEqual(found["contradicted"], [("Beadási ellenőrzőlista", ["K14"])])
 
+    def test_a_checklist_row_the_engine_sets_takes_its_action_and_at_hand_words(self):
+        matrix = dict(self.MATRIX, rows=self.MATRIX["rows"] + rows(
+            ("K11", "85 db szállítása 8 héten belül", "6 hét szállítási határidő 100 db-ig",
+             "AS-05", "Megfelel"),
+            ("K10", "3 db referencia", "REF-09, REF-14", "referencialista",
+             "Eltérés: 2 tétel felel meg, a követelmény 3 db")))
+        checklist = {"name": "Beadási ellenőrzőlista",
+                     "columns": ["kerdes_azonosito", "kerdes", "igazolas_elokeszitve",
+                                 "allapot", "teendo"],
+                     "labels": {"allapot": "Állapot",
+                                "igazolas_elokeszitve": "Igazolás előkészítve"},
+                     "rows": rows(("K04", "IP68", "igen", "kész", "Kész"),
+                                  ("K07", "Ex", "nem", "eltérés", "Eltérés azonosítva"),
+                                  ("K09", "Jótállás", "igen", "kész", "Kész"),
+                                  ("K11", "Szállítás", "nem", "eltérés",
+                                   "Eltérés azonosítva: 8 hét kérve"),
+                                  ("K10", "Referencia", "igen", "kész", "Kész"),
+                                  ("K14", "Oktatás", "igen", "kész", "Kész"))}
+        found = guard.cross_check([matrix, checklist], lang="Hungarian")
+        changed = {(item["code"], item["column"]): item["new"] for item in found["changes"]}
+        self.assertEqual(changed[("K11", "allapot")], "kész")
+        self.assertEqual(changed[("K11", "igazolas_elokeszitve")], "igen")
+        self.assertIn("a rendszer számolta", changed[("K11", "teendo")])
+        self.assertEqual(changed[("K10", "allapot")], "eltérés")
+        self.assertEqual(changed[("K10", "igazolas_elokeszitve")], "nem")
+        self.assertEqual(changed[("K10", "teendo")],
+                         "Eltérés: 2 tétel felel meg, a követelmény 3 db")
+
+    def test_a_commitment_naming_only_the_requirement_is_computed_inline(self):
+        # UC20 .59 run r20_2: "allitas" holds the verdict and the commitment; the
+        # commitment names no subject but "a kérdés", and says "8 hétben"
+        columns = ["kerdes_azon", "kerdes", "allitas", "forras"]
+        data = rows(("K09", "Jótállás legalább 24 hónap", "Igen, jótállás 24 hónap",
+                     "AS-05 standard vállalás"),
+                    ("K11", "85 db szállítása 8 héten belül",
+                     "ELTÉRÉS: standard 6 hét (100 db-ig), a kérdés 8 hétben 85 db-ot kér",
+                     "AS-05 standard vállalás"),
+                    ("K12", "Hibaelhárítás 24 órán belül",
+                     "ELTÉRÉS: standard SLA 48 óra, a kérdés 24 órát kér",
+                     "AS-05 standard vállalás"))
+        fixes = {data[fix["row"]][0]: fix for fix in guard.review(columns, {}, data,
+                                                                  "Hungarian")}
+        self.assertEqual(sorted(fixes), ["K11"])
+        self.assertEqual(fixes["K11"]["reason"], "computed")
+        self.assertTrue(fixes["K11"]["new"].startswith("Igen: standard 6 hét"))
+
     def test_a_matrix_rows_without_a_verdict_are_judged_by_rule(self):
         plan = {"name": "Vállalás-tervezet",
                 "columns": ["kerdes_azon", "kerdes", "kotelezo", "allapot", "forras",
@@ -1634,8 +1680,9 @@ class Computed59Test(unittest.TestCase):
                                                  for cell in found["additions"][0]["row"]))
         changed = {(change["code"], change["column"]): change["new"]
                    for change in found["changes"]}
-        self.assertEqual(list(changed), [("K10", "forras_allapota")])
+        self.assertEqual(list(changed), [("K10", "forras_allapota"), ("K10", "teendo")])
         self.assertNotEqual(guard._state(changed[("K10", "forras_allapota")], False), "met")
+        self.assertIn("REF-09, REF-14", changed[("K10", "teendo")])
 
     def test_a_true_false_status_and_an_at_hand_column_word_a_completed_checklist_row(self):
         # UC20 .59 (42/3 run p20_3): the checklist, filtered to the mandatory items, says

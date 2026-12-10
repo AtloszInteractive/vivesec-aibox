@@ -2929,6 +2929,17 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   only ("Igen, standard 6 hét 100 db-ig") is its own requirement's, not `off_subject`,
   when its source cell names the requirement's subject and holds one of its figures, the
   others being the requirement's ("Szállítási határidő | 100 db-ig 6 hét").
+  A checklist row whose state the engine sets keeps one verdict across its cells: a
+  sentence-long verdict of the matrix ("Eltérés: A feltételeknek 2 tétel felel meg ...")
+  goes into its "teendő" / note columns beside the list's own state word, a computed
+  "met" brings its "computed by the system" note there, and its at-hand yes/no column
+  ("igazolás előkészítve") turns "nem" for an open item and "igen" for a met one whose
+  source the matrix names.
+  A commitment column headed only "állítás" (statement) is a commitment too; a
+  commitment naming no subject but the requirement itself ("standard 6 hét (100 db-ig),
+  a kérdés 8 hétben 85 db-ot kér") is its own requirement's when its figures cover the
+  requirement's units, and an inline verdict made met takes the column's own yes word
+  ("Igen: ...").
   The planner's question about a code past the last one of a list the
   documents hold ("Van-e KOV-13?" beside KOV-01..KOV-12, `item_checks.beyond_lists`) is
   dropped with a note; a gap inside the list is still asked. A question whether to
