@@ -3730,6 +3730,35 @@ identifiers, stays in the adapter). The number check also takes a source figure
 times a decimal a source writes ("6,5 óra" × "14 000 Ft/óra" = 91 000 Ft) as an
 unchecked operand of a sum, so such a sum is marked instead of withheld; a figure no
 source decimal gives stays unsupported.
+42/2 (.59 retest, AE2 UC39 and AE4 UC29: the box noted the fault, the number stayed
+wrong): the box now puts it right. `whole_table.py`: when a chat's passages (search or
+office focus) come from a table file (CSV, TSV, workbook) the index holds whole and its
+text is at most 8 000 characters, its passages give way to one passage at the place of
+the first: the `Columns:` line and every row once, verbatim, in the file's order (the
+overlap a chunk repeats from the one before read once, rows the file itself repeats
+kept); the answer debug lists them under `whole_tables`. UC39's time sheet came in five
+overlapping passages that missed the client's first rows (T-200 counted twice, the
+margin with no hours). A larger table, one the index truncated or with rows not
+indexed, keeps its passages. `billed_offset.repair`: still A − B = C after the second
+call, C is written as A (the unbilled items' sum), the "− B" of the calculation and a
+table row or clause that only takes B off go (a margin line keeps B), and a note says
+the box corrected it; when the check still finds the fault, the answer keeps its note
+instead. `absence_check.repair`: still calling a record missing that the box's
+complete register comparison has in both tables (or an event it checked), the claim
+goes (its table row or sentence; a row naming also a record really missing keeps that
+one; a summary row of the same claim too), and the box's own comparison stands after
+the first such table or paragraph ("**A doboz összevetése** …": the records in both,
+the ones missing from either table, the contradicting entries and the events checked).
+`register_compare.settle`: the full review's or deep reading's per-file readings of a
+table the box compared over every row lose their sentences calling a record missing
+(they saw parts of the file only); a line says so. The register record now also holds
+the file names, the key column and the contradicting entries. A table the chat read
+whole is not read again for the register comparison. `asked_figures`: a margin
+(`fedezet`, margin, profit) the answer gives only as a billed amount without a
+calculation ("az átalánydíj 140 000 Ft, ez már kiszámlázva") is not given; nor is a
+margin it says it cannot work out when the passages give a cost rate ("Belső
+önköltség 8 400 Ft/óra"). It is asked again with the rule that a margin is the billed
+revenue minus the cost of the work, and noted when it is still missing.
 
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its

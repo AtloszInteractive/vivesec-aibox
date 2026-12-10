@@ -454,8 +454,9 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertEqual(answer, fixed)
         self.assertIn(billed_offset.LABEL, backend)
 
-    def test_a_logged_sample_called_missing_is_asked_again_then_noted(self):
-        # 41/3 (AD6, .58 UC29): "no entry in the event log" for samples the log holds
+    def test_a_logged_sample_called_missing_is_asked_again_then_corrected(self):
+        # 41/3 (AD6, .58 UC29): "no entry in the event log" for samples the log holds;
+        # 42/2 (AE4): still so after the second call, the box takes those claims out
         case, ctx = self._ad("UC29_Q3")
         fixed = ("Az eseménynaplóból csak az M-26-04425 minta hiányzik [#1]. Az M-26-04423 "
                  "beérkezése a LIMS-ben 09:12, az eseménynaplóban 10:20 [#1].")
@@ -469,8 +470,12 @@ class AnswerGuardTest(unittest.TestCase):
         answer, backend, _ = self.generate([case["answer_r3"], case["answer_r3"]],
                                            lang="Hungarian", contexts=ctx,
                                            question=case["question"])
-        self.assertIn("pedig a forrás tartalmazza: M-26-04418", answer)
-        self.assertIn(absence_check.NOTED_LABEL, backend)
+        self.assertNotIn("pedig a forrás tartalmazza", answer)
+        self.assertIn("**A doboz összevetése**", answer)
+        self.assertIn("hiányzik: M-26-04425.", answer)
+        self.assertEqual(absence_check.found(answer, ctx), [])
+        self.assertIn(absence_check.FIXED_LABEL, backend)
+        self.assertNotIn(absence_check.NOTED_LABEL, backend)
         _, _, calls = self.generate([fixed], lang="Hungarian", contexts=ctx,
                                     question=case["question"])
         self.assertEqual(len(calls), 1)

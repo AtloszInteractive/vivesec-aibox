@@ -7,7 +7,8 @@ margin (billed − cost), not to the unbilled amount. Here the box looks for thr
 of the answer, A − B = C, where C is written as unbilled or surplus, A stands with an
 unbilled or surplus word too, and B is written as billed, invoiced or flat fee in the
 answer, or stands in an invoice row of the sources. The answer is asked again with
-RULE, and noted under it when it still does. Stdlib only.
+RULE, and noted under it when it still does. 42/2 (AE2): still so after the second call,
+the box writes A for C itself (`repair`). Stdlib only.
 """
 import re
 import unicodedata
@@ -192,3 +193,79 @@ def note(items, lang):
     c, a, b = items[0]
     template = _NOTES.get(lang) or _NOTES["English"]
     return template % (_fmt(c), "%s − %s" % (_fmt(a), _fmt(b)), _fmt(b))
+
+
+# 42/2 (AE2): still so after the second call, the box puts it right: the unbilled amount
+# is A, the sum of the unbilled items, and B no longer taken off it.
+FIXED_LABEL = "(billed amount taken off the unbilled one: corrected by the box)"
+_DEDUCT = re.compile(r"levon|levonás|mínusz|minusz|csökkent|deduct|less\b|minus|subtract"
+                     r"|abz[uü]glich|abgezogen|fratrukket|fratr[aæ]k", re.IGNORECASE)
+_MARGIN = re.compile(r"fedezet|margin|profit|nyeres|deckung|marge|gewinn|d[aæ]kning|avance",
+                     re.IGNORECASE)
+_FIXED_NOTES = {
+    "Hungarian": "A box javította: a nem számlázott többlet a nem számlázott tételek összege "
+                 "(%s Ft); a már kiszámlázott %s Ft nem vonható le belőle (a válasz eredetileg "
+                 "%s Ft-ot írt).",
+    "German": "Von der Box korrigiert: Der nicht abgerechnete Betrag ist die Summe der nicht "
+              "abgerechneten Posten (%s Ft); die bereits abgerechneten %s Ft werden davon "
+              "nicht abgezogen (die Antwort nannte ursprünglich %s Ft).",
+    "Danish": "Rettet af boksen: Det ikke fakturerede beløb er summen af de ikke fakturerede "
+              "poster (%s Ft); de allerede fakturerede %s Ft trækkes ikke fra (svaret angav "
+              "oprindeligt %s Ft).",
+    "English": "Corrected by the box: the unbilled amount is the sum of the unbilled items "
+               "(%s Ft); the %s Ft already billed is not taken off it (the answer first "
+               "gave %s Ft).",
+}
+
+
+def _figure(value):
+    """A regex for `value` written with thousands grouping or without it."""
+    digits = str(value)
+    groups = [digits[max(0, i - 3):i] for i in range(len(digits), 0, -3)][::-1]
+    return re.compile(r"(?<![\w.,\-/:])[\u2212\-]?(?:%s|%s)(?:,0+)?(?![\d\-/:]|[.,]\d)" % (
+        r"(?:[ \u00a0\u202f]|\.)".join(groups), digits))
+
+
+def _without_deduction(line, b, own):
+    """`line` without the "− B" of a calculation, the clause that takes B off (`own`: the
+    line writes the wrong result), or None for a table row that only takes B off."""
+    pb = _figure(b).pattern
+    unit = r"(?:[ \u00a0\u202f]?(?:Ft|HUF|forint)\b)?(?:\s*\[#\d+\])*"
+    if own:
+        line = re.sub(r"\s*[\u2212\-\u2013]\s*%s%s(?=\s*=)" % (pb, unit), "", line)
+    if not _figure(b).search(line) or _MARGIN.search(line):
+        return line
+    if line.lstrip().startswith("|"):
+        return None if _DEDUCT.search(line) else line
+    if not own:
+        return line
+    parts = re.split(r"(,\s)", line)
+    kept = [p for p in parts[::2] if not (_figure(b).search(p) and _DEDUCT.search(p))]
+    return ", ".join(kept) if len(kept) < len(parts[::2]) and kept else line
+
+
+def repair(answer, contexts, lang):
+    """(answer, items corrected): each found C = A − B written as A, B no longer taken
+    off; the answer unchanged (and no item) when the check still finds one after it."""
+    items = found(answer, contexts)
+    if not items:
+        return answer, []
+    text = _nfc(answer)
+    for c, a, b in items:
+        lines = []
+        for line in text.split("\n"):
+            if _figure(c).search(line) or _figure(b).search(line):
+                line = _without_deduction(line, b, bool(_figure(c).search(line)))
+                if line is None:
+                    continue
+                line = _figure(c).sub(_fmt(a), line)
+                # "302 500 Ft = 302 500 Ft" left of "302 500 − 140 000 = 162 500"
+                line = re.sub(r"(%s)((?:[ \u00a0\u202f]?Ft)?)\s*=\s*\1" % re.escape(_fmt(a)),
+                              r"\1\2", line)
+            lines.append(line)
+        text = "\n".join(lines)
+    if found(text, contexts) or any(_figure(c).search(text) for c, _, _ in items):
+        return answer, []
+    c, a, b = items[0]
+    template = _FIXED_NOTES.get(lang) or _FIXED_NOTES["English"]
+    return text, [(template % (_fmt(a), _fmt(b), _fmt(c)))]
