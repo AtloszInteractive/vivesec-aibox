@@ -868,8 +868,10 @@ def _shown(value):
     return "NULL" if value is None else str(value)
 
 
-# 36/2: the guard's corrections of a reasoning, reported apart from an unbacked "met"
-_REASONED = ("invented", "verdict", "slipped", "count", "requirement", "overlooked")
+# 36/2: the guard's corrections of a reasoning, reported apart from an unbacked "met";
+# 42/3: an open status the engine's own comparison shows met ("computed")
+_REASONED = ("invented", "verdict", "slipped", "count", "requirement", "overlooked",
+             "computed")
 
 
 def _reasoned_item(fix):
@@ -1396,7 +1398,13 @@ def no_value(value):
 # (UC20 K13: the approved price calculation) is still asked.
 _ACCEPT_WORD = re.compile(r"\b(?:elfogad|accept|akzept|godkend|tolerer|toleriert)")
 _DEVIATION_ACTION = re.compile(r"\b(?:hianypotl|felvilagosit|elter|deviat|clarif|nachforder"
-                               r"|nachbesser|abweich|afvig|supplement|rectif|berigtig)")
+                               r"|nachbesser|abweich|afvig|supplement|rectif|berigtig"
+                               # 42/3 (UC14 .59): "Elfogadható-e ez a szűkítés a 4 órás
+                               # követelményhez képest?"
+                               r"|szukit|korlatoz|restrict|narrow|einschrank|begraens"
+                               r"|indskraenk)"
+                               r"|\bkovetelmeny\w* kepest|\bcompared (?:to|with) the requirement"
+                               r"|\bgegenuber der anforderung|\bi forhold til kravet")
 # 41/1 (UC14 .58, 2nd round): "KOV-02: elfogadható-e a 10 kijelző (12 helyett)?"
 _INSTEAD = re.compile(r"\bhelyett|\binstead of\b|\brather than\b|\bstatt\b|\banstelle\b"
                       r"|\bi stedet\b")
@@ -1425,7 +1433,10 @@ def judges_deviation(question):
                                              for option in question.get("options") or []]))
     if not _ACCEPT_WORD.search(text):
         return False
-    if _DEVIATION_ACTION.search(text):
+    # 42/3 (UC14 .59): "Elfogadja-e, hogy ... az ajánlati áron felül kerül számlázásra?",
+    # why: "Ha nem fogadja el, a KOV-03 eltérésből hiánnyá válik"
+    if _DEVIATION_ACTION.search(text) or \
+            _DEVIATION_ACTION.search(fold_question(str(question.get("why") or ""))):
         return True
     if _MISSING_INPUT.search(text):
         return False
@@ -1556,6 +1567,7 @@ class Task:
         self._registers = None      # the source tables, for the compliance guard
         self._synced = {}           # 35/3: the cells the cross-check set, by (table, row, column)
         self._completed = {}        # 38/2: the rows it added to a list, by (table, code)
+        self._cleared = {}          # 42/3: the rows it took off a list, by (table, code)
         self._tally = None          # 38/2: (matrix title, [(status, [codes])]) of its lists
 
     # -- model calls --
@@ -2558,7 +2570,8 @@ class Task:
         # 39/1 (UC14 .56): a "no commitment" whose subject the offer's lines name is not
         # established; the reviewer judges it again from those lines
         fixes, step["overlooked"] = offer_lookup.overlooked(
-            result["columns"], labels, result["rows"], fixes, self.sources, self.lang)
+            result["columns"], labels, result["rows"], fixes, self.sources, self.lang,
+            records=self._registers)
         # 37/1 (UC14 .53): a row whose reasoning the guard rejected is asked once more;
         # the row the guard then accepts replaces it, else its mark stays
         regenerated, step["regenerated"] = self._regenerate(step, result, labels, fixes)
@@ -3241,6 +3254,7 @@ class Task:
         holds open, [(title, [codes], main title)] the codes whose row of a list of
         exceptions holds another item's content or none, 36/2). A list of exceptions takes
         the rows it left out from the matrix (38/2, kept in self._completed for the report),
+        loses the rows of the items the engine computes kept (42/3, self._cleared),
         and self._tally holds the matrix's verdicts counted for the text."""
         tables, stored = [], {}
         for step in steps:
@@ -3258,8 +3272,12 @@ class Task:
                 {"name": name, "headers": headers, "rows": rows}
                 for name, headers, rows in item_checks._source_tables(
                     self.store, {self.params_table, self.rules_table} - {None})]
+        wanted = {item_checks._spell(family, number)
+                  for family, numbers in item_checks.requested_codes(self.request).items()
+                  for number in numbers}
         found = compliance_guard.cross_check(tables, records=self._registers,
-                                             texts=self.sources, lang=self.lang)
+                                             texts=self.sources, lang=self.lang,
+                                             wanted=wanted)
         # a correction step wrote a table again: what was set there before is gone
         current = {table["name"]: table for table in tables}
         for key, change in list(self._synced.items()):
@@ -3273,6 +3291,9 @@ class Task:
             table = current.get(key[0])
             if table is None or not any(key[1] in row for row in table["rows"]):
                 del self._completed[key]
+        for key in list(self._cleared):
+            if key[0] not in current:
+                del self._cleared[key]
         if not found:
             self._tally = None
             return [], [], []
@@ -3287,6 +3308,17 @@ class Task:
             self._synced[key] = change
         for (name, column), values in changes.items():
             self.store.set_cells(name, column, values)
+        # 42/3: the rows of a list of exceptions whose item the engine computes kept
+        removed = {}
+        for removal in found.get("removals") or ():
+            removed.setdefault(removal["table"], []).append(removal)
+        for title, items in removed.items():
+            try:
+                self.store.delete_rows(stored[title], [item["row"] for item in items])
+            except TableError:
+                continue
+            for item in items:
+                self._cleared[(title, item["code"])] = item
         # 38/2: the rows a list of exceptions left out, built from the matrix
         added = {}
         for addition in found.get("additions") or ():
@@ -3641,7 +3673,7 @@ class Task:
         # 35/3: a table's "met" set to the matrix's open verdict
         synced = {}
         for change in self._synced.values():
-            if change["old"] != change["new"]:
+            if change["old"] != change["new"] and not change.get("note"):
                 synced.setdefault((change["table"], change["against"]), []).append(change)
         for (title, main), changes in synced.items():
             items = "; ".join("%s (%s -> %s)" % (change["code"], change["old"], change["new"])
@@ -3668,6 +3700,16 @@ class Task:
                 "%s: %d rows of items the matrix %s does not hold met were missing and were "
                 "added from the matrix: %s" % (title, len(codes), main, items),
                 rows=len(codes), table=title, main=main, n=len(codes), items=items)
+        # 42/3: a list of exceptions without the items the engine computes kept
+        cleared = {}
+        for item in self._cleared.values():
+            cleared.setdefault(item["table"], []).append(item["code"])
+        for title, codes in cleared.items():
+            items = ", ".join(sorted(codes))
+            add("content_cleared_" + title, "control_cleared",
+                "%s: %d rows held items whose commitment keeps the requirement by the "
+                "system's computation and were taken off: %s" % (title, len(codes), items),
+                rows=len(codes), table=title, n=len(codes), items=items)
         if self.before:
             for title, column in task_checks.unchanged(self.request, self.before,
                                                        self._output_tables(steps)):
