@@ -134,6 +134,7 @@ import difflib
 import json
 import os
 import re
+import socket
 import threading
 import time
 import unicodedata
@@ -678,6 +679,32 @@ def _error_body(e):
         return ""
     return " (%s)" % body if body else ""
 
+
+def _timed_out(e):
+    """Did a model call fail by running past its time-out (a socket time-out, also
+    one urllib wrapped in a URLError)?"""
+    if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError):
+        e = e.reason
+    return isinstance(e, (TimeoutError, socket.timeout))
+
+
+# AE9: Ollama's refusal of a prompt past num_ctx ("the prompt is longer than the context
+# length currently available to the model")
+CONTEXT_ERRORS = ("context length", "context window", "context size")
+
+
+def _too_long(e, record):
+    """Did the model server refuse the call's prompt as longer than its context?"""
+    return isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500 and \
+        any(text in record.lower() for text in CONTEXT_ERRORS)
+
+
+class _TooLong(_Stop):
+    """AE9: the prompt does not fit the model's context; the planner asks again with less
+    of the documents' text."""
+
+    def __init__(self, message):
+        super().__init__("model_context", message)
 
 
 class Limits:
@@ -1485,6 +1512,7 @@ class Task:
         self.sources = [(path, text) for path, text in texts if (text or "").strip()]
         self.texts = texts_block(self.sources)
         self.plan_texts = texts_block(self.sources, PLAN_TEXT_FILE_CHARS, PLAN_TEXT_TOTAL_CHARS)
+        self.plan_texts_cut = None
         self.model = model or LlmModel()
         self.limits = limits or Limits()
         self.lang = lang or llm.detect_lang(self.request) or "the language of the request"
@@ -1601,6 +1629,19 @@ class Task:
             if (isinstance(e, urllib.error.HTTPError) and e.code >= 500) or \
                     isinstance(e, ConnectionError):
                 raise _Transient(record["error"])
+            if _timed_out(e):
+                timeout = min(MODEL_TIMEOUT, max(1.0, left))
+                if timeout < MODEL_TIMEOUT:
+                    # AE9: the call had only what was left of the task's time
+                    raise _Stop("time_limit", "the time limit of %.0f s was reached during "
+                                "a model call" % self.limits.max_seconds)
+                # AE9: a call that waited for the GPU and ran past its time-out is not a
+                # model that could not be reached
+                raise _Stop("model_timeout", "the model call did not finish within %.0f s: %s"
+                            % (timeout, record["error"]))
+            if _too_long(e, record["error"]):
+                raise _TooLong("the prompt was longer than the model's context: %s"
+                               % record["error"])
             raise _Stop("model_error", "the model call failed: %s" % record["error"])
         finally:
             record["seconds"] = round(self.clock() - began, 3)
@@ -2168,6 +2209,22 @@ class Task:
         return not thinking and (record.get("tokens") or 0) >= budget
 
     def _plan(self):
+        """AE9: a planner prompt the model's context cannot hold (a batch of ~90 quotes with
+        the planner's larger document text) is asked again with the text budget of every
+        other call, then, when the extracted items hold the documents' data, without the
+        texts; the result says which (`plan_texts`)."""
+        while True:
+            try:
+                return self._plan_once()
+            except _TooLong:
+                if self.plan_texts and self.plan_texts != self.texts and self.texts:
+                    self.plan_texts, self.plan_texts_cut = self.texts, "shared"
+                elif self.plan_texts and self.rules_table:
+                    self.plan_texts, self.plan_texts_cut = "", "none"
+                else:
+                    raise
+
+    def _plan_once(self):
         system = self._planner_system()
         user = self._context(planner=True) + self._library_text()
         tables = [entry["name"] for entry in self.store.catalog()] + [PARAMS_TABLE]
@@ -4143,6 +4200,7 @@ class Task:
             "refines_request": self.origin if self.before else "",
             "params": dict(self.params), "text": "", "tables": tables,
             "text_only": self.text_only,
+            "plan_texts": self.plan_texts_cut,
             "plan": {"summary": user_text(plan.get("summary"), self.lang),
                      "assumptions": [user_text(item, self.lang)
                                      for item in plan.get("assumptions") or []],
