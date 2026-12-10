@@ -524,7 +524,9 @@ class ServiceReviewTest(StandaloneHttpCase):
         self.lab_files()
         self.hits = [LAB_EXPORT]
         result, _ = self.ask("Mikor érkezett be az M-2 minta a LIMS szerint?")
-        self.assertEqual(self.read(), [])
+        # 42/2: only the small export the search found is read, whole, for its rows
+        self.assertEqual(self.read(), [LAB_EXPORT])
+        self.assertEqual(result["retrieval_debug"]["whole_tables"], [LAB_EXPORT])
         self.assertNotIn("register_compare", result["retrieval_debug"])
 
     def test_v1_a_days_between_question_is_a_search_not_a_full_review(self):

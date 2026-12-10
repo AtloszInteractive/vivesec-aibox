@@ -897,6 +897,57 @@ class SecondRetestTest(unittest.TestCase):
         self.assertNotIn(5, kept)
         self.assertEqual(kept, [c for c in range(17) if c != 5])
 
+    def test_the_engine_s_internal_notes_and_placeholders_read_in_the_report_language(self):
+        # 42/7 (AE6, UC14 .59): "kov_13_kovetelmeny: the source list ends before KOV-13…",
+        # the judged-deviation note and the "no commitment" cell of the matrix
+        result = fake_result(tables=[{"name": "Mátrix", "origin": "plan", "step": "m",
+                                      "columns": ["Követelmény", "Vállalás"],
+                                      "keys": ["kov", "vallalas"], "sourced": [True, False],
+                                      "formats": None,
+                                      "rows": [["KOV-08", "no commitment"],
+                                               ["KOV-09", "Missing"], ["KOV-10", "igen"]]}])
+        result["plan"]["assumptions"] += [
+            office_agent.JUDGED_NOTE % "kov_04_vallalas",
+            office_agent.BEYOND_NOTE % ("kov_13_kovetelmeny", "KOV-13"),
+            office_agent.JUDGED_NOTE % "kov_05_vallalas"]
+        report = tr.describe(result)
+        notes = report["assumptions"]
+        self.assertEqual(notes.count(tr.phrase("judged_deviation", "hu")), 1)
+        self.assertIn("A forráslistában nincs KOV-13 tétel; a lista úgy szerepel, ahogy a "
+                      "kijelölt fájlok tartalmazzák.", notes)
+        self.assertFalse([note for note in notes if "kov_" in note or "source list" in note])
+        self.assertEqual([row[1] for row in report["tables"][0]["rows"]],
+                         ["nincs vállalás", "Hiányzik", "igen"])
+        # the result keeps the engine's word (compliance_guard, offer_lookup)
+        self.assertEqual(result["tables"][0]["rows"][0][1], "no commitment")
+        result["lang"] = "English"
+        report = tr.describe(result)
+        self.assertEqual(report["tables"][0]["rows"][0][1], "no commitment")
+
+    def test_the_labels_the_planner_wrote_itself_are_spelling_checked(self):
+        # 42/7 (AE8, UC04 .59 "Összoglaló" 5/5: a Hungarian table name the editor had
+        # nothing to translate; UC20 "Elérés" for the request's "Eltérés")
+        result = fake_result(
+            request="Készíts eltérés listát: az Eltérés oszlop mutassa a különbséget, "
+                    "a teljesítésnek dátuma is legyen benne.",
+            tables=[{"name": "Összoglaló", "origin": "plan", "step": "m",
+                     "columns": ["Tétel", "Elérés", "Elérési út", "Teljesítések"],
+                     "keys": ["tetel", "eleres", "ut", "telj"],
+                     "sourced": [True, False, False, False],
+                     "formats": None, "rows": [["A", 1, "x", 2]]}])
+        result["controls"] = []
+        model = agent_test.ScriptedModel(editor(
+            sections=[{"heading": "", "text": "", "tables": ["t1"]}]))
+        with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "fix", "ADAPTER_SMOOTH": "off"}), \
+                patch.object(tr.spelling, "_rag_spell", lambda code, words, **kw: (
+                    ({}, {}) if kw.get("hyphen") else {})):
+            report = tr.describe(result, model)
+        table = report["tables"][0]
+        self.assertEqual(table["name"], "Összefoglaló")
+        # "Elérési" has its own word in no source: one letter off is no reason; an ending
+        # one letter off ("teljesítésnek") is none either
+        self.assertEqual(table["columns"], ["Tétel", "Eltérés", "Elérési út", "Teljesítések"])
+
 
 class AgentReportTest(unittest.TestCase):
     """The report of a real office agent result: the recipe's tables, every row."""

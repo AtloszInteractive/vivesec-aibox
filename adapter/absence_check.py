@@ -24,7 +24,10 @@ when:
 
 The answer is asked again with RULE and noted under it when it still does; the
 identifiers the box found missing stay as they are. A summary table cell left empty
-(every other row fills its column) is asked about too. Stdlib only.
+(every other row fills its column) is asked about too. 42/2 (AE4, the .59 retest: the
+note stood under eight wrong rows): a claim the complete register comparison
+contradicts is taken out after the second call instead (`repair`), and the box's own
+comparison is written in its place. Stdlib only.
 """
 import re
 import unicodedata
@@ -39,7 +42,7 @@ _ID_RE = re.compile(r"(?<![\w-])(%s)(?![\w]|-[A-Z0-9])" % _ID)
 _RANGE = re.compile(r"(?<![\w-])(%s)\s*(?:[\u2013\u2014]|-(?=\s)|\.{2,3}|\u2026|-?t[oó]l\b"
                     r"|\bto\b|\bbis\b|\btil\b)\s*(%s)(?![\w]|-[A-Z0-9])" % (_ID, _ID))
 _WHOLE = re.compile(
-    r"teljes(?:en)?\s+hi[aá]ny|nincs\s+(?:egyetlen\s+)?(?:bejegyz|sor|nyom|adat)|egy[aá]ltal[aá]n"
+    r"teljes(?:en)?\s+hi[aá]ny|nincs\s+(?:egyetlen\s+)?(?:[\w-]*bejegyz|sor|nyom|adat)|egy[aá]ltal[aá]n"
     r"|nem\s+szerepel|nem\s+tal[aá]lhat|completely|entirely|at\s+all|\bno\s+(?:entr|record|row)"
     r"|not\s+(?:in|found|listed|present)\b|g[aä]nzlich|v[oö]llig|kein(?:e|en)?\s+(?:eintr|zeile)"
     r"|nicht\s+(?:enthalten|vorhanden)|slet\s+ikke|\bhelt\b|\bingen\s+(?:post|r[aæ]kke)"
@@ -176,7 +179,8 @@ def _table_header(lines, i):
 
 
 def _units(answer):
-    """[(text, table header, heading)]: the sentences and table rows of the answer."""
+    """[(text, table header, heading, line number)]: the sentences and table rows of
+    the answer."""
     lines = _nfc(answer).split("\n")
     out = []
     for i, line in enumerate(lines):
@@ -184,11 +188,14 @@ def _units(answer):
             continue
         header, heading = _table_header(lines, i), _heading(lines, i)
         if line.lstrip().startswith("|"):
-            out.append((line, header, heading))
+            out.append((line, header, heading, i))
         else:
-            for sentence in re.split(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÖŐÚÜŰ*])", line):
-                out.append((sentence, header, heading))
+            for sentence in _SENTENCES.split(line):
+                out.append((sentence, header, heading, i))
     return out
+
+
+_SENTENCES = re.compile(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÖŐÚÜŰ*])")
 
 
 _CLAUSE = re.compile(r",\s+(?=(?:de|és|valamint|viszont|but|and|while|whereas|aber|und|während"
@@ -196,12 +203,12 @@ _CLAUSE = re.compile(r",\s+(?=(?:de|és|valamint|viszont|but|and|while|whereas|a
 
 
 def _claims(answer):
-    """[(claim text, identifiers, table header and heading)] of the answer's missing
-    claims: a table row whose own cells or header say missing (identifiers from its
-    first cell, else the row), or the clause of a sentence saying it (identifiers from
-    it, else from the clause before)."""
+    """[(claim text, identifiers, table header and heading, line number, sentence or
+    row)] of the answer's missing claims: a table row whose own cells or header say
+    missing (identifiers from its first cell, else the row), or the clause of a sentence
+    saying it (identifiers from it, else from the clause before)."""
     out = []
-    for text, header, heading in _units(answer):
+    for text, header, heading, line in _units(answer):
         if _NOT_ABSENT.search(text):
             continue
         if text.lstrip().startswith("|"):
@@ -209,15 +216,20 @@ def _claims(answer):
                 continue
             first = text.strip().strip("|").split("|")[0]
             ids = identifiers(first) or identifiers(text)
-            out.append((text, ids, header + " " + heading))
+            out.append((text, ids, header + " " + heading, line, text))
             continue
         clauses = _CLAUSE.split(text)
         for i, clause in enumerate(clauses):
             if not _ABSENT.search(clause):
                 continue
             ids = identifiers(clause) or (identifiers(clauses[i - 1]) if i else [])
-            out.append((clause, ids, heading))
+            out.append((clause, ids, heading, line, text))
     return out
+
+
+def absent_claim(text):
+    """True for a text saying something is missing (not "nincs hiány")."""
+    return bool(_ABSENT.search(text or "")) and not _NOT_ABSENT.search(text or "")
 
 
 class _Facts:
@@ -281,7 +293,7 @@ def _cited_rows(answer, facts):
     """{(identifier, path)} of the answer's lines that cite a row of a file for an
     identifier: a time or a value with the citation, no missing word."""
     out = set()
-    for text, _, _ in _units(answer):
+    for text, _, _, _ in _units(answer):
         if _ABSENT.search(text) or not _TIME_OR_VALUE.search(_ID_RE.sub(" ", text)):
             continue
         paths = {facts.paths.get(int(n)) for n in _CITE.findall(text)} - {None}
@@ -308,15 +320,15 @@ def _keyed(row, ident):
     return False
 
 
-def found(answer, contexts):
-    """[(identifier, file name, reason)] of the answer's missing claims the sources
-    contradict; reason is a key of _WHY."""
+def _verdicts(answer, contexts):
+    """[(identifier, file name, reason, register or None, line number, sentence or row)]
+    of each identifier of the answer's missing claims the sources contradict."""
     facts = _Facts(contexts)
     if not facts.files or not answer:
         return []
     cited = None
     out = []
-    for claim, idents, around in _claims(answer):
+    for claim, idents, around, line, unit in _claims(answer):
         targets = facts.targets(claim, around)
         if not idents or not targets:
             continue
@@ -347,9 +359,183 @@ def found(answer, contexts):
                         cited = _cited_rows(answer, facts)
                     if any((ident, path) in cited for path in targets):
                         reason = "cited"
-            if reason and not any(o[0] == ident for o in out):
-                out.append((ident, _base(sorted(targets)[0]), reason))
+            if reason:
+                out.append((ident, _base(sorted(targets)[0]), reason,
+                            register if reason in ("register", "event") else None,
+                            line, unit))
+    return out
+
+
+def found(answer, contexts):
+    """[(identifier, file name, reason)] of the answer's missing claims the sources
+    contradict; reason is a key of _WHY."""
+    out = []
+    for ident, name, reason, _, _, _ in _verdicts(answer, contexts):
+        if not any(o[0] == ident for o in out):
+            out.append((ident, name, reason))
     return out[:_MAX]
+
+
+FIXED_LABEL = "(missing record the source holds: corrected by the box)"
+
+_BOX = {
+    "Hungarian": {
+        "head": "**A doboz összevetése** (a(z) %s és a(z) %s minden sora, azonosító: %s): "
+                "%d rekord mindkét táblában szerepel.",
+        "only": "Csak a(z) %s fájlban van, a(z) %s fájlból hiányzik: %s.",
+        "none": "nincs ilyen",
+        "conflict": "Ellentmondó bejegyzés: %s – %s: „%s” = %s; %s: %s.",
+        "gap": "A(z) %s fájlban nincs „%s” esemény ehhez: %s.",
+        "removed": "A válasz ennek ellentmondó hiány-állítását (%s) a doboz törölte.",
+    },
+    "German": {
+        "head": "**Abgleich der Box:** %s und %s wurden Zeile für Zeile verglichen "
+                "(Kennung: %s); %d Datensätze stehen in beiden Tabellen.",
+        "only": "Nur in %s, fehlt in %s: %s.",
+        "none": "keine",
+        "conflict": "Widersprüchlicher Eintrag: %s – %s: \"%s\" = %s; %s: %s.",
+        "gap": "%s hat kein Ereignis \"%s\" für: %s.",
+        "removed": "Die widersprechenden Fehlt-Angaben der Antwort (%s) hat die Box "
+                   "entfernt.",
+    },
+    "Danish": {
+        "head": "**Boksens sammenholdelse:** alle rækker i %s og %s er sammenholdt "
+                "(id: %s); %d poster findes i begge tabeller.",
+        "only": "Kun i %s, mangler i %s: %s.",
+        "none": "ingen",
+        "conflict": "Modstridende post: %s – %s: \"%s\" = %s; %s: %s.",
+        "gap": "%s har ingen hændelse \"%s\" for: %s.",
+        "removed": "Svarets modstridende påstande om manglende poster (%s) er fjernet af "
+                   "boksen.",
+    },
+    "English": {
+        "head": "**The box's comparison:** every row of %s and %s was compared "
+                "(identifier: %s); %d records are in both tables.",
+        "only": "Only in %s, missing from %s: %s.",
+        "none": "none",
+        "conflict": "Contradicting entry: %s – %s: \"%s\" = %s; %s: %s.",
+        "gap": "%s has no \"%s\" event for: %s.",
+        "removed": "The answer's claims of missing records against it (%s) were removed "
+                   "by the box.",
+    },
+}
+
+
+def box_statement(register, lang, removed=()):
+    """The box's own comparison, in the answer's language (42/2)."""
+    words = _BOX.get(lang) or _BOX["English"]
+    tables = list(register.get("tables") or ())
+    names = list(register.get("names") or [_base(p) for p in tables])
+    if len(tables) < 2 or len(names) < 2:
+        return ""
+    only = {}
+    for path, ids in (register.get("only") or {}).items():
+        only[path] = ids
+        only.setdefault(_base(path), ids)
+    only = {path: only.get(path) or only.get(_base(path)) for path in tables}
+    a, b = names[0], names[1]
+    lines = [words["head"] % (a, b, register.get("key") or "?", len(register.get("shared")
+                                                                   or ()))]
+    if not register.get("key"):
+        lines[0] = re.sub(r", azonosító: \?|\s\((?:Kennung|id|identifier): \?\)", "", lines[0])
+    lines.append("- " + words["only"] % (a, b, ", ".join(only.get(tables[0]) or ())
+                                         or words["none"]))
+    if only.get(tables[1]):
+        lines.append("- " + words["only"] % (b, a, ", ".join(only[tables[1]])))
+    for conflict in register.get("conflicts") or ():
+        lines.append("- " + words["conflict"] % (conflict.get("id"), a, conflict.get("column"),
+                                                 conflict.get("value"), b,
+                                                 conflict.get("other")))
+    if register.get("gaps"):
+        lines.append("- " + words["gap"] % (b, " / ".join(register.get("checked") or ()),
+                                            ", ".join(register["gaps"])))
+    if removed:
+        lines.append(words["removed"] % ", ".join(removed))
+    return "\n".join(lines)
+
+
+def _rewrite_row(row, keep):
+    """The row with its first cell holding only `keep`."""
+    cells = row.strip().strip("|").split("|")
+    cells[0] = " " + ", ".join("**%s**" % k if "**" in cells[0] else k for k in keep) + " "
+    return "|" + "|".join(cells) + "|"
+
+
+def repair(answer, contexts, lang):
+    """42/2 (AE4): the answer's claims that a record is missing, where the box's complete
+    comparison of the two tables has it, go (a table row, a sentence; a row naming also a
+    record the box found missing keeps that one), and the box's own comparison stands
+    where the first of them stood. (answer, [identifiers removed]); the answer unchanged
+    when no such claim is left."""
+    verdicts = [v for v in _verdicts(answer, contexts)
+                if v[3] is not None and v[3].get("complete")]
+    if not verdicts:
+        return answer, []
+    lines = _nfc(answer).split("\n")
+    wrong = {}
+    for ident, _, _, register, line, unit in verdicts:
+        wrong.setdefault((line, unit), (register, set()))[1].add(ident)
+    # the same record called missing from the same file elsewhere in the answer (a
+    # summary row "Nincs eseménynapló-bejegyzése") goes with it
+    proven = {(v[0], v[1]) for v in verdicts}
+    facts = _Facts(contexts)
+    for claim, idents, around, line, unit in _claims(answer):
+        names = {_base(p) for p in facts.targets(claim, around)}
+        hit = {i for i in idents if any((i, n) in proven for n in names)}
+        if hit:
+            wrong.setdefault((line, unit), (verdicts[0][3], set()))[1].update(hit)
+    removed, first, register = [], None, verdicts[0][3]
+    drop_lines, cut = set(), {}
+    for (line, unit), (_, idents) in sorted(wrong.items()):
+        first = line if first is None else min(first, line)
+        removed += [i for i in idents if i not in removed]
+        if unit.lstrip().startswith("|"):
+            head = unit.strip().strip("|").split("|")[0]
+            keep = [i for i in identifiers(head) or identifiers(unit) if i not in idents]
+            if keep:
+                lines[line] = _rewrite_row(lines[line], keep)
+            else:
+                drop_lines.add(line)
+        else:
+            cut.setdefault(line, []).append(unit)
+    for line, units in cut.items():
+        text = lines[line]
+        indent = re.match(r"[ \t]*", text).group(0)
+        for unit in units:
+            text = text.replace(unit, "", 1)
+        text = indent + re.sub(r"\s{2,}", " ", text).strip()
+        if not re.sub(r"[\s*_>\-#|.:]+", "", text):
+            drop_lines.add(line)
+        else:
+            lines[line] = text
+    # a table left with its header only goes too
+    rest = [(i, line) for i, line in enumerate(lines) if i not in drop_lines]
+    kept, block = [], []
+    for item in rest + [(len(lines), "")]:
+        if item[1].lstrip().startswith("|"):
+            block.append(item)
+            continue
+        body = [b for b in block[1:] if not re.fullmatch(r"[\s|:\-]+", b[1])]
+        if body or not block:
+            kept += block
+        block = []
+        if item[0] < len(lines):
+            kept.append(item)
+    # after the table or paragraph of the first wrong claim
+    end = first
+    while end + 1 < len(lines) and lines[end + 1].strip():
+        end += 1
+    statement = box_statement(register, lang, removed)
+    result, placed = [], False
+    for i, line in kept:
+        if not placed and i > end:
+            result += ["", statement, ""]
+            placed = True
+        result.append(line)
+    if not placed:
+        result += ["", statement]
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(result)).strip()
+    return text, removed
 
 
 def empty_cells(answer):
