@@ -200,6 +200,7 @@ import corpus  # noqa: E402
 import deck_outline  # noqa: E402
 import directory  # noqa: E402
 import discovery  # noqa: E402
+import doc_amounts  # noqa: E402
 import doc_questions  # noqa: E402
 import docgen  # noqa: E402
 import dossier  # noqa: E402
@@ -2218,6 +2219,8 @@ def _review_plan(query, req_scope, access, source_paths, question=None):
         files = [f for f in scope_files if any(workpack.under(f, d) for d in folders)] \
             if folders else scope_files
         basis = full_review.BASIS_FOLDER if folders else full_review.BASIS_SCOPE
+        if len(folders) > 1:
+            files = _review_folders(query, req_scope, access, scope_files, folders, files)
     if not files:
         return None
     anchored_from = None
@@ -2227,6 +2230,32 @@ def _review_plan(query, req_scope, access, source_paths, question=None):
             return None
     return {"kind": kind, "files": files, "basis": basis, "anchored_from": anchored_from,
             "question": question}
+
+
+def _review_folders(query, req_scope, access, scope_files, folders, files):
+    """The files of a review whose question names several folders (AE15): the
+    folders the task proposal takes whole among them (office_suggest.propose with
+    the same `within` and limits as _suggest), so the chat counts the files the
+    proposal card does ("Árajánlatok ... 2021" named every Árajánlatok and 2021
+    folder: 824 files against the card's 292). A proposal of single files, or
+    none, leaves every file of the named folders."""
+    max_files = min(OFFICE_TASK["max_files"], office_task.MAX_ITEMS)
+    try:
+        proposal = office_suggest.propose(
+            query, req_scope.drive_roots, scope_files,
+            _suggest_content(query, req_scope, access), max_files=max_files,
+            within=folders, max_total=OFFICE_TASK["max_files"] * OFFICE_TASK["max_batches"],
+            headers=_suggest_headers(req_scope, access, scope_files),
+            identified=_suggest_identified(query, req_scope, access))
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] review folders: proposal failed: %s\n" % e)
+        return files
+    groups = proposal.get("groups") or []
+    if not groups or not all(group.get("whole") for group in groups):
+        return files
+    chosen = set(proposal.get("files") or ())
+    narrowed = [f for f in files if f in chosen]
+    return narrowed or files
 
 
 def _folder_notice(query, req_scope, access, narrowed, lang):
@@ -4350,6 +4379,9 @@ def _task_job(job_id, user, drive, cancel_event=None):
             pack, store, result, texts = run_pack(items)
         else:
             runs, packs, texts, shape = [], [], [], None
+            # AE9: the amounts the documents write, read by the code batch after batch
+            amounts = None
+            count_asked = mode == office_batch.RUN_BATCHES and aggregate.asks_for_count(query)
             total = len(groups)
             done = 0
             for index, group in enumerate(groups, 1):
@@ -4375,6 +4407,9 @@ def _task_job(job_id, user, drive, cancel_event=None):
                 runs.append({"result": found, "files": paths})
                 packs.append(built)
                 texts += read
+                if count_asked:
+                    amounts = doc_amounts.add(amounts, doc_amounts.collect(
+                        doc_amounts.of_pack(built)))
                 if mode == office_batch.RUN_BATCHES:
                     # Only the batch's result tables are kept (unified memory).
                     opened.close()
@@ -4388,7 +4423,7 @@ def _task_job(job_id, user, drive, cancel_event=None):
                     list(listed[1]) + [item for built in packs for item in built.skipped])
                 pack.seconds = sum(built.seconds for built in packs)
                 if mode == office_batch.RUN_BATCHES:
-                    result = office_batch.merge(runs, selected, conf["max_files"])
+                    result = office_batch.merge(runs, selected, conf["max_files"], amounts)
                     for opened in stores:
                         opened.close()
                     stores.clear()

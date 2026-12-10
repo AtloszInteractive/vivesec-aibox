@@ -122,9 +122,10 @@ FULL, EXTRACT, WORKBOOK, EMPTY = "full", "extract", "workbook", "empty"
 ROLE_DETAIL = "detail"
 
 DONE, PARTIAL, FAILED, QUESTION = "done", "partial", "failed", "question"
-STOP_CODES = ("model_error", "cancelled", "model_call_limit", "time_limit", "data_missing",
-              "plan_invalid", "check_failed", "incomplete", "unverified", "refine_unverified",
-              "refine_dropped", "no_text", "assumed", "letter_template")
+STOP_CODES = ("model_error", "model_timeout", "model_context", "cancelled", "model_call_limit",
+              "time_limit",
+              "data_missing", "plan_invalid", "check_failed", "incomplete", "unverified",
+              "refine_unverified", "refine_dropped", "no_text", "assumed", "letter_template")
 
 
 class ReportError(Exception):
@@ -160,6 +161,22 @@ TEXT = {
                          "A nyelvi modell nem volt elérhető.",
                          "Sprogmodellen kunne ikke nås.",
                          "Das Sprachmodell war nicht erreichbar."),
+    "stop_model_timeout": ("The language model did not answer in time (it was busy, or the "
+                           "answer grew too long).",
+                           "A nyelvi modell nem válaszolt időben (foglalt volt, vagy a válasz "
+                           "túl hosszú lett).",
+                           "Sprogmodellen svarede ikke i tide (den var optaget, eller svaret "
+                           "blev for langt).",
+                           "Das Sprachmodell hat nicht rechtzeitig geantwortet (es war "
+                           "ausgelastet, oder die Antwort wurde zu lang)."),
+    "stop_model_context": ("The material given to the language model at once was more than it "
+                           "can read in one go; select fewer files.",
+                           "A nyelvi modellnek egyszerre átadott anyag több volt, mint amennyit "
+                           "egyben el tud olvasni; válasszon kevesebb fájlt.",
+                           "Materialet, der blev givet til sprogmodellen på én gang, var mere, "
+                           "end den kan læse i ét stykke; vælg færre filer.",
+                           "Das dem Sprachmodell auf einmal übergebene Material war mehr, als "
+                           "es in einem Durchgang lesen kann; wählen Sie weniger Dateien aus."),
     "stop_cancelled": ("The task was cancelled.", "A feladatot megszakították.",
                        "Opgaven blev annulleret.", "Die Aufgabe wurde abgebrochen."),
     "stop_model_call_limit": ("The task reached its limit of model calls.",
@@ -926,6 +943,24 @@ TEXT = {
         "Diese Tabellen ließen sich nicht über die Stapel zusammenführen (ein Durchschnitt, "
         "ein Anteil oder eine Rangfolge, oder nicht jeder Stapel hat sie berechnet) und "
         "stehen je Stapel da: {names}."),
+    "batch_amounts": (
+        "The count and the totals of the documents were computed by the code from the "
+        "amounts their texts write (first tables), not by the language model.",
+        "A dokumentumok darabszámát és összegeit a rendszer számolta ki a szövegükben "
+        "szereplő összegekből (első táblák), nem a nyelvi modell.",
+        "Dokumenternes antal og summer blev beregnet af systemet ud fra de beløb, deres "
+        "tekster angiver (første tabeller), ikke af sprogmodellen.",
+        "Anzahl und Summen der Dokumente hat das System aus den Beträgen in ihren Texten "
+        "berechnet (erste Tabellen), nicht das Sprachmodell."),
+    "batch_left_out": (
+        "Left out, as their batch did not finish and the tables above count every "
+        "document: {names}.",
+        "Kimaradtak, mert a kötegük nem fejeződött be, és a fenti táblák minden "
+        "dokumentumot számba vesznek: {names}.",
+        "Udeladt, da deres portion ikke blev færdig, og tabellerne ovenfor tæller alle "
+        "dokumenter: {names}.",
+        "Weggelassen, da ihr Stapel nicht fertig wurde und die Tabellen oben jedes Dokument "
+        "zählen: {names}."),
     "first_files": (
         "The selection has {files} files; only the first {read} of them (in path order) were "
         "read, the limit of one run.",
@@ -2337,6 +2372,11 @@ def coverage_notes(result, lang):
         if batching.get("per_batch"):
             notes.append(phrase("per_batch", lang, names=", ".join(
                 str(name) for name in batching["per_batch"])))
+        if batching.get("amounts"):
+            notes.append(phrase("batch_amounts", lang))
+        if batching.get("left_out"):
+            notes.append(phrase("batch_left_out", lang, names=", ".join(
+                str(name) for name in batching["left_out"])))
     elif batching.get("mode") == "first":
         notes.append(phrase("first_files", lang, files=batching.get("files") or 0,
                             read=batching.get("read") or 0))

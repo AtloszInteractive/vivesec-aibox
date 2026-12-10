@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import socket
 import threading
 import unittest
 import urllib.error
@@ -480,6 +481,43 @@ class OfficeAgentTest(StoreCase):
             result = self.run_task(ScriptedModel(failure(), failure()))
             self.assertEqual(result["error"]["code"], "model_error")
             self.assertEqual(len(result["model_calls"]), 2)
+
+    def test_ae9_a_call_past_its_time_out_is_not_a_model_out_of_reach(self):
+        for error in (socket.timeout("timed out"),
+                      urllib.error.URLError(socket.timeout("timed out"))):
+            result = self.run_task(ScriptedModel(error))
+            self.assertEqual(result["error"]["code"], "model_timeout")
+            self.assertEqual(len(result["model_calls"]), 1)
+        result = self.run_task(ScriptedModel(urllib.error.HTTPError(
+            "http://model", 400, "Bad Request", {}, None)))
+        self.assertEqual(result["error"]["code"], "model_error")
+
+    def test_ae9_a_call_cut_short_by_the_task_s_time_is_its_time_limit(self):
+        with mock.patch.object(office_agent, "MODEL_TIMEOUT", 600):
+            result = self.run_task(ScriptedModel(socket.timeout("timed out")),
+                                   limits=Limits(max_seconds=120))
+        self.assertEqual(result["error"]["code"], "time_limit")
+
+    def test_ae9_a_planner_prompt_past_the_context_is_asked_with_less_text(self):
+        def too_long():
+            body = io.BytesIO(b'{"error":"the prompt is longer than the context length '
+                              b'currently available to the model"}')
+            return urllib.error.HTTPError("http://model", 400, "Bad Request", {}, body)
+
+        texts = [("hatter%d.txt" % n, str(n) * 7000) for n in range(4)]
+        model = ScriptedModel(too_long(), plan(step("darab", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        with mock.patch.object(office_agent, "PLAN_TEXT_FILE_CHARS", 8000), \
+                mock.patch.object(office_agent, "PLAN_TEXT_TOTAL_CHARS", 40000):
+            result = self.run_task(model, texts=texts)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["plan_texts"], "shared")
+        self.assertNotIn("[... cut", model.calls[0]["user"])
+        self.assertIn("0" * 6000 + "\n[... cut: 6000 of 7000", model.calls[1]["user"])
+
+        # no smaller text and no extracted items: the task says what happened
+        result = self.run_task(ScriptedModel(too_long()), texts=[("rovid.txt", "Rövid.")])
+        self.assertEqual(result["error"]["code"], "model_context")
 
     def test_a_crashed_model_runner_is_waited_for_and_tried_twice_more(self):
         """UC04 (.51): the model server's runner crashed under memory pressure; the one
