@@ -87,6 +87,13 @@ MARGIN_RULE = (" A margin (profit; in Hungarian bookkeeping the 'fedezet') is th
 BOX_MARGIN_RULE = (" The box's COST AND MARGIN PRE-CALCULATION passage works the margin out "
                    "over every row of the time sheet: %s. Give the margin with it and its "
                    "calculation; an amount billable but not yet billed is no margin.")
+BOX_SURPLUS_RULE = (" The box's UNBILLED SURPLUS PRE-CALCULATION passage works the unbilled "
+                    "surplus out from every unbilled row and every quota overrun: %s. Give it "
+                    "with each of its items and their calculation; take nothing already billed "
+                    "off it.")
+# 43/2 (AE2): the head of a part that asks for the unbilled surplus ("többlete",
+# "surplus", "Mehrbetrag")
+_SURPLUS_STEMS = ("tobbl", "surpl", "unbil", "exces", "mehr", "merar", "overs")
 
 # 42/2 (AE2, UC39): "Az ügyfél fedezete: az átalánydíj 140 000 Ft, ez már kiszámlázva" is
 # no margin. A margin's figure written only as a billed amount, without a calculation,
@@ -220,12 +227,18 @@ def box_margins(contexts):
             for m in c.get("margins") or ()]
 
 
+def box_surpluses(contexts):
+    """The unbilled surpluses the box worked out (unbilled_fees' note, 43/2)."""
+    return [m for c in contexts or () if c.get("origin") == "unbilled-fees"
+            for m in c.get("surpluses") or ()]
+
+
 def _digits(text):
     return re.sub(r"(?<=\d)[\s\u00a0\u202f.](?=\d{3}(?!\d))", "", text or "")
 
 
 def _gives_box_margin(answer, margins):
-    """True when the answer writes one of the box's margins (its digits, any sign)."""
+    """True when the answer writes one of the box's figures (its digits, any sign)."""
     text = _digits(unicodedata.normalize("NFC", answer or ""))
     for margin in margins:
         number = re.search(r"\d[\d\s\u00a0\u202f.,]*", margin)
@@ -235,29 +248,35 @@ def _gives_box_margin(answer, margins):
     return False
 
 
-def missing(answer, question, sources=(), margins=()):
+def missing(answer, question, sources=(), margins=(), surpluses=()):
     """[phrase as the question writes it] of the figures asked for and not given. With
     `sources` (the passages' texts) that give a cost rate, a margin the answer says it
     cannot work out is not given either: the sources allow it (42/2, AE2). With `margins`
     (box_margins: the box worked the margin out over every row), a margin is given only
-    with one of them (43/1, AE2: "fedezet" read as the fees over a quota)."""
+    with one of them (43/1, AE2: "fedezet" read as the fees over a quota); so is an
+    unbilled surplus with `surpluses` (box_surpluses, 43/2: the quota overruns left out)."""
     parts = asked(question)
     if not parts or not (answer or "").strip():
         return []
     text = _fold(_CITE.sub(" ", unicodedata.normalize("NFC", answer)))
     costed = any(_COST_RATE.search(_fold(str(s or ""))) for s in sources or ())
     boxed = bool(margins) and not _gives_box_margin(answer, margins)
+    surplus = bool(surpluses) and not _gives_box_margin(answer, surpluses)
     return [phrase for phrase, stem in parts
             if (boxed and stem.startswith(_MARGIN_STEMS))
+            or (surplus and stem.startswith(_SURPLUS_STEMS))
             or not _has(stem, text, costed and stem.startswith(_MARGIN_STEMS))][:_MAX]
 
 
-def rule(found, margins=()):
+def rule(found, margins=(), surpluses=()):
     text = RULE % ", ".join("'%s'" % phrase for phrase in found)
-    if any(_stem(phrase.split()[-1]).startswith(_MARGIN_STEMS) for phrase in found if phrase):
+    stems = [_stem(phrase.split()[-1]) for phrase in found if phrase]
+    if any(stem.startswith(_MARGIN_STEMS) for stem in stems):
         text += MARGIN_RULE
         if margins:
             text += BOX_MARGIN_RULE % ", ".join(margins)
+    if surpluses and any(stem.startswith(_SURPLUS_STEMS) for stem in stems):
+        text += BOX_SURPLUS_RULE % ", ".join(surpluses)
     return text
 
 

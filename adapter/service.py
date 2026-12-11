@@ -196,6 +196,7 @@ import clamd  # noqa: E402
 import clamav_defs  # noqa: E402
 import confidence  # noqa: E402
 import cost_margin  # noqa: E402
+import unbilled_fees  # noqa: E402
 import answer_guard  # noqa: E402
 import conversations  # noqa: E402
 import corpus  # noqa: E402
@@ -2449,13 +2450,14 @@ def _whole_tables(contexts, req_scope, access, reads=None):
 
 
 def _cost_margin(query, contexts, files, req_scope, access, fetched):
-    """cost_margin.precompute over the table files among the passages and `files` (the
-    focus or the review's files), each read whole from the RAG or taken from `fetched`
-    ({path: document_context response}, extended here); the cost rate from the passages,
-    else from the other `files`. None when nothing is worked out or the RAG cannot be read
-    (43/1, AE2)."""
-    if not cost_margin.asks(query):
-        return None
+    """unbilled_fees.precompute and cost_margin.precompute over the table files among the
+    passages and `files` (the focus or the review's files), each read whole from the RAG
+    or taken from `fetched` ({path: document_context response}, extended here); the cost
+    rate from the passages, else from the other `files`; the fee items from the whole
+    text files among both. [(debug key, result)] of what was worked out; [] when nothing
+    is or the RAG cannot be read (43/1, 43/2, AE2)."""
+    if not (cost_margin.asks(query) or unbilled_fees.asks(query)):
+        return []
     check = _visible(access)
     paths = [c.get("source_path") for c in contexts if c.get("source_path")]
     paths = [p for p in dict.fromkeys(paths + list(files or ())) if p]
@@ -2494,6 +2496,7 @@ def _cost_margin(query, contexts, files, req_scope, access, fetched):
             out.extend((path, c.get("text") or "") for c in chunks)
         return out
 
+    out = []
     try:
         read_tables = []
         for path in tables[:cost_margin.MAX_TABLE_FILES]:
@@ -2501,10 +2504,24 @@ def _cost_margin(query, contexts, files, req_scope, access, fetched):
             if chunks and document is not None:
                 read_tables.append((path, chunks, document))
                 texts.extend((path, c.get("text") or "") for c in chunks)
-        return cost_margin.precompute(query, read_tables, texts, more_texts)
+        surplus = None
+        if unbilled_fees.asks(query):
+            documents = []
+            for path in [p for p in paths if p not in tables][:cost_margin.MAX_TEXT_FILES]:
+                chunks, document = read(path)
+                if chunks and document is not None:
+                    documents.append((path, chunks, document))
+            surplus = unbilled_fees.precompute(query, read_tables, documents)
+            if surplus is not None:
+                out.append(("unbilled_fees", surplus))
+        costed = cost_margin.precompute(
+            query, read_tables, texts, more_texts,
+            surplus=bool(surplus and surplus["contexts"][0].get("surpluses")))
+        if costed is not None:
+            out.append(("cost_margin", costed))
     except (RagError, OSError, ValueError) as e:
         sys.stderr.write("[adapter] cost pre-calculation unavailable: %s\n" % e)
-        return None
+    return out
 
 
 def _focus_tables(contexts, req_scope, access, source_paths):
@@ -3015,21 +3032,22 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             if settled:
                 res["debug"]["register_compare"]["settled"] = settled
     if (action is None and reshape is None and not chat_only and not analysing
-            and chat_sample is None and deep_call is None and cost_margin.asks(query)):
+            and chat_sample is None and deep_call is None
+            and (cost_margin.asks(query) or unbilled_fees.asks(query))):
         # 43/1 (AE2): the cost of a client's hours and its margin, worked out by the box
         # over every row of the time sheet, after the passages: first, it drew the answer
         # away from the other figures the question asks for (the cap overruns of UC39).
+        # 43/2 (AE2): the unbilled surplus too (its hourly items and the quota overruns).
         focus_files = review_plan["files"] if review_plan is not None else \
             _focus_tables(contexts, req_scope, access, source_paths) \
             if office_focus is not None else []
         # The client comes from the question itself: the planned search adds words of its
         # own that can name every client of the time sheet.
-        costed = _cost_margin(
-            query, contexts, focus_files, req_scope, access,
-            dict(table_reads, **((review_plan or {}).get("fetched") or {})))
-        if costed is not None:
+        for key, costed in _cost_margin(
+                query, contexts, focus_files, req_scope, access,
+                dict(table_reads, **((review_plan or {}).get("fetched") or {}))):
             contexts = contexts + costed["contexts"]
-            res.setdefault("debug", {})["cost_margin"] = costed["info"]
+            res.setdefault("debug", {})[key] = costed["info"]
     if chat_sample is not None:
         # E32 S7: the approved company fields this caller may see, a source the
         # answer cites (not the background), on this path only.
