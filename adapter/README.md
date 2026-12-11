@@ -4304,6 +4304,12 @@ sample's old one.
   start the value axis at a round number below them (its labels show where);
   the chart's alternative text lists the values. A chart of fewer than 2 points
   is left out.
+- **Speaker notes** (`pptx_master.py`). What a slide does not show (the bullets
+  past the fifth, the whole of a shortened bullet, a bullet the slide's table
+  repeats, a designed slide's `notes`, the report's assumptions and open
+  questions on the summary slide) is the slide's notes page, word for word, on
+  the company master's notes master, else on a plain one the deck adds (with a
+  theme of its own). A slide cut over more slides has them on its first.
 - **A text with nothing to calculate** (R-M16, `prose_task.py`). A task that
   asks for a presentation (the deck words above, or a pptx/potx sample) or a
   text document (Word, docx, összefoglaló, summary, levél, jegyzőkönyv,

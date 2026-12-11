@@ -203,6 +203,52 @@ class OtherPartsTest(unittest.TestCase):
         self.assertEqual(template.head_text(), "lt1")
 
 
+class NotesTest(unittest.TestCase):
+    DECK = [{"cover": True, "title": "Q4"},
+            {"title": "Summary", "bullets": ["b%d" % i for i in range(9)],
+             "notes": "Assumed: the plan is the board's.\nOpen: <the East> & the rest"},
+            {"title": "Sources", "bullets": ["sales.csv"], "final": True}]
+
+    def builtin(self, raw=None):
+        raw = raw or docgen.builtin_template()
+        return pptx_master.build(ooxml_guard.check(raw, "pptx", name="m.pptx"), self.DECK, "Q4",
+                                 lang="hu")
+
+    def test_the_notes_are_the_presenters_on_a_notes_master_of_their_own(self):
+        out = self.builtin()
+        ooxml_guard.check(out, "pptx", name="deck.pptx")
+        parts = unzip(out)
+        notes = parts["ppt/notesSlides/notesSlide2.xml"].decode("utf-8")
+        self.assertIn("<a:t>Assumed: the plan is the board's.</a:t>", notes)
+        self.assertIn("<a:t>Open: &lt;the East&gt; &amp; the rest</a:t>", notes)
+        self.assertIn('lang="hu-HU"', notes)
+        self.assertIn(b"../slides/slide2.xml", parts["ppt/notesSlides/_rels/notesSlide2.xml.rels"])
+        self.assertIn(b"notesSlide2.xml", parts["ppt/slides/_rels/slide2.xml.rels"])
+        # the continuation slide "Summary (2/2)" and the slides without notes have none
+        self.assertEqual([n for n in parts if n.startswith("ppt/notesSlides/notesSlide")],
+                         ["ppt/notesSlides/notesSlide2.xml"])
+        self.assertNotIn(b"notesSlide", parts["ppt/slides/_rels/slide3.xml.rels"])
+        presentation = parts["ppt/presentation.xml"].decode()
+        self.assertLess(presentation.index("<p:sldMasterIdLst"),
+                        presentation.index("<p:notesMasterIdLst"))
+        self.assertLess(presentation.index("<p:notesMasterIdLst"),
+                        presentation.index("<p:sldIdLst"))
+        self.assertIn("ppt/notesMasters/notesMaster1.xml", parts)
+        self.assertIn(b"../theme/theme2.xml", parts["ppt/notesMasters/_rels/notesMaster1.xml.rels"])
+
+    def test_a_masters_own_notes_master_is_the_notes_one(self):
+        parts = unzip(self.builtin(self.builtin()))
+        self.assertEqual(parts["ppt/presentation.xml"].count(b"<p:notesMasterIdLst>"), 1)
+        self.assertEqual(sorted(n for n in parts
+                                if n.startswith(("ppt/notesMasters/n", "ppt/theme/"))),
+                         ["ppt/notesMasters/notesMaster1.xml", "ppt/theme/theme1.xml",
+                          "ppt/theme/theme2.xml"])
+
+    def test_a_deck_without_notes_has_no_notes_parts(self):
+        parts = unzip(build())
+        self.assertFalse([n for n in parts if "notes" in n.casefold()])
+
+
 class LimitsTest(unittest.TestCase):
     def test_the_slide_limit_cuts_the_middle_and_keeps_the_cover_and_the_sources(self):
         out = unzip(build(max_slides=3))

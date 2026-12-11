@@ -1501,6 +1501,9 @@ class PptxReportTest(unittest.TestCase):
         self.assertIn(b"ppt/media/logo.png", b" ".join(n.encode() for n in parts))
         self.assertEqual(parts["ppt/slides/slide3.xml"].count(b"<a:tr "), 3)
         self.assertIn("A tábla 2 gépet mutat.", slides[2])
+        notes = parts["ppt/notesSlides/notesSlide2.xml"].decode("utf-8")
+        for line in tr._bullet_notes(self.report()):
+            self.assertIn(docgen.escape(line), notes)
         package = ooxml_guard.check(data, "pptx", name="r.pptx")
         self.assertFalse(package.template)
 

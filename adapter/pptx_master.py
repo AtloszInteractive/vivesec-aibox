@@ -14,8 +14,10 @@ fonts, colours and the logo come from the master:
                  pie, literal data, no workbook) below the bullets
 
 A slide is a dict: {"title", "bullets": [..], "body": [..], "chart": {...},
-"table": {"header", "rows", "align"}, "note", "cover": bool, "final": bool}
-(docgen.parse_slides makes the first four). A text of too many lines goes on
+"table": {"header", "rows", "align"}, "note", "notes", "cover": bool, "final": bool}
+(docgen.parse_slides makes the first four). "notes" (lines) are the presenter's: the
+slide's notes page, on the master's notes master, else on a plain one added with a
+theme of its own; a slide cut over more slides has them on its first. A text of too many lines goes on
 over more slides ("Title (2/3)"); at most ADAPTER_PPTX_MAX_SLIDES (default 30)
 slides are written, a "final" slide (the sources) being the last to go.
 
@@ -229,7 +231,8 @@ def _table_slides(slide, chunks, area, chain):
         item = dict(slide, title="%s (%d/%d)" % (slide.get("title") or "", number, len(specs)),
                     bullets=[text for kind, text in chunk if kind == "b"],
                     body=[text for kind, text in chunk if kind == "p"],
-                    part=(number, len(specs)), chain=chain)
+                    part=(number, len(specs)), chain=chain,
+                    notes=slide.get("notes") if number == 1 else None)
         if page is None:
             del item["table"]
             item["note"] = ""
@@ -268,7 +271,8 @@ def split_slides(slides, area=None):
             out.append(dict(slide, title="%s (%d/%d)" % (slide.get("title") or "", number,
                                                          len(chunks)),
                             bullets=[text for kind, text in chunk if kind == "b"],
-                            body=[text for kind, text in chunk if kind == "p"]))
+                            body=[text for kind, text in chunk if kind == "p"],
+                            notes=slide.get("notes") if number == 1 else None))
     return out
 
 
@@ -643,7 +647,9 @@ def _relationships(data, drop, add=()):
     return ooxml_write.serialize(part)
 
 
-def _presentation(data, ids):
+def _presentation(data, ids, notes_master=None):
+    """presentation.xml with the slide list `ids` (and a notesMasterIdLst naming
+    `notes_master`, the rId of a notes master the package did not have)."""
     part = ooxml_write.parse(data)
     root = part.root
     for child in list(root):
@@ -656,6 +662,12 @@ def _presentation(data, ids):
                     child.remove(ext)
             if not len(child):
                 root.remove(child)
+    if notes_master:
+        masters = [i for i, child in enumerate(list(root))
+                   if child.tag.rsplit("}", 1)[-1] == "sldMasterIdLst"]
+        listing = ET.Element("{%s}notesMasterIdLst" % P)
+        ET.SubElement(listing, "{%s}notesMasterId" % P, {"{%s}id" % R: notes_master})
+        root.insert(masters[0] + 1 if masters else 0, listing)
     last = -1
     for index, child in enumerate(list(root)):
         if child.tag.rsplit("}", 1)[-1] in ("sldMasterIdLst", "notesMasterIdLst",
@@ -690,6 +702,75 @@ def _app(count):
             '</Properties>' % count).encode("utf-8")
 
 
+# -- the speaker notes -------------------------------------------------------------------
+
+NOTES_TYPE = ooxml_guard.OOXML + "presentationml.notesSlide+xml"
+NOTES_MASTER_TYPE = ooxml_guard.OOXML + "presentationml.notesMaster+xml"
+THEME_TYPE = ooxml_guard.OOXML + "theme+xml"
+# the notes page (portrait, notesSz): the slide's picture above, the notes below
+_NOTES_IMAGE = (381000, 685800, 6096000, 3429000)
+_NOTES_BODY = (685800, 4343400, 5486400, 4114800)
+
+
+def _notes_shape(shape_id, name, ph, frame, body):
+    geometry = ('<a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm>'
+                '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>' % frame if frame else "")
+    locks = ' noRot="1" noChangeAspect="1"' if ph.startswith('type="sldImg"') else ""
+    return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name="%s"/><p:cNvSpPr><a:spLocks noGrp="1"%s/>'
+            '</p:cNvSpPr><p:nvPr><p:ph %s/></p:nvPr></p:nvSpPr><p:spPr>%s</p:spPr>%s</p:sp>'
+            % (shape_id, name, locks, ph, geometry, body))
+
+
+def _notes_master_xml():
+    """A plain notes master (the slide's picture, the notes in the theme's body font)
+    for a master that has none, the built-in one among them."""
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:notesMaster %s>'
+            '<p:cSld><p:bg><p:bgPr><a:solidFill><a:schemeClr val="bg1"/></a:solidFill>'
+            '<a:effectLst/></p:bgPr></p:bg><p:spTree>%s%s%s</p:spTree></p:cSld>'
+            '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1"'
+            ' accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5"'
+            ' accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:notesStyle>'
+            '<a:lvl1pPr marL="0" algn="l"><a:spcBef><a:spcPts val="300"/></a:spcBef>'
+            '<a:defRPr sz="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill>'
+            '<a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></p:notesStyle>'
+            '</p:notesMaster>'
+            % (docgen._PPTX_NS, docgen._PPTX_GROUP,
+               _notes_shape(2, "Slide Image", 'type="sldImg" idx="2"', _NOTES_IMAGE, ""),
+               _notes_shape(3, "Notes", 'type="body" idx="1"', _NOTES_BODY,
+                            '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody>'))
+            ).encode("utf-8")
+
+
+def _notes_xml(text, lang):
+    """The notes page of a slide: a paragraph a line of `text`, word for word."""
+    paragraphs = "".join(_para(line, lang, bullet=False)
+                         for line in str(text).split("\n") if line.strip())
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:notes %s><p:cSld>'
+            '<p:spTree>%s%s%s</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/>'
+            '</p:clrMapOvr></p:notes>'
+            % (docgen._PPTX_NS, docgen._PPTX_GROUP,
+               _notes_shape(2, "Slide Image", 'type="sldImg"', None, ""),
+               _notes_shape(3, "Notes", 'type="body" idx="1"', None,
+                            '<p:txBody><a:bodyPr/><a:lstStyle/>%s</p:txBody>'
+                            % (paragraphs or "<a:p/>")))).encode("utf-8")
+
+
+def _free(taken, pattern, number=1):
+    while (pattern % number).casefold() in taken:
+        number += 1
+    name = pattern % number
+    taken.add(name.casefold())
+    return name
+
+
+def _rels_xml(rels):
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="%s">'
+            '%s</Relationships>' % (PKG, "".join(
+                '<Relationship Id="%s" Type="%s/%s" Target="%s"/>'
+                % (rid, ooxml_guard.REL.rstrip("/"), kind, docgen.escape(target))
+                for rid, kind, target in rels))).encode("utf-8")
+
+
 def build(package, slides, title="", lang="en", max_slides=None):
     """The deck `slides` on the master of `package` (an ooxml_guard.OoxmlPackage
     of a .pptx/.potx): the .pptx bytes. FillError(reason), see the module."""
@@ -712,6 +793,24 @@ def build(package, slides, title="", lang="en", max_slides=None):
     charts_dir = posixpath.join(posixpath.dirname(main), "charts")
     taken = {name.casefold() for name in keep}
     chart_number = 0
+    ppt_dir = posixpath.dirname(main)
+    notes_master, new_master = None, None
+    if any(str(slide.get("notes") or "").strip() for slide in slides):
+        notes_master = next((rel.target for rel in package.rels(main)
+                             if rel.kind == "notesMaster" and not rel.external
+                             and rel.target in keep), None)
+        if notes_master is None:
+            notes_master = _free(taken, posixpath.join(ppt_dir, "notesMasters",
+                                                       "notesMaster%d.xml"))
+            theme = _free(taken, posixpath.join(ppt_dir, "theme", "theme%d.xml"))
+            changes[notes_master] = _notes_master_xml()
+            changes[ooxml_guard.rels_name(notes_master)] = _rels_xml([(
+                "rId1", "theme", posixpath.relpath(theme, posixpath.dirname(notes_master)))])
+            changes[theme] = docgen._PPTX_THEME.encode("utf-8")
+            types += [(notes_master, NOTES_MASTER_TYPE), (theme, THEME_TYPE)]
+            new_master = "rIdNotesMaster"
+            added.append((new_master, "notesMaster", posixpath.relpath(notes_master, ppt_dir)))
+    notes_dir = posixpath.join(ppt_dir, "notesSlides")
     for number, slide in enumerate(slides, 1):
         xml, layout, charts = _slide_xml(slide, template, tag)
         name = posixpath.join(slides_dir, "slide%d.xml" % number)
@@ -730,6 +829,15 @@ def build(package, slides, title="", lang="en", max_slides=None):
             rels.append('<Relationship Id="%s" Type="%s/chart" Target="%s"/>'
                         % (rid, ooxml_guard.REL.rstrip("/"),
                            posixpath.relpath(chart_name, slides_dir)))
+        if notes_master and str(slide.get("notes") or "").strip():
+            notes = _free(taken, posixpath.join(notes_dir, "notesSlide%d.xml"), number)
+            changes[notes] = _notes_xml(slide["notes"], tag)
+            changes[ooxml_guard.rels_name(notes)] = _rels_xml([
+                ("rId1", "notesMaster", posixpath.relpath(notes_master, notes_dir)),
+                ("rId2", "slide", posixpath.relpath(name, notes_dir))])
+            types.append((notes, NOTES_TYPE))
+            rels.append('<Relationship Id="rIdNotes1" Type="%s/notesSlide" Target="%s"/>'
+                        % (ooxml_guard.REL.rstrip("/"), posixpath.relpath(notes, slides_dir)))
         changes[rels_name] = (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="%s">'
             '%s</Relationships>' % (PKG, "".join(rels))).encode("utf-8")
@@ -739,7 +847,7 @@ def build(package, slides, title="", lang="en", max_slides=None):
         added.append(("rIdSlide%d" % number, "slide", posixpath.relpath(name, posixpath.dirname(
             main))))
     try:
-        changes[main] = _presentation(package.data(main), ids)
+        changes[main] = _presentation(package.data(main), ids, new_master)
         main_rels = ooxml_guard.rels_name(main)
         changes[package._name(main_rels)] = _relationships(
             package.data(main_rels), _SLIDE_RELS, added)
