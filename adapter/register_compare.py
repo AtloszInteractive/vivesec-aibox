@@ -16,8 +16,10 @@ Here the box compares them itself, over every row the RAG indexed:
         {"contexts": [...], "info": {...}}
 
 Two tables are compared on a column of record identifiers ("M-26-04411") whose
-values they share. The identifiers one of them has and the other lacks are
-listed. Contradictions: a column both tables write (the same label) with
+values they share; a column of bare numbers only under an identifier's label
+("torzsszam": 10250, 44/1). The identifiers one of them has and the other lacks are
+listed, with the name the table writes for each ("10250 (Nádasdi Kitti)": the
+employee the attendance export has and the employee register lacks, UC38). Contradictions: a column both tables write (the same label) with
 another value for the same record; for an export beside a log, a column of the
 export an event of the log starts with ("beerkezes" / "beérkezés, mintaátvétel")
 whose time the log writes otherwise, or that the log has no such event for. An
@@ -58,10 +60,21 @@ _ASKS = re.compile(
     r"|discrepan\w*|differ\w*|conflict\w*|disagree\w*|(?:do|does)\s+not\s+match"
     r"|mangle[rt]|manglende|modstrid\w*|afvig\w*|uoverensstem\w*|stemmer\s+ikke"
     r"|fehl(?:t|en|ende[nrsm]?)|fehlend\w*|widerspr\w*|abweich\w*|stimm(?:t|en)\s+nicht"
-    r"|unstimmig\w*)", re.IGNORECASE)
+    r"|unstimmig\w*"
+    # 44/1 (AF2, UC38): "melyik kérés nem rendelkezik HR-jóváhagyással vagy belépési adattal"
+    r"|nem\s+rendelkez\w*|(?:has|have)\s+no|har\s+(?:ingen|ikke)|(?:hat|haben)\s+kein\w*)",
+    re.IGNORECASE)
 _ID_VALUE = re.compile(r"^(?=[^\s]*\d)(?=[^\s]*[A-Za-zÀ-ž])[A-Za-zÀ-ž0-9][\w\-/.]{2,39}$")
 _ID_HEADER = re.compile(r"(?:^|_|\b)(?:id|azonos[ií]t\w*|k[oó]d|code|nr|no|number|sz[aá]m"
                         r"|nummer|kennung)(?:$|_|\b)", re.IGNORECASE)
+# 44/1 (AF2): a column of bare numbers is a record identifier only under an identifier's
+# label ("torzsszam" 10250, "dolgozo_id"), never a count ("darabszam", "oraszam").
+_NUMBER_ID_VALUE = re.compile(r"^\d{4,12}$")
+_NUMBER_ID_HEADER = re.compile(r"(?:^|_)(?:\w*_)?(?:id|azonosito\w*|\w*szam|nr|no|number"
+                               r"|\w*nummer|kennung|kod|code)$")
+_COUNT_HEADER = re.compile(r"darab|ora|mennyiseg|osszeg|ertek|count|qty|antal|anzahl"
+                           r"|menge|betrag|amount")
+_NAME_HEADER = re.compile(r"^(?:\w+_)?(?:nev|name|navn)$")
 _DATETIME = [
     re.compile(r"^(?P<y>\d{4})[-./](?P<m>\d{1,2})[-./](?P<d>\d{1,2})\.?"
                r"(?:[ T]+(?P<H>\d{1,2})[:.](?P<M>\d{2})(?::\d{2})?)?$"),
@@ -159,7 +172,27 @@ def _key_column(sheet):
                        and parse_moment(v) is None
                        and register_tally.parse_amount(v) is None) >= ID_SHARE]
     found.sort(key=lambda h: (0 if _ID_HEADER.search(fold(h)) else 1, sheet.headers.index(h)))
+    if found:
+        return found[0]
+    # 44/1 (AF2, UC38): an employee register keyed by a bare "torzsszam" (10250)
+    found = [h for h in sheet.headers
+             if _NUMBER_ID_HEADER.search(fold(h).strip()) and not _COUNT_HEADER.search(fold(h))
+             and _share(sheet.rows, h, lambda v: bool(_NUMBER_ID_VALUE.match(v))) >= ID_SHARE]
     return found[0] if found else None
+
+
+def _labelled(table, idents):
+    """The identifiers with the name a table writes for each ("10250 (Nádasdi Kitti)"), so
+    the answer can name the record (44/1)."""
+    column = next((h for h in table.sheet.headers if _NAME_HEADER.match(fold(h).strip())), None)
+    if column is None:
+        return list(idents)
+    out = []
+    for ident in idents:
+        name = next(((r.get(column) or "").strip() for r in table.by_id.get(ident, ())
+                     if (r.get(column) or "").strip()), "")
+        out.append("%s (%s)" % (ident, name) if name else ident)
+    return out
 
 
 def _names_column(header, text):
@@ -258,8 +291,10 @@ def _contexts(result, documents):
                  a.name, len(a.sheet.rows), b.name, len(b.sheet.rows), a.key,
                  "" if fold(a.key) == fold(b.key) else " / \"%s\"" % b.key,
                  len(result["shared"])),
-             "In %s but not in %s at all: %s" % (a.name, b.name, _listed(result["only_a"])),
-             "In %s but not in %s at all: %s" % (b.name, a.name, _listed(result["only_b"])),
+             "In %s but not in %s at all: %s" % (a.name, b.name,
+                                                 _listed(_labelled(a, result["only_a"]))),
+             "In %s but not in %s at all: %s" % (b.name, a.name,
+                                                 _listed(_labelled(b, result["only_b"]))),
              # 41/3: the records in both, so no answer reads one of them as missing
              "In both tables: %s" % _listed(result["shared"])]
     if result.get("checked"):
