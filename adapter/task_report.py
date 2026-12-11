@@ -3543,16 +3543,35 @@ def _bullets(items, styles):
     return "".join(docgen.docx_paragraph("", "- " + item, styles) for item in items if item)
 
 
-def _source_lines(report):
+def _source_lines(report, short=False):
+    """The sources as lines ("path, sheet: N rows"); `short`: the file names only (a slide;
+    the full paths go to its notes)."""
     lang = report["lang"]
     lines = []
+
+    def name(path):
+        return str(path).replace("\\", "/").rsplit("/", 1)[-1] if short and path else path
+
     for entry in (report["sources"] or {}).get("tables") or []:
-        where = ", ".join(str(part) for part in (entry.get("path"), entry.get("sheet")) if part)
+        where = ", ".join(str(part) for part in (name(entry.get("path")), entry.get("sheet"))
+                          if part)
         lines.append("%s: %s" % (where or phrase("table", lang, table=entry.get("table")),
                                  phrase("rows", lang, n=entry.get("rows") or 0)))
     for path in (report["sources"] or {}).get("documents") or []:
-        lines.append("%s (%s)" % (path, phrase("document", lang)))
+        lines.append("%s (%s)" % (name(path), phrase("document", lang)))
     return lines
+
+
+def _sources_slide(report):
+    """The deck's last slide: the source files by name, their full paths in its notes."""
+    lines = _source_lines(report, short=True)
+    if not lines:
+        return None
+    slide = {"title": phrase("sources", report["lang"]), "bullets": lines, "final": True}
+    full = _source_lines(report)
+    if full != lines:
+        slide["notes"] = "\n".join(full)
+    return slide
 
 
 def _extract_note(table, spec, shown, lang):
@@ -4093,9 +4112,9 @@ def _outline_slides(report):
         else:
             slides.append(dict(extra, title=title, bullets=lines))
     if deck.get("source") == "design" and slides:
-        sources = _source_lines(report)
+        sources = _sources_slide(report)
         if sources:
-            slides.append({"title": phrase("sources", lang), "bullets": sources, "final": True})
+            slides.append(sources)
     return slides
 
 
@@ -4153,9 +4172,9 @@ def deck_slides(report):
     # the assumptions and open questions are the presenter's, on the summary (else the
     # first slide after the cover)
     _add_notes(slides[1 if len(slides) > 1 else 0], _bullet_notes(report))
-    sources = _source_lines(report)
+    sources = _sources_slide(report)
     if sources:
-        slides.append({"title": phrase("sources", lang), "bullets": sources, "final": True})
+        slides.append(sources)
     return slides
 
 

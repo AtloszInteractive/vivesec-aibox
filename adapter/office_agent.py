@@ -2306,6 +2306,18 @@ class Task:
                 else:
                     raise
 
+    def _prose_from_text(self):
+        """Whether a plan without steps is a valid answer to a prose request: only when
+        documents give the text, or no table holds a row. A presentation asked of a
+        spreadsheet alone (no document text) is written from the steps' tables, so a
+        planner that leaves them out is asked again."""
+        if not self.prose:
+            return False
+        if self.sources:
+            return True
+        return not any(entry.get("rows") for entry in self.store.catalog()
+                       if entry.get("kind") == "source")
+
     def _plan_once(self):
         system = self._planner_system()
         user = self._context(planner=True) + self._library_text()
@@ -2319,7 +2331,8 @@ class Task:
             reply = self._call("plan", None, system, prompt, history, budget)
             try:
                 plan = parse_plan(reply, tables, self.limits.max_steps, self.library,
-                                  allow_empty=bool(self._recipe_outputs()) or self.prose)
+                                  allow_empty=bool(self._recipe_outputs()) or
+                                  self._prose_from_text())
             except _BadReply as e:
                 error = str(e)
                 if unsure:

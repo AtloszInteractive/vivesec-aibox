@@ -4321,10 +4321,14 @@ sample's old one.
   presenter's `notes` (the assumptions and open questions go there). A chart
   only names a stored table, its label column and 1–3 numeric columns
   (`bar`/`line`/`pie`, 2–12 rows); its data are drawn from the rows, never the
-  model's. A table is shown at most once. A wrong table or column is asked
-  again once, then left out. Titles, bullets, key figures and notes are
+  model's. A table is shown at most once as a table; a chart may draw other
+  columns of it, never the same columns twice. A wrong table or column is asked
+  again once, then left out; a table or chart slide left without it is a
+  bullet slide when it has 2 bullets or more, else it goes (its notes to the
+  slide before). Titles, bullets, key figures and notes are
   number-checked like the outline's bullets (`[KITÖLTENDŐ]`). The sources go
-  on a last slide; the bullets are fitted like the report's own deck's (at most
+  on a last slide, by file name (the full paths in its notes); the bullets are
+  fitted like the report's own deck's (at most
   5 short ones, the rest in the notes). `ADAPTER_DECK_DESIGN=off` keeps the report's own deck.
 - **The built-in look is a template** (`docgen.builtin_template`). Every deck
   without a company master goes on a generated slide master through the same
@@ -4360,7 +4364,9 @@ sample's old one.
   text document (Word, docx, összefoglaló, summary, levél, jegyzőkönyv,
   leírás …; a Word sample is the sample filler's) tells the planner that the box writes the
   text itself: a plan without steps is then a valid answer (no retries, no
-  "the task produced no result"). When the engine computed nothing for it --
+  "the task produced no result"), but only when the documents give text or no
+  table holds a row: a presentation of spreadsheets alone is asked for its
+  steps again (the slides show their tables). When the engine computed nothing for it --
   no step, or every step done without a row while the planner listed a part
   of the request as not covered -- one model call (one correction) writes the
   report's title, summary and sections from the documents' text
