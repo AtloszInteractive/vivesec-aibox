@@ -958,7 +958,8 @@ shares with the root host side (`matrix_updater/power.py`). The host writes
 `host.json` every minute (uptime, load, memory, disks, GPU, the encrypted volume,
 our containers and units) and `state.json` (the shutdown under way, how long the
 last one took to stop the services); the adapter reads both reduced to known
-fields. `GET /api/v1/ui/admin/power` shows them; `POST /api/v1/ui/admin/power/request`
+fields, leaving out the containers and units (what runs on the machine stays
+there: `power.py show`). `GET /api/v1/ui/admin/power` shows them; `POST /api/v1/ui/admin/power/request`
 (`{"action": "poweroff"|"reboot", "mode": "wait"|"now"}`, while waiting also
 `{"action": "cancel"}` or `{"action": "now"}`) writes `request.json`. One machine
 runs every instance, so the administrator of any of them may shut it down and every

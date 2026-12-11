@@ -742,12 +742,6 @@ export type PowerHost = {
     power_w: number | null;
   } | null;
   vault: { configured: boolean; open: boolean };
-  containers: {
-    name: string;
-    state: string;
-    health: "healthy" | "unhealthy" | "starting" | null;
-  }[];
-  units: { name: string; active: string; sub: string | null }[];
   enabled: boolean;
   update_busy: boolean;
   drain_minutes: number | null;
