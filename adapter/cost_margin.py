@@ -19,7 +19,7 @@ two hour columns, no or several cost rates. The billed revenue and the margin ar
 out (the cost stays) when no single invoice table with one amount column bills the
 client, or its dates fall outside the time sheet's months. Stdlib only.
 
-    precompute(question, tables, texts, more_texts=None)
+    precompute(question, tables, texts, more_texts=None, surplus=False)
         tables      [(path, chunks in reading order, document record)] the table files
         texts       [(path, text)] the passages the cost rate is looked for in
         more_texts  () -> [(path, text)], read only when `texts` give no cost rate
@@ -254,8 +254,9 @@ def _row_text(row, headers):
     return "; ".join("%s: %s" % (h, row[h]) for h in headers if row.get(h))
 
 
-def precompute(question, tables, texts, more_texts=None):
-    """See the module text."""
+def precompute(question, tables, texts, more_texts=None, surplus=False):
+    """See the module text. `surplus`: the box worked the unbilled surplus out too
+    (unbilled_fees, 43/2), the closing line points to it."""
     if not asks(question):
         return None
     parsed = []
@@ -370,9 +371,11 @@ def precompute(question, tables, texts, more_texts=None):
         info["clients"][client] = item
     out.append("These figures answer only the cost, margin or profitability the question "
                "asks for: give them with the calculation written out (hours × rate, billed − "
-               "cost) and cite this passage. They change no other figure: work out any other "
-               "amount asked for (e.g. what is billable but not yet billed) from the sources "
-               "and their rules, as without this passage.")
+               "cost) and cite this passage. They change no other figure: %s" % (
+                   "the unbilled (surplus) amount is the one of the box's UNBILLED SURPLUS "
+                   "PRE-CALCULATION passage." if surplus else
+                   "work out any other amount asked for (e.g. what is billable but not yet "
+                   "billed) from the sources and their rules, as without this passage."))
     context = {"text": "\n".join(out), "display": "\n".join(out[2:5]),
                "source_path": path, "title": name, "corpus_id": None, "page_number": None,
                "chunk_id": None, "score": 1.0, "origin": ORIGIN, "margins": margins}

@@ -3866,6 +3866,25 @@ notes when still missing) when a two-part question's answer gives no margin the 
 worked out. Anything unclear (two rates or hours columns, no client
 column, a table not indexed whole, billing of other months or in two tables) means no
 note and the earlier path. The answer debug holds it under `cost_margin`.
+43/2 (AE2 UC39 after 43/1: the unbilled surplus 226 000 in every run, the right 302 500
+adds the quota overruns): `unbilled_fees.py` works the unbilled surplus out the same
+way. When a chat question asks for the unbilled amount (`nem számlázott`, unbilled …),
+the box takes the fee items (a code with one price per hour or per unit, e.g. "9 000 Ft /
+megkezdett 100 tétel") from the whole text files of the scope that name a client of the
+time sheet, prices the client's unbilled rows (the time sheet's only billing column) of
+an hourly item, and for an item priced per unit over a quota ("kereten felül") takes the
+client's quota (the contract table's only column in that unit, "600 tétel/hó") off its
+count (the only numeric column named by the unit in a table of the same month, blocks
+rounded up only when the item says started blocks). What the invoice table bills under
+a quota item's code is taken off its overrun; the flat fee is not. It goes to the model
+as a second note before the margin's, whose closing line then points to it, and
+`asked_figures` asks again when the answer gives no surplus the note worked out. Unbilled
+rows with no fee item are listed unpriced and the total is then not held. Anything
+unclear (two prices for one item, no quota wording, no single quota or count column,
+a block price without "megkezdett", no invoice table, another month, a file indexed in
+part) means no note. The answer debug holds it under `unbilled_fees`. `billed_offset`
+leaves a number alone when its clause names the margin (`fedezet`), so "140 000 −
+256 200 (all hours' cost)" is not read as a surplus missing its billed part.
 
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its

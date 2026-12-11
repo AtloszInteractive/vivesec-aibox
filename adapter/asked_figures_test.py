@@ -96,6 +96,26 @@ class MissingTest(unittest.TestCase):
         self.assertNotIn("PRE-CALCULATION", af.rule(["ügyfél fedezete"]))
         self.assertEqual(af.box_margins([{"origin": "register-compare", "margins": ["1"]}]), [])
 
+    def test_a_surplus_other_than_the_box_s_misses_it(self):
+        # 43/2 (AE2): after 43/1 the model gave the hourly items only (226 000), without
+        # the quota overruns the box's note adds (302 500)
+        contexts = [{"origin": "cost-margin", "margins": ["−116 200 Ft"]},
+                    {"origin": "unbilled-fees", "surpluses": ["302 500 Ft"]}]
+        margins, surpluses = af.box_margins(contexts), af.box_surpluses(contexts)
+        self.assertEqual(surpluses, ["302 500 Ft"])
+        wrong = "A többlet 226 000 Ft. Fedezet: −116 200 Ft."
+        self.assertEqual(af.missing(wrong, UC39, (), margins), [])
+        self.assertEqual(af.missing(wrong, UC39, (), margins, surpluses),
+                         ["Kőröshegyi Asztalosüzem Kft. októberi nem számlázott, "
+                          "felülvizsgálandó többlete"])
+        self.assertEqual(af.missing("A többlet 302\u00a0500 Ft. Fedezet: −116 200 Ft.", UC39,
+                                    (), margins, surpluses), [])
+        rule = af.rule(af.missing(wrong, UC39, (), margins, surpluses), margins, surpluses)
+        self.assertIn("UNBILLED SURPLUS PRE-CALCULATION passage works the unbilled surplus "
+                      "out from every unbilled row and every quota overrun: 302 500 Ft", rule)
+        self.assertNotIn("COST AND MARGIN", rule)
+        self.assertEqual(af.box_surpluses([{"origin": "cost-margin", "surpluses": ["1"]}]), [])
+
     def test_rule_and_note_quote_the_question(self):
         found = ["ügyfél fedezete"]
         self.assertIn("'ügyfél fedezete'", af.rule(found))

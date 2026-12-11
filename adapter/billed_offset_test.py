@@ -42,7 +42,13 @@ class FoundTest(unittest.TestCase):
         contexts = _contexts()
         for text in (RIGHT,
                      "Az átalánydíj 140 000 Ft [#2]; az önköltség 256 200 Ft; a fedezet "
-                     "140 000 − 256 200 = −116 200 Ft."):
+                     "140 000 − 256 200 = −116 200 Ft.",
+                     # 43/2 (x432): "összes óra" read as a total once made the margin's
+                     # calculation an unbilled one, and the box wrote 256 200 for it
+                     "**Ügyfél fedezete: −116 200 Ft** [#8]\n\nA fedezet kiszámítása: a "
+                     "számlázott bevétel (140 000 Ft [#8]) mínusz az összes óra belső "
+                     "önköltsége (30,5 óra × 8 400 Ft/óra = 256 200 Ft), tehát 140 000 − "
+                     "256 200 = −116 200 Ft [#8]."):
             self.assertEqual(bo.found(text, contexts), [], text)
         # unbilled minus unbilled is no billed amount
         self.assertEqual(bo.found("Nem számlázott többlet: 302 500 − 54 000 = 248 500 Ft.",
