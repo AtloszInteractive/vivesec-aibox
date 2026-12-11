@@ -1279,7 +1279,7 @@ class RuleSourcesTest(StoreCase):
                         source={"file": "kerdessor.csv"})
         model = ScriptedModel(
             plan(step("ertekek", output=True), parameters=[
-                {"name": "darab", "value": 85, "unit": "db", "source": "document",
+                {"name": "darab", "value": 85, "unit": "db", "source": "request",
                  "quote": "85 db szállítása 8 héten belül"},
                 {"name": "sor", "value": 8, "unit": "hét", "source": "document",
                  "quote": "K11; Kereskedelmi; 85 db szállítása 8 héten"},

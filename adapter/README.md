@@ -4318,7 +4318,8 @@ the arithmetic finds wrong still is.
   percentage and no type word (`date`) as its unit; an unverified one gets a
   worded assumption instead of the engine's English note. A parameter quoted from a
   row of a source table (a CSV or workbook requirement list; 44/5, AF6 UC20 .60 "85 db
-  szállítása 8 héten belül") is the document's, not unverified: the check reads each
+  szállítása 8 héten belül") is the document's, not unverified (one the planner said the
+  request states becomes the document's): the check reads each
   row's cells joined and as "header: cell", never the parameter table's own rows. A percent column whose
   numbers are percentage points (8 for 8%) is shown as it is, never multiplied by
   100 again; the table analyst keeps shares as fractions and lists the columns to

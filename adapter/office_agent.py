@@ -1789,15 +1789,18 @@ class Task:
         quote = office_extract.normalize(item["quote"] or "")
         texts = [self.request, self.context, json.dumps(self.params, ensure_ascii=False)] + \
             [text for _, text in self.sources]
-        found = len(quote) >= office_extract.MIN_QUOTE and \
-            (any(quote in office_extract.normalize(text) for text in texts) or
-             any(quote in line for line in self._table_lines()))
+        in_text = any(quote in office_extract.normalize(text) for text in texts)
+        in_table = not in_text and any(quote in line for line in self._table_lines())
+        found = len(quote) >= office_extract.MIN_QUOTE and (in_text or in_table)
         if found and item["value"] is not None:
             checked = office_extract.value_in_quote(item["value"], item["unit"], quote)
             found = checked is not None
             if found:
                 item = dict(item, value=office_extract.plain_number(checked[0]),
                             unit=checked[1] or None)
+        if found and in_table and item["source"] == "request":
+            # the words are a source table's, not the request's (UC20 .60 K11)
+            item = dict(item, source="document")
         return item if found else dict(item, source="unverified")
 
     def _table_lines(self):
