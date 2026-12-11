@@ -89,6 +89,7 @@ import docgen
 import gpu_gate
 import letter_findings
 import pptx_master
+import rank_claims
 import report_layout
 import source_instruction
 import spelling
@@ -607,6 +608,25 @@ TEXT = {
         "tælles som en post",
         "{where}: keine Zeile, die wie eine Zwischen- oder Gesamtsumme aussieht "
         "(Quellzeilen {rows}), wird als Datensatz gezählt"),
+    # 44/3 (AF4): a sheet's row of the result against the sheet's own total row
+    "control_period_total": (
+        "{table}: the rows that stand for a sheet give the figures of the sheet's own "
+        "total row (differing: {items})",
+        "{table}: a lapokat képviselő sorok a lap saját végösszegsorának (Összeredmény) "
+        "számait adják (eltér: {items})",
+        "{table}: rækkerne, der står for et ark, giver tallene fra arkets egen totalrække "
+        "(afviger: {items})",
+        "{table}: die Zeilen, die für ein Blatt stehen, geben die Zahlen der eigenen "
+        "Summenzeile des Blatts wieder (abweichend: {items})"),
+    "control_period_base": (
+        "{table}: a change of the current part year is computed against the same period "
+        "of the earlier year, not its full year (against the full year: {items})",
+        "{table}: a tárgyév változását az előző év azonos időszakához méri, nem a teljes "
+        "évhez (a teljes évhez mérve: {items})",
+        "{table}: ændringen i det løbende delår beregnes mod samme periode året før, ikke "
+        "hele året (mod hele året: {items})",
+        "{table}: die Veränderung des laufenden Teiljahres wird am gleichen Zeitraum des "
+        "Vorjahres gemessen, nicht am ganzen Jahr (am ganzen Jahr: {items})"),
     "control_period": (
         "The selected files hold data of the period the request names ({period}; their "
         "dates: {found})",
@@ -2195,6 +2215,37 @@ def _check(found, grounding):
     return total, bad
 
 
+def _written_figures(text):
+    """(value, tolerance) of every number a text writes, each way it reads."""
+    out = []
+    for _, _, _, body, scale in numbers_in(text):
+        for value, decimals in _readings(body):
+            out.append((value * scale, 0.5 * 10 ** -decimals * scale * (1 + 1e-9)))
+    return out
+
+
+def _ranks(found, report):
+    """44/3 (AF4): {where: [finding]} of the sentences that rank a table's rows otherwise
+    than the table does (rank_claims.misranked)."""
+    out = {}
+    for where, value in _texts(found):
+        wrong = rank_claims.misranked(value, report["tables"], _written_figures)
+        if wrong:
+            out[where] = wrong
+    return out
+
+
+def _remove_from(found, where, spans):
+    kind, _, index = where.partition(":")
+    if kind in ("title", "summary"):
+        found[kind], removed = remove_sentences(found[kind], spans)
+    else:
+        section = found["sections"][int(index)]
+        field = "heading" if kind == "heading" else "text"
+        section[field], removed = remove_sentences(section[field], spans)
+    return removed
+
+
 def _call(model, system, user, history=None):
     reply = model(system, user, history=history, num_predict=EDITOR_NUM_PREDICT,
                   timeout=EDITOR_TIMEOUT)
@@ -2230,9 +2281,17 @@ def _edit(report, result, model, grounding, items, background=""):
                 "numbers": total, "grounded": total - sum(len(v) for v in bad.values())}
         missing = _missing_translations(report, items, translations)
         english = _english_words(report, found, user)
-        if not bad and not missing and not english:
+        ranks = _ranks(found, report)
+        if not bad and not missing and not english and not ranks:
             break
         asks = []
+        for wrong in [item for found_ranks in ranks.values() for item in found_ranks][:4]:
+            asks.append("Your text names %s as the %s rows of the table \"%s\" by \"%s\", but "
+                        "the table's own order gives %s: name the rows in the table's order "
+                        "(read them off the table, never pick them)." % (
+                            ", ".join(wrong["named"]),
+                            "largest" if wrong["largest_first"] else "smallest (most negative)",
+                            wrong["table"], wrong["column"], ", ".join(wrong["expected"])))
         if bad:
             written = []
             for spans in bad.values():
@@ -2421,6 +2480,15 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
                     field = "heading" if kind == "heading" else "text"
                     section[field], removed = remove_sentences(section[field], spans)
                 check["removed"] += removed
+            # 44/3 (AF4): a ranking the editor did not set right goes, as a figure would
+            for where, wrong in _ranks(found, report).items():
+                text = dict(_texts(found))[where]
+                spans = [(at, at + 1, "") for item in wrong
+                         for at in [item["start"]] + [i + 1 for i in range(item["start"],
+                                                                           item["end"] - 1)
+                                                      if text[i] == "\n"]]
+                removed = _remove_from(found, where, spans)
+                report["editor"].setdefault("misranked", []).extend(removed)
             if any(control.get("status") == "failed" for control in report["controls"]):
                 # 40/5: no "consistent" beside a failed control
                 for where, value in _texts(found):

@@ -300,6 +300,14 @@ class SummaryRowsTest(unittest.TestCase):
                          {"file": "f.xlsx", "sheet": "2023", "summary_of": "forgalom"})
         self.assertEqual(self.store.origins("forgalom_totals"), ["forgalom_totals"])
 
+    def test_the_total_row_keeps_its_ratios_apart(self):
+        entry = self.store.load("lapok", ["Lap", "2022", "2023", "Változás %"],
+                                [["Bramac", 200, 100, -50], ["Villas", 100, 80, -20],
+                                 ["Összeredmény", 300, 180, -40]], summaries=True)
+        self.assertEqual(entry["summary"]["totals"], [{
+            "row": 4, "label": "Összeredmény", "values": {"c_2022": 300, "c_2023": 180},
+            "verified": True, "ratios": {"valtozas": -40}}])
+
     def test_without_summaries_or_summary_rows_nothing_changes(self):
         entry = self.store.load("nyers", self.HEADER, self.ROWS)
         self.assertEqual((entry["rows"], "summary" in entry), (6, False))

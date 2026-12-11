@@ -2031,6 +2031,42 @@ class FileTotalTest(unittest.TestCase):
                       "(forrássorok: 4) sem számít adatsornak",
                       [c["rule"] for c in report["controls"]])
 
+    def test_a_change_against_the_full_year_leaves_the_result_partial(self):
+        # 44/3 (AF4): the part year 2023 against the whole of 2022 halves the change
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("com", ["Vevőkörzet", "Megrendelő", "2022 évérték", "2022 azonos időszak",
+                           "2023 évérték"],
+                   [["BUDAPEST", "M1", 100, 90, 60], ["PEST", "M2", 200, 180, 150],
+                    ["Összeredmény", None, 300, 270, 210]], summaries=True,
+                   source={"file": "f.xlsx", "path": "/d/f.xlsx", "sheet": "COM"})
+        query = ("SELECT 'COM' AS \"Lap\", sum(c_2023_evertek) AS \"2023\", "
+                 "round(sum(c_2023_evertek) * 1.0 / sum({base}) - 1, 4) AS \"Változás\" "
+                 "FROM com")
+        model = ScriptedModel(
+            plan(step("lapok", "per sheet", uses=["com"], output=True, title="Lapok")),
+            sql(query.format(base="c_2022_evertek")), json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run("Forgalom laponként", store, "WORK PACK", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "incomplete")
+        control = next(c for c in result["controls"] if c["name"].startswith("period_base"))
+        self.assertIn("COM, Változás: -0.3 against the full year 2022 (against its same "
+                      "period: -0.2222)", control["rule"])
+        self.assertIn("same period of the earlier year", model.calls[-1]["user"])
+        import task_report
+        report = task_report.describe(result)
+        self.assertTrue(any(c["rule"].startswith("Lapok: a tárgyév változását az előző év "
+                                                 "azonos időszakához méri")
+                            for c in report["controls"]))
+        # the same period as the base passes
+        model = ScriptedModel(
+            plan(step("lapok", "per sheet", uses=["com"], output=True, title="Lapok")),
+            sql(query.format(base="c_2022_azonos_idoszak")))
+        result = office_agent.run("Forgalom laponként", store, "WORK PACK", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.DONE)
+
 
 class ParseTest(unittest.TestCase):
     TABLES = ["szamla", "partner"]

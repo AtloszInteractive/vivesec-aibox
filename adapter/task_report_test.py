@@ -384,6 +384,29 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(report["summary"], "Az L1 OEE-je 84,6%, a sor azonban jó.")
         self.assertEqual(report["sections"][0]["text"], "A szabály azonban egyértelmű.")
 
+    def test_a_ranking_other_than_the_tables_own_is_asked_again_then_left_out(self):
+        # 44/3 (AF4): the second of the table left out of "the largest decreases"
+        result = fake_result(controls=[])
+        result["tables"].append({
+            "name": "Régiók", "table": "regiok", "origin": "plan", "step": "regiok",
+            "columns": ["Vevőkörzet", "Változás"], "keys": ["korzet", "valtozas"],
+            "formats": None,
+            "rows": [["BUDAPEST", -638.0], ["BÁCS-KISKUN ÉSZAK", -719.1],
+                     ["BÁCS-KISKUN DÉL", -120.5], ["HEVES", -451.0], ["BÉKÉS", -282.8]]})
+        wrong = editor(sections=[{"heading": "Régiók", "text": "Csökkent. A legnagyobb "
+                                  "csökkenés: BÁCS-KISKUN ÉSZAK (-719,1), HEVES (-451,0), "
+                                  "BÉKÉS (-282,8).", "tables": ["t3"]}])
+        model = agent_test.ScriptedModel(wrong, wrong)
+        report = tr.describe(result, model)
+        self.assertIn("Your text names BÁCS-KISKUN ÉSZAK, HEVES, BÉKÉS as the smallest (most "
+                      "negative) rows of the table \"Régiók\" by \"Változás\", but the "
+                      "table's own order gives BÁCS-KISKUN ÉSZAK, BUDAPEST, HEVES",
+                      model.calls[1]["user"])
+        self.assertEqual(report["sections"][0]["text"], "Csökkent.")
+        self.assertEqual(report["editor"]["misranked"], [
+            "A legnagyobb csökkenés: BÁCS-KISKUN ÉSZAK (-719,1), HEVES (-451,0), BÉKÉS "
+            "(-282,8)."])
+
     def test_a_query_alias_reads_as_words_unless_it_is_camel_case(self):
         self.assertEqual([tr.pretty_label(label) for label in
                           ("unit_price", "Új_érték", "Uj_atlag_ertek", "TotalAmount",

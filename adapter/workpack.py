@@ -39,10 +39,12 @@ import time
 
 import corpus
 import drivestore
+import period_columns
 import requirement_register
 import source_exclude
 import source_instruction
 import secondary_source
+import summary_rows
 import wsfs
 from tablestore import TableError
 
@@ -628,6 +630,7 @@ class WorkPack:
                 lines.append(store.schema_text(
                     [name], sample_rows=requirement_register.shown(store, name) or SAMPLE_ROWS))
                 lines.extend(_table_notes(catalog.get(name) or {}))
+                lines.extend(_column_notes(catalog.get(name) or {}))
                 lines.extend(_summary_notes(store, catalog.get(name) or {}))
             if pack_file.text.strip():
                 lines.append("TEXT %d characters%s: %s" % (
@@ -686,6 +689,29 @@ def _table_notes(entry):
     return out
 
 
+def _column_notes(entry):
+    """44/3 (AF4): the ratio columns of a table with summary rows (a result row holds the
+    ratio of its sums there) and the period of its year columns (full year, same period,
+    current part year), for the planner."""
+    columns = [column for column in entry.get("columns") or []
+               if column.get("type") == "number"]
+    out = []
+    if entry.get("summary"):
+        ratios = [column["name"] for column in columns
+                  if summary_rows.not_additive(column.get("original"))]
+        if ratios:
+            out.append("  ratio columns: %s hold a ratio, share or average per row, not an "
+                       "amount: never SUM or AVG them over rows; a group's or the file's "
+                       "ratio is computed from the sums of the columns it is made of"
+                       % ", ".join(ratios))
+    source = entry.get("source") or {}
+    context = [source.get(key) for key in ("file", "path", "title")] + \
+        [str(note) for note in source.get("notes") or [] if note]
+    out.extend(period_columns.describe(
+        [(column["name"], column.get("original")) for column in columns], context))
+    return out
+
+
 def _summary_notes(store, entry):
     """R-K2: what the engine took out of a table as the file's own summary rows, and
     the table that holds them, for the planner."""
@@ -715,9 +741,13 @@ def _summary_notes(store, entry):
     if not parts:
         return out
     for total in summary.get("totals") or []:
-        out.append("  file total (row %s%s): %s" % (
+        ratios = total.get("ratios") or {}
+        out.append("  file total (row %s%s): %s%s" % (
             total["row"], ", \"%s\"" % _excerpt(total["label"], 40) if total.get("label") else "",
-            ", ".join("%s = %s" % (column, value) for column, value in total["values"].items())))
+            ", ".join("%s = %s" % (column, value) for column, value in total["values"].items()),
+            "; its ratio columns: %s" % ", ".join(
+                "%s = %s" % (column, value) for column, value in ratios.items())
+            if ratios else ""))
     if summary.get("filled"):
         out.append("  filled down: %s (the file shows these labels only on the first row of "
                    "each group; the engine repeated them on the rows below)"
