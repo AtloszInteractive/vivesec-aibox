@@ -1223,7 +1223,7 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertEqual(model.calls, [])
         self.assertEqual([s["title"] for s in tr.deck_slides(report)],
                          ["OEE 2025", "Összefoglaló", "Gépek",
-                          "Eredménytáblák", "Megjegyzések", "Források"])
+                          "Eredménytáblák", "Források"])
         _, deck, model = self.plan("OEE gépenként 2025-ben.")                  # not a deck task
         self.assertIsNone(deck)
         self.assertEqual(model.calls, [])
@@ -1419,10 +1419,12 @@ class PptxReportTest(unittest.TestCase):
         slides = tr.deck_slides(self.report())
         self.assertEqual([s["title"] for s in slides],
                          ["OEE 2025", "Összefoglaló", "Gépek", "Eredménytáblák",
-                          "Megjegyzések", "Források"])
+                          "Források"])
         self.assertTrue(slides[0]["cover"])
         self.assertTrue(slides[-1]["final"])
         self.assertEqual(slides[1]["bullets"], ["Az L1 sor OEE-je 84,6%, a cél 85%."])
+        # the assumptions and open questions are the presenter's notes, not a slide
+        self.assertEqual(slides[1]["notes"], "\n".join(tr._bullet_notes(self.report())))
         # the section's text and its table are one slide
         self.assertEqual(slides[2]["bullets"], ["A tábla 2 gépet mutat."])
         table = slides[2]["table"]
@@ -1470,7 +1472,7 @@ class PptxReportTest(unittest.TestCase):
         report = tr.describe(fake_result(), agent_test.ScriptedModel(editor(sections=sections)))
         slides = tr.deck_slides(report)
         self.assertEqual([s["title"] for s in slides],
-                         ["OEE 2025", "Összefoglaló", "Gépek", "Lines", "Megjegyzések",
+                         ["OEE 2025", "Összefoglaló", "Gépek", "Lines",
                           "Források"])
         self.assertEqual(slides[2]["table"]["rows"][0][0], "over limit")
         self.assertNotIn("bullets", slides[3])
@@ -1492,7 +1494,7 @@ class PptxReportTest(unittest.TestCase):
     def test_on_a_company_master_the_slides_use_its_layouts_and_not_the_samples_text(self):
         data = tr.render_pptx(self.report(), master=self.master(), now=0)
         slides, parts = self.slides(data)
-        self.assertEqual(len(slides), 6)
+        self.assertEqual(len(slides), 5)
         text = b"".join(parts.values())
         self.assertNotIn(b"Q3 old", text)
         self.assertIn(b'<p:ph type="ctrTitle"/>', parts["ppt/slides/slide1.xml"])
@@ -1506,7 +1508,7 @@ class PptxReportTest(unittest.TestCase):
         builtin = ooxml_guard.check(docgen.render_pptx("## A\n- b"), "pptx", name="a.pptx")
         data = tr.render_pptx(self.report(), master=builtin, now=0)
         slides, parts = self.slides(data)
-        self.assertEqual(len(slides), 6)
+        self.assertEqual(len(slides), 5)
         self.assertIn(b"ViVeSec", parts["ppt/theme/theme1.xml"])
 
     def test_the_slide_limit_keeps_the_sources(self):
@@ -1514,6 +1516,45 @@ class PptxReportTest(unittest.TestCase):
             slides, _ = self.slides(tr.render_pptx(self.report(), now=0))
         self.assertEqual(len(slides), 4)
         self.assertIn("rules.docx", slides[-1])
+
+
+class DeckFitTest(unittest.TestCase):
+    LONG = ("Az L2 sor rendelkezésre állása a negyedév során végig elmaradt a tervtől. "
+            "A leállások fele karbantartás volt, a többi anyaghiány és átállás, ezért a "
+            "karbantartási terv a legfontosabb.")
+
+    def test_a_slide_shows_five_short_bullets_and_the_rest_is_the_presenters(self):
+        table = {"header": ["Régió", "Bevétel"], "rows": [["Nyugat", "1\u00a0042,5"],
+                                                           ["Kelet", "250"]]}
+        bullets = ["A Nyugat 1 042,5 M Ft, a Kelet 250 M Ft.", "A tábla 2 régiót mutat.",
+                   self.LONG, "c", "d", "e", "f"]
+        slide = tr._fit_slide({"title": "T", "bullets": bullets, "table": table,
+                               "notes": "A modell jegyzete."})
+        self.assertEqual(slide["bullets"], [
+            "A tábla 2 régiót mutat.",
+            "Az L2 sor rendelkezésre állása a negyedév során végig elmaradt a tervtől.",
+            "c", "d", "e"])
+        self.assertEqual(slide["notes"].split("\n"), [
+            "A modell jegyzete.", "A Nyugat 1 042,5 M Ft, a Kelet 250 M Ft.", self.LONG, "f"])
+        self.assertEqual(tr._fit_slide({"title": "S", "bullets": bullets, "final": True})
+                         ["bullets"], bullets)
+
+    def test_a_long_bullet_without_a_short_first_sentence_stays_whole(self):
+        line = "x" * 130 + ", kb. 12 db"
+        self.assertEqual(tr._fit_slide({"title": "T", "bullets": [line]})["bullets"], [line])
+
+    def test_a_table_is_on_one_slide_under_readable_headers(self):
+        sections = [{"heading": "Gépek", "text": "Első.", "tables": ["t1"]},
+                    {"heading": "Újra", "text": "Második.", "tables": ["t1"]}]
+        result = fake_result()
+        result["tables"][0]["columns"][1] = "plant_code"
+        report = tr.describe(result, agent_test.ScriptedModel(editor(sections=sections)))
+        slides = tr.deck_slides(report)
+        machines = [s for s in slides if s.get("table") and s["table"]["header"][0] == "Machine"]
+        self.assertEqual([s["title"] for s in machines], ["Gépek"])
+        self.assertEqual(next(s for s in slides if s["title"] == "Újra")["bullets"],
+                         ["Második."])
+        self.assertIn("Plant code", machines[0]["table"]["header"])
 
 
 class FileTotalFiguresTest(unittest.TestCase):

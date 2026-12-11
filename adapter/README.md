@@ -4228,7 +4228,11 @@ sample's old one.
   `/ui/task/save {output: "report", format: "pptx"}` (cover with the date at the
   caller's `utc_offset`, the summary, a slide per section with its text and its
   first table below it, the section's other tables on a slide each under their
-  names, the notes, the sources last), and a `.pptx`/`.potx` sample (a file
+  names, a table once, the sources last; at most 5 short bullets a slide: a
+  bullet whose figures are all in the slide's table, the rest of a long bullet
+  after its first sentence, the bullets past the fifth, and the assumptions and
+  open questions are the presenter's notes, `task_report._fit_slide`; a column
+  written as an identifier reads as words, `unit_price` → `Unit price`), and a `.pptx`/`.potx` sample (a file
   or a library template) is filled with the same slides on its own master
   (`template.format` `pptx`, `summary {slides, layouts}`; no model call: the
   text is the report editor's, already number-checked, the figures the
@@ -4275,7 +4279,8 @@ sample's old one.
   model's. A table is shown at most once. A wrong table or column is asked
   again once, then left out. Titles, bullets, key figures and notes are
   number-checked like the outline's bullets (`[KITÖLTENDŐ]`). The sources go
-  on a last slide. `ADAPTER_DECK_DESIGN=off` keeps the report's own deck.
+  on a last slide; the bullets are fitted like the report's own deck's (at most
+  5 short ones, the rest in the notes). `ADAPTER_DECK_DESIGN=off` keeps the report's own deck.
 - **The built-in look is a template** (`docgen.builtin_template`). Every deck
   without a company master goes on a generated slide master through the same
   renderer as a master (`pptx_master.build`): its layouts are a dark cover, a
