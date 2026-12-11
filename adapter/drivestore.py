@@ -62,6 +62,8 @@ DEFAULT_EXTENSIONS = (
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp",
 )
 DEFAULT_WRITERS = ("role:admin",)
+# The default rooms (ADAPTER_DEFAULT_ROOMS) already handled once, in the store root.
+DEFAULT_ROOMS_FILE = "default-rooms.json"
 
 MAX_SEGMENT_BYTES = 255
 MAX_PATH_BYTES = 1024
@@ -146,6 +148,24 @@ def parse_writers(raw, warn=_warn):
             continue
         out.add(principal)
     return frozenset(out)
+
+
+def parse_default_rooms(raw, prefix=None, warn=_warn):
+    """The room names of ADAPTER_DEFAULT_ROOMS: names or room roots under the
+    drive prefix (/storage/drives/common/), blank or comma separated. An entry
+    that is not one room is dropped with a warning."""
+    prefix = corpus.norm(prefix or corpus.DRIVE_PREFIX)
+    out = []
+    for item in (raw or "").replace(",", " ").split():
+        try:
+            room, rest = split_path(item if item.startswith("/") else prefix + "/" + item, prefix)
+        except StoreError:
+            room, rest = None, None
+        if room is None or rest:
+            warn("ignoring ADAPTER_DEFAULT_ROOMS entry %r (not a room under %s)" % (item, prefix))
+        elif room not in out:
+            out.append(room)
+    return out
 
 
 def may_write(writers, access):
@@ -487,6 +507,44 @@ class DriveStore:
                 raise StoreError("not_empty", "the room holds files", 409)
             shutil.rmtree(self._local(root))
         return True
+
+    def ensure_default_rooms(self, names, known=lambda root: False):
+        """Create each default room (ADAPTER_DEFAULT_ROOMS) once: a name is
+        remembered in default-rooms.json whether it was created or already
+        there (on disk or `known`, e.g. in the index), so a room an
+        administrator deleted is not brought back. Returns the created roots;
+        StoreError while the store is not usable."""
+        self._ready()
+        path = os.path.join(self.root, DEFAULT_ROOMS_FILE)
+        created = []
+        with self.lock:
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    done = json.load(handle).get("done")
+            except FileNotFoundError:
+                done = []
+            except (OSError, ValueError, AttributeError) as e:
+                _warn("%s unreadable (%s); no default room is created" % (path, e))
+                return []
+            if not isinstance(done, list):
+                _warn("%s malformed; no default room is created" % path)
+                return []
+            todo = [name for name in names if name not in done]
+            if not todo:
+                return []
+            for name in todo:
+                root = self.prefix + "/" + name
+                if self.kind(root) is None and not os.path.lexists(self._local(root)) \
+                        and not known(root):
+                    os.mkdir(self._local(root), 0o750)
+                    created.append(root)
+                done.append(name)
+            tmp = path + ".tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump({"done": done}, handle, ensure_ascii=False)
+            os.replace(tmp, path)
+        return created
 
     def tail_events(self, limit=200):
         """The newest `limit` entries of the event log, newest first."""

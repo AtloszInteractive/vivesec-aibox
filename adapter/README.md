@@ -638,6 +638,7 @@ store.
 | `ADAPTER_UPLOAD_MAX_BYTES` | `20971520` | Largest upload (20 MiB, the RAG's `RAG_MAX_FILE_BYTES`); raise both together. Keep nginx (`AIBOX_HTTPS_MAX_BODY`) and clamd (`AIBOX_CLAMAV_MAX_MB`) at or above it. |
 | `ADAPTER_UPLOAD_EXTENSIONS` | indexable types and Office templates | Allowed extensions, or `*`. The default also takes `.dotx`, `.xltx`, `.potx` (scanned and stored, not indexed), so a task can use one as its sample, and (R-Kö1) `.odt`, `.ods`, `.odp`, `.eml`, `.msg`, `.zip` (indexed; the readable files inside a message or archive become sources of their own, see the RAG's `RAG_ARCHIVE_*` limits). clamd scans an archive or message whole, as before. |
 | `ADAPTER_STORE_WRITERS` | `role:admin` | Principals that may upload, create folders and delete. |
+| `ADAPTER_DEFAULT_ROOMS` | *(none)* | Rooms created (and indexed) on start, names or paths (`/storage/drives/common/`). Each only once: `default-rooms.json` in the store root remembers it, so a room an administrator deletes stays deleted. Waits while the storage is locked. The Spark installer sets it on the Matrix from `MATRIX_TUNNEL_DEFAULT_DRIVES`. |
 
 The clamd container is `scripts/jetson/standalone/clamav_deploy.py`. By
 default the upload limit equals the RAG limit (`RAG_MAX_FILE_BYTES`, 20 MiB),

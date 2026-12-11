@@ -181,8 +181,9 @@ MATRIX_UPDATE=off
 # off: only identities mapped by hand (manage.py tunnel-map set) get in.
 #MATRIX_TUNNEL_AUTOCREATE=analyst
 # Rooms (space or comma separated paths) every automatically created user starts in,
-# so the first sign-in works. Empty: no rooms, an administrator adds them.
-#MATRIX_TUNNEL_DEFAULT_DRIVES=/storage/drives/kozos/
+# so the first sign-in works. The Matrix creates them on its first start (once: a room
+# an administrator deletes stays deleted). Empty: no rooms, an administrator adds them.
+#MATRIX_TUNNEL_DEFAULT_DRIVES=/storage/drives/common/
 # on (default): the ViVeSecBox owner (its requests carry VVS-Permissions: ...,owner)
 # gets its user and the admin role on every visit; a former owner stays admin until
 # an administrator removes it. off: administrators only from manage.py tunnel-map promote.

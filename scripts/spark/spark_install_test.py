@@ -390,6 +390,14 @@ class InstancesTest(unittest.TestCase):
         conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + "ADAPTER_OFFICE_AGENT=off\n")
         self.assertEqual(self.env_of(si.adapter_args(conf, "k", conf["INSTANCES"][0]))["ADAPTER_OFFICE_AGENT"], "off")
 
+    def test_the_matrix_creates_the_rooms_new_tunnel_users_start_in(self):
+        conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE)
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_DEFAULT_ROOMS"],
+                         "/storage/drives/common/")
+        self.assertNotIn("ADAPTER_DEFAULT_ROOMS", self.env_of(si.adapter_args(conf, "k", conf["INSTANCES"][0])))
+        conf = self.settings("MATRIX_TUNNEL_DEFAULT_DRIVES=\n")
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_DEFAULT_ROOMS"], "")
+
     def test_ports_collide_with_nothing(self):
         own = "MATRIX_OLLAMA=own\nMATRIX_OLLAMA_URL=http://127.0.0.1:11435\n"
         for conf, port_line in (("", "MATRIX_UI_PORT=8088"), ("", "MATRIX_UI_PORT=7476"),

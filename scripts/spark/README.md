@@ -699,8 +699,12 @@ moves the data (never on an update). The default is `off`; a value that is neith
 
 A ViVeSecBox user's first visit through the tunnel creates its own user
 (`vvs-<hash>`, role analyst, in the rooms of `MATRIX_TUNNEL_DEFAULT_DRIVES`,
-default `/storage/drives/kozos/`; empty = no rooms, it then sees nothing until an
-administrator gives it rooms; `MATRIX_TUNNEL_AUTOCREATE=off` turns this off). The owner of the
+default `/storage/drives/common/`; empty = no rooms, it then sees nothing until an
+administrator gives it rooms; `MATRIX_TUNNEL_AUTOCREATE=off` turns this off). The Matrix
+adapter creates these rooms on its first start (`ADAPTER_DEFAULT_ROOMS`), once: a room an
+administrator deletes is not created again. Earlier kits defaulted to
+`/storage/drives/kozos/` and the room had to be created by hand; a box that keeps that room
+sets `MATRIX_TUNNEL_DEFAULT_DRIVES=/storage/drives/kozos/` in `matrix.conf`. The owner of the
 ViVeSecBox (its requests carry `VVS-Permissions: write,owner`) becomes the
 administrator on its own visit, and gets the role back on every visit
 (`MATRIX_TUNNEL_OWNER_ADMIN=on`, the default). A former owner stays an
@@ -716,7 +720,7 @@ A local administrator for the web page, and mapping an identity by hand:
 
 ```bash
 docker exec -it vivesec-auth python /app/auth_service/manage.py create-user admin --role admin --temporary
-docker exec -it vivesec-auth python /app/auth_service/manage.py create-user anna --drive /storage/drives/kozos/
+docker exec -it vivesec-auth python /app/auth_service/manage.py create-user anna --drive /storage/drives/common/
 docker exec -it vivesec-auth python /app/auth_service/manage.py tunnel-map set <VVS-User> anna
 docker exec -it vivesec-auth python /app/auth_service/manage.py tunnel-map show
 ```

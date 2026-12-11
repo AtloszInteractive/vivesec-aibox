@@ -5189,7 +5189,7 @@
       "default": "",
       "allowed": "absolute room paths, comma or space separated",
       "fail_safe": "An invalid entry is ignored with a warning; empty means no rooms.",
-      "impact": "Rooms every user created through the tunnel (AUTH_TUNNEL_AUTOCREATE, the owner) starts in, so the first sign-in works. Existing users are not changed. The Spark installer sets it from MATRIX_TUNNEL_DEFAULT_DRIVES (default /storage/drives/kozos/).",
+      "impact": "Rooms every user created through the tunnel (AUTH_TUNNEL_AUTOCREATE, the owner) starts in, so the first sign-in works. Existing users are not changed. The Spark installer sets it from MATRIX_TUNNEL_DEFAULT_DRIVES (default /storage/drives/common/).",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -5357,6 +5357,19 @@
       "allowed": "comma-separated principals: role:<r>, group:<g>, user:<u>, everyone",
       "fail_safe": "Unset is role:admin. Malformed entries are dropped with a warning; a list without a usable entry lets nobody write. Group and role entries match only when the membership is known (ADAPTER_DIRECTORY=token).",
       "impact": "Who may upload, create folders and delete in the standalone file store. Reading needs only the room (token drives) and the ACL (ADAPTER_ACL_RULES); writing needs both and this.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_DEFAULT_ROOMS",
+      "component": "adapter",
+      "category": "scope",
+      "type": "list",
+      "default": "",
+      "allowed": "room names or room paths under the drive prefix (/storage/drives/common/), blank or comma separated",
+      "fail_safe": "Empty creates no room. An entry that is not one room is ignored with a warning; an unreadable default-rooms.json in the store creates none.",
+      "impact": "Rooms the file store creates (and indexes) on the adapter's start, each only once: default-rooms.json in ADAPTER_STORE_DIR remembers them, so a room an administrator deleted stays deleted. Waits while the storage is locked. The Spark installer sets it on the Matrix from MATRIX_TUNNEL_DEFAULT_DRIVES.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -6524,10 +6537,10 @@
       "component": "install",
       "category": "scope",
       "type": "list",
-      "default": "/storage/drives/kozos/",
+      "default": "/storage/drives/common/",
       "allowed": "room paths, separated by blanks or commas; empty: none",
       "fail_safe": "Empty gives automatically created users no room until an administrator adds one.",
-      "impact": "The rooms every automatically created ViVeSecBox user starts in.",
+      "impact": "The rooms every automatically created ViVeSecBox user starts in. The installer passes them to the Matrix adapter as ADAPTER_DEFAULT_ROOMS, so they exist from its first start.",
       "change": "install",
       "secret": false,
       "internal": false

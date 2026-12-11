@@ -374,5 +374,35 @@ class DiskTest(StoreTestBase):
         self.assertEqual(caught.exception.status, 503)
 
 
+class DefaultRoomsTest(StoreTestBase):
+    def test_parse(self):
+        warnings = []
+        self.assertEqual(drivestore.parse_default_rooms(
+            "/storage/drives/common/, Közös common /storage/drives/a/b ../x /etc/x",
+            warn=warnings.append), ["common", "Közös"])
+        self.assertEqual(len(warnings), 3)
+        self.assertEqual(drivestore.parse_default_rooms(None), [])
+
+    def test_each_room_is_created_once(self):
+        self.store.create_room("cases")
+        created = self.store.ensure_default_rooms(["common", "cases", "indexed"],
+                                                  known=lambda root: root.endswith("/indexed"))
+        self.assertEqual(created, ["/storage/drives/common"])
+        self.assertEqual(self.store.rooms(), ["/storage/drives/cases", "/storage/drives/common"])
+        # A default room an administrator deleted is not brought back.
+        self.store.remove_room("/storage/drives/common")
+        self.assertEqual(self.store.ensure_default_rooms(["common", "cases", "indexed"]), [])
+        self.assertEqual(self.store.rooms(), ["/storage/drives/cases"])
+        # A room added to the list later is created.
+        self.assertEqual(self.store.ensure_default_rooms(["common", "team"]), ["/storage/drives/team"])
+
+    def test_an_unreadable_record_creates_nothing(self):
+        self.store.rooms()
+        with open(os.path.join(self.root, drivestore.DEFAULT_ROOMS_FILE), "w") as handle:
+            handle.write("{broken")
+        self.assertEqual(self.store.ensure_default_rooms(["common"]), [])
+        self.assertEqual(self.store.rooms(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

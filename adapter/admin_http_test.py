@@ -195,6 +195,27 @@ class AdminHttpTest(StandaloneHttpCase):
         actions = [e["action"] for e in reversed(self.store.tail_events())]
         self.assertEqual(actions, ["room_create", "room_delete"])
 
+    def test_default_rooms_are_created_on_start_once(self):
+        locked, waits = [True], []
+
+        def wait(seconds):
+            waits.append(seconds)
+            locked[0] = False
+
+        with patch.object(self.service, "DEFAULT_ROOMS", ["common"]), \
+                patch.object(self.service.STORAGE, "is_locked", lambda: locked[0]):
+            # A locked volume is waited for; nothing is created on it.
+            self.assertEqual(self.service._ensure_default_rooms(sleep=wait), [PREFIX + "/common"])
+            self.assertEqual(len(waits), 1)
+            self.assertEqual(self.store.kind(PREFIX + "/common"), "folder")
+            self.assertIn(PREFIX + "/common", self.rag.paths("/index/upsert/directory"))
+            self.assertEqual(self.store.tail_events()[0]["user"], "system")
+            status, body = self.admin("POST", "/api/v1/ui/admin/rooms/delete", {"path": PREFIX + "/common"})
+            self.assertEqual(status, 200, body)
+            # The next start does not bring the deleted room back.
+            self.assertEqual(self.service._ensure_default_rooms(sleep=wait), [])
+        self.assertIsNone(self.store.kind(PREFIX + "/common"))
+
     def test_a_room_with_files_or_pending_uploads_is_kept(self):
         self.admin("POST", "/api/v1/ui/admin/rooms/create", {"name": "cases"})
         status, _ = self.upload(ROOM + "/a.txt")
