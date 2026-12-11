@@ -69,6 +69,9 @@ Phases:
                the box's own CA (MATRIX_WEB_PKI=own) or from /etc/vivesec-matrix/web-pki (files)
     updater    signed updates (matrix_updater, MATRIX_UPDATE): its libraries from the
                kit's wheels, a check timer and the approval path unit
+    power      the box status for the administration pages (every minute) and, with
+               MATRIX_POWER_CONTROL=on (default), shutting down or restarting from them
+               (matrix_updater/power.py: waits for every instance's jobs, then systemctl)
     verify     every service answers; the gateway refuses what it must refuse
 """
 import argparse
@@ -99,7 +102,7 @@ SRC = HERE.parents[1]
 KIT = SRC.parent
 
 PHASES = ("preflight", "firewall", "vault", "ollama", "gate", "dirs", "images", "clamav", "auth", "graph", "core",
-          "tunnel", "web", "updater", "verify")
+          "tunnel", "web", "updater", "power", "verify")
 CONF_FILE = Path("/etc/vivesec-matrix/matrix.conf")
 ROOT = Path("/var/lib/vivesec-matrix")
 STATE_FILE = ROOT / "install-state"
@@ -135,17 +138,19 @@ VAULT_UNIT = "aibox-vault.service"
 # Every service that reads or writes ROOT starts only once the volume is open.
 VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service", WEB_UNIT,
                     "vivesec-matrix-pki-sync.service", "vivesec-matrix-updater-check.service",
-                    "vivesec-matrix-updater-request.service")
+                    "vivesec-matrix-updater-request.service", "vivesec-matrix-power-request.service",
+                    "vivesec-matrix-power-status.service", "vivesec-matrix-power-boot.service")
 # Their timers and path unit only start those services, so they need no drop-in, and must not get
 # one: timers.target and paths.target come before basic.target, every service (aibox-vault too)
 # after it, so ordering a timer or path unit after aibox-vault is a cycle. systemd breaks it by
 # dropping a job of its own choice: paths.target at boot, docker's stop at shutdown (the
 # Dokumentum AI's containers then die uncleanly). They are only stopped while the data moves.
 VAULT_TRIGGERS = ("vivesec-matrix-pki-sync.timer", "vivesec-matrix-updater-check.timer",
-                  "vivesec-matrix-updater-request.path")
+                  "vivesec-matrix-updater-request.path", "vivesec-matrix-power-status.timer",
+                  "vivesec-matrix-power-request.path")
 # A path unit started at boot, before the volume opened, watches the folder below the mount point
 # and never sees the requests written on the volume: vault.py restarts it once mounted.
-VAULT_REARM = ("vivesec-matrix-updater-request.path",)
+VAULT_REARM = ("vivesec-matrix-updater-request.path", "vivesec-matrix-power-request.path")
 VAULT_DROPIN = "vivesec-matrix-vault.conf"
 PARTNER_PKI = Path("/run/vivetech-vivesec-adapter/pki")
 PARTNER_ADAPTER_UNIT = "vivetech-vivesec-adapter.service"
@@ -245,6 +250,8 @@ DEFAULTS = {
     "MATRIX_UPDATE": "off",
     "MATRIX_UPDATE_URL": "",
     "MATRIX_UPDATE_CHANNEL": "stable",
+    "MATRIX_POWER_CONTROL": "on",
+    "MATRIX_POWER_DRAIN_MINUTES": "60",
     "MATRIX_TUNNEL_AUTOCREATE": "analyst",
     "MATRIX_TUNNEL_OWNER_ADMIN": "on",
     "MATRIX_TUNNEL_DEFAULT_DRIVES": "/storage/drives/kozos/",
@@ -541,6 +548,14 @@ def settings(conf_text="", env=None, read_instance=None):
     if values["MATRIX_UPDATE"] == "on" and not re.match(
             r"^https://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?$", values["MATRIX_UPDATE_URL"]):
         raise InstallError("MATRIX_UPDATE=on needs MATRIX_UPDATE_URL, an https:// URL")
+    # An unclear answer stops: the page must not get (or lose) the power over the machine by a typo.
+    values["MATRIX_POWER_CONTROL"] = values["MATRIX_POWER_CONTROL"].strip().lower()
+    if values["MATRIX_POWER_CONTROL"] not in ("on", "off"):
+        raise InstallError("MATRIX_POWER_CONTROL must be on or off, not %r" % values["MATRIX_POWER_CONTROL"])
+    drain = str(values["MATRIX_POWER_DRAIN_MINUTES"]).strip()
+    if not drain.isdigit() or not 1 <= int(drain) <= 1440:
+        raise InstallError("MATRIX_POWER_DRAIN_MINUTES must be 1-1440 minutes, not %r" % drain)
+    values["MATRIX_POWER_DRAIN_MINUTES"] = int(drain)
     values["MATRIX_VAULT"] = values["MATRIX_VAULT"].strip().lower()
     values["MATRIX_VAULT_UNLOCK"] = values["MATRIX_VAULT_UNLOCK"].strip().lower()
     values["MATRIX_VAULT_SIZE"] = values["MATRIX_VAULT_SIZE"].strip().upper()
@@ -1743,6 +1758,7 @@ def phase_dirs(conf):
         log("DIRS_OK instance %s %s" % (instance["id"], root))
     if not any(instance["id"] == MAIN for instance in selected):
         watch_instance_updates(conf)
+        watch_instance_power(conf)
 
 
 def machine_dirs(conf):
@@ -1915,6 +1931,7 @@ def adapter_args(conf, rag_key, instance=None):
         "ADAPTER_FEEDBACK_DIR": "/data/feedback", "ADAPTER_STORE_DIR": "/data/files",
         "ADAPTER_TEMPLATES_DIR": "/data/templates", "ADAPTER_ACL_RULES": "/data/acl-rules.json",
         "ADAPTER_QUERY_LOG_DIR": "/data/querylog", "ADAPTER_UPDATES_DIR": "/data/updates",
+        "ADAPTER_POWER_DIR": "/data/power",
         "ADAPTER_CLAMD": "127.0.0.1:%d" % conf["MATRIX_CLAMAV_PORT"],
         "ADAPTER_CHAT_POLICY": "locked_hybrid", "ADAPTER_GEN_MODEL": conf["MATRIX_GEN_MODEL"],
         "ADAPTER_GENERATE": "auto", "ADAPTER_THINK": profile["think"],
@@ -3421,6 +3438,109 @@ def phase_updater(conf):
                                              conf["MATRIX_UPDATE_URL"]))
 
 
+POWER_STATUS_TIMER = "vivesec-matrix-power-status.timer"
+POWER_REQUEST_PATH = "vivesec-matrix-power-request.path"
+POWER_BOOT_UNIT = "vivesec-matrix-power-boot.service"
+POWER_UNITS = (POWER_STATUS_TIMER, POWER_BOOT_UNIT, POWER_REQUEST_PATH)
+
+
+def power_shares(conf):
+    """Every instance's power folder: its adapter's /data/power (ADAPTER_POWER_DIR)."""
+    return [instance_root(instance) / "adapter" / "power" for instance in all_instances(conf)]
+
+
+def power_units(conf):
+    """The host side of shutting the box down from an administration page (matrix_updater/power.py).
+    Needs no library of the updater: it runs with MATRIX_UPDATE=off too."""
+    command = "/usr/bin/python3 -S -B %s/src/matrix_updater/power.py" % INSTALLED_KIT.as_posix()
+    return {
+        "vivesec-matrix-power-status.service": """[Unit]
+Description=Matrix AI box status for the administration pages
+
+[Service]
+Type=oneshot
+ExecStart=%s status
+TimeoutStartSec=2min
+Nice=10
+""" % command,
+        POWER_STATUS_TIMER: """[Unit]
+Description=Matrix AI box status every minute
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+""",
+        POWER_BOOT_UNIT: """[Unit]
+Description=Matrix AI power state after a start (how long the last shutdown took)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=%s boot
+TimeoutStartSec=5min
+
+[Install]
+WantedBy=multi-user.target
+""" % command,
+        "vivesec-matrix-power-request.service": """[Unit]
+Description=Matrix AI shutdown or restart of an administrator (waits for the jobs, then systemctl)
+
+[Service]
+Type=oneshot
+ExecStart=%s request
+# The longest wait for the jobs (MATRIX_POWER_DRAIN_MINUTES, at most 24 hours) and some.
+TimeoutStartSec=25h
+""" % command,
+        POWER_REQUEST_PATH: """[Unit]
+Description=Matrix AI shutdown requests from the administration pages
+
+[Path]
+%sMakeDirectory=yes
+DirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target
+""" % "".join("PathExists=%s/request.json\n" % share.as_posix() for share in power_shares(conf)),
+    }
+
+
+def watch_instance_power(conf):
+    """After `--instance`: the new instance's page gets the status and may shut the box down too."""
+    path_unit = UNIT_DIR / POWER_REQUEST_PATH
+    if not (UNIT_DIR / POWER_STATUS_TIMER).is_file():
+        return
+    for share in power_shares(conf):
+        prepare_update_share(share)
+    write_file(path_unit, power_units(conf)[POWER_REQUEST_PATH])
+    run("systemctl", "daemon-reload")
+    if conf["MATRIX_POWER_CONTROL"] == "on":
+        run("systemctl", "restart", POWER_REQUEST_PATH)
+    run("systemctl", "start", "vivesec-matrix-power-status.service", check=False)
+    log("POWER_WATCH %s" % " ".join(share.as_posix() for share in power_shares(conf)))
+
+
+def phase_power(conf):
+    for share in power_shares(conf):
+        prepare_update_share(share)
+    for name, text in power_units(conf).items():
+        write_file(UNIT_DIR / name, text)
+    run("systemctl", "daemon-reload")
+    # The status always: with MATRIX_POWER_CONTROL=off the page shows it and says shutting down is off.
+    for unit in (POWER_STATUS_TIMER, POWER_BOOT_UNIT):
+        run("systemctl", "enable", unit)
+    run("systemctl", "start", POWER_STATUS_TIMER)
+    if conf["MATRIX_POWER_CONTROL"] == "off":
+        run("systemctl", "disable", "--now", POWER_REQUEST_PATH, check=False)
+    else:
+        run("systemctl", "enable", "--now", POWER_REQUEST_PATH)
+    run("systemctl", "start", "vivesec-matrix-power-status.service", check=False)
+    log("POWER_OK control=%s drain=%dmin" % (conf["MATRIX_POWER_CONTROL"], conf["MATRIX_POWER_DRAIN_MINUTES"]))
+
+
 def phase_verify(conf):
     checks = []
 
@@ -3549,6 +3669,10 @@ def phase_verify(conf):
     if conf["MATRIX_UPDATE"] == "on":
         for unit in UPDATER_UNITS:
             check("%s active" % unit, unit_active(unit))
+    check("%s active" % POWER_STATUS_TIMER, unit_active(POWER_STATUS_TIMER))
+    check("%s enabled" % POWER_BOOT_UNIT, unit_enabled(POWER_BOOT_UNIT))
+    if conf["MATRIX_POWER_CONTROL"] == "on":
+        check("%s active" % POWER_REQUEST_PATH, unit_active(POWER_REQUEST_PATH))
     if conf["MATRIX_VAULT"] == "on":
         check("%s is on the encrypted volume" % ROOT,
               ROOT.is_symlink() and os.path.ismount(VAULT_MOUNT)
@@ -3572,7 +3696,8 @@ PHASE_FUNCTIONS = {"preflight": phase_preflight, "firewall": phase_firewall, "va
                    "dirs": phase_dirs,
                    "images": phase_images,
                    "clamav": phase_clamav, "auth": phase_auth, "graph": phase_graph, "core": phase_core,
-                   "tunnel": phase_tunnel, "web": phase_web, "updater": phase_updater, "verify": phase_verify}
+                   "tunnel": phase_tunnel, "web": phase_web, "updater": phase_updater, "power": phase_power,
+                   "verify": phase_verify}
 
 
 def done_phases():
@@ -3592,7 +3717,7 @@ def status(conf):
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
     for unit in (GATE_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
                  "vivesec-matrix-pki-sync.timer", WEB_UNIT, WEB_REFRESH_TIMER, HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER,
-                 *UPDATER_UNITS):
+                 *UPDATER_UNITS, *POWER_UNITS):
         print("%-34s %s" % (unit, run("systemctl", "is-active", unit, check=False).stdout.strip()))
     print("phases done: %s" % " ".join(phase for phase in PHASES if phase in done_phases()))
     print("tunnel: pki=%s firewall=%s port=%d" % (conf["MATRIX_TUNNEL_PKI"], conf["MATRIX_TUNNEL_FIREWALL"],

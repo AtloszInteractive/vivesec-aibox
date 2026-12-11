@@ -520,6 +520,9 @@ const NO_ROOM_TEXT = "No rooms are assigned to you yet. Ask the administrator fo
 const NO_DRIVE_ERROR = /\bno_drive\b/;
 const NO_DRIVE_TEXT =
   "No drive is available to you. Open the AI Box from a ViVeSecBox room that has a drive, or ask the administrator to give you access to one.";
+/** E70: an administrator shuts the box down; it takes no new background work. */
+const SHUTTING_DOWN_TEXT =
+  "The AI Box is shutting down and takes no new tasks. Try again after it is back.";
 /** Test 7, B4: no record rule of the domain profile admits the user (no group). */
 const RECORDS_HIDDEN_TEXT =
   "You are in no group the protected records are shared with, so answers and searches leave them out. Ask an administrator to add you to a group.";
@@ -3283,7 +3286,9 @@ function ViveSecAppInner() {
                   ? tm("The question was stopped.")
                   : noRoomError || noDriveError
                     ? roomText
-                    : `${tm("The AI Box did not answer this question.")} (${detail})`,
+                    : /\bbox_shutting_down\b/.test(detail)
+                      ? tm(SHUTTING_DOWN_TEXT)
+                      : `${tm("The AI Box did not answer this question.")} (${detail})`,
                 // The box kept the parts it read; running it again continues there.
                 ...(action === "analyze" && pane === "chat" && extras?.files?.[0]
                   ? { retryAnalyze: extras.files[0] }

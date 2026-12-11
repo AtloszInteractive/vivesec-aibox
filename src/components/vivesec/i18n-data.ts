@@ -5999,6 +5999,274 @@ const M: Record<string, Tri> = {
     "Der kan ikke søges efter opdateringer lige nu.",
     "Eine Update-Suche ist gerade nicht möglich.",
   ],
+  // ---- E70: shutting the box down ----
+  "{d} d {h} h": ["{d} nap {h} óra", "{d} d. {h} t.", "{d} T. {h} Std."],
+  "{h} h {m} min": ["{h} óra {m} perc", "{h} t. {m} min.", "{h} Std. {m} Min."],
+  "{m} min": ["{m} perc", "{m} min.", "{m} Min."],
+  "Shut down and restart": [
+    "Leállítás és újraindítás",
+    "Luk ned og genstart",
+    "Herunterfahren und Neustart",
+  ],
+  Restart: ["Újraindítás", "Genstart", "Neu starten"],
+  "Shut down": ["Leállítás", "Luk ned", "Herunterfahren"],
+  "This AI Box cannot be shut down from the administration page.": [
+    "Ez az AI Box nem állítható le az adminisztrációs oldalról.",
+    "Denne AI Box kan ikke lukkes ned fra administrationssiden.",
+    "Diese AI Box kann nicht über die Verwaltungsseite heruntergefahren werden.",
+  ],
+  "The status service of the AI Box does not answer, so it cannot be shut down from here.": [
+    "Az AI Box állapotszolgáltatása nem válaszol, ezért innen nem állítható le.",
+    "AI Box' statustjeneste svarer ikke, så den kan ikke lukkes ned herfra.",
+    "Der Statusdienst der AI Box antwortet nicht, daher kann sie hier nicht heruntergefahren werden.",
+  ],
+  "Shutting down from the administration page is switched off on this AI Box.": [
+    "Ezen az AI Boxon ki van kapcsolva az adminisztrációs oldalról történő leállítás.",
+    "Nedlukning fra administrationssiden er slået fra på denne AI Box.",
+    "Das Herunterfahren über die Verwaltungsseite ist auf dieser AI Box ausgeschaltet.",
+  ],
+  "An update is running. Wait until it has finished.": [
+    "Frissítés fut. Várja meg, amíg befejeződik.",
+    "En opdatering kører. Vent, til den er færdig.",
+    "Ein Update läuft. Warten Sie, bis es abgeschlossen ist.",
+  ],
+  "Use these buttons instead of the power button or the power cable: the AI Box first finishes or stops its tasks. It stops the Matrix AI, the Office AI and the connection to the ViVeSecBox together.":
+    [
+      "A bekapcsológomb vagy a tápkábel helyett ezeket a gombokat használja: az AI Box előbb befejezi vagy leállítja a feladatait. A Matrix AI, az Office AI és a ViVeSecBox-kapcsolat együtt áll le.",
+      "Brug disse knapper i stedet for tænd/sluk-knappen eller strømkablet: AI Box afslutter eller stopper først sine opgaver. Matrix AI, Office AI og forbindelsen til ViVeSecBox stopper samtidig.",
+      "Verwenden Sie diese Schaltflächen statt des Ein-/Ausschalters oder des Netzkabels: Die AI Box beendet oder stoppt zuerst ihre Aufgaben. Matrix AI, Office AI und die Verbindung zur ViVeSecBox werden zusammen beendet.",
+    ],
+  "Shut down the AI Box?": [
+    "Leállítja az AI Boxot?",
+    "Lukke AI Box ned?",
+    "AI Box herunterfahren?",
+  ],
+  "Restart the AI Box?": ["Újraindítja az AI Boxot?", "Genstarte AI Box?", "AI Box neu starten?"],
+  "This stops the whole machine: the Matrix AI, the Office AI and the connection to the ViVeSecBox. Signed-in users are not warned.":
+    [
+      "Ez az egész gépet leállítja: a Matrix AI-t, az Office AI-t és a ViVeSecBox-kapcsolatot. A bejelentkezett felhasználók nem kapnak figyelmeztetést.",
+      "Dette stopper hele maskinen: Matrix AI, Office AI og forbindelsen til ViVeSecBox. Brugere, der er logget ind, får ingen advarsel.",
+      "Dies stoppt die ganze Maschine: Matrix AI, Office AI und die Verbindung zur ViVeSecBox. Angemeldete Benutzer werden nicht gewarnt.",
+    ],
+  "Let the running tasks finish first (at most {n} minutes); no new task starts meanwhile": [
+    "Előbb fejeződjenek be a futó feladatok (legfeljebb {n} perc); közben nem indul új feladat",
+    "Lad de kørende opgaver blive færdige først (højst {n} minutter); imens starter ingen ny opgave",
+    "Laufende Aufgaben zuerst beenden lassen (höchstens {n} Minuten); währenddessen startet keine neue Aufgabe",
+  ],
+  "Now: running tasks are interrupted": [
+    "Azonnal: a futó feladatok megszakadnak",
+    "Nu: kørende opgaver afbrydes",
+    "Sofort: laufende Aufgaben werden abgebrochen",
+  ],
+  "The AI Box has no light: it is off when its fan stops. To switch it on again, press its power button.":
+    [
+      "Az AI Boxon nincs jelzőfény: akkor van kikapcsolva, amikor a ventilátora leáll. Újra bekapcsolni a bekapcsológombjával lehet.",
+      "AI Box har ingen lampe: den er slukket, når blæseren stopper. Tryk på tænd/sluk-knappen for at tænde den igen.",
+      "Die AI Box hat keine Leuchte: Sie ist aus, wenn ihr Lüfter stoppt. Zum Wiedereinschalten drücken Sie ihren Einschaltknopf.",
+    ],
+  "The AI Box is unavailable for a few minutes while it restarts.": [
+    "Az AI Box néhány percig nem érhető el, amíg újraindul.",
+    "AI Box er utilgængelig i nogle minutter, mens den genstarter.",
+    "Die AI Box ist einige Minuten nicht erreichbar, während sie neu startet.",
+  ],
+  "Requested by {user}.": ["Kérte: {user}.", "Anmodet af {user}.", "Angefordert von {user}."],
+  "The AI Box has restarted and runs again.": [
+    "Az AI Box újraindult, és ismét fut.",
+    "AI Box er genstartet og kører igen.",
+    "Die AI Box wurde neu gestartet und läuft wieder.",
+  ],
+  "The AI Box has not picked up the request. Check that its power service runs (vivesec-matrix-power-request.path).":
+    [
+      "Az AI Box nem vette át a kérést. Ellenőrizze, hogy fut-e a leállító szolgáltatása (vivesec-matrix-power-request.path).",
+      "AI Box har ikke modtaget anmodningen. Kontrollér, at dens strømtjeneste kører (vivesec-matrix-power-request.path).",
+      "Die AI Box hat die Anfrage nicht übernommen. Prüfen Sie, ob ihr Energiedienst läuft (vivesec-matrix-power-request.path).",
+    ],
+  "Handing the request to the AI Box…": [
+    "A kérés átadása az AI Boxnak…",
+    "Anmodningen gives videre til AI Box…",
+    "Die Anfrage wird an die AI Box übergeben…",
+  ],
+  "Shutting down: waiting for the running tasks": [
+    "Leállítás: várakozás a futó feladatokra",
+    "Lukker ned: venter på de kørende opgaver",
+    "Herunterfahren: Warten auf die laufenden Aufgaben",
+  ],
+  "Restarting: waiting for the running tasks": [
+    "Újraindítás: várakozás a futó feladatokra",
+    "Genstarter: venter på de kørende opgaver",
+    "Neustart: Warten auf die laufenden Aufgaben",
+  ],
+  "No new task starts. At {time} it goes ahead anyway ({left} left).": [
+    "Új feladat nem indul. {time}-kor mindenképp folytatódik (még {left}).",
+    "Ingen ny opgave starter. Kl. {time} fortsætter den under alle omstændigheder ({left} tilbage).",
+    "Keine neue Aufgabe startet. Um {time} geht es in jedem Fall weiter (noch {left}).",
+  ],
+  "No new task starts.": [
+    "Új feladat nem indul.",
+    "Ingen ny opgave starter.",
+    "Keine neue Aufgabe startet.",
+  ],
+  Application: ["Alkalmazás", "Program", "Anwendung"],
+  "does not answer (taken as idle)": [
+    "nem válaszol (tétlennek tekintve)",
+    "svarer ikke (regnes som ledig)",
+    "antwortet nicht (gilt als untätig)",
+  ],
+  "Cancel the shutdown": [
+    "Leállítás visszavonása",
+    "Annullér nedlukningen",
+    "Herunterfahren abbrechen",
+  ],
+  "Cancel the restart": ["Újraindítás visszavonása", "Annullér genstarten", "Neustart abbrechen"],
+  "Shut down now": ["Leállítás most", "Luk ned nu", "Jetzt herunterfahren"],
+  "Restart now": ["Újraindítás most", "Genstart nu", "Jetzt neu starten"],
+  "The AI Box is shutting down: its services are stopping.": [
+    "Az AI Box leáll: a szolgáltatásai leállnak.",
+    "AI Box lukker ned: dens tjenester stopper.",
+    "Die AI Box fährt herunter: Ihre Dienste werden beendet.",
+  ],
+  "The AI Box is restarting: its services are stopping.": [
+    "Az AI Box újraindul: a szolgáltatásai leállnak.",
+    "AI Box genstarter: dens tjenester stopper.",
+    "Die AI Box startet neu: Ihre Dienste werden beendet.",
+  ],
+  "The request of {time} was refused.": [
+    "A(z) {time}-kori kérést az AI Box elutasította.",
+    "Anmodningen fra {time} blev afvist.",
+    "Die Anfrage von {time} wurde abgelehnt.",
+  ],
+  "The shutdown failed at {time}; the AI Box runs on.": [
+    "A leállítás {time}-kor nem sikerült; az AI Box tovább fut.",
+    "Nedlukningen mislykkedes {time}; AI Box kører videre.",
+    "Das Herunterfahren ist um {time} fehlgeschlagen; die AI Box läuft weiter.",
+  ],
+  "The AI Box is restarting ({elapsed}). This page reconnects by itself when it runs again.": [
+    "Az AI Box újraindul ({elapsed}). Az oldal magától újrakapcsolódik, amikor ismét fut.",
+    "AI Box genstarter ({elapsed}). Siden genopretter forbindelsen af sig selv, når den kører igen.",
+    "Die AI Box startet neu ({elapsed}). Die Seite verbindet sich von selbst wieder, sobald sie läuft.",
+  ],
+  "The AI Box is shutting down ({elapsed}). It should be off in about {left}.": [
+    "Az AI Box leáll ({elapsed}). Nagyjából {left} múlva kell kikapcsolnia.",
+    "AI Box lukker ned ({elapsed}). Den bør være slukket om cirka {left}.",
+    "Die AI Box fährt herunter ({elapsed}). Sie sollte in etwa {left} aus sein.",
+  ],
+  "The AI Box should be off by now ({elapsed}).": [
+    "Az AI Boxnak mostanra ki kell kapcsolnia ({elapsed}).",
+    "AI Box bør være slukket nu ({elapsed}).",
+    "Die AI Box sollte jetzt aus sein ({elapsed}).",
+  ],
+  "The AI Box has no light: it is off when its fan stops. Only then unplug it. To switch it on again, press its power button.":
+    [
+      "Az AI Boxon nincs jelzőfény: akkor van kikapcsolva, amikor a ventilátora leáll. Csak ezután húzza ki. Újra bekapcsolni a bekapcsológombjával lehet.",
+      "AI Box har ingen lampe: den er slukket, når blæseren stopper. Først derefter må stikket tages ud. Tryk på tænd/sluk-knappen for at tænde den igen.",
+      "Die AI Box hat keine Leuchte: Sie ist aus, wenn ihr Lüfter stoppt. Erst dann den Stecker ziehen. Zum Wiedereinschalten drücken Sie ihren Einschaltknopf.",
+    ],
+  "Machine status": ["A gép állapota", "Maskinens status", "Maschinenstatus"],
+  "These values are old: the AI Box last reported at {time}.": [
+    "Ezek az értékek régiek: az AI Box utoljára {time}-kor jelentett.",
+    "Disse værdier er gamle: AI Box rapporterede sidst {time}.",
+    "Diese Werte sind veraltet: Die AI Box hat zuletzt um {time} gemeldet.",
+  ],
+  "Running since": ["Fut ekkortól", "Kører siden", "Läuft seit"],
+  "Load (1, 5, 15 minutes)": [
+    "Terhelés (1, 5, 15 perc)",
+    "Belastning (1, 5, 15 minutter)",
+    "Last (1, 5, 15 Minuten)",
+  ],
+  "{n} processor cores": ["{n} processzormag", "{n} processorkerner", "{n} Prozessorkerne"],
+  "Processor temperature": [
+    "Processzor hőmérséklete",
+    "Processortemperatur",
+    "Prozessortemperatur",
+  ],
+  "Memory in use": ["Használt memória", "Hukommelse i brug", "Belegter Speicher"],
+  "{used} of {total}": ["{used} / {total}", "{used} af {total}", "{used} von {total}"],
+  "Graphics processor": ["Grafikus processzor", "Grafikprocessor", "Grafikprozessor"],
+  "Encrypted storage": ["Titkosított tároló", "Krypteret lager", "Verschlüsselter Speicher"],
+  "not set up": ["nincs beállítva", "ikke sat op", "nicht eingerichtet"],
+  open: ["nyitva", "åben", "geöffnet"],
+  locked: ["zárva", "låst", "gesperrt"],
+  "Tasks of this application": [
+    "Ennek az alkalmazásnak a feladatai",
+    "Dette programs opgaver",
+    "Aufgaben dieser Anwendung",
+  ],
+  "{running} running, {queued} waiting": [
+    "{running} fut, {queued} várakozik",
+    "{running} kører, {queued} venter",
+    "{running} laufen, {queued} warten",
+  ],
+  "Reported at": ["Jelentés ideje", "Rapporteret", "Gemeldet um"],
+  Services: ["Szolgáltatások", "Tjenester", "Dienste"],
+  "{free} free of {total}": [
+    "{free} szabad ({total}-ból)",
+    "{free} fri af {total}",
+    "{free} frei von {total}",
+  ],
+  "The shutdown was cancelled at {time}; the AI Box runs on.": [
+    "A leállítást {time}-kor visszavonták; az AI Box tovább fut.",
+    "Nedlukningen blev annulleret {time}; AI Box kører videre.",
+    "Das Herunterfahren wurde um {time} abgebrochen; die AI Box läuft weiter.",
+  ],
+  "The shutdown was stopped at {time}; the AI Box runs on.": [
+    "A leállítás {time}-kor megszakadt; az AI Box tovább fut.",
+    "Nedlukningen blev stoppet {time}; AI Box kører videre.",
+    "Das Herunterfahren wurde um {time} gestoppt; die AI Box läuft weiter.",
+  ],
+  "Last shut down at {time} by {user}; its services stopped in {took}.": [
+    "Utoljára {time}-kor állította le {user}; a szolgáltatásai {took} alatt álltak le.",
+    "Sidst lukket ned {time} af {user}; tjenesterne stoppede på {took}.",
+    "Zuletzt um {time} von {user} heruntergefahren; die Dienste stoppten in {took}.",
+  ],
+  "Last restarted at {time} by {user}; its services stopped in {took}.": [
+    "Utoljára {time}-kor indította újra {user}; a szolgáltatásai {took} alatt álltak le.",
+    "Sidst genstartet {time} af {user}; tjenesterne stoppede på {took}.",
+    "Zuletzt um {time} von {user} neu gestartet; die Dienste stoppten in {took}.",
+  ],
+  "An update was running.": ["Frissítés futott.", "En opdatering kørte.", "Ein Update lief."],
+  "The request was older than the last restart of the AI Box.": [
+    "A kérés régebbi volt az AI Box utolsó újraindításánál.",
+    "Anmodningen var ældre end AI Box' seneste genstart.",
+    "Die Anfrage war älter als der letzte Neustart der AI Box.",
+  ],
+  "An administrator cancelled it.": [
+    "Egy adminisztrátor visszavonta.",
+    "En administrator annullerede den.",
+    "Ein Administrator hat sie abgebrochen.",
+  ],
+  "The machine did not accept the command.": [
+    "A gép nem fogadta el a parancsot.",
+    "Maskinen accepterede ikke kommandoen.",
+    "Die Maschine hat den Befehl nicht angenommen.",
+  ],
+  "The AI Box gave an unknown reason.": [
+    "Az AI Box ismeretlen okot adott meg.",
+    "AI Box angav en ukendt årsag.",
+    "Die AI Box nannte einen unbekannten Grund.",
+  ],
+  "System disk": ["Rendszerlemez", "Systemdisk", "Systemlaufwerk"],
+  Data: ["Adatok", "Data", "Daten"],
+  "Language models": ["Nyelvi modellek", "Sprogmodeller", "Sprachmodelle"],
+  "A request is already waiting for the AI Box.": [
+    "Egy kérés már vár az AI Boxra.",
+    "En anmodning venter allerede på AI Box.",
+    "Eine Anfrage wartet bereits auf die AI Box.",
+  ],
+  "The AI Box is shutting down and takes no new tasks. Try again after it is back.": [
+    "Az AI Box leáll, és nem fogad új feladatot. Próbálja újra, amikor ismét fut.",
+    "AI Box lukker ned og modtager ingen nye opgaver. Prøv igen, når den kører igen.",
+    "Die AI Box fährt herunter und nimmt keine neuen Aufgaben an. Versuchen Sie es erneut, wenn sie wieder läuft.",
+  ],
+  "The AI Box is already shutting down.": [
+    "Az AI Box már leállóban van.",
+    "AI Box lukker allerede ned.",
+    "Die AI Box fährt bereits herunter.",
+  ],
+  "The shutdown is no longer waiting for the tasks. Refresh the page.": [
+    "A leállítás már nem vár a feladatokra. Frissítse az oldalt.",
+    "Nedlukningen venter ikke længere på opgaverne. Opdater siden.",
+    "Das Herunterfahren wartet nicht mehr auf die Aufgaben. Aktualisieren Sie die Seite.",
+  ],
   "Version {v} is ready to install.": [
     "A(z) {v} verzió telepíthető.",
     "Version {v} er klar til installation.",

@@ -718,3 +718,92 @@ export const rollbackUpdate = (restoreData: boolean) =>
 
 /** Asks the host updater to check the update server now instead of at its next timer run. */
 export const checkUpdate = () => adapterAdmin<{ update: UpdateState }>("update/check", {});
+
+/* ------------------------------------------------------------------ box power (E70) */
+
+export type PowerAction = "poweroff" | "reboot";
+export type PowerMode = "wait" | "now";
+
+/** The machine's status the host writes every minute (adapter/box_power.py clean_host). */
+export type PowerHost = {
+  at: number | null;
+  boot_id: string | null;
+  booted_at: number | null;
+  uptime_seconds: number | null;
+  load: [number, number, number] | null;
+  cpus: number | null;
+  cpu_temp_c: number | null;
+  memory: { total: number | null; available: number | null };
+  disks: { name: "system" | "data" | "models"; total: number | null; free: number | null }[];
+  gpu: {
+    name: string | null;
+    util: number | null;
+    temp_c: number | null;
+    power_w: number | null;
+  } | null;
+  vault: { configured: boolean; open: boolean };
+  containers: {
+    name: string;
+    state: string;
+    health: "healthy" | "unhealthy" | "starting" | null;
+  }[];
+  units: { name: string; active: string; sub: string | null }[];
+  enabled: boolean;
+  update_busy: boolean;
+  drain_minutes: number | null;
+};
+
+export type PowerPhase = "idle" | "refused" | "draining" | "stopping" | "cancelled" | "failed";
+
+/** The shutdown under way and the last one (adapter/box_power.py clean_state). */
+export type PowerState = {
+  phase: PowerPhase;
+  action: PowerAction | null;
+  mode: PowerMode | null;
+  by: string | null;
+  instance: string | null;
+  at: number | null;
+  requested_at: number | null;
+  deadline: number | null;
+  reason:
+    | "update_running"
+    | "power_off"
+    | "jobs_done"
+    | "timeout"
+    | "now"
+    | "cancelled"
+    | "stale_request"
+    | "failed"
+    | "other"
+    | null;
+  error: string | null;
+  instances: { name: string; running: number | null; queued: number | null; reported: boolean }[];
+  last: {
+    action: PowerAction;
+    by: string | null;
+    issued_at: number | null;
+    booted_at: number | null;
+    services_stopped_seconds: number | null;
+  } | null;
+};
+
+export type PowerView = {
+  enabled: boolean;
+  host?: PowerHost | null;
+  host_current?: boolean;
+  power?: PowerState;
+  pending?: {
+    action: PowerAction | "cancel" | "now" | null;
+    since_seconds: number;
+    stuck: boolean;
+  } | null;
+  update_busy?: boolean;
+  /** This instance's own heavy jobs. */
+  jobs?: { running: number; queued: number };
+};
+
+export const readPower = () => adapterAdmin<PowerView>("power");
+
+/** Shut down or restart the machine (every instance), or cancel / hurry a shutdown that waits. */
+export const requestPower = (action: PowerAction | "cancel" | "now", mode?: PowerMode) =>
+  adapterAdmin<PowerView>("power/request", mode ? { action, mode } : { action });

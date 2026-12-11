@@ -111,6 +111,10 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/admin/update/install      {version}  (approve the offered release; 202)
     POST /api/v1/ui/admin/update/rollback     {restore_data}  (back to the previous release; 202)
     POST /api/v1/ui/admin/update/check        (check the channel now, at most once a minute; 202)
+    GET  /api/v1/ui/admin/power               (E70 box_power.py: the machine's status, a shutdown
+                                              under way and the last one; the caller's instance jobs)
+    POST /api/v1/ui/admin/power/request       {action: poweroff|reboot, mode: wait|now}, while
+                                              draining {action: cancel|now}  (202; the host acts)
     POST /api/v1/ui/profile/get               (F1 user_profile.py: the caller's own profile)
     POST /api/v1/ui/profile/save              {profile, base}  (409 profile_changed)
 The VVS-Drive header is urlsafe base64 of the UTF-8 drive path (corpus.py).
@@ -264,6 +268,7 @@ import templates  # noqa: E402
 import thread_scopes  # noqa: E402
 import ui_app  # noqa: E402
 import updates  # noqa: E402
+import box_power  # noqa: E402
 import user_profile  # noqa: E402
 import voice  # noqa: E402
 import watch  # noqa: E402
@@ -1397,6 +1402,8 @@ if INTEGRATION != integration.MODE_STANDALONE and not corpus.LOCAL_PREFIX:
     STORE.root = None
 # Update approval (E07): state and requests of the host updater, nothing is installed here.
 UPDATES = updates.UpdateChannel.from_env()
+# Shutting the machine down (E70): state and requests of the host side, nothing is done here.
+POWER = box_power.PowerChannel.from_env()
 STORE_WRITERS = drivestore.parse_writers(os.environ.get("ADAPTER_STORE_WRITERS"))
 UPLOAD_SCAN = drivestore.parse_scan_mode(os.environ.get("ADAPTER_UPLOAD_SCAN"))
 CLAMD = clamd.Clamd.from_env()
@@ -4310,6 +4317,43 @@ TASKS = scheduler.HeavyScheduler(_task_worker, max_queued_per_user=OFFICE_TASK["
                                  workers=HEAVY_WORKERS)
 
 
+# -- shutting the box down (E70, box_power.py) ------------------------------------------
+# While the host shuts the machine down after the jobs, both heavy queues refuse new
+# jobs, and the adapter tells the host how many of its own still run or wait.
+POWER_TICK = 2
+
+
+def _power_job_counts():
+    running, queued = 0, 0
+    for queue in (HEAVY_SCHEDULER, TASKS):
+        r, q = queue.counts()
+        running, queued = running + r, queued + q
+    return running, queued
+
+
+def _power_tick():
+    draining = POWER.draining()
+    for queue in (HEAVY_SCHEDULER, TASKS):
+        queue.set_draining(draining)
+    if draining:
+        POWER.report_jobs(*_power_job_counts())
+    return draining
+
+
+def _power_loop():
+    was = False
+    while True:
+        try:
+            draining = _power_tick()
+            if draining != was:
+                sys.stderr.write("[adapter] power: %s\n" % (
+                    "the box shuts down, new jobs are refused" if draining else "jobs accepted again"))
+                was = draining
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("[adapter] power tick failed: %s\n" % e)
+        time.sleep(POWER_TICK)
+
+
 # -- scheduled tasks (F2, R-M12) ------------------------------------------------------
 # A finished and approved task runs again by a rule (task_schedule.py), in the name
 # of its user, as an ordinary task of the queue above (one at a time, the GPU gate's
@@ -6162,6 +6206,7 @@ class Handler(BaseHTTPRequestHandler):
                        "/api/v1/ui/admin/company": self._admin_company,
                        "/api/v1/ui/admin/company/history": self._admin_company_history,
                        "/api/v1/ui/admin/update": self._admin_update,
+                       "/api/v1/ui/admin/power": self._admin_power,
                        "/api/v1/ui/admin/company/documents": self._admin_company_documents}.get(path)
         if admin_route is not None:
             try:
@@ -6315,6 +6360,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/update/install": self._admin_update_install,
                 "/api/v1/ui/admin/update/rollback": self._admin_update_rollback,
                 "/api/v1/ui/admin/update/check": self._admin_update_check,
+                "/api/v1/ui/admin/power/request": self._admin_power_request,
                 "/api/v1/ui/admin/questions/list": self._admin_questions_list,
                 "/api/v1/ui/admin/questions/hide": self._admin_questions_hide,
                 "/api/v1/ui/admin/questions/regenerate": self._admin_questions_regenerate,
@@ -6887,7 +6933,8 @@ class Handler(BaseHTTPRequestHandler):
                     job_id, user, drive, (job_id,) + parsed + (history_snapshot,))
             except scheduler.QueueFull as e:
                 JOBS.cancel_queued(user, drive, job_id)
-                self._send(429, {"ok": False, "error": str(e)})
+                self._send(503 if isinstance(e, scheduler.Draining) else 429,
+                           {"ok": False, "error": str(e)})
                 return
         else:
             threading.Thread(target=_job_worker,
@@ -7641,6 +7688,8 @@ class Handler(BaseHTTPRequestHandler):
             position = TASKS.submit(job_id, user, drive, (job_id, user, drive))
         except scheduler.QueueFull as e:
             JOBS.cancel_queued(user, drive, job_id)
+            if isinstance(e, scheduler.Draining):
+                return 503, {"ok": False, "error": str(e)}
             return 429, {"ok": False, "error": "queue_full", "message": str(e)}
         return 202, {"ok": True, "kind": office_task.KIND, "job_id": job_id,
                      "status": "pending", "job_status": "queued", "queue_position": position,
@@ -9654,7 +9703,8 @@ class Handler(BaseHTTPRequestHandler):
                                               worker=_summary_worker)
         except scheduler.QueueFull as e:
             JOBS.cancel_queued(user, drive, job_id)
-            self._send(429, {"ok": False, "error": str(e)})
+            self._send(503 if isinstance(e, scheduler.Draining) else 429,
+                       {"ok": False, "error": str(e)})
             return
         sys.stderr.write("[adapter] graph: person summaries queued (%d people) by %s\n"
                          % (min(len(persons), PERSON_SUMMARY["max_persons"]), user))
@@ -10475,6 +10525,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         payload = self._read_json()
         payload = payload if isinstance(payload, dict) else {}
+        if action in ("install", "rollback") and POWER.draining():
+            self._send(409, {"ok": False, "error": "box_shutting_down"})
+            return
         try:
             body = UPDATES.request(action, caller.user, version=payload.get("version"),
                                    restore_data=payload.get("restore_data") is True)
@@ -10497,6 +10550,42 @@ class Handler(BaseHTTPRequestHandler):
 
     def _admin_update_check(self):
         self._admin_update_request("check")
+
+    def _power_view(self):
+        update = UPDATES.state() if UPDATES.enabled else None
+        view = POWER.view(update)
+        running, queued = _power_job_counts()
+        view["jobs"] = {"running": running, "queued": queued}
+        return view
+
+    def _admin_power(self, _query=""):
+        """The machine's status and its shutdown (E70 box_power.py)."""
+        if self._admin_caller() is None:
+            return
+        if not POWER.enabled:
+            self._send(200, {"ok": True, "enabled": False})
+            return
+        self._send(200, dict(self._power_view(), ok=True, enabled=True))
+
+    def _admin_power_request(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json()
+        payload = payload if isinstance(payload, dict) else {}
+        action, mode = payload.get("action"), payload.get("mode")
+        try:
+            body = POWER.request(action, caller.user, mode=mode,
+                                 update_state=UPDATES.state() if UPDATES.enabled else None)
+        except box_power.PowerRefused as e:
+            self._send(e.status, {"ok": False, "error": e.code})
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] power request not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "power_unavailable"})
+            return
+        self._admin_event("power_" + body["action"], caller, body.get("mode") or "-")
+        self._send(202, dict(self._power_view(), ok=True, enabled=True, request=body))
 
     def _admin_system(self, _query=""):
         """Virus scanner and definitions, the rules file, the box time."""
@@ -11756,6 +11845,10 @@ def main():
     threading.Thread(target=_maintenance_loop, daemon=True).start()
     threading.Thread(target=_schedule_loop, name="task-schedule", daemon=True).start()
     threading.Thread(target=_acl_loop, daemon=True).start()
+    if POWER.enabled:
+        threading.Thread(target=_power_loop, name="box-power", daemon=True).start()
+    print("  Power       :", "shutdown from the admin page via %s" % POWER.directory
+          if POWER.enabled else "off (no ADAPTER_POWER_DIR)")
     if DOC_QUESTIONS_SETTINGS["enabled"]:
         threading.Thread(target=_doc_questions_loop, daemon=True).start()
     print("  Questions   :", "from documents on (quiet %ds, %s)" % (

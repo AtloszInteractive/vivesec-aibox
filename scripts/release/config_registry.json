@@ -1770,6 +1770,19 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_POWER_DIR",
+      "component": "adapter",
+      "category": "files",
+      "type": "path",
+      "default": "",
+      "allowed": "directory path or empty",
+      "fail_safe": "Empty: no box status and no shutdown from the admin page (it says so; requests answer 404). Without a current host.json of this boot (the host side not running) every request is refused with 503. The adapter only writes a request file and its job counts; the root host side checks them.",
+      "impact": "E70 on a DGX Spark: the folder the host side (matrix_updater/power.py) shares with the adapter (host.json, state.json, request.json, jobs.json). The Spark installer sets /data/power for every instance. While a shutdown waits for the jobs, new heavy jobs and office tasks are refused (503 box_shutting_down) and updates cannot be installed.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_UI_APP_DIR",
       "component": "adapter",
       "category": "files",
@@ -6635,6 +6648,36 @@
         "pilot",
         "labor"
       ]
+    },
+    {
+      "name": "MATRIX_POWER_CONTROL",
+      "component": "install",
+      "category": "security",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Anything else stops the installation; the host side (matrix_updater/power.py) treats an unknown value as off. Off: the administration pages show the box status but refuse to shut down or restart.",
+      "impact": "E70: an administrator of any instance may shut the whole machine down or restart it from the administration page (waiting for every instance's jobs, or at once). Units vivesec-matrix-power-request.path, -status.timer, -boot.service.",
+      "change": "install",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "MATRIX_POWER_DRAIN_MINUTES",
+      "component": "install",
+      "category": "install",
+      "type": "int",
+      "default": "60",
+      "allowed": "1-1440",
+      "fail_safe": "Anything else stops the installation; the host side falls back to 60.",
+      "impact": "E70: the longest wait for the running and queued jobs of every instance before a shutdown or restart that waits for them; then the box goes down anyway. New jobs are refused meanwhile.",
+      "change": "install",
+      "secret": false,
+      "internal": false
     },
     {
       "name": "MATRIX_VAULT",

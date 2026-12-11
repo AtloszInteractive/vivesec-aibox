@@ -1053,6 +1053,32 @@ from the installation after the one that brought it. The kit in
 runs its installer. After installing a development kit by hand, put that kit
 there (keep the release kit aside) before the next update.
 
+## Shutting the box down (`MATRIX_POWER_*`, E70)
+
+Shut the Spark down with `sudo systemctl poweroff` (or a short press of the power
+button, or from the administration page below), never by holding the button or
+pulling the cable, and never stop our containers by hand first: they run with
+`--restart unless-stopped`, so a container stopped by hand stays stopped after the
+next start. The box has no LED: it is off when the fan stops.
+
+The `power` phase sets up `matrix_updater/power.py` (root, from the installed kit,
+no updater libraries needed):
+
+- `vivesec-matrix-power-status.timer`: every minute the box status into every
+  instance's `adapter/power/host.json` (the administration page's *Box* tab);
+- `vivesec-matrix-power-request.path`: an administrator's shutdown or restart from
+  any instance's page. *Wait for the jobs* refuses new heavy jobs on every instance
+  and goes down once none runs or waits (at most `MATRIX_POWER_DRAIN_MINUTES`,
+  default 60; then anyway); *now* goes down at once. While waiting, any page may
+  cancel it or go down at once. It is refused while an update installs;
+- `vivesec-matrix-power-boot.service`: after a start, how long the last shutdown
+  took to stop the services (the last journal entry of the previous boot), which
+  the page uses for its estimate of when the fan stops.
+
+`MATRIX_POWER_CONTROL=off` keeps the status and refuses shutting down from the
+pages. `sudo python3 /opt/vivesec-matrix-kit/src/matrix_updater/power.py show`
+prints the state; `journalctl -u vivesec-matrix-power-request` tells what happened.
+
 ## Model swap (`MATRIX_GEN_MODEL`)
 
 The generation model is one setting, `MATRIX_GEN_MODEL` of the build Spark. The

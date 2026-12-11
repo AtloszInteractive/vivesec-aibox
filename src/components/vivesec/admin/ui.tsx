@@ -135,6 +135,15 @@ const ERROR_TEXT: Record<string, string> = {
   updates_unavailable: "Updates are not set up on this AI Box.",
   checked_recently: "The AI Box checked for updates a moment ago. Try again in a minute.",
   check_unavailable: "No update check can run now.",
+  box_shutting_down:
+    "The AI Box is shutting down and takes no new tasks. Try again after it is back.",
+  power_unavailable: "This AI Box cannot be shut down from the administration page.",
+  host_unavailable:
+    "The status service of the AI Box does not answer, so it cannot be shut down from here.",
+  power_off: "Shutting down from the administration page is switched off on this AI Box.",
+  already_shutting_down: "The AI Box is already shutting down.",
+  update_running: "An update is running. Wait until it has finished.",
+  not_draining: "The shutdown is no longer waiting for the tasks. Refresh the page.",
   library_not_configured:
     "No template folder is configured on this AI Box (ADAPTER_TEMPLATES_DIR).",
   library_full: "The template library is full. Delete a template first.",

@@ -377,6 +377,26 @@ class SharedFolder:
             raise UpdateError("%s is too large" % name)
         return data, mtime
 
+    def peek(self, name):
+        """A small regular file's bytes, left in place; None when there is none (or it is not a plain file)."""
+        if not HARDENED:
+            try:
+                data = (self.path / name).read_bytes()
+            except (FileNotFoundError, IsADirectoryError, PermissionError):
+                return None
+        else:
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd)
+            except OSError:
+                return None
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return None
+                data = os.read(fd, REQUEST_MAX + 1)
+            finally:
+                os.close(fd)
+        return data if len(data) <= REQUEST_MAX else None
+
 
 def save_state(settings, state):
     write_json(settings.state_dir / "state.json", state, 0o600)

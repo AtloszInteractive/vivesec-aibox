@@ -213,6 +213,8 @@ function codeText(code: string, status: number | undefined, tm: Tm): string | nu
       return tm("Some of the chosen files or folders do not exist or could not be fetched.");
     case "queue_full":
       return tm("Too many of your tasks are waiting. Try again when one has finished.");
+    case "box_shutting_down":
+      return tm("The AI Box is shutting down and takes no new tasks. Try again after it is back.");
     case "source_unavailable":
       return tm("The files cannot be reached right now. Try again later.");
     case "too_many_files":
