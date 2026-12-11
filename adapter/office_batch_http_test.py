@@ -267,7 +267,8 @@ class DocumentAmountsTest(SuggestHttpCase):
         summary = job["result"]["tables"][0]
         read = [i for i in range(130) if i % 50 != 7]
         self.assertEqual(summary["rows"], [["HUF", 130, 127, 0, 3, sum(800 + i for i in read),
-                                            200 * 127, sum(1000 + i for i in read), 0]])
+                                            200 * 127, sum(1000 + i for i in read), 0, 0,
+                                            None, None, None]])
         self.assertEqual(len(job["result"]["tables"][2]["rows"]), 3)
         self.assertIn("nem válaszolt időben", json.dumps(job["draft"], ensure_ascii=False))
         self.assertIn("a rendszer számolta ki", " ".join(job["draft"]["assumptions"]))

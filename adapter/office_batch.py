@@ -27,7 +27,10 @@ only the first `max_files` files would be read.
 The amounts written on the documents (AE9): when the request asks for a count or a
 total, the code reads every batch's labelled net, VAT and gross amounts
 (doc_amounts) and the merged result starts with their count, totals and the files
-that could not be processed, whatever the batches' model calls did.
+that could not be processed, whatever the batches' model calls did. A batch's own
+unfinished step on the amounts or the duplicates, and the checks skipped with it, then
+give way to them (`batching.superseded`); a run whose batches stopped only on that work
+is done; and the batches' notes on their own share are left out of the plan.
 
 Stdlib only.
 """
@@ -164,7 +167,9 @@ def context_note(index, total, files, first, last, shape=None):
              "batches by code: a COUNT or SUM column is added up, MIN and MAX are combined, "
              "a list is joined; an average, a share, a ratio, a ranking with LIMIT or a "
              "threshold with HAVING cannot be combined. So compute counts and sums (not "
-             "averages or shares) and do not cut lists." % (files, index, total, first, last)]
+             "averages or shares) and do not cut lists. The box says what each batch read: "
+             "do not write the batch or its share of the selection into the assumptions or "
+             "what is not covered." % (files, index, total, first, last)]
     if shape:
         lines.append("Give the output tables the same names and columns as the first batch: "
                      + "; ".join("%s (%s)" % (name, ", ".join(columns))
@@ -494,6 +499,124 @@ def _signature(table):
     return (str(table.get("name") or "").casefold(), tuple(table.get("keys") or ()))
 
 
+# a batch's note on itself (EN, HU, DA, DE): "batch 1", "az 1. kötegben", "Stapel 2"
+_BATCH_NOTE = re.compile(r"\b(?:batch\w*|k[öo]teg\w*|stapel\w*|portion(?:en|er|erne)?)\b",
+                         re.IGNORECASE)
+# A batch's step on what doc_amounts computes for every document (EN, HU, DA, DE, folded
+# text): a count, a net, VAT or gross amount, a total; and the duplicates.
+_AMOUNT_STEP = re.compile(
+    r"(?:brutt|nett|\bnet\b|gross|osszeg|osszesit|amount|total|\bsum|darab|\bcount|\bszama\b"
+    r"|\bafa\b|\bvat\b|moms|mwst|belob|betrag|antal|anzahl|summe)")
+_DUPLICATE_STEP = re.compile(
+    r"(?:ismetl|duplik|duplicat|dublet|doppel|kopi|copies|egyedi|unique|distinct|eindeutig"
+    r"|unik)")
+# a batch's count of "its" files ("A mappában 4 PDF fájl van", "the 96 files"), folded text
+_FILE_COUNT = re.compile(r"\b(\d+)\s+(?:\w+\s+){0,2}?(?:fajl|file|fil\b|filer|datei|dokument)")
+# A batch that stopped on its own work (its SQL, its checks), not on a limit or a model
+# call: once that work is superseded, the code's tables are its result.
+_OWN_WORK = ("unverified", "incomplete")
+# a batch whose controls failed on its own tables: once all of them are left out
+_CHECKS = "check_failed"
+_NO_DATA = "data_missing"
+
+
+def _words(*values):
+    return fold(" ".join(str(value or "") for value in values)).replace("_", " ")
+
+
+def _superseded(results, duplicates):
+    """44/2 (AF3): the batches' steps the code's amount tables stand for, by batch.
+    A batch's model left its own gross or duplicates step "skipped" and the report said
+    the gross was not computed under the code's gross of every document. Only an
+    unfinished step on the amounts (on the duplicates, when the code could check them),
+    and an unfinished step only such steps were built on, is superseded; any other
+    unfinished step stays in the report. Called only beside the code's tables;
+    `duplicates`: could the code check them (doc_amounts.identified)?"""
+    found = {}
+    for index, result in enumerate(results):
+        steps = result.get("steps") or []
+        names = set()
+        for step in steps:
+            if step.get("status") == "done":
+                continue
+            words = _words(step.get("title"), step.get("name"))
+            if _on_amounts(words, duplicates):
+                names.add(step.get("name"))
+        changed = bool(names)
+        while changed:
+            changed = False
+            for step in steps:
+                name = step.get("name")
+                if step.get("status") == "done" or name in names:
+                    continue
+                users = [other.get("name") for other in steps
+                         if name in (other.get("uses") or ())]
+                if users and all(user in names for user in users):
+                    names.add(name)
+                    changed = True
+        if names:
+            found[index] = names
+    return found
+
+
+def _answered(question, coded, duplicates):
+    """Is a batch's question an input on what the code's tables computed? (44/2: a batch
+    asked for "the number of quotes" and the report left the count open under the
+    code's count of every document)"""
+    return bool(coded) and isinstance(question, dict) and \
+        question.get("kind") == "missing_input" and \
+        _on_amounts(_words(question.get("question"), question.get("name")), duplicates)
+
+
+def _on_amounts(words, duplicates):
+    return bool(_AMOUNT_STEP.search(words) or (duplicates and _DUPLICATE_STEP.search(words)))
+
+
+def _table_words(table):
+    return _words(table.get("name"), *[column if isinstance(column, str) else
+                                       (column or {}).get("name")
+                                       for column in table.get("columns") or []])
+
+
+def _kept_note(item, files, coded, duplicates):
+    """Does a batch's plan note stand beside the merged result? Not a note on the batch
+    itself (AF3), and beside the code's tables (44/2) not one on the amounts or the
+    duplicates the code read for every document, nor one counting other than the
+    selection's files ("there are 4 PDF files in the folder": the batch's)."""
+    text = str(item)
+    if _BATCH_NOTE.search(text):
+        return False
+    if not coded:
+        return True
+    words = _words(text)
+    if _on_amounts(words, duplicates):
+        return False
+    return all(int(count) == files for count in _FILE_COUNT.findall(words))
+
+
+def _settled(result, names):
+    """Is a batch's result covered once its superseded steps give way to the code's?
+    `names`: its steps the code's tables stand for (superseded, or behind a table on the
+    amounts that was left out)."""
+    if result.get("status") == "done":
+        return True
+    code = (result.get("error") or {}).get("code") \
+        if isinstance(result.get("error"), dict) else None
+    if code == _NO_DATA:
+        return True
+    if code == _CHECKS:
+        # every table of it and every check that did not pass stood on the amounts only
+        return all(table.get("step") in names for table in result.get("tables") or []) and \
+            all(control.get("status") == "passed" or
+                set(control.get("uses") or ()) and set(control.get("uses")) <= names
+                for control in result.get("controls") or []) and \
+            all(step.get("status") == "done" or step.get("name") in names
+                for step in result.get("steps") or [])
+    return code in _OWN_WORK and bool(names) and all(
+        step.get("status") == "done" or step.get("name") in names
+        for step in result.get("steps") or [])
+
+
 def merge(runs, files, max_files, amounts=None):
     """One result (office_agent.Task.result's shape) from the batches' results.
     `runs`: [{"result", "files": [paths]}] in batch order; `files` the selection's
@@ -550,45 +673,95 @@ def merge(runs, files, max_files, amounts=None):
     left_out = []
     if coded:
         # the 42/4 measurement: an unfinished batch's own count ("0", "2 of 92") stood under
-        # the code's count of every document and contradicted it
+        # the code's count of every document and contradicted it; 44/2: so did a finished
+        # batch's own total of its files ("4 quotes, gross 0")
+        duplicates = doc_amounts.identified(amounts["rows"])
         kept = []
         for table in tables:
-            if table.get("merged") == PER_BATCH and \
-                    results[table["batch"] - 1].get("status") != "done":
+            if table.get("merged") == PER_BATCH and (
+                    results[table["batch"] - 1].get("status") != "done" or
+                    _on_amounts(_table_words(table), duplicates)):
                 left_out.append(table.get("name"))
             else:
                 kept.append(table)
         tables = kept
+        # a table none of whose batch copies is left is not listed "per batch"
+        per_batch_names = [name for name in per_batch_names
+                           if any(table.get("merged") == PER_BATCH and
+                                  table.get("name") == "%s [%d/%d]" % (name, table["batch"],
+                                                                      total)
+                                  for table in kept)]
+    else:
+        duplicates = False
     tables[0:0] = coded
+    superseded = _superseded(results, duplicates) if coded else {}
+    # 44/2: a batch's check on its own count ("the quotes are the 96 files") failed under
+    # the code's count; a check on a table left out or on a superseded step goes with it
+    dropped = {i: set(superseded.get(i, ())) for i in range(total)}
+    covered = {i: set(superseded.get(i, ())) for i in range(total)}
+    if coded:
+        for i, result in enumerate(results):
+            for table in result.get("tables") or []:
+                if "%s [%d/%d]" % (table.get("name") or "", i + 1, total) in left_out:
+                    dropped[i].add(table.get("step"))
+                    if _on_amounts(_table_words(table), duplicates):
+                        covered[i].add(table.get("step"))
     statuses = [r.get("status") for r in results]
     if all(status == "done" for status in statuses):
         status = "done"
+    elif coded and all(_settled(r, covered[i]) for i, r in enumerate(results)):
+        # 44/2 (AF3): every batch read its files and stopped only on the work the code's
+        # tables did for every document; their own stops stay in batching.runs
+        status = "done"
     else:
         status = "partial" if tables else "failed"
-    stop = next(({"code": r["error"].get("code"),
-                  "message": "batch %d/%d: %s" % (i + 1, total, r["error"].get("message"))}
-                 for i, r in enumerate(results) if isinstance(r.get("error"), dict)), None)
+    stop = None if status == "done" else next(
+        ({"code": r["error"].get("code"),
+          "message": "batch %d/%d: %s" % (i + 1, total, r["error"].get("message"))}
+         for i, r in enumerate(results) if isinstance(r.get("error"), dict)), None)
     texts = ["Batch %d/%d (%d files): %s" % (i + 1, total, len(run["files"]),
                                             (run["result"].get("text") or "").strip())
              for i, run in enumerate(runs)]
     plan = dict(base.get("plan") or {})
-    plan["assumptions"] = _union(r.get("plan", {}).get("assumptions") for r in results)
-    plan["not_covered"] = _union(r.get("plan", {}).get("not_covered") for r in results)
+    # 44/2 (AF3): a batch's model wrote its own share ("this run reads batch 1 (1-89)",
+    # "of the 300 files only batch 1") and the report said the whole result was partial;
+    # what the batches read is the code's to say (coverage_notes)
+    plan["assumptions"] = [item for item in _union(r.get("plan", {}).get("assumptions")
+                                                   for r in results)
+                           if _kept_note(item, files, coded, duplicates)]
+    plan["not_covered"] = [item for item in _union(r.get("plan", {}).get("not_covered")
+                                                   for r in results)
+                           if _kept_note(item, files, coded, duplicates)]
     read = sum(len(run["files"]) for run in runs)
+
+    def _kept_step(index, step):
+        return step.get("name") not in superseded.get(index, ())
+
+    def _kept_control(index, control):
+        # a check skipped because a superseded step was not computed, or one on what was
+        # left out or superseded only
+        uses = set(control.get("uses") or ())
+        if control.get("status") == "skipped" and uses & superseded.get(index, set()):
+            return False
+        return not (uses and uses <= dropped[index])
+
     base.update(
         status=status, error=stop, tables=tables, text="\n\n".join(texts), plan=plan,
         recipes=[dict(record, batch=i + 1) for i, r in enumerate(results)
                  for record in r.get("recipes") or []],
         parameters=_unique(r.get("parameters") for r in results),
-        questions=_unique(r.get("questions") for r in results),
+        questions=[item for item in _unique(r.get("questions") for r in results)
+                   if not _answered(item, coded, duplicates)],
         controls=[dict(control, name="b%d_%s" % (i + 1, control.get("name")),
                        rule="[%d/%d] %s" % (i + 1, total, control.get("rule") or ""))
-                  for i, r in enumerate(results) for control in r.get("controls") or []],
+                  for i, r in enumerate(results) for control in r.get("controls") or []
+                  if _kept_control(i, control)],
         controls_skipped=[item for r in results for item in r.get("controls_skipped") or []],
         copies_left_out=[item for r in results for item in r.get("copies_left_out") or []],
         fixes=[item for r in results for item in r.get("fixes") or []],
         steps=[dict(step, name="b%d_%s" % (i + 1, step.get("name")), batch=i + 1)
-               for i, r in enumerate(results) for step in r.get("steps") or []],
+               for i, r in enumerate(results) for step in r.get("steps") or []
+               if _kept_step(i, step)],
         trace=[item for r in results for item in r.get("trace") or []],
         sources={"tables": [item for r in results
                             for item in (r.get("sources") or {}).get("tables") or []],
@@ -604,6 +777,8 @@ def merge(runs, files, max_files, amounts=None):
                   "per_batch": per_batch_names,
                   "amounts": [table.get("name") for table in coded],
                   "left_out": left_out,
+                  "superseded": ["b%d_%s" % (i + 1, name) for i in sorted(superseded)
+                                 for name in sorted(superseded[i], key=str)],
                   "runs": [{"index": i + 1, "files": len(run["files"]),
                             "status": run["result"].get("status"),
                             "tables": len(run["result"].get("tables") or []),
