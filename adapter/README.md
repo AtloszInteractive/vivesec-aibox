@@ -3882,7 +3882,9 @@ as a second note before the margin's, whose closing line then points to it, and
 rows with no fee item are listed unpriced and the total is then not held. Anything
 unclear (two prices for one item, no quota wording, no single quota or count column,
 a block price without "megkezdett", no invoice table, another month, a file indexed in
-part) means no note. The answer debug holds it under `unbilled_fees`.
+part) means no note. The answer debug holds it under `unbilled_fees`. `billed_offset`
+leaves a number alone when its clause names the margin (`fedezet`), so "140 000 −
+256 200 (all hours' cost)" is not read as a surplus missing its billed part.
 
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its

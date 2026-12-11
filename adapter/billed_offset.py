@@ -159,6 +159,10 @@ def found(answer, contexts=()):
                 part = own
             if _labelled(_BILLED, part):
                 billed.add(value)
+            elif _MARGIN.search(part) or (_MARGIN.search(own) and not _UNBILLED.search(own)):
+                # 43/2 (AE2): "fedezet: 140 000 − 256 200 (az összes óra) = −116 200" is
+                # the margin's calculation, not the unbilled amount
+                continue
             elif _labelled(_UNBILLED, part) or _labelled(_UNBILLED, own) \
                     or _labelled(_UNBILLED, around) or _labelled(_TOTAL, own):
                 unbilled.append(value)
