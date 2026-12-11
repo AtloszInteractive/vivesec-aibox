@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 
 SOURCE_PATHS = ("adapter", "rag_service", "poc", "auth_service", "matrix_tunnel", "matrix_updater", "graph_service",
-                "model_gate", "scripts/spark",
+                "model_gate", "deck_render", "scripts/spark",
                 "scripts/release/build_info.py", "scripts/jetson/install/10-build-images.sh",
                 "scripts/jetson/Dockerfile.ui-runtime", "scripts/jetson/standalone/auth_deploy.py",
                 "scripts/jetson/standalone/clamav_deploy.py", "scripts/jetson/standalone/vault.py",

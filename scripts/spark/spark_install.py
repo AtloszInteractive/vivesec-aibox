@@ -57,6 +57,9 @@ Phases:
     images     vivesec-adapter, -rag, -ui built from the kit (10-build-images.sh),
                or the release kit's loaded images tagged :latest
     clamav     upload scanner (clamav_deploy.py), loopback :3310
+    render     MATRIX_DECK_RENDER=on (default): the deck renderer (deck_render/, LibreOffice in a
+               read-only container of its own, loopback MATRIX_DECK_RENDER_PORT): the slide pictures
+               of the decks the adapters write (previews, visual check); off removes it
     auth       sign-in service (auth_deploy.py) with the tunnel sign-in on
     graph      relationship analysis (E26): Neo4j (loopback) + vivesec-graph, built
                and tested from the kit; MATRIX_GRAPH=off leaves it out
@@ -98,8 +101,8 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 KIT = SRC.parent
 
-PHASES = ("preflight", "firewall", "vault", "ollama", "gate", "dirs", "images", "clamav", "auth", "graph", "core",
-          "tunnel", "web", "updater", "verify")
+PHASES = ("preflight", "firewall", "vault", "ollama", "gate", "dirs", "images", "clamav", "render", "auth", "graph",
+          "core", "tunnel", "web", "updater", "verify")
 CONF_FILE = Path("/etc/vivesec-matrix/matrix.conf")
 ROOT = Path("/var/lib/vivesec-matrix")
 STATE_FILE = ROOT / "install-state"
@@ -218,6 +221,8 @@ DEFAULTS = {
     "MATRIX_CLAMAV_PORT": "3310",
     # Y1: an administrator may download virus definitions (freshclam, database.clamav.net) from the admin page.
     "MATRIX_CLAMAV_ONLINE": "on",
+    "MATRIX_DECK_RENDER": "on",
+    "MATRIX_DECK_RENDER_PORT": "8086",
     "MATRIX_GATEWAY_PORT": "18476",
     "MATRIX_TUNNEL_PORT": "7476",
     "MATRIX_TUNNEL_PKI": "off",
@@ -300,6 +305,9 @@ VAULT_UNLOCK_MODES = ("keyfile", "usb")
 PKI_MODES = ("off", "files", "partner-dev", "paired")
 FIREWALL_MODES = ("off", "dropin-dev")
 GRAPH_MODES = ("on", "off")
+DECK_RENDER_MODES = ("on", "off")
+DECK_RENDER_CONTAINER = "vivesec-deck-render"
+DECK_RENDER_IMAGE = "vivesec-deck-render"
 UPDATE_MODES = ("on", "off")
 AUTOCREATE_MODES = ("analyst", "off")
 OWNER_ADMIN_MODES = ("on", "off")
@@ -310,7 +318,8 @@ APP_LABEL = re.compile(r"^[^\x00-\x1f\x7f,=%\"'\\$;`<>]{1,40}$")
 UPDATE_CHANNELS = ("stable", "pilot", "labor")
 PORT_KEYS = ("MATRIX_RAG_PORT", "MATRIX_ADAPTER_PORT", "MATRIX_UI_PORT", "MATRIX_AUTH_PORT",
              "MATRIX_CLAMAV_PORT", "MATRIX_GATEWAY_PORT", "MATRIX_TUNNEL_PORT",
-             "MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT", "MATRIX_GPU_GATE_PORT")
+             "MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT", "MATRIX_GPU_GATE_PORT",
+             "MATRIX_DECK_RENDER_PORT")
 GRAPH_PORT_KEYS = ("MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT")
 # Who may hold each port when it is already in use: our container or our unit.
 PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec-adapter",
@@ -318,14 +327,15 @@ PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec
                "MATRIX_CLAMAV_PORT": "vivesec-clamav", "MATRIX_GATEWAY_PORT": "unit:vivesec-matrix-tunnel",
                "MATRIX_TUNNEL_PORT": "unit:vivesec-matrix-front", "MATRIX_GRAPH_PORT": "vivesec-graph",
                "MATRIX_BROKER_PORT": "vivesec-adapter", "MATRIX_NEO4J_PORT": "vivesec-neo4j",
-               "MATRIX_GPU_GATE_PORT": "unit:vivesec-matrix-gpu-gate"}
+               "MATRIX_GPU_GATE_PORT": "unit:vivesec-matrix-gpu-gate",
+               "MATRIX_DECK_RENDER_PORT": DECK_RENDER_CONTAINER}
 # matrix.conf may set adapter behaviour (ADAPTER_APP_MODE, ADAPTER_PURPOSE, ...),
 # but not what the installer owns: where it listens, how identity, storage and
 # the services it talks to are wired.
 ADAPTER_OWNED = re.compile(
     r"^ADAPTER_(HOST|PORT|TLS[A-Z_]*|DISCOVERY[A-Z_]*|HTTP_SCOPE|INTEGRATION|IDENTITY_[A-Z_]+|DIRECTORY|"
     r"WEB_IDENTITY_MODE|AUTH_URL|LINK_KEY_FILE|LOCAL_PREFIX|ENTITLEMENTS|UI_VERSION|MATRIX_RELAY_[A-Z_]+|"
-    r"STORAGE_MODE|CLAMD|GPU_BROKER_PORT|GRAPH_ADMINS|TENANT_ID|DRIVE_PREFIX|ACL_RULES|"
+    r"STORAGE_MODE|CLAMD|DECK_RENDER_URL|GPU_BROKER_PORT|GRAPH_ADMINS|TENANT_ID|DRIVE_PREFIX|ACL_RULES|"
     r"[A-Z_]*_DIR|[A-Z_]*_PATH|NUM_CTX|ANALYZE_NUM_CTX|GEN_MODEL)$")
 # Extra instances (MATRIX_INSTANCES): another app (e.g. the Office AI) with its own rag, adapter and ui
 # next to the first one, the Matrix. The machine's services (Ollama, auth, ClamAV, tunnel, updater) are shared.
@@ -530,7 +540,7 @@ def settings(conf_text="", env=None, read_instance=None):
                          ("MATRIX_TUNNEL_AUTOCREATE", AUTOCREATE_MODES),
                          ("MATRIX_TUNNEL_OWNER_ADMIN", OWNER_ADMIN_MODES),
                          ("MATRIX_TUNNEL_ROOM_CHOICE", ROOM_CHOICE_MODES),
-                         ("MATRIX_CLAMAV_ONLINE", UPDATE_MODES)):
+                         ("MATRIX_CLAMAV_ONLINE", UPDATE_MODES), ("MATRIX_DECK_RENDER", DECK_RENDER_MODES)):
         values[key] = values[key].strip().lower()
         if values[key] not in allowed:
             warnings.append("unknown %s=%r -> off" % (key, values[key]))
@@ -1415,6 +1425,9 @@ def phase_preflight(conf):
                             % ", ".join(missing))
         if conf["MATRIX_GRAPH"] == "on" and images and "vivesec-graph" not in images:
             problems.append("MATRIX_GRAPH=on but this release kit has no vivesec-graph image")
+        if conf["MATRIX_DECK_RENDER"] == "on" and images and DECK_RENDER_IMAGE not in images:
+            problems.append("MATRIX_DECK_RENDER=on but this release kit has no %s image (set it off)"
+                            % DECK_RENDER_IMAGE)
     own = conf["MATRIX_OLLAMA"] == "own"
     if own and not ollama_cdi_ready():
         problems.append("MATRIX_OLLAMA=own needs the GPU as a CDI device (nvidia.com/gpu=all): "
@@ -1460,6 +1473,8 @@ def phase_preflight(conf):
         if key == "MATRIX_TUNNEL_PORT" and conf["MATRIX_TUNNEL_PKI"] == "off":
             continue
         if key in GRAPH_PORT_KEYS and conf["MATRIX_GRAPH"] == "off":
+            continue
+        if key == "MATRIX_DECK_RENDER_PORT" and conf["MATRIX_DECK_RENDER"] == "off":
             continue
         port, owner = conf[key], PORT_OWNERS[key]
         if port not in busy:
@@ -1796,6 +1811,51 @@ def phase_clamav(conf):
     log("CLAMAV_OK")
 
 
+def deck_render_url(conf):
+    return "http://127.0.0.1:%d" % conf["MATRIX_DECK_RENDER_PORT"]
+
+
+def deck_render_args(conf):
+    """The renderer's own network namespace (not the host's: the loopback services, the Ollama and the
+    gate among them, are out of its reach), its port on the host's loopback, a read-only root with /tmp
+    as its only writable place, no capabilities, bounded memory and processes."""
+    return ["-p", "127.0.0.1:%d:8086" % conf["MATRIX_DECK_RENDER_PORT"],
+            "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--memory", "2g", "--pids-limit", "256"]
+
+
+def build_render_image():
+    """Build vivesec-deck-render from the kit, run its tests and its self-test (a real LibreOffice
+    render) inside the image without a network."""
+    label = kit_info().get("label", "kit")
+    image = "%s:%s" % (DECK_RENDER_IMAGE, re.sub(r"[^A-Za-z0-9_.-]", "_", label))
+    run("docker", "build", "-q", "-f", str(SRC / "deck_render" / "Dockerfile"), "-t", image, str(SRC))
+    tests = run("docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c",
+                "python3 -m unittest server_test 2>&1 && python3 server.py selftest 2>&1", check=False)
+    if tests.returncode:
+        raise InstallError("deck renderer tests failed in %s; nothing changed:\n%s" % (image, tests.stdout[-2000:]))
+    log("DECK_RENDER_TESTS_OK " + (tests.stdout.strip().splitlines() or [""])[-1])
+    run("docker", "tag", image, DECK_RENDER_IMAGE + ":latest")
+    return image
+
+
+def phase_render(conf):
+    if conf["MATRIX_DECK_RENDER"] == "off":
+        if run("docker", "container", "inspect", DECK_RENDER_CONTAINER, check=False).returncode == 0:
+            run("docker", "rm", "-f", DECK_RENDER_CONTAINER)
+        log("DECK_RENDER_SKIPPED (MATRIX_DECK_RENDER=off)")
+        return
+    if DECK_RENDER_IMAGE in kit_images(kit_info()):
+        # Built and tested when the release was packed; the images phase tagged it.
+        image = DECK_RENDER_IMAGE + ":latest"
+    else:
+        image = build_render_image()
+    replace_container(DECK_RENDER_CONTAINER, DECK_RENDER_IMAGE + ":latest", deck_render_args(conf),
+                      deck_render_url(conf) + "/health", network="bridge")
+    log("DECK_RENDER_OK %s 127.0.0.1:%d" % (image, conf["MATRIX_DECK_RENDER_PORT"]))
+
+
 AUTH_UID = (10001, 10001)
 IDENTITY_AUDIENCE = "vivesec-aibox-adapter"
 LINK_KEY = "link.key"
@@ -1934,6 +1994,9 @@ def adapter_args(conf, rag_key, instance=None):
         # One company profile for every instance; editable on each one's administration page.
         "ADAPTER_COMPANY_DIR": COMPANY_MOUNT,
     }
+    if conf["MATRIX_DECK_RENDER"] == "on":
+        # The slide pictures of the decks it writes: previews and the visual check (empty: off).
+        env["ADAPTER_DECK_RENDER_URL"] = deck_render_url(conf)
     if profile["think_level"]:
         env["ADAPTER_THINK_LEVEL"] = profile["think_level"]
     if profile["chat_top_k"]:
@@ -2041,7 +2104,7 @@ def ui_args(conf, instance=None):
     return args
 
 
-def replace_container(name, image, args, ready_url, wait=120):
+def replace_container(name, image, args, ready_url, wait=120, network="host"):
     """Start `name` anew; the running one is parked and comes back if the new one fails."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     parked = None
@@ -2050,7 +2113,7 @@ def replace_container(name, image, args, ready_url, wait=120):
         run("docker", "rename", name, parked)
         run("docker", "stop", "-t", "30", parked, check=False)
     try:
-        run("docker", "run", "-d", "--name", name, "--network", "host", "--restart", "unless-stopped",
+        run("docker", "run", "-d", "--name", name, "--network", network, "--restart", "unless-stopped",
             *args, image)
         wait_for(lambda: http_status(ready_url)[0] == 200, wait, name)
     except BaseException:
@@ -3561,6 +3624,9 @@ def phase_verify(conf):
         check("graph /health", status == 200, status)
         status = http_status("http://127.0.0.1:%d/health" % conf["MATRIX_BROKER_PORT"], timeout=10)[0]
         check("adapter GPU broker /health", status == 200, status)
+    if conf["MATRIX_DECK_RENDER"] == "on":
+        status = http_status(deck_render_url(conf) + "/health", timeout=10)[0]
+        check("deck renderer /health", status == 200, status)
     models = ollama_models(conf["MATRIX_OLLAMA_URL"])
     if conf["MATRIX_OLLAMA"] == "own":
         check("own Ollama %s running" % OLLAMA_CONTAINER, container_running(OLLAMA_CONTAINER))
@@ -3633,7 +3699,8 @@ PHASE_FUNCTIONS = {"preflight": phase_preflight, "firewall": phase_firewall, "va
                    "ollama": phase_ollama, "gate": phase_gate,
                    "dirs": phase_dirs,
                    "images": phase_images,
-                   "clamav": phase_clamav, "auth": phase_auth, "graph": phase_graph, "core": phase_core,
+                   "clamav": phase_clamav, "render": phase_render, "auth": phase_auth, "graph": phase_graph,
+                   "core": phase_core,
                    "tunnel": phase_tunnel, "web": phase_web, "updater": phase_updater, "verify": phase_verify}
 
 
@@ -3649,7 +3716,7 @@ def mark_done(phase):
 def status(conf):
     names = [container_name(instance, service) for instance in conf["INSTANCES"] for service in INSTANCE_SERVICES]
     for name in ("vivesec-rag", "vivesec-adapter", "vivesec-ui", "vivesec-auth", "vivesec-clamav",
-                 "vivesec-neo4j", "vivesec-graph", OLLAMA_CONTAINER, *names):
+                 "vivesec-neo4j", "vivesec-graph", DECK_RENDER_CONTAINER, OLLAMA_CONTAINER, *names):
         result = run("docker", "container", "inspect", "-f", "{{.State.Status}} {{.Config.Image}}", name, check=False)
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
     for unit in (GATE_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",

@@ -4308,6 +4308,12 @@ sample's old one.
   one slide with its text (up to 18 pt for at most 4 columns, 14 pt for 5–6),
   so a short table is no longer small at the top of an empty slide; a long one
   keeps 12 pt (10 pt for 5–6 columns) and goes on over more slides.
+- **Slide pictures** (`deck_render_client.py`). With `ADAPTER_DECK_RENDER_URL`
+  (the deck renderer, [deck_render](../deck_render/README.md); loopback only, a
+  non-loopback host is refused) the adapter can get a PNG of each slide of a deck
+  it wrote; `ADAPTER_DECK_RENDER_TIMEOUT` (240 s) bounds the wait. Off, down, busy
+  or a deck it cannot draw: no pictures, the deck itself is never held back. The
+  Spark installer sets the URL (`MATRIX_DECK_RENDER=on`); the Jetson leaves it unset.
 - **Native charts** (`deck_chart.py`). A slide's chart (a designed slide's
   `bar`/`line`/`pie` of up to 3 series and 12 categories, or the points of a chat
   answer's `Chart:` line) is a `c:chart` part under the slide's text, on the

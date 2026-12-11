@@ -5714,6 +5714,32 @@
       "values": ["on", "off"]
     },
     {
+      "name": "ADAPTER_DECK_RENDER_URL",
+      "component": "adapter",
+      "category": "network",
+      "type": "url",
+      "default": "",
+      "allowed": "http://<loopback>:<port> of the deck renderer (empty: off)",
+      "fail_safe": "Empty: no slide pictures (no previews, no visual check); the decks are written as before. A host that is not loopback, another scheme or a path is refused with a warning (off): a deck never leaves the box to be drawn. A renderer that is down, busy or cannot draw a deck gives no pictures; the deck is never held back.",
+      "impact": "The deck renderer (deck_render/, LibreOffice in a container of its own) draws each slide of the decks the Office agent writes: the previews before the download and the model's visual check. Set by the Spark installer when MATRIX_DECK_RENDER=on.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_DECK_RENDER_TIMEOUT",
+      "component": "adapter",
+      "category": "limits",
+      "type": "float",
+      "default": "240",
+      "allowed": "seconds, 0 < x <= 3600",
+      "fail_safe": "Unset, non-numeric or out of range uses 240 with a warning. A deck that takes longer gets no pictures.",
+      "impact": "Longest wait for the pictures of one deck (the renderer draws one deck at a time).",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "AIBOX_HTTPS_MAX_BODY",
       "component": "install",
       "category": "limits",
@@ -6808,6 +6834,36 @@
         "on",
         "off"
       ]
+    },
+    {
+      "name": "MATRIX_DECK_RENDER",
+      "component": "install",
+      "category": "install",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "An unknown value is off with a warning (no pictures; the decks are written as before). off removes the renderer container. A release kit without the vivesec-deck-render image stops the preflight while it is on.",
+      "impact": "The deck renderer (container vivesec-deck-render: LibreOffice, read-only, no capabilities, 2 GB memory, its own network namespace, published on 127.0.0.1 only); every adapter gets ADAPTER_DECK_RENDER_URL.",
+      "change": "install",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "MATRIX_DECK_RENDER_PORT",
+      "component": "install",
+      "category": "network",
+      "type": "int",
+      "default": "8086",
+      "allowed": "1024-65535, unique; never a port of the Dokumentum AI (while MATRIX_PARTNER=present) or of the system",
+      "fail_safe": "Not a port number, a reserved port or a port used twice stops the installation.",
+      "impact": "Loopback port of the deck renderer. Set in matrix.conf.",
+      "change": "install",
+      "secret": false,
+      "internal": false
     },
     {
       "name": "MATRIX_UPDATE_URL",
