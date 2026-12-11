@@ -201,6 +201,7 @@ import answer_guard  # noqa: E402
 import conversations  # noqa: E402
 import corpus  # noqa: E402
 import deck_outline  # noqa: E402
+import deck_render_client  # noqa: E402
 import directory  # noqa: E402
 import discovery  # noqa: E402
 import doc_amounts  # noqa: E402
@@ -1134,6 +1135,13 @@ TEMPLATES = templates.TemplateStore.from_env()
 # The template library (E32 S2, template_library.py): Word, Excel and PowerPoint
 # templates for the tasks, per instance under ADAPTER_TEMPLATES_DIR/library.
 TEMPLATE_LIBRARY = template_library.TemplateLibrary.from_env()
+# The deck renderer (deck_render/, deck_render_client.py): the slide pictures of a
+# task's deck before it is saved. Without ADAPTER_DECK_RENDER_URL: no previews.
+DECK_RENDER = deck_render_client.DeckRenderer.from_env()
+DECK_PREVIEW_WIDTH = 960
+DECK_PREVIEW_CACHE = 6
+_DECK_PREVIEWS = {}
+_DECK_PREVIEW_LOCK = threading.Lock()
 
 
 def library_rooms(scope_drives, access):
@@ -6028,6 +6036,25 @@ def _task_content(job, output, fmt, offset, current, access, box_user, master, n
                               logo=_company_logo())
 
 
+def _deck_pictures(content):
+    """[PNG bytes] of each slide of the deck `content`, or None. The last few decks are
+    kept by their digest: a user who opens the preview again does not wait twice."""
+    key = hashlib.sha256(content).hexdigest()
+    with _DECK_PREVIEW_LOCK:
+        pages = _DECK_PREVIEWS.pop(key, None)
+        if pages is not None:
+            _DECK_PREVIEWS[key] = pages
+            return pages
+    pages = DECK_RENDER.render(content, DECK_PREVIEW_WIDTH)
+    if pages is None:
+        return None
+    with _DECK_PREVIEW_LOCK:
+        _DECK_PREVIEWS[key] = pages
+        while len(_DECK_PREVIEWS) > DECK_PREVIEW_CACHE:
+            _DECK_PREVIEWS.pop(next(iter(_DECK_PREVIEWS)))
+    return pages
+
+
 def _task_filled(job, fill, current, access, box_user, offset=None):
     """The filled sample of a task (bytes). The sample is read again with the scope
     `current` and the ACL now (a sample that can no longer be seen is not used,
@@ -6625,6 +6652,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/task/refine": self._task_refine,
                 "/api/v1/ui/task/approve": self._task_approve,
                 "/api/v1/ui/task/save": self._task_save,
+                "/api/v1/ui/task/preview": self._task_preview,
                 "/api/v1/ui/task/suggest": self._task_suggest,
                 "/api/v1/ui/task/proposal": self._task_proposal,
                 "/api/v1/ui/task/dismiss": self._task_dismiss,
@@ -8092,6 +8120,7 @@ class Handler(BaseHTTPRequestHandler):
         view = office_task.view(job, position)
         view["estimate"] = task_estimate.estimate(
             job, position, task_estimate.durations(JOBS.list(user, drive)), time.time())
+        view["deck_preview"] = DECK_RENDER.enabled
         self._send(200, view)
 
     def _task_answer(self):
@@ -8351,6 +8380,53 @@ class Handler(BaseHTTPRequestHandler):
             JOBS.update(user, drive, job["job_id"], task_saves=saves + [entry])
         _save_event(user, drive, job, out, entry)
         self._send(200, out)
+
+    def _task_preview(self):
+        """The slide pictures of a task's deck (PPTX) before it is saved: built as the
+        save would build it (the same output, master, scope and ACL now), drawn by the
+        deck renderer. It needs no approval: it is what the user checks before it.
+        404 `preview_off` without a renderer, 400 for a format that is not a deck,
+        503 `preview_unavailable` when the renderer could not draw it."""
+        payload = self._read_json()
+        found = self._task_job(payload)
+        if found is None:
+            return
+        user, drive, job = found
+        if not DECK_RENDER.enabled:
+            self._send(404, {"ok": False, "error": "preview_off"})
+            return
+        result = job.get("result") or {}
+        if job.get("status") != "done" or not result.get("report") or \
+                result.get("task_status") not in (office_agent.DONE, office_agent.PARTIAL):
+            self._send(409, {"ok": False, "error": "no_draft", "status": job.get("status")})
+            return
+        try:
+            output, fmt = _task_output_choice(job, payload.get("output"),
+                                              payload.get("format") or "pptx")
+        except _SaveRefused as e:
+            self._send(e.status, e.body)
+            return
+        available = office_task.outputs(job)
+        if fmt != "pptx" or (available and output not in available):
+            self._send(400, {"ok": False, "error": "preview_unsupported", "output": output,
+                             "format": fmt})
+            return
+        current = _resolve_scope(self.headers, user, drive, self._caller)
+        try:
+            content = _task_content(job, output, fmt,
+                                    office_task.parse_offset(payload.get("utc_offset")),
+                                    current, self._access(), self._box_user(),
+                                    lambda: self._default_master(user, drive))
+        except _SaveRefused as e:
+            self._send(e.status, e.body)
+            return
+        pages = _deck_pictures(content)
+        if pages is None:
+            self._send(503, {"ok": False, "error": "preview_unavailable"})
+            return
+        self._send(200, {"ok": True, "job_id": job["job_id"], "output": output,
+                         "format": fmt, "count": len(pages), "width": DECK_PREVIEW_WIDTH,
+                         "pages": [base64.b64encode(page).decode("ascii") for page in pages]})
 
     # -- scheduled tasks (F2, R-M12) --------------------------------------------
     def _schedule_refused(self):

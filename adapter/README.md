@@ -4314,6 +4314,15 @@ sample's old one.
   it wrote; `ADAPTER_DECK_RENDER_TIMEOUT` (240 s) bounds the wait. Off, down, busy
   or a deck it cannot draw: no pictures, the deck itself is never held back. The
   Spark installer sets the URL (`MATRIX_DECK_RENDER=on`); the Jetson leaves it unset.
+  **Preview**: `POST /api/v1/ui/task/preview {job_id, output?, utc_offset?}` builds
+  a finished task's deck as `/ui/task/save` with `format: "pptx"` would (the same
+  output, master, scope and ACL now) and answers `{pages: [base64 PNG], count,
+  width: 960}`; it needs no approval and saves nothing. `404 preview_off` without
+  a renderer, `400 preview_unsupported` for an output that is not a deck, `409
+  no_draft`, `503 preview_unavailable` when it could not be drawn. The last 6 decks'
+  pictures are kept in memory by digest. `/ui/task/get` tells `deck_preview: true`
+  when the renderer is configured; the task panel then offers the slide preview
+  (thumbnails and a large slide) next to the save buttons.
 - **Native charts** (`deck_chart.py`). A slide's chart (a designed slide's
   `bar`/`line`/`pie` of up to 3 series and 12 categories, or the points of a chat
   answer's `Chart:` line) is a `c:chart` part under the slide's text, on the

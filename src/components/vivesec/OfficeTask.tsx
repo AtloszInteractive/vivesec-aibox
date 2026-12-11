@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   Briefcase,
   Check,
+  ChevronLeft,
   ChevronRight,
   CircleDashed,
   Download,
@@ -23,6 +24,7 @@ import {
   MessageSquare,
   MinusCircle,
   Plus,
+  Presentation,
   Square,
   X,
   XCircle,
@@ -66,6 +68,7 @@ import {
   listDriveChildren,
   listScope,
   openDriveDocument,
+  previewOfficeTask,
   refineOfficeTask,
   saveOfficeTask,
   startOfficeProposal,
@@ -1808,6 +1811,132 @@ function SaveLine({ save, drive }: { save: OfficeTaskSave | OfficeSaveResult; dr
   );
 }
 
+/** The slides of a task's deck as the box draws them, before anything is saved. The
+ *  pictures are fetched only when asked: drawing a deck takes a few seconds. */
+function DeckPreview({
+  jobId,
+  drive,
+  output,
+  label,
+}: {
+  jobId: string;
+  drive: string;
+  output: "template" | "report" | undefined;
+  label: string;
+}) {
+  const { tm } = useLang();
+  const [pages, setPages] = useState<string[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState("");
+  const [open, setOpen] = useState<number | null>(null);
+
+  async function load() {
+    setLoading(true);
+    setFailed("");
+    try {
+      const res = await previewOfficeTask(
+        jobId,
+        output,
+        drive || undefined,
+        -new Date().getTimezoneOffset(),
+      );
+      setPages(res.pages);
+      setOpen(res.pages.length ? 0 : null);
+    } catch (err) {
+      const code = err instanceof AdapterError ? err.code : undefined;
+      setFailed(
+        code === "preview_unavailable" || code === "preview_off"
+          ? tm("The slide preview is not available now. The file can still be saved.")
+          : officeErrorText(err, tm, drive),
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (pages === null) {
+    return (
+      <div className="space-y-1.5">
+        <button type="button" onClick={() => void load()} disabled={loading} className={BUTTON}>
+          {loading ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Presentation className="h-3.5 w-3.5" />
+          )}
+          {loading ? tm("Drawing the slides…") : label}
+        </button>
+        {failed && <div className={NOTE_AMBER}>{failed}</div>}
+      </div>
+    );
+  }
+  if (!pages.length) {
+    return <div className={NOTE_AMBER}>{tm("The deck has no slides to show.")}</div>;
+  }
+  const current = open ?? 0;
+  const slideOf = (n: number) =>
+    tm("Slide {n} of {total}")
+      .replace("{n}", String(n + 1))
+      .replace("{total}", String(pages.length));
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 text-[11.5px] text-ink/60">
+        <Presentation className="h-3.5 w-3.5" />
+        <span className="min-w-0 flex-1">
+          {tm("Slide preview: this is how the saved file will look.")}
+        </span>
+        <button type="button" onClick={() => setPages(null)} className={BUTTON}>
+          <X className="h-3 w-3" />
+          {tm("Close the preview")}
+        </button>
+      </div>
+      <figure className="space-y-1.5">
+        <img
+          src={pages[current]}
+          alt={slideOf(current)}
+          className="w-full rounded-md border border-ink/15 bg-white"
+        />
+        <figcaption className="flex items-center gap-2 text-[11.5px] text-ink/60">
+          <button
+            type="button"
+            onClick={() => setOpen(Math.max(0, current - 1))}
+            disabled={current === 0}
+            className={BUTTON}
+            aria-label={tm("Previous slide")}
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          <span className="min-w-0 flex-1 text-center">{slideOf(current)}</span>
+          <button
+            type="button"
+            onClick={() => setOpen(Math.min(pages.length - 1, current + 1))}
+            disabled={current === pages.length - 1}
+            className={BUTTON}
+            aria-label={tm("Next slide")}
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </figcaption>
+      </figure>
+      <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
+        {pages.map((src, index) => (
+          <button
+            key={index}
+            type="button"
+            onClick={() => setOpen(index)}
+            aria-label={slideOf(index)}
+            aria-current={index === current}
+            className={`overflow-hidden rounded border bg-white ${
+              index === current ? "border-ink/60 ring-1 ring-ink/40" : "border-ink/15"
+            }`}
+          >
+            <img src={src} alt="" className="block w-full" loading="lazy" />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function OfficeTaskPanel({ jobId }: { jobId: string }) {
   const { tm, lang } = useLang();
   const ctx = useOffice();
@@ -2116,6 +2245,24 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
 
       {approvable && (
         <div className="space-y-2 rounded-xl border border-ink/10 bg-ink/[0.04] p-3">
+          {view.deckPreview && filledSample && view.template?.format === "pptx" && (
+            <DeckPreview
+              key={`${jobId}-template`}
+              jobId={jobId}
+              drive={ctx.drive}
+              output="template"
+              label={tm("Preview the slides of the filled sample")}
+            />
+          )}
+          {view.deckPreview && reportSave && (
+            <DeckPreview
+              key={`${jobId}-report`}
+              jobId={jobId}
+              drive={ctx.drive}
+              output={view.outputs.length ? "report" : undefined}
+              label={tm("Preview the slides (PPTX)")}
+            />
+          )}
           {!view.approved ? (
             <>
               <div className="text-[12px] text-ink/70">
