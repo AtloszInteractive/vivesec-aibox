@@ -504,7 +504,19 @@ def repair(answer, contexts, lang):
         for unit in units:
             text = text.replace(unit, "", 1)
         text = indent + re.sub(r"\s{2,}", " ", text).strip()
-        if not re.sub(r"[\s*_>\-#|.:]+", "", text):
+        level = re.match(r"\s*(#{1,6})\s", lines[line])
+        if level and not identifiers(text):
+            # 44/4: a heading that named the record: its section was about it
+            end = line + 1
+            while end < len(lines) and not re.match(r"\s*(?:-{3,}|\*{3,}|_{3,})\s*$",
+                                                    lines[end]):
+                deeper = re.match(r"\s*(#{1,6})\s", lines[end])
+                if deeper and (len(deeper.group(1)) <= len(level.group(1)) or
+                               identifiers(lines[end])):
+                    break
+                end += 1
+            drop_lines.update(range(line, end))
+        elif not re.sub(r"[\s*_>\-#|.:]+", "", text):
             drop_lines.add(line)
         else:
             lines[line] = text

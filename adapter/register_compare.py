@@ -28,7 +28,8 @@ context the answer cites (the first table's path) and the other table's rows of
 the flagged records (its own path). The first context also lists the records in
 both and the log events checked for every one of them (41/3: the answer read a
 record the passages showed no row of as missing from the log), and keeps what
-the box computed under "register" for absence_check. Pure stdlib.
+the box computed under "register" for absence_check, with both tables' rows for
+register_claims (44/4). Pure stdlib.
 """
 import datetime
 import re
@@ -44,6 +45,8 @@ MAX_LISTED = 30
 # The record identifiers a comparison keeps for the box's own checks (absence_check).
 MAX_KNOWN = 2000
 MAX_ROWS_PER_ID = 8
+# Both tables' rows kept for register_claims (44/4) when they have no more than this.
+MAX_KEPT_ROWS = 1000
 # A column of identifiers: this share of its values look like one, and two
 # tables share this share (of the smaller one's) of them, two at least.
 ID_SHARE = 0.8
@@ -307,6 +310,9 @@ def _contexts(result, documents):
                                         for ident, column, value, theirs
                                         in result["conflicts"][:MAX_LISTED]],
                           "complete": not gaps and len(result["shared"]) <= MAX_KNOWN}}
+    if len(a.sheet.rows) + len(b.sheet.rows) <= MAX_KEPT_ROWS:
+        # 44/4 (AF5): every row, for register_claims to check a claimed contradiction
+        first["register"]["rows"] = {t.path: [dict(r) for r in t.sheet.rows] for t in (a, b)}
     out = [first]
     rows_b = [_row_line(r, b.sheet.headers) for i in flagged
               for r in b.by_id.get(i, [])[:MAX_ROWS_PER_ID]]
