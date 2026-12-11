@@ -127,11 +127,14 @@ class BuildTest(unittest.TestCase):
         self.assertIn('<p:ph type="title"/>', slide)
         self.assertNotIn('type="body"', slide)
 
-    def test_a_chart_is_the_bars_of_the_built_in_look_below_the_bullets(self):
+    def test_a_chart_is_a_native_chart_below_the_bullets(self):
         slide = self.slide(4)
-        self.assertIn('name="Bar 2"', slide)
-        self.assertIn("<a:t>Q4</a:t>", slide)
+        self.assertIn('r:id="rIdChart1"', slide)
+        self.assertIn('descr="Trend: M: Q3 10, Q4 12"', slide)
         self.assertIn('type="body" idx="1"', slide)
+        self.assertIn("<c:v>Q4</c:v>", self.parts["ppt/charts/chart1.xml"].decode("utf-8"))
+        self.assertEqual([n for n in self.parts if n.startswith("ppt/charts/")],
+                         ["ppt/charts/chart1.xml"])
 
     def test_the_slides_fit_the_look_of_the_sample(self):
         with tempfile.TemporaryDirectory() as folder:

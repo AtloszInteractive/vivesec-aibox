@@ -586,28 +586,30 @@ class PptxTest(unittest.TestCase):
                 resolved = posixpath.normpath(posixpath.join(base, target))
                 self.assertIn(resolved, names, "%s -> %s" % (part, target))
 
-    def test_chart_line_is_drawn_as_bars(self):
+    def test_a_chart_line_is_a_native_chart(self):
         z = self._open(docgen.render_pptx(
             "## Revenue\n- Chart: Q1 = 13.2 | Q2 = 14.7 | unit: EUR million"))
         slide = z.read("ppt/slides/slide1.xml").decode()
-        self.assertEqual(2, slide.count('name="Bar '))
-        self.assertIn("A6E22E", slide)
-        self.assertIn("<a:t>13.2</a:t>", slide)
-        self.assertIn("<a:t>Q2</a:t>", slide)
-        self.assertIn("<a:t>EUR million</a:t>", slide)
+        rels = z.read("ppt/slides/_rels/slide1.xml.rels").decode()
+        self.assertIn('uri="http://schemas.openxmlformats.org/drawingml/2006/chart"', slide)
+        self.assertIn('Target="../charts/chart1.xml"', rels)
+        self.assertIn('/ppt/charts/chart1.xml', z.read("[Content_Types].xml").decode())
+        chart = z.read("ppt/charts/chart1.xml").decode()
+        self.assertIn("<c:barChart>", chart)
+        self.assertIn("<a:t>13.2</a:t>", chart)
+        self.assertIn("<c:v>Q2</c:v>", chart)
+        self.assertIn("<a:t>EUR million</a:t>", chart)
         self.assertNotIn("<a:t>Chart:", slide)
 
     def test_a_narrow_band_far_from_zero_crops_the_axis(self):
         z = self._open(docgen.render_pptx(
             "## Availability\n- Chart: Q1 = 99.8 | Q2 = 99.87 | Q3 = 99.79 | unit: %"))
-        slide = z.read("ppt/slides/slide1.xml").decode()
-        self.assertIn("axis starts at", slide)
+        self.assertIn('<c:min val="99.74"/>', z.read("ppt/charts/chart1.xml").decode())
 
     def test_a_zero_based_range_keeps_the_zero_axis(self):
         z = self._open(docgen.render_pptx(
             "## Interventions\n- Chart: Q1 = 17 | Q2 = 20 | Q3 = 42"))
-        self.assertNotIn("axis starts at",
-                         z.read("ppt/slides/slide1.xml").decode())
+        self.assertNotIn("<c:min ", z.read("ppt/charts/chart1.xml").decode())
 
 
 class PptxAnswerTest(unittest.TestCase):

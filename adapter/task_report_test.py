@@ -1280,7 +1280,7 @@ class DeckOutlineTest(unittest.TestCase):
         ooxml_guard.check(data, "pptx", name="deck.pptx")
         shown, _ = PptxReportTest.slides(data)
         self.assertEqual(len(shown), 6)
-        self.assertIn("70,6%", shown[2])
+        self.assertIn("70,6%", package_parts(data)["ppt/charts/chart1.xml"].decode("utf-8"))
         parts = zipfile.ZipFile(io.BytesIO(data))
         kpi = parts.read("ppt/slides/slide2.xml").decode("utf-8")
         self.assertEqual(kpi.count('name="KPI '), 4)        # two cards and their accents

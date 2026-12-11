@@ -3913,7 +3913,7 @@ def _bullet_notes(report):
 def _deck_chart(table, spec, report):
     """The chart of a designed slide from the stored rows (the model only names the
     columns): {"type", "unit", "categories", "series": [{"name", "values", "display"}],
-    "points"} ("points": the first series, the bars docgen draws), or None when fewer than
+    "points"} ("points": the first series, as a chat answer's chart has it), or None when fewer than
     two rows carry every value."""
     lang, codes = report["lang"], report["codes"]
     columns = list(table["columns"])

@@ -4209,7 +4209,7 @@ sample's old one.
   columns stay); the report's own deck shows the rows the DOCX shows: a table of
   at most 20 rows whole, a longer one as the DOCX's 10-row extract (the method's
   extract order; the note says what is left out and that the whole table is on
-  the sheet of the workbook), a chart the bars of `docgen`. **A slide of text and a table is one
+  the sheet of the workbook), a chart a native chart (`deck_chart.py`, next to the bullets). **A slide of text and a table is one
   slide**: the text on top (16 pt, in the layout's body placeholder, sized to
   the text), the table below it, in the largest type of 12/11/10 pt at which
   its rows fit. A table whose rows do not fit goes on over more slides
@@ -4287,6 +4287,18 @@ sample's old one.
   without a section or two-content layout (`secHead`, `twoObj`), or a slide with
   a chart or a table too, gets the columns and the figures as lines of text
   ("L1: stable; …", "84,6% – OEE").
+- **Native charts** (`deck_chart.py`). A slide's chart (a designed slide's
+  `bar`/`line`/`pie` of up to 3 series and 12 categories, or the points of a chat
+  answer's `Chart:` line) is a `c:chart` part under the slide's text, on the
+  built-in look and on a company master alike: the data are literals
+  (`c:strLit`/`c:numLit`; no formula, no embedded workbook, which the closed
+  check refuses, so it is not editable as a spreadsheet), each value of a
+  one-series chart labelled with the text the report shows (`84,6%`), several
+  series with a legend, the colours the theme's accents. A pie takes one series
+  of positive values, else it is drawn as bars. Values clustered far from zero
+  start the value axis at a round number below them (its labels show where);
+  the chart's alternative text lists the values. A chart of fewer than 2 points
+  is left out.
 - **A text with nothing to calculate** (R-M16, `prose_task.py`). A task that
   asks for a presentation (the deck words above, or a pptx/potx sample) or a
   text document (Word, docx, összefoglaló, summary, levél, jegyzőkönyv,

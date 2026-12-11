@@ -1828,20 +1828,6 @@ def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None):
     )
 
 
-def _pptx_rect(shape_id, name, x, y, cx, cy, color, alpha=None):
-    fill = '<a:srgbClr val="%s">%s</a:srgbClr>' % (
-        color, '<a:alpha val="%d"/>' % alpha if alpha is not None else "")
-    return (
-        "<p:sp><p:nvSpPr><p:cNvPr id=\"%d\" name=\"%s\"/>"
-        "<p:cNvSpPr/><p:nvPr/></p:nvSpPr>"
-        '<p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm>'
-        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'
-        "<a:solidFill>%s</a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>"
-        "<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>"
-        % (shape_id, escape(name), x, y, cx, cy, fill)
-    )
-
-
 def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
                 head_fill="accent1", head_text="tx1"):
     """A native table (a:tbl) of a header row and the rows -> (xml, its height).
@@ -1886,91 +1872,6 @@ _XML_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 def _xml_clean(text):
     """Text without the characters XML cannot carry."""
     return _XML_BAD.sub("", str(text if text is not None else ""))
-
-
-# Plot box for the optional bar chart, below the title and the bullet body.
-_CHART_X_DEFAULT, _CHART_Y_DEFAULT = 685800, 3000000
-_CHART_CX_DEFAULT, _CHART_CY_DEFAULT = _EMU_W - 1371600, 2100000
-_CHART_ACCENT = "A6E22E"
-
-
-def _trim_number(value):
-    """2 decimals at most, without a trailing '.0'."""
-    text = "%.2f" % value
-    return text.rstrip("0").rstrip(".") or "0"
-
-
-def chart_scale(values):
-    """(floor, ceiling, zoomed) for the bar axis.
-
-    Values clustered far from zero (99.79-99.87%) all render as full-height
-    slabs on a zero axis, so there the axis starts at the data instead; the
-    slide then states the floor, because a cropped axis exaggerates.
-    """
-    lo, hi = min(values), max(values)
-    spread = hi - lo
-    if lo > 0 and spread > 0 and spread < hi * 0.25:
-        return max(0.0, lo - spread * 0.6), hi + spread * 0.2, True
-    return min(0.0, lo), max(0.0, hi), False
-
-
-def _pptx_chart(chart, shape_id, box=None):
-    """Bars for the grounded figures on this slide -> (shapes, next id). `box`
-    (x, y, cx, cy) is where the bars go (default: the built-in slide's)."""
-    points = (chart or {}).get("points") or []
-    if len(points) < 2:
-        return [], shape_id
-    _CHART_X, _CHART_Y, _CHART_CX, _CHART_CY = box or (
-        _CHART_X_DEFAULT, _CHART_Y_DEFAULT, _CHART_CX_DEFAULT, _CHART_CY_DEFAULT)
-    values = [p["value"] for p in points]
-    floor, ceiling, zoomed = chart_scale(values)
-    span = (ceiling - floor) or 1.0
-    peak = max(abs(v) for v in values) or 1.0
-
-    def height_of(value):
-        return int((value - floor) / span * _CHART_CY)
-
-    base_h = 0 if zoomed else height_of(0.0)
-    base_y = _CHART_Y + _CHART_CY - base_h
-    slot = _CHART_CX // len(points)
-    bar_cx = int(slot * 0.55)
-
-    shapes = [_pptx_rect(shape_id, "Baseline", _CHART_X, base_y, _CHART_CX,
-                         12700, "BFBFBF")]
-    shape_id += 1
-    for i, p in enumerate(points):
-        value_h = height_of(p["value"])
-        height = max(abs(value_h - base_h), 20000)
-        bottom_h = min(value_h, base_h)
-        y = _CHART_Y + _CHART_CY - bottom_h - height
-        x = _CHART_X + i * slot + (slot - bar_cx) // 2
-        shapes.append(_pptx_rect(shape_id, "Bar %d" % (i + 1), x,
-                                 y, bar_cx, height, _CHART_ACCENT,
-                                 None if abs(p["value"]) == peak else 55000))
-        shape_id += 1
-        value_y = (y - 300000) if value_h >= base_h else (y + height)
-        shapes.append(_pptx_textbox(shape_id, "Value %d" % (i + 1),
-                                    _CHART_X + i * slot, value_y, slot, 300000,
-                                    [(p["display"], 1100, True, False)], "ctr"))
-        shape_id += 1
-        shapes.append(_pptx_textbox(shape_id, "Label %d" % (i + 1),
-                                    _CHART_X + i * slot,
-                                    _CHART_Y + _CHART_CY + 60000, slot, 340000,
-                                    [(p["label"], 1000, False, False)], "ctr"))
-        shape_id += 1
-    unit = (chart or {}).get("unit")
-    if unit:
-        shapes.append(_pptx_textbox(shape_id, "Unit", _CHART_X,
-                                    _CHART_Y - 340000, _CHART_CX, 300000,
-                                    [(unit, 1000, False, False)]))
-        shape_id += 1
-    if zoomed:
-        note = "axis starts at %s" % _trim_number(floor)
-        shapes.append(_pptx_textbox(shape_id, "Axis note", _CHART_X,
-                                    _CHART_Y + _CHART_CY + 400000, _CHART_CX,
-                                    280000, [(note, 900, False, False)], "r"))
-        shape_id += 1
-    return shapes, shape_id
 
 
 TABLE_TEXT_SIZE = 1600      # the text above a table on the same slide

@@ -10,7 +10,8 @@ fonts, colours and the logo come from the master:
     table        a title-only layout (else the content layout), the table as a
                  native a:tbl of at most TABLE_COLUMNS columns under the title
                  (the text, when the slide has one, above it)
-    chart        the content layout, the bars of docgen below the bullets
+    chart        the content layout, a native chart (deck_chart: bar, line or
+                 pie, literal data, no workbook) below the bullets
 
 A slide is a dict: {"title", "bullets": [..], "body": [..], "chart": {...},
 "table": {"header", "rows", "align"}, "note", "cover": bool, "final": bool}
@@ -36,6 +37,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
+import deck_chart
 import docgen
 import ooxml_guard
 import ooxml_write
@@ -470,6 +472,8 @@ def _slide_xml(slide, template, lang):
     slide with a table or a chart) gets them as lines of text."""
     cover = slide.get("cover") and template.cover is not None
     table, chart = slide.get("table"), slide.get("chart")
+    if chart and deck_chart.data(chart) is None:
+        chart = None
     bullets, body = list(slide.get("bullets") or []), list(slide.get("body") or [])
     kpis, columns = list(slide.get("kpis") or []), list(slide.get("columns") or [])
     plain = not (cover or table or chart)
@@ -545,7 +549,10 @@ def _slide_xml(slide, template, lang):
     elif lines and layout.body is not None:
         frame = None
         if chart and area:
-            frame = (area[0], area[1], area[2], int(area[3] * 0.4))
+            text_h = min(docgen.text_height([(text, True) for text in bullets] +
+                                            [(text, False) for text in body], area[2],
+                                            CHART_TEXT_SIZE), int(area[3] * CHART_TEXT))
+            frame = (area[0], area[1], area[2], text_h)
         elif table and area:
             text_h = docgen.text_height([(text, True) for text in bullets] +
                                         [(text, False) for text in body], area[2], size)
@@ -562,10 +569,16 @@ def _slide_xml(slide, template, lang):
             shapes.append(_card(next_id, number + 1, (area[0] + number * (width + CARD_GAP), area[1],
                                           width, _card_height(area)), kpi, lang))
             next_id += 2
-    if chart and area:
-        box = (area[0], area[1] + int(area[3] * 0.52), area[2], int(area[3] * 0.34))
-        bars, next_id = docgen._pptx_chart(chart, next_id, box)
-        shapes.extend(bars)
+    charts = []
+    data = deck_chart.part(chart, lang) if chart and area else None
+    if data:
+        top = text_h + docgen.TABLE_GAP if text_h else 0
+        rid = "rIdChart1"
+        shapes.append(deck_chart.frame(next_id, rid, (area[0], area[1] + top, area[2],
+                                                      area[3] - top),
+                                       deck_chart.describe(chart, slide.get("title") or "")))
+        next_id += 1
+        charts.append((rid, data))
     if table:
         x, y, cx, _ = area
         if text_h:
@@ -585,7 +598,11 @@ def _slide_xml(slide, template, lang):
            '<p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>%s'
            '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
            % (A, R, P, "".join(shapes)))
-    return xml, layout
+    return xml, layout, charts
+
+
+CHART_TEXT = 0.3        # the most of the body the text above a chart takes
+CHART_TEXT_SIZE = 2000  # the body text size the space above a chart is measured at
 
 
 def _card_height(area):
@@ -651,17 +668,18 @@ def _presentation(data, ids):
     return ooxml_write.serialize(part)
 
 
-def _content_types(data, removed, slides):
+def _content_types(data, removed, added):
+    """`added`: (part name, content type) of the new parts."""
     part = ooxml_write.parse(data)
     gone = {name.lstrip("/").casefold() for name in removed} | {
-        name.lstrip("/").casefold() for name in slides}
+        name.lstrip("/").casefold() for name, _ in added}
     for item in list(part.root):
         if item.tag.endswith("}Override") and \
                 (item.get("PartName") or "").lstrip("/").casefold() in gone:
             part.root.remove(item)
-    for name in slides:
+    for name, kind in added:
         ET.SubElement(part.root, "{%s}Override" % ooxml_guard.TYPES_NS,
-                      {"PartName": "/" + name, "ContentType": SLIDE_TYPE})
+                      {"PartName": "/" + name, "ContentType": kind})
     return ooxml_write.serialize(part)
 
 
@@ -690,18 +708,33 @@ def build(package, slides, title="", lang="en", max_slides=None):
             rels_part = ooxml_guard.rels_name(name)
             if package.has(rels_part):
                 changes[package._name(rels_part)] = None
-    names, ids, added = [], [], []
+    names, ids, added, types = [], [], [], []
+    charts_dir = posixpath.join(posixpath.dirname(main), "charts")
+    taken = {name.casefold() for name in keep}
+    chart_number = 0
     for number, slide in enumerate(slides, 1):
-        xml, layout = _slide_xml(slide, template, tag)
+        xml, layout, charts = _slide_xml(slide, template, tag)
         name = posixpath.join(slides_dir, "slide%d.xml" % number)
         rels_name = posixpath.join(slides_dir, "_rels", "slide%d.xml.rels" % number)
         target = posixpath.relpath(layout.part, slides_dir)
         changes[name] = xml.encode("utf-8")
+        rels = ['<Relationship Id="rId1" Type="%s/slideLayout" Target="%s"/>'
+                % (ooxml_guard.REL.rstrip("/"), docgen.escape(target))]
+        for rid, data in charts:
+            chart_number += 1
+            while posixpath.join(charts_dir, "chart%d.xml" % chart_number).casefold() in taken:
+                chart_number += 1
+            chart_name = posixpath.join(charts_dir, "chart%d.xml" % chart_number)
+            changes[chart_name] = data
+            types.append((chart_name, deck_chart.CHART_TYPE))
+            rels.append('<Relationship Id="%s" Type="%s/chart" Target="%s"/>'
+                        % (rid, ooxml_guard.REL.rstrip("/"),
+                           posixpath.relpath(chart_name, slides_dir)))
         changes[rels_name] = (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="%s">'
-            '<Relationship Id="rId1" Type="%s/slideLayout" Target="%s"/></Relationships>'
-            % (PKG, ooxml_guard.REL.rstrip("/"), docgen.escape(target))).encode("utf-8")
+            '%s</Relationships>' % (PKG, "".join(rels))).encode("utf-8")
         names.append(name)
+        types.append((name, SLIDE_TYPE))
         ids.append("rIdSlide%d" % number)
         added.append(("rIdSlide%d" % number, "slide", posixpath.relpath(name, posixpath.dirname(
             main))))
@@ -713,7 +746,7 @@ def build(package, slides, title="", lang="en", max_slides=None):
         changes[package._name("_rels/.rels")] = _relationships(
             package.data("_rels/.rels"), ("thumbnail",))
         changes[package._name("[Content_Types].xml")] = _content_types(
-            package.data("[Content_Types].xml"), removed, names)
+            package.data("[Content_Types].xml"), removed, types)
     except (ooxml_write.XmlUnsupported, ET.ParseError, KeyError) as e:
         raise FillError("master_unsupported", str(e)[:120])
     for rel in package.rels(""):
