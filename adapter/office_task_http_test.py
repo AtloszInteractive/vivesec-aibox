@@ -1760,5 +1760,43 @@ class TaskDocxSampleTest(TaskHttpCase):
                          [{"field": "contact.email", "label": "E-mail"}])
 
 
+class TaskFiguresHttpTest(TaskHttpCase):
+    """44/7: a task asking for a surplus or a margin gets the box's pre-calculation over
+    its work pack's files; a result without its figure is partial, never done."""
+
+    SURPLUS = "Mennyi az ugyfel nem szamlazott tobblete es fedezete?"
+
+    def start(self, query, figures):
+        asked = []
+
+        def precalc(q, contexts, files, req_scope, access, fetched):
+            asked.append((q, list(files)))
+            if isinstance(figures, Exception):
+                raise figures
+            return figures
+
+        with patch.object(self.service, "_cost_margin", precalc):
+            status, body = self.call("POST", "/api/v1/ui/ask", {
+                "query": query, "task": {"folders": [ROOM + "/q3"], "files": []}})
+            self.assertEqual(status, 202, body)
+            return asked, self.wait(body["job_id"])[1]
+
+    def test_the_pack_files_are_pre_calculated_and_a_wrong_result_is_partial(self):
+        from office_agent_test import BoxFiguresTest
+        asked, done = self.start(self.SURPLUS, BoxFiguresTest.FIGURES)
+        self.assertEqual(asked, [(self.SURPLUS, [ROOM + "/q3/koltseg.csv"])])
+        self.assertEqual(done["task_status"], office_agent.PARTIAL)
+        self.assertEqual(sorted(c["wording"]["key"] for c in done["result"]["controls"]
+                                if c["name"].startswith("content_box")),
+                         ["control_box_margin", "control_box_surplus"])
+
+    def test_another_request_or_a_failing_pre_calculation_runs_as_before(self):
+        asked, done = self.start(QUERY, [])
+        self.assertEqual((asked, done["task_status"]), ([], office_agent.DONE))
+        asked, done = self.start(self.SURPLUS, OSError("rag down"))
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(done["task_status"], office_agent.DONE)
+
+
 if __name__ == "__main__":
     unittest.main()

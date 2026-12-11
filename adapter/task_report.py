@@ -854,6 +854,25 @@ TEXT = {
         "systemets beregning ({n} rækker fjernet: {items})",
         "{table}: sie enthält kein Element, dessen Zusage die Anforderung nach der "
         "Berechnung des Systems erfüllt ({n} Zeilen entfernt: {items})"),
+    # 44/7: the figures the box computes itself over every row of the files
+    "control_box_surplus": (
+        "The result states the unbilled surplus of {client} the system computed over every "
+        "row of the files: {value}",
+        "Az eredmény tartalmazza a(z) {client} nem számlázott többletét, ahogy a rendszer a "
+        "fájlok minden sorából kiszámította: {value}",
+        "Resultatet angiver det ufakturerede merbeløb for {client}, som systemet har "
+        "beregnet ud fra alle filernes rækker: {value}",
+        "Das Ergebnis nennt den nicht abgerechneten Mehrbetrag von {client}, wie ihn das "
+        "System aus allen Zeilen der Dateien berechnet hat: {value}"),
+    "control_box_margin": (
+        "The result states the margin of {client} the system computed over every row of "
+        "the files: {value}",
+        "Az eredmény tartalmazza a(z) {client} fedezetét, ahogy a rendszer a fájlok minden "
+        "sorából kiszámította: {value}",
+        "Resultatet angiver dækningsbidraget for {client}, som systemet har beregnet ud fra "
+        "alle filernes rækker: {value}",
+        "Das Ergebnis nennt den Deckungsbeitrag von {client}, wie ihn das System aus allen "
+        "Zeilen der Dateien berechnet hat: {value}"),
     # R-M9: a refinement's correction, compared with the result it refines
     "control_refine_column": (
         "{table}: the requested correction changed the column \u201c{column}\u201d (its values "

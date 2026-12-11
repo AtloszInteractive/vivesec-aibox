@@ -3885,6 +3885,18 @@ a block price without "megkezdett", no invoice table, another month, a file inde
 part) means no note. The answer debug holds it under `unbilled_fees`. `billed_offset`
 leaves a number alone when its clause names the margin (`fedezet`), so "140 000 −
 256 200 (all hours' cost)" is not read as a surplus missing its billed part.
+44/7 (AF1 UC39 .60: the same question as a task gave the surplus 206 100 in one run and
+31 500 closed as done in another): a task whose request asks for the unbilled surplus or
+the margin gets the same pre-calculation over the files of its work pack
+(`service._task_figures`, the chat's `_cost_margin`, read whole from the index; a
+failure or nothing worked out leaves the task as before). `task_figures.py` loads it as
+the task table `box_precalculation` (client, figure, item, amount, currency: each
+client's surplus with its fee items, hours, cost, billed revenue, margin), puts the
+pre-calculation's text into every prompt of the task with the instruction to SELECT the
+figures from that table and never work them out again, and an engine control
+(`control_box_surplus`, `control_box_margin`) holds the result to them: a result whose
+tables state no number within 1 of a client's surplus or margin is partial (incomplete),
+never "every step done".
 
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its

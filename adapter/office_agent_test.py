@@ -2680,5 +2680,60 @@ class ComplianceGuardTest(unittest.TestCase):
                       "K03, K07, K10; teljesül 1: K04", result["plan"]["assumptions"])
 
 
+class BoxFiguresTest(StoreCase):
+    """44/7 (UC39 .60, AF1): the box's own pre-calculation is the task's data and control."""
+
+    FIGURES = [
+        ("unbilled_fees", {
+            "contexts": [{"text": "UNBILLED SURPLUS PRE-CALCULATION: 302 500 Ft.",
+                          "surpluses": ["302 500 Ft"]}],
+            "info": {"clients": {"EF-02": {"surplus": 302500.0, "unpriced": 0, "items": {
+                "T-100": 54000.0, "T-110": 22500.0, "T-200": 91000.0, "T-220": 135000.0}}}}}),
+        ("cost_margin", {
+            "contexts": [{"text": "COST AND MARGIN PRE-CALCULATION: \u2212116 200 Ft.",
+                          "margins": ["\u2212116 200 Ft"]}],
+            "info": {"clients": {"EF-02": {"hours": 30.5, "cost": 256200.0,
+                                           "billed": 140000.0, "margin": -116200.0}}}}),
+    ]
+
+    def test_a_plan_selecting_the_box_figures_is_done(self):
+        model = ScriptedModel(
+            plan(step("tobblet", output=True, uses=["box_precalculation"], title="Többlet")),
+            sql("SELECT client, figure, amount FROM box_precalculation "
+                "WHERE figure IN ('unbilled_surplus', 'margin')"))
+        result = self.run_task(model, figures=self.FIGURES)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"],
+                         [["EF-02", "unbilled_surplus", 302500], ["EF-02", "margin", -116200]])
+        self.assertFalse([c for c in result["controls"] if c["name"].startswith("content_box")])
+        planner = model.calls[0]["user"]
+        self.assertIn("BOX PRE-CALCULATION", planner)
+        self.assertIn("box_precalculation", planner)
+        self.assertIn("unbilled surplus of EF-02: 302 500 Ft", planner)
+
+    def test_a_result_with_another_surplus_than_the_boxs_is_not_done(self):
+        # the .60 run 2: 31 500 Ft closed as "every step of the task is done"
+        model = ScriptedModel(
+            plan(step("tobblet", output=True, title="Többlet")),
+            sql("SELECT 'EF-02' AS ugyfel, 31500 AS tobblet, -116200 AS fedezet"))
+        result = self.run_task(model, figures=self.FIGURES)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        failed = [c for c in result["controls"] if c["name"].startswith("content_box")]
+        self.assertEqual([(c["wording"]["key"], c["status"]) for c in failed],
+                         [("control_box_surplus", office_agent.CHECK_FAILED)])
+        rule = task_report.phrase("control_box_surplus", "hu", **{
+            key: value for key, value in failed[0]["wording"].items() if key != "key"})
+        self.assertIn("EF-02 nem számlázott többletét", rule)
+        self.assertIn("302 500 Ft", rule)
+
+    def test_without_figures_the_task_has_no_box_table(self):
+        model = ScriptedModel(plan(step("osszesites", output=True)),
+                              sql("SELECT 31500 AS tobblet"))
+        result = self.run_task(model, figures=[])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertNotIn("BOX PRE-CALCULATION", model.calls[0]["user"])
+        self.assertNotIn("box_precalculation", [t["name"] for t in self.store.catalog()])
+
+
 if __name__ == "__main__":
     unittest.main()
