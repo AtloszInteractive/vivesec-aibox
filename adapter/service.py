@@ -268,6 +268,7 @@ import chat_policy
 import storage  # noqa: E402
 import task_checks  # noqa: E402
 import task_context  # noqa: E402
+import task_figures  # noqa: E402
 import task_report  # noqa: E402
 import task_estimate  # noqa: E402
 import task_schedule  # noqa: E402
@@ -2524,6 +2525,22 @@ def _cost_margin(query, contexts, files, req_scope, access, fetched):
     return out
 
 
+def _task_figures(query, built, req_scope, access):
+    """44/7: the box's own pre-calculation of a task's figures (_cost_margin) over the
+    files of its work pack, read from the index like the chat's; [] when the request
+    asks for none or nothing is worked out (the engine plans as before)."""
+    if not task_figures.asks(query):
+        return []
+    paths = [pack_file.path for pack_file in built.ready()]
+    if not paths:
+        return []
+    try:
+        return _cost_margin(query, [], paths, req_scope, access, {})
+    except Exception as e:  # noqa: BLE001 -- no pre-calculation: the plan computes alone
+        sys.stderr.write("[adapter] task pre-calculation unavailable: %s\n" % e)
+        return []
+
+
 def _focus_tables(contexts, req_scope, access, source_paths):
     """The files an Office chat's focus compares registers in (X34): the named or
     selected files, else every visible file of the scope in a unit
@@ -4482,7 +4499,8 @@ def _task_job(job_id, user, drive, cancel_event=None):
                 answered=request.get("answered"), sample=bool(sample),
                 ask=ask or (office_agent.ASK_ASSUME if capped else stop),
                 background=background, prose=bool(_prose_kind(request, query, sample)),
-                before=_refined_tables(user, drive, request) if groups is None else None)
+                before=_refined_tables(user, drive, request) if groups is None else None,
+                figures=_task_figures(query, built, req_scope, access))
             running[:] = [task]
             return built, opened, task.run(), found
 

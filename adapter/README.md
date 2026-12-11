@@ -3944,6 +3944,19 @@ takes a heading's whole section out when the heading named the record it wrongly
 missing (it used to leave a bare "### 3." and the section's sentences). A claim the
 rows cannot decide (reasoning without two codes or times) stays.
 
+44/7 (AF1 UC39 .60: the same question as a task gave the surplus 206 100 in one run and
+31 500 closed as done in another): a task whose request asks for the unbilled surplus or
+the margin gets the same pre-calculation over the files of its work pack
+(`service._task_figures`, the chat's `_cost_margin`, read whole from the index; a
+failure or nothing worked out leaves the task as before). `task_figures.py` loads it as
+the task table `box_precalculation` (client, figure, item, amount, currency: each
+client's surplus with its fee items, hours, cost, billed revenue, margin), puts the
+pre-calculation's text into every prompt of the task with the instruction to SELECT the
+figures from that table and never work them out again, and an engine control
+(`control_box_surplus`, `control_box_margin`) holds the result to them: a result whose
+tables state no number within 1 of a client's surplus or margin is partial (incomplete),
+never "every step done".
+
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its
 request (messages, model, options, format; not the `stream` flag) and of its reply
