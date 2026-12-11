@@ -163,6 +163,20 @@ class OutcomeTest(unittest.TestCase):
                          office_agent.QUESTION)
 
 
+class ViewTest(unittest.TestCase):
+    def test_a_finished_task_lists_its_steps_by_the_result_s_corrected_titles(self):
+        progress = [{"name": "matrix", "title": "Eltérésmátrix", "status": "done"},
+                    {"name": "summary", "title": "Összoglaló értékelés", "status": "done"}]
+        job = {"task_steps": progress, "result": {"result": {"steps": [
+            {"name": "matrix", "title": "Eltérésmátrix"},
+            {"name": "summary", "title": "Összefoglaló értékelés"}]}}}
+        self.assertEqual([step["title"] for step in office_task.view(job)["steps"]],
+                         ["Eltérésmátrix", "Összefoglaló értékelés"])
+        self.assertEqual(office_task.view(job)["steps"][1]["status"], "done")
+        running = {"task_steps": progress}
+        self.assertEqual(office_task.view(running)["steps"], progress)
+
+
 class SlotModelTest(unittest.TestCase):
     def setUp(self):
         self.calls = []

@@ -869,6 +869,15 @@ def _shown(value):
     return "NULL" if value is None else str(value)
 
 
+def _cell_text(value):
+    """A source cell as the file most likely wrote it, for a quote: 85.0 is "85"."""
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return "%.12g" % value
+    return str(value)
+
+
 # 36/2: the guard's corrections of a reasoning, reported apart from an unbacked "met";
 # 42/3: an open status the engine's own comparison shows met ("computed")
 _REASONED = ("invented", "verdict", "slipped", "count", "requirement", "overlooked",
@@ -1558,6 +1567,7 @@ class Task:
         self.extraction = None
         self.rules_table = None
         self.params_table = None
+        self._quote_lines = {}      # source table -> normalized lines (_table_lines)
         self.parameters = []
         self.questions = []
         self.controls = []
@@ -1780,15 +1790,46 @@ class Task:
         quote = office_extract.normalize(item["quote"] or "")
         texts = [self.request, self.context, json.dumps(self.params, ensure_ascii=False)] + \
             [text for _, text in self.sources]
-        found = len(quote) >= office_extract.MIN_QUOTE and \
-            any(quote in office_extract.normalize(text) for text in texts)
+        in_text = any(quote in office_extract.normalize(text) for text in texts)
+        in_table = not in_text and any(quote in line for line in self._table_lines())
+        found = len(quote) >= office_extract.MIN_QUOTE and (in_text or in_table)
         if found and item["value"] is not None:
             checked = office_extract.value_in_quote(item["value"], item["unit"], quote)
             found = checked is not None
             if found:
                 item = dict(item, value=office_extract.plain_number(checked[0]),
                             unit=checked[1] or None)
+        if found and in_table and item["source"] == "request":
+            # the words are a source table's, not the request's (UC20 .60 K11)
+            item = dict(item, source="document")
         return item if found else dict(item, source="unverified")
+
+    def _table_lines(self):
+        """Normalized lines of the pack's source tables, for a parameter's quote (44/5 AF6:
+        a requirement row of a CSV is not in the documents' text): per row its cells
+        joined by "; " and by a space, and each cell after its header. The parameter and
+        rule tables are left out (the planner's own values would check themselves)."""
+        skip = {self.params_table, self.rules_table} - {None}
+        lines = []
+        for entry in self.store.catalog():
+            if entry.get("kind") != "source" or entry["name"] in skip:
+                continue
+            if entry["name"] not in self._quote_lines:
+                table = self.store.table(entry["name"])
+                originals = {column["name"]: (column.get("original") or "").strip() or
+                             column["name"] for column in entry.get("columns") or []}
+                keep = [i for i, column in enumerate(table["columns"]) if column != ROW_COLUMN]
+                headers = [originals.get(table["columns"][i], table["columns"][i]) for i in keep]
+                found = []
+                for row in table["rows"]:
+                    cells = [_cell_text(row[i]) for i in keep]
+                    found += ["; ".join(cells), " ".join(cells)]
+                    found += ["%s: %s" % (header, cell) for header, cell in zip(headers, cells)
+                              if cell]
+                self._quote_lines[entry["name"]] = [office_extract.normalize(line)
+                                                    for line in found]
+            lines += self._quote_lines[entry["name"]]
+        return lines
 
     def _basis_found(self, question):
         """Whether the words a question's default rests on (X23) are in the request, its

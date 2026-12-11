@@ -195,6 +195,18 @@ def _prose_slash(masked, start, end):
         r"[^\W\d_]+(?:-[^\W\d_]+)*/[^\W\d_]+(?:-[^\W\d_]+)*", chunk))
 
 
+# 44/5 (AF7, .60 chat UC29 "10:20-kor Rozgitette", UC15 "Ténylegénybült"): a capitalised
+# word inside a sentence is mostly a name and stays unchecked; a long one with a past
+# tense verb's ending is the model's garbled verb, and is checked.
+_VERB_TAIL = re.compile(r"(?:[aeoö]tt[ae]?|[eöo]tt|ült|ülte|ulta|ulte)$")
+VERB_LETTERS = 8
+
+
+def _verb_like(part):
+    return len(part) >= VERB_LETTERS and part[1:].islower() and \
+        bool(_VERB_TAIL.search(part.lower()))
+
+
 def tokens(text, allowed=""):
     """[(start, end, word)] of the words of `text`'s running text that the guard checks
     (see the module doc), in order; a hyphenated word gives its parts."""
@@ -254,7 +266,8 @@ def _tokens(text, known, cells=False):
                         part.lower() not in known and \
                         (not part[0].isupper() or position == match.start()
                          and (_sentence_start(line, position) or cells and
-                              masked[:position].rstrip().endswith("|"))):
+                              masked[:position].rstrip().endswith("|")
+                              or _verb_like(part))):
                     out.append((start_of_line + position, start_of_line + end, part))
                 position = end + 1
     return out
@@ -471,6 +484,10 @@ def _candidate(word, value, suggestions=(), hyphenated=()):
     if value == word:
         return None
     distance = _distance(word.lower(), value.lower())
+    if _verb_like(word) and word[0].isupper():
+        # 44/5: a garbled verb's accents ("Rozgitette" -> "Rögzítette") are not its slip
+        distance = min(distance, _distance(_unaccented(word.lower()),
+                                           _unaccented(value.lower())))
     if distance > max(2, len(word) // 5) and not _dropped(word, value) and not (
             len(word) >= 7 and distance <= 3 and
             value.lower() in {s.lower() for s in suggestions or () if isinstance(s, str)}):
@@ -606,6 +623,17 @@ def _replace(texts, spans, fixes):
     return out
 
 
+def _articles(texts, values):
+    """44/5 (AF7, "az accessories" -> "az kiegészítők"): the article before a translated
+    word by the translation's first letter."""
+    for value in dict.fromkeys(values):
+        pattern = re.compile(r"(?<![\w-])([Aa])z? (?=%s(?![\w-]))" % re.escape(value))
+        article = "z " if value[:1].upper() in _VOWEL_CODE else " "
+        texts = [pattern.sub(lambda m: m.group(1) + article, text) if text else text
+                 for text in texts]
+    return texts
+
+
 # Test 10 (Z8, Matrix M1-4): "2026-ban.decemberre" -- a full stop glued between a number's
 # ending and a lower-case word ends no sentence: it goes; "2026.decemberre" -- a year's
 # full stop before its month takes the space after it.
@@ -684,7 +712,14 @@ ENGLISH_STEMS = {"hu": {"consistency": "konzisztencia", "completeness": "teljess
 # demo 01's signature: "Elértségi") or takes them ("addicionálisan", UC04 chat: a word no
 # Hungarian text writes). A form a source writes stays.
 WRONG_STEMS = {"hu": {"elérség": "elérhetőség", "összoglal": "összefoglal",
-                      "addicionálisan": "emellett", "addicionális": "további"}}
+                      "addicionálisan": "emellett", "addicionális": "további",
+                      # 44/5 (AF7, UC16 .60 "lejásként"): no word starts so
+                      "lejásként": "lejáratként", "lejásig": "lejáratig"}}
+# 44/5 (AF7, UC24 .60 "az eseménynapló permei", the question's "percei"; .60 XLSX
+# "Termékvonalónként"): a form the dictionary takes (a perm's, a "vonaló"'s) that no office
+# text means. A form a source writes stays.
+_WRONG_WORDS = re.compile(r"(?<![\w-])(?:([Pp])erm(ei|eit|einek|eiből|eire)|"
+                          r"([^\W\d_]*[Vv]onal)ónként)(?![\w-])")
 # 42/7 (AE8, UC29 "8 fájtra"): "fájt" (the past of "fáj", it hurt) with a noun's case
 # ending is "fájl"; "fájtok", "fájtak", "fájtam" are the verb's own forms and stay.
 _FILE_SLIP = re.compile(r"(?<![\w-])([Ff])ájt(ra|ba|ban|ból|ról|hoz|tól|nál|nak|on|ként|ja|"
@@ -699,6 +734,15 @@ _VOWEL_CODE = "AÁEÉIÍOÓÖŐUÚÜŰ"
 _CODE_AFTER = r"(?=[%s](?:[A-ZÁÉÍÓÖŐÚÜŰ]+[\d-]?|[A-ZÁÉÍÓÖŐÚÜŰ]*[\d-])[\w-]*)"
 _ARTICLE_AZ = re.compile(r"(?<![\w-])([Aa])z " + _CODE_AFTER % _CONSONANT_CODE)
 _ARTICLE_A = re.compile(r"(?<![\w-])([Aa]) " + _CODE_AFTER % _VOWEL_CODE)
+# 44/5 (AF7, .60 "Az 8 átnézett fájl"): before a number read with a consonant (2 kettő,
+# 3 három, 4 négy, 6 hat, 7 hét, 8 nyolc, 9 kilenc, and every number they start) the
+# article is "a"; 1 and 5 are left ("az 1", "a 10", "az 5", "az 50").
+_ARTICLE_NUMBER = re.compile(r"(?<![\w-])([Aa])z (?=[2346789])")
+# 44/5 (AF7, .60 XLSX "BÖRCS-KISKUN" for the source's "BÁCS-KISKUN"): an upper-case
+# hyphenated name whose other parts a source writes, one part two letters off its own.
+_UPPER_COMPOUND = re.compile(r"(?<![\w-])[A-ZÁÉÍÓÖŐÚÜŰ]{2,}(?:-[A-ZÁÉÍÓÖŐÚÜŰ]{2,})+(?![\w-])")
+UPPER_PART_LETTERS = 4
+UPPER_PART_DISTANCE = 2
 # Matrix M5-4 "bejelentésről,Suspicious": a comma glued between two words takes its space.
 _GLUED_COMMA = re.compile(r"(?<=[^\W\d_]{2}),(?=[^\W\d_]{2})")
 
@@ -720,6 +764,31 @@ def _outside(text, pattern, one):
         parts.append(pattern.sub(one, line[last:]))
         out.append("".join(parts))
     return "\n".join(out)
+
+
+def _upper_names(allowed):
+    """The upper-case hyphenated names the sources write, as tuples of their parts."""
+    return {tuple(name.split("-")) for name in _UPPER_COMPOUND.findall(allowed or "")}
+
+
+def _upper_name(written, names):
+    """The source's name `written` is a slip of (_UPPER_COMPOUND), or `written`: the one
+    name with the same parts but one, that part of UPPER_PART_LETTERS letters or more
+    and at most UPPER_PART_DISTANCE letters off a part no source writes."""
+    parts = written.split("-")
+    found = set()
+    for name in names:
+        if len(name) != len(parts):
+            continue
+        differ = [i for i, (a, b) in enumerate(zip(parts, name)) if a != b]
+        if len(differ) != 1:
+            continue
+        mine, theirs = parts[differ[0]], name[differ[0]]
+        if min(len(mine), len(theirs)) >= UPPER_PART_LETTERS and \
+                not any(mine in other for other in names) and \
+                _distance(mine, theirs) <= UPPER_PART_DISTANCE:
+            found.add(name)
+    return "-".join(found.pop()) if len(found) == 1 else written
 
 
 def _own_fixes(texts, code, fix, allowed=""):
@@ -761,6 +830,12 @@ def _own_fixes(texts, code, fix, allowed=""):
         rules.append(rule(_EZREI, lambda m: "Ez a ", True))
         rules.append(rule(_ARTICLE_AZ, lambda m: m.group(1) + " "))
         rules.append(rule(_ARTICLE_A, lambda m: m.group(1) + "z "))
+        rules.append(rule(_ARTICLE_NUMBER, lambda m: m.group(1) + " "))
+        rules.append(rule(_WRONG_WORDS, lambda m: m.group(1) + "erc" + m.group(2)
+                          if m.group(1) else m.group(3) + "anként", True))
+    names = _upper_names(allowed)
+    if names:
+        rules.append(rule(_UPPER_COMPOUND, lambda m: _upper_name(m.group(0), names), True))
     rules.append(rule(_GLUED_COMMA, lambda m: ", "))
     for apply in rules:
         texts = [apply(text) for text in texts]
@@ -780,6 +855,10 @@ _HU_ALPHABET = frozenset("abcdefghijklmnopqrstuvwxyzáéíóöőúüű")
 _ENGLISH_SUFFIX = r"(?:tion|sion|ment|ness|ship|ance|ence|able|ible|ity|ous|ful|less)"
 _ENGLISH_STEM_HU = re.compile(r"[a-z]{3,}%s(?=[a-záéíóöőúüű]{2,}$)" % _ENGLISH_SUFFIX)
 _ENGLISH_DERIVED = re.compile(r"[a-z]{3,}%ss?" % _ENGLISH_SUFFIX)
+# 44/5 (AF7, .60 XLSX and PDF chats: "aggregated", "accessories", "addresses összeget",
+# "absolute"): an English inflection or ending; such a word is taken only when the English
+# dictionary takes it too.
+_ENGLISH_INFLECTED = re.compile(r"[a-z]{4,}(?:ated|ories|sses|lute)")
 # Only a word of a Hungarian sentence (two lower-case accented words or more; names do not
 # count) is asked about: an English sentence (a quotation, an English source's line), a
 # table row, a quoted or bracketed part (a gloss: "variancia-híd (variance bridge)"), a
@@ -819,14 +898,23 @@ def _hungarian_sentence_words(texts):
 def _foreign_english(code, words, rejected, texts=()):
     """The lower-case English words with an English suffix (_ENGLISH_DERIVED) of `words`
     in a Hungarian sentence of `texts` the dictionary of `code` rejects without the
-    English one; {} when it cannot tell."""
+    English one, and (44/5, AF7 .60 "aggregated", "accessories", "addresses", "absolute")
+    the lower-case English inflected words (_ENGLISH_INFLECTED) the service names English;
+    {} when it cannot tell."""
     inside = _hungarian_sentence_words(texts)
     asked = [word for word in words if word not in rejected and word.islower() and
              _ENGLISH_DERIVED.fullmatch(word) and word in inside]
-    if not asked:
+    inflected = [word for word in words if word not in rejected and word.islower() and
+                 word not in asked and _ENGLISH_INFLECTED.fullmatch(word) and word in inside]
+    if not asked and not inflected:
         return {}
     try:
-        return _rag_spell(code, asked)
+        found = _rag_spell(code, asked) if asked else {}
+        if inflected:
+            data = _rag_call(code, inflected, accept=("en",))
+            english = data.get("foreign") if isinstance(data.get("foreign"), dict) else {}
+            found.update({word: [] for word in inflected if english.get(word) == "en"})
+        return found
     except Unavailable:
         return {}
 
@@ -988,7 +1076,10 @@ def _check_texts(texts, lang, allowed="", ask=None):
                             if word not in fixes}
         fixes.update(restored)
         stats["fixed"] = fixes
-        return (_replace(texts, spans, fixes) if fixes else texts), stats
+        if not fixes:
+            return texts, stats
+        texts = _replace(texts, spans, fixes)
+        return _articles(texts, [fixes[word] for word in foreign if word in fixes]), stats
     except Unavailable as e:
         stats["error"] = str(e)[:200]
         return texts, stats
