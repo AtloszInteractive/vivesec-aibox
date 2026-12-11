@@ -4276,6 +4276,17 @@ sample's old one.
   again once, then left out. Titles, bullets, key figures and notes are
   number-checked like the outline's bullets (`[KITÖLTENDŐ]`). The sources go
   on a last slide. `ADAPTER_DECK_DESIGN=off` keeps the report's own deck.
+- **The built-in look is a template** (`docgen.builtin_template`). Every deck
+  without a company master goes on a generated slide master through the same
+  renderer as a master (`pptx_master.build`): its layouts are a dark cover, a
+  title and content, a dark section divider, two contents and a title only, the
+  titles with an accent bar, the text styles on the master (the logo top right).
+  A designed `section` slide takes the section layout, a `comparison`'s two
+  columns the two-content one (each column's heading bold above its bullets), a
+  `kpi` slide's key figures (at most 4) cards above its text. A company master
+  without a section or two-content layout (`secHead`, `twoObj`), or a slide with
+  a chart or a table too, gets the columns and the figures as lines of text
+  ("L1: stable; …", "84,6% – OEE").
 - **A text with nothing to calculate** (R-M16, `prose_task.py`). A task that
   asks for a presentation (the deck words above, or a pptx/potx sample) or a
   text document (Word, docx, összefoglaló, summary, levél, jegyzőkönyv,

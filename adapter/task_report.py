@@ -3943,18 +3943,11 @@ def _deck_chart(table, spec, report):
 
 
 def _designed_lines(item, kind, deck):
-    """The text lines of a designed slide: the key figures "value – label", the two
-    columns "heading: a; b", an empty agenda the titles of the parts (else of the content
-    slides)."""
+    """The text lines of a designed slide: its bullets, an empty agenda the titles of the
+    parts (else of the content slides). Key figures and two columns stay on the slide
+    ("kpis", "columns"); pptx_master draws them, or makes lines of them."""
     lines = [str(line) for line in item.get("bullets") or []]
-    if kind == "kpi":
-        lines = ["%s \u2013 %s" % (kpi["value"], kpi["label"]) if kpi.get("label")
-                 else str(kpi["value"]) for kpi in item.get("kpis") or []] + lines
-    elif kind == "comparison" and item.get("columns"):
-        lines = ["%s: %s" % (column["heading"], "; ".join(column["bullets"]))
-                 if column.get("bullets") else column["heading"]
-                 for column in item["columns"]] + lines
-    elif kind == "agenda" and not lines:
+    if kind == "agenda" and not lines:
         slides = deck.get("slides") or []
         sections = [s["title"] for s in slides if s.get("kind") == "section" and s.get("title")]
         lines = sections or [s["title"] for s in slides if s.get("title") and s.get("kind")
@@ -3987,6 +3980,10 @@ def _outline_slides(report):
         extra = {"kind": kind} if kind else {}
         if item.get("notes"):
             extra["notes"] = str(item["notes"])
+        if kind == "kpi" and item.get("kpis"):
+            extra["kpis"] = [dict(kpi) for kpi in item["kpis"]]
+        if kind == "comparison" and item.get("columns"):
+            extra["columns"] = [dict(column) for column in item["columns"]]
         if kind == "section":
             slides.append(dict(extra, title=title))
             continue
@@ -4083,4 +4080,5 @@ def render_pptx(report, master=None, now=None, offset=None, logo=None):
         except pptx_master.FillError as e:
             sys.stderr.write("[adapter] slide master not used: %s\n" % e)
     return docgen.render_pptx("", report["title"], slides=pptx_master.cap(
-        pptx_master.split_slides(slides), lang=report["lang"])[0], logo=logo)
+        pptx_master.split_slides(slides), lang=report["lang"])[0], logo=logo,
+        lang=report["lang"])

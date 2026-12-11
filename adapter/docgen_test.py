@@ -681,7 +681,8 @@ class PptxMasterRenderTest(unittest.TestCase):
 
     def test_a_master_that_cannot_carry_slides_leaves_the_builtin_look(self):
         import ooxml_guard
-        builtin = ooxml_guard.check(docgen.render_pptx("## A\n- b"), "pptx", name="a.pptx")
+        builtin = ooxml_guard.check(docgen.builtin_template(layouts=("titleOnly",)), "pptx",
+                                    name="a.pptx")
         plain, _ = docgen.render(self.ANSWER, "pptx", answer=True)
         blob, _ = docgen.render(self.ANSWER, "pptx", answer=True, master=builtin)
         self.assertEqual(plain, blob)

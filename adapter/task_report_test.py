@@ -1268,18 +1268,26 @@ class DeckOutlineTest(unittest.TestCase):
                           "Az over limit gép a jobb", "Két gép, két kép",
                           "Következő lépés: az L2 sor", "Források"])
         self.assertTrue(slides[0]["cover"] and slides[-1]["final"])
-        self.assertEqual(slides[1]["bullets"], ["84,6% \u2013 OEE, L1", "[KITÖLTENDŐ] db \u2013 Jó"])
+        self.assertEqual(slides[1]["bullets"], [])
+        self.assertEqual(slides[1]["kpis"], deck["slides"][1]["kpis"])
         self.assertEqual(slides[1]["notes"], "A cél 85%. A műszak 480 perc, ez feltételezés.")
         chart = slides[2]["chart"]
         self.assertEqual(chart["categories"], ["over limit", "within limit"])
         self.assertEqual(chart["series"][0]["values"], [0.84645, 0.7056])
         self.assertEqual([p["display"] for p in chart["points"]], ["84,6%", "70,6%"])
-        self.assertEqual(slides[3]["bullets"], ["L1: stabil", "L2: lassabb"])
+        self.assertEqual([c["heading"] for c in slides[3]["columns"]], ["L1", "L2"])
         data = tr.render_pptx(report, now=0)
         ooxml_guard.check(data, "pptx", name="deck.pptx")
         shown, _ = PptxReportTest.slides(data)
         self.assertEqual(len(shown), 6)
         self.assertIn("70,6%", shown[2])
+        parts = zipfile.ZipFile(io.BytesIO(data))
+        kpi = parts.read("ppt/slides/slide2.xml").decode("utf-8")
+        self.assertEqual(kpi.count('name="KPI '), 4)        # two cards and their accents
+        self.assertIn("84,6%", kpi)
+        self.assertIn("slideLayout4.xml", parts.read("ppt/slides/_rels/slide4.xml.rels")
+                      .decode())                            # the two-content layout
+        self.assertIn("stabil", parts.read("ppt/slides/slide4.xml").decode("utf-8"))
 
     def test_a_chart_or_table_the_design_names_wrongly_is_asked_again_then_left_out(self):
         wrong = list(self.DESIGNED)

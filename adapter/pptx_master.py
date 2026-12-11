@@ -241,14 +241,16 @@ def _table_slides(slide, chunks, area, chain):
 
 def split_slides(slides, area=None):
     """The slides with a text of too many lines or characters cut over more
-    slides, "Title (1/2)", "Title (2/2)"; a cover and a chart slide stay whole. A
+    slides, "Title (1/2)", "Title (2/2)"; a cover, a chart slide, a section's divider and a
+    slide of key figures or of two columns stay whole. A
     slide of a table (with the text, when it has one) is one slide when the text and the
     table fit the `area` (x, y, cx, cy EMU: the body's; default the built-in look's),
     else the table goes on over more slides under the same title, its header on each."""
     area = area or docgen.PPTX_AREA
     out = []
     for slide in slides:
-        if slide.get("cover") or slide.get("chart") or slide.get("part"):
+        if slide.get("cover") or slide.get("chart") or slide.get("part") or \
+                slide.get("kpis") or slide.get("columns") or slide.get("kind") == "section":
             out.append(slide)
             continue
         lines = [("b", text) for text in slide.get("bullets") or []] + \
@@ -312,6 +314,7 @@ class Layout:
         self.title = _first(placeholders, _TITLE_KINDS)
         self.subtitle = _first(placeholders, ("subTitle",))
         self.body = _first(placeholders, _BODY_KINDS)
+        self.bodies = [ph for ph in placeholders if ph["kind"] in _BODY_KINDS]
         master_title = _first(master_placeholders, _TITLE_KINDS)
         master_body = _first(master_placeholders, _BODY_KINDS)
         self.title_frame = ((self.title or self.ctr or {}).get("frame")
@@ -356,6 +359,10 @@ class Template:
                 self.master = master
                 self.cover = _pick(layouts, "cover", "title")
                 self.title_only = _pick(layouts, "title_only", "titleOnly")
+                self.section = next((layout for layout in layouts if layout.type == "secHead"
+                                     and layout.title is not None), None)
+                self.two = next((layout for layout in layouts if layout.type == "twoObj"
+                                 and layout.title is not None and len(layout.bodies) >= 2), None)
                 self.layouts = layouts
                 return
         raise FillError("no_layout", "no layout with a title and a body")
@@ -411,16 +418,78 @@ def _placeholder(shape_id, name, ph, paragraphs, frame=None):
             % (shape_id, docgen.escape(name), attrs, geometry, "".join(paragraphs) or "<a:p/>"))
 
 
+def _flat_kpis(kpis):
+    return ["%s \u2013 %s" % (kpi.get("value"), kpi["label"]) if kpi.get("label")
+            else str(kpi.get("value")) for kpi in kpis]
+
+
+def _flat_columns(columns):
+    return ["%s: %s" % (column.get("heading") or "", "; ".join(column["bullets"]))
+            if column.get("bullets") else str(column.get("heading") or "")
+            for column in columns]
+
+
+def _run(text, lang, size, bold=False, color="tx1", mod=None):
+    fill = '<a:solidFill><a:schemeClr val="%s">%s</a:schemeClr></a:solidFill>' % (
+        color, '<a:lumMod val="%d"/>' % mod if mod else "")
+    return ('<a:p><a:pPr algn="ctr"><a:buNone/></a:pPr><a:r><a:rPr lang="%s" sz="%d"%s'
+            ' dirty="0">%s<a:latin typeface="+mn-lt"/></a:rPr><a:t>%s</a:t></a:r></a:p>'
+            % (lang, size, ' b="1"' if bold else "", fill,
+               docgen.escape(docgen._xml_clean(text))))
+
+
+def _card(shape_id, number, frame, kpi, lang):
+    """A key figure's card: the value large, its label below, the accent on top."""
+    x, y, cx, cy = frame
+    value = str(kpi.get("value") or "")
+    size = 3600 if len(value) <= 8 else (2800 if len(value) <= 14 else 2000)
+    text = _run(value, lang, size, bold=True)
+    if kpi.get("label"):
+        text += _run(str(kpi["label"]), lang, 1400, mod=75000)
+    return (
+        '<p:sp><p:nvSpPr><p:cNvPr id="%d" name="KPI %d"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
+        '<p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom'
+        ' prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:schemeClr val="bg2"/>'
+        '</a:solidFill><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square"'
+        ' lIns="91440" rIns="91440" anchor="ctr"><a:normAutofit/></a:bodyPr><a:lstStyle/>%s'
+        '</p:txBody></p:sp>'
+        '<p:sp><p:nvSpPr><p:cNvPr id="%d" name="KPI %d accent"/><p:cNvSpPr/><p:nvPr/>'
+        '</p:nvSpPr><p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="54864"/>'
+        '</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:schemeClr'
+        ' val="accent1"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>'
+        % (shape_id, number, x, y, cx, cy, text, shape_id + 1, number, x, y, cx))
+
+
+CARD_GAP = 228600
+
+
 def _slide_xml(slide, template, lang):
-    """(xml, layout) of one slide on the master's layouts."""
+    """(xml, layout) of one slide on the master's layouts. A designed slide's "kind"
+    section takes the master's section layout, its two "columns" the two-content
+    layout and its "kpis" cards above its text; a master without such a layout (or a
+    slide with a table or a chart) gets them as lines of text."""
     cover = slide.get("cover") and template.cover is not None
     table, chart = slide.get("table"), slide.get("chart")
-    bullets, body = slide.get("bullets") or [], slide.get("body") or []
+    bullets, body = list(slide.get("bullets") or []), list(slide.get("body") or [])
+    kpis, columns = list(slide.get("kpis") or []), list(slide.get("columns") or [])
+    plain = not (cover or table or chart)
+    section = (plain and slide.get("kind") == "section" and template.section is not None
+               and not (kpis or columns))
+    two = plain and len(columns) == 2 and template.two is not None and not kpis
+    if columns and not two:
+        bullets = _flat_columns(columns) + bullets
+    cards = kpis if plain else []
+    if kpis and not cards:
+        bullets = _flat_kpis(kpis) + bullets
     if cover:
         layout = template.cover
+    elif section:
+        layout = template.section
+    elif two:
+        layout = template.two
     elif table:
         layout = template.content if (bullets or body) else (template.title_only or template.content)
-    elif not (bullets or body or chart):
+    elif not (bullets or body or chart or cards):
         layout = template.title_only or template.content
     else:
         layout = template.content
@@ -432,7 +501,7 @@ def _slide_xml(slide, template, lang):
     size = docgen.TABLE_TEXT_SIZE if table else None
     lines = [_para(text, lang, size=size) for text in bullets] + \
         [_para(text, lang, bullet=False, size=size) for text in body]
-    area = template.area(layout) if (table or chart) else None
+    area = template.area(layout) if (table or chart or cards) else None
     text_h = 0
     if cover:
         if lines and layout.subtitle is not None:
@@ -446,6 +515,33 @@ def _slide_xml(slide, template, lang):
                 next_id, "Subtitle", frame[0], frame[1] + frame[3], frame[2], 600000,
                 [(text, 2000, False, False) for text in bullets + body]))
             next_id += 1
+    elif section:
+        if lines and layout.body is not None:
+            shapes.append(_placeholder(next_id, "Text", layout.body,
+                                       [_para(text, lang, bullet=False)
+                                        for text in bullets + body]))
+            next_id += 1
+    elif two:
+        frames = [ph.get("frame") for ph in layout.bodies[:2]]
+        extra = bullets + body
+        below = extra and all(frames)
+        if below:
+            frames = [(x, y, cx, int(cy * 0.7)) for x, y, cx, cy in frames]
+        for number, (ph, column) in enumerate(zip(layout.bodies, columns)):
+            paragraphs = [_para(str(column.get("heading") or ""), lang, bullet=False,
+                                bold=True)] + [_para(str(text), lang)
+                                               for text in column.get("bullets") or []]
+            if number == 1 and extra and not below:
+                paragraphs += [_para(text, lang) for text in extra]
+            shapes.append(_placeholder(next_id, ("Left", "Right")[number], ph, paragraphs,
+                                       frames[number] if below else None))
+            next_id += 1
+        if below:
+            (x, y, _, cy), right = frames[0], frames[1]
+            shapes.append(docgen._pptx_textbox(
+                next_id, "Text", x, y + cy + CARD_GAP, right[0] + right[2] - x,
+                int(cy / 0.7 * 0.3) - CARD_GAP, [(text, 1600, False, True) for text in extra]))
+            next_id += 1
     elif lines and layout.body is not None:
         frame = None
         if chart and area:
@@ -454,8 +550,18 @@ def _slide_xml(slide, template, lang):
             text_h = docgen.text_height([(text, True) for text in bullets] +
                                         [(text, False) for text in body], area[2], size)
             frame = (area[0], area[1], area[2], text_h)
+        elif cards and area:
+            top = area[1] + _card_height(area) + CARD_GAP
+            frame = (area[0], top, area[2], area[1] + area[3] - top)
         shapes.append(_placeholder(next_id, "Content", layout.body, lines, frame))
         next_id += 1
+    if cards and area:
+        count = len(cards)
+        width = (area[2] - CARD_GAP * (count - 1)) // count
+        for number, kpi in enumerate(cards):
+            shapes.append(_card(next_id, number + 1, (area[0] + number * (width + CARD_GAP), area[1],
+                                          width, _card_height(area)), kpi, lang))
+            next_id += 2
     if chart and area:
         box = (area[0], area[1] + int(area[3] * 0.52), area[2], int(area[3] * 0.34))
         bars, next_id = docgen._pptx_chart(chart, next_id, box)
@@ -480,6 +586,10 @@ def _slide_xml(slide, template, lang):
            '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
            % (A, R, P, "".join(shapes)))
     return xml, layout
+
+
+def _card_height(area):
+    return min(1645920, area[3] // 2)
 
 
 # -- the package -------------------------------------------------------------------------
