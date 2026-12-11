@@ -472,6 +472,19 @@ def log_summary(payload, code, pack=None, sample=None):
     return out
 
 
+def _shown_steps(steps, result):
+    """The progress list of a job; a finished one with the titles of its result's steps
+    (44/5, AF7 UC04 .60 "Összoglaló" 5/5: the list kept the planner's titles of the
+    last progress, the engine's spelling check corrected only the result's)."""
+    final = {step.get("name"): step.get("title")
+             for step in (result or {}).get("steps") or ()
+             if isinstance(step, dict) and isinstance(step.get("title"), str)
+             and step["title"].strip()}
+    return [dict(step, title=final[step.get("name")])
+            if isinstance(step, dict) and step.get("name") in final else step
+            for step in steps or ()]
+
+
 def view(job, queue_position=None):
     """The caller's view of one task job."""
     request = job.get("request") or {}
@@ -497,7 +510,7 @@ def view(job, queue_position=None):
             "batch": job.get("batch_index") or 0, "batches": job.get("batch_total") or 0,
             "run": request.get("run"), "types": list(request.get("types") or []),
             "selected_files": request.get("selected_files"),
-            "steps": list(job.get("task_steps") or []),
+            "steps": _shown_steps(job.get("task_steps"), result.get("result")),
             "cancel_requested": bool(job.get("cancel_requested")),
             "queue_position": queue_position,
             "questions": list(result.get("questions") or []),

@@ -297,6 +297,21 @@ Matrix) passes `answer_guard.py` after the model wrote it, on every model:
   accented words), not in a table row, a quoted or bracketed part, a lone item of a comma
   list or before "oszlop"/"kód"/"érték"; its translation is taken when the dictionary
   takes it, without a model they stay.
+  44/5 (the .60 test, AF7): the "Összoglaló" that stayed after 42/7 was a step's title in
+  the task's progress list: the engine's spelling check fixed the result's step titles,
+  but a finished job still listed the planner's titles of its last progress; the job view
+  now takes the result's titles (`office_task._shown_steps`). The box's own fixes add
+  "lejásként" → "lejáratként", "Permei" → "Percei", "…vonalónként" → "…vonalanként", "az"
+  before a number read with a consonant ("Az 8 fájl" → "A 8 fájl"; "az 1", "az 5" stay)
+  and a capitalised, hyphenated name of the sources with one part slightly misspelt
+  ("BÖRCS-KISKUN" → "BÁCS-KISKUN": exactly one source name, the part at most two letters
+  off and no source name's part). A capitalised word inside a sentence ending like a verb
+  ("Rozgitette", "Ténylegénybült", eight letters or more) is checked, not taken for a
+  name; its fix may differ from it in accents too. A lower-case English inflected word
+  ("aggregated", "accessories", "addresses", "absolute") in a Hungarian sentence the
+  spelling service names English goes to the correction call as a foreign word, and the
+  article before a translated word follows the translation ("az kiegészítők" → "a
+  kiegészítők").
 - **Degenerate runs** (42/7, AE18, the .59 chat "… tartalmat közvetít,,,,,,,"):
   `answer_guard.collapse_degenerate`, in every chat answer (after the cut note) and in the
   report editor's texts, keeps one of a run of three or more of the same `,` `;` `:`
@@ -4301,7 +4316,10 @@ the arithmetic finds wrong still is.
   their titles and labels, its table ids (`(t1)`) by the tables' titles. A
   parameter shows a label (translated), a share (`unit: fraction`) as a
   percentage and no type word (`date`) as its unit; an unverified one gets a
-  worded assumption instead of the engine's English note. A percent column whose
+  worded assumption instead of the engine's English note. A parameter quoted from a
+  row of a source table (a CSV or workbook requirement list; 44/5, AF6 UC20 .60 "85 db
+  szállítása 8 héten belül") is the document's, not unverified: the check reads each
+  row's cells joined and as "header: cell", never the parameter table's own rows. A percent column whose
   numbers are percentage points (8 for 8%) is shown as it is, never multiplied by
   100 again; the table analyst keeps shares as fractions and lists the columns to
   show as percentages (`"percent"`). The task panel shows the same worded texts

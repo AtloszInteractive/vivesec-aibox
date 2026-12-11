@@ -58,9 +58,12 @@ MISSPELT = {
     "observationlódik": [],
     "hazır": ["hazug"],
     "observable": [],
+    # 44/5 (AF7): the .161's hu_HU suggestions of the .60 run's garbled verbs
+    "Rozgitette": ["Rozsdaette"],
+    "Ténylegénybült": ["Ténylegénysült", "Ténylegénybált"],
 }
 GERMAN = {"justiert"}
-ENGLISH = {"observable"}
+ENGLISH = {"observable", "aggregated", "accessories", "addresses", "absolute"}
 # What the stub's rag_service names as the 6-3 rule's spellings (35/4).
 HYPHENS = {
     "börtönkapcsolattartóval": ["börtön-kapcsolattartóval"],
@@ -83,6 +86,9 @@ class Stub(BaseHTTPRequestHandler):
             if body.get("hyphen"):
                 out["hyphen"] = {word: HYPHENS[word] for word in out["unknown"]
                                  if word in HYPHENS}
+            if "en" in body.get("accept", []):
+                out["foreign"] = {word: "en" for word in body["words"] if word in ENGLISH
+                                  and word not in MISSPELT}
         else:
             out = {"ok": True, "available": False, "reason": "no hunspell"}
         data = json.dumps(out).encode("utf-8")
@@ -264,6 +270,59 @@ class CheckTest(Base):
         sourced = "Az Ezrei levél a 8 fájtra."
         self.assertEqual(spelling.check("Ezrei levél a 8 fájtra.", "Hungarian", sourced)[0],
                          "Ezrei levél a 8 fájtra.")
+
+    def test_the_box_s_own_fixes_of_the_60_run(self):
+        # 44/5 (AF7): "lejásként" (UC16), "permei" for the question's "percei" (UC24),
+        # "Termékvonalónként", "Az 8 átnézett fájl", "BÖRCS-KISKUN" for the source's name
+        allowed = "Megye: BÁCS-KISKUN ÉSZAK, BÁCS-KISKUN DÉL, PEST-MEGYE"
+        text = ("Az R06 lejásként 2027-02-28 áll. Az eseménynapló permei alapján 193 perc. "
+                "Termékvonalónként nőtt. Az 8 átnézett fájl és az 5 tétel, az 1. sor, "
+                "a 10 nap. A BÖRCS-KISKUN ÉSZAK csökkent, a KÁLÓ-MEGYE nem.")
+        out, stats = spelling.check(text, "Hungarian", allowed)
+        self.assertEqual(out, "Az R06 lejáratként 2027-02-28 áll. Az eseménynapló percei "
+                              "alapján 193 perc. Termékvonalanként nőtt. A 8 átnézett fájl és "
+                              "az 5 tétel, az 1. sor, a 10 nap. A BÁCS-KISKUN ÉSZAK csökkent, "
+                              "a KÁLÓ-MEGYE nem.")
+        self.assertEqual(stats["fixed"]["BÖRCS-KISKUN"], "BÁCS-KISKUN")
+        # a form a source writes stays; a name two sources' names are near stays
+        self.assertEqual(spelling.check("A permei listája.", "Hungarian",
+                                        "a permei listája")[0], "A permei listája.")
+        names = "BÁCS-KISKUN, BÖCS-KISKUN"
+        self.assertEqual(spelling.check("A BÖRCS-KISKUN csökkent.", "Hungarian", names)[0],
+                         "A BÖRCS-KISKUN csökkent.")
+
+    def test_a_long_capitalised_verb_inside_a_sentence_is_checked(self):
+        # 44/5 (AF7, chat UC29 "10:20-kor Rozgitette", UC15 "Ténylegénybült"): a name
+        # inside a sentence stays unchecked, a garbled verb goes to the correction
+        text = ("A labor 10:20-kor Rozgitette a mintát, a költség Ténylegénybült. "
+                "Kovács Annamária és Marianne jóváhagyta.")
+        words = spelling.words_of(text)
+        self.assertIn("Rozgitette", words)
+        self.assertIn("Ténylegénybült", words)
+        self.assertNotIn("Annamária", words)
+        self.assertNotIn("Marianne", words)
+        out, stats = spelling.check(text, "Hungarian", ask=self.ask(
+            {"Rozgitette": "rögzítette", "Ténylegénybült": "Ténylegénybült"}))
+        self.assertIn("10:20-kor Rögzítette", out)
+        self.assertEqual(stats["unknown"], ["Rozgitette", "Ténylegénybült"])
+
+    def test_an_english_inflected_word_in_a_hungarian_sentence_is_translated(self):
+        # 44/5 (AF7, .60 XLSX and PDF chats): one English word alone
+        text = ("Az aggregated adatok szerint az accessories kategória nőtt, az addresses "
+                "összeget nem találtam, a legnagyobb absolute csökkenés a délié.")
+        out, stats = spelling.check(text, "Hungarian", ask=self.ask(
+            {"aggregated": "összesített", "accessories": "kiegészítők",
+             "addresses": "címek", "absolute": "abszolút"}))
+        self.assertEqual(out, "Az összesített adatok szerint a kiegészítők kategória nőtt, "
+                              "a címek összeget nem találtam, a legnagyobb abszolút "
+                              "csökkenés a délié.")
+        self.assertEqual(stats["foreign"], ["absolute", "accessories", "addresses",
+                                            "aggregated"])
+        # without a model nothing is guessed; a word the sources write stays unasked
+        self.assertEqual(spelling.check(text, "Hungarian")[0], text)
+        _, stats = spelling.check(text, "Hungarian", "aggregated accessories addresses "
+                                  "absolute", ask=self.ask({}))
+        self.assertNotIn("foreign", stats or {})
 
     def test_the_dictionary_s_certain_fix_when_the_model_kept_the_word(self):
         # 42/7 (AE8): the model gave the misspelt word back as it was
