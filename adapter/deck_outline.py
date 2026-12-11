@@ -497,7 +497,8 @@ it is in a few words.
 (a series over time) or "pie" (shares of a whole, one value column). The code draws it from the \
 stored rows: never write the data.
 - kind "table": "table" is a table id, only where the reader needs the rows; a table at most once \
-in the deck, and not both as a chart and as a table.
+as a table in the deck. A chart may show other columns of a table shown elsewhere, never the same \
+columns twice.
 - kind "comparison": "columns", two of them, each a heading and at most 4 bullets.
 - kind "bullets": bullets only.
 - "notes": 2 to 4 sentences the presenter says on the slide: the context, the reason, the caveats \
@@ -577,7 +578,7 @@ def _design(report, query, company, texts, grounding, model):
         entries = data.get("slides")
         if not isinstance(entries, list) or len(entries) < MIN_DESIGN_SLIDES:
             return None, ["\"slides\" is not a list of at least %d slides" % MIN_DESIGN_SLIDES]
-        errors, slides, used = [], [], set()
+        errors, slides, used, drawn = [], [], set(), set()
         for number, entry in enumerate(entries[:pptx_master.SETTINGS["max_slides"]], 1):
             entry = entry if isinstance(entry, dict) else {}
             kind = entry.get("kind") if entry.get("kind") in KINDS else None
@@ -591,19 +592,22 @@ def _design(report, query, company, texts, grounding, model):
                 slide["notes"] = notes
             if entry.get("chart") and kind not in ("cover", "section"):
                 chart, error = _chart_spec(entry["chart"], tables)
+                key = chart and (chart["table"], frozenset(chart["values"]))
                 if error:
                     errors.append("slide %d: %s" % (number, error))
-                elif chart["table"] in used:
-                    errors.append("slide %d: table %s is shown twice" % (number, chart["table"]))
+                elif key in drawn:
+                    errors.append("slide %d: the same columns of table %s are drawn twice"
+                                  % (number, chart["table"]))
                 else:
                     slide["chart"] = chart
-                    used.add(chart["table"])
+                    drawn.add(key)
             table = entry.get("table")
             if table and kind not in ("cover", "section") and not slide.get("chart"):
                 if table not in tables:
                     errors.append("slide %d: table %r is not one of the TABLES" % (number, table))
                 elif table in used:
-                    errors.append("slide %d: table %s is shown twice" % (number, table))
+                    errors.append("slide %d: table %s is shown twice as a table"
+                                  % (number, table))
                 else:
                     slide["table"] = table
                     used.add(table)
@@ -640,9 +644,23 @@ def _design(report, query, company, texts, grounding, model):
 
 
 def _designed(report, found, query, name):
-    """The deck record of the model's own slides."""
-    slides = [slide for slide in found["slides"]
-              if slide["kind"] in ("cover", "section") or slide["title"]]
+    """The deck record of the model's own slides. A table or chart slide whose table or chart
+    was refused is a bullet slide when its bullets carry it, else left out (its notes go to
+    the slide before): an empty slide under a title is no slide."""
+    slides = []
+    for slide in found["slides"]:
+        if not (slide["kind"] in ("cover", "section") or slide["title"]):
+            continue
+        if slide["kind"] in ("table", "chart") and not (slide.get("table") or
+                                                        slide.get("chart")):
+            if len(slide["bullets"]) < 2:
+                if slide.get("notes") and slides:
+                    before = slides[-1]
+                    before["notes"] = " ".join(filter(None, [before.get("notes"),
+                                                             slide["notes"]]))[:MAX_NOTES]
+                continue
+            slide = dict(slide, kind="bullets")
+        slides.append(slide)
     if len(slides) < MIN_DESIGN_SLIDES:
         return None
     deck_title = slides[0]["title"] or found["title"] or report.get("title") or ""

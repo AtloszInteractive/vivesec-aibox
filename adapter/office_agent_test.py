@@ -369,6 +369,23 @@ class OfficeAgentTest(StoreCase):
                 self.assertEqual(result["error"]["code"], "plan_invalid")
                 self.assertFalse(result["text_only"])
 
+    def test_a_presentation_of_tables_alone_is_planned_from_steps(self):
+        """.161 deck run: "make a presentation of Q4 sales" over a CSV alone (no document
+        text): the planner left the steps empty ("the box fills the template"), the plan
+        was kept for the prose writer, which had no text to write from and failed. With
+        no document text and a table holding rows, the empty plan is asked again; with
+        document text it stays the writer's answer."""
+        empty = plan()
+        model = ScriptedModel(empty, plan(step("osszesites", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"))
+        result = self.run_task(model, prose=True)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertIn('empty "steps" list', model.calls[1]["user"])
+        texts = [("vazlat.txt", "A negyedév fő üzenetei.")]
+        result = self.run_task(ScriptedModel(empty), prose=True, texts=texts)
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["steps"], [])
+
     def test_a_refused_query_is_shown_to_the_analyst_and_corrected(self):
         model = ScriptedModel(plan(step("osszesites", output=True)),
                               sql("SELECT nincs FROM szamla"),

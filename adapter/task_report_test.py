@@ -1299,8 +1299,17 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertIn("slide 3: chart values of t1 must be its numeric columns",
                       model.calls[1]["user"])
         self.assertIn("slide 4: table 't9'", model.calls[1]["user"])
-        self.assertNotIn("chart", deck["slides"][2])
-        self.assertNotIn("table", deck["slides"][3])
+        # the chart slide without its chart and with one bullet is no slide; its notes stay
+        self.assertEqual([s["kind"] for s in deck["slides"]],
+                         ["cover", "kpi", "comparison", "closing"])
+        self.assertNotIn("table", deck["slides"][2])
+        wrong[2] = dict(wrong[2], bullets=["Két gép.", "Egy sor."], notes="Lásd a táblát.")
+        _, deck, _ = self.plan("Készíts prezentációt.", self.design(*wrong), self.design(*wrong))
+        self.assertEqual([s["kind"] for s in deck["slides"]],
+                         ["cover", "kpi", "bullets", "comparison", "closing"])
+        wrong[2] = dict(wrong[2], bullets=["Két gép."])
+        _, deck, _ = self.plan("Készíts prezentációt.", self.design(*wrong), self.design(*wrong))
+        self.assertTrue(deck["slides"][1]["notes"].endswith("Lásd a táblát."))
         twice = list(self.DESIGNED)
         twice[3] = dict(twice[3], table="t1")
         small = dict(twice[1], kind="chart", chart={"table": "t2", "label": "Line",
@@ -1309,6 +1318,25 @@ class DeckOutlineTest(unittest.TestCase):
                                    self.design(twice[0], small, *twice[2:]))
         self.assertEqual(len(model.calls), 2)          # both unusable: asked again, then as is
         self.assertIn("table t2 has 1 rows", model.calls[1]["user"])
+
+    def test_a_table_may_be_a_table_and_a_chart_of_other_columns_but_not_twice_the_same(self):
+        """.161 deck run: a chart of the monthly columns, the table itself and a chart of
+        its deviation column were refused as "t1 shown twice"; the table slide came out
+        empty under its title."""
+        shown = list(self.DESIGNED)
+        shown.insert(3, {"kind": "table", "title": "A két gép számai",
+                         "bullets": ["Minden mutató."], "table": "t1"})
+        _, deck, model = self.plan("Készíts prezentációt.", self.design(*shown))
+        self.assertEqual(len(model.calls), 1)
+        self.assertEqual([s["kind"] for s in deck["slides"]],
+                         ["cover", "kpi", "chart", "table", "comparison", "closing"])
+        self.assertEqual(deck["slides"][3]["table"], "t1")
+        again = shown + [dict(shown[2], title="Megint az OEE")]
+        _, _, model = self.plan("Készíts prezentációt.", self.design(*again),
+                                self.design(*shown))
+        self.assertEqual(len(model.calls), 2)
+        self.assertIn("slide 7: the same columns of table t1 are drawn twice",
+                      model.calls[1]["user"])
 
     def test_the_design_setting_falls_back_to_on(self):
         self.assertEqual(deck_outline.settings({}), {"design": True})
@@ -1435,6 +1463,13 @@ class PptxReportTest(unittest.TestCase):
         self.assertEqual(table["align"], [None, None, None, "r", "r", None])
         self.assertIn("11 oszlopból 6 látható", slides[2]["note"])
         self.assertEqual(slides[-1]["bullets"], ["oee.xlsx, Data: 40 sor", "rules.docx (dokumentum)"])
+        self.assertNotIn("notes", slides[-1])
+        # .161 deck run: a stored path on the slide is the file name, the path in its notes
+        report = self.report()
+        report["sources"]["tables"][0]["path"] = "/storage/drives/d1/adat/oee.xlsx"
+        last = tr.deck_slides(report)[-1]
+        self.assertEqual(last["bullets"][0], "oee.xlsx, Data: 40 sor")
+        self.assertIn("/storage/drives/d1/adat/oee.xlsx, Data: 40 sor", last["notes"])
 
     @staticmethod
     def machines(count):
