@@ -84,11 +84,14 @@ class SettingsTest(unittest.TestCase):
 
     def test_power_control_is_on_unless_turned_off_and_unclear_values_stop(self):
         conf, _ = si.settings("", env={})
-        self.assertEqual((conf["MATRIX_POWER_CONTROL"], conf["MATRIX_POWER_DRAIN_MINUTES"]), ("on", 60))
-        conf, _ = si.settings("MATRIX_POWER_CONTROL=Off\nMATRIX_POWER_DRAIN_MINUTES=15\n", env={})
-        self.assertEqual((conf["MATRIX_POWER_CONTROL"], conf["MATRIX_POWER_DRAIN_MINUTES"]), ("off", 15))
+        self.assertEqual((conf["MATRIX_POWER_CONTROL"], conf["MATRIX_POWER_DRAIN_MINUTES"],
+                          conf["MATRIX_POWER_BUTTON"]), ("on", 60, "on"))
+        conf, _ = si.settings("MATRIX_POWER_CONTROL=Off\nMATRIX_POWER_DRAIN_MINUTES=15\nMATRIX_POWER_BUTTON=OFF\n",
+                              env={})
+        self.assertEqual((conf["MATRIX_POWER_CONTROL"], conf["MATRIX_POWER_DRAIN_MINUTES"],
+                          conf["MATRIX_POWER_BUTTON"]), ("off", 15, "off"))
         for text in ("MATRIX_POWER_CONTROL=yes", "MATRIX_POWER_DRAIN_MINUTES=0", "MATRIX_POWER_DRAIN_MINUTES=1441",
-                     "MATRIX_POWER_DRAIN_MINUTES=soon"):
+                     "MATRIX_POWER_DRAIN_MINUTES=soon", "MATRIX_POWER_BUTTON=1"):
             self.assertRaises(si.InstallError, si.settings, text, {})
         office = si.settings("MATRIX_INSTANCES=office\n", env={}, read_instance={"office": OFFICE}.get)[0]
         units = si.power_units(office)
@@ -98,7 +101,14 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("/usr/bin/python3 -S -B /opt/vivesec-matrix-kit/src/matrix_updater/power.py request",
                       units["vivesec-matrix-power-request.service"])
         self.assertNotIn("PYTHONPATH", units["vivesec-matrix-power-status.service"])  # no updater libraries
-        self.assertEqual(set(units), {unit for unit in si.VAULT_DEPENDENTS + si.VAULT_TRIGGERS if "-power-" in unit})
+        # Every power unit waits for the encrypted volume, but the button: closed, a press must still power off.
+        self.assertEqual(set(units) - {si.POWER_BUTTON_UNIT},
+                         {unit for unit in si.VAULT_DEPENDENTS + si.VAULT_TRIGGERS if "-power-" in unit})
+        self.assertIn("ExecStart=/usr/bin/systemd-inhibit --what=handle-power-key --mode=block ",
+                      units[si.POWER_BUTTON_UNIT])
+        self.assertTrue(units[si.POWER_BUTTON_UNIT].split("ExecStart=")[1].split("\n")[0].endswith("power.py button"))
+        self.assertIn("After=docker.service", units[si.POWER_WATCH_UNIT])
+        self.assertIn("power.py stopping\n", units[si.POWER_WATCH_UNIT])
         self.assertIn("ADAPTER_POWER_DIR=/data/power", si.adapter_args(office, "k"))
         self.assertLess(si.PHASES.index("updater"), si.PHASES.index("power"))
 

@@ -197,6 +197,113 @@ class PowerTest(unittest.TestCase):
         self.assertEqual((state["phase"], state["reason"]), ("failed", "failed"))
         self.assertFalse((self.settings.state_dir / "pending.json").exists())
 
+    def button(self, boot=BOOT):
+        power.updater.write_json(self.settings.state_dir / power.BUTTON_FILE,
+                                 {"boot_id": boot, "at": int(self.system.time)}, 0o600)
+
+    def test_the_button_waits_for_the_jobs_and_an_update_and_a_second_press_is_now(self):
+        # The pages may not shut the box down; the button still does.
+        self.settings = power.Settings({"MATRIX_INSTANCES": "office", "MATRIX_POWER_CONTROL": "off"},
+                                       root=self.root)
+        self.system.codes["systemctl is-active"] = 0  # an update installs
+        self.button()
+        rounds = []
+
+        def adapters(system):
+            rounds.append(1)
+            self.jobs(self.main, 0, 0)
+            self.jobs(self.office, 0, 0)
+            if len(rounds) == 2:
+                self.assertTrue(self.shared(self.office)["update_busy"])
+                self.assertEqual(self.shared(self.office)["source"], "button")
+            if len(rounds) == 3:
+                self.button()
+
+        self.system.on_sleep = adapters
+        state = power.handle_requests(self.settings, self.system)
+        self.assertEqual((state["phase"], state["reason"], state["source"], state["action"], state["by"]),
+                         ("stopping", "now", "button", "poweroff", None))
+        self.assertNotIn("update_busy", state)
+        self.assertEqual(len(rounds), 3)
+        self.assertEqual(self.stops(), [["systemctl", "poweroff"]])
+        pending = json.loads((self.settings.state_dir / "pending.json").read_text(encoding="utf-8"))
+        self.assertEqual(pending["source"], "button")
+
+    def test_the_button_goes_down_once_idle_and_a_stale_press_is_ignored(self):
+        self.button(OLD_BOOT)
+        self.assertEqual(power.handle_requests(self.settings, self.system)["phase"], "idle")
+        self.assertFalse((self.settings.state_dir / power.BUTTON_FILE).exists())
+        self.button()
+        self.system.on_sleep = lambda system: (self.jobs(self.main, 0, 0), self.jobs(self.office, 0, 0))
+        state = power.handle_requests(self.settings, self.system)
+        self.assertEqual((state["phase"], state["reason"]), ("stopping", "jobs_done"))
+        # Pressed again while the box goes down: nothing more.
+        self.button()
+        self.assertEqual(power.handle_requests(self.settings, self.system)["phase"], "stopping")
+        self.assertEqual(self.stops(), [["systemctl", "poweroff"]])
+
+    def test_a_press_nothing_takes_powers_off(self):
+        self.system.exists = lambda path: Path(path).exists()
+        self.settings.state_dir.mkdir(parents=True)
+        path = self.settings.state_dir / power.BUTTON_FILE
+        # The request unit takes it.
+        self.system.on_sleep = lambda system: path.unlink()
+        self.assertTrue(power.press(self.settings, self.system))
+        self.assertIn(["systemctl", "start", "--no-block", power.REQUEST_UNIT], self.system.calls)
+        self.assertEqual(self.stops(), [])
+        # It never does (the volume is closed): poweroff after BUTTON_HANDOFF_SECONDS.
+        self.system.on_sleep = None
+        start = self.system.time
+        self.assertFalse(power.press(self.settings, self.system))
+        self.assertGreaterEqual(self.system.time - start, power.BUTTON_HANDOFF_SECONDS)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.stops(), [["systemctl", "poweroff"]])
+        # The unit cannot be started: at once.
+        self.system.codes["systemctl start"] = 5
+        start = self.system.time
+        self.assertFalse(power.press(self.settings, self.system))
+        self.assertEqual(self.system.time, start)
+        self.assertEqual(len(self.stops()), 2)
+
+    def test_watching_the_button(self):
+        presses = []
+        self.system.power_buttons = lambda: [Path("/dev/input/event0")]
+
+        def events(paths):
+            for step in (0, 0.2, 5, 5.5):
+                self.system.time += step
+                yield
+
+        self.system.button_presses = events
+        original = power.press
+        power.press = lambda settings, system: presses.append(system.time)
+        self.addCleanup(setattr, power, "press", original)
+        self.assertEqual(power.watch_button(self.settings, self.system), 0)
+        self.assertEqual(len(presses), 3)  # the second one bounced
+        presses.clear()
+        off = power.Settings({"MATRIX_POWER_BUTTON": "off"}, root=self.root)
+        self.assertEqual(power.watch_button(off, self.system), 0)
+        self.assertEqual(presses, [])
+
+    def test_a_shutdown_from_elsewhere_is_shown_and_measured(self):
+        self.system.outputs["systemctl is-system-running"] = "running\n"
+        self.assertIsNone(power.stopping(self.settings, self.system))  # the unit stopped by hand
+        self.assertFalse((self.main / "state.json").exists())
+        self.system.outputs["systemctl is-system-running"] = "stopping\n"
+        self.system.outputs["systemctl list-jobs"] = "1234 reboot.target start waiting\n"
+        state = power.stopping(self.settings, self.system)
+        self.assertEqual((state["phase"], state["action"], state["source"], state["reason"]),
+                         ("stopping", "reboot", "system", "system"))
+        self.assertEqual(self.shared(self.office)["phase"], "stopping")
+        pending = json.loads((self.settings.state_dir / "pending.json").read_text(encoding="utf-8"))
+        self.assertEqual((pending["action"], pending["source"]), ("reboot", "system"))
+        # Our own shutdown is left as it is.
+        self.request(self.main, "poweroff", "now")
+        power.handle_requests(self.settings, self.system)
+        self.system.outputs["systemctl list-jobs"] = ""
+        state = power.stopping(self.settings, self.system)
+        self.assertEqual((state["source"], state["action"], state["by"]), ("page", "poweroff", "local:anna"))
+
     def test_boot_measures_the_last_shutdown_and_clears_the_folders(self):
         self.request(self.main, "poweroff", "now")
         power.handle_requests(self.settings, self.system)
@@ -208,7 +315,8 @@ class PowerTest(unittest.TestCase):
         self.jobs(self.main, 1, 0)
         state = power.boot(self.settings, self.system)
         self.assertEqual(state["phase"], "idle")
-        self.assertEqual(state["last"], {"action": "poweroff", "by": "local:anna", "issued_at": issued,
+        self.assertEqual(state["last"], {"action": "poweroff", "by": "local:anna", "source": "page",
+                                         "issued_at": issued,
                                          "booted_at": int(self.system.time - 120.5),
                                          "services_stopped_seconds": 14})
         journal = [call for call in self.system.calls if call[0] == "journalctl"][0]

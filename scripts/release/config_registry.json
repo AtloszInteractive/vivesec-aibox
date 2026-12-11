@@ -6667,6 +6667,23 @@
       ]
     },
     {
+      "name": "MATRIX_POWER_BUTTON",
+      "component": "install",
+      "category": "install",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Anything else stops the installation; the host side treats anything but off as on. If the button service fails, systemd-inhibit releases its lock and logind powers off on the button again; a press the request unit does not take within 15 s powers off at once.",
+      "impact": "E70: on: vivesec-matrix-power-button.service holds logind's handle-power-key lock and turns a short press of the Spark's power button into a shutdown that waits for every instance's jobs (and for a running update), shown on the administration pages; a second press goes down at once. It works while the graphical login (gdm) runs, which otherwise ignores the button. off: the button is left to logind.",
+      "change": "install",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
       "name": "MATRIX_POWER_DRAIN_MINUTES",
       "component": "install",
       "category": "install",

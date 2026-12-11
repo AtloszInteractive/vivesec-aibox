@@ -122,6 +122,18 @@ class PowerChannelTest(unittest.TestCase):
         self.assertEqual((state["reason"], state["by"]), ("other", None))
         self.assertEqual(state["instances"], [{"name": "office", "running": 1, "queued": None, "reported": False}])
 
+    def test_the_source_of_a_shutdown_reaches_the_page(self):
+        self.write("state.json", {"phase": "draining", "boot_id": BOOT, "source": "button", "update_busy": True,
+                                  "last": {"action": "poweroff", "source": "system"}})
+        state = self.channel.state()
+        self.assertEqual((state["source"], state["update_busy"], state["last"]["source"]),
+                         ("button", True, "system"))
+        self.write("state.json", {"phase": "stopping", "boot_id": BOOT, "source": "shell", "reason": "system",
+                                  "update_busy": True, "last": {"action": "reboot"}})
+        state = self.channel.state()
+        self.assertEqual((state["source"], state["reason"], state["update_busy"], state["last"]["source"]),
+                         ("page", "system", False, "page"))
+
 
 if __name__ == "__main__":
     unittest.main()

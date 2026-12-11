@@ -976,7 +976,11 @@ box_shutting_down`) and update installations (`409 box_shutting_down`). Chats ar
 not waited for. Records carry the kernel's boot id: a shutdown of an earlier boot
 never blocks jobs, and the host ignores a request written before a restart. Every
 request goes to the event log (`power_poweroff`, `power_reboot`, `power_cancel`,
-`power_now`).
+`power_now`). A short press of the Spark's power button (`MATRIX_POWER_BUTTON`)
+and a shutdown started in a shell show up the same way: `state.json` carries
+`source` (`page`, `button`, `system`), and `update_busy` while a button shutdown
+waits for an update that installs. The page polls every five seconds to catch
+them before the adapter stops.
 
 ### Encrypted storage in standalone mode (E05, E27 S8)
 

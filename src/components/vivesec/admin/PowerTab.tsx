@@ -4,7 +4,10 @@
 // shutdown. The adapter only writes the request; the host (matrix_updater/
 // power.py) waits for the running tasks of every instance, then stops the
 // machine. The box has no LED, so once the connection is gone the page tells
-// how long the machine needs to go off: it is off when the fan stops.
+// how long the machine needs to go off: it is off when the fan stops, and the
+// page notices when it is switched on again. A short press of the power button
+// waits for the tasks the same way, and a shutdown from the machine itself
+// (a shell) shows up too: the page polls every few seconds to catch them.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Power, RotateCcw, Server } from "lucide-react";
@@ -22,9 +25,11 @@ import {
 import { useLang, type Lang } from "../i18n";
 import { Badge, Button, Card, Dialog, Notice, errorText, fill, formatTime, type Tm } from "./ui";
 
-// Fast while a shutdown is under way, slow otherwise (the host writes its status every minute).
+// Fast while a shutdown is under way. Idle polling stays short as well: a press
+// of the power button or a shutdown from a shell must be seen before the
+// adapter stops (its services stop within about a minute).
 const POLL_ACTIVE_MS = 2_000;
-const POLL_IDLE_MS = 30_000;
+const POLL_IDLE_MS = 5_000;
 const POLL_GONE_MS = 5_000;
 // Without an earlier measurement, the services stop in about this long.
 const DEFAULT_STOP_SECONDS = 60;
@@ -91,7 +96,7 @@ export function PowerTab() {
   const [confirm, setConfirm] = useState<PowerAction | null>(null);
   const [mode, setMode] = useState<PowerMode>("wait");
   const [gone, setGone] = useState<Gone | null>(null);
-  const [back, setBack] = useState(false);
+  const [back, setBack] = useState<PowerAction | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const last = useRef<PowerView | null>(null);
   const goneRef = useRef<Gone | null>(null);
@@ -101,13 +106,13 @@ export function PowerTab() {
       const res = await readPower();
       const lost = goneRef.current;
       if (lost) {
-        // A restart is over once the host reports a new boot. The same boot
-        // answering again, without stopping, was a short break of the connection.
+        // A restart (or a switch-on after a shutdown) is over once the host reports a new boot. The same
+        // boot answering again, without stopping, was a short break of the connection.
         const host = res.host ?? null;
         const newBoot =
           res.host_current === true && !!host?.boot_id && host.boot_id !== lost.bootId;
         if (newBoot || (res.host_current === true && res.power?.phase !== "stopping")) {
-          setBack(newBoot);
+          setBack(newBoot ? lost.action : null);
           goneRef.current = null;
           setGone(null);
         }
@@ -163,7 +168,7 @@ export function PowerTab() {
   const send = async (action: PowerAction | "cancel" | "now", how?: PowerMode) => {
     setBusy(true);
     setError("");
-    setBack(false);
+    setBack(null);
     try {
       const res = await requestPower(action, how);
       setView(res);
@@ -250,9 +255,13 @@ export function PowerTab() {
           )}
           {view?.enabled && !gone && (
             <p className="text-ink/50">
-              {tm(
-                "Use these buttons instead of the power button or the power cable: the AI Box first finishes or stops its tasks. It stops the Matrix AI, the Office AI and the connection to the ViVeSecBox together.",
-              )}
+              {host?.button
+                ? tm(
+                    "Use these buttons or a short press of the power button: the AI Box first finishes its running tasks (a second press of the power button shuts it down at once). Never unplug the power cable while it runs. It stops the Matrix AI, the Office AI and the connection to the ViVeSecBox together.",
+                  )
+                : tm(
+                    "Use these buttons instead of the power button or the power cable: the AI Box first finishes or stops its tasks. It stops the Matrix AI, the Office AI and the connection to the ViVeSecBox together.",
+                  )}
             </p>
           )}
         </div>
@@ -334,7 +343,7 @@ function Progress({
   view: PowerView;
   now: number;
   busy: boolean;
-  back: boolean;
+  back: PowerAction | null;
   lang: Lang;
   tm: Tm;
   onSend: (action: "cancel" | "now") => void;
@@ -343,10 +352,23 @@ function Progress({
   const pending = view.pending ?? null;
   if (!power) return null;
   const off = power.action === "poweroff";
-  const who = power.by ? fill(tm("Requested by {user}."), { user: power.by }) : "";
+  const who =
+    power.source === "button"
+      ? tm("Started with the power button of the AI Box.")
+      : power.source === "system"
+        ? tm("Started on the machine itself (for example from the command line).")
+        : power.by
+          ? fill(tm("Requested by {user}."), { user: power.by })
+          : "";
   return (
     <>
-      {back && <Notice tone="ok">{tm("The AI Box has restarted and runs again.")}</Notice>}
+      {back && (
+        <Notice tone="ok">
+          {back === "reboot"
+            ? tm("The AI Box has restarted and runs again.")
+            : tm("The AI Box was switched on again and runs.")}
+        </Notice>
+      )}
       {pending && (
         <Notice tone={pending.stuck ? "error" : "warn"}>
           {pending.stuck
@@ -364,7 +386,7 @@ function Progress({
               : tm("Restarting: waiting for the running tasks")}
           </div>
           <p className="text-ink/75">
-            {power.deadline
+            {power.deadline && !power.update_busy
               ? fill(tm("No new task starts. At {time} it goes ahead anyway ({left} left)."), {
                   time: formatTime(power.deadline, lang),
                   left: clock(power.deadline - now / 1000),
@@ -372,6 +394,11 @@ function Progress({
               : tm("No new task starts.")}{" "}
             {who}
           </p>
+          {power.update_busy && (
+            <p className="text-amber-800 dark:text-amber-100">
+              {tm("An update is running: the AI Box waits until it has finished, then shuts down.")}
+            </p>
+          )}
           {power.instances.length > 0 && (
             <table className="text-left">
               <thead className="text-ink/50">
@@ -442,22 +469,27 @@ function Progress({
       )}
       {power.phase === "idle" && !pending && power.last && (
         <p className="text-ink/60">
-          {fill(
-            tm(
-              power.last.action === "poweroff"
-                ? "Last shut down at {time} by {user}; its services stopped in {took}."
-                : "Last restarted at {time} by {user}; its services stopped in {took}.",
-            ),
-            {
-              time: formatTime(power.last.issued_at, lang),
-              user: power.last.by ?? "—",
-              took: duration(power.last.services_stopped_seconds, tm),
-            },
-          )}
+          {fill(tm(lastText(power.last.action, power.last.source)), {
+            time: formatTime(power.last.issued_at, lang),
+            user: power.last.by ?? "—",
+            took: duration(power.last.services_stopped_seconds, tm),
+          })}
         </p>
       )}
     </>
   );
+}
+
+function lastText(action: PowerAction, source: PowerState["source"]): string {
+  if (source === "button")
+    return "Last shut down at {time} with the power button; its services stopped in {took}.";
+  if (source === "system")
+    return action === "poweroff"
+      ? "Last shut down at {time} on the machine itself; its services stopped in {took}."
+      : "Last restarted at {time} on the machine itself; its services stopped in {took}.";
+  return action === "poweroff"
+    ? "Last shut down at {time} by {user}; its services stopped in {took}."
+    : "Last restarted at {time} by {user}; its services stopped in {took}.";
 }
 
 function GoneNotice({
@@ -500,7 +532,8 @@ function GoneNotice({
       <p className="text-ink/60">
         {tm(
           "The AI Box has no light: it is off when its fan stops. Only then unplug it. To switch it on again, press its power button.",
-        )}
+        )}{" "}
+        {tm("This page notices by itself when the AI Box is switched on again.")}
       </p>
     </div>
   );
@@ -588,6 +621,10 @@ function HostCard({
               </dd>
             </>
           )}
+          <dt className="text-ink/50">{tm("Power button")}</dt>
+          <dd className="text-ink/85">
+            {host.button ? tm("waits for the tasks") : tm("shuts down at once")}
+          </dd>
           <dt className="text-ink/50">{tm("Reported at")}</dt>
           <dd className="text-ink/60">{formatTime(host.at, lang)}</dd>
         </dl>

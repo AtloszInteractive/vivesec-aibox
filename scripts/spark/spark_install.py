@@ -71,7 +71,9 @@ Phases:
                kit's wheels, a check timer and the approval path unit
     power      the box status for the administration pages (every minute) and, with
                MATRIX_POWER_CONTROL=on (default), shutting down or restarting from them
-               (matrix_updater/power.py: waits for every instance's jobs, then systemctl)
+               (matrix_updater/power.py: waits for every instance's jobs, then systemctl);
+               MATRIX_POWER_BUTTON=on (default): the power button waits for the jobs too;
+               any other shutdown is shown on the pages as well
     verify     every service answers; the gateway refuses what it must refuse
 """
 import argparse
@@ -139,7 +141,8 @@ VAULT_UNIT = "aibox-vault.service"
 VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service", WEB_UNIT,
                     "vivesec-matrix-pki-sync.service", "vivesec-matrix-updater-check.service",
                     "vivesec-matrix-updater-request.service", "vivesec-matrix-power-request.service",
-                    "vivesec-matrix-power-status.service", "vivesec-matrix-power-boot.service")
+                    "vivesec-matrix-power-status.service", "vivesec-matrix-power-boot.service",
+                    "vivesec-matrix-power-watch.service")
 # Their timers and path unit only start those services, so they need no drop-in, and must not get
 # one: timers.target and paths.target come before basic.target, every service (aibox-vault too)
 # after it, so ordering a timer or path unit after aibox-vault is a cycle. systemd breaks it by
@@ -252,6 +255,7 @@ DEFAULTS = {
     "MATRIX_UPDATE_CHANNEL": "stable",
     "MATRIX_POWER_CONTROL": "on",
     "MATRIX_POWER_DRAIN_MINUTES": "60",
+    "MATRIX_POWER_BUTTON": "on",
     "MATRIX_TUNNEL_AUTOCREATE": "analyst",
     "MATRIX_TUNNEL_OWNER_ADMIN": "on",
     "MATRIX_TUNNEL_DEFAULT_DRIVES": "/storage/drives/kozos/",
@@ -556,6 +560,9 @@ def settings(conf_text="", env=None, read_instance=None):
     if not drain.isdigit() or not 1 <= int(drain) <= 1440:
         raise InstallError("MATRIX_POWER_DRAIN_MINUTES must be 1-1440 minutes, not %r" % drain)
     values["MATRIX_POWER_DRAIN_MINUTES"] = int(drain)
+    values["MATRIX_POWER_BUTTON"] = values["MATRIX_POWER_BUTTON"].strip().lower()
+    if values["MATRIX_POWER_BUTTON"] not in ("on", "off"):
+        raise InstallError("MATRIX_POWER_BUTTON must be on or off, not %r" % values["MATRIX_POWER_BUTTON"])
     values["MATRIX_VAULT"] = values["MATRIX_VAULT"].strip().lower()
     values["MATRIX_VAULT_UNLOCK"] = values["MATRIX_VAULT_UNLOCK"].strip().lower()
     values["MATRIX_VAULT_SIZE"] = values["MATRIX_VAULT_SIZE"].strip().upper()
@@ -3441,7 +3448,9 @@ def phase_updater(conf):
 POWER_STATUS_TIMER = "vivesec-matrix-power-status.timer"
 POWER_REQUEST_PATH = "vivesec-matrix-power-request.path"
 POWER_BOOT_UNIT = "vivesec-matrix-power-boot.service"
-POWER_UNITS = (POWER_STATUS_TIMER, POWER_BOOT_UNIT, POWER_REQUEST_PATH)
+POWER_WATCH_UNIT = "vivesec-matrix-power-watch.service"
+POWER_BUTTON_UNIT = "vivesec-matrix-power-button.service"
+POWER_UNITS = (POWER_STATUS_TIMER, POWER_BOOT_UNIT, POWER_REQUEST_PATH, POWER_WATCH_UNIT, POWER_BUTTON_UNIT)
 
 
 def power_shares(conf):
@@ -3505,6 +3514,35 @@ DirectoryMode=0755
 [Install]
 WantedBy=multi-user.target
 """ % "".join("PathExists=%s/request.json\n" % share.as_posix() for share in power_shares(conf)),
+        # Started after docker, so stopped before it: the adapters still answer the pages.
+        POWER_WATCH_UNIT: """[Unit]
+Description=Matrix AI: the administration pages see any shutdown of the machine
+After=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=%s stopping
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target
+""" % command,
+        # Not bound to the encrypted volume: with it closed, a press still powers the box off (power.py press).
+        POWER_BUTTON_UNIT: """[Unit]
+Description=Matrix AI power button: waits for the jobs of every instance, like the administration pages
+After=systemd-logind.service
+
+[Service]
+# The lock keeps logind from powering off at once; it goes with this process, and logind takes the button back.
+ExecStart=/usr/bin/systemd-inhibit --what=handle-power-key --mode=block --who=vivesec-matrix-power "--why=The power button waits for the running jobs" %s button
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+""" % command,
     }
 
 
@@ -3533,12 +3571,20 @@ def phase_power(conf):
     for unit in (POWER_STATUS_TIMER, POWER_BOOT_UNIT):
         run("systemctl", "enable", unit)
     run("systemctl", "start", POWER_STATUS_TIMER)
+    run("systemctl", "enable", "--now", POWER_WATCH_UNIT)
+    if conf["MATRIX_POWER_BUTTON"] == "off":
+        run("systemctl", "disable", "--now", POWER_BUTTON_UNIT, check=False)
+    else:
+        run("systemctl", "enable", POWER_BUTTON_UNIT)
+        # A new power.py is read by the running watcher only after a restart.
+        run("systemctl", "restart", POWER_BUTTON_UNIT)
     if conf["MATRIX_POWER_CONTROL"] == "off":
         run("systemctl", "disable", "--now", POWER_REQUEST_PATH, check=False)
     else:
         run("systemctl", "enable", "--now", POWER_REQUEST_PATH)
     run("systemctl", "start", "vivesec-matrix-power-status.service", check=False)
-    log("POWER_OK control=%s drain=%dmin" % (conf["MATRIX_POWER_CONTROL"], conf["MATRIX_POWER_DRAIN_MINUTES"]))
+    log("POWER_OK control=%s drain=%dmin button=%s" % (conf["MATRIX_POWER_CONTROL"], conf["MATRIX_POWER_DRAIN_MINUTES"],
+                                                        conf["MATRIX_POWER_BUTTON"]))
 
 
 def phase_verify(conf):
@@ -3671,6 +3717,9 @@ def phase_verify(conf):
             check("%s active" % unit, unit_active(unit))
     check("%s active" % POWER_STATUS_TIMER, unit_active(POWER_STATUS_TIMER))
     check("%s enabled" % POWER_BOOT_UNIT, unit_enabled(POWER_BOOT_UNIT))
+    check("%s active" % POWER_WATCH_UNIT, unit_active(POWER_WATCH_UNIT))
+    if conf["MATRIX_POWER_BUTTON"] == "on":
+        check("%s active" % POWER_BUTTON_UNIT, unit_active(POWER_BUTTON_UNIT))
     if conf["MATRIX_POWER_CONTROL"] == "on":
         check("%s active" % POWER_REQUEST_PATH, unit_active(POWER_REQUEST_PATH))
     if conf["MATRIX_VAULT"] == "on":

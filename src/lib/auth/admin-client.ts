@@ -751,9 +751,13 @@ export type PowerHost = {
   enabled: boolean;
   update_busy: boolean;
   drain_minutes: number | null;
+  /** The power button waits for the tasks too (MATRIX_POWER_BUTTON). */
+  button: boolean;
 };
 
 export type PowerPhase = "idle" | "refused" | "draining" | "stopping" | "cancelled" | "failed";
+/** An administration page, the power button, or the machine itself (a shell). */
+export type PowerSource = "page" | "button" | "system";
 
 /** The shutdown under way and the last one (adapter/box_power.py clean_state). */
 export type PowerState = {
@@ -762,6 +766,9 @@ export type PowerState = {
   mode: PowerMode | null;
   by: string | null;
   instance: string | null;
+  source: PowerSource;
+  /** Draining after the power button: it waits for an update to finish. */
+  update_busy: boolean;
   at: number | null;
   requested_at: number | null;
   deadline: number | null;
@@ -774,6 +781,7 @@ export type PowerState = {
     | "cancelled"
     | "stale_request"
     | "failed"
+    | "system"
     | "other"
     | null;
   error: string | null;
@@ -781,6 +789,7 @@ export type PowerState = {
   last: {
     action: PowerAction;
     by: string | null;
+    source: PowerSource;
     issued_at: number | null;
     booted_at: number | null;
     services_stopped_seconds: number | null;

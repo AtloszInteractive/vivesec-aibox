@@ -6223,6 +6223,58 @@ const M: Record<string, Tri> = {
     "Sidst genstartet {time} af {user}; tjenesterne stoppede på {took}.",
     "Zuletzt um {time} von {user} neu gestartet; die Dienste stoppten in {took}.",
   ],
+  "Last shut down at {time} with the power button; its services stopped in {took}.": [
+    "Utoljára {time}-kor állították le a bekapcsológombbal; a szolgáltatásai {took} alatt álltak le.",
+    "Sidst lukket ned {time} med tænd/sluk-knappen; tjenesterne stoppede på {took}.",
+    "Zuletzt um {time} mit dem Netzschalter heruntergefahren; die Dienste stoppten in {took}.",
+  ],
+  "Last shut down at {time} on the machine itself; its services stopped in {took}.": [
+    "Utoljára {time}-kor állították le magán a gépen; a szolgáltatásai {took} alatt álltak le.",
+    "Sidst lukket ned {time} på selve maskinen; tjenesterne stoppede på {took}.",
+    "Zuletzt um {time} direkt am Gerät heruntergefahren; die Dienste stoppten in {took}.",
+  ],
+  "Last restarted at {time} on the machine itself; its services stopped in {took}.": [
+    "Utoljára {time}-kor indították újra magán a gépen; a szolgáltatásai {took} alatt álltak le.",
+    "Sidst genstartet {time} på selve maskinen; tjenesterne stoppede på {took}.",
+    "Zuletzt um {time} direkt am Gerät neu gestartet; die Dienste stoppten in {took}.",
+  ],
+  "Started with the power button of the AI Box.": [
+    "Az AI Box bekapcsológombjával indították.",
+    "Startet med AI Box'ens tænd/sluk-knap.",
+    "Mit dem Netzschalter der AI Box ausgelöst.",
+  ],
+  "Started on the machine itself (for example from the command line).": [
+    "Magán a gépen indították (például parancssorból).",
+    "Startet på selve maskinen (for eksempel fra kommandolinjen).",
+    "Direkt am Gerät ausgelöst (zum Beispiel über die Kommandozeile).",
+  ],
+  "An update is running: the AI Box waits until it has finished, then shuts down.": [
+    "Frissítés fut: az AI Box megvárja, amíg befejeződik, majd leáll.",
+    "En opdatering kører: AI Box'en venter, til den er færdig, og lukker derefter ned.",
+    "Ein Update läuft: Die AI Box wartet, bis es abgeschlossen ist, und fährt dann herunter.",
+  ],
+  "The AI Box was switched on again and runs.": [
+    "Az AI Boxot újra bekapcsolták, és fut.",
+    "AI Box'en er tændt igen og kører.",
+    "Die AI Box wurde wieder eingeschaltet und läuft.",
+  ],
+  "This page notices by itself when the AI Box is switched on again.": [
+    "Ez az oldal magától észreveszi, amikor az AI Boxot újra bekapcsolják.",
+    "Denne side opdager selv, når AI Box'en tændes igen.",
+    "Diese Seite bemerkt von selbst, wenn die AI Box wieder eingeschaltet wird.",
+  ],
+  "Use these buttons or a short press of the power button: the AI Box first finishes its running tasks (a second press of the power button shuts it down at once). Never unplug the power cable while it runs. It stops the Matrix AI, the Office AI and the connection to the ViVeSecBox together.": [
+    "Használja ezeket a gombokat vagy a bekapcsológomb rövid megnyomását: az AI Box előbb befejezi a futó feladatait (a bekapcsológomb második megnyomására azonnal leáll). Működés közben soha ne húzza ki a tápkábelt. A Matrix AI, az Office AI és a ViVeSecBox-kapcsolat együtt áll le.",
+    "Brug disse knapper eller et kort tryk på tænd/sluk-knappen: AI Box'en afslutter først sine kørende opgaver (et andet tryk på tænd/sluk-knappen lukker den ned med det samme). Træk aldrig strømkablet ud, mens den kører. Matrix AI, Office AI og forbindelsen til ViVeSecBox stopper samtidig.",
+    "Verwenden Sie diese Schaltflächen oder einen kurzen Druck auf den Netzschalter: Die AI Box beendet zuerst ihre laufenden Aufgaben (ein zweiter Druck auf den Netzschalter fährt sie sofort herunter). Ziehen Sie im Betrieb nie das Netzkabel. Matrix AI, Office AI und die Verbindung zur ViVeSecBox stoppen gemeinsam.",
+  ],
+  "Power button": ["Bekapcsológomb", "Tænd/sluk-knap", "Netzschalter"],
+  "waits for the tasks": [
+    "megvárja a feladatokat",
+    "venter på opgaverne",
+    "wartet auf die Aufgaben",
+  ],
+  "shuts down at once": ["azonnal leállít", "lukker ned med det samme", "fährt sofort herunter"],
   "An update was running.": ["Frissítés futott.", "En opdatering kørte.", "Ein Update lief."],
   "The request was older than the last restart of the AI Box.": [
     "A kérés régebbi volt az AI Box utolsó újraindításánál.",

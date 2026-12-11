@@ -15,7 +15,9 @@ folder with every instance's adapter (ADAPTER_POWER_DIR, /data/power):
                 heavy jobs, so the host knows when every instance is idle
 
 One machine runs every instance: the administrator of any of them may shut it
-down, and every instance's page shows the same shutdown.
+down, and every instance's page shows the same shutdown. A shutdown by the power
+button (it waits for the jobs too) or from a shell shows up the same way
+(state.json source: page, button or system).
 
 Everything the host wrote is read as untrusted: only known fields of known
 types reach the web UI. Every record carries the kernel's boot id (a container
@@ -34,7 +36,9 @@ MODES = ("wait", "now")
 PHASES = ("idle", "refused", "draining", "stopping", "cancelled", "failed")
 # Shown by the page; the host's own reason codes beyond these become "other".
 REASONS = ("update_running", "power_off", "jobs_done", "timeout", "now", "cancelled", "stale_request",
-           "failed")
+           "failed", "system")
+# Who started it: an administration page, the power button, or the machine itself (a shell, logind).
+SOURCES = ("page", "button", "system")
 # The host writes host.json every minute; older than this, the host side is not running.
 HOST_STALE_SECONDS = 180
 # A request the host has not picked up after this long is reported as stuck.
@@ -110,7 +114,7 @@ def clean_host(raw):
         "vault": {"configured": _flag(vault.get("configured")), "open": _flag(vault.get("open"))},
         "containers": [], "units": [],
         "enabled": _flag(raw.get("enabled")), "update_busy": _flag(raw.get("update_busy")),
-        "drain_minutes": _int(raw.get("drain_minutes"), 1, 1440),
+        "drain_minutes": _int(raw.get("drain_minutes"), 1, 1440), "button": _flag(raw.get("button")),
     }
     for disk in _list(raw.get("disks"), 8):
         if isinstance(disk, dict) and disk.get("name") in ("system", "data", "models"):
@@ -148,6 +152,8 @@ def clean_state(raw, boot_id):
            and INSTANCE.match(raw["instance"]) else None,
            "at": _int(raw.get("at")), "requested_at": _int(raw.get("requested_at")),
            "deadline": _int(raw.get("deadline")),
+           "source": _word(raw.get("source"), SOURCES) or "page",
+           "update_busy": phase == "draining" and _flag(raw.get("update_busy")),
            "reason": (_word(raw.get("reason"), REASONS) or "other") if raw.get("reason") else None,
            "error": _text(raw.get("error"), 300), "instances": [], "last": None}
     if phase == "idle":
@@ -161,6 +167,7 @@ def clean_state(raw, boot_id):
     last = raw.get("last")
     if isinstance(last, dict) and _word(last.get("action"), ACTIONS):
         out["last"] = {"action": last["action"], "by": _name(last.get("by")),
+                       "source": _word(last.get("source"), SOURCES) or "page",
                        "issued_at": _int(last.get("issued_at")), "booted_at": _int(last.get("booted_at")),
                        "services_stopped_seconds": _int(last.get("services_stopped_seconds"), 0, 86400)}
     return out

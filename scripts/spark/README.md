@@ -1073,7 +1073,20 @@ no updater libraries needed):
   cancel it or go down at once. It is refused while an update installs;
 - `vivesec-matrix-power-boot.service`: after a start, how long the last shutdown
   took to stop the services (the last journal entry of the previous boot), which
-  the page uses for its estimate of when the fan stops.
+  the page uses for its estimate of when the fan stops;
+- `vivesec-matrix-power-button.service` (`MATRIX_POWER_BUTTON=on`, the default):
+  holds logind's `handle-power-key` lock and reads the power button itself
+  (evdev), so a short press goes the page's way: *wait for the jobs*, shown on
+  every page, and it also waits for an update that installs (no deadline then); a
+  second press goes down at once, and any page may cancel it. Without it a fresh
+  boot ignores the button: the graphical login (`gdm`, `gsd-power`
+  `power-button-action=interactive`) takes it and, with no monitor, nothing
+  happens. If the service dies, `systemd-inhibit` releases the lock and logind
+  powers off on the button again; a press nobody takes within 15 s (the encrypted
+  volume is closed, say) powers off at once. `off` leaves the button to logind;
+- `vivesec-matrix-power-watch.service`: when the machine stops for any other
+  reason (`sudo systemctl poweroff` in a shell, say), it tells the pages before
+  the adapters stop, so they show that shutdown too.
 
 `MATRIX_POWER_CONTROL=off` keeps the status and refuses shutting down from the
 pages. `sudo python3 /opt/vivesec-matrix-kit/src/matrix_updater/power.py show`

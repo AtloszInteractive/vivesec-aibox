@@ -11,6 +11,17 @@ Runs as root from systemd units the installer writes (spark_install.py, phase po
            MATRIX_POWER_DRAIN_MINUTES) or not (now), then systemctl poweroff|reboot
   boot     vivesec-matrix-power-boot.service, at every start: how long the last
            shutdown took to stop the services, the state back to idle
+  button   vivesec-matrix-power-button.service, under systemd-inhibit
+           --what=handle-power-key: a short press of the power button shuts the
+           box down like the page's "wait for the tasks" (the request unit does
+           it); a second press while it waits: now. The lock dies with this
+           process, and logind handles the button again (MATRIX_POWER_BUTTON=off:
+           the unit is not installed). A press the request unit does not take
+           within BUTTON_HANDOFF_SECONDS (the volume is closed, the unit fails)
+           powers off at once: the button never does nothing.
+  stopping vivesec-matrix-power-watch.service, ExecStop: the machine goes down in
+           any other way (systemctl poweroff on a shell, logind): the pages show
+           it, and the next boot measures it like their own
 
 The shared folders (<instance data>/adapter/power, an adapter's /data/power) are
 written by the adapter containers as root and are hostile, like the updater's
@@ -20,11 +31,14 @@ in ROOT/power and is copied to every folder; a folder's own copy is never read.
 
   MATRIX_POWER_CONTROL        on (default) | off: the page shows the status, refuses to shut down
   MATRIX_POWER_DRAIN_MINUTES  1-1440, default 60: the longest wait for the jobs; then the box goes down anyway
+  MATRIX_POWER_BUTTON         on (default) | off: the power button waits for the jobs too (an update as well)
 """
 import argparse
 import json
 import os
 import re
+import select
+import struct
 import subprocess
 import sys
 import time
@@ -48,6 +62,15 @@ POLL_SECONDS = 2
 SILENT_SECONDS = 30
 UPDATE_UNIT = "vivesec-matrix-updater-request.service"
 UPDATE_BUSY = ("installing", "rolling_back")
+REQUEST_UNIT = "vivesec-matrix-power-request.service"
+SOURCES = ("page", "button", "system")
+BUTTON_FILE = "button.json"
+BUTTON_HANDOFF_SECONDS = 15
+BUTTON_DEBOUNCE_SECONDS = 1.0
+# struct input_event of a 64-bit kernel: timeval, type, code, value.
+INPUT_EVENT = struct.Struct("llHHi")
+EV_KEY = 1
+KEY_POWER = 116
 BOOT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 CONTAINER = re.compile(r"^vivesec-[a-z0-9-]{1,60}$")
 UNIT = re.compile(r"^(vivesec-matrix|aibox)-[A-Za-z0-9_.@-]{1,80}$")
@@ -72,6 +95,8 @@ class Settings:
                 self.drain_minutes = int(raw)
             else:
                 self.problem = "MATRIX_POWER_DRAIN_MINUTES %r is not 1-1440" % raw
+        # Anything but a clear "off" keeps the button waiting for the jobs, like the page.
+        self.button = values.get("MATRIX_POWER_BUTTON", "on").strip().lower() != "off"
         self.instances_raw = values.get("MATRIX_INSTANCES", "")
 
     @classmethod
@@ -156,6 +181,31 @@ class System:
 
     def exists(self, path):
         return Path(path).exists()
+
+    def power_buttons(self):
+        """The input devices of the power button (/dev/input/eventN)."""
+        found = []
+        for entry in sorted(Path("/sys/class/input").glob("event*")):
+            name = self.read(entry / "device" / "name", 256) or ""
+            if "power button" in name.strip().lower():
+                found.append(Path("/dev/input") / entry.name)
+        return found
+
+    def button_presses(self, paths):
+        """Yields once for every press of the button (key down)."""
+        handles = [os.open(str(path), os.O_RDONLY) for path in paths]
+        try:
+            while True:
+                ready, _, _ = select.select(handles, [], [])
+                for handle in ready:
+                    data = os.read(handle, INPUT_EVENT.size * 32)
+                    for offset in range(0, len(data) - INPUT_EVENT.size + 1, INPUT_EVENT.size):
+                        _, _, kind, code, value = INPUT_EVENT.unpack_from(data, offset)
+                        if kind == EV_KEY and code == KEY_POWER and value == 1:
+                            yield
+        finally:
+            for handle in handles:
+                os.close(handle)
 
 
 # ---------------------------------------------------------------- state
@@ -250,6 +300,18 @@ def update_busy(settings, system):
     return isinstance(state, dict) and state.get("status") in UPDATE_BUSY
 
 
+def take_button(settings, system):
+    """Whether the button was pressed (this boot, lately); the press is used up."""
+    path = settings.state_dir / BUTTON_FILE
+    press = read_json(path)
+    try:
+        path.unlink()
+    except OSError:
+        return False
+    return isinstance(press, dict) and press.get("boot_id") == system.boot_id() and bool(system.boot_id()) \
+        and isinstance(press.get("at"), int) and abs(system.now() - press["at"]) <= REQUEST_MAX_AGE
+
+
 def read_jobs(folder, since, system):
     """(running, queued) the instance's adapter reported during this drain, or None."""
     try:
@@ -289,6 +351,14 @@ def instance_jobs(settings, since, system):
 def handle_requests(settings, system):
     """Act on the requests waiting in the folders. Returns the state written last."""
     state = read_state(settings)
+    if take_button(settings, system):
+        if state.get("phase") == "stopping" and state.get("boot_id") == system.boot_id():
+            print("power: the power button pressed, the box is going down already", flush=True)
+            return state
+        # MATRIX_POWER_CONTROL only concerns the pages; an update is waited for like the jobs.
+        print("power: the power button was pressed", flush=True)
+        return shut_down(settings, system, state, {"action": "poweroff", "mode": "wait", "by": None}, None,
+                         source="button")
     for request, why, instance in take_requests(settings, system):
         if request is None:
             print("power: the request of %s was ignored (%s)" % (instance, why), flush=True)
@@ -312,18 +382,25 @@ def handle_requests(settings, system):
     return state
 
 
-def shut_down(settings, system, state, request, instance):
+def shut_down(settings, system, state, request, instance, source="page"):
     start = int(system.now())
     base = idle_state(state, system, action=request["action"], mode=request["mode"], by=request["by"],
-                      instance=instance, requested_at=start)
+                      instance=instance, source=source, requested_at=start)
     reason = "now"
     if request["mode"] == "wait":
         base.update(phase="draining", deadline=start + settings.drain_minutes * 60)
         reason = None
         while reason is None:
             rows, idle = instance_jobs(settings, start, system)
+            # The button cannot be refused like a page: it waits for an update to finish instead.
+            updating = source == "button" and update_busy(settings, system)
             base["instances"] = rows
+            base["update_busy"] = updating
             save_state(settings, base, system)
+            if take_button(settings, system):
+                print("power: the power button pressed again: now", flush=True)
+                reason = "now"
+                break
             for control, why, name in take_requests(settings, system):
                 if control is None or control["action"] not in CONTROLS:
                     print("power: a request of %s ignored while draining (%s)"
@@ -333,23 +410,28 @@ def shut_down(settings, system, state, request, instance):
                     print("power: the %s was cancelled by %s (%s)" % (request["action"], control["by"], name),
                           flush=True)
                     base.pop("instances", None)
+                    base.pop("update_busy", None)
                     return save_state(settings, dict(base, phase="cancelled", reason="cancelled"), system)
                 reason = "now"
             if reason:
                 break
-            if idle:
+            if updating:
+                system.sleep(POLL_SECONDS)
+            elif idle:
                 reason = "jobs_done"
             elif system.now() >= base["deadline"]:
                 reason = "timeout"
             else:
                 system.sleep(POLL_SECONDS)
     base.pop("instances", None)
+    base.pop("update_busy", None)
     issued = int(system.now())
     updater.write_json(settings.state_dir / "pending.json",
-                       {"action": request["action"], "by": request["by"], "issued_at": issued,
+                       {"action": request["action"], "by": request["by"], "source": source, "issued_at": issued,
                         "boot_id": system.boot_id()}, 0o600)
     state = save_state(settings, dict(base, phase="stopping", reason=reason), system)
-    print("power: %s by %s (%s, %s)" % (request["action"], request["by"], instance, reason), flush=True)
+    print("power: %s by %s (%s, %s)" % (request["action"], request["by"] or source, instance or source, reason),
+          flush=True)
     code, _ = system.output(["systemctl", request["action"]], timeout=60)
     if code:
         try:
@@ -391,12 +473,14 @@ def boot(settings, system):
             end = last_journal_time(system, pending["boot_id"])
             if end is not None and 0 <= end - issued <= 86400:
                 stopped = int(round(end - issued))
-        state["last"] = {"action": pending["action"], "by": pending.get("by"), "issued_at": issued,
-                         "booted_at": booted, "services_stopped_seconds": stopped}
-    try:
-        (settings.state_dir / "pending.json").unlink()
-    except OSError:
-        pass
+        state["last"] = {"action": pending["action"], "by": pending.get("by"),
+                         "source": pending.get("source") if pending.get("source") in SOURCES else "page",
+                         "issued_at": issued, "booted_at": booted, "services_stopped_seconds": stopped}
+    for name in ("pending.json", BUTTON_FILE):
+        try:
+            (settings.state_dir / name).unlink()
+        except OSError:
+            pass
     # Whatever a folder holds from before the restart is history.
     for instance, folder in settings.share_dirs():
         try:
@@ -408,6 +492,76 @@ def boot(settings, system):
     state = save_state(settings, idle_state(state, system), system)
     write_status(settings, system)
     return state
+
+
+# ---------------------------------------------------------------- shutdowns of any other kind
+
+def shutdown_action(system):
+    """reboot or poweroff: what the machine's shutdown jobs say (poweroff when unclear)."""
+    code, out = system.output(["systemctl", "list-jobs", "--no-legend", "--plain"], timeout=10)
+    units = set(out.split()) if code == 0 else set()
+    return "reboot" if units & {"reboot.target", "kexec.target", "soft-reboot.target"} else "poweroff"
+
+
+def stopping(settings, system):
+    """The watch unit stops: when the machine goes down, the pages say so (unless it is our own)."""
+    code, out = system.output(["systemctl", "is-system-running"], timeout=10)
+    if out.strip() != "stopping":
+        # Stopped by hand or by the installer: nothing goes down.
+        return None
+    state = read_state(settings)
+    if state.get("phase") == "stopping" and state.get("boot_id") == system.boot_id():
+        return state
+    action = shutdown_action(system)
+    now = int(system.now())
+    updater.write_json(settings.state_dir / "pending.json",
+                       {"action": action, "by": None, "source": "system", "issued_at": now,
+                        "boot_id": system.boot_id()}, 0o600)
+    print("power: the machine goes down (%s, not from a page)" % action, flush=True)
+    return save_state(settings, idle_state(state, system, phase="stopping", action=action, mode="now", by=None,
+                                           source="system", reason="system", requested_at=now), system)
+
+
+def press(settings, system):
+    """One press of the power button: hand it to the request unit, or power off when nothing takes it."""
+    path = settings.state_dir / BUTTON_FILE
+    try:
+        updater.write_json(path, {"boot_id": system.boot_id(), "at": int(system.now())}, 0o600)
+        handed = system.output(["systemctl", "start", "--no-block", REQUEST_UNIT], timeout=30)[0] == 0
+    except OSError as e:
+        print("power: the button press was not written: %s" % e, file=sys.stderr, flush=True)
+        handed = False
+    end = system.now() + BUTTON_HANDOFF_SECONDS
+    while handed and system.exists(path) and system.now() < end:
+        system.sleep(0.5)
+    if handed and not system.exists(path):
+        return True
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    print("power: nothing took the button press: poweroff now", file=sys.stderr, flush=True)
+    system.output(["systemctl", "poweroff"], timeout=60)
+    return False
+
+
+def watch_button(settings, system):
+    if not settings.button:
+        print("power: MATRIX_POWER_BUTTON=off, logind handles the button", flush=True)
+        return 0
+    paths = system.power_buttons()
+    if not paths:
+        print("power: no power button found", flush=True)
+        return 0
+    print("power: watching %s" % " ".join(str(path) for path in paths), flush=True)
+    last = None
+    for _ in system.button_presses(paths):
+        now = system.now()
+        if last is not None and now - last < BUTTON_DEBOUNCE_SECONDS:
+            continue
+        last = now
+        press(settings, system)
+    return 0
 
 
 # ---------------------------------------------------------------- status
@@ -496,7 +650,7 @@ def collect_status(settings, system):
         "vault": {"configured": "AIBOX_VAULT_FILE=" in vault_conf, "open": system.ismount(str(VAULT_MOUNT))},
         "containers": container_status(system), "units": unit_status(system),
         "enabled": settings.enabled, "update_busy": update_busy(settings, system),
-        "drain_minutes": settings.drain_minutes,
+        "drain_minutes": settings.drain_minutes, "button": settings.button,
     }
 
 
@@ -533,7 +687,7 @@ class locked:
 
 def main(argv=None, system=None):
     parser = argparse.ArgumentParser(description="Matrix AI box power control (E70)")
-    parser.add_argument("command", choices=("status", "request", "boot", "show"))
+    parser.add_argument("command", choices=("status", "request", "boot", "show", "button", "stopping"))
     args = parser.parse_args(argv)
     settings = Settings.load()
     system = system or System()
@@ -545,9 +699,16 @@ def main(argv=None, system=None):
     if os.geteuid() != 0:
         print("run as root", file=sys.stderr)
         return 1
+    if args.command == "button":
+        # Before the state folder: with the volume closed, a press powers off (press).
+        return watch_button(settings, system)
     settings.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if args.command == "status":
         write_status(settings, system)
+        return 0
+    if args.command == "stopping":
+        # No lock: a drain holds it, and the machine does not wait for it.
+        stopping(settings, system)
         return 0
     with locked(settings):
         state = boot(settings, system) if args.command == "boot" else handle_requests(settings, system)
