@@ -3910,11 +3910,65 @@ def _bullet_notes(report):
         list(report["not_covered"])
 
 
+def _deck_chart(table, spec, report):
+    """The chart of a designed slide from the stored rows (the model only names the
+    columns): {"type", "unit", "categories", "series": [{"name", "values", "display"}],
+    "points"} ("points": the first series, the bars docgen draws), or None when fewer than
+    two rows carry every value."""
+    lang, codes = report["lang"], report["codes"]
+    columns = list(table["columns"])
+    if spec.get("label") not in columns or not spec.get("values") or not all(
+            name in columns for name in spec["values"]):
+        return None
+    formats = column_formats(table, codes)
+    label = columns.index(spec["label"])
+    indexes = [columns.index(name) for name in spec["values"]]
+    rows = [row for row in table["rows"] if all(
+        index < len(row) and isinstance(row[index], (int, float))
+        and not isinstance(row[index], bool) for index in indexes)]
+    if len(rows) < 2:
+        return None
+    categories = [display(row[label] if label < len(row) else None, formats[label], lang, codes)
+                  for row in rows]
+    series = [{"name": columns[index], "values": [float(row[index]) for row in rows],
+               "display": [display(row[index], formats[index], lang, codes) for row in rows]}
+              for index in indexes]
+    first = series[0]
+    return {"type": spec.get("type") or "bar",
+            "unit": first["name"] if len(series) == 1 else "",
+            "categories": categories, "series": series,
+            "points": [{"label": category, "value": value, "display": shown}
+                       for category, value, shown in zip(categories, first["values"],
+                                                         first["display"])]}
+
+
+def _designed_lines(item, kind, deck):
+    """The text lines of a designed slide: the key figures "value – label", the two
+    columns "heading: a; b", an empty agenda the titles of the parts (else of the content
+    slides)."""
+    lines = [str(line) for line in item.get("bullets") or []]
+    if kind == "kpi":
+        lines = ["%s \u2013 %s" % (kpi["value"], kpi["label"]) if kpi.get("label")
+                 else str(kpi["value"]) for kpi in item.get("kpis") or []] + lines
+    elif kind == "comparison" and item.get("columns"):
+        lines = ["%s: %s" % (column["heading"], "; ".join(column["bullets"]))
+                 if column.get("bullets") else column["heading"]
+                 for column in item["columns"]] + lines
+    elif kind == "agenda" and not lines:
+        slides = deck.get("slides") or []
+        sections = [s["title"] for s in slides if s.get("kind") == "section" and s.get("title")]
+        lines = sections or [s["title"] for s in slides if s.get("title") and s.get("kind")
+                             not in ("cover", "agenda", "closing")][:6]
+    return lines
+
+
 def _outline_slides(report):
     """The slides of the report's `deck` record: a slide that names a table is one slide
     with its text above the table (pptx_master puts the rows on over more slides, the
     same title "(2/3)" and the header on each, when they do not fit); a figure's words
-    are the model's, the rows the stored ones."""
+    are the model's, the rows the stored ones. A designed deck (version 2, deck_outline)
+    carries each slide's "kind" and "notes", and a chart drawn from the rows of the table
+    it names; its sources go on a last slide."""
     lang = report["lang"]
     deck = report["deck"]
     tables = {table["id"]: table for table in report["tables"]}
@@ -3929,8 +3983,21 @@ def _outline_slides(report):
                 body.append(report["status_line"])
             slides.append({"cover": True, "title": title or report["title"], "body": body})
             continue
+        kind = item.get("kind")
+        extra = {"kind": kind} if kind else {}
+        if item.get("notes"):
+            extra["notes"] = str(item["notes"])
+        if kind == "section":
+            slides.append(dict(extra, title=title))
+            continue
+        lines = _designed_lines(item, kind, deck)
+        spec = item.get("chart")
+        if isinstance(spec, dict) and spec.get("table") in tables:
+            chart = _deck_chart(tables[spec["table"]], spec, report)
+            if chart:
+                slides.append(dict(extra, title=title, bullets=lines, chart=chart))
+                continue
         key = item.get("table") if item.get("table") in tables else None
-        lines = [str(line) for line in item.get("bullets") or []]
         if key and place[key] == WORKBOOK:
             lines.append(phrase("in_workbook", lang, title=tables[key]["name"],
                                 sheet=sheets[key],
@@ -3940,9 +4007,13 @@ def _outline_slides(report):
             key = None
         if key:
             grid, note = _deck_table(tables[key], report, place[key], sheets[key], whole=True)
-            slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
+            slides.append(dict(extra, title=title, bullets=lines, table=grid, note=note))
         else:
-            slides.append({"title": title, "bullets": lines})
+            slides.append(dict(extra, title=title, bullets=lines))
+    if deck.get("source") == "design" and slides:
+        sources = _source_lines(report)
+        if sources:
+            slides.append({"title": phrase("sources", lang), "bullets": sources, "final": True})
     return slides
 
 

@@ -17,13 +17,22 @@ the deck follows it instead: the slides in its order and under its titles.
                                the deck record `report["deck"]`, or None (the report's own
                                deck then): one model call fills the slides
 
-The record: {"version", "source": "request" | <path>, "title", "company", "slides": [{"title",
-"cover", "bullets": [..], "table": <report table id> | None}]}. task_report.deck_slides turns it
-into slides. The model writes the content of each slide from the report and the sources; the
-titles are the outline's. A figure of a bullet that no table, source or request holds is
+The record: {"version", "source": "request" | <path> | "design", "title", "company", "slides":
+[{"title", "cover", "bullets": [..], "table": <report table id> | None}]}. task_report.deck_slides
+turns it into slides. The model writes the content of each slide from the report and the sources;
+the titles are the outline's. A figure of a bullet that no table, source or request holds is
 replaced by the placeholder of the language ([KITÖLTENDŐ]), never kept. A model that fails
 leaves the report's own deck: nothing is invented. Pure stdlib.
+
+Without an outline (version 2, source "design", ADAPTER_DECK_DESIGN on): one model call designs
+the deck as a presentation: a cover, action titles (the slide's message), at most 5 short
+bullets, a closing slide, and each slide a "kind" (cover, agenda, section, bullets, kpi, chart,
+table, comparison, closing) with its "kpis" [{"value", "label"}], "chart" {"table", "label",
+"values", "type"} (the columns of a stored table: the data are drawn from its rows, never the
+model's), "columns" (two of {"heading", "bullets"}) and the presenter's "notes". Titles, bullets,
+key figures and notes are number-checked like the outline's bullets.
 """
+import os
 import re
 import sys
 import unicodedata
@@ -32,7 +41,7 @@ import llm
 import pptx_master
 import task_report
 
-VERSION = 1
+VERSION = 2
 ATTEMPTS = 2
 NUM_PREDICT = 4096
 TIMEOUT = 600.0
@@ -64,6 +73,22 @@ _QUOTES = "\"'\u201e\u201c\u201d\u00bb\u00ab"
 
 def _warn(message):
     sys.stderr.write("[adapter] %s\n" % message)
+
+
+def settings(env=None):
+    """ADAPTER_DECK_DESIGN on|off (default on; an invalid value is the default): whether a
+    deck task without an outline gets the model's own presentation design."""
+    env = os.environ if env is None else env
+    raw = (env.get("ADAPTER_DECK_DESIGN") or "").strip().lower()
+    if raw in ("", "on", "1", "true", "yes"):
+        return {"design": True}
+    if raw in ("off", "0", "false", "no"):
+        return {"design": False}
+    _warn("ADAPTER_DECK_DESIGN=%r is not on|off -> on" % raw)
+    return {"design": True}
+
+
+SETTINGS = settings()
 
 
 def _fold(text):
@@ -323,12 +348,29 @@ COMPANY line names it, else null.
 """
 
 
-def _prompt(report, query, outline, outline_text, company, texts):
+def _numeric_columns(table):
+    """The indexes of the columns whose filled values are all numbers (a chart's values)."""
+    found = []
+    for index in range(len(table["columns"])):
+        values = [row[index] for row in table["rows"]
+                  if index < len(row) and row[index] not in (None, "")]
+        if values and all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                          for value in values):
+            found.append(index)
+    return found
+
+
+def _prompt(report, query, outline, outline_text, company, texts, design=False):
     import office_agent
     lines = ["REQUEST:", str(query or "")[:3000], ""]
     if company:
         lines += ["COMPANY: %s" % company, ""]
-    if outline:
+    if design:
+        notes = task_report._bullet_notes(report)
+        if notes:
+            lines += ["FOR THE PRESENTER (assumptions, open questions, not covered):"]
+            lines += ["- %s" % line for line in notes]
+    elif outline:
         lines.append("OUTLINE (fixed):")
         for number, slide in enumerate(outline, 1):
             lines.append("%d. %s%s%s" % (number, slide["title"] or "(cover)",
@@ -347,6 +389,9 @@ def _prompt(report, query, outline, outline_text, company, texts):
     for table in report.get("tables") or []:
         lines.append('%s "%s" (%d rows)' % (table["id"], table["name"], len(table["rows"])))
         lines.append("  columns: " + " | ".join(table["columns"]))
+        if design:
+            numeric = [table["columns"][index] for index in _numeric_columns(table)]
+            lines.append("  numeric columns: " + (" | ".join(numeric) if numeric else "(none)"))
         formats = task_report.column_formats(table)
         for row in table["rows"][:task_report.PROMPT_ROWS]:
             lines.append("  " + " | ".join(
@@ -422,6 +467,193 @@ def _fill(report, query, outline, outline_text, company, texts, grounding, model
                 check)
 
 
+DESIGN_SYSTEM = """You design a presentation from a finished report: the slides a person can \
+present to managers, not the report cut into slides. No outline is given: you choose the slides.
+
+Reply with one JSON object only:
+{"title": "<deck title>", "company": "<organisation name>", "slides": [{"kind": "<kind>", \
+"title": "...", "bullets": ["..."], "kpis": [{"value": "...", "label": "..."}], "chart": \
+{"table": "t1", "label": "<column>", "values": ["<column>"], "type": "bar"}, "table": "t1", \
+"columns": [{"heading": "...", "bullets": ["..."]}, {"heading": "...", "bullets": ["..."]}], \
+"notes": "..."}]}
+Leave out the keys a slide does not use.
+
+Rules:
+- Write in %(language)s. %(min)d to %(max)d slides. The first is the cover (kind "cover": the \
+deck's title, no bullets); the last is the closing (kind "closing": the conclusions and the next \
+steps). An "agenda" slide only for a deck of more than 7 slides; "section" slides (a title only) \
+only between larger parts.
+- Each content slide's title is its message, one statement under 70 characters ("Budapest brings \
+half of the Q4 revenue"), not a topic label ("Revenue by region").
+- At most 5 bullets a slide, each a short phrase under 15 words, no paragraphs. Do not write on a \
+slide what its chart or table already shows, and do not repeat a figure on several slides.
+- Every figure (number, amount, percentage) must be one of the report's tables, the sources or the \
+request, written as there. Never calculate, estimate or invent a figure; where you need one you do \
+not have, write %(mark)s.
+- kind "kpi": 2 to 4 key figures, "value" the figure with its unit as in the tables, "label" what \
+it is in a few words.
+- kind "chart": "chart" names a table by its id, its "label" column (the categories, at most \
+%(points)d rows) and 1 to 3 of its numeric columns as "values", with "type" "bar" (compare), "line" \
+(a series over time) or "pie" (shares of a whole, one value column). The code draws it from the \
+stored rows: never write the data.
+- kind "table": "table" is a table id, only where the reader needs the rows; a table at most once \
+in the deck, and not both as a chart and as a table.
+- kind "comparison": "columns", two of them, each a heading and at most 4 bullets.
+- kind "bullets": bullets only.
+- "notes": 2 to 4 sentences the presenter says on the slide: the context, the reason, the caveats \
+(the assumptions and open questions belong here, not on the slides).
+- Use only the listed table ids and their exact column names. "company": the organisation the deck \
+is for only when the request or the COMPANY line names it, else null.
+"""
+
+KINDS = ("cover", "agenda", "section", "bullets", "kpi", "chart", "table", "comparison",
+         "closing")
+CHART_TYPES = ("bar", "line", "pie")
+MIN_DESIGN_SLIDES = 3
+DESIGN_SLIDES = (5, 12)
+MAX_CHART_POINTS = 12
+MAX_CHART_SERIES = 3
+MAX_KPIS = 4
+MAX_NOTES = 1200
+
+
+def _ground(text, grounding, mark, units, limit=MAX_BULLET):
+    """One line of text with every ungrounded figure replaced by the placeholder."""
+    lines = _bullets([" ".join(str(text or "").split())], grounding, mark, units)
+    return (lines[0] if lines else "")[:limit]
+
+
+def _chart_spec(value, tables):
+    """(chart, error) of a slide's chart entry: the table, its label column and its numeric
+    value columns, checked against the stored rows; the data stay the code's."""
+    if not isinstance(value, dict):
+        return None, "\"chart\" is not an object"
+    table = tables.get(value.get("table"))
+    if table is None:
+        return None, "chart table %r is not one of the TABLES" % (value.get("table"),)
+    columns = list(table["columns"])
+    label = value.get("label")
+    if label not in columns:
+        return None, "chart label column %r is not a column of %s" % (label, table["id"])
+    names = value.get("values")
+    names = [names] if isinstance(names, str) else names
+    numeric = {columns[index] for index in _numeric_columns(table)}
+    if not isinstance(names, list) or not names or any(name not in numeric for name in names):
+        return None, "chart values of %s must be its numeric columns (%s)" % (
+            table["id"], ", ".join(sorted(numeric)) or "none")
+    names = list(dict.fromkeys(names))[:MAX_CHART_SERIES]
+    if not 2 <= len(table["rows"]) <= MAX_CHART_POINTS:
+        return None, "table %s has %d rows; a chart takes 2 to %d" % (
+            table["id"], len(table["rows"]), MAX_CHART_POINTS)
+    kind = value.get("type") if value.get("type") in CHART_TYPES else "bar"
+    if kind == "pie":
+        index = columns.index(names[0])
+        if len(names) > 1 or any(isinstance(row[index], (int, float)) and row[index] < 0
+                                 for row in table["rows"] if index < len(row)):
+            kind = "bar"
+    return {"table": table["id"], "label": label, "values": names, "type": kind}, None
+
+
+def _design(report, query, company, texts, grounding, model):
+    """The model's own slides when no outline is given: [{"kind", "title", "bullets", "kpis",
+    "chart", "table", "columns", "notes"}], title and company of the deck; every figure checked,
+    every table, column and chart checked against the stored ones."""
+    lang = report["lang"]
+    mark = mark_text(lang)
+    tables = {table["id"]: table for table in report.get("tables") or []}
+    units = " ".join([str(query or "")] + [
+        " ".join([str(table["name"])] + [str(column) for column in table["columns"]])
+        for table in tables.values()])
+    system = DESIGN_SYSTEM % {
+        "language": task_report.LANG_NAMES.get(lang, "English"), "mark": mark,
+        "min": DESIGN_SLIDES[0], "max": DESIGN_SLIDES[1], "points": MAX_CHART_POINTS}
+
+    def text_list(value, limit):
+        items = value if isinstance(value, list) else []
+        return [line for line in _bullets([item for item in items if isinstance(item, str)],
+                                          grounding, mark, units) if line][:limit]
+
+    def check(data):
+        entries = data.get("slides")
+        if not isinstance(entries, list) or len(entries) < MIN_DESIGN_SLIDES:
+            return None, ["\"slides\" is not a list of at least %d slides" % MIN_DESIGN_SLIDES]
+        errors, slides, used = [], [], set()
+        for number, entry in enumerate(entries[:pptx_master.SETTINGS["max_slides"]], 1):
+            entry = entry if isinstance(entry, dict) else {}
+            kind = entry.get("kind") if entry.get("kind") in KINDS else None
+            if number == 1:
+                kind = "cover"
+            slide = {"kind": kind, "title": _ground(entry.get("title"), grounding, mark, units,
+                                                    MAX_TITLE),
+                     "bullets": text_list(entry.get("bullets"), MAX_BULLETS)}
+            notes = _ground(entry.get("notes"), grounding, mark, units, MAX_NOTES)
+            if notes:
+                slide["notes"] = notes
+            if entry.get("chart") and kind not in ("cover", "section"):
+                chart, error = _chart_spec(entry["chart"], tables)
+                if error:
+                    errors.append("slide %d: %s" % (number, error))
+                elif chart["table"] in used:
+                    errors.append("slide %d: table %s is shown twice" % (number, chart["table"]))
+                else:
+                    slide["chart"] = chart
+                    used.add(chart["table"])
+            table = entry.get("table")
+            if table and kind not in ("cover", "section") and not slide.get("chart"):
+                if table not in tables:
+                    errors.append("slide %d: table %r is not one of the TABLES" % (number, table))
+                elif table in used:
+                    errors.append("slide %d: table %s is shown twice" % (number, table))
+                else:
+                    slide["table"] = table
+                    used.add(table)
+            kpis = []
+            for item in entry.get("kpis") if isinstance(entry.get("kpis"), list) else []:
+                if isinstance(item, dict) and str(item.get("value") or "").strip():
+                    kpis.append({"value": _ground(item["value"], grounding, mark, units, 40),
+                                 "label": _ground(item.get("label"), grounding, mark, units,
+                                                  80)})
+            if kpis:
+                slide["kpis"] = kpis[:MAX_KPIS]
+            columns = []
+            for item in entry.get("columns") if isinstance(entry.get("columns"), list) else []:
+                if isinstance(item, dict):
+                    columns.append({"heading": _ground(item.get("heading"), grounding, mark,
+                                                       units, MAX_TITLE),
+                                    "bullets": text_list(item.get("bullets"), 6)})
+            if len(columns) >= 2:
+                slide["columns"] = columns[:2]
+            if slide["kind"] is None:
+                slide["kind"] = ("chart" if slide.get("chart") else "table" if slide.get("table")
+                                 else "kpi" if slide.get("kpis") else "comparison"
+                                 if slide.get("columns") else "bullets")
+            if not slide["title"] and kind != "cover":
+                errors.append("slide %d has no title" % number)
+            slides.append(slide)
+        head = task_report._plain(data.get("title"), MAX_TITLE).replace("\n", " ")
+        name = data.get("company")
+        return {"slides": slides, "title": _ground(head, grounding, mark, units, MAX_TITLE),
+                "company": name.strip()[:MAX_TITLE] if isinstance(name, str) else ""}, errors
+
+    return _ask(model, system,
+                _prompt(report, query, None, "", company, texts, design=True), check)
+
+
+def _designed(report, found, query, name):
+    """The deck record of the model's own slides."""
+    slides = [slide for slide in found["slides"]
+              if slide["kind"] in ("cover", "section") or slide["title"]]
+    if len(slides) < MIN_DESIGN_SLIDES:
+        return None
+    deck_title = slides[0]["title"] or found["title"] or report.get("title") or ""
+    slides[0] = dict(slides[0], title=deck_title, bullets=[])
+    for slide in slides:
+        slide["cover"] = slide["kind"] == "cover"
+    company_line = name or (found["company"] if _named_in(found["company"], query) else "")
+    return {"version": VERSION, "source": "design", "title": deck_title,
+            "company": company_line, "slides": slides}
+
+
 def company_name(facts):
     """The visible name of the company profile ({(group, field): value},
     company_profile.document_facts): its short name, else its name."""
@@ -453,16 +685,20 @@ def _plan(report, result, query, texts, model, company, store, sample):
     outline, outline_text, source = from_request(query), "", "request"
     if not outline:
         path = pick_file(query, texts, model)
-        if not path:
+        if path:
+            outline_text = dict(texts).get(path) or ""
+            outline, source = from_text(outline_text), path
+        elif not SETTINGS["design"]:
             return None
-        outline_text = dict(texts).get(path) or ""
-        outline, source = from_text(outline_text), path
     if outline:
         outline = outline[:pptx_master.SETTINGS["max_slides"]]
     grounding = task_report.grounding_of(result, store, texts)
     grounding.add_text(query)
     grounding.add_text(outline_text)
     name = company_name(company)
+    if not outline and not outline_text:
+        found = _design(report, query, name, texts, grounding, model)
+        return _designed(report, found, query, name) if found else None
     found = _fill(report, query, outline, outline_text, name, texts, grounding, model)
     if not found:
         return None

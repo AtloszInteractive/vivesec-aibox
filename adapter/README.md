@@ -4257,10 +4257,25 @@ sample's old one.
   `ADAPTER_PPTX_MAX_SLIDES`, 7 lines / 700 characters a slide (the rest goes on
   the next slide, `Title (2/3)`). The deck is planned once when the task finishes
   (`report.deck`), so the own report as PPTX and a pptx/potx sample both use it;
-  without an outline, or when the model's reply is unusable, the report's own
+  without an outline the deck is designed (next item); when the model's reply is
+  unusable, the report's own
   deck is unchanged. The chat's PPTX (`##` headings) has no tables and no
   outline; it shares the paging of a long text (`Title (2/3)`), on the
   built-in look as on a master.
+- **A deck designed as a presentation** (`deck_outline.py`, record version 2,
+  `source: "design"`). When the task asks for a presentation but lists no
+  slides and has no outline file, one more model call (one correction) designs
+  the deck: a cover, action titles (the slide's message, not a topic), at most
+  5 short bullets a slide, a closing slide (conclusions, next steps), and each
+  slide a `kind` (`agenda`, `section`, `bullets`, `kpi`, `chart`, `table`,
+  `comparison`) with its key figures, chart, table, two columns and the
+  presenter's `notes` (the assumptions and open questions go there). A chart
+  only names a stored table, its label column and 1–3 numeric columns
+  (`bar`/`line`/`pie`, 2–12 rows); its data are drawn from the rows, never the
+  model's. A table is shown at most once. A wrong table or column is asked
+  again once, then left out. Titles, bullets, key figures and notes are
+  number-checked like the outline's bullets (`[KITÖLTENDŐ]`). The sources go
+  on a last slide. `ADAPTER_DECK_DESIGN=off` keeps the report's own deck.
 - **A text with nothing to calculate** (R-M16, `prose_task.py`). A task that
   asks for a presentation (the deck words above, or a pptx/potx sample) or a
   text document (Word, docx, összefoglaló, summary, levél, jegyzőkönyv,

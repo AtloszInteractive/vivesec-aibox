@@ -5700,6 +5700,20 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_DECK_DESIGN",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "An unknown value falls back to on with a warning. A model reply that cannot be used, or a failed call, leaves the report's own deck (cover, summary, a slide per section, notes, sources). A figure the model writes that no table, source or request holds is replaced by the language's placeholder ([KITÖLTENDŐ]); a chart's data are always the stored rows of the table it names.",
+      "impact": "Office AI decks: a task that asks for a presentation without listing its slides (and without an outline file) gets one more model call that designs the deck as a presentation: action titles, at most 5 short bullets a slide, slide kinds (key figures, chart, table, comparison, closing) and the presenter's notes. off: the deck follows the report's structure as before.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": ["on", "off"]
+    },
+    {
       "name": "AIBOX_HTTPS_MAX_BODY",
       "component": "install",
       "category": "limits",

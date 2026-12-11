@@ -1216,8 +1216,9 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertEqual([s["title"] for s in tr.deck_slides(report)],
                          ["Q4 2026 sales overview", "Regions"])
 
-    def test_without_an_outline_the_deck_is_the_reports_own_and_no_model_is_asked(self):
-        report, deck, model = self.plan("Készíts prezentációt a Q4 értékesítésről.")
+    def test_without_an_outline_and_with_the_design_off_the_deck_is_the_reports_own(self):
+        with patch.object(deck_outline, "SETTINGS", {"design": False}):
+            report, deck, model = self.plan("Készíts prezentációt a Q4 értékesítésről.")
         self.assertIsNone(deck)
         self.assertEqual(model.calls, [])
         self.assertEqual([s["title"] for s in tr.deck_slides(report)],
@@ -1226,6 +1227,89 @@ class DeckOutlineTest(unittest.TestCase):
         _, deck, model = self.plan("OEE gépenként 2025-ben.")                  # not a deck task
         self.assertIsNone(deck)
         self.assertEqual(model.calls, [])
+
+    @staticmethod
+    def design(*slides, **extra):
+        data = {"title": "OEE 2025", "company": None, "slides": list(slides)}
+        data.update(extra)
+        return json.dumps(data, ensure_ascii=False)
+
+    DESIGNED = (
+        {"kind": "cover", "title": "Az L1 sor hozza a célt"},
+        {"kind": "kpi", "title": "Az L1 sor OEE-je 84,6%",
+         "kpis": [{"value": "84,6%", "label": "OEE, L1"}, {"value": "99 999 db", "label": "Jó"}],
+         "notes": "A cél 85%. A műszak 480 perc, ez feltételezés."},
+        {"kind": "chart", "title": "Az over limit gép a jobb",
+         "chart": {"table": "t1", "label": "Machine", "values": ["OEE"], "type": "bar"},
+         "bullets": ["A különbség 14 pont."]},
+        {"kind": "comparison", "title": "Két gép, két kép",
+         "columns": [{"heading": "L1", "bullets": ["stabil"]},
+                     {"heading": "L2", "bullets": ["lassabb"]}]},
+        {"kind": "closing", "title": "Következő lépés: az L2 sor", "bullets": ["Mérjük újra."]})
+
+    def test_without_an_outline_the_model_designs_the_deck_as_a_presentation(self):
+        report, deck, model = self.plan("Készíts prezentációt a Q4 értékesítésről.",
+                                        self.design(*self.DESIGNED))
+        self.assertEqual(len(model.calls), 1)
+        self.assertIn("You design a presentation", model.calls[0]["system"])
+        self.assertIn("numeric columns: Availability", model.calls[0]["user"])
+        self.assertIn("A műszak 480 perc.", model.calls[0]["user"])
+        self.assertEqual((deck["version"], deck["source"]), (2, "design"))
+        self.assertEqual([s["kind"] for s in deck["slides"]],
+                         ["cover", "kpi", "chart", "comparison", "closing"])
+        self.assertEqual(deck["slides"][1]["kpis"],
+                         [{"value": "84,6%", "label": "OEE, L1"},
+                          {"value": "[KITÖLTENDŐ] db", "label": "Jó"}])
+        self.assertEqual(deck["slides"][2]["bullets"], ["A különbség [KITÖLTENDŐ] pont."])
+        report["deck"] = deck
+        slides = tr.deck_slides(report)
+        self.assertEqual([s["title"] for s in slides],
+                         ["Az L1 sor hozza a célt", "Az L1 sor OEE-je 84,6%",
+                          "Az over limit gép a jobb", "Két gép, két kép",
+                          "Következő lépés: az L2 sor", "Források"])
+        self.assertTrue(slides[0]["cover"] and slides[-1]["final"])
+        self.assertEqual(slides[1]["bullets"], ["84,6% \u2013 OEE, L1", "[KITÖLTENDŐ] db \u2013 Jó"])
+        self.assertEqual(slides[1]["notes"], "A cél 85%. A műszak 480 perc, ez feltételezés.")
+        chart = slides[2]["chart"]
+        self.assertEqual(chart["categories"], ["over limit", "within limit"])
+        self.assertEqual(chart["series"][0]["values"], [0.84645, 0.7056])
+        self.assertEqual([p["display"] for p in chart["points"]], ["84,6%", "70,6%"])
+        self.assertEqual(slides[3]["bullets"], ["L1: stabil", "L2: lassabb"])
+        data = tr.render_pptx(report, now=0)
+        ooxml_guard.check(data, "pptx", name="deck.pptx")
+        shown, _ = PptxReportTest.slides(data)
+        self.assertEqual(len(shown), 6)
+        self.assertIn("70,6%", shown[2])
+
+    def test_a_chart_or_table_the_design_names_wrongly_is_asked_again_then_left_out(self):
+        wrong = list(self.DESIGNED)
+        wrong[2] = dict(wrong[2], chart={"table": "t1", "label": "Machine", "values": ["Plant"]})
+        wrong[3] = dict(wrong[3], table="t9")
+        _, deck, model = self.plan("Készíts prezentációt.", self.design(*wrong),
+                                   self.design(*wrong))
+        self.assertEqual(len(model.calls), 2)
+        self.assertIn("slide 3: chart values of t1 must be its numeric columns",
+                      model.calls[1]["user"])
+        self.assertIn("slide 4: table 't9'", model.calls[1]["user"])
+        self.assertNotIn("chart", deck["slides"][2])
+        self.assertNotIn("table", deck["slides"][3])
+        twice = list(self.DESIGNED)
+        twice[3] = dict(twice[3], table="t1")
+        small = dict(twice[1], kind="chart", chart={"table": "t2", "label": "Line",
+                                                    "values": ["Count"]})
+        _, deck, model = self.plan("Készíts prezentációt.",
+                                   self.design(twice[0], small, *twice[2:]))
+        self.assertEqual(len(model.calls), 2)          # both unusable: asked again, then as is
+        self.assertIn("table t2 has 1 rows", model.calls[1]["user"])
+
+    def test_the_design_setting_falls_back_to_on(self):
+        self.assertEqual(deck_outline.settings({}), {"design": True})
+        self.assertEqual(deck_outline.settings({"ADAPTER_DECK_DESIGN": "off"}),
+                         {"design": False})
+        with patch.object(sys, "stderr", io.StringIO()) as err:
+            self.assertEqual(deck_outline.settings({"ADAPTER_DECK_DESIGN": "maybe"}),
+                             {"design": True})
+        self.assertIn("ADAPTER_DECK_DESIGN", err.getvalue())
 
     def test_an_outline_file_named_so_is_read_without_asking_which(self):
         texts = [("/r/adat.csv", "regio,okt\nBudapest,10"),
@@ -1252,16 +1336,22 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertIn("vazlat_1.txt", model.calls[0]["user"])
         self.assertNotIn("adat.txt", model.calls[0]["user"].split("FILES:")[1])
         plain = [("/r/jegyzet.txt", "1. A\n2. B"), ("/r/adat.txt", "x")]
+        with patch.object(deck_outline, "SETTINGS", {"design": False}):
+            _, deck, model = self.plan("Prezentáció a vázlat szerint.",
+                                       json.dumps({"outline": None}), texts=plain)
+            self.assertIsNone(deck)
+            _, deck, _ = self.plan("Prezentáció a vázlat szerint.",
+                                   json.dumps({"outline": "/r/nincs.txt"}),
+                                   json.dumps({"outline": "/r/nincs.txt"}), texts=plain)
+            self.assertIsNone(deck)
+            _, deck, model = self.plan("Prezentáció az adatokból.", texts=plain)  # no word
+            self.assertIsNone(deck)
+            self.assertEqual(model.calls, [])
         _, deck, model = self.plan("Prezentáció a vázlat szerint.",
-                                   json.dumps({"outline": None}), texts=plain)
+                                   json.dumps({"outline": None}), "not json", "not json",
+                                   texts=plain)                   # no outline: designed
         self.assertIsNone(deck)
-        _, deck, _ = self.plan("Prezentáció a vázlat szerint.",
-                               json.dumps({"outline": "/r/nincs.txt"}),
-                               json.dumps({"outline": "/r/nincs.txt"}), texts=plain)
-        self.assertIsNone(deck)
-        _, deck, model = self.plan("Prezentáció az adatokból.", texts=plain)     # no word
-        self.assertIsNone(deck)
-        self.assertEqual(model.calls, [])
+        self.assertIn("You design a presentation", model.calls[1]["system"])
 
     def test_an_outline_document_without_a_list_is_read_by_the_model(self):
         texts = [("/r/vazlat.txt", "Nyisd meg az áttekintéssel, majd a régiókat mutasd.")]
