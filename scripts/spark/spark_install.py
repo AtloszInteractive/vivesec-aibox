@@ -249,7 +249,7 @@ DEFAULTS = {
     "MATRIX_UPDATE_CHANNEL": "stable",
     "MATRIX_TUNNEL_AUTOCREATE": "analyst",
     "MATRIX_TUNNEL_OWNER_ADMIN": "on",
-    "MATRIX_TUNNEL_DEFAULT_DRIVES": "/storage/drives/kozos/",
+    "MATRIX_TUNNEL_DEFAULT_DRIVES": "/storage/drives/common/",
     "MATRIX_TUNNEL_ROOM_CHOICE": "off",
     "MATRIX_APP_LABELS": "",
     "MATRIX_VAULT": "off",
@@ -1988,6 +1988,9 @@ def adapter_args(conf, rag_key, instance=None):
         # The Office AI (a further instance in workspace mode) runs its office agent (E30); an explicit
         # ADAPTER_OFFICE_AGENT=off in its configuration still turns it off. The Matrix is never touched.
         env["ADAPTER_OFFICE_AGENT"] = "on"
+    if instance["id"] == MAIN:
+        # The rooms new tunnel users start in exist from the first start (created once).
+        env["ADAPTER_DEFAULT_ROOMS"] = conf["MATRIX_TUNNEL_DEFAULT_DRIVES"]
     # P9: the heavy workers, and the graph broker's slots like the machine's GPU gate (which still bounds all).
     env.update({"ADAPTER_HEAVY_WORKERS": str(conf["MATRIX_HEAVY_WORKERS"]),
                 "ADAPTER_GPU_SLOTS": str(conf["MATRIX_GPU_GATE_SLOTS"]),

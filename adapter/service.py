@@ -1518,6 +1518,33 @@ def _store_unindex(path):
 
 
 UPLOADS = drivestore.UploadWorker(STORE, CLAMD, UPLOAD_SCAN, _store_index, _store_unindex)
+# Rooms the box starts with (the installer: the rooms new tunnel users get), each created once.
+DEFAULT_ROOMS = drivestore.parse_default_rooms(os.environ.get("ADAPTER_DEFAULT_ROOMS"), STORE.prefix)
+DEFAULT_ROOMS_RETRY = 30.0
+
+
+def _ensure_default_rooms(sleep=time.sleep):
+    """Create the default rooms once the store is usable (a locked volume is
+    mounted later), then index them; a room the index missed is indexed by
+    its first upload or import."""
+    while True:
+        if not (STORAGE.is_locked() or _PRESENCE_LOST[0]):
+            try:
+                created = STORE.ensure_default_rooms(
+                    DEFAULT_ROOMS,
+                    known=lambda root: MIRROR.get(root) is not None or bool(MIRROR.paths_under(root)))
+                break
+            except (drivestore.StoreError, OSError) as e:
+                sys.stderr.write("[adapter] default rooms not created yet: %s\n" % e)
+        sleep(DEFAULT_ROOMS_RETRY)
+    for root in created:
+        sys.stderr.write("[adapter] default room %s created\n" % root)
+        STORE.event("room_create", "system", root)
+        try:
+            _store_index_dir(root)
+        except Exception as e:  # noqa: BLE001 - the first upload indexes the folder again
+            sys.stderr.write("[adapter] room %s not indexed yet: %s\n" % (root, e))
+    return created
 # A store writer sends unreadable stored documents through extraction again (E10b).
 
 
@@ -12181,6 +12208,9 @@ def main():
             print("  File store  : ADAPTER_CLAMD refused (%s); uploads wait in quarantine"
                   % CLAMD.config_error)
         UPLOADS.start()
+        if DEFAULT_ROOMS:
+            print("  Rooms       : default %s (created once)" % ", ".join(DEFAULT_ROOMS))
+            threading.Thread(target=_ensure_default_rooms, name="default-rooms", daemon=True).start()
     else:
         print("  File store  :", "off (no ADAPTER_LOCAL_PREFIX)" if vivesecbox
               else "(disabled: ADAPTER_STORE_DIR empty)")
