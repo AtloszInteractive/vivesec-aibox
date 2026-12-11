@@ -1573,7 +1573,6 @@ _PPTX_CONTENT_TYPES_HEAD = (
     '<Default Extension="xml" ContentType="application/xml"/>'
     '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
     '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>'
-    '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>'
     '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
     '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
 )
@@ -1586,50 +1585,183 @@ _PPTX_ROOT_RELS = (
     "</Relationships>"
 )
 
-_PPTX_MASTER = (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-    '<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
-    ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
-    ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
-    "<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"
-    "<p:grpSpPr/></p:spTree></p:cSld>"
-    '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2"'
-    ' accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink"'
-    ' folHlink="folHlink"/>'
-    '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>'
-    "<p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles>"
-    "</p:sldMaster>"
-)
-
-_PPTX_MASTER_RELS = (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
-    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>'
-    "</Relationships>"
-)
 # The logo on the built-in slide master: in the margin above the title box, top right.
 _PPTX_LOGO_BOX = (1828800, 320040)
 _PPTX_LOGO_TOP = 91440
 _PPTX_LOGO_MARGIN = 457200
 
-_PPTX_LAYOUT = (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-    '<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
-    ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
-    ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank">'
-    "<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"
-    "<p:grpSpPr/></p:spTree></p:cSld>"
-    '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>'
-    "</p:sldLayout>"
-)
+_PPTX_NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+            ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+            ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
+_PPTX_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+_PPTX_GROUP = ('<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
+               '<p:grpSpPr/>')
+_PPTX_SIDE = 685800
+_PPTX_WIDE = _EMU_W - 2 * _PPTX_SIDE
+_PPTX_TITLE = (_PPTX_SIDE, 457200, _PPTX_WIDE, 1143000)
+_PPTX_BAR = 54864           # the accent bar under a title
 
-_PPTX_LAYOUT_RELS = (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>'
-    "</Relationships>"
-)
+
+def _pptx_color(scheme, mod=None):
+    return '<a:solidFill><a:schemeClr val="%s">%s</a:schemeClr></a:solidFill>' % (
+        scheme, '<a:lumMod val="%d"/>' % mod if mod else "")
+
+
+def _pptx_ph(shape_id, name, ph, frame, style="", anchor=None):
+    """A layout's or the master's placeholder; `style` the inside of its a:lstStyle."""
+    return (
+        '<p:sp><p:nvSpPr><p:cNvPr id="%d" name="%s"/><p:cNvSpPr><a:spLocks noGrp="1"/>'
+        '</p:cNvSpPr><p:nvPr><p:ph %s/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="%d"'
+        ' y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/>'
+        '</a:prstGeom></p:spPr><p:txBody><a:bodyPr%s><a:normAutofit/></a:bodyPr><a:lstStyle>%s'
+        '</a:lstStyle><a:p><a:r><a:rPr lang="en-US" dirty="0"/><a:t>%s</a:t></a:r></a:p>'
+        '</p:txBody></p:sp>'
+        % ((shape_id, name, ph) + tuple(frame) + (' anchor="%s"' % anchor if anchor else "",
+                                                  style, name)))
+
+
+def _pptx_bar(shape_id, x, y, cx=914400):
+    return (
+        '<p:sp><p:nvSpPr><p:cNvPr id="%d" name="Accent"/><p:cNvSpPr/><p:nvPr userDrawn="1"/>'
+        '</p:nvSpPr><p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm>'
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>%s<a:ln><a:noFill/></a:ln></p:spPr>'
+        '</p:sp>' % (shape_id, x, y, cx, _PPTX_BAR, _pptx_color("accent1")))
+
+
+def _pptx_level(size, bold=False, color="tx1", mod=None):
+    return ('<a:lvl1pPr marL="0" indent="0"><a:buNone/><a:defRPr sz="%d"%s>%s</a:defRPr>'
+            '</a:lvl1pPr>' % (size, ' b="1"' if bold else "", _pptx_color(color, mod)))
+
+
+_PPTX_DARK_BG = '<p:bg><p:bgPr>%s<a:effectLst/></p:bgPr></p:bg>' % _pptx_color("tx1")
+_PPTX_HALF = (_PPTX_WIDE - 457200) // 2
+
+
+def _pptx_layouts():
+    """(name, type, background, shapes) of the built-in layouts, in the master's order:
+    the cover, the content, a section's divider, two columns and a title alone. The
+    title of each content layout carries the accent bar below it."""
+    W, top = _EMU_W, PPTX_AREA[1]
+    bar_y = _PPTX_TITLE[1] + _PPTX_TITLE[3] + 109728
+    light = _pptx_level(2000, color="bg1", mod=85000)
+    content_title = _pptx_ph(2, "Title", 'type="title"', _PPTX_TITLE, anchor="b")
+    return [
+        ("Title Slide", "title", _PPTX_DARK_BG, [
+            _pptx_ph(2, "Title", 'type="ctrTitle"', (_PPTX_SIDE, 1828800, _PPTX_WIDE, 1645920),
+                     _pptx_level(4400, True, "bg1"), "b"),
+            _pptx_bar(3, _PPTX_SIDE, 3611880, 1371600),
+            _pptx_ph(4, "Subtitle", 'type="subTitle" idx="1"',
+                     (_PPTX_SIDE, 3840480, _PPTX_WIDE, 1371600), light)]),
+        ("Title and Content", "obj", "", [
+            content_title, _pptx_bar(3, _PPTX_SIDE, bar_y),
+            _pptx_ph(4, "Content", 'idx="1"', PPTX_AREA)]),
+        ("Section Header", "secHead", _PPTX_DARK_BG, [
+            _pptx_ph(2, "Title", 'type="title"', (_PPTX_SIDE, 2011680, _PPTX_WIDE, 1554480),
+                     _pptx_level(4000, True, "bg1"), "b"),
+            _pptx_bar(3, _PPTX_SIDE, 3657600, 1371600),
+            _pptx_ph(4, "Text", 'type="body" idx="1"', (_PPTX_SIDE, 3840480, _PPTX_WIDE,
+                                                         1371600), light)]),
+        ("Two Content", "twoObj", "", [
+            content_title, _pptx_bar(3, _PPTX_SIDE, bar_y),
+            _pptx_ph(4, "Left", 'sz="half" idx="1"', (_PPTX_SIDE, top, _PPTX_HALF,
+                                                       PPTX_AREA[3])),
+            _pptx_ph(5, "Right", 'sz="half" idx="2"', (W - _PPTX_SIDE - _PPTX_HALF, top,
+                                                        _PPTX_HALF, PPTX_AREA[3]))]),
+        ("Title Only", "titleOnly", "", [content_title, _pptx_bar(3, _PPTX_SIDE, bar_y)]),
+    ]
+
+
+BUILTIN_LAYOUTS = ("title", "obj", "secHead", "twoObj", "titleOnly")
+
+
+def builtin_template(logo=None, layouts=BUILTIN_LAYOUTS):
+    """The built-in look as a slide-less .pptx package (bytes), the master
+    pptx_master.build puts a deck on: a white master (the titles and the bulleted text
+    of txStyles, the theme's colours and fonts, `logo` top right), and its `layouts`
+    (types, BUILTIN_LAYOUTS)."""
+    import io
+    chosen = [item for item in _pptx_layouts() if item[1] in layouts]
+    master_shapes = [
+        _pptx_ph(2, "Title", 'type="title"', _PPTX_TITLE, anchor="b"),
+        _pptx_ph(3, "Text", 'type="body" idx="1"', PPTX_AREA)]
+    master_rels = ['<Relationship Id="rId%d" Type="%sslideLayout" Target="../slideLayouts/'
+                   'slideLayout%d.xml"/>' % (10 + i, _PPTX_REL, i + 1)
+                   for i in range(len(chosen))]
+    master_rels.append('<Relationship Id="rId2" Type="%stheme" Target="../theme/theme1.xml"/>'
+                       % _PPTX_REL)
+    content_types = _PPTX_CONTENT_TYPES_HEAD + "".join(
+        '<Override PartName="/ppt/slideLayouts/slideLayout%d.xml" ContentType="application/'
+        'vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>' % (i + 1)
+        for i in range(len(chosen)))
+    if logo is not None:
+        import company_logo
+        media = "media/logo.%s" % logo.extension
+        content_types += '<Override PartName="/ppt/%s" ContentType="%s"/>' % (
+            media, logo.content_type)
+        master_shapes.append(company_logo.pptx_picture(
+            logo, "rId3", 4, _EMU_W - _PPTX_LOGO_MARGIN, _PPTX_LOGO_TOP, _PPTX_LOGO_BOX))
+        master_rels.append('<Relationship Id="rId3" Type="%simage" Target="../%s"/>'
+                           % (_PPTX_REL, media))
+    master = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:sldMaster %s><p:cSld>'
+        '<p:bg><p:bgPr>%s<a:effectLst/></p:bgPr></p:bg><p:spTree>%s%s</p:spTree></p:cSld>'
+        '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1"'
+        ' accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5"'
+        ' accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst>%s'
+        '</p:sldLayoutIdLst><p:txStyles><p:titleStyle>%s</p:titleStyle><p:bodyStyle>%s%s'
+        '</p:bodyStyle><p:otherStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr>'
+        '</p:otherStyle></p:txStyles></p:sldMaster>'
+        % (_PPTX_NS, _pptx_color("bg1"), _PPTX_GROUP, "".join(master_shapes), "".join(
+            '<p:sldLayoutId id="%d" r:id="rId%d"/>' % (2147483649 + i, 10 + i)
+            for i in range(len(chosen))),
+           '<a:lvl1pPr algn="l"><a:defRPr sz="3200" b="1">%s<a:latin typeface="+mj-lt"/>'
+           '</a:defRPr></a:lvl1pPr>' % _pptx_color("tx1"),
+           '<a:lvl1pPr marL="285750" indent="-285750"><a:spcBef><a:spcPts val="900"/>'
+           '</a:spcBef><a:buFont typeface="Arial"/><a:buChar char="\u2022"/>'
+           '<a:defRPr sz="2000">%s<a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr>'
+           % _pptx_color("tx1"),
+           '<a:lvl2pPr marL="742950" indent="-285750"><a:spcBef><a:spcPts val="400"/>'
+           '</a:spcBef><a:buFont typeface="Arial"/><a:buChar char="\u2013"/>'
+           '<a:defRPr sz="1800">%s<a:latin typeface="+mn-lt"/></a:defRPr></a:lvl2pPr>'
+           % _pptx_color("tx1", 75000)))
+    presentation = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:presentation %s>'
+        '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'
+        '<p:sldSz cx="%d" cy="%d"/><p:notesSz cx="%d" cy="%d"/></p:presentation>'
+        % (_PPTX_NS, _EMU_W, _EMU_H, _NOTES_W, _NOTES_H))
+    rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns='
+            '"http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>')
+    parts = [
+        ("[Content_Types].xml", content_types + "</Types>"),
+        ("_rels/.rels", _PPTX_ROOT_RELS),
+        ("docProps/core.xml", _pptx_core("")),
+        ("ppt/presentation.xml", presentation),
+        ("ppt/_rels/presentation.xml.rels", rels % (
+            '<Relationship Id="rId1" Type="%sslideMaster" Target="slideMasters/'
+            'slideMaster1.xml"/><Relationship Id="rId2" Type="%stheme" Target="theme/'
+            'theme1.xml"/>' % (_PPTX_REL, _PPTX_REL))),
+        ("ppt/slideMasters/slideMaster1.xml", master),
+        ("ppt/slideMasters/_rels/slideMaster1.xml.rels", rels % "".join(master_rels)),
+        ("ppt/theme/theme1.xml", _PPTX_THEME),
+    ]
+    for number, (name, kind, background, shapes) in enumerate(chosen, 1):
+        parts.append(("ppt/slideLayouts/slideLayout%d.xml" % number, (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:sldLayout %s'
+            ' type="%s" preserve="1"><p:cSld name="%s">%s<p:spTree>%s%s</p:spTree></p:cSld>'
+            '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>'
+            % (_PPTX_NS, kind, name, background, _PPTX_GROUP, "".join(shapes)))))
+        parts.append(("ppt/slideLayouts/_rels/slideLayout%d.xml.rels" % number, rels % (
+            '<Relationship Id="rId1" Type="%sslideMaster" Target="../slideMasters/'
+            'slideMaster1.xml"/>' % _PPTX_REL)))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in parts:
+            z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), data,
+                       zipfile.ZIP_DEFLATED)
+        if logo is not None:
+            z.writestr(zipfile.ZipInfo("ppt/" + media, (1980, 1, 1, 0, 0, 0)), logo.data,
+                       zipfile.ZIP_DEFLATED)
+    return buf.getvalue()
 
 _PPTX_THEME = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -1680,7 +1812,8 @@ def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None):
         props.append('<a:buChar char="\u2022"/>' if bullet else "<a:buNone/>")
         props.append("</a:pPr>")
         body.append(
-            "<a:p>%s<a:r><a:rPr lang=\"en-US\" sz=\"%d\"%s dirty=\"0\"/>"
+            "<a:p>%s<a:r><a:rPr lang=\"en-US\" sz=\"%d\"%s dirty=\"0\">"
+            "<a:latin typeface=\"+mn-lt\"/></a:rPr>"
             "<a:t>%s</a:t></a:r></a:p>"
             % ("".join(props), size, ' b="1"' if bold else "", escape(_xml_clean(text))))
     if not body:
@@ -1692,20 +1825,6 @@ def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None):
         '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
         '<p:txBody><a:bodyPr wrap="square"><a:normAutofit/></a:bodyPr><a:lstStyle/>%s</p:txBody>'
         "</p:sp>" % (shape_id, escape(name), x, y, cx, cy, "".join(body))
-    )
-
-
-def _pptx_rect(shape_id, name, x, y, cx, cy, color, alpha=None):
-    fill = '<a:srgbClr val="%s">%s</a:srgbClr>' % (
-        color, '<a:alpha val="%d"/>' % alpha if alpha is not None else "")
-    return (
-        "<p:sp><p:nvSpPr><p:cNvPr id=\"%d\" name=\"%s\"/>"
-        "<p:cNvSpPr/><p:nvPr/></p:nvSpPr>"
-        '<p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm>'
-        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'
-        "<a:solidFill>%s</a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>"
-        "<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>"
-        % (shape_id, escape(name), x, y, cx, cy, fill)
     )
 
 
@@ -1723,7 +1842,8 @@ def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
         color = ('<a:solidFill><a:schemeClr val="%s"/></a:solidFill>' % head_text) if head else ""
         fill = ('<a:solidFill><a:schemeClr val="%s"/></a:solidFill>' % head_fill) if head else ""
         return ('<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr%s/><a:r><a:rPr lang="en-US" '
-                'sz="%d"%s dirty="0">%s</a:rPr><a:t>%s</a:t></a:r></a:p></a:txBody>'
+                'sz="%d"%s dirty="0">%s<a:latin typeface="+mn-lt"/></a:rPr><a:t>%s</a:t></a:r>'
+                '</a:p></a:txBody>'
                 '<a:tcPr>%s%s</a:tcPr></a:tc>'
                 % (right, size, ' b="1"' if head else "", color, escape(_xml_clean(text)),
                    "" if head else line, fill))
@@ -1754,221 +1874,25 @@ def _xml_clean(text):
     return _XML_BAD.sub("", str(text if text is not None else ""))
 
 
-# Plot box for the optional bar chart, below the title and the bullet body.
-_CHART_X_DEFAULT, _CHART_Y_DEFAULT = 685800, 3000000
-_CHART_CX_DEFAULT, _CHART_CY_DEFAULT = _EMU_W - 1371600, 2100000
-_CHART_ACCENT = "A6E22E"
-
-
-def _trim_number(value):
-    """2 decimals at most, without a trailing '.0'."""
-    text = "%.2f" % value
-    return text.rstrip("0").rstrip(".") or "0"
-
-
-def chart_scale(values):
-    """(floor, ceiling, zoomed) for the bar axis.
-
-    Values clustered far from zero (99.79-99.87%) all render as full-height
-    slabs on a zero axis, so there the axis starts at the data instead; the
-    slide then states the floor, because a cropped axis exaggerates.
-    """
-    lo, hi = min(values), max(values)
-    spread = hi - lo
-    if lo > 0 and spread > 0 and spread < hi * 0.25:
-        return max(0.0, lo - spread * 0.6), hi + spread * 0.2, True
-    return min(0.0, lo), max(0.0, hi), False
-
-
-def _pptx_chart(chart, shape_id, box=None):
-    """Bars for the grounded figures on this slide -> (shapes, next id). `box`
-    (x, y, cx, cy) is where the bars go (default: the built-in slide's)."""
-    points = (chart or {}).get("points") or []
-    if len(points) < 2:
-        return [], shape_id
-    _CHART_X, _CHART_Y, _CHART_CX, _CHART_CY = box or (
-        _CHART_X_DEFAULT, _CHART_Y_DEFAULT, _CHART_CX_DEFAULT, _CHART_CY_DEFAULT)
-    values = [p["value"] for p in points]
-    floor, ceiling, zoomed = chart_scale(values)
-    span = (ceiling - floor) or 1.0
-    peak = max(abs(v) for v in values) or 1.0
-
-    def height_of(value):
-        return int((value - floor) / span * _CHART_CY)
-
-    base_h = 0 if zoomed else height_of(0.0)
-    base_y = _CHART_Y + _CHART_CY - base_h
-    slot = _CHART_CX // len(points)
-    bar_cx = int(slot * 0.55)
-
-    shapes = [_pptx_rect(shape_id, "Baseline", _CHART_X, base_y, _CHART_CX,
-                         12700, "BFBFBF")]
-    shape_id += 1
-    for i, p in enumerate(points):
-        value_h = height_of(p["value"])
-        height = max(abs(value_h - base_h), 20000)
-        bottom_h = min(value_h, base_h)
-        y = _CHART_Y + _CHART_CY - bottom_h - height
-        x = _CHART_X + i * slot + (slot - bar_cx) // 2
-        shapes.append(_pptx_rect(shape_id, "Bar %d" % (i + 1), x,
-                                 y, bar_cx, height, _CHART_ACCENT,
-                                 None if abs(p["value"]) == peak else 55000))
-        shape_id += 1
-        value_y = (y - 300000) if value_h >= base_h else (y + height)
-        shapes.append(_pptx_textbox(shape_id, "Value %d" % (i + 1),
-                                    _CHART_X + i * slot, value_y, slot, 300000,
-                                    [(p["display"], 1100, True, False)], "ctr"))
-        shape_id += 1
-        shapes.append(_pptx_textbox(shape_id, "Label %d" % (i + 1),
-                                    _CHART_X + i * slot,
-                                    _CHART_Y + _CHART_CY + 60000, slot, 340000,
-                                    [(p["label"], 1000, False, False)], "ctr"))
-        shape_id += 1
-    unit = (chart or {}).get("unit")
-    if unit:
-        shapes.append(_pptx_textbox(shape_id, "Unit", _CHART_X,
-                                    _CHART_Y - 340000, _CHART_CX, 300000,
-                                    [(unit, 1000, False, False)]))
-        shape_id += 1
-    if zoomed:
-        note = "axis starts at %s" % _trim_number(floor)
-        shapes.append(_pptx_textbox(shape_id, "Axis note", _CHART_X,
-                                    _CHART_Y + _CHART_CY + 400000, _CHART_CX,
-                                    280000, [(note, 900, False, False)], "r"))
-        shape_id += 1
-    return shapes, shape_id
-
-
 TABLE_TEXT_SIZE = 1600      # the text above a table on the same slide
 TABLE_GAP = 120000
 PPTX_AREA = (685800, 1828800, _EMU_W - 1371600, _EMU_H - 1828800 - 457200)   # the built-in body
 
 
-def _pptx_slide(slide):
-    chart = slide.get("chart")
-    table = slide.get("table")
-    shapes = [_pptx_textbox(2, "Title", 685800, 457200, _EMU_W - 1371600, 1143000,
-                            [(slide.get("title") or "", 3200, True, False)])]
-    paragraphs = []
-    size = TABLE_TEXT_SIZE if table else (1800 if not chart else 1400)
-    for bullet in slide.get("bullets") or []:
-        paragraphs.append((bullet, size, False, True))
-    for line in slide.get("body") or []:
-        paragraphs.append((line, size, False, False))
-    body_cy = 1000000 if chart else _EMU_H - 2286000
-    next_id = 4
-    top = 1828800
-    if table and paragraphs:
-        body_cy = text_height([(text, bullet) for text, _, _, bullet in paragraphs],
-                              _EMU_W - 1371600, size)
-    elif table:
-        body_cy = 0
-    if paragraphs or not table:
-        shapes.append(_pptx_textbox(3, "Body", 685800, top, _EMU_W - 1371600,
-                                    body_cy, paragraphs))
-        top += body_cy + (TABLE_GAP if table else 0)
-    if chart:
-        chart_shapes, _ = _pptx_chart(chart, 4)
-        shapes.extend(chart_shapes)
-    if table:
-        xml, height = _pptx_table(next_id, "Table", 685800, top, _EMU_W - 1371600,
-                                  table["header"], table["rows"], table.get("align"),
-                                  table.get("size") or 1200)
-        shapes.append(xml)
-        if slide.get("note"):
-            shapes.append(_pptx_textbox(next_id + 1, "Note", 685800, top + height + 120000,
-                                        _EMU_W - 1371600, 380000, [(slide["note"], 1000, False,
-                                                                    False)]))
-    return (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
-        ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
-        ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
-        "<p:cSld><p:spTree>"
-        "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"
-        "<p:grpSpPr/>%s</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>"
-        "</p:sld>" % "".join(shapes)
-    )
-
-
-def render_pptx(text, title="", slides=None, logo=None):
+def render_pptx(text, title="", slides=None, logo=None, lang="en"):
     """Markdown-ish deck text -> a 16:9 .pptx package (bytes). `slides` (the
     shape parse_slides returns, plus an optional "table" and "note") replaces
-    the parse of `text`. At most ADAPTER_PPTX_MAX_SLIDES slides. `logo` (a
-    company_logo.Logo) sits on the slide master, top right above the titles."""
-    import io
+    the parse of `text`. At most ADAPTER_PPTX_MAX_SLIDES slides. The slides go on
+    the built-in template (builtin_template) through pptx_master, the renderer of a
+    company master too; `logo` (a company_logo.Logo) sits on its slide master, top
+    right above the titles."""
+    import ooxml_guard
     import pptx_master
 
     parsed_title, parsed = parse_slides(text) if slides is None else ("", slides)
-    slides = pptx_master.cap(pptx_master.split_slides(parsed))[0]
     title = title or parsed_title or "Presentation"
-
-    slide_ids = []
-    rels = []
-    for i in range(len(slides)):
-        slide_ids.append('<p:sldId id="%d" r:id="rId%d"/>' % (256 + i, 10 + i))
-        rels.append(
-            '<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/'
-            'officeDocument/2006/relationships/slide" Target="slides/slide%d.xml"/>'
-            % (10 + i, i + 1))
-    presentation = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
-        ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
-        ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
-        '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'
-        "<p:sldIdLst>%s</p:sldIdLst>"
-        '<p:sldSz cx="%d" cy="%d"/><p:notesSz cx="%d" cy="%d"/>'
-        "</p:presentation>" % ("".join(slide_ids), _EMU_W, _EMU_H,
-                                _NOTES_W, _NOTES_H))
-    presentation_rels = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>'
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>'
-        "%s</Relationships>" % "".join(rels))
-    content_types = _PPTX_CONTENT_TYPES_HEAD + "".join(
-        '<Override PartName="/ppt/slides/slide%d.xml" ContentType="application/'
-        'vnd.openxmlformats-officedocument.presentationml.slide+xml"/>' % (i + 1)
-        for i in range(len(slides))) + "</Types>"
-    master, master_rels = _PPTX_MASTER, _PPTX_MASTER_RELS
-    if logo is not None:
-        import company_logo
-        media = "media/logo.%s" % logo.extension
-        content_types = content_types.replace("</Types>", (
-            '<Override PartName="/ppt/%s" ContentType="%s"/></Types>'
-            % (media, logo.content_type)))
-        master = master.replace("<p:grpSpPr/></p:spTree>", "<p:grpSpPr/>%s</p:spTree>" % (
-            company_logo.pptx_picture(logo, "rId3", 2, _EMU_W - _PPTX_LOGO_MARGIN,
-                                      _PPTX_LOGO_TOP, _PPTX_LOGO_BOX)), 1)
-        master_rels = master_rels.replace("</Relationships>", (
-            '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/'
-            '2006/relationships/image" Target="../%s"/></Relationships>' % media))
-
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", content_types)
-        z.writestr("_rels/.rels", _PPTX_ROOT_RELS)
-        z.writestr("docProps/core.xml", _pptx_core(title))
-        z.writestr("ppt/presentation.xml", presentation)
-        z.writestr("ppt/_rels/presentation.xml.rels", presentation_rels)
-        z.writestr("ppt/slideMasters/slideMaster1.xml", master)
-        z.writestr("ppt/slideMasters/_rels/slideMaster1.xml.rels", master_rels)
-        if logo is not None:
-            z.writestr("ppt/" + media, logo.data)
-        z.writestr("ppt/slideLayouts/slideLayout1.xml", _PPTX_LAYOUT)
-        z.writestr("ppt/slideLayouts/_rels/slideLayout1.xml.rels", _PPTX_LAYOUT_RELS)
-        z.writestr("ppt/theme/theme1.xml", _PPTX_THEME)
-        for i, slide in enumerate(slides):
-            z.writestr("ppt/slides/slide%d.xml" % (i + 1), _pptx_slide(slide))
-            z.writestr(
-                "ppt/slides/_rels/slide%d.xml.rels" % (i + 1),
-                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/'
-                'officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
-                "</Relationships>")
-    return buf.getvalue()
+    package = ooxml_guard.check(builtin_template(logo), "pptx", name="builtin.pptx")
+    return pptx_master.build(package, parsed, title, lang=lang)
 
 
 def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None, logo=None,
@@ -2007,7 +1931,7 @@ def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None
                 return pptx_master.build(master, slides, title or parsed_title, lang=lang), fmt
             except pptx_master.FillError as e:
                 sys.stderr.write("[adapter] slide master not used: %s\n" % e)
-        return render_pptx(text, title=title, logo=logo), fmt
+        return render_pptx(text, title=title, logo=logo, lang=lang), fmt
     if fmt == "txt":
         # a table row's <br> has no line to break in plain text
         body = strip_markers(_BR.sub(" ", break_lines(text or "")))

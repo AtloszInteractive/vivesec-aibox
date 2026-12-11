@@ -4222,7 +4222,7 @@ sample's old one.
   columns stay); the report's own deck shows the rows the DOCX shows: a table of
   at most 20 rows whole, a longer one as the DOCX's 10-row extract (the method's
   extract order; the note says what is left out and that the whole table is on
-  the sheet of the workbook), a chart the bars of `docgen`. **A slide of text and a table is one
+  the sheet of the workbook), a chart a native chart (`deck_chart.py`, next to the bullets). **A slide of text and a table is one
   slide**: the text on top (16 pt, in the layout's body placeholder, sized to
   the text), the table below it, in the largest type of 12/11/10 pt at which
   its rows fit. A table whose rows do not fit goes on over more slides
@@ -4241,7 +4241,11 @@ sample's old one.
   `/ui/task/save {output: "report", format: "pptx"}` (cover with the date at the
   caller's `utc_offset`, the summary, a slide per section with its text and its
   first table below it, the section's other tables on a slide each under their
-  names, the notes, the sources last), and a `.pptx`/`.potx` sample (a file
+  names, a table once, the sources last; at most 5 short bullets a slide: a
+  bullet whose figures are all in the slide's table, the rest of a long bullet
+  after its first sentence, the bullets past the fifth, and the assumptions and
+  open questions are the presenter's notes, `task_report._fit_slide`; a column
+  written as an identifier reads as words, `unit_price` → `Unit price`), and a `.pptx`/`.potx` sample (a file
   or a library template) is filled with the same slides on its own master
   (`template.format` `pptx`, `summary {slides, layouts}`; no model call: the
   text is the report editor's, already number-checked, the figures the
@@ -4270,10 +4274,55 @@ sample's old one.
   `ADAPTER_PPTX_MAX_SLIDES`, 7 lines / 700 characters a slide (the rest goes on
   the next slide, `Title (2/3)`). The deck is planned once when the task finishes
   (`report.deck`), so the own report as PPTX and a pptx/potx sample both use it;
-  without an outline, or when the model's reply is unusable, the report's own
+  without an outline the deck is designed (next item); when the model's reply is
+  unusable, the report's own
   deck is unchanged. The chat's PPTX (`##` headings) has no tables and no
   outline; it shares the paging of a long text (`Title (2/3)`), on the
   built-in look as on a master.
+- **A deck designed as a presentation** (`deck_outline.py`, record version 2,
+  `source: "design"`). When the task asks for a presentation but lists no
+  slides and has no outline file, one more model call (one correction) designs
+  the deck: a cover, action titles (the slide's message, not a topic), at most
+  5 short bullets a slide, a closing slide (conclusions, next steps), and each
+  slide a `kind` (`agenda`, `section`, `bullets`, `kpi`, `chart`, `table`,
+  `comparison`) with its key figures, chart, table, two columns and the
+  presenter's `notes` (the assumptions and open questions go there). A chart
+  only names a stored table, its label column and 1–3 numeric columns
+  (`bar`/`line`/`pie`, 2–12 rows); its data are drawn from the rows, never the
+  model's. A table is shown at most once. A wrong table or column is asked
+  again once, then left out. Titles, bullets, key figures and notes are
+  number-checked like the outline's bullets (`[KITÖLTENDŐ]`). The sources go
+  on a last slide; the bullets are fitted like the report's own deck's (at most
+  5 short ones, the rest in the notes). `ADAPTER_DECK_DESIGN=off` keeps the report's own deck.
+- **The built-in look is a template** (`docgen.builtin_template`). Every deck
+  without a company master goes on a generated slide master through the same
+  renderer as a master (`pptx_master.build`): its layouts are a dark cover, a
+  title and content, a dark section divider, two contents and a title only, the
+  titles with an accent bar, the text styles on the master (the logo top right).
+  A designed `section` slide takes the section layout, a `comparison`'s two
+  columns the two-content one (each column's heading bold above its bullets), a
+  `kpi` slide's key figures (at most 4) cards above its text. A company master
+  without a section or two-content layout (`secHead`, `twoObj`), or a slide with
+  a chart or a table too, gets the columns and the figures as lines of text
+  ("L1: stable; …", "84,6% – OEE").
+- **Native charts** (`deck_chart.py`). A slide's chart (a designed slide's
+  `bar`/`line`/`pie` of up to 3 series and 12 categories, or the points of a chat
+  answer's `Chart:` line) is a `c:chart` part under the slide's text, on the
+  built-in look and on a company master alike: the data are literals
+  (`c:strLit`/`c:numLit`; no formula, no embedded workbook, which the closed
+  check refuses, so it is not editable as a spreadsheet), each value of a
+  one-series chart labelled with the text the report shows (`84,6%`), several
+  series with a legend, the colours the theme's accents. A pie takes one series
+  of positive values, else it is drawn as bars. Values clustered far from zero
+  start the value axis at a round number below them (its labels show where);
+  the chart's alternative text lists the values. A chart of fewer than 2 points
+  is left out.
+- **Speaker notes** (`pptx_master.py`). What a slide does not show (the bullets
+  past the fifth, the whole of a shortened bullet, a bullet the slide's table
+  repeats, a designed slide's `notes`, the report's assumptions and open
+  questions on the summary slide) is the slide's notes page, word for word, on
+  the company master's notes master, else on a plain one the deck adds (with a
+  theme of its own). A slide cut over more slides has them on its first.
 - **A text with nothing to calculate** (R-M16, `prose_task.py`). A task that
   asks for a presentation (the deck words above, or a pptx/potx sample) or a
   text document (Word, docx, összefoglaló, summary, levél, jegyzőkönyv,

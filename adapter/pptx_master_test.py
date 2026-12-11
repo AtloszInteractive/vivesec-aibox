@@ -127,11 +127,14 @@ class BuildTest(unittest.TestCase):
         self.assertIn('<p:ph type="title"/>', slide)
         self.assertNotIn('type="body"', slide)
 
-    def test_a_chart_is_the_bars_of_the_built_in_look_below_the_bullets(self):
+    def test_a_chart_is_a_native_chart_below_the_bullets(self):
         slide = self.slide(4)
-        self.assertIn('name="Bar 2"', slide)
-        self.assertIn("<a:t>Q4</a:t>", slide)
+        self.assertIn('r:id="rIdChart1"', slide)
+        self.assertIn('descr="Trend: M: Q3 10, Q4 12"', slide)
         self.assertIn('type="body" idx="1"', slide)
+        self.assertIn("<c:v>Q4</c:v>", self.parts["ppt/charts/chart1.xml"].decode("utf-8"))
+        self.assertEqual([n for n in self.parts if n.startswith("ppt/charts/")],
+                         ["ppt/charts/chart1.xml"])
 
     def test_the_slides_fit_the_look_of_the_sample(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -187,7 +190,7 @@ class OtherPartsTest(unittest.TestCase):
         self.assertIn(b"<dc:title>Q4</dc:title>", out["docProps/core.xml"])
 
     def test_a_master_without_a_layout_with_a_title_and_a_body_is_refused(self):
-        raw = docgen.render_pptx("## One\n- a")
+        raw = docgen.builtin_template(layouts=("titleOnly",))
         package = ooxml_guard.check(raw, "pptx", name="builtin.pptx")
         with self.assertRaises(pptx_master.FillError) as caught:
             pptx_master.build(package, DECK)
@@ -198,6 +201,52 @@ class OtherPartsTest(unittest.TestCase):
         self.assertEqual(template.content.body_frame, (609600, 1600200, 10972800, 4525963))
         self.assertEqual(template.names(), ["Címdia", "Csak cím", "Cím és tartalom"])
         self.assertEqual(template.head_text(), "lt1")
+
+
+class NotesTest(unittest.TestCase):
+    DECK = [{"cover": True, "title": "Q4"},
+            {"title": "Summary", "bullets": ["b%d" % i for i in range(9)],
+             "notes": "Assumed: the plan is the board's.\nOpen: <the East> & the rest"},
+            {"title": "Sources", "bullets": ["sales.csv"], "final": True}]
+
+    def builtin(self, raw=None):
+        raw = raw or docgen.builtin_template()
+        return pptx_master.build(ooxml_guard.check(raw, "pptx", name="m.pptx"), self.DECK, "Q4",
+                                 lang="hu")
+
+    def test_the_notes_are_the_presenters_on_a_notes_master_of_their_own(self):
+        out = self.builtin()
+        ooxml_guard.check(out, "pptx", name="deck.pptx")
+        parts = unzip(out)
+        notes = parts["ppt/notesSlides/notesSlide2.xml"].decode("utf-8")
+        self.assertIn("<a:t>Assumed: the plan is the board's.</a:t>", notes)
+        self.assertIn("<a:t>Open: &lt;the East&gt; &amp; the rest</a:t>", notes)
+        self.assertIn('lang="hu-HU"', notes)
+        self.assertIn(b"../slides/slide2.xml", parts["ppt/notesSlides/_rels/notesSlide2.xml.rels"])
+        self.assertIn(b"notesSlide2.xml", parts["ppt/slides/_rels/slide2.xml.rels"])
+        # the continuation slide "Summary (2/2)" and the slides without notes have none
+        self.assertEqual([n for n in parts if n.startswith("ppt/notesSlides/notesSlide")],
+                         ["ppt/notesSlides/notesSlide2.xml"])
+        self.assertNotIn(b"notesSlide", parts["ppt/slides/_rels/slide3.xml.rels"])
+        presentation = parts["ppt/presentation.xml"].decode()
+        self.assertLess(presentation.index("<p:sldMasterIdLst"),
+                        presentation.index("<p:notesMasterIdLst"))
+        self.assertLess(presentation.index("<p:notesMasterIdLst"),
+                        presentation.index("<p:sldIdLst"))
+        self.assertIn("ppt/notesMasters/notesMaster1.xml", parts)
+        self.assertIn(b"../theme/theme2.xml", parts["ppt/notesMasters/_rels/notesMaster1.xml.rels"])
+
+    def test_a_masters_own_notes_master_is_the_notes_one(self):
+        parts = unzip(self.builtin(self.builtin()))
+        self.assertEqual(parts["ppt/presentation.xml"].count(b"<p:notesMasterIdLst>"), 1)
+        self.assertEqual(sorted(n for n in parts
+                                if n.startswith(("ppt/notesMasters/n", "ppt/theme/"))),
+                         ["ppt/notesMasters/notesMaster1.xml", "ppt/theme/theme1.xml",
+                          "ppt/theme/theme2.xml"])
+
+    def test_a_deck_without_notes_has_no_notes_parts(self):
+        parts = unzip(build())
+        self.assertFalse([n for n in parts if "notes" in n.casefold()])
 
 
 class LimitsTest(unittest.TestCase):
@@ -236,6 +285,66 @@ class LimitsTest(unittest.TestCase):
         raw = docgen.render_pptx("", "T", slides=DECK)
         self.assertIn(b"<a:tbl>", unzip(raw)["ppt/slides/slide3.xml"])
         ooxml_guard.check(raw, "pptx", name="a.pptx")
+
+
+DESIGNED = [
+    {"cover": True, "title": "Q4", "body": ["Draft"]},
+    {"kind": "section", "title": "Results"},
+    {"kind": "kpi", "title": "Key figures", "bullets": ["Above target"],
+     "kpis": [{"value": "84,6%", "label": "OEE"}, {"value": "1 042", "label": "Units"}]},
+    {"kind": "comparison", "title": "Two lines", "bullets": ["Both run"],
+     "columns": [{"heading": "L1", "bullets": ["stable"]},
+                 {"heading": "L2", "bullets": ["slower"]}]},
+]
+
+
+def layout_type(parts, number):
+    rels = parts["ppt/slides/_rels/slide%d.xml.rels" % number].decode()
+    name = re.search(r"slideLayouts/(slideLayout\d+\.xml)", rels).group(1)
+    return re.search(r' type="(\w+)"', parts["ppt/slideLayouts/" + name].decode()).group(1)
+
+
+class LayoutLibraryTest(unittest.TestCase):
+    """The built-in look's layouts: a section's divider, key figures, two columns."""
+
+    def test_the_built_in_template_offers_every_layout(self):
+        template = pptx_master.Template(ooxml_guard.check(docgen.builtin_template(), "pptx",
+                                                          name="b.pptx"))
+        self.assertEqual([layout.type for layout in (template.cover, template.content,
+                                                     template.section, template.two,
+                                                     template.title_only)],
+                         ["title", "obj", "secHead", "twoObj", "titleOnly"])
+        self.assertEqual(template.content.body_frame, docgen.PPTX_AREA)
+        self.assertEqual(len(template.two.bodies), 2)
+
+    def test_designed_slides_take_their_layouts_on_the_built_in_look(self):
+        raw = docgen.render_pptx("", "Q4", slides=DESIGNED)
+        ooxml_guard.check(raw, "pptx", name="a.pptx")
+        out = unzip(raw)
+        self.assertEqual([layout_type(out, n) for n in range(1, 5)],
+                         ["title", "secHead", "obj", "twoObj"])
+        kpi = out["ppt/slides/slide3.xml"].decode("utf-8")
+        self.assertEqual(kpi.count('name="KPI '), 4)
+        card_y, card_cy = offsets(kpi, 'name="KPI 2"')
+        self.assertGreaterEqual(offsets(kpi, 'name="Content"')[0], card_y + card_cy)
+        self.assertNotIn("OEE \u2013", kpi)
+        two = out["ppt/slides/slide4.xml"].decode("utf-8")
+        self.assertIn('<p:ph idx="2"/>', two)
+        self.assertLess(two.index("L1"), two.index("stable"))
+        self.assertLess(two.index("slower"), two.index("Both run"))
+
+    def test_a_master_without_those_layouts_gets_them_as_lines(self):
+        out = unzip(build(DESIGNED))
+        self.assertEqual(layout_type(out, 4), "obj")
+        self.assertIn("L1: stable", out["ppt/slides/slide4.xml"].decode("utf-8"))
+        self.assertIn(b"Results", out["ppt/slides/slide2.xml"])
+        self.assertEqual(out["ppt/slides/slide3.xml"].count(b'name="KPI '), 4)
+
+    def test_key_figures_beside_a_chart_become_lines(self):
+        slide = dict(DESIGNED[2], chart=DECK[3]["chart"])
+        xml = unzip(build([slide]))["ppt/slides/slide1.xml"].decode("utf-8")
+        self.assertNotIn('name="KPI ', xml)
+        self.assertIn("84,6% \u2013 OEE", xml)
 
 
 def long_table(rows, columns=3, text="Summary"):
@@ -317,7 +426,7 @@ class TableSlideTest(unittest.TestCase):
         out = unzip(raw)
         self.assertEqual(len([n for n in out if re.match(r"ppt/slides/slide\d+\.xml$", n)]), 1)
         xml = out["ppt/slides/slide1.xml"].decode("utf-8")
-        body_y, body_cy = offsets(xml, 'name="Body"')
+        body_y, body_cy = offsets(xml, 'name="Content"')
         table_y, _ = offsets(xml, "<p:graphicFrame>")
         self.assertGreaterEqual(table_y, body_y + body_cy)
         ooxml_guard.check(raw, "pptx", name="a.pptx")

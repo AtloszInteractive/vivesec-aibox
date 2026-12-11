@@ -3887,6 +3887,71 @@ def _deck_lines(value):
     return lines
 
 
+DECK_BULLETS = 5            # bullets a slide of a designed or the report's own deck shows
+DECK_BULLET_CHARS = 120     # a longer bullet shows its first sentence when that is shorter
+_DECK_NUMBER = re.compile(r"(?<![^\W\d_])\d+(?:[ \u00a0\u202f]\d{3})*(?:[.,]\d+)?")
+_BULLET_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
+
+
+def _deck_numbers(text):
+    """The figures of a text, written alike ("1 042" and "1042", "84,6" and "84.6"):
+    the ones with a decimal or of three digits or more (a count such as "2 machines"
+    is not a figure a table repeats)."""
+    found = set()
+    for number in _DECK_NUMBER.findall(str(text or "")):
+        number = re.sub(r"[ \u00a0\u202f]", "", number).replace(",", ".")
+        if "." in number or len(number) >= 3:
+            found.add(number)
+    return found
+
+
+def _first_sentence(line):
+    """The first sentence of a long bullet when it is short enough, else None."""
+    for match in _BULLET_SENTENCE_END.finditer(line):
+        rest = line[match.end():]
+        if rest[:1].isupper():
+            head = line[:match.start()].rstrip(";").rstrip()
+            return head if len(head) <= DECK_BULLET_CHARS else None
+    return None
+
+
+def _add_notes(slide, lines):
+    lines = [str(line) for line in lines if line]
+    if lines:
+        slide["notes"] = "\n".join(filter(None, [slide.get("notes") or ""] + lines))
+
+
+def _fit_slide(slide):
+    """A slide that reads as a presentation slide: a bullet whose figures are all in the
+    slide's table goes, a long one shows its first sentence, at most DECK_BULLETS show;
+    what is not shown goes to the presenter's notes, word for word."""
+    bullets = list(slide.get("bullets") or [])
+    if not bullets or slide.get("cover") or slide.get("final"):
+        return slide
+    slide, notes, shown = dict(slide), [], []
+    table = slide.get("table")
+    cells = set()
+    if table:
+        for row in [table["header"]] + list(table["rows"]):
+            for cell in row:
+                cells |= _deck_numbers(cell)
+    for line in bullets:
+        numbers = _deck_numbers(line)
+        if numbers and cells and numbers <= cells:
+            notes.append(line)
+            continue
+        if len(line) > DECK_BULLET_CHARS:
+            head = _first_sentence(line)
+            if head:
+                notes.append(line)
+                line = head
+        shown.append(line)
+    notes += shown[DECK_BULLETS:]
+    slide["bullets"] = shown[:DECK_BULLETS]
+    _add_notes(slide, notes)
+    return slide
+
+
 def _deck_table(table, report, place, sheet, whole=False):
     """(table, note) of a table's slide: at most DECK_COLUMNS columns (the first and the
     last ones stay) and the rows the DOCX shows (`place`): every row of a FULL table, the
@@ -3917,7 +3982,7 @@ def _deck_table(table, report, place, sheet, whole=False):
                             sheet=sheet))
     elif len(indexes) < len(rows):
         notes.append(phrase("every_row", lang, sheet=sheet))
-    return {"header": [table["columns"][c] for c in columns], "rows": shown,
+    return {"header": [pretty_label(table["columns"][c]) for c in columns], "rows": shown,
             "align": ["r" if formats[c].startswith(("number:", "percent:", "points:")) else None
                       for c in columns]}, " ".join(notes)
 
@@ -3929,11 +3994,59 @@ def _bullet_notes(report):
         list(report["not_covered"])
 
 
+def _deck_chart(table, spec, report):
+    """The chart of a designed slide from the stored rows (the model only names the
+    columns): {"type", "unit", "categories", "series": [{"name", "values", "display"}],
+    "points"} ("points": the first series, as a chat answer's chart has it), or None when fewer than
+    two rows carry every value."""
+    lang, codes = report["lang"], report["codes"]
+    columns = list(table["columns"])
+    if spec.get("label") not in columns or not spec.get("values") or not all(
+            name in columns for name in spec["values"]):
+        return None
+    formats = column_formats(table, codes)
+    label = columns.index(spec["label"])
+    indexes = [columns.index(name) for name in spec["values"]]
+    rows = [row for row in table["rows"] if all(
+        index < len(row) and isinstance(row[index], (int, float))
+        and not isinstance(row[index], bool) for index in indexes)]
+    if len(rows) < 2:
+        return None
+    categories = [display(row[label] if label < len(row) else None, formats[label], lang, codes)
+                  for row in rows]
+    series = [{"name": pretty_label(columns[index]),
+               "values": [float(row[index]) for row in rows],
+               "display": [display(row[index], formats[index], lang, codes) for row in rows]}
+              for index in indexes]
+    first = series[0]
+    return {"type": spec.get("type") or "bar",
+            "unit": first["name"] if len(series) == 1 else "",
+            "categories": categories, "series": series,
+            "points": [{"label": category, "value": value, "display": shown}
+                       for category, value, shown in zip(categories, first["values"],
+                                                         first["display"])]}
+
+
+def _designed_lines(item, kind, deck):
+    """The text lines of a designed slide: its bullets, an empty agenda the titles of the
+    parts (else of the content slides). Key figures and two columns stay on the slide
+    ("kpis", "columns"); pptx_master draws them, or makes lines of them."""
+    lines = [str(line) for line in item.get("bullets") or []]
+    if kind == "agenda" and not lines:
+        slides = deck.get("slides") or []
+        sections = [s["title"] for s in slides if s.get("kind") == "section" and s.get("title")]
+        lines = sections or [s["title"] for s in slides if s.get("title") and s.get("kind")
+                             not in ("cover", "agenda", "closing")][:6]
+    return lines
+
+
 def _outline_slides(report):
     """The slides of the report's `deck` record: a slide that names a table is one slide
     with its text above the table (pptx_master puts the rows on over more slides, the
     same title "(2/3)" and the header on each, when they do not fit); a figure's words
-    are the model's, the rows the stored ones."""
+    are the model's, the rows the stored ones. A designed deck (version 2, deck_outline)
+    carries each slide's "kind" and "notes", and a chart drawn from the rows of the table
+    it names; its sources go on a last slide."""
     lang = report["lang"]
     deck = report["deck"]
     tables = {table["id"]: table for table in report["tables"]}
@@ -3948,8 +4061,25 @@ def _outline_slides(report):
                 body.append(report["status_line"])
             slides.append({"cover": True, "title": title or report["title"], "body": body})
             continue
+        kind = item.get("kind")
+        extra = {"kind": kind} if kind else {}
+        if item.get("notes"):
+            extra["notes"] = str(item["notes"])
+        if kind == "kpi" and item.get("kpis"):
+            extra["kpis"] = [dict(kpi) for kpi in item["kpis"]]
+        if kind == "comparison" and item.get("columns"):
+            extra["columns"] = [dict(column) for column in item["columns"]]
+        if kind == "section":
+            slides.append(dict(extra, title=title))
+            continue
+        lines = _designed_lines(item, kind, deck)
+        spec = item.get("chart")
+        if isinstance(spec, dict) and spec.get("table") in tables:
+            chart = _deck_chart(tables[spec["table"]], spec, report)
+            if chart:
+                slides.append(dict(extra, title=title, bullets=lines, chart=chart))
+                continue
         key = item.get("table") if item.get("table") in tables else None
-        lines = [str(line) for line in item.get("bullets") or []]
         if key and place[key] == WORKBOOK:
             lines.append(phrase("in_workbook", lang, title=tables[key]["name"],
                                 sheet=sheets[key],
@@ -3959,25 +4089,34 @@ def _outline_slides(report):
             key = None
         if key:
             grid, note = _deck_table(tables[key], report, place[key], sheets[key], whole=True)
-            slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
+            slides.append(dict(extra, title=title, bullets=lines, table=grid, note=note))
         else:
-            slides.append({"title": title, "bullets": lines})
+            slides.append(dict(extra, title=title, bullets=lines))
+    if deck.get("source") == "design" and slides:
+        sources = _source_lines(report)
+        if sources:
+            slides.append({"title": phrase("sources", lang), "bullets": sources, "final": True})
     return slides
 
 
 def deck_slides(report):
     """The report as slides (pptx_master's dicts): the cover, the summary, a slide per
     section (its text with its first table below it, its other tables on a slide each
-    under their names; a table at most DECK_COLUMNS columns and the rows the DOCX shows,
-    an extract saying "every row is on the sheet of the workbook"; pptx_master carries
-    rows that do not fit over to continuation slides), the notes and the sources, which
-    stay last. The words are the report's (the editor's, the checked
+    under their names; a table at most DECK_COLUMNS columns, once in the deck, and the rows
+    the DOCX shows, an extract saying "every row is on the sheet of the workbook";
+    pptx_master carries rows that do not fit over to continuation slides) and the sources,
+    which stay last. A slide shows at most DECK_BULLETS short bullets (_fit_slide); the
+    rest, and the notes (assumptions, open questions), are the presenter's notes. The
+    words are the report's (the editor's, the checked
     ones), the figures the stored rows' own; the cover has no date (the writer adds it).
     A report with a `deck` (deck_outline: the slides the request or its outline file asked
-    for) gets those slides instead, in their order and under their titles."""
+    for, or the deck the model designed) gets those slides instead, in their order and
+    under their titles; a designed deck's bullets are fitted the same way."""
     if report.get("deck"):
         slides = _outline_slides(report)
         if slides:
+            if report["deck"].get("source") == "design":
+                slides = [_fit_slide(slide) for slide in slides]
             return slides
     lang = report["lang"]
     tables = {table["id"]: table for table in report["tables"]}
@@ -3989,8 +4128,10 @@ def deck_slides(report):
     if report["summary"]:
         slides.append({"title": phrase("summary", lang),
                        "bullets": _deck_lines(report["summary"])})
+    seen = set()
     for section in report["sections"]:
-        keys = [key for key in section["tables"] if key in tables]
+        keys = [key for key in section["tables"] if key in tables and key not in seen]
+        seen.update(keys)
         shown = [key for key in keys if place[key] not in (WORKBOOK, EMPTY)]
         lines = _deck_lines(section["text"]) + [phrase(
             "in_workbook", lang, title=tables[key]["name"], sheet=sheets[key],
@@ -4008,9 +4149,10 @@ def deck_slides(report):
                 continue
             title = heading or (phrase("result", lang) if lines else tables[key]["name"])
             slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
-    notes = _bullet_notes(report)
-    if notes:
-        slides.append({"title": phrase("notes", lang), "bullets": notes})
+    slides = [_fit_slide(slide) for slide in slides]
+    # the assumptions and open questions are the presenter's, on the summary (else the
+    # first slide after the cover)
+    _add_notes(slides[1 if len(slides) > 1 else 0], _bullet_notes(report))
     sources = _source_lines(report)
     if sources:
         slides.append({"title": phrase("sources", lang), "bullets": sources, "final": True})
@@ -4031,4 +4173,5 @@ def render_pptx(report, master=None, now=None, offset=None, logo=None):
         except pptx_master.FillError as e:
             sys.stderr.write("[adapter] slide master not used: %s\n" % e)
     return docgen.render_pptx("", report["title"], slides=pptx_master.cap(
-        pptx_master.split_slides(slides), lang=report["lang"])[0], logo=logo)
+        pptx_master.split_slides(slides), lang=report["lang"])[0], logo=logo,
+        lang=report["lang"])
