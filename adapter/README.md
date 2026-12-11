@@ -3907,6 +3907,27 @@ a block price without "megkezdett", no invoice table, another month, a file inde
 part) means no note. The answer debug holds it under `unbilled_fees`. `billed_offset`
 leaves a number alone when its clause names the margin (`fedezet`), so "140 000 −
 256 200 (all hours' cost)" is not read as a surplus missing its billed part.
+44/4 (AF5, .60 UC29: M-26-04420 called a contradiction because the report ties it to
+the H-3 fridge and the LIMS to analyser KA-01, two fields; "the source lists 5 samples,
+though it speaks of 6"): `register_claims.py` checks such claims against the rows of
+both tables. The register record now keeps the rows of both tables when they hold at
+most 1 000 rows together (`rows`, it stays in the adapter). A section, table row or
+sentence that calls a record the complete comparison found in both tables, with no
+contradiction, gap or one-sided entry, a contradiction is not borne out when the two
+codes it sets against each other are both in that record's rows (one table holding
+both: separate fields or entries), when its "HH:MM vs. HH:MM" gives the same time
+twice, or when it names a checked event and gives the export's own time for it. A count
+of records with a quoted value ("6 minta … »eredmény visszatartva«") is checked against
+the table holding that value as a whole cell; a wrong count is set right and the clause
+blaming the source for it goes. Each is asked again once; still there after the second
+call, the box takes the claim out (a whole row, or only the clause of the cell holding
+the two values) or sets the count, and notes it in the answer's language. A sentence
+left after the taken-out one in its paragraph that names no record but still speaks of a
+contradiction ("A bejelentés tehát … ellentmondásban áll") goes with it, and so does a
+heading left with nothing under it. This runs before `absence_check.repair`, which now
+takes a heading's whole section out when the heading named the record it wrongly called
+missing (it used to leave a bare "### 3." and the section's sentences). A claim the
+rows cannot decide (reasoning without two codes or times) stays.
 
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its

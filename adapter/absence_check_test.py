@@ -147,6 +147,18 @@ class RepairTest(unittest.TestCase):
         self.assertIn("M-26-04423", fixed.split("**A doboz összevetése**")[1])
         self.assertTrue(fixed.endswith("Az M-26-04423 beérkezése ellentmondásos."))
 
+    def test_a_heading_naming_the_record_takes_its_section(self):
+        # 44/4: cutting the claim out of the heading left a bare "### 3." and its sentences
+        text = ("## Eltérések\n\n### 3. M-26-04418 nem szerepel az eseménynaplóban\n\n"
+                "A minta útja így nem követhető [#2].\n\n"
+                "### 4. M-26-04425 – hiányzó bejegyzés\n\n"
+                "Az M-26-04425 nem szerepel az eseménynaplóban [#2].")
+        fixed, removed = ac.repair(text, CONTEXTS, "Hungarian")
+        self.assertEqual(removed, ["M-26-04418"])
+        self.assertNotIn("### 3.", fixed)
+        self.assertNotIn("nem követhető", fixed)
+        self.assertIn("### 4. M-26-04425 – hiányzó bejegyzés\n\nAz M-26-04425 nem szerepel", fixed)
+
     def test_without_a_complete_comparison_nothing_changes(self):
         text = "Az M-26-04418 nem szerepel az eseménynaplóban."
         contexts = [dict(CONTEXTS[0], register=dict(REGISTER, complete=False))] + CONTEXTS[1:]

@@ -84,7 +84,7 @@ class CompareTest(unittest.TestCase):
         self.assertIn("In both tables: T-0001, T-0002, T-0003", first["text"])
         self.assertIn('Every record in both was checked for a "atvetel" / "feldolgozas" event '
                       "in R1__esemenynaplo.csv", first["text"])
-        self.assertEqual(first["register"], {
+        self.assertEqual({k: v for k, v in first["register"].items() if k != "rows"}, {
             "tables": [EXPORT, LOG], "shared": ["T-0001", "T-0002", "T-0003"],
             "only": {EXPORT: ["T-0004"], LOG: []}, "checked": ["atvetel", "feldolgozas"],
             "gaps": ["T-0003"], "complete": True,

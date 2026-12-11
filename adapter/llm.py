@@ -33,6 +33,7 @@ import figure_owner
 import name_guard
 import net_gross
 import record_twice
+import register_claims
 import self_correction
 import secondary_source
 import spelling
@@ -1939,8 +1940,10 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
     asked_41 = (bool(unasked), bool(twice), bool(offset), bool(absent))
     # 42/6 (AE11): a net above its gross (or not net plus its VAT), the source blamed for it
     mixed = net_gross.found(content, contexts or ()) if content else []
+    # 44/4 (AF5, UC29): a contradiction or a count both tables' rows do not bear out
+    claims = register_claims.found(content, contexts) if content and contexts else []
     if foreign or english or bare or clash or wrong or verdict or corrected or lead or owned \
-            or any(asked_41) or mixed:
+            or any(asked_41) or mixed or claims:
         sys.stderr.write("[adapter] answer: %s, asked again\n" % " and ".join(
             what for what, found in (("foreign script", foreign),
                                      ("English words %s" % english, english),
@@ -1960,7 +1963,9 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                                      ("missing record the source holds %s"
                                       % [a[0] for a in absent], absent),
                                      ("net and gross against each other %s"
-                                      % [m[1] for m in mixed], mixed))
+                                      % [m[1] for m in mixed], mixed),
+                                     ("claim the tables' rows do not bear out %s"
+                                      % [c[1] for c in claims], claims))
             if found))
         rules = ([answer_guard.retry_rule(script_lang)] if foreign else []) + \
             ([answer_guard.english_rule(script_lang, english)] if english else []) + \
@@ -1978,7 +1983,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
              if unasked else []) + \
             ([absence_check.rule(absent, absence_check.empty_cells(content))]
              if absent else []) + \
-            ([net_gross.rule(mixed)] if mixed else [])
+            ([net_gross.rule(mixed)] if mixed else []) + \
+            ([register_claims.rule(claims)] if claims else [])
         _LAST_CALL.done_reason = None
         try:
             again, ec2, ed2 = call("\n".join(rules))
@@ -2001,11 +2007,12 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                     3 * len(arith_check.lead_clashes(again, sources)) + \
                     3 * len(figure_owner.clashes(again, documents)) + 3 * unmarked + \
                     _faults_41(again, question, contexts) + \
-                    3 * len(net_gross.found(again, contexts or ())) < \
+                    3 * len(net_gross.found(again, contexts or ())) + \
+                    3 * len(register_claims.found(again, contexts)) < \
                     len(english) + 5 * bool(bare) + 3 * bool(clash) + 3 * len(wrong) + \
                     3 * bool(verdict) + 3 * len(corrected) + 3 * len(lead) + 3 * len(owned) + \
                     3 * (len(unasked) + len(twice) + len(offset)) + _absent_weight(absent) + \
-                    3 * len(mixed):
+                    3 * len(mixed) + 3 * len(claims):
                 content, ec, ed = again, ec2, ed2
                 corrected = again_corrected
                 cut = last_done_reason() == "length"
@@ -2031,6 +2038,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                     labels.append(module.LABEL)
             if mixed:
                 labels.append(net_gross.LABEL)
+            if claims:
+                labels.append(register_claims.LABEL)
     if hungarian and content:
         # Test 8 (X14): a connective the second call wrote again goes word by word; test 9
         # (X40): also one only the second call wrote.
@@ -2073,6 +2082,15 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
         # still another person's amount after the second call: said, not replaced
         labels.append(figure_owner.NOTED_LABEL)
         notes.append(figure_owner.note(owned, script_lang))
+    if content and contexts:
+        # 44/4 (AF5): what the tables' rows still do not bear out after the second call (or
+        # what the second call wrote) is taken out or set right, and said under the answer;
+        # before absence_check.repair, which may cut the record's name out of a heading
+        content, fixed = register_claims.fix(content, contexts, script_lang)
+        if fixed:
+            sys.stderr.write("[adapter] answer: claims the tables do not bear out corrected\n")
+            labels.append(register_claims.FIXED_LABEL)
+            notes.append(fixed)
     if any(asked_41) and content:
         # 41/3: still so after the second call: said under the answer; 42/2 (AE4): a
         # missing claim the box's complete comparison contradicts is put right instead

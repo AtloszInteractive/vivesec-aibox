@@ -11,6 +11,8 @@ import gpu_gate
 import llm
 import net_gross
 import record_twice
+import register_claims
+import register_claims_test as rct
 import self_correction
 import spelling
 
@@ -533,6 +535,49 @@ class AnswerGuardTest(unittest.TestCase):
         _, _, calls = self.generate([fixed], lang="Hungarian", contexts=ctx,
                                     question=case["question"])
         self.assertEqual(len(calls), 1)
+
+    def test_a_contradiction_the_rows_do_not_bear_out_is_asked_again_then_taken_out(self):
+        # 44/4 (AF5, .60 UC29): "M-26-04420: the report ties it to H-3, the LIMS to KA-01"
+        # (the log holds both: two fields, no contradiction)
+        ctx = rct.contexts()
+        good = ("Az eseménynaplóból az M-26-04425 hiányzik [#1].\n\n"
+                "| Minta | Eltérés |\n|---|---|\n"
+                "| M-26-04423 | Beérkezés: LIMS 09:12, napló 10:20 [#1] |")
+        first = good + "\n| M-26-04420 | Eszköz-ellentmondás: bejelentés H-3 hűtő, LIMS KA-01 [#1] |"
+        answer, backend, calls = self.generate([first, good], lang="Hungarian", contexts=ctx,
+                                               question=rct.QUESTION)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("CLAIMS THE TABLES' ROWS DO NOT BEAR OUT", calls[1])
+        self.assertEqual(answer, good)
+        self.assertIn(register_claims.LABEL, backend)
+        answer, backend, _ = self.generate([first, first], lang="Hungarian", contexts=ctx,
+                                           question=rct.QUESTION)
+        self.assertNotIn("| M-26-04420 |", answer)
+        self.assertIn("| M-26-04423 | Beérkezés: LIMS 09:12, napló 10:20 [#1] |", answer)
+        self.assertIn("A doboz a két tábla soraival nem igazolt állítást javított: M-26-04420",
+                      answer)
+        self.assertIn(register_claims.FIXED_LABEL, backend)
+        _, _, calls = self.generate([good], lang="Hungarian", contexts=ctx,
+                                    question=rct.QUESTION)
+        self.assertEqual(len(calls), 1)
+
+    def test_a_section_naming_a_record_goes_whole_before_the_missing_claims(self):
+        # 44/4 (fix run 2, the real model twice): "### 3. M-26-04420 – hiányzó … +
+        # ellentmondó eszközbesorolás" left a bare "### 3." and its H-3 bullet once the
+        # missing claim was cut first; "### 7. M-26-04414 – hiányzó események" the same
+        ctx = rct.contexts()
+        first = rct.real_answer("uc29_fixb_r2_first_call")
+        answer, backend, _ = self.generate([first, first], lang="Hungarian", contexts=ctx,
+                                           question=rct.QUESTION)
+        self.assertNotIn("H-3 hűtőhöz társítja", answer)
+        self.assertNotIn("Vesefunkció panel", answer)
+        self.assertIn("(M-26-04419, M-26-04414) a doboz törölte", answer)
+        self.assertNotRegex(answer, r"(?m)^#+ \d+\.\s*$")
+        self.assertNotIn("csak a beérkezés szerepel (07:44)", answer)
+        self.assertIn("### 2. M-26-04423 – ellentmondó beérkezési időpont", answer)
+        self.assertIn("**A doboz összevetése**", answer)
+        self.assertIn(register_claims.FIXED_LABEL, backend)
+        self.assertIn(absence_check.FIXED_LABEL, backend)
 
     def test_an_opening_figure_against_its_calculation_is_asked_again_then_set(self):
         # 34/4 (UC07 Q2b, the real model): "40 000 Ft" first, then 16 500 × 3 = 49 500 Ft
