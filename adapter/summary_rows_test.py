@@ -35,7 +35,14 @@ class DetectTest(unittest.TestCase):
         self.assertEqual(found.verified, [False, False, True, False, False, True, True])
         self.assertEqual(found.filled, {})
 
-    def test_pivot_with_blank_repeated_labels_nested_totals_and_blank_items(self):
+    def test_a_ratio_column_is_left_out_of_the_sums(self):
+        rows = [["Bramac", 200, 100, 50.0], ["Villas", 100, 80, 80.0],
+                ["Összeredmény", 300, 180, 60.0]]
+        found = sr.detect(["Lap", "2022 azonos időszak", "2023 évérték",
+                           "2023/2022 évérték arány"], rows)
+        self.assertEqual(found.kinds, [DATA, DATA, TOTAL])
+        self.assertEqual(found.verified, [False, False, True])
+        self.assertEqual((found.figures, found.ratios), ([1, 2], [3]))
         rows = [[2023, "Bramac", 100], [None, "Villas", 50], ["2023 Összeg", None, 150],
                 [2024, "Bramac", 70], [None, "(üres)", 5], ["2024 Összeg", None, 75],
                 ["Végösszeg", None, 225]]

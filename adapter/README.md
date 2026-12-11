@@ -2754,6 +2754,24 @@ reads what was moved and the file's total; the engine adds a control of its own
 suspect row is counted as data; a difference or a suspect leaves the result
 partial (`check_failed`). The report says, in its four
 languages, which summary rows were not counted and which labels were filled down.
+A ratio column ("2023/2022 arány", "Változás %", "Anteil") is no figure: summary
+rows are verified and the file's total compared without it, and the total row keeps
+its ratios apart (`ratios` in `<name>_totals`) (44/3).
+
+Periods (44/3): `period_columns.py` reads the year and the scope of a column (full
+year, same period of the year, current period; "2022 azonos időszak", "Vorjahres-
+zeitraum", "2023.01.01-2023.12.03") and the pack notes the planner which columns to
+compare: a change between years compares the same period with the same period,
+never a partial year with a full one. `period_checks.py` (no model) then reads the
+result's rows that name a sheet or the total of all sheets: a year's value must be
+the sheet's own total row ("Összeredmény") for that year and scope, and a change or
+ratio measured against the full year where the same period exists is flagged. A
+finding goes to the reviewer; one left leaves the result partial
+(`control_period_total`, `control_period_base`). `rank_claims.py` reads the report
+text: a sentence or a list that names rows as the largest or smallest of a table
+("legnagyobb abszolút csökkenés: …") must name the table's own top rows by that
+column; the editor is asked once with the table's order, and a claim still wrong is
+left out of the report (`editor.misranked`).
 
 What "done" means (R-K6): `done` is a result whose every step ran, whose plan
 controls passed and whose content the engine's own checks (`task_checks.py`, no
@@ -4643,7 +4661,8 @@ gap, the register's and the rules' lines left out),
 by content; 33/2: a "met" without source, figure or with a denying cell, an answer
 column that follows the verdict; 34/2: a deviation list against standard values, the
 questionnaire's own register row, a reasoning-only matrix and a shared commitment),
-`workpack_test`, `tablestore_test`, `summary_rows_test` (R-K2; generated exports
+`workpack_test`, `tablestore_test`, `summary_rows_test`, `period_columns_test`,
+`period_checks_test`, `rank_claims_test` (R-K2, 44/3; generated exports
 end to end: `rag_service/document_extract_test.py` `EngineContractTest`).
 
 ## Test

@@ -610,8 +610,15 @@ class TableStore:
             label = next((str(cell).strip() for cell in row
                           if isinstance(cell, str) and cell.strip()), "")
             if values:
-                totals.append({"row": number, "label": label, "values": values,
-                               "verified": bool(ok)})
+                total = {"row": number, "label": label, "values": values,
+                         "verified": bool(ok)}
+                # 44/3: the ratio columns' figures of the total row, shown, never summed
+                ratios = {columns[index]["name"]: summary_rows._number(row[index])
+                          for index in detection.ratios
+                          if summary_rows._number(row[index]) is not None}
+                if ratios:
+                    total["ratios"] = ratios
+                totals.append(total)
         summary = {
             "table": name,
             "subtotal": sum(1 for _, _, kind, _ in moved if kind == summary_rows.SUBTOTAL),

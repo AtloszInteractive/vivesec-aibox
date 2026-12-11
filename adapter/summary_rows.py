@@ -119,6 +119,35 @@ def fold(text):
     return text.strip(" :*").strip()
 
 
+def _plain(text):
+    """Folded and without accents: "Évérték arány" -> "évérték arány" -> "ertek arany"."""
+    return "".join(ch for ch in unicodedata.normalize("NFKD", fold(text))
+                   if not unicodedata.combining(ch))
+
+
+# 44/3: the header words of a column that is not a sum of its records: a ratio, a share,
+# an average, a unit price (accents dropped; a word starting with a stem counts)
+RATIO_STEMS = ("arany", "szazalek", "atlag", "egysegar", "ratio", "percent", "prozent",
+               "procent", "durchschnitt", "gennemsnit", "average", "anteil", "andel")
+RATIO_WORDS = frozenset(("rate", "share", "pct", "avg", "mean", "index", "quote",
+                         "stuckpreis", "enhedspris", "einzelpreis"))
+
+
+def not_additive(header):
+    """Whether a column's header names a ratio, share, average or unit price ("2023/2022
+    évérték arány", "Változás %", "Átlagár", "Anteil"): a result row holds the figure
+    of its sums there, not their sum."""
+    if header is None:
+        return False
+    raw = " ".join(str(header).split())
+    if not raw:
+        return False
+    if "%" in raw:
+        return True
+    words = re.findall(r"[a-z0-9]+", _plain(raw))
+    return any(word in RATIO_WORDS or word.startswith(RATIO_STEMS) for word in words)
+
+
 def label_kind(text):
     """(strength, grand, name) of a label: strength "strong" (an exact summary
     word), "named" (a summary word with a group's name, which `name` holds), "weak"
@@ -147,9 +176,11 @@ class Detection:
     the filled-down labels; `filled`: {column index: cells filled}; `blanks`: the
     pivot blank items emptied; `figures`: the figure columns' indexes; `suspects`:
     the rows that carry a summary word outside the label columns but whose figures do
-    not add up to a group (kept as data, to be reported)."""
+    not add up to a group (kept as data, to be reported); `ratios`: the figure columns
+    a ratio, share or average fills (not_additive), left out of the sums."""
 
-    def __init__(self, kinds, verified, rows, filled, blanks, figures, suspects=()):
+    def __init__(self, kinds, verified, rows, filled, blanks, figures, suspects=(),
+                 ratios=()):
         self.kinds = kinds
         self.verified = verified
         self.rows = rows
@@ -157,6 +188,7 @@ class Detection:
         self.blanks = blanks
         self.figures = figures
         self.suspects = list(suspects)
+        self.ratios = list(ratios)
 
     def count(self, kind):
         return sum(1 for item in self.kinds if item == kind)
@@ -232,6 +264,14 @@ def detect(header, rows, levels=None):
     # makes a row a summary row only when its figures add up; otherwise it stays data
     # and is reported as a suspect, never added twice in silence
     others = [c for c in range(width) if c not in figures and c not in labels]
+    # 44/3 (AF4): a ratio column ("2023/2022 évérték arány", "Változás %") holds the
+    # ratio of the sums on a result row, never their sum: it would fail every result row
+    # and the file-total control, so the additive figures alone decide
+    ratios = [c for c in figures if not_additive(header[c])]
+    if ratios and len(ratios) < len(figures):
+        figures = [c for c in figures if c not in ratios]
+    else:
+        ratios = []
 
     candidates, groups = {}, set()
     for i, row in enumerate(rows):
@@ -280,7 +320,7 @@ def detect(header, rows, levels=None):
                 groups.add(i)
 
     if not candidates and not groups:
-        return Detection(kinds, verified, rows, {}, 0, figures)
+        return Detection(kinds, verified, rows, {}, 0, figures, ratios=ratios)
 
     def group_names(i, c, skip):
         """The nearest label of column c above and below row i on a row that is not a
@@ -367,9 +407,9 @@ def detect(header, rows, levels=None):
         kinds[i] = GROUP
 
     if not any(kind != DATA for kind in kinds):
-        return Detection(kinds, verified, rows, {}, 0, figures, suspects)
+        return Detection(kinds, verified, rows, {}, 0, figures, suspects, ratios)
     filled, blanks = _fill_down(rows, kinds, labels, candidates)
-    return Detection(kinds, verified, rows, filled, blanks, figures, suspects)
+    return Detection(kinds, verified, rows, filled, blanks, figures, suspects, ratios)
 
 
 def _level_start(candidate, before, candidates, rows, labels, i):

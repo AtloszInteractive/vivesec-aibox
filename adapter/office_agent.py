@@ -149,6 +149,7 @@ import office_extract
 import office_methods
 import office_recipes
 import offer_lookup
+import period_checks
 import reasoning_regen
 import requirement_register
 import source_instruction
@@ -3507,6 +3508,21 @@ class Task:
             findings[-1]["hint"] = "A row's status follows its findings: a gap, an expired " \
                 "or missing record makes it not met, and a row with no gap is not 'not met'; " \
                 "set the status (or the finding) of these rows right."
+        # 44/3 (AF4): a sheet's row of the result agrees with the sheet's own total row,
+        # and a change of the part year is computed against the same period
+        for found in period_checks.findings(self.store, outputs):
+            items = "; ".join(found["items"])
+            if found["kind"] == "total":
+                add("period_total_" + found["title"], "control_period_total",
+                    "%s: the figures of the rows that stand for a sheet are not those of "
+                    "the sheet's own total row: %s" % (found["title"], items),
+                    found["count"], table=found["title"], items=items)
+            else:
+                add("period_base_" + found["title"], "control_period_base",
+                    "%s: a change of the current part year is computed against the full "
+                    "earlier year instead of its same period: %s" % (found["title"], items),
+                    found["count"], table=found["title"], items=items)
+            findings[-1]["hint"] = found["hint"]
         # X44b: a column no row fills is mostly a join matching nothing (UC16 .51: the
         # role "R04 Munkavédelmi koordinátor" against the bare "R04", every role "no
         # candidate"); the reviewer gets it too, _content_checks reports what remains
