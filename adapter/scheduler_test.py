@@ -150,6 +150,32 @@ class HeavySchedulerTest(unittest.TestCase):
         release.set()
         queue.stop()
 
+    def test_draining_refuses_new_jobs_and_counts_the_others(self):
+        release = threading.Event()
+        started = threading.Event()
+
+        def worker(_job_id, **_kwargs):
+            started.set()
+            release.wait(2)
+
+        queue = scheduler.HeavyScheduler(worker)
+        queue.submit("running", "u1", "/d", ("running",))
+        self.assertTrue(started.wait(1))
+        queue.submit("waiting", "u2", "/d", ("waiting",))
+        queue.set_draining(True)
+        with self.assertRaises(scheduler.Draining) as refused:
+            queue.submit("new", "u3", "/d", ("new",))
+        self.assertEqual(str(refused.exception), "box_shutting_down")
+        self.assertEqual(queue.counts(), (1, 1))
+        release.set()
+        deadline = time.time() + 2
+        while queue.counts() != (0, 0) and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(queue.counts(), (0, 0))  # the queued job still ran
+        queue.set_draining(False)
+        queue.submit("again", "u3", "/d", ("again",))
+        queue.stop()
+
     def test_workers_run_jobs_at_once_and_another_user_goes_first(self):
         gates = {name: threading.Event() for name in ("j1", "j2", "j3", "k1")}
         started = []

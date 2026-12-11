@@ -175,6 +175,20 @@ MATRIX_UPDATE=off
 # only after their ClamAV signature was checked, and only when newer.
 #MATRIX_CLAMAV_ONLINE=on
 
+# --- Shutting the box down (E70) ------------------------------------------------
+# on (default): an administrator of any instance may shut the machine down or
+# restart it from the administration page (Box tab); off: the page shows the box
+# status only. Anything but on/off stops the installation.
+#MATRIX_POWER_CONTROL=on
+# The longest wait (1-1440 minutes) for every instance's jobs before a shutdown
+# that waits for them; then the box goes down anyway.
+#MATRIX_POWER_DRAIN_MINUTES=60
+# on (default): a short press of the power button waits for the jobs like the
+# page (and for a running update), and the pages show it; a second press goes
+# down at once. off: the button is left to the system (logind). Anything but
+# on/off stops the installation.
+#MATRIX_POWER_BUTTON=on
+
 # --- ViVeSecBox users -------------------------------------------------------------
 # analyst (default): a ViVeSecBox user's first visit through the tunnel creates its
 # own user (vvs-..., role analyst, in the default rooms below).

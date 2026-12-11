@@ -3,6 +3,8 @@ rooms, the ACL rules file, the virus definitions and the event log. The RAG
 and clamd are fakes."""
 import json
 import os
+import shutil
+import tempfile
 import time
 import unittest
 from types import SimpleNamespace
@@ -10,6 +12,7 @@ from unittest.mock import patch
 
 import acl
 import acl_admin
+import box_power
 import clamd
 import integration
 from store_http_test import NOW, OTHER, ROOM, FakeScanner, StandaloneHttpCase
@@ -111,6 +114,59 @@ class AdminHttpTest(StandaloneHttpCase):
                 self.assertTrue(analyst._can_import("vvs-1"))
             with patch.object(self.service, "GRAPH_IMPORT_ROLES", frozenset()):
                 self.assertFalse(leader._can_import("vvs-1"))
+
+    # -- shutting the box down (E70) -----------------------------------------------
+    def test_power_from_the_admin_page(self):
+        boot = "a1cae9ab-cefd-428a-8947-163eb5088a23"
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+
+        def put(name, data):
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+
+        put("host.json", {"at": int(time.time()), "boot_id": boot, "enabled": True, "uptime_seconds": 60})
+        channel = box_power.PowerChannel(folder, boot_id=boot)
+        with patch.object(self.service, "POWER", box_power.PowerChannel(None)):
+            status, body = self.admin("GET", "/api/v1/ui/admin/power")
+            self.assertEqual((status, body["enabled"]), (200, False))
+        with patch.object(self.service, "POWER", channel):
+            status, body = self.admin("GET", "/api/v1/ui/admin/power", roles=("analyst",))
+            self.assertEqual(status, 403)
+            status, body = self.admin("POST", "/api/v1/ui/admin/power/request",
+                                      {"action": "poweroff", "mode": "wait"}, roles=("analyst",))
+            self.assertEqual(status, 403)
+            self.assertFalse(os.path.exists(os.path.join(folder, "request.json")))
+            status, body = self.admin("GET", "/api/v1/ui/admin/power")
+            self.assertEqual((status, body["host_current"], body["jobs"], body["power"]["phase"]),
+                             (200, True, {"running": 0, "queued": 0}, "idle"))
+            status, body = self.admin("POST", "/api/v1/ui/admin/power/request", {"action": "reboot", "mode": "wait"})
+            self.assertEqual(status, 202, body)
+            with open(os.path.join(folder, "request.json"), encoding="utf-8") as handle:
+                written = json.load(handle)
+            self.assertEqual((written["action"], written["mode"], written["boot_id"]), ("reboot", "wait", boot))
+            self.assertEqual(body["pending"]["action"], "reboot")
+            os.remove(os.path.join(folder, "request.json"))  # the host took it
+            put("state.json", {"phase": "draining", "boot_id": boot, "action": "reboot", "mode": "wait"})
+            try:
+                self.assertTrue(self.service._power_tick())
+                with self.assertRaises(self.service.scheduler.Draining):
+                    self.service.HEAVY_SCHEDULER.submit("j", "u", "/d", ("j",))
+                with self.assertRaises(self.service.scheduler.Draining):
+                    self.service.TASKS.submit("t", "u", "/d", ("t",))
+                with open(os.path.join(folder, "jobs.json"), encoding="utf-8") as handle:
+                    self.assertEqual(json.load(handle)["running"], 0)
+                status, body = self.admin("POST", "/api/v1/ui/admin/update/install", {"version": "26.12.1"})
+                self.assertEqual((status, body["error"]), (409, "box_shutting_down"))
+                status, body = self.admin("POST", "/api/v1/ui/admin/power/request",
+                                          {"action": "poweroff", "mode": "now"})
+                self.assertEqual((status, body["error"]), (409, "already_shutting_down"))
+            finally:
+                put("state.json", {"phase": "cancelled", "boot_id": boot})
+                self.assertFalse(self.service._power_tick())
+        with open(os.path.join(self.service.STORE.root, "events.jsonl"), encoding="utf-8") as handle:
+            events = [json.loads(line)["action"] for line in handle if line.strip()]
+        self.assertIn("power_reboot", events)
 
     # -- system ------------------------------------------------------------------
     def test_system_reports_definition_age(self):

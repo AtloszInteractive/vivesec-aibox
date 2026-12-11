@@ -1052,6 +1052,38 @@ its six-hourly timer; it is refused while the updater is off or installing
 (`429 checked_recently`). Every request goes to
 the event log (`update_install`, `update_rollback`, `update_check`).
 
+### Box status and shutdown (E70, Matrix on a DGX Spark)
+
+`ADAPTER_POWER_DIR` (default empty: no host side, the page says so; the Spark
+installer sets `/data/power` for every instance) is the folder `box_power.py`
+shares with the root host side (`matrix_updater/power.py`). The host writes
+`host.json` every minute (uptime, load, memory, disks, GPU, the encrypted volume,
+our containers and units) and `state.json` (the shutdown under way, how long the
+last one took to stop the services); the adapter reads both reduced to known
+fields. `GET /api/v1/ui/admin/power` shows them; `POST /api/v1/ui/admin/power/request`
+(`{"action": "poweroff"|"reboot", "mode": "wait"|"now"}`, while waiting also
+`{"action": "cancel"}` or `{"action": "now"}`) writes `request.json`. One machine
+runs every instance, so the administrator of any of them may shut it down and every
+page shows the same shutdown.
+
+A request is refused without a current `host.json` of this boot (`503
+host_unavailable`: the host side is not running), with `MATRIX_POWER_CONTROL=off`
+(`409 power_off`), while an update installs (`409 update_running`), while another
+request waits (`409 request_pending`) and while a shutdown is under way (`409
+already_shutting_down`). With `wait`, the host waits until every instance reports no
+running or queued heavy job (an instance silent for 30 s counts as down), at most
+`MATRIX_POWER_DRAIN_MINUTES`; meanwhile the adapter writes `jobs.json` every two
+seconds and refuses new jobs, office tasks and person summaries (`503
+box_shutting_down`) and update installations (`409 box_shutting_down`). Chats are
+not waited for. Records carry the kernel's boot id: a shutdown of an earlier boot
+never blocks jobs, and the host ignores a request written before a restart. Every
+request goes to the event log (`power_poweroff`, `power_reboot`, `power_cancel`,
+`power_now`). A short press of the Spark's power button (`MATRIX_POWER_BUTTON`)
+and a shutdown started in a shell show up the same way: `state.json` carries
+`source` (`page`, `button`, `system`), and `update_busy` while a button shutdown
+waits for an update that installs. The page polls every five seconds to catch
+them before the adapter stops.
+
 ### Encrypted storage in standalone mode (E05, E27 S8)
 
 A standalone box keeps the original documents, so its data must sit on an

@@ -126,6 +126,8 @@ export function scheduleErrorText(err: unknown, tm: Tm): string {
       return tm("The schedule paused: your access is locked.");
     case "queue_full":
       return tm("Too many tasks are waiting: try again later.");
+    case "box_shutting_down":
+      return tm("The AI Box is shutting down and takes no new tasks. Try again after it is back.");
     case "source_unavailable":
       return tm("The files cannot be reached right now: try again later.");
     case "lifecycle_unavailable":

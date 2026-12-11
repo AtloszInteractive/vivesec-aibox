@@ -1,7 +1,7 @@
 // Administration page of a standalone box (E27 S7): users, AD group mapping,
 // rooms and permissions, two-factor resets, the clock and virus definitions,
 // the company profile (E12), the organisation's templates (E18), the event
-// logs and the updates of a Matrix box (E07). Only for users with
+// logs, the updates and the shutdown (E70) of a Matrix box (E07). Only for users with
 // the admin role; the login gate and both backends check that again on every
 // call. Inside the Matrix app in the ViVeSecBox (E07b) the same page opens over
 // the app (EmbeddedAdmin) and its calls go through the tunnel gateway.
@@ -17,6 +17,7 @@ import {
   Loader2,
   MessageSquareText,
   Network,
+  Power,
   ScrollText,
   Users,
 } from "lucide-react";
@@ -46,6 +47,7 @@ import { CompanyTab } from "./CompanyTab";
 import { DirectoryTab } from "./DirectoryTab";
 import { EventsTab } from "./EventsTab";
 import { OverviewTab } from "./OverviewTab";
+import { PowerTab } from "./PowerTab";
 import { QuestionsTab } from "./QuestionsTab";
 import { RoomsTab } from "./RoomsTab";
 import { needsAttention } from "./status";
@@ -63,7 +65,8 @@ type Tab =
   | "templates"
   | "questions"
   | "events"
-  | "updates";
+  | "updates"
+  | "power";
 
 type Gate =
   | { state: "loading" }
@@ -205,6 +208,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
     },
     { id: "events", label: tm("Event log"), icon: <ScrollText className="h-4 w-4" /> },
     { id: "updates", label: tm("Updates"), icon: <Download className="h-4 w-4" /> },
+    { id: "power", label: tm("Shut down and restart"), icon: <Power className="h-4 w-4" /> },
   ];
 
   return (
@@ -321,6 +325,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
           {tab === "questions" && <QuestionsTab />}
           {tab === "events" && <EventsTab />}
           {tab === "updates" && <UpdatesTab />}
+          {tab === "power" && <PowerTab />}
         </main>
       )}
     </div>
