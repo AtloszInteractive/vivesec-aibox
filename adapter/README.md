@@ -3397,10 +3397,14 @@ total, a list, all of something) and its files are read whole instead
   question's words, only their names and columns do).
 - **Register comparison** (X34, `register_compare.py`): a question about what is
   missing from or contradicts another record ("hiányzik", "ellentmond", "eltér",
-  missing, contradict, fehlt, widerspricht, mangler, …) compares the tables it reads
+  missing, contradict, fehlt, widerspricht, mangler, "nem rendelkezik", has no, …)
+  compares the tables it reads
   (the review's files, or on the Office chat's focus the tables of the units its
   passages came from; at most 6) over every row: two tables sharing a column of
-  record identifiers ("minta_id") give the identifiers only one of them has, and
+  record identifiers ("minta_id"; a column of bare numbers only under an identifier's
+  label, "torzsszam": 10250, never a count such as "darabszam", 44/1) give the
+  identifiers only one of them has, with the name the table writes for each
+  ("10250 (Nádasdi Kitti)": in the attendance export, not in the employee register), and
   the contradictions: the same-labelled columns of two exports, or for an export
   beside an event log the export's time columns against the log events that start
   with the column's name ("beerkezes" / "beérkezés, mintaátvétel"; "tárolás hűtőben

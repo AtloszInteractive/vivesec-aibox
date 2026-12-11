@@ -133,9 +133,53 @@ class CompareTest(unittest.TestCase):
     def test_asks(self):
         for question in (QUESTION, "Which samples are missing from the log?",
                          "Wo widerspricht das Protokoll dem Export?",
-                         "Hvilke prøver mangler i loggen?"):
+                         "Hvilke prøver mangler i loggen?",
+                         "Melyik bérváltozás vagy kérés nem rendelkezik HR-jóváhagyással "
+                         "vagy belépési adattal?"):
             self.assertTrue(rc.asks(question), question)
         self.assertFalse(rc.asks("Ki vette át a mintát?"))
+
+
+class NumberKeyTest(unittest.TestCase):
+    """44/1 (AF2, UC38): the employee working since 11-16 the attendance export has and
+    the employee register lacks; the registers are keyed by a bare "torzsszam"."""
+    MASTER = "/storage/drives/hr/UC38__munkavallaloi_torzs.csv"
+    ATTENDANCE = "/storage/drives/hr/UC38__jelenleti_export.csv"
+    CHANGES = "/storage/drives/hr/UC38__hr_valtozaslista.csv"
+    QUESTION = ("Melyik bérváltozás vagy kérés nem rendelkezik HR-jóváhagyással "
+                "vagy belépési adattal?")
+    PEOPLE = (("10211", "Kovács Péter"), ("10215", "Szabó Mária"), ("10239", "Héder Bálint"))
+
+    def tables(self):
+        master = (self.MASTER, [chunk(self.MASTER, ["torzsszam", "nev", "belepes", "darabszam"],
+                                      [(i, n, "2021-09-15", "1200") for i, n in self.PEOPLE])])
+        rows = [(i, n, "2026-11-%02d" % d, "M", "8") for d in (2, 3, 4) for i, n in self.PEOPLE]
+        rows += [("10250", "Nádasdi Kitti", "2026-11-%02d" % d, "M", "8") for d in (16, 17)]
+        attendance = (self.ATTENDANCE, [chunk(
+            self.ATTENDANCE, ["torzsszam", "nev", "datum", "jelenlet_kod", "ora"], rows)])
+        changes = (self.CHANGES, [chunk(
+            self.CHANGES, ["valtozas_id", "torzsszam", "nev", "jovahagyta"],
+            [("HRV-2026-11-01", "10211", "Kovács Péter", "Bodnár Krisztina"),
+             ("HRV-2026-11-04", "10239", "Héder Bálint", "")])])
+        return [changes, master, attendance]
+
+    def test_the_employee_working_without_a_master_record_is_listed_by_name(self):
+        out = rc.compare(self.QUESTION, self.tables())
+        info = out["info"]["pairs"]
+        self.assertEqual(len(info), 1)
+        self.assertEqual((info[0]["key"], info[0]["shared"], info[0]["only"][self.ATTENDANCE],
+                          info[0]["only"][self.MASTER]), ("torzsszam", 3, ["10250"], []))
+        self.assertIn("UC38__jelenleti_export.csv but not in UC38__munkavallaloi_torzs.csv "
+                      "at all: 10250 (Nádasdi Kitti)", out["contexts"][0]["text"])
+        self.assertIn("torzsszam: 10250; nev: Nádasdi Kitti; datum: 2026-11-16",
+                      out["contexts"][1]["text"])
+
+    def test_a_count_or_a_short_number_is_no_identifier(self):
+        counts = "/storage/drives/hr/darab.csv"
+        table = (counts, [chunk(counts, ["darabszam", "oraszam"],
+                                [("10211", "8"), ("10215", "8"), ("10239", "6")])])
+        master = self.tables()[1]
+        self.assertIsNone(rc.compare(self.QUESTION, [master, table]))
 
 
 if __name__ == "__main__":
