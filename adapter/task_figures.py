@@ -123,9 +123,11 @@ def prompt_lines(results, table):
              "task table %s (figure: %s = the unbilled surplus, %s_item = one fee item of it, "
              "hours, cost, billed, %s = billed revenue - cost). Take these figures from that "
              "table as they are (SELECT them); never work them out again from the source "
-             "tables and never change them; a control may compare them with the sources, "
-             "it does not replace them. The result must state them%s." % (
-                 table, SURPLUS, SURPLUS, MARGIN, ": " + named if named else "")]
+             "tables and never change them. The box checks that table itself: a control of "
+             "the plan reads a step of the result (e.g. that its figure equals the row of "
+             "%s), never only %s. The result must state them%s." % (
+                 table, SURPLUS, SURPLUS, MARGIN, table, table,
+                 ": " + named if named else "")]
     for key in ("unbilled_fees", "cost_margin"):
         if key in parts:
             lines.append(parts[key][1].get("text") or "")
