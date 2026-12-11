@@ -1271,6 +1271,30 @@ class RuleSourcesTest(StoreCase):
         self.assertIn("kuszob: the value could not be found", result["text"])
         self.assertIn("TABLE task_parameters (4 rows; task, parameters)", model.calls[1]["user"])
 
+    def test_a_parameter_quoted_from_a_source_table_row_is_not_unverified(self):
+        # 44/5 AF6 (UC20 .60): K11 of the requirement CSV was marked an assumed value
+        self.store.load("kerdessor", ["Azonosító", "Terület", "Követelmény", "Kötelező"],
+                        [["K11", "Kereskedelmi", "85 db szállítása 8 héten belül", "igen"],
+                         ["K12", "Műszaki", "Garancia", 36]],
+                        source={"file": "kerdessor.csv"})
+        model = ScriptedModel(
+            plan(step("ertekek", output=True), parameters=[
+                {"name": "darab", "value": 85, "unit": "db", "source": "document",
+                 "quote": "85 db szállítása 8 héten belül"},
+                {"name": "sor", "value": 8, "unit": "hét", "source": "document",
+                 "quote": "K11; Kereskedelmi; 85 db szállítása 8 héten"},
+                {"name": "garancia", "value": 36, "unit": "hónap", "source": "document",
+                 "quote": "Garancia 36"},
+                {"name": "hatarido", "value": 6, "unit": "hét", "source": "document",
+                 "quote": "szállítás 6 héten belül"}]),
+            sql("SELECT 1 AS n"))
+        result = self.run_task(model)
+        self.assertEqual({p["name"]: p["source"] for p in result["parameters"]},
+                         {"darab": "document", "sor": "document", "garancia": "document",
+                          "hatarido": "unverified"})
+        self.assertNotIn("darab: the value could not be found", result["text"])
+        self.assertIn("hatarido: the value could not be found", result["text"])
+
     def test_an_open_question_stops_the_task_before_computing(self):
         question = {"name": "duplikalt", "question": "Kihagyjuk a duplikált sort?",
                     "options": ["igen", "nem"], "default": "igen",
