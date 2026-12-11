@@ -1002,14 +1002,14 @@ TEXT = {
         "Anzahl und Summen der Dokumente hat das System aus den Beträgen in ihren Texten "
         "berechnet (erste Tabellen), nicht das Sprachmodell."),
     "batch_left_out": (
-        "Left out, as their batch did not finish and the tables above count every "
-        "document: {names}.",
-        "Kimaradtak, mert a kötegük nem fejeződött be, és a fenti táblák minden "
-        "dokumentumot számba vesznek: {names}.",
-        "Udeladt, da deres portion ikke blev færdig, og tabellerne ovenfor tæller alle "
-        "dokumenter: {names}.",
-        "Weggelassen, da ihr Stapel nicht fertig wurde und die Tabellen oben jedes Dokument "
-        "zählen: {names}."),
+        "Left out, as they cover only their batch's files (or their batch did not finish) "
+        "and the tables above count every document: {names}.",
+        "Kimaradtak, mert csak a kötegük fájljaira vonatkoznak (vagy a kötegük nem "
+        "fejeződött be), a fenti táblák pedig minden dokumentumot számba vesznek: {names}.",
+        "Udeladt, da de kun dækker deres portions filer (eller deres portion ikke blev "
+        "færdig), og tabellerne ovenfor tæller alle dokumenter: {names}.",
+        "Weggelassen, da sie nur die Dateien ihres Stapels erfassen (oder ihr Stapel nicht "
+        "fertig wurde) und die Tabellen oben jedes Dokument zählen: {names}."),
     "first_files": (
         "The selection has {files} files; only the first {read} of them (in path order) were "
         "read, the limit of one run.",

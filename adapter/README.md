@@ -4639,14 +4639,43 @@ silently (`office_batch.py`):
   asks for a count or a total (`aggregate.asks_for_count`), the code reads every
   batch's documents (not spreadsheets) for their labelled net, VAT and gross
   amounts (EN, HU, DA, DE labels; a total line wins; a percentage is never an
-  amount; net + VAT = gross checked). When at least two documents and half of
-  those with text write one, the merged result starts with three tables computed
-  by the code: the count and totals per currency, every document's amounts with
-  the line they stand on, and the files without a text or a labelled amount. A run
+  amount; net + VAT = gross checked). A value written below its label (pdfminer
+  puts a right-aligned value column after the labels, with a column header or a
+  table column between them; AF3) is paired with it. The gross is the
+  document's own gross line ("Fizetendő (bruttó)", "Bruttó végösszeg", …); only
+  without one is it computed, from the document's net + VAT, else from its net
+  and the single VAT rate it writes, never from an assumed rate (`gross_from`).
+  The documents' number, customer and date are read too, and a document is a
+  duplicate of another (AF3) with the same number, the same customer, date and
+  amount, or the same text; a file named as a copy ("x (1).pdf") is the
+  duplicate, not its original. When at least two documents and half of
+  those with text write one, the merged result starts with the tables computed
+  by the code: the count and totals per currency (also how many grosses were
+  computed, the duplicates, and the totals without them; unknown when fewer than
+  half of the documents write a number or a customer and a date), every
+  document's amounts with the line they stand on, the duplicate documents
+  (`document_duplicates`, when there are some), and the files without a text or a
+  labelled amount. A run
   whose batches all stopped (a model call past its time-out) is then `partial`
   with these tables instead of `failed` without any. Beside them, the tables of a
   batch that did not finish are left out (`left_out`; measured: an unfinished
-  batch's own count of 0 under the code's 300), and the report says both.
+  batch's own count of 0 under the code's 300; 44/2: a finished batch's own
+  amount or duplicates table, its title or its columns on them, "4 quotes, gross 0"; such a
+  table is then not listed as shown per batch either), and the
+  report says both. A
+  batch's unfinished step on the amounts or the duplicates (by its title, EN, HU,
+  DA, DE) and the checks skipped with it are not listed as not computed
+  (`superseded`; 44/2: "gross per file: skipped" under the code's gross of every
+  document), nor is an unfinished step only such steps were built on; a batch's
+  question on an amount the code computed is dropped; and a run whose every batch
+  either finished, found no data, or stopped only on such superseded work
+  (`unverified`, `incomplete`; `check_failed` when every table of the batch was such
+  a left-out amount table and every check that did not pass stood on those) is `done`, its batches' stops kept in
+  `batching.runs` (a time-out or a limit still leaves it `partial`). A batch's note
+  on its own share ("this run reads batch 1") is left out of the plan's
+  assumptions; beside the code's tables, so are its notes on the amounts or the
+  duplicates and those counting other than the selection's files (44/2: "there
+  are 4 PDF files in the folder, gross not computed" from the last batch).
 - **The file inventory** (`office_inventory.py`). A question about the files
   themselves ("how many PDFs are there", "how many files in which folder", "list
   the files"; EN, HU, DA, DE), not about their content (an amount, a value, what
