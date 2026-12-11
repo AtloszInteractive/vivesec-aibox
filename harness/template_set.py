@@ -381,7 +381,7 @@ def _tree(shapes):
             '<p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>%s</p:spTree></p:cSld>') % "".join(shapes)
 
 
-def _master():
+def _master(layouts=LAYOUTS):
     logo = ('<p:pic><p:nvPicPr><p:cNvPr id="10" name="Logó"/><p:cNvPicPr><a:picLocks '
             'noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip '
             'r:embed="rId10"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm>'
@@ -398,7 +398,7 @@ def _master():
         '</p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz="2000"><a:latin typeface="+mn-lt"/>'
         '</a:defRPr></a:lvl1pPr></p:bodyStyle><p:otherStyle/></p:txStyles></p:sldMaster>') % (
         _P_NS, tree, "".join('<p:sldLayoutId id="%d" r:id="rId%d"/>' % (2147483649 + i, i + 1)
-                             for i in range(len(LAYOUTS))))
+                             for i in range(len(layouts))))
 
 
 def _layout(kind, name, placeholders):
@@ -441,8 +441,9 @@ def _slide(slide):
         _P_NS, _tree(shapes) % "")
 
 
-def pptx(slides, title, template=False):
-    """A presentation (template=True: a .potx) on the company master."""
+def pptx(slides, title, template=False, layouts=LAYOUTS):
+    """A presentation (template=True: a .potx) on the company master; `layouts` (as
+    LAYOUTS, the first three those slides take) its layouts."""
     pm = OOXML + "presentationml."
     main = pm + ("template" if template else "presentation") + ".main+xml"
     count = len(slides)
@@ -462,7 +463,7 @@ def pptx(slides, title, template=False):
         ("ppt/slideMasters/slideMaster1.xml", pm + "slideMaster+xml"),
         ("ppt/theme/theme1.xml", OOXML + "theme+xml")) + tuple(
         ("ppt/slideLayouts/%s" % name, pm + "slideLayout+xml")
-        for name, _, _, _ in LAYOUTS) + tuple(
+        for name, _, _, _ in layouts) + tuple(
         ("ppt/slides/slide%d.xml" % (i + 1), pm + "slide+xml") for i in range(count))
     parts = [
         ("[Content_Types].xml", _types(overrides, (("png", "image/png"),))),
@@ -470,13 +471,13 @@ def pptx(slides, title, template=False):
         ("docProps/core.xml", _core(title)), ("docProps/app.xml", APP),
         ("ppt/presentation.xml", presentation),
         ("ppt/_rels/presentation.xml.rels", _rels(pres_rels)),
-        ("ppt/slideMasters/slideMaster1.xml", _master()),
+        ("ppt/slideMasters/slideMaster1.xml", _master(layouts)),
         ("ppt/slideMasters/_rels/slideMaster1.xml.rels", _rels(
             [("rId%d" % (i + 1), "slideLayout", "../slideLayouts/%s" % name)
-             for i, (name, _, _, _) in enumerate(LAYOUTS)]
+             for i, (name, _, _, _) in enumerate(layouts)]
             + [("rId9", "theme", "../theme/theme1.xml"), ("rId10", "image", "../media/logo.png")])),
         ("ppt/theme/theme1.xml", THEME), ("ppt/media/logo.png", LOGO)]
-    for name, kind, label, placeholders in LAYOUTS:
+    for name, kind, label, placeholders in layouts:
         parts.append(("ppt/slideLayouts/%s" % name, _layout(kind, label, placeholders)))
         parts.append(("ppt/slideLayouts/_rels/%s.rels" % name, _rels(
             [("rId1", "slideMaster", "../slideMasters/slideMaster1.xml")])))

@@ -4296,6 +4296,18 @@ sample's old one.
   without a section or two-content layout (`secHead`, `twoObj`), or a slide with
   a chart or a table too, gets the columns and the figures as lines of text
   ("L1: stable; …", "84,6% – OEE").
+- **More of a company master** (`pptx_master.Template`). Its comparison layout
+  (`twoTxTwoObj`: a heading above each of two contents) takes a `comparison`
+  whose columns both have a heading (the headings in their own placeholders),
+  or every comparison when it has no two-content layout. A custom (`cust`)
+  layout counts too: one with two side-by-side bodies of similar width under its
+  title is the two-content layout, one with a short heading above each is the
+  comparison, one named a section ("Section", "Divider", "Szakasz", "Fejezet",
+  "Elválasztó", "Abschnitt", "Afsnit", "Kapitel") with a title the divider. A
+  table with no size of its own grows to the largest size at which it still fits
+  one slide with its text (up to 18 pt for at most 4 columns, 14 pt for 5–6),
+  so a short table is no longer small at the top of an empty slide; a long one
+  keeps 12 pt (10 pt for 5–6 columns) and goes on over more slides.
 - **Native charts** (`deck_chart.py`). A slide's chart (a designed slide's
   `bar`/`line`/`pie` of up to 3 series and 12 categories, or the points of a chat
   answer's `Chart:` line) is a `c:chart` part under the slide's text, on the
