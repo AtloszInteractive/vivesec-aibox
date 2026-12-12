@@ -11905,9 +11905,16 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return caller, payload
 
-    def _user_profile_answer(self, state):
-        self._send(200, {"ok": True, "revision": state["revision"], "profile": state["profile"],
-                         "updated_at": state.get("updated_at")})
+    def _user_profile_answer(self, state, user=None):
+        body = {"ok": True, "revision": state["revision"], "profile": state["profile"],
+                "updated_at": state.get("updated_at"),
+                "filled": user_profile.is_filled(state["profile"])}
+        if user:
+            body["owner"] = user_profile.owner_key(user)
+        # An unreadable stored profile is not "empty": the page must not nag.
+        if state.get("error"):
+            body["filled"] = True
+        self._send(200, body)
 
     def _user_profile_get(self):
         call = self._user_profile_call()
@@ -11916,7 +11923,7 @@ class Handler(BaseHTTPRequestHandler):
         state = USER_PROFILES.get(call[0].user)
         if state.get("error"):
             sys.stderr.write("[adapter] user profile of %r: %s\n" % (call[0].user, state["error"]))
-        self._user_profile_answer(state)
+        self._user_profile_answer(state, call[0].user)
 
     def _user_profile_save(self):
         call = self._user_profile_call()
@@ -11942,7 +11949,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         sys.stderr.write("[adapter] user profile saved by %r (revision %d)\n"
                          % (caller.user, state["revision"]))
-        self._user_profile_answer(state)
+        self._user_profile_answer(state, caller.user)
 
     def _auth_admin(self, action):
         """The user administration of this app for a ViVeSecBox user whose local

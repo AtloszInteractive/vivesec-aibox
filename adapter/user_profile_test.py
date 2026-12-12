@@ -57,6 +57,14 @@ class StoreTest(unittest.TestCase):
         self.store.purge()
         self.assertEqual(os.listdir(self.store.root), [])
 
+    def test_filled_means_one_meaningful_field(self):
+        self.assertFalse(up.is_filled(up.empty()))
+        self.assertFalse(up.is_filled(None))
+        self.assertFalse(up.is_filled({"name": "  ", "language_always": True}))
+        self.assertTrue(up.is_filled(up.clean({"tasks": ["Close the books"]})))
+        self.assertTrue(up.is_filled(up.clean({"address": "informal"})))
+        self.assertTrue(up.is_filled(full()))
+
     def test_from_env_beside_the_sessions_or_in_memory(self):
         store = up.UserProfiles.from_env({"ADAPTER_SESSION_DIR": "/data/sessions"})
         self.assertEqual(store.root, os.path.join("/data/sessions", "user-profile"))
@@ -190,6 +198,24 @@ class ProfileHttpTest(StandaloneHttpCase):
         headers.pop("VVS-Identity")
         status, _, _ = self.request("POST", "/api/v1/ui/profile/get", b"{}", headers)
         self.assertEqual(status, 401)
+
+    def test_the_box_says_whether_the_profile_is_filled(self):
+        status, body = self.post("get", {}, user="anna")
+        self.assertEqual((status, body["filled"]), (200, False))
+        owner = body["owner"]
+        self.assertNotIn("anna", owner)
+        status, body = self.post("save", {"base": 0, "profile": full()}, user="anna")
+        self.assertEqual((body["filled"], body["owner"]), (True, owner))
+        self.assertTrue(self.post("get", {}, user="anna")[1]["filled"])
+        bob = self.post("get", {}, user="bob")[1]
+        self.assertEqual((bob["filled"], bob["owner"] != owner), (False, True))
+        status, body = self.post("save", {"base": 1, "profile": up.empty()}, user="anna")
+        self.assertFalse(body["filled"])
+        # An unreadable stored profile never makes the app nag.
+        with open(self.profiles._path("anna"), "w", encoding="utf-8") as handle:
+            handle.write("{broken")
+        status, body = self.post("get", {}, user="anna")
+        self.assertEqual((status, body["filled"]), (200, True))
 
     def test_conflicts_limits_and_size(self):
         self.post("save", {"base": 0, "profile": full()})
