@@ -6388,11 +6388,6 @@ const M: Record<string, Tri> = {
     "AI Box lukker ned og modtager ingen nye opgaver. Prøv igen, når den kører igen.",
     "Die AI Box fährt herunter und nimmt keine neuen Aufgaben an. Versuchen Sie es erneut, wenn sie wieder läuft.",
   ],
-  "A restart or shutdown is waiting for the running tasks to finish. No new task starts until it is done.": [
-    "Újraindítás vagy leállítás vár a futó feladatokra. Amíg ez nem történik meg, új feladat nem indul.",
-    "En genstart eller nedlukning venter på, at de kørende opgaver er færdige. Ingen ny opgave starter, før det er færdigt.",
-    "Ein Neustart oder Herunterfahren wartet darauf, dass die laufenden Aufgaben beendet sind. Bis daher können keine neuen Aufgaben gestartet werden.",
-  ],
   "The AI Box is already shutting down.": [
     "Az AI Box már leállóban van.",
     "AI Box lukker allerede ned.",
