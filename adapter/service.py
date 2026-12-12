@@ -101,6 +101,14 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     GET  /api/v1/ui/admin/company             (E12 company_profile.py: facts, schema, reading)
     POST /api/v1/ui/admin/company/fact | state | delete | restore   {base, ...}
     POST /api/v1/ui/admin/company/settings    {base, case_ref_required}  (AB8, this app)
+    GET|POST /api/v1/ui/admin/case-numbers    (casenum.py: this app's case-number mode,
+                                              numbering, the next number)
+    POST /api/v1/ui/admin/case-numbers/save   {base, mode?, numbering?}  (400 with `field`)
+    POST /api/v1/ui/admin/case-numbers/preview {template, prefix?, start?, reset?} -> next
+    POST /api/v1/ui/case-numbers/next         {} the next number of a new case (not taken)
+    POST /api/v1/ui/case-numbers/list         {q?, offset?, limit?} the caller's earlier cases
+    POST /api/v1/ui/case-numbers/validate     {case_ref} -> {valid, code}
+    (a question or task with case_mode "new" is issued its number: case_ref_issued)
     GET  /api/v1/ui/admin/company/history?id= | documents?q=
     POST /api/v1/ui/admin/company/extract {paths} | extract/cancel  (proposals from documents)
     POST /api/v1/ui/admin/company/logo        {content_b64}  (R-A2 company_logo.py: PNG/JPEG)
@@ -251,6 +259,7 @@ import proactive  # noqa: E402
 import prose_task  # noqa: E402
 import person_summary  # noqa: E402
 import purpose  # noqa: E402
+import casenum  # noqa: E402
 import querylog  # noqa: E402
 import reprocess  # noqa: E402
 import recurrence  # noqa: E402
@@ -1322,8 +1331,71 @@ QUERY_LOG = querylog.QueryLog.from_env()
 
 
 def _purpose():
-    """PURPOSE with this app's company-profile choice applied (AB8)."""
-    return purpose.effective(PURPOSE, COMPANY.case_ref_required())
+    """PURPOSE with this app's company-profile choice applied (AB8; the case-number
+    mode, and the form of a case number its numbering template gives)."""
+    config = purpose.effective(PURPOSE, COMPANY.case_ref_choice())
+    numbering = _case_numbering()
+    if numbering is None:
+        return config
+    register = _case_register()
+    app = COMPANY.app_key
+    known = (lambda ref: register.known(ref, app)) if register is not None else None
+    return purpose.with_numbering(config, numbering, known,
+                                  numbering.render(numbering.start, _case_day()))
+
+
+# Case numbers (casenum.py): the app's template in the company profile, the
+# counter and the register next to it.
+def _case_numbering():
+    """This app's casenum.Numbering, or None (none set, or no company folder)."""
+    if not COMPANY.configured:
+        return None
+    return casenum.stored_numbering(COMPANY.case_numbering())
+
+
+def _case_register():
+    folder = COMPANY.folder
+    return casenum.register(folder) if folder else None
+
+
+def _case_day():
+    """Today in the box's zone: the year and month of a case number."""
+    return datetime.datetime.now(BOX_TZ).date()
+
+
+def case_ref_for_run(user, policy, previous=None):
+    """The case number of one scheduled run of `user` (HTTP-free, for the
+    scheduler): policy "same" keeps `previous` (a new one when there is none),
+    "new" issues a new one each run (casenum.case_ref_for_run). The caller
+    puts it into the run's request `purpose` like a typed one. Raises
+    casenum.CaseNumberError (numbering_off, exhausted, unavailable), OSError
+    when the register cannot be written, ValueError for an unknown policy."""
+    return casenum.case_ref_for_run(COMPANY.folder, _case_numbering(), COMPANY.app_key, user,
+                                    policy, previous, _case_day())
+
+
+def _case_on_thread(user, req_scope, profile, conversation_id, thread_scope, bound):
+    """A chat thread keeps the case number its latest request named."""
+    if not (bound or {}).get("case_ref"):
+        return
+    SESSIONS.set_case_ref(user, thread_scope or chat_policy.history_scope(
+        req_scope.session_scope, profile), conversation_id, bound["case_ref"])
+
+
+def _case_file_name(name, bound):
+    """`<case number> <name>`: a saved file names the case it belongs to ('/'
+    and other characters a file name cannot hold become '-')."""
+    case_ref = str((bound or {}).get("case_ref") or "").strip()
+    if not case_ref or not name:
+        return name
+    safe = re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", "-", case_ref).strip(" .-")
+    if not safe or name.startswith(safe):
+        return name
+    candidate = "%s %s" % (safe, name)
+    try:
+        return drivestore.check_segment(candidate)
+    except drivestore.StoreError:
+        return name
 
 
 def app_settings():
@@ -5265,7 +5337,9 @@ def _schedule_save(user, drive, job, record, req_scope, access):
     box_user = request.get("box_user")
     content = _task_content(job, output, fmt, None, req_scope, access, box_user,
                             lambda: _schedule_master(req_scope, access), notice=notice)
-    name = office_task.result_name(report.get("title"), fmt, offset=_box_offset(now))
+    name = _case_file_name(office_task.result_name(report.get("title"), fmt,
+                                                   offset=_box_offset(now)),
+                           request.get("purpose"))
     digest = hashlib.sha256(content).hexdigest()
     if not _schedule_log(user, drive, job, "task:approve", {"ok": True}, access) or \
             not _schedule_log(user, drive, job, "task:save",
@@ -6342,6 +6416,11 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- io helpers ----------------------------------------------------------
     def _send(self, code, obj):
+        issued = getattr(self, "_case_issued", None)
+        if issued and isinstance(obj, dict) and "case_ref_issued" not in obj:
+            # The number a new case was given (casenum.py) goes back with any
+            # reply, a refusal after it included: the next request then names it.
+            obj = dict(obj, case_ref_issued=issued)
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -6589,6 +6668,7 @@ class Handler(BaseHTTPRequestHandler):
         path = path.rstrip("/")
         self._caller = None
         self._access_ctx = None
+        self._case_issued = None
         if self._http_scope_guard("GET", path):
             return
         if self._integration_guard(path):
@@ -6663,6 +6743,7 @@ class Handler(BaseHTTPRequestHandler):
                        "/api/v1/ui/admin/templates": self._admin_templates,
                        "/api/v1/ui/admin/company": self._admin_company,
                        "/api/v1/ui/admin/company/history": self._admin_company_history,
+                       "/api/v1/ui/admin/case-numbers": self._admin_case_numbers,
                        "/api/v1/ui/admin/update": self._admin_update,
                        "/api/v1/ui/admin/clamav": self._admin_clamav,
                        "/api/v1/ui/admin/power": self._admin_power,
@@ -6685,6 +6766,7 @@ class Handler(BaseHTTPRequestHandler):
         path, _, self._post_query = self.path.partition("?")
         self._caller = None
         self._access_ctx = None
+        self._case_issued = None
         if self._http_scope_guard("POST", path.rstrip("/")):
             return
         if self._integration_guard(path):
@@ -6831,6 +6913,13 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/questions/hide": self._admin_questions_hide,
                 "/api/v1/ui/admin/questions/regenerate": self._admin_questions_regenerate,
                 "/api/v1/ui/querylog": self._ui_querylog,
+                "/api/v1/ui/jobs/list": self._jobs_list,
+                "/api/v1/ui/case-numbers/next": self._case_numbers_next,
+                "/api/v1/ui/case-numbers/list": self._case_numbers_list,
+                "/api/v1/ui/case-numbers/validate": self._case_numbers_validate,
+                "/api/v1/ui/admin/case-numbers": self._admin_case_numbers,
+                "/api/v1/ui/admin/case-numbers/save": self._admin_case_numbers_save,
+                "/api/v1/ui/admin/case-numbers/preview": self._admin_case_numbers_preview,
                 "/api/v1/ui/link/preview": self._link_preview,
                 "/api/v1/ui/link/confirm": self._link_confirm,
                 "/api/v1/ui/link/status": self._link_status,
@@ -7186,21 +7275,85 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, {"ok": False, "error": str(e)})
             return None
 
-    def _purpose_for(self, payload):
+    def _purpose_for(self, payload, issue=True):
         """The request's purpose ({} when none is needed), or None after the
         refusal: 428 when one is required but missing, 400 when it is not
-        acceptable, 503 when it is required and the query log cannot be written."""
+        acceptable, 503 when it is required and the query log cannot be written.
+
+        `case_mode` (casenum.py): "new" -- the box issues the next number of
+        the app's numbering now, at the first question or task of the case (a
+        `case_ref` sent with it is ignored; the number goes back as
+        `case_ref_issued`); "existing" -- the `case_ref` sent is checked
+        against the template (or the register: a number issued earlier);
+        absent -- as "existing" when a `case_ref` is sent. `issue` False (a
+        request that only proposes, nothing runs): "new" is accepted, no
+        number is taken yet."""
         config = _purpose()
+        case_mode = payload.get("case_mode")
+        if case_mode in (None, ""):
+            case_mode = None
+        elif case_mode not in ("new", "existing"):
+            self._send(400, {"ok": False, "error": "case_mode_invalid",
+                             "message": "case_mode must be new or existing"})
+            return None
+        new_case = False
+        asks_case = config["mode"] != "off" and "case_ref" in purpose.offered(config)
+        user = getattr(getattr(self, "_caller", None), "user", None) or ""
+        if asks_case and config.get("numbering") is not None:
+            register = _case_register()
+            app = COMPANY.app_key
+
+            def known(ref):
+                # A number issued earlier passes only when it is the caller's to name.
+                return register.known(ref, app, None if self._is_leader() else user)
+            config = dict(config, known=known if register is not None else None)
+        if case_mode == "new" and asks_case:
+            if config.get("numbering") is None or _case_register() is None:
+                self._send(400, {"ok": False, "error": "case_numbering_off",
+                                 "message": "this app issues no case numbers",
+                                 "purpose": purpose.public(config)})
+                return None
+            new_case = True
+            payload = dict(payload, case_ref=config.get("example") or "")
+        elif case_mode == "existing" and asks_case and \
+                not " ".join(str(payload.get("case_ref") or "").split()):
+            self._send(400, {"ok": False, "error": "purpose_invalid", "reason": "case_ref_empty",
+                             "field": "case_ref", "message": "an existing case needs its number",
+                             "purpose": purpose.public(config)})
+            return None
         try:
             bound = purpose.parse(payload, config)
         except purpose.PurposeError as e:
-            self._send(428 if e.code == "purpose_required" else 400,
-                       {"ok": False, "error": e.code, "message": str(e),
-                        "purpose": purpose.public(config)})
+            body = {"ok": False, "error": e.code, "message": str(e),
+                    "purpose": purpose.public(config)}
+            if e.reason:
+                body.update(reason=e.reason, field="legal_basis"
+                            if e.reason.startswith("legal_basis") else "case_ref")
+            self._send(428 if e.code == "purpose_required" else 400, body)
             return None
         if config["mode"] == "required" and not QUERY_LOG.available():
             self._send(503, {"ok": False, "error": "query log unavailable"})
             return None
+        if new_case:
+            bound.pop("case_ref", None)
+            if not issue:
+                return bound
+            try:
+                bound["case_ref"] = _case_register().issue(
+                    config["numbering"], COMPANY.app_key, user, _case_day())
+            except (casenum.CaseNumberError, OSError) as e:
+                sys.stderr.write("[adapter] case number not issued: %s\n" % e)
+                self._send(503, {"ok": False, "error": "case_number_unavailable"})
+                return None
+            self._case_issued = bound["case_ref"]
+        elif bound.get("case_ref") and issue:
+            register = _case_register()
+            if register is not None:
+                try:
+                    register.note(bound["case_ref"], COMPANY.app_key, user)
+                except OSError as e:
+                    # The list of earlier cases misses it; the request goes on.
+                    sys.stderr.write("[adapter] case register: %s\n" % e)
         return bound
 
     def _profile_for(self, payload, action):
@@ -7333,6 +7486,7 @@ class Handler(BaseHTTPRequestHandler):
         bound = self._purpose_for(payload)
         if bound is None:
             return
+        _case_on_thread(parsed[0], req_scope, profile, conversation_id, thread_scope, bound)
         result = _answer(*parsed, req_scope=req_scope, profile=profile,
                          conversation_id=conversation_id, access=self._access(),
                          thread_scope=thread_scope)
@@ -7368,6 +7522,7 @@ class Handler(BaseHTTPRequestHandler):
         bound = self._purpose_for(payload)
         if bound is None:
             return
+        _case_on_thread(user, req_scope, profile, conversation_id, thread_scope, bound)
         history_snapshot = SESSIONS.history(
             user, thread_scope or chat_policy.history_scope(req_scope.session_scope, profile),
             conversation_id)
@@ -7453,13 +7608,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def _jobs_list(self, query=None):
         """The caller's background jobs; with ?origin=chat their chat questions
-        instead, so a reloaded page can follow a long answer still running."""
+        instead, so a reloaded page can follow a long answer still running.
+        `case_ref` keeps the jobs of that case (casenum.py; exact, any case).
+        POST /ui/jobs/list takes both in its JSON body (the tile drops a GET's
+        query string)."""
         identity = self._read_vvs()
         if identity is None:
             return
         user, drive = identity
-        origin = (urllib.parse.parse_qs(query or "").get("origin") or ["background"])[0]
+        if self.command == "POST":
+            payload = self._read_json()
+            payload = payload if isinstance(payload, dict) else {}
+            origin, case_ref = payload.get("origin"), payload.get("case_ref")
+        else:
+            params = urllib.parse.parse_qs(query or "")
+            origin = (params.get("origin") or ["background"])[0]
+            case_ref = (params.get("case_ref") or [None])[0]
         origin = "chat" if origin == "chat" else "background"
+        case_key = " ".join(str(case_ref or "").split()).casefold()
         jobs = []
         listed = JOBS.list(user, drive)
         past = task_estimate.durations(listed) if origin == "background" else []
@@ -7468,11 +7634,14 @@ class Handler(BaseHTTPRequestHandler):
             request = job.get("request") or {}
             if (request.get("origin") or "chat") != origin:
                 continue
+            job_case = (request.get("purpose") or {}).get("case_ref")
+            if case_key and str(job_case or "").casefold() != case_key:
+                continue
             position = _task_position(job, user, drive)
             jobs.append({"estimate": task_estimate.estimate(job, position, past, now)
                          if request.get("kind") == office_task.KIND else None,
                          "job_id": job.get("job_id"), "status": job.get("status"),
-                         "kind": request.get("kind"),
+                         "kind": request.get("kind"), "case_ref": job_case,
                          "task_status": (job.get("result") or {}).get("task_status"),
                          "action": request.get("action"), "query": request.get("query"),
                          # R-M13: a task answered goes on in `answered_by` (one row
@@ -7829,6 +7998,15 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(400, {"ok": False, "error": "Missing 'content_b64' or 'text'"})
             return
+        case_ref = payload.get("case_ref")
+        if case_ref not in (None, ""):
+            problem = casenum.check(case_ref)
+            if problem:
+                self._send(400, {"ok": False, "error": "purpose_invalid", "reason": problem,
+                                 "field": "case_ref"})
+                return
+            # The file names the case it belongs to (casenum.py).
+            name = _case_file_name(name, {"case_ref": " ".join(str(case_ref).split())})
         self._send(200, self._deliver(user, drive, name, content, fmt))
 
     def _drive_unnamed(self):
@@ -7971,7 +8149,7 @@ class Handler(BaseHTTPRequestHandler):
         req_scope = self._scope_for(user, drive, payload)
         if req_scope is None:
             return
-        bound = self._purpose_for(payload)
+        bound = self._purpose_for(payload, issue=False)
         if bound is None:
             return
         access = self._access()
@@ -8439,7 +8617,8 @@ class Handler(BaseHTTPRequestHandler):
         except _SaveRefused as e:
             self._send(e.status, e.body)
             return
-        name = office_task.result_name(report.get("title"), fmt, offset=offset)
+        name = _case_file_name(office_task.result_name(report.get("title"), fmt, offset=offset),
+                               (job.get("request") or {}).get("purpose"))
         digest = hashlib.sha256(content).hexdigest()
         if not self._task_log(user, drive, job, "task:save",
                               {"ok": True, "format": fmt, "output": output, "sha256": digest,
@@ -9220,7 +9399,8 @@ class Handler(BaseHTTPRequestHandler):
         out = {"records": [], "total": 0, "as_of": before or "00000000:0"}
         if QUERY_LOG.enabled:
             out = QUERY_LOG.read(since, until, wanted or None, case_ref or None, offset,
-                                 limit or 50, before=before)
+                                 limit or 50, before=before,
+                                 exact=payload.get("case_ref_exact") is True)
         visible = _visible(self._access())
         # E29: a protected member's records and the protected records they read are
         # shown to anyone else only by fingerprint (question_sha256) and counts.
@@ -9239,6 +9419,8 @@ class Handler(BaseHTTPRequestHandler):
                 result["hidden_sources"] = len(cited) - len(result["sources"])
         view = {"from": since.isoformat(), "to": until.isoformat(), "user": wanted or None,
                 "case_ref": case_ref or None, "offset": offset}
+        if case_ref and payload.get("case_ref_exact") is True:
+            view["case_ref_exact"] = True
         if not _log_query(user, drive, req_scope, "querylog:view", {},
                           json.dumps(view, ensure_ascii=False, sort_keys=True),
                           {"ok": True, "records": len(out["records"]),
@@ -11849,6 +12031,7 @@ class Handler(BaseHTTPRequestHandler):
                 "logo": self._logo_meta(),
                 # AB8: whether a question or a task of this app needs a case reference.
                 "case_ref_required": _purpose()["mode"] == "required",
+                "case_ref_mode": _purpose()["mode"],
                 "logo_limits": {"max_bytes": company_logo.MAX_BYTES,
                                 "max_side": company_logo.MAX_SIDE,
                                 "max_pixels": company_logo.MAX_PIXELS,
@@ -12110,6 +12293,199 @@ class Handler(BaseHTTPRequestHandler):
             COMPANY.set_case_ref_required(payload.get("case_ref_required"), user, base)
             return None, {"case_ref_required": payload.get("case_ref_required")}
         self._company_change(work, "company_settings")
+
+    # -- case numbers (casenum.py) ------------------------------------------------
+    @staticmethod
+    def _case_peek(numbering):
+        """(the next number, None) or (None, why not): nothing is taken."""
+        register = _case_register()
+        if numbering is None:
+            return None, None
+        if register is None:
+            return None, "not_configured"
+        try:
+            return register.peek(numbering, _case_day()), None
+        except casenum.CaseNumberError as e:
+            return None, e.code
+        except OSError as e:
+            sys.stderr.write("[adapter] case numbers: %s\n" % e)
+            return None, "unavailable"
+
+    def _case_numbers_view(self):
+        state = COMPANY.state()
+        config = _purpose()
+        choice = COMPANY.case_ref_choice()
+        stored = COMPANY.case_numbering()
+        numbering = _case_numbering()
+        upcoming, problem = self._case_peek(numbering)
+        return {"ok": True, "configured": COMPANY.configured, "shared": COMPANY.shared,
+                "app": COMPANY.app_key, "revision": state["revision"],
+                "mode": choice if isinstance(choice, str) else None,
+                "case_ref_required": choice if isinstance(choice, bool) else None,
+                "effective_mode": config["mode"],
+                "asks_case_ref": config["mode"] != "off"
+                and "case_ref" in purpose.offered(config),
+                "numbering": stored, "numbering_valid": stored is None or numbering is not None,
+                "pattern": config["pattern_text"] or None,
+                "example": config.get("example") or None,
+                "next": upcoming, "next_error": problem,
+                "modes": list(purpose.MODES), "resets": list(casenum.RESETS),
+                "tokens": casenum.TOKEN_HELP,
+                "limits": {"max_template": casenum.MAX_TEMPLATE,
+                           "max_prefix": casenum.MAX_PREFIX, "max_width": casenum.MAX_PAD,
+                           "max_start": casenum.MAX_START,
+                           "max_case_ref": casenum.MAX_CASE_REF}}
+
+    def _admin_case_numbers(self, _query=""):
+        """This app's case-number mode and numbering, with the next number."""
+        if self._admin_caller() is None:
+            return
+        self._send(200, self._case_numbers_view())
+
+    def _admin_case_numbers_save(self):
+        """{base, mode?, numbering?}: this app's case-number mode (off | optional |
+        required) and numbering ({template, prefix, start, reset}; null or an
+        empty template: none). Kept in the company profile (its history) and
+        in the admin events; numbers already issued stay as they are."""
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json()
+        if not isinstance(payload, dict):
+            raise ValueError("expected a JSON object")
+        base = payload.get("base")
+        if not isinstance(base, int) or isinstance(base, bool):
+            self._send(400, {"ok": False, "error": "invalid_profile",
+                             "message": "base (the revision read) is required"})
+            return
+        mode = payload.get("mode")
+        if mode is not None and mode not in purpose.MODES:
+            self._send(400, casenum.SettingsInvalid(
+                "mode", "mode_unknown", "mode must be off, optional or required").as_dict())
+            return
+        numbering, clear = None, False
+        if "numbering" in payload:
+            try:
+                numbering = casenum.clean_settings(payload["numbering"])
+            except casenum.SettingsInvalid as e:
+                self._send(400, e.as_dict())
+                return
+            clear = numbering is None
+        try:
+            COMPANY.set_case_settings(_actor_label(caller), base, mode=mode,
+                                      numbering=numbering.stored() if numbering else None,
+                                      clear_numbering=clear)
+        except company_profile.ProfileConflict:
+            self._send(409, {"ok": False, "error": "profile_changed"})
+            return
+        except company_profile.ProfileInvalid as e:
+            self._send(400, {"ok": False, "error": "invalid_profile", "message": str(e)[:300]})
+            return
+        except templates.TemplateInvalid as e:
+            self._template_refusal(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] case numbers: not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "templates_unwritable"})
+            return
+        self._admin_event("case_numbers_settings", caller, "company", app=COMPANY.app_key,
+                          mode=mode, numbering=numbering.stored() if numbering else None,
+                          cleared=clear)
+        self._send(200, self._case_numbers_view())
+
+    def _admin_case_numbers_preview(self):
+        """{template, prefix?, start?, reset?} -> the number the next new case
+        would get with these settings (the counter and the register as they
+        are now), the first number of a period and the form; nothing is kept."""
+        if self._admin_caller() is None:
+            return
+        payload = self._read_json()
+        try:
+            numbering = casenum.clean_settings(payload if isinstance(payload, dict) else None)
+            if numbering is None:
+                raise casenum.SettingsInvalid("template", "template_empty", "the template is empty")
+        except casenum.SettingsInvalid as e:
+            self._send(400, e.as_dict())
+            return
+        upcoming, problem = self._case_peek(numbering)
+        first = numbering.render(numbering.start, _case_day())
+        self._send(200, {"ok": True, "next": upcoming or first, "next_error": problem,
+                         "first": first, "pattern": numbering.pattern_text(),
+                         "canonical": casenum.canonical(numbering.parts)})
+
+    def _case_identity(self):
+        """(user, leader) of a case-number request, or None after the refusal."""
+        if self._locked_guard():
+            return None
+        identity = self._read_vvs(need_drive=False)
+        if identity is None:
+            return None
+        return identity[0] or "", self._is_leader()
+
+    def _case_numbers_next(self):
+        """The number a new case would get now (not taken: it is issued when the
+        first question or task is sent), and the form a typed one must have."""
+        if self._case_identity() is None:
+            return
+        self._read_json()
+        config = _purpose()
+        asks = config["mode"] != "off" and "case_ref" in purpose.offered(config)
+        numbering = config.get("numbering") if asks else None
+        upcoming, problem = self._case_peek(numbering)
+        self._send(200, {"ok": True, "mode": config["mode"], "asks_case_ref": asks,
+                         "case_numbering": numbering is not None, "next": upcoming,
+                         "next_error": problem,
+                         "pattern": config["pattern_text"] or None if asks else None,
+                         "example": config.get("example") or None if asks else None})
+
+    def _case_numbers_list(self):
+        """{q?, offset?, limit?}: the case numbers of this app the caller may
+        continue: their own (issued to them, or named in a request of theirs);
+        a leader (as for the query log) everyone's. Without a user name: 403."""
+        who = self._case_identity()
+        if who is None:
+            return
+        user, leader = who
+        payload = self._read_json()
+        payload = payload if isinstance(payload, dict) else {}
+        if not leader and not user.strip():
+            self._send(403, {"ok": False, "error": "the case list needs a known user"})
+            return
+        register = _case_register()
+        out = {"cases": [], "total": 0}
+        if register is not None:
+            out = register.entries(COMPANY.app_key, None if leader else user,
+                                   str(payload.get("q") or "")[:casenum.MAX_CASE_REF],
+                                   _review_int(payload, "offset", 0),
+                                   _review_int(payload, "limit", 50) or 50)
+        self._send(200, {"ok": True, "configured": register is not None,
+                         "scope": "all" if leader else "own", **out})
+
+    def _case_numbers_validate(self):
+        """{case_ref}: does a typed number have the form (the template's, else the
+        configured pattern)? A number issued earlier under another template
+        passes when the caller may see it. `code` names the problem."""
+        who = self._case_identity()
+        if who is None:
+            return
+        user, leader = who
+        payload = self._read_json()
+        payload = payload if isinstance(payload, dict) else {}
+        config = _purpose()
+        register = _case_register()
+        visible_to = None if leader else user
+        app = COMPANY.app_key
+
+        def known(ref):
+            return register is not None and bool(visible_to is None or visible_to) \
+                and register.known(ref, app, visible_to)
+        value = " ".join(str(payload.get("case_ref") or "").split())
+        code = casenum.check(value, config.get("numbering"), config.get("pattern"), known)
+        self._send(200, {"ok": True, "valid": code is None, "code": code,
+                         "message": casenum.MESSAGES.get(code), "case_ref": value,
+                         "known": bool(value) and code is None and known(value),
+                         "mode": config["mode"], "pattern": config["pattern_text"] or None,
+                         "example": config.get("example") or None})
 
     def _company_param(self, query, key):
         """`key` of the query string, or of the JSON body of a POST."""

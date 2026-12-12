@@ -960,7 +960,7 @@ the own folders are not touched).
 | `POST /api/v1/ui/admin/company/state {base, id, state}` | Approve (`effective`), expire, archive or reopen (`draft`). |
 | `POST /api/v1/ui/admin/company/delete {base, id}` | Drops a fact not in effect; its history stays. |
 | `POST /api/v1/ui/admin/company/restore {base, id, seq}` | A draft with the content of a history entry. |
-| `POST /api/v1/ui/admin/company/settings {base, case_ref_required}` | AB8: whether a question or a task of **this app** needs a case reference (the **Questions and tasks** card). Kept in `profile.json` under `settings.case_ref_required.<app>` and in the history (`action: setting`); `GET .../company` reports the app's current state as `case_ref_required`. See "Purpose-bound queries" below. |
+| `POST /api/v1/ui/admin/company/settings {base, case_ref_required}` | AB8: whether a question or a task of **this app** needs a case reference (the **Questions and tasks** card). Kept in `profile.json` under `settings.case_ref_required.<app>` and in the history (`action: setting`); `GET .../company` reports the app's current state as `case_ref_required` (and the effective mode as `case_ref_mode`). The finer mode (off / optional / required) and the numbering template: `/api/v1/ui/admin/case-numbers` (see "Case numbers" below); using this switch drops a mode chosen there. See "Purpose-bound queries" below. |
 | `GET /api/v1/ui/admin/company/history?id=` | The history of a fact, newest first. Also `POST {id}`: the ViVeSecBox tunnel drops a GET's query string. |
 | `GET /api/v1/ui/admin/company/documents?q=` | Indexed files of this adapter the administrator may read, filtered by name, sorted, at most 300 (`truncated` says when a search should narrow it). Also `POST {q}`. |
 | `POST /api/v1/ui/admin/company/extract {paths}` | Starts a reading (`409 busy` while one runs, `404` for a file the administrator cannot see). |
@@ -2640,7 +2640,8 @@ value keeps all too, since removal cannot be undone). Each day file is its own
 chain, so the remaining files still verify. BV (2026-11-13): five years, `1827`.
 
 **Viewing the log** (`POST /api/v1/ui/querylog` `{from?, to?, user?, case_ref?,
-offset?, limit?, before?}`; UI: Relationships › Query log): an analyst gets their
+case_ref_exact?, offset?, limit?, before?}`; `case_ref` matches a part of the case
+reference, with `case_ref_exact: true` the whole of it; UI: Relationships › Query log): an analyst gets their
 own records, a **leader** everyone's (and may filter by `user`). A leader is a
 user named in `ADAPTER_LEADERS` or a caller holding a role of
 `ADAPTER_LEADER_ROLES` (default `leader`; `off`: none) from a directory lookup
@@ -2680,6 +2681,131 @@ is marked protected (the safer side).
 
 Tests: `purpose_test`, `graph_integration_test`
 (`test_graph_queries_and_exports_carry_their_purpose`).
+
+#### Case numbers: mode, template, automatic numbering (`casenum.py`)
+
+Per app (the Matrix AI and the Office AI separately, `ADAPTER_IDENTITY_APP` in
+a shared company folder) the administrator sets the **case-number mode** and a
+**numbering**; the box then offers the next case number, issues it when the
+first question or task of a new case is sent, checks a typed number against the
+template, and lists the earlier case numbers for "continue an existing case".
+No environment variable: the settings live in the company profile
+(`profile.json` `settings.case_ref_mode.<app>` and
+`settings.case_numbering.<app>`, recorded in its history), the counter and the
+register next to it (`case_counters.json`, `case_register.jsonl`,
+`cases.lock`). Without a company folder (no `ADAPTER_TEMPLATES_DIR` /
+`ADAPTER_COMPANY_DIR`) there is no numbering.
+
+**Mode** (`off | optional | required`) over the configuration
+(`purpose.effective`): never chosen -- the configuration as before (a BV box
+with `ADAPTER_PURPOSE=required` stays required after the update); `required` --
+as the earlier switch on; `optional` -- may be given, every query is logged;
+`off` -- no case number is asked (a legal basis the configuration asks for too
+stays, optional where either was enough, so the log keeps recording). The
+earlier switch (`/admin/company/settings {case_ref_required}`) still works and
+drops a chosen mode when used (the latest word wins).
+
+**Template**: literal text and tokens, any separator between them.
+
+| Token | Aliases | Meaning | Example |
+| --- | --- | --- | --- |
+| `{ÉÉÉÉ}` | `{EEEE}`, `{YYYY}` | year, 4 digits | 2026 |
+| `{ÉÉ}` | `{EE}`, `{YY}` | year, 2 digits | 26 |
+| `{HH}` | `{MM}` | month, 2 digits | 12 |
+| `{SORSZÁM}` | `{SORSZAM}`, `{SEQ}` | sequence number | 1 |
+| `{SORSZÁM:n}` | `{SORSZAM:n}`, `{SEQ:n}` | padded to n digits (1-12) | 0001 |
+| `{ELŐTAG}` | `{ELOTAG}`, `{PREFIX}` | the prefix of the settings | BV |
+
+Token names are case-insensitive. Exactly one sequence token. `start` (0 to
+999999999, default 1) is the first number of a period; `reset` is `never`
+(default), `yearly` (needs a year token) or `monthly` (needs a year and a month
+token). The time is the box's (`TZ`). A number has at most 64 characters. The
+validating regex follows from the template (literals and the prefix verbatim,
+case-insensitive; `\d{4}`, `\d{2}`, `0[1-9]|1[0-2]`, `\d{n,}` / `\d+` for the
+tokens); with a template `ADAPTER_CASE_REF_PATTERN` no longer applies. Without
+a template the configuration decides as before (`ADAPTER_CASE_REF_PATTERN`).
+Examples: `BV-{ÉÉÉÉ}-{SORSZÁM:4}` → `BV-2026-0001`; `{ÉÉÉÉ}/{HH}/{SORSZÁM:3}` →
+`2026/12/001`; `VIZSG-{ÉÉ}-{SORSZÁM:5}` → `VIZSG-26-00001`.
+
+**Counter and changes.** The counter belongs to a *series*: the template (its
+ASCII spelling) and the prefix; the period follows `reset`. Issuing holds this
+process's lock and a file lock (`cases.lock`) across processes, reads the
+counter and the register afresh, appends the number to the register (fsync)
+and writes the counter atomically: two parallel requests never get the same
+number. A change of the settings never rewrites an issued number. A new
+template or prefix starts a new series at `start`; any number the register
+already holds (issued under any template, or typed in as an existing case) is
+skipped, so no number is issued twice. Raising `start` jumps the series forward
+(e.g. to continue a paper register); lowering it does not go back. The series
+are shared by the apps of one folder: the same template in two apps draws from
+one count. A number issued earlier under another template is still accepted as
+an existing case by those who may see it (see the list). A request refused
+after its number was issued (e.g. 429 queue full) leaves a gap; its reply still
+carries `case_ref_issued`, and the client continues with that number.
+
+**On a question or task.** Every request that takes a purpose (`/ui/query`,
+`/ui/ask`, a task, `/ui/task/start`, `/ui/task/refine`,
+`/ui/task/schedule/create`, the graph queries and exports) takes `case_mode`:
+
+| `case_mode` | Behaviour |
+| --- | --- |
+| `"new"` | The box issues the next number now (a sent `case_ref` is ignored) and returns it as `case_ref_issued` in the reply (any status after the issue). 400 `case_numbering_off` when the app has no numbering. `/ui/task/suggest` takes no number yet (nothing runs). |
+| `"existing"` | The sent `case_ref` must match the template, or be a number of this app the caller may see in the list; 400 `purpose_invalid` with `reason: case_ref_empty` without one. |
+| absent | As before: a sent `case_ref` is checked like `"existing"`. |
+
+The client sends `"new"` only with the first request of the case and
+`"existing"` with `case_ref_issued` afterwards. A refused case number answers
+400 `{error: "purpose_invalid", reason, field: "case_ref", message, purpose}`
+(`reason`: `case_ref_format`, `case_ref_too_long`, `case_ref_control`); a
+missing required one 428 `purpose_required` as before; an unknown `case_mode`
+400 `case_mode_invalid`; a number that could not be issued 503
+`case_number_unavailable`.
+
+The number then travels with the request: the query log record (`case_ref`),
+the job (`request.purpose.case_ref`; the job list rows carry `case_ref`), the
+chat thread (`case_ref` of the conversation in `/ui/conversations/list|get`:
+the latest one its requests named), a saved task result (file name
+`<case number> <date> <title>.<ext>`, `/` and other characters a file name
+cannot hold become `-`), `/ui/save` with an optional `case_ref` (same file name
+prefix; 400 with `reason` for an unusable one), and the exports that carry the
+purpose (the investigation export's `case_ref`). The first use of a number by a
+user is added to the register.
+
+**Endpoints** (POST with a JSON body; the tile drops a GET's query string):
+
+| Endpoint | Who | Body → reply |
+| --- | --- | --- |
+| `/api/v1/ui/admin/case-numbers` (also GET) | admin | `{}` → the view: `{configured, shared, app, revision, mode (chosen or null), case_ref_required (the earlier switch or null), effective_mode, asks_case_ref, numbering ({template, prefix, start, reset} or null), numbering_valid, pattern, example, next, next_error, modes, resets, tokens, limits}` |
+| `/api/v1/ui/admin/case-numbers/save` | admin | `{base, mode?, numbering?}` (`numbering: null` or an empty template removes it; an omitted key leaves it) → the view. 400 `{error: "invalid_case_numbering", field, code, message}` (`field`: `template`, `prefix`, `start`, `reset`, `mode`; codes: `template_empty`, `template_token`, `template_sequence`, `template_brace`, `template_width`, `template_too_long`, `template_control`, `prefix_required`, `prefix_chars`, `prefix_too_long`, `start_type`, `start_range`, `reset_unknown`, `reset_needs_year`, `reset_needs_month`, `mode_unknown`); 400 `invalid_profile` without `base`; 409 `profile_changed`. Kept in the profile history (`action: setting`, `setting: case_ref_mode / case_numbering`, before/after) and the admin events (`case_numbers_settings`). |
+| `/api/v1/ui/admin/case-numbers/preview` | admin | `{template, prefix?, start?, reset?}` → `{next, next_error, first, pattern, canonical}`: the number the next new case would get with these settings (the counter and register as they are), nothing kept; 400 as for save. |
+| `/api/v1/ui/case-numbers/next` | user | `{}` → `{mode, asks_case_ref, case_numbering, next, next_error, pattern, example}`; `next` is not reserved (it is issued at the first send, possibly another number when someone else was first). |
+| `/api/v1/ui/case-numbers/list` | user | `{q?, offset?, limit? (≤200)}` → `{configured, scope: "own" \| "all", cases: [{case_ref, issued, first_ts, last_ts, mine}], total}`, newest first, `q` a case-insensitive part. |
+| `/api/v1/ui/case-numbers/validate` | user | `{case_ref}` → `{valid, code, message, case_ref (normalised), known, mode, pattern, example}`; `code`: `case_ref_empty`, `case_ref_too_long`, `case_ref_control`, `case_ref_format`. |
+| `/api/v1/ui/jobs/list` | user | `{origin?: "background" \| "chat", case_ref?}` → as `GET /ui/jobs` (also `?case_ref=`), only the jobs of that case (exact, case-insensitive). |
+| `/api/v1/ui/querylog` | user | `case_ref_exact: true` makes `case_ref` an exact (case-insensitive) match: every question and task of one case. |
+
+**Who sees which case number** (list, `known`, existing check of an old-form
+number): an analyst only the numbers of this app issued to them or named in a
+request of theirs; a leader (as for the query log: `ADAPTER_LEADERS`,
+`ADAPTER_LEADER_ROLES`) every number of the app; a caller without a user name
+gets 403 from the list and no "known" number. Reason: a case number tells that
+a case exists and who works on it; the query log already draws this line, and
+the narrower side is the safe one when in doubt. A number that matches the
+template is accepted from anyone (format check only): it grants no access to
+anything, the drive scope and the ACL decide what a question may read.
+
+**Scheduled runs** (the Matrix scheduler): `service.case_ref_for_run(user,
+policy, previous=None)` (and `casenum.case_ref_for_run(folder, numbering, app,
+user, policy, previous, day)` without the service) gives one run its number:
+`policy "same"` keeps `previous` (issues one when there is none; the caller
+stores it as the schedule's number), `"new"` issues a new one each run. Errors:
+`casenum.CaseNumberError` (`numbering_off`, `exhausted`, `unavailable`),
+`OSError`, `ValueError` for an unknown policy. The caller puts the number into
+the run's `request.purpose.case_ref`, so the run is logged and saved under it.
+
+Tests: `casenum_test` (the template and regex, consecutive numbers, the resets,
+settings changes, 8 threads on two registers never sharing a number, the list's
+scope, the endpoints and the acceptance criteria).
 
 #### Whole-document analysis of large files (E10a)
 
