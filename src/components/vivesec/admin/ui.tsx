@@ -2,6 +2,7 @@
 // and the texts of the error codes. Every visible string goes through tm().
 
 import { useEffect, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Loader2, X } from "lucide-react";
 
 import { AdminError } from "@/lib/auth/admin-client";
@@ -425,7 +426,9 @@ export function Dialog({
     ref.current?.querySelector<HTMLElement>("input, select, textarea")?.focus();
     return () => document.removeEventListener("keydown", onKey);
   }, []);
-  return (
+  // On document.body: inside a panel (the task list) the panel's stacking context
+  // would let the drive side panel paint over the dialog.
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 py-6"
       role="presentation"
@@ -450,7 +453,8 @@ export function Dialog({
         <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">{children}</div>
         <div className="flex justify-end gap-2 border-t border-ink/10 px-4 py-3">{footer}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
