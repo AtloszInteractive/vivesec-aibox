@@ -61,6 +61,8 @@ MISSPELT = {
     # 44/5 (AF7): the .161's hu_HU suggestions of the .60 run's garbled verbs
     "Rozgitette": ["Rozsdaette"],
     "Ténylegénybült": ["Ténylegénysült", "Ténylegénybált"],
+    # 47/2 (AG7, UC04): an accent-only suggestion that is another word
+    "lazasodása": ["lázasodása"],
 }
 GERMAN = {"justiert"}
 ENGLISH = {"observable", "aggregated", "accessories", "addresses", "absolute"}
@@ -417,6 +419,15 @@ class CheckTest(Base):
         self.assertEqual((out, stats["unknown"]), ("Javasolom.", ["Javasolom"]))
         self.assertEqual(spelling.check("Javasolom.", "Hungarian", "javasolom")[0],
                          "Javasolom.")
+
+    def test_a_word_the_dictionary_lacks_keeps_its_accents(self):
+        # 47/2 (AG7, UC04): hu_HU's one accent-only suggestion of "lazasodása" is another
+        # word; the word is not checked, and "lázasodása" stays too
+        text = "A fizetési fegyelem lazasodása és a beteg lázasodása."
+        out, stats = spelling.check(text, "Hungarian", ask=self.ask({}))
+        self.assertEqual(out, text)
+        self.assertFalse(any("lazasodása" in call.get("words", ()) for call in Stub.calls))
+        self.assertFalse((stats or {}).get("fixed"))
 
     def test_a_long_compound_gets_the_hyphen_of_the_6_3_rule(self):
         # 35/4 (34/6): "börtönkapcsolattartó"; the model's own hyphen went wrong

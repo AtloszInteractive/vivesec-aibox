@@ -84,6 +84,9 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     GET  /api/v1/ui/admin/rooms               (rooms on disk and in the index)
     POST /api/v1/ui/admin/rooms/create        {name}
     POST /api/v1/ui/admin/rooms/delete        {path}  (an empty room only)
+    POST /api/v1/ui/admin/reindex/list        (the drives one may reindex, with the latest run of each)
+    POST /api/v1/ui/admin/reindex/start       {drive}  (AG8, reindex.py: its files through the index
+                                              again in a heavy slot; one run per drive)
     GET  /api/v1/ui/admin/acl                 (ADAPTER_ACL_RULES content and version)
     POST /api/v1/ui/admin/acl                 {rules, base}
     GET  /api/v1/ui/admin/events?limit=N      (the file store's event log)
@@ -255,6 +258,7 @@ import purpose  # noqa: E402
 import querylog  # noqa: E402
 import reprocess  # noqa: E402
 import recurrence  # noqa: E402
+import reindex  # noqa: E402
 import reread  # noqa: E402
 import record_access  # noqa: E402
 import record_rag  # noqa: E402
@@ -1503,6 +1507,12 @@ def _store_index(path):
     if info is None or data is None:
         raise RuntimeError("stored file missing")
     size, mtime = info
+    return _index_content(path, data, size, mtime)
+
+
+def _index_content(path, data, size, mtime):
+    """The sync's file/check and content steps for bytes the box holds or has
+    fetched, then the graph; the same path a ViVeSecBox sync takes."""
     corpus_id = corpus.corpus_id_of_path(path)
     head = base64.b64encode(data[:256]).decode("ascii")
     flat = _flat_acl(path)
@@ -1605,6 +1615,75 @@ def _store_scanning(path):
         return STORE.kind(path) is None and bool(STORE.pending_for(path))
     except drivestore.StoreError:
         return False
+
+
+# Reindexing a drive on an administrator's request (AG8, reindex.py): the drive's
+# files go through the sync's own index path again, one drive at a time, in a
+# heavy slot of the scheduler.
+REINDEX = reindex.Runs()
+REINDEX_USER = "~reindex"
+
+
+def _box_index(path, box_user):
+    """Index one file of a ViVeSecBox drive again: fetched over ws-fs as
+    `box_user` (the box applies its own access rules), then the sync's check
+    and content steps. A file the box says it no longer has is dropped."""
+    if STORAGE.is_locked() or _PRESENCE_LOST[0]:
+        raise reindex.Abort("storage_locked")
+    meta = MIRROR.get(path)
+    if meta is None or not meta.get("file"):
+        return {"status": "gone"}
+    try:
+        header, data = WSFS.get_file(box_user, path, timeout=GETFILE_TIMEOUT)
+    except wsfs.ChannelError:
+        raise reindex.Abort("no_channel")
+    error = (header or {}).get("error")
+    if error in ("not-found", "missing"):
+        _store_unindex(path)
+        return {"status": "gone"}
+    if error:
+        raise RuntimeError(str(error))
+    if not data:
+        raise RuntimeError("the box returned no file content")
+    size = meta.get("size")
+    return _index_content(path, data, len(data) if size is None else size, meta.get("mtime"))
+
+
+def _reindex_plan(drive):
+    """[(action, path)] for one drive. The box's own rooms: every stored file is
+    indexed again and what the index holds but the disk no longer does is
+    dropped. A ViVeSecBox drive: every file the box announced; the box answers
+    for the ones it no longer has."""
+    files = sorted(p for p in MIRROR.paths_under(drive) if (MIRROR.get(p) or {}).get("file"))
+    if not _store_holds(drive):
+        return [(reindex.INDEX, p) for p in files]
+    stored = sorted(p for p in STORE.walk(drive) if STORE.kind(p) == "file")
+    held = set(stored)
+    return ([(reindex.INDEX, p) for p in stored]
+            + [(reindex.DROP, p) for p in files if p not in held])
+
+
+def _reindex_drop(path):
+    """Drop a file the disk lacked when the plan was made, unless it arrived since."""
+    if STORE.kind(path) == "file" or _store_scanning(path):
+        return
+    _store_unindex(path)
+
+
+def _store_reindex_file(path):
+    if STORAGE.is_locked() or _PRESENCE_LOST[0]:
+        raise reindex.Abort("storage_locked")
+    return _store_index(path)
+
+
+def _reindex_worker(drive, box_user, user, cancel_event=None):
+    index = _store_reindex_file if _store_holds(drive) else (lambda path: _box_index(path, box_user))
+    with gpu_gate.work_class("background"):
+        reindex.run(REINDEX, drive, _reindex_plan, index, _reindex_drop, cancel_event)
+    state = REINDEX.get(drive) or {}
+    STORE.event("reindex_" + str(state.get("status")), user, drive,
+                **{key: state.get(key) for key in ("total", "indexed", "skipped", "removed",
+                                                   "failed", "error")})
 
 
 # The viewer's simplified preview of office documents (/ui/file/preview): what the
@@ -6834,6 +6913,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/questions/list": self._admin_questions_list,
                 "/api/v1/ui/admin/questions/hide": self._admin_questions_hide,
                 "/api/v1/ui/admin/questions/regenerate": self._admin_questions_regenerate,
+                "/api/v1/ui/admin/reindex/list": self._admin_reindex_list,
+                "/api/v1/ui/admin/reindex/start": self._admin_reindex_start,
                 "/api/v1/ui/querylog": self._ui_querylog,
                 "/api/v1/ui/link/preview": self._link_preview,
                 "/api/v1/ui/link/confirm": self._link_confirm,
@@ -12077,6 +12158,70 @@ class Handler(BaseHTTPRequestHandler):
         _doc_questions_tick()
         self._admin_event("questions_regenerate", caller, drive)
         self._send(202, {"ok": True, "queued": True})
+
+    # -- reindexing a drive (AG8, reindex.py) --------------------------------------
+    def _admin_reindex_drives(self, caller):
+        """The drives this administrator may reindex: those of the questions
+        list plus the rooms on disk, within the administrator's reach."""
+        roots = set(self._admin_question_drives(caller))
+        if STORE.enabled:
+            reach = self._admin_reach(caller)
+            roots.update(r for r in STORE.rooms()
+                         if corpus.drive_root_of_path(r) == r and reach(r))
+        return sorted(roots)
+
+    def _admin_reindex_list(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        drives = []
+        for root in self._admin_reindex_drives(caller):
+            drives.append({"drive": root, "name": root.rsplit("/", 1)[-1],
+                           "kind": "store" if _store_holds(root) else "box",
+                           "files": sum(1 for p in MIRROR.paths_under(root)
+                                        if (MIRROR.get(p) or {}).get("file")),
+                           "run": REINDEX.get(root)})
+        self._send(200, {"ok": True, "drives": drives,
+                         "channel": WSFS.connected() if TWO_CHANNEL else None})
+
+    def _admin_reindex_start(self):
+        """Send one drive's files through the index again, in the background.
+        The drive is decided here, never by the page: only one this administrator
+        reaches, one run at a time."""
+        caller = self._admin_caller()
+        if caller is None or self._locked_guard():
+            return
+        if POWER.draining():
+            self._send(409, {"ok": False, "error": "box_shutting_down"})
+            return
+        payload = self._read_json()
+        drive = corpus.norm(str((payload if isinstance(payload, dict) else {}).get("drive")
+                                or "").strip())
+        if not drive or drive not in self._admin_reindex_drives(caller):
+            self._send(404, {"ok": False, "error": "unknown drive"})
+            return
+        box_user = self._box_user()
+        if not _store_holds(drive):
+            if not box_user:
+                self._send(409, {"ok": False, "error": "no_box_user"})
+                return
+            if not WSFS.connected():
+                self._send(503, {"ok": False, "error": "no_channel"})
+                return
+        try:
+            REINDEX.begin(drive, caller.user)
+        except reindex.Busy:
+            self._send(409, {"ok": False, "error": "already_running", "run": REINDEX.get(drive)})
+            return
+        try:
+            HEAVY_SCHEDULER.submit(uuid.uuid4().hex, REINDEX_USER, drive,
+                                   (drive, box_user, caller.user), worker=_reindex_worker)
+        except scheduler.QueueFull:
+            REINDEX.finish(drive, reindex.FAILED, "busy")
+            self._send(503, {"ok": False, "error": "busy"})
+            return
+        self._admin_event("reindex_start", caller, drive)
+        self._send(202, {"ok": True, "run": REINDEX.get(drive)})
 
     def _admin_company_fact(self):
         def work(payload, user, base):

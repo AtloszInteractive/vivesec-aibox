@@ -8471,6 +8471,111 @@ const M: Record<string, Tri> = {
     "Et rums spørgsmål lavet igen",
     "Fragen eines Raums neu erstellt",
   ],
+  "Reindexing of a drive started": [
+    "Egy meghajtó újraindexelése elindítva",
+    "Genindeksering af et drev startet",
+    "Neuindizierung eines Laufwerks gestartet",
+  ],
+  "Reindexing of a drive finished": [
+    "Egy meghajtó újraindexelése befejeződött",
+    "Genindeksering af et drev afsluttet",
+    "Neuindizierung eines Laufwerks abgeschlossen",
+  ],
+  "Reindexing of a drive failed": [
+    "Egy meghajtó újraindexelése sikertelen",
+    "Genindeksering af et drev mislykkedes",
+    "Neuindizierung eines Laufwerks fehlgeschlagen",
+  ],
+  "Reindexing of a drive cancelled": [
+    "Egy meghajtó újraindexelése megszakítva",
+    "Genindeksering af et drev annulleret",
+    "Neuindizierung eines Laufwerks abgebrochen",
+  ],
+  "Reindex drives": ["Meghajtók újraindexelése", "Genindeksér drev", "Laufwerke neu indizieren"],
+  "Sends the files of a drive through the index again: new and changed files are read, files that are gone are removed. Use it when a document does not seem to be up to date. It runs in the background and questions are answered first.":
+    [
+      "A meghajtó fájljait újra átfuttatja az indexen: az új és módosult fájlokat beolvassa, az már nem létezőket eltávolítja. Akkor használja, ha egy dokumentum nem tűnik naprakésznek. A háttérben fut, a kérdéseket előbb válaszolja meg.",
+      "Sender et drevs filer gennem indekset igen: nye og ændrede filer læses, filer der er væk fjernes. Brug det, når et dokument ikke ser ud til at være opdateret. Det kører i baggrunden, og spørgsmål besvares først.",
+      "Schickt die Dateien eines Laufwerks erneut durch den Index: neue und geänderte Dateien werden gelesen, nicht mehr vorhandene entfernt. Nutzen Sie es, wenn ein Dokument nicht aktuell wirkt. Es läuft im Hintergrund, Fragen werden zuerst beantwortet.",
+    ],
+  "There are no drives to reindex yet.": [
+    "Még nincs újraindexelhető meghajtó.",
+    "Der er endnu ingen drev at genindeksere.",
+    "Es gibt noch keine Laufwerke zum Neuindizieren.",
+  ],
+  "Reindex the drive {name}?": [
+    "Újraindexeli a(z) {name} meghajtót?",
+    "Vil du genindeksere drevet {name}?",
+    "Laufwerk {name} neu indizieren?",
+  ],
+  "Every file of the drive is read and indexed again, in the background. For a large drive this can take a long time; the drive stays searchable meanwhile.":
+    [
+      "A meghajtó minden fájlját újra beolvassa és indexeli a háttérben. Nagy meghajtónál ez sokáig tarthat; közben a meghajtó kereshető marad.",
+      "Alle drevets filer læses og indekseres igen i baggrunden. For et stort drev kan det tage lang tid; drevet kan stadig søges i imens.",
+      "Jede Datei des Laufwerks wird im Hintergrund erneut gelesen und indiziert. Bei einem großen Laufwerk kann das lange dauern; das Laufwerk bleibt dabei durchsuchbar.",
+    ],
+  "Start reindexing": ["Újraindexelés indítása", "Start genindeksering", "Neuindizierung starten"],
+  Reindex: ["Újraindexelés", "Genindeksér", "Neu indizieren"],
+  "ViVeSecBox drive": ["ViVeSecBox meghajtó", "ViVeSecBox-drev", "ViVeSecBox-Laufwerk"],
+  "Room on this box": ["Szoba ezen a boxon", "Rum på denne boks", "Raum auf dieser Box"],
+  "Waiting for its turn": ["Sorára vár", "Venter på tur", "Wartet auf die Reihe"],
+  Reindexing: ["Újraindexelés folyik", "Genindekserer", "Wird neu indiziert"],
+  Reindexed: ["Újraindexelve", "Genindekseret", "Neu indiziert"],
+  "Reindexing failed": [
+    "Az újraindexelés sikertelen",
+    "Genindeksering mislykkedes",
+    "Neuindizierung fehlgeschlagen",
+  ],
+  "Reindexing cancelled": [
+    "Az újraindexelés megszakítva",
+    "Genindeksering annulleret",
+    "Neuindizierung abgebrochen",
+  ],
+  "{done} of {total} files": [
+    "{done} / {total} fájl",
+    "{done} af {total} filer",
+    "{done} von {total} Dateien",
+  ],
+  "{indexed} indexed, {skipped} skipped, {removed} removed, {failed} failed": [
+    "{indexed} indexelve, {skipped} kihagyva, {removed} eltávolítva, {failed} sikertelen",
+    "{indexed} indekseret, {skipped} sprunget over, {removed} fjernet, {failed} mislykkedes",
+    "{indexed} indiziert, {skipped} übersprungen, {removed} entfernt, {failed} fehlgeschlagen",
+  ],
+  "This drive is already being reindexed.": [
+    "Ezt a meghajtót már újraindexelik.",
+    "Dette drev genindekseres allerede.",
+    "Dieses Laufwerk wird bereits neu indiziert.",
+  ],
+  "The ViVeSecBox is not connected, so its files cannot be read.": [
+    "A ViVeSecBox nincs csatlakoztatva, ezért a fájljai nem olvashatók.",
+    "ViVeSecBox er ikke forbundet, så dens filer kan ikke læses.",
+    "Die ViVeSecBox ist nicht verbunden, daher können ihre Dateien nicht gelesen werden.",
+  ],
+  "This account is not linked to a ViVeSecBox user, so the files of the drive cannot be read.": [
+    "Ez a fiók nincs ViVeSecBox-felhasználóhoz kötve, ezért a meghajtó fájljai nem olvashatók.",
+    "Denne konto er ikke knyttet til en ViVeSecBox-bruger, så drevets filer kan ikke læses.",
+    "Dieses Konto ist keinem ViVeSecBox-Benutzer zugeordnet, daher können die Dateien des Laufwerks nicht gelesen werden.",
+  ],
+  "The AI Box is busy with other background work. Try again in a moment.": [
+    "Az AI Box más háttérmunkával van elfoglalva. Próbálja újra egy pillanat múlva.",
+    "AI Box er optaget af andet baggrundsarbejde. Prøv igen om lidt.",
+    "Die AI Box ist mit anderer Hintergrundarbeit beschäftigt. Versuchen Sie es gleich noch einmal.",
+  ],
+  "The storage is locked, so nothing can be indexed now.": [
+    "A tároló zárolva van, ezért most semmi sem indexelhető.",
+    "Lageret er låst, så intet kan indekseres nu.",
+    "Der Speicher ist gesperrt, daher kann jetzt nichts indiziert werden.",
+  ],
+  "The drive was not found.": [
+    "A meghajtó nem található.",
+    "Drevet blev ikke fundet.",
+    "Das Laufwerk wurde nicht gefunden.",
+  ],
+  "The reindexing failed. The event log has the details.": [
+    "Az újraindexelés sikertelen volt. A részletek az eseménynaplóban vannak.",
+    "Genindekseringen mislykkedes. Hændelsesloggen har detaljerne.",
+    "Die Neuindizierung ist fehlgeschlagen. Details stehen im Ereignisprotokoll.",
+  ],
   "An update of the AI Box was being installed. Try again when it is finished.": [
     "Éppen az AI Box frissítése települt. Próbálja újra, ha befejeződött.",
     "En opdatering af AI Box blev installeret. Prøv igen, når den er færdig.",

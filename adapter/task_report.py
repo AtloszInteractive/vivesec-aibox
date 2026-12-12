@@ -94,6 +94,7 @@ import rank_claims
 import report_layout
 import source_instruction
 import spelling
+import task_figures
 import templates
 import xlsx
 
@@ -1571,12 +1572,22 @@ def _spec_fields(table, origin, keys, specs):
     return fields
 
 
-def _tables(result):
+def _tables(result, lang="en"):
     tables = []
     specs = _specs(result)
+    labels = task_figures.LABELS.get(lang) or task_figures.LABELS["en"]
     for index, table in enumerate(result.get("tables") or [], 1):
         rows = [list(row) for row in table.get("rows") or []]
         columns = [str(label) for label in table.get("columns") or []]
+        # 47/2 (AG7, UC39): the box's figure codes in the task language, also in a plan's
+        # table taken from it (a "figure" column of nothing but those codes)
+        if "figure" in columns:
+            at = columns.index("figure")
+            values = {row[at] for row in rows if at < len(row) and row[at] not in (None, "")}
+            if values and all(isinstance(v, str) and v in labels for v in values):
+                for row in rows:
+                    if at < len(row) and row[at] in labels:
+                        row[at] = labels[row[at]]
         formats = resolve_formats(table.get("formats"), rows)[:len(columns)] or \
             ["auto"] * len(columns)
         formats += ["auto"] * (len(columns) - len(formats))
@@ -1834,7 +1845,7 @@ def param_value(row, lang):
 def _base(result, lang):
     plan = result.get("plan") or {}
     stop = result.get("error") or None
-    tables = _tables(result)
+    tables = _tables(result, lang)
     return {
         "version": VERSION, "lang": lang, "status": result.get("status"),
         "request": result.get("request"), "title": "", "summary": "", "sections": [],
