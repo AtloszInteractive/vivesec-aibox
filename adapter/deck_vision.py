@@ -14,7 +14,7 @@ would notice, slide by slide, from a fixed list, and the code makes the fixes on
                 text the notes of the one kept
     language    a word not in the deck's language: replaced where it stands on that slide
                 (title, bullets, columns, key-figure labels); never a word with a digit, so
-                no figure changes
+                no figure changes, nor another form of the same word ("trend" / "trendek")
 
 The model never writes the slides: it only points. One round: the deck is not drawn again. The
 cover and the closing slide are never dropped, the sources slide is not the deck's (never
@@ -26,6 +26,7 @@ no pictures, no model, a reply that is no JSON) leaves the deck as it was. Pure 
     check(report, write, pictures, model)  the fixes made ([{"slide", "problem"}]) or None;
                                            report["deck"]["vision"] records the check
 """
+import difflib
 import io
 import os
 import posixpath
@@ -45,6 +46,7 @@ TIMEOUT = 600.0
 CROWDED_BULLETS = 3
 CROWDED_CHARS = 90          # a kept bullet of a crowded slide longer than this: its first sentence
 MAX_WORD = 60
+SPELL_CUTOFF = 0.88         # a replacement this close to a word the report writes is that word
 
 _P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -108,6 +110,13 @@ def _same(a, b):
     return " ".join(str(a or "").split()).casefold() == " ".join(str(b or "").split()).casefold()
 
 
+def _inflected(wrong, right):
+    """Two forms of one word ("trend" / "trendek"): a word's ending, not another language."""
+    a, b = wrong.casefold(), right.casefold()
+    common = len(os.path.commonprefix([a, b]))
+    return common >= max(4, min(len(a), len(b)) - 1)
+
+
 def slide_map(titles, slides):
     """The deck record's slide index of each written slide, None for one that is not the
     record's (the sources). A table's continuation slides ("Title (2/3)") are their slide's."""
@@ -138,8 +147,9 @@ another element, or is too small to read.
 - "duplicate": the slide says the same as another slide; give that slide's number in "same_as".
 - "language": a word that is not %(language)s, the presentation's language (e.g. an English word \
 in a %(language)s sentence); give the word exactly as it is written in "wrong" and the \
-%(language)s word in "right". Names, product names, abbreviations and usual technical terms are \
-not problems.
+%(language)s word in "right". Names, product names, abbreviations, usual technical terms and \
+words in use in %(language)s (also borrowed ones, e.g. trend, marketing, online) are not \
+problems; neither is a word's form or ending.
 
 Do not report colours, fonts, the design or whether the content is right. The title slide and \
 the sources slide are fine unless their text is cut off.
@@ -196,7 +206,7 @@ def issues_of(data, count):
             issue["same_as"] = other
         if item["problem"] == "language":
             wrong, right = _word(item.get("wrong")), _word(item.get("right"))
-            if not wrong or not right or _same(wrong, right):
+            if not wrong or not right or _same(wrong, right) or _inflected(wrong, right):
                 continue
             issue.update(wrong=wrong, right=right)
         out.append(issue)
@@ -377,6 +387,41 @@ def check(report, write, pictures, model):
         return None
 
 
+def _words(value, out):
+    if isinstance(value, str):
+        out.update(re.findall(r"[^\W\d_]{4,}", value))
+    elif isinstance(value, dict):
+        for item in value.values():
+            _words(item, out)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _words(item, out)
+    return out
+
+
+def _spelled(issues, report):
+    """A replacement word the model misspelled ("konisztensen") is the report's own spelling
+    when the report writes a word that close ("konzisztensen")."""
+    if not any(issue["problem"] == "language" for issue in issues):
+        return issues
+    known = {}
+    for word in _words(report, set()):
+        known.setdefault(word.casefold(), word)
+    for issue in issues:
+        if issue["problem"] != "language" or " " in issue["right"]:
+            continue
+        right = issue["right"].casefold()
+        if right in known:
+            continue
+        close = difflib.get_close_matches(right, list(known), n=1, cutoff=SPELL_CUTOFF)
+        if close and close[0] != issue["wrong"].casefold() and \
+                not _inflected(issue["wrong"], close[0]):
+            word = known[close[0]]
+            first = word[:1].upper() if issue["right"][:1].isupper() else word[:1].lower()
+            issue["right"] = first + word[1:]
+    return issues
+
+
 def _check(report, write, pictures, model):
     deck = report["deck"]
     data = write(report)
@@ -400,7 +445,7 @@ def _check(report, write, pictures, model):
     except task_report.ReportError as e:
         _warn("deck check reply not used: %s" % e)
         return None
-    issues = issues_of(found, len(titles))
+    issues = _spelled(issues_of(found, len(titles)), report)
     fixed_slides, done = _fix(slides, issues, index)
     if done:
         deck["slides"] = fixed_slides

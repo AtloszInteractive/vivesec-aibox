@@ -216,7 +216,8 @@ def _table_slides(slide, chunks, area, chain):
         first_room -= docgen.text_height([(text, kind == "b") for kind, text in last], width,
                                          docgen.TABLE_TEXT_SIZE) + docgen.TABLE_GAP
     base = table.get("size") or (1200 if len(header) <= 4 else 1000)
-    sizes = [size for size in TABLE_SIZES if size <= base] or [base]
+    # a size set before (a second pass: the built-in look) is kept when it still fits
+    sizes = [base] + [size for size in TABLE_SIZES if size < base]
     largest = sizes[0]
     if not table.get("size"):
         top = next((size for columns, size in GROW_SIZES if len(header) <= columns), base)

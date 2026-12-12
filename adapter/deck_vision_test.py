@@ -76,6 +76,7 @@ class DeckVisionTest(unittest.TestCase):
             {"slide": 4, "problem": "crowded"},
             {"slide": 5, "problem": "duplicate", "same_as": 3},
             {"slide": 4, "problem": "language", "wrong": "84,6%", "right": "85%"},
+            {"slide": 4, "problem": "language", "wrong": "gépek", "right": "gépeken"},
             {"slide": 4, "problem": "ugly"}, {"slide": 99, "problem": "crowded"},
             {"slide": 8, "problem": "crowded"}]})
         done = deck_vision.check(report, write, pictures, model)
@@ -150,6 +151,18 @@ class DeckVisionTest(unittest.TestCase):
         slides = [{"title": "A"}, {"title": "B"}]
         self.assertEqual(deck_vision.slide_map(["A", "B (1/2)", "B (2/2)", "Források"], slides),
                          [0, 1, 1, None])
+
+    def test_a_misspelled_replacement_takes_the_reports_own_spelling(self):
+        report = {"deck": {"slides": [{"title": "Budapest constantly nőtt",
+                                       "bullets": ["Konzisztensen emelkedő pálya"]}]}}
+
+        def fixed(right):
+            issue = {"slide": 1, "problem": "language", "wrong": "constantly", "right": right}
+            return deck_vision._spelled([issue], report)[0]["right"]
+
+        self.assertEqual(fixed("konisztensen"), "konzisztensen")
+        self.assertEqual(fixed("Konisztensen"), "Konzisztensen")
+        self.assertEqual(fixed("állandóan"), "állandóan")      # nothing close: as the model wrote
 
 
 if __name__ == "__main__":

@@ -46,6 +46,8 @@ import template_score
 import company_profile  # noqa: E402
 import confidence  # noqa: E402
 import deck_outline  # noqa: E402
+import deck_render_client  # noqa: E402
+import deck_vision  # noqa: E402
 import gpu_gate  # noqa: E402
 import office_task  # noqa: E402
 import ooxml_guard  # noqa: E402
@@ -141,6 +143,11 @@ def company_facts(set_dir):
 
 def _render_fallback(report, fmt):
     return office_task.render(report, fmt)
+
+
+# the slide pictures of a deck, pictures(pptx, width) -> [PNG] or None (--deck-render-url);
+# None: no visual check of a designed deck, as a box without a renderer
+DECK_PICTURES = None
 
 
 def run_task(set_dir, case_id, facts, model=None, limits=None, answer=False):
@@ -239,6 +246,14 @@ def run_task(set_dir, case_id, facts, model=None, limits=None, answer=False):
             report["deck"] = deck
         record["deck"] = bool(deck)
         record["seconds"]["deck"] = round(time.monotonic() - begun, 2)
+        # item 7: the designed deck looked at, as service._task_job does with a renderer
+        if deck and DECK_PICTURES is not None and deck_vision.applies(report):
+            begun = time.monotonic()
+            metered.phase = "deck_check"
+            deck_vision.check(report, lambda checked: office_task.render(checked, "pptx"),
+                              DECK_PICTURES, metered)
+            record["deck_vision"] = report["deck"].get("vision")
+            record["seconds"]["deck_check"] = round(time.monotonic() - begun, 2)
 
         begun = time.monotonic()
         metered.phase = "fill"
@@ -542,6 +557,9 @@ def cmd_run(args):
     llm.GENERATE = "on"
     # ... and the broker does not stream
     os.environ["ADAPTER_STREAM"] = "off"
+    global DECK_PICTURES
+    if getattr(args, "deck_render_url", None):
+        DECK_PICTURES = deck_render_client.DeckRenderer(args.deck_render_url).render
     facts = company_facts(args.set)
     chosen = [(c, p) for c, p, _, _ in SCENARIOS
               if not args.scenarios or scenario_id(c, p) in args.scenarios]
@@ -841,6 +859,9 @@ def main(argv=None):
     run.add_argument("--ask", choices=["assume", "answer"], default="assume",
                      help="a task's question: computed with its default (assume), or the "
                           "box's path: answered with its default, the task runs again")
+    run.add_argument("--deck-render-url",
+                     help="the deck renderer (deck_render, loopback): a designed deck gets "
+                          "the visual check (deck_vision) as on a box with a renderer")
     run.set_defaults(run=cmd_run)
     convert = sub.add_parser("convert", help="open every output in LibreOffice (docker)")
     convert.add_argument("--out", required=True)

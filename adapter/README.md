@@ -4380,11 +4380,15 @@ sample's old one.
   the notes; of two duplicates the plainer one goes (never the cover or the
   closing slide), its text in the other's notes; an empty key-figure slide takes
   the bullets of the next short bullet slide, a slide with only a title goes; a
-  wrong word is replaced as a whole word. At least 3 slides stay, no figure is
-  changed, and there is no second round. `deck.vision` records `{slides, issues,
-  fixed}`. No renderer, no pictures, a failed call or an unusable reply leaves the
-  deck as it was. Key figures without text under them are larger cards in the
-  middle of the slide.
+  wrong word is replaced as a whole word (never a word with a digit, nor another
+  form of the same word, "trend" → "trendek"; a replacement misspelled close to a
+  word the report writes takes the report's spelling). At least 3 slides stay, no
+  figure is changed, and there is no second round. The check looks at the deck on
+  the default master, as the preview does; its fixes are to the deck's content, so
+  a filled sample presentation gets them too. `deck.vision` records `{slides,
+  issues, fixed}`. No renderer, no pictures, a failed call or an unusable reply
+  leaves the deck as it was. Key figures without text under them are larger cards
+  in the middle of the slide.
 - **Native charts** (`deck_chart.py`). A slide's chart (a designed slide's
   `bar`/`line`/`pie` of up to 3 series and 12 categories, or the points of a chat
   answer's `Chart:` line) is a `c:chart` part under the slide's text, on the

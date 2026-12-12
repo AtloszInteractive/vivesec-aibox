@@ -493,6 +493,12 @@ class TableSlideTest(unittest.TestCase):
         fixed = long_table(4)
         fixed["table"]["size"] = 1000
         self.assertEqual(pptx_master.split_slides([fixed])[0]["table"]["size"], 1000)
+        # the built-in look splits the deck twice: a grown table stays grown
+        grown = pptx_master.split_slides([long_table(4)])
+        self.assertEqual(pptx_master.split_slides(grown)[0]["table"]["size"], 1800)
+        deck = docgen.render_pptx("", "T", slides=grown)
+        slide = zipfile.ZipFile(io.BytesIO(deck)).read("ppt/slides/slide1.xml").decode()
+        self.assertIn('sz="1800"', slide)
 
     def test_a_twelve_row_table_with_a_line_of_text_is_one_slide(self):
         slide = long_table(12, columns=4)
