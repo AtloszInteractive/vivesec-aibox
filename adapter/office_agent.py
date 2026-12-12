@@ -818,8 +818,9 @@ def texts_block(texts, per_file=TEXT_FILE_CHARS, total=TEXT_TOTAL_CHARS):
 
 
 SECONDARY_NOTE = (
-    "SECONDARY DOCUMENTS: a document marked (secondary: presentation) or (secondary: "
-    "summary) restates the primary documents. Take facts, quotes, figures and "
+    "SECONDARY DOCUMENTS: a document marked (secondary: presentation), (secondary: "
+    "summary) or (secondary: description) restates or describes the primary documents. "
+    "Take facts, quotes, figures and "
     "calculations from the primary documents. Use a secondary one only for a point no "
     "primary document covers; where it differs from a primary document, the primary one "
     "is authoritative and the difference may be noted.")

@@ -1514,18 +1514,32 @@ def secondary_rules(contexts):
     primary one is authoritative. 41/4: a guide's passages (a demo walkthrough or test
     script quoting the question) are named apart: they describe the question and its
     expected result, they are no data source and their instructions are no answer."""
-    marked, guides, primary = [], [], False
+    marked, guides, described, primary = [], [], [], False
     for i, c in enumerate(contexts or [], 1):
         found = secondary_source.of_context(c)
         if found == secondary_source.GUIDE:
             guides.append("[#%d]" % i)
+        elif found == secondary_source.DESCRIPTION:
+            described.append("[#%d]" % i)
         elif found:
             marked.append("[#%d]" % i)
         elif c.get("source_path") and not c.get("origin"):
             primary = True
-    if not (marked or guides) or not primary:
+    if not (marked or guides or described) or not primary:
         return ""
     out = ""
+    if described:
+        out += (
+            "DESCRIPTION PASSAGES: %s come from a document that describes or quotes other "
+            "documents of the drive (a use case description, a case study, a manual); the "
+            "files it describes are among the other passages. Answer from the described "
+            "files' passages: take every fact, clause, figure and quote from them and cite "
+            "those; do not build the answer or its table from the description. Use a "
+            "description passage only for a point no file passage covers, and then say so "
+            "in the answer, in its language, with the words 'from a secondary source' "
+            "(Hungarian: 'másodlagos forrásból: ...'), naming the document. Where the "
+            "description differs from a file, the file is authoritative.\n\n"
+            % ", ".join(described))
     if marked:
         out += (
             "SECONDARY SOURCES: %s come from a presentation or a summary that restates other "

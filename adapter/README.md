@@ -1482,6 +1482,20 @@ primary passages stand beside it. The Office chat's focus checks (`uncertain`,
 longer pulls the chat off the case folder onto the whole drive. Alone a guide is
 used as before. The task mode does not tell guides apart.
 
+A description (46/1, AG3) is a fourth kind: a document that describes other files of the
+drive, such as a use case description, a case study or a manual (the .62 demo drive: a PDF
+of the demo cases quoting the two contracts and the policy took half of the passages of
+demo 08). A file name with a use case or case study word, a manual or catalogue name whose
+passages also name another file, or a document naming at least two other files with their
+extension, beside those files in the candidates, is marked `source_kind` `description`
+(it replaces a presentation mark; a guide stays a guide). Its passages give their slots to
+primary candidates within four times `RAG_SECONDARY_MARGIN`; the chat's focus checks pass
+them over; the adapter labels them `[description]` and a `DESCRIPTION PASSAGES` rule tells
+the model to answer from the files and, where a point is only in the description, to say
+"from a secondary source" (Hungarian: "másodlagos forrásból: ..."). In the task mode a
+whole file describing the others is a secondary file (`secondary: description`). Alone
+(no other file among the candidates) nothing changes. The switches are the same as above.
+
 `RAG_SECONDARY_SOURCES=off` restores the old ranking without marks;
 `ADAPTER_SECONDARY_SOURCES=off` ignores the marks and marks nothing in the task
 mode. Known risk: a primary document whose name holds one of the words (for
