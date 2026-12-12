@@ -107,7 +107,7 @@ class RegisterClaimsTest(unittest.TestCase):
         self.assertNotIn("| **M-26-04420** |", text)
         self.assertNotIn("---\n\n---", text)
         self.assertIn("## 2. Ellentmondó bejegyzés", text)
-        self.assertIn("## 4. Összegzés", text)
+        self.assertIn("## 3. Összegzés", text)
         self.assertIn("\nA LIMS-export szerint a beérkezés 09:12-kor", text)
         self.assertIn("| **M-26-04423** | Ellentmondó beérkezési időpont", text)
         self.assertIn("M-26-04420", note)
@@ -144,6 +144,37 @@ class RegisterClaimsTest(unittest.TestCase):
         ])
         self.assertEqual(rcl.found(answer, contexts()), [])
         self.assertEqual(rcl.fix(answer, contexts(), "Hungarian"), (answer, ""))
+
+    def test_a_wrong_list_item_goes_with_its_footnote_and_the_numbering_goes_on(self):
+        # 46/2 (AG4): the item's claim spans its sub-lines; the footnote only said "not
+        # verifiable"; the summary counts the items
+        answer = "\n".join([
+            "## Eltérések", "",
+            "1. **M-26-04425** – Teljes hiány az eseménynaplóban.",
+            "2. **M-26-04423** – Beérkezés: LIMS 09:12, napló 10:20.",
+            "3. **M-26-04420** – Eszközeltérés",
+            "   - Bejelentés: H-3 hűtő",
+            "   - LIMS: KA-01 analizátor",
+            "   - Megjegyzés: nem igazolható¹",
+            "4. **M-26-04424** – Más.", "",
+            "¹ nem igazolható a nyers adatokból.", "",
+            "Összesen 4 eltérés van."])
+        self.assertEqual([i[1] for i in rcl.found(answer, contexts())], ["M-26-04420"])
+        text, note = rcl.fix(answer, contexts(), "Hungarian")
+        self.assertNotIn("04420", text)
+        self.assertNotIn("¹", text)
+        self.assertIn("\n3. **M-26-04424** – Más.", text)
+        self.assertIn("Összesen 3 eltérés van.", text)
+        self.assertIn("M-26-04420", note)
+        self.assertEqual(rcl.found(text, contexts()), [])
+
+    def test_a_multi_sentence_item_and_a_bold_paragraph_go_whole(self):
+        answer = ("- **M-26-04420** – A bejelentés eltérést jelez. A jelentés a H-3 hűtőt, a LIMS "
+                  "a KA-01 analizátort adja.\n- **M-26-04425** – Teljes hiány.\n\n"
+                  "**M-26-04420** – a bejelentés H-3 hűtőt említ.\nA LIMS KA-01 analizátort "
+                  "ír, ez eltérés.\n\n**M-26-04423** – x.")
+        text, _ = rcl.fix(answer, contexts(), "Hungarian")
+        self.assertEqual(text, "- **M-26-04425** – Teljes hiány.\n\n**M-26-04423** – x.")
 
     def test_an_incomplete_comparison_settles_nothing(self):
         partial = contexts(note="(12 further rows of this sheet were not indexed)")
