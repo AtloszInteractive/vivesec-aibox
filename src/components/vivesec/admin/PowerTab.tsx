@@ -10,7 +10,7 @@
 // (a shell) shows up too: the page polls every few seconds to catch them.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Power, RotateCcw, Server } from "lucide-react";
+import { Power, RotateCcw, Server } from "lucide-react";
 
 import {
   AdminError,
@@ -560,7 +560,6 @@ function HostCard({
     host.memory.total != null && host.memory.available != null
       ? host.memory.total - host.memory.available
       : null;
-  const tone = (ok: boolean, warn = false) => (ok ? "ok" : warn ? "warn" : "bad");
   return (
     <Card title={tm("Machine status")} icon={<Server className="h-4 w-4" />}>
       <div className="space-y-3 text-xs">
@@ -632,39 +631,6 @@ function HostCard({
           <dt className="text-ink/50">{tm("Reported at")}</dt>
           <dd className="text-ink/60">{formatTime(host.at, lang)}</dd>
         </dl>
-
-        {(host.containers.length > 0 || host.units.length > 0) && (
-          <div>
-            <div className="mb-1.5 flex items-center gap-1.5 text-[11px] text-ink/50">
-              <Activity className="h-3.5 w-3.5" />
-              {tm("Services")}
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {host.containers.map((c) => (
-                <Badge
-                  key={c.name}
-                  tone={tone(
-                    c.state === "running" && c.health !== "unhealthy",
-                    c.state === "restarting" || c.health === "starting",
-                  )}
-                >
-                  {c.name}: {c.health ? `${c.state}, ${c.health}` : c.state}
-                </Badge>
-              ))}
-              {host.units.map((u) => (
-                <Badge
-                  key={u.name}
-                  tone={tone(
-                    u.active === "active",
-                    u.active === "inactive" || u.active === "activating",
-                  )}
-                >
-                  {u.name}: {u.sub ?? u.active}
-                </Badge>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
     </Card>
   );

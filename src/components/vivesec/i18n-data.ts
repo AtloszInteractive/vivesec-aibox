@@ -6282,7 +6282,6 @@ const M: Record<string, Tri> = {
     "{running} laufen, {queued} warten",
   ],
   "Reported at": ["Jelentés ideje", "Rapporteret", "Gemeldet um"],
-  Services: ["Szolgáltatások", "Tjenester", "Dienste"],
   "{free} free of {total}": [
     "{free} szabad ({total}-ból)",
     "{free} fri af {total}",

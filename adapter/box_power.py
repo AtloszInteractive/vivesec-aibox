@@ -5,7 +5,8 @@ The adapter runs in a container without rights over the machine. The host side
 folder with every instance's adapter (ADAPTER_POWER_DIR, /data/power):
 
   host.json     the host writes it every minute: uptime, load, memory, disks,
-                GPU, the encrypted volume, our containers and units
+                GPU, the encrypted volume, our containers and units (these two
+                stay on the machine: the page does not get them)
   state.json    the host writes it: the shutdown under way (draining: waiting
                 for the jobs of every instance; stopping: the machine goes
                 down) and how long the last one took
@@ -114,7 +115,6 @@ def clean_host(raw):
         "memory": {"total": _int(memory.get("total")), "available": _int(memory.get("available"))},
         "disks": [], "gpu": None,
         "vault": {"configured": _flag(vault.get("configured")), "open": _flag(vault.get("open"))},
-        "containers": [], "units": [],
         "enabled": _flag(raw.get("enabled")), "update_busy": _flag(raw.get("update_busy")),
         "drain_minutes": _int(raw.get("drain_minutes"), 1, 1440), "button": _flag(raw.get("button")),
     }
@@ -125,20 +125,6 @@ def clean_host(raw):
     if gpu is not None:
         out["gpu"] = {"name": _text(gpu.get("name")), "util": _num(gpu.get("util"), 0, 100),
                       "temp_c": _num(gpu.get("temp_c"), -50, 200), "power_w": _num(gpu.get("power_w"), 0, 10000)}
-    for item in _list(raw.get("containers"), 64):
-        if isinstance(item, dict) and _name(item.get("name")):
-            out["containers"].append({
-                "name": item["name"],
-                "state": _word(item.get("state"), ("created", "running", "restarting", "paused", "exited",
-                                                   "removing", "dead")) or "unknown",
-                "health": _word(item.get("health"), ("healthy", "unhealthy", "starting"))})
-    for item in _list(raw.get("units"), 64):
-        if isinstance(item, dict) and _name(item.get("name")):
-            out["units"].append({
-                "name": item["name"],
-                "active": _word(item.get("active"), ("active", "inactive", "failed", "activating",
-                                                     "deactivating", "reloading")) or "unknown",
-                "sub": _text(item.get("sub"), 24)})
     return out
 
 

@@ -109,13 +109,12 @@ class PowerChannelTest(unittest.TestCase):
         host, current = self.channel.host()
         self.assertTrue(current)
         self.assertNotIn("secret", host)
+        self.assertNotIn("containers", host)
+        self.assertNotIn("units", host)
         self.assertIsNone(host["load"])
         self.assertEqual(host["memory"], {"total": 128, "available": None})
         self.assertEqual(host["disks"], [{"name": "system", "total": 10, "free": 4}])
         self.assertEqual(host["gpu"], {"name": "NVIDIA GB10", "util": 9.0, "temp_c": 49.0, "power_w": 12.8})
-        self.assertEqual(host["containers"], [{"name": "vivesec-adapter", "state": "running", "health": None},
-                                              {"name": "vivesec-rag", "state": "unknown", "health": None}])
-        self.assertEqual(len(host["units"][0]["sub"]), 24)
         self.write("state.json", {"phase": "draining", "boot_id": BOOT, "reason": "<script>", "by": "a b",
                                   "instances": [{"name": "office", "running": 1, "queued": "2"}, {"name": "X"}]})
         state = self.channel.state()
