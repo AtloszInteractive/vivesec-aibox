@@ -466,6 +466,61 @@ class TaskRunTest(TaskHttpCase):
         self.assertEqual(self.wait(first)[1]["status"], "done")
         self.assertEqual(self.task("get", second)[1]["status"], "cancelled")
 
+    def test_a_task_is_refused_before_it_exists_while_the_box_shuts_down(self):
+        self.tasks.set_draining(True)
+        status, body = self.ask()
+        self.assertEqual((status, body["error"]), (409, "box_shutting_down"))
+        # the queue closed between the check and the submit: the job is dropped, not "cancelled"
+        with patch.object(self.tasks, "draining", return_value=False):
+            status, body = self.ask()
+        self.assertEqual((status, body["error"]), (409, "box_shutting_down"))
+        self.assertEqual(self.call("GET", "/api/v1/ui/jobs")[1]["jobs"], [])
+
+    def test_the_shutdown_counts_a_running_task_once(self):
+        self.model.hold = threading.Event()
+        self.addCleanup(self.model.hold.set)
+        self.ask()
+        self.assertTrue(self.model.entered.wait(5))
+        # it runs in the task queue and holds a heavy slot for its model call
+        self.assertEqual(self.service._power_job_counts(), (1, 0))
+
+    def test_a_task_cut_by_the_shutdown_stays_interrupted_with_its_reason(self):
+        import box_power
+        boot = "a1cae9ab-cefd-428a-8947-163eb5088a23"
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with open(os.path.join(folder.name, "state.json"), "w", encoding="utf-8") as handle:
+            json.dump({"phase": "stopping", "boot_id": boot, "action": "reboot",
+                       "mode": "now"}, handle)
+        self.model.hold = threading.Event()
+        self.addCleanup(self.model.hold.set)
+        job_id = self.ask()[1]["job_id"]
+        self.assertTrue(self.model.entered.wait(5))
+        with patch.object(self.service, "POWER", box_power.PowerChannel(folder.name, boot_id=boot)):
+            self.assertTrue(self.service._power_tick())
+        self.model.hold.set()
+        deadline = time.time() + 10
+        while self.tasks.counts() != (0, 0) and time.time() < deadline:
+            time.sleep(0.05)
+        job = self.task("get", job_id)[1]
+        self.assertEqual((job["status"], job["error"]), ("interrupted", "box_restart"))
+
+    def test_an_unfinished_job_of_a_restart_is_marked_with_its_reason(self):
+        import box_power
+        boot = "a1cae9ab-cefd-428a-8947-163eb5088a23"
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with open(os.path.join(folder.name, "state.json"), "w", encoding="utf-8") as handle:
+            json.dump({"phase": "stopping", "boot_id": "an-earlier-boot", "action": "poweroff"},
+                      handle)
+        channel = box_power.PowerChannel(folder.name, boot_id=boot)
+        store = jobstore.JobStore(self.jobs_dir.name)
+        store.create("j1", "u", "/d", {"origin": "background"})
+        store.start("u", "/d", "j1")
+        restarted = jobstore.JobStore(self.jobs_dir.name, interrupt_cause=channel.interrupt_cause)
+        job = restarted.get("u", "/d", "j1")
+        self.assertEqual((job["status"], job["error"]), ("interrupted", "box_shutdown"))
+
     def test_a_running_task_stops_after_its_model_call(self):
         self.model.hold = threading.Event()
         self.addCleanup(self.model.hold.set)

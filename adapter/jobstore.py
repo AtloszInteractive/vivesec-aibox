@@ -16,8 +16,10 @@ class JobStore:
     """Atomic JSON job store keyed by the (VVS-User, VVS-Drive) scope."""
 
     def __init__(self, root=None, retention_days=7, max_per_user=50,
-                 task_retention_days=30, task_max_per_user=500):
+                 task_retention_days=30, task_max_per_user=500, interrupt_cause=None):
         self.root = root or None
+        # job -> a reason code for a job found unfinished at start, or None
+        self.interrupt_cause = interrupt_cause
         # Chat questions and tasks have separate budgets: a flood of questions
         # must not push the task results out of the list (R-K8).
         self.retention_seconds = max(0, float(retention_days)) * 86400
@@ -37,9 +39,10 @@ class JobStore:
                 pass
 
     @classmethod
-    def from_env(cls, env=None):
+    def from_env(cls, env=None, interrupt_cause=None):
         env = env if env is not None else os.environ
         return cls(
+            interrupt_cause=interrupt_cause,
             root=(env.get("ADAPTER_JOBS_DIR", "") or "").strip() or None,
             retention_days=float(env.get("ADAPTER_JOB_RETENTION_DAYS", "7") or 7),
             max_per_user=int(env.get("ADAPTER_JOB_MAX_PER_USER", "50") or 50),
@@ -201,18 +204,47 @@ class JobStore:
             return dict(job)
 
     def start(self, user, drive, job_id):
-        return self.update(user, drive, job_id, status="running", started=time.time())
+        with self._lock:
+            job = self._read(self._path(user, drive, job_id))
+            if self._owns(job, user, drive) and job.get("status") in _TERMINAL:
+                return None
+            return self.update(user, drive, job_id, status="running", started=time.time())
 
     def finish(self, user, drive, job_id, code, result, **extra):
         """End a job with its reply; `extra` fields are written with it in the same
         write (a scheduled run's save, F2), so the list never shows one without the
-        other."""
-        return self.update(
-            user, drive, job_id,
-            status="cancelled" if code == 499 else ("error" if code >= 400 else "done"), code=code,
-            result=result, error=(result or {}).get("error") if isinstance(result, dict) else None,
-            finished=time.time(), **extra
-        )
+        other. A job the box already marked interrupted (a shutdown cut it) stays so."""
+        with self._lock:
+            job = self._read(self._path(user, drive, job_id))
+            if self._owns(job, user, drive) and job.get("status") == "interrupted":
+                return dict(job)
+            return self.update(
+                user, drive, job_id,
+                status="cancelled" if code == 499 else ("error" if code >= 400 else "done"),
+                code=code, result=result,
+                error=(result or {}).get("error") if isinstance(result, dict) else None,
+                finished=time.time(), **extra
+            )
+
+    def interrupt_active(self, error):
+        """Mark every queued or running job interrupted, with `error` as the reason
+        (the box is stopping its services). Returns how many."""
+        if not self.root:
+            return 0
+        changed = 0
+        with self._lock:
+            for base, _dirs, files in os.walk(self.root):
+                for name in files:
+                    if not name.endswith(".json"):
+                        continue
+                    path = os.path.join(base, name)
+                    job = self._read(path)
+                    if job and job.get("status") in ("queued", "running"):
+                        job.update(status="interrupted", finished=time.time(), error=error)
+                        self._write(path, job)
+                        self._events.setdefault(job.get("job_id"), threading.Event()).set()
+                        changed += 1
+        return changed
 
     def progress(self, user, drive, job_id, chars=None, tokens=None):
         changes = {"progress_chars": int(chars or 0)}
@@ -336,10 +368,19 @@ class JobStore:
                     job = self._read(path)
                     if job and job.get("status") in ("queued", "running"):
                         job.update(status="interrupted", finished=time.time(),
-                                   error="adapter restarted before the job completed")
+                                   error=self._interrupt_error(job))
                         self._write(path, job)
                         changed += 1
         return changed
+
+    def _interrupt_error(self, job):
+        """Why a job found unfinished at start is over: the box's own restart or
+        shutdown when the power channel says so, else the adapter's restart."""
+        try:
+            cause = self.interrupt_cause(job) if self.interrupt_cause else None
+        except Exception:  # noqa: BLE001 -- the reason is a nicety, never a blocker
+            cause = None
+        return cause or "adapter restarted before the job completed"
 
     @staticmethod
     def is_task(job):

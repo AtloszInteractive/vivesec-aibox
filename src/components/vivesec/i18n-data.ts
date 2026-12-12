@@ -3364,6 +3364,21 @@ const M: Record<string, Tri> = {
   Completed: ["Kész", "Fuldført", "Abgeschlossen"],
   Cancelled: ["Megszakítva", "Annulleret", "Abgebrochen"],
   Interrupted: ["Félbeszakadt", "Afbrudt", "Unterbrochen"],
+  "Interrupted by a restart": [
+    "Újraindítás miatt megszakítva",
+    "Afbrudt af en genstart",
+    "Wegen eines Neustarts unterbrochen",
+  ],
+  "Interrupted by a shutdown": [
+    "Leállítás miatt megszakítva",
+    "Afbrudt af en nedlukning",
+    "Wegen eines Herunterfahrens unterbrochen",
+  ],
+  "the AI Box was shutting down": [
+    "az AI Box éppen leállt",
+    "AI Box'en var ved at lukke ned",
+    "die AI Box wurde gerade heruntergefahren",
+  ],
   Failed: ["Sikertelen", "Mislykkedes", "Fehlgeschlagen"],
   new: ["új", "nye", "neu"],
   active: ["aktív", "aktive", "aktiv"],
@@ -6281,6 +6296,16 @@ const M: Record<string, Tri> = {
     "A leállítás {time}-kor megszakadt; az AI Box tovább fut.",
     "Nedlukningen blev stoppet {time}; AI Box kører videre.",
     "Das Herunterfahren wurde um {time} gestoppt; die AI Box läuft weiter.",
+  ],
+  "The restart was cancelled at {time}; the AI Box runs on.": [
+    "Az újraindítást {time}-kor visszavonták; az AI Box tovább fut.",
+    "Genstarten blev annulleret {time}; AI Box kører videre.",
+    "Der Neustart wurde um {time} abgebrochen; die AI Box läuft weiter.",
+  ],
+  "The restart was stopped at {time}; the AI Box runs on.": [
+    "Az újraindítás {time}-kor megszakadt; az AI Box tovább fut.",
+    "Genstarten blev stoppet {time}; AI Box kører videre.",
+    "Der Neustart wurde um {time} gestoppt; die AI Box läuft weiter.",
   ],
   "Last shut down at {time} by {user}; its services stopped in {took}.": [
     "Utoljára {time}-kor állította le {user}; a szolgáltatásai {took} alatt álltak le.",

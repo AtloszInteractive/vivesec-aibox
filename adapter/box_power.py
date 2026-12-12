@@ -34,6 +34,8 @@ import time
 ACTIONS = ("poweroff", "reboot")
 MODES = ("wait", "now")
 PHASES = ("idle", "refused", "draining", "stopping", "cancelled", "failed")
+# The `error` of a job a shutdown or restart of the box cut (the UI words them).
+INTERRUPT_CODES = {"reboot": "box_restart", "poweroff": "box_shutdown"}
 # Shown by the page; the host's own reason codes beyond these become "other".
 REASONS = ("update_running", "power_off", "jobs_done", "timeout", "now", "cancelled", "stale_request",
            "failed", "system")
@@ -238,6 +240,32 @@ class PowerChannel:
     def draining(self):
         """Whether a shutdown of this boot is under way: new heavy jobs are refused."""
         return self.enabled and self.state()["phase"] in ("draining", "stopping")
+
+    def stopping_code(self):
+        """The reason code for jobs cut now, while the host stops the services of this
+        boot (INTERRUPT_CODES), else None."""
+        if not self.enabled:
+            return None
+        state = self.state()
+        return INTERRUPT_CODES.get(state["action"]) if state["phase"] == "stopping" else None
+
+    def interrupt_cause(self, job):
+        """Why a job found unfinished at the adapter's start was cut: the shutdown or
+        restart the box carried out (the state of the boot before, or its `last`
+        record once the host reset it), else None."""
+        if not self.enabled:
+            return None
+        raw = self._read("state.json")
+        raw = raw if isinstance(raw, dict) else {}
+        phase = _word(raw.get("phase"), PHASES)
+        if phase == "stopping" or (phase == "draining" and raw.get("boot_id") != self.boot_id()):
+            return INTERRUPT_CODES.get(_word(raw.get("action"), ACTIONS))
+        last = clean_state(raw, self.boot_id())["last"]
+        created = (job or {}).get("created")
+        if last and last["issued_at"] is not None and isinstance(created, (int, float)) \
+                and created <= last["issued_at"]:
+            return INTERRUPT_CODES.get(last["action"])
+        return None
 
     def report_jobs(self, running, queued):
         self._write("jobs.json", {"running": int(running), "queued": int(queued), "at": int(self.clock()),

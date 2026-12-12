@@ -451,9 +451,13 @@ function Progress({
         <Notice tone="ok">
           {fill(
             tm(
-              power.reason === "cancelled"
-                ? "The shutdown was cancelled at {time}; the AI Box runs on."
-                : "The shutdown was stopped at {time}; the AI Box runs on.",
+              power.action === "reboot"
+                ? power.reason === "cancelled"
+                  ? "The restart was cancelled at {time}; the AI Box runs on."
+                  : "The restart was stopped at {time}; the AI Box runs on."
+                : power.reason === "cancelled"
+                  ? "The shutdown was cancelled at {time}; the AI Box runs on."
+                  : "The shutdown was stopped at {time}; the AI Box runs on.",
             ),
             { time: formatTime(power.at, lang) },
           )}

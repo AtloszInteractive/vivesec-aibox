@@ -1794,7 +1794,7 @@ _INLINE_TYPES = {
 # proxies/tunnels do not time out; finished-but-unpolled jobs are reaped.
 LONGPOLL_SECONDS = float(os.environ.get("ADAPTER_LONGPOLL_SECONDS", "25") or 25)
 LONGPOLL_MAX = float(os.environ.get("ADAPTER_LONGPOLL_MAX", "55") or 55)
-JOBS = jobstore.JobStore.from_env()
+JOBS = jobstore.JobStore.from_env(interrupt_cause=POWER.interrupt_cause)
 JOB_QUEUE_MAX = int(os.environ.get("ADAPTER_JOB_QUEUE_MAX", "5") or 5)
 # Heavy jobs (and office tasks, in their own queue) running at once; each model call
 # of theirs is still a "task" call of the machine's GPU gate, which bounds them.
@@ -4804,14 +4804,26 @@ TASKS = scheduler.HeavyScheduler(_task_worker, max_queued_per_user=OFFICE_TASK["
 # While the host shuts the machine down after the jobs, both heavy queues refuse new
 # jobs, and the adapter tells the host how many of its own still run or wait.
 POWER_TICK = 2
+# A new job is refused with 409 (like the power endpoints), before any job exists.
+_DRAINING_REFUSAL = (409, {"ok": False, "error": "box_shutting_down",
+                           "message": "the box is shutting down and takes no new job"})
+
+
+def _drop_refused(user, drive, job_id):
+    """A job created a moment before its queue refused it never reaches the list."""
+    JOBS.cancel_queued(user, drive, job_id)
+    JOBS.delete(user, drive, job_id)
 
 
 def _power_job_counts():
-    running, queued = 0, 0
+    """(running, queued) jobs, each counted once: a running task also holds a heavy
+    slot for its model calls, which is the same job, not a second one."""
+    running, queued = set(), set()
     for queue in (HEAVY_SCHEDULER, TASKS):
-        r, q = queue.counts()
-        running, queued = running + r, queued + q
-    return running, queued
+        r, q = queue.job_ids()
+        running.update(r)
+        queued.update(q)
+    return len(running), len(queued - running)
 
 
 def _power_tick():
@@ -4820,6 +4832,9 @@ def _power_tick():
         queue.set_draining(draining)
     if draining:
         POWER.report_jobs(*_power_job_counts())
+        code = POWER.stopping_code()
+        if code:
+            JOBS.interrupt_active(code)
     return draining
 
 
@@ -5056,14 +5071,17 @@ def _schedule_launch(record, due, catchup, manual=False):
                                                 if office_task.sample_path(request) else [])
     if not _task_source(request, named).available():
         return task_schedule.RETRY, task_schedule.SOURCE_UNAVAILABLE
+    if TASKS.draining():
+        return task_schedule.RETRY, task_schedule.SHUTTING_DOWN
     job_id = uuid.uuid4().hex
     JOBS.create(job_id, user, drive, request)
     try:
         TASKS.submit(job_id, user, drive, (job_id, user, drive))
-    except scheduler.QueueFull:
-        JOBS.cancel_queued(user, drive, job_id)
-        JOBS.delete(user, drive, job_id)
-        return task_schedule.RETRY, task_schedule.QUEUE_FULL
+    except scheduler.QueueFull as e:
+        _drop_refused(user, drive, job_id)
+        return task_schedule.RETRY, (task_schedule.SHUTTING_DOWN
+                                     if isinstance(e, scheduler.Draining)
+                                     else task_schedule.QUEUE_FULL)
     sys.stderr.write("[adapter] schedule %s of %s: run %s queued (due %s%s)\n" % (
         sid, user, job_id, recurrence.local_text(due, BOX_TZ), ", catch-up" if catchup else ""))
     return task_schedule.LAUNCHED, job_id
@@ -7476,19 +7494,24 @@ class Handler(BaseHTTPRequestHandler):
             request["suggest"] = True
             request["office_mode"] = (OFFICE_MODE_TASK if payload.get("office_mode")
                                       == OFFICE_MODE_TASK else OFFICE_MODE_CHAT)
-        JOBS.create(job_id, user, drive, request)
-        WARMUP.nudge()
         action, mode = parsed[5], parsed[6]
         heavy = action is not None and not (action == "search" and mode == "files")
+        if heavy and HEAVY_SCHEDULER.draining():
+            self._send(*_DRAINING_REFUSAL)
+            return
+        JOBS.create(job_id, user, drive, request)
+        WARMUP.nudge()
         queue_position = None
         if heavy:
             try:
                 queue_position = HEAVY_SCHEDULER.submit(
                     job_id, user, drive, (job_id,) + parsed + (history_snapshot,))
             except scheduler.QueueFull as e:
-                JOBS.cancel_queued(user, drive, job_id)
-                self._send(503 if isinstance(e, scheduler.Draining) else 429,
-                           {"ok": False, "error": str(e)})
+                _drop_refused(user, drive, job_id)
+                if isinstance(e, scheduler.Draining):
+                    self._send(*_DRAINING_REFUSAL)
+                else:
+                    self._send(429, {"ok": False, "error": str(e)})
                 return
         else:
             threading.Thread(target=_job_worker,
@@ -8238,14 +8261,16 @@ class Handler(BaseHTTPRequestHandler):
         if not sample:
             request["suggested_sample"] = sample_fill.suggest([entry["path"]
                                                                for entry in entries])
+        if TASKS.draining():
+            return 409, dict(_DRAINING_REFUSAL[1])
         job_id = uuid.uuid4().hex
         JOBS.create(job_id, user, drive, request)
         try:
             position = TASKS.submit(job_id, user, drive, (job_id, user, drive))
         except scheduler.QueueFull as e:
-            JOBS.cancel_queued(user, drive, job_id)
+            _drop_refused(user, drive, job_id)
             if isinstance(e, scheduler.Draining):
-                return 503, {"ok": False, "error": str(e)}
+                return _DRAINING_REFUSAL
             return 429, {"ok": False, "error": "queue_full", "message": str(e)}
         return 202, {"ok": True, "kind": office_task.KIND, "job_id": job_id,
                      "status": "pending", "job_status": "queued", "queue_position": position,
@@ -8955,6 +8980,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, {"ok": False, "error": value, "paused": True, "schedule": view})
         elif value == task_schedule.QUEUE_FULL:
             self._send(429, {"ok": False, "error": "queue_full", "schedule": view})
+        elif value == task_schedule.SHUTTING_DOWN:
+            self._send(409, {"ok": False, "error": "box_shutting_down", "schedule": view})
         else:
             self._send(503, {"ok": False, "error": value or "source_unavailable",
                              "schedule": view})
@@ -10297,6 +10324,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"ok": False, "error": "none of these people is in the investigation"})
             return
         drive = self._bound_drive
+        if HEAVY_SCHEDULER.draining():
+            self._send(*_DRAINING_REFUSAL)
+            return
         job_id = uuid.uuid4().hex
         request = {"kind": "person_summaries",
                    "query": person_summary.title(_LANG_NAMES.get(built["lang"]), built["start"]),
@@ -10310,9 +10340,11 @@ class Handler(BaseHTTPRequestHandler):
             position = HEAVY_SCHEDULER.submit(job_id, user, drive, (job_id, user, drive),
                                               worker=_summary_worker)
         except scheduler.QueueFull as e:
-            JOBS.cancel_queued(user, drive, job_id)
-            self._send(503 if isinstance(e, scheduler.Draining) else 429,
-                       {"ok": False, "error": str(e)})
+            _drop_refused(user, drive, job_id)
+            if isinstance(e, scheduler.Draining):
+                self._send(*_DRAINING_REFUSAL)
+            else:
+                self._send(429, {"ok": False, "error": str(e)})
             return
         sys.stderr.write("[adapter] graph: person summaries queued (%d people) by %s\n"
                          % (min(len(persons), PERSON_SUMMARY["max_persons"]), user))

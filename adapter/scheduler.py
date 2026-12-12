@@ -156,6 +156,17 @@ class HeavyScheduler:
         with self._condition:
             return len(self._running), len(self._queue)
 
+    def job_ids(self):
+        """(running, queued) job ids. A task holds a place here for each model call
+        while it runs in its own queue, so the same id may be on both sides."""
+        with self._condition:
+            return ([item["job_id"] for item in self._running],
+                    [item["job_id"] for item in self._queue])
+
+    def draining(self):
+        with self._condition:
+            return self._draining
+
     def stop(self):
         with self._condition:
             self._stopped = True
