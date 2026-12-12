@@ -11109,7 +11109,8 @@ class Handler(BaseHTTPRequestHandler):
             built = dossier.build(
                 GRAPH, scope_body, lambda p: req_scope.contains_path(p) and check(p),
                 str(payload.get("id") or ""), str(payload.get("lang") or "en").lower(),
-                user, [root.rstrip("/").rsplit("/", 1)[-1] for root in req_scope.drive_roots])
+                _actor_label(self._caller) if self._caller is not None else user,
+                [root.rstrip("/").rsplit("/", 1)[-1] for root in req_scope.drive_roots])
         except graph.GraphError as e:
             self._send(e.status, e.body)
             return
@@ -12605,7 +12606,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(refused[0], {"ok": False, "error": refused[1]})
             return
         try:
-            meta = TEMPLATES.add_docx(raw, name, caller.user)
+            meta = TEMPLATES.add_docx(raw, name, _actor_label(caller))
         except templates.TemplateInvalid as e:
             self._admin_event("template_rejected", caller, "templates/docx", reason=e.code,
                               sha256=hashlib.sha256(raw).hexdigest())
@@ -12844,7 +12845,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(refused[0], {"ok": False, "error": refused[1]})
             return
         try:
-            entry = TEMPLATE_LIBRARY.add(raw, name, caller.user, all_rooms, rooms)
+            entry = TEMPLATE_LIBRARY.add(raw, name, _actor_label(caller), all_rooms, rooms)
         except template_library.LibraryError as e:
             self._admin_event("template_rejected", caller, "templates/library", reason=e.code,
                               sha256=sha256)

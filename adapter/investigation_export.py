@@ -27,6 +27,7 @@ import time
 import unicodedata
 
 import orchestrator
+import source_label
 import xlsx
 
 COLUMNS = ("level", "name", "role", "registry_number", "birth_date", "mother_name",
@@ -373,6 +374,8 @@ def cell(row, col, lang):
         return row.get("path") if row.get("level") else _t("start_path", lang)
     if col == "also":
         return _joined(row.get("also"), ", ")
+    if col == "source":
+        return source_label.readable(row.get("source"))
     if col == "other":
         return " | ".join("%s: %s" % (kind, ", ".join(vals))
                           for kind, vals in sorted((row.get("other") or {}).items()) if vals)

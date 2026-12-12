@@ -1447,7 +1447,7 @@ def render_pdf(text, title="", footer="", lang="en", logo=None):
     embedded Unicode font (pdffont.py) when the system has one. `logo` (a
     company_logo.Logo) goes in the top right corner of every page."""
     blocks = doc_blocks(text)
-    if title:
+    if title and not any(b["kind"] == "heading" and b["level"] == 1 for b in blocks):
         blocks.insert(0, {"kind": "heading", "level": 1, "runs": [(title, "")]})
     faces = pdffont.faces()
     pages = _paginate(_pdf_units(blocks, faces))
