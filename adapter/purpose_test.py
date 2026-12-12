@@ -51,7 +51,8 @@ class PurposeTest(unittest.TestCase):
         self.assertEqual({}, purpose.parse({"case_ref": "x"}, purpose.settings({})))
         self.assertEqual({"mode": "required", "fields": ["case_ref", "legal_basis"],
                           "require": "any", "legal_bases": ["Bv. tv. 21. §", "Infotv. 5. §"],
-                          "case_ref_pattern": r"BV-\d{4}/\d+", "case_ref_example": None},
+                          "case_ref_pattern": r"BV-\d{4}/\d+", "case_ref_example": None,
+                          "case_numbering": False},
                          purpose.public(required))
 
     def test_the_example_of_the_form_is_shown_only_when_the_pattern_takes_it(self):
