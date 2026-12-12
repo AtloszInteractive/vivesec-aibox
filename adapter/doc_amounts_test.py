@@ -99,6 +99,101 @@ class BlockTest(unittest.TestCase):
         self.assertEqual((found["gross"], found["gross_from"]), (None, None))
 
 
+# AG1: pdfminer's text of other calculation layouts (x451, the real one is not available)
+HEAD = ["BRAMAC Tetőkalkuláció",
+        "BMI Bramac Kft. · 8200 Veszprém · Adószám: 10530417\xad2\xad19", ""]
+
+
+def pdf(*lines):
+    return "\n".join(HEAD + list(lines) + ["", "\x0c"])
+
+
+class LayoutTest(unittest.TestCase):
+    def amounts(self, text):
+        found = doc_amounts.read(text)
+        return (found["net"], found["vat"], found["gross"], found["gross_from"])
+
+    def test_a_gross_label_over_two_lines_and_a_soft_hyphen_after_the_amount(self):
+        text = pdf("Nettó összesen:", "", "ÁFA összege:", "", "Fizetendő", "(bruttó):", "",
+                   "8 095 614,\xad Ft", "", "2 185 816,\xad Ft", "", "10 281 430,\xad Ft")
+        self.assertEqual(self.amounts(text),
+                         (8095614, 2185816, 10281430, doc_amounts.GROSS_DOCUMENT))
+        self.assertEqual(doc_amounts.read(text)["quote"],
+                         "Fizetendő (bruttó): 10 281 430,\xad Ft")
+
+    def test_labels_without_a_colon_then_their_values(self):
+        text = pdf("Nettó érték", "", "423 150 Ft", "2 081 502 Ft", "",
+                   "Nettó összesen", "", "ÁFA (27%)", "", "Fizetendő (bruttó)", "",
+                   "2 504 652 Ft", "", "676 256 Ft", "", "3 180 908 Ft")
+        self.assertEqual(self.amounts(text),
+                         (2504652, 676256, 3180908, doc_amounts.GROSS_DOCUMENT))
+        text = pdf("Nettó ár összesen", "", "ÁFA tartalom", "", "Bruttó ár összesen", "",
+                   "76\xa0912\xa0845\xa0HUF", "", "20\xa0766\xa0468\xa0HUF", "",
+                   "97\xa0679\xa0313\xa0HUF")
+        self.assertEqual(self.amounts(text)[:3], (76912845, 20766468, 97679313))
+
+    def test_a_table_column_and_a_column_of_currencies_around_the_totals(self):
+        text = pdf("Nettó összesen:", "", "ÁFA összege:", "", "Fizetendő (bruttó):", "",
+                   "423 150 Ft", "2 081 502 Ft", "461 104 Ft", "", "2 965 756", "",
+                   "800 754", "", "3 766 510", "", "Ft", "", "Ft", "", "Ft")
+        self.assertEqual(self.amounts(text),
+                         (2965756, 800754, 3766510, doc_amounts.GROSS_DOCUMENT))
+
+    def test_a_net_vat_gross_table_whose_labels_are_column_headers(self):
+        # the seller's tax number is the document's largest number but no amount
+        text = pdf("Összesen:", "", "Minden összeg forintban értendő.", "", "Nettó", "",
+                   "185 296", "301 860", "", "ÁFA", "", "50 030", "81 502", "", "Bruttó", "",
+                   "235 326", "383 362", "", "487 156", "", "131 532", "", "618 688")
+        found = doc_amounts.read(text)
+        self.assertEqual(self.amounts(text),
+                         (487156, 131532, 618688, doc_amounts.GROSS_MATCHED))
+        self.assertEqual((found["quote"], found["currency"], found["check"]),
+                         ("618 688", "HUF", doc_amounts.CHECK_OK))
+        # item rows alone, no amount label anywhere: nothing is made up
+        self.assertIsNone(doc_amounts.read(pdf("Tétel", "100", "27", "127")))
+
+    def test_the_gross_far_from_its_label(self):
+        # "Fizetendő (bruttó)" in a box at the top; the net and VAT at the bottom
+        text = pdf("Kalkuláció száma:", "", "Fizetendő (bruttó):", "", "BR\xad2021\xad0047",
+                   "", "1 524 000 Ft", "", "Megnevezés", "", "Nettó összesen:", "",
+                   "ÁFA 27%:", "", "1 200 000 Ft", "", "324 000 Ft")
+        self.assertEqual(self.amounts(text)[:3], (1200000, 324000, 1524000))
+        # the gross line's value comes before its label: net + 27% of it
+        text = pdf("Nettó összesen: 1 000 000 Ft", "", "1 270 000 Ft", "",
+                   "Fizetendő (bruttó)")
+        self.assertEqual(self.amounts(text),
+                         (1000000, None, 1270000, doc_amounts.GROSS_MATCHED))
+
+    def test_a_wrong_pairing_gives_way_to_the_written_amounts_that_agree(self):
+        text = pdf("Nettó összesen:", "", "ÁFA összege:", "", "Fizetendő (bruttó):", "",
+                   "100 000 Ft", "", "27 000 Ft", "", "127 000 Ft", "", "Szállítás: 15 000 Ft")
+        self.assertEqual(self.amounts(text)[:3], (100000, 27000, 127000))
+
+
+class FallbackTest(unittest.TestCase):
+    def test_the_rate_every_other_document_agrees_on_is_the_last_resort(self):
+        rows = doc_amounts.collect(
+            [("a/%d.pdf" % i, "Nettó összesen: %d Ft\nFizetendő (bruttó): %d Ft" % (n, g), None)
+             for i, (n, g) in enumerate([(1000, 1270), (2000, 2540), (3000, 3810)])] +
+            [("a/x.pdf", "Nettó összesen: 5 000 Ft", None)])["rows"]
+        self.assertEqual(doc_amounts.common_rate(rows), 27.0)
+        summary, detail = doc_amounts.tables(rows, "hu")[:2]
+        self.assertEqual(detail["rows"][3][6:8],
+                         [6350, "nettó × a többi dokumentum közös ÁFA-kulcsa"])
+        self.assertEqual(dict(zip(summary["keys"], summary["rows"][0]))["gross_total"], 13970)
+        # two rates: none is assumed
+        rows[1] = list(rows[1])
+        rows[1][3] = 2100
+        self.assertIsNone(doc_amounts.common_rate(rows))
+
+    def test_a_document_without_a_currency_counts_in_the_one_the_others_write(self):
+        rows = doc_amounts.collect([("a/1.pdf", "Nettó összesen: 1 000 Ft", None),
+                                    ("a/2.pdf", "Nettó összesen: 2 000", None)])["rows"]
+        summary = doc_amounts.tables(rows, "en")[0]
+        self.assertEqual([row[:3] + row[5:6] for row in summary["rows"]],
+                         [["HUF", 2, 2, 3000]])
+
+
 def calculation(number, customer, date, net, gross):
     return "\n".join(["Kalkuláció száma: %s" % number, "Vevő: %s" % customer,
                       "Dátum: %s" % date, "Nettó összesen: %s Ft" % net,
@@ -129,13 +224,31 @@ class DuplicatesTest(unittest.TestCase):
             (2, "a/k2.pdf", None, "első"),
             (2, "a/k9.pdf", "azonos ügyfél, dátum és összeg", "ismétlődés")])
 
-    def test_documents_that_cannot_be_told_apart_leave_the_duplicates_unknown(self):
-        found = doc_amounts.collect([("a/%d.pdf" % i, "Nettó összesen: %d Ft" % (i * 100), None)
+    def test_a_calculation_issued_again_on_another_day_repeats_it(self):
+        found = doc_amounts.collect([
+            ("a/k1.pdf", calculation("BR-1", "Kiss Kft.", "2021.05.01.", "1 000 000",
+                                     "1 270 000"), None),
+            ("a/k7.pdf", calculation("BR-7", "Kiss Kft.", "2021.05.03.", "1 000 000",
+                                     "1 270 000"), None),
+            # the same amounts for another customer are another calculation
+            ("a/k8.pdf", calculation("BR-8", "Nagy Bt.", "2021.05.03.", "1 000 000",
+                                     "1 270 000"), None)])
+        summary, _, listed = doc_amounts.tables(found["rows"], "hu")
+        self.assertEqual([(row[1], row[2]) for row in listed["rows"]],
+                         [("a/k1.pdf", None), ("a/k7.pdf", "azonos nettó és bruttó összeg")])
+        self.assertEqual(summary["rows"][0][-3:], [1, 2000000, 2540000])
+
+    def test_documents_without_a_number_are_compared_on_their_amounts(self):
+        found = doc_amounts.collect([("a/%d.pdf" % i, "Nettó összesen: %d Ft" % (i * 1000), None)
                                      for i in range(1, 4)])
         summary = doc_amounts.tables(found["rows"], "en")[0]
-        self.assertEqual(summary["rows"][0][-3:], [None, None, None])
+        self.assertEqual(summary["rows"][0][-3:], [0, 6000, None])
         self.assertEqual([t["step"] for t in doc_amounts.tables(found["rows"], "en")],
                          ["document_amount_totals", "document_amounts"])
+        # asked about, the duplicates' table says there is none
+        listed = doc_amounts.tables(found["rows"], "hu", duplicates_asked=True)[2]
+        self.assertEqual(listed["step"], "document_duplicates")
+        self.assertEqual(listed["rows"][0][:2], [None, doc_amounts.label("no_duplicates", "hu")])
 
 
 class TablesTest(unittest.TestCase):

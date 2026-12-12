@@ -531,7 +531,7 @@ def _superseded(results, duplicates):
     unfinished step on the amounts (on the duplicates, when the code could check them),
     and an unfinished step only such steps were built on, is superseded; any other
     unfinished step stays in the report. Called only beside the code's tables;
-    `duplicates`: could the code check them (doc_amounts.identified)?"""
+    `duplicates`: could the code check them (doc_amounts.compared)?"""
     found = {}
     for index, result in enumerate(results):
         steps = result.get("steps") or []
@@ -668,14 +668,15 @@ def merge(runs, files, max_files, amounts=None):
                                                          total),
                                merged=PER_BATCH, batch=index + 1, table=None))
         per_batch_names.append(table.get("name"))
-    coded = doc_amounts.tables(amounts["rows"], base.get("lang")) \
+    coded = doc_amounts.tables(amounts["rows"], base.get("lang"),
+                               duplicates_asked=doc_amounts.asks_duplicates(base.get("request"))) \
         if amounts and doc_amounts.worth(amounts) else []
     left_out = []
     if coded:
         # the 42/4 measurement: an unfinished batch's own count ("0", "2 of 92") stood under
         # the code's count of every document and contradicted it; 44/2: so did a finished
         # batch's own total of its files ("4 quotes, gross 0")
-        duplicates = doc_amounts.identified(amounts["rows"])
+        duplicates = doc_amounts.compared(amounts["rows"])
         kept = []
         for table in tables:
             if table.get("merged") == PER_BATCH and (
