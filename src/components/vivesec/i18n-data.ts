@@ -730,6 +730,11 @@ const M: Record<string, Tri> = {
     "Der eigene Bericht der Aufgabe mit Rechenweg und Kontrollen:",
   ],
   "Save as PPTX": ["Mentés PPTX-ként", "Gem som PPTX", "Als PPTX speichern"],
+  "Encrypted channel · Edge inference only": [
+    "Titkosított csatorna · Csak helyi (edge) feldolgozás",
+    "Krypteret kanal · Kun lokal (edge) inferens",
+    "Verschlüsselter Kanal · Nur lokale (Edge-)Inferenz",
+  ],
   "Preview the slides (PPTX)": [
     "Diák előnézete (PPTX)",
     "Vis diasene (PPTX)",
