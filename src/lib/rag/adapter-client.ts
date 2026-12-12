@@ -2433,6 +2433,8 @@ export type StoreEntry = {
   /** The original is held on the box (downloadable). */
   stored: boolean;
   indexed: boolean;
+  /** Saved by the box itself (AH6): never a source of the search or the graph. */
+  own_output?: boolean;
 };
 
 export type StoreUploadStatus =

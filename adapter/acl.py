@@ -404,6 +404,10 @@ class Policy:
         self._rules = {"paths": {}, "clearance": {}, "default_classification": None,
                        "fingerprint": "none"}
         self._rules_error = None
+        # `node_path -> NodeAcl or None`: an ACL the box itself sets on a node
+        # (own_outputs.private_rule, a user's output folder). It combines with
+        # the rules file and the sync ACL of the same node like they do.
+        self.private_rule = None
 
     @classmethod
     def from_env(cls, env=None, warn=None):
@@ -508,6 +512,8 @@ class Policy:
                 nodes = [rules["paths"].get(node_path)]
                 if sync_lookup is not None:
                     nodes.append(parse_node(sync_lookup(node_path)))
+                if self.private_rule is not None:
+                    nodes.append(self.private_rule(node_path))
                 if cache is not None:
                     cache[node_path] = nodes
             levels.append((node_path, nodes))

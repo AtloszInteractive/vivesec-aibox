@@ -826,7 +826,7 @@ class TaskSaveTest(TaskHttpCase):
         status, docx = self.task("save", job_id, format="docx")
         self.assertEqual(status, 200, docx)
         self.assertTrue(docx["transferred"])
-        self.assertRegex(docx["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d\d-\d\d "
+        self.assertRegex(docx["path"], r"^%s/agent_outputs/anna/\d{4}-\d\d-\d\d \d\d-\d\d "
                                        r"Koltseg csoportonkent\.docx$" % ROOM)
         status, again = self.task("save", job_id, format="docx")
         self.assertTrue(again["path"].endswith("Koltseg csoportonkent (2).docx"), again)
@@ -837,8 +837,9 @@ class TaskSaveTest(TaskHttpCase):
             data = self.store.read_bytes(saved["path"])
             zipfile.ZipFile(io.BytesIO(data)).testzip()
             self.assertEqual(saved["upload"]["status"], "queued")
-        self.assertEqual(self.store.record(docx["upload"]["id"])["status"], "indexed")
-        self.assertIn(docx["path"], self.rag.paths("/index/upsert/file/check"))
+        # AH6: a standalone box keeps its own outputs out of the search.
+        self.assertEqual(self.store.record(docx["upload"]["id"])["status"], "stored")
+        self.assertNotIn(docx["path"], self.rag.paths("/index/upsert/file/check"))
         self.assertEqual([(e["path"], e["job"], e["transferred"], e["sha256"])
                           for e in self.saved_events()],
                          [(docx["path"], job_id, True, docx["sha256"]),
@@ -1029,7 +1030,7 @@ class TaskSampleTest(TaskHttpCase):
         status, saved = self.task("save", job_id, utc_offset=60)
         self.assertEqual(status, 200, saved)
         self.assertEqual(saved["output"], "template")
-        self.assertRegex(saved["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d\d-\d\d "
+        self.assertRegex(saved["path"], r"^%s/agent_outputs/anna/\d{4}-\d\d-\d\d \d\d-\d\d "
                                         r"Heti jelentés\.xlsx$" % ROOM)
         self.worker.drain()
         score = self.score(self.store.read_bytes(saved["path"]))

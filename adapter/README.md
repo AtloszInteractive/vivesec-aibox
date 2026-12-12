@@ -744,6 +744,27 @@ investigation export with `deliver: "drive"` takes the same way. Until the
 scan of a just-saved file has finished, `/api/v1/ui/file` answers it with
 409 `scanning` (the viewer asks again) instead of 404.
 
+**The box's own outputs (AH6, `own_outputs.py`).** What the box saved -- answers,
+dossiers, investigation exports, task results: a file in a result folder or in the
+box's save folder (`workpack.is_ai_output`) -- is never a source of the graph
+(`graph.Forwarder.exclude`; the reprocessing run leaves them out too). On a
+standalone box (Matrix) it is not indexed in the RAG either: the upload ends as
+`stored` with `reason: own_output`, the store listing marks it `own_output: true`,
+`indexed: false`, and it stays listed, readable and previewable. A paired box
+(Office) still indexes it, so a user can name or select one (R-M8); every other
+retrieval leaves it out. At start-up the adapter drops the own outputs the mirror
+knows from the graph (and, standalone, from the RAG); files are never deleted.
+On a standalone box each user's saves go to `<room>/<result folder>/<owner key>/`
+(the user id, case folded, other characters than `a-z 0-9 _ - @ .` as `~xx` per
+UTF-8 byte, e.g. `agent_outputs/vvs-ca36bf52e9/`). The ACL policy gives that folder
+its own allow list -- the owner and `role:admin`, not inherited
+(`acl.Policy.private_rule`) -- so listing, download, search, the RAG and the graph
+all keep it from the other users of the room; a rules-file ACL on the same folder
+can only narrow it, denies still apply. A file directly in the result folder (saved
+there before AH6; its owner cannot be told from the path) is readable by the
+administrators only: they can download it and hand it on. A schedule's own target
+folder (`folder`) is the scheduler's choice and is not made private.
+
 ### Office document preview (`/ui/file/preview`)
 
 `POST /api/v1/ui/file/preview {path}` shows an office document the browser
