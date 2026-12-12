@@ -8,37 +8,32 @@
    and words its refusals. Times are the box's own (its zone is shown), never
    the browser's. */
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { CalendarClock, Loader2, Pause, Pencil, Play, Trash2, Zap } from "lucide-react";
 import { toast } from "sonner";
 import { useLang } from "./i18n";
-import { ACCENT, ON_ACCENT } from "./brand";
-import { ruleText, scheduleOutcomeText, skipReasonText, weekdayNames } from "./schedule-text";
+import { ACCENT } from "./brand";
+import { ruleText, scheduleOutcomeText, skipReasonText } from "./schedule-text";
+import { ScheduleDialog } from "./ScheduleDialog";
+import { draftOf, ruleOf, type Draft } from "./schedule-draft";
 import {
   AdapterError,
   changeOfficeSchedule,
   createOfficeSchedule,
   deleteOfficeSchedule,
   listOfficeSchedules,
-  listScope,
-  previewOfficeSchedule,
   runOfficeScheduleNow,
   setOfficeScheduleState,
   type OfficeSchedule,
   type OfficeScheduleChoice,
   type OfficeScheduleList,
-  type OfficeSchedulePreview,
-  type OfficeScheduleRule,
   type OfficeTaskView,
-  type ScopeDrive,
 } from "@/lib/api/rag.functions";
 
 type Tm = (text: string) => string;
 
 const BUTTON =
   "inline-flex items-center gap-1.5 rounded-lg border border-ink/15 px-2.5 py-1 text-xs transition hover:bg-ink/10 disabled:cursor-default disabled:opacity-50";
-const FIELD =
-  "rounded-md border border-ink/15 bg-transparent px-2 py-1 text-[12px] text-ink outline-none focus:border-ink/40";
 const ICON_BUTTON =
   "grid h-7 w-7 place-items-center rounded-md text-ink/45 hover:bg-ink/10 hover:text-ink disabled:opacity-40";
 const REFRESH_MS = 60_000;
@@ -141,302 +136,14 @@ export function scheduleErrorText(err: unknown, tm: Tm): string {
   return err instanceof Error && err.message ? err.message : tm("The box refused the request.");
 }
 
-type Output = "template" | "docx" | "xlsx" | "pptx";
-
-/** The form's state; `ruleOf` makes the box's rule of it. */
-type Draft = {
-  freq: OfficeScheduleRule["freq"];
-  weekdaysOnly: boolean;
-  days: number[];
-  day: number | "last";
-  time: string;
-  output: Output;
-  target: string;
-};
-
-function draftOf(rule: OfficeScheduleRule | null, output: Output, target: string): Draft {
-  return {
-    freq: rule?.freq ?? "daily",
-    weekdaysOnly: !!rule?.weekdays_only,
-    days: rule?.days?.length ? [...rule.days] : [0],
-    day: rule?.day ?? 1,
-    time: rule?.time || "07:00",
-    output,
-    target,
-  };
-}
-
-function ruleOf(draft: Draft): OfficeScheduleRule {
-  const { freq, time } = draft;
-  return freq === "weekly"
-    ? { freq, time, days: draft.days }
-    : freq === "monthly"
-      ? { freq, time, day: draft.day }
-      : { freq, time, weekdays_only: draft.weekdaysOnly };
-}
-
 function outputOf(draft: Draft): Pick<OfficeScheduleChoice, "output" | "format"> {
   return draft.output === "template"
     ? { output: "template" }
     : { output: "report", format: draft.output };
 }
 
-function minutesOf(time: string) {
-  const [h, m] = time.split(":").map((part) => Number(part));
-  return (h || 0) * 60 + (m || 0);
-}
-
-function clock(minutes: number) {
-  const day = ((minutes % 1440) + 1440) % 1440;
-  return `${String(Math.floor(day / 60)).padStart(2, "0")}:${String(day % 60).padStart(2, "0")}`;
-}
-
-function valid(draft: Draft) {
-  return (draft.freq !== "weekly" || draft.days.length > 0) && minutesOf(draft.time) % 5 === 0;
-}
-
-function driveName(path: string, drives: ScopeDrive[]) {
-  const clean = path.replace(/\/+$/, "");
-  return drives.find((d) => d.path.replace(/\/+$/, "") === clean)?.name || clean.split("/").pop();
-}
-
-/** The drives the caller is granted now: where a schedule may save (the box checks). */
-function useTargets(drive: string, enabled = true) {
-  const [drives, setDrives] = useState<ScopeDrive[]>([]);
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    void listScope(drive || undefined).then((scope) => {
-      if (!cancelled) setDrives(scope.drives);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [drive, enabled]);
-  return drives;
-}
-
-/** The box's preview of the next run by the rule being edited. */
-function usePreview(
-  source: { jobId?: string; scheduleId?: string; proposalId?: string },
-  rule: OfficeScheduleRule,
-  ok: boolean,
-  drive: string,
-) {
-  const [preview, setPreview] = useState<OfficeSchedulePreview | null>(null);
-  const key = JSON.stringify([source, rule, ok, drive]);
-  useEffect(() => {
-    if (!ok) return;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      previewOfficeSchedule({ ...source, recurrence: rule, drive: drive || undefined })
-        .then((p) => !cancelled && setPreview(p))
-        .catch(() => !cancelled && setPreview(null));
-    }, 300);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-    // `key` stands for the source, the rule and the drive
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
-  return preview;
-}
-
-/** The fields of a schedule: rule, ready-by time, output, target, and the next
- *  run's request as the box will ask it. */
-function ScheduleFields({
-  draft,
-  onChange,
-  timezone,
-  filledFormat,
-  targets,
-  preview,
-  fallbackLead,
-  fallbackQuery,
-  disabled,
-}: {
-  draft: Draft;
-  onChange: (draft: Draft) => void;
-  timezone: string;
-  /** The filled sample's format when the task gives one ("template" offered). */
-  filledFormat: string | null;
-  targets: ScopeDrive[];
-  preview: OfficeSchedulePreview | null;
-  /** Minutes before the ready-by time, until the box's own estimate comes. */
-  fallbackLead: number;
-  fallbackQuery: string;
-  disabled?: boolean;
-}) {
-  const { tm, lang } = useLang();
-  const set = (changes: Partial<Draft>) => onChange({ ...draft, ...changes });
-  const names = weekdayNames(lang);
-  const start = preview?.nextStartLocal
-    ? preview.nextStartLocal.slice(11)
-    : clock(minutesOf(draft.time) - fallbackLead);
-  const daytime = minutesOf(draft.time) >= 8 * 60 && minutesOf(draft.time) < 18 * 60;
-  const targetKnown = targets.some(
-    (d) => d.path.replace(/\/+$/, "") === draft.target.replace(/\/+$/, ""),
-  );
-  return (
-    <fieldset disabled={disabled} className="space-y-2.5">
-      <label className="flex flex-wrap items-center gap-2">
-        <span className="text-ink/60">{tm("Repeat")}</span>
-        <select
-          value={draft.freq}
-          onChange={(e) => set({ freq: e.target.value as OfficeScheduleRule["freq"] })}
-          className={FIELD}
-        >
-          <option value="daily">{tm("Daily")}</option>
-          <option value="weekly">{tm("Weekly")}</option>
-          <option value="monthly">{tm("Monthly")}</option>
-        </select>
-      </label>
-      {draft.freq === "daily" && (
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={draft.weekdaysOnly}
-            onChange={(e) => set({ weekdaysOnly: e.target.checked })}
-          />
-          {tm("Only on weekdays (Monday to Friday)")}
-        </label>
-      )}
-      {draft.freq === "weekly" && (
-        <div className="flex flex-wrap gap-1">
-          {names.map((name, index) => {
-            const on = draft.days.includes(index);
-            return (
-              <button
-                key={name}
-                type="button"
-                aria-pressed={on}
-                onClick={() =>
-                  set({
-                    days: on
-                      ? draft.days.filter((d) => d !== index)
-                      : [...draft.days, index].sort(),
-                  })
-                }
-                className={`rounded-full border px-2 py-0.5 text-[11px] ${
-                  on ? "border-ink/40 bg-ink/15 text-ink" : "border-ink/15 text-ink/60"
-                }`}
-              >
-                {name}
-              </button>
-            );
-          })}
-        </div>
-      )}
-      {draft.freq === "monthly" && (
-        <label className="flex flex-wrap items-center gap-2">
-          <span className="text-ink/60">{tm("Day of the month")}</span>
-          <select
-            value={String(draft.day)}
-            onChange={(e) =>
-              set({ day: e.target.value === "last" ? "last" : Number(e.target.value) })
-            }
-            className={FIELD}
-          >
-            {Array.from({ length: 31 }, (_, i) => (
-              <option key={i + 1} value={String(i + 1)}>
-                {i + 1}
-              </option>
-            ))}
-            <option value="last">{tm("Last day of the month")}</option>
-          </select>
-        </label>
-      )}
-      <label className="flex flex-wrap items-center gap-2">
-        <span className="text-ink/60">{tm("Ready by")}</span>
-        <input
-          type="time"
-          step={300}
-          value={draft.time}
-          onChange={(e) => set({ time: e.target.value.slice(0, 5) || "07:00" })}
-          className={FIELD}
-        />
-        <span className="text-ink/50">
-          {tm("time of the box ({zone})").replace("{zone}", timezone)}
-        </span>
-      </label>
-      <div className="text-[11.5px] text-ink/60">
-        {tm("The box starts the task earlier, at about {time}.").replace("{time}", start)}
-      </div>
-      {daytime && (
-        <div className="text-[11.5px] text-amber-800 dark:text-amber-200">
-          {tm(
-            "During the working day the run waits in line with the other tasks: an early-morning time is better.",
-          )}
-        </div>
-      )}
-      {minutesOf(draft.time) % 5 !== 0 && (
-        <div className="text-[11.5px] text-rose-700 dark:text-rose-300">
-          {tm("Choose a time in steps of 5 minutes.")}
-        </div>
-      )}
-      <label className="flex flex-wrap items-center gap-2">
-        <span className="text-ink/60">{tm("Save as")}</span>
-        <select
-          value={draft.output}
-          onChange={(e) => set({ output: e.target.value as Output })}
-          className={FIELD}
-        >
-          {filledFormat !== null && (
-            <option value="template">
-              {filledFormat
-                ? tm("The filled sample ({format})").replace("{format}", filledFormat.toUpperCase())
-                : tm("The filled sample")}
-            </option>
-          )}
-          <option value="docx">{tm("Report as DOCX")}</option>
-          <option value="xlsx">{tm("Report as XLSX")}</option>
-          <option value="pptx">{tm("Report as PPTX")}</option>
-        </select>
-      </label>
-      {targets.length > 0 && (
-        <label className="flex flex-wrap items-center gap-2">
-          <span className="text-ink/60">{tm("Save to")}</span>
-          <select
-            value={draft.target}
-            onChange={(e) => set({ target: e.target.value })}
-            className={FIELD}
-          >
-            {!targetKnown && draft.target && (
-              <option value={draft.target}>{driveName(draft.target, targets)}</option>
-            )}
-            {targets.map((d) => (
-              <option key={d.path} value={d.path}>
-                {d.name || driveName(d.path, targets)}
-              </option>
-            ))}
-          </select>
-          <span className="text-ink/50">{tm("only the drives you may use")}</span>
-        </label>
-      )}
-      <div className="rounded-lg border border-ink/10 bg-ink/[0.03] p-2 text-[11.5px] text-ink/70">
-        <div className="mb-1 text-[10.5px] font-semibold uppercase tracking-wide text-ink/40">
-          {preview?.runDate
-            ? tm("The next run asks (run date: {date})").replace("{date}", preview.runDate)
-            : tm("The request that runs")}
-        </div>
-        <div className="whitespace-pre-wrap">{preview?.query || fallbackQuery}</div>
-        {preview && preview.shifts.length > 0 && (
-          <div className="mt-1 text-ink/60">
-            {tm("Periods moved to the run: {shifts}").replace(
-              "{shifts}",
-              preview.shifts.map(([from, to]) => `${from} \u2192 ${to}`).join(", "),
-            )}
-          </div>
-        )}
-        <div className="mt-1 text-ink/50">
-          {tm(
-            "A week, month or quarter named in the request moves with each run and keeps its distance from the run's day; words like 'last week' are read from the run's day.",
-          )}
-        </div>
-      </div>
-    </fieldset>
-  );
+function choiceOf(draft: Draft): OfficeScheduleChoice {
+  return { recurrence: ruleOf(draft), ...outputOf(draft), target: draft.target || undefined };
 }
 
 function SaveRule() {
@@ -457,45 +164,7 @@ function SaveRule() {
   );
 }
 
-function PrimaryAction({
-  busy,
-  disabled,
-  onClick,
-  children,
-}: {
-  busy: boolean;
-  disabled: boolean;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={busy || disabled}
-      className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:cursor-default disabled:opacity-50"
-      style={{ backgroundColor: ACCENT, color: ON_ACCENT }}
-    >
-      {busy ? (
-        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-      ) : (
-        <CalendarClock className="h-3.5 w-3.5" />
-      )}
-      {children}
-    </button>
-  );
-}
-
-function ErrorNote({ text }: { text: string }) {
-  if (!text) return null;
-  return (
-    <div className="rounded-lg border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-rose-800 dark:text-rose-100">
-      {text}
-    </div>
-  );
-}
-
-/** The scheduling form of an approved task (the panel's "Schedule…" button). */
+/** The scheduling dialog of an approved task (the panel's "Schedule…" button). */
 export function ScheduleButton({ view, drive }: { view: OfficeTaskView; drive: string }) {
   const { tm } = useLang();
   const { list } = useSchedules(drive);
@@ -503,34 +172,8 @@ export function ScheduleButton({ view, drive }: { view: OfficeTaskView; drive: s
   const filled = view.outputs.includes("template") && view.template?.status === "filled";
   const lastSave = [...view.saves].reverse().find((save) => save.format);
   const lastTarget = [...view.saves].reverse().find((save) => save.transferred && save.path);
-  const [draft, setDraft] = useState<Draft>(() =>
-    draftOf(
-      null,
-      lastSave?.output === "template" && filled
-        ? "template"
-        : lastSave?.format === "xlsx" || lastSave?.format === "pptx"
-          ? lastSave.format
-          : filled
-            ? "template"
-            : "docx",
-      "",
-    ),
-  );
-  const targets = useTargets(drive, open);
-  const rule = ruleOf(draft);
-  const preview = usePreview({ jobId: view.jobId }, rule, open && valid(draft), drive);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-
-  // The default target: where it was last saved, else the task's drive.
-  useEffect(() => {
-    if (draft.target || !targets.length) return;
-    const saved = lastTarget?.path ?? "";
-    const own = targets.find((d) => saved.startsWith(d.path.replace(/\/+$/, "") + "/"));
-    const active = targets.find((d) => d.path.replace(/\/+$/, "") === drive.replace(/\/+$/, ""));
-    const pick = own ?? active ?? targets[0];
-    if (pick) setDraft((d) => ({ ...d, target: pick.path }));
-  }, [targets, draft.target, lastTarget, drive]);
 
   if (!list) return null;
   if (!list.supported) {
@@ -545,15 +188,13 @@ export function ScheduleButton({ view, drive }: { view: OfficeTaskView; drive: s
   const ran = view.started && view.finished ? Math.max(0, (view.finished - view.started) / 60) : 0;
   const lead = Math.ceil(Math.max(15, ran * 1.5) / 5) * 5;
 
-  async function create() {
+  async function create(draft: Draft) {
     setBusy(true);
     setError("");
     try {
       const made = await createOfficeSchedule({
         jobId: view.jobId,
-        recurrence: rule,
-        ...outputOf(draft),
-        target: draft.target || undefined,
+        ...choiceOf(draft),
         drive: drive || undefined,
       });
       toast.success(tm("Task scheduled"), {
@@ -573,127 +214,150 @@ export function ScheduleButton({ view, drive }: { view: OfficeTaskView; drive: s
     }
   }
 
-  if (!open) {
-    return (
-      <button type="button" onClick={() => setOpen(true)} className={BUTTON}>
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          setError("");
+          setOpen(true);
+        }}
+        className={BUTTON}
+      >
         <CalendarClock className="h-3.5 w-3.5" />
         {tm("Schedule…")}
       </button>
-    );
-  }
-
-  return (
-    <div className="space-y-2.5 rounded-xl border border-ink/15 bg-ink/[0.03] p-3 text-[12px]">
-      <div className="flex items-center gap-1.5 font-semibold text-ink">
-        <CalendarClock className="h-3.5 w-3.5" />
-        {tm("Schedule the task")}
-      </div>
-      <ScheduleFields
-        draft={draft}
-        onChange={setDraft}
-        timezone={list.timezone}
-        filledFormat={filled ? (view.template?.format ?? "") : null}
-        targets={targets}
-        preview={preview}
-        fallbackLead={lead}
-        fallbackQuery={view.rootQuery && view.refines ? view.rootQuery : view.query}
-      />
-      <SaveRule />
-      <ErrorNote text={error} />
-      <div className="flex flex-wrap gap-2">
-        <PrimaryAction busy={busy} disabled={!valid(draft)} onClick={() => void create()}>
-          {tm("Schedule")}
-        </PrimaryAction>
-        <button type="button" onClick={() => setOpen(false)} className={BUTTON}>
-          {tm("Cancel")}
-        </button>
-      </div>
-    </div>
+      {open && (
+        <ScheduleDialog
+          title={tm("Schedule the task")}
+          initial={draftOf(
+            null,
+            lastSave?.output === "template" && filled
+              ? "template"
+              : lastSave?.format === "xlsx" || lastSave?.format === "pptx"
+                ? lastSave.format
+                : filled
+                  ? "template"
+                  : "docx",
+            "",
+          )}
+          drive={drive}
+          timezone={list.timezone}
+          filledFormat={filled ? (view.template?.format ?? "") : null}
+          targetHint={lastTarget?.path ?? drive}
+          previewSource={{ jobId: view.jobId }}
+          confirmLabel={tm("Schedule")}
+          busy={busy}
+          error={error}
+          onConfirm={(draft) => void create(draft)}
+          onCancel={() => setOpen(false)}
+          fallbackLead={lead}
+          fallbackQuery={view.rootQuery && view.refines ? view.rootQuery : view.query}
+          notes={<SaveRule />}
+        />
+      )}
+    </>
   );
 }
 
-/** "Run and schedule" on a task proposal: the rule the task repeats by once you
- *  approve its first result. `onChange(null)`: start it once only. */
-export function ProposalSchedule({
+/** "Run and schedule" beside a task proposal's "Start the task": the dialog builds the
+ *  rule the task repeats by once you approve its first result. `onRun` starts the
+ *  proposal with it and says whether it started (the dialog closes then); `error` is
+ *  the card's own refusal, shown in the dialog while it is open. Nothing where the
+ *  box does not schedule for this user. */
+export function RunAndScheduleButton({
   proposalId,
   drive,
   sample,
-  onChange,
   disabled,
+  error,
+  onRun,
 }: {
   proposalId: string;
   drive: string;
   /** The proposal runs on a sample: the filled sample is offered. */
   sample: boolean;
-  onChange: (choice: OfficeScheduleChoice | null) => void;
   disabled?: boolean;
+  error?: string;
+  onRun: (choice: OfficeScheduleChoice) => Promise<boolean>;
 }) {
   const { tm } = useLang();
   const { list } = useSchedules(drive);
-  const [on, setOn] = useState(false);
-  const [draft, setDraft] = useState<Draft>(() => draftOf(null, sample ? "template" : "docx", ""));
-  const targets = useTargets(drive, on);
-  const rule = ruleOf(draft);
-  const preview = usePreview({ proposalId }, rule, on && valid(draft), drive);
-  const output = sample || draft.output !== "template" ? draft.output : "docx";
-
-  useEffect(() => {
-    onChange(
-      on && valid(draft)
-        ? {
-            recurrence: ruleOf(draft),
-            ...outputOf({ ...draft, output }),
-            target: draft.target || undefined,
-          }
-        : null,
-    );
-    // `onChange` is the parent's setter; the choice follows the form only
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [on, JSON.stringify(draft), output]);
-
-  useEffect(() => {
-    if (draft.target || !targets.length) return;
-    const active = targets.find((d) => d.path.replace(/\/+$/, "") === drive.replace(/\/+$/, ""));
-    const pick = active ?? targets[0];
-    if (pick) setDraft((d) => ({ ...d, target: pick.path }));
-  }, [targets, draft.target, drive]);
-
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
   if (!list?.supported) return null;
+
+  async function run(draft: Draft) {
+    setBusy(true);
+    try {
+      const output = sample || draft.output !== "template" ? draft.output : "docx";
+      if (await onRun(choiceOf({ ...draft, output }))) setOpen(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <div className="space-y-2 rounded-lg border border-ink/10 p-2 text-[12px]">
-      <label className="flex items-center gap-2 font-medium">
-        <input
-          type="checkbox"
-          checked={on}
-          disabled={disabled}
-          onChange={(e) => setOn(e.target.checked)}
-        />
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        disabled={disabled}
+        className={BUTTON}
+        style={{ borderColor: ACCENT }}
+      >
         <CalendarClock className="h-3.5 w-3.5" />
         {tm("Run and schedule")}
-      </label>
-      {on && (
-        <>
-          <div className="text-[11.5px] text-ink/60">
-            {tm("The task runs now; the schedule switches on when you approve its first result.")}
-          </div>
-          <ScheduleFields
-            draft={{ ...draft, output }}
-            onChange={setDraft}
-            timezone={list.timezone}
-            filledFormat={sample ? "" : null}
-            targets={targets}
-            preview={preview}
-            fallbackLead={15}
-            fallbackQuery=""
-            disabled={disabled}
-          />
-          <SaveRule />
-        </>
+      </button>
+      {open && (
+        <ScheduleDialog
+          title={tm("Run and schedule")}
+          initial={draftOf(null, sample ? "template" : "docx", "")}
+          drive={drive}
+          timezone={list.timezone}
+          filledFormat={sample ? "" : null}
+          targetHint={drive}
+          previewSource={{ proposalId }}
+          confirmLabel={tm("Run and schedule")}
+          busy={busy}
+          error={error ?? ""}
+          onConfirm={(draft) => void run(draft)}
+          onCancel={() => setOpen(false)}
+          fallbackLead={15}
+          fallbackQuery=""
+          notes={
+            <>
+              <div className="text-[11.5px] text-ink/60">
+                {tm(
+                  "The task runs now; the schedule switches on when you approve its first result.",
+                )}
+              </div>
+              <SaveRule />
+            </>
+          }
+        />
       )}
-    </div>
+    </>
   );
 }
 
+/** What the start of a proposal with a schedule did: the schedule is kept until the
+ *  first result is approved, or it was refused (the task runs anyway). */
+export function announceProposalSchedule(
+  sub: { schedule?: OfficeSchedule | null; scheduleError?: string | null },
+  tm: Tm,
+) {
+  if (sub.scheduleError) {
+    toast.error(tm("The task started, but the schedule was not kept"), {
+      description: scheduleErrorText(sub.scheduleError, tm),
+    });
+  } else if (sub.schedule) {
+    toast.success(tm("Task started and scheduled"), {
+      description: tm("The schedule switches on when you approve the first result."),
+    });
+    schedulesChanged();
+  }
+}
 /** Tell the user what an approval did to a "Run and schedule" schedule. */
 export function announceApprovedSchedules(
   schedules: (OfficeSchedule & { error: string | null })[] | undefined,
@@ -719,7 +383,7 @@ export function announceApprovedSchedules(
   schedulesChanged();
 }
 
-/** Changing a schedule in the list: its rule, output and target. */
+/** Changing a schedule in the list: its rule, output and target, in the dialog. */
 function ScheduleEditor({
   schedule,
   drive,
@@ -732,37 +396,14 @@ function ScheduleEditor({
   onClose: () => void;
 }) {
   const { tm } = useLang();
-  const [draft, setDraft] = useState<Draft>(() =>
-    draftOf(
-      schedule.recurrence,
-      schedule.output === "template"
-        ? "template"
-        : schedule.format === "xlsx" || schedule.format === "pptx"
-          ? schedule.format
-          : "docx",
-      schedule.target ?? drive,
-    ),
-  );
-  const targets = useTargets(drive);
-  const rule = ruleOf(draft);
-  const preview = usePreview(
-    { scheduleId: schedule.scheduleId },
-    rule,
-    valid(draft) && schedule.state !== "awaiting_approval",
-    drive,
-  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  async function save() {
+  async function save(draft: Draft) {
     setBusy(true);
     setError("");
     try {
-      await changeOfficeSchedule(
-        schedule.scheduleId,
-        { recurrence: rule, ...outputOf(draft), target: draft.target || undefined },
-        drive || undefined,
-      );
+      await changeOfficeSchedule(schedule.scheduleId, choiceOf(draft), drive || undefined);
       toast.success(tm("Schedule saved"));
       schedulesChanged();
       onClose();
@@ -774,27 +415,30 @@ function ScheduleEditor({
   }
 
   return (
-    <div className="mt-1.5 space-y-2.5 rounded-xl border border-ink/15 bg-ink/[0.03] p-3 text-[12px]">
-      <ScheduleFields
-        draft={draft}
-        onChange={setDraft}
-        timezone={timezone}
-        filledFormat={schedule.output === "template" ? "" : null}
-        targets={targets}
-        preview={preview}
-        fallbackLead={15}
-        fallbackQuery={schedule.query}
-      />
-      <ErrorNote text={error} />
-      <div className="flex flex-wrap gap-2">
-        <PrimaryAction busy={busy} disabled={!valid(draft)} onClick={() => void save()}>
-          {tm("Save the schedule")}
-        </PrimaryAction>
-        <button type="button" onClick={onClose} className={BUTTON}>
-          {tm("Cancel")}
-        </button>
-      </div>
-    </div>
+    <ScheduleDialog
+      title={tm("Edit the schedule")}
+      initial={draftOf(
+        schedule.recurrence,
+        schedule.output === "template"
+          ? "template"
+          : schedule.format === "xlsx" || schedule.format === "pptx"
+            ? schedule.format
+            : "docx",
+        schedule.target ?? drive,
+      )}
+      drive={drive}
+      timezone={timezone}
+      filledFormat={schedule.output === "template" ? "" : null}
+      previewSource={{ scheduleId: schedule.scheduleId }}
+      previewEnabled={schedule.state !== "awaiting_approval"}
+      confirmLabel={tm("Save the schedule")}
+      busy={busy}
+      error={error}
+      onConfirm={(draft) => void save(draft)}
+      onCancel={onClose}
+      fallbackLead={15}
+      fallbackQuery={schedule.query}
+    />
   );
 }
 

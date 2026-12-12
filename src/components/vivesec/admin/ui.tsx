@@ -62,6 +62,10 @@ const ERROR_TEXT: Record<string, string> = {
   auth_unavailable: "The sign-in service is not available. Try again in a minute.",
   csrf: "The page has expired. Reload it and try again.",
   forbidden: "This needs the administrator role.",
+  invalid_workcalendar:
+    "The days were not saved: a date is not a date of its year, or it is both a rest day and a working day.",
+  workcalendar_not_configured: "The work calendar is not set up on this box.",
+  workcalendar_unwritable: "The work calendar could not be saved. Try again.",
   login_required: "Your session has ended. Sign in again.",
   user_exists: "A user with this name already exists.",
   user_not_found: "The user no longer exists. Reload the list.",

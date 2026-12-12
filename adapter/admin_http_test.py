@@ -369,6 +369,17 @@ class AdminHttpTest(StandaloneHttpCase):
         self.assertEqual([e["path"] for e in body["events"]], [PREFIX + "/c", PREFIX + "/b"])
         self.assertEqual(body["events"][0]["user"], "anna")
 
+    def test_events_limit_in_a_post_body(self):
+        for name in ("a", "b", "c"):
+            self.admin("POST", "/api/v1/ui/admin/rooms/create", {"name": name})
+        status, body = self.admin("POST", "/api/v1/ui/admin/events", {"limit": 2})
+        self.assertEqual(status, 200, body)
+        self.assertEqual([e["path"] for e in body["events"]], [PREFIX + "/c", PREFIX + "/b"])
+        status, body = self.admin("POST", "/api/v1/ui/admin/events", {"limit": "x"})
+        self.assertEqual(status, 200)
+        status, body = self.admin("POST", "/api/v1/ui/admin/events", {}, roles=("analyst",))
+        self.assertEqual(status, 403)
+
 
 class AclAdminTest(unittest.TestCase):
     def test_without_tree(self):
