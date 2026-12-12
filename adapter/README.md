@@ -4272,7 +4272,7 @@ sample's old one.
   the deck: a cover, action titles (the slide's message, not a topic), at most
   5 short bullets a slide, a closing slide (conclusions, next steps), and each
   slide a `kind` (`agenda`, `section`, `bullets`, `kpi`, `chart`, `table`,
-  `comparison`) with its key figures, chart, table, two columns and the
+  `comparison`, `columns`) with its key figures, chart, table, two or three columns and the
   presenter's `notes` (the assumptions and open questions go there). A chart
   only names a stored table, its label column and 1–3 numeric columns
   (`bar`/`line`/`pie`, 2–12 rows); its data are drawn from the rows, never the
@@ -4334,7 +4334,29 @@ sample's old one.
   of positive values, else it is drawn as bars. Values clustered far from zero
   start the value axis at a round number below them (its labels show where);
   the chart's alternative text lists the values. A chart of fewer than 2 points
-  is left out.
+  is left out. The value axis reads percent when every label does (`0%` for
+  fractions, `0"%"` for percentage points), so a bar labelled 60,9% does not
+  stand on an axis of 0,6.
+- **Text slides** (office-teszt-8 feedback). A bullet that opens with a few key
+  words and a colon (or a dash) shows them bold ("**Budapest**: half of the
+  revenue"; at most 6 words, a model's leading `**…**` becomes the same); the
+  design and fill prompts ask for such bullets. A paragraph too long for one
+  bullet becomes one bullet per sentence (abbreviations such as "Kft." do not
+  end one) when each sentence fits, the whole paragraph in the notes.
+- **Columns** (`kind: "columns"`; `comparison` is the same with two). A designed
+  slide may group its points into 2 or 3 columns, each a heading and at most 4
+  bullets. Two columns on a master with a two-content layout take it, with an
+  accent divider between them; three, or two on a master without that layout,
+  are drawn in the body's place: a heading in the title font over an accent
+  rule, accent bullets, vertical dividers, the slide's own bullets as a lead
+  above, the text the largest size at which every column fits.
+- **A chart in every deck that can have one.** The design prompt asks for at
+  least one chart where a table can be drawn. A designed deck with no chart gets
+  one after its first content slide, drawn by the code from a stored table the
+  deck does not show as a table: 2–12 rows, distinct labels, no total row
+  ("Összesen", "Total", "Summe", "I alt"…), one number column (the method's
+  extract column, else the one the table's name names, else the first); whole
+  years as labels draw a line. Its title is the table's name.
 - **Speaker notes** (`pptx_master.py`). What a slide does not show (the bullets
   past the fifth, the whole of a shortened bullet, a bullet the slide's table
   repeats, a designed slide's `notes`, the report's assumptions and open
