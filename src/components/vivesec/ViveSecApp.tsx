@@ -117,11 +117,14 @@ import {
 } from "@/lib/ui-update";
 import {
   AdapterGraphError,
+  adapterCaseList,
   adapterClientLog,
   isEmbedded,
+  onCaseRefIssued,
   setRequestPurpose,
   storeInfo,
   purposeIncomplete,
+  type AdapterCase,
   type AdapterPurposeConfig,
   type RequestPurpose,
   type SaveSource,
@@ -139,6 +142,7 @@ import { AppSwitcher } from "./AppSwitcher";
 import { appKey, currentApp } from "@/lib/app-switch";
 import { MatrixMark } from "./MatrixMark";
 import { DocumentStoreModal } from "./DocumentStoreModal";
+import { CaseDialog } from "./CaseDialog";
 import {
   ArrowLeft,
   ArrowRight,
@@ -1396,9 +1400,41 @@ function ViveSecAppInner() {
     require: "any",
     legalBases: [],
     caseRefPattern: null,
+    caseNumbering: false,
   });
   const [purposeValue, setPurposeValue] = useState<RequestPurpose>({});
   const [purposeDialog, setPurposeDialog] = useState(false);
+  // The case a numbering box issued with the first send continues from then on.
+  useEffect(
+    () =>
+      onCaseRefIssued((caseRef) =>
+        setPurposeValue((current) => ({ ...current, caseRef, caseMode: "existing" })),
+      ),
+    [],
+  );
+  // The task list's case filter: the box filters (the whole number), the numbers
+  // offered are the earlier cases the user may see.
+  const [caseFilter, setCaseFilter] = useState("");
+  const [caseOptions, setCaseOptions] = useState<AdapterCase[]>([]);
+  const caseFilterRef = useRef(caseFilter);
+  caseFilterRef.current = caseFilter;
+  const casesOffered = purposeConfig.mode !== "off" && purposeConfig.fields.includes("case_ref");
+  const purposeCaseNumbering = casesOffered && purposeConfig.caseNumbering;
+  // A case filter that matches no task keeps the panel, so the filter can be undone.
+  const showJobsPanel =
+    backgroundJobs.length > 0 || jobsError || jobsSupported === false || caseFilter !== "";
+  useEffect(() => {
+    if (!casesOffered || boxState !== "online") return;
+    let live = true;
+    adapterCaseList({ limit: 200 })
+      .then((res) => {
+        if (live) setCaseOptions(res.cases);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [casesOffered, boxState, purposeValue.caseRef]);
   useEffect(() => {
     try {
       const saved = sessionStorage.getItem(appKey("vivesec.purpose"));
@@ -1418,7 +1454,11 @@ function ViveSecAppInner() {
   const purposeMissing = purposeIncomplete(purposeConfig, purposeValue);
   const recordsHidden = !officeApp && starterInfo?.recordsRestricted === true;
   const purposeLabel = [
-    purposeConfig.fields.includes("case_ref") ? purposeValue.caseRef : "",
+    purposeConfig.fields.includes("case_ref")
+      ? purposeConfig.caseNumbering && purposeValue.caseMode === "new"
+        ? tm("New case")
+        : purposeValue.caseRef
+      : "",
     purposeConfig.fields.includes("legal_basis") ? purposeValue.legalBasis : "",
   ]
     .filter(Boolean)
@@ -2469,7 +2509,7 @@ function ViveSecAppInner() {
       if (syncing) return;
       syncing = true;
       try {
-        const page = await listRagJobs(drive);
+        const page = await listRagJobs(drive, caseFilterRef.current || undefined);
         if (disposed) return;
         if (page === null) {
           jobsSupportedRef.current = false;
@@ -2541,7 +2581,7 @@ function ViveSecAppInner() {
       disposed = true;
       window.clearInterval(timer);
     };
-  }, [boxState, drive]);
+  }, [boxState, drive, caseFilter]);
 
   // Which run is open, kept for the next load of the page. Written only once
   // the job sync read the kept one, so the first empty state does not erase it.
@@ -2719,8 +2759,10 @@ function ViveSecAppInner() {
     setTaskParams([]);
     setTaskSample(null);
     setTaskWithReport(false);
+    // Every new conversation is a case of its own: the choice is made again.
+    if (purposeCaseNumbering) setPurposeValue((current) => ({ legalBasis: current.legalBasis }));
     showConversation([]);
-  }, [showConversation]);
+  }, [showConversation, purposeCaseNumbering]);
 
   const openConversation = useCallback(
     async (id: string) => {
@@ -2738,6 +2780,14 @@ function ViveSecAppInner() {
         }
         pendingThreadRef.current = null;
         setConversationId(id);
+        // A conversation continues the case it was on; one without a case, none.
+        if (purposeCaseNumbering) {
+          setPurposeValue((current) =>
+            conversation.case_ref
+              ? { ...current, caseRef: conversation.case_ref, caseMode: "existing" }
+              : { legalBasis: current.legalBasis },
+          );
+        }
         // The box only continues a thread under the selection it was started with.
         const drives = conversation.drives ?? [];
         setConversationDrives(drives);
@@ -2763,6 +2813,7 @@ function ViveSecAppInner() {
       threadScope,
       tm,
       persistScopeChoice,
+      purposeCaseNumbering,
     ],
   );
 
@@ -3023,6 +3074,11 @@ function ViveSecAppInner() {
               )}
             </div>
             <div className="text-[10.5px] text-ink/40">{status}</div>
+            {job.case_ref && (
+              <div className="truncate text-[10px] text-ink/45">
+                {tm("Case number")}: {job.case_ref}
+              </div>
+            )}
             {job.schedule && job.schedule.outcome !== "skipped" && !running && (
               <div className="text-[10px] text-ink/40">
                 {scheduleOutcomeText(
@@ -3272,7 +3328,13 @@ function ViveSecAppInner() {
       const stopped = jobId !== null && stoppedJobsRef.current.has(jobId);
       // The box asked for the purpose, or refused the one given (its setting
       // changed under the tab): ask again, with the value to correct.
-      if (/purpose_(required|invalid)/.test(detail)) setPurposeDialog(true);
+      if (/purpose_(required|invalid)|case_numbering_off/.test(detail)) {
+        // The box no longer numbers cases (its setting changed): drop a new-case choice.
+        if (/case_numbering_off/.test(detail)) {
+          setPurposeValue((c) => ({ legalBasis: c.legalBasis }));
+        }
+        setPurposeDialog(true);
+      }
       // The thread vanished or belongs to another selection: the next question
       // starts a new one instead of failing the same way again.
       if (threadId && /unknown conversation_id|conversation_scope_mismatch/.test(detail)) {
@@ -4041,6 +4103,7 @@ function ViveSecAppInner() {
                                     ? `${tm("Earlier ongoing conversation")} · `
                                     : ""}
                                   {c.turn_count} {tm("turns")}
+                                  {c.case_ref ? ` · ${c.case_ref}` : ""}
                                   {c.drives?.length
                                     ? ` · ${c.drives.map((d) => d.split("/").pop()).join(", ")}`
                                     : ""}
@@ -4863,7 +4926,7 @@ function ViveSecAppInner() {
                       onOpenTask={openJob}
                     />
                   )}
-                  {(backgroundJobs.length > 0 || jobsError || jobsSupported === false) && (
+                  {showJobsPanel && (
                     <div className="border-b border-ink/10 pb-3">
                       <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase text-ink/45">
                         <Loader2
@@ -4874,6 +4937,24 @@ function ViveSecAppInner() {
                           {jobGroups.total}
                         </span>
                       </div>
+                      {casesOffered && (caseOptions.length > 0 || caseFilter) && (
+                        <select
+                          value={caseFilter}
+                          onChange={(e) => setCaseFilter(e.target.value)}
+                          aria-label={tm("Filter by case number")}
+                          className="mb-2 w-full rounded-lg border border-ink/10 bg-shade/25 px-2 py-1.5 text-[12px] text-ink outline-none focus:border-ink/30"
+                        >
+                          <option value="">{tm("All case numbers")}</option>
+                          {caseFilter && !caseOptions.some((c) => c.case_ref === caseFilter) && (
+                            <option value={caseFilter}>{caseFilter}</option>
+                          )}
+                          {caseOptions.map((item) => (
+                            <option key={item.case_ref} value={item.case_ref}>
+                              {item.case_ref}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                         {systemNoticeOffer && (
                           <button
                             onClick={() =>
@@ -5216,17 +5297,28 @@ function ViveSecAppInner() {
           }}
         />
       )}
-      {purposeDialog && (
-        <PurposeDialog
-          config={purposeConfig}
-          value={purposeValue}
-          onCancel={() => setPurposeDialog(false)}
-          onSave={(value) => {
-            setPurposeValue(value);
-            setPurposeDialog(false);
-          }}
-        />
-      )}
+      {purposeDialog &&
+        (purposeConfig.caseNumbering && purposeConfig.fields.includes("case_ref") ? (
+          <CaseDialog
+            config={purposeConfig}
+            value={purposeValue}
+            onCancel={() => setPurposeDialog(false)}
+            onSave={(value) => {
+              setPurposeValue(value);
+              setPurposeDialog(false);
+            }}
+          />
+        ) : (
+          <PurposeDialog
+            config={purposeConfig}
+            value={purposeValue}
+            onCancel={() => setPurposeDialog(false)}
+            onSave={(value) => {
+              setPurposeValue(value);
+              setPurposeDialog(false);
+            }}
+          />
+        ))}
       {threadDialog && (
         <ThreadDialog
           mode={threadDialog.mode}

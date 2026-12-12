@@ -25,6 +25,8 @@ export class AdminError extends Error {
     readonly code: string,
     readonly status: number,
     readonly detail?: string,
+    /** The rest of the refusal (e.g. the `field` and `code` of a bad numbering). */
+    readonly info?: Record<string, unknown>,
   ) {
     super(code);
     this.name = "AdminError";
@@ -58,6 +60,7 @@ async function call<T>(url: string, init: RequestInit): Promise<T> {
       typeof data.error === "string" ? data.error : `http_${res.status}`,
       res.status,
       typeof data.message === "string" ? data.message : undefined,
+      data,
     );
   }
   return data as T;
@@ -388,7 +391,40 @@ export const listAuthEvents = (options: { limit?: number; username?: string; bef
   authAdmin<{ events: AuthEvent[] }>("events", options).then((r) => r.events);
 
 export const listStoreEvents = (limit: number) =>
-  adapterAdmin<{ events: StoreEvent[] }>(`events?limit=${limit}`).then((r) => r.events);
+  adapterAdmin<{ events: StoreEvent[] }>("events", { limit }).then((r) => r.events);
+
+/* ------------------------------------------------------------------ work calendar (F2) */
+
+export type WorkCalendarYear = {
+  year: number;
+  /** verified: the decree is in the kit; unverified: not published yet; computed: no data. */
+  status: "verified" | "unverified" | "computed";
+  source?: string | null;
+  checked?: string | null;
+  note?: string | null;
+  rest_days: { date: string; kind?: string }[];
+  working_weekend_days: { date: string; kind?: string }[];
+  /** The administrator's own days of the year. */
+  admin?: { holidays: string[]; workdays: string[] };
+};
+
+/** The administrator's own days: rest days (`holidays`) and working days, per year. */
+export type WorkCalendarAdmin = Record<string, { holidays?: string[]; workdays?: string[] }>;
+
+export type WorkCalendar = {
+  configured: boolean;
+  timezone?: string;
+  years: WorkCalendarYear[];
+  admin: { years?: WorkCalendarAdmin } | null;
+  updated?: number | null;
+  updated_by?: string | null;
+  schedules_moved?: number;
+};
+
+export const readWorkCalendar = () => adapterAdmin<WorkCalendar>("workcalendar", {});
+
+export const saveWorkCalendar = (years: WorkCalendarAdmin) =>
+  adapterAdmin<WorkCalendar>("workcalendar/save", { years });
 
 /* ------------------------------------------------------------------ templates (E18) */
 
@@ -650,9 +686,78 @@ export const deleteFact = (base: number, id: string) =>
 export const restoreFact = (base: number, id: string, seq: number) =>
   adapterAdmin<CompanyState>("company/restore", { base, id, seq });
 
-/** AB8: whether this app asks for a case reference before every question and task. */
+/** AB8: whether this app asks for a case reference before every question and task.
+ *  The earlier switch; the case-number mode below replaces it (the latest word wins). */
 export const setCaseRefRequired = (base: number, required: boolean) =>
   adapterAdmin<CompanyState>("company/settings", { base, case_ref_required: required });
+
+export type CaseRefMode = "off" | "optional" | "required";
+export type CaseReset = "never" | "yearly" | "monthly";
+export type CaseNumbering = { template: string; prefix: string; start: number; reset: CaseReset };
+export type CaseTokenHelp = {
+  token: string;
+  aliases: string[];
+  /** year4 | year2 | month2 | sequence | sequence_padded | prefix */
+  meaning: string;
+  example: string;
+};
+
+/** This app's case-number settings with the next number (casenum.py). */
+export type CaseNumbersView = {
+  configured: boolean;
+  shared: boolean;
+  app: string;
+  revision: number;
+  /** The mode chosen here, or null when the configuration decides. */
+  mode: CaseRefMode | null;
+  effective_mode: CaseRefMode;
+  asks_case_ref: boolean;
+  numbering: CaseNumbering | null;
+  numbering_valid: boolean;
+  pattern: string | null;
+  example: string | null;
+  next: string | null;
+  next_error: string | null;
+  modes: CaseRefMode[];
+  resets: CaseReset[];
+  tokens: CaseTokenHelp[];
+  limits: {
+    max_template: number;
+    max_prefix: number;
+    max_width: number;
+    max_start: number;
+    max_case_ref: number;
+  };
+};
+
+export type CaseNumberPreview = {
+  next: string | null;
+  next_error: string | null;
+  first: string;
+  pattern: string;
+  canonical: string;
+};
+
+/** The field and code a refused numbering names (`invalid_case_numbering`). */
+export type CaseNumberingProblem = { field: string; code: string; message: string };
+
+export function caseNumberingProblem(error: unknown): CaseNumberingProblem | null {
+  if (!(error instanceof AdminError) || error.code !== "invalid_case_numbering") return null;
+  const { field, code } = error.info ?? {};
+  if (typeof field !== "string" || typeof code !== "string") return null;
+  return { field, code, message: error.detail ?? "" };
+}
+
+// POST for every call, also the read: the tile drops a GET's query string.
+export const readCaseNumbers = () => adapterAdmin<CaseNumbersView>("case-numbers", {});
+
+export const saveCaseNumbers = (
+  base: number,
+  settings: { mode: CaseRefMode; numbering: CaseNumbering | null },
+) => adapterAdmin<CaseNumbersView>("case-numbers/save", { base, ...settings });
+
+export const previewCaseNumbering = (numbering: CaseNumbering) =>
+  adapterAdmin<CaseNumberPreview>("case-numbers/preview", { ...numbering });
 
 // POST, not GET: inside the ViVeSecBox (tile, Matrix bootloader) the tunnel
 // drops the query string of a GET.

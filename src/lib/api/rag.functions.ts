@@ -101,8 +101,11 @@ import {
   type OfficeScheduleChoice,
   type OfficeScheduleList,
   type OfficeSchedulePreview,
+  type OfficeSchedulePreviewRun,
   type OfficeScheduleRule,
   type ScheduleExtras,
+  type ScheduleDay,
+  type ScheduleEnd,
   type OfficeTaskSubmission,
   type OfficeTaskView,
   type TaskSample,
@@ -130,10 +133,13 @@ export type {
   OfficeScheduleChoice,
   OfficeScheduleList,
   OfficeSchedulePreview,
+  OfficeSchedulePreviewRun,
   OfficeScheduleRule,
   OfficeScheduleRun,
   ScheduleExtras,
   ScheduleNotify,
+  ScheduleDay,
+  ScheduleEnd,
   OfficeTaskParam,
   OfficeTaskQuestion,
   OfficeTaskSave,
@@ -466,8 +472,9 @@ export type TasksElsewhere = AdapterTasksElsewhere;
  *  null when the box has no job store. */
 export function listRagJobs(
   drive?: string,
+  caseRef?: string,
 ): Promise<{ jobs: BackgroundJob[]; elsewhere: TasksElsewhere } | null> {
-  return adapterJobsPage({ drive });
+  return adapterJobsPage({ drive }, "background", caseRef);
 }
 
 /** The caller's chat questions on the box (running ones are followed again

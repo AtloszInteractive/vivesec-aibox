@@ -40,7 +40,7 @@ import { mergeGraphs, withDetails } from "./graph-model";
 import { pairKey, TYPE_COLOR, TYPE_NAME, type RelationInfo } from "./graph-style";
 import { saveToDrive, sessionUser } from "@/lib/api/rag.functions";
 import { appKey } from "@/lib/app-switch";
-import { AdapterGraphError } from "@/lib/rag/adapter-client";
+import { AdapterGraphError, adapterCaseList } from "@/lib/rag/adapter-client";
 import {
   graphApi,
   graphFailure,
@@ -2065,6 +2065,22 @@ function QueryLogTab({ drive }: { drive: string }) {
   const { tm, lang } = useLang();
   const [inputs, setInputs] = useState({ from: "", to: "", user: "", caseRef: "" });
   const [applied, setApplied] = useState(inputs);
+  // The case numbers of this app the viewer knows: picking one filters on the
+  // whole number (every question and task of that case), typing a part on a part.
+  const [knownCases, setKnownCases] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    adapterCaseList({ limit: 200 })
+      .then((res) => {
+        if (live) setKnownCases(res.cases.map((c) => c.case_ref));
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+  const caseRefExact = (value: string) =>
+    knownCases.some((known) => known.toLowerCase() === value.trim().toLowerCase());
   const [data, setData] = useState<QueryLog | null>(null);
   const [items, setItems] = useState<QueryLogRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -2078,6 +2094,7 @@ function QueryLogTab({ drive }: { drive: string }) {
       try {
         const res = await graphApi.queryLog(drive, {
           ...applied,
+          caseRefExact: caseRefExact(applied.caseRef),
           offset,
           before: offset ? asOf.current : undefined,
         });
@@ -2091,6 +2108,8 @@ function QueryLogTab({ drive }: { drive: string }) {
         setLoading(false);
       }
     },
+    // caseRefExact reads knownCases, which only decides exact or part.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [drive, applied],
   );
   useEffect(() => {
@@ -2164,8 +2183,14 @@ function QueryLogTab({ drive }: { drive: string }) {
             value={inputs.caseRef}
             onChange={(e) => setInputs((s) => ({ ...s, caseRef: e.target.value }))}
             maxLength={64}
+            list="querylog-cases"
             className={field}
           />
+          <datalist id="querylog-cases">
+            {knownCases.map((known) => (
+              <option key={known} value={known} />
+            ))}
+          </datalist>
         </label>
         <button
           type="submit"

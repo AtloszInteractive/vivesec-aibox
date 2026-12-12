@@ -95,6 +95,7 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     GET  /api/v1/ui/admin/acl                 (ADAPTER_ACL_RULES content and version)
     POST /api/v1/ui/admin/acl                 {rules, base}
     GET  /api/v1/ui/admin/events?limit=N      (the file store's event log)
+    POST /api/v1/ui/admin/events              {limit} (the same; the tile drops a GET's query)
     GET  /api/v1/ui/admin/templates           (E18 templates.py: DOCX frames, layout, card)
     POST /api/v1/ui/admin/templates/docx      raw .docx/.dotx body, X-Template-Name;
                                               or JSON {name, content_b64}
@@ -7355,6 +7356,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/rooms/create": self._admin_room_create,
                 "/api/v1/ui/admin/rooms/delete": self._admin_room_delete,
                 "/api/v1/ui/admin/acl": self._admin_acl_save,
+                "/api/v1/ui/admin/events": self._admin_events_post,
                 # POST read too: the tile drops a GET's query string
                 "/api/v1/ui/admin/workcalendar": self._admin_workcalendar,
                 "/api/v1/ui/admin/workcalendar/save": self._admin_workcalendar_save,
@@ -9408,10 +9410,14 @@ class Handler(BaseHTTPRequestHandler):
         if limit and SCHEDULES.count_for(user) >= limit:
             self._send(429, {"ok": False, "error": "schedule_limit", "limit": limit})
             return None, True
-        return {"schedule_id": SCHEDULES.new_id(), "created": time.time(), "recurrence": rule,
-                "state": task_schedule.STATE_AWAITING, "next_due": None, "output": output,
-                "format": fmt, "target": target, "upn": getattr(self._caller, "upn", None),
-                "durations": [], "last": None, "pending": None}, None
+        extras = self._schedule_extras(asked, target or drive)
+        if extras is None:
+            return None, True
+        return dict({"schedule_id": SCHEDULES.new_id(), "created": time.time(),
+                     "recurrence": rule,
+                     "state": task_schedule.STATE_AWAITING, "next_due": None, "output": output,
+                     "format": fmt, "target": target, "upn": getattr(self._caller, "upn", None),
+                     "durations": [], "last": None, "pending": None}, **extras), None
 
     def _schedule_awaiting(self, user, drive, record, job_id, title, bound, req_scope):
         """Keep the schedule of a started proposal until its first result is approved:
@@ -12377,6 +12383,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             limit = int((params.get("limit") or ["200"])[0])
         except ValueError:
+            limit = 200
+        events = STORE.tail_events(limit) if STORE.enabled else []
+        self._send(200, {"ok": True, "events": events})
+
+    def _admin_events_post(self):
+        """The same, with the limit in the body (`{limit}`): the tile drops a GET's
+        query string."""
+        if self._admin_caller() is None:
+            return
+        payload = self._read_json()
+        try:
+            limit = int(payload.get("limit") or 200) if isinstance(payload, dict) else 200
+        except (TypeError, ValueError):
             limit = 200
         events = STORE.tail_events(limit) if STORE.enabled else []
         self._send(200, {"ok": True, "events": events})
