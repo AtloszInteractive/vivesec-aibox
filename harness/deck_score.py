@@ -24,6 +24,12 @@ What it measures, by slide and for the deck (deck_score.score):
                   source files, the company and the case's allow_words aside
     raw_columns   source column names shown as they are ("regio")
     placeholders  [KITÖLTENDŐ] / [TO BE FILLED] / {{...}} left
+    cut_tables    slides whose table the box could not show whole ("7 oszlopból 5 látható")
+    chart_trend   line charts with periods as series and no period on the axis (a trend
+                  drawn across regions)
+    chart_repeat  charts with a category twice
+    paths         paths of the box or a computer shown ("/storage/drives/...")
+    raw_numbers   table figures as the machine holds them ("0.9351", "63.0000")
 
 `grade` turns them into an indicative 1-5 for the look; the final one is the manual
 review's. Stdlib, but the PDF needs PyMuPDF (pymupdf), imported only then.
@@ -44,6 +50,7 @@ import template_score as tsc
 A = tsc.A
 P = tsc.P
 C_CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+C = "{%s}" % C_CHART
 TABLE_URI = "http://schemas.openxmlformats.org/drawingml/2006/table"
 
 MAX_BULLETS = 6
@@ -60,6 +67,21 @@ PLACEHOLDER = re.compile(r"\[(?:KITÖLTENDŐ|TO BE FILLED|AUSZUFÜLLEN|UDFYLDES)
                          re.I)
 _CONTINUED = re.compile(r"\s*\(\d+/\d+\)\s*$")
 _WORD = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
+# a period as a chart label: a month (HU, EN, DE, DA, full or short), a quarter, a year,
+# a week or a date
+_PERIOD = re.compile(
+    r"^(?:(?:jan|feb|m[aä]r|apr|[aá]pr|m[aá]j|may|mai|j[uú]n|j[uú]l|aug|sep|szept|okt|oct|"
+    r"nov|dec|dez)[\wáéíóöőúüű]*\.?(?:\s+\d{2,4})?|q[1-4](?:\s*\d{2,4})?|\d{4}(?:\s*q[1-4])?|"
+    r"[1-4]\.?\s*(?:negyedév|quarter|n\.?\s*év)\w*|(?:hét|week|uge|woche|kw)\s*\d+|\d+\.?\s*hét|"
+    r"\d{4}[-./]\d{1,2}(?:[-./]\d{1,2})?\.?|\d{1,2}[-./]\d{1,2}[-./]\d{2,4})$", re.I)
+# the box's note under a table it could not show whole (task_report "columns_cut")
+_CUT = re.compile(r"\d+ oszlopból \d+ látható|\d+ of \d+ columns are shown|"
+                  r"\d+ af \d+ kolonner vises|\d+ von \d+ Spalten werden gezeigt", re.I)
+# a path of the box or of a computer (the drive's storage, a Windows folder)
+_PATH = re.compile(r"(?:^|[\s(:])(/(?:storage|data|var|srv|home|mnt|tmp|app)/\S+|"
+                   r"[A-Za-z]:\\\S+)")
+# a figure written as the machine holds it: four or more decimals ("0.9351", "63.0000")
+_RAW_NUMBER = re.compile(r"^-?[\d ,.]*\d[.,]\d{4,}$")
 
 # English words that have no place on a Hungarian slide (function words and the
 # usual words of a business deck), and Hungarian ones on an English slide; any word
@@ -120,6 +142,28 @@ def _layout_names(files, master_rels):
     return names
 
 
+def _chart(files, part):
+    """A chart part: {"type": "line"/"bar"/..., "series": [name], "categories": [label]}."""
+    root = tsc._xml(files, part)
+    kind, series, categories = None, [], []
+    for plot in root.iter(C + "plotArea"):
+        for child in plot:
+            name = child.tag.rsplit("}", 1)[-1]
+            if not name.endswith("Chart"):
+                continue
+            kind = kind or name[:-len("Chart")]
+            for ser in child.iter(C + "ser"):
+                tx = ser.find(C + "tx")
+                series.append(" ".join(v.text or "" for v in tx.iter(C + "v")).strip()
+                              if tx is not None else "")
+                if not categories:
+                    cat = ser.find(C + "cat")
+                    if cat is not None:
+                        categories = [_norm(v.text or "") for pt in cat.iter(C + "pt")
+                                      for v in pt.iter(C + "v")]
+    return {"type": kind, "series": series, "categories": categories}
+
+
 def read_deck(data):
     """The slides of a .pptx: [{"title", "layout", "lines", "chars", "tables", "charts",
     "pictures", "notes"}], in order."""
@@ -158,8 +202,9 @@ def read_deck(data):
                 tables.append([[" ".join(_para(p) for p in tc.iter(A + "p")).strip()
                                 for tc in tr.iter(A + "tc")] for tr in tbl.iter(A + "tr")])
         charts = sum(1 for g in root.iter(A + "graphicData") if g.get("uri") == C_CHART)
+        chart_parts = [_chart(files, t) for k, t in part_rels if k == "chart" and t in files]
         slides.append({"title": title, "layout": layouts.get(layout, ""), "lines": lines,
-                       "items": items,
+                       "items": items, "chart_parts": chart_parts,
                        "chars": sum(len(t) for t in lines), "tables": tables, "charts": charts,
                        "pictures": sum(1 for _ in root.iter(P + "pic")),
                        "notes": any(k == "notesSlide" for k, _ in part_rels)})
@@ -255,6 +300,14 @@ def score(case, data, pdf=None, known=(), plan=None):
         row["empty"] = _content(slide, number) and slide["chars"] < EMPTY_CHARS and \
             not slide["tables"] and not slide["charts"] and not slide["pictures"]
         row["crowded"] = len(lines) > MAX_BULLETS or slide["chars"] > MAX_CHARS or bool(overflow)
+        row["cut"] = any(_CUT.search(t) for t in slide["lines"])
+        row["chart_trend"] = any(
+            c["type"] == "line" and sum(1 for s in c["series"] if _PERIOD.match(s.strip())) >= 2
+            and not any(_PERIOD.match(x.strip()) for x in c["categories"])
+            for c in slide["chart_parts"])
+        row["chart_repeat"] = any(
+            len({x.casefold() for x in c["categories"]}) < len(c["categories"])
+            for c in slide["chart_parts"])
         key = _CONTINUED.sub("", slide["title"]).casefold()
         if key:
             titles.setdefault(key, []).append(number + 1)
@@ -290,6 +343,12 @@ def score(case, data, pdf=None, known=(), plan=None):
         "duplicate_tables": [v for v in tables.values() if len(v) > 1],
         "foreign": sorted(set(foreign)), "raw_columns": shown_raw,
         "placeholders": sum(len(PLACEHOLDER.findall(t)) for t in texts),
+        "cut_tables": [r["slide"] for r in per if r["cut"]],
+        "chart_trend": [r["slide"] for r in per if r["chart_trend"]],
+        "chart_repeat": [r["slide"] for r in per if r["chart_repeat"]],
+        "paths": sorted({m.group(1) for t in texts for m in _PATH.finditer(t)}),
+        "raw_numbers": sorted({c for s in slides for tb in s["tables"] for r in tb for c in r
+                               if _RAW_NUMBER.match(c.strip())}),
         "rendered": pages is not None, "per_slide": per, "kinds": kinds or None}
     missing = []
     for key, have in (("chart", result["charts"]), ("table", result["tables"]),
@@ -307,15 +366,18 @@ def problems(result, facts=None, leaks=()):
         found.append("slide_count")
     if result["empty"]:
         found.append("empty")
-    if result["crowded"] or result["long_bullets"]:
+    if result["crowded"] or result["long_bullets"] or result["cut_tables"]:
         found.append("crowded")
     if result["missing"]:
         found.append("missing")
+    if result["chart_trend"] or result["chart_repeat"]:
+        found.append("chart")
     if result["foreign"]:
         found.append("foreign")
     if result["duplicate_titles"] or result["duplicate_tables"]:
         found.append("duplicate")
-    if result["placeholders"] or result["raw_columns"]:
+    if result["placeholders"] or result["raw_columns"] or result["paths"] or \
+            result["raw_numbers"]:
         found.append("unfinished")
     if leaks or (facts is not None and facts < 0.67):
         found.append("facts")
@@ -323,10 +385,12 @@ def problems(result, facts=None, leaks=()):
 
 
 PROBLEM_NAMES = {"slide_count": "diaszám a sávon kívül", "empty": "üres dia",
-                 "crowded": "zsúfolt/túlcsorduló dia vagy hosszú pont",
-                 "missing": "hiányzó diagram/tábla/KPI", "foreign": "idegen nyelvű szó",
+                 "crowded": "zsúfolt/túlcsorduló dia, hosszú pont vagy levágott tábla",
+                 "missing": "hiányzó diagram/tábla/KPI",
+                 "chart": "félrevezető diagram (trend nem időtengelyen, ismétlődő kategória)",
+                 "foreign": "idegen nyelvű szó",
                  "duplicate": "ismétlődő cím vagy tábla",
-                 "unfinished": "helyőrző vagy nyers oszlopnév",
+                 "unfinished": "helyőrző, nyers oszlopnév vagy szám, belső útvonal",
                  "facts": "hiányzó tény vagy szivárgás"}
 
 

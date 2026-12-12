@@ -102,9 +102,10 @@ def _found(value, texts):
     needle = norm(value)
     pattern = re.escape(needle)
     if re.fullmatch(r"\d{4,}", needle):
-        # a whole number is as good written grouped by thousands: 1939 = 1 939
-        grouped = re.sub(r"(?<=\d)(?=(?:\d{3})+$)", " ", needle)
-        pattern = "(?:%s|%s)" % (pattern, re.escape(grouped))
+        # a whole number is as good written grouped by thousands: 1939 = 1 939 = 1,939
+        pattern = "(?:%s)" % "|".join(
+            [pattern] + [re.escape(re.sub(r"(?<=\d)(?=(?:\d{3})+$)", sep, needle))
+                         for sep in (" ", ",")])
     pattern = re.compile(r"(?<!\w)" + pattern + r"(?!\w)")
     return any(pattern.search(t) for t in texts)
 

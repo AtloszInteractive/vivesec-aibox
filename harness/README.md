@@ -419,8 +419,11 @@ esetek `case.json` fájljának `deck` blokkja írja le, mit kell mutatnia a deck
 diaszám sávját, és hogy elvárt-e diagram, tábla és KPI. A `deck_eval.py` az eseteket a box
 feladatútján futtatja (`template_eval.run_task`), és minden kimenetet két szempontból pontoz: a
 tények a `template_score`, a kinézet a `deck_score` szerint (diák, pontok diánként, diagram,
-tábla, KPI, üres és zsúfolt diák, kilógó szöveg, idegen nyelvű szavak, ismétlődés, helyőrző,
-nyers oszlopnév). Rögzíti a `deck_vision` találatait is. A deck jegy 5-ről indul, és
+tábla, KPI, üres és zsúfolt diák, kilógó szöveg, a box jegyzete a levágott tábla alatt, idegen
+nyelvű szavak, ismétlődés, helyőrző, nyers oszlopnév, nyers szám a táblában (`0.9351`,
+`63.0000`), belső útvonal (`/storage/...`), és félrevezető diagram: vonaldiagram, amelynek
+sorozatai az időszakok, a tengelyén pedig nincs időszak, vagy ismétlődő kategória). Rögzíti a
+`deck_vision` találatait is. A deck jegy 5-ről indul, és
 problémafajtánként eggyel csökken. A végső ítéletet a kontaktlapok (`run-<n>/sheet.png`) kézi
 átnézése adja.
 

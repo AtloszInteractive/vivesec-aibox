@@ -47,6 +47,37 @@ def deck(slides, chart_on=(), shapes=None):
     return buf.getvalue()
 
 
+def chart_xml(kind, series, categories):
+    def strs(values):
+        return "".join('<c:pt idx="%d"><c:v>%s</c:v></c:pt>' % (i, v) for i, v in enumerate(values))
+    sers = "".join('<c:ser><c:tx><c:strRef><c:strCache>%s</c:strCache></c:strRef></c:tx>'
+                   '<c:cat><c:strRef><c:strCache>%s</c:strCache></c:strRef></c:cat></c:ser>'
+                   % (strs([s]), strs(categories)) for s in series)
+    return ('<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+            '<c:chart><c:plotArea><c:%sChart>%s</c:%sChart></c:plotArea></c:chart>'
+            '</c:chartSpace>' % (kind, sers, kind))
+
+
+def with_charts(data, charts):
+    """`data` with a chart part {slide number: chart xml} related to the slides."""
+    src = zipfile.ZipFile(io.BytesIO(data))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as out:
+        for name in src.namelist():
+            body = src.read(name)
+            for n in charts:
+                if name == "ppt/slides/_rels/slide%d.xml.rels" % n:
+                    body = body.replace(
+                        b"</Relationships>",
+                        b'<Relationship Id="rIdC9" Type="http://schemas.openxmlformats.org/'
+                        b'officeDocument/2006/relationships/chart" Target="../charts/chart%d.xml"/>'
+                        b"</Relationships>" % n)
+            out.writestr(name, body)
+        for n, xml in charts.items():
+            out.writestr("ppt/charts/chart%d.xml" % n, xml)
+    return buf.getvalue()
+
+
 def case(case_id):
     return template_score.load_case(os.path.join(SET, case_id))
 
@@ -122,6 +153,35 @@ class ReadAndScoreTest(unittest.TestCase):
         plan = {"slides": [{"kind": "cover"}, {"kind": "kpi", "kpis": 2}]}
         self.assertTrue(ds.score(case("hu_tabla_terv"), data, plan=plan)["kpi"])
         self.assertIsNone(ds.score(case("hu_tabla_terv"), data)["kpi"])
+
+    def test_cut_tables_paths_and_raw_numbers(self):
+        data = deck([COVER,
+                     {"layout": "titleOnly", "title": "Havi bontás",
+                      "table": [["Régió", "Okt"], ["Budapest", "87"]]},
+                     {"layout": "titleOnly", "title": "Arány",
+                      "table": [["Régió", "Arány"], ["Budapest", "0.9351"], ["Győr", "12.5"]]},
+                     {"layout": "content", "title": "Források",
+                      "lines": ["Vázlat: /storage/drives/x/vazlat.txt"]}],
+                    shapes={2: card(["7 oszlopból 5 látható"])})
+        result = ds.score(case("hu_tabla_terv"), data)
+        self.assertEqual(result["cut_tables"], [2])
+        self.assertEqual(result["raw_numbers"], ["0.9351"])
+        self.assertEqual(result["paths"], ["/storage/drives/x/vazlat.txt"])
+        self.assertIn("crowded", ds.problems(result))
+        self.assertIn("unfinished", ds.problems(result))
+
+    def test_a_trend_across_regions_and_a_category_twice_are_misleading(self):
+        slides = [COVER, {"layout": "titleOnly", "title": "Havi trend"},
+                  {"layout": "titleOnly", "title": "Régiók"},
+                  {"layout": "titleOnly", "title": "Havi bontás"}]
+        data = with_charts(deck(slides, chart_on=[2, 3, 4]), {
+            2: chart_xml("line", ["Okt", "Nov", "Dec"], ["Budapest", "Győr"]),
+            3: chart_xml("bar", ["Árbevétel"], ["Budapest", "Győr", "budapest"]),
+            4: chart_xml("line", ["Budapest", "Győr"], ["Okt", "Nov", "Dec"])})
+        result = ds.score(case("hu_tabla_terv"), data)
+        self.assertEqual(result["chart_trend"], [2])
+        self.assertEqual(result["chart_repeat"], [3])
+        self.assertIn("chart", ds.problems(result))
 
     def test_facts_and_leaks_count_as_one_problem(self):
         data = deck([COVER, {"layout": "content", "title": "Összefoglaló",

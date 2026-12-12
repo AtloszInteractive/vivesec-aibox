@@ -315,6 +315,15 @@ def run_lines(record):
         notes.append("nyers oszlopnév: %s" % ", ".join(ds["raw_columns"]))
     if ds.get("placeholders"):
         notes.append("helyőrző: %d" % ds["placeholders"])
+    for key, label in (("cut_tables", "levágott tábla"), ("chart_trend",
+                                                          "trend nem időtengelyen"),
+                       ("chart_repeat", "ismétlődő diagramkategória")):
+        if ds.get(key):
+            notes.append("%s: %s" % (label, ", ".join(map(str, ds[key]))))
+    if ds.get("paths"):
+        notes.append("belső útvonal: %s" % ", ".join(ds["paths"]))
+    if ds.get("raw_numbers"):
+        notes.append("nyers szám: %s" % ", ".join(ds["raw_numbers"][:5]))
     score = record.get("score") or {}
     if score.get("leaks"):
         notes.append("szivárgás: %s" % ", ".join(map(str, score["leaks"])))
@@ -406,9 +415,10 @@ def summary_markdown(records, setup=None, before=None):
     if before:
         lines += comparison_lines(before, records)
     lines += ["", "A deck jegy (auto) 5-ről indul, minden problémafajta eggyel csökkenti (diaszám "
-              "a sávon kívül; üres dia; zsúfolt vagy kilógó dia, %d karakternél hosszabb pont; "
-              "hiányzó elvárt diagram/tábla/KPI; idegen nyelvű szó; ismétlődő cím vagy tábla; "
-              "helyőrző vagy nyers oszlopnév; a tények kétharmadánál kevesebb vagy szivárgás), "
+              "a sávon kívül; üres dia; zsúfolt vagy kilógó dia, %d karakternél hosszabb pont, "
+              "levágott tábla; hiányzó elvárt diagram/tábla/KPI; félrevezető diagram; idegen "
+              "nyelvű szó; ismétlődő cím vagy tábla; helyőrző, nyers oszlopnév vagy szám, belső "
+              "útvonal; a tények kétharmadánál kevesebb vagy szivárgás), "
               "legalább 1; a végső a kontaktlapok kézi átnézéséé. A KPI-t a modell terve "
               "mutatja (deck_plan); a kilógó szöveg csak helyi LibreOffice-szal mérhető. A "
               "mérés valódi modellel fut, de a nyelvi és a zsúfoltsági jelzés heurisztika."
