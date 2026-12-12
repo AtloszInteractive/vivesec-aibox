@@ -311,5 +311,104 @@ class ServiceTest(unittest.TestCase):
                                 {"source": "contacts", "aliases": {"Nincs": "X"}})
 
 
+# AH12: a made-up motor claim register; two claimants with different names share a plate.
+CLAIM_HEADER = ["Kár azonosító", "Károsult neve", "Okozó neve", "Rendszám", "Bankszámlaszám",
+                "Kár dátuma"]
+CLAIM_ROWS = [
+    ["K-1", "Kerekes Ákos", "Fodor Benedek", "PLM-540", "11773016-20469318", "2026-03-01"],
+    ["K-2", "Bárány Csongor", "Sárközi Imre", "PLM-540", "11773016-20469318", "2026-03-05"],
+]
+
+
+class IdentifierRoleTest(unittest.TestCase):
+    """A licence plate or a bank account is a node of its own; a number shared by
+    people of different names never makes them one person (AH12)."""
+
+    def setUp(self):
+        from ingest_jobs import IngestWorker
+        from ingest_jobs_test import FakeLLM
+        import tempfile
+        from unittest import mock
+
+        # As on the box: with the salt a person named by a number gets an id from it.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        salt = os.path.join(tmp.name, "salt")
+        with open(salt, "wb") as f:
+            f.write(b"s" * 32)
+        env = mock.patch.dict(os.environ, {"GRAPH_PERSON_KEY_SALT_FILE": salt})
+        env.start()
+        self.addCleanup(env.stop)
+        self.state = service.State(MemoryGraphStore(), domain_profile.load("generic"))
+        self.state.worker = IngestWorker(self.state, FakeLLM())
+
+    def run_import(self, header, rows, change=None):
+        file = {"filename": "karok.csv",
+                "content_b64": base64.b64encode(csv_bytes(header, rows)).decode("ascii")}
+        draft = service.handle_post(self.state, "/import/learn", dict(file, model=False))
+        if change:
+            change(draft)
+        applied = service.handle_post(self.state, "/import/learn/apply",
+                                      {"draft": draft, "name": "Kárbejelentések"})
+        service.handle_post(self.state, "/profile/set", {"profile": applied["profile"]})
+        res = service.handle_post(self.state, "/import/records", dict(
+            file, source=applied["source"]["id"], as_of="2026-12-12", folder="/d/karok",
+            corpus_id="c1", wait=30))["import"]
+        self.assertEqual("done", res["status"])
+        store = self.state.store
+        active = [e for e in store.entities.values() if e.status == "active"]
+        people = {e.id: e for e in active if e.type == "person"}
+        names = sorted(sorted(m.text for m in store.mentions.values() if m.entity_id == pid)
+                       for pid in people)
+        return draft, active, names
+
+    def test_plate_and_account_are_own_nodes_linked_to_the_people_of_the_row(self):
+        draft, active, names = self.run_import(CLAIM_HEADER, CLAIM_ROWS)
+        self.assertEqual(("vehicle", "", "", "USES"), roles(draft)["Rendszám"])
+        self.assertEqual("bank_account", roles(draft)["Bankszámlaszám"][0])
+        self.assertEqual([["Bárány Csongor"], ["Fodor Benedek"], ["Kerekes Ákos"],
+                          ["Sárközi Imre"]], names)
+        ids = sorted(e.id for e in active if e.type == "identifier")
+        self.assertEqual(["id:iban:11773016-20469318", "id:other:plm-540"], ids)
+        plate_links = {r.a for r in self.state.store.relations.values()
+                       if r.b == "id:other:plm-540" and r.type == "USES"}
+        self.assertEqual(4, len(plate_links))
+
+    def test_a_shared_plate_mapped_as_registry_number_merges_nobody(self):
+        header = ["Kár azonosító", "Károsult neve", "Rendszám"]
+        rows = [["K-1", "Kerekes Ákos", "PLM-540"], ["K-2", "Bárány Csongor", "PLM-540"],
+                ["K-3", "Sárközi Imre", "ABC-123"], ["K-4", "Fodor Benedek", "ABC-123"],
+                ["K-5", "Kerekes Ákos", "PLM-540"]]
+
+        def as_registry(draft):
+            next(c for c in draft["columns"] if c["column"] == "Rendszám").update(
+                role="registry_number", of="Károsult neve")
+        _, _, names = self.run_import(header, rows, as_registry)
+        self.assertEqual([["Bárány Csongor"], ["Fodor Benedek"], ["Kerekes Ákos", "Kerekes Ákos"],
+                          ["Sárközi Imre"]], names)
+        # The shared number is a lead for a human, not a merge.
+        self.assertTrue(any("different name" in item["reason"]
+                            for item in self.state.worker.resolver.review))
+
+    def test_a_refused_draft_names_its_mistake_and_column(self):
+        file = {"filename": "karok.csv", "content_b64": base64.b64encode(
+            csv_bytes(CLAIM_HEADER, CLAIM_ROWS)).decode("ascii")}
+        draft = service.handle_post(self.state, "/import/learn", dict(file, model=False))
+
+        def refused(**changes):
+            d = copy.deepcopy(draft)
+            for column, kw in changes.items():
+                next(c for c in d["columns"] if c["column"] == column).update(kw)
+            with self.assertRaises(service.HttpError) as bad:
+                service.handle_post(self.state, "/import/learn/apply",
+                                    {"draft": d, "name": "K"})
+            return bad.exception.status, bad.exception.extra
+        self.assertEqual((400, {"code": "choose_person", "column": "Rendszám"}), refused(
+            Rendszám={"role": "registry_number", "of": ""}))
+        self.assertEqual((400, {"code": "attribute_twice", "column": "Bankszámlaszám"}), refused(
+            Rendszám={"role": "registry_number", "of": "Károsult neve"},
+            Bankszámlaszám={"role": "registry_number", "of": "Károsult neve"}))
+
+
 if __name__ == "__main__":
     unittest.main()

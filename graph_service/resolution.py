@@ -355,6 +355,14 @@ class Resolver:
                     ent, target, keys, contacts, key_only)[1].startswith("conflicting"):
                 self.remember_person(target, ent.names, attrs, keys, contacts, key_only, doc_id)
                 return target
+            if new_id in self.people and self._score(ent, new_id, keys, contacts, key_only)[
+                    1].endswith("different name"):
+                # The id this record's number gives is already another person's (a
+                # number several people share, e.g. a licence plate mapped as a
+                # registry number): never join them by it; at most a review pair below.
+                new_id = "person:" + hashlib.sha1("\0".join(
+                    [new_id] + sorted(fold(n) for n in ent.names)).encode("utf-8")
+                ).hexdigest()[:16]
             scored = sorted(((*self._score(ent, pid, keys, contacts, key_only), pid)
                              for pid in self._candidates(ent, keys, contacts) - {new_id}),
                             reverse=True)

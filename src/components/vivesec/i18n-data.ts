@@ -1774,6 +1774,69 @@ const M: Record<string, Tri> = {
   "No particular role": ["Nincs külön szerep", "Ingen bestemt rolle", "Keine bestimmte Rolle"],
   "Belongs to": ["Kihez tartozik", "Tilhører", "Gehört zu"],
   "Choose a person": ["Válasszon személyt", "Vælg en person", "Person wählen"],
+  "Every person of the row": [
+    "A sor minden személye",
+    "Alle personer i rækken",
+    "Alle Personen der Zeile",
+  ],
+  "Vehicle (licence plate)": [
+    "Jármű (rendszám)",
+    "Køretøj (nummerplade)",
+    "Fahrzeug (Kennzeichen)",
+  ],
+  "Bank account": ["Bankszámla", "Bankkonto", "Bankkonto"],
+  "Other identifier": ["Egyéb azonosító", "Anden identifikator", "Sonstige Kennung"],
+  "Choose the person “{column}” belongs to.": [
+    "Válassza ki, melyik személyhez tartozik ez: „{column}”.",
+    "Vælg den person, som “{column}” tilhører.",
+    "Wählen Sie die Person, zu der „{column}“ gehört.",
+  ],
+  "“{column}”: the person already has a column in this role. A licence plate, a bank account or another number several people may share is an identifier of its own: choose Vehicle, Bank account or Other identifier.":
+    [
+      "„{column}”: a személynek már van ilyen szerepű oszlopa. A rendszám, a bankszámla vagy más, több személynél is előforduló szám önálló azonosító: válassza a Jármű, a Bankszámla vagy az Egyéb azonosító szerepet.",
+      "“{column}”: personen har allerede en kolonne med denne rolle. En nummerplade, en bankkonto eller et andet nummer, som flere personer kan dele, er en selvstændig identifikator: vælg Køretøj, Bankkonto eller Anden identifikator.",
+      "„{column}“: Die Person hat bereits eine Spalte mit dieser Rolle. Ein Kennzeichen, ein Bankkonto oder eine andere Nummer, die mehrere Personen teilen können, ist eine eigene Kennung: Wählen Sie Fahrzeug, Bankkonto oder Sonstige Kennung.",
+    ],
+  "“{column}” must belong to a person column.": [
+    "„{column}”: egy személynév-oszlophoz kell tartoznia.",
+    "“{column}” skal høre til en personkolonne.",
+    "„{column}“ muss zu einer Personenspalte gehören.",
+  ],
+  "“{column}”: this relation cannot link a person to it.": [
+    "„{column}”: ez a kapcsolat nem köthet hozzá személyt.",
+    "“{column}”: denne relation kan ikke knytte en person til den.",
+    "„{column}“: Diese Beziehung kann keine Person damit verknüpfen.",
+  ],
+  "A relation in every row does not fit its columns. Check its type and columns.": [
+    "Az egyik, minden sorban szereplő kapcsolat nem illik az oszlopaihoz. Ellenőrizze a típusát és az oszlopait.",
+    "En relation i hver række passer ikke til sine kolonner. Kontrollér dens type og kolonner.",
+    "Eine Beziehung in jeder Zeile passt nicht zu ihren Spalten. Prüfen Sie ihren Typ und ihre Spalten.",
+  ],
+  "Choose 1 to 5 record id columns.": [
+    "Válasszon 1–5 rekordazonosító oszlopot.",
+    "Vælg 1 til 5 post-id-kolonner.",
+    "Wählen Sie 1 bis 5 Datensatz-ID-Spalten.",
+  ],
+  "Choose at least one person, phone, e-mail, address or identifier column.": [
+    "Válasszon legalább egy személy-, telefon-, e-mail-, cím- vagy azonosítóoszlopot.",
+    "Vælg mindst én person-, telefon-, e-mail-, adresse- eller identifikatorkolonne.",
+    "Wählen Sie mindestens eine Personen-, Telefon-, E-Mail-, Adress- oder Kennungsspalte.",
+  ],
+  "Choose at most one deleted mark column.": [
+    "Legfeljebb egy törlésjelölő oszlopot válasszon.",
+    "Vælg højst én sletmarkeringskolonne.",
+    "Wählen Sie höchstens eine Löschmarkierungsspalte.",
+  ],
+  "Give the source a name of at most 60 characters.": [
+    "Adjon a forrásnak legfeljebb 60 karakteres nevet.",
+    "Giv kilden et navn på højst 60 tegn.",
+    "Geben Sie der Quelle einen Namen mit höchstens 60 Zeichen.",
+  ],
+  "The AI Box refused the request, but the ViVeSecBox did not pass on the reason.": [
+    "Az AI Box elutasította a kérést, de a ViVeSecBox nem adta át az okát.",
+    "AI Boxen afviste anmodningen, men ViVeSecBoxen videregav ikke årsagen.",
+    "Die AI Box hat die Anfrage abgelehnt, aber die ViVeSecBox hat den Grund nicht weitergegeben.",
+  ],
   "Linked to the person as": [
     "Kapcsolat a személlyel",
     "Knyttet til personen som",

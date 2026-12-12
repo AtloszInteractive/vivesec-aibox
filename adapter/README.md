@@ -2400,7 +2400,8 @@ B3); while the index is down that answers 503.
   draft of a new source: per column a role (record id, person name with its
   role = person subtype, birth date and place, mother's name, personal ID and
   registry number of a person, phone / e-mail / address with the relation
-  linking them to the person, start and end date, nature of the relation,
+  linking them to the person, vehicle (licence plate) / bank account / other
+  identifier, start and end date, nature of the relation,
   deleted mark, free text, not used) and the relations every row states. The
   local model (`GRAPH_LLM_URL`, behind the GPU broker) sees the header and the
   first 6 rows; when it is off or fails, name rules (HU/EN/DE/DA wording) and
@@ -2411,6 +2412,16 @@ B3); while the index is down that answers 503.
   kept as text columns, `person_key` when name and the three birth fields are
   there) and returns the next profile version, validated but unsaved; the UI
   then saves it through `/ui/graph/profile/set`, which validates it again.
+  A vehicle, bank account or other identifier column is a node of its own
+  (the profile's `vehicle_plate` / `bank_account` or `iban` subtype, else
+  `other`), linked to the chosen person or, without one, to every person of
+  the row; it is never a person's key (AH12). A refused draft answers 400
+  with `code` (`choose_person`, `attribute_twice`, `owner_not_person`,
+  `bad_link`, `bad_relation`, `record_id`, `no_entity`, `deleted_twice`,
+  `bad_name`, `bad_draft`) and `column`, which the UI words in the user's
+  language. A registry number several differently named people share
+  joins none of them: each keeps its own node, the shared number is a review
+  pair at most.
 - **Renamed columns (E28b).** A source's `column_aliases` (`{column: [other
   names]}`) match an export that renamed a column; the record text keeps the
   profile's column name, so the records do not change.

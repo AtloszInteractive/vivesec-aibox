@@ -37,11 +37,19 @@ from structured_import import StructuredImportError
 import table_formats
 
 ROLES = ("record_id", "person", "birth_date", "birth_place", "mother_name", "id_number",
-         "registry_number", "phone", "email", "address", "start_date", "end_date",
-         "relation_label", "deleted", "text", "ignore")
+         "registry_number", "phone", "email", "address", "vehicle", "bank_account",
+         "other_identifier", "start_date", "end_date", "relation_label", "deleted", "text",
+         "ignore")
 ATTRIBUTE_ROLES = ("birth_date", "birth_place", "mother_name", "id_number", "registry_number")
+# Identifiers of their own (a licence plate, a bank account): one node per value,
+# linked to the persons of the row, never a key that joins two persons.
+IDENTIFIER_ROLES = ("vehicle", "bank_account", "other_identifier")
+# The profile's identifier subtypes each such role becomes, the first the profile has.
+IDENTIFIER_SUBTYPES = {"vehicle": ("vehicle_plate",), "bank_account": ("bank_account", "iban"),
+                       "other_identifier": ()}
 # Entities that belong to a person: linked to it by a (holding) relation.
-OWNED_ROLES = {"phone": "identifier", "email": "identifier", "address": "place"}
+OWNED_ROLES = {"phone": "identifier", "email": "identifier", "address": "place",
+               **{role: "identifier" for role in IDENTIFIER_ROLES}}
 ENTITY_ROLES = ("person",) + tuple(OWNED_ROLES)
 SAMPLE_ROWS = 6
 KIND_ROWS = 50
@@ -61,6 +69,10 @@ RULES = (
                    r"date of birth|dob|born|geburtsdatum|geburtstag|fodselsdato|fodselsdag)\b"),
     ("birth_place", r"\b(szuletesi hely|szul hely|birth ?place|place of birth|geburtsort|"
                     r"fodested|fodselssted|fodeby)\b"),
+    ("vehicle", r"\b(rendszam\w*|forgalmi rendszam\w*|licen[cs]e plate|number plate|"
+                r"plate|plate number|kennzeichen|nummerplade)\b"),
+    ("bank_account", r"\b(bankszamla\w*|szamlaszam\w*|bank account|account number|iban|"
+                     r"kontonummer|bankkonto|bankverbindung|kontonr)\b"),
     ("registry_number", r"\b(nyilvantartasi|nyilv|torzsszam|registry|register|reg no|regnr)\b"),
     ("id_number", r"\b(szemelyi (szam|azonosito|igazolvany\w*)|szemelyiszam|szig\w*|taj\w*|"
                   r"adoazonosito\w*|id number|id no|personal id|national id|passport\w*|"
@@ -305,10 +317,15 @@ def _learn_prompt(profile: dict) -> str:
         "or the cells show the person's role: " + subtypes + "\n"
         "- birth_date, birth_place, mother_name (the mother's name is a property of a person, "
         "NOT a separate person), id_number (a personal ID number), registry_number (the "
-        "person's number in an institution's own register): properties of the person whose "
+        "person's number in an institution's own register; never a vehicle, an account or "
+        "any number several people may share): properties of the person whose "
         "name is in column `of`\n"
         "- phone, email, address: the person's own phone number, e-mail address or postal "
         "address; the person is in column `of`\n"
+        "- vehicle (a licence plate), bank_account (a bank account number or IBAN), "
+        "other_identifier (any other number or code of a thing, e.g. a policy or contract "
+        "number): a node of its own linked to the persons of the row; give `of` only when it "
+        "belongs to one person column\n"
         "- start_date / end_date: when the row's relation started (or happened) / ended\n"
         "- relation_label: text or a code saying what the relation of the row is (e.g. "
         "kinship)\n"
@@ -316,7 +333,8 @@ def _learn_prompt(profile: dict) -> str:
         "- text: free text worth keeping (remarks, the information itself)\n"
         "- ignore: anything else (counts, row serial numbers, codes of no use)\n"
         "Then list the relations EVERY row states between two person columns, or between a "
-        "person column and a phone, email or address column (`from`/`to` are column headers; "
+        "person column and a phone, email, address, vehicle, bank_account or other_identifier "
+        "column (`from`/`to` are column headers; "
         "`from` is the one who does what the relation says), using only these types:\n"
         + (rels or "(none)") + "\nReturn JSON only."
     )
@@ -402,7 +420,11 @@ def learn(profile: dict, raw: bytes, filename: str, sheet: str | None = None, ll
         if not sub[k]:
             sub[k] = _subtype_by_name(header[k], subtypes)
     for k, role in enumerate(roles):
-        if role in ATTRIBUTE_ROLES or role in OWNED_ROLES:
+        if role in IDENTIFIER_ROLES:
+            # Of every person of the row unless the model named one.
+            owner = col.get(fold(pending_of.get(k, "")))
+            of[k] = owner if owner in persons and len(persons) > 1 else None
+        elif role in ATTRIBUTE_ROLES or role in OWNED_ROLES:
             owner = col.get(fold(pending_of.get(k, "")))
             of[k] = owner if owner in persons else _owner(k, header, persons)
     holding = {k: _holding_for(profile, roles[k]) for k in range(len(header))
@@ -462,7 +484,8 @@ def learn(profile: dict, raw: bytes, filename: str, sheet: str | None = None, ll
 
 def _text(value, where: str, limit: int = 120) -> str:
     if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
-        raise ProfileError("%s must be a text of at most %d characters" % (where, limit))
+        raise DraftError("bad_draft", "%s must be a text of at most %d characters"
+                         % (where, limit))
     return value.strip()
 
 
@@ -476,28 +499,43 @@ def _source_id(name: str, taken: set) -> str:
     return sid
 
 
+class DraftError(ProfileError):
+    """A draft that makes no source: `code` names the mistake (the UI says it in
+    the user's language) and `column` the draft column it is about, if any."""
+
+    def __init__(self, code: str, message: str, column: str = ""):
+        super().__init__(message)
+        self.code = code
+        self.column = column
+
+
 def _identifier_subtype(profile: dict, role: str, place: bool = False) -> str:
     wanted = "place" if place else "identifier"
     subs = {s["id"]: s for s in profile["entity_subtypes"] if s["type"] == wanted}
-    return role if role in subs else ""
+    for sub in IDENTIFIER_SUBTYPES.get(role, (role,)):
+        if sub in subs:
+            return sub
+    return ""
 
 
 def build_source(profile: dict, draft: dict, name: str) -> dict:
-    """The profile's raw structured source from an accepted draft; ProfileError
-    when the draft does not make one."""
+    """The profile's raw structured source from an accepted draft; DraftError
+    (a ProfileError) when the draft does not make one."""
     if not isinstance(draft, dict):
-        raise ProfileError("the draft must be an object")
-    name = _text(name, "the source's name", 60)
+        raise DraftError("bad_draft", "the draft must be an object")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60:
+        raise DraftError("bad_name", "the source's name must be a text of at most 60 characters")
+    name = name.strip()
     raw_cols = draft.get("columns")
     if not isinstance(raw_cols, list) or not raw_cols or len(raw_cols) > MAX_COLUMNS:
-        raise ProfileError("the draft needs its columns (at most %d)" % MAX_COLUMNS)
+        raise DraftError("bad_draft", "the draft needs its columns (at most %d)" % MAX_COLUMNS)
     cols, seen = [], set()
     for i, c in enumerate(raw_cols):
         if not isinstance(c, dict) or c.get("role") not in ROLES:
-            raise ProfileError("column %d needs one of the roles %s" % (i + 1, ROLES))
+            raise DraftError("bad_draft", "column %d needs one of the roles %s" % (i + 1, ROLES))
         column = _text(c.get("column"), "column %d" % (i + 1))
         if fold(column) in seen:
-            raise ProfileError("the column %r is listed twice" % column)
+            raise DraftError("bad_draft", "the column %r is listed twice" % column, column)
         seen.add(fold(column))
         cols.append(dict(c, column=column))
     by_name = {fold(c["column"]): c for c in cols}
@@ -506,7 +544,7 @@ def build_source(profile: dict, draft: dict, name: str) -> dict:
 
     ids = [c["column"] for c in cols if c["role"] == "record_id"]
     if not 1 <= len(ids) <= 5:
-        raise ProfileError("choose 1..5 record id columns")
+        raise DraftError("record_id", "choose 1..5 record id columns")
     refs: dict[str, str] = {}  # folded column -> entity ref
     entities: list[dict] = []
     taken = set()
@@ -522,7 +560,8 @@ def build_source(profile: dict, draft: dict, name: str) -> dict:
     for c in persons:
         sub = c.get("subtype") or ""
         if sub and sub not in subtypes:
-            raise ProfileError("%r: unknown person role %r" % (c["column"], sub))
+            raise DraftError("bad_draft", "%r: unknown person role %r" % (c["column"], sub),
+                             c["column"])
         ent = {"ref": ref_for(sub or "person"), "type": "person", "name": c["column"],
                "attributes": {}}
         if sub:
@@ -536,13 +575,14 @@ def build_source(profile: dict, draft: dict, name: str) -> dict:
         if of:
             owner = by_name.get(fold(of))
             if owner is None or owner["role"] != "person":
-                raise ProfileError("%r belongs to %r, which is not a person column"
-                                   % (c["column"], of))
+                raise DraftError("owner_not_person", "%r belongs to %r, which is not a person "
+                                 "column" % (c["column"], of), c["column"])
             return refs[fold(owner["column"])]
         if len(persons) == 1:
             return refs[fold(persons[0]["column"])]
         if len(persons) > 1:
-            raise ProfileError("%r: choose the person it belongs to" % c["column"])
+            raise DraftError("choose_person", "%r: choose the person it belongs to"
+                             % c["column"], c["column"])
         return None
 
     nameless = None
@@ -559,7 +599,10 @@ def build_source(profile: dict, draft: dict, name: str) -> dict:
             ref = nameless["ref"]
         attrs = by_ref[ref]["attributes"]
         if c["role"] in attrs:
-            raise ProfileError("%r: the person already has a %s column" % (c["column"], c["role"]))
+            raise DraftError("attribute_twice", "%r: the person already has a %s column (%r); "
+                             "a vehicle, a bank account or another number shared by several "
+                             "people is an identifier of its own"
+                             % (c["column"], c["role"], attrs[c["role"]]), c["column"])
         attrs[c["role"]] = c["column"]
     for ent in entities:
         if ent.get("name") and all(a in ent["attributes"]
@@ -580,11 +623,19 @@ def build_source(profile: dict, draft: dict, name: str) -> dict:
         refs[fold(c["column"])] = ent["ref"]
         rel = c.get("relation") or ""
         if rel:
-            owner = owner_of(c)
             spec = specs.get(rel)
-            if owner is None or spec is None or not _fits(spec, "person", target):
-                raise ProfileError("%r: %s cannot link a person to it" % (c["column"], rel))
-            relations.append({"type": rel, "from": owner, "to": ent["ref"]})
+            if spec is None or not _fits(spec, "person", target):
+                raise DraftError("bad_link", "%r: %s cannot link a person to it"
+                                 % (c["column"], rel), c["column"])
+            if c["role"] in IDENTIFIER_ROLES and not c.get("of"):
+                # Linked to every person of the row: a node of its own, no person's key.
+                owners = [refs[fold(p["column"])] for p in persons]
+            else:
+                owners = [owner_of(c)]
+                if owners[0] is None:
+                    raise DraftError("bad_link", "%r: %s needs a person column"
+                                     % (c["column"], rel), c["column"])
+            relations += [{"type": rel, "from": owner, "to": ent["ref"]} for owner in owners]
 
     roles = {fold(c["column"]): c["role"] for c in cols}
     assigned = set()
@@ -593,26 +644,28 @@ def build_source(profile: dict, draft: dict, name: str) -> dict:
         if not value:
             return None
         if roles.get(fold(value)) != role:
-            raise ProfileError("%s: %r is not a %s column" % (where, value, role))
+            raise DraftError("bad_relation", "%s: %r is not a %s column" % (where, value, role),
+                             str(value))
         assigned.add(fold(value))
         return by_name[fold(value)]["column"]
 
     raw_rels = draft.get("relations") or []
     if not isinstance(raw_rels, list) or len(raw_rels) > MAX_RELATIONS:
-        raise ProfileError("at most %d relations" % MAX_RELATIONS)
+        raise DraftError("bad_draft", "at most %d relations" % MAX_RELATIONS)
     for i, r in enumerate(raw_rels):
         where = "relation %d" % (i + 1)
         if not isinstance(r, dict):
-            raise ProfileError("%s must be an object" % where)
+            raise DraftError("bad_draft", "%s must be an object" % where)
         spec = specs.get(r.get("type"))
         a, b = refs.get(fold(str(r.get("from") or ""))), refs.get(fold(str(r.get("to") or "")))
         if spec is None or a is None or b is None or a == b:
-            raise ProfileError("%s needs a relation type and two different entity columns"
-                               % where)
+            raise DraftError("bad_relation", "%s needs a relation type and two different entity "
+                             "columns" % where, str(r.get("from") or ""))
         ta, tb = _type_of(entities, a), _type_of(entities, b)
         if not _fits(spec, ta, tb):
             if not _fits(spec, tb, ta):
-                raise ProfileError("%s: %s cannot go from %s to %s" % (where, spec["id"], ta, tb))
+                raise DraftError("bad_relation", "%s: %s cannot go from %s to %s"
+                                 % (where, spec["id"], ta, tb), str(r.get("from") or ""))
             a, b = b, a
         rel = {"type": spec["id"], "from": a, "to": b}
         start = side_column(r.get("start"), "start_date", where)
@@ -627,13 +680,14 @@ def build_source(profile: dict, draft: dict, name: str) -> dict:
         relations.append(rel)
     deleted = [c["column"] for c in cols if c["role"] == "deleted"]
     if len(deleted) > 1:
-        raise ProfileError("choose at most one deleted mark column")
+        raise DraftError("deleted_twice", "choose at most one deleted mark column")
     # Dates and labels no relation reads stay readable in the record's text.
     texts = [c["column"] for c in cols if c["role"] == "text"
              or c["role"] in ("start_date", "end_date", "relation_label")
              and fold(c["column"]) not in assigned]
     if not entities:
-        raise ProfileError("choose at least one person, phone, e-mail or address column")
+        raise DraftError("no_entity", "choose at least one person, phone, e-mail, address or "
+                         "identifier column")
     out = {"id": _source_id(name, {s["id"] for s in profile.get("structured_sources") or []}),
            "label": {lang: name for lang in LANGS}, "title": name, "record_id": ids,
            "mode": draft.get("mode") if draft.get("mode") in domain_profile.SOURCE_MODES
