@@ -50,6 +50,16 @@ _VERSUS = re.compile(r"(?<![\d:])(\d{1,2}:\d{2})(?![\d])[^|;\n]{0,60}?(?:\bvs\.?
                      r"|\bversus\b|\u2260|<>)\s[^|;\n]{0,60}?(?<![\d:])(\d{1,2}:\d{2})(?!\d)",
                      re.IGNORECASE)
 _HEADING = re.compile(r"^\s*(#{1,6})\s")
+_ITEM = re.compile(r"^\s*(?:[-*+\u2022]|\d{1,3}[.)])\s+")
+_NUMBERED = re.compile(r"^(\s*)(\d{1,3})([.)])(\s+)")
+_NUMBERED_HEADING = re.compile(r"^(\s*#{1,6}\s+)(\d{1,3})([.)])(\s)")
+_BOLD_START = re.compile(r"^\s*\*\*\S")
+_FOOTNOTE = re.compile(r"^\s*(?:[\u00b9\u00b2\u00b3\u2070-\u2079\u2020\u2021]|\[\^?\d+\]|"
+                       r"\(?(?:megjegyz[eé]s|jegyzet|l[aá]bjegyzet|note|hinweis|anmerkung|"
+                       r"bem[aæ]rkning)\b)", re.IGNORECASE)
+_MARK = re.compile(r"^\s*([\u00b9\u00b2\u00b3\u2070-\u2079\u2020\u2021]|\[\^?\d+\])")
+_TALLIED = ("elter", "ellentmond", "hib", "probl", "anom", "discrep", "contradict", "mismatch",
+            "inconsist", "issue", "abweich", "widerspr", "fejl", "afvig")
 _RULER = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
 _SEPARATOR = re.compile(r"[\s|:\-]+")
 _SENTENCES = re.compile(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÖŐÚÜŰ*„\"])")
@@ -212,9 +222,44 @@ def _level(line):
     return len(match.group(1)) if match else 0
 
 
+def _indent(line):
+    return len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+
+
+def _starts_item(line):
+    return bool(_ITEM.match(line) or _BOLD_START.match(line))
+
+
+def _item_end(lines, i):
+    """The line after the list item (or bold-led paragraph) starting at i: its
+    continuation lines, sub-items and loose-list blank lines, up to the next item of its
+    own level, a heading, a ruler, a table or a footnote."""
+    base, j = _indent(lines[i]), i + 1
+    while j < len(lines):
+        line = lines[j]
+        if not line.strip():
+            k = j
+            while k < len(lines) and not lines[k].strip():
+                k += 1
+            if k < len(lines) and _indent(lines[k]) > base and not _stops_item(lines[k]):
+                j = k
+                continue
+            break
+        if _stops_item(line) or (_starts_item(line) and _indent(line) <= base):
+            break
+        j += 1
+    return j
+
+
+def _stops_item(line):
+    return bool(_level(line) or _RULER.match(line) or line.lstrip().startswith("|")
+                or _FOOTNOTE.match(line))
+
+
 def _units(answer):
-    """[{kind, start, end, text, context, line, cells?}]: the answer's heading sections
-    (a heading naming a record, with its body), table rows and sentences."""
+    """[{kind, start, end, text, context, line}]: the answer's heading sections (a
+    heading naming a record, with its body), list items (with their continuation lines),
+    table rows and sentences."""
     lines = _nfc(answer).split("\n")
     out, heading, header = [], "", ""
     for i, line in enumerate(lines):
@@ -241,6 +286,10 @@ def _units(answer):
                         "context": header + "\n" + heading, "line": i})
             continue
         header = ""
+        if _starts_item(line) and not _FOOTNOTE.match(line):
+            end = _item_end(lines, i)
+            out.append({"kind": "item", "start": i, "end": end,
+                        "text": "\n".join(lines[i:end]), "context": heading, "line": i})
         for sentence in _SENTENCES.split(line):
             if sentence.strip():
                 out.append({"kind": "sentence", "start": i, "end": i + 1, "text": sentence,
@@ -291,7 +340,7 @@ def _conflict(unit, register):
         if _times(first) == _times(second):
             return "same", ident, first
     times = _times(text)
-    if times and register.checked and not _ORDER.search(text):
+    if times and register.checked and not _ORDER.search(text) and unit["kind"] != "item":
         events = absence_check._event_words(claim_place + " " + unit["context"],
                                             register.checked)
         export = register.tables[0] if register.tables else None
@@ -389,7 +438,7 @@ def _verdicts(answer, contexts):
             verdict = _conflict(unit, register)
             if verdict:
                 out.append(("conflict", unit, register, verdict))
-                if unit["kind"] == "section":
+                if unit["kind"] in ("section", "item"):
                     covered |= set(range(unit["start"], unit["end"]))
                 break
             counted = _count(unit, register)
@@ -514,6 +563,105 @@ def _single_rulers(lines):
     return out
 
 
+def _orphan_footnotes(lines, drop, removed, verdicts):
+    """Footnote lines left behind: naming only records whose claim was taken out, or
+    marked by a note that only a removed line carried."""
+    if not removed:
+        return set()
+    register = verdicts[0][2]
+    out = set()
+    for n, line in enumerate(lines):
+        if n in drop or not _FOOTNOTE.match(line):
+            continue
+        named = set(_codes(line, register)[0])
+        marker = _MARK.match(line)
+        marker = marker.group(1) if marker else ""
+        gone = marker and any(marker in lines[d] for d in drop) and not any(
+            marker in other for m, other in enumerate(lines)
+            if m not in drop and m != n and not _FOOTNOTE.match(other))
+        if (named and named <= removed) or gone:
+            out.add(n)
+    return out
+
+
+def _siblings(lines, start):
+    """(starts of the list items on the level of the item at `start`, the line after the
+    last one's end): same kind of marker (numbered or bullet), same indent."""
+    base, numbered = _indent(lines[start]), bool(_NUMBERED.match(lines[start]))
+
+    def same(line):
+        return _indent(line) == base and bool(_ITEM.match(line)) and \
+            bool(_NUMBERED.match(line)) == numbered
+
+    before, j = [], start - 1
+    while j >= 0:
+        line = lines[j]
+        if line.strip():
+            if _stops_item(line) or (_indent(line) <= base and not same(line)):
+                break
+            if same(line):
+                before.append(j)
+        j -= 1
+    after, j, blank = [], start + 1, False
+    while j < len(lines):
+        line = lines[j]
+        if not line.strip():
+            blank = True
+        else:
+            if _stops_item(line):
+                break
+            if same(line):
+                after.append(j)
+            elif _indent(line) <= base and blank:
+                break
+            blank = False
+        j += 1
+    starts = sorted(before) + [start] + after
+    return starts, _item_end(lines, starts[-1])
+
+
+def _renumber(lines, drop, items):
+    """Numbered headings and list items after a dropped one counted on, and a count of
+    the list's items elsewhere in the answer ("3 eltérés") set to what is left."""
+    shifts = {}
+    for n in sorted(drop):
+        match = _NUMBERED_HEADING.match(lines[n])
+        if not match:
+            continue
+        level = _level(lines[n])
+        for m in range(n + 1, len(lines)):
+            if _level(lines[m]) and _level(lines[m]) < level:
+                break
+            if _level(lines[m]) == level and m not in drop and _NUMBERED_HEADING.match(lines[m]):
+                shifts[m] = shifts.get(m, 0) + 1
+    tallied = {}
+    for unit in items:
+        starts, last_end = _siblings(lines, unit["start"])
+        if _NUMBERED.match(lines[unit["start"]]):
+            for s in starts:
+                if s > unit["start"] and s not in drop:
+                    shifts[s] = shifts.get(s, 0) + 1
+        tallied[tuple(starts)] = (len(starts), sum(1 for s in starts if s in drop),
+                                  starts[0], last_end)
+    for n, shift in shifts.items():
+        match = _NUMBERED_HEADING.match(lines[n]) or _NUMBERED.match(lines[n])
+        if match and int(match.group(2)) - shift >= 1:
+            lines[n] = lines[n][:match.start(2)] + str(int(match.group(2)) - shift) + \
+                lines[n][match.end(2):]
+    for total, gone, first, last_end in tallied.values():
+        if total - gone < 1:
+            continue
+        for n, line in enumerate(lines):
+            if n in drop or first <= n < last_end or line.lstrip().startswith("|"):
+                continue
+            for match in reversed(list(_COUNT.finditer(line))):
+                noun = fold(match.group("noun"))
+                if _number(match.group("n")) == total and \
+                        any(noun.startswith(stem) for stem in _TALLIED):
+                    line = line[:match.start("n")] + str(total - gone) + line[match.end("n"):]
+            lines[n] = line
+
+
 def fix(answer, contexts, lang):
     """(answer, note): the claims the tables' rows do not bear out taken out (a heading's
     section, a table row or the clause of its cell, a sentence), a wrong count set right
@@ -525,11 +673,16 @@ def fix(answer, contexts, lang):
     answer = _nfc(answer)
     lines = answer.split("\n")
     drop, said, cut = set(), [], set()
+    removed, items = set(), []
     words = _NOTES.get(lang) or _NOTES["English"]
     for kind, unit, register, verdict in verdicts:
         if kind == "conflict":
             reason, ident, detail = verdict
-            if unit["kind"] == "section":
+            removed.add(ident)
+            if unit["kind"] == "item":
+                drop |= set(range(unit["start"], unit["end"]))
+                items.append(unit)
+            elif unit["kind"] == "section":
                 drop |= set(range(unit["start"], unit["end"]))
             elif unit["kind"] == "row":
                 fixed = _fix_row(lines[unit["line"]], unit, verdict, register)
@@ -573,6 +726,8 @@ def fix(answer, contexts, lang):
         indent = re.match(r"[ \t]*", original[n]).group(0)
         lines[n] = indent + re.sub(r"[ \t]{2,}", " ", line).strip()
     drop |= _emptied_headings(lines, drop, cut)
+    drop |= _orphan_footnotes(lines, drop, removed, verdicts)
+    _renumber(lines, drop, items)
     kept = _drop_empty_tables([line for n, line in enumerate(lines) if n not in drop])
     kept = _single_rulers(kept)
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()

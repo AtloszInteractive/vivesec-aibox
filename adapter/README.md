@@ -4005,7 +4005,12 @@ call, the box takes the claim out (a whole row, or only the clause of the cell h
 the two values) or sets the count, and notes it in the answer's language. A sentence
 left after the taken-out one in its paragraph that names no record but still speaks of a
 contradiction ("A bejelentés tehát … ellentmondásban áll") goes with it, and so does a
-heading left with nothing under it. This runs before `absence_check.repair`, which now
+heading left with nothing under it. 46/2 (AG4): the same goes for a whole list item (a
+numbered or bullet line with its sub-lines and continuation lines, or a paragraph led
+by a bold code) naming one such record with the two codes in any of its sentences; the
+footnote only it carried goes too, the numbered items and headings after it count on
+without a gap, and a count of the list's items elsewhere ("4 eltérés") is set to what
+is left. This runs before `absence_check.repair`, which now
 takes a heading's whole section out when the heading named the record it wrongly called
 missing (it used to leave a bare "### 3." and the section's sentences). A claim the
 rows cannot decide (reasoning without two codes or times) stays.
