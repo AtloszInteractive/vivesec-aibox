@@ -133,6 +133,17 @@ class ResultNameTest(unittest.TestCase):
         self.assertEqual(office_task.cut_title("a" * 70, 60), "a" * 60)
         self.assertEqual(office_task.cut_title("short title", 60), "short title")
 
+    def test_a_cut_title_does_not_end_on_a_word_that_wants_the_next_one(self):
+        # 48/7 (AH5): "... a 2. és 3. változat pontonkénti.docx" read as cut off
+        title = ("SZ-ZL-2025-04: a 2. és 3. változat pontonkénti eltéréselemzése és a "
+                 "kísérőlevél vizsgálata")
+        name = office_task.result_name(title, "docx", now=0)
+        self.assertTrue(name.endswith("SZ-ZL-2025-04 a 2. és 3. változat.docx"), name)
+        self.assertEqual(office_task.cut_title("Szerződések összevetése és a kötbérek az " + "x" * 30, 40),
+                         "Szerződések összevetése és a kötbérek")
+        # a title that fits, or whose cut leaves a noun, is untouched; so is a short head
+        self.assertEqual(office_task.cut_title("Alpha beta gamma delta epsilon", 20), "Alpha beta gamma")
+        self.assertEqual(office_task.cut_title("Az " + "x" * 50, 20), "Az " + "x" * 17)
     def test_the_time_is_the_callers_when_the_request_gives_its_offset(self):
         # 2026-12-03 07:04 UTC, saved at 08:04 in Budapest (E57)
         now = 1796281440

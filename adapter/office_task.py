@@ -557,16 +557,42 @@ def render(report, fmt, frame=None, offset=None, master=None, logo=None):
     return task_report.render_xlsx(report, offset=offset)
 
 
+# Words a cut title must not end on: they lead into the word that was cut off (articles,
+# conjunctions, prepositions; a Hungarian adjective such as "pontonkénti" wants its noun).
+_DANGLING = frozenset((
+    "a an the and or of for to in on with by from at as but "
+    "az egy és vagy meg de hogy mint ill "
+    "der die das ein eine und oder von für mit zu im am "
+    "og eller af til med på en et").split())
+_ADJECTIVE_END = re.compile(r"(?:\w{4,}i|\w{3,}[úűóő])$", re.IGNORECASE)
+
+
+def _dangling(word):
+    bare = word.strip(".,;:()").casefold()
+    return bool(bare) and (bare in _DANGLING or (
+        len(bare) >= 6 and not bare[-1].isdigit() and bool(_ADJECTIVE_END.match(bare))))
+
+
 def cut_title(text, limit):
     """`text` cut to `limit` characters at a word end (the whole text when it fits; a cut
-    inside the only long word when no space is near enough)."""
+    inside the only long word when no space is near enough). 48/7 (AH5): a cut text does
+    not end on a word that wants the next one ("... a 2. és 3. változat pontonkénti"): such
+    trailing words are dropped, unless that would leave less than a third of the limit."""
     if len(text) <= limit:
         return text
     head = text[:limit]
     if text[limit] == " ":
-        return head
-    space = head.rfind(" ")
-    return head[:space] if space >= limit // 2 else head
+        cut = head
+    else:
+        space = head.rfind(" ")
+        cut = head[:space] if space >= limit // 2 else head
+        if cut is head:
+            return head
+    words = cut.split(" ")
+    while len(words) > 1 and _dangling(words[-1]):
+        words.pop()
+    trimmed = " ".join(words)
+    return trimmed if len(trimmed) >= limit // 3 else cut
 
 
 def result_name(title, fmt, now=None, offset=None):

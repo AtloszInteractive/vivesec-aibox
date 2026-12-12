@@ -226,6 +226,22 @@ class WrittenTest(unittest.TestCase):
         self.assertEqual(letter_findings.missing(
             [{"keys": ["PN-2026-0409", "PN-2026-0415"]}], listed), [])
 
+    def test_the_subject_of_the_letter_is_written_once_not_in_every_sentence(self):
+        # 48/7 (AH5): the contract number is on every finding but stated in the subject line
+        sections = [{"text": "Tárgy: SZ-ZL-2025-04 változatai.\nAz 1.4 pontban a Díj szűkült. "
+                             "A 7.1 pontban a felelősség 3 havi Díjra csökkent. A 9.2 pontban "
+                             "a felmondási idő 180 nap."}]
+        findings = [{"keys": ["SZ-ZL-2025-04", point]} for point in ("1.4", "7.1", "9.2")]
+        self.assertEqual(letter_findings.missing(findings, sections), [])
+        # a real gap is still reported, and so is a letter that never writes the subject
+        gap = findings + [{"keys": ["SZ-ZL-2025-04", "14.2"]}]
+        self.assertEqual(letter_findings.missing(gap, sections), [gap[3]])
+        self.assertEqual(len(letter_findings.missing(
+            findings, [{"text": sections[0]["text"].replace("SZ-ZL-2025-04", "x")}])), 3)
+        # two findings share nothing: every key is still held to its sentence
+        two = [{"keys": ["SZ-ZL-2025-04", "7.1"]}, {"keys": ["SZ-ZL-2025-04", "9.2"]}]
+        self.assertEqual(letter_findings.missing(two, sections), two)
+
 
 if __name__ == "__main__":
     unittest.main()
