@@ -2108,8 +2108,28 @@ class FileTotalTest(unittest.TestCase):
                                   lang="Hungarian", methods=False, rules=False)
         self.assertEqual(result["status"], office_agent.DONE)
 
-
-class ParseTest(unittest.TestCase):
+    def test_a_sheet_whose_columns_name_no_year_is_not_done(self):
+        # 45/2 (AG2): "Évérték" twice, the years only in a row the file did not mark
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("com", ["Vevőkörzet", "Megrendelő", "Évérték", "Azonos időszak", "Évérték"],
+                   [["BUDAPEST", "M1", 100, 90, 60], ["PEST", "M2", 200, 180, 150],
+                    ["Összeredmény", None, 300, 270, 210]], summaries=True,
+                   source={"file": "f.xlsx", "path": "/d/f.xlsx", "sheet": "COM"})
+        model = ScriptedModel(
+            plan(step("lapok", "per sheet", uses=["com"], output=True, title="Lapok")),
+            sql("SELECT 'COM' AS \"Lap\", sum(evertek) AS \"2023\" FROM com"),
+            json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run("Forgalom laponként", store, "WORK PACK", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        control = next(c for c in result["controls"] if c["name"].startswith("period_unsure"))
+        self.assertIn("COM: Évérték", control["rule"])
+        import task_report
+        report = task_report.describe(result)
+        self.assertTrue(any(c["rule"].startswith("Lapok: a lapok számoszlopainak éve és "
+                                                 "időszaka kiolvasható")
+                            for c in report["controls"]))
     TABLES = ["szamla", "partner"]
 
     def test_methods_parameters_and_questions_are_cleaned(self):

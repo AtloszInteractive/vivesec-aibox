@@ -3602,6 +3602,12 @@ class Task:
                     "%s: the figures of the rows that stand for a sheet are not those of "
                     "the sheet's own total row: %s" % (found["title"], items),
                     found["count"], table=found["title"], items=items)
+            elif found["kind"] == "ambiguous":
+                # 45/2 (AG2): no column's year or period can be read from the header
+                add("period_unsure_" + found["title"], "control_period_unsure",
+                    "%s: the year and period of each figure column of the sheets the rows "
+                    "stand for can be read from the file: %s" % (found["title"], items),
+                    found["count"], table=found["title"], items=items)
             else:
                 add("period_base_" + found["title"], "control_period_base",
                     "%s: a change of the current part year is computed against the full "

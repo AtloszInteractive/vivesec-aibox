@@ -13,7 +13,11 @@ stored or written to disk. Every table fits the adapter's table engine
   to `source["footnotes"]`; every row carries its Excel row number. Merged
   cells are filled across their range from the header down (title banners
   stay notes), and a header with merged group labels over a row of labels is
-  read as two levels ("Revenue Plan"). Sheets without a header come out as text.
+  read as two levels ("Revenue Plan"). So is (45/2) a pivot's row of years
+  right above or below the header row, over its figure columns only: the years
+  written as numbers or text, merged or only over the first column of their
+  group ("2022" over "Évérték", "Azonos időszak" gives "2022 Évérték", "2022
+  Azonos időszak"), in any order. Sheets without a header come out as text.
   A table whose rows are indented (an SAP hierarchy: Excel's indent level, else
   leading spaces of the row's first text cell) carries `row_levels`, the indent
   of each row; the adapter's table engine tells the summing nodes apart by it.
@@ -475,26 +479,114 @@ def _fill_merges(rows, merges, all_rows):
                 cells.setdefault(column, origin)
 
 
-def _two_level_header(body, merges):
-    """When the header has merged group labels and the next row holds only
-    labels, the two rows make one header: "Revenue" over "Plan" gives
-    "Revenue Plan". Returns (header cells, header row, data start index)."""
+_YEAR_IN = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
+BAND_SCAN = 500              # data rows read to tell the figure columns of a header band
+
+
+def _year_cell(value):
+    """A year written as a number (2022), as a pivot shows its column dimension."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and \
+        float(value).is_integer() and 1900 <= value <= 2100
+
+
+def _band_text(value):
+    if _year_cell(value):
+        return str(int(value))
+    return _label(value) if isinstance(value, str) else None
+
+
+def _figure_columns(data):
+    """The columns of a table's first data rows that hold numbers (most of their
+    cells), where a pivot puts its column dimension (the years) over its measures."""
+    numbers, filled = {}, {}
+    for _, cells in data[:BAND_SCAN]:
+        for column, cell in cells.items():
+            filled[column] = filled.get(column, 0) + 1
+            if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
+                numbers[column] = numbers.get(column, 0) + 1
+    return {column for column, count in numbers.items() if count >= 0.6 * filled[column]}
+
+
+def _band(cells, figures, merged):
+    """Whether a row is the upper or lower level of a two-level header: every cell a
+    label or a year, over the figure columns only, and naming a year or merged over
+    a group of columns (an SAP pivot's years over its measures, or under them)."""
+    if not cells or any(_band_text(cell.value) is None for cell in cells.values()):
+        return False
+    if not set(cells) <= figures:
+        return False
+    return merged or any(_year_cell(cell.value) or _YEAR_IN.search(str(cell.value))
+                         for cell in cells.values())
+
+
+def _spread(cells, merges, number, columns):
+    """{column: label} of a group-label row: a merged label over its range, an
+    unmerged one over the columns right of it up to the next label (a pivot writes
+    the year only over the first measure of its group), within `columns`."""
+    out = {}
+    starts = sorted(cells)
+    for k, column in enumerate(starts):
+        text = _band_text(cells[column].value)
+        end = next((c2 for c1, r1, c2, r2 in merges
+                    if c1 == column and r1 <= number <= r2), None)
+        if end is None:
+            stop = starts[k + 1] if k + 1 < len(starts) else max(columns | {column}) + 1
+            end = column
+            while end + 1 < stop and end + 1 in columns:
+                end += 1
+        for c in range(column, end + 1):
+            out[c] = text
+    return out
+
+
+def _join(upper, lower):
+    if upper and lower and upper != lower:
+        if _YEAR_IN.fullmatch(upper) and _YEAR_IN.search(lower):
+            return lower        # "2022" over "2023/2022 arány": the lower label names it
+        return upper + " " + lower
+    return upper or lower
+
+
+def _two_level_header(body, merges, above=None):
+    """When the header has a row of group labels over (or under) it, the two rows make
+    one header: "Revenue" over "Plan" gives "Revenue Plan", the year 2022 over
+    "Évérték" and "Azonos időszak" gives "2022 Évérték", "2022 Azonos időszak".
+    The group row is the header itself with merged labels over a row of labels (the
+    rule before 45/2), or (45/2, AG2) a row right above or below the header whose
+    cells sit over the figure columns only and name years or a merged group: an SAP
+    pivot's column dimension, its years written as numbers, merged or only over the
+    first column of their group. `above`: (row number, cells) of the row above the
+    header. Returns (header cells, header row, data start index, the row above used)."""
     number, top = body[0]
-    grouped = any(r1 <= number <= r2 and c2 > c1 for c1, r1, c2, r2 in merges)
-    if not grouped or len(body) < 2 or body[1][0] != number + 1:
-        return top, number, 1
+    figures = _figure_columns(body[1:])
+    if above is not None and above[0] == number - 1:
+        row, cells = above
+        merged = any(r1 <= row <= r2 and c2 > c1 for c1, r1, c2, r2 in merges)
+        if figures and _band(cells, figures, merged):
+            spread = _spread(cells, merges, row, figures | set(top))
+            header = {column: _Cell(_join(spread.get(column), _label(top[column].value)
+                                          if column in top else None))
+                      for column in set(top) | set(spread)}
+            return header, number, 1, True
+    if len(body) < 2 or body[1][0] != number + 1:
+        return top, number, 1, False
     sub = body[1][1]
-    if not all(isinstance(cell.value, str) for cell in sub.values()):
-        return top, number, 1
+    grouped = any(r1 <= number <= r2 and c2 > c1 for c1, r1, c2, r2 in merges)
+    if grouped and all(isinstance(cell.value, str) for cell in sub.values()):
+        spread = {column: _label(cell.value) for column, cell in top.items()}
+    elif figures and _band(sub, _figure_columns(body[2:]), False) and (
+            grouped or len([c for c in top if c in figures]) < len(sub)):
+        # the measure over its years ("Nettó árbevétel" over 2022, 2023), written once
+        spread = {column: _label(cell.value) for column, cell in top.items()}
+        heads = {column: cell for column, cell in top.items() if column in figures}
+        spread.update(_spread(heads, merges, number, figures) if heads else {})
+    else:
+        return top, number, 1, False
     header = {}
-    for column in set(top) | set(sub):
-        upper = _label(top[column].value) if column in top else None
-        lower = _label(sub[column].value) if column in sub else None
-        if upper and lower and upper != lower:
-            header[column] = _Cell(upper + " " + lower)
-        else:
-            header[column] = _Cell(upper or lower)
-    return header, body[1][0], 2
+    for column in set(spread) | set(sub):
+        lower = _band_text(sub[column].value) if column in sub else None
+        header[column] = _Cell(_join(spread.get(column), lower))
+    return header, body[1][0], 2, False
 
 
 def _sheet_table(doc, sheet, position, rows, merges, overflow):
@@ -510,7 +602,10 @@ def _sheet_table(doc, sheet, position, rows, merges, overflow):
         return
     notes, body = rows[:header_at], [(n, dict(cells)) for n, cells in rows[header_at:]]
     _fill_merges(body, merges, rows)
-    header_cells, header_row, start = _two_level_header(body, merges)
+    header_cells, header_row, start, used = _two_level_header(
+        body, merges, rows[header_at - 1] if header_at else None)
+    if used:
+        notes = notes[:-1]
     body = body[start:]
     columns = sorted(set(header_cells).union(*(cells for _, cells in body)))
     columns = list(range(columns[0], columns[-1] + 1))

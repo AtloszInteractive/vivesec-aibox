@@ -358,6 +358,22 @@ class LocalTreeTest(unittest.TestCase):
         self.assertIn("file total (row 8, \"Összeredmény\"): netto = 200.0", text)
         self.assertIn("TABLE forgalom_totals (3 rows; forgalom.csv): _row number (source row), "
                       "_row_kind text, partner text, netto number", text)
+        self.assertNotIn("do NOT add up", text)
+
+    def test_the_planner_takes_a_sheets_figure_from_a_total_row_its_rows_miss(self):
+        # 45/2 (AG2): .62 Bramac 2023 5 608 205 087 summed from the rows, 5 608 497 733 in
+        # the sheet's Összeredmény row
+        self.write("alpha/sap/forgalom.csv", "partner,netto\nAlfa,100\nBeta,50\n"
+                   "Összeredmény,180\n")
+        pack = self.build([ALPHA + "/sap"])
+        store = TableStore()
+        self.addCleanup(store.close)
+        pack.load(store)
+        self.assertIn("the data rows do NOT add up to this file total: netto: the rows give 150, "
+                      "the total row 180 (difference 30). The file total row is the figure of "
+                      "the whole table: take every whole-table (sheet) figure from it "
+                      "(forgalom_totals, _row_kind = 'total'), never from a SUM over forgalom",
+                      pack.describe(store))
 
 
 class StoreSourceTest(unittest.TestCase):

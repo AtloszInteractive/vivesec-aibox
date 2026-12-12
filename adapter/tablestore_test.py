@@ -308,6 +308,14 @@ class SummaryRowsTest(unittest.TestCase):
             "row": 4, "label": "Összeredmény", "values": {"c_2022": 300, "c_2023": 180},
             "verified": True, "ratios": {"valtozas": -40}}])
 
+    def test_a_total_row_its_rows_do_not_add_up_to_keeps_their_sum(self):
+        # 45/2 (AG2): the file's Összeredmény holds more than its rows; the planner is told
+        entry = self.store.load("lapok", ["Lap", "2022", "2023"],
+                                [["Bramac", 200, 100], ["Villas", 100, 80],
+                                 ["Összeredmény", 300, 185]], summaries=True)
+        self.assertEqual(entry["summary"]["totals"][0]["rows_sum"], {"c_2023": 180})
+        self.assertEqual(entry["summary"]["totals"][0]["values"], {"c_2022": 300, "c_2023": 185})
+
     def test_without_summaries_or_summary_rows_nothing_changes(self):
         entry = self.store.load("nyers", self.HEADER, self.ROWS)
         self.assertEqual((entry["rows"], "summary" in entry), (6, False))

@@ -573,7 +573,7 @@ class TableStore:
             summary_entry = None
             if detection is not None:
                 summary_entry = self._summary_entry(table, entry, columns, moved, detection,
-                                                     suspects)
+                                                     suspects, kept)
                 entry["summary"] = summary_entry.pop("summary")
             self._create(table, [ROW_COLUMN] + [column["name"] for column in columns], data)
             self._register(entry)
@@ -587,7 +587,7 @@ class TableStore:
                 self._total_rows += len(values)
             return self._public(entry)
 
-    def _summary_entry(self, table, entry, columns, moved, detection, suspects=()):
+    def _summary_entry(self, table, entry, columns, moved, detection, suspects=(), kept=()):
         """The catalog entry of a table's summary rows (with its rows under "data"
         and the main table's `summary` under "summary")."""
         # Q6: the suffix must survive the length cut, and the main table is not
@@ -612,6 +612,22 @@ class TableStore:
             if values:
                 total = {"row": number, "label": label, "values": values,
                          "verified": bool(ok)}
+                # 45/2 (AG2): the columns where the data rows do not add up to the total
+                # row (the file's total holds rows the export left out, or a row was
+                # taken for a summary row): the total row is the sheet's figure
+                gaps = {}
+                for index in detection.figures:
+                    column = columns[index]["name"]
+                    if column not in values:
+                        continue
+                    rows_sum = sum(value for value in (
+                        summary_rows._number(row[index]) for _, row in kept)
+                        if value is not None)
+                    if abs(rows_sum - values[column]) > max(0.011,
+                                                            abs(values[column]) * 1e-9):
+                        gaps[column] = rows_sum
+                if gaps:
+                    total["rows_sum"] = gaps
                 # 44/3: the ratio columns' figures of the total row, shown, never summed
                 ratios = {columns[index]["name"]: summary_rows._number(row[index])
                           for index in detection.ratios

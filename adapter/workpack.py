@@ -712,6 +712,13 @@ def _column_notes(entry):
     return out
 
 
+def _figure(value):
+    """A figure as the planner reads it: a whole number without its ".0"."""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(round(value, 6))
+
+
 def _summary_notes(store, entry):
     """R-K2: what the engine took out of a table as the file's own summary rows, and
     the table that holds them, for the planner."""
@@ -748,6 +755,18 @@ def _summary_notes(store, entry):
             "; its ratio columns: %s" % ", ".join(
                 "%s = %s" % (column, value) for column, value in ratios.items())
             if ratios else ""))
+        if total.get("rows_sum"):
+            # 45/2 (AG2): the rows of the sheet add up to less (or more) than its own total
+            # row; the tester's figures are the total row's
+            out.append("  the data rows do NOT add up to this file total: %s. The file total "
+                       "row is the figure of the whole table: take every whole-table (sheet) "
+                       "figure from it (%s, _row_kind = 'total'), never from a SUM over %s, "
+                       "and say in the result that the rows differ from it by these amounts"
+                       % ("; ".join("%s: the rows give %s, the total row %s (difference %s)" % (
+                           column, _figure(rows_sum), _figure(total["values"][column]),
+                           _figure(total["values"][column] - rows_sum))
+                           for column, rows_sum in total["rows_sum"].items()),
+                          summary["table"], entry["name"]))
     if summary.get("filled"):
         out.append("  filled down: %s (the file shows these labels only on the first row of "
                    "each group; the engine repeated them on the rows below)"
