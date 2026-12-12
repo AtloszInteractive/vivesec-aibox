@@ -224,6 +224,7 @@ import {
   officeErrorText,
   officePhaseText,
   officeOutcomeText,
+  interruptedText,
   estimateText,
   officeJobLabel,
   packSize,
@@ -1925,7 +1926,9 @@ function ViveSecAppInner() {
     const outcome =
       job.status === "done"
         ? (officeOutcomeText(job.task_status, tm, false) ?? tm("Completed"))
-        : tm(job.status === "interrupted" ? "Interrupted" : "Failed");
+        : job.status === "interrupted"
+          ? interruptedText(job.error, tm)
+          : tm("Failed");
     const label = officeJobLabel(job, tm) || tm("Background task");
     // F2: a scheduled run says how it ended (saved where, waits for approval, did not run).
     const scheduled = job.schedule
@@ -1978,7 +1981,9 @@ function ViveSecAppInner() {
         const outcome =
           job.status === "done"
             ? (officeOutcomeText(job.task_status, tm, false) ?? tm("Completed"))
-            : tm(job.status === "interrupted" ? "Interrupted" : "Failed");
+            : job.status === "interrupted"
+              ? interruptedText(job.error, tm)
+              : tm("Failed");
         showSystemNotice(
           tm("Task finished"),
           `${officeJobLabel(job, tm) || tm("Background task")} · ${outcome}`,
@@ -2971,17 +2976,17 @@ function ViveSecAppInner() {
         : job.status === "queued" && job.queue_position
         ? `${tm("Queued")} · ${job.queue_position}`
         : (outcome ??
-          tm(
-            job.status === "running"
-              ? "Running"
-              : job.status === "done"
-                ? "Completed"
-                : job.status === "cancelled"
-                  ? "Cancelled"
-                  : job.status === "interrupted"
-                    ? "Interrupted"
-                    : "Failed",
-          ));
+          (job.status === "interrupted"
+            ? interruptedText(job.error, tm)
+            : tm(
+                job.status === "running"
+                  ? "Running"
+                  : job.status === "done"
+                    ? "Completed"
+                    : job.status === "cancelled"
+                      ? "Cancelled"
+                      : "Failed",
+              )));
     const jobStage =
       job.kind === "office_task"
         ? officePhaseText(job.progress_phase, tm)

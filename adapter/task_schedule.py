@@ -51,6 +51,7 @@ OUT_OF_SCOPE = "out_of_scope"
 USER_LOCKED = "user_locked"
 SOURCE_UNAVAILABLE = "source_unavailable"
 QUEUE_FULL = "queue_full"
+SHUTTING_DOWN = "box_shutting_down"
 INTERRUPTED = "interrupted"
 
 LEAD_MAX = 6 * 3600.0

@@ -3364,6 +3364,21 @@ const M: Record<string, Tri> = {
   Completed: ["Kész", "Fuldført", "Abgeschlossen"],
   Cancelled: ["Megszakítva", "Annulleret", "Abgebrochen"],
   Interrupted: ["Félbeszakadt", "Afbrudt", "Unterbrochen"],
+  "Interrupted by a restart": [
+    "Újraindítás miatt megszakítva",
+    "Afbrudt af en genstart",
+    "Wegen eines Neustarts unterbrochen",
+  ],
+  "Interrupted by a shutdown": [
+    "Leállítás miatt megszakítva",
+    "Afbrudt af en nedlukning",
+    "Wegen eines Herunterfahrens unterbrochen",
+  ],
+  "the AI Box was shutting down": [
+    "az AI Box éppen leállt",
+    "AI Box'en var ved at lukke ned",
+    "die AI Box wurde gerade heruntergefahren",
+  ],
   Failed: ["Sikertelen", "Mislykkedes", "Fehlgeschlagen"],
   new: ["új", "nye", "neu"],
   active: ["aktív", "aktive", "aktiv"],

@@ -307,6 +307,10 @@ const UNREADABLE_CODES: Record<string, string> = {
 export function officeErrorText(err: unknown, tm: Tm, drive = ""): string {
   const message = err instanceof Error ? err.message : String(err ?? "");
   if (/Missing VVS-Drive header/i.test(message)) return tm(NO_ROOM);
+  // a frame socket that rejects the answer keeps only the code in the message
+  if (!(err instanceof AdapterError) && /\bbox_shutting_down\b/.test(message)) {
+    return tm("The AI Box is shutting down and takes no new tasks. Try again after it is back.");
+  }
   if (/unknown proposal_id/i.test(message)) {
     return tm("This proposal has expired or has already been started.");
   }
@@ -914,6 +918,14 @@ export function officeOutcomeText(
   }
 }
 
+/** An interrupted job's state: the box's restart or shutdown when it says so
+ *  (the adapter's `error` of the job), else the plain "Interrupted". */
+export function interruptedText(error: string | null | undefined, tm: Tm): string {
+  if (error === "box_restart") return tm("Interrupted by a restart");
+  if (error === "box_shutdown") return tm("Interrupted by a shutdown");
+  return tm("Interrupted");
+}
+
 /** R-M13: a refinement is named after the task it refines. */
 export function refinementTitle(title: string, tm: Tm): string {
   return tm("{title} – refinement").replace("{title}", title);
@@ -974,7 +986,7 @@ function taskStatusText(view: OfficeTaskView, tm: Tm): string {
     return `${batch}${tm(phase ?? "Working on the task")}…${steps}`;
   }
   if (view.status === "cancelled") return tm("The task was stopped.");
-  if (view.status === "interrupted") return tm("The task was interrupted (the box restarted).");
+  if (view.status === "interrupted") return interruptedText(view.error, tm);
   if (view.status !== "done") return jobErrorText(view, tm);
   if (view.answeredBy) return tm("Answered: the task continues as a new run.");
   switch (view.taskStatus) {

@@ -627,6 +627,9 @@ class ScheduleWebAccountTest(StandaloneHttpCase):
         test = self
 
         class Tasks:
+            def draining(self):
+                return False
+
             def submit(self, job_id, user, drive, args):
                 test.submitted.append(job_id)
 

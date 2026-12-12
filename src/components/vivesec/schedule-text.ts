@@ -61,6 +61,8 @@ export function skipReasonText(reason: string | null | undefined, tm: Tm): strin
       return tm("your access could not be checked");
     case "queue_full":
       return tm("too many tasks were waiting");
+    case "box_shutting_down":
+      return tm("the AI Box was shutting down");
     case "user":
       return tm("paused by you");
     default:
