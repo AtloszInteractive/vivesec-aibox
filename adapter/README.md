@@ -1019,8 +1019,20 @@ was found is replaced by the profile's lines, cited (X29).
 
 | Endpoint | What it does |
 | --- | --- |
-| `POST /api/v1/ui/profile/get {}` | The caller's own profile and its revision. |
-| `POST /api/v1/ui/profile/save {base, profile}` | Saves it; `409 profile_changed` when another window saved since `base`, `400 invalid_profile` with the `field`. |
+| `POST /api/v1/ui/profile/get {}` | The caller's own profile and its revision, plus `filled` and `owner` (below). |
+| `POST /api/v1/ui/profile/save {base, profile}` | Saves it; `409 profile_changed` when another window saved since `base`, `400 invalid_profile` with the `field`. Answers like `get`. |
+
+**Fill-in reminder (test 48-11, AH11).** The box decides whether the profile counts
+as filled in (`user_profile.is_filled`, answered as `filled`): at least one of
+name, role, organisational unit, responsibilities, a frequent task, answer
+style, form of address or base language is set (`language_always` alone does
+not count). The app, on load, shows a non-blocking notice ("Fill in your
+profile" with *Fill in now* / *Later*) while `filled` is false; the client
+does not judge. *Later* silences it until the end of the browser session
+(sessionStorage, keyed by the app and `owner`, a short hash of the caller that
+carries no user id). A failed or unreadable profile (`filled: true` is then
+answered for an unreadable file; a failed request shows nothing) never
+nags.
 
 The profile is always the authenticated caller's (the user id the
 conversation history is kept under); the endpoints take no user, and a body

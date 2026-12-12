@@ -253,7 +253,7 @@ import {
 } from "./drive-scope";
 import { asksForPresentation } from "./presentation-request";
 import { ThemeLogo, ThemeMenuItems } from "./ThemeControls";
-import { UserProfileDialog, UserProfileMenuItems } from "./UserProfileDialog";
+import { UserProfileDialog, UserProfileMenuItems, UserProfileNudge } from "./UserProfileDialog";
 import { CompanyInfoDialog, CompanyInfoMenuItem } from "./CompanyInfoDialog";
 
 /* ---------- Types ---------- */
@@ -4020,6 +4020,7 @@ function ViveSecAppInner() {
             </div>
           </div>
         </header>
+        {boxState === "online" && <UserProfileNudge />}
 
         <div className="flex w-full min-h-0 flex-1 gap-0">
           {/* Chat | Results | Drive-or-preview */}

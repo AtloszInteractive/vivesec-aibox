@@ -372,6 +372,13 @@ const M: Record<string, Tri> = {
   // ---- F1 (R-M11): the user's own profile in the settings menu ----
   "My profile": ["Saját profil", "Min profil", "Mein Profil"],
   "Edit my profile": ["Profil szerkesztése", "Rediger min profil", "Profil bearbeiten"],
+  "Fill in your personal profile for a personalised result.": [
+    "A személyre szabott eredmény érdekében töltsd ki a személyes profilodat.",
+    "Udfyld din personlige profil for at få et personligt tilpasset resultat.",
+    "Füllen Sie Ihr persönliches Profil aus, um ein personalisiertes Ergebnis zu erhalten.",
+  ],
+  "Fill in now": ["Kitöltöm most", "Udfyld nu", "Jetzt ausfüllen"],
+  Later: ["Később", "Senere", "Später"],
   "The assistant uses your profile only as background: who you are and how you like answers. It is never quoted as a source, and only you can see or change it.":
     [
       "Az asszisztens a profilját csak háttérként használja: hogy kicsoda, és milyen válaszokat szeret. Forrásként soha nem idézi, és csak Ön láthatja vagy módosíthatja.",

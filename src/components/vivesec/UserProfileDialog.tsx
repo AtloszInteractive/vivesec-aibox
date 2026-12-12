@@ -9,6 +9,7 @@ import {
   type UserProfileState,
 } from "@/lib/api/rag.functions";
 import { AdapterError } from "@/lib/rag/adapter-client";
+import { appKey } from "@/lib/app-switch";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 import { LANGS, useLang } from "./i18n";
 
@@ -43,6 +44,89 @@ const EMPTY: UserProfile = {
 const inputClass =
   "w-full rounded-lg border border-ink/15 bg-shade/30 px-3 py-2 text-[13px] text-ink outline-none focus:border-ink/30";
 const labelClass = "mb-1 block text-[11px] uppercase tracking-wider text-ink/55";
+
+/**
+ * The reminder to fill in the profile (test 48-11, AH11): once the app is
+ * loaded, a non-blocking notice while the box says the user's profile is
+ * empty. "Later" silences it until the end of the browser session, per app and
+ * per user (the box's `owner` tag). A failed lookup shows nothing.
+ */
+export function UserProfileNudge() {
+  const { tm } = useLang();
+  const [key, setKey] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    getMyProfile()
+      .then((state) => {
+        if (!live || state.filled !== false || !state.owner) return;
+        const stored = `${appKey("vivesec.profile-nudge")}:${state.owner}`;
+        try {
+          if (sessionStorage.getItem(stored)) return;
+        } catch {
+          // No session storage: ask again on the next load.
+        }
+        setKey(stored);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  function later() {
+    try {
+      if (key) sessionStorage.setItem(key, "1");
+    } catch {
+      // The notice just comes back on the next load.
+    }
+    setKey(null);
+  }
+
+  return (
+    <>
+      {key && !open && (
+        <div
+          role="status"
+          data-testid="profile-nudge"
+          className="fixed bottom-4 right-4 z-[90] w-[min(24rem,calc(100vw-2rem))] rounded-2xl border border-ink/10 p-4 shadow-2xl shadow-shade/60"
+          style={{ backgroundColor: "var(--surface-1)" }}
+        >
+          <div className="flex items-start gap-2 text-[13px] text-ink">
+            <UserRound className="mt-0.5 h-4 w-4 shrink-0" style={{ color: ACCENT_TEXT }} />
+            <p>{tm("Fill in your personal profile for a personalised result.")}</p>
+          </div>
+          <div className="mt-3 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={later}
+              className="rounded-lg border border-ink/10 px-3 py-1.5 text-xs text-ink/70 transition hover:bg-ink/5"
+            >
+              {tm("Later")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setOpen(true)}
+              className="rounded-lg px-3 py-1.5 text-xs font-medium"
+              style={{ backgroundColor: ACCENT, color: ON_ACCENT }}
+            >
+              {tm("Fill in now")}
+            </button>
+          </div>
+        </div>
+      )}
+      {open && (
+        <UserProfileDialog
+          onClose={() => {
+            setOpen(false);
+            setKey(null);
+          }}
+        />
+      )}
+    </>
+  );
+}
 
 /** The settings menu's entry for the user's own profile (F1). */
 export function UserProfileMenuItems({ onOpen }: { onOpen: () => void }) {

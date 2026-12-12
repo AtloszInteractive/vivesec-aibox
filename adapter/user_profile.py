@@ -157,6 +157,22 @@ def clean_or_empty(profile):
         return empty()
 
 
+def is_filled(profile):
+    """Has the user filled in their profile? Yes when at least one meaningful field
+    says something: name, role, unit, responsibilities, a frequent task, or a chosen
+    answer style, form of address or base language. `language_always` alone does
+    not count (it needs a language), nor does an empty or unreadable profile. The
+    app shows the "fill in your profile" reminder while this is False."""
+    profile = clean_or_empty(profile)
+    return any(profile[name] for name in FIELDS if name != "language_always")
+
+
+def owner_key(user):
+    """A short non-reversible tag of the user, so the page can keep per-user
+    session state (the reminder snoozed) without learning the user id."""
+    return hashlib.sha256(("profile-owner:%s" % user).encode("utf-8")).hexdigest()[:16]
+
+
 def answer_language(profile):
     """The language every answer is written in when the user asked for it in the
     profile ('Hungarian', ...), else None (the request's language applies)."""

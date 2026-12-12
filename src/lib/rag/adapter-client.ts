@@ -1098,7 +1098,14 @@ export type AdapterUserProfile = {
   language_always: boolean;
 };
 
-export type AdapterUserProfileState = { revision: number; profile: AdapterUserProfile };
+export type AdapterUserProfileState = {
+  revision: number;
+  profile: AdapterUserProfile;
+  /** The box's verdict: does the profile say anything (user_profile.is_filled)? */
+  filled?: boolean;
+  /** A short hash of the caller, for per-user session state; never the user id. */
+  owner?: string;
+};
 
 /**
  * POST /api/v1/ui/profile/get | save — always the caller's own profile; the box
@@ -1130,6 +1137,8 @@ async function userProfileCall(
   return {
     revision: typeof j.revision === "number" ? j.revision : 0,
     profile: j.profile as AdapterUserProfile,
+    filled: typeof j.filled === "boolean" ? j.filled : undefined,
+    owner: typeof j.owner === "string" ? j.owner : undefined,
   };
 }
 
