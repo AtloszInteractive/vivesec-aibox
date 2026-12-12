@@ -671,8 +671,13 @@ class GraphIntegrationTest(unittest.TestCase):
         hanna = " ".join(o["text"] for o in dossier("hanna", lang="en"))
         self.assertIn("Titkos Tamás", hanna)
         self.assertIn("ops \u203a hr \u203a secret.txt", hanna)
-        [pdf] = dossier("lars", fmt="pdf")
-        self.assertTrue(base64.b64decode(pdf["content_b64"]).startswith(b"%PDF"))
+        import pdffont
+        with patch.object(pdffont, "FONT_DIRS", []):
+            [pdf] = dossier("lars", fmt="pdf")
+        content = base64.b64decode(pdf["content_b64"])
+        self.assertTrue(content.startswith(b"%PDF"))
+        # the footer in the dossier's language (AH1)
+        self.assertIn(b"(Oldal 1 / ", content)
         status, out = self.call("/api/v1/ui/graph/dossier", {"id": "nope"}, user="lars")
         self.assertEqual(404, status, out)
         status, out = self.call("/api/v1/ui/graph/dossier", {"id": "x", "format": "exe"},

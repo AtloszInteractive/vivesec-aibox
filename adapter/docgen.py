@@ -24,6 +24,7 @@ import zipfile
 from xml.sax.saxutils import escape, quoteattr
 
 import aggregate
+import pdf_frame
 import pdffont
 
 FORMATS = ("md", "txt", "pdf", "docx", "pptx")
@@ -637,11 +638,13 @@ def _docx_cell(text, align, bold, size, shade):
     return "<w:tc>%s<w:p>%s%s</w:p></w:tc>" % (tcpr, ppr, run)
 
 
-def docx_table(header, rows, align=None, size=None):
+def docx_table(header, rows, align=None, size=None, style=None):
     """A Word table (w:tbl XML) of display strings: bordered, 100% wide, the
     header row bold, shaded and repeated on every page, rows never split.
     `align` gives 'right'/'center'/None per column (default: numbers right);
-    `size` the font size in half-points (None: the document's)."""
+    `size` the font size in half-points (None: the document's). `style` (the id
+    of the organisation frame's table style, AH1) gives the borders, the header
+    row's shade and the banding instead of the built-in grey grid."""
     header = [str(c if c is not None else "") for c in header] if header else None
     rows = [[str(c if c is not None else "") for c in row] for row in rows]
     ncols = max([len(header or [])] + [len(r) for r in rows]) or 1
@@ -653,17 +656,25 @@ def docx_table(header, rows, align=None, size=None):
                  for c in range(ncols)]
     align = list(align) + [None] * (ncols - len(align))
     width = _TEXT_WIDTH // ncols
-    parts = ['<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>%s</w:tblBorders>'
-             '<w:tblLayout w:type="autofit"/><w:tblCellMar><w:left w:w="57" w:type="dxa"/>'
-             '<w:right w:w="57" w:type="dxa"/></w:tblCellMar>'
-             '<w:tblLook w:val="0020" w:firstRow="1" w:lastRow="0" w:firstColumn="0" '
-             'w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr><w:tblGrid>%s</w:tblGrid>'
-             % ("".join(_BORDER % side for side in
-                        ("top", "left", "bottom", "right", "insideH", "insideV")),
-                '<w:gridCol w:w="%d"/>' % width * ncols)]
+    if style:
+        parts = ['<w:tbl><w:tblPr><w:tblStyle w:val=%s/><w:tblW w:w="5000" w:type="pct"/>'
+                 '<w:tblLayout w:type="autofit"/><w:tblLook w:val="0420" w:firstRow="1" '
+                 'w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" '
+                 'w:noVBand="1"/></w:tblPr><w:tblGrid>%s</w:tblGrid>'
+                 % (quoteattr(style), '<w:gridCol w:w="%d"/>' % width * ncols)]
+    else:
+        parts = ['<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>%s'
+                 '</w:tblBorders><w:tblLayout w:type="autofit"/><w:tblCellMar><w:left w:w="57" '
+                 'w:type="dxa"/><w:right w:w="57" w:type="dxa"/></w:tblCellMar>'
+                 '<w:tblLook w:val="0020" w:firstRow="1" w:lastRow="0" w:firstColumn="0" '
+                 'w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr><w:tblGrid>%s'
+                 '</w:tblGrid>'
+                 % ("".join(_BORDER % side for side in
+                            ("top", "left", "bottom", "right", "insideH", "insideV")),
+                    '<w:gridCol w:w="%d"/>' % width * ncols)]
     if header is not None:
         parts.append('<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>%s</w:tr>' % "".join(
-            _docx_cell(text, align[c], True, size, True) for c, text in enumerate(header)))
+            _docx_cell(text, align[c], True, size, not style) for c, text in enumerate(header)))
     for row in rows:
         parts.append('<w:tr><w:trPr><w:cantSplit/></w:trPr>%s</w:tr>' % "".join(
             _docx_cell(text, align[c], False, size, False) for c, text in enumerate(row)))
@@ -827,7 +838,7 @@ def _docx_body(blocks, styles, numbering=None):
             align = block["align"] if block["align"] and any(block["align"]) else None
             # An empty paragraph after it: two tables in a row would merge into one.
             out.append(docx_table(block["header"], block["rows"], align,
-                                  table_font_size(ncols)) + "<w:p/>")
+                                  table_font_size(ncols), styles.get("table")) + "<w:p/>")
         elif kind == "rule":
             out.append("<w:p>%s</w:p>" % _docx_ppr(border=("bottom", 1)))
         elif kind == "audit":
@@ -1144,18 +1155,11 @@ def parse_slides(text, lang="en"):
 # pdf
 # ---------------------------------------------------------------------------
 
-_PAGE_W, _PAGE_H = 595, 842  # A4 in points
-_LEFT, _RIGHT = 56, 539
-_TOP, _BOTTOM = 786, 64
-_WIDTH = _RIGHT - _LEFT
 _FONT_RESOURCES = (("regular", b"F1"), ("bold", b"F2"), ("mono", b"F3"))
-# size, leading, space before, space after
-_HEADINGS = {1: (16, 21, 12, 6), 2: (13, 17, 10, 4), 3: (11, 15, 8, 3)}
-_BODY, _BODY_LEAD = 10, 14
+# The page, the body, the headings, lists, quotes and tables: pdf_frame.Look
+# (pdf_frame.BUILTIN, or the organisation's Word frame).
 _CODE, _CODE_LEAD = 8.5, 11
 _SMALL, _SMALL_LEAD = 8, 10.5
-_GAP = 7
-_BULLETS = ("\u2022", "\u2013", "\u00b7")
 
 
 def _face_key(style):
@@ -1242,21 +1246,29 @@ def _text_ops(line, x, baseline, size, gray=0.0, italic=False):
 
 
 def _text_units(runs, faces, size, lead, x, width, before=0.0, bold=False, gray=0.0,
-                italic=False, keep=False, label=None, label_x=None, bar=False):
+                italic=False, keep=False, label=None, label_x=None, bar=None, fill=None,
+                label_look=None):
+    """`gray` is the text colour (a grey level or an (r, g, b)); `bar` (x, colour)
+    a quote's line on the left, `fill` (x0, x1, colour) a shade behind each line,
+    `label_look` (size, colour, bold) the list label's own look."""
     units = []
     for number, line in enumerate(_wrap(runs, faces, size, width, bold)):
         baseline = lead * 0.76
         ops = []
+        if fill:
+            ops.append(("rect", fill[0], 0, fill[1] - fill[0], lead, fill[2], None))
         if number == 0 and label:
-            ops.append(("text", label_x, baseline, "regular", size, label, False, gray))
+            l_size, l_color, l_bold = label_look or (size, gray, False)
+            ops.append(("text", label_x, baseline, "bold" if l_bold else "regular", l_size,
+                        label, False, gray if l_color is None else l_color))
         ops += _text_ops(line, x, baseline, size, gray, italic)
         if bar:
-            ops.append(("line", _LEFT + 3, 0, _LEFT + 3, lead, 1.5, 0.75))
+            ops.append(("line", bar[0] + 3, 0, bar[0] + 3, lead, 1.5, bar[1]))
         units.append(_unit(lead, ops, before if number == 0 else 0.0, keep))
     return units
 
 
-def _table_units(block, faces):
+def _table_units(block, faces, look):
     header, rows = block["header"], block["rows"]
     ncols = max([len(header or [])] + [len(row) for row in rows]) or 1
     header = (list(header) + [""] * (ncols - len(header))) if header else None
@@ -1267,7 +1279,18 @@ def _table_units(block, faces):
                  for c in range(ncols)]
     align += [None] * (ncols - len(align))
     size, lead = (9, 12) if ncols <= 4 else (8, 10.5) if ncols <= 7 else (7, 9)
+    style = look.table
     pad_x, pad_y = 3.0, 2.5
+    text_color, head_color = look.body[2], look.body[2]
+    if style:
+        if style["size"]:
+            size = min(size, style["size"])
+            lead = round(size * 1.3, 2)
+        pad_x = max(1.5, min(8.0, style["pad"][0]))
+        pad_y = max(1.0, min(6.0, style["pad"][1]))
+        text_color = style["color"] if style["color"] is not None else text_color
+        head_color = style["head_color"] if style["head_color"] is not None else text_color
+    width_all, left = look.width, look.left
     regular, bold = faces["regular"], faces["bold"]
 
     def natural(text, face):
@@ -1278,25 +1301,52 @@ def _table_units(block, faces):
 
     cells = ([(header, bold)] if header else []) + [(row, regular) for row in rows]
     nat = [max(natural(row[c], face) for row, face in cells) for c in range(ncols)]
-    low = [min(max(longest_word(row[c], face) for row, face in cells), _WIDTH / 3)
+    low = [min(max(longest_word(row[c], face) for row, face in cells), width_all / 3)
            for c in range(ncols)]
-    if sum(nat) <= _WIDTH:
-        widths = [value * _WIDTH / sum(nat) for value in nat]
-    elif sum(low) >= _WIDTH:
-        widths = [value * _WIDTH / sum(low) for value in low]
+    if sum(nat) <= width_all:
+        widths = [value * width_all / sum(nat) for value in nat]
+    elif sum(low) >= width_all:
+        widths = [value * width_all / sum(low) for value in low]
     else:
         flex = [n - m for n, m in zip(nat, low)]
-        spare = _WIDTH - sum(low)
+        spare = width_all - sum(low)
         widths = [m + spare * f / (sum(flex) or 1) for m, f in zip(low, flex)]
 
-    def row_unit(values, is_header, before=0.0, keep=False, repeat=None):
+    def edges(height, first, last):
+        """The frame style's rules of one row (its top, inside and outer lines)."""
+        borders, ops = style["borders"], []
+        top = borders.get("top") if first else borders.get("insideH")
+        if top:
+            ops.append(("line", left, 0, left + width_all, 0, top[0], top[1]))
+        if last and borders.get("bottom"):
+            rule = borders["bottom"]
+            ops.append(("line", left, height, left + width_all, height, rule[0], rule[1]))
+        x = left
+        for c in range(ncols):
+            side = borders.get("left") if c == 0 else borders.get("insideV")
+            if side:
+                ops.append(("line", x, 0, x, height, side[0], side[1]))
+            x += widths[c]
+        if borders.get("right"):
+            rule = borders["right"]
+            ops.append(("line", x, 0, x, height, rule[0], rule[1]))
+        return ops
+
+    def row_unit(values, is_header, before=0.0, keep=False, repeat=None, band=False,
+                 first=False, last=False):
         wrapped = [_wrap([(value, "b" if is_header else "")], faces, size,
                          widths[c] - 2 * pad_x) for c, value in enumerate(values)]
         height = max(len(lines) for lines in wrapped) * lead + 2 * pad_y
         ops = []
-        x = _LEFT
+        if style:
+            fill = style["head_fill"] if is_header else (style["band"] if band else None)
+            if fill is not None:
+                ops.append(("rect", left, 0, width_all, height, fill, None))
+        x = left
+        color = head_color if is_header else text_color
         for c, lines in enumerate(wrapped):
-            ops.append(("rect", x, 0, widths[c], height, 0.9 if is_header else None, 0.6))
+            if not style:
+                ops.append(("rect", x, 0, widths[c], height, 0.9 if is_header else None, 0.6))
             for number, line in enumerate(lines):
                 used = sum(part[2] for part in line)
                 if align[c] == "right":
@@ -1305,31 +1355,37 @@ def _table_units(block, faces):
                     start = x + (widths[c] - used) / 2
                 else:
                     start = x + pad_x
-                ops += _text_ops(line, start, pad_y + number * lead + lead * 0.76, size)
+                ops += _text_ops(line, start, pad_y + number * lead + lead * 0.76, size, color)
             x += widths[c]
+        if style:
+            ops += edges(height, first, last)
         return _unit(height, ops, before, keep, header=repeat)
 
     units = []
-    head = row_unit(header, True, before=6, keep=True) if header else None
+    head = row_unit(header, True, before=6, keep=True, first=True, last=not rows) \
+        if header else None
     if head:
         units.append(head)
     for index, row in enumerate(rows):
-        units.append(row_unit(row, False, before=0 if (head or index) else 6, repeat=head))
-    units.append(_unit(_GAP, blank=True))
+        units.append(row_unit(row, False, before=0 if (head or index) else 6, repeat=head,
+                              band=index % 2 == 1, first=not head and index == 0,
+                              last=index == len(rows) - 1))
+    units.append(_unit(look.gap, blank=True))
     return units
 
 
-def _label_widths(blocks, face):
+def _label_widths(blocks, face, look):
     """The widest label of each run of list items, per level, so the item texts
     of one list line up ("9." and "10." alike)."""
     widths, run = {}, []
+    size = look.body[0]
 
     def close():
         widest = {}
         for index, block in run:
-            label = block["label"] if block["ordered"] else _BULLETS[block["level"]]
+            label = block["label"] if block["ordered"] else _bullet(look, face, block["level"])
             widest[block["level"]] = max(widest.get(block["level"], 0.0),
-                                         face.width(label, _BODY))
+                                         face.width(label, size))
         for index, block in run:
             widths[index] = widest[block["level"]]
         run.clear()
@@ -1343,9 +1399,20 @@ def _label_widths(blocks, face):
     return widths
 
 
-def _pdf_units(blocks, faces):
+def _bullet(look, face, level):
+    """The bullet sign of a list level: the frame's when the font has it."""
+    glyph = look.bullets["glyphs"][min(level, 2)]
+    if look.bullets["glyphs"] is not pdf_frame.BUILTIN.bullets["glyphs"] and \
+            not face.has(glyph):
+        glyph = pdf_frame.BUILTIN.bullets["glyphs"][min(level, 2)]
+    return glyph
+
+
+def _pdf_units(blocks, faces, look):
     units = []
-    label_widths = _label_widths(blocks, faces["regular"])
+    label_widths = _label_widths(blocks, faces["regular"], look)
+    body, body_lead, color = look.body
+    left, right, width = look.left, look.right, look.width
 
     def drop_blank():
         while units and units[-1]["blank"]:
@@ -1355,47 +1422,56 @@ def _pdf_units(blocks, faces):
         kind = block["kind"]
         if kind == "blank":
             if units and not units[-1]["blank"]:
-                units.append(_unit(_GAP, blank=True))
+                units.append(_unit(look.gap, blank=True))
         elif kind == "heading":
             drop_blank()
-            size, lead, before, after = _HEADINGS[block["level"]]
-            units += _text_units(block["runs"], faces, size, lead, _LEFT, _WIDTH, before,
-                                 bold=True, keep=True)
+            size, lead, before, after, h_color, h_bold = look.headings[block["level"]]
+            units += _text_units(block["runs"], faces, size, lead, left, width, before,
+                                 bold=h_bold, keep=True, gray=h_color)
             units.append(_unit(after, keep=True, blank=True))
         elif kind == "para":
-            units += _text_units(block["runs"], faces, _BODY, _BODY_LEAD, _LEFT, _WIDTH)
+            units += _text_units(block["runs"], faces, body, body_lead, left, width, gray=color)
         elif kind == "item":
-            label_x = _LEFT + 16 * block["level"]
-            label = block["label"] if block["ordered"] else _BULLETS[block["level"]]
+            label_x = left + 16 * block["level"]
+            if block["ordered"]:
+                label = block["label"]
+                label_look = (body, look.numbers["color"], look.numbers["bold"])
+            else:
+                label = _bullet(look, faces["regular"], block["level"])
+                label_look = (look.bullets["size"] or body, look.bullets["color"], False) \
+                    if block["level"] == 0 else None
             hang = max(14, label_widths[index] + 5)
-            units += _text_units(block["runs"], faces, _BODY, _BODY_LEAD, label_x + hang,
-                                 _RIGHT - label_x - hang, before=2, label=label,
-                                 label_x=label_x)
+            units += _text_units(block["runs"], faces, body, body_lead, label_x + hang,
+                                 right - label_x - hang, before=2, label=label,
+                                 label_x=label_x, gray=color, label_look=label_look)
         elif kind == "quote":
-            units += _text_units(block["runs"], faces, _BODY, _BODY_LEAD, _LEFT + 14,
-                                 _WIDTH - 14, gray=0.3, italic=True, bar=True)
+            quote = look.quote
+            units += _text_units(block["runs"], faces, body, body_lead, left + 14,
+                                 width - 14, gray=quote["color"], italic=quote["italic"],
+                                 bar=(left, quote["bar"]),
+                                 fill=(left, right, quote["fill"]) if quote["fill"] else None)
         elif kind == "code":
             for number, line in enumerate(block["lines"] or [""]):
-                for part in _chars(line, faces["mono"], _CODE, _WIDTH - 12):
-                    ops = [("rect", _LEFT, 0, _WIDTH, _CODE_LEAD, 0.95, None),
-                           ("text", _LEFT + 6, _CODE_LEAD * 0.76, "mono", _CODE, part, False,
+                for part in _chars(line, faces["mono"], _CODE, width - 12):
+                    ops = [("rect", left, 0, width, _CODE_LEAD, 0.95, None),
+                           ("text", left + 6, _CODE_LEAD * 0.76, "mono", _CODE, part, False,
                             0.0)]
                     units.append(_unit(_CODE_LEAD, ops, 4 if number == 0 else 0))
             units.append(_unit(4, blank=True))
         elif kind == "table":
             drop_blank()
-            units += _table_units(block, faces)
+            units += _table_units(block, faces, look)
         elif kind == "rule":
             drop_blank()
-            units.append(_unit(14, [("line", _LEFT, 7, _RIGHT, 7, 0.6, 0.7)]))
+            units.append(_unit(14, [("line", left, 7, right, 7, 0.6, 0.7)]))
         elif kind == "audit":
             drop_blank()
-            units.append(_unit(10, [("line", _LEFT, 5, _RIGHT, 5, 0.6, 0.7)], before=8,
+            units.append(_unit(10, [("line", left, 5, right, 5, 0.6, 0.7)], before=8,
                                keep=True))
-            units += _text_units([(block["title"], "b")], faces, _SMALL, _SMALL_LEAD, _LEFT,
-                                 _WIDTH, gray=0.45, keep=bool(block["lines"]))
+            units += _text_units([(block["title"], "b")], faces, _SMALL, _SMALL_LEAD, left,
+                                 width, gray=0.45, keep=bool(block["lines"]))
             for line in block["lines"]:
-                units += _text_units([(line, "")], faces, _SMALL, _SMALL_LEAD, _LEFT, _WIDTH,
+                units += _text_units([(line, "")], faces, _SMALL, _SMALL_LEAD, left, width,
                                      gray=0.45)
     drop_blank()
     return units
@@ -1413,10 +1489,11 @@ def _shift(ops, top):
     return out
 
 
-def _paginate(units):
-    """Pages of absolute drawing operations. A unit marked `keep` moves to the
-    next page with the unit after it; a table row's page repeats the header."""
-    pages, ops, y, fresh = [], [], _TOP, True
+def _paginate(units, top, bottom):
+    """Pages of absolute drawing operations between `top` and `bottom`. A unit
+    marked `keep` moves to the next page with the unit after it; a table row's
+    page repeats the header."""
+    pages, ops, y, fresh = [], [], top, True
     index = 0
     while index < len(units):
         unit = units[index]
@@ -1427,9 +1504,9 @@ def _paginate(units):
         need = before + unit["h"]
         if unit["keep"] and index + 1 < len(units):
             need += units[index + 1]["before"] + units[index + 1]["h"]
-        if y - need < _BOTTOM and not fresh:
+        if y - need < bottom and not fresh:
             pages.append(ops)
-            ops, y, fresh = [], _TOP, True
+            ops, y, fresh = [], top, True
             if unit["header"]:
                 ops += _shift(unit["header"]["ops"], y)
                 y -= unit["header"]["h"]
@@ -1447,6 +1524,14 @@ def _num(value):
     return ("%.2f" % value).rstrip("0").rstrip(".").encode("ascii")
 
 
+def _color(value, stroke=False):
+    """A colour operator: a grey level (g/G) or an (r, g, b) triple (rg/RG)."""
+    if isinstance(value, tuple):
+        return b"%s %s %s %s" % (_num(value[0]), _num(value[1]), _num(value[2]),
+                                 b"RG" if stroke else b"rg")
+    return b"%s %s" % (_num(value), b"G" if stroke else b"g")
+
+
 def _pdf_stream(ops, faces):
     parts = []
     in_text = False
@@ -1457,8 +1542,8 @@ def _pdf_stream(ops, faces):
                 parts.append(b"BT")
                 in_text = True
             resource = dict(_FONT_RESOURCES)[key]
-            parts.append(b"/%s %s Tf %s g 1 0 %s 1 %s %s Tm %s Tj" % (
-                resource, _num(size), _num(gray), b"0.2" if italic else b"0", _num(x),
+            parts.append(b"/%s %s Tf %s 1 0 %s 1 %s %s Tm %s Tj" % (
+                resource, _num(size), _color(gray), b"0.2" if italic else b"0", _num(x),
                 _num(y), faces[key].encode(text)))
             continue
         if in_text:
@@ -1470,15 +1555,15 @@ def _pdf_stream(ops, faces):
                 _num(width), _num(height), _num(x), _num(y), resource))
         elif op[0] == "line":
             _, x1, y1, x2, y2, width, gray = op
-            parts.append(b"q %s w %s G %s %s m %s %s l S Q" % (
-                _num(width), _num(gray), _num(x1), _num(y1), _num(x2), _num(y2)))
+            parts.append(b"q %s w %s %s %s m %s %s l S Q" % (
+                _num(width), _color(gray, True), _num(x1), _num(y1), _num(x2), _num(y2)))
         else:
             _, x, top, width, height, fill, stroke = op
             box = b"%s %s %s %s re" % (_num(x), _num(top - height), _num(width), _num(height))
             if fill is not None:
-                parts.append(b"q %s g %s f Q" % (_num(fill), box))
+                parts.append(b"q %s %s f Q" % (_color(fill), box))
             if stroke is not None:
-                parts.append(b"q 0.5 w %s G %s S Q" % (_num(stroke), box))
+                parts.append(b"q 0.5 w %s %s S Q" % (_color(stroke, True), box))
     if in_text:
         parts.append(b"ET")
     return b"\n".join(parts) + b"\n"
@@ -1500,43 +1585,77 @@ def _build_pdf(objects):
     return bytes(out)
 
 
-# The logo in the PDF page header: right-aligned above the text, at most this big (points).
+# The logo in the PDF page header: right-aligned above the text, at most this big (points),
+# its top this far below the page's top edge.
 _PDF_LOGO_BOX = (140, 28)
-_PDF_LOGO_TOP = 820
+_PDF_LOGO_GAP = 22
 
 
-def render_pdf(text, title="", footer="", lang="en", logo=None):
-    """Markdown-ish text -> a text-extractable A4 PDF (bytes): headings,
-    bullet and numbered lists, quotes, code, ruled tables (the header repeated
-    on every page), the answer's audit footer in small grey type at the end,
-    and a footer line with the page number in `lang`. The text is set in an
-    embedded Unicode font (pdffont.py) when the system has one. `logo` (a
-    company_logo.Logo) goes in the top right corner of every page."""
+def _pdf_look(frame):
+    """(look, faces, furniture) of a PDF: the Word frame's when it can be read
+    and laid out, the built-in look otherwise."""
+    if frame is not None:
+        look = pdf_frame.look(frame)
+        if look is not None:
+            faces = pdffont.faces(look.family)
+            try:
+                return look, faces, pdf_frame.Furniture(look, faces)
+            except Exception as e:  # noqa: BLE001 -- the built-in look instead
+                sys.stderr.write("[adapter] pdf: the Word frame's header or footer is not "
+                                 "used: %s: %s\n" % (type(e).__name__, str(e)[:200]))
+    faces = pdffont.faces()
+    return pdf_frame.BUILTIN, faces, pdf_frame.Furniture(pdf_frame.BUILTIN, faces)
+
+
+def render_pdf(text, title="", footer="", lang="en", logo=None, frame=None):
+    """Markdown-ish text -> a text-extractable PDF (bytes): headings, bullet and
+    numbered lists, quotes, code, ruled tables (the header repeated on every
+    page), the answer's audit footer in small grey type at the end. The text is
+    set in an embedded Unicode font (pdffont.py) when the system has one.
+
+    `frame` (a templates.DocxFrame, the organisation's Word frame) lends the PDF
+    what the DOCX takes from it (pdf_frame.py, AH1): the page and margins, the
+    font's stand-in, the colours, the table style, the headers and footers with
+    their pictures and page numbers. Without a frame, with one that cannot be
+    read, or where the frame has no footer, a footer line carries `footer` (or
+    the title) and the page number in `lang`; where it has no page header,
+    `logo` (a company_logo.Logo) goes in the top right corner of every page."""
+    look, faces, furniture = _pdf_look(frame)
     blocks = doc_blocks(text)
     if title and not any(b["kind"] == "heading" and b["level"] == 1 for b in blocks):
         blocks.insert(0, {"kind": "heading", "level": 1, "runs": [(title, "")]})
-    faces = pdffont.faces()
-    pages = _paginate(_pdf_units(blocks, faces))
+    top, bottom = furniture.top, furniture.bottom
+    images = list(furniture.images)
+    logo_op = None
+    if logo is not None and not look.header:
+        logo_w, logo_h = logo.fit(*_PDF_LOGO_BOX)
+        name = b"Im%d" % (len(images) + 1)
+        images.append((name, logo))
+        logo_op = ("image", look.right - logo_w, look.page_h - _PDF_LOGO_GAP - logo_h,
+                   logo_w, logo_h, name)
+        top = min(top, look.page_h - _PDF_LOGO_GAP - _PDF_LOGO_BOX[1] - 8)
+    if not look.footer:
+        bottom = max(bottom, 64)
+    pages = _paginate(_pdf_units(blocks, faces, look), top, bottom)
     total = len(pages)
     footer = footer or title or "ViVeSec AI Box"
     words = PAGE_WORDS[normalize_lang(lang)]
-    image = None
-    if logo is not None:
-        import company_logo
-        image = company_logo.pdf_image(logo)
-        logo_w, logo_h = logo.fit(*_PDF_LOGO_BOX)
     streams = []
     for number, ops in enumerate(pages, start=1):
-        label = words.format(page=number, pages=total)
-        ops = ops + [("line", _LEFT, 52, _RIGHT, 52, 0.5, 0.8),
-                     ("text", _LEFT, 40, "regular", 8, footer, False, 0.45),
-                     ("text", _RIGHT - faces["regular"].width(label, 8), 40, "regular", 8,
-                      label, False, 0.45)]
-        if image is not None:
-            ops.append(("image", _RIGHT - logo_w, _PDF_LOGO_TOP - logo_h, logo_w, logo_h,
-                        b"Im1"))
+        # the frame's header and footer first: an anchored picture stays behind the text
+        ops = furniture.ops(number, total) + ops
+        if not look.footer:
+            label = words.format(page=number, pages=total)
+            ops += [("line", look.left, 52, look.right, 52, 0.5, 0.8),
+                    ("text", look.left, 40, "regular", 8, footer, False, 0.45),
+                    ("text", look.right - faces["regular"].width(label, 8), 40, "regular", 8,
+                     label, False, 0.45)]
+        if logo_op is not None:
+            ops.append(logo_op)
         streams.append(_pdf_stream(ops, faces))
 
+    import company_logo
+    pictures = [(name, company_logo.pdf_image(picture)) for name, picture in images]
     page_ids = list(range(3, 3 + total))
     content_ids = list(range(3 + total, 3 + 2 * total))
     font_ids, next_id = {}, 3 + 2 * total
@@ -1545,31 +1664,36 @@ def render_pdf(text, title="", footer="", lang="en", logo=None):
         next_id += faces[key].object_count
     fonts = b" ".join(b"/%s %d 0 R" % (resource, font_ids[key])
                       for key, resource in _FONT_RESOURCES)
+    image_ids = []
+    for _, picture in pictures:
+        image_ids.append(next_id)
+        next_id += 2 if picture["mask"] is not None else 1
     xobjects = b""
-    if image is not None:
-        image_id, mask_id = next_id, next_id + 1
-        xobjects = b" /XObject << /Im1 %d 0 R >>" % image_id
+    if pictures:
+        xobjects = b" /XObject << %s >>" % b" ".join(
+            b"/%s %d 0 R" % (name, image_id)
+            for (name, _), image_id in zip(pictures, image_ids))
 
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>"]
     kids = b" ".join(b"%d 0 R" % pid for pid in page_ids)
     objects.append(b"<< /Type /Pages /Count %d /Kids [%s] >>" % (total, kids))
     for idx in range(total):
         objects.append(
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s %s] "
             b"/Resources << /Font << %s >>%s >> /Contents %d 0 R >>"
-            % (_PAGE_W, _PAGE_H, fonts, xobjects, content_ids[idx]))
+            % (_num(look.page_w), _num(look.page_h), fonts, xobjects, content_ids[idx]))
     for stream in streams:
         objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"endstream")
     for key, _ in _FONT_RESOURCES:
         objects += faces[key].objects(font_ids[key])
-    if image is not None:
-        entries, data = image["image"]
-        if image["mask"] is not None:
-            entries += b" /SMask %d 0 R" % mask_id
+    for (_, picture), image_id in zip(pictures, image_ids):
+        entries, data = picture["image"]
+        if picture["mask"] is not None:
+            entries += b" /SMask %d 0 R" % (image_id + 1)
         objects.append(b"<< /Type /XObject /Subtype /Image %s /Length %d >>\nstream\n"
                        % (entries, len(data)) + data + b"\nendstream")
-        if image["mask"] is not None:
-            entries, data = image["mask"]
+        if picture["mask"] is not None:
+            entries, data = picture["mask"]
             objects.append(b"<< /Type /XObject /Subtype /Image %s /Length %d >>\nstream\n"
                            % (entries, len(data)) + data + b"\nendstream")
     return _build_pdf(objects)
@@ -2031,12 +2155,13 @@ def answer_deck(slides, title, lang="en"):
 def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None, logo=None,
            sources=None):
     """Text + format name -> (bytes, format). Unknown format falls back to md.
-    `frame` (the organisation's DOCX frame) applies to DOCX only; `lang` is the
+    `frame` (the organisation's Word frame) shapes the DOCX and the PDF (AH1:
+    render_pdf); `lang` is the
     language of the PDF footer and the DOCX spelling check. `master` (an
     ooxml_guard.OoxmlPackage of a .pptx/.potx, E32 S5) is the slide master of a
     PPTX; one that cannot carry the slides leaves the built-in look. `logo` (a
-    company_logo.Logo, R-A2) goes in the built-in look only: the PDF, a DOCX
-    without a frame, a PPTX without a master. `answer` marks a
+    company_logo.Logo, R-A2) goes in the built-in look only: a PDF without the
+    frame's page header, a DOCX without a frame, a PPTX without a master. `answer` marks a
     saved chat answer, whose opening courtesy line is dropped, and whose
     "Adatkontroll & Audit Info" footer stays on the screen only (R-Kö4: the saved
     document is the customer's; the audit id is in the query log). The "[#n]" source
@@ -2052,7 +2177,7 @@ def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None
     if tail and fmt != "txt":
         text = (text or "").rstrip("\n") + "\n\n" + tail
     if fmt == "pdf":
-        return render_pdf(text, title=title, lang=lang, logo=logo), fmt
+        return render_pdf(text, title=title, lang=lang, logo=logo, frame=frame), fmt
     if fmt == "docx":
         return render_docx(text, title=title, frame=frame, lang=lang, logo=logo), fmt
     if fmt == "pptx":
