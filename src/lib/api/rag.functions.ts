@@ -463,8 +463,9 @@ export type TasksElsewhere = AdapterTasksElsewhere;
  *  null when the box has no job store. */
 export function listRagJobs(
   drive?: string,
+  caseRef?: string,
 ): Promise<{ jobs: BackgroundJob[]; elsewhere: TasksElsewhere } | null> {
-  return adapterJobsPage({ drive });
+  return adapterJobsPage({ drive }, "background", caseRef);
 }
 
 /** The caller's chat questions on the box (running ones are followed again
