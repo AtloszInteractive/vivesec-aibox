@@ -11120,6 +11120,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._log_graph(ctx, "export:dossier", bound_id, []):
             return
         content, fmt = docgen.render(text, fmt, title=title, frame=TEMPLATES.docx_frame(),
+                                     lang=docgen.normalize_lang(payload.get("lang")),
                                      logo=_company_logo())
         safe = re.sub(r"[^\w\- ]+", "", title, flags=re.UNICODE).strip().replace(" ", "_")
         sys.stderr.write("[adapter] graph: dossier (%s) by %s\n" % (fmt, user))

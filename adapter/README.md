@@ -712,7 +712,18 @@ numbering (`numbering.xml`). The PDF embeds DejaVu Sans as a Unicode subset
 text stays searchable; without the font files it falls back to the standard
 PDF fonts, where ő/ű may not show. `lang` (`en|hu|da|de`, the UI language,
 unknown: `en`) sets the PDF page footer ("Oldal 1 / 2") and the DOCX spelling
-language. `kind: "answer"` marks a saved chat answer: its first line goes when
+language. With an active Word frame (see "Organisation templates") the PDF takes
+the same frame as the DOCX (`pdf_frame.py`, AH1): page size and margins, the
+frame's headers and footers (their text, `PAGE`/`NUMPAGES` fields, tabs, borders,
+simple tables and pictures), body, heading, list and quote colours, and its own
+table style (borders, header row, banding; the DOCX tables take it too). The text
+is set in a metric-compatible, embeddable stand-in of the frame's font
+(`pdffont.FAMILIES`: Liberation Sans for Arial, Liberation Serif for Times New
+Roman, Carlito for Calibri, SIL OFL; the image installs `fonts-liberation2`,
+`fonts-crosextra-carlito`), any other font in DejaVu Sans. Where the frame has no
+page header the company logo, where it has no footer the built-in footer line in
+`lang` stays; a frame the PDF cannot read gives the built-in look. The dossier
+export (`/ui/graph/dossier`) passes its `lang` to the footer too. `kind: "answer"` marks a saved chat answer: its first line goes when
 it is a single courtesy sentence ending in a colon ("Íme a kért
 összefoglaló:", "Here is the summary:") and more text follows; anything else
 stays. A PPTX has one slide per `## ` heading on the built-in look, or on the
@@ -774,7 +785,7 @@ else uploads vanish with the container. The endpoints follow the administration 
 | --- | --- |
 | `GET /api/v1/ui/admin/templates` | The Word frames (versions, the active one), the spreadsheet layout, the known columns and the limits. |
 | `POST /api/v1/ui/admin/templates/docx` | Raw `.docx`/`.dotx` body (at most 10 MiB, `X-Template-Name` percent-encoded), or -- what passes the ViVeSecBox tile, which relays no `X-` headers -- `Content-Type: application/json` `{name, content_b64}`. Scanned by clamd as `ADAPTER_UPLOAD_SCAN` says, then the frame is taken and stored as a new, **inactive** version (the newest 10 and the active one are kept). The answer's `version.notices` tells what the frame dropped (`attached_template_removed`). |
-| `POST /api/v1/ui/admin/templates/docx/activate {id\|null}` | Every DOCX the box writes from now on (`/ui/save`, the graph dossier) uses this frame; `null` is the built-in look. |
+| `POST /api/v1/ui/admin/templates/docx/activate {id\|null}` | Every DOCX and PDF the box writes from now on (`/ui/save`, the graph dossier, Matrix schedule saves) uses this frame (the PDF: `pdf_frame.py`, AH1); `null` is the built-in look. |
 | `POST /api/v1/ui/admin/templates/docx/preview {id?, text, title}` | A sample DOCX in a version's frame (default: the active one), base64 JSON. |
 | `POST /api/v1/ui/admin/templates/xlsx/read` | Raw `.xlsx` body: the first row with text on the first sheet, each header matched to a column of the investigation export (its labels in the four languages and a few common variants), widths kept. Only read, never stored. |
 | `POST /api/v1/ui/admin/templates/xlsx {columns\|null}` | Saves the layout `[{column, label, width}]`: order, the organisation's header texts, widths, and empty columns (`column: null`) kept for entry by hand. `name` and `source` are required. It only arranges columns: which personal data a row carries is still `ADAPTER_INVESTIGATION_XLSX_BIRTH_DATA_EXCEPT`. Without a layout the `ADAPTER_INVESTIGATION_XLSX_COLUMNS` order applies. |
@@ -784,7 +795,9 @@ numbering, page size and margins, and the headers and footers with their
 pictures and hyperlinks; the body text, settings, fonts table, glossary and
 everything else are dropped. Heading and bullet styles are found by their
 built-in names (`heading 1`, `List Bullet`), because Word localises the style
-ids (`Cmsor1` in Hungarian Word); a missing heading style is added. The upload
+ids (`Cmsor1` in Hungarian Word); a missing heading style is added. The frame's
+own table style (not the default one, with borders or a header row; a quick
+style first) styles the tables of the DOCX and the PDF. The upload
 is refused as a whole (`422` with a code) for macros (`macros`), a picture or
 link pointing outside the file, VML `src`/`href`, file or UNC paths
 (`linked_content`), embedded objects, charts or a DTD (`unsupported_content`),
