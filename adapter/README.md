@@ -4368,6 +4368,23 @@ sample's old one.
   pictures are kept in memory by digest. `/ui/task/get` tells `deck_preview: true`
   when the renderer is configured; the task panel then offers the slide preview
   (thumbnails and a large slide) next to the save buttons.
+- **Visual check** (`deck_vision.py`, `ADAPTER_DECK_VISION`, default on). With
+  a renderer, a designed deck (`source: "design"`) is drawn once at 768 px (on
+  the default master; the first 16 slides) and shown to the generation model in
+  one call (the pictures go with the user message, Ollama `images`; the model
+  must read images, e.g. qwen4), job stage `deck_check`. The model only names
+  problems from a fixed list, by slide number: `crowded`, `empty`, `duplicate`
+  (`same_as`), `language` (`wrong` → `right`, one word). The code fixes them:
+  a crowded slide keeps at most 3 bullets (2 beside a chart or key figures, none
+  beside a table, 3 a column, a long one cut to its first sentence), the rest in
+  the notes; of two duplicates the plainer one goes (never the cover or the
+  closing slide), its text in the other's notes; an empty key-figure slide takes
+  the bullets of the next short bullet slide, a slide with only a title goes; a
+  wrong word is replaced as a whole word. At least 3 slides stay, no figure is
+  changed, and there is no second round. `deck.vision` records `{slides, issues,
+  fixed}`. No renderer, no pictures, a failed call or an unusable reply leaves the
+  deck as it was. Key figures without text under them are larger cards in the
+  middle of the slide.
 - **Native charts** (`deck_chart.py`). A slide's chart (a designed slide's
   `bar`/`line`/`pie` of up to 3 series and 12 categories, or the points of a chat
   answer's `Chart:` line) is a `c:chart` part under the slide's text, on the

@@ -11,6 +11,7 @@ the answer is source-grounded and refuses out-of-corpus questions instead of
 inventing figures. If Ollama is unreachable (e.g. dev machine) generation is
 skipped gracefully and the caller still gets the raw hits.
 """
+import base64
 import contextlib
 import hashlib
 import json
@@ -2202,9 +2203,10 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
 
 def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
                cancel_event=None, progress_callback=None, stream=None, num_predict=None,
-               response_format=None, sampling=None, think=None):
+               response_format=None, sampling=None, think=None, images=None):
     """`think` (False, True or a level name) replaces the ADAPTER_THINK /
-    ADAPTER_THINK_LEVEL value of this one call; None keeps it."""
+    ADAPTER_THINK_LEVEL value of this one call; None keeps it. `images` (PNG/JPEG
+    bytes) go with the user message, for a model that reads pictures."""
     options = {"temperature": TEMPERATURE}
     if SEED is not None:
         options["seed"] = SEED
@@ -2225,7 +2227,10 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
         content = turn.get("content")
         if role in ("user", "assistant") and content:
             messages.append({"role": role, "content": content})
-    messages.append({"role": "user", "content": user})
+    last = {"role": "user", "content": user}
+    if images:
+        last["images"] = [base64.b64encode(image).decode("ascii") for image in images]
+    messages.append(last)
     use_stream = ((os.environ.get("ADAPTER_STREAM", "on") or "on").lower()
                   not in ("off", "false", "0")) if stream is None else bool(stream)
     payload = {

@@ -206,6 +206,7 @@ import conversations  # noqa: E402
 import corpus  # noqa: E402
 import deck_outline  # noqa: E402
 import deck_render_client  # noqa: E402
+import deck_vision  # noqa: E402
 import directory  # noqa: E402
 import discovery  # noqa: E402
 import doc_amounts  # noqa: E402
@@ -4610,6 +4611,16 @@ def _task_job(job_id, user, drive, cancel_event=None):
                 store=store, sample=sample)
             if deck:
                 report["deck"] = deck
+            if deck and DECK_RENDER.enabled and deck_vision.applies(report) and \
+                    not cancel_event.is_set():
+                # item 7: the model looks at the drawn slides; the code fixes what it names
+                JOBS.stage(user, drive, job_id, "deck_check", 0, 0)
+                deck_vision.check(
+                    report,
+                    lambda checked: office_task.render(
+                        checked, "pptx", master=_schedule_master(req_scope, access),
+                        logo=_company_logo()),
+                    DECK_RENDER.render, office_task.SlotModel(slot, cancel_event, inner))
 
         if mode == "inventory" and not cancel_event.is_set():
             # The inventory's tables and texts are worded by the code: no editor call.

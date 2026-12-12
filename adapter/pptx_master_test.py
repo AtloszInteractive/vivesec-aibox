@@ -373,6 +373,18 @@ class LayoutLibraryTest(unittest.TestCase):
         self.assertNotIn('name="KPI ', xml)
         self.assertIn("84,6% \u2013 OEE", xml)
 
+    def test_key_figures_alone_get_larger_cards_in_the_middle_of_the_slide(self):
+        alone = dict(DESIGNED[2], bullets=[])
+        with_text = unzip(docgen.render_pptx("", "Q4", slides=[DESIGNED[2]]))
+        xml = unzip(docgen.render_pptx("", "Q4", slides=[alone]))["ppt/slides/slide1.xml"]
+        xml, before = xml.decode("utf-8"), with_text["ppt/slides/slide1.xml"].decode("utf-8")
+        (y, cy), (y0, cy0) = offsets(xml, 'name="KPI 1"'), offsets(before, 'name="KPI 1"')
+        _, area_y, _, area_cy = docgen.PPTX_AREA
+        self.assertGreater(cy, cy0)
+        self.assertAlmostEqual(y + cy / 2, area_y + area_cy / 2, delta=12700)
+        self.assertIn('sz="4400"', xml)
+        self.assertNotIn('name="Content"', xml)
+
     def test_a_bullets_key_words_are_bold(self):
         self.assertEqual(pptx_master.split_head("Budapest: half of the revenue"),
                          ("Budapest", ": ", "half of the revenue"))

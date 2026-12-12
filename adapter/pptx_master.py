@@ -568,14 +568,17 @@ def _run(text, lang, size, bold=False, color="tx1", mod=None):
                docgen.escape(docgen._xml_clean(text))))
 
 
-def _card(shape_id, number, frame, kpi, lang):
-    """A key figure's card: the value large, its label below, the accent on top."""
+def _card(shape_id, number, frame, kpi, lang, large=False):
+    """A key figure's card: the value large, its label below, the accent on top; `large`:
+    the bigger card of a slide of the cards alone."""
     x, y, cx, cy = frame
     value = str(kpi.get("value") or "")
     size = 3600 if len(value) <= 8 else (2800 if len(value) <= 14 else 2000)
+    if large:
+        size += 800
     text = _run(value, lang, size, bold=True)
     if kpi.get("label"):
-        text += _run(str(kpi["label"]), lang, 1400, mod=75000)
+        text += _run(str(kpi["label"]), lang, 1800 if large else 1400, mod=75000)
     return (
         '<p:sp><p:nvSpPr><p:cNvPr id="%d" name="KPI %d"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
         '<p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom'
@@ -798,9 +801,12 @@ def _slide_xml(slide, template, lang):
     if cards and area:
         count = len(cards)
         width = (area[2] - CARD_GAP * (count - 1)) // count
+        alone = not lines
+        height = _card_height(area, alone)
+        top = area[1] + (area[3] - height) // 2 if alone else area[1]
         for number, kpi in enumerate(cards):
-            shapes.append(_card(next_id, number + 1, (area[0] + number * (width + CARD_GAP), area[1],
-                                          width, _card_height(area)), kpi, lang))
+            shapes.append(_card(next_id, number + 1, (area[0] + number * (width + CARD_GAP), top,
+                                                      width, height), kpi, lang, alone))
             next_id += 2
     charts = []
     data = deck_chart.part(chart, lang) if chart and area else None
@@ -838,7 +844,11 @@ CHART_TEXT = 0.3        # the most of the body the text above a chart takes
 CHART_TEXT_SIZE = 2000  # the body text size the space above a chart is measured at
 
 
-def _card_height(area):
+def _card_height(area, alone=False):
+    """A key figure's card: above the slide's text, or, on a slide of the cards alone,
+    larger (an empty lower half reads as a slide left unfinished)."""
+    if alone:
+        return min(2743200, area[3] * 3 // 5)
     return min(1645920, area[3] // 2)
 
 
