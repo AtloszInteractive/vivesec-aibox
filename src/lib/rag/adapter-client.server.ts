@@ -450,6 +450,9 @@ export type AdapterSaveResult = {
   reason?: string;
   /** Adapter download endpoint (tunnel fallback) when stored. */
   download?: string;
+  /** The drive the result went to (root, display name): the box decides. */
+  drive?: string;
+  drive_name?: string;
   error?: string;
 };
 
@@ -486,6 +489,8 @@ export async function adapterSave(input: AdapterSaveInput): Promise<AdapterSaveR
     size: typeof j.size === "number" ? j.size : undefined,
     reason: j.reason as string | undefined,
     download: j.download as string | undefined,
+    drive: j.drive as string | undefined,
+    drive_name: j.drive_name as string | undefined,
     error: j.error as string | undefined,
   };
 }

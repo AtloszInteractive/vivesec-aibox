@@ -826,6 +826,8 @@ class TaskSaveTest(TaskHttpCase):
         status, docx = self.task("save", job_id, format="docx")
         self.assertEqual(status, 200, docx)
         self.assertTrue(docx["transferred"])
+        # AH9: the reply names the drive the result went to (the server decides)
+        self.assertEqual((docx["drive"], docx["drive_name"]), (ROOM, ROOM.rsplit("/", 1)[-1]))
         self.assertRegex(docx["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d\d-\d\d "
                                        r"Koltseg csoportonkent\.docx$" % ROOM)
         status, again = self.task("save", job_id, format="docx")

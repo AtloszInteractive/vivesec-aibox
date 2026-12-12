@@ -6860,9 +6860,19 @@ def _deliver_file(user, drive, name, content, fmt, box_user, promoted, target=No
     if reply.get("path"):
         # Delivered to the drive: the session copy is no longer needed.
         FILES.delete(user, drive, stored)
-        return {"ok": True, "transferred": True, "name": stored,
-                "format": fmt, "size": len(content), "path": reply["path"]}
+        return dict({"ok": True, "transferred": True, "name": stored,
+                     "format": fmt, "size": len(content), "path": reply["path"]},
+                    **_saved_drive(target))
     return dict(kept, reason=reply.get("error") or "unknown")
+
+
+def _saved_drive(target):
+    """The drive a result went to, as the save reply names it: its root and its
+    display name (the same name /ui/scope lists). The server decides it, the UI
+    only shows it: a result goes to the room the app was opened from, which need
+    not be the drive the question ran on."""
+    root = corpus.norm(target).rstrip("/")
+    return {"drive": root, "drive_name": root.rsplit("/", 1)[-1]}
 
 
 def _put_to_drive(box_user, target, name, content):
@@ -6915,16 +6925,17 @@ def _store_save(user, drive, target, name, content, fmt, writer, req_scope, acce
         return dict(kept, reason=e.code)
     UPLOADS.submit(record["id"])
     FILES.delete(user, drive, stored)
-    return {"ok": True, "transferred": True, "name": path.rsplit("/", 1)[-1],
-            "format": fmt, "size": len(content), "path": path,
-            "upload": _upload_view(record)}
+    return dict({"ok": True, "transferred": True, "name": path.rsplit("/", 1)[-1],
+                 "format": fmt, "size": len(content), "path": path,
+                 "upload": _upload_view(record)}, **_saved_drive(target))
 
 
 def _save_entry(user, out, fmt, output, digest, **extra):
     """A save as the task keeps it (`task_saves`)."""
     return dict({"at": time.time(), "by": user, "format": fmt, "output": output,
                  "sha256": digest, "name": out.get("name"), "path": out.get("path"),
-                 "transferred": bool(out.get("transferred")), "reason": out.get("reason")},
+                 "transferred": bool(out.get("transferred")), "reason": out.get("reason"),
+                 "drive": out.get("drive"), "drive_name": out.get("drive_name")},
                 **extra)
 
 
