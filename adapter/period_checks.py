@@ -91,13 +91,15 @@ def _sheets(store):
         kinds, _ = period_columns.resolve(
             [(column["name"], column.get("original")) for column in columns], context)
         values = _grand(summary["totals"])["values"]
+        rows_sum = _grand(summary["totals"]).get("rows_sum") or {}
         headers = {column["name"]: column.get("original") or column["name"]
                    for column in columns}
-        figures, named = {}, {}
+        figures, named, rows = {}, {}, {}
         for name, kind in kinds:
             if name in values and kind["year"]:
                 figures.setdefault((kind["role"], kind["year"]), values[name])
                 named.setdefault((kind["role"], kind["year"]), headers[name])
+                rows.setdefault((kind["role"], kind["year"]), rows_sum.get(name, values[name]))
         additive = {name: value for name, value in values.items()
                     if not summary_rows.not_additive(headers.get(name))}
         seen = {}
@@ -109,7 +111,7 @@ def _sheets(store):
         found.append({"sheet": source.get("sheet") or "",
                       "file": source.get("path") or source.get("file") or entry["name"],
                       "figures": figures, "columns": named, "values": additive,
-                      "ambiguous": ambiguous})
+                      "rows": rows, "ambiguous": ambiguous})
     return found
 
 
@@ -159,7 +161,9 @@ def _combined(sheets):
             not any(role == "same" for role, _ in keys):
         return None
     figures = {key: sum(sheet["figures"][key] for sheet in sheets) for key in keys}
-    return {"sheet": "", "key": "", "figures": figures, "values": dict(
+    rows = {key: sum(sheet.get("rows", sheet["figures"]).get(key, sheet["figures"][key])
+                     for sheet in sheets) for key in keys}
+    return {"sheet": "", "key": "", "figures": figures, "rows": rows, "values": dict(
         ("%s %s" % key, value) for key, value in figures.items()),
             "columns": sheets[0]["columns"]}
 
@@ -365,8 +369,10 @@ def _segments(text):
 
 def _named(segment, refs):
     plain = " %s " % _plain(segment)
-    named = [ref for ref in refs if ref["key"] and
-             re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(ref["key"]), plain)]
+    # "Bramacnál", "Villasé": a longer name with a suffix; a short one ("COM-nál") whole
+    named = [ref for ref in refs if ref["key"] and re.search(
+        r"(?<![a-z0-9])%s%s" % (re.escape(ref["key"]),
+                                "" if len(ref["key"]) >= 4 else "(?![a-z0-9])"), plain)]
     if any(" " + word in plain for word in TOTAL_WORDS):
         named += [ref for ref in refs if not ref["key"]]
     return named
@@ -389,10 +395,11 @@ def _rate(value, decimals=1):
 def claims(text, refs, groups=lambda text: []):
     """The sentences of `text` that compare a part year with the earlier full year (a
     change or ratio of a sheet, or of all sheets, that is the one against the full year
-    and not the one against the same period), or give a sheet (or all of them) an
+    and not the one against the same period), or compute it from the sums of rows that
+    do not add up to the total row, or give a sheet (or all of them, named or not) an
     amount close to its total row's figure but not that figure. `refs`: text_refs;
     `groups(text)`: [[(value, tolerance), ...] per number written] (the report's number
-    reading). [{start, end, kind ("base" or "amount"), said, want, name}]"""
+    reading). [{start, end, kind ("base", "rows" or "amount"), said, want, name}]"""
     out = []
     if not text or not refs:
         return out
@@ -411,31 +418,49 @@ def claims(text, refs, groups=lambda text: []):
             for ref in pool:
                 current = next((v for (role, _), v in ref["figures"].items()
                                 if role == "current"), None)
+                rows = ref.get("rows") or {}
+                rows_current = next((v for (role, _), v in rows.items() if role == "current"),
+                                    None)
                 for (role, year), same in ref["figures"].items():
-                    full = ref["figures"].get(("full", year))
-                    if role != "same" or full is None or not current:
+                    if role != "same" or not current:
                         continue
-                    on_full = [abs(v) for v in _changes(current, full)[1::2]]
                     on_same = [abs(v) for v in _changes(current, same)[1::2]]
-                    if any(abs(value - v) <= tolerance for v in on_full) and \
-                            not any(abs(value - v) <= tolerance for v in on_same):
-                        form = next(i for i, v in enumerate(on_full)
-                                    if abs(value - v) <= tolerance)
-                        want = _changes(current, same)[1::2][form]
-                        found = {"kind": "base", "said": said, "name": ref["sheet"],
-                                 "year": year, "want": _rate(want)}
+                    if any(abs(value - v) <= tolerance for v in on_same):
+                        continue
+                    wrong = []
+                    full = ref["figures"].get(("full", year))
+                    if full is not None:
+                        wrong.append(("base", _changes(current, full)[1::2]))
+                    # 45/2: the change of the rows' sums where the total row holds more
+                    if rows_current and rows.get(("same", year)) and \
+                            (rows_current, rows[("same", year)]) != (current, same):
+                        wrong.append(("rows", _changes(rows_current,
+                                                       rows[("same", year)])[1::2]))
+                    for kind, forms in wrong:
+                        form = next((i for i, v in enumerate(forms)
+                                     if abs(value - abs(v)) <= tolerance), None)
+                        if form is not None:
+                            found = {"kind": kind, "said": said, "name": ref["sheet"],
+                                     "year": year,
+                                     "want": _rate(_changes(current, same)[1::2][form])}
+                            break
+                    if found:
                         break
                 if found:
                     break
             if found:
                 break
-        if found is None and named:
+        # an amount close to the total of all sheets needs no name ("10 645 860 978"); a
+        # sentence naming several sheets may hold a region close to another sheet's total
+        amounts = named if len(named) == 1 else \
+            [ref for ref in refs if not ref["key"]] if not named else []
+        if found is None and amounts:
             for readings in groups(segment):
                 readings = [(v, t) for v, t in readings if abs(v) >= MIN_AMOUNT]
                 if not readings or any(abs(abs(v) - f) <= t + abs(f) * 1e-9
                                        for v, t in readings for f in every):
                     continue
-                for ref in named:
+                for ref in amounts:
                     close = [(abs(v - f), v, f, key) for v, _ in readings
                              for key, f in ref["figures"].items()
                              if f and abs(v - f) <= NEAR * abs(f)]

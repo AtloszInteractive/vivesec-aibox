@@ -2286,6 +2286,11 @@ def _period_asks(periods):
                         "%s, but the current year runs only to the end of its period. Compare "
                         "the same periods: against the same period of %s it is %s." % (
                             wrong["said"], name, wrong["year"], wrong["year"], wrong["want"]))
+        elif wrong["kind"] == "rows":
+            asks.append("Your text gives %s for %s: that is computed from the sums of the "
+                        "sheet's rows, which do not add up to its own total row. Compute it "
+                        "from the total row's figures: against the same period of %s it is "
+                        "%s." % (wrong["said"], name, wrong["year"], wrong["want"]))
         else:
             asks.append("Your text gives %s for %s, but the sheet's own total row gives %s "
                         "(%s): write the total row's figure." % (

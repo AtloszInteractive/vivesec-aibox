@@ -2834,7 +2834,8 @@ periods do not resolve: an amount of a sheet's row close to a figure of its tota
 of a sheet's figure columns share a header without a year, the result cannot be
 checked and stays partial (`control_period_unsure`). The report's sentences, the
 executive summary included, are read too (`period_checks.claims`): a change of the
-part year against the earlier full year, or an amount of a sheet (or of all sheets)
+part year against the earlier full year, or one computed from the sums of rows that do
+not add up to the total row, or an amount of a sheet (or of all sheets, named or not)
 close to its total row's figure but not that figure, is sent back to the editor once
 with the right figure, and a sentence still wrong is left out
 (`editor.period_claims`).

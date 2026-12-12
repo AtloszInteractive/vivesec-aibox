@@ -123,7 +123,18 @@ class SheetFiguresTest(unittest.TestCase):
         self.assertEqual(period_checks.claims(
             "A Bramac a 2022-es teljes évhez képest 48,4%-kal maradt el, a legnagyobb "
             "körzete 3 365 098 640 Ft.", refs, tr._written_groups), [])
+        # the change of the rows' sums, and the rows' total in a sentence naming no sheet
+        found = period_checks.claims(
+            "A Bramac forgalma 48,1%-kal csökkent az azonos időszakhoz képest. A 2023-as "
+            "forgalom 6 631 814 754 Ft volt.", refs, tr._written_groups)
+        self.assertEqual([(item["kind"], item["name"], item["said"], item["want"])
+                          for item in found],
+                         [("rows", "Bramac", "48,1%", "-48.4%"),
+                          ("amount", "", "6 631 814 754", "6 632 107 401")])
         # the change of a sheet's figures is close to its current year, but no figure
+        self.assertEqual(period_checks.claims(
+            "Budapest vezet: a Bramacnál 1 050 000 000, a COM-nál 102 030 822 Ft.", refs,
+            tr._written_groups), [])
         self.assertEqual(period_checks.claims(
             "A Bramac 2023-as évértéke 5 608 497 733 Ft, 10 875 529 883 Ft-hoz képest "
             "5 267 032 150 Ft csökkenés.", refs, tr._written_groups), [])
