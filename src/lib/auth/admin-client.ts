@@ -122,6 +122,38 @@ export const hideDocQuestion = (drive: string, id: string, hidden: boolean) =>
 export const regenerateDocQuestions = (drive: string) =>
   adapterAdmin<{ ok: boolean }>("questions/regenerate", { drive });
 
+/* ------------------------------------------- every schedule of the app */
+
+export type AdminSchedule = {
+  schedule_id: string;
+  owner: string;
+  drive: string;
+  kind: "matrix" | "office";
+  title: string | null;
+  recurrence: Record<string, unknown> | null;
+  state: "active" | "paused" | "ended" | "awaiting_approval";
+  paused_reason: string | null;
+  paused_by: string | null;
+  ended_reason: string | null;
+  next_due: number | null;
+  next_due_local: string | null;
+  runs: number;
+  target: string | null;
+  created: number | null;
+  last: { outcome?: string; reason?: string | null; at?: number; at_local?: string | null } | null;
+};
+
+export type AdminSchedules = { enabled: boolean; timezone: string; schedules: AdminSchedule[] };
+
+// POST read: the tile and the Matrix bootloader drop a GET's query string.
+export const listAdminSchedules = () => adapterAdmin<AdminSchedules>("schedules", {});
+
+export const setAdminScheduleState = (scheduleId: string, pause: boolean) =>
+  adapterAdmin<{ ok: boolean; schedule: AdminSchedule }>(
+    pause ? "schedules/pause" : "schedules/resume",
+    { schedule_id: scheduleId },
+  );
+
 /* ------------------------------------------------------------------ types */
 
 export type AdminUser = {

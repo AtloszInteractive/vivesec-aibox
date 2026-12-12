@@ -1136,15 +1136,22 @@ class Authenticator:
                 "roles": list(user["roles"]), "groups": list(user["groups"]),
                 "drives": list(user["drives"])}
 
-    def link_principal(self, username, app):
+    def link_principal(self, username, app, principal_key=False):
         """A local account of `app` as a scheduled run needs it, without a session or
         a token: its state (`active`, `suspended`; `revoked` when it is no member of
         the app any more or the directory no longer lets it in), and while active its
         roles, groups, rooms and linked ViVeSecBox user -- what its next token would
-        carry. Only the paired adapter asks (link key). An unknown name is 404
+        carry. The paired adapter asks (link key) for its paired app; with the
+        principal key (`principal_key`) an adapter of AUTH_PRINCIPAL_APPS asks for its
+        own app (the Matrix's schedules). An unknown name is 404
         `user_not_found` (deleted); the directory being unreachable past its grace
         is 503, never a grant."""
-        app = self._paired_app(app)
+        if principal_key:
+            app = self._app(app)
+            if app not in self.settings.principal_apps:
+                raise AuthError("not_principal_app", 404)
+        else:
+            app = self._paired_app(app)
         name = normalize_username(username)
         if not name:
             raise AuthError("invalid_username", 400)

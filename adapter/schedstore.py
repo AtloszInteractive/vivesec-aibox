@@ -164,6 +164,13 @@ class ScheduleStore:
     def count_for(self, user):
         return sum(1 for record in self.all() if record.get("user") == (user or ""))
 
+    def find(self, schedule_id):
+        """The schedule with this id, whoever owns it (the administrator's view)."""
+        if not _ID.match(str(schedule_id or "")):
+            return None
+        return next((record for record in self.all()
+                     if record.get("schedule_id") == schedule_id), None)
+
     def _records(self, folder, keep):
         try:
             names = sorted(name for name in os.listdir(folder) if name.endswith(".json"))

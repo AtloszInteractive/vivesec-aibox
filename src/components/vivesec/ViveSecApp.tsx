@@ -20,6 +20,7 @@ import {
   systemNoticeAllowed,
 } from "./task-alerts";
 import { ScheduleList } from "./OfficeSchedule";
+import { MatrixScheduleButton } from "./MatrixSchedule";
 import { scheduleOutcomeText, skipReasonText } from "./schedule-text";
 import { motion, AnimatePresence } from "framer-motion";
 import { LanguageProvider, useLang, LANGS, type Lang } from "./i18n";
@@ -2983,7 +2984,8 @@ function ViveSecAppInner() {
             total: job.progress_total,
           });
     // An office task's panel follows the run itself (steps, questions, errors).
-    const openable = job.status === "done" || job.kind === "office_task";
+    // A scheduled run that failed or was skipped opens to say why (and is marked read).
+    const openable = job.status === "done" || job.kind === "office_task" || !!job.schedule_id;
     return (
       <div key={job.job_id} className="flex min-h-12 items-center gap-1 py-1">
         <button
@@ -4828,10 +4830,21 @@ function ViveSecAppInner() {
                           onOpenFile={openFile}
                         />
                       </div>
+                    ) : selectedJob?.schedule_id && selectedJob.status !== "done" ? (
+                      <div className="mt-10 text-center text-[12px] text-ink/60">
+                        {scheduleOutcomeText(selectedJob.schedule, tm) ??
+                          tm("The scheduled task did not complete.")}
+                        {selectedJob.error ? ` (${selectedJob.error})` : ""}
+                      </div>
                     ) : (
                       <div className="mt-10 flex flex-col items-center gap-2 text-[12px] text-ink/40">
                         <Loader2 className="h-4 w-4 animate-spin" />
                         {tm("Loading the result…")}
+                      </div>
+                    )}
+                    {!officeOn && selectedJob && drive && (
+                      <div className="mt-4">
+                        <MatrixScheduleButton job={selectedJob} drive={drive} />
                       </div>
                     )}
                     <button
@@ -4843,7 +4856,7 @@ function ViveSecAppInner() {
                   </div>
                 ) : (
                 <div className="mx-auto flex max-w-2xl flex-col gap-5">
-                  {officeOn && drive && (
+                  {drive && (
                     <ScheduleList
                       drive={drive}
                       refreshKey={scheduleRefreshKey}

@@ -3513,8 +3513,8 @@ A finished and **approved** task can run again by itself (`recurrence.py`,
   the box probe granted is paused at its run (the drive counts as no longer granted).
   A suspended, revoked or deleted account pauses the schedule
   (`user_locked`); an auth service that cannot answer is tried again
-  (`lifecycle_unavailable`). Without the link (or in standalone mode) a web
-  account gets 403 `schedule_unsupported`.
+  (`lifecycle_unavailable`). Without the link a web account of a paired box gets
+  403 `schedule_unsupported`; in standalone mode see [Matrix schedules](#matrix-schedules).
 - **Save rule** (D1): only a complete result (`done`, no open question) is saved,
   as the schedule's output and format (default: the last manual save), to its
   target (default: where it was last saved), as `/ui/task/save` does; the run
@@ -3542,12 +3542,82 @@ A finished and **approved** task can run again by itself (`recurrence.py`,
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `ADAPTER_TASK_SCHEDULE` | `on` | `off` (or an unknown value) turns scheduling off; off anyway without the office agent, the job store or the schedule store. |
+| `ADAPTER_TASK_SCHEDULE` | `on` | `off` (or an unknown value) turns scheduling off; off anyway without the job store or the schedule store, and without the office agent outside standalone mode. |
 | `ADAPTER_SCHEDULES_DIR` | `schedules` beside `ADAPTER_JOBS_DIR` | One JSON file per schedule, written atomically; `off` keeps none. |
 | `ADAPTER_WORK_CALENDAR_FILE` | `work_calendar.json` beside `ADAPTER_JOBS_DIR` | The administrator's rest days and working days (written by `/api/v1/ui/admin/workcalendar/save`); `off`, or no job store, keeps none (the kit's calendar alone). An unreadable file or an invalid entry is dropped, never read as "everything works". |
 | `ADAPTER_SCHEDULE_MAX_PER_USER` | `0` | Schedules one user may have (0: no limit). |
 | `ADAPTER_SCHEDULE_CATCHUP_HOURS` | `12` | How long after a missed deadline it still runs once (0..72; 0: never). |
 | `ADAPTER_SCHEDULE_MIN_LEAD_MINUTES` | `15` | The least time a run starts before its ready-by time (0..360). |
+
+### Matrix schedules
+
+In standalone mode without the office agent (the Matrix AI) the same endpoints
+schedule a **finished background task of the task list** (a quick action, a full
+analysis, a question run as a task: `origin: background`, no `kind`, `status: done`;
+anything else is 409 `not_schedulable`). The record is `kind: "matrix"` under the
+task's `(user, drive)` key, like its jobs; the Runner, the rules, the preview,
+"Run now", pause/resume and delete are the Office's.
+
+- **The drive and the saving**: the task's rooms are the run's scope; `target` is a
+  room of the box's own store (default: the task's first room; another is 400
+  `target_unsupported`), the answer is saved there as `format` (`docx` default,
+  `pdf`, `pptx`, `md`; others 400) through `_store_save` (scanned, then indexed),
+  the document opening with "Scheduled run, without human approval (date)".
+  Only a complete answer is saved; a question back or an empty answer is
+  `partial`, an error `failed`.
+- **Rights at every run** (`_matrix_check`, fail closed): the account's state,
+  roles, groups and rooms come from the auth service without a session
+  (`POST /auth/link/principal` with the **principal key**: `ADAPTER_AUTH_URL` +
+  `ADAPTER_LINK_KEY_FILE`, the auth service's `AUTH_PRINCIPAL_KEY_FILE` /
+  `AUTH_PRINCIPAL_APPS`; `ADAPTER_IDENTITY_APP` unset is `main`). Suspended,
+  revoked or deleted, or locked by a lifecycle event: paused `user_locked`; a room
+  of the task or the target no longer granted: paused `out_of_scope`; an auth
+  service that cannot answer: tried again (`lifecycle_unavailable`). The save
+  checks the account again; the store writer right is the account's roles now.
+  Without the principal call the list answers `supported: false, reason:
+  "no_principal"` and create is 403 `schedule_unsupported`.
+- **GPU**: the run is a job of the heavy queue (`HEAVY_SCHEDULER`, the GPU gate's
+  `task` class), never a chat; it reads no conversation and writes none
+  (`MATRIX_RUN_THREAD`), and is logged with its purpose like `/ui/ask`
+  (`kind` = the action or `ask`, `result.schedule_id`), plus `task:save`.
+
+### The output of a run, its case number and its notice (Office and Matrix)
+
+`schedule/create` and `schedule/update` (both kinds) also take
+(`schedule_output.py`; 400 with `field` for an invalid one):
+
+- `folder`: a folder under the target ("Reports/Monthly"); each segment a file-store
+  name (no `..`, `.`, leading dot or separator), at most 5 levels. Only in a room
+  the box holds; on a ViVeSecBox drive (the ws-fs `put-file` carries no folder) 400
+  `folder_unsupported`. Empty: the result folder.
+- `name_template`: the file name without the extension, with `{DATE}` `{TIME}`
+  `{YYYY}` `{MM}` `{DD}` `{CASE}` `{TITLE}` (Hungarian aliases `{DÁTUM}`, `{IDŐ}`,
+  `{ÉÉÉÉ}`, `{HH}` month, `{NN}` day, `{ÜGYSZÁM}`, `{CÍM}`); a value's separators
+  become `-`, a name that is no single file name falls back to the box's own.
+  `schedule/preview` with `name_template` (and `format`) answers `name_preview`.
+- `case_run` (when the app asks case numbers; else 400 `case_numbers_off`):
+  `same` (every run on the schedule's number: the task's, else the first run's,
+  kept as `case_ref`) or `new` (a number per run; needs numbering, else 400
+  `case_numbering_off`). The number is taken when the run is queued
+  (`case_ref_for_run`) and goes into the run's purpose, so the query log and the
+  job list carry it; a box without numbering skips the run
+  (`case_number_unavailable`), an unwritable register tries again.
+- `notify`: the outcomes that raise the task list's "new" mark and the browser
+  notice (`done`, `partial`, `failed`; default all). A run whose outcome is not
+  listed is marked seen when it ends. There is no channel towards the ViVeSecBox:
+  the notice is the UI's (task list, toast, browser notification).
+
+### Every schedule (administrator)
+
+`GET|POST /api/v1/ui/admin/schedules` lists every schedule of this app (owner,
+kind, rule, state, why paused and by whom, next run, last outcome);
+`POST /api/v1/ui/admin/schedules/pause | resume` `{schedule_id}` pauses an active or
+resumes a paused one (409 otherwise; a resume takes the next deadline from now and
+the run checks the owner's rights as always). Both are written to the file store's
+event log (`schedule_pause|resume`, with the owner) and the query log
+(`admin:schedule:pause|resume`). An administrator's pause (`paused_reason: admin`,
+`paused_by`) holds against the owner: their resume and "Run now" are 403
+`paused_by_admin`.
 
 ### Schedule rules (F2)
 

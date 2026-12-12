@@ -1883,6 +1883,8 @@ def phase_render(conf):
 AUTH_UID = (10001, 10001)
 IDENTITY_AUDIENCE = "vivesec-aibox-adapter"
 LINK_KEY = "link.key"
+# The Matrix adapter's key for /auth/link/principal (its scheduled runs; AUTH_PRINCIPAL_APPS=main).
+PRINCIPAL_KEY = "principal.key"
 LOCAL_PREFIX = "/storage/local"
 ENTITLEMENTS_MOUNT = "/run/aibox-entitlements"
 RELAY_KEY_MOUNT = "/run/aibox-matrix/relay.key"
@@ -1908,7 +1910,10 @@ def auth_app_env(conf):
             "AUTH_LINK_KEY_FILE": "/data/auth/" + LINK_KEY if paired else "",
             # The tunnel front checks the paired ViVeSecBox: its users reach their drives in the
             # paired app through the Matrix app switcher too (Y2).
-            "AUTH_TUNNEL_PAIRED_BOX": "on" if paired and matrix_relay_on(conf, paired) else "off"}
+            "AUTH_TUNNEL_PAIRED_BOX": "on" if paired and matrix_relay_on(conf, paired) else "off",
+            # The Matrix's scheduled runs ask its accounts' state and rooms without a session.
+            "AUTH_PRINCIPAL_APPS": MAIN,
+            "AUTH_PRINCIPAL_KEY_FILE": "/data/auth/" + PRINCIPAL_KEY}
 
 
 def phase_auth(conf):
@@ -1921,6 +1926,7 @@ def phase_auth(conf):
     apps = auth_app_env(conf)
     if apps["AUTH_LINK_KEY_FILE"]:
         ensure_key(auth_dir / LINK_KEY, AUTH_UID)
+    ensure_key(auth_dir / PRINCIPAL_KEY, AUTH_UID)
     env = dict(os.environ, AIBOX_AUTH_DIR=str(auth_dir), AIBOX_AUTH_PORT=str(conf["MATRIX_AUTH_PORT"]),
                AUTH_TUNNEL_KEY_FILE="/data/auth/tunnel.key", **apps,
                # A ViVeSecBox user's first visit creates its own analyst in the default rooms.
@@ -2079,6 +2085,12 @@ def adapter_args(conf, rag_key, instance=None):
     if instance["id"] == MAIN:
         # The rooms new tunnel users start in exist from the first start (created once).
         env["ADAPTER_DEFAULT_ROOMS"] = conf["MATRIX_TUNNEL_DEFAULT_DRIVES"]
+        if (auth / PRINCIPAL_KEY).is_file():
+            # Scheduled runs: the account's state and rooms at every run (/auth/link/principal with the
+            # principal key only). Without the key (an older sign-in service) the Matrix does not schedule.
+            env.update({"ADAPTER_AUTH_URL": "http://127.0.0.1:%d" % conf["MATRIX_AUTH_PORT"],
+                        "ADAPTER_LINK_KEY_FILE": "/run/aibox-auth/" + PRINCIPAL_KEY})
+            mounts += ["-v", "%s/%s:/run/aibox-auth/%s:ro" % (auth, PRINCIPAL_KEY, PRINCIPAL_KEY)]
     # P9: the heavy workers, and the graph broker's slots like the machine's GPU gate (which still bounds all).
     env.update({"ADAPTER_HEAVY_WORKERS": str(conf["MATRIX_HEAVY_WORKERS"]),
                 "ADAPTER_GPU_SLOTS": str(conf["MATRIX_GPU_GATE_SLOTS"]),

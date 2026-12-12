@@ -14,6 +14,8 @@ import { toast } from "sonner";
 import { useLang } from "./i18n";
 import { ACCENT, ON_ACCENT } from "./brand";
 import { ruleText, scheduleOutcomeText, skipReasonText, weekdayNames } from "./schedule-text";
+import { ScheduleExtrasFields } from "./ScheduleExtras";
+import { DEFAULT_EXTRAS, extrasOf } from "./schedule-extras";
 import {
   AdapterError,
   changeOfficeSchedule,
@@ -30,6 +32,7 @@ import {
   type OfficeSchedulePreview,
   type OfficeScheduleRule,
   type OfficeTaskView,
+  type ScheduleExtras,
   type ScopeDrive,
 } from "@/lib/api/rag.functions";
 
@@ -132,8 +135,33 @@ export function scheduleErrorText(err: unknown, tm: Tm): string {
       return tm("The files cannot be reached right now: try again later.");
     case "lifecycle_unavailable":
       return tm("Your access cannot be checked right now: try again later.");
+    case "not_schedulable":
+      return tm("Only a finished task of the task list can be scheduled.");
+    case "paused_by_admin":
+      return tm("An administrator paused this schedule: only an administrator can resume it.");
+    case "folder_unsupported":
+      return tm("A target folder can be set only in the box's own rooms.");
+    case "folder_invalid":
+    case "folder_too_long":
+    case "folder_too_deep":
+      return tm("The target folder is not valid: use folder names separated by '/', without '..'.");
+    case "template_token":
+    case "template_braces":
+    case "template_character":
+    case "template_too_long":
+    case "template_invalid":
+      return tm("The file name template is not valid: check the tokens and the characters.");
+    case "case_numbers_off":
+      return tm("Case numbers are not asked in this app.");
+    case "case_numbering_off":
+      return tm("This app issues no case numbers: a new number for each run cannot be set.");
+    case "target_unsupported":
+      return tm("The result can be saved only into a room of the box.");
     default:
       break;
+  }
+  if (code?.startsWith("unsupported format")) {
+    return tm("This format cannot be made for the task: choose another one.");
   }
   if (err instanceof AdapterError && err.status === 404) {
     return tm("The schedule was not found: it may have been deleted.");
@@ -521,6 +549,7 @@ export function ScheduleButton({ view, drive }: { view: OfficeTaskView; drive: s
   const preview = usePreview({ jobId: view.jobId }, rule, open && valid(draft), drive);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [extras, setExtras] = useState<ScheduleExtras>(DEFAULT_EXTRAS);
 
   // The default target: where it was last saved, else the task's drive.
   useEffect(() => {
@@ -555,6 +584,7 @@ export function ScheduleButton({ view, drive }: { view: OfficeTaskView; drive: s
         ...outputOf(draft),
         target: draft.target || undefined,
         drive: drive || undefined,
+        ...extras,
       });
       toast.success(tm("Task scheduled"), {
         description: made.nextDueLocal
@@ -597,6 +627,15 @@ export function ScheduleButton({ view, drive }: { view: OfficeTaskView; drive: s
         preview={preview}
         fallbackLead={lead}
         fallbackQuery={view.rootQuery && view.refines ? view.rootQuery : view.query}
+      />
+      <ScheduleExtrasFields
+        value={extras}
+        onChange={setExtras}
+        caseRuns={list.caseRuns}
+        source={{ jobId: view.jobId }}
+        rule={rule}
+        format={outputOf(draft).format ?? "docx"}
+        drive={drive}
       />
       <SaveRule />
       <ErrorNote text={error} />
@@ -744,6 +783,8 @@ function ScheduleEditor({
     ),
   );
   const targets = useTargets(drive);
+  const { list } = useSchedules(drive);
+  const [extras, setExtras] = useState<ScheduleExtras>(() => extrasOf(schedule));
   const rule = ruleOf(draft);
   const preview = usePreview(
     { scheduleId: schedule.scheduleId },
@@ -760,7 +801,7 @@ function ScheduleEditor({
     try {
       await changeOfficeSchedule(
         schedule.scheduleId,
-        { recurrence: rule, ...outputOf(draft), target: draft.target || undefined },
+        { recurrence: rule, ...outputOf(draft), target: draft.target || undefined, ...extras },
         drive || undefined,
       );
       toast.success(tm("Schedule saved"));
@@ -784,6 +825,15 @@ function ScheduleEditor({
         preview={preview}
         fallbackLead={15}
         fallbackQuery={schedule.query}
+      />
+      <ScheduleExtrasFields
+        value={extras}
+        onChange={setExtras}
+        caseRuns={list?.caseRuns ?? []}
+        source={{ scheduleId: schedule.scheduleId }}
+        rule={rule}
+        format={outputOf(draft).format ?? "docx"}
+        drive={drive}
       />
       <ErrorNote text={error} />
       <div className="flex flex-wrap gap-2">

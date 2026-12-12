@@ -8600,6 +8600,115 @@ const M: Record<string, Tri> = {
     "Filen er ikke en ClamAV-database (.cvd).",
     "Die Datei ist keine ClamAV-Datenbank (.cvd).",
   ],
+  complete: ["kész", "færdig", "fertig"],
+  "partial result": ["részeredmény", "delresultat", "Teilergebnis"],
+  "error or skipped run": [
+    "hiba vagy kimaradt futás",
+    "fejl eller sprunget kørsel over",
+    "Fehler oder ausgelassener Lauf",
+  ],
+  "e.g. Reports/Monthly": [
+    "pl. Riportok/Havi",
+    "fx Rapporter/Månedlige",
+    "z. B. Berichte/Monatlich",
+  ],
+  "A folder under the target, in the box's own rooms; empty: the result folder. Its access is checked at each run.":
+    [
+      "Mappa a cél alatt, a box saját szobáiban; üresen: az eredménymappa. A jogosultságot minden futás ellenőrzi.",
+      "En mappe under målet, i boksens egne rum; tom: resultatmappen. Adgangen kontrolleres ved hver kørsel.",
+      "Ein Ordner unter dem Ziel, in den eigenen Räumen der Box; leer: der Ergebnisordner. Der Zugriff wird bei jedem Lauf geprüft.",
+    ],
+  "Tokens: {tokens}. Empty: the box's own name.": [
+    "Helyettesítők: {tokens}. Üresen: a box saját neve.",
+    "Pladsholdere: {tokens}. Tom: boksens eget navn.",
+    "Platzhalter: {tokens}. Leer: der eigene Name der Box.",
+  ],
+  "First file: {name}": ["Első fájl: {name}", "Første fil: {name}", "Erste Datei: {name}"],
+  "Case number": ["Ügyszám", "Sagsnummer", "Aktenzeichen"],
+  "as in the task": ["ahogy a feladatban", "som i opgaven", "wie in der Aufgabe"],
+  "every run on the same case number": [
+    "minden futás ugyanazon az ügyszámon",
+    "hver kørsel på samme sagsnummer",
+    "jeder Lauf unter demselben Aktenzeichen",
+  ],
+  "a new case number for each run": [
+    "minden futás új ügyszámot kap",
+    "et nyt sagsnummer for hver kørsel",
+    "für jeden Lauf ein neues Aktenzeichen",
+  ],
+  "Notify me": ["Értesítés", "Giv mig besked", "Benachrichtigen"],
+  Paused: ["Szünetel", "Sat på pause", "Pausiert"],
+  Ended: ["Befejeződött", "Afsluttet", "Beendet"],
+  "Every scheduled task of this app. A schedule you pause here stays paused until an administrator resumes it; each run checks its owner's access again.":
+    [
+      "Az alkalmazás összes ütemezett feladata. Az itt szüneteltetett ütemezés addig szünetel, amíg egy adminisztrátor nem folytatja; minden futás újra ellenőrzi a tulajdonos jogosultságát.",
+      "Alle planlagte opgaver i denne app. En plan, du sætter på pause her, forbliver på pause, indtil en administrator genoptager den; hver kørsel kontrollerer ejerens adgang igen.",
+      "Alle geplanten Aufgaben dieser App. Ein hier pausierter Zeitplan bleibt pausiert, bis ein Administrator ihn fortsetzt; jeder Lauf prüft den Zugriff des Eigentümers erneut.",
+    ],
+  "Times of the box ({zone}).": [
+    "A box ideje ({zone}).",
+    "Boksens tid ({zone}).",
+    "Zeit der Box ({zone}).",
+  ],
+  "No schedules yet.": ["Még nincs ütemezés.", "Ingen planer endnu.", "Noch keine Zeitpläne."],
+  "Schedule owner": ["Tulajdonos", "Ejer", "Eigentümer"],
+  "Next run": ["Következő futás", "Næste kørsel", "Nächster Lauf"],
+  "Last result": ["Utolsó eredmény", "Seneste resultat", "Letztes Ergebnis"],
+  "paused by an administrator": [
+    "egy adminisztrátor szüneteltette",
+    "sat på pause af en administrator",
+    "von einem Administrator pausiert",
+  ],
+  "no case number could be issued": [
+    "nem sikerült ügyszámot kiadni",
+    "der kunne ikke udstedes et sagsnummer",
+    "es konnte kein Aktenzeichen vergeben werden",
+  ],
+  "Only a finished task of the task list can be scheduled.": [
+    "Csak a feladatlista egy befejezett feladata ütemezhető.",
+    "Kun en færdig opgave i opgavelisten kan planlægges.",
+    "Nur eine abgeschlossene Aufgabe der Aufgabenliste kann geplant werden.",
+  ],
+  "An administrator paused this schedule: only an administrator can resume it.": [
+    "Ezt az ütemezést egy adminisztrátor szüneteltette: csak adminisztrátor folytathatja.",
+    "En administrator har sat denne plan på pause: kun en administrator kan genoptage den.",
+    "Ein Administrator hat diesen Zeitplan pausiert: Nur ein Administrator kann ihn fortsetzen.",
+  ],
+  "A target folder can be set only in the box's own rooms.": [
+    "Célmappa csak a box saját szobáiban adható meg.",
+    "En målmappe kan kun angives i boksens egne rum.",
+    "Ein Zielordner kann nur in den eigenen Räumen der Box angegeben werden.",
+  ],
+  "The target folder is not valid: use folder names separated by '/', without '..'.": [
+    "A célmappa érvénytelen: '/' jellel elválasztott mappaneveket adjon meg, '..' nélkül.",
+    "Målmappen er ugyldig: brug mappenavne adskilt af '/', uden '..'.",
+    "Der Zielordner ist ungültig: Verwenden Sie durch '/' getrennte Ordnernamen, ohne '..'.",
+  ],
+  "The file name template is not valid: check the tokens and the characters.": [
+    "A fájlnév-sablon érvénytelen: ellenőrizze a helyettesítőket és a karaktereket.",
+    "Filnavnsskabelonen er ugyldig: kontroller pladsholderne og tegnene.",
+    "Die Dateinamenvorlage ist ungültig: Prüfen Sie die Platzhalter und die Zeichen.",
+  ],
+  "Case numbers are not asked in this app.": [
+    "Ebben az alkalmazásban nincs ügyszám.",
+    "Denne app beder ikke om sagsnumre.",
+    "Diese App fragt keine Aktenzeichen ab.",
+  ],
+  "This app issues no case numbers: a new number for each run cannot be set.": [
+    "Ez az alkalmazás nem ad ki ügyszámot: futásonként új szám nem állítható be.",
+    "Denne app udsteder ingen sagsnumre: et nyt nummer for hver kørsel kan ikke vælges.",
+    "Diese App vergibt keine Aktenzeichen: Ein neues Aktenzeichen je Lauf ist nicht möglich.",
+  ],
+  "The result can be saved only into a room of the box.": [
+    "Az eredmény csak a box egy szobájába menthető.",
+    "Resultatet kan kun gemmes i et rum i boksen.",
+    "Das Ergebnis kann nur in einem Raum der Box gespeichert werden.",
+  ],
+  "This format cannot be made for the task: choose another one.": [
+    "Ez a formátum nem készíthető el a feladathoz: válasszon másikat.",
+    "Dette format kan ikke laves for opgaven: vælg et andet.",
+    "Dieses Format kann für die Aufgabe nicht erstellt werden: Wählen Sie ein anderes.",
+  ],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {

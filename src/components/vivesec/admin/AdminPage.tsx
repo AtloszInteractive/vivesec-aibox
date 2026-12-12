@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
   Building2,
+  CalendarClock,
   DoorOpen,
   Download,
   FileText,
@@ -50,6 +51,7 @@ import { OverviewTab } from "./OverviewTab";
 import { PowerTab } from "./PowerTab";
 import { QuestionsTab } from "./QuestionsTab";
 import { RoomsTab } from "./RoomsTab";
+import { SchedulesTab } from "./SchedulesTab";
 import { needsAttention } from "./status";
 import { TemplatesTab } from "./TemplatesTab";
 import { UpdatesTab } from "./UpdatesTab";
@@ -64,6 +66,7 @@ type Tab =
   | "company"
   | "templates"
   | "questions"
+  | "schedules"
   | "events"
   | "updates"
   | "power";
@@ -206,6 +209,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
       label: tm("Questions from the documents"),
       icon: <MessageSquareText className="h-4 w-4" />,
     },
+    { id: "schedules", label: tm("Schedules"), icon: <CalendarClock className="h-4 w-4" /> },
     { id: "events", label: tm("Event log"), icon: <ScrollText className="h-4 w-4" /> },
     { id: "updates", label: tm("Updates"), icon: <Download className="h-4 w-4" /> },
     { id: "power", label: tm("Shut down and restart"), icon: <Power className="h-4 w-4" /> },
@@ -323,6 +327,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
           {tab === "company" && <CompanyTab />}
           {tab === "templates" && <TemplatesTab rooms={rooms} />}
           {tab === "questions" && <QuestionsTab />}
+          {tab === "schedules" && <SchedulesTab />}
           {tab === "events" && <EventsTab />}
           {tab === "updates" && <UpdatesTab />}
           {tab === "power" && <PowerTab />}

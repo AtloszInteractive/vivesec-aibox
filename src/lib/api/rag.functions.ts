@@ -102,6 +102,7 @@ import {
   type OfficeScheduleList,
   type OfficeSchedulePreview,
   type OfficeScheduleRule,
+  type ScheduleExtras,
   type OfficeTaskSubmission,
   type OfficeTaskView,
   type TaskSample,
@@ -131,6 +132,8 @@ export type {
   OfficeSchedulePreview,
   OfficeScheduleRule,
   OfficeScheduleRun,
+  ScheduleExtras,
+  ScheduleNotify,
   OfficeTaskParam,
   OfficeTaskQuestion,
   OfficeTaskSave,
@@ -648,14 +651,16 @@ export function dismissOfficeProposal(proposalId: string, drive?: string): Promi
 
 // F2 (R-M12): schedules of approved tasks. Every call is a POST with a JSON body
 // (the tile's frame socket drops a GET's query string).
-export function createOfficeSchedule(input: {
-  jobId: string;
-  recurrence: OfficeScheduleRule;
-  output?: "template" | "report";
-  format?: string;
-  target?: string;
-  drive?: string;
-}): Promise<OfficeSchedule> {
+export function createOfficeSchedule(
+  input: ScheduleExtras & {
+    jobId: string;
+    recurrence: OfficeScheduleRule;
+    output?: "template" | "report";
+    format?: string;
+    target?: string;
+    drive?: string;
+  },
+): Promise<OfficeSchedule> {
   return adapterScheduleCreate(input);
 }
 
@@ -692,6 +697,8 @@ export function previewOfficeSchedule(input: {
   scheduleId?: string;
   proposalId?: string;
   recurrence?: OfficeScheduleRule;
+  nameTemplate?: string;
+  format?: string;
   drive?: string;
 }): Promise<OfficeSchedulePreview> {
   return adapterSchedulePreview(input);
