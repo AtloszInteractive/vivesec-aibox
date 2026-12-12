@@ -499,7 +499,9 @@ it is in a few words.
 - kind "chart": "chart" names a table by its id, its "label" column (the categories, at most \
 %(points)d rows) and 1 to 3 of its numeric columns as "values", with "type" "bar" (compare), "line" \
 (a series over time) or "pie" (shares of a whole, one value column). The code draws it from the \
-stored rows: never write the data.
+stored rows: never write the data. Managers read a chart faster than figures: draw at least one \
+chart when a table has 2 to %(points)d rows and a numeric column, and put compared figures in a \
+chart rather than in bullets.
 - kind "table": "table" is a table id, only where the reader needs the rows; a table at most once \
 as a table in the deck. A chart may show other columns of a table shown elsewhere, never the same \
 columns twice.
@@ -649,6 +651,67 @@ def _design(report, query, company, texts, grounding, model):
                 _prompt(report, query, None, "", company, texts, design=True), check)
 
 
+_TOTAL_WORDS = ("osszes", "osszesen", "total", "sum", "summe", "gesamt", "i alt", "ialt",
+                "insgesamt")
+
+
+def _auto_chart(table, codes):
+    """The chart spec of a stored table the deck may draw on its own: 2 to MAX_CHART_POINTS
+    rows, a label column of distinct values (text, or whole years: a line) and a number
+    column (the method's extract column, else one the table's name names, else the first),
+    no total row that would dwarf the rest.
+    One series: the code cannot tell whether two number columns share a unit."""
+    rows, columns = table["rows"], list(table["columns"])
+    if not 2 <= len(rows) <= MAX_CHART_POINTS:
+        return None
+    formats = task_report.column_formats(table, codes)
+    numeric = _numeric_columns(table)
+    values = [index for index in numeric
+              if formats[index].startswith(("number:", "percent:", "points:"))]
+    label = next((index for index in range(len(columns))
+                  if index not in numeric or formats[index] == "year"), None)
+    if label is None or not values:
+        return None
+    names = [row[label] if label < len(row) else None for row in rows]
+    if any(name in (None, "") for name in names) or len(set(map(str, names))) < len(names):
+        return None
+    if any(re.match(r"(?:%s)\b" % "|".join(_TOTAL_WORDS), _fold(name).strip())
+           for name in names):
+        return None
+    extract = (table.get("extract") or {}).get("column")
+    named = [index for index in values
+             if re.search(r"(?<!\w)%s(?!\w)" % re.escape(_fold(columns[index])),
+                          _fold(table.get("name")))]
+    value = extract if extract in values else (named or values)[0]
+    return {"table": table["id"], "label": columns[label], "values": [columns[value]],
+            "type": "line" if formats[label] == "year" else "bar"}
+
+
+def _add_chart(report, slides):
+    """A chart slide after the first content slide when the model drew none: a picture
+    reads faster than figures in bullets (customer feedback, office-teszt-8). Only a table
+    the deck does not show as a table, so no figure is shown twice."""
+    if any(slide.get("chart") for slide in slides) or \
+            len(slides) >= pptx_master.SETTINGS["max_slides"]:
+        return
+    shown = {slide.get("table") for slide in slides}
+    for table in report.get("tables") or []:
+        if table["id"] in shown:
+            continue
+        chart = _auto_chart(table, report.get("codes"))
+        if chart:
+            break
+    else:
+        return
+    first = next((index for index, slide in enumerate(slides)
+                  if slide["kind"] not in ("cover", "agenda", "section")), len(slides) - 1)
+    if slides[first]["kind"] != "closing":
+        first += 1
+    title = task_report.pretty_label(table.get("name") or chart["values"][0])
+    slides.insert(first, {"kind": "chart", "title": " ".join(str(title).split())[:MAX_TITLE],
+                          "bullets": [], "chart": chart})
+
+
 def _designed(report, found, query, name):
     """The deck record of the model's own slides. A table or chart slide whose table or chart
     was refused is a bullet slide when its bullets carry it, else left out (its notes go to
@@ -669,6 +732,7 @@ def _designed(report, found, query, name):
         slides.append(slide)
     if len(slides) < MIN_DESIGN_SLIDES:
         return None
+    _add_chart(report, slides)
     deck_title = slides[0]["title"] or found["title"] or report.get("title") or ""
     slides[0] = dict(slides[0], title=deck_title, bullets=[])
     for slide in slides:

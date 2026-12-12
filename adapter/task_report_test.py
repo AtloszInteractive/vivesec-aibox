@@ -1306,6 +1306,40 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertEqual(xml.count('name="Divider '), 2)
         self.assertIn("<a:t>Stabil</a:t>", xml)
 
+    def test_a_deck_without_a_chart_gets_one_only_from_a_table_it_can_draw_and_does_not_show(self):
+        def table(id, columns, rows, formats, name="Bevétel régiónként"):
+            return {"id": id, "name": name, "columns": columns, "rows": rows,
+                    "formats": formats}
+        regions = table("t1", ["Régió", "Ügyfelek", "Bevétel"],
+                        [["Nyugat", 12, 300.0], ["Kelet", 9, 250.0], ["Észak", 7, 217.0]],
+                        ["text", "auto", "auto"])
+        self.assertEqual(deck_outline._auto_chart(regions, None),
+                         {"table": "t1", "label": "Régió", "values": ["Bevétel"],
+                          "type": "bar"})                     # the column the name names
+        total = dict(regions, rows=regions["rows"] + [["Összesen", 28, 767.0]])
+        years = table("t2", ["Év", "Bevétel"], [[2024, 700.0], [2025, 767.0]],
+                      ["auto", "auto"], name="Bevétel évente")
+        self.assertIsNone(deck_outline._auto_chart(total, None))
+        self.assertIsNone(deck_outline._auto_chart(dict(regions, rows=regions["rows"][:1]),
+                                                   None))
+        self.assertEqual(deck_outline._auto_chart(years, None)["type"], "line")
+        slides = [{"kind": "cover", "title": "Q4"}, {"kind": "bullets", "title": "Lényeg"},
+                  {"kind": "table", "title": "Régiók", "table": "t1"},
+                  {"kind": "closing", "title": "Tovább"}]
+        report = {"tables": [regions, years], "codes": None}
+        found = [dict(slide) for slide in slides]
+        deck_outline._add_chart(report, found)
+        self.assertEqual([s["kind"] for s in found],
+                         ["cover", "bullets", "chart", "table", "closing"])
+        self.assertEqual(found[2]["chart"]["table"], "t2")   # t1 is shown as a table
+        self.assertEqual(found[2]["title"], "Bevétel évente")
+        found = [dict(slide) for slide in slides]
+        deck_outline._add_chart({"tables": [regions, total], "codes": None}, found)
+        self.assertEqual(len(found), 4)                      # nothing left to draw
+        drawn = [slides[0], dict(slides[1], chart={"table": "t2"}), slides[3]]
+        deck_outline._add_chart(report, drawn)
+        self.assertEqual(len(drawn), 3)                      # the model drew one
+
     def test_a_chart_or_table_the_design_names_wrongly_is_asked_again_then_left_out(self):
         wrong = list(self.DESIGNED)
         wrong[2] = dict(wrong[2], chart={"table": "t1", "label": "Machine", "values": ["Plant"]})
@@ -1316,14 +1350,18 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertIn("slide 3: chart values of t1 must be its numeric columns",
                       model.calls[1]["user"])
         self.assertIn("slide 4: table 't9'", model.calls[1]["user"])
-        # the chart slide without its chart and with one bullet is no slide; its notes stay
+        # the chart slide without its chart and with one bullet is no slide; its notes stay;
+        # the deck without a chart gets one the code draws from a table it does not show
         self.assertEqual([s["kind"] for s in deck["slides"]],
-                         ["cover", "kpi", "comparison", "closing"])
-        self.assertNotIn("table", deck["slides"][2])
+                         ["cover", "kpi", "chart", "comparison", "closing"])
+        self.assertEqual(deck["slides"][2]["title"], "OEE by machine")
+        self.assertEqual(deck["slides"][2]["chart"], {"table": "t1", "label": "Machine",
+                                                      "values": ["OEE"], "type": "bar"})
+        self.assertNotIn("table", deck["slides"][3])
         wrong[2] = dict(wrong[2], bullets=["Két gép.", "Egy sor."], notes="Lásd a táblát.")
         _, deck, _ = self.plan("Készíts prezentációt.", self.design(*wrong), self.design(*wrong))
         self.assertEqual([s["kind"] for s in deck["slides"]],
-                         ["cover", "kpi", "bullets", "comparison", "closing"])
+                         ["cover", "kpi", "chart", "bullets", "comparison", "closing"])
         wrong[2] = dict(wrong[2], bullets=["Két gép."])
         _, deck, _ = self.plan("Készíts prezentációt.", self.design(*wrong), self.design(*wrong))
         self.assertTrue(deck["slides"][1]["notes"].endswith("Lásd a táblát."))
