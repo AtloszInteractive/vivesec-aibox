@@ -4069,7 +4069,7 @@ def _deck_chart(table, spec, report):
 
 def _designed_lines(item, kind, deck):
     """The text lines of a designed slide: its bullets, an empty agenda the titles of the
-    parts (else of the content slides). Key figures and two columns stay on the slide
+    parts (else of the content slides). Key figures and the columns stay on the slide
     ("kpis", "columns"); pptx_master draws them, or makes lines of them."""
     lines = [str(line) for line in item.get("bullets") or []]
     if kind == "agenda" and not lines:
@@ -4107,7 +4107,7 @@ def _outline_slides(report):
             extra["notes"] = str(item["notes"])
         if kind == "kpi" and item.get("kpis"):
             extra["kpis"] = [dict(kpi) for kpi in item["kpis"]]
-        if kind == "comparison" and item.get("columns"):
+        if kind in ("comparison", "columns") and item.get("columns"):
             extra["columns"] = [dict(column) for column in item["columns"]]
         if kind == "section":
             slides.append(dict(extra, title=title))

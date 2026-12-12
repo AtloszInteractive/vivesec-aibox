@@ -333,12 +333,39 @@ class LayoutLibraryTest(unittest.TestCase):
         self.assertLess(two.index("L1"), two.index("stable"))
         self.assertLess(two.index("slower"), two.index("Both run"))
 
-    def test_a_master_without_those_layouts_gets_them_as_lines(self):
+    def test_a_master_without_those_layouts_gets_the_columns_drawn(self):
         out = unzip(build(DESIGNED))
-        self.assertEqual(layout_type(out, 4), "obj")
-        self.assertIn(">L1</a:t></a:r><a:r>", out["ppt/slides/slide4.xml"].decode("utf-8"))
+        xml = out["ppt/slides/slide4.xml"].decode("utf-8")
+        self.assertIn('name="Column 1 heading"', xml)
+        self.assertIn('name="Divider 1"', xml)
+        self.assertLess(xml.index(">L1<"), xml.index(">stable<"))
+        self.assertLess(xml.index("Both run"), xml.index(">L1<"))
         self.assertIn(b"Results", out["ppt/slides/slide2.xml"])
         self.assertEqual(out["ppt/slides/slide3.xml"].count(b'name="KPI '), 4)
+
+    def test_three_columns_are_drawn_with_two_dividers_on_any_master(self):
+        three = dict(DESIGNED[3], bullets=[], columns=[
+            {"heading": "North", "bullets": ["Risk: late delivery"]},
+            {"heading": "South", "bullets": ["stable"]},
+            {"heading": "East", "bullets": ["new customers"]}])
+        for raw in (docgen.render_pptx("", "Q4", slides=[three]), build([three])):
+            ooxml_guard.check(raw, "pptx", name="c.pptx")
+            out = unzip(raw)
+            self.assertEqual(layout_type(out, 1), "titleOnly")
+            xml = out["ppt/slides/slide1.xml"].decode("utf-8")
+            self.assertEqual(xml.count('name="Divider '), 2)
+            self.assertEqual(xml.count('<p:cxnSp>'), 5)      # 2 dividers, 3 heading rules
+            tops = [offsets(xml, 'name="Column %d heading"' % n)[0] for n in (1, 2, 3)]
+            self.assertEqual(len(set(tops)), 1)
+            lefts = [re.search(r'name="Column %d heading".*?<a:off x="(\d+)"' % n, xml).group(1)
+                     for n in (1, 2, 3)]
+            self.assertEqual(lefts, sorted(lefts, key=int))
+            self.assertIn('b="1" dirty="0"><a:latin typeface="+mn-lt"/></a:rPr><a:t>Risk</a:t>',
+                          xml)
+
+    def test_the_two_column_layout_gets_a_divider_between_its_columns(self):
+        xml = unzip(docgen.render_pptx("", "Q4", slides=DESIGNED))["ppt/slides/slide4.xml"]
+        self.assertIn(b'name="Divider 1"', xml)
 
     def test_key_figures_beside_a_chart_become_lines(self):
         slide = dict(DESIGNED[2], chart=DECK[3]["chart"])

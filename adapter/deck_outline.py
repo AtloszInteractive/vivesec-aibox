@@ -27,9 +27,9 @@ leaves the report's own deck: nothing is invented. Pure stdlib.
 Without an outline (version 2, source "design", ADAPTER_DECK_DESIGN on): one model call designs
 the deck as a presentation: a cover, action titles (the slide's message), at most 5 short
 bullets, a closing slide, and each slide a "kind" (cover, agenda, section, bullets, kpi, chart,
-table, comparison, closing) with its "kpis" [{"value", "label"}], "chart" {"table", "label",
+table, comparison, columns, closing) with its "kpis" [{"value", "label"}], "chart" {"table", "label",
 "values", "type"} (the columns of a stored table: the data are drawn from its rows, never the
-model's), "columns" (two of {"heading", "bullets"}) and the presenter's "notes". Titles, bullets,
+model's), "columns" (two or three of {"heading", "bullets"}) and the presenter's "notes". Titles, bullets,
 key figures and notes are number-checked like the outline's bullets.
 """
 import os
@@ -503,7 +503,9 @@ stored rows: never write the data.
 - kind "table": "table" is a table id, only where the reader needs the rows; a table at most once \
 as a table in the deck. A chart may show other columns of a table shown elsewhere, never the same \
 columns twice.
-- kind "comparison": "columns", two of them, each a heading and at most 4 bullets.
+- kind "columns": 2 or 3 groups side by side (options, regions, risks and measures, before and \
+after): "columns", each a short heading and at most 4 bullets. Prefer it to a long bullet list \
+whose points fall into groups. ("comparison" is the same with two columns.)
 - kind "bullets": bullets only.
 - "notes": 2 to 4 sentences the presenter says on the slide: the context, the reason, the caveats \
 (the assumptions and open questions belong here, not on the slides).
@@ -512,7 +514,7 @@ is for only when the request or the COMPANY line names it, else null.
 """
 
 KINDS = ("cover", "agenda", "section", "bullets", "kpi", "chart", "table", "comparison",
-         "closing")
+         "columns", "closing")
 CHART_TYPES = ("bar", "line", "pie")
 MIN_DESIGN_SLIDES = 3
 DESIGN_SLIDES = (5, 12)
@@ -630,10 +632,10 @@ def _design(report, query, company, texts, grounding, model):
                                                        units, MAX_TITLE),
                                     "bullets": text_list(item.get("bullets"), 6)})
             if len(columns) >= 2:
-                slide["columns"] = columns[:2]
+                slide["columns"] = columns[:pptx_master.MAX_COLUMNS]
             if slide["kind"] is None:
                 slide["kind"] = ("chart" if slide.get("chart") else "table" if slide.get("table")
-                                 else "kpi" if slide.get("kpis") else "comparison"
+                                 else "kpi" if slide.get("kpis") else "columns"
                                  if slide.get("columns") else "bullets")
             if not slide["title"] and kind != "cover":
                 errors.append("slide %d has no title" % number)

@@ -1289,6 +1289,23 @@ class DeckOutlineTest(unittest.TestCase):
                       .decode())                            # the two-content layout
         self.assertIn("stabil", parts.read("ppt/slides/slide4.xml").decode("utf-8"))
 
+    def test_three_columns_of_a_designed_slide_are_kept_and_drawn(self):
+        three = list(self.DESIGNED)
+        three[3] = {"kind": "columns", "title": "Három gép", "columns": [
+            {"heading": "L1", "bullets": ["**Stabil** kevés állás"]},
+            {"heading": "L2", "bullets": ["lassabb"]}, {"heading": "L3", "bullets": ["új"]},
+            {"heading": "L4", "bullets": ["sok"]}]}
+        report, deck, _ = self.plan("Készíts prezentációt.", self.design(*three))
+        self.assertEqual(deck["slides"][3]["kind"], "columns")
+        self.assertEqual([c["heading"] for c in deck["slides"][3]["columns"]],
+                         ["L1", "L2", "L3"])
+        self.assertEqual(deck["slides"][3]["columns"][0]["bullets"], ["Stabil: kevés állás"])
+        report["deck"] = deck
+        xml = zipfile.ZipFile(io.BytesIO(tr.render_pptx(report, now=0))).read(
+            "ppt/slides/slide4.xml").decode("utf-8")
+        self.assertEqual(xml.count('name="Divider '), 2)
+        self.assertIn("<a:t>Stabil</a:t>", xml)
+
     def test_a_chart_or_table_the_design_names_wrongly_is_asked_again_then_left_out(self):
         wrong = list(self.DESIGNED)
         wrong[2] = dict(wrong[2], chart={"table": "t1", "label": "Machine", "values": ["Plant"]})
