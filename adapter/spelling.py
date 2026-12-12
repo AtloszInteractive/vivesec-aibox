@@ -80,15 +80,19 @@ _SENTENCE_END = re.compile(r"[.!?…]\s*[\"'”»)*_]*\s*$")
 # 35/4 (34/6, "Javasolom"): verb forms hu_HU takes (it lets the stem keep its vowel) but
 # the language writes without it: "javasol" -> "javaslom", "érez" -> "érzem", "elemez" ->
 # "elemzi". Only forms with no other reading; the replacement keeps the initial case.
-# 47/2 (AG7): qwen4 incorrectly writes "lázasodása" (fever-related nominalization, rare) when
-# the prompt needs "lazasodása" (stem form without accent). Added to prevent rare model variants.
 WRONG_FORMS = {"hu": {
     "javasolom": "javaslom", "javasolod": "javaslod", "javasolok": "javaslok",
     "érezem": "érzem", "érezed": "érzed", "érezi": "érzi",
     "megérezem": "megérzem", "megérezed": "megérzed", "megérezi": "megérzi",
     "elemezem": "elemzem", "elemezed": "elemzed", "elemezi": "elemzi",
-    "lázasodása": "lazasodása",
 }}
+# 47/2 (AG7, UC04 "lazasodása" -> "lázasodása"): stems of words hu_HU lacks whose one
+# accent-only suggestion is another word; their forms are not given to the dictionary.
+KNOWN_STEMS = {"hu": ("lazasod",)}
+
+
+def _known(code, word):
+    return word.lower().startswith(KNOWN_STEMS.get(code) or ())
 # The languages whose rag_service check names the 6-3 rule's hyphenated spellings.
 HYPHEN_LANGS = ("hu",)
 
@@ -979,9 +983,9 @@ def _check_texts(texts, lang, allowed="", ask=None):
     accents = [accent_tokens(text or "", allowed) if current == "fix" and code == "hu" else []
                for text in texts]
     words = [word for word in dict.fromkeys(word for found in spans for _, _, word in found)
-             if word not in forms][:MAX_WORDS]
+             if word not in forms and not _known(code, word)][:MAX_WORDS]
     extra = [word for word in dict.fromkeys(word for found in accents for _, _, word in found)
-             if word not in words][:MAX_WORDS - len(words)]
+             if word not in words and not _known(code, word)][:MAX_WORDS - len(words)]
     if not words and not extra and not forms:
         return texts, None
     stats = {"mode": current, "lang": code, "checked": len(words), "unknown": [], "fixed": {}}

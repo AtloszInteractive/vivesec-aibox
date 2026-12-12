@@ -224,6 +224,25 @@ class DescribeTest(unittest.TestCase):
         self.assertNotIn("\u540c", document)
         self.assertIn("4, nem a válasz nyelvén írt részt kihagytam", document)
 
+    def test_the_box_figure_codes_are_labelled_in_the_task_language(self):
+        # 47/2 (AG7, UC39): the box's table and a plan's table taken from it; another
+        # "figure" column keeps its values
+        box = {"name": "Box", "table": "box_precalculation", "origin": "box",
+               "columns": ["client", "figure", "amount"],
+               "rows": [["A Kft.", "unbilled_surplus", 302500], ["A Kft.", "cost", 9],
+                        ["A Kft.", "margin", -116200]]}
+        plan = {"name": "Fedezet", "table": "s1", "origin": "plan",
+                "columns": ["figure", "amount"], "rows": [["margin", -116200]]}
+        other = {"name": "Mixed", "table": "s2", "origin": "plan",
+                 "columns": ["figure", "amount"], "rows": [["margin", 1], ["Bevétel", 2]]}
+        tables = tr._base(fake_result(tables=[box, plan, other]), "hu")["tables"]
+        self.assertEqual([row[1] for row in tables[0]["rows"]],
+                         ["Nem számlázott többlet", "Költség", "Fedezet"])
+        self.assertEqual(tables[1]["rows"][0][0], "Fedezet")
+        self.assertEqual([row[0] for row in tables[2]["rows"]], ["margin", "Bevétel"])
+        english = tr._base(fake_result(tables=[box]), "en")["tables"][0]["rows"]
+        self.assertEqual(english[0][1], "Unbilled surplus")
+
     def test_the_tables_are_taken_whole_and_the_unplaced_ones_added_at_the_end(self):
         items, _ = tr._translatables(tr._base(fake_result(), "hu"))
         model = agent_test.ScriptedModel(editor(translations=dict(
