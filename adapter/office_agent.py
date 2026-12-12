@@ -726,8 +726,9 @@ class LlmModel:
         self.gate = gate or gpu_gate.GATE
 
     def __call__(self, system, user, history=None, num_predict=None, timeout=None,
-                 sampling=None, think=None):
+                 sampling=None, think=None, images=None):
         """`think`: the call's own thinking value (task_think), None for the global one.
+        `images`: pictures (bytes) the model reads with the prompt.
         The reply's `cut` is whether the model stopped at num_predict (unknown: left
         out); `thinking_chars` how much of it was reasoning."""
         if llm.GENERATE == "off":
@@ -743,7 +744,8 @@ class LlmModel:
                                                 timeout=timeout or MODEL_TIMEOUT, stream=False,
                                                 num_predict=num_predict, response_format="json",
                                                 sampling=sampling,
-                                                **({"think": think} if think is not None else {}))
+                                                **({"think": think} if think is not None else {}),
+                                                **({"images": images} if images else {}))
         reply = {"content": content, "tokens": tokens}
         sent, came = llm.last_digests()
         if sent:

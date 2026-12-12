@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import company_profile
 import corpus
+import deck_vision
 import gpu_gate
 import jobstore
 import llm
@@ -1474,23 +1475,27 @@ class ProseModel:
     """R-M16: a planner with nothing to compute, the writer of the text and the deck's
     filler; every system prompt is kept."""
 
-    def __init__(self, plan_reply, writer, deck=None, sql_reply=None):
+    def __init__(self, plan_reply, writer, deck=None, sql_reply=None, design=None,
+                 vision=None):
         self.plan, self.writer, self.deck, self.sql = plan_reply, writer, deck, sql_reply
+        self.design, self.vision = design, vision
         self.calls = []
 
     def __call__(self, system, user, history=None, num_predict=None, timeout=None,
-                 sampling=None):
+                 sampling=None, images=None):
         role = ("plan" if system.startswith("You are the planner") else
                 "sql" if system.startswith("You are the table analyst") else
                 "prose" if system.startswith("You write a short document") else
                 "deck" if system.startswith("You fill the slides") else
+                "design" if system.startswith("You design a presentation") else
+                "vision" if system.startswith("You check the slides") else
                 "outline" if system.startswith("You choose the OUTLINE") else
                 "select" if system.startswith("You choose") else "other")
-        self.calls.append({"role": role, "system": system, "user": user})
+        self.calls.append({"role": role, "system": system, "user": user, "images": images})
         if role == "select":
             return json.dumps({"methods": [], "why": "none fits"})
         replies = {"plan": self.plan, "prose": self.writer, "deck": self.deck,
-                   "sql": self.sql}
+                   "sql": self.sql, "design": self.design, "vision": self.vision}
         found = replies.get(role)
         return found if found is not None else "{}"
 
@@ -1593,6 +1598,43 @@ class TaskProseTest(TaskHttpCase):
         slides = self.slide_texts(self.saved(job_id, "pptx"))
         self.assertEqual(len(slides), 4)
         self.assertTrue(slides[2].startswith("Adatok"))
+
+    def test_a_designed_deck_is_looked_at_and_fixed_before_it_is_offered(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"x" * 8
+        drawn = []
+
+        class Renderer:
+            enabled = True
+
+            def render(self, data, width=None):
+                drawn.append(width)
+                return [png] * len(zipfile.ZipFile(io.BytesIO(data)).read(
+                    "ppt/presentation.xml").split(b"<p:sldId ")[1:])
+
+        design = json.dumps({"title": "FL-Konzol", "company": None, "slides": [
+            {"kind": "cover", "title": "Az FL-200 bírja a terhet"},
+            {"kind": "bullets", "title": "Erős és tartós", "bullets": ["Porszórt acél"]},
+            {"kind": "bullets", "title": "Strong and durable", "bullets": ["Acél"]},
+            {"kind": "bullets", "title": "Teherbírás", "bullets": ["45 kg"]},
+            {"kind": "closing", "title": "Kérdések"}]}, ensure_ascii=False)
+        vision = json.dumps({"issues": [{"slide": 3, "problem": "duplicate", "same_as": 2}]})
+        self.model = ProseModel(plan(steps=[]), prose_text(), design=design, vision=vision)
+        with patch.object(self.service, "DECK_RENDER", Renderer()):
+            job_id, view = self.run_task("Készíts prezentációt a termékadatlapból.")
+        self.assertEqual(view["task_status"], "done", view)
+        call = [c for c in self.model.calls if c["role"] == "vision"][0]
+        self.assertEqual((len(call["images"]), drawn), (6, [deck_vision.WIDTH]))
+        deck = view["draft"]["deck"]
+        self.assertEqual([s["title"] for s in deck["slides"]],
+                         ["Az FL-200 bírja a terhet", "Erős és tartós", "Teherbírás", "Kérdések"])
+        self.assertEqual(deck["vision"]["fixed"], [{"slide": 3, "problem": "duplicate"}])
+        slides = self.slide_texts(self.saved(job_id, "pptx"))
+        self.assertNotIn("Strong and durable", "".join(slides))
+        # without a renderer there is no check and the model is not asked
+        self.model = ProseModel(plan(steps=[]), prose_text(), design=design, vision=vision)
+        _, view = self.run_task("Készíts prezentációt a termékadatlapból.")
+        self.assertNotIn("vision", self.model.roles())
+        self.assertEqual(len(view["draft"]["deck"]["slides"]), 5)
 
     def test_no_usable_text_is_never_done(self):
         self.model = ProseModel(

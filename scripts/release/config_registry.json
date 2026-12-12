@@ -5727,6 +5727,20 @@
       "values": ["on", "off"]
     },
     {
+      "name": "ADAPTER_DECK_VISION",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "An unknown value falls back to on with a warning. Only a deck the model designed (ADAPTER_DECK_DESIGN) is checked, and only with a deck renderer (ADAPTER_DECK_RENDER_URL). No renderer, no pictures, a failed model call or a reply that cannot be used leaves the deck as it was. The model only names problems from a fixed list; the code makes the fixes, never drops the cover or the closing slide, keeps at least 3 slides and changes no figure.",
+      "impact": "Office AI decks: the designed deck is drawn to pictures and shown to the model in one more call (vision; the generation model must read images, e.g. qwen4). It names crowded, mostly empty or duplicate slides and words in the wrong language; the code shortens the text (the rest goes to the presenter's notes), merges or drops slides and replaces the word. off: no check.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": ["on", "off"]
+    },
+    {
       "name": "ADAPTER_DECK_RENDER_URL",
       "component": "adapter",
       "category": "network",

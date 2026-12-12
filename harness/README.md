@@ -404,3 +404,8 @@ python template_eval.py run --out <mappa> --runs 3 --scenarios napi_jelentes.tas
 python template_eval.py summary --out <mappa> --before <korábbi mérés mappája>
 python template_eval.py rescore --out <mappa> --set template_out   # a mentett kimenetek újrapontozása
 ```
+
+A `--deck-render-url http://127.0.0.1:8086` kapcsolóval (a deck renderer, `deck_render/`) a
+modell által tervezett deck a box vizuális ellenőrzésén is átmegy (`deck_vision`, egy modellhívás
+a diák képeivel, `deck_check` fázis); a `run.json` `deck_vision` mezője a talált és a javított
+hibákat mutatja. Nélküle nincs ellenőrzés, ahogy a renderer nélküli boxon.

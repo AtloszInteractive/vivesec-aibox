@@ -80,6 +80,20 @@ class ThinkFieldTest(unittest.TestCase):
         self.assertEqual(self.sent_think("off", "", own="medium"), "medium")
         self.assertIs(self.sent_think("on", "low", own=False), False)
 
+    def test_pictures_go_with_the_last_user_message(self):
+        sent = {}
+
+        def urlopen(request, timeout=None):
+            sent.update(json.loads(request.data.decode("utf-8")))
+            return io.BytesIO(json.dumps({"message": {"content": "ok"}}).encode("utf-8"))
+
+        with mock.patch.object(llm.urllib.request, "urlopen", urlopen):
+            llm._chat_call("sys", "look", history=[{"role": "user", "content": "a"}],
+                           stream=False, images=[b"\x89PNG1", b"\x89PNG2"])
+        messages = sent["messages"]
+        self.assertEqual(messages[-1]["images"], ["iVBORzE=", "iVBORzI="])
+        self.assertTrue(all("images" not in message for message in messages[:-1]))
+
     def test_a_malformed_level_is_ignored(self):
         self.assertEqual([llm._think_level(raw) for raw in (" Off ", "high; rm", "", "x" * 40)],
                          ["off", "", "", ""])

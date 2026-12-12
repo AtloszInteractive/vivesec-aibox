@@ -386,7 +386,7 @@ class SlotModel:
         return office_agent.AgentError("cancelled", "the task was cancelled")
 
     def __call__(self, system, user, history=None, num_predict=None, timeout=None,
-                 sampling=None, think=None):
+                 sampling=None, think=None, images=None):
         if self.on_call is not None:
             self.on_call()
         if self.cancel.is_set():
@@ -394,6 +394,8 @@ class SlotModel:
         extra = {"sampling": sampling} if sampling else {}
         if think is not None:
             extra["think"] = think
+        if images:
+            extra["images"] = images
         try:
             with self.slot() as slot_cancel, gpu_gate.exclusive():
                 if slot_cancel.is_set() or self.cancel.is_set():

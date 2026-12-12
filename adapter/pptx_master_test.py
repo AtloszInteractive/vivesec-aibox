@@ -373,6 +373,18 @@ class LayoutLibraryTest(unittest.TestCase):
         self.assertNotIn('name="KPI ', xml)
         self.assertIn("84,6% \u2013 OEE", xml)
 
+    def test_key_figures_alone_get_larger_cards_in_the_middle_of_the_slide(self):
+        alone = dict(DESIGNED[2], bullets=[])
+        with_text = unzip(docgen.render_pptx("", "Q4", slides=[DESIGNED[2]]))
+        xml = unzip(docgen.render_pptx("", "Q4", slides=[alone]))["ppt/slides/slide1.xml"]
+        xml, before = xml.decode("utf-8"), with_text["ppt/slides/slide1.xml"].decode("utf-8")
+        (y, cy), (y0, cy0) = offsets(xml, 'name="KPI 1"'), offsets(before, 'name="KPI 1"')
+        _, area_y, _, area_cy = docgen.PPTX_AREA
+        self.assertGreater(cy, cy0)
+        self.assertAlmostEqual(y + cy / 2, area_y + area_cy / 2, delta=12700)
+        self.assertIn('sz="4400"', xml)
+        self.assertNotIn('name="Content"', xml)
+
     def test_a_bullets_key_words_are_bold(self):
         self.assertEqual(pptx_master.split_head("Budapest: half of the revenue"),
                          ("Budapest", ": ", "half of the revenue"))
@@ -481,6 +493,12 @@ class TableSlideTest(unittest.TestCase):
         fixed = long_table(4)
         fixed["table"]["size"] = 1000
         self.assertEqual(pptx_master.split_slides([fixed])[0]["table"]["size"], 1000)
+        # the built-in look splits the deck twice: a grown table stays grown
+        grown = pptx_master.split_slides([long_table(4)])
+        self.assertEqual(pptx_master.split_slides(grown)[0]["table"]["size"], 1800)
+        deck = docgen.render_pptx("", "T", slides=grown)
+        slide = zipfile.ZipFile(io.BytesIO(deck)).read("ppt/slides/slide1.xml").decode()
+        self.assertIn('sz="1800"', slide)
 
     def test_a_twelve_row_table_with_a_line_of_text_is_one_slide(self):
         slide = long_table(12, columns=4)
