@@ -11259,7 +11259,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         content, name, _ = investigation_export.build(inv, lang, investigation_export.with_layout(
             INVESTIGATION_XLSX, TEMPLATES.layout()), {
-            "user": user, "drives": [r.rstrip("/").rsplit("/", 1)[-1]
+            "user": _actor_label(self._caller) if self._caller is not None else user,
+            "drives": [r.rstrip("/").rsplit("/", 1)[-1]
                                      for r in req_scope.drive_roots],
             "case_ref": self._bound.get("case_ref"),
             "legal_basis": self._bound.get("legal_basis"), "audit_id": audit_id,
