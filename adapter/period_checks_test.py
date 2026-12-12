@@ -1,6 +1,7 @@
 import unittest
 
 import period_checks
+import task_report as tr
 from tablestore import TableStore
 
 HEADER_A = ["Vevőkörzet", "Megrendelő", "2022 évérték", "2022 azonos időszak", "2023 évérték",
@@ -58,6 +59,74 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(found[0]["items"], [
             "COM, 2022 azonos időszak: 55 (the total row: 75)", "COM, 2023: 55 (the total "
             "row: 60)", "total, 2023: 333 (the total row: 270)"])
+
+
+# 45/2 (AG2): the tester's figures; the rows of Bramac add up to less than its total row
+BRAMAC = (11245465864, 10875529883, 5608497733)
+COM = (1920000000, 1777818298, 1023609668)
+
+
+def _sheet(store, name, header, figures, rows_short=(0, 0, 0)):
+    first = [round(value * 0.6) for value in figures]
+    second = [value - one - short for value, one, short in zip(figures, first, rows_short)]
+    store.load(name.lower(), header,
+               [["BUDAPEST", "M1"] + first, ["PEST", "M2"] + second,
+                ["Összeredmény", None] + list(figures)], summaries=True,
+               source={"file": "f.xlsx", "path": "/d/f.xlsx", "sheet": name})
+
+
+class SheetFiguresTest(unittest.TestCase):
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        _sheet(self.store, "Bramac", ["Vevőkörzet", "Megrendelő", "2022 Évérték",
+                                      "2022 Azonos időszak", "2023 Évérték"], BRAMAC,
+               (77697007, 70535923, 292647))
+        _sheet(self.store, "COM", ["Vevőkörzet", "Megrendelő", "2022 Évérték",
+                                   "2022 Azonos időszak", "2023 Évérték"], COM)
+
+    def test_a_figure_close_to_the_total_row_but_not_it_is_found(self):
+        found = period_checks.findings(self.store, [{
+            "name": "Lapok", "columns": ["Lap", "Forgalom", "2022 azonos időszak"],
+            "rows": [["Bramac", 5608205086, 10875529883], ["COM", 1023609668, 1777818298]]}])
+        self.assertEqual([item["kind"] for item in found], ["total"])
+        self.assertEqual(found[0]["items"],
+                         ["Bramac, Forgalom: 5 608 205 086 (the total row: 5 608 497 733)"])
+
+    def test_a_sheet_whose_columns_name_no_year_is_not_checked_and_says_so(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        _sheet(store, "Bramac", ["Vevőkörzet", "Megrendelő", "Évérték", "Azonos időszak",
+                                 "Évérték"], BRAMAC, (77697007, 70535923, 292647))
+        self.assertEqual(period_checks.sheet_totals(store), [])
+        found = period_checks.findings(store, [{
+            "name": "Lapok", "columns": ["Lap", "2023"], "rows": [["Bramac", 5608205086]]}])
+        self.assertEqual([item["kind"] for item in found], ["total", "ambiguous"])
+        self.assertEqual(found[1]["items"], ["Bramac: Évérték"])
+        self.assertEqual(period_checks.findings(store, [{
+            "name": "Régiók", "columns": ["Vevőkörzet", "2023"],
+            "rows": [["BUDAPEST", 3365098640]]}]), [])
+
+    def test_sentences_measuring_against_the_full_year_or_off_the_total_row(self):
+        refs = period_checks.text_refs(self.store)
+        self.assertEqual(sorted(ref["sheet"] for ref in refs), ["", "Bramac", "COM"])
+        text = ("A Bramac forgalma 50,1%-kal csökkent tavalyhoz képest. A COM 2023-ban "
+                "1 023 609 668 Ft-ot ért el, ami 42,4%-os visszaesés. A Bramac 2023-as "
+                "forgalma 5 608 205 086 Ft volt. Összesen 40,4%-os volt a csökkenés.")
+        found = period_checks.claims(text, refs, tr._written_groups)
+        self.assertEqual([(item["kind"], item["name"], item["said"], item["want"])
+                          for item in found],
+                         [("base", "Bramac", "50,1%", "-48.4%"),
+                          ("amount", "Bramac", "5 608 205 086", "5 608 497 733")])
+        self.assertEqual(text[found[0]["start"]:found[0]["end"]],
+                         "A Bramac forgalma 50,1%-kal csökkent tavalyhoz képest.")
+        self.assertEqual(period_checks.claims(
+            "A Bramac a 2022-es teljes évhez képest 48,4%-kal maradt el, a legnagyobb "
+            "körzete 3 365 098 640 Ft.", refs, tr._written_groups), [])
+        # the change of a sheet's figures is close to its current year, but no figure
+        self.assertEqual(period_checks.claims(
+            "A Bramac 2023-as évértéke 5 608 497 733 Ft, 10 875 529 883 Ft-hoz képest "
+            "5 267 032 150 Ft csökkenés.", refs, tr._written_groups), [])
 
 
 if __name__ == "__main__":

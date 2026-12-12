@@ -104,6 +104,13 @@ def resolve(columns, context=()):
         kind = classify(header)
         if kind is not None:
             found.append((name, kind))
+    # 45/2 (AG2): an earlier year's range of dates ("2022.01.01-2022.12.03") beside a
+    # later year is the same period of that year
+    years_named = [kind["year"] for _, kind in found if kind["year"]]
+    for _, kind in found:
+        if kind["scope"] == "part" and kind["year"] and years_named and \
+                kind["year"] < max(years_named):
+            kind["scope"] = "same"
     if not any(kind["scope"] == "same" for _, kind in found):
         return [], None
     end = _context_end(context)

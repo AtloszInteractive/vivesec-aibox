@@ -49,6 +49,15 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(period_columns.describe([("a", "2022"), ("b", "2023")]), [])
         self.assertEqual(period_columns.resolve([("a", "2022 azonos időszak")]), ([], None))
 
+    def test_an_earlier_years_range_of_dates_is_its_same_period(self):
+        # 45/2 (AG2): the measure over the years, "Nettó árbevétel 2022.01.01-2022.12.03"
+        found, end = period_columns.resolve(
+            [("a", "Nettó árbevétel 2022"), ("b", "Nettó árbevétel 2022.01.01-2022.12.03"),
+             ("c", "Nettó árbevétel 2023")])
+        self.assertEqual([(name, kind["year"], kind["role"]) for name, kind in found],
+                         [("a", 2022, "full"), ("b", 2022, "same"), ("c", 2023, "current")])
+        self.assertEqual(end, (2023, 12, 3))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2820,6 +2820,25 @@ text: a sentence or a list that names rows as the largest or smallest of a table
 column; the editor is asked once with the table's order, and a claim still wrong is
 left out of the report (`editor.misranked`).
 
+Sheet figures and periods (45/2, AG2). An SAP pivot puts its years in a row of their
+own over the measures ("2022" over "Évérték", "Azonos időszak"), as numbers, unmerged,
+in any order; the extraction (`rag_service/document_extract.py`) joins that row to the
+header, so every column names its year and period and nothing is read by position. An
+earlier year's range of dates ("2022.01.01-2022.12.03") is its same period. When a
+sheet's data rows do not add up to its own total row (the export left rows out), the
+table store keeps their sum (`rows_sum` in the totals) and the pack tells the planner
+to take every whole-sheet figure from the total row, never from a SUM over the rows,
+and to say by how much the rows differ. `period_checks` also checks sheets whose
+periods do not resolve: an amount of a sheet's row close to a figure of its total row
+(within 8%) but not that figure is flagged (`control_period_total`), and when several
+of a sheet's figure columns share a header without a year, the result cannot be
+checked and stays partial (`control_period_unsure`). The report's sentences, the
+executive summary included, are read too (`period_checks.claims`): a change of the
+part year against the earlier full year, or an amount of a sheet (or of all sheets)
+close to its total row's figure but not that figure, is sent back to the editor once
+with the right figure, and a sentence still wrong is left out
+(`editor.period_claims`).
+
 What "done" means (R-K6): `done` is a result whose every step ran, whose plan
 controls passed and whose content the engine's own checks (`task_checks.py`, no
 model) found complete; anything else is `partial`, with the reason in the report's

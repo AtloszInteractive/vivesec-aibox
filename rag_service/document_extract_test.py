@@ -134,6 +134,52 @@ class WorkbookTest(unittest.TestCase):
         self.assertEqual(table["rows"], [["Licences", 100, 90, "Budapest"],
                                          ["Support", 50, 55, "Budapest"]])
 
+    def test_a_pivots_years_over_or_under_its_measures_name_the_columns(self):
+        # 45/2 (AG2): an SAP pivot writes its years (numbers) over the measures, unmerged
+        # and only over the first column of each year, in any order; or the measure over
+        # the years. The header is the measure row; the years named no column before.
+        def sheet(title, top, bottom, merge=None):
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = title
+            ws.append(["Forgalom vevőkörzet szerint"])
+            ws.append(top)
+            ws.append(bottom)
+            if merge:
+                ws.merge_cells(merge)
+            ws.append(["BUDAPEST", "Tető Kft.", 300, 120, 100, 33.3])
+            ws.append(["PEST", "Ház Bt.", 200, 80, 70, 35.0])
+            ws.append(["Összeredmény", None, 500, 200, 170, 34.0])
+            return de.extract_document(_save(wb), "f.xlsx")["tables"][0]
+
+        reverse = sheet("COM", [None, None, 2023, 2022, None, None],
+                        ["Vevőkörzet", "Megrendelő", "Évérték", "Azonos időszak", "Évérték",
+                         "2023/2022 évérték arány"])
+        self.assertEqual(reverse["header"], [
+            "Vevőkörzet", "Megrendelő", "2023 Évérték", "2022 Azonos időszak", "2022 Évérték",
+            "2023/2022 évérték arány"])
+        self.assertEqual(reverse["source"]["notes"], ["Forgalom vevőkörzet szerint"])
+        self.assertEqual(reverse["row_numbers"], [4, 5, 6])
+        merged = sheet("Bramac", [None, None, "2022", None, "2023", None],
+                       ["Vevőkörzet", "Megrendelő", "Évérték", "Azonos időszak", "Évérték",
+                        "Arány"], merge="C2:D2")
+        self.assertEqual(merged["header"][2:5], ["2022 Évérték", "2022 Azonos időszak",
+                                                 "2023 Évérték"])
+        under = sheet("Villas", ["Vevőkörzet", "Megrendelő", "Nettó árbevétel", None, None,
+                                 None],
+                      [None, None, 2023, "2022.01.01-2022.12.03", 2022, "2023/2022 arány"])
+        self.assertEqual(under["header"], [
+            "Vevőkörzet", "Megrendelő", "Nettó árbevétel 2023",
+            "Nettó árbevétel 2022.01.01-2022.12.03", "Nettó árbevétel 2022",
+            "Nettó árbevétel 2023/2022 arány"])
+        self.assertEqual(under["row_numbers"], [4, 5, 6])
+        # a title over the label columns, or a header whose first row holds figures, stays
+        plain = sheet("Plain", ["Kimutatás 2023", None, None, None, None, None],
+                      ["Vevőkörzet", "Megrendelő", "A", "B", "C", "D"])
+        self.assertEqual(plain["header"], ["Vevőkörzet", "Megrendelő", "A", "B", "C", "D"])
+        self.assertEqual(plain["source"]["notes"],
+                         ["Forgalom vevőkörzet szerint", "Kimutatás 2023"])
+
     def test_sheets_notes_hidden_and_empty(self):
         wb = self._report()
         notes = wb.create_sheet("Notes")

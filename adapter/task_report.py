@@ -88,6 +88,7 @@ import arith_check
 import docgen
 import gpu_gate
 import letter_findings
+import period_checks
 import pptx_master
 import rank_claims
 import report_layout
@@ -627,6 +628,16 @@ TEXT = {
         "hele året (mod hele året: {items})",
         "{table}: die Veränderung des laufenden Teiljahres wird am gleichen Zeitraum des "
         "Vorjahres gemessen, nicht am ganzen Jahr (am ganzen Jahr: {items})"),
+    # 45/2 (AG2): figure columns sharing one header, no year or period named
+    "control_period_unsure": (
+        "{table}: the year and period of each figure column of the sheets the rows stand "
+        "for can be read from the file (columns without a year: {items})",
+        "{table}: a lapok számoszlopainak éve és időszaka kiolvasható a fájlból (év nélküli "
+        "oszlopok: {items})",
+        "{table}: året og perioden for hver talkolonne i arkene kan læses i filen "
+        "(kolonner uden år: {items})",
+        "{table}: Jahr und Zeitraum jeder Zahlenspalte der Blätter sind aus der Datei "
+        "ablesbar (Spalten ohne Jahr: {items})"),
     "control_period": (
         "The selected files hold data of the period the request names ({period}; their "
         "dates: {found})",
@@ -2243,6 +2254,45 @@ def _written_figures(text):
     return out
 
 
+def _written_groups(text):
+    """[(value, tolerance), ...] of each number a text writes, every way it reads."""
+    out = []
+    for _, _, _, body, scale in numbers_in(text):
+        out.append([(value * scale, 0.5 * 10 ** -decimals * scale * (1 + 1e-9))
+                    for value, decimals in _readings(body)])
+    return out
+
+
+def _periods(found, refs):
+    """45/2 (AG2): {where: [finding]} of the sentences that measure the part year against
+    the earlier full year, or give a sheet an amount its total row does not hold
+    (period_checks.claims)."""
+    out = {}
+    if not refs:
+        return out
+    for where, value in _texts(found):
+        wrong = period_checks.claims(value, refs, _written_groups)
+        if wrong:
+            out[where] = wrong
+    return out
+
+
+def _period_asks(periods):
+    asks = []
+    for wrong in [item for items in periods.values() for item in items][:4]:
+        name = wrong["name"] or "all sheets together"
+        if wrong["kind"] == "base":
+            asks.append("Your text gives %s for %s: that is the change against the full year "
+                        "%s, but the current year runs only to the end of its period. Compare "
+                        "the same periods: against the same period of %s it is %s." % (
+                            wrong["said"], name, wrong["year"], wrong["year"], wrong["want"]))
+        else:
+            asks.append("Your text gives %s for %s, but the sheet's own total row gives %s "
+                        "(%s): write the total row's figure." % (
+                            wrong["said"], name, wrong["want"], wrong["column"]))
+    return asks
+
+
 def _ranks(found, report):
     """44/3 (AF4): {where: [finding]} of the sentences that rank a table's rows otherwise
     than the table does (rank_claims.misranked)."""
@@ -2271,7 +2321,7 @@ def _call(model, system, user, history=None):
     return reply.get("content") if isinstance(reply, dict) else reply
 
 
-def _edit(report, result, model, grounding, items, background=""):
+def _edit(report, result, model, grounding, items, background="", periods=()):
     editor = report["editor"]
     system = editor_system(report["lang"]) + ("\n\n" + background if background else "")
     user = editor_prompt(report, result, items)
@@ -2301,9 +2351,10 @@ def _edit(report, result, model, grounding, items, background=""):
         missing = _missing_translations(report, items, translations)
         english = _english_words(report, found, user)
         ranks = _ranks(found, report)
-        if not bad and not missing and not english and not ranks:
+        wrong_periods = _periods(found, periods)
+        if not bad and not missing and not english and not ranks and not wrong_periods:
             break
-        asks = []
+        asks = _period_asks(wrong_periods)
         for wrong in [item for found_ranks in ranks.values() for item in found_ranks][:4]:
             asks.append("Your text names %s as the %s rows of the table \"%s\" by \"%s\", but "
                         "the table's own order gives %s: name the rows in the table's order "
@@ -2485,7 +2536,9 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     found, translations = None, {}
     if model is not None and result.get("status") != QUESTION:
         grounding = grounding_of(result, store, texts)
-        found, translations = _edit(report, result, model, grounding, items, background)
+        periods = period_checks.text_refs(store) if store is not None else []
+        found, translations = _edit(report, result, model, grounding, items, background,
+                                    periods)
         if found is not None:
             total, bad = _check(found, grounding)
             check = report["number_check"]
@@ -2508,6 +2561,12 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
                                                       if text[i] == "\n"]]
                 removed = _remove_from(found, where, spans)
                 report["editor"].setdefault("misranked", []).extend(removed)
+            # 45/2 (AG2): a sentence still measuring against the full year, or still giving
+            # a sheet a figure its total row does not hold, goes
+            for where, wrong in _periods(found, periods).items():
+                spans = [(item["start"], item["start"] + 1, "") for item in wrong]
+                removed = _remove_from(found, where, spans)
+                report["editor"].setdefault("period_claims", []).extend(removed)
             if any(control.get("status") == "failed" for control in report["controls"]):
                 # 40/5: no "consistent" beside a failed control
                 for where, value in _texts(found):

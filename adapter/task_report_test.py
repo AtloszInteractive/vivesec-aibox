@@ -407,6 +407,34 @@ class DescribeTest(unittest.TestCase):
             "A legnagyobb csökkenés: BÁCS-KISKUN ÉSZAK (-719,1), HEVES (-451,0), BÉKÉS "
             "(-282,8)."])
 
+    def test_a_sentence_against_the_full_year_is_asked_again_then_left_out(self):
+        # 45/2 (AG2): .62 B1 executive summary, Bramac -49.8% against the full year 2022
+        store = TableStore()
+        self.addCleanup(store.close)
+        for name, figures in (("Bramac", (11245465864, 10875529883, 5608497733)),
+                              ("COM", (1920000000, 1777818298, 1023609668))):
+            store.load(name.lower(), ["Megrendelő", "2022 Évérték", "2022 Azonos időszak",
+                                      "2023 Évérték"],
+                       [["M1"] + [value // 2 for value in figures],
+                        ["M2"] + [value - value // 2 for value in figures],
+                        ["Összeredmény"] + list(figures)], summaries=True,
+                       source={"file": "f.xlsx", "path": "/d/f.xlsx", "sheet": name})
+        result = fake_result(controls=[])
+        result["tables"].append({
+            "name": "Lapok", "table": "lapok", "origin": "plan", "step": "lapok",
+            "columns": ["Lap", "Változás %", "Változás a teljes évhez %"],
+            "keys": ["lap", "v", "vt"], "formats": None,
+            "rows": [["Bramac", -48.4, -50.1], ["COM", -42.4, -46.7]]})
+        wrong = editor(summary="A Bramac forgalma 50,1%-kal csökkent. A COM 42,4%-kal.")
+        model = agent_test.ScriptedModel(wrong, wrong)
+        report = tr.describe(result, model, store=store)
+        self.assertIn("Your text gives 50,1% for Bramac: that is the change against the full "
+                      "year 2022", model.calls[1]["user"])
+        self.assertIn("against the same period of 2022 it is -48.4%", model.calls[1]["user"])
+        self.assertEqual(report["summary"], "A COM 42,4%-kal.")
+        self.assertEqual(report["editor"]["period_claims"],
+                         ["A Bramac forgalma 50,1%-kal csökkent."])
+
     def test_a_query_alias_reads_as_words_unless_it_is_camel_case(self):
         self.assertEqual([tr.pretty_label(label) for label in
                           ("unit_price", "Új_érték", "Uj_atlag_ertek", "TotalAmount",
