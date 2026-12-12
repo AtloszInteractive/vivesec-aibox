@@ -35,11 +35,10 @@ import { formatDateTime } from "./date-format";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 import { DriveTag } from "./drive-scope";
 import {
-  ProposalSchedule,
+  RunAndScheduleButton,
   ScheduleButton,
   announceApprovedSchedules,
-  schedulesChanged,
-  scheduleErrorText,
+  announceProposalSchedule,
 } from "./OfficeSchedule";
 import { lateText, scheduleOutcomeText } from "./schedule-text";
 import {
@@ -2901,8 +2900,6 @@ export function ProposalCard({
     : picked.length;
   const overLimit = !!coverage && !coverage.inventory && counted > coverage.maxFiles;
   const run = coverage && overLimit ? effectiveRun(coverage, counted, chosenRun) : undefined;
-  // F2 "Run and schedule": the rule it repeats by once its first result is approved.
-  const [repeat, setRepeat] = useState<OfficeScheduleChoice | null>(null);
 
   function toggle(path: string) {
     setSelected((current) => {
@@ -2925,7 +2922,9 @@ export function ProposalCard({
     });
   }
 
-  async function start() {
+  /** `repeat` (F2 "Run and schedule"): the rule the task repeats by once its first
+   *  result is approved. Whether it started. */
+  async function start(repeat?: OfficeScheduleChoice): Promise<boolean> {
     const { folders, files } = proposalPick(proposal, selected);
     setState("busy");
     setError("");
@@ -2943,24 +2942,17 @@ export function ProposalCard({
         withReport: sample ? withReport : undefined,
         run,
         types: types.length ? types : undefined,
-        schedule: repeat ?? undefined,
+        schedule: repeat,
       });
       setState("started");
-      if (sub.scheduleError) {
-        toast.error(tm("The task started, but the schedule was not kept"), {
-          description: scheduleErrorText(sub.scheduleError, tm),
-        });
-      } else if (sub.schedule) {
-        toast.success(tm("Task started and scheduled"), {
-          description: tm("The schedule switches on when you approve the first result."),
-        });
-        schedulesChanged();
-      }
+      announceProposalSchedule(sub, tm);
       ctx.onStarted(sub, proposal.query);
+      return true;
     } catch (err) {
       if (isPurposeError(err)) ctx.onPurpose();
       setError(officeErrorText(err, tm, ctx.drive));
       setState("open");
+      return false;
     }
   }
 
@@ -3149,15 +3141,6 @@ export function ProposalCard({
             disabled={closed || state === "busy"}
             dataMissing={dataMissing}
           />
-          {!closed && (
-            <ProposalSchedule
-              proposalId={proposal.proposalId}
-              drive={ctx.drive}
-              sample={!!sample}
-              onChange={setRepeat}
-              disabled={state === "busy"}
-            />
-          )}
         </div>
       )}
 
@@ -3175,13 +3158,23 @@ export function ProposalCard({
       ) : (
         <div className="flex flex-wrap gap-2">
           {!empty && (
-            <PrimaryButton
-              onClick={() => void start()}
-              disabled={state === "busy" || selected.size === 0 || dataMissing || counted === 0}
-            >
-              {state === "busy" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {repeat ? tm("Run and schedule") : tm("Start the task")}
-            </PrimaryButton>
+            <>
+              <PrimaryButton
+                onClick={() => void start()}
+                disabled={state === "busy" || selected.size === 0 || dataMissing || counted === 0}
+              >
+                {state === "busy" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {tm("Start the task")}
+              </PrimaryButton>
+              <RunAndScheduleButton
+                proposalId={proposal.proposalId}
+                drive={ctx.drive}
+                sample={!!sample}
+                disabled={state === "busy" || selected.size === 0 || dataMissing || counted === 0}
+                error={error}
+                onRun={start}
+              />
+            </>
           )}
           <button
             type="button"
@@ -3242,7 +3235,7 @@ export function OfficeOffer({
     }
   }
 
-  async function start(ready: OfficeProposal) {
+  async function start(ready: OfficeProposal, repeat?: OfficeScheduleChoice): Promise<boolean> {
     const { folders, files } = proposalPick(ready, new Set(ready.files));
     setState("busy");
     setError("");
@@ -3257,13 +3250,17 @@ export function OfficeOffer({
         drives: ctx.drives,
         profile: ctx.profile,
         sample: sample ? { path: sample } : undefined,
+        schedule: repeat,
       });
       setState("started");
+      announceProposalSchedule(sub, tm);
       ctx.onStarted(sub, ready.query || query);
+      return true;
     } catch (err) {
       if (isPurposeError(err)) ctx.onPurpose();
       setError(officeErrorText(err, tm, ctx.drive));
       setState("idle");
+      return false;
     }
   }
 
@@ -3307,10 +3304,20 @@ export function OfficeOffer({
         ) : (
           <>
             {names.length > 0 && !overLimit ? (
-              <PrimaryButton onClick={() => void start(proposal)} disabled={busy}>
-                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {tm("Start the task")}
-              </PrimaryButton>
+              <>
+                <PrimaryButton onClick={() => void start(proposal)} disabled={busy}>
+                  {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {tm("Start the task")}
+                </PrimaryButton>
+                <RunAndScheduleButton
+                  proposalId={proposal.proposalId}
+                  drive={ctx.drive}
+                  sample={!!sample}
+                  disabled={busy}
+                  error={error}
+                  onRun={(choice) => start(proposal, choice)}
+                />
+              </>
             ) : names.length > 0 ? null : (
               <button
                 type="button"

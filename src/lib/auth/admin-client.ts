@@ -356,7 +356,40 @@ export const listAuthEvents = (options: { limit?: number; username?: string; bef
   authAdmin<{ events: AuthEvent[] }>("events", options).then((r) => r.events);
 
 export const listStoreEvents = (limit: number) =>
-  adapterAdmin<{ events: StoreEvent[] }>(`events?limit=${limit}`).then((r) => r.events);
+  adapterAdmin<{ events: StoreEvent[] }>("events", { limit }).then((r) => r.events);
+
+/* ------------------------------------------------------------------ work calendar (F2) */
+
+export type WorkCalendarYear = {
+  year: number;
+  /** verified: the decree is in the kit; unverified: not published yet; computed: no data. */
+  status: "verified" | "unverified" | "computed";
+  source?: string | null;
+  checked?: string | null;
+  note?: string | null;
+  rest_days: { date: string; kind?: string }[];
+  working_weekend_days: { date: string; kind?: string }[];
+  /** The administrator's own days of the year. */
+  admin?: { holidays: string[]; workdays: string[] };
+};
+
+/** The administrator's own days: rest days (`holidays`) and working days, per year. */
+export type WorkCalendarAdmin = Record<string, { holidays?: string[]; workdays?: string[] }>;
+
+export type WorkCalendar = {
+  configured: boolean;
+  timezone?: string;
+  years: WorkCalendarYear[];
+  admin: { years?: WorkCalendarAdmin } | null;
+  updated?: number | null;
+  updated_by?: string | null;
+  schedules_moved?: number;
+};
+
+export const readWorkCalendar = () => adapterAdmin<WorkCalendar>("workcalendar", {});
+
+export const saveWorkCalendar = (years: WorkCalendarAdmin) =>
+  adapterAdmin<WorkCalendar>("workcalendar/save", { years });
 
 /* ------------------------------------------------------------------ templates (E18) */
 

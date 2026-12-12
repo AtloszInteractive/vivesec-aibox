@@ -2779,14 +2779,46 @@ export type OfficeScheduleRun = {
   } | null;
 };
 
+/** A day of a month: 1..31, or the last one. */
+export type ScheduleDay = number | "last";
+
+export type ScheduleEnd =
+  | { type: "never" }
+  | { type: "until"; date: string }
+  | { type: "count"; count: number };
+
+/** The box's rule of a schedule (adapter/README.md, "Schedule rules"). A frequency
+ *  takes the fields of its row; a rule stored before a field existed has none of
+ *  `holiday`/`end` and reads and runs as before. */
 export type OfficeScheduleRule = {
-  freq: "daily" | "weekly" | "monthly";
+  freq: "once" | "daily" | "weekly" | "monthly" | "quarterly" | "yearly" | "custom" | "dates";
   /** HH:MM, the time the result must be ready, in the box's time zone. */
   time: string;
+  /** once: the date. */
+  date?: string;
   weekdays_only?: boolean;
   /** 0 = Monday … 6 = Sunday. */
   days?: number[];
-  day?: number | "last";
+  /** monthly, yearly and quarterly (with `month`): the day. */
+  day?: ScheduleDay;
+  /** monthly: the N-th `weekday` of the month ("first Monday", "last Friday"). */
+  nth?: number | "last";
+  weekday?: number;
+  /** monthly and quarterly: the first or last working day. */
+  workday?: "first" | "last";
+  /** quarterly: the N-th day of the quarter. */
+  day_of_quarter?: ScheduleDay;
+  /** quarterly: the 1st..3rd month of the quarter; yearly: the month 1..12. */
+  month?: number;
+  /** custom: every N units from `start`. */
+  every?: number;
+  unit?: "day" | "week" | "month" | "quarter";
+  start?: string;
+  /** dates: a list of dates. */
+  dates?: string[];
+  /** What to do on a rest day (default: run on it). */
+  holiday?: "none" | "previous" | "next" | "skip";
+  end?: ScheduleEnd;
 };
 
 export type OfficeSchedule = {
@@ -2819,6 +2851,16 @@ export type OfficeScheduleList = {
   schedules: OfficeSchedule[];
 };
 
+/** F2: one run of a rule's preview: the day it takes place on, and the day the rule
+ *  selected when a rest day moved it. */
+export type OfficeSchedulePreviewRun = {
+  /** YYYY-MM-DD HH:MM in the box's zone. */
+  local: string;
+  date: string;
+  weekday: number;
+  movedFrom: string | null;
+};
+
 /** F2: what a schedule's next run asks (its periods moved) and when it runs. */
 export type OfficeSchedulePreview = {
   query: string;
@@ -2828,6 +2870,8 @@ export type OfficeSchedulePreview = {
   nextStartLocal: string | null;
   runDate: string;
   timezone: string;
+  /** The next five runs of the rule (fewer when its end leaves fewer). */
+  runs: OfficeSchedulePreviewRun[];
 };
 
 /** F2: a schedule asked with a proposal's start, or changed in the list. */
@@ -3201,6 +3245,12 @@ export async function adapterSchedulePreview(
     nextStartLocal: strOrNull(body.next_start_local),
     runDate: str(body.run_date),
     timezone: str(body.timezone) || "UTC",
+    runs: objList<Record<string, unknown>>(body.runs).map((run) => ({
+      local: str(run.local),
+      date: str(run.date),
+      weekday: typeof run.weekday === "number" ? run.weekday : 0,
+      movedFrom: strOrNull(run.moved_from),
+    })),
   };
 }
 

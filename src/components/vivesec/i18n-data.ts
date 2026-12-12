@@ -1,8 +1,9 @@
 import type { Lang } from "./i18n";
+import { SCHEDULE_TEXT } from "./schedule-i18n";
 
 /* Exact full-string translations for agents, quick actions, sub-actions
    and AI agent output text. Keyed by the English source string. */
-type Tri = [hu: string, da: string, de: string];
+export type Tri = [hu: string, da: string, de: string];
 const M: Record<string, Tri> = {
   // ---- F2 (R-M12): scheduled tasks ----
   "Weekly on {days}, ready by {time}": [
@@ -8603,7 +8604,7 @@ const M: Record<string, Tri> = {
 };
 
 export function translateExact(text: string, lang: Lang): string | null {
-  const hit = M[text];
+  const hit = M[text] ?? SCHEDULE_TEXT[text];
   if (!hit) return null;
   if (lang === "HU") return hit[0];
   if (lang === "DA") return hit[1];
