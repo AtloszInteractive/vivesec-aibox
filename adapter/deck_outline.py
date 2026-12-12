@@ -335,7 +335,9 @@ Reply with one JSON object only:
 title>", "bullets": ["..."], "table": "t1"}]}
 
 Rules:
-- Write in %(language)s. Short bullets: at most 7 per slide, each under 120 characters, plain text.
+- Write in %(language)s. Short bullets: at most 7 per slide, each under 120 characters, plain text. \
+Open a bullet with its key words and a colon where that helps ("Risk: the late delivery"); the slide \
+shows them bold.
 - Every figure (number, amount, percentage) in a bullet must be one of the report's tables, the \
 sources or the request, written as there. Never calculate, estimate or invent a figure; where the \
 slide needs a figure you do not have, write %(mark)s in its place.
@@ -485,7 +487,9 @@ steps). An "agenda" slide only for a deck of more than 7 slides; "section" slide
 only between larger parts.
 - Each content slide's title is its message, one statement under 70 characters ("Budapest brings \
 half of the Q4 revenue"), not a topic label ("Revenue by region").
-- At most 5 bullets a slide, each a short phrase under 15 words, no paragraphs. Do not write on a \
+- At most 5 bullets a slide, each a short phrase under 15 words, no paragraphs. Open a bullet with \
+its key words and a colon where that helps the reader ("Budapest: half of the Q4 revenue"); the \
+slide shows the key words bold. Do not write on a \
 slide what its chart or table already shows, and do not repeat a figure on several slides.
 - Every figure (number, amount, percentage) must be one of the report's tables, the sources or the \
 request, written as there. Never calculate, estimate or invent a figure; where you need one you do \

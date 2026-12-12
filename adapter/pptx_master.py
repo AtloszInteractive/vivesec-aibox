@@ -38,6 +38,7 @@ the sample's master. Pure stdlib.
 """
 import os
 import posixpath
+import re
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -492,11 +493,45 @@ class Template:
 
 # -- the slides --------------------------------------------------------------------------
 
+_HEAD = re.compile(r"^(?P<head>[^:\u2013\u2014\n]{2,60}?)(?P<sep>:\s+|\s+[\u2013\u2014-]\s+)"
+                   r"(?P<rest>\S.*)$", re.S)
+HEAD_WORDS = 6
+
+
+def split_head(text):
+    """(head, separator, rest) of a bullet that opens with its key words ("Budapest: half
+    of the revenue", "Risk \u2013 the late delivery"), else None. The head is at most
+    HEAD_WORDS words with a letter in them, not a sentence."""
+    match = _HEAD.match(str(text or ""))
+    if not match:
+        return None
+    head = match.group("head").strip()
+    if (len(head.split()) > HEAD_WORDS or not re.search(r"[^\W\d_]", head)
+            or head.endswith((".", ",", ";")) or len(match.group("rest")) < 3):
+        return None
+    return head, match.group("sep"), match.group("rest")
+
+
+def _runs(text, lang, size=None, bold=False, extra="", head=True):
+    """The runs of a paragraph: a bullet's key words (split_head) bold, the rest plain."""
+    size_attr = ' sz="%d"' % size if size else ""
+
+    def run(part, strong):
+        props = '<a:rPr lang="%s"%s%s dirty="0"%s' % (
+            lang, size_attr, ' b="1"' if strong else "",
+            ">%s</a:rPr>" % extra if extra else "/>")
+        return '<a:r>%s<a:t>%s</a:t></a:r>' % (props, docgen.escape(docgen._xml_clean(part)))
+
+    parts = split_head(text) if head and not bold else None
+    if parts is None:
+        return run(text, bold)
+    key, sep, rest = parts
+    return run(key, True) + run(sep + rest, False)
+
+
 def _para(text, lang, bullet=True, bold=False, size=None):
     props = "" if bullet else '<a:pPr marL="0" indent="0"><a:buNone/></a:pPr>'
-    return ('<a:p>%s<a:r><a:rPr lang="%s"%s%s dirty="0"/><a:t>%s</a:t></a:r></a:p>'
-            % (props, lang, ' sz="%d"' % size if size else "", ' b="1"' if bold else "",
-               docgen.escape(docgen._xml_clean(text))))
+    return "<a:p>%s%s</a:p>" % (props, _runs(text, lang, size, bold, head=bullet))
 
 
 def _placeholder(shape_id, name, ph, paragraphs, frame=None):

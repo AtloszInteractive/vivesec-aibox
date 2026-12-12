@@ -3872,15 +3872,23 @@ DECK_COLUMNS = pptx_master.TABLE_COLUMNS
 DECK_OUTLINE_ROWS = 60      # a table the outline names goes on over slides up to this many rows
 
 
+_LEAD_BOLD = re.compile(r"^\*\*([^*\n]{1,60}?)\*\*\s*(?:[:\u2013\u2014-]\s*)?(\S.*)$")
+
+
 def _deck_lines(value):
     """The lines of an editor's text as slide lines: the markers, the list dashes and
-    the heading hashes off."""
+    the heading hashes off; a line's bold opening ("**Risk** late delivery") stays its
+    key words ("Risk: late delivery"), which the slide shows bold."""
     lines = []
     for raw in docgen.break_lines(str(value or "")).replace("\r\n", "\n").split("\n"):
-        line = docgen.strip_markers(raw.strip())
+        line = raw.strip()
         if line.startswith(("- ", "* ")):
             line = line[2:].strip()
-        elif line.startswith("#"):
+        lead = _LEAD_BOLD.match(line)
+        if lead:
+            line = "%s: %s" % (lead.group(1).strip().rstrip(":"), lead.group(2))
+        line = docgen.strip_markers(line)
+        if line.startswith("#"):
             line = line.lstrip("#").strip()
         if line:
             lines.append(line)
@@ -3905,14 +3913,37 @@ def _deck_numbers(text):
     return found
 
 
+_ABBREVIATIONS = frozenset((
+    "kft", "zrt", "nyrt", "bt", "rt", "dr", "stb", "pl", "ill", "ld", "kb", "vö", "u", "sz",
+    "inc", "ltd", "co", "corp", "mr", "mrs", "ms", "no", "nr", "vs", "etc", "e.g", "i.e",
+    "gmbh", "ag", "bzw", "usw", "evtl", "ca", "z.b", "ggf", "mio", "mrd", "aps", "a/s"))
+
+
+def _sentences(line):
+    """The sentences of a line ("A. B." -> ["A.", "B."]): a break after . ! ? or ; before
+    a capital, not after a known abbreviation ("Kft.", "dr.") or a single letter."""
+    parts, start = [], 0
+    for match in _BULLET_SENTENCE_END.finditer(line):
+        before = line[start:match.start()]
+        word = before.split()[-1] if before.split() else ""
+        if not line[match.end():][:1].isupper():
+            continue
+        stem = word.rstrip(".!?;").lower()
+        if word.endswith(".") and (stem in _ABBREVIATIONS or len(stem) <= 1):
+            continue
+        parts.append(before.strip())
+        start = match.end()
+    parts.append(line[start:].strip())
+    return [part for part in parts if part]
+
+
 def _first_sentence(line):
     """The first sentence of a long bullet when it is short enough, else None."""
-    for match in _BULLET_SENTENCE_END.finditer(line):
-        rest = line[match.end():]
-        if rest[:1].isupper():
-            head = line[:match.start()].rstrip(";").rstrip()
-            return head if len(head) <= DECK_BULLET_CHARS else None
-    return None
+    sentences = _sentences(line)
+    if len(sentences) < 2:
+        return None
+    head = sentences[0].rstrip(";").rstrip()
+    return head if len(head) <= DECK_BULLET_CHARS else None
 
 
 def _add_notes(slide, lines):
@@ -3923,8 +3954,9 @@ def _add_notes(slide, lines):
 
 def _fit_slide(slide):
     """A slide that reads as a presentation slide: a bullet whose figures are all in the
-    slide's table goes, a long one shows its first sentence, at most DECK_BULLETS show;
-    what is not shown goes to the presenter's notes, word for word."""
+    slide's table goes, a long one (a paragraph of the report) shows its sentences as
+    bullets of their own when each is short enough, else its first sentence; at most
+    DECK_BULLETS show; what is not shown goes to the presenter's notes, word for word."""
     bullets = list(slide.get("bullets") or [])
     if not bullets or slide.get("cover") or slide.get("final"):
         return slide
@@ -3941,13 +3973,21 @@ def _fit_slide(slide):
             notes.append(line)
             continue
         if len(line) > DECK_BULLET_CHARS:
+            sentences = [part.rstrip(";").rstrip() for part in _sentences(line)]
+            if len(sentences) > 1 and all(len(part) <= DECK_BULLET_CHARS
+                                          for part in sentences):
+                room = max(DECK_BULLETS - len(shown), 1)
+                if len(sentences) > room:
+                    notes.append(line)
+                shown += [(part, len(sentences) <= room) for part in sentences[:room]]
+                continue
             head = _first_sentence(line)
             if head:
                 notes.append(line)
                 line = head
-        shown.append(line)
-    notes += shown[DECK_BULLETS:]
-    slide["bullets"] = shown[:DECK_BULLETS]
+        shown.append((line, True))
+    notes += [line for line, whole in shown[DECK_BULLETS:] if whole]
+    slide["bullets"] = [line for line, _ in shown[:DECK_BULLETS]]
     _add_notes(slide, notes)
     return slide
 

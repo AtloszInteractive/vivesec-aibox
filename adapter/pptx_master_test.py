@@ -336,7 +336,7 @@ class LayoutLibraryTest(unittest.TestCase):
     def test_a_master_without_those_layouts_gets_them_as_lines(self):
         out = unzip(build(DESIGNED))
         self.assertEqual(layout_type(out, 4), "obj")
-        self.assertIn("L1: stable", out["ppt/slides/slide4.xml"].decode("utf-8"))
+        self.assertIn(">L1</a:t></a:r><a:r>", out["ppt/slides/slide4.xml"].decode("utf-8"))
         self.assertIn(b"Results", out["ppt/slides/slide2.xml"])
         self.assertEqual(out["ppt/slides/slide3.xml"].count(b'name="KPI '), 4)
 
@@ -345,6 +345,22 @@ class LayoutLibraryTest(unittest.TestCase):
         xml = unzip(build([slide]))["ppt/slides/slide1.xml"].decode("utf-8")
         self.assertNotIn('name="KPI ', xml)
         self.assertIn("84,6% \u2013 OEE", xml)
+
+    def test_a_bullets_key_words_are_bold(self):
+        self.assertEqual(pptx_master.split_head("Budapest: half of the revenue"),
+                         ("Budapest", ": ", "half of the revenue"))
+        self.assertEqual(pptx_master.split_head("Risk \u2013 the late delivery")[0], "Risk")
+        for text in ("84,6% \u2013 OEE", "Meeting at 12:30 today",
+                     "The line stopped because the order came late: we waited", "x: ab"):
+            self.assertIsNone(pptx_master.split_head(text), text)
+        xml = unzip(build([{"title": "Budapest: big", "bullets": [
+            "Budapest: half of the revenue", "No head here"]}]))["ppt/slides/slide1.xml"]
+        xml = xml.decode("utf-8")
+        self.assertIn('b="1" dirty="0"/><a:t>Budapest</a:t></a:r><a:r><a:rPr lang="en-US" '
+                      'dirty="0"/><a:t>: half of the revenue</a:t>', xml)
+        self.assertIn("<a:t>Budapest: big</a:t>", xml)
+        self.assertEqual(task_report._deck_lines("- **Risk** \u2013 late delivery\n**Plain**"),
+                         ["Risk: late delivery", "Plain"])
 
     def test_a_comparison_layout_takes_the_column_headings(self):
         layouts = template_set.LAYOUTS + (

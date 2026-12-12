@@ -1571,11 +1571,25 @@ class DeckFitTest(unittest.TestCase):
         self.assertEqual(slide["bullets"], [
             "A tábla 2 régiót mutat.",
             "Az L2 sor rendelkezésre állása a negyedév során végig elmaradt a tervtől.",
-            "c", "d", "e"])
+            "A leállások fele karbantartás volt, a többi anyaghiány és átállás, ezért a "
+            "karbantartási terv a legfontosabb.", "c", "d"])
         self.assertEqual(slide["notes"].split("\n"), [
-            "A modell jegyzete.", "A Nyugat 1 042,5 M Ft, a Kelet 250 M Ft.", self.LONG, "f"])
+            "A modell jegyzete.", "A Nyugat 1 042,5 M Ft, a Kelet 250 M Ft.", "e", "f"])
         self.assertEqual(tr._fit_slide({"title": "S", "bullets": bullets, "final": True})
                          ["bullets"], bullets)
+
+    def test_a_paragraph_is_split_into_sentence_bullets_and_kept_whole_in_the_notes(self):
+        para = ("A Kovács Kft. bevétele nőtt az előző negyedévhez képest, főleg Budapesten. "
+                "A dr. Nagy vezette csapat új ügyfeleket hozott a nyugati régióban is. "
+                "A költségek nem változtak érdemben, a beszerzési árak stabilak maradtak.")
+        slide = tr._fit_slide({"title": "T", "bullets": [para]})
+        self.assertEqual(len(slide["bullets"]), 3)
+        self.assertTrue(slide["bullets"][0].startswith("A Kovács Kft. bevétele"))
+        self.assertTrue(slide["bullets"][1].startswith("A dr. Nagy vezette"))
+        self.assertNotIn("notes", slide)
+        crowded = tr._fit_slide({"title": "T", "bullets": ["a", "b", "c", "d", para]})
+        self.assertEqual(crowded["bullets"][4], slide["bullets"][0])
+        self.assertEqual(crowded["notes"], para)
 
     def test_a_long_bullet_without_a_short_first_sentence_stays_whole(self):
         line = "x" * 130 + ", kb. 12 db"

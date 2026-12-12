@@ -1569,8 +1569,8 @@ class TaskProseTest(TaskHttpCase):
         for slide, title in zip(slides[1:], ("Termékáttekintés", "Műszaki adatok", "Előnyök",
                                              "Kapcsolat")):
             self.assertTrue(slide.startswith(title), slide)
-        self.assertIn("Teherbírás: 45 kg", slides[2])
-        self.assertIn("Tömeg: [KITÖLTENDŐ] kg", slides[2])     # 3,7 is in no source
+        self.assertIn("Teherbírás|: 45 kg", slides[2])     # the key words are a bold run
+        self.assertIn("Tömeg|: [KITÖLTENDŐ] kg", slides[2])     # 3,7 is in no source
         self.assertNotIn("3,7", "".join(slides))
 
     def test_an_outline_file_with_a_planner_that_finds_no_task_of_its_own(self):
