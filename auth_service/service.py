@@ -66,7 +66,10 @@ user's local account (the tunnel map; created like the tunnel does); the link
 codes (`start`, `preview`, `confirm`) answer `link_codes_off` (403) unless
 AUTH_LINK_CODES=on. `principal` is a local account's state, roles and rooms in
 the paired app without a session: the adapter checks a web account's scheduled
-task with it at every run (unknown: 404 `user_not_found`). The paired adapter makes the `/auth/admin/*` calls of a
+task with it at every run (unknown: 404 `user_not_found`). With the principal
+key (AUTH_PRINCIPAL_KEY_FILE, sent in the same header) an adapter of an app of
+AUTH_PRINCIPAL_APPS (the Matrix, main) asks `principal` for its own app's
+accounts -- its scheduled runs -- and nothing else. The paired adapter makes the `/auth/admin/*` calls of a
 paired app with the link key alone and `{vvs_user, app, ...}`: the actor is
 that identity's account, which must hold the admin role in `app`.
 
@@ -187,6 +190,12 @@ LINK_ROUTES = {
                                                          b.get("owner", False), c),
     "/auth/link/principal": lambda a, b, c: a.link_principal(b.get("username"), b.get("app")),
 }
+PRINCIPAL_PATH = "/auth/link/principal"
+
+
+def _principal_route(authenticator, body, client):
+    """/auth/link/principal with the principal key: an app of AUTH_PRINCIPAL_APPS."""
+    return authenticator.link_principal(body.get("username"), body.get("app"), principal_key=True)
 
 
 def _tunnel_token(authenticator, body, client):
@@ -224,6 +233,13 @@ class Handler(BaseHTTPRequestHandler):
         return self.server.link_key is not None and bool(presented) \
             and hmac.compare_digest(presented, self.server.link_key)
 
+    def _principal_authorised(self):
+        """The principal key (AUTH_PRINCIPAL_KEY_FILE), on /auth/link/principal only."""
+        presented = (self.headers.get(LINK_KEY_HEADER) or "").strip().encode("utf-8")
+        return self.path == PRINCIPAL_PATH and self.server.principal_key is not None \
+            and bool(presented) and hmac.compare_digest(presented, self.server.principal_key) \
+            and not self._link_authorised()
+
     def _tunnel_authorised(self):
         presented = (self.headers.get(TUNNEL_KEY_HEADER) or "").strip().encode("utf-8")
         return bool(presented) and hmac.compare_digest(presented, self.server.tunnel_key)
@@ -236,12 +252,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"ok": False, "error": "not_found"})
 
     def do_POST(self):
-        link_route = LINK_ROUTES.get(self.path)
+        via_principal = self._principal_authorised()
+        link_route = None if via_principal else LINK_ROUTES.get(self.path)
         # An administrative call with the link key and without the service key
         # is the paired adapter's (its ViVeSecBox user administers the app).
         via_link = link_route is None and getattr(ROUTES.get(self.path), "admin", False) \
             and self.headers.get(LINK_KEY_HEADER) is not None and self.headers.get(KEY_HEADER) is None
-        if link_route is not None or via_link:
+        if via_principal:
+            pass
+        elif link_route is not None or via_link:
             if self.server.link_key is None:
                 self._send(404, {"ok": False, "error": "not_found"})
                 return
@@ -267,7 +286,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"ok": False, "error": "bad_request"})
             return
         via_tunnel = False
-        if link_route is not None:
+        if via_principal:
+            route = _principal_route
+        elif link_route is not None:
             route = link_route
         elif via_link:
             route = ROUTES[self.path]
@@ -322,11 +343,13 @@ class Handler(BaseHTTPRequestHandler):
 class AuthServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, authenticator, service_key, tunnel_key=None, link_key=None):
+    def __init__(self, address, authenticator, service_key, tunnel_key=None, link_key=None,
+                 principal_key=None):
         self.authenticator = authenticator
         self.service_key = service_key
         self.tunnel_key = tunnel_key
         self.link_key = link_key
+        self.principal_key = principal_key
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
         super().__init__(address, Handler)
@@ -366,6 +389,21 @@ def link_key(settings, warn):
         return None
 
 
+def principal_key(settings, warn):
+    """The key an adapter of AUTH_PRINCIPAL_APPS asks /auth/link/principal with (its
+    scheduled runs), or None. An unusable file turns the call off (no run gets rights)."""
+    if not settings.principal_key_file:
+        return None
+    if not settings.principal_apps:
+        warn("AUTH_PRINCIPAL_KEY_FILE without AUTH_PRINCIPAL_APPS: principal calls off")
+        return None
+    try:
+        return tokens.read_key(settings.principal_key_file, "principal key")
+    except tokens.KeyFileError as e:
+        warn("principal calls off: %s" % e)
+        return None
+
+
 def main():
     warn = lambda message: sys.stderr.write("[auth] %s\n" % message)  # noqa: E731
     try:
@@ -373,13 +411,16 @@ def main():
         service_key = tokens.read_key(settings.service_key_file, "service key")
         authenticator = open_service(settings)
         server = AuthServer((settings.host, settings.port), authenticator, service_key,
-                            tunnel_key(settings, warn), link_key(settings, warn))
+                            tunnel_key(settings, warn), link_key(settings, warn),
+                            principal_key(settings, warn))
     except (config.ConfigError, tokens.KeyFileError, OSError) as e:
         sys.stderr.write("[auth] not starting: %s\n" % e)
         return 2
-    sys.stderr.write("[auth] listening on %s:%d (apps %s, tunnel sign-in %s, ViVeSecBox links %s)\n"
+    sys.stderr.write("[auth] listening on %s:%d (apps %s, tunnel sign-in %s, ViVeSecBox links %s, "
+                     "principal calls %s)\n"
                      % (settings.host, settings.port, ",".join(settings.apps),
-                        "on" if server.tunnel_key else "off", "on" if server.link_key else "off"))
+                        "on" if server.tunnel_key else "off", "on" if server.link_key else "off",
+                        ",".join(settings.principal_apps) if server.principal_key else "off"))
     try:
         server.serve_forever()
     except KeyboardInterrupt:

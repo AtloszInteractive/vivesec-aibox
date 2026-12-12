@@ -188,6 +188,25 @@ class ScheduleRunTest(ScheduleHttpCase):
         after = self.service.SCHEDULES.get("anna", ROOM, sid)
         self.assertEqual((after["last"]["outcome"], len(after["durations"])), ("saved", 1))
 
+    def test_the_folder_and_the_name_template_of_a_run(self):
+        job_id = self.approved()
+        view = self.create(job_id, folder="Havi/Riport", name_template="Riport {DATE}",
+                           notify=["failed"])
+        sid = view["schedule_id"]
+        self.assertEqual((view["folder"], view["name_template"], view["notify"]),
+                         ("Havi/Riport", "Riport {DATE}", ["failed"]))
+        run = self.run_now(sid)[2]
+        saved = run["task_saves"][0]
+        self.assertTrue(saved["path"].startswith(ROOM + "/Havi/Riport/Riport 20"), saved)
+        # a saved run is not among the notified kinds
+        self.assertIsNotNone(run.get("seen_ts"))
+        status, body = self.schedule("update", schedule_id=sid, folder="../x")
+        self.assertEqual((status, body["field"]), (400, "folder"))
+        # a ViVeSecBox drive decides its own folder
+        with patch.object(self.service, "_store_holds", lambda path: False):
+            status, body = self.schedule("update", schedule_id=sid, folder="Masik")
+        self.assertEqual((status, body["error"]), (400, "folder_unsupported"))
+
     def test_a_scheduled_run_goes_to_a_vivesecbox_drive_or_stays_downloadable(self):
         job_id = self.approved()
         sid = self.create(job_id)["schedule_id"]

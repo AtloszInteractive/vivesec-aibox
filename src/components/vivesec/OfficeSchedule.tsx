@@ -16,6 +16,8 @@ import { ACCENT } from "./brand";
 import { ruleText, scheduleOutcomeText, skipReasonText } from "./schedule-text";
 import { ScheduleDialog } from "./ScheduleDialog";
 import { draftOf, ruleOf, type Draft } from "./schedule-draft";
+import { ScheduleExtrasFields } from "./ScheduleExtras";
+import { DEFAULT_EXTRAS, extrasOf } from "./schedule-extras";
 import {
   AdapterError,
   changeOfficeSchedule,
@@ -28,6 +30,7 @@ import {
   type OfficeScheduleChoice,
   type OfficeScheduleList,
   type OfficeTaskView,
+  type ScheduleExtras,
 } from "@/lib/api/rag.functions";
 
 type Tm = (text: string) => string;
@@ -127,8 +130,33 @@ export function scheduleErrorText(err: unknown, tm: Tm): string {
       return tm("The files cannot be reached right now: try again later.");
     case "lifecycle_unavailable":
       return tm("Your access cannot be checked right now: try again later.");
+    case "not_schedulable":
+      return tm("Only a finished task of the task list can be scheduled.");
+    case "paused_by_admin":
+      return tm("An administrator paused this schedule: only an administrator can resume it.");
+    case "folder_unsupported":
+      return tm("A target folder can be set only in the box's own rooms.");
+    case "folder_invalid":
+    case "folder_too_long":
+    case "folder_too_deep":
+      return tm("The target folder is not valid: use folder names separated by '/', without '..'.");
+    case "template_token":
+    case "template_braces":
+    case "template_character":
+    case "template_too_long":
+    case "template_invalid":
+      return tm("The file name template is not valid: check the tokens and the characters.");
+    case "case_numbers_off":
+      return tm("Case numbers are not asked in this app.");
+    case "case_numbering_off":
+      return tm("This app issues no case numbers: a new number for each run cannot be set.");
+    case "target_unsupported":
+      return tm("The result can be saved only into a room of the box.");
     default:
       break;
+  }
+  if (code?.startsWith("unsupported format")) {
+    return tm("This format cannot be made for the task: choose another one.");
   }
   if (err instanceof AdapterError && err.status === 404) {
     return tm("The schedule was not found: it may have been deleted.");
@@ -142,8 +170,40 @@ function outputOf(draft: Draft): Pick<OfficeScheduleChoice, "output" | "format">
     : { output: "report", format: draft.output };
 }
 
-function choiceOf(draft: Draft): OfficeScheduleChoice {
-  return { recurrence: ruleOf(draft), ...outputOf(draft), target: draft.target || undefined };
+function choiceOf(draft: Draft, extras: ScheduleExtras = {}): OfficeScheduleChoice {
+  return {
+    recurrence: ruleOf(draft),
+    ...outputOf(draft),
+    target: draft.target || undefined,
+    ...extras,
+  };
+}
+
+/** The Matrix makes reports as DOCX or PPTX (no filled sample, no XLSX). */
+const MATRIX_FORMATS: ("docx" | "pptx")[] = ["docx", "pptx"];
+
+/** The dialog's section of the case-number rule, the folder, the file name and the
+ *  notice (ScheduleExtras.tsx), on the form's current rule and format. */
+function extrasSection(
+  extras: ScheduleExtras,
+  setExtras: (value: ScheduleExtras) => void,
+  caseRuns: ("same" | "new")[],
+  source: { jobId?: string; scheduleId?: string },
+  drive: string,
+) {
+  return function ExtrasSection(draft: Draft) {
+    return (
+      <ScheduleExtrasFields
+        value={extras}
+        onChange={setExtras}
+        caseRuns={caseRuns}
+        source={source}
+        rule={ruleOf(draft)}
+        format={outputOf(draft).format ?? "docx"}
+        drive={drive}
+      />
+    );
+  };
 }
 
 function SaveRule() {
@@ -174,6 +234,7 @@ export function ScheduleButton({ view, drive }: { view: OfficeTaskView; drive: s
   const lastTarget = [...view.saves].reverse().find((save) => save.transferred && save.path);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [extras, setExtras] = useState<ScheduleExtras>(DEFAULT_EXTRAS);
 
   if (!list) return null;
   if (!list.supported) {
@@ -194,7 +255,7 @@ export function ScheduleButton({ view, drive }: { view: OfficeTaskView; drive: s
     try {
       const made = await createOfficeSchedule({
         jobId: view.jobId,
-        ...choiceOf(draft),
+        ...choiceOf(draft, extras),
         drive: drive || undefined,
       });
       toast.success(tm("Task scheduled"), {
@@ -254,6 +315,14 @@ export function ScheduleButton({ view, drive }: { view: OfficeTaskView; drive: s
           fallbackLead={lead}
           fallbackQuery={view.rootQuery && view.refines ? view.rootQuery : view.query}
           notes={<SaveRule />}
+          formats={list.kind === "matrix" ? MATRIX_FORMATS : undefined}
+          extraSections={extrasSection(
+            extras,
+            setExtras,
+            list.caseRuns,
+            { jobId: view.jobId },
+            drive,
+          )}
         />
       )}
     </>
@@ -285,13 +354,14 @@ export function RunAndScheduleButton({
   const { list } = useSchedules(drive);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [extras, setExtras] = useState<ScheduleExtras>(DEFAULT_EXTRAS);
   if (!list?.supported) return null;
 
   async function run(draft: Draft) {
     setBusy(true);
     try {
       const output = sample || draft.output !== "template" ? draft.output : "docx";
-      if (await onRun(choiceOf({ ...draft, output }))) setOpen(false);
+      if (await onRun(choiceOf({ ...draft, output }, extras))) setOpen(false);
     } finally {
       setBusy(false);
     }
@@ -325,6 +395,7 @@ export function RunAndScheduleButton({
           onCancel={() => setOpen(false)}
           fallbackLead={15}
           fallbackQuery=""
+          extraSections={extrasSection(extras, setExtras, list.caseRuns, {}, drive)}
           notes={
             <>
               <div className="text-[11.5px] text-ink/60">
@@ -396,14 +467,16 @@ function ScheduleEditor({
   onClose: () => void;
 }) {
   const { tm } = useLang();
+  const { list } = useSchedules(drive);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [extras, setExtras] = useState<ScheduleExtras>(() => extrasOf(schedule));
 
   async function save(draft: Draft) {
     setBusy(true);
     setError("");
     try {
-      await changeOfficeSchedule(schedule.scheduleId, choiceOf(draft), drive || undefined);
+      await changeOfficeSchedule(schedule.scheduleId, choiceOf(draft, extras), drive || undefined);
       toast.success(tm("Schedule saved"));
       schedulesChanged();
       onClose();
@@ -438,6 +511,14 @@ function ScheduleEditor({
       onCancel={onClose}
       fallbackLead={15}
       fallbackQuery={schedule.query}
+      formats={schedule.kind === "matrix" ? MATRIX_FORMATS : undefined}
+      extraSections={extrasSection(
+        extras,
+        setExtras,
+        list?.caseRuns ?? [],
+        { scheduleId: schedule.scheduleId },
+        drive,
+      )}
     />
   );
 }

@@ -82,6 +82,8 @@ def init(settings, out):
         keys.append((settings.tunnel_key_file, "tunnel key"))
     if settings.link_key_file:
         keys.append((settings.link_key_file, "link key"))
+    if settings.principal_key_file:
+        keys.append((settings.principal_key_file, "principal key"))
     for path, what in keys:
         parent = os.path.dirname(os.path.abspath(path))
         os.makedirs(parent, mode=0o700, exist_ok=True)

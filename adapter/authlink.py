@@ -76,9 +76,10 @@ class AuthLink:
         env = env if env is not None else os.environ
         url = parse_url(env.get("ADAPTER_AUTH_URL"), warn)
         key_file = (env.get("ADAPTER_LINK_KEY_FILE") or "").strip() or None
-        app = (env.get("ADAPTER_IDENTITY_APP") or "").strip() or None
-        if url and not (key_file and app):
-            warn("ADAPTER_AUTH_URL is set without ADAPTER_LINK_KEY_FILE and ADAPTER_IDENTITY_APP: links off")
+        # The app the calls are about: the instance's own app, main (the Matrix) by default.
+        app = (env.get("ADAPTER_IDENTITY_APP") or "").strip() or "main"
+        if url and not key_file:
+            warn("ADAPTER_AUTH_URL is set without ADAPTER_LINK_KEY_FILE: links off")
             url = None
         return cls(url, key_file, app)
 

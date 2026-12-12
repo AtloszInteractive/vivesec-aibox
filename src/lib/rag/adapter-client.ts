@@ -2987,7 +2987,37 @@ export type OfficeSchedule = {
   last: (OfficeScheduleRun & { job_id?: string; at?: number }) | null;
   pendingJob: string | null;
   retryReason: string | null;
+  /** "matrix": a task of the Matrix's list; "office": an office task. */
+  kind: "matrix" | "office";
+  folder: string;
+  nameTemplate: string;
+  notify: ScheduleNotify[];
+  caseRun: "same" | "new" | null;
+  caseRef: string | null;
+  /** Set when an administrator paused it (only an administrator resumes it). */
+  pausedBy: string | null;
 };
+
+/** Which outcomes of a run raise the task list's "new" mark. */
+export type ScheduleNotify = "done" | "partial" | "failed";
+
+/** The output of a schedule besides its target: a folder under it, a file name
+ *  template, the outcomes notified and the case number of each run. */
+export type ScheduleExtras = {
+  folder?: string;
+  nameTemplate?: string;
+  notify?: ScheduleNotify[];
+  caseRun?: "same" | "new" | null;
+};
+
+function extrasBody(extras: ScheduleExtras): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (extras.folder !== undefined) body.folder = extras.folder;
+  if (extras.nameTemplate !== undefined) body.name_template = extras.nameTemplate;
+  if (extras.notify !== undefined) body.notify = extras.notify;
+  if (extras.caseRun !== undefined) body.case_run = extras.caseRun;
+  return body;
+}
 
 export type OfficeScheduleList = {
   /** false: the caller cannot schedule here ("off" or "web_account"). */
@@ -2995,6 +3025,10 @@ export type OfficeScheduleList = {
   reason: string | null;
   timezone: string;
   schedules: OfficeSchedule[];
+  /** "matrix" in the Matrix AI: its tasks are scheduled, their answer saved to a room. */
+  kind: "matrix" | "office";
+  /** The case-number rules this app offers ([] without case numbers). */
+  caseRuns: ("same" | "new")[];
 };
 
 /** F2: one run of a rule's preview: the day it takes place on, and the day the rule
@@ -3016,12 +3050,14 @@ export type OfficeSchedulePreview = {
   nextStartLocal: string | null;
   runDate: string;
   timezone: string;
+  /** The first run's file name by the template asked for (none: the box's own). */
+  namePreview: string | null;
   /** The next five runs of the rule (fewer when its end leaves fewer). */
   runs: OfficeSchedulePreviewRun[];
 };
 
 /** F2: a schedule asked with a proposal's start, or changed in the list. */
-export type OfficeScheduleChoice = {
+export type OfficeScheduleChoice = ScheduleExtras & {
   recurrence: OfficeScheduleRule;
   output?: "template" | "report";
   format?: string;
@@ -3276,18 +3312,28 @@ function readSchedule(v: Record<string, unknown>): OfficeSchedule {
         : null,
     pendingJob: strOrNull(v.pending_job),
     retryReason: strOrNull(v.retry_reason),
+    kind: v.kind === "matrix" ? "matrix" : "office",
+    folder: str(v.folder),
+    nameTemplate: str(v.name_template),
+    notify: strList(v.notify).filter(
+      (n): n is ScheduleNotify => n === "done" || n === "partial" || n === "failed",
+    ),
+    caseRun: v.case_run === "same" || v.case_run === "new" ? v.case_run : null,
+    caseRef: strOrNull(v.case_ref),
+    pausedBy: strOrNull(v.paused_by),
   };
 }
 
 /** F2: schedule an approved task (ViVeSecBox users; the box refuses a web account). */
 export async function adapterScheduleCreate(
-  input: Scope & {
-    jobId: string;
-    recurrence: OfficeScheduleRule;
-    output?: "template" | "report";
-    format?: string;
-    target?: string;
-  },
+  input: Scope &
+    ScheduleExtras & {
+      jobId: string;
+      recurrence: OfficeScheduleRule;
+      output?: "template" | "report";
+      format?: string;
+      target?: string;
+    },
 ): Promise<OfficeSchedule> {
   const { body } = await officeCall(
     "task/schedule/create",
@@ -3297,6 +3343,7 @@ export async function adapterScheduleCreate(
       output: input.output,
       format: input.format,
       target: input.target,
+      ...extrasBody(input),
       ...purposeFields(),
     },
     input,
@@ -3311,6 +3358,10 @@ export async function adapterScheduleList(scope: Scope = {}): Promise<OfficeSche
     reason: strOrNull(body.reason),
     timezone: str(body.timezone) || "UTC",
     schedules: objList<Record<string, unknown>>(body.schedules).map(readSchedule),
+    kind: body.kind === "matrix" ? "matrix" : "office",
+    caseRuns: strList(body.case_runs).filter(
+      (r): r is "same" | "new" => r === "same" || r === "new",
+    ),
   };
 }
 
@@ -3345,6 +3396,7 @@ export async function adapterScheduleChange(
       output: changes.output,
       format: changes.format,
       target: changes.target,
+      ...extrasBody(changes),
     },
     scope,
   );
@@ -3370,6 +3422,8 @@ export async function adapterSchedulePreview(
     scheduleId?: string;
     proposalId?: string;
     recurrence?: OfficeScheduleRule;
+    nameTemplate?: string;
+    format?: string;
   },
 ): Promise<OfficeSchedulePreview> {
   const { body } = await officeCall(
@@ -3379,6 +3433,8 @@ export async function adapterSchedulePreview(
       schedule_id: input.scheduleId,
       proposal_id: input.proposalId,
       recurrence: input.recurrence,
+      name_template: input.nameTemplate || undefined,
+      format: input.nameTemplate ? input.format : undefined,
     },
     input,
   );
@@ -3391,6 +3447,7 @@ export async function adapterSchedulePreview(
     nextStartLocal: strOrNull(body.next_start_local),
     runDate: str(body.run_date),
     timezone: str(body.timezone) || "UTC",
+    namePreview: strOrNull(body.name_preview),
     runs: objList<Record<string, unknown>>(body.runs).map((run) => ({
       local: str(run.local),
       date: str(run.date),
@@ -3768,7 +3825,15 @@ export async function adapterTaskStart(
       with_report: input.sample && input.withReport ? true : undefined,
       run: input.run,
       types: input.types?.length ? input.types : undefined,
-      schedule: input.schedule,
+      schedule: input.schedule
+        ? {
+            recurrence: input.schedule.recurrence,
+            output: input.schedule.output,
+            format: input.schedule.format,
+            target: input.schedule.target,
+            ...extrasBody(input.schedule),
+          }
+        : undefined,
       ...purposeFields(),
     },
     input,

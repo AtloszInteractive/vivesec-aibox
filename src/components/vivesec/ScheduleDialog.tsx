@@ -44,6 +44,9 @@ const BUTTON =
 const FIELD =
   "rounded-md border border-ink/15 bg-surface-1 px-2 py-1 text-[12px] text-ink outline-none focus:border-ink/40";
 
+type ReportFormat = Exclude<Output, "template">;
+const REPORT_FORMATS: ReportFormat[] = ["docx", "xlsx", "pptx"];
+
 export type PreviewSource = { jobId?: string; scheduleId?: string; proposalId?: string };
 
 function driveName(path: string, drives: ScopeDrive[]) {
@@ -596,12 +599,14 @@ function OutputSection({
   set,
   filledFormat,
   targets,
+  formats,
 }: {
   draft: Draft;
   set: Set;
   /** The filled sample's format when the task gives one ("template" offered). */
   filledFormat: string | null;
   targets: ScopeDrive[];
+  formats: ReportFormat[];
 }) {
   const { tm } = useLang();
   const targetKnown = targets.some(
@@ -622,9 +627,9 @@ function OutputSection({
                 : tm("The filled sample")}
             </option>
           )}
-          <option value="docx">{tm("Report as DOCX")}</option>
-          <option value="xlsx">{tm("Report as XLSX")}</option>
-          <option value="pptx">{tm("Report as PPTX")}</option>
+          {formats.includes("docx") && <option value="docx">{tm("Report as DOCX")}</option>}
+          {formats.includes("xlsx") && <option value="xlsx">{tm("Report as XLSX")}</option>}
+          {formats.includes("pptx") && <option value="pptx">{tm("Report as PPTX")}</option>}
         </select>
       </Labelled>
       {targets.length > 0 && (
@@ -745,6 +750,7 @@ export function ScheduleDialog({
   fallbackQuery,
   notes,
   extraSections,
+  formats = REPORT_FORMATS,
 }: {
   title: string;
   initial: Draft;
@@ -766,8 +772,11 @@ export function ScheduleDialog({
   fallbackQuery: string;
   /** Text under the sections (what is saved by itself, and when). */
   notes?: ReactNode;
-  /** Sections of the caller, between the output and the preview. */
-  extraSections?: ReactNode;
+  /** Sections of the caller, between the output and the preview (a function gets the
+   *  form's state). */
+  extraSections?: ReactNode | ((draft: Draft) => ReactNode);
+  /** The report formats offered (the Matrix makes no XLSX). */
+  formats?: ReportFormat[];
 }) {
   const { tm } = useLang();
   const [draft, setDraft] = useState<Draft>(initial);
@@ -824,8 +833,14 @@ export function ScheduleDialog({
         <TimeSection draft={draft} set={set} timezone={timezone} start={start} />
         <HolidaySection draft={draft} set={set} />
         <EndSection draft={draft} set={set} />
-        <OutputSection draft={draft} set={set} filledFormat={filledFormat} targets={targets} />
-        {extraSections}
+        <OutputSection
+          draft={draft}
+          set={set}
+          filledFormat={filledFormat}
+          targets={targets}
+          formats={formats}
+        />
+        {typeof extraSections === "function" ? extraSections(draft) : extraSections}
         <PreviewSection state={state} fallbackQuery={fallbackQuery} complete={complete} />
         {notes}
       </fieldset>

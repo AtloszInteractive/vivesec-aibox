@@ -231,6 +231,10 @@ export function skipReasonText(reason: string | null | undefined, tm: Tm): strin
       return tm("too many tasks were waiting");
     case "user":
       return tm("paused by you");
+    case "admin":
+      return tm("paused by an administrator");
+    case "case_number_unavailable":
+      return tm("no case number could be issued");
     default:
       return reason ? reason : tm("unknown reason");
   }
