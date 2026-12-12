@@ -15,7 +15,7 @@
 // Both check the admin role themselves; this module only shapes the calls.
 
 import { appTunnelPrefix } from "@/lib/app-switch";
-import { channelFetch } from "@/lib/rag/frame-channel";
+import { channelFetch, isChannelDown } from "@/lib/rag/frame-channel";
 import { frameRejection } from "@/lib/rag/frame-rejection";
 import { isEmbedded, isMatrixEmbed, tunnelPath } from "@/lib/rag/adapter-client";
 import { followAuthSignal, gatePath, withCsrf } from "./client";
@@ -43,8 +43,8 @@ async function call<T>(url: string, init: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await send(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  } catch {
-    throw new AdminError("network", 0);
+  } catch (reason) {
+    throw new AdminError(isChannelDown(reason) ? "channel_lost" : "network", 0);
   }
   followAuthSignal(res);
   let data: Record<string, unknown> = {};

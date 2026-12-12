@@ -17,8 +17,22 @@
  */
 
 const CHANNEL_DOWN = /parentframesocket/i;
+/** How long a call waits for the channel at the start (the page may still be
+ *  setting it up). */
 export const CHANNEL_WAIT_MS = 20_000;
+/** Once the channel has answered, a drop is waited out only this long: the
+ *  ViVeSecBox may rebuild it within moments, otherwise the user is told. */
+export const CHANNEL_REBUILD_WAIT_MS = 6_000;
 const CHANNEL_RETRY_MS = 250;
+const CHANNEL_RETRY_MAX_MS = 2_000;
+/** A call that is not safe to repeat is tried again only when it was refused
+ *  this soon, i.e. before it could have left the page. */
+const REFUSED_BEFORE_SEND_MS = 1_000;
+
+/** English source text (i18n key) shown wherever a call failed for the lost
+ *  channel, instead of blaming the AI Box. */
+export const CHANNEL_LOST_TEXT =
+  "The connection to the ViVeSecBox was interrupted. Reload this tab to continue.";
 const LOG_KEY = "vivesec.frameChannelLog";
 const LOG_MAX = 30;
 
@@ -36,6 +50,8 @@ export type ChannelEvent = {
 };
 
 let state: ChannelState = "up";
+/** The channel has carried a call in this page's life. */
+let answeredOnce = false;
 const listeners = new Set<(state: ChannelState) => void>();
 
 export function channelState(): ChannelState {
@@ -136,8 +152,12 @@ function shortPath(path: string): string {
 
 /**
  * One call through the frame socket. A refusal for a missing channel is tried
- * again for CHANNEL_WAIT_MS (once only while the channel is known lost, so a
- * lost channel does not hold every call); anything else is the caller's.
+ * again with a growing pause: for CHANNEL_WAIT_MS at the start, for
+ * CHANNEL_REBUILD_WAIT_MS after the channel has worked (once only while it is
+ * known lost, so a lost channel does not hold every call). A call that is not
+ * a GET/HEAD (a chat question, a save) is repeated only when the refusal came
+ * at once, before the call could have left the page; anything else is the
+ * caller's.
  */
 export async function channelFetch(
   tunnel: typeof fetch,
@@ -145,13 +165,18 @@ export async function channelFetch(
   init?: RequestInit,
 ): Promise<Response> {
   let firstDown = 0;
+  let attempts = 0;
+  const method = (init?.method ?? "GET").toUpperCase();
+  const idempotent = method === "GET" || method === "HEAD";
   for (;;) {
     let response: Response;
+    const began = Date.now();
     try {
       response = await tunnel(path, init);
     } catch (reason) {
       if (!isChannelDown(reason)) throw reason;
       const now = Date.now();
+      const waitMs = answeredOnce ? CHANNEL_REBUILD_WAIT_MS : CHANNEL_WAIT_MS;
       if (!firstDown) {
         firstDown = now;
         if (state === "up")
@@ -167,11 +192,18 @@ export async function channelFetch(
         }
         return reason;
       };
-      if (state === "lost" || now - firstDown >= CHANNEL_WAIT_MS || init?.signal?.aborted) {
+      if (
+        state === "lost" ||
+        now - firstDown >= waitMs ||
+        init?.signal?.aborted ||
+        (!idempotent && now - began > REFUSED_BEFORE_SEND_MS)
+      ) {
         throw lose();
       }
+      const pause = Math.min(CHANNEL_RETRY_MS * 2 ** attempts, CHANNEL_RETRY_MAX_MS);
+      attempts += 1;
       try {
-        await wait(CHANNEL_RETRY_MS, init?.signal);
+        await wait(pause, init?.signal);
       } catch {
         // The caller's deadline ran out with the channel still away.
         throw lose();
@@ -184,6 +216,7 @@ export async function channelFetch(
         ms: firstDown ? Date.now() - firstDown : 0,
       });
     }
+    answeredOnce = true;
     setState("up");
     return response;
   }

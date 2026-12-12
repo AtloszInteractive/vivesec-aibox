@@ -1194,6 +1194,11 @@ const M: Record<string, Tri> = {
     "Forbindelsen til ViVeSec-siden blev afbrudt. Genindlæs dette vindue for at fortsætte.",
     "Die Verbindung zur ViVeSec-Seite wurde unterbrochen. Laden Sie dieses Fenster neu, um fortzufahren.",
   ],
+  "The connection to the ViVeSecBox was interrupted. Reload this tab to continue.": [
+    "A kapcsolat a ViVeSecBoxszal megszakadt – töltse újra a fület.",
+    "Forbindelsen til ViVeSecBox blev afbrudt – genindlæs fanen.",
+    "Die Verbindung zur ViVeSecBox wurde unterbrochen – laden Sie den Tab neu.",
+  ],
   "Connection lost": [
     "Megszakadt a kapcsolat",
     "Forbindelsen er afbrudt",

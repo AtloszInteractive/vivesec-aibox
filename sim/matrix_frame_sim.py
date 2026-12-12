@@ -29,6 +29,8 @@ page's /api/v1/status never reaches the adapter there.
 `frameSimDrop(ms)` in the browser console takes the channel away for `ms`
 milliseconds (a negative value: until the page is reloaded): every call is
 refused with "No active ParentFrameSocket", as the ViVeSec page does.
+`--drop-after-ms X [--drop-for-ms Y]` does the same X ms after the page loads
+(for Y ms, or for good), to reproduce the drop seen on the tile after ~20 s.
 """
 import argparse
 import base64
@@ -39,12 +41,17 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FRAME_SOCKET = (
-    "<script>(function(){var ready=Date.now()+%NOT_READY_MS%,down=0;"
+    "<script>(function(){var born=Date.now(),ready=born+%NOT_READY_MS%,down=0,"
+    "dropAt=%DROP_AFTER_MS%,dropFor=%DROP_FOR_MS%;"
     # frameSimDrop(ms) from the console: the channel is away for ms (< 0: for good),
     # as the ViVeSec page's channel was once after an app switch (34/5).
     "globalThis.frameSimDrop=function(ms){down=ms<0?Infinity:Date.now()+ms};"
-    "globalThis.frameSocketFetcher=function(url,init){"
-    "if(Date.now()<ready||Date.now()<down)return Promise.reject(new Error('No active ParentFrameSocket'));"
+    # --drop-after-ms: the channel breaks that long after the page loads (AG9, the real
+    # frame socket's "Closing FrameSock 1 with Nano error 4215") and returns after
+    # --drop-for-ms (< 0: never, the page must be reloaded).
+    "function dropped(n){return dropAt>=0&&n>=born+dropAt&&(dropFor<0||n<born+dropAt+dropFor)}"
+    "globalThis.frameSocketFetcher=function(url,init){var n=Date.now();"
+    "if(n<ready||n<down||dropped(n))return Promise.reject(new Error('No active ParentFrameSocket'));"
     "return fetch('/__tunnel'+url,init)}})();</script>"
 )
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".json": "application/json",
@@ -58,7 +65,9 @@ def handler_for(args, forward_key, context=None):
     gateway = urllib.parse.urlsplit(args.adapter or args.gateway)
     boot = os.path.realpath(args.boot)
     # Like the real frame socket, the function exists before its channel is up.
-    frame_socket = FRAME_SOCKET.replace("%NOT_READY_MS%", str(args.not_ready_ms))
+    frame_socket = (FRAME_SOCKET.replace("%NOT_READY_MS%", str(args.not_ready_ms))
+                    .replace("%DROP_AFTER_MS%", str(args.drop_after_ms))
+                    .replace("%DROP_FOR_MS%", str(args.drop_for_ms)))
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -152,6 +161,11 @@ def main():
     parser.add_argument("--port", type=int, default=8199)
     parser.add_argument("--not-ready-ms", type=int, default=1500,
                         help="the frame socket refuses calls this long after the page loads")
+    parser.add_argument("--drop-after-ms", type=int, default=-1,
+                        help="the channel breaks this long after the page loads (-1: never), as the "
+                             "ViVeSecBox's did after ~20 s (AG9)")
+    parser.add_argument("--drop-for-ms", type=int, default=-1,
+                        help="with --drop-after-ms: the channel comes back after this long (-1: never)")
     parser.add_argument("--csp", default="style-src 'self' 'unsafe-inline'",
                         help="Content-Security-Policy of the page (the ViVeSec's, as far as known)")
     args = parser.parse_args()
