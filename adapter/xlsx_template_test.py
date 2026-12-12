@@ -371,6 +371,51 @@ class FormulaTest(unittest.TestCase):
         self.assertEqual(xf.shift("B2*$C$1+SUM(D$2:D3)", 2, 1), "C4*$C$1+SUM(E$2:E5)")
 
 
+class BlankRowsTest(unittest.TestCase):
+    """AH4: a template of a header and blank formatted rows (H6, H11, H12)."""
+
+    STRINGS = ["Cím", "Alcím", "Sorszám", "Tétel", "Szint", "Határidő", "Összesen"]
+
+    def book(self):
+        blank = lambda r: [c("A%d" % r, s=2), c("B%d" % r, s=1), c("C%d" % r, s=1),
+                           c("D%d" % r, s=4)]
+        body = rows((1, [c("A1", 0, t="s")]), (2, [c("A2", 1, t="s")]),
+                    (4, [c("A4", 2, t="s"), c("B4", 3, t="s"), c("C4", 4, t="s"),
+                         c("D4", 5, t="s")]),
+                    *[(r, blank(r)) for r in range(5, 15)],
+                    (15, [c("A15", 6, t="s"), c("B15", f="COUNTA(B5:B14)"),
+                          c("C15", f='COUNTIF(C5:C14,"Piros")')]))
+        body += ('<conditionalFormatting sqref="C5:C14"><cfRule type="cellIs" dxfId="0" '
+                 'priority="1" operator="equal"><formula>"Piros"</formula></cfRule>'
+                 '</conditionalFormatting><dataValidations count="1"><dataValidation '
+                 'type="list" sqref="C5:C14"><formula1>"Piros,Sárga,Zöld"</formula1>'
+                 '</dataValidation></dataValidations>')
+        return workbook([("Tételek", body)], self.STRINGS)
+
+    def test_blank_rows_under_a_header_are_the_data_range_and_follow_the_rows(self):
+        data = [["P-%d" % i, "Piros" if i % 2 else "Zöld", "2026-12-%02d" % (10 + i)]
+                for i in range(1, 10)]
+        store, inputs = engine({"t": (["Tétel", "Szint", "Határidő"], data)},
+                               request="A cím: SZ-ZL-2025-04 eltéréslista, az alcím a mai dátum")
+        self.addCleanup(store.close)
+        today = __import__("datetime").date.today().isoformat()
+        reply = {"ranges": [{"range": "r1", "table": "t", "columns": {
+            "B": "tetel", "C": "szint", "D": "hatarido"}}], "cells": [],
+            "texts": [{"cell": "Tételek!A1", "text": "SZ-ZL-2025-04 eltéréslista"},
+                      {"cell": "Tételek!A2", "text": "Mai dátum: " + today}]}
+        out, plan, notices, controls = fill(self.book(), reply, inputs)
+        book = cells(out)["cells"]["Tételek"]
+        self.assertEqual([book["A%d" % r]["v"] for r in range(5, 14)], [float(i) for i in range(1, 10)])
+        self.assertEqual(book["B5"]["v"], "P-1")
+        self.assertEqual(book["A1"]["v"], "SZ-ZL-2025-04 eltéréslista")
+        self.assertEqual(book["A2"]["v"], "Mai dátum: " + today)
+        self.assertEqual(book["B14"]["f"], "COUNTA(B5:B13)")
+        xml = unzip(out)["xl/worksheets/sheet1.xml"]
+        for fragment in ('sqref="C5:C13"', 'COUNTIF(C5:C13,"Piros")'):
+            self.assertIn(fragment, xml)
+        self.assertNotIn("C14", xml.split("<conditionalFormatting")[1])
+
+
 class FillTest(unittest.TestCase):
     def test_the_weekly_case_scores_clean_and_its_controls_pass(self):
         files = template_set.build_set()

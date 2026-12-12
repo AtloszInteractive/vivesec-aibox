@@ -847,10 +847,10 @@ const M: Record<string, Tri> = {
     "den kan ikke bruges",
     "sie kann nicht verwendet werden",
   ],
-  "the sample has no variable place to fill": [
-    "a mintában nincs kitölthető változó hely",
-    "skabelonen har ingen variable steder at udfylde",
-    "die Vorlage hat keine variable Stelle zum Ausfüllen",
+  "the sample has no variable place to fill (it needs a header row with blank formatted rows under it, or cells the formulas read)": [
+    "a mintában nincs kitölthető változó hely (kell egy fejlécsor alatta üres, formázott sorokkal, vagy olyan cellák, amelyeket a képletek olvasnak)",
+    "skabelonen har ingen variable steder at udfylde (den skal have en overskriftsrække med tomme, formaterede rækker under, eller celler som formlerne læser)",
+    "die Vorlage hat keine variable Stelle zum Ausfüllen (sie braucht eine Kopfzeile mit leeren, formatierten Zeilen darunter oder Zellen, die die Formeln lesen)",
   ],
   "the box could not tell which places of the sample change": [
     "a box nem tudta megállapítani, a minta mely helyei változnak",

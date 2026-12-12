@@ -115,7 +115,7 @@ const REFUSED_REASONS: Record<string, string> = {
 };
 
 const FALLBACK_REASONS: Record<string, string> = {
-  nothing_to_fill: "the sample has no variable place to fill",
+  nothing_to_fill: "the sample has no variable place to fill (it needs a header row with blank formatted rows under it, or cells the formulas read)",
   marking_failed: "the box could not tell which places of the sample change",
   fill_failed: "the box could not work out the values for the sample",
   layout_unsupported: "the sample's layout is not one the box can fill yet",
