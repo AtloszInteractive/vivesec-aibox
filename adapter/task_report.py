@@ -904,6 +904,16 @@ TEXT = {
         "dokumenternes regler skal indeholde ({n} manglende rækker tilføjet: {items})",
         "{table}: sie enthält jedes Element von \u201e{main}\u201c, das sie nach den Regeln "
         "der Dokumente enthalten muss ({n} fehlende Zeilen ergänzt: {items})"),
+    # 46/3 (AG5): a checklist the request asks for, built by rule after its step failed
+    "control_checklist_built": (
+        "{table}: the checklist the request asks for was not made by the model; it was "
+        "built by the rules of the documents from \u201c{main}\u201d ({n} items: {items})",
+        "{table}: a kért ellenőrzőlistát nem a modell készítette; a dokumentumok szabályai "
+        "szerint a(z) \u201e{main}\u201d tételeiből épült ({n} tétel: {items})",
+        "{table}: den ønskede tjekliste blev ikke lavet af modellen; den er bygget efter "
+        "dokumenternes regler ud fra \u00bb{main}\u00ab ({n} punkter: {items})",
+        "{table}: die verlangte Checkliste stammt nicht vom Modell; sie wurde nach den "
+        "Regeln der Dokumente aus \u201e{main}\u201c aufgebaut ({n} Positionen: {items})"),
     # 42/3: a list of exceptions without the items the engine computes kept
     "control_cleared": (
         "{table}: it lists no item whose commitment keeps the requirement by the system's "

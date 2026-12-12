@@ -1182,6 +1182,46 @@ class Register58Test(unittest.TestCase):
                                  records=[Deviation54Test.KERDESSOR],
                                  texts=Deviation54Test.FILES, lang="Hungarian")
 
+    def test_a_deviation_of_the_list_is_a_deviation_in_the_checklist_too(self):
+        # 46/3 (AG5): the list of deviations names K09 and K14; the checklist says "kész" for
+        # K09 and has no row of K14
+        deviations = dict(self.DEVIATIONS, rows=rows(
+            ("K09", "Jótállás legalább 24 hónap", "Csak 12 hónap"),
+            ("K14", "Helyszíni kezelői oktatás", "Nincs oktatás")))
+        found = self.check(deviations, dict(self.CHECKLIST, rows=list(self.CHECKLIST["rows"])))
+        changed = {change["code"]: change for change in found["changes"]
+                   if change["table"] == "Beadási ellenőrzőlista" and not change.get("note")}
+        self.assertEqual((changed["K09"]["old"], changed["K09"]["new"]),
+                         ("kész", "hiányos"))
+        self.assertEqual(changed["K09"]["against"], "Eltéréslista")
+        added = {(item["table"], item["code"]): item for item in found["additions"]}
+        self.assertEqual(added[("Beadási ellenőrzőlista", "K14")]["row"][2], "hiányos")
+        self.assertEqual(added[("Beadási ellenőrzőlista", "K14")]["against"], "Eltéréslista")
+
+    def test_a_checklist_is_built_by_rule_when_none_was_made(self):
+        # 46/3 (AG5, UC20 .62 run 2): the checklist step failed; every item gets a row
+        built = guard.built_checklist(
+            [self.plan, self.MATRIX, dict(self.DEVIATIONS)],
+            records=[Deviation54Test.KERDESSOR], texts=Deviation54Test.FILES, lang="Hungarian")
+        self.assertEqual(built["columns"], ["tetel", "kovetelmeny", "vallalas", "allapot",
+                                            "indoklas"])
+        self.assertEqual(built["against"], "Vállalás-tervezet")
+        states = {row[0]: row[3] for row in built["rows"]}
+        self.assertEqual(states, {"K04": "Teljesül", "K07": "Nem igazolt", "K09": "Teljesül",
+                                  "K10": "Nem igazolt", "K13": "Eltérés", "K14": "Teljesül"})
+        self.assertEqual([row[0] for row in built["rows"]],
+                         ["K04", "K07", "K09", "K10", "K13", "K14"])
+        self.assertIn("árkalkulációból", dict((row[0], row[4]) for row in built["rows"])["K13"])
+        self.assertEqual(built["rows"][-1][2], "1 alkalom, 4 óra oktatás")
+
+    def test_no_table_with_the_items_builds_no_checklist(self):
+        self.assertIsNone(guard.built_checklist([dict(self.DEVIATIONS)], lang="Hungarian"))
+
+    def test_the_request_asks_for_a_checklist(self):
+        self.assertTrue(guard.asks_checklist("... és adj beadási ellenőrzőlistát."))
+        self.assertTrue(guard.asks_checklist("Submission checklist, please"))
+        self.assertFalse(guard.asks_checklist("Készíts eltéréslistát a szerződésről."))
+
     def test_the_item_list_completes_the_checklist_and_the_deviations_by_rule(self):
         found = self.check(dict(self.DEVIATIONS, rows=list(self.DEVIATIONS["rows"])),
                            dict(self.CHECKLIST, rows=list(self.CHECKLIST["rows"])))
@@ -1526,7 +1566,9 @@ class Computed59Test(unittest.TestCase):
         self.assertEqual([(item["code"], item["new"]) for item in found["changes"]],
                          [("K07", "Eltérés")])
         added = {item["code"]: item["row"] for item in found["additions"]}
-        self.assertEqual(sorted(added), ["K07"])
+        self.assertEqual(sorted(added), ["K03", "K07"])
+        # 46/3: K03 is on the list of deviations, so the checklist holds it as a deviation
+        self.assertEqual((added["K03"][1], added["K03"][2]), ("Pontosság ±0,3%", "Eltérés"))
         self.assertEqual(added["K07"][1], "Robbanásbiztos (2-es zóna) kivitel 10 db átemelőhöz")
         self.assertIn("megújítás folyamatban", added["K07"][2])
 
