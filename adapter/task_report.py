@@ -2714,8 +2714,27 @@ gives one). The sections are the letter's parts in their order, each with an emp
 heading: the addressee (when the sources name one), the salutation, two to five \
 paragraphs of running sentences, the closing with the sender's name. No bullet lines, no \
 numbered points, no table, no headings. A date only as the sources or the request write \
-it. The title is the letter's subject; the summary is one sentence on what the letter is \
-for (it is not printed in the letter)."""
+it. The title is the letter's subject; the summary is one plain sentence naming the matter \
+the letter deals with and its main result, not the letter itself (it must not begin with "The \
+letter" and must not say on whose side it is written; it is not printed in the letter)."""
+PROSE_LETTER_SELF = {
+    "en": r"(?:the|this|our)\s+(?:cover\s+)?(?:letter|e-?mail|message)",
+    "hu": r"(?:a|az|ez a|ezen)\s+(?:kísérő|kisero)?\s*(?:levél|level|e-?mail|üzenet)",
+    "da": r"(?:det|dette|vores)\s+(?:følge)?brev",
+    "de": r"(?:der|dieser|unser)\s+(?:begleit)?(?:brief|schreiben|e-?mail)",
+}
+
+
+def letter_summary(summary, title, lang):
+    """48/7 (AH5): a letter's one-sentence summary that talks about the letter itself
+    ("A levél a ... oldaláról ... hogy") reads as a muddle whoever wrote it: the title,
+    the letter's subject, stands in for it. Not model-dependent: the check is on the
+    first words only, so a summary about the matter is kept."""
+    text = " ".join(str(summary or "").split())
+    pattern = PROSE_LETTER_SELF.get(lang) or PROSE_LETTER_SELF["en"]
+    if text and re.match(pattern + r"\b", text, re.IGNORECASE):
+        return " ".join(str(title or "").split())
+    return text
 PROSE_TABLE_ROWS = 40   # the rows of a table given to the writer of a letter
 _LIST_MARK = re.compile(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+")
 
@@ -2843,6 +2862,8 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     report["editor"]["status"] = "written"
     report["title"] = found["title"] or phrase("task_result", lang)
     report["summary"] = found["summary"]
+    if letter:
+        report["summary"] = letter_summary(report["summary"], report["title"], lang)
     report["sections"] = [dict(section, tables=[]) for section in found["sections"]
                           if section["heading"] or section["text"]]
     if letter:

@@ -1738,5 +1738,22 @@ class FileTotalFiguresTest(unittest.TestCase):
                              "végösszegsorával")
 
 
+class LetterSummaryTest(unittest.TestCase):
+    """48/7 (AH5): a letter's summary about the letter itself is replaced by its title."""
+
+    def test_a_summary_about_the_letter_gives_way_to_the_title(self):
+        title = "SZ-ZL-2025-04: a 2. és 3. változat összevetése"
+        for lang, summary in (
+                ("hu", "A levél a Zöldmező Kft. megrendelői oldaláról értékesítette, hogy..."),
+                ("hu", "A kísérőlevél elhallgatja a változásokat."),
+                ("en", "The letter tells the client about the changes."),
+                ("de", "Der Brief teilt dem Kunden die Änderungen mit.")):
+            self.assertEqual(tr.letter_summary(summary, title, lang), title, summary)
+        # a summary about the matter is kept, even when it mentions the letter later
+        kept = "A 3. változat nyolc ponton tér el, és a kísérőlevél ezt elhallgatja."
+        self.assertEqual(tr.letter_summary(kept, title, "hu"), kept)
+        self.assertEqual(tr.letter_summary("", title, "hu"), "")
+
+
 if __name__ == "__main__":
     unittest.main()
