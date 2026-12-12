@@ -340,9 +340,12 @@ def score(case_dir, output_path, etalon_path=None):
     case = load_case(case_dir)
     fmt = case["format"]
     read = READERS[fmt]
-    sample = read(_files(os.path.join(case_dir, *case["sample"].split("/"))))
+    sample = read(_files(os.path.join(case_dir, *case["sample"].split("/")))) \
+        if case.get("sample") else None
     output = read(_files(output_path))
-    result = {"case": case["id"], "format": fmt, "structure": _structure(fmt, sample, output),
+    # no sample (the box's own deck): no structure to keep
+    result = {"case": case["id"], "format": fmt,
+              "structure": _structure(fmt, sample, output) if sample else 100.0,
               "leaks": _leaks(case.get("old_values") or [], output, fmt),
               "constants": _present(case.get("constants") or [], output),
               "new_values": _present(case.get("new_values") or [], output),
