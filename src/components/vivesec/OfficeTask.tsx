@@ -185,7 +185,7 @@ const NO_ROOM = "No rooms are assigned to you yet. Ask the administrator for acc
 export function isPurposeError(err: unknown) {
   const code = err instanceof AdapterError ? err.code : undefined;
   const message = err instanceof Error ? err.message : String(err ?? "");
-  return /purpose_(required|invalid)/.test(`${code ?? ""} ${message}`);
+  return /purpose_(required|invalid)|case_numbering_off/.test(`${code ?? ""} ${message}`);
 }
 
 /** The text of an error code of a task (refusal or a failed job). */

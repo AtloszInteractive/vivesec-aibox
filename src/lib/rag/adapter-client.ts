@@ -177,6 +177,9 @@ export type AdapterPurposeConfig = {
   caseRefPattern: string | null;
   /** A case reference of the expected form, shown as the example. */
   caseRefExample?: string | null;
+  /** The box numbers cases (casenum.py): it offers the next number and checks a
+   *  typed one against the template, so the client does not check the form. */
+  caseNumbering: boolean;
 };
 
 /** What this box offers (ADAPTER_APP_MODE): analyst = chat + relationships only. */
@@ -212,6 +215,7 @@ function readPurpose(raw: unknown): AdapterPurposeConfig {
     caseRefPattern: typeof v.case_ref_pattern === "string" ? v.case_ref_pattern : null,
     caseRefExample:
       typeof v.case_ref_example === "string" && v.case_ref_example ? v.case_ref_example : null,
+    caseNumbering: v.case_numbering === true,
   };
 }
 
@@ -225,7 +229,7 @@ function purposeFieldValid(config: AdapterPurposeConfig, field: PurposeField, va
   if (field === "legal_basis") {
     return !config.legalBases.length || config.legalBases.includes(value);
   }
-  if (!config.caseRefPattern) return true;
+  if (!config.caseRefPattern || config.caseNumbering) return true;
   try {
     return new RegExp(`^(?:${config.caseRefPattern})$`).test(value);
   } catch {
@@ -238,9 +242,12 @@ function purposeFieldValid(config: AdapterPurposeConfig, field: PurposeField, va
  *  purpose is optional), e.g. a case reference kept from before a pattern change. */
 export function purposeIncomplete(config: AdapterPurposeConfig, value: RequestPurpose): boolean {
   if (config.mode === "off") return false;
-  const given = config.fields.map((f) =>
-    purposeText(f === "case_ref" ? value.caseRef : value.legalBasis),
-  );
+  // A new case counts as given: the box issues its number with the first send.
+  const newCase = config.caseNumbering && value.caseMode === "new";
+  const given = config.fields.map((f) => {
+    if (f === "case_ref" && newCase) return "new";
+    return purposeText(f === "case_ref" ? value.caseRef : value.legalBasis);
+  });
   if (config.fields.some((f, i) => given[i] && !purposeFieldValid(config, f, given[i]))) {
     return true;
   }
@@ -352,6 +359,8 @@ export type AdapterConversationSummary = {
   created_ts: number | null;
   updated_ts: number | null;
   turn_count: number;
+  /** The case number of the conversation (the latest its requests named). */
+  case_ref?: string | null;
 };
 
 export type AdapterConversationTurn = {
@@ -434,6 +443,8 @@ export type AdapterJobSummary = {
   /** F2: the schedule a run belongs to, and how it ended. */
   schedule_id?: string | null;
   schedule?: OfficeScheduleRun | null;
+  /** The case number the task ran under (casenum.py). */
+  case_ref?: string | null;
 };
 
 export type AdapterTaskEstimate =
@@ -484,6 +495,12 @@ export function isMatrixEmbed(): boolean {
 // standalone box the login gate wants its CSRF token on state-changing calls and
 // signals an expired session, which sends the browser to the login page.
 function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  const asksNumber = typeof init?.body === "string" && init.body.includes('"case_mode":"new"');
+  const sent = sendFetch(input, init);
+  return asksNumber ? sent.then(noteIssuedCaseRef) : sent;
+}
+
+function sendFetch(input: string, init?: RequestInit): Promise<Response> {
   const tunnel = (globalThis as { frameSocketFetcher?: typeof fetch }).frameSocketFetcher;
   if (tunnel) return channelFetch(tunnel, ...tunnelRequest(input, init)).catch(frameRejection);
   if (!IS_BROWSER) return fetch(input, init);
@@ -1137,14 +1154,45 @@ export function adapterSaveUserProfile(
  * Set by the UI and sent with every content query (questions, file-name search,
  * graph calls); the box decides whether it is required (/status app.purpose).
  */
-export type RequestPurpose = { caseRef?: string; legalBasis?: string };
+export type RequestPurpose = {
+  caseRef?: string;
+  legalBasis?: string;
+  /** With a numbering box: "new" -- the box issues the next number with this
+   *  request (`caseRef` is then not sent); "existing" -- `caseRef` continues a case. */
+  caseMode?: "new" | "existing";
+};
 let requestPurpose: RequestPurpose = {};
+const caseRefListeners = new Set<(caseRef: string) => void>();
 export function setRequestPurpose(next: RequestPurpose) {
   requestPurpose = { ...next };
 }
+/** Called when the box issued the number of a new case (`case_ref_issued` in the
+ *  reply to the first request). The purpose switches to that number at once, so
+ *  the next request continues the case instead of asking for another number. */
+export function onCaseRefIssued(listener: (caseRef: string) => void): () => void {
+  caseRefListeners.add(listener);
+  return () => caseRefListeners.delete(listener);
+}
+function noteIssuedCaseRef(res: Response): Response {
+  const type = res.headers.get("content-type");
+  if (type && !type.includes("json")) return res;
+  void res
+    .clone()
+    .json()
+    .then((body: { case_ref_issued?: unknown }) => {
+      const issued = body?.case_ref_issued;
+      if (typeof issued !== "string" || !issued) return;
+      requestPurpose = { ...requestPurpose, caseRef: issued, caseMode: "existing" };
+      caseRefListeners.forEach((listener) => listener(issued));
+    })
+    .catch(() => undefined);
+  return res;
+}
 function purposeFields() {
+  const asksNumber = requestPurpose.caseMode === "new";
   return {
-    case_ref: requestPurpose.caseRef || undefined,
+    case_ref: asksNumber ? undefined : requestPurpose.caseRef || undefined,
+    case_mode: requestPurpose.caseMode || undefined,
     legal_basis: requestPurpose.legalBasis || undefined,
   };
 }
@@ -1299,14 +1347,19 @@ export async function adapterListJobs(
 }
 
 /** The job list with the drives that hold the caller's other tasks; null when
- *  the box has no job store. */
+ *  the box has no job store. POST with the choices in the body: the tile drops
+ *  a GET's query string. `caseRef` keeps the tasks of that case only. */
 export async function adapterJobsPage(
   scope: Pick<AdapterAskInput, "drive" | "user"> = {},
   origin: "background" | "chat" = "background",
+  caseRef?: string,
 ): Promise<{ jobs: AdapterJobSummary[]; elsewhere: AdapterTasksElsewhere } | null> {
   const { headers } = jobScope(scope);
-  const query = origin === "chat" ? "?origin=chat" : "";
-  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/jobs${query}`, { headers });
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/jobs/list`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ origin, case_ref: caseRef || undefined }),
+  });
   const body = await safeJson(res);
   // Only the adapter's own 404 means "this box has no job store". A 404 from
   // an intermediary (tunnel / proxy while the box is unreachable) is a
@@ -1351,9 +1404,18 @@ export async function adapterGetJob(
       finished: job.finished as number | null | undefined,
       seen_ts: job.seen_ts as number | null | undefined,
       error: job.error as string | null | undefined,
+      case_ref: caseRefOfRequest(request),
     },
     answer: job.result ? answerFromJson(job.result as Record<string, unknown>) : undefined,
   };
+}
+
+/** The case number a job's request carried (`request.purpose.case_ref`). */
+function caseRefOfRequest(request: Record<string, unknown>): string | null {
+  const purpose = request.purpose;
+  const ref =
+    purpose && typeof purpose === "object" ? (purpose as { case_ref?: unknown }).case_ref : null;
+  return typeof ref === "string" && ref ? ref : null;
 }
 
 async function adapterJobMutation(
@@ -1890,6 +1952,8 @@ export async function adapterQueryLog(
     to?: string;
     user?: string;
     caseRef?: string;
+    /** The whole number, not a part of it: every question and task of one case. */
+    caseRefExact?: boolean;
     offset?: number;
     before?: string;
   },
@@ -1902,6 +1966,7 @@ export async function adapterQueryLog(
       to: filter.to || undefined,
       user: filter.user || undefined,
       case_ref: filter.caseRef || undefined,
+      case_ref_exact: filter.caseRef && filter.caseRefExact ? true : undefined,
       offset: filter.offset || undefined,
       before: filter.before || undefined,
       limit: 50,
@@ -1917,6 +1982,80 @@ export async function adapterQueryLog(
   }
   return j as AdapterQueryLog;
 }
+
+/* ---------- Case numbers (adapter casenum.py) ----------
+   Every call is a POST with its choices in the JSON body: the tile's frame
+   socket drops a GET's query string. */
+
+async function caseCall<T>(endpoint: string, body: Record<string, unknown>): Promise<T> {
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/case-numbers/${endpoint}`, {
+    method: "POST",
+    headers: vvsHeaders(demoDrive(), demoUser()),
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(FILES_TIMEOUT_MS),
+  });
+  const j = await safeJson(res);
+  if (!res.ok) {
+    throw new AdapterError(
+      (j.error as string) ?? `ui/case-numbers/${endpoint} HTTP ${res.status}`,
+      res.status,
+    );
+  }
+  return j as T;
+}
+
+export type AdapterCaseNext = {
+  mode: "off" | "optional" | "required";
+  asks_case_ref: boolean;
+  case_numbering: boolean;
+  /** The number a new case would get now; it is issued with the first send. */
+  next: string | null;
+  next_error: string | null;
+  pattern: string | null;
+  example: string | null;
+};
+
+/** The number a new case would get (nothing is taken). */
+export const adapterCaseNext = () => caseCall<AdapterCaseNext>("next", {});
+
+export type AdapterCase = {
+  case_ref: string;
+  issued: boolean;
+  first_ts: number | null;
+  last_ts: number | null;
+  mine: boolean;
+};
+
+export type AdapterCaseList = {
+  configured: boolean;
+  scope: "own" | "all";
+  cases: AdapterCase[];
+  total: number;
+};
+
+/** The earlier case numbers the caller may continue, newest first; `q` is a part of one. */
+export const adapterCaseList = (query: { q?: string; offset?: number; limit?: number } = {}) =>
+  caseCall<AdapterCaseList>("list", {
+    q: query.q || undefined,
+    offset: query.offset || undefined,
+    limit: query.limit || undefined,
+  });
+
+export type AdapterCaseValidation = {
+  valid: boolean;
+  /** case_ref_empty | case_ref_too_long | case_ref_control | case_ref_format */
+  code: string | null;
+  message: string | null;
+  /** The number as the box reads it (whitespace collapsed). */
+  case_ref: string;
+  known: boolean;
+  pattern: string | null;
+  example: string | null;
+};
+
+/** Whether a typed case number has the form the box expects. */
+export const adapterCaseValidate = (caseRef: string) =>
+  caseCall<AdapterCaseValidation>("validate", { case_ref: caseRef });
 // POST /api/v1/ui/save stores the generated file in the session store first,
 // then transfers it to the ViVeSecBox drive over the ws-fs channel. When the
 // transfer is rejected (permission) or no channel is up, the copy stays stored
@@ -1938,6 +2077,8 @@ export type AdapterSaveInput = {
   /** The answer's sources as its source cards show them: the document keeps
    *  the "[#n]" marks as "[n]" and lists these at its end. */
   sources?: SaveSource[];
+  /** The case number to name the file by (default: the current case). */
+  caseRef?: string;
 };
 
 export type SaveSource = {
@@ -1983,6 +2124,11 @@ export async function adapterSave(input: AdapterSaveInput): Promise<AdapterSaveR
       lang: input.lang,
       kind: input.kind,
       sources: input.sources,
+      // A numbering box prefixes the saved file's name with the case number.
+      case_ref:
+        input.caseRef ||
+        (requestPurpose.caseMode === "existing" ? requestPurpose.caseRef : undefined) ||
+        undefined,
     }),
     signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
   });
