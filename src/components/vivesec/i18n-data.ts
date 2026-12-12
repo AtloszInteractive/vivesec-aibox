@@ -729,6 +729,36 @@ const M: Record<string, Tri> = {
     "Der eigene Bericht der Aufgabe mit Rechenweg und Kontrollen:",
   ],
   "Save as PPTX": ["Mentés PPTX-ként", "Gem som PPTX", "Als PPTX speichern"],
+  "Preview the slides (PPTX)": [
+    "Diák előnézete (PPTX)",
+    "Vis diasene (PPTX)",
+    "Folien ansehen (PPTX)",
+  ],
+  "Preview the slides of the filled sample": [
+    "A kitöltött minta diáinak előnézete",
+    "Vis diasene i den udfyldte skabelon",
+    "Folien der ausgefüllten Vorlage ansehen",
+  ],
+  "Drawing the slides…": ["A diák rajzolása…", "Diasene tegnes…", "Die Folien werden gezeichnet…"],
+  "The slide preview is not available now. The file can still be saved.": [
+    "A diák előnézete most nem érhető el. A fájl ettől még menthető.",
+    "Forhåndsvisningen af diasene er ikke tilgængelig lige nu. Filen kan stadig gemmes.",
+    "Die Folienvorschau ist gerade nicht verfügbar. Die Datei kann trotzdem gespeichert werden.",
+  ],
+  "The deck has no slides to show.": [
+    "A prezentációban nincs megjeleníthető dia.",
+    "Præsentationen har ingen dias at vise.",
+    "Die Präsentation hat keine Folien zum Anzeigen.",
+  ],
+  "Slide preview: this is how the saved file will look.": [
+    "A diák előnézete: így fog kinézni a mentett fájl.",
+    "Forhåndsvisning af diasene: sådan kommer den gemte fil til at se ud.",
+    "Folienvorschau: So wird die gespeicherte Datei aussehen.",
+  ],
+  "Slide {n} of {total}": ["{n}. dia / {total}", "Dias {n} af {total}", "Folie {n} von {total}"],
+  "Previous slide": ["Előző dia", "Forrige dias", "Vorherige Folie"],
+  "Next slide": ["Következő dia", "Næste dias", "Nächste Folie"],
+  "Close the preview": ["Előnézet bezárása", "Luk forhåndsvisningen", "Vorschau schließen"],
   "The result follows the sample {name}.": [
     "Az eredmény a(z) {name} mintát követi.",
     "Resultatet følger skabelonen {name}.",

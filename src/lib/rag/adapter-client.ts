@@ -2753,6 +2753,8 @@ export type OfficeTaskView = {
   /** F2: the schedule a run belongs to, and how it ended (saved, skipped…). */
   scheduleId: string | null;
   schedule: OfficeScheduleRun | null;
+  /** The box can draw a deck's slides before it is saved (the deck renderer is on). */
+  deckPreview: boolean;
 };
 
 /** F2 (R-M12): how one scheduled run ended (the job list's and the panel's `schedule`). */
@@ -3051,6 +3053,7 @@ function readTaskView(v: Record<string, unknown>): OfficeTaskView {
     scheduleId: strOrNull(v.schedule_id),
     schedule:
       v.schedule && typeof v.schedule === "object" ? (v.schedule as OfficeScheduleRun) : null,
+    deckPreview: v.deck_preview === true,
   };
 }
 
@@ -3397,6 +3400,30 @@ export async function adapterTaskSave(
     stored: body.stored === true,
     sha256: str(body.sha256) || undefined,
     output: str(body.output) || output,
+  };
+}
+
+/** The slide pictures of a task's deck before it is saved (PNG data URLs). The box
+ *  builds the deck as the save would and has it drawn; that may wait for another deck. */
+const TASK_PREVIEW_TIMEOUT_MS = 300_000;
+
+export async function adapterTaskPreview(
+  jobId: string,
+  output: "template" | "report" | undefined,
+  scope: Scope = {},
+  utcOffset?: number,
+): Promise<{ pages: string[]; width: number | null }> {
+  const { body } = await officeCall(
+    "task/preview",
+    { job_id: jobId, output, format: "pptx", utc_offset: utcOffset },
+    scope,
+    TASK_PREVIEW_TIMEOUT_MS,
+  );
+  return {
+    pages: strList(body.pages)
+      .filter((p) => /^[A-Za-z0-9+/=]+$/.test(p))
+      .map((p) => `data:image/png;base64,${p}`),
+    width: numOrNull(body.width),
   };
 }
 

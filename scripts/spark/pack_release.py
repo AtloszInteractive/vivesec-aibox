@@ -48,7 +48,8 @@ sys.path.insert(0, str(HERE.parents[1] / "scripts" / "jetson" / "standalone"))
 import spark_install as si  # noqa: E402
 
 PUBLIC_IMAGES = {"vivesec-clamav": "clamav/clamav-debian:1.4", "vivesec-neo4j": "neo4j:5-community"}
-BUILT_IMAGES = ("vivesec-adapter", "vivesec-rag", "vivesec-ui", "vivesec-auth", "vivesec-graph")
+BUILT_IMAGES = ("vivesec-adapter", "vivesec-rag", "vivesec-ui", "vivesec-auth", "vivesec-graph",
+                "vivesec-deck-render")
 VERSION = re.compile(r"^(\d{2}\.\d{2}\.\d{1,3})(?:\.\d{1,4})?$")
 # Left out of a release kit: what only a build on the box needs.
 BUILD_ONLY = ("ui-output.tgz",)
@@ -89,6 +90,7 @@ def build_images(kit_dir, src, public):
     import auth_deploy
     refs["vivesec-auth"] = auth_deploy.build(auth_deploy.settings(), src, stamp)
     refs["vivesec-graph"] = si.build_graph_image()
+    refs[si.DECK_RENDER_IMAGE] = si.build_render_image()
     for name, ref in public.items():
         si.run("docker", "pull", "-q", ref)
         refs[name] = ref

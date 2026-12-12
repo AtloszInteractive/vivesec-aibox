@@ -27,9 +27,9 @@ leaves the report's own deck: nothing is invented. Pure stdlib.
 Without an outline (version 2, source "design", ADAPTER_DECK_DESIGN on): one model call designs
 the deck as a presentation: a cover, action titles (the slide's message), at most 5 short
 bullets, a closing slide, and each slide a "kind" (cover, agenda, section, bullets, kpi, chart,
-table, comparison, closing) with its "kpis" [{"value", "label"}], "chart" {"table", "label",
+table, comparison, columns, closing) with its "kpis" [{"value", "label"}], "chart" {"table", "label",
 "values", "type"} (the columns of a stored table: the data are drawn from its rows, never the
-model's), "columns" (two of {"heading", "bullets"}) and the presenter's "notes". Titles, bullets,
+model's), "columns" (two or three of {"heading", "bullets"}) and the presenter's "notes". Titles, bullets,
 key figures and notes are number-checked like the outline's bullets.
 """
 import os
@@ -335,7 +335,9 @@ Reply with one JSON object only:
 title>", "bullets": ["..."], "table": "t1"}]}
 
 Rules:
-- Write in %(language)s. Short bullets: at most 7 per slide, each under 120 characters, plain text.
+- Write in %(language)s. Short bullets: at most 7 per slide, each under 120 characters, plain text. \
+Open a bullet with its key words and a colon where that helps ("Risk: the late delivery"); the slide \
+shows them bold.
 - Every figure (number, amount, percentage) in a bullet must be one of the report's tables, the \
 sources or the request, written as there. Never calculate, estimate or invent a figure; where the \
 slide needs a figure you do not have, write %(mark)s in its place.
@@ -485,7 +487,9 @@ steps). An "agenda" slide only for a deck of more than 7 slides; "section" slide
 only between larger parts.
 - Each content slide's title is its message, one statement under 70 characters ("Budapest brings \
 half of the Q4 revenue"), not a topic label ("Revenue by region").
-- At most 5 bullets a slide, each a short phrase under 15 words, no paragraphs. Do not write on a \
+- At most 5 bullets a slide, each a short phrase under 15 words, no paragraphs. Open a bullet with \
+its key words and a colon where that helps the reader ("Budapest: half of the Q4 revenue"); the \
+slide shows the key words bold. Do not write on a \
 slide what its chart or table already shows, and do not repeat a figure on several slides.
 - Every figure (number, amount, percentage) must be one of the report's tables, the sources or the \
 request, written as there. Never calculate, estimate or invent a figure; where you need one you do \
@@ -495,11 +499,15 @@ it is in a few words.
 - kind "chart": "chart" names a table by its id, its "label" column (the categories, at most \
 %(points)d rows) and 1 to 3 of its numeric columns as "values", with "type" "bar" (compare), "line" \
 (a series over time) or "pie" (shares of a whole, one value column). The code draws it from the \
-stored rows: never write the data.
+stored rows: never write the data. Managers read a chart faster than figures: draw at least one \
+chart when a table has 2 to %(points)d rows and a numeric column, and put compared figures in a \
+chart rather than in bullets.
 - kind "table": "table" is a table id, only where the reader needs the rows; a table at most once \
 as a table in the deck. A chart may show other columns of a table shown elsewhere, never the same \
 columns twice.
-- kind "comparison": "columns", two of them, each a heading and at most 4 bullets.
+- kind "columns": 2 or 3 groups side by side (options, regions, risks and measures, before and \
+after): "columns", each a short heading and at most 4 bullets. Prefer it to a long bullet list \
+whose points fall into groups. ("comparison" is the same with two columns.)
 - kind "bullets": bullets only.
 - "notes": 2 to 4 sentences the presenter says on the slide: the context, the reason, the caveats \
 (the assumptions and open questions belong here, not on the slides).
@@ -508,7 +516,7 @@ is for only when the request or the COMPANY line names it, else null.
 """
 
 KINDS = ("cover", "agenda", "section", "bullets", "kpi", "chart", "table", "comparison",
-         "closing")
+         "columns", "closing")
 CHART_TYPES = ("bar", "line", "pie")
 MIN_DESIGN_SLIDES = 3
 DESIGN_SLIDES = (5, 12)
@@ -626,10 +634,10 @@ def _design(report, query, company, texts, grounding, model):
                                                        units, MAX_TITLE),
                                     "bullets": text_list(item.get("bullets"), 6)})
             if len(columns) >= 2:
-                slide["columns"] = columns[:2]
+                slide["columns"] = columns[:pptx_master.MAX_COLUMNS]
             if slide["kind"] is None:
                 slide["kind"] = ("chart" if slide.get("chart") else "table" if slide.get("table")
-                                 else "kpi" if slide.get("kpis") else "comparison"
+                                 else "kpi" if slide.get("kpis") else "columns"
                                  if slide.get("columns") else "bullets")
             if not slide["title"] and kind != "cover":
                 errors.append("slide %d has no title" % number)
@@ -641,6 +649,67 @@ def _design(report, query, company, texts, grounding, model):
 
     return _ask(model, system,
                 _prompt(report, query, None, "", company, texts, design=True), check)
+
+
+_TOTAL_WORDS = ("osszes", "osszesen", "total", "sum", "summe", "gesamt", "i alt", "ialt",
+                "insgesamt")
+
+
+def _auto_chart(table, codes):
+    """The chart spec of a stored table the deck may draw on its own: 2 to MAX_CHART_POINTS
+    rows, a label column of distinct values (text, or whole years: a line) and a number
+    column (the method's extract column, else one the table's name names, else the first),
+    no total row that would dwarf the rest.
+    One series: the code cannot tell whether two number columns share a unit."""
+    rows, columns = table["rows"], list(table["columns"])
+    if not 2 <= len(rows) <= MAX_CHART_POINTS:
+        return None
+    formats = task_report.column_formats(table, codes)
+    numeric = _numeric_columns(table)
+    values = [index for index in numeric
+              if formats[index].startswith(("number:", "percent:", "points:"))]
+    label = next((index for index in range(len(columns))
+                  if index not in numeric or formats[index] == "year"), None)
+    if label is None or not values:
+        return None
+    names = [row[label] if label < len(row) else None for row in rows]
+    if any(name in (None, "") for name in names) or len(set(map(str, names))) < len(names):
+        return None
+    if any(re.match(r"(?:%s)\b" % "|".join(_TOTAL_WORDS), _fold(name).strip())
+           for name in names):
+        return None
+    extract = (table.get("extract") or {}).get("column")
+    named = [index for index in values
+             if re.search(r"(?<!\w)%s(?!\w)" % re.escape(_fold(columns[index])),
+                          _fold(table.get("name")))]
+    value = extract if extract in values else (named or values)[0]
+    return {"table": table["id"], "label": columns[label], "values": [columns[value]],
+            "type": "line" if formats[label] == "year" else "bar"}
+
+
+def _add_chart(report, slides):
+    """A chart slide after the first content slide when the model drew none: a picture
+    reads faster than figures in bullets (customer feedback, office-teszt-8). Only a table
+    the deck does not show as a table, so no figure is shown twice."""
+    if any(slide.get("chart") for slide in slides) or \
+            len(slides) >= pptx_master.SETTINGS["max_slides"]:
+        return
+    shown = {slide.get("table") for slide in slides}
+    for table in report.get("tables") or []:
+        if table["id"] in shown:
+            continue
+        chart = _auto_chart(table, report.get("codes"))
+        if chart:
+            break
+    else:
+        return
+    first = next((index for index, slide in enumerate(slides)
+                  if slide["kind"] not in ("cover", "agenda", "section")), len(slides) - 1)
+    if slides[first]["kind"] != "closing":
+        first += 1
+    title = task_report.pretty_label(table.get("name") or chart["values"][0])
+    slides.insert(first, {"kind": "chart", "title": " ".join(str(title).split())[:MAX_TITLE],
+                          "bullets": [], "chart": chart})
 
 
 def _designed(report, found, query, name):
@@ -663,6 +732,7 @@ def _designed(report, found, query, name):
         slides.append(slide)
     if len(slides) < MIN_DESIGN_SLIDES:
         return None
+    _add_chart(report, slides)
     deck_title = slides[0]["title"] or found["title"] or report.get("title") or ""
     slides[0] = dict(slides[0], title=deck_title, bullets=[])
     for slide in slides:

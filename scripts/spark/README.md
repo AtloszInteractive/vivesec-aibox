@@ -19,6 +19,7 @@ ViVeSecBox ──▶ :80 pairing, :443 mTLS ──▶ paired instance (Office AI
 adapter ──▶ rag :8090 ──▶ own Ollama 127.0.0.1:11435 (vivesec-ollama; MATRIX_OLLAMA=own)
 adapter ──▶ GPU gate :8094 (model_gate) ──▶ the same Ollama (generation)
 adapter ──▶ clamav :3310          ui :8080 (loopback; the web front on :8443 serves every instance)
+adapter ──▶ deck renderer :8086 (vivesec-deck-render, LibreOffice; MATRIX_DECK_RENDER=on)
 ```
 
 ## Next to the Dokumentum AI
@@ -27,7 +28,7 @@ On a box where the Dokumentum AI still runs (`MATRIX_PARTNER=present`):
 
 | The Dokumentum AI owns | The Matrix uses |
 | --- | --- |
-| :80, :443, UDP 1900 (its ViVeSecBox adapter), :8443, loopback 8098, 11000, 18083–18086, 18200 | loopback 8080, 8088, 8090, 8097, 3310, 18476; :7476 for the tunnel front |
+| :80, :443, UDP 1900 (its ViVeSecBox adapter), :8443, loopback 8098, 11000, 18083–18086, 18200 | loopback 8080, 8088, 8090, 8097, 8086, 3310, 18476; :7476 for the tunnel front |
 | Ollama on 127.0.0.1:11434 with its models | that Ollama, read-only: no pull, no delete, the same `num_ctx` (65536); or its own (`MATRIX_OLLAMA=own`, below) |
 | `table inet vivesec_prep_v2` (ViVeSec prep firewall, rewritten every 30 s) | nothing, unless `MATRIX_TUNNEL_FIREWALL=dropin-dev`; its own `table inet vivesec_matrix` only once the Dokumentum AI has left (`MATRIX_FIREWALL`, below) |
 
@@ -438,10 +439,26 @@ sudo python3 spark_install.py            # --resume after a failure, --only PHAS
 sudo python3 spark_install.py status
 ```
 
-Phases: `preflight firewall vault ollama gate dirs images clamav auth graph core tunnel web updater verify` (`--list`). The
+Phases: `preflight firewall vault ollama gate dirs images clamav render auth graph core tunnel web updater verify` (`--list`). The
 image phase builds on the Spark and needs Docker Hub and the package mirrors;
 offline images come with the signed kit (M2). A failed container start brings
 the previous container back.
+
+### Deck renderer (`MATRIX_DECK_RENDER`)
+
+The `render` phase runs the deck renderer ([deck_render](../../deck_render/README.md)):
+LibreOffice draws each slide of the decks the adapters write, for the previews
+before the download and the model's visual check. It is on by default
+(`MATRIX_DECK_RENDER=on`, an unknown value is off) and every adapter gets
+`ADAPTER_DECK_RENDER_URL=http://127.0.0.1:MATRIX_DECK_RENDER_PORT` (8086). The
+container `vivesec-deck-render` runs in a network namespace of its own (not the
+host's: the loopback services, the Ollama and the GPU gate among them, are out of
+its reach), with its port published on `127.0.0.1` only, a read-only root, `/tmp`
+as a tmpfs, no capabilities, 2 GB of memory and 256 processes at most. A release
+kit brings the image (built and tested by `pack_release.py`); a source kit builds
+it on the Spark (Debian packages) and runs its tests and a real render inside the
+image first. `off` removes the container; the decks are then written as before,
+without pictures.
 
 ### Relationship analysis and product behaviour
 

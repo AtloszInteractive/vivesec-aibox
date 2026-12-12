@@ -54,6 +54,7 @@ import {
   adapterTaskProposal,
   adapterTaskRefine,
   adapterTaskSave,
+  adapterTaskPreview,
   adapterTaskStart,
   adapterTaskSubmit,
   adapterTaskSuggest,
@@ -582,6 +583,16 @@ export function saveOfficeTask(
   output?: "template" | "report",
 ): Promise<OfficeSaveResult> {
   return adapterTaskSave(jobId, format, { drive }, utcOffset, output);
+}
+
+/** The slide pictures of a task's deck before it is saved. */
+export function previewOfficeTask(
+  jobId: string,
+  output: "template" | "report" | undefined,
+  drive?: string,
+  utcOffset?: number,
+) {
+  return adapterTaskPreview(jobId, output, { drive }, utcOffset);
 }
 
 /** The library templates the caller may choose as the sample of a task. */

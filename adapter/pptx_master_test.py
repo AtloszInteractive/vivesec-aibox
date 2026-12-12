@@ -333,18 +333,113 @@ class LayoutLibraryTest(unittest.TestCase):
         self.assertLess(two.index("L1"), two.index("stable"))
         self.assertLess(two.index("slower"), two.index("Both run"))
 
-    def test_a_master_without_those_layouts_gets_them_as_lines(self):
+    def test_a_master_without_those_layouts_gets_the_columns_drawn(self):
         out = unzip(build(DESIGNED))
-        self.assertEqual(layout_type(out, 4), "obj")
-        self.assertIn("L1: stable", out["ppt/slides/slide4.xml"].decode("utf-8"))
+        xml = out["ppt/slides/slide4.xml"].decode("utf-8")
+        self.assertIn('name="Column 1 heading"', xml)
+        self.assertIn('name="Divider 1"', xml)
+        self.assertLess(xml.index(">L1<"), xml.index(">stable<"))
+        self.assertLess(xml.index("Both run"), xml.index(">L1<"))
         self.assertIn(b"Results", out["ppt/slides/slide2.xml"])
         self.assertEqual(out["ppt/slides/slide3.xml"].count(b'name="KPI '), 4)
+
+    def test_three_columns_are_drawn_with_two_dividers_on_any_master(self):
+        three = dict(DESIGNED[3], bullets=[], columns=[
+            {"heading": "North", "bullets": ["Risk: late delivery"]},
+            {"heading": "South", "bullets": ["stable"]},
+            {"heading": "East", "bullets": ["new customers"]}])
+        for raw in (docgen.render_pptx("", "Q4", slides=[three]), build([three])):
+            ooxml_guard.check(raw, "pptx", name="c.pptx")
+            out = unzip(raw)
+            self.assertEqual(layout_type(out, 1), "titleOnly")
+            xml = out["ppt/slides/slide1.xml"].decode("utf-8")
+            self.assertEqual(xml.count('name="Divider '), 2)
+            self.assertEqual(xml.count('<p:cxnSp>'), 5)      # 2 dividers, 3 heading rules
+            tops = [offsets(xml, 'name="Column %d heading"' % n)[0] for n in (1, 2, 3)]
+            self.assertEqual(len(set(tops)), 1)
+            lefts = [re.search(r'name="Column %d heading".*?<a:off x="(\d+)"' % n, xml).group(1)
+                     for n in (1, 2, 3)]
+            self.assertEqual(lefts, sorted(lefts, key=int))
+            self.assertIn('b="1" dirty="0"><a:latin typeface="+mn-lt"/></a:rPr><a:t>Risk</a:t>',
+                          xml)
+
+    def test_the_two_column_layout_gets_a_divider_between_its_columns(self):
+        xml = unzip(docgen.render_pptx("", "Q4", slides=DESIGNED))["ppt/slides/slide4.xml"]
+        self.assertIn(b'name="Divider 1"', xml)
 
     def test_key_figures_beside_a_chart_become_lines(self):
         slide = dict(DESIGNED[2], chart=DECK[3]["chart"])
         xml = unzip(build([slide]))["ppt/slides/slide1.xml"].decode("utf-8")
         self.assertNotIn('name="KPI ', xml)
         self.assertIn("84,6% \u2013 OEE", xml)
+
+    def test_a_bullets_key_words_are_bold(self):
+        self.assertEqual(pptx_master.split_head("Budapest: half of the revenue"),
+                         ("Budapest", ": ", "half of the revenue"))
+        self.assertEqual(pptx_master.split_head("Risk \u2013 the late delivery")[0], "Risk")
+        for text in ("84,6% \u2013 OEE", "Meeting at 12:30 today",
+                     "The line stopped because the order came late: we waited", "x: ab"):
+            self.assertIsNone(pptx_master.split_head(text), text)
+        xml = unzip(build([{"title": "Budapest: big", "bullets": [
+            "Budapest: half of the revenue", "No head here"]}]))["ppt/slides/slide1.xml"]
+        xml = xml.decode("utf-8")
+        self.assertIn('b="1" dirty="0"/><a:t>Budapest</a:t></a:r><a:r><a:rPr lang="en-US" '
+                      'dirty="0"/><a:t>: half of the revenue</a:t>', xml)
+        self.assertIn("<a:t>Budapest: big</a:t>", xml)
+        self.assertEqual(task_report._deck_lines("- **Risk** \u2013 late delivery\n**Plain**"),
+                         ["Risk: late delivery", "Plain"])
+
+    def test_a_comparison_layout_takes_the_column_headings(self):
+        layouts = template_set.LAYOUTS + (
+            ("slideLayout4.xml", "twoObj", "Two Content", (
+                ("title", None, 609600, 274638, 10972800, 1143000),
+                ("obj", 1, 609600, 1600200, 5334000, 4525963),
+                ("obj", 2, 6248400, 1600200, 5334000, 4525963))),
+            ("slideLayout5.xml", "twoTxTwoObj", "Comparison", (
+                ("title", None, 609600, 274638, 10972800, 1143000),
+                ("body", 1, 609600, 1600200, 5334000, 640000),
+                ("obj", 2, 609600, 2300000, 5334000, 3800000),
+                ("body", 3, 6248400, 1600200, 5334000, 640000),
+                ("obj", 4, 6248400, 2300000, 5334000, 3800000))))
+        raw = template_set.pptx([], "Northern Light", template=True, layouts=layouts)
+        template = pptx_master.Template(ooxml_guard.check(raw, "pptx", name="c.potx"))
+        self.assertEqual((template.two.name, template.compare.name),
+                         ("Two Content", "Comparison"))
+        out = unzip(build([DESIGNED[3], dict(DESIGNED[3], columns=[
+            {"heading": "", "bullets": ["stable"]}, {"heading": "L2", "bullets": ["x"]}])],
+            raw=raw))
+        self.assertEqual([layout_type(out, n) for n in (1, 2)], ["twoTxTwoObj", "twoObj"])
+        xml = out["ppt/slides/slide1.xml"].decode("utf-8")
+        self.assertIn('name="Left heading"', xml)
+        self.assertIn('<p:ph type="body" idx="3"/>', xml)
+        self.assertLess(xml.index('idx="1"'), xml.index(">L1<"))
+        self.assertLess(xml.index(">L1<"), xml.index('idx="2"'))
+        self.assertLess(xml.index('idx="2"'), xml.index("stable"))
+        self.assertIn("Both run", xml)
+        ooxml_guard.check(build([DESIGNED[3]], raw=raw), "pptx", name="d.pptx")
+
+    def test_custom_layouts_are_known_by_their_shape_and_name(self):
+        layouts = template_set.LAYOUTS + (
+            ("slideLayout4.xml", "cust", "Szakasz elv\u00e1laszt\u00f3", (
+                ("title", None, 609600, 2500000, 10972800, 1143000),)),
+            ("slideLayout5.xml", "cust", "Dupla", (
+                ("title", None, 609600, 274638, 10972800, 1143000),
+                ("body", 1, 609600, 1600200, 5334000, 4525963),
+                ("body", 2, 6248400, 1600200, 5334000, 4525963))),
+            ("slideLayout6.xml", "cust", "K\u00e9p \u00e9s sz\u00f6veg", (
+                ("title", None, 609600, 274638, 10972800, 1143000),
+                ("body", 1, 609600, 1600200, 2000000, 4525963),
+                ("body", 2, 3000000, 1600200, 8500000, 4525963))))
+        raw = template_set.pptx([], "Northern Light", template=True, layouts=layouts)
+        template = pptx_master.Template(ooxml_guard.check(raw, "pptx", name="c.potx"))
+        self.assertEqual(template.section.name, "Szakasz elv\u00e1laszt\u00f3")
+        self.assertEqual(template.two.name, "Dupla")
+        self.assertIsNone(template.compare)
+        out = unzip(build(DESIGNED, raw=raw))
+        self.assertIn(b"slideLayout4.xml", out["ppt/slides/_rels/slide2.xml.rels"])
+        self.assertIn(b'<p:ph type="body" idx="2"/>', out["ppt/slides/slide4.xml"])
+        plain = pptx_master.Template(ooxml_guard.check(sample(), "pptx", name="s.potx"))
+        self.assertEqual((plain.section, plain.two, plain.compare), (None, None, None))
 
 
 def long_table(rows, columns=3, text="Summary"):
@@ -376,6 +471,16 @@ class TableSlideTest(unittest.TestCase):
         text_y, text_cy = offsets(xml, 'name="Content"')
         table_y, _ = offsets(xml, "<p:graphicFrame>")
         self.assertGreaterEqual(table_y, text_y + text_cy)
+
+    def test_a_short_table_grows_to_fill_the_slide_a_long_one_does_not(self):
+        short = pptx_master.split_slides([long_table(4)])[0]["table"]["size"]
+        wide = pptx_master.split_slides([long_table(4, columns=6)])[0]["table"]["size"]
+        self.assertEqual((short, wide), (1800, 1400))
+        sizes = [s["table"]["size"] for s in pptx_master.split_slides([long_table(40)])]
+        self.assertEqual(set(sizes), {1200})
+        fixed = long_table(4)
+        fixed["table"]["size"] = 1000
+        self.assertEqual(pptx_master.split_slides([fixed])[0]["table"]["size"], 1000)
 
     def test_a_twelve_row_table_with_a_line_of_text_is_one_slide(self):
         slide = long_table(12, columns=4)

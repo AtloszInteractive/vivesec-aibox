@@ -328,6 +328,37 @@ class ContainerArgsTest(unittest.TestCase):
                             if key.endswith(("_DIR", "_PATH"))
                             and key not in ("ADAPTER_DRIVE_PREFIX", "ADAPTER_COMPANY_DIR")))
 
+    def test_the_deck_renderer_is_on_in_its_own_locked_container_and_off_takes_it_away(self):
+        env = self.env_of(si.adapter_args(self.conf, "k" * 64))
+        self.assertEqual(env["ADAPTER_DECK_RENDER_URL"], "http://127.0.0.1:8086")
+        args = si.deck_render_args(self.conf)
+        self.assertIn("127.0.0.1:8086:8086", args)
+        for flag in ("--read-only", "--cap-drop", "no-new-privileges", "--memory", "--pids-limit"):
+            self.assertIn(flag, args)
+        self.assertNotIn("host", args)
+        calls = []
+
+        def fake_run(*args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with mock.patch.object(si, "kit_info", return_value={"images": [
+                {"name": "vivesec-deck-render", "id": "sha256:" + "c" * 64}]}), \
+                mock.patch.object(si, "run", side_effect=fake_run), \
+                mock.patch.object(si, "wait_for"):
+            si.phase_render(self.conf)
+        started = [call for call in calls if call[:2] == ("docker", "run")][0]
+        self.assertEqual(started[started.index("--network") + 1], "bridge")
+        self.assertEqual(started[-1], "vivesec-deck-render:latest")
+        conf, warnings = si.settings("MATRIX_DECK_RENDER=maybe\n", env={})
+        self.assertEqual((conf["MATRIX_DECK_RENDER"], len(warnings)), ("off", 1))
+        self.assertNotIn("ADAPTER_DECK_RENDER_URL", self.env_of(si.adapter_args(conf, "k" * 64)))
+        calls.clear()
+        with mock.patch.object(si, "run", side_effect=fake_run):
+            si.phase_render(conf)
+        self.assertIn(("docker", "rm", "-f", "vivesec-deck-render"), calls)
+        self.assertRaises(si.InstallError, si.settings, "ADAPTER_DECK_RENDER_URL=http://x", {})
+
     def test_ui_listens_on_loopback_only(self):
         env = self.env_of(si.ui_args(self.conf))
         self.assertEqual((env["HOST"], env["NITRO_HOST"], env["ADAPTER_INTEGRATION"]),

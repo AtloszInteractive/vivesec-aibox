@@ -1409,6 +1409,44 @@ class TaskPresentationTest(TaskHttpCase):
             self.check_deck(content)
             self.assertEqual(self.task("save", job_id, format="docx")[0], 200)
 
+    def test_the_deck_is_previewed_before_the_approval_as_the_save_builds_it(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"x" * 8
+        drawn = []
+
+        class Renderer:
+            enabled = True
+
+            def __init__(self, pages):
+                self.pages = pages
+
+            def render(self, data, width=None):
+                drawn.append((data, width))
+                return self.pages
+
+        job_id, view = self.run_deck(None)
+        self.assertFalse(view["deck_preview"])
+        self.assertEqual(self.task("preview", job_id)[1]["error"], "preview_off")
+        with patch.object(self.service, "DECK_RENDER", Renderer([png, png])), \
+                patch.object(self.service, "_DECK_PREVIEWS", {}):
+            self.assertTrue(self.task("get", job_id)[1]["deck_preview"])
+            status, body = self.task("preview", job_id, utc_offset=0)
+            self.assertEqual((status, body["count"], body["output"], body["format"]),
+                             (200, 2, "report", "pptx"), body)
+            self.assertEqual(base64.b64decode(body["pages"][0]), png)
+            deck, width = drawn[0]
+            self.assertEqual(width, self.service.DECK_PREVIEW_WIDTH)
+            ooxml_guard.check(deck, "pptx", name="p.pptx")
+            self.assertEqual(self.service._deck_pictures(deck), [png, png])
+            self.assertEqual(len(drawn), 1)            # the same deck again: not drawn twice
+            status, body = self.task("preview", job_id, format="docx")
+            self.assertEqual((status, body["error"]), (400, "preview_unsupported"))
+        with patch.object(self.service, "DECK_RENDER", Renderer(None)), \
+                patch.object(self.service, "_DECK_PREVIEWS", {}):
+            status, body = self.task("preview", job_id, utc_offset=0)
+            self.assertEqual((status, body["error"]), (503, "preview_unavailable"))
+        # a preview is no approval and saves nothing
+        self.assertEqual(self.task("save", job_id, format="pptx")[1]["error"], "not_approved")
+
 
 SHEET = ROOM + "/termek/FL-Konzol_termekadatlap.txt"
 SHEET_TEXT = ("FL-Konzol termékadatlap\nTípus: FL-200 fali konzol\nTeherbírás: 45 kg\n"
@@ -1531,8 +1569,8 @@ class TaskProseTest(TaskHttpCase):
         for slide, title in zip(slides[1:], ("Termékáttekintés", "Műszaki adatok", "Előnyök",
                                              "Kapcsolat")):
             self.assertTrue(slide.startswith(title), slide)
-        self.assertIn("Teherbírás: 45 kg", slides[2])
-        self.assertIn("Tömeg: [KITÖLTENDŐ] kg", slides[2])     # 3,7 is in no source
+        self.assertIn("Teherbírás|: 45 kg", slides[2])     # the key words are a bold run
+        self.assertIn("Tömeg|: [KITÖLTENDŐ] kg", slides[2])     # 3,7 is in no source
         self.assertNotIn("3,7", "".join(slides))
 
     def test_an_outline_file_with_a_planner_that_finds_no_task_of_its_own(self):

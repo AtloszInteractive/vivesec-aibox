@@ -4317,7 +4317,7 @@ sample's old one.
   the deck: a cover, action titles (the slide's message, not a topic), at most
   5 short bullets a slide, a closing slide (conclusions, next steps), and each
   slide a `kind` (`agenda`, `section`, `bullets`, `kpi`, `chart`, `table`,
-  `comparison`) with its key figures, chart, table, two columns and the
+  `comparison`, `columns`) with its key figures, chart, table, two or three columns and the
   presenter's `notes` (the assumptions and open questions go there). A chart
   only names a stored table, its label column and 1–3 numeric columns
   (`bar`/`line`/`pie`, 2–12 rows); its data are drawn from the rows, never the
@@ -4341,6 +4341,33 @@ sample's old one.
   without a section or two-content layout (`secHead`, `twoObj`), or a slide with
   a chart or a table too, gets the columns and the figures as lines of text
   ("L1: stable; …", "84,6% – OEE").
+- **More of a company master** (`pptx_master.Template`). Its comparison layout
+  (`twoTxTwoObj`: a heading above each of two contents) takes a `comparison`
+  whose columns both have a heading (the headings in their own placeholders),
+  or every comparison when it has no two-content layout. A custom (`cust`)
+  layout counts too: one with two side-by-side bodies of similar width under its
+  title is the two-content layout, one with a short heading above each is the
+  comparison, one named a section ("Section", "Divider", "Szakasz", "Fejezet",
+  "Elválasztó", "Abschnitt", "Afsnit", "Kapitel") with a title the divider. A
+  table with no size of its own grows to the largest size at which it still fits
+  one slide with its text (up to 18 pt for at most 4 columns, 14 pt for 5–6),
+  so a short table is no longer small at the top of an empty slide; a long one
+  keeps 12 pt (10 pt for 5–6 columns) and goes on over more slides.
+- **Slide pictures** (`deck_render_client.py`). With `ADAPTER_DECK_RENDER_URL`
+  (the deck renderer, [deck_render](../deck_render/README.md); loopback only, a
+  non-loopback host is refused) the adapter can get a PNG of each slide of a deck
+  it wrote; `ADAPTER_DECK_RENDER_TIMEOUT` (240 s) bounds the wait. Off, down, busy
+  or a deck it cannot draw: no pictures, the deck itself is never held back. The
+  Spark installer sets the URL (`MATRIX_DECK_RENDER=on`); the Jetson leaves it unset.
+  **Preview**: `POST /api/v1/ui/task/preview {job_id, output?, utc_offset?}` builds
+  a finished task's deck as `/ui/task/save` with `format: "pptx"` would (the same
+  output, master, scope and ACL now) and answers `{pages: [base64 PNG], count,
+  width: 960}`; it needs no approval and saves nothing. `404 preview_off` without
+  a renderer, `400 preview_unsupported` for an output that is not a deck, `409
+  no_draft`, `503 preview_unavailable` when it could not be drawn. The last 6 decks'
+  pictures are kept in memory by digest. `/ui/task/get` tells `deck_preview: true`
+  when the renderer is configured; the task panel then offers the slide preview
+  (thumbnails and a large slide) next to the save buttons.
 - **Native charts** (`deck_chart.py`). A slide's chart (a designed slide's
   `bar`/`line`/`pie` of up to 3 series and 12 categories, or the points of a chat
   answer's `Chart:` line) is a `c:chart` part under the slide's text, on the
@@ -4352,7 +4379,29 @@ sample's old one.
   of positive values, else it is drawn as bars. Values clustered far from zero
   start the value axis at a round number below them (its labels show where);
   the chart's alternative text lists the values. A chart of fewer than 2 points
-  is left out.
+  is left out. The value axis reads percent when every label does (`0%` for
+  fractions, `0"%"` for percentage points), so a bar labelled 60,9% does not
+  stand on an axis of 0,6.
+- **Text slides** (office-teszt-8 feedback). A bullet that opens with a few key
+  words and a colon (or a dash) shows them bold ("**Budapest**: half of the
+  revenue"; at most 6 words, a model's leading `**…**` becomes the same); the
+  design and fill prompts ask for such bullets. A paragraph too long for one
+  bullet becomes one bullet per sentence (abbreviations such as "Kft." do not
+  end one) when each sentence fits, the whole paragraph in the notes.
+- **Columns** (`kind: "columns"`; `comparison` is the same with two). A designed
+  slide may group its points into 2 or 3 columns, each a heading and at most 4
+  bullets. Two columns on a master with a two-content layout take it, with an
+  accent divider between them; three, or two on a master without that layout,
+  are drawn in the body's place: a heading in the title font over an accent
+  rule, accent bullets, vertical dividers, the slide's own bullets as a lead
+  above, the text the largest size at which every column fits.
+- **A chart in every deck that can have one.** The design prompt asks for at
+  least one chart where a table can be drawn. A designed deck with no chart gets
+  one after its first content slide, drawn by the code from a stored table the
+  deck does not show as a table: 2–12 rows, distinct labels, no total row
+  ("Összesen", "Total", "Summe", "I alt"…), one number column (the method's
+  extract column, else the one the table's name names, else the first); whole
+  years as labels draw a line. Its title is the table's name.
 - **Speaker notes** (`pptx_master.py`). What a slide does not show (the bullets
   past the fifth, the whole of a shortened bullet, a bullet the slide's table
   repeats, a designed slide's `notes`, the report's assumptions and open

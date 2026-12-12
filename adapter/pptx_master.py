@@ -12,6 +12,12 @@ fonts, colours and the logo come from the master:
                  (the text, when the slide has one, above it)
     chart        the content layout, a native chart (deck_chart: bar, line or
                  pie, literal data, no workbook) below the bullets
+    section      secHead, else a custom layout named a section, with a title
+    two columns  twoTxTwoObj (headings in their placeholders) or twoObj, else a
+                 custom layout of the same shape, an accent divider between them
+    columns      three columns, or two on a master without such a layout: drawn
+                 in the body's place (heading, accent rule, bullets) with
+                 vertical accent dividers, on the title-only layout
 
 A slide is a dict: {"title", "bullets": [..], "body": [..], "chart": {...},
 "table": {"header", "rows", "align"}, "note", "notes", "cover": bool, "final": bool}
@@ -35,6 +41,7 @@ the sample's master. Pure stdlib.
 """
 import os
 import posixpath
+import re
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -50,6 +57,7 @@ DEFAULT_MAX_SLIDES = 30
 MAX_SLIDES_LIMIT = 200
 TABLE_COLUMNS = 6
 TABLE_SIZES = (1200, 1100, 1000)    # the table's type: the largest at which the rows fit one slide
+GROW_SIZES = ((4, 1800), (6, 1400))  # a short table of at most N columns grows up to this size
 MIN_ROWS = 3                        # rows that must fit under a text, else the table goes on its own slide
 NOTE_RESERVE = 500000               # EMU kept under a table for its note
 LINES_PER_SLIDE = 7
@@ -209,12 +217,16 @@ def _table_slides(slide, chunks, area, chain):
                                          docgen.TABLE_TEXT_SIZE) + docgen.TABLE_GAP
     base = table.get("size") or (1200 if len(header) <= 4 else 1000)
     sizes = [size for size in TABLE_SIZES if size <= base] or [base]
+    largest = sizes[0]
+    if not table.get("size"):
+        top = next((size for columns, size in GROW_SIZES if len(header) <= columns), base)
+        sizes = list(range(top, base, -200)) + sizes
     for size in sizes:
         pages = _paginate(header, rows, width, size, first_room, full_room, bool(last))
         if len(pages) == 1 and pages[0] is not None:
             break
     else:
-        size = sizes[0]
+        size = largest
         pages = _paginate(header, rows, width, size, first_room, full_room, bool(last))
     specs = [(chunk, None) for chunk in lead]
     if last and pages[0] is None:
@@ -326,6 +338,7 @@ class Layout:
         self.title_frame = ((self.title or self.ctr or {}).get("frame")
                             or (master_title or {}).get("frame"))
         self.body_frame = (self.body or {}).get("frame") or (master_body or {}).get("frame")
+        self.columns = None
 
     @property
     def kind(self):
@@ -340,6 +353,84 @@ def _pick(layouts, kind, preferred):
     found = [layout for layout in layouts if layout.kind == kind]
     return next((layout for layout in found if layout.type == preferred),
                 found[0] if found else None)
+
+
+_CUSTOM = (None, "cust")
+_SECTION_NAMES = ("section", "divider", "szakasz", "fejezet", "elválasztó", "abschnitt",
+                  "afsnit", "kapitel")
+_COLUMN_SLACK = 91440   # EMU two columns may overlap and still be side by side
+
+
+def _named(layout, words):
+    name = (layout.name or "").lower()
+    return any(word in name for word in words)
+
+
+def _columns(bodies):
+    """[(heading | None, content)] of a layout's two side-by-side columns: two body
+    placeholders, or four (a short heading above each content), with their frames;
+    else None."""
+    framed = [ph for ph in bodies if ph["frame"]]
+    if len(framed) not in (2, 4) or len(framed) != len(bodies):
+        return None
+    framed.sort(key=lambda ph: (ph["frame"][0], ph["frame"][1]))
+    half = len(framed) // 2
+    left, right = framed[:half], framed[half:]
+    if max(ph["frame"][0] + ph["frame"][2] for ph in left) > \
+            min(ph["frame"][0] for ph in right) + _COLUMN_SLACK:
+        return None
+    pairs = []
+    for column in (left, right):
+        column.sort(key=lambda ph: ph["frame"][1])
+        if len(column) == 1:
+            pairs.append((None, column[0]))
+            continue
+        head, content = column
+        if head["frame"][3] >= content["frame"][3] or \
+                head["frame"][1] + head["frame"][3] > content["frame"][1] + _COLUMN_SLACK:
+            return None
+        pairs.append((head, content))
+    widths = [content["frame"][2] for _, content in pairs]
+    return pairs if min(widths) >= 0.6 * max(widths) else None
+
+
+def _two(layouts):
+    """The two-content layout: a twoObj one, else a custom one with two side-by-side
+    bodies under its title."""
+    for layout in layouts:
+        if layout.type == "twoObj" and layout.title is not None and len(layout.bodies) >= 2:
+            layout.columns = _columns(layout.bodies[:2]) or \
+                [(None, ph) for ph in layout.bodies[:2]]
+            return layout
+    for layout in layouts:
+        if layout.type in _CUSTOM and layout.title is not None and layout.ctr is None:
+            pairs = _columns(layout.bodies)
+            if pairs and len(layout.bodies) == 2:
+                layout.columns = pairs
+                return layout
+    return None
+
+
+def _compare(layouts):
+    """The comparison layout: a heading and a content in each of two columns
+    (twoTxTwoObj, or a custom layout of that shape)."""
+    for layout in sorted(layouts, key=lambda layout: layout.type != "twoTxTwoObj"):
+        if layout.type in ("twoTxTwoObj",) + _CUSTOM and layout.title is not None and \
+                layout.ctr is None:
+            pairs = _columns(layout.bodies)
+            if pairs and all(head is not None for head, _ in pairs):
+                layout.columns = pairs
+                return layout
+    return None
+
+
+def _section(layouts):
+    """The section's divider: secHead, else a custom layout named so ("Section",
+    "Szakasz", ..) with a title."""
+    return next((layout for layout in layouts if layout.type == "secHead"
+                 and layout.title is not None), None) or \
+        next((layout for layout in layouts if layout.type in _CUSTOM and layout.ctr is None
+              and layout.title is not None and _named(layout, _SECTION_NAMES)), None)
 
 
 class Template:
@@ -365,10 +456,9 @@ class Template:
                 self.master = master
                 self.cover = _pick(layouts, "cover", "title")
                 self.title_only = _pick(layouts, "title_only", "titleOnly")
-                self.section = next((layout for layout in layouts if layout.type == "secHead"
-                                     and layout.title is not None), None)
-                self.two = next((layout for layout in layouts if layout.type == "twoObj"
-                                 and layout.title is not None and len(layout.bodies) >= 2), None)
+                self.section = _section(layouts)
+                self.two = _two(layouts)
+                self.compare = _compare(layouts)
                 self.layouts = layouts
                 return
         raise FillError("no_layout", "no layout with a title and a body")
@@ -406,11 +496,45 @@ class Template:
 
 # -- the slides --------------------------------------------------------------------------
 
+_HEAD = re.compile(r"^(?P<head>[^:\u2013\u2014\n]{2,60}?)(?P<sep>:\s+|\s+[\u2013\u2014-]\s+)"
+                   r"(?P<rest>\S.*)$", re.S)
+HEAD_WORDS = 6
+
+
+def split_head(text):
+    """(head, separator, rest) of a bullet that opens with its key words ("Budapest: half
+    of the revenue", "Risk \u2013 the late delivery"), else None. The head is at most
+    HEAD_WORDS words with a letter in them, not a sentence."""
+    match = _HEAD.match(str(text or ""))
+    if not match:
+        return None
+    head = match.group("head").strip()
+    if (len(head.split()) > HEAD_WORDS or not re.search(r"[^\W\d_]", head)
+            or head.endswith((".", ",", ";")) or len(match.group("rest")) < 3):
+        return None
+    return head, match.group("sep"), match.group("rest")
+
+
+def _runs(text, lang, size=None, bold=False, extra="", head=True):
+    """The runs of a paragraph: a bullet's key words (split_head) bold, the rest plain."""
+    size_attr = ' sz="%d"' % size if size else ""
+
+    def run(part, strong):
+        props = '<a:rPr lang="%s"%s%s dirty="0"%s' % (
+            lang, size_attr, ' b="1"' if strong else "",
+            ">%s</a:rPr>" % extra if extra else "/>")
+        return '<a:r>%s<a:t>%s</a:t></a:r>' % (props, docgen.escape(docgen._xml_clean(part)))
+
+    parts = split_head(text) if head and not bold else None
+    if parts is None:
+        return run(text, bold)
+    key, sep, rest = parts
+    return run(key, True) + run(sep + rest, False)
+
+
 def _para(text, lang, bullet=True, bold=False, size=None):
     props = "" if bullet else '<a:pPr marL="0" indent="0"><a:buNone/></a:pPr>'
-    return ('<a:p>%s<a:r><a:rPr lang="%s"%s%s dirty="0"/><a:t>%s</a:t></a:r></a:p>'
-            % (props, lang, ' sz="%d"' % size if size else "", ' b="1"' if bold else "",
-               docgen.escape(docgen._xml_clean(text))))
+    return "<a:p>%s%s</a:p>" % (props, _runs(text, lang, size, bold, head=bullet))
 
 
 def _placeholder(shape_id, name, ph, paragraphs, frame=None):
@@ -467,13 +591,93 @@ def _card(shape_id, number, frame, kpi, lang):
 
 
 CARD_GAP = 228600
+MAX_COLUMNS = 3
+COLUMN_GAP = 457200         # between two drawn columns; their divider is in its middle
+COLUMN_HEAD = 548640        # a drawn column's heading
+COLUMN_SIZES = {2: (2400, 2000, 1800, 1600, 1400), 3: (2000, 1800, 1600, 1400, 1200)}
+
+
+def _line(shape_id, name, x, y, cx, cy, width=12700):
+    """A straight line in the theme's accent (a column's divider, a heading's rule)."""
+    return ('<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="%d" name="%s"/><p:cNvCxnSpPr/><p:nvPr/>'
+            '</p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/>'
+            '</a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="%d">'
+            '<a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:ln></p:spPr></p:cxnSp>'
+            % (shape_id, docgen.escape(name), x, y, cx, cy, width))
+
+
+def _box(shape_id, name, frame, paragraphs, anchor="t"):
+    x, y, cx, cy = frame
+    return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name="%s"/><p:cNvSpPr txBox="1"/><p:nvPr/>'
+            '</p:nvSpPr><p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm>'
+            '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody>'
+            '<a:bodyPr wrap="square" lIns="0" rIns="0" anchor="%s"><a:noAutofit/></a:bodyPr>'
+            '<a:lstStyle/>%s</p:txBody></p:sp>'
+            % (shape_id, docgen.escape(name), x, y, cx, cy, anchor,
+               "".join(paragraphs) or "<a:p/>"))
+
+
+def _bullet_para(text, lang, size):
+    """A bullet of a drawn text box: the accent's dot, its key words bold, theme font."""
+    return ('<a:p><a:pPr marL="228600" indent="-228600"><a:spcBef><a:spcPts val="600"/>'
+            '</a:spcBef><a:buClr><a:schemeClr val="accent1"/></a:buClr><a:buFont'
+            ' typeface="Arial"/><a:buChar char="\u2022"/></a:pPr>%s</a:p>'
+            % _runs(text, lang, size, extra='<a:latin typeface="+mn-lt"/>'))
+
+
+def _drawn_columns(next_id, area, columns, lead, lang):
+    """(shapes, next id) of 2 or 3 columns drawn in the body's place on any master: each a
+    heading over an accent rule and its bullets, a vertical accent line between two;
+    the slide's own bullets (`lead`) above them."""
+    x, y, cx, cy = area
+    shapes = []
+    count = len(columns)
+    sizes = COLUMN_SIZES[count]
+    if lead:
+        height = min(docgen.text_height([(text, True) for text in lead], cx, sizes[1]),
+                     int(cy * 0.3))
+        shapes.append(_box(next_id, "Text", (x, y, cx, height),
+                           [_bullet_para(text, lang, sizes[1]) for text in lead]))
+        next_id += 1
+        y, cy = y + height + CARD_GAP, cy - height - CARD_GAP
+    width = (cx - COLUMN_GAP * (count - 1)) // count
+    body_h = cy - COLUMN_HEAD - 91440
+    size, used = sizes[-1], body_h
+    for candidate in sizes:
+        heights = [docgen.text_height([(str(text), True) for text in column.get("bullets") or []],
+                                      width, candidate) for column in columns]
+        if max(heights) <= body_h:
+            size, used = candidate, max(heights)
+            break
+    rule_h = min(cy, max(COLUMN_HEAD + 91440 + used + 182880, int(cy * 0.6)))
+    for number, column in enumerate(columns):
+        left = x + number * (width + COLUMN_GAP)
+        if number:
+            shapes.append(_line(next_id, "Divider %d" % number, left - COLUMN_GAP // 2, y, 0,
+                                rule_h))
+            next_id += 1
+        heading = str(column.get("heading") or "")
+        shapes.append(_box(next_id, "Column %d heading" % (number + 1),
+                           (left, y, width, COLUMN_HEAD),
+                           ['<a:p><a:pPr marL="0" indent="0"><a:buNone/></a:pPr>%s</a:p>'
+                            % _runs(heading, lang, size + 400, bold=True,
+                                    extra='<a:latin typeface="+mj-lt"/>')], anchor="b"))
+        shapes.append(_line(next_id + 1, "Column %d rule" % (number + 1), left,
+                            y + COLUMN_HEAD + 45720, width, 0, 19050))
+        shapes.append(_box(next_id + 2, "Column %d" % (number + 1),
+                           (left, y + COLUMN_HEAD + 91440, width, body_h),
+                           [_bullet_para(str(text), lang, size)
+                            for text in column.get("bullets") or []]))
+        next_id += 3
+    return shapes, next_id
 
 
 def _slide_xml(slide, template, lang):
     """(xml, layout) of one slide on the master's layouts. A designed slide's "kind"
     section takes the master's section layout, its two "columns" the two-content
-    layout and its "kpis" cards above its text; a master without such a layout (or a
-    slide with a table or a chart) gets them as lines of text."""
+    layout (a divider drawn between them), three columns or a master without such a
+    layout get them drawn side by side, its "kpis" cards above its text; beside a
+    table or a chart they are lines of text."""
     cover = slide.get("cover") and template.cover is not None
     table, chart = slide.get("table"), slide.get("chart")
     if chart and deck_chart.data(chart) is None:
@@ -483,8 +687,12 @@ def _slide_xml(slide, template, lang):
     plain = not (cover or table or chart)
     section = (plain and slide.get("kind") == "section" and template.section is not None
                and not (kpis or columns))
-    two = plain and len(columns) == 2 and template.two is not None and not kpis
-    if columns and not two:
+    two = plain and len(columns) == 2 and not kpis and (template.two or template.compare)
+    if two and template.compare is not None and (
+            template.two is None or all(str(c.get("heading") or "").strip() for c in columns)):
+        two = template.compare
+    drawn = plain and not two and not kpis and 2 <= len(columns) <= MAX_COLUMNS
+    if columns and not (two or drawn):
         bullets = _flat_columns(columns) + bullets
     cards = kpis if plain else []
     if kpis and not cards:
@@ -494,7 +702,9 @@ def _slide_xml(slide, template, lang):
     elif section:
         layout = template.section
     elif two:
-        layout = template.two
+        layout = two
+    elif drawn:
+        layout = template.title_only or template.content
     elif table:
         layout = template.content if (bullets or body) else (template.title_only or template.content)
     elif not (bullets or body or chart or cards):
@@ -530,15 +740,21 @@ def _slide_xml(slide, template, lang):
                                         for text in bullets + body]))
             next_id += 1
     elif two:
-        frames = [ph.get("frame") for ph in layout.bodies[:2]]
+        pairs = layout.columns
+        frames = [content.get("frame") for _, content in pairs]
         extra = bullets + body
         below = extra and all(frames)
         if below:
             frames = [(x, y, cx, int(cy * 0.7)) for x, y, cx, cy in frames]
-        for number, (ph, column) in enumerate(zip(layout.bodies, columns)):
-            paragraphs = [_para(str(column.get("heading") or ""), lang, bullet=False,
-                                bold=True)] + [_para(str(text), lang)
-                                               for text in column.get("bullets") or []]
+        for number, ((head, ph), column) in enumerate(zip(pairs, columns)):
+            heading = _para(str(column.get("heading") or ""), lang, bullet=False, bold=True)
+            paragraphs = [_para(str(text), lang) for text in column.get("bullets") or []]
+            if head is not None:
+                shapes.append(_placeholder(next_id, ("Left heading", "Right heading")[number],
+                                           head, [heading]))
+                next_id += 1
+            else:
+                paragraphs.insert(0, heading)
             if number == 1 and extra and not below:
                 paragraphs += [_para(text, lang) for text in extra]
             shapes.append(_placeholder(next_id, ("Left", "Right")[number], ph, paragraphs,
@@ -550,6 +766,19 @@ def _slide_xml(slide, template, lang):
                 next_id, "Text", x, y + cy + CARD_GAP, right[0] + right[2] - x,
                 int(cy / 0.7 * 0.3) - CARD_GAP, [(text, 1600, False, True) for text in extra]))
             next_id += 1
+        bodies = [content.get("frame") for _, content in pairs]
+        if all(bodies) and frames[0][0] + frames[0][2] < frames[1][0]:
+            tops = [head.get("frame")[1] for head, _ in pairs
+                    if head is not None and head.get("frame")] + [bodies[0][1]]
+            bottom = frames[0][1] + frames[0][3]
+            shapes.append(_line(next_id, "Divider 1",
+                                (frames[0][0] + frames[0][2] + frames[1][0]) // 2, min(tops),
+                                0, bottom - min(tops)))
+            next_id += 1
+    elif drawn:
+        shapes_drawn, next_id = _drawn_columns(next_id, template.area(template.content),
+                                               columns, bullets + body, lang)
+        shapes += shapes_drawn
     elif lines and layout.body is not None:
         frame = None
         if chart and area:
