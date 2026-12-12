@@ -1138,6 +1138,7 @@ class SqliteVecStore:
             if SECONDARY_ACTIVE:
                 source_kind.mark(pool, self._source_kind)
                 source_kind.mark_guides(pool, question)
+                source_kind.mark_descriptions(pool)
                 pool = source_kind.primary_first(pool, k, SECONDARY_MARGIN)
 
             contexts = []

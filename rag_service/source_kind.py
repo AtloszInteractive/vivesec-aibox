@@ -40,6 +40,19 @@ together) right after an instruction to ask or type it (`type`, `enter`, `ask`,
 `source_kind` "guide" and give their slots to primary candidates within GUIDE_FACTOR
 times the margin. A quote without such an instruction, a short question or a paraphrase
 marks nothing.
+
+A description (46/1, AG3) is a document that describes other documents of the drive: a
+use case description, a case study, a manual, a catalogue. On the .62 a PDF describing the
+demo cases (it quotes the two contracts and the policy of demo 08) beside those very files
+took half of the chat's passages (the table ended "(a részlet vágva)", 9.2, 11.2 and 14.2
+were missing). A document is a description when its file name says so and the files it
+describes stand beside it: a use case or case study name (STRONG_CUES) on its own, a manual
+or catalogue name (WEAK_CUES) when its passages also name another file of the pool, or any
+non-table document whose passages name DESCRIBES_MIN other files with their extension.
+Its passages carry `source_kind` "description" and give their slots to primary candidates
+within DESCRIPTION_FACTOR times the margin; the adapter tells the model to answer from the
+files and to say "secondary source" when it still has to use a description. Alone (no
+other file in the pool) nothing is marked and nothing changes.
 """
 import difflib
 import os
@@ -49,7 +62,8 @@ import unicodedata
 PRESENTATION = "presentation"
 SUMMARY = "summary"
 GUIDE = "guide"
-KINDS = (PRESENTATION, SUMMARY, GUIDE)
+DESCRIPTION = "description"
+KINDS = (PRESENTATION, SUMMARY, GUIDE, DESCRIPTION)
 
 PRESENTATION_EXTS = frozenset((".pptx", ".ppt", ".pps", ".ppsx", ".pptm", ".odp", ".key"))
 TABLE_EXTS = frozenset((".xlsx", ".xlsm", ".xls", ".csv", ".tsv", ".ods"))
@@ -84,6 +98,25 @@ MARGIN_DEFAULT = 0.10
 # material: 0.80-0.85 against 0.60-0.81 for the case's own documents): it gives way to
 # a primary candidate within this many margins.
 GUIDE_FACTOR = 3
+# A description quotes the documents it describes, so its passages score as high as theirs.
+DESCRIPTION_FACTOR = 4
+DESCRIBES_MIN = 2
+STEM_MIN = 6
+
+# File-name words (folded) of a document describing others. A pair of consecutive words
+# or one word.
+STRONG_CUES = (
+    ("felhasznalasi", "eset"), ("felhasznalasi", "esetek"), ("hasznalati", "eset"),
+    ("hasznalati", "esetek"), ("use", "case"), ("use", "cases"),
+    ("esettanulmany",), ("esettanulmanyok",), ("usecase",), ("usecases",),
+    ("casestudy",), ("casestudies",), ("case", "study"), ("case", "studies"),
+    ("fallstudie",), ("fallstudien",), ("anwendungsfall",), ("anwendungsfalle",),
+    ("brugsscenarie",), ("brugsscenarier",))
+WEAK_CUES = frozenset((
+    "kezikonyv", "manual", "handbook", "userguide", "leiras", "description", "handbuch",
+    "benutzerhandbuch", "beschreibung", "vejledning", "brugervejledning", "beskrivelse",
+    "katalogus", "catalog", "catalogue", "brochure", "prospektus", "tutorial"))
+_WEAK_ENDS = ("kezikonyv", "handbuch", "handbook", "vejledning")
 
 GUIDE_MIN_TOKENS = 6
 GUIDE_COVER = 0.85
@@ -255,14 +288,89 @@ def mark_guides(pool, question, document=None):
     return pool
 
 
+def _norm(text):
+    return " ".join(re.findall(r"[a-z0-9]+", fold(text)))
+
+
+def description_cue(path):
+    """"strong" (a use case or case study name), "weak" (a manual or catalogue name) or
+    None of a non-table file's name."""
+    if _ext(path) in TABLE_EXTS:
+        return None
+    words = name_words(path)
+    for cue in STRONG_CUES:
+        size = len(cue)
+        if any(tuple(words[i:i + size]) == cue for i in range(len(words) - size + 1)):
+            return "strong"
+    for word in words:
+        if word in WEAK_CUES:
+            return "weak"
+        if any(len(word) > len(end) and word.endswith(end) for end in _WEAK_ENDS):
+            return "weak"
+    return None
+
+
+def _file_name(path):
+    return (path or "").replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def describes(path, text, others):
+    """Does the document `path` with `text` describe other files of `others` (paths)?
+    See the module notes (46/1): in doubt, no."""
+    if _ext(path) in TABLE_EXTS:
+        return False
+    folded = " %s " % _norm(text)
+    with_ext = stems = 0
+    for other in others:
+        name = _file_name(other)
+        if not name or other == path:
+            continue
+        stem = _norm(name.rsplit(".", 1)[0] if "." in name else name)
+        if len(stem) < STEM_MIN or " %s " % stem not in folded:
+            continue
+        stems += 1
+        if "." in name and " %s " % _norm(name) in folded:
+            with_ext += 1
+    cue = description_cue(path)
+    if cue == "strong":
+        return bool(others)
+    if cue == "weak":
+        return stems >= 1
+    return with_ext >= DESCRIBES_MIN
+
+
+def mark_descriptions(pool, document=None):
+    """Set `source_kind` DESCRIPTION on every context of `pool` whose document describes
+    other documents of `pool` (describes); returns `pool`. It replaces a presentation or
+    summary mark (a use case PDF is often slide-like too) but not a guide's."""
+    document = document or (lambda c: c.get("doc_id") or c.get("source_path"))
+    paths, texts = {}, {}
+    for context in pool:
+        key = document(context)
+        paths.setdefault(key, context.get("source_path") or "")
+        texts.setdefault(key, []).append(context.get("text") or "")
+    verdict = {}
+    for key, path in paths.items():
+        others = [p for k, p in paths.items() if k != key and p]
+        verdict[key] = bool(path) and describes(path, " ".join(texts[key]), others)
+    for context in pool:
+        if verdict.get(document(context)) and context.get("source_kind") != GUIDE:
+            context["source_kind"] = DESCRIPTION
+    return pool
+
+
+def _factor(found):
+    return {GUIDE: GUIDE_FACTOR, DESCRIPTION: DESCRIPTION_FACTOR}.get(found, 1)
+
+
 def primary_first(pool, k, margin_value=MARGIN_DEFAULT, document=None):
     """`pool`: candidate contexts in rank order, a secondary one carrying `source_kind`.
     Returns them reordered: the k to use first (the primary ones, then the secondary
     ones, each in rank order), then the rest in rank order. A secondary passage among
     the first k gives its slot to the best-ranked unused primary candidate that scores
     at least its score less `margin_value` (twice that when the candidate's document
-    already has a slot; GUIDE_FACTOR times it for a guide's passage); with none, it
-    keeps the slot."""
+    already has a slot; GUIDE_FACTOR times it for a guide's passage, DESCRIPTION_FACTOR
+    for a description's); with none, it keeps the slot."""
     document = document or (lambda c: c.get("doc_id") or c.get("source_path"))
     if k < 1 or not pool:
         return pool
@@ -272,8 +380,8 @@ def primary_first(pool, k, margin_value=MARGIN_DEFAULT, document=None):
     taken = set(head)
     held = {document(pool[i]) for i in head if not pool[i].get("source_kind")}
     for s in sorted((i for i in head if pool[i].get("source_kind")), reverse=True):
-        floor = float(pool[s].get("score") or 0.0) - margin_value * (
-            GUIDE_FACTOR if pool[s].get("source_kind") == GUIDE else 1)
+        floor = float(pool[s].get("score") or 0.0) - margin_value * _factor(
+            pool[s].get("source_kind"))
         for i, candidate in enumerate(pool):
             if i in taken or candidate.get("source_kind"):
                 continue

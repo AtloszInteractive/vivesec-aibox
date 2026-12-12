@@ -256,6 +256,54 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(["walk#1", "walk#2"], _ids(source_kind.primary_first(alone, 1)))
 
 
+class DescriptionTest(unittest.TestCase):
+    """46/1 (AG3): a document describing other files of the drive does not come first."""
+
+    @staticmethod
+    def _ctx(path, score, text="passage", kind=None):
+        out = {"source_path": DRIVE + "/" + path, "doc_id": path, "chunk_id": path + str(score),
+               "score": score, "text": text}
+        if kind:
+            out["source_kind"] = kind
+        return out
+
+    def test_the_names_of_a_description(self):
+        self.assertEqual("strong", source_kind.description_cue("a/ViVeSec_Office_AI_felhasznalasi_esetek_HU_4eset_v1.pdf"))
+        self.assertEqual("strong", source_kind.description_cue("a/Use Cases.docx"))
+        self.assertEqual("weak", source_kind.description_cue("a/Felhasználói kézikönyv.pdf"))
+        for path in ("a/Szerződés_A.docx", "a/Use cases.xlsx", "a/usher.pdf", "a/case.pdf"):
+            self.assertIsNone(source_kind.description_cue(path), path)
+
+    def test_describes_needs_the_described_files(self):
+        others = [DRIVE + "/Szerzodes_Alfa_2026.docx", DRIVE + "/Szabalyzat_v3.pdf"]
+        self.assertTrue(source_kind.describes("x/felhasznalasi_esetek.pdf", "any", others))
+        self.assertFalse(source_kind.describes("x/felhasznalasi_esetek.pdf", "any", []))
+        self.assertFalse(source_kind.describes("x/kezikonyv.pdf", "no names here", others))
+        self.assertTrue(source_kind.describes("x/kezikonyv.pdf", "See Szerzodes Alfa 2026.", others))
+        text = "Files: Szerzodes_Alfa_2026.docx and Szabalyzat_v3.pdf."
+        self.assertTrue(source_kind.describes("x/overview_of_files.pdf", text, others))
+        self.assertFalse(source_kind.describes("x/memo.pdf", "Szerzodes_Alfa_2026.docx", others))
+
+    def test_the_description_gives_way_within_three_margins_alone_it_stays(self):
+        pool = [self._ctx("felhasznalasi_esetek.pdf", 0.85),
+                self._ctx("Szerzodes_A.docx", 0.62), self._ctx("Szerzodes_B.docx", 0.60)]
+        source_kind.mark_descriptions(pool)
+        self.assertEqual(["description", None, None], [c.get("source_kind") for c in pool])
+        order = source_kind.primary_first(pool, 2)
+        self.assertEqual(["Szerzodes_A.docx", "Szerzodes_B.docx"],
+                         [c["source_path"].rsplit("/", 1)[-1] for c in order[:2]])
+        alone = [self._ctx("felhasznalasi_esetek.pdf", 0.85), self._ctx("felhasznalasi_esetek.pdf", 0.8)]
+        source_kind.mark_descriptions(alone)
+        self.assertTrue(all("source_kind" not in c for c in alone))
+        self.assertEqual(alone, source_kind.primary_first(alone, 1))
+
+    def test_a_marked_passage_keeps_its_kind(self):
+        pool = [self._ctx("felhasznalasi_esetek.pdf", 0.8, kind="guide"),
+                self._ctx("Szerzodes_A.docx", 0.7)]
+        source_kind.mark_descriptions(pool)
+        self.assertEqual("guide", pool[0]["source_kind"])
+
+
 class GuideStoreTest(unittest.TestCase):
     """Both stores: the walkthrough quoting the question scores first, yet the case's
     documents come first and the walkthrough's passages are marked."""

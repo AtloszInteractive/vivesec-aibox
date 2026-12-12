@@ -156,6 +156,42 @@ class GuideTest(unittest.TestCase):
             self.assertTrue(chat_focus.uncertain(QUESTION, found, pool, picked))
 
 
+class DescriptionTest(unittest.TestCase):
+    """46/1 (AG3): a document describing the files beside it comes after them."""
+    DESC = "ViVeSec_Office_AI_felhasznalasi_esetek_HU.pdf"
+
+    def test_the_rule_names_the_description_and_asks_for_the_secondary_label(self):
+        contexts = [ctx("08/Szerzodes_A.docx#1", 0.62),
+                    ctx(self.DESC + "#26", 0.80, "description")]
+        block, citations = llm.build_context(contexts)
+        self.assertIn("[#2] %s/%s [description]" % (D, self.DESC), block)
+        rules = llm.secondary_rules(contexts)
+        self.assertIn("DESCRIPTION PASSAGES: [#2]", rules)
+        self.assertIn("másodlagos forrásból", rules)
+        self.assertEqual("", llm.secondary_rules(contexts[1:]))
+
+    def test_the_cut_and_the_focus_pass_it_over(self):
+        contexts = [ctx(self.DESC + "#26", 0.80, "description"),
+                    ctx("08/Szerzodes_A.docx#1", 0.62), ctx("08/Szabalyzat.pdf#1", 0.60)]
+        cut = chat_focus._cut(contexts, 2, 10000)
+        self.assertEqual(["08/Szerzodes_A.docx#1", "08/Szabalyzat.pdf#1"],
+                         [c["chunk_id"] for c in cut])
+        picked = [D + "/08/Szerzodes_A.docx"]
+        found = [contexts[1]]
+        self.assertFalse(chat_focus.weak("anything", found, contexts, picked + [D + "/x"]))
+
+    def test_task_files_describing_the_others_come_last_and_alone_nothing_changes(self):
+        texts = [(D + "/felhasznalasi_esetek.pdf", "A case: " + "Szerzodes_A.docx"),
+                 (D + "/Szerzodes_A.docx", "clause"), (D + "/Szabalyzat.pdf", "policy")]
+        self.assertEqual({D + "/felhasznalasi_esetek.pdf": "description"},
+                         secondary_source.of_texts(texts))
+        block = office_agent.texts_block(texts)
+        self.assertLess(block.index("DOCUMENT %s/Szerzodes_A.docx:" % D),
+                        block.index("felhasznalasi_esetek.pdf (secondary: description)"))
+        self.assertEqual({}, secondary_source.of_texts(texts[:1]))
+        self.assertEqual({}, secondary_source.of_texts([(D + "/memo.pdf", "x"), texts[1]]))
+
+
 class TaskTextsTest(unittest.TestCase):
     def test_primary_files_first_the_secondary_one_marked(self):
         block = office_agent.texts_block([("a/Demo_presentation.pdf", "deck text"),
