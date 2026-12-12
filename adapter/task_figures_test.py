@@ -64,6 +64,19 @@ class TaskFiguresTest(unittest.TestCase):
                          ["unbilled_surplus", "margin"])
         self.assertEqual(task_figures.value_text(heads[1]), "\u2212116 200 Ft")
 
+    def test_figure_labels_exist_for_all_languages(self):
+        # 47/2: verify that LABELS covers all supported languages and codes
+        for lang in ("en", "hu", "da", "de"):
+            self.assertIn(lang, task_figures.LABELS)
+            labels = task_figures.LABELS[lang]
+            # Each supported code should have a label in this language
+            self.assertIn("unbilled_surplus", labels)
+            self.assertIn("unbilled_surplus_item", labels)
+            self.assertIn("hours", labels)
+            self.assertIn("cost", labels)
+            self.assertIn("billed", labels)
+            self.assertIn("margin", labels)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1572,11 +1572,23 @@ def _spec_fields(table, origin, keys, specs):
 
 
 def _tables(result):
+    import task_figures
+    
     tables = []
     specs = _specs(result)
+    lang = result.get("lang") or "en"
     for index, table in enumerate(result.get("tables") or [], 1):
         rows = [list(row) for row in table.get("rows") or []]
         columns = [str(label) for label in table.get("columns") or []]
+        
+        # 47/2 (AG7): translate figure codes in box_precalculation to task language
+        if table.get("table") == task_figures.TABLE and "figure" in columns:
+            figure_col = columns.index("figure")
+            labels = task_figures.LABELS.get(lang, task_figures.LABELS.get("en", {}))
+            for row in rows:
+                if figure_col < len(row) and row[figure_col] in labels:
+                    row[figure_col] = labels[row[figure_col]]
+        
         formats = resolve_formats(table.get("formats"), rows)[:len(columns)] or \
             ["auto"] * len(columns)
         formats += ["auto"] * (len(columns) - len(formats))

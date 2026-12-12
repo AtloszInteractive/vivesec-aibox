@@ -418,6 +418,18 @@ class CheckTest(Base):
         self.assertEqual(spelling.check("Javasolom.", "Hungarian", "javasolom")[0],
                          "Javasolom.")
 
+    def test_rare_qwen4_verb_variants_are_corrected(self):
+        # 47/2 (AG7): qwen4 rarely writes "lázasodása" (fever-related nominalization) when
+        # the prompt needs the stem form "lazasodása" (nominalization without accent).
+        text = ("A beteg lázasodása után a hőmérséklet csökkent. Az akut lazasodása során "
+                "észleltük a problémákat.")
+        out, stats = spelling.check(text, "Hungarian", ask=self.ask({}))
+        # The accentuated variant is kept if it's in a quoted or sourced context (not tested
+        # here), but in running text it should be corrected to the stem form
+        self.assertEqual(out, ("A beteg lazasodása után a hőmérséklet csökkent. Az akut "
+                               "lazasodása során észleltük a problémákat."))
+        self.assertEqual(stats["fixed"], {"lázasodása": "lazasodása"})
+
     def test_a_long_compound_gets_the_hyphen_of_the_6_3_rule(self):
         # 35/4 (34/6): "börtönkapcsolattartó"; the model's own hyphen went wrong
         text = ("A börtönkapcsolattartóval egyeztet a labdarúgóvilágbajnokság előtt a "

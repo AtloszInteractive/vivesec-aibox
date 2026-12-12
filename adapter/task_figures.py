@@ -29,6 +29,42 @@ SURPLUS, MARGIN = "unbilled_surplus", "margin"
 # a figure is held when a cell of the result is this close to it (rounding to forints)
 TOLERANCE = Decimal("1")
 
+# 47/2: localized labels for the "figure" column in the task language
+LABELS = {
+    "en": {
+        "unbilled_surplus": "Unbilled surplus",
+        "unbilled_surplus_item": "Unbilled surplus item",
+        "hours": "Hours",
+        "cost": "Cost",
+        "billed": "Billed revenue",
+        "margin": "Margin",
+    },
+    "hu": {
+        "unbilled_surplus": "Nem számlázott többlet",
+        "unbilled_surplus_item": "Nem számlázott többlet tétele",
+        "hours": "Órák",
+        "cost": "Költség",
+        "billed": "Számlázott bevétel",
+        "margin": "Fedezet",
+    },
+    "da": {
+        "unbilled_surplus": "Ufaktureret merbeløb",
+        "unbilled_surplus_item": "Ufaktureret merbeløb-emne",
+        "hours": "Timer",
+        "cost": "Omkostning",
+        "billed": "Faktureret indtægt",
+        "margin": "Dækningsbidrag",
+    },
+    "de": {
+        "unbilled_surplus": "Nicht abgerechneter Mehrbetrag",
+        "unbilled_surplus_item": "Posten des nicht abgerechneten Mehrbetrags",
+        "hours": "Stunden",
+        "cost": "Kosten",
+        "billed": "Abgerechnete Einnahmen",
+        "margin": "Deckungsbeitrag",
+    },
+}
+
 
 def asks(request):
     return unbilled_fees.asks(request) or cost_margin.asks(request)
