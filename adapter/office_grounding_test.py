@@ -180,6 +180,17 @@ class ReasonTest(unittest.TestCase):
         self.assertEqual(og.split_citations("Egy forrás [#1]."), "Egy forrás [#1].")
         self.assertEqual(og.split_citations("Nincs jelölő [1, 2]."), "Nincs jelölő [1, 2].")
 
+    def test_a_range_of_two_markers_is_written_as_single_ones(self):
+        # 35/4: "[#1]-[#3]" showed a dash between two superscripts, without source 2.
+        self.assertEqual(og.split_citations("A díj 226 000 Ft [#1]-[#3]."),
+                         "A díj 226 000 Ft [#1][#2][#3].")
+        self.assertEqual(og.split_citations("Lásd [#2] – [#4] és [#6]–[#7]-[#8]"),
+                         "Lásd [#2][#3][#4] és [#6][#7][#8]")
+        self.assertEqual(og.split_citations("Fordítva [#4]-[#2], túl messze [#1]-[#40]"),
+                         "Fordítva [#4][#2], túl messze [#1][#40]")
+        self.assertEqual(og.split_citations("A [#2]-ben és a [#3]-[#4]-ben"),
+                         "A [#2]-ben és a [#3][#4]-ben")
+
     def test_a_marker_never_splits_a_number_from_its_ending_or_sticks_to_it(self):
         # X45 (.50 M1-5, UC24, M4-2): "2 -ben", "11848", "FUV-22231" on the screen
         self.assertEqual(og.place_citations("Hibák: 2 [#1]-ben, 3[#2][#4]-ban és 5%[#3]-kal."),
@@ -189,6 +200,42 @@ class ReasonTest(unittest.TestCase):
         for text in ("A [#2]-ben leírtak szerint.", "Összesen 118 [#5][#8].",
                      "Szám 12 [#1]-2 között", "", None):
             self.assertEqual(og.place_citations(text), text)
+
+    def test_a_marker_used_as_a_noun_gets_a_word(self):
+        # test 10 (Z8, UC17): "a [#2] csak ... tartalmazza" read "a csak ... tartalmazza"
+        hu = "Hungarian"
+        self.assertEqual(og.noun_citations(
+            "A lejárat 2031-ben van, a [#2] csak a teljesítés és a lejárat közötti 1826 "
+            "napot tartalmazza.", hu),
+            "A lejárat 2031-ben van, a forrás [#2] csak a teljesítés és a lejárat közötti "
+            "1826 napot tartalmazza.")
+        self.assertEqual(og.noun_citations("Az [#1] szerint 12 nap. A [#2]-ben és a [#3]-ből "
+                                           "is, az [#4][#5]-tel.", hu),
+                         "A forrás [#1] szerint 12 nap. A forrásban [#2] és a forrásból [#3] "
+                         "is, a forrással [#4][#5].")
+        self.assertEqual(og.noun_citations("Lásd a [#1] táblázatot és az [#2] adatlapot.", hu),
+                         "Lásd a táblázatot [#1] és az adatlapot [#2].")
+        self.assertEqual(og.noun_citations("As the [#1] says, the [#2] file.", "English"),
+                         "As the source [#1] says, the file [#2].")
+        # 38/3 (AA8): markers apart, a no-break space, an adjective ending, the article
+        self.assertEqual(og.noun_citations("Ezt a [#2] [#3] csak becsli, a [#1], [#4] "
+                                           "pedig nem; a\u00a0[#5] és [#6] sem.", hu),
+                         "Ezt a forrás [#2][#3] csak becsli, a forrás [#1][#4] pedig nem; "
+                         "a forrás [#5][#6] sem.")
+        self.assertEqual(og.noun_citations("A [#2]-es sor és az [#3] táblázat, az [#1] "
+                                           "és a [#4] szerint.", hu),
+                         "A sor [#2] és a táblázat [#3], a forrás [#1] és a forrás [#4] "
+                         "szerint.")
+        self.assertEqual(og.noun_citations("a [#1] adatlap, the [#1] and [#2] say", hu),
+                         "az adatlap [#1], the [#1] and [#2] say")
+        self.assertEqual(og.noun_citations("the [#1] and [#2] say", "English"),
+                         "the source [#1][#2] say")
+        for text, lang in (("A díj 12 Ft [#1], a határidő 30 nap [#2].", hu),
+                           ("Lásd: [#1]. Pont a[#1] és a [#2]-xyz.", hu),
+                           ("| a | [#1] |", hu), ("Der [#1] sagt.", "German"),
+                           ("A [#2]-es.", hu), ("A 2. [#1] pont.", hu),
+                           ("", hu), (None, hu)):
+            self.assertEqual(og.noun_citations(text, lang), text)
 
     def test_markers_in_parentheses_are_written_bare_and_empty_ones_go(self):
         # 34/6 (.52 UC38, M1-5): "([#1], [#2])" reads "(, )" on the screen, and is
@@ -201,6 +248,21 @@ class ReasonTest(unittest.TestCase):
                      "Összesen (2 db) [#1].", "", None):
             self.assertEqual(og.bare_citations(text), text)
 
+    def test_the_passage_an_unmarked_figure_came_from_is_named(self):
+        # test 10 (Z6, UC07): the 341 Ft came from the October lines, only September was marked
+        passages = ["2026-09 számlasorok: 1 200,00 Ft; 15%", "Módszertan: átlag, 15%",
+                    "2026-10 számlasorok: 341,00 Ft; 15%", "Egyéb: 341 kg"]
+        answer = "A szeptemberi összeg 1 200 Ft [#1], az októberi 341 Ft, az arány 15% [#2]."
+        self.assertEqual(og.figure_refs(answer, passages, {"1", "2"}), ["3"])
+        # a figure a cited passage holds, a short one or one in too many passages: nothing
+        self.assertEqual(og.figure_refs("Az összeg 1 200 Ft [#1].", passages, {"1"}), [])
+        self.assertEqual(og.figure_refs("Az arány 15% [#1].", passages, {"1"}), [])
+        passages.append("Napló: 341 Ft")
+        self.assertEqual(og.figure_refs(answer, passages + ["341 Ft"], {"1"}), [])
+        self.assertEqual(og.figure_refs("", passages, {"1"}), [])
+        # a table cell without its unit
+        self.assertEqual(og.figure_refs("Októberben 4 512 Ft [#1].",
+                                        ["Szeptember", "| 2026-10 | 4 512,00 |"], {"1"}), ["2"])
     def test_an_uncited_answer_in_the_passages_words_is_drawn_from_them(self):
         passages = [LEAD_TEXT]
         question = "Hogyan kérek leadvédelmet a partnerportálon?"
@@ -214,6 +276,32 @@ class ReasonTest(unittest.TestCase):
         self.assertFalse(og.drawn_from("Leadek menüben.", passages, question))
         self.assertFalse(og.drawn_from("A partner a Leadek menüben rögzíti az ügyfelet, a "
                                        "kérelmet elbírálják.", [], question))
+
+    def test_an_uncited_letter_with_the_passages_codes_is_drawn_from_them(self):
+        # 41/2 (AD7, .58 demo 01): a reply letter wholly from the drive, in its own words
+        passages = ["Készülék: HV-IP200 infúziós pumpa, sorozatszám: HV2026-08814, gyártási "
+                    "tétel (lot): L2026-07B. Gyökérok: a beszállítói tétel (BT-5521) hibás "
+                    "gyári kalibrációja.", "CAPA azonosító: CAPA-2026-007; Felelős: Molnár Péter"]
+        question = "Írj válaszlevelet a PN-2026-0418 panaszra."
+        letter = ("Tisztelt Főorvos Asszony! Köszönjük levelét. Megvizsgáltuk a HV2026-08814-es "
+                  "készüléket: a hibát a BT-5521 tételből származó modul okozta. Intézkedéseinket "
+                  "a CAPA-2026-007 keretében haladéktalanul megkezdtük, és tájékoztatjuk "
+                  "önöket a további lépésekről. Üdvözlettel")
+        self.assertEqual(og.held_codes(letter, passages, question),
+                         ["bt-5521", "capa-2026-007", "hv2026-08814"])
+        self.assertTrue(og.drawn_from(letter, passages, question))
+        # the question's own code, one code alone, or codes no passage writes are not enough
+        self.assertFalse(og.drawn_from(
+            "Tisztelt Főorvos Asszony! Köszönjük levelét a PN-2026-0418 ügyben, a HV2026-08814 "
+            "készüléket megvizsgáljuk, és hamarosan tájékoztatjuk önöket a teendőkről.",
+            passages, question))
+        self.assertFalse(og.drawn_from(
+            "Az ISO-9001 és az EN-60601 szabvány szerint a gyártó vizsgálja ki a panaszt, "
+            "és tájékoztatja az ügyfelet a megtett intézkedésekről.", passages, question))
+        # a date's ending is no code
+        dated = passages + ["A készülék november 15-én érkezett, 22-én visszaszállítható."]
+        self.assertEqual(og.held_codes("A készüléket 15-én átvettük, 22-én visszaküldjük.",
+                                       dated, question), [])
 
     def test_unsourced_figures_recomputes_small_sums_and_reads_broken_groupings(self):
         # Test 6, V7: a sum of the question's amounts, written out, is checked, not noted
@@ -254,7 +342,7 @@ class ServiceTest(StandaloneHttpCase):
         for path in TEXTS:
             self.mirror.upsert(path, file=True, mtime=1, size=1)
 
-    def post(self, path, body):
+    def post(self, path, body, timeout=None):
         self.calls.append((path, body))
         if path == "/rag/search_context":
             allowed = set(body.get("source_paths") or [])
@@ -405,6 +493,18 @@ class ServiceTest(StandaloneHttpCase):
         self.assertIn("> Általános tudásból válaszoltam", result["answer"])
         self.assertTrue(result["office_general"])
 
+    def test_the_passage_of_an_unmarked_figure_stays_among_the_sources(self):
+        # test 10 (Z6, UC07): the figure's file was missing from the cards and the export
+        self.ranked = [POLICY, FEE]
+        self.reply = ("A jelszót a helpdesk állítja vissza [#1], a befizetett összeg "
+                      "864 000 Ft.")
+        result = self.ask("Mi a teendő és mennyit fizettek?", office=False)
+        self.assertIn("864 000 Ft", result["answer"])
+        self.assertEqual([c["path"] for c in result["citations"]], [POLICY, FEE])
+        self.reply = "A jelszót a helpdesk állítja vissza [#1]."
+        result = self.ask("Mi a teendő és mennyit fizettek?", office=False)
+        self.assertEqual([c["path"] for c in result["citations"]], [POLICY])
+
     def test_a_cited_hybrid_answer_is_held_to_the_figures_of_its_sources(self):
         # test 5 (Q3): the number check runs on the hybrid path once the answer cites
         self.reply = "A kulcscsere Curve25519 [#1]."
@@ -416,9 +516,10 @@ class ServiceTest(StandaloneHttpCase):
         self.assertNotIn("149 850", result["answer"])
         self.assertIn("suppressed: ungrounded numbers", result["backend"])
 
-    def test_a_withheld_calculation_leaves_the_data_of_its_sources(self):
+    def test_a_withheld_calculation_says_why_and_keeps_its_sources(self):
         # X48 (test 9, UC13): a wrong fee was withheld, and only a "System message" with
-        # no source was left, though the passage held every input.
+        # no source was left. 40/2 (AC2): no source rows in the answer's place either --
+        # why, the task suggestion, and the passage among the sources.
         self.ranked = [FEE]
         for profile in ("hybrid", "grounded"):
             self.reply = ("A díj 24 m² × 30 nap × 1 350 Ft = 1 134 000 Ft [#1]; befizetve "
@@ -426,12 +527,10 @@ class ServiceTest(StandaloneHttpCase):
             result = self.ask("Mennyi a KH-2026/0412 kérelem szerinti díj?", profile=profile)
             answer = result["answer"]
             self.assertIn("suppressed: ungrounded numbers", result["backend"])
-            self.assertIn("számolás nélkül:", answer)
-            self.assertIn("- Díjtétel: 1 350 Ft/m²/nap. [#1]", answer)
-            self.assertIn("- Befizetett összeg: 864 000 Ft. [#1]", answer)
-            self.assertIn("- Igénybe vett terület: 24 m², időszak: 30 nap. [#1]", answer)
-            self.assertNotIn("1 134 000", answer)
-            self.assertNotIn("270 000", answer)
+            self.assertIn("Futtassa a kérdést feladatként", answer)
+            self.assertIn("„Futtatás feladatként” gombot", answer)
+            for figure in ("1 350", "864 000", "1 134 000", "270 000", "[#1]"):
+                self.assertNotIn(figure, answer)
             self.assertNotIn("Számolási megjegyzés", answer)
             self.assertEqual([c["path"] for c in result["citations"]], [FEE])
 

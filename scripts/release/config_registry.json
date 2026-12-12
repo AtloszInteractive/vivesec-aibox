@@ -942,8 +942,8 @@
       "type": "url",
       "default": "empty (links off)",
       "allowed": "http://127.0.0.1:<port> (loopback, no path)",
-      "fail_safe": "Empty, not plain http, not loopback, or with a path, query or credentials: links off (the /api/v1/ui/link/* endpoints answer 404 and no ViVeSecBox user gets local rooms). It also needs ADAPTER_LINK_KEY_FILE and ADAPTER_IDENTITY_APP. If the auth service cannot be reached, a link call answers 503 and the linked rooms are left out.",
-      "impact": "Paired box (P3): the auth service the adapter asks, for the ViVeSecBox user of the mTLS channel only, to preview and confirm a link code and for the local rooms of the linked account.",
+      "fail_safe": "Empty, not plain http, not loopback, or with a path, query or credentials: links off (the /api/v1/ui/link/* endpoints answer 404 and no ViVeSecBox user gets local rooms). It also needs ADAPTER_LINK_KEY_FILE (ADAPTER_IDENTITY_APP unset is main). If the auth service cannot be reached, a link call answers 503 and the linked rooms are left out; a scheduled run is tried again, never granted.",
+      "impact": "Paired box (P3): the auth service the adapter asks, for the ViVeSecBox user of the mTLS channel only, to preview and confirm a link code and for the local rooms of the linked account. Matrix (standalone): with the principal key, the account's state and rooms at every scheduled run (without it the Matrix does not schedule).",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -1072,6 +1072,23 @@
       "change": "restart",
       "secret": false,
       "internal": false
+    },
+    {
+      "name": "ADAPTER_WARMUP",
+      "component": "adapter",
+      "category": "jobs",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Unknown: on (it only loads the model the next question would load anyway). Never loads when ADAPTER_GENERATE=off or when the model server does not list its loaded models (GET /api/ps).",
+      "impact": "36/4 (M1-4): when the UI opens or a question comes in and the model server has unloaded the generation model (OLLAMA_KEEP_ALIVE), it is loaded through OLLAMA_URL (the GPU gate, chat class) with the answer calls' context size; the poll shows the model_loading phase meanwhile. At most one check a minute, one load at a time.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
     },
     {
       "name": "ADAPTER_JOB_RETENTION_DAYS",
@@ -1701,14 +1718,32 @@
       ]
     },
     {
-      "name": "ADAPTER_SMOOTH",
+      "name": "ADAPTER_LETTER_FINDINGS",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | mark | off",
+      "fail_safe": "Unknown values are mark: the letter is checked and flagged, the code writes nothing into it. A failed or unusable findings list skips the control and the letter is written as before; a finding naming no identifier the sources hold is dropped; the code adds only the model's finding sentences whose numbers the sources hold, never a table row.",
+      "impact": "Test 10 Z4 (36/3): one more model call (temperature 0, JSON, task class) before a task letter lists the task's findings (missing, wrong, not covered, overdue, duplicate, mismatch, with identifiers), plus the tables' problem rows. The writer gets the list; a finding the letter leaves out is asked for again, then (on) added as one paragraph before the closing, else the control fails and the result is partial with a note. off: no list, no control.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "mark",
+        "off"
+      ]
+    },
+    {
+      "name": "ADAPTER_REASONING_REGEN",
       "component": "adapter",
       "category": "generation",
       "type": "enum",
       "default": "on",
       "allowed": "on | off",
-      "fail_safe": "Unknown values are off. Only with ADAPTER_SPELLCHECK=fix. A time-out (60 s), a failed call or an unusable reply leaves the answer unchanged; a correction that changes a number, a [#n] marker, a quote, a code, a name or adds an English or unknown word is refused; it never blocks an answer.",
-      "impact": "Test 10 (33/6): one more short model call (temperature 0, JSON; chat class for a chat, task class for a task report) reads the prose sentences of a Hungarian answer or report text and corrects only the broken ones (\"ki van töltve nélkülözve\", \"érdemes mielőtt intéznie\"). ~1 s when nothing is broken, 3-6 s with fixes on an idle GPU, longer on a busy one. Backend label (wording: N sentences smoothed), editor.smoothed in a report.",
+      "fail_safe": "Unknown values are off: the row keeps the guard's mark (\"Not verified\", to be checked) and the model writes nothing into it. A failed or timed-out call, an unusable reply, or a row the same guard still rejects (or that makes another row fail) also keeps the mark; a task bound (model calls, time) stops the rest; a cancel stops the task.",
+      "impact": "Test .53 UC14 (37/1): a compliance matrix row whose reasoning the guard rejects (a threshold its requirement row does not state, a verdict against the status, a quote slipped from another requirement) is asked again once, in one model call (role regen, task class, behind the GPU gate) with the requirement row and code, the offer lines naming its subject and the problem found; the row the guard then accepts replaces it. 39/1: also a \"no commitment\" row whose subject the offer's lines name (a missing verdict again keeps the mark). At most 12 rows a matrix; each call is in model_calls and the run_trace. off: only the mark, as before.",
       "change": "restart",
       "secret": false,
       "internal": false,
@@ -1716,6 +1751,62 @@
         "on",
         "off"
       ]
+    },
+    {
+      "name": "ADAPTER_SMOOTH",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Unknown values are off. Only with ADAPTER_SPELLCHECK=fix. A call over its time budget (ADAPTER_SMOOTH_BUDGET, the wait for the GPU included), a failed call or an unusable reply leaves the answer unchanged; a correction that changes a number, a [#n] marker, a quote, a code, a name or adds an English or unknown word is refused; it never blocks an answer.",
+      "impact": "Test 10 (33/6): one more short model call (temperature 0, JSON; chat class for a chat, task class for a task report) reads the prose sentences of a Hungarian answer or report text and corrects only the broken ones (\"ki van töltve nélkülözve\", \"érdemes mielőtt intéznie\"). ~1 s when nothing is broken, 3-6 s with fixes on an idle GPU, longer on a busy one (46-139 s measured before ADAPTER_SMOOTH_BUDGET). Backend label (wording: N sentences smoothed), editor.smoothed in a report.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "ADAPTER_SMOOTH_BUDGET",
+      "component": "adapter",
+      "category": "generation",
+      "type": "int",
+      "default": "30",
+      "allowed": "5-600 (seconds)",
+      "fail_safe": "Empty, non-numeric or out of range gives the default 30 (logged). A smoothing call that does not get its GPU turn and its reply within the budget is given up: the answer or report text goes out unsmoothed but with every other guard applied, and the log says \"smoothing skipped: not done within its Ns budget\". The machine gate ends the abandoned model call.",
+      "impact": "35/5 (X38/X40): bounds the ADAPTER_SMOOTH call of a chat answer and of a task report, its wait for the GPU (the adapter's GPU gate and the machine gate) included; it took 46-139 s on a busy GPU. Lower: faster answers under load, fewer smoothed sentences then; higher: more smoothing, longer waits.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_ANSWER_CHECK_BUDGET",
+      "component": "adapter",
+      "category": "generation",
+      "type": "int",
+      "default": "120",
+      "allowed": "10-600 (seconds)",
+      "fail_safe": "Empty, non-numeric or out of range gives the default 120 (logged): the checks always have a bound. A model call after the answer's first one that does not get its GPU turn and its reply within what is left of the budget is skipped: the answer keeps what the guards made of it (the notes of what is still wrong included), and the log says \"answer: checks used their Ns budget\".",
+      "impact": "40/3 (AC3, .57 demo 01/02): the model calls after a chat answer's first one (asked again for its wording, English word fixes, accent restoring, names, spelling, smoothing within ADAPTER_SMOOTH_BUDGET) share this budget, their GPU waits included; each had only its own time-out before (600, 180, 90, 60 s) and a long letter outlasted the UI's 420 s. An Office chat's focus widened to the scope (X17, a second whole answer) is only asked when the first answer took less than this. Lower: faster worst case, fewer corrections under load; higher: more corrections, longer waits.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_ANSWER_TIMEOUT",
+      "component": "adapter",
+      "category": "generation",
+      "type": "int",
+      "default": "240",
+      "allowed": "30-1800 (seconds)",
+      "fail_safe": "Empty, non-numeric or out of range gives the default 240 (logged): the first call always has a bound. A first call not done within it (GPU wait included) fails with a time-out and the turn ends as with an unreachable model (no answer text, the passages found, backend \"error: ...\"), instead of waiting without an end.",
+      "impact": "40/3 (AC3, .57 Hungarian demo 01): the first model call of a chat answer (grounded, hybrid or conversational) must be done within this many seconds, its GPU wait included. Before, a streamed call had only the time-out of one socket read, read again on every time-out, so a stream that kept sending or stalled had no end. Together with ADAPTER_ANSWER_CHECK_BUDGET a chat answer ends before the UI's 420 s. Every streamed model call now also ends at its own time-out. Lower: a slow GPU gives up sooner; higher: longer waits under load.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
     },
     {
       "name": "ADAPTER_TEMPLATES_DIR",
@@ -1765,6 +1856,19 @@
       "allowed": "directory path or empty",
       "fail_safe": "Empty: no update approval (the admin page says there is no updater; install and rollback answer 404). The adapter only reads the updater's state, reduced to known fields, and writes one request file; it installs nothing.",
       "impact": "Matrix on a DGX Spark (E07): the folder the host updater shares with the adapter (state.json, request.json). The Spark installer sets /data/updates for every instance: /var/lib/vivesec-matrix/adapter/updates (Matrix) and /var/lib/vivesec-matrix/instances/<id>/adapter/updates (e.g. the Office AI) on the host; the updater writes the same state into each and acts on one request at a time.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_POWER_DIR",
+      "component": "adapter",
+      "category": "files",
+      "type": "path",
+      "default": "",
+      "allowed": "directory path or empty",
+      "fail_safe": "Empty: no box status and no shutdown from the admin page (it says so; requests answer 404). Without a current host.json of this boot (the host side not running) every request is refused with 503. The adapter only writes a request file and its job counts; the root host side checks them.",
+      "impact": "E70 on a DGX Spark: the folder the host side (matrix_updater/power.py) shares with the adapter (host.json, state.json, request.json, jobs.json). The Spark installer sets /data/power for every instance. While a shutdown waits for the jobs, new heavy jobs and office tasks are refused (503 box_shutting_down) and updates cannot be installed.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -2228,6 +2332,45 @@
       "allowed": "0..1; 0 turns spreading off",
       "fail_safe": "Empty, invalid or out of range uses 0.08.",
       "impact": "When one document holds more than half of the returned chunks, the best chunk of another document within this cosine margin of the best hit (or a top-3 keyword match), above RAG_MIN_SCORE, takes one of its slots (at most half of them). The ranking itself is unchanged; a wider dense search (k*24, 120..256) only supplies those candidates.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "RAG_SECONDARY_SOURCES",
+      "component": "rag",
+      "category": "retrieval",
+      "type": "bool",
+      "default": "on",
+      "allowed": "off (or 0, false, no) disables; any other value enables",
+      "fail_safe": "Unknown values keep it on: primary documents ranked first.",
+      "impact": "40/7 (AC10): a presentation or summary (a .pptx/.odp/.key file; a file name with presentation, prezentacio, bemutato, slides, deck, diasor, Praesentation, Foliensatz, summary, osszefoglalo, overview, attekintes, Zusammenfassung, Uebersicht, sammenfatning, oversigt; a slide-like PDF of at least 6 short pages; never a table file) gives its top-k slot in search_context to a primary candidate within RAG_SECONDARY_MARGIN, the primary passages come first, and its passages carry source_kind (the adapter marks them for the model). Alone it is still returned. 41/4 (AD4): a document with a passage that quotes the question near-verbatim right after an instruction (Type this question into the chat, Irja be ezt a kerdest, Question:) is a guide or demo script: its passages carry source_kind guide and give their slot to a primary candidate within three times the margin. Text stays verbatim; scope and ACL are unchanged. off: the old ranking, nothing marked.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "RAG_SECONDARY_MARGIN",
+      "component": "rag",
+      "category": "retrieval",
+      "type": "float",
+      "default": "0.10",
+      "allowed": "0..1",
+      "fail_safe": "Empty, invalid or out of range uses 0.10.",
+      "impact": "How far (cosine) below a secondary passage a primary candidate may score and still take its top-k slot (twice this when the candidate's document already has a slot). 0: only an equal or better primary candidate takes it.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_SECONDARY_SOURCES",
+      "component": "adapter",
+      "category": "generation",
+      "type": "bool",
+      "default": "on",
+      "allowed": "off (or 0, false, no) disables; any other value enables",
+      "fail_safe": "Unknown values keep it on: primary documents are authoritative.",
+      "impact": "40/7 (AC10): the chat labels a passage the RAG marked as presentation or summary ([#n] path [presentation]) and, beside primary passages, tells the model to take facts and figures from the primary ones (they win where the two differ); the Office chat's merges keep primary passages in the top-k; the task mode (office_agent documents, work pack) puts primary files first and marks a secondary one by the same rules. 41/4 (AD4): a guide passage (it quotes the question) is labelled [guide], is not quoted as the answer or used for facts beside primary passages, gives way to a primary one within three times the margin, and does not make the Office chat abandon its folder focus. off: the RAG's marks are ignored and nothing is marked.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -4270,7 +4413,7 @@
         "required"
       ],
       "fail_safe": "An unknown value means required (the stricter one).",
-      "impact": "Concept 5.2: questions, file-name search, graph queries, the review list and dossier exports must carry a case reference (case_ref) and/or legal basis (legal_basis) when required (428 otherwise); with optional or required every such query is written to the query log; off keeps the old behaviour without a log.",
+      "impact": "Concept 5.2: questions, file-name search, graph queries, the review list and dossier exports must carry a case reference (case_ref) and/or legal basis (legal_basis) when required (428 otherwise); with optional or required every such query is written to the query log; off keeps the old behaviour without a log. AB8: the administrator's per-app choice in the company profile (case reference required for questions and tasks) overrides it once made: on requires a purpose (a case reference when this was not required and ADAPTER_PURPOSE_FIELDS is any), off turns required into optional; never chosen leaves this value in force.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -4958,6 +5101,32 @@
       "internal": false
     },
     {
+      "name": "AUTH_PRINCIPAL_KEY_FILE",
+      "component": "auth",
+      "category": "security",
+      "type": "path",
+      "default": "empty (principal calls off)",
+      "allowed": "a file of at least 32 bytes",
+      "fail_safe": "Empty, no AUTH_PRINCIPAL_APPS, or a missing or short file: the key opens nothing and the service logs why; the Matrix's schedules are then refused (no run can be checked).",
+      "impact": "The key an adapter of AUTH_PRINCIPAL_APPS presents in X-Auth-Link-Key for /auth/link/principal only: the state, roles and rooms of an account of its own app without a session, which the Matrix asks at every scheduled run. It opens no other call. `manage.py init` creates it when set; the Spark installer creates it and mounts it read-only into the Matrix adapter (ADAPTER_LINK_KEY_FILE).",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "AUTH_PRINCIPAL_APPS",
+      "component": "auth",
+      "category": "security",
+      "type": "list",
+      "default": "empty (none)",
+      "allowed": "apps of AUTH_APPS (main included), comma separated",
+      "fail_safe": "An entry that is not an app is dropped with a warning; empty: the principal key answers no app (404 not_principal_app).",
+      "impact": "The apps whose accounts /auth/link/principal answers with the principal key (AUTH_PRINCIPAL_KEY_FILE): the Matrix (main) for its scheduled runs. The paired app keeps answering with the link key. The Spark installer sets main.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "AUTH_TUNNEL_KEY_FILE",
       "component": "auth",
       "category": "security",
@@ -5018,6 +5187,23 @@
       ]
     },
     {
+      "name": "AUTH_TUNNEL_PAIRED_BOX",
+      "component": "auth",
+      "category": "security",
+      "type": "enum",
+      "default": "off",
+      "allowed": "off, on",
+      "fail_safe": "Anything else is off (with a warning): a paired app's tunnel token names the ViVeSecBox user only when that user's own link names the identity, so the Matrix app switcher reaches only the paired app's local rooms (and linked drives).",
+      "impact": "on: a tunnel token of the paired app (AUTH_PAIRED_APPS) names its ViVeSecBox user (vvs_user claim), and the paired adapter asks that ViVeSecBox which drives the user reaches (ADAPTER_SCOPE_BOX_PROBE), as on its own tile. Only right when the tunnel front checks the paired ViVeSecBox's certificate: the Spark installer sets it on exactly when MATRIX_TUNNEL_PKI=paired and a paired instance exists.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "off",
+        "on"
+      ]
+    },
+    {
       "name": "AUTH_LINK_CODES",
       "component": "auth",
       "category": "security",
@@ -5042,7 +5228,7 @@
       "default": "",
       "allowed": "absolute room paths, comma or space separated",
       "fail_safe": "An invalid entry is ignored with a warning; empty means no rooms.",
-      "impact": "Rooms every user created through the tunnel (AUTH_TUNNEL_AUTOCREATE, the owner) starts in, so the first sign-in works. Existing users are not changed. The Spark installer sets it from MATRIX_TUNNEL_DEFAULT_DRIVES (default /storage/drives/kozos/).",
+      "impact": "Rooms every user created through the tunnel (AUTH_TUNNEL_AUTOCREATE, the owner) starts in, so the first sign-in works. Existing users are not changed. The Spark installer sets it from MATRIX_TUNNEL_DEFAULT_DRIVES (default /storage/drives/common/).",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -5215,6 +5401,19 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_DEFAULT_ROOMS",
+      "component": "adapter",
+      "category": "scope",
+      "type": "list",
+      "default": "",
+      "allowed": "room names or room paths under the drive prefix (/storage/drives/common/), blank or comma separated",
+      "fail_safe": "Empty creates no room. An entry that is not one room is ignored with a warning; an unreadable default-rooms.json in the store creates none.",
+      "impact": "Rooms the file store creates (and indexes) on the adapter's start, each only once: default-rooms.json in ADAPTER_STORE_DIR remembers them, so a room an administrator deleted stays deleted. Waits while the storage is locked. The Spark installer sets it on the Matrix from MATRIX_TUNNEL_DEFAULT_DRIVES.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_OFFICE_AGENT",
       "component": "adapter",
       "category": "jobs",
@@ -5254,6 +5453,19 @@
       "allowed": "one plain folder name (no slash, no '..', not starting with ~$)",
       "fail_safe": "Anything else falls back to agent_outputs with a warning.",
       "impact": "The folder at the root of a local room an approved task result is saved into (and indexed from). The work pack of a task always leaves this folder out, so a result never becomes the input of the next task.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_SOURCE_EXCLUDE",
+      "component": "adapter",
+      "category": "retrieval",
+      "type": "string",
+      "default": "_kizart,_exclude,_udeluk,_ausgeschlossen",
+      "allowed": "comma-separated name prefixes (3..60 characters, no slash, no backslash, no '..', not starting with a dot; at most 20), or off/none/0/false/no",
+      "fail_safe": "Unset or empty gives the defaults; an invalid marker is dropped with a warning, and with none left the defaults apply. It only takes sources away, never adds one.",
+      "impact": "Folders and files whose name starts with a marker (case and accents ignored), and everything below them, are left out of the chat's passages, the Office chat's focus, the task proposals, the document questions and a task's folder inventory (AC9). Named or selected files are still read.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -5369,8 +5581,8 @@
       "type": "enum",
       "default": "on",
       "allowed": "on | off",
-      "fail_safe": "Any other value turns scheduling off (with a warning); it is off anyway while the office agent (ADAPTER_OFFICE_AGENT), the job store (ADAPTER_JOBS_DIR) or the schedule store (ADAPTER_SCHEDULES_DIR) is off.",
-      "impact": "F2 (R-M12): an approved office task can be scheduled (daily, on weekdays, weekly, monthly) to be ready at a time; the box starts it earlier, as an ordinary task of the task queue (task class of the GPU gate). Its scope and ACL are computed again at every run and only narrow the stored ones (a lost drive pauses the schedule); only a complete (done) result is saved without approval, marked as such. First round: ViVeSecBox users only.",
+      "fail_safe": "Any other value turns scheduling off (with a warning); it is off anyway while the job store (ADAPTER_JOBS_DIR) or the schedule store (ADAPTER_SCHEDULES_DIR) is off, and outside standalone mode while the office agent (ADAPTER_OFFICE_AGENT) is off.",
+      "impact": "F2 (R-M12): an approved office task can be scheduled (daily, on weekdays, weekly, monthly, quarterly, yearly, custom) to be ready at a time; the box starts it earlier, as an ordinary task of the task queue (task class of the GPU gate). Its scope and ACL are computed again at every run and only narrow the stored ones (a lost drive pauses the schedule); only a complete (done) result is saved without approval, marked as such. In the Matrix (standalone) a finished background task of the task list is scheduled the same way, its account checked at every run through the auth service (AUTH_PRINCIPAL_KEY_FILE).",
       "change": "restart",
       "secret": false,
       "internal": false,
@@ -5388,6 +5600,19 @@
       "allowed": "directory path, off, or empty",
       "fail_safe": "Empty uses \"schedules\" beside ADAPTER_JOBS_DIR (/data/schedules on the box); off, or no ADAPTER_JOBS_DIR, keeps no schedules (scheduling off). Each schedule is one JSON file written atomically; a file that cannot be read is skipped.",
       "impact": "Where the schedules of office tasks are kept, keyed by user and drive like the task list.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_WORK_CALENDAR_FILE",
+      "component": "adapter",
+      "category": "jobs",
+      "type": "path",
+      "default": "",
+      "allowed": "file path, off, or empty",
+      "fail_safe": "Empty uses \"work_calendar.json\" beside ADAPTER_JOBS_DIR (/data/work_calendar.json on the box); off, or no ADAPTER_JOBS_DIR, keeps no administrator's days (the admin save answers 409 workcalendar_not_configured) and the schedules use the kit's calendar alone. A file that cannot be read, a date that is not valid or not of its year, or one listed as both a rest day and a working day is dropped (with a warning for an unreadable file), never taken as \"everything works\".",
+      "impact": "Where the administrator's additions to the Hungarian calendar of working days are kept (rest days and working days per year, written atomically by /api/v1/ui/admin/workcalendar/save). A schedule's `holiday` handling (previous / next working day, skip) and the first / last working day selectors use it on top of the kit's data (adapter/workcalendar_hu.json: statutory holidays computed, the decree's moved days per year).",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -5522,6 +5747,60 @@
       "allowed": "1..200 (slides of one presentation)",
       "fail_safe": "Out of range or not a number falls back to 30 with a warning. A deck of more slides is cut: the first slide and the sources slide stay; the continuation slides of a long table go first (the last slide of that table says how many rows are not shown, and the task's result carries the notice rows_cut with the count), then the last slides before the sources (the notice slides_cut with the count); a saved chat answer is cut silently.",
       "impact": "E32 (R-M1): the most slides of a presentation the adapter writes: a saved chat answer or a task's result as PPTX, on the built-in look or on a company slide master. A long text goes on over more slides, and so does a table that does not fit its slide (\"Title (2/3)\"); they count too.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_DECK_DESIGN",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "An unknown value falls back to on with a warning. A model reply that cannot be used, or a failed call, leaves the report's own deck (cover, summary, a slide per section, notes, sources). A figure the model writes that no table, source or request holds is replaced by the language's placeholder ([KITÖLTENDŐ]); a chart's data are always the stored rows of the table it names.",
+      "impact": "Office AI decks: a task that asks for a presentation without listing its slides (and without an outline file) gets one more model call that designs the deck as a presentation: action titles, at most 5 short bullets a slide, slide kinds (key figures, chart, table, comparison, closing) and the presenter's notes. off: the deck follows the report's structure as before.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": ["on", "off"]
+    },
+    {
+      "name": "ADAPTER_DECK_VISION",
+      "component": "adapter",
+      "category": "generation",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "An unknown value falls back to on with a warning. Only a deck the model designed (ADAPTER_DECK_DESIGN) is checked, and only with a deck renderer (ADAPTER_DECK_RENDER_URL). No renderer, no pictures, a failed model call or a reply that cannot be used leaves the deck as it was. The model only names problems from a fixed list; the code makes the fixes, never drops the cover or the closing slide, keeps at least 3 slides and changes no figure.",
+      "impact": "Office AI decks: the designed deck is drawn to pictures and shown to the model in one more call (vision; the generation model must read images, e.g. qwen4). It names crowded, mostly empty or duplicate slides and words in the wrong language; the code shortens the text (the rest goes to the presenter's notes), merges or drops slides and replaces the word. off: no check.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": ["on", "off"]
+    },
+    {
+      "name": "ADAPTER_DECK_RENDER_URL",
+      "component": "adapter",
+      "category": "network",
+      "type": "url",
+      "default": "",
+      "allowed": "http://<loopback>:<port> of the deck renderer (empty: off)",
+      "fail_safe": "Empty: no slide pictures (no previews, no visual check); the decks are written as before. A host that is not loopback, another scheme or a path is refused with a warning (off): a deck never leaves the box to be drawn. A renderer that is down, busy or cannot draw a deck gives no pictures; the deck is never held back.",
+      "impact": "The deck renderer (deck_render/, LibreOffice in a container of its own) draws each slide of the decks the Office agent writes: the previews before the download and the model's visual check. Set by the Spark installer when MATRIX_DECK_RENDER=on.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_DECK_RENDER_TIMEOUT",
+      "component": "adapter",
+      "category": "limits",
+      "type": "float",
+      "default": "240",
+      "allowed": "seconds, 0 < x <= 3600",
+      "fail_safe": "Unset, non-numeric or out of range uses 240 with a warning. A deck that takes longer gets no pictures.",
+      "impact": "Longest wait for the pictures of one deck (the renderer draws one deck at a time).",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -6364,10 +6643,10 @@
       "component": "install",
       "category": "scope",
       "type": "list",
-      "default": "/storage/drives/kozos/",
+      "default": "/storage/drives/common/",
       "allowed": "room paths, separated by blanks or commas; empty: none",
       "fail_safe": "Empty gives automatically created users no room until an administrator adds one.",
-      "impact": "The rooms every automatically created ViVeSecBox user starts in.",
+      "impact": "The rooms every automatically created ViVeSecBox user starts in. The installer passes them to the Matrix adapter as ADAPTER_DEFAULT_ROOMS, so they exist from its first start.",
       "change": "install",
       "secret": false,
       "internal": false
@@ -6606,6 +6885,53 @@
       ]
     },
     {
+      "name": "MATRIX_CLAMAV_ONLINE",
+      "component": "install",
+      "category": "install",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Anything else falls back to off: the administration page offers only the upload of .cvd files.",
+      "impact": "Virus definitions from the administration page (Y1, matrix_updater/clamav_defs.py): on lets an administrator have the host download them with freshclam from database.clamav.net, at most once an hour; off keeps the box offline. Uploaded .cvd files are installed in both cases, only after their ClamAV signature and content were checked and only when newer.",
+      "change": "install",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "MATRIX_DECK_RENDER",
+      "component": "install",
+      "category": "install",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "An unknown value is off with a warning (no pictures; the decks are written as before). off removes the renderer container. A release kit without the vivesec-deck-render image stops the preflight while it is on.",
+      "impact": "The deck renderer (container vivesec-deck-render: LibreOffice, read-only, no capabilities, 2 GB memory, its own network namespace, published on 127.0.0.1 only); every adapter gets ADAPTER_DECK_RENDER_URL.",
+      "change": "install",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "MATRIX_DECK_RENDER_PORT",
+      "component": "install",
+      "category": "network",
+      "type": "int",
+      "default": "8086",
+      "allowed": "1024-65535, unique; never a port of the Dokumentum AI (while MATRIX_PARTNER=present) or of the system",
+      "fail_safe": "Not a port number, a reserved port or a port used twice stops the installation.",
+      "impact": "Loopback port of the deck renderer. Set in matrix.conf.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "MATRIX_UPDATE_URL",
       "component": "install",
       "category": "install",
@@ -6635,6 +6961,53 @@
         "pilot",
         "labor"
       ]
+    },
+    {
+      "name": "MATRIX_POWER_CONTROL",
+      "component": "install",
+      "category": "security",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Anything else stops the installation; the host side (matrix_updater/power.py) treats an unknown value as off. Off: the administration pages show the box status but refuse to shut down or restart.",
+      "impact": "E70: an administrator of any instance may shut the whole machine down or restart it from the administration page (waiting for every instance's jobs, or at once). Units vivesec-matrix-power-request.path, -status.timer, -boot.service.",
+      "change": "install",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "MATRIX_POWER_BUTTON",
+      "component": "install",
+      "category": "install",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "fail_safe": "Anything else stops the installation; the host side treats anything but off as on. If the button service fails, systemd-inhibit releases its lock and logind powers off on the button again; a press the request unit does not take within 15 s powers off at once.",
+      "impact": "E70: on: vivesec-matrix-power-button.service holds logind's handle-power-key lock and turns a short press of the Spark's power button into a shutdown that waits for every instance's jobs (and for a running update), shown on the administration pages; a second press goes down at once. It works while the graphical login (gdm) runs, which otherwise ignores the button. off: the button is left to logind.",
+      "change": "install",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "MATRIX_POWER_DRAIN_MINUTES",
+      "component": "install",
+      "category": "install",
+      "type": "int",
+      "default": "60",
+      "allowed": "1-1440",
+      "fail_safe": "Anything else stops the installation; the host side falls back to 60.",
+      "impact": "E70: the longest wait for the running and queued jobs of every instance before a shutdown or restart that waits for them; then the box goes down anyway. New jobs are refused meanwhile.",
+      "change": "install",
+      "secret": false,
+      "internal": false
     },
     {
       "name": "MATRIX_VAULT",

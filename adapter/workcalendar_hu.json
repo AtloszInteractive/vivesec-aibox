@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "about": "Hungarian rest days that the statutory rules in workcalendar.py cannot compute: the rest days and working Saturdays the yearly NGM decree moves. Statutory holidays (fixed dates, Easter based days) and weekends are computed, not listed here. A year that is not listed has no moved days known to the box; the admin adds them (work_calendar.json, /api/v1/ui/admin/workcalendar).",
+  "years": {
+    "2026": {
+      "status": "verified",
+      "source": "10/2025. (IV. 30.) NGM rendelet a 2026. évi munkaszüneti napok körüli munkarendről (net.jogtar.hu A2500010.NGM), version in force 2026-11-14..2026-12-31",
+      "checked": "2026-12-12",
+      "rest_days": ["2026-01-02", "2026-08-21"],
+      "workdays": ["2026-01-10", "2026-08-08"],
+      "note": "The decree's third pair (Saturday 2026-12-12 working day for Thursday 2026-12-24) is repealed in the version in force: 24 December is a statutory rest day from 2026 and 12 December stays free."
+    },
+    "2027": {
+      "status": "unverified",
+      "source": null,
+      "checked": "2026-12-12",
+      "rest_days": [],
+      "workdays": [],
+      "note": "The NGM decree on the 2027 working schedule was not published when this was checked (2026-12-12); no moved rest day or working Saturday is known, none is invented. Every statutory 2027 holiday on a weekday falls on a Monday or a Friday, so a bridge day is not expected. Check the decree and add its days as admin data (or update this file) once it is out."
+    }
+  }
+}

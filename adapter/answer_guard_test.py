@@ -113,6 +113,28 @@ class InternalLabelTest(unittest.TestCase):
         self.assertIn("Kérjen tömörebb választ", guard.trim_cut("Egy", "Hungarian"))
         self.assertIn("Bitten Sie um", guard.trim_cut("Ein", "German"))
 
+    def test_a_degenerate_run_is_collapsed(self):
+        # 42/7 (AE18, the .59 chat): ",,,,,,," at a sentence's end and a looping phrase
+        text = ("Mindegyike nem árajánlat jellegű tartalmat közvetít,,,,,,,\n"
+                "A tételek,,, a számlák és és és és a díjak.\n"
+                "A jelentés szerint, szerint, szerint, szerint, szerint, szerint a díj nő.")
+        out, count = guard.collapse_degenerate(text)
+        self.assertEqual(out, "Mindegyike nem árajánlat jellegű tartalmat közvetít.\n"
+                              "A tételek, a számlák és a díjak.\n"
+                              "A jelentés szerint a díj nő.")
+        self.assertEqual(count, 4)
+        # a list naming a value a few times, numbers, a table row, a quote and code stay
+        for text in ("Besorolás: magas, magas, magas, alacsony.", "Az ár 1,2,3,4 között.",
+                     "| a,,, | b b b |", "Idézet: „x,,,, igen igen igen” [#1].",
+                     "```\na,,, b b b\n```", "> a,,, b"):
+            self.assertEqual(guard.collapse_degenerate(text), (text, 0), text)
+
+    def test_information_in_a_hungarian_sentence(self):
+        # 42/7 (AE6, UC39 chat)
+        self.assertEqual(guard.replace_english("A szükséges information hiányzik.",
+                                               "Hungarian")[0],
+                         "A szükséges információ hiányzik.")
+
     def test_the_prompts_participle_before_a_hungarian_noun(self):
         # test 6 (V3): "A searched fájlok"
         self.assertEqual(guard.replace_internal("A searched fájlok között nincs ilyen.",
@@ -282,6 +304,11 @@ class EnglishSlipTest(unittest.TestCase):
                                            "all employees with a contract."),
                 ("A dokumentum physically nem érhető el a mappában.", ["physically"],
                  "A dokumentum fizikailag nem érhető el a mappában."),
+                # 41/5 (AD9, UC29)
+                ("A szerződésszámok completely hiányoznak a táblából.", ["completely"],
+                 "A szerződésszámok teljesen hiányoznak a táblából."),
+                ("Az export particularly a márciusi tételeknél hiányos.", ["particularly"],
+                 "Az export különösen a márciusi tételeknél hiányos."),
                 ("A gépen az állásidő aránya consistently magasabb maradt.", ["consistently"],
                  None),
                 # an English stem with a Hungarian ending: asked again, never guessed

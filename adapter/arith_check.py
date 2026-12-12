@@ -383,7 +383,11 @@ def _equations(text):
         if len(sides) < 2 or not all(sides) or not any(
                 t[0] == "op" and t[1] not in "()" for s in sides for t in s):
             continue
-        out.append(_Equation(start, end, sides))
+        equation = _Equation(start, end, sides)
+        trimmed = _label_first(equation)
+        if trimmed is not None and _solve(equation) is None and _solve(trimmed) is not None:
+            equation = trimmed
+        out.append(equation)
     return out
 
 
@@ -400,6 +404,20 @@ def _after_label(text, equation):
         return None
     return _Equation(colon + 1 + len(text[colon + 1:]) - len(text[colon + 1:].lstrip()),
                      equation.end, [first[2:]] + equation.sides[1:])
+
+
+def _label_first(equation):
+    """40/2 (AC2, UC24): "Augusztus 31 nap = 31 × 24 × 60 = 44 640 perc" opens with the
+    label's figure, an operand of the next side, not a value the chain claims: the chain
+    from the second side on, or None. The span stays the whole chain."""
+    sides = equation.sides
+    if len(sides) < 3 or len(sides[0]) != 1 or sides[0][0][0] != "num":
+        return None
+    label = _digits(sides[0][0][1])
+    if not any(t[0] == "num" and _digits(t[1]) == label for t in sides[1]):
+        return None
+    return _Equation(equation.start, equation.end, sides[1:])
+
 
 def _evaluate(equation, comma_decimal, percent_fraction):
     """[(value, tolerance, parser)] per side, or None when a side does not parse."""
@@ -504,16 +522,24 @@ _MAX_POOL = 40
 # per quarter... per year, days per week, hours per day, weeks and days per year.
 _CALENDAR = {Decimal(v) for v in (3, 4, 6, 7, 12, 24, 52, 365)}
 _SCALED_MIN = Decimal(100)
+_DECIMAL_MIN = Decimal(1)
 
 
 def _scaled(value, have):
     """Whether `value` is a figure of the sources (100 or more) multiplied or divided by a
-    calendar factor or by a small whole number the sources write ("12 × 4 850 000")."""
+    calendar factor or by a small whole number the sources write ("12 × 4 850 000"). 41/3
+    (AD3, UC39): or multiplied by a small decimal the sources write ("91 000 Ft": 6,5 óra
+    of a row and 14 000 Ft/óra of the fee list), an operand of a sum of such products."""
     factors = _CALENDAR | {v for v in have
                            if v == v.to_integral_value() and 2 <= v <= 100}
     for factor in factors:
         for base in (value / factor, value * factor):
             if base >= _SCALED_MIN and base in have:
+                return True
+    for factor in have:
+        if factor != factor.to_integral_value() and _DECIMAL_MIN < factor <= 100 \
+                and factor * 100 == (factor * 100).to_integral_value():
+            if value / factor >= _SCALED_MIN and value / factor in have:
                 return True
     return False
 
@@ -1093,11 +1119,44 @@ def unsourced_malformed(text, sources):
 
 
 # Test 9 (X34, UC39 Q2): "T-200 + T-220 = 226 00 Ft" -- a digit of a group lost. Two groups
-# are a broken figure only with a currency after them ("10 20" may be a time, a column).
+# are a broken figure only with a currency after them ("10 20" may be a time, a column);
+# 35/4: also "226 00,- Ft", "226 00 forintot", "226 00 [#1] Ft", "**226 00** Ft".
 _SHORT_GROUPED = re.compile(
-    r"(?<![\w.,\-])(?<!\d[ \u00a0\u202f])\d{1,3}[ \u00a0\u202f]\d{1,2}(?=[ \u00a0\u202f]?(?:Ft|HUF|forint|EUR|USD|"
-    r"DKK|kr\.?|€|\$)(?![^\W\d_]))", re.IGNORECASE)
+    r"(?<![\w.,\-])(?<!\d[ \u00a0\u202f])\d{1,3}[ \u00a0\u202f]\d{1,2}(?=(?:,-)?[*_]*"
+    r"(?:[ \u00a0\u202f]*\[#\d+\])*[ \u00a0\u202f]?(?:(?:Ft|HUF|EUR|USD|DKK|kr\.?|€|\$)"
+    r"(?![^\W\d_])|forint|eur[oó]))", re.IGNORECASE)
 _MAX_REPAIRS = 30
+
+
+def _source_pair(value, have):
+    """Whether two different source figures (1000 or more) add up to `value`, or one is
+    `value` more than the other: "T-200 + T-220 = 226 00 Ft" with 100 000 and 126 000 in
+    the sources."""
+    whole = {v for v in have if v >= _MIN_ANSWER_WIDE and not _year(v)}
+    return any((value - a in whole and value - a != a) or a + value in whole for a in whole)
+
+
+def _broken(text, written):
+    """[(figure, start, end)] of `text` (NFC): the broken groupings no source writes so."""
+    found = [(m.group(0), m.start(), m.end()) for m in _SHORT_GROUPED.finditer(text)]
+    found += [f for f in malformed(text) if not any(s < f[2] and f[1] < e for _, s, e in found)]
+    out = []
+    for figure, start, end in found:
+        exact = re.compile(r"(?<![\d])%s(?![\d])" % re.escape(_spaced(figure)))
+        if not any(exact.search(source) for source in written):
+            out.append((figure, start, end))
+    return sorted(out, key=lambda f: f[1])
+
+
+def broken_figures(text, sources):
+    """The figures of `text` with a group a digit short ("226 00 Ft", "2 34 000") that no
+    source writes so, as written: what `fix_grouping()` left. Other odd groupings (a
+    phone number) are not named."""
+    out = []
+    for figure, _, _ in _broken(_nfc(text or ""), [_spaced(s) for s in sources]):
+        if figure not in out and _repairs(figure):
+            out.append(figure)
+    return out
 
 
 def _repairs(figure):
@@ -1125,31 +1184,31 @@ def fix_grouping(text, sources):
     """(text, {written: fixed}): the figures with a broken space grouping ("226 00 Ft",
     "2 34 000") that no source writes so, replaced by the one figure a digit more in a
     short group makes that a source gives, an equation of the answer proves (checked with
-    the figure in place) or one operation of two other figures of the answer gives. A
-    figure with no such reading, or with several, stays."""
+    the figure in place), one operation of two other figures of the answer gives, three
+    or more of them add up to (a column's total) or two source figures add up to or
+    differ by. A figure with no such reading, or with several, stays (`broken_figures()`
+    names it)."""
     text = _nfc(text)
     if not text:
         return text, {}
     written = [_spaced(source) for source in sources]
-    found = [(m.group(0), m.start(), m.end()) for m in _SHORT_GROUPED.finditer(text)]
-    found += [f for f in malformed(text) if not any(s < f[2] and f[1] < e for _, s, e in found)]
     have = None
     fixes = {}
-    for figure, start, end in sorted(found, key=lambda f: f[1], reverse=True):
-        exact = re.compile(r"(?<![\d])%s(?![\d])" % re.escape(_spaced(figure)))
-        if any(exact.search(source) for source in written):
-            continue
+    for figure, start, end in reversed(_broken(text, written)):
         if have is None:
             have = source_values(sources)
-        good = set()
+        options = [(o, Decimal(o.replace(" ", ""))) for o in _repairs(figure)]
         rest = [v for v in source_values([text[:start] + " " + text[end:]]) if v >= _MIN_SUM]
-        for option in _repairs(figure):
-            value = Decimal(option.replace(" ", ""))
+        good = set()
+        for option, value in options:
             trial = text[:start] + option + text[end:]
             result = check(trial, sources)
             if (value in have or option.replace(" ", "") in result.proven
                     or _derivable(value, rest)):
                 good.add(option)
+        if not good:
+            # a wider reading only when the close ones give none
+            good = {o for o, v in options if _line_sum([v], rest) or _source_pair(v, have)}
         if len(good) == 1:
             fixed = good.pop()
             text = text[:start] + fixed + text[end:]

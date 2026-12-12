@@ -458,6 +458,14 @@ class OutputTest(Case):
                          [("T", "Forrás", 1, 2)])
         self.assertEqual(task_checks.source_gaps("Listázd a panaszokat.", [table]), [])
 
+    def test_a_placeholder_names_no_source(self):
+        # 39/1 (UC14 .56): COALESCE(v.forras, '(nincs forrás)') hid the gaps
+        rows = [["KOV-01", "muszaki_leiras.md 3.1"], ["KOV-04", "(nincs forrás)"],
+                ["KOV-07", "\u2014"], ["KOV-09", "n/a"], ["KOV-10", "Nincs forrásmegjelölés"]]
+        table = {"name": "M", "columns": ["Azonosító", "Forrás"], "rows": rows}
+        self.assertEqual(task_checks.source_gaps("Vállalás és forrás.", [table]),
+                         [("M", "Forrás", 4, 5)])
+
 
 TABLE = ["Tétel", "Mennyiség", "Mértékegység"]
 TABLE_ROWS = [["Acél", 1200, "kg"], ["Réz", 300, "kg"], ["KANÁRI", 1, "db"]]

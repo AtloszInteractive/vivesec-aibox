@@ -18,7 +18,7 @@ import { appTunnelPrefix } from "../app-switch";
 import { followAuthSignal, withCsrf } from "../auth/client";
 import { AUTH_SIGNAL_HEADER } from "../auth/protocol";
 import { readBoxVersion, type BoxVersion } from "../build-info";
-import { channelFetch } from "./frame-channel";
+import { channelFetch, isChannelDown } from "./frame-channel";
 import { frameRejection } from "./frame-rejection";
 
 export type ChatProfile = "grounded" | "hybrid";
@@ -177,6 +177,9 @@ export type AdapterPurposeConfig = {
   caseRefPattern: string | null;
   /** A case reference of the expected form, shown as the example. */
   caseRefExample?: string | null;
+  /** The box numbers cases (casenum.py): it offers the next number and checks a
+   *  typed one against the template, so the client does not check the form. */
+  caseNumbering: boolean;
 };
 
 /** What this box offers (ADAPTER_APP_MODE): analyst = chat + relationships only. */
@@ -212,6 +215,7 @@ function readPurpose(raw: unknown): AdapterPurposeConfig {
     caseRefPattern: typeof v.case_ref_pattern === "string" ? v.case_ref_pattern : null,
     caseRefExample:
       typeof v.case_ref_example === "string" && v.case_ref_example ? v.case_ref_example : null,
+    caseNumbering: v.case_numbering === true,
   };
 }
 
@@ -225,7 +229,7 @@ function purposeFieldValid(config: AdapterPurposeConfig, field: PurposeField, va
   if (field === "legal_basis") {
     return !config.legalBases.length || config.legalBases.includes(value);
   }
-  if (!config.caseRefPattern) return true;
+  if (!config.caseRefPattern || config.caseNumbering) return true;
   try {
     return new RegExp(`^(?:${config.caseRefPattern})$`).test(value);
   } catch {
@@ -238,9 +242,12 @@ function purposeFieldValid(config: AdapterPurposeConfig, field: PurposeField, va
  *  purpose is optional), e.g. a case reference kept from before a pattern change. */
 export function purposeIncomplete(config: AdapterPurposeConfig, value: RequestPurpose): boolean {
   if (config.mode === "off") return false;
-  const given = config.fields.map((f) =>
-    purposeText(f === "case_ref" ? value.caseRef : value.legalBasis),
-  );
+  // A new case counts as given: the box issues its number with the first send.
+  const newCase = config.caseNumbering && value.caseMode === "new";
+  const given = config.fields.map((f) => {
+    if (f === "case_ref" && newCase) return "new";
+    return purposeText(f === "case_ref" ? value.caseRef : value.legalBasis);
+  });
   if (config.fields.some((f, i) => given[i] && !purposeFieldValid(config, f, given[i]))) {
     return true;
   }
@@ -352,6 +359,8 @@ export type AdapterConversationSummary = {
   created_ts: number | null;
   updated_ts: number | null;
   turn_count: number;
+  /** The case number of the conversation (the latest its requests named). */
+  case_ref?: string | null;
 };
 
 export type AdapterConversationTurn = {
@@ -434,17 +443,28 @@ export type AdapterJobSummary = {
   /** F2: the schedule a run belongs to, and how it ended. */
   schedule_id?: string | null;
   schedule?: OfficeScheduleRun | null;
+  /** The case number the task ran under (casenum.py). */
+  case_ref?: string | null;
 };
 
 export type AdapterTaskEstimate =
   | { known: true; low: number; high: number; basis: string }
   | { known: false; reason: string };
 
+export type AdapterGpuWait = {
+  /** 1: next in turn at the machine GPU gate. */
+  position: number;
+  waiting: number | null;
+  waited: number | null;
+};
+
 export type AdapterJobProgress = {
   phase: string | null;
   done: number;
   total: number;
   queuePosition: number | null;
+  /** 35/5 (M1-4): the job's model call waits for its turn at the machine GPU gate. */
+  gpuWait?: AdapterGpuWait | null;
 };
 
 export type AdapterJobSubmission = {
@@ -475,6 +495,12 @@ export function isMatrixEmbed(): boolean {
 // standalone box the login gate wants its CSRF token on state-changing calls and
 // signals an expired session, which sends the browser to the login page.
 function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  const asksNumber = typeof init?.body === "string" && init.body.includes('"case_mode":"new"');
+  const sent = sendFetch(input, init);
+  return asksNumber ? sent.then(noteIssuedCaseRef) : sent;
+}
+
+function sendFetch(input: string, init?: RequestInit): Promise<Response> {
   const tunnel = (globalThis as { frameSocketFetcher?: typeof fetch }).frameSocketFetcher;
   if (tunnel) return channelFetch(tunnel, ...tunnelRequest(input, init)).catch(frameRejection);
   if (!IS_BROWSER) return fetch(input, init);
@@ -850,6 +876,9 @@ export type AdapterScope = {
   /** The stored "Search in" choice (null: none); undefined from a box that
    *  does not keep it, where the browser keeps it as before. */
   search?: AdapterSearchChoice | null;
+  /** AC9: a folder or file whose name starts with one of these (case and
+   *  accents folded) is left out of the search; [] from an older box. */
+  excludeMarkers: string[];
 };
 
 function readSearchChoice(value: unknown): AdapterSearchChoice | null | undefined {
@@ -878,6 +907,7 @@ export async function adapterScope(input?: {
     drives: [],
     choosable: false,
     chosen: false,
+    excludeMarkers: [],
   };
   try {
     const res = await apiFetch(`${adapterUrl()}/api/v1/ui/scope`, {
@@ -899,6 +929,9 @@ export async function adapterScope(input?: {
       choosable: j.choosable === true,
       chosen: j.chosen === true,
       search: readSearchChoice(j.search),
+      excludeMarkers: Array.isArray(j.exclude_markers)
+        ? j.exclude_markers.filter((m: unknown) => typeof m === "string" && m)
+        : [],
     };
   } catch {
     return empty;
@@ -1121,14 +1154,45 @@ export function adapterSaveUserProfile(
  * Set by the UI and sent with every content query (questions, file-name search,
  * graph calls); the box decides whether it is required (/status app.purpose).
  */
-export type RequestPurpose = { caseRef?: string; legalBasis?: string };
+export type RequestPurpose = {
+  caseRef?: string;
+  legalBasis?: string;
+  /** With a numbering box: "new" -- the box issues the next number with this
+   *  request (`caseRef` is then not sent); "existing" -- `caseRef` continues a case. */
+  caseMode?: "new" | "existing";
+};
 let requestPurpose: RequestPurpose = {};
+const caseRefListeners = new Set<(caseRef: string) => void>();
 export function setRequestPurpose(next: RequestPurpose) {
   requestPurpose = { ...next };
 }
+/** Called when the box issued the number of a new case (`case_ref_issued` in the
+ *  reply to the first request). The purpose switches to that number at once, so
+ *  the next request continues the case instead of asking for another number. */
+export function onCaseRefIssued(listener: (caseRef: string) => void): () => void {
+  caseRefListeners.add(listener);
+  return () => caseRefListeners.delete(listener);
+}
+function noteIssuedCaseRef(res: Response): Response {
+  const type = res.headers.get("content-type");
+  if (type && !type.includes("json")) return res;
+  void res
+    .clone()
+    .json()
+    .then((body: { case_ref_issued?: unknown }) => {
+      const issued = body?.case_ref_issued;
+      if (typeof issued !== "string" || !issued) return;
+      requestPurpose = { ...requestPurpose, caseRef: issued, caseMode: "existing" };
+      caseRefListeners.forEach((listener) => listener(issued));
+    })
+    .catch(() => undefined);
+  return res;
+}
 function purposeFields() {
+  const asksNumber = requestPurpose.caseMode === "new";
   return {
-    case_ref: requestPurpose.caseRef || undefined,
+    case_ref: asksNumber ? undefined : requestPurpose.caseRef || undefined,
+    case_mode: requestPurpose.caseMode || undefined,
     legal_basis: requestPurpose.legalBasis || undefined,
   };
 }
@@ -1243,6 +1307,7 @@ export async function adapterPollJob(
         done: typeof j.progress_done === "number" ? j.progress_done : 0,
         total: typeof j.progress_total === "number" ? j.progress_total : 0,
         queuePosition,
+        gpuWait: gpuWaitOf(j.gpu_wait),
       },
     };
   }
@@ -1251,6 +1316,23 @@ export async function adapterPollJob(
     answer: answerFromJson(j),
     queuePosition: null,
   };
+}
+
+function gpuWaitOf(value: unknown): AdapterGpuWait | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.position !== "number" || v.position < 1) return null;
+  return {
+    position: v.position,
+    waiting: typeof v.waiting === "number" ? v.waiting : null,
+    waited: typeof v.waited === "number" ? v.waited : null,
+  };
+}
+
+/** The next long-poll: short while the job reports a phase or waits for the GPU, so the
+ *  user sees it move. */
+function pollTimeout(progress?: AdapterJobProgress): number {
+  return progress?.phase || progress?.gpuWait ? 5 : POLL_TIMEOUT_S;
 }
 
 /** The caller's tasks kept under its other granted drives (R-K10). */
@@ -1265,14 +1347,19 @@ export async function adapterListJobs(
 }
 
 /** The job list with the drives that hold the caller's other tasks; null when
- *  the box has no job store. */
+ *  the box has no job store. POST with the choices in the body: the tile drops
+ *  a GET's query string. `caseRef` keeps the tasks of that case only. */
 export async function adapterJobsPage(
   scope: Pick<AdapterAskInput, "drive" | "user"> = {},
   origin: "background" | "chat" = "background",
+  caseRef?: string,
 ): Promise<{ jobs: AdapterJobSummary[]; elsewhere: AdapterTasksElsewhere } | null> {
   const { headers } = jobScope(scope);
-  const query = origin === "chat" ? "?origin=chat" : "";
-  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/jobs${query}`, { headers });
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/jobs/list`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ origin, case_ref: caseRef || undefined }),
+  });
   const body = await safeJson(res);
   // Only the adapter's own 404 means "this box has no job store". A 404 from
   // an intermediary (tunnel / proxy while the box is unreachable) is a
@@ -1317,9 +1404,18 @@ export async function adapterGetJob(
       finished: job.finished as number | null | undefined,
       seen_ts: job.seen_ts as number | null | undefined,
       error: job.error as string | null | undefined,
+      case_ref: caseRefOfRequest(request),
     },
     answer: job.result ? answerFromJson(job.result as Record<string, unknown>) : undefined,
   };
+}
+
+/** The case number a job's request carried (`request.purpose.case_ref`). */
+function caseRefOfRequest(request: Record<string, unknown>): string | null {
+  const purpose = request.purpose;
+  const ref =
+    purpose && typeof purpose === "object" ? (purpose as { case_ref?: unknown }).case_ref : null;
+  return typeof ref === "string" && ref ? ref : null;
 }
 
 async function adapterJobMutation(
@@ -1498,7 +1594,7 @@ export async function adapterAsk(
     const polled = await adapterPollJob(submitted.jobId, input, timeout);
     if (polled.answer) return polled.answer;
     if (polled.progress && onProgress) onProgress(polled.progress);
-    timeout = polled.progress?.phase ? 5 : POLL_TIMEOUT_S;
+    timeout = pollTimeout(polled.progress);
   }
   throw new AdapterJobContinuesError(submitted.jobId);
 }
@@ -1540,7 +1636,7 @@ export async function adapterFollowJob(
     failures = 0;
     if (polled.answer) return polled.answer;
     if (polled.progress && onProgress) onProgress(polled.progress);
-    timeout = polled.progress?.phase ? 5 : POLL_TIMEOUT_S;
+    timeout = pollTimeout(polled.progress);
   }
 }
 
@@ -1856,6 +1952,8 @@ export async function adapterQueryLog(
     to?: string;
     user?: string;
     caseRef?: string;
+    /** The whole number, not a part of it: every question and task of one case. */
+    caseRefExact?: boolean;
     offset?: number;
     before?: string;
   },
@@ -1868,6 +1966,7 @@ export async function adapterQueryLog(
       to: filter.to || undefined,
       user: filter.user || undefined,
       case_ref: filter.caseRef || undefined,
+      case_ref_exact: filter.caseRef && filter.caseRefExact ? true : undefined,
       offset: filter.offset || undefined,
       before: filter.before || undefined,
       limit: 50,
@@ -1883,6 +1982,80 @@ export async function adapterQueryLog(
   }
   return j as AdapterQueryLog;
 }
+
+/* ---------- Case numbers (adapter casenum.py) ----------
+   Every call is a POST with its choices in the JSON body: the tile's frame
+   socket drops a GET's query string. */
+
+async function caseCall<T>(endpoint: string, body: Record<string, unknown>): Promise<T> {
+  const res = await apiFetch(`${adapterUrl()}/api/v1/ui/case-numbers/${endpoint}`, {
+    method: "POST",
+    headers: vvsHeaders(demoDrive(), demoUser()),
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(FILES_TIMEOUT_MS),
+  });
+  const j = await safeJson(res);
+  if (!res.ok) {
+    throw new AdapterError(
+      (j.error as string) ?? `ui/case-numbers/${endpoint} HTTP ${res.status}`,
+      res.status,
+    );
+  }
+  return j as T;
+}
+
+export type AdapterCaseNext = {
+  mode: "off" | "optional" | "required";
+  asks_case_ref: boolean;
+  case_numbering: boolean;
+  /** The number a new case would get now; it is issued with the first send. */
+  next: string | null;
+  next_error: string | null;
+  pattern: string | null;
+  example: string | null;
+};
+
+/** The number a new case would get (nothing is taken). */
+export const adapterCaseNext = () => caseCall<AdapterCaseNext>("next", {});
+
+export type AdapterCase = {
+  case_ref: string;
+  issued: boolean;
+  first_ts: number | null;
+  last_ts: number | null;
+  mine: boolean;
+};
+
+export type AdapterCaseList = {
+  configured: boolean;
+  scope: "own" | "all";
+  cases: AdapterCase[];
+  total: number;
+};
+
+/** The earlier case numbers the caller may continue, newest first; `q` is a part of one. */
+export const adapterCaseList = (query: { q?: string; offset?: number; limit?: number } = {}) =>
+  caseCall<AdapterCaseList>("list", {
+    q: query.q || undefined,
+    offset: query.offset || undefined,
+    limit: query.limit || undefined,
+  });
+
+export type AdapterCaseValidation = {
+  valid: boolean;
+  /** case_ref_empty | case_ref_too_long | case_ref_control | case_ref_format */
+  code: string | null;
+  message: string | null;
+  /** The number as the box reads it (whitespace collapsed). */
+  case_ref: string;
+  known: boolean;
+  pattern: string | null;
+  example: string | null;
+};
+
+/** Whether a typed case number has the form the box expects. */
+export const adapterCaseValidate = (caseRef: string) =>
+  caseCall<AdapterCaseValidation>("validate", { case_ref: caseRef });
 // POST /api/v1/ui/save stores the generated file in the session store first,
 // then transfers it to the ViVeSecBox drive over the ws-fs channel. When the
 // transfer is rejected (permission) or no channel is up, the copy stays stored
@@ -1904,6 +2077,8 @@ export type AdapterSaveInput = {
   /** The answer's sources as its source cards show them: the document keeps
    *  the "[#n]" marks as "[n]" and lists these at its end. */
   sources?: SaveSource[];
+  /** The case number to name the file by (default: the current case). */
+  caseRef?: string;
 };
 
 export type SaveSource = {
@@ -1949,6 +2124,11 @@ export async function adapterSave(input: AdapterSaveInput): Promise<AdapterSaveR
       lang: input.lang,
       kind: input.kind,
       sources: input.sources,
+      // A numbering box prefixes the saved file's name with the case number.
+      case_ref:
+        input.caseRef ||
+        (requestPurpose.caseMode === "existing" ? requestPurpose.caseRef : undefined) ||
+        undefined,
     }),
     signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
   });
@@ -2315,8 +2495,8 @@ async function storeCall(
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(STORE_TIMEOUT_MS),
     });
-  } catch {
-    throw new StoreError("network", 0);
+  } catch (reason) {
+    throw new StoreError(isChannelDown(reason) ? "channel_lost" : "network", 0);
   }
   const j = await safeJson(res);
   if (!res.ok) throw new StoreError(String(j.error ?? `http_${res.status}`), res.status);
@@ -2449,8 +2629,11 @@ async function storeUploadEmbedded(input: {
       }),
       signal: input.signal,
     });
-  } catch {
-    throw new StoreError(input.signal?.aborted ? "aborted" : "network", 0);
+  } catch (reason) {
+    throw new StoreError(
+      input.signal?.aborted ? "aborted" : isChannelDown(reason) ? "channel_lost" : "network",
+      0,
+    );
   }
   const j = await safeJson(res);
   if (res.status === 202 && j.upload) {
@@ -2719,6 +2902,8 @@ export type OfficeTaskView = {
   /** F2: the schedule a run belongs to, and how it ended (saved, skipped…). */
   scheduleId: string | null;
   schedule: OfficeScheduleRun | null;
+  /** The box can draw a deck's slides before it is saved (the deck renderer is on). */
+  deckPreview: boolean;
 };
 
 /** F2 (R-M12): how one scheduled run ended (the job list's and the panel's `schedule`). */
@@ -2743,14 +2928,46 @@ export type OfficeScheduleRun = {
   } | null;
 };
 
+/** A day of a month: 1..31, or the last one. */
+export type ScheduleDay = number | "last";
+
+export type ScheduleEnd =
+  | { type: "never" }
+  | { type: "until"; date: string }
+  | { type: "count"; count: number };
+
+/** The box's rule of a schedule (adapter/README.md, "Schedule rules"). A frequency
+ *  takes the fields of its row; a rule stored before a field existed has none of
+ *  `holiday`/`end` and reads and runs as before. */
 export type OfficeScheduleRule = {
-  freq: "daily" | "weekly" | "monthly";
+  freq: "once" | "daily" | "weekly" | "monthly" | "quarterly" | "yearly" | "custom" | "dates";
   /** HH:MM, the time the result must be ready, in the box's time zone. */
   time: string;
+  /** once: the date. */
+  date?: string;
   weekdays_only?: boolean;
   /** 0 = Monday … 6 = Sunday. */
   days?: number[];
-  day?: number | "last";
+  /** monthly, yearly and quarterly (with `month`): the day. */
+  day?: ScheduleDay;
+  /** monthly: the N-th `weekday` of the month ("first Monday", "last Friday"). */
+  nth?: number | "last";
+  weekday?: number;
+  /** monthly and quarterly: the first or last working day. */
+  workday?: "first" | "last";
+  /** quarterly: the N-th day of the quarter. */
+  day_of_quarter?: ScheduleDay;
+  /** quarterly: the 1st..3rd month of the quarter; yearly: the month 1..12. */
+  month?: number;
+  /** custom: every N units from `start`. */
+  every?: number;
+  unit?: "day" | "week" | "month" | "quarter";
+  start?: string;
+  /** dates: a list of dates. */
+  dates?: string[];
+  /** What to do on a rest day (default: run on it). */
+  holiday?: "none" | "previous" | "next" | "skip";
+  end?: ScheduleEnd;
 };
 
 export type OfficeSchedule = {
@@ -2773,7 +2990,37 @@ export type OfficeSchedule = {
   last: (OfficeScheduleRun & { job_id?: string; at?: number }) | null;
   pendingJob: string | null;
   retryReason: string | null;
+  /** "matrix": a task of the Matrix's list; "office": an office task. */
+  kind: "matrix" | "office";
+  folder: string;
+  nameTemplate: string;
+  notify: ScheduleNotify[];
+  caseRun: "same" | "new" | null;
+  caseRef: string | null;
+  /** Set when an administrator paused it (only an administrator resumes it). */
+  pausedBy: string | null;
 };
+
+/** Which outcomes of a run raise the task list's "new" mark. */
+export type ScheduleNotify = "done" | "partial" | "failed";
+
+/** The output of a schedule besides its target: a folder under it, a file name
+ *  template, the outcomes notified and the case number of each run. */
+export type ScheduleExtras = {
+  folder?: string;
+  nameTemplate?: string;
+  notify?: ScheduleNotify[];
+  caseRun?: "same" | "new" | null;
+};
+
+function extrasBody(extras: ScheduleExtras): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (extras.folder !== undefined) body.folder = extras.folder;
+  if (extras.nameTemplate !== undefined) body.name_template = extras.nameTemplate;
+  if (extras.notify !== undefined) body.notify = extras.notify;
+  if (extras.caseRun !== undefined) body.case_run = extras.caseRun;
+  return body;
+}
 
 export type OfficeScheduleList = {
   /** false: the caller cannot schedule here ("off" or "web_account"). */
@@ -2781,6 +3028,20 @@ export type OfficeScheduleList = {
   reason: string | null;
   timezone: string;
   schedules: OfficeSchedule[];
+  /** "matrix" in the Matrix AI: its tasks are scheduled, their answer saved to a room. */
+  kind: "matrix" | "office";
+  /** The case-number rules this app offers ([] without case numbers). */
+  caseRuns: ("same" | "new")[];
+};
+
+/** F2: one run of a rule's preview: the day it takes place on, and the day the rule
+ *  selected when a rest day moved it. */
+export type OfficeSchedulePreviewRun = {
+  /** YYYY-MM-DD HH:MM in the box's zone. */
+  local: string;
+  date: string;
+  weekday: number;
+  movedFrom: string | null;
 };
 
 /** F2: what a schedule's next run asks (its periods moved) and when it runs. */
@@ -2792,10 +3053,14 @@ export type OfficeSchedulePreview = {
   nextStartLocal: string | null;
   runDate: string;
   timezone: string;
+  /** The first run's file name by the template asked for (none: the box's own). */
+  namePreview: string | null;
+  /** The next five runs of the rule (fewer when its end leaves fewer). */
+  runs: OfficeSchedulePreviewRun[];
 };
 
 /** F2: a schedule asked with a proposal's start, or changed in the list. */
-export type OfficeScheduleChoice = {
+export type OfficeScheduleChoice = ScheduleExtras & {
   recurrence: OfficeScheduleRule;
   output?: "template" | "report";
   format?: string;
@@ -3017,6 +3282,7 @@ function readTaskView(v: Record<string, unknown>): OfficeTaskView {
     scheduleId: strOrNull(v.schedule_id),
     schedule:
       v.schedule && typeof v.schedule === "object" ? (v.schedule as OfficeScheduleRun) : null,
+    deckPreview: v.deck_preview === true,
   };
 }
 
@@ -3049,18 +3315,28 @@ function readSchedule(v: Record<string, unknown>): OfficeSchedule {
         : null,
     pendingJob: strOrNull(v.pending_job),
     retryReason: strOrNull(v.retry_reason),
+    kind: v.kind === "matrix" ? "matrix" : "office",
+    folder: str(v.folder),
+    nameTemplate: str(v.name_template),
+    notify: strList(v.notify).filter(
+      (n): n is ScheduleNotify => n === "done" || n === "partial" || n === "failed",
+    ),
+    caseRun: v.case_run === "same" || v.case_run === "new" ? v.case_run : null,
+    caseRef: strOrNull(v.case_ref),
+    pausedBy: strOrNull(v.paused_by),
   };
 }
 
 /** F2: schedule an approved task (ViVeSecBox users; the box refuses a web account). */
 export async function adapterScheduleCreate(
-  input: Scope & {
-    jobId: string;
-    recurrence: OfficeScheduleRule;
-    output?: "template" | "report";
-    format?: string;
-    target?: string;
-  },
+  input: Scope &
+    ScheduleExtras & {
+      jobId: string;
+      recurrence: OfficeScheduleRule;
+      output?: "template" | "report";
+      format?: string;
+      target?: string;
+    },
 ): Promise<OfficeSchedule> {
   const { body } = await officeCall(
     "task/schedule/create",
@@ -3070,6 +3346,7 @@ export async function adapterScheduleCreate(
       output: input.output,
       format: input.format,
       target: input.target,
+      ...extrasBody(input),
       ...purposeFields(),
     },
     input,
@@ -3084,6 +3361,10 @@ export async function adapterScheduleList(scope: Scope = {}): Promise<OfficeSche
     reason: strOrNull(body.reason),
     timezone: str(body.timezone) || "UTC",
     schedules: objList<Record<string, unknown>>(body.schedules).map(readSchedule),
+    kind: body.kind === "matrix" ? "matrix" : "office",
+    caseRuns: strList(body.case_runs).filter(
+      (r): r is "same" | "new" => r === "same" || r === "new",
+    ),
   };
 }
 
@@ -3118,6 +3399,7 @@ export async function adapterScheduleChange(
       output: changes.output,
       format: changes.format,
       target: changes.target,
+      ...extrasBody(changes),
     },
     scope,
   );
@@ -3143,6 +3425,8 @@ export async function adapterSchedulePreview(
     scheduleId?: string;
     proposalId?: string;
     recurrence?: OfficeScheduleRule;
+    nameTemplate?: string;
+    format?: string;
   },
 ): Promise<OfficeSchedulePreview> {
   const { body } = await officeCall(
@@ -3152,6 +3436,8 @@ export async function adapterSchedulePreview(
       schedule_id: input.scheduleId,
       proposal_id: input.proposalId,
       recurrence: input.recurrence,
+      name_template: input.nameTemplate || undefined,
+      format: input.nameTemplate ? input.format : undefined,
     },
     input,
   );
@@ -3164,6 +3450,13 @@ export async function adapterSchedulePreview(
     nextStartLocal: strOrNull(body.next_start_local),
     runDate: str(body.run_date),
     timezone: str(body.timezone) || "UTC",
+    namePreview: strOrNull(body.name_preview),
+    runs: objList<Record<string, unknown>>(body.runs).map((run) => ({
+      local: str(run.local),
+      date: str(run.date),
+      weekday: typeof run.weekday === "number" ? run.weekday : 0,
+      movedFrom: strOrNull(run.moved_from),
+    })),
   };
 }
 
@@ -3366,6 +3659,30 @@ export async function adapterTaskSave(
   };
 }
 
+/** The slide pictures of a task's deck before it is saved (PNG data URLs). The box
+ *  builds the deck as the save would and has it drawn; that may wait for another deck. */
+const TASK_PREVIEW_TIMEOUT_MS = 300_000;
+
+export async function adapterTaskPreview(
+  jobId: string,
+  output: "template" | "report" | undefined,
+  scope: Scope = {},
+  utcOffset?: number,
+): Promise<{ pages: string[]; width: number | null }> {
+  const { body } = await officeCall(
+    "task/preview",
+    { job_id: jobId, output, format: "pptx", utc_offset: utcOffset },
+    scope,
+    TASK_PREVIEW_TIMEOUT_MS,
+  );
+  return {
+    pages: strList(body.pages)
+      .filter((p) => /^[A-Za-z0-9+/=]+$/.test(p))
+      .map((p) => `data:image/png;base64,${p}`),
+    width: numOrNull(body.width),
+  };
+}
+
 /** E33: a typical question of a fresh chat; profile texts come translated.
  *  E34: `subject`, an entity of the caller's scope to start from. */
 export type ChatStarter = { id: string; label: string; template: string; subject?: string };
@@ -3511,7 +3828,15 @@ export async function adapterTaskStart(
       with_report: input.sample && input.withReport ? true : undefined,
       run: input.run,
       types: input.types?.length ? input.types : undefined,
-      schedule: input.schedule,
+      schedule: input.schedule
+        ? {
+            recurrence: input.schedule.recurrence,
+            output: input.schedule.output,
+            format: input.schedule.format,
+            target: input.schedule.target,
+            ...extrasBody(input.schedule),
+          }
+        : undefined,
       ...purposeFields(),
     },
     input,

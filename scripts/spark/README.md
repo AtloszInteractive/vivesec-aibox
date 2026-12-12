@@ -19,6 +19,7 @@ ViVeSecBox ──▶ :80 pairing, :443 mTLS ──▶ paired instance (Office AI
 adapter ──▶ rag :8090 ──▶ own Ollama 127.0.0.1:11435 (vivesec-ollama; MATRIX_OLLAMA=own)
 adapter ──▶ GPU gate :8094 (model_gate) ──▶ the same Ollama (generation)
 adapter ──▶ clamav :3310          ui :8080 (loopback; the web front on :8443 serves every instance)
+adapter ──▶ deck renderer :8086 (vivesec-deck-render, LibreOffice; MATRIX_DECK_RENDER=on)
 ```
 
 ## Next to the Dokumentum AI
@@ -27,7 +28,7 @@ On a box where the Dokumentum AI still runs (`MATRIX_PARTNER=present`):
 
 | The Dokumentum AI owns | The Matrix uses |
 | --- | --- |
-| :80, :443, UDP 1900 (its ViVeSecBox adapter), :8443, loopback 8098, 11000, 18083–18086, 18200 | loopback 8080, 8088, 8090, 8097, 3310, 18476; :7476 for the tunnel front |
+| :80, :443, UDP 1900 (its ViVeSecBox adapter), :8443, loopback 8098, 11000, 18083–18086, 18200 | loopback 8080, 8088, 8090, 8097, 8086, 3310, 18476; :7476 for the tunnel front |
 | Ollama on 127.0.0.1:11434 with its models | that Ollama, read-only: no pull, no delete, the same `num_ctx` (65536); or its own (`MATRIX_OLLAMA=own`, below) |
 | `table inet vivesec_prep_v2` (ViVeSec prep firewall, rewritten every 30 s) | nothing, unless `MATRIX_TUNNEL_FIREWALL=dropin-dev`; its own `table inet vivesec_matrix` only once the Dokumentum AI has left (`MATRIX_FIREWALL`, below) |
 
@@ -438,10 +439,26 @@ sudo python3 spark_install.py            # --resume after a failure, --only PHAS
 sudo python3 spark_install.py status
 ```
 
-Phases: `preflight firewall vault ollama gate dirs images clamav auth graph core tunnel web updater verify` (`--list`). The
+Phases: `preflight firewall vault ollama gate dirs images clamav render auth graph core tunnel web updater verify` (`--list`). The
 image phase builds on the Spark and needs Docker Hub and the package mirrors;
 offline images come with the signed kit (M2). A failed container start brings
 the previous container back.
+
+### Deck renderer (`MATRIX_DECK_RENDER`)
+
+The `render` phase runs the deck renderer ([deck_render](../../deck_render/README.md)):
+LibreOffice draws each slide of the decks the adapters write, for the previews
+before the download and the model's visual check. It is on by default
+(`MATRIX_DECK_RENDER=on`, an unknown value is off) and every adapter gets
+`ADAPTER_DECK_RENDER_URL=http://127.0.0.1:MATRIX_DECK_RENDER_PORT` (8086). The
+container `vivesec-deck-render` runs in a network namespace of its own (not the
+host's: the loopback services, the Ollama and the GPU gate among them, are out of
+its reach), with its port published on `127.0.0.1` only, a read-only root, `/tmp`
+as a tmpfs, no capabilities, 2 GB of memory and 256 processes at most. A release
+kit brings the image (built and tested by `pack_release.py`); a source kit builds
+it on the Spark (Debian packages) and runs its tests and a real render inside the
+image first. `off` removes the container; the decks are then written as before,
+without pictures.
 
 ### Relationship analysis and product behaviour
 
@@ -699,8 +716,12 @@ moves the data (never on an update). The default is `off`; a value that is neith
 
 A ViVeSecBox user's first visit through the tunnel creates its own user
 (`vvs-<hash>`, role analyst, in the rooms of `MATRIX_TUNNEL_DEFAULT_DRIVES`,
-default `/storage/drives/kozos/`; empty = no rooms, it then sees nothing until an
-administrator gives it rooms; `MATRIX_TUNNEL_AUTOCREATE=off` turns this off). The owner of the
+default `/storage/drives/common/`; empty = no rooms, it then sees nothing until an
+administrator gives it rooms; `MATRIX_TUNNEL_AUTOCREATE=off` turns this off). The Matrix
+adapter creates these rooms on its first start (`ADAPTER_DEFAULT_ROOMS`), once: a room an
+administrator deletes is not created again. Earlier kits defaulted to
+`/storage/drives/kozos/` and the room had to be created by hand; a box that keeps that room
+sets `MATRIX_TUNNEL_DEFAULT_DRIVES=/storage/drives/kozos/` in `matrix.conf`. The owner of the
 ViVeSecBox (its requests carry `VVS-Permissions: write,owner`) becomes the
 administrator on its own visit, and gets the role back on every visit
 (`MATRIX_TUNNEL_OWNER_ADMIN=on`, the default). A former owner stays an
@@ -716,7 +737,7 @@ A local administrator for the web page, and mapping an identity by hand:
 
 ```bash
 docker exec -it vivesec-auth python /app/auth_service/manage.py create-user admin --role admin --temporary
-docker exec -it vivesec-auth python /app/auth_service/manage.py create-user anna --drive /storage/drives/kozos/
+docker exec -it vivesec-auth python /app/auth_service/manage.py create-user anna --drive /storage/drives/common/
 docker exec -it vivesec-auth python /app/auth_service/manage.py tunnel-map set <VVS-User> anna
 docker exec -it vivesec-auth python /app/auth_service/manage.py tunnel-map show
 ```
@@ -790,7 +811,9 @@ along: `--instance <name>.conf` (repeatable), checked with it and installed unde
 `/etc/vivesec-matrix/instances/` unless the box has one. `usb/standalone/` is the
 template of a Spark of its own paired with the ViVeSecBox (no Dokumentum AI,
 `MATRIX_PARTNER=absent`, own Ollama, the paired instance `office` on 80/443, the
-firewall on, the web front on 8443):
+firewall on, the web front on 8443). Its `ADAPTER_PURPOSE=optional` logs every query
+without requiring a case reference (the BV pilot's template keeps `required`; on a box
+already installed the administrator switches it in the company profile). Packed as:
 
 ```bash
 python3 pack_usb.py --kit <release kit> --conf my-box.conf \
@@ -1052,6 +1075,75 @@ from the installation after the one that brought it. The kit in
 `/opt/vivesec-matrix-kit` must be the one that installed what runs: a rollback
 runs its installer. After installing a development kit by hand, put that kit
 there (keep the release kit aside) before the next update.
+
+### Virus definitions (`MATRIX_CLAMAV_ONLINE`, Y1)
+
+Every installation (and so every release) brings the definitions of its ClamAV
+image: `pack_release.py` pulls the image at build time, and the `clamav` phase
+(`clamav_deploy.py deploy`) installs the image's `.cvd` files that are newer than
+the ones in `/var/lib/aibox/clamav`, after the same signature and content check
+as an update. The installed definitions are never replaced by older ones.
+
+Between releases an administrator updates them on the administration page
+(Overview, *Virus scanning*), whatever `MATRIX_UPDATE` is:
+
+- *Download now* (only with `MATRIX_CLAMAV_ONLINE=on`, the default): the host runs
+  freshclam in a throwaway container into an empty folder (`fetch-defs`), at most
+  once an hour, failed tries included. Traffic goes to `database.clamav.net` only.
+- *Upload .cvd files*: `main.cvd`, `daily.cvd`, `bytecode.cvd` (whole files, e.g.
+  from another machine's `fetch-defs`), in 2 MiB chunks through the adapter into
+  the instance's updates folder, then *Install the uploaded files*.
+
+The adapter only writes the files and a `clamav-request.json`;
+`vivesec-matrix-clamav-defs.path` starts the root service
+(`matrix_updater/clamav_defs.py request`), which treats the folder as hostile: it
+copies at most three plain files (no links, 256 MiB each) into its own folder,
+removes the uploads, then `update-defs` checks each ClamAV signature with
+`sigtool` in a container without network, refuses a file whose content is another
+database than its name, installs only newer versions, reloads clamd and checks
+EICAR; any failure puts the previous files back. It does not run while an update
+is being installed (`busy`). The result is `clamav-state.json` in every updates
+folder and `/var/lib/vivesec-matrix/updater/clamav-state.json`; the page shows
+it with the version of each file. `python3 clamav_defs.py status` prints it.
+
+## Shutting the box down (`MATRIX_POWER_*`, E70)
+
+Shut the Spark down with `sudo systemctl poweroff` (or a short press of the power
+button, or from the administration page below), never by holding the button or
+pulling the cable, and never stop our containers by hand first: they run with
+`--restart unless-stopped`, so a container stopped by hand stays stopped after the
+next start. The box has no LED: it is off when the fan stops.
+
+The `power` phase sets up `matrix_updater/power.py` (root, from the installed kit,
+no updater libraries needed):
+
+- `vivesec-matrix-power-status.timer`: every minute the box status into every
+  instance's `adapter/power/host.json` (the administration page's *Box* tab);
+- `vivesec-matrix-power-request.path`: an administrator's shutdown or restart from
+  any instance's page. *Wait for the jobs* refuses new heavy jobs on every instance
+  and goes down once none runs or waits (at most `MATRIX_POWER_DRAIN_MINUTES`,
+  default 60; then anyway); *now* goes down at once. While waiting, any page may
+  cancel it or go down at once. It is refused while an update installs;
+- `vivesec-matrix-power-boot.service`: after a start, how long the last shutdown
+  took to stop the services (the last journal entry of the previous boot), which
+  the page uses for its estimate of when the fan stops;
+- `vivesec-matrix-power-button.service` (`MATRIX_POWER_BUTTON=on`, the default):
+  holds logind's `handle-power-key` lock and reads the power button itself
+  (evdev), so a short press goes the page's way: *wait for the jobs*, shown on
+  every page, and it also waits for an update that installs (no deadline then); a
+  second press goes down at once, and any page may cancel it. Without it a fresh
+  boot ignores the button: the graphical login (`gdm`, `gsd-power`
+  `power-button-action=interactive`) takes it and, with no monitor, nothing
+  happens. If the service dies, `systemd-inhibit` releases the lock and logind
+  powers off on the button again; a press nobody takes within 15 s (the encrypted
+  volume is closed, say) powers off at once. `off` leaves the button to logind;
+- `vivesec-matrix-power-watch.service`: when the machine stops for any other
+  reason (`sudo systemctl poweroff` in a shell, say), it tells the pages before
+  the adapters stop, so they show that shutdown too.
+
+`MATRIX_POWER_CONTROL=off` keeps the status and refuses shutting down from the
+pages. `sudo python3 /opt/vivesec-matrix-kit/src/matrix_updater/power.py show`
+prints the state; `journalctl -u vivesec-matrix-power-request` tells what happened.
 
 ## Model swap (`MATRIX_GEN_MODEL`)
 

@@ -149,7 +149,9 @@ MATRIX_GRAPH_ADMINS=admin
 #ADAPTER_APP_MODE=analyst
 #ADAPTER_DEFAULT_LANG=hu
 #ADAPTER_UI_LANGUAGE=hu
-#ADAPTER_PURPOSE=required
+# optional: queries are logged, a case reference is not required; required
+# (the BV pilot) refuses a query without one.
+#ADAPTER_PURPOSE=optional
 #ADAPTER_PURPOSE_FIELDS=case_ref
 #ADAPTER_CASE_REF_PATTERN='(?:19|20)\d{2}/\d{1,7}(?:/\d{1,5})?'
 #ADAPTER_CASE_REF_EXAMPLE=2026/1113/2310
@@ -166,14 +168,36 @@ MATRIX_UPDATE=off
 # stable | pilot | labor; anything else turns updates off
 #MATRIX_UPDATE_CHANNEL=stable
 
+# --- Virus definitions (Y1) ------------------------------------------------------
+# on (default): an administrator may have the box download the ClamAV definitions
+# (freshclam, database.clamav.net, at most once an hour) on the administration page.
+# off (or anything else): offline, only uploaded .cvd files; they are installed
+# only after their ClamAV signature was checked, and only when newer.
+#MATRIX_CLAMAV_ONLINE=on
+
+# --- Shutting the box down (E70) ------------------------------------------------
+# on (default): an administrator of any instance may shut the machine down or
+# restart it from the administration page (Box tab); off: the page shows the box
+# status only. Anything but on/off stops the installation.
+#MATRIX_POWER_CONTROL=on
+# The longest wait (1-1440 minutes) for every instance's jobs before a shutdown
+# that waits for them; then the box goes down anyway.
+#MATRIX_POWER_DRAIN_MINUTES=60
+# on (default): a short press of the power button waits for the jobs like the
+# page (and for a running update), and the pages show it; a second press goes
+# down at once. off: the button is left to the system (logind). Anything but
+# on/off stops the installation.
+#MATRIX_POWER_BUTTON=on
+
 # --- ViVeSecBox users -------------------------------------------------------------
 # analyst (default): a ViVeSecBox user's first visit through the tunnel creates its
 # own user (vvs-..., role analyst, in the default rooms below).
 # off: only identities mapped by hand (manage.py tunnel-map set) get in.
 #MATRIX_TUNNEL_AUTOCREATE=analyst
 # Rooms (space or comma separated paths) every automatically created user starts in,
-# so the first sign-in works. Empty: no rooms, an administrator adds them.
-#MATRIX_TUNNEL_DEFAULT_DRIVES=/storage/drives/kozos/
+# so the first sign-in works. The Matrix creates them on its first start (once: a room
+# an administrator deletes stays deleted). Empty: no rooms, an administrator adds them.
+#MATRIX_TUNNEL_DEFAULT_DRIVES=/storage/drives/common/
 # on (default): the ViVeSecBox owner (its requests carry VVS-Permissions: ...,owner)
 # gets its user and the admin role on every visit; a former owner stays admin until
 # an administrator removes it. off: administrators only from manage.py tunnel-map promote.

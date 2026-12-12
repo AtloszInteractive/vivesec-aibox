@@ -626,8 +626,10 @@ class Authenticator:
         its own channel, link_account); another app needs the mapped user to be
         its member already. The identity's automatic account joins main once
         (`_auto_join`), also when the paired app created it. A paired app's
-        token carries `vvs_user` only when the user's own link names this very
-        identity."""
+        token carries `vvs_user` when the user's own link names this very
+        identity, or with AUTH_TUNNEL_PAIRED_BOX=on (the tunnel front checks the
+        paired ViVeSecBox's certificate, so the identity is that box's user): its
+        adapter then asks that box for the user's drives (Y2)."""
         app = self._app(app)
         identity = tunnel.normalize_vvs_user(vvs_user)
         if identity is None:
@@ -643,7 +645,8 @@ class Authenticator:
         user = self._tunnel_visit(user, app)
         claims = tunnel.token_claims(self.settings, user, tunnel.session_id(identity, vvs_session or ""),
                                      self.clock(), app)
-        if app in self.settings.paired_apps and self._active_link(user["username"]) == identity:
+        if app in self.settings.paired_apps and (
+                self.settings.tunnel_paired_box or self._active_link(user["username"]) == identity):
             claims["vvs_user"] = identity
         return {"token": tunnel.sign(claims, self.jwt_secret), "expires_at": claims["exp"],
                 "user": session_user(user), "app": app, "apps": self._member_apps(user)}
@@ -1133,15 +1136,22 @@ class Authenticator:
                 "roles": list(user["roles"]), "groups": list(user["groups"]),
                 "drives": list(user["drives"])}
 
-    def link_principal(self, username, app):
+    def link_principal(self, username, app, principal_key=False):
         """A local account of `app` as a scheduled run needs it, without a session or
         a token: its state (`active`, `suspended`; `revoked` when it is no member of
         the app any more or the directory no longer lets it in), and while active its
         roles, groups, rooms and linked ViVeSecBox user -- what its next token would
-        carry. Only the paired adapter asks (link key). An unknown name is 404
+        carry. The paired adapter asks (link key) for its paired app; with the
+        principal key (`principal_key`) an adapter of AUTH_PRINCIPAL_APPS asks for its
+        own app (the Matrix's schedules). An unknown name is 404
         `user_not_found` (deleted); the directory being unreachable past its grace
         is 503, never a grant."""
-        app = self._paired_app(app)
+        if principal_key:
+            app = self._app(app)
+            if app not in self.settings.principal_apps:
+                raise AuthError("not_principal_app", 404)
+        else:
+            app = self._paired_app(app)
         name = normalize_username(username)
         if not name:
             raise AuthError("invalid_username", 400)

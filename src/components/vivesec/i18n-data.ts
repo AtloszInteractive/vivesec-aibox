@@ -1,8 +1,9 @@
 import type { Lang } from "./i18n";
+import { SCHEDULE_TEXT } from "./schedule-i18n";
 
 /* Exact full-string translations for agents, quick actions, sub-actions
    and AI agent output text. Keyed by the English source string. */
-type Tri = [hu: string, da: string, de: string];
+export type Tri = [hu: string, da: string, de: string];
 const M: Record<string, Tri> = {
   // ---- F2 (R-M12): scheduled tasks ----
   "Weekly on {days}, ready by {time}": [
@@ -729,6 +730,36 @@ const M: Record<string, Tri> = {
     "Der eigene Bericht der Aufgabe mit Rechenweg und Kontrollen:",
   ],
   "Save as PPTX": ["Mentés PPTX-ként", "Gem som PPTX", "Als PPTX speichern"],
+  "Preview the slides (PPTX)": [
+    "Diák előnézete (PPTX)",
+    "Vis diasene (PPTX)",
+    "Folien ansehen (PPTX)",
+  ],
+  "Preview the slides of the filled sample": [
+    "A kitöltött minta diáinak előnézete",
+    "Vis diasene i den udfyldte skabelon",
+    "Folien der ausgefüllten Vorlage ansehen",
+  ],
+  "Drawing the slides…": ["A diák rajzolása…", "Diasene tegnes…", "Die Folien werden gezeichnet…"],
+  "The slide preview is not available now. The file can still be saved.": [
+    "A diák előnézete most nem érhető el. A fájl ettől még menthető.",
+    "Forhåndsvisningen af diasene er ikke tilgængelig lige nu. Filen kan stadig gemmes.",
+    "Die Folienvorschau ist gerade nicht verfügbar. Die Datei kann trotzdem gespeichert werden.",
+  ],
+  "The deck has no slides to show.": [
+    "A prezentációban nincs megjeleníthető dia.",
+    "Præsentationen har ingen dias at vise.",
+    "Die Präsentation hat keine Folien zum Anzeigen.",
+  ],
+  "Slide preview: this is how the saved file will look.": [
+    "A diák előnézete: így fog kinézni a mentett fájl.",
+    "Forhåndsvisning af diasene: sådan kommer den gemte fil til at se ud.",
+    "Folienvorschau: So wird die gespeicherte Datei aussehen.",
+  ],
+  "Slide {n} of {total}": ["{n}. dia / {total}", "Dias {n} af {total}", "Folie {n} von {total}"],
+  "Previous slide": ["Előző dia", "Forrige dias", "Vorherige Folie"],
+  "Next slide": ["Következő dia", "Næste dias", "Nächste Folie"],
+  "Close the preview": ["Előnézet bezárása", "Luk forhåndsvisningen", "Vorschau schließen"],
   "The result follows the sample {name}.": [
     "Az eredmény a(z) {name} mintát követi.",
     "Resultatet følger skabelonen {name}.",
@@ -1164,6 +1195,11 @@ const M: Record<string, Tri> = {
     "Forbindelsen til ViVeSec-siden blev afbrudt. Genindlæs dette vindue for at fortsætte.",
     "Die Verbindung zur ViVeSec-Seite wurde unterbrochen. Laden Sie dieses Fenster neu, um fortzufahren.",
   ],
+  "The connection to the ViVeSecBox was interrupted. Reload this tab to continue.": [
+    "A kapcsolat a ViVeSecBoxszal megszakadt – töltse újra a fület.",
+    "Forbindelsen til ViVeSecBox blev afbrudt – genindlæs fanen.",
+    "Die Verbindung zur ViVeSecBox wurde unterbrochen – laden Sie den Tab neu.",
+  ],
   "Connection lost": [
     "Megszakadt a kapcsolat",
     "Forbindelsen er afbrudt",
@@ -1351,6 +1387,12 @@ const M: Record<string, Tri> = {
   ],
   "Analyse file": ["Fájl elemzése", "Analysér filen", "Datei analysieren"],
   "Audit ID": ["Audit-azonosító", "Audit-id", "Audit-ID"],
+  Sampling: ["Mintavételezés", "Sampling", "Sampling"],
+  temperature: ["hőmérséklet", "temperatur", "Temperatur"],
+  seed: ["véletlenmag", "seed", "Seed"],
+  "model calls": ["modellhívások", "modelkald", "Modellaufrufe"],
+  off: ["ki", "fra", "aus"],
+  at: ["hívás itt:", "kald ved", "Aufrufe bei"],
   "Resume analysis": ["Elemzés folytatása", "Genoptag analysen", "Analyse fortsetzen"],
   "Continues the analysis; the parts already read are not read again": [
     "Folytatja az elemzést; a már elolvasott részeket nem olvassa újra",
@@ -3323,6 +3365,21 @@ const M: Record<string, Tri> = {
   Completed: ["Kész", "Fuldført", "Abgeschlossen"],
   Cancelled: ["Megszakítva", "Annulleret", "Abgebrochen"],
   Interrupted: ["Félbeszakadt", "Afbrudt", "Unterbrochen"],
+  "Interrupted by a restart": [
+    "Újraindítás miatt megszakítva",
+    "Afbrudt af en genstart",
+    "Wegen eines Neustarts unterbrochen",
+  ],
+  "Interrupted by a shutdown": [
+    "Leállítás miatt megszakítva",
+    "Afbrudt af en nedlukning",
+    "Wegen eines Herunterfahrens unterbrochen",
+  ],
+  "the AI Box was shutting down": [
+    "az AI Box éppen leállt",
+    "AI Box'en var ved at lukke ned",
+    "die AI Box wurde gerade heruntergefahren",
+  ],
   Failed: ["Sikertelen", "Mislykkedes", "Fehlgeschlagen"],
   new: ["új", "nye", "neu"],
   active: ["aktív", "aktive", "aktiv"],
@@ -5811,6 +5868,29 @@ const M: Record<string, Tri> = {
     "Overtaget fra organisationskortet",
     "Von der Organisationskarte übernommen",
   ],
+  "Setting changed": ["Beállítás módosítva", "Indstilling ændret", "Einstellung geändert"],
+  "Questions and tasks": ["Kérdések és feladatok", "Spørgsmål og opgaver", "Fragen und Aufgaben"],
+  "Case reference required for questions and tasks": [
+    "Feladat/kérdés kötelező ügyszámmal",
+    "Sagsnummer påkrævet for spørgsmål og opgaver",
+    "Aktenzeichen für Fragen und Aufgaben erforderlich",
+  ],
+  "A case reference is now asked for before every question and task.": [
+    "Mostantól minden kérdés és feladat előtt ügyszámot kér a rendszer.",
+    "Der bedes nu om et sagsnummer før hvert spørgsmål og hver opgave.",
+    "Vor jeder Frage und Aufgabe wird jetzt ein Aktenzeichen verlangt.",
+  ],
+  "A case reference is no longer required.": [
+    "Az ügyszám megadása már nem kötelező.",
+    "Et sagsnummer er ikke længere påkrævet.",
+    "Ein Aktenzeichen ist nicht mehr erforderlich.",
+  ],
+  "When this is on, users of this app give a case reference before every question and task, and it is kept in the query log. When it is off, no case reference is asked for. The setting applies to this app only.":
+    [
+      "Bekapcsolva az alkalmazás felhasználói minden kérdés és feladat előtt ügyszámot adnak meg, amely a lekérdezési naplóba kerül. Kikapcsolva a rendszer nem kér ügyszámot. A beállítás csak erre az alkalmazásra vonatkozik.",
+      "Når den er slået til, angiver brugerne af denne app et sagsnummer før hvert spørgsmål og hver opgave, og det gemmes i forespørgselsloggen. Når den er slået fra, bedes der ikke om et sagsnummer. Indstillingen gælder kun for denne app.",
+      "Wenn diese Option aktiviert ist, geben die Benutzer dieser App vor jeder Frage und Aufgabe ein Aktenzeichen an, das im Abfrageprotokoll gespeichert wird. Ist sie deaktiviert, wird kein Aktenzeichen verlangt. Die Einstellung gilt nur für diese App.",
+    ],
   "Legal details": ["Jogi adatok", "Juridiske oplysninger", "Rechtliche Angaben"],
   "Short name": ["Rövid név", "Kort navn", "Kurzname"],
   "Registered office": ["Székhely", "Hjemsted", "Sitz"],
@@ -5911,6 +5991,11 @@ const M: Record<string, Tri> = {
     "Læsning til virksomhedsprofilen startet",
     "Einlesen für das Unternehmensprofil gestartet",
   ],
+  "Case reference setting changed": [
+    "Ügyszám-beállítás módosítva",
+    "Indstilling for sagsnummer ændret",
+    "Aktenzeichen-Einstellung geändert",
+  ],
   "Only the first {n} matches are shown; narrow the search.": [
     "Csak az első {n} találat látszik; szűkítse a keresést.",
     "Kun de første {n} resultater vises; indsnævr søgningen.",
@@ -5998,6 +6083,335 @@ const M: Record<string, Tri> = {
     "Most nem indítható frissítéskeresés.",
     "Der kan ikke søges efter opdateringer lige nu.",
     "Eine Update-Suche ist gerade nicht möglich.",
+  ],
+  // ---- E70: shutting the box down ----
+  "{d} d {h} h": ["{d} nap {h} óra", "{d} d. {h} t.", "{d} T. {h} Std."],
+  "{h} h {m} min": ["{h} óra {m} perc", "{h} t. {m} min.", "{h} Std. {m} Min."],
+  "{m} min": ["{m} perc", "{m} min.", "{m} Min."],
+  "Shut down and restart": [
+    "Leállítás és újraindítás",
+    "Luk ned og genstart",
+    "Herunterfahren und Neustart",
+  ],
+  Restart: ["Újraindítás", "Genstart", "Neu starten"],
+  "Shut down": ["Leállítás", "Luk ned", "Herunterfahren"],
+  "This AI Box cannot be shut down from the administration page.": [
+    "Ez az AI Box nem állítható le az adminisztrációs oldalról.",
+    "Denne AI Box kan ikke lukkes ned fra administrationssiden.",
+    "Diese AI Box kann nicht über die Verwaltungsseite heruntergefahren werden.",
+  ],
+  "The status service of the AI Box does not answer, so it cannot be shut down from here.": [
+    "Az AI Box állapotszolgáltatása nem válaszol, ezért innen nem állítható le.",
+    "AI Box' statustjeneste svarer ikke, så den kan ikke lukkes ned herfra.",
+    "Der Statusdienst der AI Box antwortet nicht, daher kann sie hier nicht heruntergefahren werden.",
+  ],
+  "Shutting down from the administration page is switched off on this AI Box.": [
+    "Ezen az AI Boxon ki van kapcsolva az adminisztrációs oldalról történő leállítás.",
+    "Nedlukning fra administrationssiden er slået fra på denne AI Box.",
+    "Das Herunterfahren über die Verwaltungsseite ist auf dieser AI Box ausgeschaltet.",
+  ],
+  "An update is running. Wait until it has finished.": [
+    "Frissítés fut. Várja meg, amíg befejeződik.",
+    "En opdatering kører. Vent, til den er færdig.",
+    "Ein Update läuft. Warten Sie, bis es abgeschlossen ist.",
+  ],
+  "Use these buttons instead of the power button or the power cable: the AI Box first finishes or stops its tasks. It stops the Matrix AI, the Office AI and the connection to the ViVeSecBox together.":
+    [
+      "A bekapcsológomb vagy a tápkábel helyett ezeket a gombokat használja: az AI Box előbb befejezi vagy leállítja a feladatait. A Matrix AI, az Office AI és a ViVeSecBox-kapcsolat együtt áll le.",
+      "Brug disse knapper i stedet for tænd/sluk-knappen eller strømkablet: AI Box afslutter eller stopper først sine opgaver. Matrix AI, Office AI og forbindelsen til ViVeSecBox stopper samtidig.",
+      "Verwenden Sie diese Schaltflächen statt des Ein-/Ausschalters oder des Netzkabels: Die AI Box beendet oder stoppt zuerst ihre Aufgaben. Matrix AI, Office AI und die Verbindung zur ViVeSecBox werden zusammen beendet.",
+    ],
+  "Shut down the AI Box?": [
+    "Leállítja az AI Boxot?",
+    "Lukke AI Box ned?",
+    "AI Box herunterfahren?",
+  ],
+  "Restart the AI Box?": ["Újraindítja az AI Boxot?", "Genstarte AI Box?", "AI Box neu starten?"],
+  "This stops the whole machine: the Matrix AI, the Office AI and the connection to the ViVeSecBox. Signed-in users are not warned.":
+    [
+      "Ez az egész gépet leállítja: a Matrix AI-t, az Office AI-t és a ViVeSecBox-kapcsolatot. A bejelentkezett felhasználók nem kapnak figyelmeztetést.",
+      "Dette stopper hele maskinen: Matrix AI, Office AI og forbindelsen til ViVeSecBox. Brugere, der er logget ind, får ingen advarsel.",
+      "Dies stoppt die ganze Maschine: Matrix AI, Office AI und die Verbindung zur ViVeSecBox. Angemeldete Benutzer werden nicht gewarnt.",
+    ],
+  "Let the running tasks finish first (at most {n} minutes); no new task starts meanwhile": [
+    "Előbb fejeződjenek be a futó feladatok (legfeljebb {n} perc); közben nem indul új feladat",
+    "Lad de kørende opgaver blive færdige først (højst {n} minutter); imens starter ingen ny opgave",
+    "Laufende Aufgaben zuerst beenden lassen (höchstens {n} Minuten); währenddessen startet keine neue Aufgabe",
+  ],
+  "Now: running tasks are interrupted": [
+    "Azonnal: a futó feladatok megszakadnak",
+    "Nu: kørende opgaver afbrydes",
+    "Sofort: laufende Aufgaben werden abgebrochen",
+  ],
+  "The AI Box has no light: it is off when its fan stops. To switch it on again, press its power button.":
+    [
+      "Az AI Boxon nincs jelzőfény: akkor van kikapcsolva, amikor a ventilátora leáll. Újra bekapcsolni a bekapcsológombjával lehet.",
+      "AI Box har ingen lampe: den er slukket, når blæseren stopper. Tryk på tænd/sluk-knappen for at tænde den igen.",
+      "Die AI Box hat keine Leuchte: Sie ist aus, wenn ihr Lüfter stoppt. Zum Wiedereinschalten drücken Sie ihren Einschaltknopf.",
+    ],
+  "The AI Box is unavailable for a few minutes while it restarts.": [
+    "Az AI Box néhány percig nem érhető el, amíg újraindul.",
+    "AI Box er utilgængelig i nogle minutter, mens den genstarter.",
+    "Die AI Box ist einige Minuten nicht erreichbar, während sie neu startet.",
+  ],
+  "Requested by {user}.": ["Kérte: {user}.", "Anmodet af {user}.", "Angefordert von {user}."],
+  "The AI Box has restarted and runs again.": [
+    "Az AI Box újraindult, és ismét fut.",
+    "AI Box er genstartet og kører igen.",
+    "Die AI Box wurde neu gestartet und läuft wieder.",
+  ],
+  "The AI Box has not picked up the request. Check that its power service runs (vivesec-matrix-power-request.path).":
+    [
+      "Az AI Box nem vette át a kérést. Ellenőrizze, hogy fut-e a leállító szolgáltatása (vivesec-matrix-power-request.path).",
+      "AI Box har ikke modtaget anmodningen. Kontrollér, at dens strømtjeneste kører (vivesec-matrix-power-request.path).",
+      "Die AI Box hat die Anfrage nicht übernommen. Prüfen Sie, ob ihr Energiedienst läuft (vivesec-matrix-power-request.path).",
+    ],
+  "Handing the request to the AI Box…": [
+    "A kérés átadása az AI Boxnak…",
+    "Anmodningen gives videre til AI Box…",
+    "Die Anfrage wird an die AI Box übergeben…",
+  ],
+  "Shutting down: waiting for the running tasks": [
+    "Leállítás: várakozás a futó feladatokra",
+    "Lukker ned: venter på de kørende opgaver",
+    "Herunterfahren: Warten auf die laufenden Aufgaben",
+  ],
+  "Restarting: waiting for the running tasks": [
+    "Újraindítás: várakozás a futó feladatokra",
+    "Genstarter: venter på de kørende opgaver",
+    "Neustart: Warten auf die laufenden Aufgaben",
+  ],
+  "No new task starts. At {time} it goes ahead anyway ({left} left).": [
+    "Új feladat nem indul. {time}-kor mindenképp folytatódik (még {left}).",
+    "Ingen ny opgave starter. Kl. {time} fortsætter den under alle omstændigheder ({left} tilbage).",
+    "Keine neue Aufgabe startet. Um {time} geht es in jedem Fall weiter (noch {left}).",
+  ],
+  "No new task starts.": [
+    "Új feladat nem indul.",
+    "Ingen ny opgave starter.",
+    "Keine neue Aufgabe startet.",
+  ],
+  Application: ["Alkalmazás", "Program", "Anwendung"],
+  "does not answer (taken as idle)": [
+    "nem válaszol (tétlennek tekintve)",
+    "svarer ikke (regnes som ledig)",
+    "antwortet nicht (gilt als untätig)",
+  ],
+  "Cancel the shutdown": [
+    "Leállítás visszavonása",
+    "Annullér nedlukningen",
+    "Herunterfahren abbrechen",
+  ],
+  "Cancel the restart": ["Újraindítás visszavonása", "Annullér genstarten", "Neustart abbrechen"],
+  "Shut down now": ["Leállítás most", "Luk ned nu", "Jetzt herunterfahren"],
+  "Restart now": ["Újraindítás most", "Genstart nu", "Jetzt neu starten"],
+  "The AI Box is shutting down: its services are stopping.": [
+    "Az AI Box leáll: a szolgáltatásai leállnak.",
+    "AI Box lukker ned: dens tjenester stopper.",
+    "Die AI Box fährt herunter: Ihre Dienste werden beendet.",
+  ],
+  "The AI Box is restarting: its services are stopping.": [
+    "Az AI Box újraindul: a szolgáltatásai leállnak.",
+    "AI Box genstarter: dens tjenester stopper.",
+    "Die AI Box startet neu: Ihre Dienste werden beendet.",
+  ],
+  "The request of {time} was refused.": [
+    "A(z) {time}-kori kérést az AI Box elutasította.",
+    "Anmodningen fra {time} blev afvist.",
+    "Die Anfrage von {time} wurde abgelehnt.",
+  ],
+  "The shutdown failed at {time}; the AI Box runs on.": [
+    "A leállítás {time}-kor nem sikerült; az AI Box tovább fut.",
+    "Nedlukningen mislykkedes {time}; AI Box kører videre.",
+    "Das Herunterfahren ist um {time} fehlgeschlagen; die AI Box läuft weiter.",
+  ],
+  "The AI Box is restarting ({elapsed}). This page reconnects by itself when it runs again.": [
+    "Az AI Box újraindul ({elapsed}). Az oldal magától újrakapcsolódik, amikor ismét fut.",
+    "AI Box genstarter ({elapsed}). Siden genopretter forbindelsen af sig selv, når den kører igen.",
+    "Die AI Box startet neu ({elapsed}). Die Seite verbindet sich von selbst wieder, sobald sie läuft.",
+  ],
+  "The AI Box is shutting down ({elapsed}). It should be off in about {left}.": [
+    "Az AI Box leáll ({elapsed}). Nagyjából {left} múlva kell kikapcsolnia.",
+    "AI Box lukker ned ({elapsed}). Den bør være slukket om cirka {left}.",
+    "Die AI Box fährt herunter ({elapsed}). Sie sollte in etwa {left} aus sein.",
+  ],
+  "The AI Box should be off by now ({elapsed}).": [
+    "Az AI Boxnak mostanra ki kell kapcsolnia ({elapsed}).",
+    "AI Box bør være slukket nu ({elapsed}).",
+    "Die AI Box sollte jetzt aus sein ({elapsed}).",
+  ],
+  "The AI Box has no light: it is off when its fan stops. Only then unplug it. To switch it on again, press its power button.":
+    [
+      "Az AI Boxon nincs jelzőfény: akkor van kikapcsolva, amikor a ventilátora leáll. Csak ezután húzza ki. Újra bekapcsolni a bekapcsológombjával lehet.",
+      "AI Box har ingen lampe: den er slukket, når blæseren stopper. Først derefter må stikket tages ud. Tryk på tænd/sluk-knappen for at tænde den igen.",
+      "Die AI Box hat keine Leuchte: Sie ist aus, wenn ihr Lüfter stoppt. Erst dann den Stecker ziehen. Zum Wiedereinschalten drücken Sie ihren Einschaltknopf.",
+    ],
+  "Machine status": ["A gép állapota", "Maskinens status", "Maschinenstatus"],
+  "These values are old: the AI Box last reported at {time}.": [
+    "Ezek az értékek régiek: az AI Box utoljára {time}-kor jelentett.",
+    "Disse værdier er gamle: AI Box rapporterede sidst {time}.",
+    "Diese Werte sind veraltet: Die AI Box hat zuletzt um {time} gemeldet.",
+  ],
+  "Running since": ["Fut ekkortól", "Kører siden", "Läuft seit"],
+  "Load (1, 5, 15 minutes)": [
+    "Terhelés (1, 5, 15 perc)",
+    "Belastning (1, 5, 15 minutter)",
+    "Last (1, 5, 15 Minuten)",
+  ],
+  "{n} processor cores": ["{n} processzormag", "{n} processorkerner", "{n} Prozessorkerne"],
+  "Processor temperature": [
+    "Processzor hőmérséklete",
+    "Processortemperatur",
+    "Prozessortemperatur",
+  ],
+  "Memory in use": ["Használt memória", "Hukommelse i brug", "Belegter Speicher"],
+  "{used} of {total}": ["{used} / {total}", "{used} af {total}", "{used} von {total}"],
+  "Graphics processor": ["Grafikus processzor", "Grafikprocessor", "Grafikprozessor"],
+  "Encrypted storage": ["Titkosított tároló", "Krypteret lager", "Verschlüsselter Speicher"],
+  "not set up": ["nincs beállítva", "ikke sat op", "nicht eingerichtet"],
+  open: ["nyitva", "åben", "geöffnet"],
+  locked: ["zárva", "låst", "gesperrt"],
+  "Tasks of this application": [
+    "Ennek az alkalmazásnak a feladatai",
+    "Dette programs opgaver",
+    "Aufgaben dieser Anwendung",
+  ],
+  "{running} running, {queued} waiting": [
+    "{running} fut, {queued} várakozik",
+    "{running} kører, {queued} venter",
+    "{running} laufen, {queued} warten",
+  ],
+  "Reported at": ["Jelentés ideje", "Rapporteret", "Gemeldet um"],
+  "{free} free of {total}": [
+    "{free} szabad ({total}-ból)",
+    "{free} fri af {total}",
+    "{free} frei von {total}",
+  ],
+  "The shutdown was cancelled at {time}; the AI Box runs on.": [
+    "A leállítást {time}-kor visszavonták; az AI Box tovább fut.",
+    "Nedlukningen blev annulleret {time}; AI Box kører videre.",
+    "Das Herunterfahren wurde um {time} abgebrochen; die AI Box läuft weiter.",
+  ],
+  "The shutdown was stopped at {time}; the AI Box runs on.": [
+    "A leállítás {time}-kor megszakadt; az AI Box tovább fut.",
+    "Nedlukningen blev stoppet {time}; AI Box kører videre.",
+    "Das Herunterfahren wurde um {time} gestoppt; die AI Box läuft weiter.",
+  ],
+  "The restart was cancelled at {time}; the AI Box runs on.": [
+    "Az újraindítást {time}-kor visszavonták; az AI Box tovább fut.",
+    "Genstarten blev annulleret {time}; AI Box kører videre.",
+    "Der Neustart wurde um {time} abgebrochen; die AI Box läuft weiter.",
+  ],
+  "The restart was stopped at {time}; the AI Box runs on.": [
+    "Az újraindítás {time}-kor megszakadt; az AI Box tovább fut.",
+    "Genstarten blev stoppet {time}; AI Box kører videre.",
+    "Der Neustart wurde um {time} gestoppt; die AI Box läuft weiter.",
+  ],
+  "Last shut down at {time} by {user}; its services stopped in {took}.": [
+    "Utoljára {time}-kor állította le {user}; a szolgáltatásai {took} alatt álltak le.",
+    "Sidst lukket ned {time} af {user}; tjenesterne stoppede på {took}.",
+    "Zuletzt um {time} von {user} heruntergefahren; die Dienste stoppten in {took}.",
+  ],
+  "Last restarted at {time} by {user}; its services stopped in {took}.": [
+    "Utoljára {time}-kor indította újra {user}; a szolgáltatásai {took} alatt álltak le.",
+    "Sidst genstartet {time} af {user}; tjenesterne stoppede på {took}.",
+    "Zuletzt um {time} von {user} neu gestartet; die Dienste stoppten in {took}.",
+  ],
+  "Last shut down at {time} with the power button; its services stopped in {took}.": [
+    "Utoljára {time}-kor állították le a bekapcsológombbal; a szolgáltatásai {took} alatt álltak le.",
+    "Sidst lukket ned {time} med tænd/sluk-knappen; tjenesterne stoppede på {took}.",
+    "Zuletzt um {time} mit dem Netzschalter heruntergefahren; die Dienste stoppten in {took}.",
+  ],
+  "Last shut down at {time} on the machine itself; its services stopped in {took}.": [
+    "Utoljára {time}-kor állították le magán a gépen; a szolgáltatásai {took} alatt álltak le.",
+    "Sidst lukket ned {time} på selve maskinen; tjenesterne stoppede på {took}.",
+    "Zuletzt um {time} direkt am Gerät heruntergefahren; die Dienste stoppten in {took}.",
+  ],
+  "Last restarted at {time} on the machine itself; its services stopped in {took}.": [
+    "Utoljára {time}-kor indították újra magán a gépen; a szolgáltatásai {took} alatt álltak le.",
+    "Sidst genstartet {time} på selve maskinen; tjenesterne stoppede på {took}.",
+    "Zuletzt um {time} direkt am Gerät neu gestartet; die Dienste stoppten in {took}.",
+  ],
+  "Started with the power button of the AI Box.": [
+    "Az AI Box bekapcsológombjával indították.",
+    "Startet med AI Box'ens tænd/sluk-knap.",
+    "Mit dem Netzschalter der AI Box ausgelöst.",
+  ],
+  "Started on the machine itself (for example from the command line).": [
+    "Magán a gépen indították (például parancssorból).",
+    "Startet på selve maskinen (for eksempel fra kommandolinjen).",
+    "Direkt am Gerät ausgelöst (zum Beispiel über die Kommandozeile).",
+  ],
+  "An update is running: the AI Box waits until it has finished, then shuts down.": [
+    "Frissítés fut: az AI Box megvárja, amíg befejeződik, majd leáll.",
+    "En opdatering kører: AI Box'en venter, til den er færdig, og lukker derefter ned.",
+    "Ein Update läuft: Die AI Box wartet, bis es abgeschlossen ist, und fährt dann herunter.",
+  ],
+  "The AI Box was switched on again and runs.": [
+    "Az AI Boxot újra bekapcsolták, és fut.",
+    "AI Box'en er tændt igen og kører.",
+    "Die AI Box wurde wieder eingeschaltet und läuft.",
+  ],
+  "This page notices by itself when the AI Box is switched on again.": [
+    "Ez az oldal magától észreveszi, amikor az AI Boxot újra bekapcsolják.",
+    "Denne side opdager selv, når AI Box'en tændes igen.",
+    "Diese Seite bemerkt von selbst, wenn die AI Box wieder eingeschaltet wird.",
+  ],
+  "Use these buttons or a short press of the power button: the AI Box first finishes its running tasks (a second press of the power button shuts it down at once). Never unplug the power cable while it runs. It stops the Matrix AI, the Office AI and the connection to the ViVeSecBox together.": [
+    "Használja ezeket a gombokat vagy a bekapcsológomb rövid megnyomását: az AI Box előbb befejezi a futó feladatait (a bekapcsológomb második megnyomására azonnal leáll). Működés közben soha ne húzza ki a tápkábelt. A Matrix AI, az Office AI és a ViVeSecBox-kapcsolat együtt áll le.",
+    "Brug disse knapper eller et kort tryk på tænd/sluk-knappen: AI Box'en afslutter først sine kørende opgaver (et andet tryk på tænd/sluk-knappen lukker den ned med det samme). Træk aldrig strømkablet ud, mens den kører. Matrix AI, Office AI og forbindelsen til ViVeSecBox stopper samtidig.",
+    "Verwenden Sie diese Schaltflächen oder einen kurzen Druck auf den Netzschalter: Die AI Box beendet zuerst ihre laufenden Aufgaben (ein zweiter Druck auf den Netzschalter fährt sie sofort herunter). Ziehen Sie im Betrieb nie das Netzkabel. Matrix AI, Office AI und die Verbindung zur ViVeSecBox stoppen gemeinsam.",
+  ],
+  "Power button": ["Bekapcsológomb", "Tænd/sluk-knap", "Netzschalter"],
+  "waits for the tasks": [
+    "megvárja a feladatokat",
+    "venter på opgaverne",
+    "wartet auf die Aufgaben",
+  ],
+  "shuts down at once": ["azonnal leállít", "lukker ned med det samme", "fährt sofort herunter"],
+  "An update was running.": ["Frissítés futott.", "En opdatering kørte.", "Ein Update lief."],
+  "The request was older than the last restart of the AI Box.": [
+    "A kérés régebbi volt az AI Box utolsó újraindításánál.",
+    "Anmodningen var ældre end AI Box' seneste genstart.",
+    "Die Anfrage war älter als der letzte Neustart der AI Box.",
+  ],
+  "An administrator cancelled it.": [
+    "Egy adminisztrátor visszavonta.",
+    "En administrator annullerede den.",
+    "Ein Administrator hat sie abgebrochen.",
+  ],
+  "The machine did not accept the command.": [
+    "A gép nem fogadta el a parancsot.",
+    "Maskinen accepterede ikke kommandoen.",
+    "Die Maschine hat den Befehl nicht angenommen.",
+  ],
+  "The AI Box gave an unknown reason.": [
+    "Az AI Box ismeretlen okot adott meg.",
+    "AI Box angav en ukendt årsag.",
+    "Die AI Box nannte einen unbekannten Grund.",
+  ],
+  "System disk": ["Rendszerlemez", "Systemdisk", "Systemlaufwerk"],
+  Data: ["Adatok", "Data", "Daten"],
+  "Language models": ["Nyelvi modellek", "Sprogmodeller", "Sprachmodelle"],
+  "A request is already waiting for the AI Box.": [
+    "Egy kérés már vár az AI Boxra.",
+    "En anmodning venter allerede på AI Box.",
+    "Eine Anfrage wartet bereits auf die AI Box.",
+  ],
+  "The AI Box is shutting down and takes no new tasks. Try again after it is back.": [
+    "Az AI Box leáll, és nem fogad új feladatot. Próbálja újra, amikor ismét fut.",
+    "AI Box lukker ned og modtager ingen nye opgaver. Prøv igen, når den kører igen.",
+    "Die AI Box fährt herunter und nimmt keine neuen Aufgaben an. Versuchen Sie es erneut, wenn sie wieder läuft.",
+  ],
+  "The AI Box is already shutting down.": [
+    "Az AI Box már leállóban van.",
+    "AI Box lukker allerede ned.",
+    "Die AI Box fährt bereits herunter.",
+  ],
+  "The shutdown is no longer waiting for the tasks. Refresh the page.": [
+    "A leállítás már nem vár a feladatokra. Frissítse az oldalt.",
+    "Nedlukningen venter ikke længere på opgaverne. Opdater siden.",
+    "Das Herunterfahren wartet nicht mehr auf die Aufgaben. Aktualisieren Sie die Seite.",
   ],
   "Version {v} is ready to install.": [
     "A(z) {v} verzió telepíthető.",
@@ -6364,11 +6778,12 @@ const M: Record<string, Tri> = {
     "En tabel i de valgte filer kunne ikke indlæses til opgaven.",
     "Eine Tabelle der gewählten Dateien konnte nicht für die Aufgabe geladen werden.",
   ],
-  "The task stopped on an internal error of the box. Try again; if it happens again, tell your administrator.": [
-    "A feladat a box belső hibája miatt leállt. Próbálja újra; ha ismét előfordul, szóljon a rendszergazdának.",
-    "Opgaven stoppede på grund af en intern fejl i boksen. Prøv igen; sker det igen, så kontakt din administrator.",
-    "Die Aufgabe wurde wegen eines internen Fehlers der Box abgebrochen. Versuchen Sie es erneut; tritt es wieder auf, wenden Sie sich an Ihren Administrator.",
-  ],
+  "The task stopped on an internal error of the box. Try again; if it happens again, tell your administrator.":
+    [
+      "A feladat a box belső hibája miatt leállt. Próbálja újra; ha ismét előfordul, szóljon a rendszergazdának.",
+      "Opgaven stoppede på grund af en intern fejl i boksen. Prøv igen; sker det igen, så kontakt din administrator.",
+      "Die Aufgabe wurde wegen eines internen Fehlers der Box abgebrochen. Versuchen Sie es erneut; tritt es wieder auf, wenden Sie sich an Ihren Administrator.",
+    ],
   "This question has already been answered.": [
     "Erre a kérdésre már érkezett válasz.",
     "Dette spørgsmål er allerede besvaret.",
@@ -6443,6 +6858,16 @@ const M: Record<string, Tri> = {
     "Várakozik a sorban ({n}. hely).",
     "Venter i køen (plads {n}).",
     "Wartet in der Warteschlange (Position {n}).",
+  ],
+  "The model is busy with other work – waiting in the queue (position {n})…": [
+    "A modell most más munkán dolgozik – a kérdés a sorban várakozik ({n}. hely)…",
+    "Modellen arbejder på andet lige nu – spørgsmålet venter i køen (plads {n})…",
+    "Das Modell ist gerade mit anderen Aufgaben beschäftigt – die Frage wartet in der Warteschlange (Position {n})…",
+  ],
+  "Loading the language model – the first answer after a pause takes longer…": [
+    "A nyelvi modell betöltése folyamatban – szünet után az első válasz tovább tart…",
+    "Sprogmodellen indlæses – det første svar efter en pause tager længere tid…",
+    "Das Sprachmodell wird geladen – die erste Antwort nach einer Pause dauert länger…",
   ],
   "Waiting in the queue.": [
     "Várakozik a sorban.",
@@ -6913,6 +7338,22 @@ const M: Record<string, Tri> = {
     "versteckte oder temporäre Datei",
   ],
   "in the result folder": ["az eredménymappában van", "i resultatmappen", "im Ergebnisordner"],
+  "left out of search by its name": [
+    "a neve miatt kimarad a keresésből",
+    "udeladt af søgningen på grund af navnet",
+    "wegen des Namens von der Suche ausgeschlossen",
+  ],
+  "Not searched": ["Keresésen kívül", "Uden for søgning", "Nicht in der Suche"],
+  "Left out of search because of its name or its folder's name. Select it to use it anyway.": [
+    "A saját vagy a mappája neve miatt kimarad a keresésből. Jelöld ki, ha mégis használni szeretnéd.",
+    "Udeladt af søgningen på grund af sit eget navn eller mappens navn. Vælg den for alligevel at bruge den.",
+    "Wegen des eigenen Namens oder des Ordnernamens von der Suche ausgeschlossen. Wählen Sie es aus, um es trotzdem zu verwenden.",
+  ],
+  "Left out of search: folders and files whose name starts with": [
+    "Kimarad a keresésből minden mappa és fájl, amelynek neve így kezdődik:",
+    "Udeladt af søgningen: mapper og filer, hvis navn begynder med",
+    "Von der Suche ausgeschlossen: Ordner und Dateien, deren Name beginnt mit",
+  ],
   "too many files": ["túl sok fájl", "for mange filer", "zu viele Dateien"],
   "too large": ["túl nagy", "for stor", "zu groß"],
   "the text recognition (OCR) of this scan is still running; run the task again later": [
@@ -6971,6 +7412,17 @@ const M: Record<string, Tri> = {
   "Working on the task": ["A feladat fut", "Opgaven er i gang", "Die Aufgabe läuft"],
   "method check": ["módszerkontroll", "metodekontrol", "Methodenprüfung"],
   "task control": ["feladatkontroll", "opgavekontrol", "Aufgabenkontrolle"],
+  "{n} checks of the result, all passed.": [
+    "Az eredmény {n} ellenőrzése, mind rendben.",
+    "{n} kontroller af resultatet, alle bestået.",
+    "{n} Prüfungen des Ergebnisses, alle bestanden.",
+  ],
+  "{n} checks of the result: {passed} passed, {failed} not met, {other} not checked.": [
+    "Az eredmény {n} ellenőrzése: {passed} rendben, {failed} eltérést jelzett, {other} nem ellenőrzött.",
+    "{n} kontroller af resultatet: {passed} bestået, {failed} ikke opfyldt, {other} ikke kontrolleret.",
+    "{n} Prüfungen des Ergebnisses: {passed} bestanden, {failed} nicht erfüllt, {other} nicht geprüft.",
+  ],
+  "Show the checks": ["Az ellenőrzések részletei", "Vis kontrollerne", "Prüfungen anzeigen"],
   "Choose at least one folder or file for the task.": [
     "Válasszon legalább egy mappát vagy fájlt a feladathoz.",
     "Vælg mindst én mappe eller fil til opgaven.",
@@ -8034,10 +8486,659 @@ const M: Record<string, Tri> = {
     "Et rums spørgsmål lavet igen",
     "Fragen eines Raums neu erstellt",
   ],
+  "Reindexing of a drive started": [
+    "Egy meghajtó újraindexelése elindítva",
+    "Genindeksering af et drev startet",
+    "Neuindizierung eines Laufwerks gestartet",
+  ],
+  "Reindexing of a drive finished": [
+    "Egy meghajtó újraindexelése befejeződött",
+    "Genindeksering af et drev afsluttet",
+    "Neuindizierung eines Laufwerks abgeschlossen",
+  ],
+  "Reindexing of a drive failed": [
+    "Egy meghajtó újraindexelése sikertelen",
+    "Genindeksering af et drev mislykkedes",
+    "Neuindizierung eines Laufwerks fehlgeschlagen",
+  ],
+  "Reindexing of a drive cancelled": [
+    "Egy meghajtó újraindexelése megszakítva",
+    "Genindeksering af et drev annulleret",
+    "Neuindizierung eines Laufwerks abgebrochen",
+  ],
+  "Reindex drives": ["Meghajtók újraindexelése", "Genindeksér drev", "Laufwerke neu indizieren"],
+  "Sends the files of a drive through the index again: new and changed files are read, files that are gone are removed. Use it when a document does not seem to be up to date. It runs in the background and questions are answered first.":
+    [
+      "A meghajtó fájljait újra átfuttatja az indexen: az új és módosult fájlokat beolvassa, az már nem létezőket eltávolítja. Akkor használja, ha egy dokumentum nem tűnik naprakésznek. A háttérben fut, a kérdéseket előbb válaszolja meg.",
+      "Sender et drevs filer gennem indekset igen: nye og ændrede filer læses, filer der er væk fjernes. Brug det, når et dokument ikke ser ud til at være opdateret. Det kører i baggrunden, og spørgsmål besvares først.",
+      "Schickt die Dateien eines Laufwerks erneut durch den Index: neue und geänderte Dateien werden gelesen, nicht mehr vorhandene entfernt. Nutzen Sie es, wenn ein Dokument nicht aktuell wirkt. Es läuft im Hintergrund, Fragen werden zuerst beantwortet.",
+    ],
+  "There are no drives to reindex yet.": [
+    "Még nincs újraindexelhető meghajtó.",
+    "Der er endnu ingen drev at genindeksere.",
+    "Es gibt noch keine Laufwerke zum Neuindizieren.",
+  ],
+  "Reindex the drive {name}?": [
+    "Újraindexeli a(z) {name} meghajtót?",
+    "Vil du genindeksere drevet {name}?",
+    "Laufwerk {name} neu indizieren?",
+  ],
+  "Every file of the drive is read and indexed again, in the background. For a large drive this can take a long time; the drive stays searchable meanwhile.":
+    [
+      "A meghajtó minden fájlját újra beolvassa és indexeli a háttérben. Nagy meghajtónál ez sokáig tarthat; közben a meghajtó kereshető marad.",
+      "Alle drevets filer læses og indekseres igen i baggrunden. For et stort drev kan det tage lang tid; drevet kan stadig søges i imens.",
+      "Jede Datei des Laufwerks wird im Hintergrund erneut gelesen und indiziert. Bei einem großen Laufwerk kann das lange dauern; das Laufwerk bleibt dabei durchsuchbar.",
+    ],
+  "Start reindexing": ["Újraindexelés indítása", "Start genindeksering", "Neuindizierung starten"],
+  Reindex: ["Újraindexelés", "Genindeksér", "Neu indizieren"],
+  "ViVeSecBox drive": ["ViVeSecBox meghajtó", "ViVeSecBox-drev", "ViVeSecBox-Laufwerk"],
+  "Room on this box": ["Szoba ezen a boxon", "Rum på denne boks", "Raum auf dieser Box"],
+  "Waiting for its turn": ["Sorára vár", "Venter på tur", "Wartet auf die Reihe"],
+  Reindexing: ["Újraindexelés folyik", "Genindekserer", "Wird neu indiziert"],
+  Reindexed: ["Újraindexelve", "Genindekseret", "Neu indiziert"],
+  "Reindexing failed": [
+    "Az újraindexelés sikertelen",
+    "Genindeksering mislykkedes",
+    "Neuindizierung fehlgeschlagen",
+  ],
+  "Reindexing cancelled": [
+    "Az újraindexelés megszakítva",
+    "Genindeksering annulleret",
+    "Neuindizierung abgebrochen",
+  ],
+  "{done} of {total} files": [
+    "{done} / {total} fájl",
+    "{done} af {total} filer",
+    "{done} von {total} Dateien",
+  ],
+  "{indexed} indexed, {skipped} skipped, {removed} removed, {failed} failed": [
+    "{indexed} indexelve, {skipped} kihagyva, {removed} eltávolítva, {failed} sikertelen",
+    "{indexed} indekseret, {skipped} sprunget over, {removed} fjernet, {failed} mislykkedes",
+    "{indexed} indiziert, {skipped} übersprungen, {removed} entfernt, {failed} fehlgeschlagen",
+  ],
+  "This drive is already being reindexed.": [
+    "Ezt a meghajtót már újraindexelik.",
+    "Dette drev genindekseres allerede.",
+    "Dieses Laufwerk wird bereits neu indiziert.",
+  ],
+  "The ViVeSecBox is not connected, so its files cannot be read.": [
+    "A ViVeSecBox nincs csatlakoztatva, ezért a fájljai nem olvashatók.",
+    "ViVeSecBox er ikke forbundet, så dens filer kan ikke læses.",
+    "Die ViVeSecBox ist nicht verbunden, daher können ihre Dateien nicht gelesen werden.",
+  ],
+  "This account is not linked to a ViVeSecBox user, so the files of the drive cannot be read.": [
+    "Ez a fiók nincs ViVeSecBox-felhasználóhoz kötve, ezért a meghajtó fájljai nem olvashatók.",
+    "Denne konto er ikke knyttet til en ViVeSecBox-bruger, så drevets filer kan ikke læses.",
+    "Dieses Konto ist keinem ViVeSecBox-Benutzer zugeordnet, daher können die Dateien des Laufwerks nicht gelesen werden.",
+  ],
+  "The AI Box is busy with other background work. Try again in a moment.": [
+    "Az AI Box más háttérmunkával van elfoglalva. Próbálja újra egy pillanat múlva.",
+    "AI Box er optaget af andet baggrundsarbejde. Prøv igen om lidt.",
+    "Die AI Box ist mit anderer Hintergrundarbeit beschäftigt. Versuchen Sie es gleich noch einmal.",
+  ],
+  "The storage is locked, so nothing can be indexed now.": [
+    "A tároló zárolva van, ezért most semmi sem indexelhető.",
+    "Lageret er låst, så intet kan indekseres nu.",
+    "Der Speicher ist gesperrt, daher kann jetzt nichts indiziert werden.",
+  ],
+  "The drive was not found.": [
+    "A meghajtó nem található.",
+    "Drevet blev ikke fundet.",
+    "Das Laufwerk wurde nicht gefunden.",
+  ],
+  "The reindexing failed. The event log has the details.": [
+    "Az újraindexelés sikertelen volt. A részletek az eseménynaplóban vannak.",
+    "Genindekseringen mislykkedes. Hændelsesloggen har detaljerne.",
+    "Die Neuindizierung ist fehlgeschlagen. Details stehen im Ereignisprotokoll.",
+  ],
+  "An update of the AI Box was being installed. Try again when it is finished.": [
+    "Éppen az AI Box frissítése települt. Próbálja újra, ha befejeződött.",
+    "En opdatering af AI Box blev installeret. Prøv igen, når den er færdig.",
+    "Gerade wurde ein Update der AI Box installiert. Versuchen Sie es erneut, wenn es abgeschlossen ist.",
+  ],
+  "Downloading definitions is switched off on this AI Box (MATRIX_CLAMAV_ONLINE).": [
+    "Ezen az AI Boxon a definíciók letöltése ki van kapcsolva (MATRIX_CLAMAV_ONLINE).",
+    "Download af definitioner er slået fra på denne AI Box (MATRIX_CLAMAV_ONLINE).",
+    "Das Herunterladen von Definitionen ist auf dieser AI Box ausgeschaltet (MATRIX_CLAMAV_ONLINE).",
+  ],
+  "The definitions were downloaded less than an hour ago. Try again later.": [
+    "A definíciók letöltése egy óránál nem régebben történt. Próbálja újra később.",
+    "Definitionerne blev hentet for mindre end en time siden. Prøv igen senere.",
+    "Die Definitionen wurden vor weniger als einer Stunde heruntergeladen. Versuchen Sie es später erneut.",
+  ],
+  "The download failed.": [
+    "A letöltés nem sikerült.",
+    "Downloadet mislykkedes.",
+    "Der Download ist fehlgeschlagen.",
+  ],
+  "An uploaded file was refused: it is not a plain file or it is too large.": [
+    "Egy feltöltött fájl el lett utasítva: nem közönséges fájl, vagy túl nagy.",
+    "En uploadet fil blev afvist: den er ikke en almindelig fil, eller den er for stor.",
+    "Eine hochgeladene Datei wurde abgelehnt: Sie ist keine normale Datei oder zu groß.",
+  ],
+  "There is no uploaded file to install.": [
+    "Nincs telepíthető feltöltött fájl.",
+    "Der er ingen uploadet fil at installere.",
+    "Es gibt keine hochgeladene Datei zum Installieren.",
+  ],
+  "The files were refused: the ClamAV signature is not valid, a file is not the database its name says, or none is newer than the installed one.":
+    [
+      "A fájlok el lettek utasítva: a ClamAV-aláírás érvénytelen, egy fájl nem az az adatbázis, amit a neve mond, vagy egyik sem újabb a telepítettnél.",
+      "Filerne blev afvist: ClamAV-signaturen er ugyldig, en fil er ikke den database, dens navn angiver, eller ingen er nyere end den installerede.",
+      "Die Dateien wurden abgelehnt: Die ClamAV-Signatur ist ungültig, eine Datei ist nicht die Datenbank, die ihr Name angibt, oder keine ist neuer als die installierte.",
+    ],
+  "The installation failed. The previous definitions stay in use.": [
+    "A telepítés nem sikerült. A korábbi definíciók maradnak használatban.",
+    "Installationen mislykkedes. De tidligere definitioner forbliver i brug.",
+    "Die Installation ist fehlgeschlagen. Die bisherigen Definitionen bleiben in Gebrauch.",
+  ],
+  "Choose the files main.cvd, daily.cvd or bytecode.cvd (under these names).": [
+    "A main.cvd, daily.cvd vagy bytecode.cvd fájlokat válassza (ezeken a neveken).",
+    "Vælg filerne main.cvd, daily.cvd eller bytecode.cvd (under disse navne).",
+    "Wählen Sie die Dateien main.cvd, daily.cvd oder bytecode.cvd (unter diesen Namen).",
+  ],
+  "Uploaded. Install them to put them in use.": [
+    "Feltöltve. A használatba vételhez telepítse őket.",
+    "Uploadet. Installer dem for at tage dem i brug.",
+    "Hochgeladen. Installieren Sie sie, um sie zu verwenden.",
+  ],
+  "in progress…": ["folyamatban…", "i gang…", "läuft…"],
+  installed: ["telepítve", "installeret", "installiert"],
+  "nothing newer: the installed definitions stay": [
+    "nincs újabb: a telepített definíciók maradnak",
+    "intet nyere: de installerede definitioner bevares",
+    "nichts Neueres: die installierten Definitionen bleiben",
+  ],
+  "Uploaded files": ["Feltöltött fájlok", "Uploadede filer", "Hochgeladene Dateien"],
+  "The virus definitions are old. Update them here.": [
+    "A vírusdefiníciók elavultak. Itt frissítheti őket.",
+    "Virusdefinitionerne er gamle. Opdater dem her.",
+    "Die Virendefinitionen sind veraltet. Aktualisieren Sie sie hier.",
+  ],
+  "Update the virus definitions": [
+    "A vírusdefiníciók frissítése",
+    "Opdater virusdefinitionerne",
+    "Virendefinitionen aktualisieren",
+  ],
+  "Last: {action}, {status} ({time}, {user})": [
+    "Utoljára: {action}, {status} ({time}, {user})",
+    "Senest: {action}, {status} ({time}, {user})",
+    "Zuletzt: {action}, {status} ({time}, {user})",
+  ],
+  "The request has waited {n} s. The definitions service of the AI Box may not run (vivesec-matrix-clamav-defs).":
+    [
+      "A kérés {n} mp óta vár. Lehet, hogy az AI Box definíciós szolgáltatása nem fut (vivesec-matrix-clamav-defs).",
+      "Anmodningen har ventet i {n} s. AI Box' definitionstjeneste kører muligvis ikke (vivesec-matrix-clamav-defs).",
+      "Die Anfrage wartet seit {n} s. Der Definitionsdienst der AI Box läuft möglicherweise nicht (vivesec-matrix-clamav-defs).",
+    ],
+  "The AI Box is working on the request…": [
+    "Az AI Box dolgozik a kérésen…",
+    "AI Box arbejder på anmodningen…",
+    "Die AI Box bearbeitet die Anfrage…",
+  ],
+  "Download now": ["Letöltés most", "Hent nu", "Jetzt herunterladen"],
+  "Upload .cvd files": [".cvd fájlok feltöltése", "Upload .cvd-filer", ".cvd-Dateien hochladen"],
+  "Download fetches the signed files from database.clamav.net, at most once an hour. Without internet access, upload main.cvd, daily.cvd and bytecode.cvd (e.g. from another machine's freshclam).":
+    [
+      "A letöltés a database.clamav.net-ről hozza az aláírt fájlokat, legfeljebb óránként egyszer. Internet nélkül töltse fel a main.cvd, daily.cvd és bytecode.cvd fájlt (pl. egy másik gép freshclam-jából).",
+      "Download henter de signerede filer fra database.clamav.net, højst én gang i timen. Uden internetadgang skal du uploade main.cvd, daily.cvd og bytecode.cvd (f.eks. fra en anden maskines freshclam).",
+      "Der Download holt die signierten Dateien von database.clamav.net, höchstens einmal pro Stunde. Ohne Internetzugang laden Sie main.cvd, daily.cvd und bytecode.cvd hoch (z. B. aus dem freshclam eines anderen Rechners).",
+    ],
+  "This AI Box does not download definitions. Upload main.cvd, daily.cvd and bytecode.cvd (e.g. from another machine's freshclam).":
+    [
+      "Ez az AI Box nem tölt le definíciókat. Töltse fel a main.cvd, daily.cvd és bytecode.cvd fájlt (pl. egy másik gép freshclam-jából).",
+      "Denne AI Box henter ikke definitioner. Upload main.cvd, daily.cvd og bytecode.cvd (f.eks. fra en anden maskines freshclam).",
+      "Diese AI Box lädt keine Definitionen herunter. Laden Sie main.cvd, daily.cvd und bytecode.cvd hoch (z. B. aus dem freshclam eines anderen Rechners).",
+    ],
+  "Uploading {name}: {p}%": [
+    "{name} feltöltése: {p}%",
+    "Uploader {name}: {p}%",
+    "{name} wird hochgeladen: {p}%",
+  ],
+  "{name}: version {v}, built {b} (checked when installed)": [
+    "{name}: {v}. verzió, készült: {b} (telepítéskor ellenőrizzük)",
+    "{name}: version {v}, bygget {b} (kontrolleres ved installation)",
+    "{name}: Version {v}, erstellt {b} (wird bei der Installation geprüft)",
+  ],
+  "{name}: incomplete ({mb} MB)": [
+    "{name}: hiányos ({mb} MB)",
+    "{name}: ufuldstændig ({mb} MB)",
+    "{name}: unvollständig ({mb} MB)",
+  ],
+  "Install the uploaded files": [
+    "A feltöltött fájlok telepítése",
+    "Installer de uploadede filer",
+    "Hochgeladene Dateien installieren",
+  ],
+  "Virus definitions cannot be updated from here on this AI Box.": [
+    "Ezen az AI Boxon a vírusdefiníciók innen nem frissíthetők.",
+    "Virusdefinitioner kan ikke opdateres herfra på denne AI Box.",
+    "Virendefinitionen können auf dieser AI Box nicht von hier aus aktualisiert werden.",
+  ],
+  "The AI Box is still working on the previous request.": [
+    "Az AI Box még az előző kérésen dolgozik.",
+    "AI Box arbejder stadig på den forrige anmodning.",
+    "Die AI Box bearbeitet noch die vorherige Anfrage.",
+  ],
+  "Only main.cvd, daily.cvd and bytecode.cvd can be uploaded.": [
+    "Csak main.cvd, daily.cvd és bytecode.cvd tölthető fel.",
+    "Kun main.cvd, daily.cvd og bytecode.cvd kan uploades.",
+    "Nur main.cvd, daily.cvd und bytecode.cvd können hochgeladen werden.",
+  ],
+  "The upload was interrupted. Remove the files and upload them again.": [
+    "A feltöltés megszakadt. Távolítsa el a fájlokat, és töltse fel őket újra.",
+    "Uploadet blev afbrudt. Fjern filerne, og upload dem igen.",
+    "Der Upload wurde unterbrochen. Entfernen Sie die Dateien und laden Sie sie erneut hoch.",
+  ],
+  "The file is not a ClamAV database (.cvd).": [
+    "A fájl nem ClamAV-adatbázis (.cvd).",
+    "Filen er ikke en ClamAV-database (.cvd).",
+    "Die Datei ist keine ClamAV-Datenbank (.cvd).",
+  ],
+  complete: ["kész", "færdig", "fertig"],
+  "partial result": ["részeredmény", "delresultat", "Teilergebnis"],
+  "error or skipped run": [
+    "hiba vagy kimaradt futás",
+    "fejl eller sprunget kørsel over",
+    "Fehler oder ausgelassener Lauf",
+  ],
+  "e.g. Reports/Monthly": [
+    "pl. Riportok/Havi",
+    "fx Rapporter/Månedlige",
+    "z. B. Berichte/Monatlich",
+  ],
+  "A folder under the target, in the box's own rooms; empty: the result folder. Its access is checked at each run.":
+    [
+      "Mappa a cél alatt, a box saját szobáiban; üresen: az eredménymappa. A jogosultságot minden futás ellenőrzi.",
+      "En mappe under målet, i boksens egne rum; tom: resultatmappen. Adgangen kontrolleres ved hver kørsel.",
+      "Ein Ordner unter dem Ziel, in den eigenen Räumen der Box; leer: der Ergebnisordner. Der Zugriff wird bei jedem Lauf geprüft.",
+    ],
+  "Tokens: {tokens}. Empty: the box's own name.": [
+    "Helyettesítők: {tokens}. Üresen: a box saját neve.",
+    "Pladsholdere: {tokens}. Tom: boksens eget navn.",
+    "Platzhalter: {tokens}. Leer: der eigene Name der Box.",
+  ],
+  "First file: {name}": ["Első fájl: {name}", "Første fil: {name}", "Erste Datei: {name}"],
+  "as in the task": ["ahogy a feladatban", "som i opgaven", "wie in der Aufgabe"],
+  "every run on the same case number": [
+    "minden futás ugyanazon az ügyszámon",
+    "hver kørsel på samme sagsnummer",
+    "jeder Lauf unter demselben Aktenzeichen",
+  ],
+  "a new case number for each run": [
+    "minden futás új ügyszámot kap",
+    "et nyt sagsnummer for hver kørsel",
+    "für jeden Lauf ein neues Aktenzeichen",
+  ],
+  "Notify me": ["Értesítés", "Giv mig besked", "Benachrichtigen"],
+  Paused: ["Szünetel", "Sat på pause", "Pausiert"],
+  Ended: ["Befejeződött", "Afsluttet", "Beendet"],
+  "Every scheduled task of this app. A schedule you pause here stays paused until an administrator resumes it; each run checks its owner's access again.":
+    [
+      "Az alkalmazás összes ütemezett feladata. Az itt szüneteltetett ütemezés addig szünetel, amíg egy adminisztrátor nem folytatja; minden futás újra ellenőrzi a tulajdonos jogosultságát.",
+      "Alle planlagte opgaver i denne app. En plan, du sætter på pause her, forbliver på pause, indtil en administrator genoptager den; hver kørsel kontrollerer ejerens adgang igen.",
+      "Alle geplanten Aufgaben dieser App. Ein hier pausierter Zeitplan bleibt pausiert, bis ein Administrator ihn fortsetzt; jeder Lauf prüft den Zugriff des Eigentümers erneut.",
+    ],
+  "Times of the box ({zone}).": [
+    "A box ideje ({zone}).",
+    "Boksens tid ({zone}).",
+    "Zeit der Box ({zone}).",
+  ],
+  "No schedules yet.": ["Még nincs ütemezés.", "Ingen planer endnu.", "Noch keine Zeitpläne."],
+  "Schedule owner": ["Tulajdonos", "Ejer", "Eigentümer"],
+  "Next run": ["Következő futás", "Næste kørsel", "Nächster Lauf"],
+  "Last result": ["Utolsó eredmény", "Seneste resultat", "Letztes Ergebnis"],
+  "paused by an administrator": [
+    "egy adminisztrátor szüneteltette",
+    "sat på pause af en administrator",
+    "von einem Administrator pausiert",
+  ],
+  "no case number could be issued": [
+    "nem sikerült ügyszámot kiadni",
+    "der kunne ikke udstedes et sagsnummer",
+    "es konnte kein Aktenzeichen vergeben werden",
+  ],
+  "Only a finished task of the task list can be scheduled.": [
+    "Csak a feladatlista egy befejezett feladata ütemezhető.",
+    "Kun en færdig opgave i opgavelisten kan planlægges.",
+    "Nur eine abgeschlossene Aufgabe der Aufgabenliste kann geplant werden.",
+  ],
+  "An administrator paused this schedule: only an administrator can resume it.": [
+    "Ezt az ütemezést egy adminisztrátor szüneteltette: csak adminisztrátor folytathatja.",
+    "En administrator har sat denne plan på pause: kun en administrator kan genoptage den.",
+    "Ein Administrator hat diesen Zeitplan pausiert: Nur ein Administrator kann ihn fortsetzen.",
+  ],
+  "A target folder can be set only in the box's own rooms.": [
+    "Célmappa csak a box saját szobáiban adható meg.",
+    "En målmappe kan kun angives i boksens egne rum.",
+    "Ein Zielordner kann nur in den eigenen Räumen der Box angegeben werden.",
+  ],
+  "The target folder is not valid: use folder names separated by '/', without '..'.": [
+    "A célmappa érvénytelen: '/' jellel elválasztott mappaneveket adjon meg, '..' nélkül.",
+    "Målmappen er ugyldig: brug mappenavne adskilt af '/', uden '..'.",
+    "Der Zielordner ist ungültig: Verwenden Sie durch '/' getrennte Ordnernamen, ohne '..'.",
+  ],
+  "The file name template is not valid: check the tokens and the characters.": [
+    "A fájlnév-sablon érvénytelen: ellenőrizze a helyettesítőket és a karaktereket.",
+    "Filnavnsskabelonen er ugyldig: kontroller pladsholderne og tegnene.",
+    "Die Dateinamenvorlage ist ungültig: Prüfen Sie die Platzhalter und die Zeichen.",
+  ],
+  "Case numbers are not asked in this app.": [
+    "Ebben az alkalmazásban nincs ügyszám.",
+    "Denne app beder ikke om sagsnumre.",
+    "Diese App fragt keine Aktenzeichen ab.",
+  ],
+  "This app issues no case numbers: a new number for each run cannot be set.": [
+    "Ez az alkalmazás nem ad ki ügyszámot: futásonként új szám nem állítható be.",
+    "Denne app udsteder ingen sagsnumre: et nyt nummer for hver kørsel kan ikke vælges.",
+    "Diese App vergibt keine Aktenzeichen: Ein neues Aktenzeichen je Lauf ist nicht möglich.",
+  ],
+  "The result can be saved only into a room of the box.": [
+    "Az eredmény csak a box egy szobájába menthető.",
+    "Resultatet kan kun gemmes i et rum i boksen.",
+    "Das Ergebnis kann nur in einem Raum der Box gespeichert werden.",
+  ],
+  "This format cannot be made for the task: choose another one.": [
+    "Ez a formátum nem készíthető el a feladathoz: válasszon másikat.",
+    "Dette format kan ikke laves for opgaven: vælg et andet.",
+    "Dieses Format kann für die Aufgabe nicht erstellt werden: Wählen Sie ein anderes.",
+  ],
+  // ---- Case numbers: administration card ----
+  "Off: no case number is asked for": [
+    "Ki: nem kér ügyszámot",
+    "Fra: der bedes ikke om et sagsnummer",
+    "Aus: es wird kein Aktenzeichen verlangt",
+  ],
+  "Optional: a case number may be given": [
+    "Opcionális: ügyszám megadható",
+    "Valgfrit: et sagsnummer kan angives",
+    "Optional: ein Aktenzeichen kann angegeben werden",
+  ],
+  "Required: a case number is asked for before every question and task": [
+    "Kötelező: minden kérdés és feladat előtt ügyszámot kér",
+    "Påkrævet: der bedes om et sagsnummer før hvert spørgsmål og hver opgave",
+    "Erforderlich: vor jeder Frage und Aufgabe wird ein Aktenzeichen verlangt",
+  ],
+  Never: ["Soha", "Aldrig", "Nie"],
+  "Every year": ["Évente", "Hvert år", "Jedes Jahr"],
+  "Every month": ["Havonta", "Hver måned", "Jeden Monat"],
+  "Year, 4 digits": ["Év, 4 számjegy", "År, 4 cifre", "Jahr, 4 Ziffern"],
+  "Year, 2 digits": ["Év, 2 számjegy", "År, 2 cifre", "Jahr, 2 Ziffern"],
+  "Month, 2 digits": ["Hónap, 2 számjegy", "Måned, 2 cifre", "Monat, 2 Ziffern"],
+  "Sequence number": ["Sorszám", "Løbenummer", "Laufende Nummer"],
+  "Sequence number, padded with zeros to n digits (1 to 12)": [
+    "Sorszám, n számjegyre nullákkal kiegészítve (1–12)",
+    "Løbenummer, udfyldt med nuller til n cifre (1 til 12)",
+    "Laufende Nummer, mit Nullen auf n Ziffern aufgefüllt (1 bis 12)",
+  ],
+  "The prefix set here": [
+    "Az itt megadott előtag",
+    "Præfikset, der er angivet her",
+    "Das hier festgelegte Präfix",
+  ],
+  "The template must be text.": [
+    "A sablon csak szöveg lehet.",
+    "Skabelonen skal være tekst.",
+    "Die Vorlage muss Text sein.",
+  ],
+  "The template is empty.": ["A sablon üres.", "Skabelonen er tom.", "Die Vorlage ist leer."],
+  "The template, or a number made from it, is too long (at most {max} characters).": [
+    "A sablon vagy a belőle készült szám túl hosszú (legfeljebb {max} karakter).",
+    "Skabelonen eller et nummer lavet efter den er for langt (højst {max} tegn).",
+    "Die Vorlage oder eine daraus gebildete Nummer ist zu lang (höchstens {max} Zeichen).",
+  ],
+  "The template has control characters.": [
+    "A sablon vezérlőkaraktereket tartalmaz.",
+    "Skabelonen indeholder kontroltegn.",
+    "Die Vorlage enthält Steuerzeichen.",
+  ],
+  "A curly bracket in the template is not part of a token or is not closed.": [
+    "A sablonban egy kapcsos zárójel nem tartozik tokenhez, vagy nincs lezárva.",
+    "En tuborgparentes i skabelonen hører ikke til et token eller er ikke lukket.",
+    "Eine geschweifte Klammer in der Vorlage gehört zu keinem Token oder ist nicht geschlossen.",
+  ],
+  "The template has an unknown token, or a width on a token that takes none. See the tokens below.":
+    [
+      "A sablonban ismeretlen token van, vagy olyan tokenen van szélesség, amely nem fogad el ilyet. Lásd lent a tokeneket.",
+      "Skabelonen har et ukendt token, eller en bredde på et token, der ikke tager en. Se tokens nedenfor.",
+      "Die Vorlage enthält ein unbekanntes Token oder eine Breite an einem Token, das keine hat. Siehe die Token unten.",
+    ],
+  "The width of the sequence number is 1 to {max} digits.": [
+    "A sorszám szélessége 1–{max} számjegy.",
+    "Løbenummerets bredde er 1 til {max} cifre.",
+    "Die Breite der laufenden Nummer beträgt 1 bis {max} Ziffern.",
+  ],
+  "The template needs exactly one sequence token, for example {SORSZÁM:4}.": [
+    "A sablonban pontosan egy sorszám-token kell, például {SORSZÁM:4}.",
+    "Skabelonen skal have præcis ét løbenummer-token, for eksempel {SORSZÁM:4}.",
+    "Die Vorlage braucht genau ein Token für die laufende Nummer, zum Beispiel {SORSZÁM:4}.",
+  ],
+  "The prefix must be text.": [
+    "Az előtag csak szöveg lehet.",
+    "Præfikset skal være tekst.",
+    "Das Präfix muss Text sein.",
+  ],
+  "The prefix is too long (at most {max} characters).": [
+    "Az előtag túl hosszú (legfeljebb {max} karakter).",
+    "Præfikset er for langt (højst {max} tegn).",
+    "Das Präfix ist zu lang (höchstens {max} Zeichen).",
+  ],
+  "The prefix takes no spaces, curly brackets or control characters.": [
+    "Az előtagban nem lehet szóköz, kapcsos zárójel vagy vezérlőkarakter.",
+    "Præfikset må ikke indeholde mellemrum, tuborgparenteser eller kontroltegn.",
+    "Das Präfix darf keine Leerzeichen, geschweiften Klammern oder Steuerzeichen enthalten.",
+  ],
+  "The template uses the prefix token, so a prefix is needed.": [
+    "A sablon az előtag-tokent használja, ezért előtag megadása kötelező.",
+    "Skabelonen bruger præfiks-tokenet, så et præfiks er påkrævet.",
+    "Die Vorlage verwendet das Präfix-Token, daher ist ein Präfix nötig.",
+  ],
+  "The first number must be a whole number.": [
+    "A kezdőérték egész szám kell legyen.",
+    "Det første nummer skal være et heltal.",
+    "Die erste Nummer muss eine ganze Zahl sein.",
+  ],
+  "The first number is out of range (0 to {max}).": [
+    "A kezdőérték kívül esik a megengedett tartományon (0–{max}).",
+    "Det første nummer er uden for intervallet (0 til {max}).",
+    "Die erste Nummer liegt außerhalb des Bereichs (0 bis {max}).",
+  ],
+  "Choose when the count starts again.": [
+    "Válassza ki, mikor induljon újra a számozás.",
+    "Vælg, hvornår nummereringen starter forfra.",
+    "Wählen Sie, wann die Zählung neu beginnt.",
+  ],
+  "Starting again every year needs the year in the template.": [
+    "Az éves nullázáshoz az évnek szerepelnie kell a sablonban.",
+    "Genstart hvert år kræver året i skabelonen.",
+    "Ein jährlicher Neubeginn braucht das Jahr in der Vorlage.",
+  ],
+  "Starting again every month needs the year and the month in the template.": [
+    "A havi nullázáshoz az évnek és a hónapnak is szerepelnie kell a sablonban.",
+    "Genstart hver måned kræver året og måneden i skabelonen.",
+    "Ein monatlicher Neubeginn braucht das Jahr und den Monat in der Vorlage.",
+  ],
+  "The box does not accept this value.": [
+    "A box nem fogadja el ezt az értéket.",
+    "Boksen accepterer ikke denne værdi.",
+    "Die Box akzeptiert diesen Wert nicht.",
+  ],
+  "Case numbers of the {app}: whether users give one before a question or task, and how the box numbers new cases. The settings apply to this app only.":
+    [
+      "{app} ügyszámai: kell-e ügyszámot megadni kérdés vagy feladat előtt, és hogyan számozza a box az új ügyeket. A beállítások csak erre az alkalmazásra vonatkoznak.",
+      "Sagsnumre i {app}: om brugerne angiver et før et spørgsmål eller en opgave, og hvordan boksen nummererer nye sager. Indstillingerne gælder kun for denne app.",
+      "Aktenzeichen der {app}: ob Benutzer vor einer Frage oder Aufgabe eines angeben und wie die Box neue Fälle nummeriert. Die Einstellungen gelten nur für diese App.",
+    ],
+  "Case number mode": ["Ügyszám-mód", "Sagsnummertilstand", "Aktenzeichen-Modus"],
+  "No mode was chosen here yet: the box configuration decides. Saving fixes the mode shown.": [
+    "Itt még nem választottak módot: a box beállítása dönt. A mentés rögzíti a mutatott módot.",
+    "Der er endnu ikke valgt en tilstand her: boksens konfiguration afgør. Når du gemmer, fastlægges den viste tilstand.",
+    "Hier wurde noch kein Modus gewählt: die Konfiguration der Box entscheidet. Beim Speichern wird der angezeigte Modus festgelegt.",
+  ],
+  Template: ["Sablon", "Skabelon", "Vorlage"],
+  "Text and tokens, with any separator between them. Leave it empty for free-form case numbers.": [
+    "Szöveg és tokenek, tetszőleges elválasztóval. Hagyja üresen, ha az ügyszám szabad szöveg legyen.",
+    "Tekst og tokens med vilkårlige skilletegn imellem. Lad den være tom for frie sagsnumre.",
+    "Text und Token mit beliebigen Trennzeichen. Leer lassen für frei eingegebene Aktenzeichen.",
+  ],
+  Prefix: ["Előtag", "Præfiks", "Präfix"],
+  "Used for the prefix token of the template.": [
+    "A sablon előtag-tokenjéhez használatos.",
+    "Bruges til skabelonens præfiks-token.",
+    "Wird für das Präfix-Token der Vorlage verwendet.",
+  ],
+  "First number": ["Kezdőérték", "Første nummer", "Erste Nummer"],
+  "The first sequence number of a period. Raising it moves the count forward.": [
+    "Egy időszak első sorszáma. Növelése előreugrasztja a számozást.",
+    "Det første løbenummer i en periode. Hvis det hæves, rykker nummereringen frem.",
+    "Die erste laufende Nummer eines Zeitraums. Eine Erhöhung setzt die Zählung vor.",
+  ],
+  "The count starts again": [
+    "A számozás újraindul",
+    "Nummereringen starter forfra",
+    "Die Zählung beginnt neu",
+  ],
+  "Starting again needs the year (and for every month, the month) in the template.": [
+    "Az újraindításhoz az évnek (havi nullázásnál a hónapnak is) szerepelnie kell a sablonban.",
+    "Genstart kræver året (og ved hver måned også måneden) i skabelonen.",
+    "Ein Neubeginn braucht das Jahr (bei monatlichem Neubeginn auch den Monat) in der Vorlage.",
+  ],
+  "Next case number": ["Következő ügyszám", "Næste sagsnummer", "Nächstes Aktenzeichen"],
+  "The next number cannot be worked out now.": [
+    "A következő szám most nem állapítható meg.",
+    "Det næste nummer kan ikke beregnes nu.",
+    "Die nächste Nummer kann jetzt nicht ermittelt werden.",
+  ],
+  "Without a template, case numbers must have the form the box configuration sets.": [
+    "Sablon nélkül az ügyszámnak a box beállításában megadott formájúnak kell lennie.",
+    "Uden skabelon skal sagsnumre have den form, som boksens konfiguration angiver.",
+    "Ohne Vorlage müssen Aktenzeichen die in der Konfiguration der Box festgelegte Form haben.",
+  ],
+  "Without a template, a case number is free text and the box issues none.": [
+    "Sablon nélkül az ügyszám szabad szöveg, és a box nem ad ki számot.",
+    "Uden skabelon er et sagsnummer frit tekst, og boksen udsteder ingen.",
+    "Ohne Vorlage ist ein Aktenzeichen freier Text, und die Box vergibt keine.",
+  ],
+  "The saved numbering is not valid any more, so the box issues no numbers.": [
+    "A mentett számozás már nem érvényes, ezért a box nem ad ki számokat.",
+    "Den gemte nummerering er ikke længere gyldig, så boksen udsteder ingen numre.",
+    "Die gespeicherte Nummerierung ist nicht mehr gültig, daher vergibt die Box keine Nummern.",
+  ],
+  "Tokens for the template": [
+    "A sablon tokenjei",
+    "Tokens til skabelonen",
+    "Token für die Vorlage",
+  ],
+  "Changing the settings never rewrites a number already issued. A new template or prefix starts a new count.":
+    [
+      "A beállítások módosítása a már kiadott számokat nem írja át. Új sablon vagy előtag új számlálót indít.",
+      "Ændring af indstillingerne omskriver aldrig et nummer, der allerede er udstedt. En ny skabelon eller et nyt præfiks starter en ny tæller.",
+      "Eine Änderung der Einstellungen schreibt bereits vergebene Nummern nie um. Eine neue Vorlage oder ein neues Präfix beginnt eine neue Zählung.",
+    ],
+  "The case number settings were saved.": [
+    "Az ügyszám-beállítások mentve.",
+    "Sagsnummerindstillingerne er gemt.",
+    "Die Aktenzeichen-Einstellungen wurden gespeichert.",
+  ],
+  // ---- Case numbers: choosing the case of a conversation or task ----
+  "Case number": ["Ügyszám", "Sagsnummer", "Aktenzeichen"],
+  "Choose the case this conversation or task belongs to. It is logged with every question.": [
+    "Válassza ki az ügyet, amelyhez ez a beszélgetés vagy feladat tartozik. Minden kérdésnél naplózzuk.",
+    "Vælg den sag, som denne samtale eller opgave hører til. Det logges ved hvert spørgsmål.",
+    "Wählen Sie den Fall, zu dem diese Unterhaltung oder Aufgabe gehört. Er wird bei jeder Frage protokolliert.",
+  ],
+  "You may choose the case this conversation or task belongs to. It is logged with every question.":
+    [
+      "Megadhatja az ügyet, amelyhez ez a beszélgetés vagy feladat tartozik. Minden kérdésnél naplózzuk.",
+      "Du kan vælge den sag, som denne samtale eller opgave hører til. Det logges ved hvert spørgsmål.",
+      "Sie können den Fall wählen, zu dem diese Unterhaltung oder Aufgabe gehört. Er wird bei jeder Frage protokolliert.",
+    ],
+  "New case": ["Új ügy", "Ny sag", "Neuer Fall"],
+  "The box gives the next case number.": [
+    "A box a következő ügyszámot adja.",
+    "Boksen giver det næste sagsnummer.",
+    "Die Box vergibt das nächste Aktenzeichen.",
+  ],
+  "Continue an existing case": [
+    "Meglévő ügy folytatása",
+    "Fortsæt en eksisterende sag",
+    "Bestehenden Fall fortsetzen",
+  ],
+  "Pick an earlier case number or type one.": [
+    "Válasszon egy korábbi ügyszámot, vagy írjon be egyet.",
+    "Vælg et tidligere sagsnummer, eller skriv et.",
+    "Wählen Sie ein früheres Aktenzeichen oder geben Sie eines ein.",
+  ],
+  "Next case number: {number}": [
+    "Következő ügyszám: {number}",
+    "Næste sagsnummer: {number}",
+    "Nächstes Aktenzeichen: {number}",
+  ],
+  "The next case number cannot be shown now. The box issues it when you send.": [
+    "A következő ügyszám most nem mutatható. A box az elküldéskor adja ki.",
+    "Det næste sagsnummer kan ikke vises nu. Boksen udsteder det, når du sender.",
+    "Das nächste Aktenzeichen kann jetzt nicht angezeigt werden. Die Box vergibt es beim Senden.",
+  ],
+  "The number is taken when you send the first question or task, not now.": [
+    "A számot az első kérdés vagy feladat elküldésekor foglalja le a rendszer, nem most.",
+    "Nummeret tages, når du sender det første spørgsmål eller den første opgave, ikke nu.",
+    "Die Nummer wird beim Senden der ersten Frage oder Aufgabe vergeben, nicht jetzt.",
+  ],
+  "Search or type a case number": [
+    "Keresés vagy ügyszám beírása",
+    "Søg eller skriv et sagsnummer",
+    "Aktenzeichen suchen oder eingeben",
+  ],
+  "The case number could not be checked.": [
+    "Az ügyszám nem ellenőrizhető.",
+    "Sagsnummeret kunne ikke kontrolleres.",
+    "Das Aktenzeichen konnte nicht geprüft werden.",
+  ],
+  "Enter or choose a case number.": [
+    "Írjon be vagy válasszon egy ügyszámot.",
+    "Skriv eller vælg et sagsnummer.",
+    "Geben Sie ein Aktenzeichen ein oder wählen Sie eines.",
+  ],
+  "The case number is too long.": [
+    "Az ügyszám túl hosszú.",
+    "Sagsnummeret er for langt.",
+    "Das Aktenzeichen ist zu lang.",
+  ],
+  "The case number has characters that are not allowed.": [
+    "Az ügyszám nem megengedett karaktereket tartalmaz.",
+    "Sagsnummeret indeholder ikke-tilladte tegn.",
+    "Das Aktenzeichen enthält nicht erlaubte Zeichen.",
+  ],
+  "This number is not in the list yet. It is added when you use it.": [
+    "Ez a szám még nincs a listában. Használatkor bekerül.",
+    "Dette nummer er ikke på listen endnu. Det tilføjes, når du bruger det.",
+    "Diese Nummer steht noch nicht in der Liste. Sie wird beim Verwenden aufgenommen.",
+  ],
+  "The earlier case numbers could not be loaded.": [
+    "A korábbi ügyszámok nem tölthetők be.",
+    "De tidligere sagsnumre kunne ikke indlæses.",
+    "Die früheren Aktenzeichen konnten nicht geladen werden.",
+  ],
+  "No earlier case number matches.": [
+    "Nincs találat a korábbi ügyszámok között.",
+    "Intet tidligere sagsnummer matcher.",
+    "Kein früheres Aktenzeichen passt.",
+  ],
+  "Continue without a case number": [
+    "Folytatás ügyszám nélkül",
+    "Fortsæt uden sagsnummer",
+    "Ohne Aktenzeichen fortfahren",
+  ],
+  "Filter by case number": [
+    "Szűrés ügyszámra",
+    "Filtrer efter sagsnummer",
+    "Nach Aktenzeichen filtern",
+  ],
+  "All case numbers": ["Minden ügyszám", "Alle sagsnumre", "Alle Aktenzeichen"],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {
-  const hit = M[text];
+  const hit = M[text] ?? SCHEDULE_TEXT[text];
   if (!hit) return null;
   if (lang === "HU") return hit[0];
   if (lang === "DA") return hit[1];

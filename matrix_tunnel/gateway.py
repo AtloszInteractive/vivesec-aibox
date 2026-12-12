@@ -57,8 +57,11 @@ The Matrix tunnel belongs to the main app: a user who is not a member of main
 gets no other app through it either (the tunnel refuses its main identity first).
 
 The ViVeSecBox's `VVS-Drive` names one of its drives, not a room of this box,
-so it is ignored. The rooms are the app adapter's room list (`/api/v1/ui/rooms`,
-a paired app: its local rooms and the linked ViVeSecBox user's drives) or, where
+so the main app ignores it. Another app (the paired Office AI, whose adapter
+lists the ViVeSecBox user's drives among the rooms: AUTH_TUNNEL_PAIRED_BOX)
+opens on the room that holds it when no room is named, else on its first room;
+a drive the adapter does not list is never used. The rooms are the app adapter's room list (`/api/v1/ui/rooms`,
+a paired app: its local rooms and the ViVeSecBox user's drives) or, where
 the adapter has none, the token's rooms. Whether the ViVeSecBox passes the
 user's room choice through the tunnel is an open question, so it is a setting,
 MATRIX_TUNNEL_ROOM_CHOICE:
@@ -280,14 +283,37 @@ def _norm_room(path):
     return path.strip().rstrip("/")
 
 
-def active_room(rooms, hint):
-    """The named room when the user has it, else the first room, else None."""
+def named_room(rooms, hint):
+    """The room `hint` names when the user has it, else None."""
     if hint:
         wanted = _norm_room(hint)
         for room in rooms:
             if _norm_room(room) == wanted:
                 return room
-    return rooms[0] if rooms else None
+    return None
+
+
+def active_room(rooms, hint):
+    """The named room when the user has it, else the first room, else None."""
+    return named_room(rooms, hint) or (rooms[0] if rooms else None)
+
+
+def box_room(rooms, header):
+    """The room of the user's rooms that holds the drive the ViVeSecBox's own
+    `VVS-Drive` names (urlsafe base64), or None: a ViVeSecBox drive the app
+    adapter does not list stays out."""
+    raw = (header or "").strip()
+    if not raw:
+        return None
+    try:
+        path = base64.urlsafe_b64decode((raw + "=" * (-len(raw) % 4)).encode("ascii")).decode("utf-8")
+    except (ValueError, UnicodeError):
+        return None
+    wanted = _norm_room(path) + "/"
+    for room in rooms:
+        if wanted.startswith(_norm_room(room) + "/") and _norm_room(room):
+            return room
+    return None
 
 
 def with_slash(path):
@@ -533,7 +559,13 @@ class Handler(BaseHTTPRequestHandler):
             hint = room_hint(self.path)
         else:
             hint = None
-        room = active_room(rooms, hint)
+        room = named_room(rooms, hint)
+        if room is None and app != MAIN_APP:
+            # Another app (the paired Office AI) opens on the ViVeSecBox drive the
+            # user is on, when its adapter lists it among the user's rooms (Y2).
+            room = box_room(rooms, self.headers.get("VVS-Drive"))
+        if room is None:
+            room = active_room(rooms, None)
         if rest == "demo-config":
             # The room picker of the embedded UI: the rooms come from the token or
             # the adapter, never from the drive listing of the box.

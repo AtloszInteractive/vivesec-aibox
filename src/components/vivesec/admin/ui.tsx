@@ -2,9 +2,11 @@
 // and the texts of the error codes. Every visible string goes through tm().
 
 import { useEffect, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Loader2, X } from "lucide-react";
 
 import { AdminError } from "@/lib/auth/admin-client";
+import { CHANNEL_LOST_TEXT } from "@/lib/rag/frame-channel";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "../brand";
 import type { Lang } from "../i18n";
 import { formatDateTime } from "../date-format";
@@ -59,9 +61,14 @@ export function levelLabel(level: string | null | undefined, tm: Tm): string {
 // to the English source text of the i18n table.
 const ERROR_TEXT: Record<string, string> = {
   network: "The AI Box could not be reached.",
+  channel_lost: CHANNEL_LOST_TEXT,
   auth_unavailable: "The sign-in service is not available. Try again in a minute.",
   csrf: "The page has expired. Reload it and try again.",
   forbidden: "This needs the administrator role.",
+  invalid_workcalendar:
+    "The days were not saved: a date is not a date of its year, or it is both a rest day and a working day.",
+  workcalendar_not_configured: "The work calendar is not set up on this box.",
+  workcalendar_unwritable: "The work calendar could not be saved. Try again.",
   login_required: "Your session has ended. Sign in again.",
   user_exists: "A user with this name already exists.",
   user_not_found: "The user no longer exists. Reload the list.",
@@ -135,6 +142,24 @@ const ERROR_TEXT: Record<string, string> = {
   updates_unavailable: "Updates are not set up on this AI Box.",
   checked_recently: "The AI Box checked for updates a moment ago. Try again in a minute.",
   check_unavailable: "No update check can run now.",
+  defs_unavailable: "Virus definitions cannot be updated from here on this AI Box.",
+  running: "The AI Box is still working on the previous request.",
+  online_off: "Downloading definitions is switched off on this AI Box (MATRIX_CLAMAV_ONLINE).",
+  downloaded_recently: "The definitions were downloaded less than an hour ago. Try again later.",
+  no_upload: "There is no uploaded file to install.",
+  unknown_file: "Only main.cvd, daily.cvd and bytecode.cvd can be uploaded.",
+  invalid_chunk: "The upload did not arrive completely. Try again.",
+  offset_mismatch: "The upload was interrupted. Remove the files and upload them again.",
+  not_cvd: "The file is not a ClamAV database (.cvd).",
+  box_shutting_down:
+    "The AI Box is shutting down and takes no new tasks. Try again after it is back.",
+  power_unavailable: "This AI Box cannot be shut down from the administration page.",
+  host_unavailable:
+    "The status service of the AI Box does not answer, so it cannot be shut down from here.",
+  power_off: "Shutting down from the administration page is switched off on this AI Box.",
+  already_shutting_down: "The AI Box is already shutting down.",
+  update_running: "An update is running. Wait until it has finished.",
+  not_draining: "The shutdown is no longer waiting for the tasks. Refresh the page.",
   library_not_configured:
     "No template folder is configured on this AI Box (ADAPTER_TEMPLATES_DIR).",
   library_full: "The template library is full. Delete a template first.",
@@ -232,16 +257,29 @@ export function Button({
 export function TextField({
   label,
   hint,
+  error,
   ...input
-}: { label: string; hint?: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+}: {
+  label: string;
+  hint?: string;
+  /** A problem with this field's value, shown under it. */
+  error?: string;
+} & React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <label className="block">
       <span className="mb-1 block text-[11px] font-medium text-ink/65">{label}</span>
       <input
         {...input}
-        className="w-full rounded-lg border border-ink/15 bg-ink/5 px-2.5 py-1.5 text-sm text-ink outline-none transition placeholder:text-ink/30 focus:border-brand-soft focus:ring-2 focus:ring-[#8C49E9]/40 disabled:opacity-60"
+        aria-invalid={error ? true : undefined}
+        className={`w-full rounded-lg border bg-ink/5 px-2.5 py-1.5 text-sm text-ink outline-none transition placeholder:text-ink/30 focus:border-brand-soft focus:ring-2 focus:ring-[#8C49E9]/40 disabled:opacity-60 ${error ? "border-rose-400/60" : "border-ink/15"}`}
       />
-      {hint && <span className="mt-1 block text-[11px] text-ink/45">{hint}</span>}
+      {error ? (
+        <span role="alert" className="mt-1 block text-[11px] text-rose-700 dark:text-rose-300">
+          {error}
+        </span>
+      ) : (
+        hint && <span className="mt-1 block text-[11px] text-ink/45">{hint}</span>
+      )}
     </label>
   );
 }
@@ -390,7 +428,9 @@ export function Dialog({
     ref.current?.querySelector<HTMLElement>("input, select, textarea")?.focus();
     return () => document.removeEventListener("keydown", onKey);
   }, []);
-  return (
+  // On document.body: inside a panel (the task list) the panel's stacking context
+  // would let the drive side panel paint over the dialog.
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 py-6"
       role="presentation"
@@ -415,7 +455,8 @@ export function Dialog({
         <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">{children}</div>
         <div className="flex justify-end gap-2 border-t border-ink/10 px-4 py-3">{footer}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

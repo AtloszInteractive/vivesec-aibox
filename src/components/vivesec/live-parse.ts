@@ -26,10 +26,11 @@ export type ParsedSlide = {
  *  every displayed answer. Split it off so it can be rendered as a real footer
  *  block instead of raw markdown inside the answer body. */
 export function splitAuditFooter(answer: string): { body: string; audit: string[] } {
-  const i = answer.indexOf("\n---\n");
+  // 40/5 (AC8): the footer follows the last rule; an answer with a rule of its own
+  // ("---" between its sections) showed the whole footer as raw English text.
+  const i = answer.lastIndexOf("\n---\n**Adatkontroll");
   if (i < 0) return { body: answer, audit: [] };
   const tail = answer.slice(i + 5).trim();
-  if (!tail.startsWith("**Adatkontroll")) return { body: answer, audit: [] };
   return {
     body: answer.slice(0, i).trimEnd(),
     audit: tail
@@ -43,7 +44,11 @@ export function splitAuditFooter(answer: string): { body: string; audit: string[
 /** One line of the audit footer as the screen shows it (E62): the confidence and the
  *  profile have their own badges, the sources and the audit id get a label in the
  *  screen's language, and the band message loses its internal "[degraded: …]" codes. */
-export type AuditLine = { kind: "sources" | "audit" | "note"; text: string };
+export type AuditLine = { kind: "sources" | "audit" | "sampling" | "note"; text: string };
+
+/** 40/5 (AC8): the terms of the adapter's sampling line ("Sampling: temperature 0, seed
+ *  4242; model calls: 2; 1 at temperature 0.3, seed 7"), each looked up on its own. */
+export const SAMPLING_TERMS = /\b(model calls|temperature|seed|off|at)\b/g;
 
 export function auditLines(lines: string[]): AuditLine[] {
   const out: AuditLine[] = [];
@@ -52,8 +57,10 @@ export function auditLines(lines: string[]): AuditLine[] {
     if (!line || /^(confidence score|profile)\s*:/i.test(line)) continue;
     const sources = /^(?:felhasznált források\s*\(sources\)|sources)\s*:\s*(.*)$/i.exec(line);
     const audit = /^audit id\s*:\s*(.*)$/i.exec(line);
+    const sampling = /^sampling\s*:\s*(.*)$/i.exec(line);
     if (sources) out.push({ kind: "sources", text: sources[1] });
     else if (audit) out.push({ kind: "audit", text: audit[1] });
+    else if (sampling) out.push({ kind: "sampling", text: sampling[1] });
     else {
       const note = line.replace(/\s*\[degraded:[^\]]*\]/i, "").trim();
       if (note) out.push({ kind: "note", text: note });
@@ -180,14 +187,38 @@ export function inlineSpans(text: string): InlineSpan[] {
 }
 
 /** A run of answer text: plain text, or a group of the box's source markers
- *  ("[#2]", "[#1][#3]", "[#1, #2]") as the source numbers they point to. */
+ *  ("[#2]", "[#1][#3]", "[#1, #2]", "[#1]-[#3]") as the source numbers they point to. */
 export type CitePart = { kind: "text"; text: string } | { kind: "cite"; refs: number[] };
 
-const CITE_RUN = /[ \t]*(?:\[#\d+(?:[ \t]*[,;][ \t]*#?\d+)*\][ \t]*)+/g;
+const CITE_MARK = String.raw`\[#\d+(?:[ \t]*[,;\-–][ \t]*#?\d+)*\]`;
+// "[#1]-[#3]" and "[#2-#4]" name the sources from the first to the last (35/4).
+const CITE_RUN = new RegExp(String.raw`[ \t]*${CITE_MARK}(?:[ \t]*[-–]?[ \t]*${CITE_MARK})*[ \t]*`, "g");
+const MAX_RANGE = 10;
 const CLOSING = /^[.,;:!?)\]}»”’…]/;
 // A marker the text uses as a word, with its ending ("a [#2]-ben"): the ending
 // stays on the marker (X45).
 const ENDING = /^-\p{L}/u;
+
+/** The source numbers a run of markers names, a dash between two numbers as the
+ *  range from one to the other ("[#1]-[#3]" -> 1, 2, 3). */
+function citeRefs(run: string): number[] {
+  const refs: number[] = [];
+  let ranged = false;
+  for (const tok of run.match(/\d+|[-–]/g) ?? []) {
+    if (tok === "-" || tok === "–") {
+      ranged = refs.length > 0;
+      continue;
+    }
+    const n = Number(tok);
+    const last = refs[refs.length - 1];
+    if (ranged && last < n && n <= last + MAX_RANGE) {
+      for (let r = last + 1; r < n; r++) refs.push(r);
+    }
+    refs.push(n);
+    ranged = false;
+  }
+  return [...new Set(refs)];
+}
 
 /** The source markers of a text split out of it. The spaces around a marker
  *  go with it, and one space comes back only where the marker stood between
@@ -211,7 +242,7 @@ export function citationParts(text: string): CitePart[] {
     const before = text.slice(0, start);
     const after = text.slice(end);
     const lead = /^[ \t]/.test(m[0]);
-    const refs = [...new Set((m[0].match(/\d+/g) ?? []).map(Number))];
+    const refs = citeRefs(m[0]);
     if (ENDING.test(after) && !/[ \t]$/.test(m[0])) {
       if (lead && before && !before.endsWith("\n")) pushText(" ");
       parts.push({ kind: "cite", refs });

@@ -88,6 +88,9 @@ class Settings:
         self.tunnel_autocreate_roles = TUNNEL_AUTOCREATE_MODES.get(self.tunnel_autocreate)
         # The ViVeSecBox owner (VVS-Permissions: owner) administers the box.
         self.tunnel_owner_admin = values.get("tunnel_owner_admin", False) is True
+        # The tunnel front checks the paired app's ViVeSecBox (MATRIX_TUNNEL_PKI=paired), so a
+        # tunnel identity is that box's user: a paired app's tunnel token names it (vvs_user).
+        self.tunnel_paired_box = values.get("tunnel_paired_box", False) is True
         # Rooms every automatically created tunnel user starts with.
         self.tunnel_default_drives = list(values.get("tunnel_default_drives") or [])
         # Apps (P3): main first; a paired app's tokens carry the linked VVS user.
@@ -97,6 +100,10 @@ class Settings:
                             and app != MAIN_APP]
         # The paired adapter's key for the link calls (/auth/link/preview, confirm, rooms, account).
         self.link_key_file = values.get("link_key_file") or ""
+        # Apps (main too) whose adapter asks /auth/link/principal with the principal key only:
+        # the account's state and rooms for a scheduled run, nothing else of the link calls.
+        self.principal_apps = [app for app in values.get("principal_apps") or () if app in self.apps]
+        self.principal_key_file = values.get("principal_key_file") or ""
         self.link_code_seconds = values.get("link_code_seconds", LINK_CODE_SECONDS)
         # The link codes (/auth/link/start, preview, confirm); off: the ViVeSecBox
         # user gets its account through /auth/link/account instead.
@@ -152,6 +159,7 @@ class Settings:
             tunnel_key_file=text("AUTH_TUNNEL_KEY_FILE", ""),
             tunnel_users_file=text("AUTH_TUNNEL_USERS_FILE", ""),
             link_key_file=text("AUTH_LINK_KEY_FILE", ""),
+            principal_key_file=text("AUTH_PRINCIPAL_KEY_FILE", ""),
         )
         apps = []
         for raw in _list(env.get("AUTH_APPS")):
@@ -169,6 +177,14 @@ class Settings:
             else:
                 warn("AUTH_PAIRED_APPS entry %r is not a further app of AUTH_APPS; ignored" % raw)
         values["paired_apps"] = paired
+        principal = []
+        for raw in _list(env.get("AUTH_PRINCIPAL_APPS")):
+            app = raw.strip().lower()
+            if app in apps or app == MAIN_APP:
+                principal.append(app)
+            else:
+                warn("AUTH_PRINCIPAL_APPS entry %r is not an app of AUTH_APPS; ignored" % raw)
+        values["principal_apps"] = principal
         mode = text("AUTH_TUNNEL_AUTOCREATE", "off").lower()
         if mode not in TUNNEL_AUTOCREATE_MODES:
             warn("invalid AUTH_TUNNEL_AUTOCREATE=%r, using off" % mode)
@@ -178,6 +194,10 @@ class Settings:
         if owner not in ("on", "off"):
             warn("invalid AUTH_TUNNEL_OWNER_ADMIN=%r, using off" % owner)
         values["tunnel_owner_admin"] = owner == "on"
+        paired_box = text("AUTH_TUNNEL_PAIRED_BOX", "off").lower()
+        if paired_box not in ("on", "off"):
+            warn("invalid AUTH_TUNNEL_PAIRED_BOX=%r, using off" % paired_box)
+        values["tunnel_paired_box"] = paired_box == "on"
         codes = text("AUTH_LINK_CODES", "off").lower()
         if codes not in ("on", "off"):
             warn("invalid AUTH_LINK_CODES=%r, using off" % codes)

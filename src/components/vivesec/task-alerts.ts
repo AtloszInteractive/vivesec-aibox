@@ -14,12 +14,17 @@ export const isActiveJob = (status: string | undefined) =>
   status === "queued" || status === "running";
 
 /** A job the user has not looked at yet. A task that failed or was interrupted
- *  counts as well (its panel can be opened, which marks it seen); other
- *  failed jobs cannot be marked seen, so they never raise a flag. */
+ *  counts as well (its panel can be opened, which marks it seen), and so does a
+ *  scheduled run; other failed jobs cannot be marked seen, so they never raise a flag. */
 export function needsAttention(job: BackgroundJob): boolean {
   if (job.seen_ts) return false;
   if (job.status === "done") return true;
-  return job.kind === "office_task" && (job.status === "error" || job.status === "interrupted");
+  // A scheduled run that failed or did not run: the box marks it seen already when its
+  // schedule does not notify about failures (adapter `notify`).
+  return (
+    (job.kind === "office_task" || !!job.schedule_id) &&
+    (job.status === "error" || job.status === "interrupted")
+  );
 }
 
 /** True for the first caller of a (kind, job) pair across this browser's tabs. */

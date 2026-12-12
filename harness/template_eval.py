@@ -46,6 +46,8 @@ import template_score
 import company_profile  # noqa: E402
 import confidence  # noqa: E402
 import deck_outline  # noqa: E402
+import deck_render_client  # noqa: E402
+import deck_vision  # noqa: E402
 import gpu_gate  # noqa: E402
 import office_task  # noqa: E402
 import ooxml_guard  # noqa: E402
@@ -143,6 +145,26 @@ def _render_fallback(report, fmt):
     return office_task.render(report, fmt)
 
 
+# the slide pictures of a deck, pictures(pptx, width) -> [PNG] or None (--deck-render-url);
+# None: no visual check of a designed deck, as a box without a renderer
+DECK_PICTURES = None
+
+
+def deck_view(deck):
+    """The deck record in short, for run.json: its source and, by slide, the kind, title
+    and what it shows (deck_eval scores the KPIs and charts the model planned)."""
+    return {"version": deck.get("version"), "source": deck.get("source"),
+            "slides": [{"kind": slide.get("kind"), "title": slide.get("title"),
+                        "bullets": len(slide.get("bullets") or []),
+                        "kpis": len(slide.get("kpis") or []),
+                        "chart": (slide.get("chart") or {}).get("type") if slide.get("chart")
+                        else None,
+                        "table": bool(slide.get("table")),
+                        "columns": len(slide.get("columns") or []),
+                        "notes": bool(slide.get("notes"))}
+                       for slide in deck.get("slides") or [] if isinstance(slide, dict)]}
+
+
 def run_task(set_dir, case_id, facts, model=None, limits=None, answer=False):
     """One run of the task path: {status, fill, output (bytes) , output_kind, ...}.
     `answer`: the box's question path (usecase_engine.ASK_ANSWER): the agent stops at
@@ -161,12 +183,15 @@ def run_task(set_dir, case_id, facts, model=None, limits=None, answer=False):
     try:
         source = workpack.LocalSource(set_dir, DRIVE)
         req_scope = scope.resolve(DRIVE)
-        sample, raw = workpack.fetch_file(source, "%s/%s" % (base, case["sample"]), req_scope,
-                                          None, max_bytes=sample_fill.MAX_BYTES)
+        sample, raw = None, None
+        if case.get("sample"):
+            sample, raw = workpack.fetch_file(source, "%s/%s" % (base, case["sample"]), req_scope,
+                                              None, max_bytes=sample_fill.MAX_BYTES)
         while True:
             metered.phase = "pack"
             pack = workpack.build(source, ["%s/%s" % (base, os.path.dirname(case["data"][0]))],
-                                  req_scope, usecase_pack.local_extractor(), exclude=[sample])
+                                  req_scope, usecase_pack.local_extractor(),
+                                  exclude=[sample] if sample else ())
             store = TableStore()
             pack.load(store)
             description, texts = office_agent.pack_inputs(pack, store)
@@ -185,7 +210,7 @@ def run_task(set_dir, case_id, facts, model=None, limits=None, answer=False):
                 usecase_engine.QUESTION_ROUNDS else office_agent.ASK_ASSUME
             task = office_agent.Task(case["prompt"], store, description, texts, model=metered,
                                      limits=limits or office_agent.Limits(), lang=lang,
-                                     params=dict(params), ask=ask, sample=True,
+                                     params=dict(params), ask=ask, sample=bool(sample),
                                      answered=list(answered) or None,
                                      prose=bool(prose_task.wants(case["prompt"], sample)))
             result = task.run()
@@ -210,8 +235,10 @@ def run_task(set_dir, case_id, facts, model=None, limits=None, answer=False):
         record["tables"] = [{"name": t.get("name"), "rows": len(t.get("rows") or [])}
                             for t in result.get("tables") or []]
         record["text"] = result.get("text")
-        # R-M16: nothing to calculate: the text is written from the documents (as the box)
-        prose = prose_task.wants(case["prompt"], sample) and prose_task.applies(result)
+        # R-M16: nothing to calculate: the text is written from the documents (as the box);
+        # X20: so is a task over documents only whose planner found nothing to compute
+        prose = bool(prose_task.wants(case["prompt"], sample) or result.get("text_only")) and \
+            prose_task.applies(result)
         if not prose and result["status"] not in (office_agent.DONE, office_agent.PARTIAL):
             record["error"] = (result.get("error") or {}).get("message") or result["status"]
             return record
@@ -239,6 +266,24 @@ def run_task(set_dir, case_id, facts, model=None, limits=None, answer=False):
             report["deck"] = deck
         record["deck"] = bool(deck)
         record["seconds"]["deck"] = round(time.monotonic() - begun, 2)
+        # item 7: the designed deck looked at, as service._task_job does with a renderer
+        if deck and DECK_PICTURES is not None and deck_vision.applies(report):
+            begun = time.monotonic()
+            metered.phase = "deck_check"
+            deck_vision.check(report, lambda checked: office_task.render(checked, "pptx"),
+                              DECK_PICTURES, metered)
+            record["deck_vision"] = report["deck"].get("vision")
+            record["seconds"]["deck_check"] = round(time.monotonic() - begun, 2)
+        if deck:
+            record["deck_plan"] = deck_view(report["deck"])
+
+        if not sample:
+            # no sample: the box's own deck or document (service: office_task.render)
+            begun = time.monotonic()
+            record["output"] = _render_fallback(report, fmt)
+            record["output_kind"] = "report"
+            record["seconds"]["write"] = round(time.monotonic() - begun, 2)
+            return record
 
         begun = time.monotonic()
         metered.phase = "fill"
@@ -542,6 +587,9 @@ def cmd_run(args):
     llm.GENERATE = "on"
     # ... and the broker does not stream
     os.environ["ADAPTER_STREAM"] = "off"
+    global DECK_PICTURES
+    if getattr(args, "deck_render_url", None):
+        DECK_PICTURES = deck_render_client.DeckRenderer(args.deck_render_url).render
     facts = company_facts(args.set)
     chosen = [(c, p) for c, p, _, _ in SCENARIOS
               if not args.scenarios or scenario_id(c, p) in args.scenarios]
@@ -841,6 +889,9 @@ def main(argv=None):
     run.add_argument("--ask", choices=["assume", "answer"], default="assume",
                      help="a task's question: computed with its default (assume), or the "
                           "box's path: answered with its default, the task runs again")
+    run.add_argument("--deck-render-url",
+                     help="the deck renderer (deck_render, loopback): a designed deck gets "
+                          "the visual check (deck_vision) as on a box with a renderer")
     run.set_defaults(run=cmd_run)
     convert = sub.add_parser("convert", help="open every output in LibreOffice (docker)")
     convert.add_argument("--out", required=True)

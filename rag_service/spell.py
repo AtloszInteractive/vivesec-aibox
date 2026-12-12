@@ -180,3 +180,80 @@ def classify(lang, words, accept=()):
 def unknown_words(lang, words, accept=()):
     """The unknown words of classify()."""
     return classify(lang, words, accept)[0]
+
+
+# 35/4: the 6-3 rule of Hungarian spelling (AkH. 138): a compound of three or more
+# members and more than six syllables takes a hyphen at its main boundary
+# ("börtön-kapcsolattartó"). hu_HU rejects such a compound written as one word
+# (COMPOUNDSYLLABLE 6, COMPOUNDWORDMAX 2) but suggests no hyphen, or a wrong one.
+HYPHEN_LANGS = ("hu",)
+HYPHEN_MIN_SYLLABLES = 7
+HYPHEN_MIN_PART = 3
+MAX_HYPHEN_WORDS = 12
+_VOWELS = frozenset("aáeéiíoóöőuúüű")
+
+
+def _syllables(word):
+    return sum(c in _VOWELS for c in word.lower())
+
+
+def _halves(word):
+    return [(word[:i], word[i:]) for i in range(HYPHEN_MIN_PART, len(word) - HYPHEN_MIN_PART + 1)]
+
+
+def _rejected(lang, words):
+    """The `words` the dictionary rejects, without suggestions (`hunspell -l`, one run):
+    the parts of a split are mostly no words, and a suggestion search for each of them
+    takes the time of the pipe's."""
+    if not words:
+        return set()
+    base, binary = dictionary_path(lang), _binary()
+    if not base or not binary:
+        raise Unavailable("no hunspell dictionary for %r" % lang)
+    args = [binary, "-l", "-i", "UTF-8", "-d", base]
+    own = os.path.join(OWN_WORDS_DIR, DICTIONARIES[lang] + ".dic")
+    if os.path.isfile(own):
+        args += ["-p", own]
+    env = dict(os.environ, LC_ALL="C.UTF-8", LANG="C.UTF-8")
+    try:
+        done = subprocess.run(args, input="\n".join(words).encode("utf-8"), env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Unavailable("hunspell -l: %s" % e)
+    return set(done.stdout.decode("utf-8", "replace").split())
+
+
+def hyphen_splits(lang, words):
+    """{word: ["A-B", ...]} of the rejected `words` the 6-3 rule may write with a hyphen:
+    more than six syllables, and a split into two words of two syllables or more the
+    dictionary takes, one of them a compound of its own (so three members at least). The
+    first member is not an adjective in -i ("tűzvédelmi szakértő" is two words, never
+    "tűzvédelmi-szakértő"). {} for a language without the rule; Unavailable as
+    classify()."""
+    if lang not in HYPHEN_LANGS:
+        return {}
+    todo = [w for w in dict.fromkeys(words) if WORD.fullmatch(w) and "-" not in w
+            and "'" not in w and "\u2019" not in w
+            and _syllables(w) >= HYPHEN_MIN_SYLLABLES][:MAX_HYPHEN_WORDS]
+    if not todo:
+        return {}
+    halves = {w: [(a, b) for a, b in _halves(w.lower()) if a[-1] not in "ií"] for w in todo}
+    parts = list(dict.fromkeys(p for pairs in halves.values() for pair in pairs for p in pair))
+    rejected = _rejected(lang, parts)
+    taken = {w: [(a, b) for a, b in pairs if a not in rejected and b not in rejected]
+             for w, pairs in halves.items()}
+    members = list(dict.fromkeys(p for pairs in taken.values() for pair in pairs for p in pair))
+    inner = {m: _halves(m) for m in members}
+    pieces = list(dict.fromkeys(p for pairs in inner.values() for pair in pairs for p in pair))
+    rejected = _rejected(lang, pieces)
+    compound = {m for m, pairs in inner.items()
+                if any(a not in rejected and b not in rejected for a, b in pairs)}
+    out = {}
+    for w in todo:
+        found = [w[:len(a)] + "-" + w[len(a):] for a, b in taken[w]
+                 if (a in compound or b in compound)
+                 and _syllables(a) >= 2 and _syllables(b) >= 2]
+        if found:
+            out[w] = found
+    return out

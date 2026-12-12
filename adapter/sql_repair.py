@@ -7,8 +7,9 @@ inside one SELECT of the compound, or a SELECT of the compound in parentheses. S
 refuses each ("near "UNION": syntax error", "ORDER BY clause should come after UNION ALL
 not before"), and asked again with the error the model tends to send the same query back.
 
-repair() rewrites only these patterns, outside string literals, quoted names and
-comments, and returns None when there is nothing to rewrite. The query it returns runs
+repair() rewrites only these patterns (and, 36/1, full-width punctuation: narrow(); 40/1,
+PostgreSQL's `(VALUES ...) AS t(a, b)` and `t['a']`), outside string literals, quoted
+names and comments, and returns None when there is nothing to rewrite. The query it returns runs
 through the same store.query() as any other (one read-only SELECT, the authorizer), so
 the rules of what a query may do stay as they are. syntax_hint() tells the model where a
 syntax error is when no repair helps: SQLite names only the token.
@@ -37,6 +38,29 @@ HINT_CHARS = 80
 COMMA = "a comma before %s"
 ORDER_IN_PART = "ORDER BY or LIMIT inside a part of a %s"
 PART_IN_PARENTHESES = "a part of a %s in parentheses"
+WIDE = "full-width punctuation (%s)"
+DERIVED = "a column list after the alias of a subquery (%s)"
+SUBSCRIPT = "a column written as %s['name']"
+
+# 40/1 (AC1): the UC04 run on the .57 wrote the deviation matrix as PostgreSQL does,
+# `FROM (VALUES ...) AS tema("Téma", ...)` and `tema['Téma']`; SQLite refuses both
+# ("near "AS": syntax error") and the model sent the same query back three times. A
+# column list after a subquery's alias is what a CTE takes, `(WITH tema(...) AS (VALUES
+# ...) SELECT * FROM tema) AS tema`; a bracketed string right after a table name is the
+# quoted column `tema."Téma"`.
+_SUBSCRIPT = re.compile(r"\['((?:[^']|'')*)'\]", re.S)
+_NOT_ALIAS = ("as", "on", "using", "where", "join", "left", "right", "full", "inner",
+              "outer", "cross", "natural", "group", "order", "limit", "having", "window",
+              "select", "from", "values", "with") + _COMPOUND
+
+# 36/1 (Z1): qwen4 now and then writes a CJK comma, parenthesis or space between the
+# columns of a query ("1，2"); SQLite stops at it ("unrecognized token"), and asked
+# again the model may send it back. Outside string literals, quoted names and comments
+# such a character is never valid, so its ASCII form is what was meant. Letters and
+# digits are left alone: an unquoted name may hold them.
+_WIDE = {0x3000: " ", 0x3001: ",", 0x3002: "."}
+_WIDE.update({code: chr(code - 0xFEE0) for code in range(0xFF01, 0xFF5F)
+              if not chr(code - 0xFEE0).isalnum()})
 
 
 def _tokens(sql):
@@ -63,6 +87,68 @@ def _drop_commas(tokens, done):
                 continue
         kept.append(token)
     return kept
+
+
+def _subscripts(tokens, done):
+    out = []
+    for token in tokens:
+        found = _SUBSCRIPT.fullmatch(token[1]) if token[0] == "qid" else None
+        if found and out and out[-1][0] in ("word", "qid") and \
+                _word(out[-1]) not in _NOT_ALIAS:
+            name = found.group(1).replace("''", "'")
+            out += [("op", "."), ("qid", '"%s"' % name.replace('"', '""'))]
+            done.append(SUBSCRIPT % out[-3][1])
+            continue
+        out.append(token)
+    return out
+
+
+def _next(items, index):
+    while index < len(items) and not isinstance(items[index], list) and \
+            not _significant(items[index]):
+        index += 1
+    return index
+
+
+def _names(group):
+    inner = [item for item in group[1:-1] if isinstance(item, list) or _significant(item)]
+    return bool(inner) and all(
+        not isinstance(item, list) and
+        (item == ("op", ",") if number % 2 else item[0] in ("word", "qid"))
+        for number, item in enumerate(inner)) and len(inner) % 2 == 1
+
+
+def _derived(items, done):
+    """The items with `(subquery) AS alias(columns)` as `(WITH alias(columns) AS
+    (subquery) SELECT * FROM alias) AS alias`."""
+    items = [item[:1] + _derived(item[1:-1], done) + item[-1:]
+             if isinstance(item, list) else item for item in items]
+    out = []
+    index = 0
+    while index < len(items):
+        item = items[index]
+        if _is_query_group(item):
+            at = _next(items, index + 1)
+            if at < len(items) and not isinstance(items[at], list) and _word(items[at]) == "as":
+                at = _next(items, at + 1)
+            alias = items[at] if at < len(items) else None
+            if alias is not None and not isinstance(alias, list) and \
+                    alias[0] in ("word", "qid") and _word(alias) not in _NOT_ALIAS:
+                columns = _next(items, at + 1)
+                if columns < len(items) and isinstance(items[columns], list) and \
+                        _names(items[columns]):
+                    space, star = ("ws", " "), ("op", "*")
+                    out.append([("op", "("), ("word", "WITH"), space, alias, items[columns],
+                                space, ("word", "AS"), space, item, space,
+                                ("word", "SELECT"), space, star, space, ("word", "FROM"),
+                                space, alias, ("op", ")")])
+                    out.extend(items[index + 1:at + 1])
+                    done.append(DERIVED % alias[1])
+                    index = columns + 1
+                    continue
+        out.append(item)
+        index += 1
+    return out
 
 
 def _nest(tokens):
@@ -163,14 +249,39 @@ def _compound(items, done):
     return out
 
 
+def narrow(sql):
+    """(the query with its full-width punctuation outside string literals, quoted names
+    and comments in ASCII, [what was rewritten]) or None when there is none."""
+    text = str(sql or "")
+    out, found = [], []
+    for kind, part in _tokens(text):
+        if kind not in ("str", "qid", "cmt"):
+            for character in part:
+                if ord(character) in _WIDE:
+                    name = "U+%04X" % ord(character)
+                    if name not in found:
+                        found.append(name)
+            part = part.translate(_WIDE)
+        out.append(part)
+    if not found:
+        return None
+    return "".join(out), [WIDE % ", ".join(found)]
+
+
 def repair(sql):
     """(the rewritten query, [what was rewritten]) or None when nothing is."""
     text = str(sql or "")
     done = []
-    tokens = _drop_commas(_tokens(text), done)
+    wide = narrow(text)
+    if wide:
+        text_in = wide[0]
+        done.extend(wide[1])
+    else:
+        text_in = text
+    tokens = _subscripts(_drop_commas(_tokens(text_in), done), done)
     nested = _nest(tokens)
     if nested is not None:
-        tokens = _flat(_compound(nested, done))
+        tokens = _flat(_compound(_derived(nested, done), done))
     fixed = "".join(token[1] for token in tokens)
     if fixed == text or not done:
         return None

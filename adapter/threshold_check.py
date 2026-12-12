@@ -121,7 +121,8 @@ def _says(sentence, result, threshold, at_most):
 def clash(text, question=""):
     """{sentence, result, threshold, met}: a sentence of the answer's running text whose
     verdict on the committed percentage is against the answer's own result; None when
-    there is no single commitment, no single result, or no such sentence."""
+    there is no single commitment, no result, results on both sides of it the sentence
+    does not name, or no such sentence."""
     found = thresholds(question) or thresholds(text)
     results = computed(text)
     if len({v for v, _, _ in found}) != 1 or not results:
@@ -136,8 +137,11 @@ def clash(text, question=""):
             if values - known:
                 continue  # another document's figure ("a riport 99,92%-ot jelent")
             named = [(v, w) for v, w in results if v in values]
-            if not named and (threshold not in values or len(results) != 1):
+            if not named and threshold not in values:
                 continue
+            if not named and len(results) != 1 and len({
+                    v <= threshold if at_most else v >= threshold for v, _ in results}) != 1:
+                continue  # 40/2 (UC24): results on both sides leave the verdict open
             result, written = (named or results)[0]
             if result == threshold:
                 continue

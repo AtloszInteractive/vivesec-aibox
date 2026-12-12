@@ -120,6 +120,19 @@ class UncheckedCalculationTest(unittest.TestCase):
         self.assertEqual(arith_check.implicit("Különbség: 29 Ft.\n(312 → 341)", self.PRICES,
                                               {"29"}), [])
 
+    def test_an_hours_times_rate_operand_of_a_sum_is_unchecked(self):
+        # 41/3 (AD3, UC39): 91 000 = 6,5 óra of a log row × 14 000 Ft/óra of the fee list
+        sources = ["feladat_kod: T-200; ora: 6,5; szamlazas: nem",
+                   "feladat_kod: T-220; ora: 9,0; szamlazas: nem",
+                   "T-200 | Eseti tanácsadás | 14 000 Ft / óra",
+                   "T-220 | Pályázati elszámolás | 15 000 Ft / óra"]
+        result = arith_check.check("91 000 + 135 000 = 226 000 Ft", sources)
+        self.assertEqual(result.bad, [])
+        self.assertEqual(result.unchecked, ["91000", "135000"])
+        # a figure no source decimal and rate give stays unsupported
+        self.assertEqual(arith_check.check("92 000 + 135 000 = 227 000 Ft", sources).bad,
+                         ["92000", "135000"])
+
 
 class DerivedFigureTest(unittest.TestCase):
     """X13 (test 8): figures the sources give without writing them are proven; a figure
@@ -251,18 +264,51 @@ class GroupingTest(unittest.TestCase):
                 ("T-200 (100 000 Ft) és T-220 (126 000 Ft), összesen 226 00 Ft.",
                  "T-200 (100 000 Ft) és T-220 (126 000 Ft), összesen 226 000 Ft."),
                 ("A T-200 többlete 100 00 Ft.", "A T-200 többlete 100 000 Ft."),
-                ("Ajánlat: 2 340 00 Ft.", "Ajánlat: 2 340 000 Ft.")):
+                ("Ajánlat: 2 340 00 Ft.", "Ajánlat: 2 340 000 Ft."),
+                # 35/4: the sum named only by its items' codes (two source figures)
+                ("A többlet összesen 226 00 Ft.", "A többlet összesen 226 000 Ft."),
+                ("T-200 + T-220 = **226 00** Ft [#1]", "T-200 + T-220 = **226 000** Ft [#1]"),
+                ("Összesen 226 00,- Ft.", "Összesen 226 000,- Ft."),
+                ("Összesen 226 00 forintot tesz ki.", "Összesen 226 000 forintot tesz ki."),
+                ("Összesen 226 00 [#1][#2] Ft.", "Összesen 226 000 [#1][#2] Ft.")):
             out, fixes = arith_check.fix_grouping(text, sources + SOURCES)
             self.assertEqual(out, fixed, text)
             self.assertEqual(len(fixes), 1, text)
+        # a column's total: three or more figures of the answer add up to it
+        table = ("| Tétel | Összeg |\n|---|---|\n| A | 40 000 Ft |\n| B | 60 000 Ft |\n"
+                 "| C | 126 000 Ft |\n| Összesen | 226 00 Ft |")
+        self.assertEqual(arith_check.fix_grouping(table, [])[0],
+                         table.replace("226 00 Ft", "226 000 Ft"))
         # no reading, a source that writes it so, a time, no currency, a longer figure
-        for text in ("A többlet összesen 226 00 Ft.", "Ár: 55 00 Ft", "Kezdés 10 20, 09 12",
-                     "Összesen 1 226 00 Ft", "Kód: 2 340 00 Ft"):
+        for text in ("A többlet összesen 227 00 Ft.", "Ár: 55 00 Ft", "Kezdés 10 20, 09 12",
+                     "Összesen 1 226 00 Ft", "Kód: 2 340 00 Ft", "Fizetés 10 20 forduló"):
             self.assertEqual(arith_check.fix_grouping(text, sources + ["Kód: 2 340 00"]),
                              (text, {}), text)
 
+    def test_a_broken_figure_left_unfixed_is_named(self):
+        sources = ["T-200 többlet: 100 000 Ft", "Kód: 2 340 00"]
+        self.assertEqual(arith_check.broken_figures(
+            "Összesen 227 00 Ft, kód 2 340 00, rendben 2 340 000 Ft, idő 10 20.", sources),
+            ["227 00"])
+        self.assertEqual(arith_check.broken_figures("226 000 Ft és 1 2 3, tel. 06 1 234 5678",
+                                                    sources), [])
+
 
 class WrongEquationsTest(unittest.TestCase):
+    def test_a_label_figure_opening_the_chain_is_no_side(self):
+        # 40/2 (AC2, .57 UC24, the real model): "Augusztus 31 nap = 31 × 24 × 60 = 44 640
+        # perc" was read as 31 = 44 640 and the answer withheld
+        text = "**Augusztus 31 nap = 31 × 24 × 60 = 44 640 perc**"
+        result = arith_check.check(text, ["augusztus, 31 nap"])
+        self.assertEqual(result.bad, [])
+        self.assertEqual(result.wrong, [])
+        self.assertIn("44640", result.proven)
+        self.assertEqual(arith_check.wrong_equations(text), [])
+        # a first figure that is no operand of the next side, or a chain wrong after it,
+        # is still a wrong calculation
+        for wrong in ("500 = 200 + 250 = 450", "31 nap = 31 × 24 × 60 = 44 000 perc"):
+            self.assertTrue(arith_check.check(wrong, ["200, 250, 500, 31"]).wrong, wrong)
+
     def test_a_calculation_that_does_not_hold_gets_its_right_value(self):
         # X51 (UC24): the sum the answer wrote was one short
         text = ("Kiesés: 118 + 51 = 168 perc. 31 × 24 × 60 = 44 640 perc. "

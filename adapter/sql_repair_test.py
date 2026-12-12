@@ -43,6 +43,37 @@ class RepairTest(unittest.TestCase):
                     "SELECT sum(x) OVER (ORDER BY y) FROM t UNION ALL SELECT 1"):
             self.assertIsNone(sql_repair.repair(sql), sql)
 
+    def test_full_width_punctuation_outside_literals_is_written_in_ascii(self):
+        """36/1 (Z1): "，" between two columns stops SQLite ("unrecognized token")."""
+        bad = ("SELECT 1 AS a，2 AS b、'x，y' AS c，\"d，e\"　AS f "
+               "UNION ALL SELECT 3，4，'z'，5 -- ok，")
+        with self.assertRaises(sqlite3.OperationalError):
+            rows(bad)
+        fixed, done = sql_repair.repair(bad)
+        self.assertEqual(rows(fixed), [(1, 2, "x，y", "d，e"), (3, 4, "z", 5)])
+        self.assertEqual(done, ["full-width punctuation (U+FF0C, U+3001, U+3000)"])
+        self.assertEqual(sql_repair.narrow(bad), (fixed, done))
+        # letters and digits are left alone: an unquoted name may hold them
+        self.assertIsNone(sql_repair.narrow("SELECT ｘ１, 'a，' FROM t"))
+
+    def test_a_postgres_derived_column_list_and_subscripts_become_sqlite(self):
+        """40/1 (AC1): UC04's matrix on the .57 was `tema['Szint'] AS "Szint" FROM
+        (VALUES ...) AS tema("Téma", "Szint")`, refused ("near "AS"") four times."""
+        bad = ("SELECT tema.Téma, tema['Szint'] AS \"Szint\" FROM (VALUES\n"
+               "  -- ===== A =====\n  ('a', 'Piros'),\n  ('b (x)', 'Sárga')\n"
+               ") AS tema(\"Téma\", \"Szint\") ORDER BY 1")
+        with self.assertRaises(sqlite3.OperationalError):
+            rows(bad)
+        fixed, done = sql_repair.repair(bad)
+        self.assertEqual(rows(fixed), [("a", "Piros"), ("b (x)", "Sárga")])
+        self.assertEqual(done, [sql_repair.SUBSCRIPT % "tema", sql_repair.DERIVED % "tema"])
+        fixed, _ = sql_repair.repair("SELECT v.n FROM (SELECT 1 UNION ALL SELECT 2) v (n)")
+        self.assertEqual(rows(fixed), [(1,), (2,)])
+        # an alias in brackets and a function after a subquery are left alone
+        for sql in ("SELECT a [x] FROM t", "SELECT a AS['x'] FROM t",
+                    "SELECT * FROM (SELECT 1) AS s JOIN (SELECT 2) AS u ON (1)"):
+            self.assertIsNone(sql_repair.repair(sql), sql)
+
 
 class SyntaxHintTest(unittest.TestCase):
     def test_the_hint_shows_what_stands_before_the_token_sqlite_names(self):

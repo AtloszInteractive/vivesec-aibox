@@ -51,6 +51,8 @@ graph-corpus/out/
 graph-corpus/**/__pycache__/
 # Generated synthetic template set (reproducible: harness/template_set.py)
 harness/template_out/
+# Generated synthetic presentation set (reproducible: harness/deck_set.py)
+harness/deck_out/
 poc/index.json
 # Dev pairing CA, client key and storage key of the ViVeSecBox simulator
 sim/pki/

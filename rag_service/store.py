@@ -34,6 +34,7 @@ import access as access_filter  # noqa: E402
 import extract  # noqa: E402
 import reaccent  # noqa: E402
 import retrieval  # noqa: E402
+import source_kind  # noqa: E402
 
 
 def chunk_page(source_path, page_text):
@@ -78,6 +79,10 @@ MIN_SCORE_ACTIVE = MIN_SCORE > 0
 # How close another document's best hit must come to the best one to take a
 # slot from a document that holds more than half of them (retrieval.spread).
 SPREAD_MARGIN = retrieval.spread_margin()
+# 40/7 (AC10): a presentation or summary gives its slots to the primary documents
+# (source_kind.primary_first) and its passages carry `source_kind`.
+SECONDARY_ACTIVE = source_kind.active()
+SECONDARY_MARGIN = source_kind.margin()
 
 # Query spelling repair (reaccent.py). Users type Hungarian without accents,
 # and measured on the production index that is not a degradation but a failure:
@@ -272,6 +277,7 @@ class RagStore:
         self.token_ttl_seconds = TOKEN_TTL_SECONDS
         self._use_ollama = embeddings.use_ollama_embed()
         self._backend = embeddings.backend_name(self._use_ollama)
+        self._query_vectors = retrieval.QueryVectors()
         self._dim = None
         self._vocabularies = {}  # corpus_id -> (chunk count, Vocabulary)
         if persist_path and os.path.exists(persist_path):
@@ -282,6 +288,10 @@ class RagStore:
         """Embed texts. Safe to call without the store lock: this only talks to
         the model server and touches no shared state."""
         return embeddings.embed_many(texts, self._use_ollama)
+
+    def _embed_queries(self, texts):
+        """The questions' vectors, each computed once (retrieval.QueryVectors)."""
+        return self._query_vectors.get(self._backend, texts, self._embed)
 
     def _note_dim(self, vectors):
         """Record the embedding width the first time we see it (lock held)."""
@@ -681,6 +691,17 @@ class RagStore:
         }
 
     # ----- retrieval ---------------------------------------------------------
+    def _source_kind(self, context):
+        """source_kind.kind of a hit's document (40/7): its name, else its pages."""
+        doc_id = context.get("doc_id")
+
+        def page_words():
+            with self._lock:
+                chunks = [(ch.get("page_number"), ch.get("text"))
+                          for ch in self._chunks.get(doc_id, [])]
+            return source_kind.page_word_counts(chunks)
+        return source_kind.kind(context.get("source_path"), page_words)
+
     def _vocabulary(self, corpus_ids, access=None):
         """The scope's accented words, rebuilt when any of its corpora change.
         Only visible documents contribute (E03)."""
@@ -711,9 +732,10 @@ class RagStore:
         with self._lock:
             for cid in scope:
                 self._corpus_embedding_guard(cid, self._corpora.get(cid, {}).get("tenant_id", "default"))
+            typed = question
             if question and REACCENT_ACTIVE:
                 question = self._vocabulary(scope, access).repair(question)
-            qvec = self._embed([question])[0] if question else None
+            qvec = self._embed_queries([question])[0] if question else None
             candidates = []
             for doc_id, doc in self._docs.items():
                 if doc.get("corpus_id") not in scope:
@@ -727,7 +749,7 @@ class RagStore:
                         continue
                     score = _cosine(qvec, ch["vector"])
                     candidates.append((score, doc, ch))
-        candidates.sort(key=lambda t: t[0], reverse=True)
+        candidates.sort(key=lambda t: retrieval.rank_key(t[0], t[2]["chunk_id"]))
         limit = min(max(top_k, 0), 50)
         pool_size = retrieval.pool_size(limit)
         wide_size = retrieval.spread_pool_size(limit, SPREAD_MARGIN)
@@ -736,8 +758,9 @@ class RagStore:
         dense = above[:pool_size]
         # Further dense hits only feed spreading (retrieval.spread), not the ranking.
         further = above[pool_size:wide_size]
-        query_terms = set(retrieval.stems(question) if lexical_stems
-                          else ((term, False) for term in retrieval.terms(question)))
+        query_terms = set(retrieval.lexical_terms(typed, [question], True) if lexical_stems
+                          else ((term, False)
+                                for term in retrieval.lexical_terms(typed, [question])))
         frequencies = {}
         matches = {}
         for score, doc, chunk in candidates:
@@ -746,7 +769,8 @@ class RagStore:
             matches[chunk["chunk_id"]] = matched
             for term in matched:
                 frequencies[term] = frequencies.get(term, 0) + 1
-        lexical_scores = {chunk_id: sum(1.0 / frequencies[term] for term in matched)
+        # fsum: the same total whatever order the set hands the terms over in
+        lexical_scores = {chunk_id: math.fsum(1.0 / frequencies[term] for term in matched)
                           for chunk_id, matched in matches.items() if matched}
         lexical = sorted(lexical_scores, key=lambda chunk_id: (-lexical_scores[chunk_id], chunk_id))[:pool_size]
         by_id = {chunk["chunk_id"]: (score, doc, chunk) for score, doc, chunk in candidates}
@@ -797,6 +821,11 @@ class RagStore:
             })
         pool = retrieval.spread(pool, limit, SPREAD_MARGIN,
                                 lexical_rank=lambda c: lexical_rank.get(c["chunk_id"]))
+        if SECONDARY_ACTIVE:
+            source_kind.mark(pool, self._source_kind)
+            source_kind.mark_guides(pool, question)
+            source_kind.mark_descriptions(pool)
+            pool = source_kind.primary_first(pool, limit, SECONDARY_MARGIN)
 
         contexts = []
         used_tokens = 0

@@ -159,11 +159,13 @@ class QueryLog:
         with self._lock:
             return self._purge(now or datetime.datetime.now(datetime.timezone.utc))
 
-    def read(self, since, until, user=None, case_ref=None, offset=0, limit=50, before=None):
+    def read(self, since, until, user=None, case_ref=None, offset=0, limit=50, before=None,
+             exact=False):
         """The records of the days since..until (datetime.date, both included),
         newest first: {"records", "total", "as_of"}. `user` keeps that user's
         records (case-insensitive), `case_ref` those whose case reference
-        contains it. `as_of` ("YYYYMMDD:N": the newest day file and its record
+        contains it (`exact`: is it, case-insensitive: every question and task
+        of one case). `as_of` ("YYYYMMDD:N": the newest day file and its record
         count at this read) passed back as `before` leaves out every record
         written since, so later pages of one view stay put. Each record says
         whether its day file's chain is intact; a damaged file is shown as such
@@ -199,7 +201,9 @@ class QueryLog:
                     continue
                 if user and str(record.get("user") or "").casefold() != user:
                     continue
-                if case_ref and case_ref not in str(record.get("case_ref") or "").casefold():
+                if case_ref and (case_ref != str(record.get("case_ref") or "").casefold()
+                                 if exact else
+                                 case_ref not in str(record.get("case_ref") or "").casefold()):
                     continue
                 total += 1
                 if offset < total <= offset + limit:

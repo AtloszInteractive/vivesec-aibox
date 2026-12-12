@@ -20,6 +20,7 @@ import {
   systemNoticeAllowed,
 } from "./task-alerts";
 import { ScheduleList } from "./OfficeSchedule";
+import { MatrixScheduleButton } from "./MatrixSchedule";
 import { scheduleOutcomeText, skipReasonText } from "./schedule-text";
 import { motion, AnimatePresence } from "framer-motion";
 import { LanguageProvider, useLang, LANGS, type Lang } from "./i18n";
@@ -39,6 +40,7 @@ import {
   splitAuditFooter,
   speakableText,
   auditLines,
+  SAMPLING_TERMS,
 } from "./live-parse";
 import {
   askRag,
@@ -115,17 +117,22 @@ import {
 } from "@/lib/ui-update";
 import {
   AdapterGraphError,
+  adapterCaseList,
   adapterClientLog,
   isEmbedded,
+  onCaseRefIssued,
   setRequestPurpose,
   storeInfo,
   purposeIncomplete,
+  type AdapterCase,
   type AdapterPurposeConfig,
   type RequestPurpose,
   type SaveSource,
 } from "@/lib/rag/adapter-client";
 import {
+  CHANNEL_LOST_TEXT,
   channelState,
+  isChannelDown,
   noteChannel,
   onChannelState,
   takeChannelTrouble,
@@ -137,6 +144,7 @@ import { AppSwitcher } from "./AppSwitcher";
 import { appKey, currentApp } from "@/lib/app-switch";
 import { MatrixMark } from "./MatrixMark";
 import { DocumentStoreModal } from "./DocumentStoreModal";
+import { CaseDialog } from "./CaseDialog";
 import {
   ArrowLeft,
   ArrowRight,
@@ -221,6 +229,7 @@ import {
   officeErrorText,
   officePhaseText,
   officeOutcomeText,
+  interruptedText,
   estimateText,
   officeJobLabel,
   packSize,
@@ -233,7 +242,14 @@ import {
   useOffice,
 } from "./OfficeTask";
 import { ACCENT, ACCENT_TEXT, DANGER_TEXT, inkA, inkText, ON_ACCENT } from "./brand";
-import { DriveScopeProvider, DriveTag, useDriveLabel, type DriveScopeValue } from "./drive-scope";
+import {
+  DriveScopeProvider,
+  DriveTag,
+  ExcludedTag,
+  isExcludedPath,
+  useDriveLabel,
+  type DriveScopeValue,
+} from "./drive-scope";
 import { asksForPresentation } from "./presentation-request";
 import { ThemeLogo, ThemeMenuItems } from "./ThemeControls";
 import { UserProfileDialog, UserProfileMenuItems } from "./UserProfileDialog";
@@ -520,6 +536,9 @@ const NO_ROOM_TEXT = "No rooms are assigned to you yet. Ask the administrator fo
 const NO_DRIVE_ERROR = /\bno_drive\b/;
 const NO_DRIVE_TEXT =
   "No drive is available to you. Open the AI Box from a ViVeSecBox room that has a drive, or ask the administrator to give you access to one.";
+/** E70: an administrator shuts the box down; it takes no new background work. */
+const SHUTTING_DOWN_TEXT =
+  "The AI Box is shutting down and takes no new tasks. Try again after it is back.";
 /** Test 7, B4: no record rule of the domain profile admits the user (no group). */
 const RECORDS_HIDDEN_TEXT =
   "You are in no group the protected records are shared with, so answers and searches leave them out. Ask an administrator to add you to a group.";
@@ -1220,6 +1239,10 @@ function ViveSecAppInner() {
   useEffect(() => onChannelState(setChannel), []);
   const channelLost = channel === "lost";
   const boxOk = boxState === "online" && !channelLost;
+  // What a blocked composer or a refused action says: a lost channel is not the box's fault.
+  const noAnswerText = channelLost
+    ? tm(CHANNEL_LOST_TEXT)
+    : tm("AI Box unreachable — no answer can be produced.");
   useEffect(() => {
     if (!isEmbedded()) return;
     // A drop on the last page goes to the box's log; then this page starts its own.
@@ -1384,9 +1407,41 @@ function ViveSecAppInner() {
     require: "any",
     legalBases: [],
     caseRefPattern: null,
+    caseNumbering: false,
   });
   const [purposeValue, setPurposeValue] = useState<RequestPurpose>({});
   const [purposeDialog, setPurposeDialog] = useState(false);
+  // The case a numbering box issued with the first send continues from then on.
+  useEffect(
+    () =>
+      onCaseRefIssued((caseRef) =>
+        setPurposeValue((current) => ({ ...current, caseRef, caseMode: "existing" })),
+      ),
+    [],
+  );
+  // The task list's case filter: the box filters (the whole number), the numbers
+  // offered are the earlier cases the user may see.
+  const [caseFilter, setCaseFilter] = useState("");
+  const [caseOptions, setCaseOptions] = useState<AdapterCase[]>([]);
+  const caseFilterRef = useRef(caseFilter);
+  caseFilterRef.current = caseFilter;
+  const casesOffered = purposeConfig.mode !== "off" && purposeConfig.fields.includes("case_ref");
+  const purposeCaseNumbering = casesOffered && purposeConfig.caseNumbering;
+  // A case filter that matches no task keeps the panel, so the filter can be undone.
+  const showJobsPanel =
+    backgroundJobs.length > 0 || jobsError || jobsSupported === false || caseFilter !== "";
+  useEffect(() => {
+    if (!casesOffered || boxState !== "online") return;
+    let live = true;
+    adapterCaseList({ limit: 200 })
+      .then((res) => {
+        if (live) setCaseOptions(res.cases);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [casesOffered, boxState, purposeValue.caseRef]);
   useEffect(() => {
     try {
       const saved = sessionStorage.getItem(appKey("vivesec.purpose"));
@@ -1406,7 +1461,11 @@ function ViveSecAppInner() {
   const purposeMissing = purposeIncomplete(purposeConfig, purposeValue);
   const recordsHidden = !officeApp && starterInfo?.recordsRestricted === true;
   const purposeLabel = [
-    purposeConfig.fields.includes("case_ref") ? purposeValue.caseRef : "",
+    purposeConfig.fields.includes("case_ref")
+      ? purposeConfig.caseNumbering && purposeValue.caseMode === "new"
+        ? tm("New case")
+        : purposeValue.caseRef
+      : "",
     purposeConfig.fields.includes("legal_basis") ? purposeValue.legalBasis : "",
   ]
     .filter(Boolean)
@@ -1507,6 +1566,8 @@ function ViveSecAppInner() {
   // The drives came from the box probe: a drive without a synced file is not
   // among them yet (it cannot be confirmed), which the UI says.
   const [scopeProbed, setScopeProbed] = useState(false);
+  // AC9: name prefixes the box leaves out of the search (/ui/scope).
+  const [excludeMarkers, setExcludeMarkers] = useState<string[]>([]);
   const [drivePicking, setDrivePicking] = useState(false);
   const activeRoot = (drive || "").replace(/\/+$/, "");
   const driveName = activeRoot.split("/").pop() ?? "";
@@ -1597,6 +1658,7 @@ function ViveSecAppInner() {
       setScopeDrives(scope.drives);
       setDriveChoosable(scope.choosable);
       setScopeProbed(scope.choosable && scope.source === "box-probe");
+      setExcludeMarkers(scope.excludeMarkers);
       if (scope.ok && scope.search !== undefined) {
         scopeOnBoxRef.current = true;
         if (scope.search) {
@@ -1905,7 +1967,9 @@ function ViveSecAppInner() {
     const outcome =
       job.status === "done"
         ? (officeOutcomeText(job.task_status, tm, false) ?? tm("Completed"))
-        : tm(job.status === "interrupted" ? "Interrupted" : "Failed");
+        : job.status === "interrupted"
+          ? interruptedText(job.error, tm)
+          : tm("Failed");
     const label = officeJobLabel(job, tm) || tm("Background task");
     // F2: a scheduled run says how it ended (saved where, waits for approval, did not run).
     const scheduled = job.schedule
@@ -1958,7 +2022,9 @@ function ViveSecAppInner() {
         const outcome =
           job.status === "done"
             ? (officeOutcomeText(job.task_status, tm, false) ?? tm("Completed"))
-            : tm(job.status === "interrupted" ? "Interrupted" : "Failed");
+            : job.status === "interrupted"
+              ? interruptedText(job.error, tm)
+              : tm("Failed");
         showSystemNotice(
           tm("Task finished"),
           `${officeJobLabel(job, tm) || tm("Background task")} · ${outcome}`,
@@ -2454,7 +2520,7 @@ function ViveSecAppInner() {
       if (syncing) return;
       syncing = true;
       try {
-        const page = await listRagJobs(drive);
+        const page = await listRagJobs(drive, caseFilterRef.current || undefined);
         if (disposed) return;
         if (page === null) {
           jobsSupportedRef.current = false;
@@ -2526,7 +2592,7 @@ function ViveSecAppInner() {
       disposed = true;
       window.clearInterval(timer);
     };
-  }, [boxState, drive]);
+  }, [boxState, drive, caseFilter]);
 
   // Which run is open, kept for the next load of the page. Written only once
   // the job sync read the kept one, so the first empty state does not erase it.
@@ -2624,7 +2690,9 @@ function ViveSecAppInner() {
           text:
             detail === null
               ? tm("The question was stopped.")
-              : `${tm("The AI Box did not answer this question.")} (${detail})`,
+              : isChannelDown(detail)
+                ? tm(CHANNEL_LOST_TEXT)
+                : `${tm("The AI Box did not answer this question.")} (${detail})`,
         });
         // Already on screen (this tab asked it): nothing to put back.
         const shown = (all: Message[]) =>
@@ -2704,8 +2772,10 @@ function ViveSecAppInner() {
     setTaskParams([]);
     setTaskSample(null);
     setTaskWithReport(false);
+    // Every new conversation is a case of its own: the choice is made again.
+    if (purposeCaseNumbering) setPurposeValue((current) => ({ legalBasis: current.legalBasis }));
     showConversation([]);
-  }, [showConversation]);
+  }, [showConversation, purposeCaseNumbering]);
 
   const openConversation = useCallback(
     async (id: string) => {
@@ -2723,6 +2793,14 @@ function ViveSecAppInner() {
         }
         pendingThreadRef.current = null;
         setConversationId(id);
+        // A conversation continues the case it was on; one without a case, none.
+        if (purposeCaseNumbering) {
+          setPurposeValue((current) =>
+            conversation.case_ref
+              ? { ...current, caseRef: conversation.case_ref, caseMode: "existing" }
+              : { legalBasis: current.legalBasis },
+          );
+        }
         // The box only continues a thread under the selection it was started with.
         const drives = conversation.drives ?? [];
         setConversationDrives(drives);
@@ -2748,6 +2826,7 @@ function ViveSecAppInner() {
       threadScope,
       tm,
       persistScopeChoice,
+      purposeCaseNumbering,
     ],
   );
 
@@ -2949,17 +3028,17 @@ function ViveSecAppInner() {
         : job.status === "queued" && job.queue_position
         ? `${tm("Queued")} · ${job.queue_position}`
         : (outcome ??
-          tm(
-            job.status === "running"
-              ? "Running"
-              : job.status === "done"
-                ? "Completed"
-                : job.status === "cancelled"
-                  ? "Cancelled"
-                  : job.status === "interrupted"
-                    ? "Interrupted"
-                    : "Failed",
-          ));
+          (job.status === "interrupted"
+            ? interruptedText(job.error, tm)
+            : tm(
+                job.status === "running"
+                  ? "Running"
+                  : job.status === "done"
+                    ? "Completed"
+                    : job.status === "cancelled"
+                      ? "Cancelled"
+                      : "Failed",
+              )));
     const jobStage =
       job.kind === "office_task"
         ? officePhaseText(job.progress_phase, tm)
@@ -2969,7 +3048,8 @@ function ViveSecAppInner() {
             total: job.progress_total,
           });
     // An office task's panel follows the run itself (steps, questions, errors).
-    const openable = job.status === "done" || job.kind === "office_task";
+    // A scheduled run that failed or was skipped opens to say why (and is marked read).
+    const openable = job.status === "done" || job.kind === "office_task" || !!job.schedule_id;
     return (
       <div key={job.job_id} className="flex min-h-12 items-center gap-1 py-1">
         <button
@@ -3007,6 +3087,11 @@ function ViveSecAppInner() {
               )}
             </div>
             <div className="text-[10.5px] text-ink/40">{status}</div>
+            {job.case_ref && (
+              <div className="truncate text-[10px] text-ink/45">
+                {tm("Case number")}: {job.case_ref}
+              </div>
+            )}
             {job.schedule && job.schedule.outcome !== "skipped" && !running && (
               <div className="text-[10px] text-ink/40">
                 {scheduleOutcomeText(
@@ -3256,7 +3341,13 @@ function ViveSecAppInner() {
       const stopped = jobId !== null && stoppedJobsRef.current.has(jobId);
       // The box asked for the purpose, or refused the one given (its setting
       // changed under the tab): ask again, with the value to correct.
-      if (/purpose_(required|invalid)/.test(detail)) setPurposeDialog(true);
+      if (/purpose_(required|invalid)|case_numbering_off/.test(detail)) {
+        // The box no longer numbers cases (its setting changed): drop a new-case choice.
+        if (/case_numbering_off/.test(detail)) {
+          setPurposeValue((c) => ({ legalBasis: c.legalBasis }));
+        }
+        setPurposeDialog(true);
+      }
       // The thread vanished or belongs to another selection: the next question
       // starts a new one instead of failing the same way again.
       if (threadId && /unknown conversation_id|conversation_scope_mismatch/.test(detail)) {
@@ -3268,6 +3359,8 @@ function ViveSecAppInner() {
       // No room: the box gets no drive for this user, which is not a box fault.
       const noRoomError = NO_ROOM_ERROR.test(detail);
       const noDriveError = NO_DRIVE_ERROR.test(detail);
+      // The frame socket's channel is gone: the call never reached the box.
+      const channelError = isChannelDown(detail);
       const roomText = tm(noDriveError ? NO_DRIVE_TEXT : NO_ROOM_TEXT);
       setMessages((all) =>
         all.map((m) =>
@@ -3281,9 +3374,13 @@ function ViveSecAppInner() {
                 tone: stopped ? ("normal" as const) : ("error" as const),
                 text: stopped
                   ? tm("The question was stopped.")
-                  : noRoomError || noDriveError
+                  : channelError
+                    ? tm(CHANNEL_LOST_TEXT)
+                    : noRoomError || noDriveError
                     ? roomText
-                    : `${tm("The AI Box did not answer this question.")} (${detail})`,
+                    : /\bbox_shutting_down\b/.test(detail)
+                      ? tm(SHUTTING_DOWN_TEXT)
+                      : `${tm("The AI Box did not answer this question.")} (${detail})`,
                 // The box kept the parts it read; running it again continues there.
                 ...(action === "analyze" && pane === "chat" && extras?.files?.[0]
                   ? { retryAnalyze: extras.files[0] }
@@ -3297,7 +3394,7 @@ function ViveSecAppInner() {
       } else if (noRoomError) {
         setNoRoom(true);
       } else if (!stopped) {
-        toast.error(tm("The AI Box did not answer this question."));
+        toast.error(tm(channelError ? CHANNEL_LOST_TEXT : "The AI Box did not answer this question."));
         void probeBox();
       }
     } finally {
@@ -3353,7 +3450,7 @@ function ViveSecAppInner() {
       return;
     }
     if (boxState !== "online") {
-      toast.error(tm("AI Box unreachable — no answer can be produced."));
+      toast.error(noAnswerText);
       return;
     }
     if (liveBusy) return;
@@ -3371,7 +3468,7 @@ function ViveSecAppInner() {
       return;
     }
     if (boxState !== "online") {
-      toast.error(tm("AI Box unreachable — no answer can be produced."));
+      toast.error(noAnswerText);
       return;
     }
     setInput("");
@@ -3555,7 +3652,7 @@ function ViveSecAppInner() {
      results column instead of the conversation. */
   function launchAction(cmd: SlashCmd) {
     if (boxState !== "online") {
-      toast.error(tm("AI Box unreachable — no answer can be produced."));
+      toast.error(noAnswerText);
       return;
     }
     if (liveBusy || wizard) return;
@@ -3775,7 +3872,7 @@ function ViveSecAppInner() {
    *  document end to end instead of the passages a search happened to rank. */
   function analyzeDocument(f: DriveFile) {
     if (boxState !== "online") {
-      toast.error(tm("AI Box unreachable — no answer can be produced."));
+      toast.error(noAnswerText);
       return;
     }
     if (liveBusy || wizard) return;
@@ -4023,6 +4120,7 @@ function ViveSecAppInner() {
                                     ? `${tm("Earlier ongoing conversation")} · `
                                     : ""}
                                   {c.turn_count} {tm("turns")}
+                                  {c.case_ref ? ` · ${c.case_ref}` : ""}
                                   {c.drives?.length
                                     ? ` · ${c.drives.map((d) => d.split("/").pop()).join(", ")}`
                                     : ""}
@@ -4308,9 +4406,7 @@ function ViveSecAppInner() {
                   <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-xl border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-800 dark:text-rose-100">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
                     <span className="flex-1">
-                      {tm(
-                        "The connection to the ViVeSec page was interrupted. Reload this window to continue.",
-                      )}
+                      {tm(CHANNEL_LOST_TEXT)}
                       {input.trim() ? ` ${tm("Unsent text is kept.")}` : ""}
                     </span>
                     <button
@@ -4486,7 +4582,7 @@ function ViveSecAppInner() {
                     }}
                     placeholder={
                       boxState !== "online"
-                        ? tm("AI Box unreachable — no answer can be produced.")
+                        ? noAnswerText
                         : voice.micState === "recording"
                           ? tm("Listening… press the square to send.")
                           : voice.micState === "transcribing"
@@ -4812,10 +4908,21 @@ function ViveSecAppInner() {
                           onOpenFile={openFile}
                         />
                       </div>
+                    ) : selectedJob?.schedule_id && selectedJob.status !== "done" ? (
+                      <div className="mt-10 text-center text-[12px] text-ink/60">
+                        {scheduleOutcomeText(selectedJob.schedule, tm) ??
+                          tm("The scheduled task did not complete.")}
+                        {selectedJob.error ? ` (${selectedJob.error})` : ""}
+                      </div>
                     ) : (
                       <div className="mt-10 flex flex-col items-center gap-2 text-[12px] text-ink/40">
                         <Loader2 className="h-4 w-4 animate-spin" />
                         {tm("Loading the result…")}
+                      </div>
+                    )}
+                    {!officeOn && selectedJob && drive && (
+                      <div className="mt-4">
+                        <MatrixScheduleButton job={selectedJob} drive={drive} />
                       </div>
                     )}
                     <button
@@ -4827,14 +4934,14 @@ function ViveSecAppInner() {
                   </div>
                 ) : (
                 <div className="mx-auto flex max-w-2xl flex-col gap-5">
-                  {officeOn && drive && (
+                  {drive && (
                     <ScheduleList
                       drive={drive}
                       refreshKey={scheduleRefreshKey}
                       onOpenTask={openJob}
                     />
                   )}
-                  {(backgroundJobs.length > 0 || jobsError || jobsSupported === false) && (
+                  {showJobsPanel && (
                     <div className="border-b border-ink/10 pb-3">
                       <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase text-ink/45">
                         <Loader2
@@ -4845,6 +4952,24 @@ function ViveSecAppInner() {
                           {jobGroups.total}
                         </span>
                       </div>
+                      {casesOffered && (caseOptions.length > 0 || caseFilter) && (
+                        <select
+                          value={caseFilter}
+                          onChange={(e) => setCaseFilter(e.target.value)}
+                          aria-label={tm("Filter by case number")}
+                          className="mb-2 w-full rounded-lg border border-ink/10 bg-shade/25 px-2 py-1.5 text-[12px] text-ink outline-none focus:border-ink/30"
+                        >
+                          <option value="">{tm("All case numbers")}</option>
+                          {caseFilter && !caseOptions.some((c) => c.case_ref === caseFilter) && (
+                            <option value={caseFilter}>{caseFilter}</option>
+                          )}
+                          {caseOptions.map((item) => (
+                            <option key={item.case_ref} value={item.case_ref}>
+                              {item.case_ref}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                         {systemNoticeOffer && (
                           <button
                             onClick={() =>
@@ -5090,6 +5215,7 @@ function ViveSecAppInner() {
                 onToggleScopeDrive={toggleScopeDrive}
                 onClearScope={() => changeScopeSelection({ mode: "all", drives: [] })}
                 scopeProbed={scopeProbed}
+                excludeMarkers={excludeMarkers}
                 onInsertFile={(f) => {
                   setPickerOpen(false);
                   setMessages((m) => [
@@ -5186,17 +5312,28 @@ function ViveSecAppInner() {
           }}
         />
       )}
-      {purposeDialog && (
-        <PurposeDialog
-          config={purposeConfig}
-          value={purposeValue}
-          onCancel={() => setPurposeDialog(false)}
-          onSave={(value) => {
-            setPurposeValue(value);
-            setPurposeDialog(false);
-          }}
-        />
-      )}
+      {purposeDialog &&
+        (purposeConfig.caseNumbering && purposeConfig.fields.includes("case_ref") ? (
+          <CaseDialog
+            config={purposeConfig}
+            value={purposeValue}
+            onCancel={() => setPurposeDialog(false)}
+            onSave={(value) => {
+              setPurposeValue(value);
+              setPurposeDialog(false);
+            }}
+          />
+        ) : (
+          <PurposeDialog
+            config={purposeConfig}
+            value={purposeValue}
+            onCancel={() => setPurposeDialog(false)}
+            onSave={(value) => {
+              setPurposeValue(value);
+              setPurposeDialog(false);
+            }}
+          />
+        ))}
       {threadDialog && (
         <ThreadDialog
           mode={threadDialog.mode}
@@ -6452,14 +6589,33 @@ function MessageView({
   );
 }
 
-/** The phase of a multi-step job (a full reading), or null for a plain one. */
+/** The phase of a multi-step job (a full reading), or null for a plain one. A job
+ *  waiting for the machine's GPU (35/5, M1-4) says so, with its place in turn. */
 function stageLabel(
   tm: (text: string) => string,
-  stage: { phase?: string | null; done?: number; total?: number } | undefined,
+  stage:
+    | {
+        phase?: string | null;
+        done?: number;
+        total?: number;
+        queuePosition?: number | null;
+        gpuWait?: AdapterJobProgress["gpuWait"];
+      }
+    | undefined,
 ): string | null {
+  if (stage?.gpuWait) {
+    return tm("The model is busy with other work – waiting in the queue (position {n})…").replace(
+      "{n}",
+      String(stage.gpuWait.position),
+    );
+  }
   switch (stage?.phase) {
+    case "model_loading":
+      return tm("Loading the language model – the first answer after a pause takes longer…");
     case "queued":
-      return tm("Waiting for the analysis slot…");
+      return stage.queuePosition
+        ? tm("Waiting in the queue (position {n}).").replace("{n}", String(stage.queuePosition))
+        : tm("Waiting for the analysis slot…");
     case "collect":
       return tm("Collecting every matching passage…");
     case "read":
@@ -7006,7 +7162,9 @@ function LiveFooter({ meta }: { meta: LiveMeta }) {
             <li key={i}>
               {line.kind === "sources" && `${tm("Sources")}: `}
               {line.kind === "audit" && `${tm("Audit ID")}: `}
-              {renderInline(line.text)}
+              {line.kind === "sampling"
+                ? `${tm("Sampling")}: ${line.text.replace(SAMPLING_TERMS, (w) => tm(w))}`
+                : renderInline(line.text)}
             </li>
           ))}
         </ul>
@@ -9284,6 +9442,8 @@ function DrivePanel(props: {
   onClearScope: () => void;
   /** The drives came from the box probe (DRIVE_PROBE_HINT). */
   scopeProbed?: boolean;
+  /** AC9: name prefixes the search leaves out (from /ui/scope). */
+  excludeMarkers?: string[];
 }) {
   const {
     open,
@@ -9302,6 +9462,8 @@ function DrivePanel(props: {
   } = props;
   const { folders, cwd, onOpenFolder, searching, searchTruncated, drive } = props;
   const { browseRoot, browseName, browseMulti, browseLabel } = props;
+  const excludeMarkers = props.excludeMarkers ?? [];
+  const excluded = (path: string) => isExcludedPath(path, excludeMarkers, props.scopeDrives);
 
   // Breadcrumb from the browsed drive's root down to the folder on screen;
   // with several drives the common root comes first.
@@ -9588,6 +9750,16 @@ function DrivePanel(props: {
               {tm(DRIVE_PROBE_HINT)}
             </div>
           )}
+          {excludeMarkers.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 border-t border-ink/5 px-3 py-1.5 text-[10.5px] leading-snug text-ink/50">
+              <span>{tm("Left out of search: folders and files whose name starts with")}</span>
+              {excludeMarkers.map((m) => (
+                <code key={m} className="rounded bg-ink/5 px-1 text-ink/70">
+                  {m}
+                </code>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Breadcrumb — hidden while searching, which spans the selected drives */}
@@ -9678,6 +9850,7 @@ function DrivePanel(props: {
                   )}
                 </div>
                 <div className="min-w-0 flex-1 truncate text-[13px] font-medium">{d.name}</div>
+                {!d.drive && excluded(d.path) && <ExcludedTag />}
                 {d.active && (
                   <span
                     className="inline-flex shrink-0 items-center gap-1 text-[10.5px] text-ink/55"
@@ -9704,8 +9877,8 @@ function DrivePanel(props: {
             <div className="grid h-full place-items-center px-4 text-center text-xs text-rose-800/80 dark:text-rose-200/80">
               <div>
                 <AlertTriangle className="mx-auto mb-2 h-6 w-6" />
-                {tm("Could not read the drive from the box.")}
-                <div className="mt-1 text-[11px] text-ink/40">{error}</div>
+                {tm(isChannelDown(error) ? CHANNEL_LOST_TEXT : "Could not read the drive from the box.")}
+                {!isChannelDown(error) && <div className="mt-1 text-[11px] text-ink/40">{error}</div>}
                 <button
                   onClick={onRefresh}
                   className="mt-3 rounded-lg border border-ink/15 px-2.5 py-1 text-[11px] font-semibold text-ink/80 hover:bg-ink/10"
@@ -9750,6 +9923,7 @@ function DrivePanel(props: {
                             <div className="flex min-w-0 items-center gap-1.5">
                               <span className="truncate text-[13px] font-medium">{f.name}</span>
                               {searching && <DriveTag path={f.id} />}
+                              {excluded(f.id) && <ExcludedTag />}
                             </div>
                             <div className="truncate text-[11px] text-ink/45">
                               {f.folder ? `${f.folder} · ` : ""}
@@ -9815,6 +9989,7 @@ function DrivePanel(props: {
                     <div className="truncate text-[12.5px] font-medium">{f.name}</div>
                     <div className="mt-0.5 text-[10.5px] text-ink/45">{f.size}</div>
                     {searching && <DriveTag path={f.id} className="mt-1 inline-block" />}
+                    {excluded(f.id) && <ExcludedTag className="mt-1" />}
                   </button>
                 );
               })}

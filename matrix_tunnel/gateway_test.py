@@ -311,6 +311,35 @@ class GatewayTest(unittest.TestCase):
         self.gateway.identities.clear()
         self.assertEqual(self.call("/api/v1/matrix/apps/office/files")[0], 403)
 
+    def test_another_app_opens_on_the_vivesecbox_drive_it_lists(self):
+        # Y2: the paired app lists the ViVeSecBox user's drives among its rooms; the
+        # drive the ViVeSecBox names is the active one, but only when it is listed.
+        def b64(path):
+            return base64.urlsafe_b64encode(path.encode()).decode()
+
+        def drive_sent(path, **headers):
+            self.call(path, **headers)
+            return base64.urlsafe_b64decode(self.adapter_calls[-1][2]["VVS-Drive"]).decode()
+
+        self.rooms_answer = (200, {"ok": True, "drives": ["/storage/local/anna/", "/storage/drives/x/"]})
+        office = "/api/v1/matrix/apps/office/"
+        self.assertEqual(drive_sent(office + "files", VVS_Drive=b64("/storage/drives/x/")), "/storage/drives/x/")
+        self.assertEqual(drive_sent(office + "files", VVS_Drive=b64("/storage/drives/x/sub/")),
+                         "/storage/drives/x/")
+        self.assertEqual(self.call(office + "demo-config", VVS_Drive=b64("/storage/drives/x"))[1]["drive"],
+                         "/storage/drives/x/")
+        for other in (b64("/storage/drives/y/"), b64("/storage/drives/"), b64("/storage/drives/xy/"), "%%%"):
+            self.assertEqual(drive_sent(office + "files", VVS_Drive=other), "/storage/local/anna/", other)
+        # A room the UI names wins over the ViVeSecBox's drive.
+        self.gateway.settings.room_choice = "header"
+        self.assertEqual(drive_sent(office + "files", VVS_Drive=b64("/storage/drives/x/"),
+                                    X_Demo_Drive="/storage/local/anna/"), "/storage/local/anna/")
+        # The main app's rooms are its own: the ViVeSecBox's drive is not its hint.
+        self.rooms_answer = (404, {"ok": False})
+        self.gateway.identities.clear()
+        self.assertEqual(drive_sent("/api/v1/matrix/files", VVS_Drive=b64("/storage/drives/b/")),
+                         "/storage/drives/közös/")
+
     def test_room_choice(self):
         def config(**headers):
             return self.call("/api/v1/matrix/demo-config", **headers)[1]

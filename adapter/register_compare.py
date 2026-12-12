@@ -16,8 +16,10 @@ Here the box compares them itself, over every row the RAG indexed:
         {"contexts": [...], "info": {...}}
 
 Two tables are compared on a column of record identifiers ("M-26-04411") whose
-values they share. The identifiers one of them has and the other lacks are
-listed. Contradictions: a column both tables write (the same label) with
+values they share; a column of bare numbers only under an identifier's label
+("torzsszam": 10250, 44/1). The identifiers one of them has and the other lacks are
+listed, with the name the table writes for each ("10250 (Nádasdi Kitti)": the
+employee the attendance export has and the employee register lacks, UC38). Contradictions: a column both tables write (the same label) with
 another value for the same record; for an export beside a log, a column of the
 export an event of the log starts with ("beerkezes" / "beérkezés, mintaátvétel")
 whose time the log writes otherwise, or that the log has no such event for. An
@@ -25,19 +27,28 @@ event naming a column only later ("tárolás hűtőben analízisig") does not co
 and an export column fewer than half of the shared records have such an event
 for is not compared. The result is a
 context the answer cites (the first table's path) and the other table's rows of
-the flagged records (its own path). Pure stdlib.
+the flagged records (its own path). The first context also lists the records in
+both and the log events checked for every one of them (41/3: the answer read a
+record the passages showed no row of as missing from the log), and keeps what
+the box computed under "register" for absence_check, with both tables' rows for
+register_claims (44/4). Pure stdlib.
 """
 import datetime
 import re
 import unicodedata
 
+import absence_check
 import register_tally
 
 ORIGIN = "register-compare"
 MAX_TABLES = 6
 MAX_PAIRS = 3
 MAX_LISTED = 30
+# The record identifiers a comparison keeps for the box's own checks (absence_check).
+MAX_KNOWN = 2000
 MAX_ROWS_PER_ID = 8
+# Both tables' rows kept for register_claims (44/4) when they have no more than this.
+MAX_KEPT_ROWS = 1000
 # A column of identifiers: this share of its values look like one, and two
 # tables share this share (of the smaller one's) of them, two at least.
 ID_SHARE = 0.8
@@ -52,10 +63,21 @@ _ASKS = re.compile(
     r"|discrepan\w*|differ\w*|conflict\w*|disagree\w*|(?:do|does)\s+not\s+match"
     r"|mangle[rt]|manglende|modstrid\w*|afvig\w*|uoverensstem\w*|stemmer\s+ikke"
     r"|fehl(?:t|en|ende[nrsm]?)|fehlend\w*|widerspr\w*|abweich\w*|stimm(?:t|en)\s+nicht"
-    r"|unstimmig\w*)", re.IGNORECASE)
+    r"|unstimmig\w*"
+    # 44/1 (AF2, UC38): "melyik kérés nem rendelkezik HR-jóváhagyással vagy belépési adattal"
+    r"|nem\s+rendelkez\w*|(?:has|have)\s+no|har\s+(?:ingen|ikke)|(?:hat|haben)\s+kein\w*)",
+    re.IGNORECASE)
 _ID_VALUE = re.compile(r"^(?=[^\s]*\d)(?=[^\s]*[A-Za-zÀ-ž])[A-Za-zÀ-ž0-9][\w\-/.]{2,39}$")
 _ID_HEADER = re.compile(r"(?:^|_|\b)(?:id|azonos[ií]t\w*|k[oó]d|code|nr|no|number|sz[aá]m"
                         r"|nummer|kennung)(?:$|_|\b)", re.IGNORECASE)
+# 44/1 (AF2): a column of bare numbers is a record identifier only under an identifier's
+# label ("torzsszam" 10250, "dolgozo_id"), never a count ("darabszam", "oraszam").
+_NUMBER_ID_VALUE = re.compile(r"^\d{4,12}$")
+_NUMBER_ID_HEADER = re.compile(r"(?:^|_)(?:\w*_)?(?:id|azonosito\w*|\w*szam|nr|no|number"
+                               r"|\w*nummer|kennung|kod|code)$")
+_COUNT_HEADER = re.compile(r"darab|ora|mennyiseg|osszeg|ertek|count|qty|antal|anzahl"
+                           r"|menge|betrag|amount")
+_NAME_HEADER = re.compile(r"^(?:\w+_)?(?:nev|name|navn)$")
 _DATETIME = [
     re.compile(r"^(?P<y>\d{4})[-./](?P<m>\d{1,2})[-./](?P<d>\d{1,2})\.?"
                r"(?:[ T]+(?P<H>\d{1,2})[:.](?P<M>\d{2})(?::\d{2})?)?$"),
@@ -153,7 +175,27 @@ def _key_column(sheet):
                        and parse_moment(v) is None
                        and register_tally.parse_amount(v) is None) >= ID_SHARE]
     found.sort(key=lambda h: (0 if _ID_HEADER.search(fold(h)) else 1, sheet.headers.index(h)))
+    if found:
+        return found[0]
+    # 44/1 (AF2, UC38): an employee register keyed by a bare "torzsszam" (10250)
+    found = [h for h in sheet.headers
+             if _NUMBER_ID_HEADER.search(fold(h).strip()) and not _COUNT_HEADER.search(fold(h))
+             and _share(sheet.rows, h, lambda v: bool(_NUMBER_ID_VALUE.match(v))) >= ID_SHARE]
     return found[0] if found else None
+
+
+def _labelled(table, idents):
+    """The identifiers with the name a table writes for each ("10250 (Nádasdi Kitti)"), so
+    the answer can name the record (44/1)."""
+    column = next((h for h in table.sheet.headers if _NAME_HEADER.match(fold(h).strip())), None)
+    if column is None:
+        return list(idents)
+    out = []
+    for ident in idents:
+        name = next(((r.get(column) or "").strip() for r in table.by_id.get(ident, ())
+                     if (r.get(column) or "").strip()), "")
+        out.append("%s (%s)" % (ident, name) if name else ident)
+    return out
 
 
 def _names_column(header, text):
@@ -181,7 +223,7 @@ def _pair(a, b):
     if a.is_log and not b.is_log:
         a, b = b, a
         ids_a, ids_b = ids_b, ids_a
-    conflicts, gaps = [], []
+    conflicts, gaps, checked = [], [], []
     if not a.is_log and not b.is_log:
         common = [h for h in a.sheet.headers if h != a.key
                   and any(fold(h) == fold(o) for o in b.sheet.headers if o != b.key)]
@@ -203,6 +245,7 @@ def _pair(a, b):
                     named[ident] = rows
             if len(named) < EVENT_SHARE * len(shared):
                 continue
+            checked.append(column)
             for ident in sorted(shared):
                 value = (a.by_id[ident][0].get(column) or "").strip()
                 mine = parse_moment(value)
@@ -221,7 +264,8 @@ def _pair(a, b):
     else:
         return None
     return {"a": a, "b": b, "shared": sorted(shared), "only_a": sorted(ids_a - ids_b),
-            "only_b": sorted(ids_b - ids_a), "conflicts": conflicts, "gaps": gaps}
+            "only_b": sorted(ids_b - ids_a), "conflicts": conflicts, "gaps": gaps,
+            "checked": checked}
 
 
 def _incomplete(table, document):
@@ -250,8 +294,16 @@ def _contexts(result, documents):
                  a.name, len(a.sheet.rows), b.name, len(b.sheet.rows), a.key,
                  "" if fold(a.key) == fold(b.key) else " / \"%s\"" % b.key,
                  len(result["shared"])),
-             "In %s but not in %s at all: %s" % (a.name, b.name, _listed(result["only_a"])),
-             "In %s but not in %s at all: %s" % (b.name, a.name, _listed(result["only_b"]))]
+             "In %s but not in %s at all: %s" % (a.name, b.name,
+                                                 _listed(_labelled(a, result["only_a"]))),
+             "In %s but not in %s at all: %s" % (b.name, a.name,
+                                                 _listed(_labelled(b, result["only_b"]))),
+             # 41/3: the records in both, so no answer reads one of them as missing
+             "In both tables: %s" % _listed(result["shared"])]
+    if result.get("checked"):
+        lines.append("Every record in both was checked for a %s event in %s; the ones without "
+                     "such an event are listed below, all others have it." % (
+                         " / ".join("\"%s\"" % c for c in result["checked"]), b.name))
     if result["conflicts"]:
         lines.append("Contradicting entries:")
         for ident, column, value, theirs in result["conflicts"][:MAX_LISTED]:
@@ -277,7 +329,25 @@ def _contexts(result, documents):
         lines.extend("- " + line for line in rows_a)
     first = {"text": "\n".join(lines), "display": "\n".join(rows_a[:3]),
              "source_path": a.path, "title": a.path.rsplit("/", 1)[-1], "corpus_id": None,
-             "page_number": None, "chunk_id": None, "score": 1.0, "origin": ORIGIN}
+             "page_number": None, "chunk_id": None, "score": 1.0, "origin": ORIGIN,
+             # 41/3: what the box computed, for absence_check (never shown)
+             "register": {"tables": [a.path, b.path], "shared": result["shared"][:MAX_KNOWN],
+                          "only": {a.path: result["only_a"][:MAX_KNOWN],
+                                   b.path: result["only_b"][:MAX_KNOWN]},
+                          "checked": list(result.get("checked") or ()),
+                          "gaps": sorted({g[0] for g in result["gaps"]}),
+                          # 42/2: what absence_check.repair writes in place of a wrong claim
+                          "names": [a.name, b.name], "key": a.key,
+                          "conflicts": [{"id": ident, "column": column, "value": value,
+                                         "other": "; ".join(
+                                             re.sub(r" at (?=\d)", " ", str(v)) if k == "event"
+                                             else "%s = %s" % (k, v) for k, v in theirs)}
+                                        for ident, column, value, theirs
+                                        in result["conflicts"][:MAX_LISTED]],
+                          "complete": not gaps and len(result["shared"]) <= MAX_KNOWN}}
+    if len(a.sheet.rows) + len(b.sheet.rows) <= MAX_KEPT_ROWS:
+        # 44/4 (AF5): every row, for register_claims to check a claimed contradiction
+        first["register"]["rows"] = {t.path: [dict(r) for r in t.sheet.rows] for t in (a, b)}
     out = [first]
     rows_b = [_row_line(r, b.sheet.headers) for i in flagged
               for r in b.by_id.get(i, [])[:MAX_ROWS_PER_ID]]
@@ -322,3 +392,44 @@ def compare(question, tables, documents=None):
         contexts += found
         infos.append(info)
     return {"contexts": contexts, "info": {"pairs": infos}}
+
+
+READING_ORIGINS = ("review", "deep")
+SETTLED = ("(The box compared this file with %s over every row; its REGISTER COMPARISON "
+           "decides which records are missing or contradict. What this reading said was "
+           "missing came from parts of the file only and was left out: %d sentences.)")
+_SENTENCE = re.compile(r"(?<=[.!?;])\s+")
+
+
+def settle(contexts):
+    """42/2 (AE4, UC29): the model's reading of a file the box compared over every row
+    ("the excerpts have no entry for M-26-04418…M-26-04425") loses its sentences saying
+    a record is missing; the comparison says it. Only a complete comparison does so.
+    Returns (contexts, sentences left out)."""
+    registers = [c["register"] for c in contexts or ()
+                 if isinstance(c.get("register"), dict) and c["register"].get("complete")]
+    if not registers:
+        return contexts, 0
+    out, total = [], 0
+    for context in contexts:
+        path = context.get("source_path") or ""
+        register = next((r for r in registers if path in (r.get("tables") or ())), None)
+        if register is None or context.get("origin") not in READING_ORIGINS:
+            out.append(context)
+            continue
+        lines, dropped = [], 0
+        for line in str(context.get("text") or "").split("\n"):
+            parts = _SENTENCE.split(line)
+            kept = [s for s in parts if not (absence_check.absent_claim(s)
+                                             and absence_check.identifiers(s))]
+            dropped += len(parts) - len(kept)
+            if kept:
+                lines.append(" ".join(kept))
+        if not dropped:
+            out.append(context)
+            continue
+        other = [p.rsplit("/", 1)[-1] for p in register.get("tables") or () if p != path]
+        lines.append(SETTLED % (", ".join(other) or "the other table", dropped))
+        total += dropped
+        out.append(dict(context, text="\n".join(lines)))
+    return out, total

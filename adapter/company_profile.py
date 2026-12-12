@@ -41,6 +41,13 @@ company/history.jsonl (every change with its before/after, append-only). A
 change names the revision it was made on; another change in between is a
 conflict. The organisation card of the first step is taken over once.
 
+profile.json also keeps per-app settings of the administrator (`settings`,
+keyed by the app): `case_ref_required` (AB8), whether a question or a task of
+that app needs a case reference (purpose.effective; unset: ADAPTER_PURPOSE);
+`case_ref_mode` (off | optional | required), its successor, which wins when
+set; and `case_numbering` ({template, prefix, start, reset}, casenum.py). The
+case-number counter and register live next to the profile (casenum.py).
+
 ADAPTER_COMPANY_DIR names a folder of its own instead, which several adapters
 may share (R-K7: the Matrix AI and the Office AI on one Spark keep one
 profile). A change then holds a file lock (`.lock`) across the processes, reads
@@ -753,6 +760,8 @@ class CompanyProfile:
                           "facts": [f for f in data["facts"] if isinstance(f, dict)
                                     and (f.get("group"), f.get("field")) in FIELDS
                                     and f.get("state") in STATES and _ID.match(f.get("id") or "")]}
+                if isinstance(data.get("settings"), dict) and data["settings"]:
+                    cached["settings"] = data["settings"]
             except (OSError, ValueError, TypeError) as e:
                 return {"revision": 0, "facts": [], "error": "unreadable: %s" % e}
             self._cache = (key, cached)
@@ -760,6 +769,122 @@ class CompanyProfile:
 
     def facts(self):
         return self.state()["facts"]
+
+    @property
+    def app_key(self):
+        """The app a per-app setting belongs to (a shared folder serves several)."""
+        return self.app or "main"
+
+    def case_ref_required(self):
+        """AB8: this app's "a question or a task needs a case reference" choice:
+        True, False, or None when the administrator has not chosen (and when the
+        profile cannot be read): the caller's configuration decides then."""
+        state = self.state()
+        if state.get("error"):
+            return None
+        value = ((state.get("settings") or {}).get("case_ref_required") or {}).get(self.app_key)
+        return value if isinstance(value, bool) else None
+
+    def set_case_ref_required(self, required, user, base, now=None):
+        """Keep this app's choice (AB8) in the profile; recorded in its history."""
+        if not isinstance(required, bool):
+            raise ProfileInvalid("case_ref_required must be true or false")
+        stamp = _now(now)
+
+        def work(state):
+            settings = state.setdefault("settings", {})
+            chosen = settings.get("case_ref_required")
+            chosen = dict(chosen) if isinstance(chosen, dict) else {}
+            before = chosen.get(self.app_key)
+            modes = settings.get("case_ref_mode")
+            # The switch is the administrator's latest word: a mode chosen
+            # before it would otherwise hide it (case_ref_choice).
+            mode_before = modes.get(self.app_key) if isinstance(modes, dict) else None
+            if before is required and mode_before is None:
+                return []
+            events = []
+            if mode_before is not None:
+                modes = dict(modes)
+                modes.pop(self.app_key, None)
+                settings["case_ref_mode"] = modes
+                events.append({"ts": stamp, "user": user, "action": "setting", "fact": None,
+                               "setting": "case_ref_mode", "app": self.app_key,
+                               "before": mode_before, "after": None})
+            chosen[self.app_key] = required
+            settings["case_ref_required"] = chosen
+            return events + [{"ts": stamp, "user": user, "action": "setting", "fact": None,
+                              "setting": "case_ref_required", "app": self.app_key,
+                              "before": before, "after": required}]
+
+        return self._change(base, work)
+
+    CASE_REF_MODES = ("off", "optional", "required")
+
+    def case_ref_choice(self):
+        """This app's case-number mode for purpose.effective(): "off", "optional"
+        or "required" when the administrator chose one, else the earlier switch
+        (case_ref_required: True, False or None when never chosen or the profile
+        cannot be read -- the configuration decides then)."""
+        state = self.state()
+        if state.get("error"):
+            return None
+        settings = state.get("settings") or {}
+        mode = (settings.get("case_ref_mode") or {}).get(self.app_key)
+        if mode in self.CASE_REF_MODES:
+            return mode
+        value = (settings.get("case_ref_required") or {}).get(self.app_key)
+        return value if isinstance(value, bool) else None
+
+    def case_numbering(self):
+        """This app's stored numbering settings ({template, prefix, start, reset}) or None."""
+        state = self.state()
+        if state.get("error"):
+            return None
+        value = ((state.get("settings") or {}).get("case_numbering") or {}).get(self.app_key)
+        return dict(value) if isinstance(value, dict) else None
+
+    @property
+    def folder(self):
+        """The company folder (None when the profile is not configured)."""
+        return self._dir()
+
+    def set_case_settings(self, user, base, mode=None, numbering=None, clear_numbering=False,
+                          now=None):
+        """Keep this app's case-number mode ("off" | "optional" | "required") and
+        numbering (a dict already checked by casenum; `clear_numbering` removes
+        it) in the profile; each change is recorded in its history. None leaves
+        a setting as it is."""
+        if mode is not None and mode not in self.CASE_REF_MODES:
+            raise ProfileInvalid("case_ref_mode must be off, optional or required")
+        if numbering is not None and not isinstance(numbering, dict):
+            raise ProfileInvalid("the case numbering must be an object")
+        stamp = _now(now)
+
+        def put(settings, name, value):
+            chosen = settings.get(name)
+            chosen = dict(chosen) if isinstance(chosen, dict) else {}
+            before = chosen.get(self.app_key)
+            if before == value:
+                return None
+            if value is None:
+                chosen.pop(self.app_key, None)
+            else:
+                chosen[self.app_key] = value
+            settings[name] = chosen
+            return {"ts": stamp, "user": user, "action": "setting", "fact": None,
+                    "setting": name, "app": self.app_key, "before": before, "after": value}
+
+        def work(state):
+            settings = state.setdefault("settings", {})
+            events = []
+            if mode is not None:
+                events.append(put(settings, "case_ref_mode", mode))
+            if numbering is not None or clear_numbering:
+                events.append(put(settings, "case_numbering",
+                                  None if clear_numbering else dict(numbering)))
+            return [e for e in events if e]
+
+        return self._change(base, work)
 
     def history(self, fact_id=None, limit=MAX_HISTORY_READ):
         """The newest history entries (of one fact), newest first, with their

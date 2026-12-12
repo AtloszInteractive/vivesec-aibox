@@ -54,6 +54,7 @@ import {
   adapterTaskProposal,
   adapterTaskRefine,
   adapterTaskSave,
+  adapterTaskPreview,
   adapterTaskStart,
   adapterTaskSubmit,
   adapterTaskSuggest,
@@ -100,7 +101,11 @@ import {
   type OfficeScheduleChoice,
   type OfficeScheduleList,
   type OfficeSchedulePreview,
+  type OfficeSchedulePreviewRun,
   type OfficeScheduleRule,
+  type ScheduleExtras,
+  type ScheduleDay,
+  type ScheduleEnd,
   type OfficeTaskSubmission,
   type OfficeTaskView,
   type TaskSample,
@@ -128,8 +133,13 @@ export type {
   OfficeScheduleChoice,
   OfficeScheduleList,
   OfficeSchedulePreview,
+  OfficeSchedulePreviewRun,
   OfficeScheduleRule,
   OfficeScheduleRun,
+  ScheduleExtras,
+  ScheduleNotify,
+  ScheduleDay,
+  ScheduleEnd,
   OfficeTaskParam,
   OfficeTaskQuestion,
   OfficeTaskSave,
@@ -462,8 +472,9 @@ export type TasksElsewhere = AdapterTasksElsewhere;
  *  null when the box has no job store. */
 export function listRagJobs(
   drive?: string,
+  caseRef?: string,
 ): Promise<{ jobs: BackgroundJob[]; elsewhere: TasksElsewhere } | null> {
-  return adapterJobsPage({ drive });
+  return adapterJobsPage({ drive }, "background", caseRef);
 }
 
 /** The caller's chat questions on the box (running ones are followed again
@@ -584,6 +595,16 @@ export function saveOfficeTask(
   return adapterTaskSave(jobId, format, { drive }, utcOffset, output);
 }
 
+/** The slide pictures of a task's deck before it is saved. */
+export function previewOfficeTask(
+  jobId: string,
+  output: "template" | "report" | undefined,
+  drive?: string,
+  utcOffset?: number,
+) {
+  return adapterTaskPreview(jobId, output, { drive }, utcOffset);
+}
+
 /** The library templates the caller may choose as the sample of a task. */
 export function listTemplateLibrary(drive?: string, drives?: string[]) {
   return adapterTemplateLibrary({ drive, drives });
@@ -637,14 +658,16 @@ export function dismissOfficeProposal(proposalId: string, drive?: string): Promi
 
 // F2 (R-M12): schedules of approved tasks. Every call is a POST with a JSON body
 // (the tile's frame socket drops a GET's query string).
-export function createOfficeSchedule(input: {
-  jobId: string;
-  recurrence: OfficeScheduleRule;
-  output?: "template" | "report";
-  format?: string;
-  target?: string;
-  drive?: string;
-}): Promise<OfficeSchedule> {
+export function createOfficeSchedule(
+  input: ScheduleExtras & {
+    jobId: string;
+    recurrence: OfficeScheduleRule;
+    output?: "template" | "report";
+    format?: string;
+    target?: string;
+    drive?: string;
+  },
+): Promise<OfficeSchedule> {
   return adapterScheduleCreate(input);
 }
 
@@ -681,6 +704,8 @@ export function previewOfficeSchedule(input: {
   scheduleId?: string;
   proposalId?: string;
   recurrence?: OfficeScheduleRule;
+  nameTemplate?: string;
+  format?: string;
   drive?: string;
 }): Promise<OfficeSchedulePreview> {
   return adapterSchedulePreview(input);
@@ -930,6 +955,8 @@ export type ScopeInfo = {
   /** The user's "Search in" choice kept on the box (null: none); undefined
    *  when the box does not keep it (an older adapter). */
   search?: SearchChoice | null;
+  /** AC9: name prefixes the search leaves out (drive-scope `isExcludedPath`). */
+  excludeMarkers: string[];
 };
 
 /** The drives this session may search. Server-resolved: the entitlement never
@@ -944,9 +971,17 @@ export async function listScope(drive?: string): Promise<ScopeInfo> {
       choosable: scope.choosable,
       source: scope.source,
       search: scope.search,
+      excludeMarkers: scope.excludeMarkers,
     };
   } catch {
-    return { ok: false, activeDrive: drive ?? "", drives: [], choosable: false, source: "" };
+    return {
+      ok: false,
+      activeDrive: drive ?? "",
+      drives: [],
+      choosable: false,
+      source: "",
+      excludeMarkers: [],
+    };
   }
 }
 

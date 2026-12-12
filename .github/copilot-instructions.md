@@ -49,6 +49,7 @@ Spark: ViVeSecBox tunnel ─mTLS─▶ :7476 nginx front ─▶ matrix_tunnel/ga
 | `graph_service/` | Relationship analysis (E26): extraction into Neo4j, domain profiles (e.g. `bv`), structured imports. Internal, called by the adapter; its own `requirements.txt` and Dockerfile. |
 | `matrix_tunnel/` | Spark only: the tunnel gateway between the nginx front (ViVeSecBox client certificate) and the adapter. Serves the bootloader's app bundle. Stdlib-only. |
 | `model_gate/` | Spark only: the machine-wide GPU gate (P5) in front of the Ollama; every adapter's `OLLAMA_URL` points to it. `MATRIX_GPU_GATE_SLOTS` model calls at a time (P9; one slot kept for chat), by the `X-GPU-Class` the adapter sets (chat, task, background). Stdlib-only, host systemd unit. |
+| `deck_render/` | Spark only: the deck renderer (LibreOffice + poppler in a locked container, loopback :8086): a `.pptx` in, a PNG per slide out, for deck previews and the visual check. Stdlib-only server; the adapter's client is `adapter/deck_render_client.py` (`ADAPTER_DECK_RENDER_URL`). |
 | `matrix_boot/` | Spark only: the small bootloader app the ViVeSecBox hosts; it loads the single-file Matrix UI (`npm run build:matrix`) through the FrameSocket. |
 | `office_boot/` | Spark only (P8): the `matrix_boot/` variant the ViVeSecBox shows on its tile under the UI version `office`; it loads the single-file Office AI UI (`npm run build:office`) from the paired adapter (`/api/v1/ui/app/*`, `adapter/ui_app.py`). |
 | `ai_select/` | The static selector page of the ViVeSec "AI" tab (Office AI / Matrix AI, dark and light, HU/EN). It loads nothing and posts the choice to the parent page; contract in `ai_select/README.md` (`npm run build:ai-select`). |
@@ -120,6 +121,7 @@ Push-Location auth_service; python -m unittest discover -p "*_test.py"; Pop-Loca
 Push-Location graph_service; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location matrix_tunnel; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location model_gate; python -m unittest discover -p "*_test.py"; Pop-Location
+Push-Location deck_render; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location scripts\spark; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location scripts\release; python -m unittest discover -p "*_test.py"; Pop-Location
 # needs python-tuf: pip install -r matrix_updater/requirements.txt

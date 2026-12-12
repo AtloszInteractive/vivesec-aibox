@@ -35,7 +35,6 @@ import hashlib
 import os
 import re
 import time
-import unicodedata
 
 import arith_check
 import date_check
@@ -206,6 +205,8 @@ ADHERENCE_MINOR_RATIO = float(
     os.environ.get("ADAPTER_CONF_ADHERENCE_MINOR", "0.2") or 0.2)
 ADHERENCE_MIN_NUMBERS = int(
     os.environ.get("ADAPTER_CONF_ADHERENCE_MIN_NUMBERS", "6") or 6)
+# The days of a month: "31 napos" beside the month's 44 640 minutes (744 hours).
+_PERIOD_DAYS = (28, 29, 30, 31)
 
 
 def _cosine_points(contexts):
@@ -343,6 +344,13 @@ def _grounding(answer, contexts, question, history=None):
         bad.remove(digits)
         unchecked.append(digits)
         shown.append(figure)
+    # 39/3 (AB3, UC24): the result put first ("A rendelkezésre állás 99,57% ...") repeats
+    # the unchecked result of the calculation below it: marked with it, not a fabrication
+    echoed = {re.sub(r"\D", "", figure) for figure in arithmetic.unchecked_results}
+    for digits in [n for n in bad if n in echoed]:
+        bad.remove(digits)
+        unchecked.append(digits)
+    written = need | arithmetic.numbers
     for value, start, _ in date_check.unsupported(cleaned, evidence):
         digits = str(value)
         if digits in arithmetic.constants or (
@@ -350,6 +358,14 @@ def _grounding(answer, contexts, question, history=None):
                 and any(s <= start < e for s, e in arithmetic.spans)):
             # X48: "6,5 + 6,5 = 13 óra" sums two source figures (UC39); "egy 31 napos
             # hónap" is the month of "31 × 24 × 60 = 44 640 perc" (UC24)
+            continue
+        if value in _PERIOD_DAYS and any(str(value * per) in written for per in (24, 1440)):
+            # 39/3 (AB3, UC24): "31 napos, azaz 44 640 perces hónap" without the
+            # "31 × 24 × 60" written out: a calendar factor, marked, not a fabrication
+            if digits not in unchecked:
+                unchecked.append(digits)
+            if digits in bad:
+                bad.remove(digits)
             continue
         # X13: a day factor of a calculation the box could not check is marked instead
         if digits not in bad and digits not in unchecked:
@@ -566,69 +582,36 @@ def calculation_note(lang, figures, button=None):
     return text + (_CALCULATION_TASK[key] % button if button else _CALCULATION_SOURCES[key])
 
 
-# X48 (test 9, UC13): an answer withheld for its figures used to leave only the standard
-# refusal, with no source, though the passages held the data. The box gives the lines of
-# the sources that write the answer's checked figures instead, verbatim, with no result.
+# X48 (test 9, UC13) gave the source lines holding the answer's checked figures under the
+# head; 40/2 (AC2, .57 UC24/UC39): raw source rows in place of an answer read as the
+# answer (the report's wrong 99,92% among them), so an answer withheld for its figures
+# leaves a short explanation and the task suggestion only, never source rows.
 _WITHHELD_HEAD = {
-    "hu": "A válasz egyes számait (számolását) a box nem tudta a forrásokból ellenőrizni, "
-          "ezért a választ nem közli. A kérdéshez talált adatok a forrásokból, számolás "
-          "nélkül:",
+    "hu": "A válasz egyes számait (számolását) a box nem tudta a talált forrásrészletekből "
+          "ellenőrizni, ezért ellenőrizetlen számot tartalmazó választ nem közöl. Futtassa a "
+          "kérdést feladatként: ott a box a teljes fájlokból számol, és a számolást ellenőrzi.",
     "en": "The box could not check some figures (the calculation) of the answer against the "
-          "sources, so it does not give the answer. The data found for the question in the "
-          "sources, without calculation:",
-    "da": "Boksen kunne ikke kontrollere nogle af svarets tal (beregningen) mod kilderne og "
-          "giver derfor ikke svaret. De fundne data til spørgsmålet i kilderne, uden "
-          "beregning:",
-    "de": "Die Box konnte einige Zahlen (die Rechnung) der Antwort nicht anhand der Quellen "
-          "prüfen und gibt die Antwort daher nicht aus. Die zur Frage gefundenen Daten aus "
-          "den Quellen, ohne Rechnung:",
+          "retrieved passages, so it gives no answer with unchecked figures. Run the question "
+          "as a task: there the box computes from the whole files and checks the calculation.",
+    "da": "Boksen kunne ikke kontrollere nogle af svarets tal (beregningen) mod de fundne "
+          "uddrag og giver derfor ikke et svar med ukontrollerede tal. Kør spørgsmålet som en "
+          "opgave: der regner boksen ud fra hele filerne og kontrollerer beregningen.",
+    "de": "Die Box konnte einige Zahlen (die Rechnung) der Antwort nicht anhand der gefundenen "
+          "Textstellen prüfen und gibt daher keine Antwort mit ungeprüften Zahlen aus. Führen "
+          "Sie die Frage als Aufgabe aus: dort rechnet die Box mit den ganzen Dateien und "
+          "prüft die Rechnung.",
 }
-_MAX_WITHHELD_LINES = 8
-_WITHHELD_LINE_CHARS = 240
-_NOT_DOCUMENTS = ("graph-note", "search-note")
-_CLAUSE_RE = re.compile(r"(?<=[.;!?])\s+")
-_YEAR_DIGITS_RE = re.compile(r"(?:19|20)\d{2}")
 
 
 def withheld(lang, answer, contexts, ungrounded=(), button=None):
-    """The reply for an answer withheld for its figures: a short head, then up to
-    _MAX_WITHHELD_LINES lines (or clauses of a long line) of the source passages, verbatim
-    with their [#n], that write the answer's figures the sources hold. None when no line
-    does (the caller keeps the standard refusal)."""
-    cleaned = _CIT_RE.sub(" ", answer or "")
-    wanted = {n for n in _numbers(cleaned) - set(ungrounded or ())
-              if len(n) >= 2 and not _YEAR_DIGITS_RE.fullmatch(n)}
-    if not wanted:
-        return None
-    picked, covered = [], set()
-    for position, context in enumerate(contexts or [], 1):
-        if context.get("origin") in _NOT_DOCUMENTS:
-            continue
-        text = unicodedata.normalize("NFC", context.get("display") or context.get("text") or "")
-        for line in text.split("\n"):
-            line = line.strip().strip("|").strip()
-            pieces = [line] if len(line) <= _WITHHELD_LINE_CHARS else _CLAUSE_RE.split(line)
-            for piece in pieces:
-                piece = piece.strip()
-                found = _numbers(piece) & wanted
-                if not found or found <= covered or not piece:
-                    continue
-                if len(piece) > _WITHHELD_LINE_CHARS:
-                    piece = piece[:_WITHHELD_LINE_CHARS].rstrip() + "…"
-                picked.append("- %s [#%d]" % (piece, position))
-                covered |= found
-                if len(picked) >= _MAX_WITHHELD_LINES:
-                    break
-            if len(picked) >= _MAX_WITHHELD_LINES:
-                break
-        if len(picked) >= _MAX_WITHHELD_LINES:
-            break
-    if not picked:
-        return None
+    """The reply for an answer withheld for its figures: a short explanation and the task
+    suggestion, with the task button's label when the interface has one; no source row
+    and no figure of the answer. `answer`, `contexts` and `ungrounded` are kept for the
+    callers."""
     key = _lang_key(lang)
-    text = _WITHHELD_HEAD[key] + "\n\n" + "\n".join(picked)
+    text = _WITHHELD_HEAD[key]
     if button:
-        text += "\n\n" + (_CALCULATION_TASK[key] % button).strip()
+        text += (_CALCULATION_TASK[key] % button).rstrip()
     return text
 
 

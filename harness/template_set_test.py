@@ -154,6 +154,8 @@ class TemplateSetTest(unittest.TestCase):
         self.assertTrue(ts._found("1939", ["1939 millió ft"]))
         self.assertFalse(ts._found("1939", ["11 939", "1 9390"]))
         self.assertTrue(ts._found("2117", [ts.norm("2\u00a0117")]))
+        self.assertTrue(ts._found("10560", ["total orders: 10,560 in november"]))
+        self.assertFalse(ts._found("10560", ["10,5600"]))
 
     def test_references_expand_ranges_and_sheet_names(self):
         refs = ts.references("SUM('Napi adatok'!C2:C4)+B5-Paraméterek!B2+IF(A1=\"B9\",1,0)",

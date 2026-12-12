@@ -28,7 +28,9 @@ without output). Here such a task is written from the documents' text instead:
                              signed by `sender` (stop `letter_template`, partial). Otherwise
                              without texts or a usable reply: `result` fails with the stop
                              `no_text` and the report says why: never "done" without an
-                             output.
+                             output. 36/3: a letter's findings (letter_findings) are its
+                             material and its control; one it leaves out makes it partial
+                             unless the code could add it.
     keep_sections(report, previous, message)
                              W5: a refinement's text gets back the parts of the text it
                              refines that its message did not name and it lost.
@@ -47,7 +49,8 @@ import task_report
 PROSE_FAILED = "failed"
 NO_TEXT = "no_text"
 # A stop the text cannot make up for: the model is gone, a limit is reached.
-_HARD_STOPS = ("model_error", "cancelled", "model_call_limit", "time_limit")
+_HARD_STOPS = ("model_error", "model_timeout", "model_context", "cancelled", "model_call_limit",
+               "time_limit")
 _DOC_WORD = re.compile(
     r"\b(?:word\b|docx\b|dotx\b|dokument|document|osszefoglal|summary|zusammenfass|"
     r"resume\b|sammendrag|level\b|levelet|letter\b|brief\b|memo\b|jegyzokonyv|minutes\b|"
@@ -151,24 +154,33 @@ def finish(result, model, texts, store=None, background="", context=None, previo
     is asked once more, simpler (without the computed tables); still none, the code
     words a template letter (task_report.letter_template, signed by `sender`: {"name",
     "role", "company"}) with the tables, the result partial with the stop
-    `letter_template` saying why."""
+    `letter_template` saying why. 36/3 (Z4): a letter is written from the task's
+    findings (task_report.letter_findings_of, before the writer); one it leaves out is
+    asked for again, then added by the code or the result is partial with a failed
+    control (letter_findings, ADAPTER_LETTER_FINDINGS)."""
     texts = [(path, text) for path, text in texts or () if str(text or "").strip()]
     written = dict(result, status=office_agent.DONE, error=None)
     is_letter = letter(result.get("request"))
     stands_for = letter_steps(result) if is_letter else []
+    findings, findings_error = task_report.letter_findings_of(
+        written, model, texts, context, store=store) if is_letter else (None, None)
     report = task_report.describe_prose(written, model, store=store, texts=texts,
                                         background=background, context=context,
-                                        letter=is_letter, stands_for=stands_for) \
+                                        letter=is_letter, stands_for=stands_for,
+                                        findings=findings, findings_error=findings_error) \
         if texts else None
     if report is None and is_letter and texts and any(
             table.get("rows") for table in result.get("tables") or []):
         report = task_report.describe_prose(dict(written, tables=[]), model, store=store,
                                             texts=texts, background=background,
                                             context=context, letter=True,
-                                            stands_for=stands_for)
+                                            stands_for=stands_for, findings=findings,
+                                            findings_error=findings_error)
     if report is not None:
         keep_sections(report, previous, result.get("request"))
-        status = office_agent.PARTIAL if report["not_computed"] else office_agent.DONE
+        # 36/3 (Z4): a letter leaving out a finding of the task is partial
+        status = office_agent.PARTIAL if report["not_computed"] or \
+            (report.get("findings") or {}).get("missing") else office_agent.DONE
         if status != office_agent.DONE:
             report.update(status=status, status_line=task_report.phrase(
                 "status_" + status, report["lang"]))
@@ -176,7 +188,8 @@ def finish(result, model, texts, store=None, background="", context=None, previo
                       text=report["summary"] or report["title"])
         return report
     if is_letter and (texts or any(table.get("rows") for table in result.get("tables") or [])):
-        report = task_report.letter_template(result, stands_for=stands_for, sender=sender)
+        report = task_report.letter_template(result, stands_for=stands_for, sender=sender,
+                                             findings=findings, texts=texts)
         result.update(status=office_agent.PARTIAL, prose=True, text=report["title"], error={
             "code": "letter_template", "message": "the language model gave no usable letter "
                                                   "text: a template letter is given"})

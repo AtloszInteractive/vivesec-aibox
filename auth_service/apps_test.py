@@ -284,6 +284,20 @@ class TunnelAppTest(AppsTestCase):
         self.assertNotIn("vvs_user", self.verifier(config.DEFAULT_AUDIENCE).verify_token(
             self.auth.issue_tunnel_token(VVS_USER)["token"]))
 
+    def test_a_paired_box_tunnel_names_its_vivesecbox_user_to_the_paired_app(self):
+        # Y2: the tunnel front checks the paired ViVeSecBox, so its user reaches its drives
+        # in the paired app without a link; main and an unpaired box stay as they were.
+        self.office_user("anna")
+        tunnel.write_map(self.auth.settings.tunnel_users_file, {VVS_USER: "anna", OTHER_VVS: "anna"})
+        verifier = self.verifier(self.auth.settings.app_audience("office"))
+        self.assertNotIn("vvs_user", verifier.verify_token(
+            self.auth.issue_tunnel_token(OTHER_VVS, app="office")["token"]))
+        self.auth.settings.tunnel_paired_box = True
+        self.assertEqual(verifier.verify_token(
+            self.auth.issue_tunnel_token(OTHER_VVS, app="office")["token"])["vvs_user"], OTHER_VVS)
+        self.assertNotIn("vvs_user", self.verifier(config.DEFAULT_AUDIENCE).verify_token(
+            self.auth.issue_tunnel_token(OTHER_VVS)["token"]))
+
     def test_only_main_creates_tunnel_users_or_makes_the_owner_an_administrator(self):
         self.auth.settings = config.Settings(data_dir=self.dir, apps=["office"], paired_apps=["office"],
                                              tunnel_autocreate="analyst", tunnel_owner_admin=True)
@@ -548,6 +562,41 @@ class LinkServiceTest(AppsTestCase):
         self.assertEqual((answer["state"], answer["drives"]), ("revoked", []))
         base = self.serve(None)
         self.assertEqual(self.call(base, "/auth/link/principal", body, link)[0], 404)
+
+    def test_the_principal_key_asks_only_the_principal_of_its_own_apps(self):
+        self.auth.settings = config.Settings(data_dir=self.dir, apps=["office"], paired_apps=["office"],
+                                             principal_apps=["main"])
+        self.create("cecil", roles=["analyst"], drives=["/storage/drives/cases/"])
+        principal_key = b"principal-key-0123456789abcdef0123456"
+        server = service.AuthServer(("127.0.0.1", 0), self.auth, SERVICE_KEY, link_key=LINK_KEY,
+                                    principal_key=principal_key)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = "http://127.0.0.1:%d" % server.server_address[1]
+        key = {service.LINK_KEY_HEADER: principal_key.decode()}
+        status, answer = self.call(base, "/auth/link/principal", {"username": "cecil", "app": "main"}, key)
+        self.assertEqual((status, answer["state"], answer["drives"]),
+                         (200, "active", ["/storage/drives/cases/"]))
+        # Not an app of AUTH_PRINCIPAL_APPS, and not a key of the other link calls.
+        self.assertEqual(self.call(base, "/auth/link/principal", {"username": "cecil", "app": "office"},
+                                   key)[1]["error"], "not_principal_app")
+        self.assertEqual(self.call(base, "/auth/link/account", {"vvs_user": VVS_USER, "app": "office"},
+                                   key)[0], 401)
+        # The link key still asks the paired app only.
+        self.assertEqual(self.call(base, "/auth/link/principal", {"username": "cecil", "app": "main"},
+                                   {service.LINK_KEY_HEADER: LINK_KEY.decode()})[1]["error"], "not_paired")
+        self.auth.update_user("cli", "cecil", status="suspended", root=True)
+        answer = self.call(base, "/auth/link/principal", {"username": "cecil", "app": "main"}, key)[1]
+        self.assertEqual((answer["state"], answer["drives"]), ("suspended", []))
+
+    def test_principal_apps_come_from_the_environment(self):
+        warnings = []
+        settings = config.Settings.from_env({"AUTH_APPS": "office", "AUTH_PRINCIPAL_APPS": "main,nope",
+                                             "AUTH_PRINCIPAL_KEY_FILE": "/x/principal.key"},
+                                            warnings.append)
+        self.assertEqual((settings.principal_apps, settings.principal_key_file), (["main"], "/x/principal.key"))
+        self.assertEqual(len(warnings), 1)
 
     def test_the_paired_adapter_administers_the_office_for_the_owner_with_the_link_key(self):
         self.auth.settings = config.Settings(data_dir=self.dir, apps=["office"], paired_apps=["office"],

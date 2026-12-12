@@ -24,11 +24,16 @@ seeded from the image on the first deploy), so it survives a redeploy and can
 be updated offline: `fetch-defs` runs freshclam on a connected machine into an
 empty directory (which yields whole, signed .cvd files); the directory travels
 on a USB stick; `update-defs` checks the ClamAV signature of every file
-(sigtool, in a throwaway container without network), refuses an older version
-than the installed one, swaps the files, reloads clamd, checks the new version
-and EICAR, and puts the previous files back if anything fails. On an offline
-box freshclam stays off (AIBOX_CLAMAV_FRESHCLAM=off, the default). Only docker
-is needed (no sudo). A failed start brings the previous container back.
+(sigtool, in a throwaway container without network) and that the file is the
+database its name says (a signed bytecode.cvd named main.cvd would pass the
+version check), refuses an older version than the installed one, swaps the
+files, reloads clamd, checks the new version and EICAR, and puts the previous
+files back if anything fails. A redeploy (a new release's image) installs the
+image's own database the same way when it is newer than the installed one;
+it never goes back to an older one. On an offline box freshclam stays off
+(AIBOX_CLAMAV_FRESHCLAM=off, the default). Only docker is needed (no sudo). A
+failed start brings the previous container and database back. On the Spark an
+administrator starts both from the web UI (matrix_updater/clamav_defs.py).
 
 Settings: AIBOX_CLAMAV_IMAGE (clamav/clamav-debian:1.4), AIBOX_CLAMAV_PORT
 (3310), AIBOX_CLAMAV_MEMORY (3g), AIBOX_CLAMAV_MAX_MB (300),
@@ -170,38 +175,84 @@ def helper(config, script, mounts, args=(), network="none"):
 
 
 def seed_db(config):
-    """First deploy: copy the image's database into AIBOX_CLAMAV_DB_DIR."""
+    """First deploy: copy the image's database into AIBOX_CLAMAV_DB_DIR. True when it did."""
     script = ('[ -e /db/main.cvd ] && exit 0; cp -p /var/lib/clamav/*.cvd /db/; '
               'cp -p /var/lib/clamav/*.cld /db/ 2>/dev/null || true; '
               'chown -R clamav:clamav /db; chmod 755 /db; echo SEEDED')
     out = helper(config, script, [config["db_dir"] + ":/db"])
     if out:
         print("%s %s from the image" % (out, config["db_dir"]), flush=True)
+    return bool(out)
+
+
+IMAGE_COPY = ".image"
+
+
+def refresh_db(config):
+    """A redeploy (e.g. a new release) brings the image's database: its signed files that are newer
+    than the installed ones replace them (the previous ones kept for undo_swap). Never an older
+    one: an administrator may have installed newer definitions since the image was built. Returns
+    the files swapped in; a problem with the image's files only keeps the installed ones."""
+    if seed_db(config):
+        return []
+    staged = os.path.join(config["db_dir"], IMAGE_COPY)
+    helper(config, 'rm -rf /db/%s; mkdir /db/%s; cp -p /var/lib/clamav/*.cvd /db/%s/' % ((IMAGE_COPY,) * 3),
+           [config["db_dir"] + ":/db"])
+    try:
+        names = [base + ".cvd" for base in DATABASES if os.path.isfile(os.path.join(staged, base + ".cvd"))]
+        new = sig_info(config, staged, names)
+        current = installed_info(config)
+        try:
+            plan = plan_update(new, current, skip_older=True)
+        except SystemExit as e:
+            print("IMAGE_DEFS_SKIPPED %s" % e, flush=True)
+            return []
+        if plan:
+            helper(config, SWAP, [config["db_dir"] + ":/db", staged + ":/in:ro"], plan)
+            print("IMAGE_DEFS %s" % " ".join("%s %s" % (n, new[n]["version"]) for n in plan), flush=True)
+        return plan
+    finally:
+        helper(config, "rm -rf /db/%s" % IMAGE_COPY, [config["db_dir"] + ":/db"])
 
 
 def parse_sigtool(text):
-    """{file: {"version", "build", "signed"}} from `sigtool --info` sections."""
+    """{file: {"version", "build", "signed", "content"}} from `sigtool --info` sections;
+    content: the .info member the file's archive holds (main.info for main.cvd)."""
     out, current = {}, None
     for line in text.splitlines():
         if line.startswith("== "):
             current = line[3:].strip()
-            out[current] = {"version": None, "build": None, "signed": False}
+            out[current] = {"version": None, "build": None, "signed": False, "content": None}
         elif current:
             key, _, value = line.partition(":")
             if key.strip() == "Version" and value.strip().isdigit():
                 out[current]["version"] = int(value.strip())
             elif key.strip() == "Build time":
                 out[current]["build"] = value.strip()
+            elif key == "Contents" and re.match(r"^[a-z]+\.info$", value.strip()):
+                out[current]["content"] = value.strip()
             elif line.strip() == "Verification OK.":
                 out[current]["signed"] = True
     return out
 
 
+# sigtool checks the ClamAV signature; the archive after the 512-byte header names the database
+# (main.info, daily.info, bytecode.info). Run on files that may be hostile: no network, time limits.
+SIG_INFO = r'''for f in "$@"; do echo "== $f"; timeout 300 sigtool --info "/d/$f" 2>&1 || true
+echo "Contents:$(tail -c +513 "/d/$f" 2>/dev/null | timeout 300 tar -tzf - 2>/dev/null | grep -E '^[a-z]+\.info$' | head -n 1)"
+done'''
+
+
 def sig_info(config, directory, names):
     if not names:
         return {}
-    script = 'for f in "$@"; do echo "== $f"; sigtool --info "/d/$f" 2>&1 || true; done'
-    return parse_sigtool(helper(config, script, [directory + ":/d:ro"], names))
+    return parse_sigtool(helper(config, SIG_INFO, [directory + ":/d:ro"], names))
+
+
+def installed_info(config):
+    """sigtool info of the installed files, by database name (main, daily, bytecode)."""
+    return {name.rsplit(".", 1)[0]: info for name, info in
+            sig_info(config, config["db_dir"], list(installed(config).values())).items()}
 
 
 def installed(config):
@@ -214,16 +265,20 @@ def installed(config):
     return out
 
 
-def plan_update(new, current, allow_older=False):
-    """Files to install: signed, newer than the installed ones (tested)."""
-    unsigned = sorted(name for name, info in new.items() if not info["signed"] or not info["version"])
-    if unsigned:
-        raise SystemExit("signature check failed, nothing installed: %s" % ", ".join(unsigned))
+def plan_update(new, current, allow_older=False, skip_older=False):
+    """Files to install: signed, the database their name says, newer than the installed ones (tested).
+    skip_older: an older file is left out instead of stopping everything."""
+    bad = sorted(name for name, info in new.items() if not info["signed"] or not info["version"]
+                 or info.get("content") != name[:-4] + ".info")
+    if bad:
+        raise SystemExit("signature or content check failed, nothing installed: %s" % ", ".join(bad))
     plan = []
     for name, info in sorted(new.items()):
         old = current.get(name[:-4])
         if old and old["version"]:
             if info["version"] < old["version"] and not allow_older:
+                if skip_older:
+                    continue
                 raise SystemExit("%s is version %d, older than the installed %d (--allow-older)"
                                  % (name, info["version"], old["version"]))
             if info["version"] == old["version"]:
@@ -267,8 +322,15 @@ def reload_and_check(config, expect_daily):
     raise RuntimeError("clamd did not load daily version %s within 5 minutes" % expect_daily)
 
 
-def update_defs(source, allow_older=False):
-    config = settings()
+def undo_swap(config, plan):
+    helper(config, UNDO, [config["db_dir"] + ":/db"], plan)
+
+
+def update_defs(source, allow_older=False, config=None):
+    """Install the signed .cvd files of `source`. Returns {"result": "updated" | "up_to_date",
+    "files": {name: {version, build}}, "installed": [names], "clamd": version}; SystemExit or
+    RuntimeError when nothing was installed (or the previous files were put back)."""
+    config = config or settings()
     source = host_dir(source, "the definitions directory")
     names = [base + ".cvd" for base in DATABASES if os.path.isfile(os.path.join(source, base + ".cvd"))]
     ignored = sorted(n for n in os.listdir(source)
@@ -279,19 +341,17 @@ def update_defs(source, allow_older=False):
         raise SystemExit("no main.cvd, daily.cvd or bytecode.cvd in %s" % source)
     new = sig_info(config, source, names)
     for name in names:
-        new.setdefault(name, {"version": None, "build": None, "signed": False})
-    current_files = installed(config)
-    current = {base: info for base, info in
-               ((n.rsplit(".", 1)[0], i) for n, i in sig_info(config, config["db_dir"],
-                                                               list(current_files.values())).items())}
+        new.setdefault(name, {"version": None, "build": None, "signed": False, "content": None})
+    current = installed_info(config)
     plan = plan_update(new, current, allow_older)
     for name in names:
         print("%-13s %s  version %s (%s)%s" % (name, "signed" if new[name]["signed"] else "UNSIGNED",
                                               new[name]["version"], new[name]["build"],
                                               "" if name in plan else "  - already installed"), flush=True)
+    files = {name: {"version": new[name]["version"], "build": new[name]["build"]} for name in names}
     if not plan:
         print("UP_TO_DATE")
-        return
+        return {"result": "up_to_date", "files": files, "installed": [], "clamd": None}
     mounts = [config["db_dir"] + ":/db", source + ":/in:ro"]
     helper(config, SWAP, mounts, plan)
     running = (inspect(CONTAINER) or {}).get("State", {}).get("Running")
@@ -300,7 +360,7 @@ def update_defs(source, allow_older=False):
         if running:
             print("RELOAD " + reload_and_check(config, expect), flush=True)
     except BaseException:
-        helper(config, UNDO, [config["db_dir"] + ":/db"], plan)
+        undo_swap(config, plan)
         if running:
             try:
                 clamd_call(config["port"], b"zRELOAD\0", timeout=30)
@@ -310,14 +370,16 @@ def update_defs(source, allow_older=False):
         raise
     version = clamd_call(config["port"], b"zVERSION\0", timeout=10) if running else "clamd not running"
     print("DEFS_UPDATED %s (%s)" % (" ".join(plan), version), flush=True)
+    return {"result": "updated", "files": files, "installed": plan, "clamd": version}
 
 
+# freshclam drops to the clamav user, which may not reach /out (the root updater's work folder is
+# 0700), so it downloads inside the container; its messages go to stderr for the error report.
 FETCH = r'''set -e
-rm -rf /out/.fetch; mkdir /out/.fetch; chown clamav:clamav /out/.fetch
-freshclam --stdout --datadir=/out/.fetch --config-file=/etc/clamav/freshclam.conf
-for b in main daily bytecode; do [ -f /out/.fetch/$b.cvd ] || { echo "freshclam left no $b.cvd" >&2; exit 3; }; done
-mv -f /out/.fetch/main.cvd /out/.fetch/daily.cvd /out/.fetch/bytecode.cvd /out/
-rm -rf /out/.fetch
+rm -rf /tmp/fetch; mkdir /tmp/fetch; chown clamav:clamav /tmp/fetch
+freshclam --stdout --datadir=/tmp/fetch --config-file=/etc/clamav/freshclam.conf >&2
+for b in main daily bytecode; do [ -f /tmp/fetch/$b.cvd ] || { echo "freshclam left no $b.cvd" >&2; exit 3; }; done
+cp /tmp/fetch/main.cvd /tmp/fetch/daily.cvd /tmp/fetch/bytecode.cvd /out/
 chown "$1" /out/main.cvd /out/daily.cvd /out/bytecode.cvd'''
 
 
@@ -329,8 +391,8 @@ def sha256(path):
     return h.hexdigest()
 
 
-def fetch_defs(target):
-    config = settings()
+def fetch_defs(target, config=None):
+    config = config or settings()
     os.makedirs(target, exist_ok=True)
     target = host_dir(target, "the target directory")
     owner = "%d:%d" % (os.getuid(), os.getgid()) if hasattr(os, "getuid") else "0:0"
@@ -350,6 +412,7 @@ def fetch_defs(target):
         print("%-13s version %s (%s)" % (n, info[n]["version"], info[n]["build"]))
     print("DEFS_FETCHED %s - copy the directory to the USB stick, then on the box: "
           "python3 clamav_deploy.py update-defs <stick>/<dir>" % target)
+    return manifest
 
 
 def deploy():
@@ -360,7 +423,7 @@ def deploy():
         print("PULL " + config["image"], flush=True)
         command("docker", "pull", "-q", config["image"])
     previous = inspect(CONTAINER)
-    seed_db(config)
+    refreshed = refresh_db(config)
     parked = None
     if previous:
         parked = CONTAINER + "-prev-" + stamp
@@ -377,6 +440,9 @@ def deploy():
                               text=True, capture_output=True)
         print((logs.stdout + logs.stderr)[-3000:], flush=True)
         subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)
+        if refreshed:
+            undo_swap(config, refreshed)
+            print("ROLLED_BACK: the previous definitions are in place again", flush=True)
         if parked:
             command("docker", "rename", parked, CONTAINER)
             command("docker", "start", CONTAINER)

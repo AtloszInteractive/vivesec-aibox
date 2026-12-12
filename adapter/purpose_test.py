@@ -51,7 +51,8 @@ class PurposeTest(unittest.TestCase):
         self.assertEqual({}, purpose.parse({"case_ref": "x"}, purpose.settings({})))
         self.assertEqual({"mode": "required", "fields": ["case_ref", "legal_basis"],
                           "require": "any", "legal_bases": ["Bv. tv. 21. §", "Infotv. 5. §"],
-                          "case_ref_pattern": r"BV-\d{4}/\d+", "case_ref_example": None},
+                          "case_ref_pattern": r"BV-\d{4}/\d+", "case_ref_example": None,
+                          "case_numbering": False},
                          purpose.public(required))
 
     def test_the_example_of_the_form_is_shown_only_when_the_pattern_takes_it(self):
@@ -89,6 +90,31 @@ class PurposeTest(unittest.TestCase):
         self.assertEqual("both", typo["fields"])  # the stricter one
         self.assertEqual({}, purpose.parse({}, purpose.settings(
             {"ADAPTER_PURPOSE": "optional", "ADAPTER_PURPOSE_FIELDS": "case_ref"})))
+
+    def test_the_administrators_choice_over_the_configuration(self):
+        """AB8: the company-profile choice; never chosen keeps the configuration."""
+        bv = purpose.settings({"ADAPTER_PURPOSE": "required", "ADAPTER_PURPOSE_FIELDS": "case_ref",
+                               "ADAPTER_CASE_REF_PATTERN": r"\d{4}/\d+(/\d+)?"})
+        new = purpose.settings({})
+        self.assertIs(bv, purpose.effective(bv, None))
+        self.assertIs(bv, purpose.effective(bv, True))
+        self.assertIs(new, purpose.effective(new, None))
+        self.assertIs(new, purpose.effective(new, False))
+        relaxed = purpose.effective(bv, False)
+        self.assertEqual(("optional", "case_ref"), (relaxed["mode"], relaxed["fields"]))
+        self.assertEqual({}, purpose.parse({}, relaxed))
+        with self.assertRaises(purpose.PurposeError):
+            purpose.parse({"case_ref": "R-1"}, relaxed)  # a given one still has the form
+        asked = purpose.effective(new, True)
+        self.assertEqual(("required", ["case_ref"], "all"),
+                         (asked["mode"], purpose.public(asked)["fields"],
+                          purpose.public(asked)["require"]))
+        with self.assertRaises(purpose.PurposeError):
+            purpose.parse({"legal_basis": "x"}, asked)
+        both = purpose.settings({"ADAPTER_PURPOSE": "optional", "ADAPTER_PURPOSE_FIELDS": "both"})
+        self.assertEqual(("required", "both"), (purpose.effective(both, True)["mode"],
+                                                purpose.effective(both, True)["fields"]))
+        self.assertEqual("required", bv["mode"])  # the configuration itself is not changed
 
 
 class QueryLogTest(unittest.TestCase):
@@ -315,6 +341,25 @@ class PurposeHttpTest(unittest.TestCase):
             status, out = self.request("ui/query", {"query": "Ki?"})
         self.assertEqual(200, status, out)
         self.assertEqual([], self.records())
+
+    def test_the_company_profile_choice_turns_the_case_reference_off(self):
+        """AB8: required by the configuration, not required by the administrator:
+        the question is answered without one and logged with an empty case."""
+        import company_profile
+        import templates
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        company = company_profile.CompanyProfile(templates.TemplateStore(temp.name))
+        company.set_case_ref_required(False, "admin", 0)
+        with patch.object(self.service, "COMPANY", company):
+            self.assertEqual("optional", self.request("status", {})[1]["app"]["purpose"]["mode"])
+            status, out = self.request("ui/query", {"query": "Ki látogatta Kovács Jánost?"})
+            self.assertEqual(200, status, out)
+            company.set_case_ref_required(True, "admin", 1)
+            status, out = self.request("ui/query", {"query": "Ki?"})
+            self.assertEqual((428, "purpose_required"), (status, out["error"]))
+        record, = [r for r in self.records() if r.get("kind") == "ask"]
+        self.assertEqual((None, None), (record["case_ref"], record["legal_basis"]))
 
     def test_the_log_view_shows_an_analyst_their_own_records_and_a_leader_all(self):
         log = self.service.QUERY_LOG

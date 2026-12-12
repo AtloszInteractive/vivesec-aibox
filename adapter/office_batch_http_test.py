@@ -5,8 +5,10 @@ first files; a batched run builds and runs each batch on its own and the code
 adds the batches' counts and totals up. The engine is the real one, the model a
 script that writes the SQL over the tables it is shown: these tests say nothing
 about a real model's answers or about the time a real batch takes."""
+import base64
 import json
 import re
+import socket
 import unittest
 
 import gpu_gate
@@ -15,6 +17,7 @@ import office_suggest
 import office_task
 from office_agent_test import plan, sql, step
 from office_suggest_http_test import SuggestHttpCase
+from office_task_http_test import TaskRag
 from store_http_test import ROOM
 from task_report_test import editor
 
@@ -202,6 +205,75 @@ class BatchedRunTest(LargeFolderCase):
         self.assertEqual(len(job["result"]["tables"][1]["rows"]), 12)
         self.assertEqual(self.model.calls, [])
         self.assertEqual(job["draft"]["editor"]["status"], "none")
+
+
+class TextRag(TaskRag):
+    """The task's fake RAG, with the text of a .txt document."""
+
+    def post_json(self, path, body):
+        if path == "/rag/extract_document" and body["path"].endswith(".txt"):
+            self.calls.append((path, body["path"]))
+            return {"ok": True, "document": {
+                "text": base64.b64decode(body["content_b64"]).decode("utf-8"),
+                "truncated": False, "warnings": [], "tables": []}}
+        return super().post_json(path, body)
+
+
+class LateModel:
+    """Every call runs past its time-out (the GPU was busy)."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, system, user, history=None, num_predict=None, timeout=None,
+                 sampling=None, think=None):
+        self.calls.append(system[:40])
+        raise socket.timeout("timed out")
+
+
+class DocumentAmountsTest(SuggestHttpCase):
+    """AE9 (test 15): 292 quotes in batches, every model call past its time-out: the run
+    still counts the quotes and adds their gross amounts up (the code reads them)."""
+    QUOTES = ROOM + "/ajanlatok"
+
+    def setUp(self):
+        super().setUp()
+        self.rag = TextRag()
+        self.service.rag_post_json = self.rag.post_json
+        self.model = LateModel()
+        self.store.make_dirs(self.QUOTES)
+        for index in range(130):
+            gross = 1000 + index
+            text = "" if index % 50 == 7 else (
+                "Árajánlat %d\nNettó összesen: %d Ft\nÁFA (27%%): %d Ft\n"
+                "Bruttó összesen: %d Ft\n" % (index, gross - 200, 200, gross))
+            path = "%s/a_%03d.txt" % (self.QUOTES, index)
+            with open(self.store._local(path), "wb") as handle:
+                handle.write(text.encode("utf-8"))
+            self.service._store_index(path)
+
+    def test_the_count_and_the_gross_total_come_from_the_code(self):
+        status, body = self.chat("Add össze az ajánlatok bruttó összegét az ajanlatok "
+                                 "mappában", office_mode="task")
+        self.assertEqual(status, 200, body)
+        proposal = body["office_proposal"]
+        self.assertEqual(proposal["coverage"]["batches"], 2)
+        status, out = self.proposal("start", proposal["proposal_id"], run="batches")
+        self.assertEqual(status, 202, out)
+        self.wait(out["job_id"])
+        job = self.task("get", out["job_id"])[1]
+        self.assertEqual((job["status"], job["task_status"]), ("done", "partial"), job)
+        self.assertEqual(job["result"]["error"]["code"], "model_timeout")
+        summary = job["result"]["tables"][0]
+        read = [i for i in range(130) if i % 50 != 7]
+        # AG1: compared on their amounts, no document repeats another
+        self.assertEqual(summary["rows"], [["HUF", 130, 127, 0, 3, sum(800 + i for i in read),
+                                            200 * 127, sum(1000 + i for i in read), 0, 0,
+                                            0, sum(800 + i for i in read),
+                                            sum(1000 + i for i in read)]])
+        self.assertEqual(len(job["result"]["tables"][2]["rows"]), 3)
+        self.assertIn("nem válaszolt időben", json.dumps(job["draft"], ensure_ascii=False))
+        self.assertIn("a rendszer számolta ki", " ".join(job["draft"]["assumptions"]))
 
 
 if __name__ == "__main__":

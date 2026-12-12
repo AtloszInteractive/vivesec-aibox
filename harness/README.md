@@ -404,3 +404,45 @@ python template_eval.py run --out <mappa> --runs 3 --scenarios napi_jelentes.tas
 python template_eval.py summary --out <mappa> --before <korábbi mérés mappája>
 python template_eval.py rescore --out <mappa> --set template_out   # a mentett kimenetek újrapontozása
 ```
+
+A `--deck-render-url http://127.0.0.1:8086` kapcsolóval (a deck renderer, `deck_render/`) a
+modell által tervezett deck a box vizuális ellenőrzésén is átmegy (`deck_vision`, egy modellhívás
+a diák képeivel, `deck_check` fázis); a `run.json` `deck_vision` mezője a talált és a javított
+hibákat mutatja. Nélküle nincs ellenőrzés, ahogy a renderer nélküli boxon.
+
+## Prezentációk mérése (Office AI, 8. pont)
+
+A `deck_set.py` 8 prezentációs esetet generál, determinisztikusan. Az esetek magyar és angol
+kérést, táblás (CSV, XLSX) és szöveges (TXT, DOCX) forrást, vázlatfájlt (`*vazlat*`,
+`*outline*`) és kért diacímeket fednek le, céges `.potx` mintával és a box saját mesterével. Az
+esetek `case.json` fájljának `deck` blokkja írja le, mit kell mutatnia a decknek: a nyelvet, a
+diaszám sávját, és hogy elvárt-e diagram, tábla és KPI. A `deck_eval.py` az eseteket a box
+feladatútján futtatja (`template_eval.run_task`), és minden kimenetet két szempontból pontoz: a
+tények a `template_score`, a kinézet a `deck_score` szerint (diák, pontok diánként, diagram,
+tábla, KPI, üres és zsúfolt diák, kilógó szöveg, a box jegyzete a levágott tábla alatt, idegen
+nyelvű szavak, ismétlődés, helyőrző, nyers oszlopnév, nyers szám a táblában (`0.9351`,
+`63.0000`), belső útvonal (`/storage/...`), és félrevezető diagram: vonaldiagram, amelynek
+sorozatai az időszakok, a tengelyén pedig nincs időszak, vagy ismétlődő kategória). Rögzíti a
+`deck_vision` találatait is. A deck jegy 5-ről indul, és
+problémafajtánként eggyel csökken. A végső ítéletet a kontaktlapok (`run-<n>/sheet.png`) kézi
+átnézése adja.
+
+```powershell
+ssh -N -L 18094:127.0.0.1:8094 vvsaibadmin@192.168.0.161   # a Spark GPU-kapuja, külön ablakban
+$env:PYTHONIOENCODING = "utf-8"
+python deck_set.py generate --out C:\temp\deckmeres\set     # alapértelmezés: harness/deck_out
+python deck_eval.py run --set C:\temp\deckmeres\set --out <mappa> --soffice --runs 2
+python deck_eval.py run --set ... --out ... --scenarios hu_tabla_terv en_table_plan --no-vision
+python deck_eval.py summary --out <mappa> --before <korábbi mérés mappája>
+python deck_eval.py rescore --set C:\temp\deckmeres\set --out <mappa> --soffice
+```
+
+A `--soffice [PATH]` kapcsoló a helyi LibreOffice-t használja (alapértelmezés: `C:\Program
+Files\LibreOffice\program\soffice.exe`; PyMuPDF kell hozzá). Ezzel készülnek a `deck_vision`
+képei, az `output.pdf` (a lapról kilógó szöveget ebből méri) és a kontaktlap. A
+`--deck-render-url` helyette a box rendererét használja alagúton át; ekkor csak képek készülnek,
+kilógásmérés nincs. Renderelő nélkül a deck pontozása megmarad, de nincs vizuális ellenőrzés és
+nincs kontaktlap. Az alapértelmezett modell: `qwen4:35b-a3b`, num_ctx 65536, think off (mint a
+boxon). A `summary.md` esetenként és futásonként sorolja fel az eredményeket. A unit tesztek
+(`deck_*_test.py`) mockolt modellel futnak, ezért a valódi modell deckjeiről nem mondanak semmit.
+A nyelvi és a zsúfoltsági jelzés heurisztika.

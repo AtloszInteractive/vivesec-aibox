@@ -1,5 +1,7 @@
+import collections
 import os
 import re
+import threading
 import unicodedata
 
 
@@ -36,6 +38,31 @@ def stem_matches(key, words):
     """Does one keyword (stem()) match a chunk's set of terms()?"""
     text, prefix = key
     return any(word.startswith(text) for word in words) if prefix else text in words
+
+
+# 42/6 (AE12): the query repair (reaccent) reads a one-letter typo of a corpus word
+# as that word; the keyword search looks for both, the typed word and the repaired one.
+REPAIRED_TERMS = 8
+
+
+def repaired_terms(question, repaired):
+    """The terms() of the repaired questions that the question itself does not have
+    (accents do not count: terms() drops them), at most REPAIRED_TERMS."""
+    typed = set(terms(question, limit=None))
+    extra = []
+    for text in repaired:
+        extra += [term for term in terms(text or "", limit=None)
+                  if term not in typed and term not in extra]
+    return extra[:REPAIRED_TERMS]
+
+
+def lexical_terms(question, repaired=(), with_stems=False):
+    """The keywords the lexical search runs with: the question's terms() (or
+    stems()) and those of its repaired forms (repaired_terms)."""
+    extra = repaired_terms(question, repaired)
+    if with_stems:
+        return list(dict.fromkeys(stems(question) + [stem(term) for term in extra]))
+    return list(dict.fromkeys(terms(question) + extra))
 
 
 def match_source(path, sources):
@@ -122,6 +149,61 @@ def fuse(dense, lexical, evidence=()):
             scores[chunk_id] = scores.get(chunk_id, 0.0) + weight / (60 + rank)
     ranked = sorted(scores, key=lambda chunk_id: (-scores[chunk_id], chunk_id))
     return list(dict.fromkeys(list(evidence)[:3] + ranked))
+
+
+# -- the same question, the same passages (36/1, Z1) -----------------------------------
+# A run of the same request must get the same passages in the same order. Two things
+# broke that: hits of an equal cosine score kept the order the index handed them over
+# in (the vec0 KNN's, a corpus's), and the question was embedded again at every search,
+# on a model server that batches requests and so gives a few ulps more or less each
+# time: enough to swap two passages a hair apart, or to move one across the k-th place.
+# The score is compared at SCORE_DIGITS (the precision a hit reports) with the chunk id
+# deciding a tie, and a question's vector is computed once per process (QueryVectors).
+SCORE_DIGITS = 6
+QUERY_VECTORS_MAX = 256
+
+
+def rank_key(score, chunk_id):
+    """Sort key of a hit, best first: the score, then the chunk id."""
+    return -round(float(score), SCORE_DIGITS), str(chunk_id)
+
+
+class QueryVectors:
+    """The vectors of the last QUERY_VECTORS_MAX questions, by embedding backend and
+    text; a failed (empty) vector is not kept."""
+
+    def __init__(self, size=QUERY_VECTORS_MAX):
+        self.size = size
+        self._vectors = collections.OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, backend, texts, embed):
+        """The vector of each text, in order; `embed(texts)` computes the missing ones
+        in one call."""
+        texts = list(texts)
+        out, missing = [None] * len(texts), []
+        with self._lock:
+            for index, text in enumerate(texts):
+                vector = self._vectors.get((backend, text))
+                if vector is None:
+                    missing.append(index)
+                else:
+                    self._vectors.move_to_end((backend, text))
+                    out[index] = list(vector)
+        if missing:
+            wanted = list(dict.fromkeys(texts[index] for index in missing))
+            computed = dict(zip(wanted, embed(wanted)))
+            with self._lock:
+                for text, vector in computed.items():
+                    if vector:
+                        self._vectors[(backend, text)] = tuple(vector)
+                        self._vectors.move_to_end((backend, text))
+                while len(self._vectors) > self.size:
+                    self._vectors.popitem(last=False)
+            for index in missing:
+                vector = computed.get(texts[index])
+                out[index] = list(vector) if vector else vector
+        return out
 
 # -- full-coverage matching (match_chunks) ------------------------------------
 # A term matches a chunk when every word of it starts a word of the chunk

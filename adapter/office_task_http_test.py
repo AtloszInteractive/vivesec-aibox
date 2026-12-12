@@ -19,8 +19,10 @@ from unittest.mock import patch
 
 import company_profile
 import corpus
+import deck_vision
 import gpu_gate
 import jobstore
+import llm
 import office_agent
 import office_task
 import ooxml_guard
@@ -464,6 +466,61 @@ class TaskRunTest(TaskHttpCase):
         self.assertEqual(self.wait(first)[1]["status"], "done")
         self.assertEqual(self.task("get", second)[1]["status"], "cancelled")
 
+    def test_a_task_is_refused_before_it_exists_while_the_box_shuts_down(self):
+        self.tasks.set_draining(True)
+        status, body = self.ask()
+        self.assertEqual((status, body["error"]), (409, "box_shutting_down"))
+        # the queue closed between the check and the submit: the job is dropped, not "cancelled"
+        with patch.object(self.tasks, "draining", return_value=False):
+            status, body = self.ask()
+        self.assertEqual((status, body["error"]), (409, "box_shutting_down"))
+        self.assertEqual(self.call("GET", "/api/v1/ui/jobs")[1]["jobs"], [])
+
+    def test_the_shutdown_counts_a_running_task_once(self):
+        self.model.hold = threading.Event()
+        self.addCleanup(self.model.hold.set)
+        self.ask()
+        self.assertTrue(self.model.entered.wait(5))
+        # it runs in the task queue and holds a heavy slot for its model call
+        self.assertEqual(self.service._power_job_counts(), (1, 0))
+
+    def test_a_task_cut_by_the_shutdown_stays_interrupted_with_its_reason(self):
+        import box_power
+        boot = "a1cae9ab-cefd-428a-8947-163eb5088a23"
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with open(os.path.join(folder.name, "state.json"), "w", encoding="utf-8") as handle:
+            json.dump({"phase": "stopping", "boot_id": boot, "action": "reboot",
+                       "mode": "now"}, handle)
+        self.model.hold = threading.Event()
+        self.addCleanup(self.model.hold.set)
+        job_id = self.ask()[1]["job_id"]
+        self.assertTrue(self.model.entered.wait(5))
+        with patch.object(self.service, "POWER", box_power.PowerChannel(folder.name, boot_id=boot)):
+            self.assertTrue(self.service._power_tick())
+        self.model.hold.set()
+        deadline = time.time() + 10
+        while self.tasks.counts() != (0, 0) and time.time() < deadline:
+            time.sleep(0.05)
+        job = self.task("get", job_id)[1]
+        self.assertEqual((job["status"], job["error"]), ("interrupted", "box_restart"))
+
+    def test_an_unfinished_job_of_a_restart_is_marked_with_its_reason(self):
+        import box_power
+        boot = "a1cae9ab-cefd-428a-8947-163eb5088a23"
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with open(os.path.join(folder.name, "state.json"), "w", encoding="utf-8") as handle:
+            json.dump({"phase": "stopping", "boot_id": "an-earlier-boot", "action": "poweroff"},
+                      handle)
+        channel = box_power.PowerChannel(folder.name, boot_id=boot)
+        store = jobstore.JobStore(self.jobs_dir.name)
+        store.create("j1", "u", "/d", {"origin": "background"})
+        store.start("u", "/d", "j1")
+        restarted = jobstore.JobStore(self.jobs_dir.name, interrupt_cause=channel.interrupt_cause)
+        job = restarted.get("u", "/d", "j1")
+        self.assertEqual((job["status"], job["error"]), ("interrupted", "box_shutdown"))
+
     def test_a_running_task_stops_after_its_model_call(self):
         self.model.hold = threading.Event()
         self.addCleanup(self.model.hold.set)
@@ -510,6 +567,63 @@ class TaskRunTest(TaskHttpCase):
         status, jobs = self.call("GET", "/api/v1/ui/jobs", user="bela")
         self.assertEqual(jobs["jobs"], [])
         self.assertEqual(self.task("get", "../" + job_id)[0], 404)
+
+
+class TracingModel(RoleModel):
+    """RoleModel that answers as office_agent.LlmModel does over llm._chat_call: each
+    call traced (llm.traced_calls) and its reply with the hashes of the call."""
+
+    def __call__(self, system, user, history=None, num_predict=None, timeout=None,
+                 sampling=None):
+        content = super().__call__(system, user, history=history, num_predict=num_predict,
+                                   timeout=timeout, sampling=sampling)
+        entry = {"in": llm.digest([system, user, history, num_predict]),
+                 "out": llm.digest(content), "tokens": 5, "done": "stop"}
+        if llm.traced() is not None:
+            llm.traced().append(entry)
+        return {"content": content, "tokens": 5, "input_sha": entry["in"],
+                "output_sha": entry["out"]}
+
+
+class TaskTraceTest(TaskHttpCase):
+    """36/1 (Z1): where two runs of the same task part, from the job and the log alone:
+    the pack's hash and each model call's input and output hash, no text."""
+
+    def test_two_runs_of_the_same_task_leave_the_same_trace_and_the_log_no_text(self):
+        traces, logs = [], []
+        for _ in range(2):
+            self.model = TracingModel(group_plan())
+            log = io.StringIO()
+            with patch.object(sys, "stderr", log):
+                view = self.task("get", self.finished())[1]
+            traces.append(view["run_trace"])
+            logs.append(log.getvalue())
+        first, second = traces
+        self.assertEqual(first, second)
+        self.assertEqual([call["role"] for call in first["calls"]],
+                         ["select", "plan", "sql", None])
+        self.assertEqual([path for path, _ in first["files"]], [ROOM + "/q3/koltseg.csv"])
+        self.assertTrue(first["pack"] and first["run"])
+        lines = [line for line in logs[0].splitlines() if " trace " in line or " call " in line]
+        self.assertEqual(len(lines), 5, logs[0])
+        self.assertIn("run=%s pack=%s" % (first["run"], first["pack"]), lines[-1])
+        for text in ("koltseg", "Csoport", QUERY, "Koltseg csoportonkent"):
+            self.assertNotIn(text, "\n".join(lines))
+
+    def test_a_reply_that_differs_shows_in_the_run_hash_and_that_call_only(self):
+        self.model = TracingModel(group_plan())
+        first = self.task("get", self.finished())[1]["run_trace"]
+        self.model = TracingModel(group_plan(), sql_replies=(
+            sql('SELECT csoport AS "Csoport", sum(osszeg) AS "Osszeg" FROM koltseg '
+                'GROUP BY csoport ORDER BY 1'),))
+        second = self.task("get", self.finished())[1]["run_trace"]
+        self.assertNotEqual(first["run"], second["run"])
+        self.assertEqual(first["pack"], second["pack"])
+        parted = [number for number, (one, other) in enumerate(zip(first["calls"],
+                                                                     second["calls"]))
+                  if one != other]
+        self.assertEqual(parted[0], 2)
+        self.assertEqual(first["calls"][2]["in"], second["calls"][2]["in"])
 
 
 class TaskQuestionTest(TaskHttpCase):
@@ -1351,6 +1465,44 @@ class TaskPresentationTest(TaskHttpCase):
             self.check_deck(content)
             self.assertEqual(self.task("save", job_id, format="docx")[0], 200)
 
+    def test_the_deck_is_previewed_before_the_approval_as_the_save_builds_it(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"x" * 8
+        drawn = []
+
+        class Renderer:
+            enabled = True
+
+            def __init__(self, pages):
+                self.pages = pages
+
+            def render(self, data, width=None):
+                drawn.append((data, width))
+                return self.pages
+
+        job_id, view = self.run_deck(None)
+        self.assertFalse(view["deck_preview"])
+        self.assertEqual(self.task("preview", job_id)[1]["error"], "preview_off")
+        with patch.object(self.service, "DECK_RENDER", Renderer([png, png])), \
+                patch.object(self.service, "_DECK_PREVIEWS", {}):
+            self.assertTrue(self.task("get", job_id)[1]["deck_preview"])
+            status, body = self.task("preview", job_id, utc_offset=0)
+            self.assertEqual((status, body["count"], body["output"], body["format"]),
+                             (200, 2, "report", "pptx"), body)
+            self.assertEqual(base64.b64decode(body["pages"][0]), png)
+            deck, width = drawn[0]
+            self.assertEqual(width, self.service.DECK_PREVIEW_WIDTH)
+            ooxml_guard.check(deck, "pptx", name="p.pptx")
+            self.assertEqual(self.service._deck_pictures(deck), [png, png])
+            self.assertEqual(len(drawn), 1)            # the same deck again: not drawn twice
+            status, body = self.task("preview", job_id, format="docx")
+            self.assertEqual((status, body["error"]), (400, "preview_unsupported"))
+        with patch.object(self.service, "DECK_RENDER", Renderer(None)), \
+                patch.object(self.service, "_DECK_PREVIEWS", {}):
+            status, body = self.task("preview", job_id, utc_offset=0)
+            self.assertEqual((status, body["error"]), (503, "preview_unavailable"))
+        # a preview is no approval and saves nothing
+        self.assertEqual(self.task("save", job_id, format="pptx")[1]["error"], "not_approved")
+
 
 SHEET = ROOM + "/termek/FL-Konzol_termekadatlap.txt"
 SHEET_TEXT = ("FL-Konzol termékadatlap\nTípus: FL-200 fali konzol\nTeherbírás: 45 kg\n"
@@ -1378,23 +1530,27 @@ class ProseModel:
     """R-M16: a planner with nothing to compute, the writer of the text and the deck's
     filler; every system prompt is kept."""
 
-    def __init__(self, plan_reply, writer, deck=None, sql_reply=None):
+    def __init__(self, plan_reply, writer, deck=None, sql_reply=None, design=None,
+                 vision=None):
         self.plan, self.writer, self.deck, self.sql = plan_reply, writer, deck, sql_reply
+        self.design, self.vision = design, vision
         self.calls = []
 
     def __call__(self, system, user, history=None, num_predict=None, timeout=None,
-                 sampling=None):
+                 sampling=None, images=None):
         role = ("plan" if system.startswith("You are the planner") else
                 "sql" if system.startswith("You are the table analyst") else
                 "prose" if system.startswith("You write a short document") else
                 "deck" if system.startswith("You fill the slides") else
+                "design" if system.startswith("You design a presentation") else
+                "vision" if system.startswith("You check the slides") else
                 "outline" if system.startswith("You choose the OUTLINE") else
                 "select" if system.startswith("You choose") else "other")
-        self.calls.append({"role": role, "system": system, "user": user})
+        self.calls.append({"role": role, "system": system, "user": user, "images": images})
         if role == "select":
             return json.dumps({"methods": [], "why": "none fits"})
         replies = {"plan": self.plan, "prose": self.writer, "deck": self.deck,
-                   "sql": self.sql}
+                   "sql": self.sql, "design": self.design, "vision": self.vision}
         found = replies.get(role)
         return found if found is not None else "{}"
 
@@ -1473,8 +1629,8 @@ class TaskProseTest(TaskHttpCase):
         for slide, title in zip(slides[1:], ("Termékáttekintés", "Műszaki adatok", "Előnyök",
                                              "Kapcsolat")):
             self.assertTrue(slide.startswith(title), slide)
-        self.assertIn("Teherbírás: 45 kg", slides[2])
-        self.assertIn("Tömeg: [KITÖLTENDŐ] kg", slides[2])     # 3,7 is in no source
+        self.assertIn("Teherbírás|: 45 kg", slides[2])     # the key words are a bold run
+        self.assertIn("Tömeg|: [KITÖLTENDŐ] kg", slides[2])     # 3,7 is in no source
         self.assertNotIn("3,7", "".join(slides))
 
     def test_an_outline_file_with_a_planner_that_finds_no_task_of_its_own(self):
@@ -1497,6 +1653,43 @@ class TaskProseTest(TaskHttpCase):
         slides = self.slide_texts(self.saved(job_id, "pptx"))
         self.assertEqual(len(slides), 4)
         self.assertTrue(slides[2].startswith("Adatok"))
+
+    def test_a_designed_deck_is_looked_at_and_fixed_before_it_is_offered(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"x" * 8
+        drawn = []
+
+        class Renderer:
+            enabled = True
+
+            def render(self, data, width=None):
+                drawn.append(width)
+                return [png] * len(zipfile.ZipFile(io.BytesIO(data)).read(
+                    "ppt/presentation.xml").split(b"<p:sldId ")[1:])
+
+        design = json.dumps({"title": "FL-Konzol", "company": None, "slides": [
+            {"kind": "cover", "title": "Az FL-200 bírja a terhet"},
+            {"kind": "bullets", "title": "Erős és tartós", "bullets": ["Porszórt acél"]},
+            {"kind": "bullets", "title": "Strong and durable", "bullets": ["Acél"]},
+            {"kind": "bullets", "title": "Teherbírás", "bullets": ["45 kg"]},
+            {"kind": "closing", "title": "Kérdések"}]}, ensure_ascii=False)
+        vision = json.dumps({"issues": [{"slide": 3, "problem": "duplicate", "same_as": 2}]})
+        self.model = ProseModel(plan(steps=[]), prose_text(), design=design, vision=vision)
+        with patch.object(self.service, "DECK_RENDER", Renderer()):
+            job_id, view = self.run_task("Készíts prezentációt a termékadatlapból.")
+        self.assertEqual(view["task_status"], "done", view)
+        call = [c for c in self.model.calls if c["role"] == "vision"][0]
+        self.assertEqual((len(call["images"]), drawn), (6, [deck_vision.WIDTH]))
+        deck = view["draft"]["deck"]
+        self.assertEqual([s["title"] for s in deck["slides"]],
+                         ["Az FL-200 bírja a terhet", "Erős és tartós", "Teherbírás", "Kérdések"])
+        self.assertEqual(deck["vision"]["fixed"], [{"slide": 3, "problem": "duplicate"}])
+        slides = self.slide_texts(self.saved(job_id, "pptx"))
+        self.assertNotIn("Strong and durable", "".join(slides))
+        # without a renderer there is no check and the model is not asked
+        self.model = ProseModel(plan(steps=[]), prose_text(), design=design, vision=vision)
+        _, view = self.run_task("Készíts prezentációt a termékadatlapból.")
+        self.assertNotIn("vision", self.model.roles())
+        self.assertEqual(len(view["draft"]["deck"]["slides"]), 5)
 
     def test_no_usable_text_is_never_done(self):
         self.model = ProseModel(
@@ -1700,6 +1893,44 @@ class TaskDocxSampleTest(TaskHttpCase):
         self.assertIn({"code": "slot_unfilled", "slots": ["Telefon"]}, notices)
         self.assertEqual(view["template"]["summary"]["company"],
                          [{"field": "contact.email", "label": "E-mail"}])
+
+
+class TaskFiguresHttpTest(TaskHttpCase):
+    """44/7: a task asking for a surplus or a margin gets the box's pre-calculation over
+    its work pack's files; a result without its figure is partial, never done."""
+
+    SURPLUS = "Mennyi az ugyfel nem szamlazott tobblete es fedezete?"
+
+    def start(self, query, figures):
+        asked = []
+
+        def precalc(q, contexts, files, req_scope, access, fetched):
+            asked.append((q, list(files)))
+            if isinstance(figures, Exception):
+                raise figures
+            return figures
+
+        with patch.object(self.service, "_cost_margin", precalc):
+            status, body = self.call("POST", "/api/v1/ui/ask", {
+                "query": query, "task": {"folders": [ROOM + "/q3"], "files": []}})
+            self.assertEqual(status, 202, body)
+            return asked, self.wait(body["job_id"])[1]
+
+    def test_the_pack_files_are_pre_calculated_and_a_wrong_result_is_partial(self):
+        from office_agent_test import BoxFiguresTest
+        asked, done = self.start(self.SURPLUS, BoxFiguresTest.FIGURES)
+        self.assertEqual(asked, [(self.SURPLUS, [ROOM + "/q3/koltseg.csv"])])
+        self.assertEqual(done["task_status"], office_agent.PARTIAL)
+        self.assertEqual(sorted(c["wording"]["key"] for c in done["result"]["controls"]
+                                if c["name"].startswith("content_box")),
+                         ["control_box_margin", "control_box_surplus"])
+
+    def test_another_request_or_a_failing_pre_calculation_runs_as_before(self):
+        asked, done = self.start(QUERY, [])
+        self.assertEqual((asked, done["task_status"]), ([], office_agent.DONE))
+        asked, done = self.start(self.SURPLUS, OSError("rag down"))
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(done["task_status"], office_agent.DONE)
 
 
 if __name__ == "__main__":

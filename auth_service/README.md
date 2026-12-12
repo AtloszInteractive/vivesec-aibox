@@ -249,6 +249,13 @@ POST /auth/tunnel/token   X-Auth-Service-Key + X-Auth-Tunnel-Key
   rooms), with `sid = tunnel-<hash of VVS-User and VVS-Session>` and
   `amr = ["vivesecbox-tunnel"]`. The ViVeSecBox sign-in stands in for the
   password and the TOTP code; whether that is acceptable is a customer decision.
+- A token of the paired app (`AUTH_PAIRED_APPS`, the app switcher of the Matrix
+  tunnel) names the ViVeSecBox user (`vvs_user`) when that user's own link names
+  this identity, or with `AUTH_TUNNEL_PAIRED_BOX=on` (default off; the Spark
+  installer sets it when `MATRIX_TUNNEL_PKI=paired`, i.e. the tunnel front checks
+  the paired ViVeSecBox's certificate, so the tunnel identity is that box's user).
+  The paired adapter then asks the ViVeSecBox which drives that user reaches
+  (its box probe), as on its own tile; a main token never carries it.
 
 ```bash
 docker exec -it vivesec-auth python /app/auth_service/manage.py tunnel-map set <VVS-User> anna
@@ -301,6 +308,12 @@ it in as, without a code:
   while active, its `roles`, `groups`, `drives` and linked `vvs_user` -- what
   its next token would carry. An unknown name answers `404 user_not_found`;
   an unreachable directory past its grace answers 503 (the run waits).
+  With the **principal key** instead (`AUTH_PRINCIPAL_KEY_FILE`, sent in the same
+  `X-Auth-Link-Key` header) it answers the accounts of an app of
+  `AUTH_PRINCIPAL_APPS` (the Matrix, `main`: its scheduled runs); another app is
+  `404 not_principal_app`. The principal key opens no other call; the Spark
+  installer creates `principal.key`, sets `AUTH_PRINCIPAL_APPS=main` and mounts
+  the key into the Matrix adapter only.
 - An automatic `vvs-` account joins each app it reaches once (main: with the
   default rooms), also when the other app created it; `auto_grants` remembers
   this, so an app an administrator revoked is not given back. Accounts made

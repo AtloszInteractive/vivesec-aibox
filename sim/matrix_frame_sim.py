@@ -12,7 +12,9 @@ request to /__tunnel/<path>, and relays those to the gateway the way the tunnel
 front does after a verified client certificate: the forward key,
 `X-Matrix-Client-Verify: SUCCESS` and the ViVeSecBox identity headers. Like the
 real frame socket it carries only Content-Type and Accept from the page, so a
-UI change that relies on another header shows up here. Development only.
+UI change that relies on another header shows up here. `--vvs-drive` adds the
+drive the user is on (the gateway hands it to another app, e.g. the Office AI
+of the app switcher, when its adapter lists that drive). Development only.
 
 The Office AI bootloader (P8) loads from the paired adapter instead:
 
@@ -27,6 +29,8 @@ page's /api/v1/status never reaches the adapter there.
 `frameSimDrop(ms)` in the browser console takes the channel away for `ms`
 milliseconds (a negative value: until the page is reloaded): every call is
 refused with "No active ParentFrameSocket", as the ViVeSec page does.
+`--drop-after-ms X [--drop-for-ms Y]` does the same X ms after the page loads
+(for Y ms, or for good), to reproduce the drop seen on the tile after ~20 s.
 """
 import argparse
 import base64
@@ -37,12 +41,17 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FRAME_SOCKET = (
-    "<script>(function(){var ready=Date.now()+%NOT_READY_MS%,down=0;"
+    "<script>(function(){var born=Date.now(),ready=born+%NOT_READY_MS%,down=0,"
+    "dropAt=%DROP_AFTER_MS%,dropFor=%DROP_FOR_MS%;"
     # frameSimDrop(ms) from the console: the channel is away for ms (< 0: for good),
     # as the ViVeSec page's channel was once after an app switch (34/5).
     "globalThis.frameSimDrop=function(ms){down=ms<0?Infinity:Date.now()+ms};"
-    "globalThis.frameSocketFetcher=function(url,init){"
-    "if(Date.now()<ready||Date.now()<down)return Promise.reject(new Error('No active ParentFrameSocket'));"
+    # --drop-after-ms: the channel breaks that long after the page loads (AG9, the real
+    # frame socket's "Closing FrameSock 1 with Nano error 4215") and returns after
+    # --drop-for-ms (< 0: never, the page must be reloaded).
+    "function dropped(n){return dropAt>=0&&n>=born+dropAt&&(dropFor<0||n<born+dropAt+dropFor)}"
+    "globalThis.frameSocketFetcher=function(url,init){var n=Date.now();"
+    "if(n<ready||n<down||dropped(n))return Promise.reject(new Error('No active ParentFrameSocket'));"
     "return fetch('/__tunnel'+url,init)}})();</script>"
 )
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".json": "application/json",
@@ -56,7 +65,9 @@ def handler_for(args, forward_key, context=None):
     gateway = urllib.parse.urlsplit(args.adapter or args.gateway)
     boot = os.path.realpath(args.boot)
     # Like the real frame socket, the function exists before its channel is up.
-    frame_socket = FRAME_SOCKET.replace("%NOT_READY_MS%", str(args.not_ready_ms))
+    frame_socket = (FRAME_SOCKET.replace("%NOT_READY_MS%", str(args.not_ready_ms))
+                    .replace("%DROP_AFTER_MS%", str(args.drop_after_ms))
+                    .replace("%DROP_FOR_MS%", str(args.drop_for_ms)))
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -96,8 +107,9 @@ def handler_for(args, forward_key, context=None):
             if context is None:
                 headers.update({"X-Matrix-Forward-Key": forward_key, "X-Matrix-Client-Verify": "SUCCESS",
                                 "X-Matrix-Peer": "frame-sim"})
-            elif args.vvs_drive:
-                # Like the ViVeSecBox: the urlsafe base64 of the UTF-8 drive path.
+            if args.vvs_drive:
+                # Like the ViVeSecBox: the urlsafe base64 of the UTF-8 drive path. Through the
+                # tunnel the gateway uses it only for another app (Y2: the Office AI's room).
                 headers["VVS-Drive"] = base64.urlsafe_b64encode(args.vvs_drive.encode("utf-8")).decode("ascii")
             # The real tunnel drops the query string of a GET.
             path = self.path[len("/__tunnel"):]
@@ -142,12 +154,18 @@ def main():
                         help="paired adapter TLS URL: relay over mutual TLS instead of the Matrix tunnel")
     parser.add_argument("--pki", default="", help="the box PKI of sim/box_pairing.py (with --adapter)")
     parser.add_argument("--vvs-drive", default="",
-                        help="drive path for the VVS-Drive header, e.g. /storage/drives/demo/ (with --adapter)")
+                        help="drive path for the VVS-Drive header, e.g. /storage/drives/demo/ (the drive "
+                             "the user is on in the ViVeSecBox)")
     parser.add_argument("--vvs-user", required=True)
     parser.add_argument("--vvs-session", default="frame-sim")
     parser.add_argument("--port", type=int, default=8199)
     parser.add_argument("--not-ready-ms", type=int, default=1500,
                         help="the frame socket refuses calls this long after the page loads")
+    parser.add_argument("--drop-after-ms", type=int, default=-1,
+                        help="the channel breaks this long after the page loads (-1: never), as the "
+                             "ViVeSecBox's did after ~20 s (AG9)")
+    parser.add_argument("--drop-for-ms", type=int, default=-1,
+                        help="with --drop-after-ms: the channel comes back after this long (-1: never)")
     parser.add_argument("--csp", default="style-src 'self' 'unsafe-inline'",
                         help="Content-Security-Policy of the page (the ViVeSec's, as far as known)")
     args = parser.parse_args()

@@ -427,11 +427,15 @@ def general_note(lang):
 # saved document read them as the single markers, the box's checks only "[#n]".
 _MARKER_RUN = re.compile(r"\[#\s*(\d+)((?:\s*[,;\-\u2013]\s*#?\s*\d+)*)\s*\]")
 _MAX_RANGE = 10
+# 35/4: a range written with two markers ("[#1]-[#3]", "[#1] – [#3]"): on the screen
+# the dash stood between two superscripts and the sources between them were missing.
+_MARKER_SPAN = re.compile(r"\[#(\d+)\][ \t]*[-\u2013][ \t]*(?=\[#(\d+)\])")
 
 
 def split_citations(text):
     """`text` with each grouped source marker written as single ones: "[#1, #3]" ->
-    "[#1][#3]", "[#2-#4]" -> "[#2][#3][#4]"; a single "[#n]" stays as it is."""
+    "[#1][#3]", "[#2-#4]" -> "[#2][#3][#4]", "[#1]-[#3]" -> "[#1][#2][#3]"; a single
+    "[#n]" stays as it is."""
     def single(match):
         refs = [int(match.group(1))]
         for sep, number in re.findall(r"\s*([,;\-\u2013])\s*#?\s*(\d+)", match.group(2)):
@@ -441,7 +445,16 @@ def split_citations(text):
             else:
                 refs.append(number)
         return "".join("[#%d]" % ref for ref in refs)
-    return _MARKER_RUN.sub(single, text or "") if text else text
+
+    def span(match):
+        first, last = int(match.group(1)), int(match.group(2))
+        if first < last <= first + _MAX_RANGE:
+            return "".join("[#%d]" % ref for ref in range(first, last))
+        return "[#%d]" % first
+
+    if not text:
+        return text
+    return _MARKER_SPAN.sub(span, _MARKER_RUN.sub(single, text))
 
 
 # X45: a marker between a number and its ending ("2 [#1]-ben") parts them on the screen
@@ -459,6 +472,91 @@ def place_citations(text):
         return text
     text = _SUFFIX_SPLIT.sub(lambda m: "-%s %s" % (m.group(2), m.group(1)), text)
     return _GLUED.sub(" ", text)
+
+
+# Test 10 (Z8, UC17): the model wrote a marker as the word of its sentence ("a [#2] csak
+# a teljesítés és a lejárat közötti napot tartalmazza"); the screen draws the marker as a
+# superscript and the saved document drops it, so both read "a csak ... tartalmazza".
+# The marker gets a word to stand by: "a forrás [#2]", "a forrásban [#2]" ("a [#2]-ben"),
+# or the document word it was put before ("a [#2] táblázat" -> "a táblázat [#2]").
+# 38/3 (AA8): the markers of one such noun may come apart ("a [#2] [#3] csak", "a [#2],
+# [#3]", "a [#2] és [#3]"), the space before them may be a no-break one, and a Hungarian
+# adjective ending ("a [#2]-es sor") reads "a -es sor": the noun takes the markers' place.
+_SP = "[ \\t\\u00a0]"
+_NOUN_MARKER = {
+    "Hungarian": re.compile(
+        r"(?<![\w\-\[\]#])(a|az|A|Az){sp}+(\[#\d+\](?:(?:{sp}*[,;]{sp}*|{sp}+(?:és|meg|"
+        r"valamint|vagy){sp}+|{sp}*)\[#\d+\])*)(?:-([^\W\d_]{{1,5}})(?![\w-]))?"
+        r"(?=({sp}+[^\W\d_][\w-]*|{sp}*[.,;:!?)]|{sp}*$))".format(sp=_SP), re.MULTILINE),
+    "English": re.compile(
+        r"(?<![\w\-\[\]#])(the|The){sp}+(\[#\d+\](?:(?:{sp}*[,;]{sp}*|{sp}+(?:and|or)"
+        r"{sp}+|{sp}*)\[#\d+\])*)()"
+        r"(?=({sp}+[^\W\d_][\w-]*|{sp}*[.,;:!?)]|{sp}*$))".format(sp=_SP), re.MULTILINE),
+}
+_SOURCE_WORD = {"Hungarian": "forrás", "English": "source"}
+_DOCUMENT_WORDS = {
+    "Hungarian": ("dokumentum", "fájl", "file", "táblázat", "tábla", "jelentés",
+                  "jegyzőkönyv", "szerződés", "számla", "levél", "kimutatás", "lista",
+                  "forrás", "részlet", "melléklet", "adatlap", "nyilvántartás", "napló"),
+    "English": ("document", "file", "table", "report", "list", "sheet", "source", "passage",
+                "invoice", "contract", "letter", "record", "log"),
+}
+# "forrás" with the ending the model gave the marker; an ending not here keeps the text.
+_HU_SOURCE_ENDINGS = {
+    "ban": "ban", "ben": "ban", "ból": "ból", "ből": "ból", "ba": "ba", "be": "ba",
+    "ra": "ra", "re": "ra", "ról": "ról", "ről": "ról", "nak": "nak", "nek": "nak",
+    "hoz": "hoz", "hez": "hoz", "höz": "hoz", "tól": "tól", "től": "tól",
+    "t": "t", "et": "t", "at": "t", "ot": "t",
+    "öt": "t", "on": "on", "en": "on", "ön": "on", "n": "on", "nál": "nál", "nél": "nál",
+    "ig": "ig", "ként": "ként",
+}
+_HU_ADJECTIVE_ENDINGS = ("es", "as", "os", "ös", "s", "beli")
+_HU_VOWELS = "aáeéiíoóöőuúüű"
+
+
+def _article_for(article, noun, lang):
+    """The Hungarian article agreed with the noun it now stands before ("az adatlap",
+    "a táblázat"), its capital kept; other languages keep theirs."""
+    if lang != "Hungarian":
+        return article
+    agreed = "az" if noun[:1].lower() in _HU_VOWELS else "a"
+    return agreed.capitalize() if article[:1].isupper() else agreed
+
+
+def noun_citations(text, lang):
+    """`text` with each source marker the model used as a noun given its word (see
+    _NOUN_MARKER): "a [#2] csak" -> "a forrás [#2] csak", "A [#2]-ben" -> "A forrásban
+    [#2]", "az [#1] táblázat" -> "a táblázat [#1]", "a [#2]-es sor" -> "a sor [#2]".
+    Other languages, and text without such a marker, stay as they are."""
+    pattern = _NOUN_MARKER.get(lang or "")
+    if not text or pattern is None:
+        return text
+    word, documents = _SOURCE_WORD[lang], _DOCUMENT_WORDS[lang]
+    out, last = [], 0
+    for match in pattern.finditer(text):
+        article, markers, ending, after = match.groups()
+        markers = "".join(re.findall(r"\[#\d+\]", markers))
+        noun = after.strip()
+        out.append(text[last:match.start()])
+        last = match.end()
+        adjective = bool(ending) and ending.lower() in _HU_ADJECTIVE_ENDINGS
+        if noun[:1].isalpha() and (adjective or (
+                not ending and noun.lower().startswith(documents))):
+            out.append("%s %s %s" % (_article_for(article, noun, lang), noun, markers))
+            last += len(after)
+            continue
+        if ending:
+            # "-val", "-tel", "-al": the instrumental, written after the marker's own letter
+            ending = "sal" if re.fullmatch(r"[^\W\d_]?[ae]l", ending.lower()) else \
+                _HU_SOURCE_ENDINGS.get(ending.lower())
+            if ending is None:
+                out.append(match.group(0))
+                continue
+        if lang == "Hungarian":
+            article = article[0]
+        out.append("%s %s%s %s" % (article, word, ending or "", markers))
+    out.append(text[last:])
+    return "".join(out)
 
 
 # 34/6 (.52, UC38 and Matrix M1-5): the model puts its markers in parentheses
@@ -491,11 +589,51 @@ def _content_words(text):
     return {w for w in re.findall(r"[^\W\d_]+", fold(text)) if len(w) >= _DRAWN_MIN_LEN}
 
 
+# 41/2 (AD7, .58 demo 01): an uncited Hungarian reply letter written wholly from the drive
+# (serial HV2026-08814, lot L2026-07B, CAPA-2026-007) holds about half of its words in the
+# passages (the letter's own wording, the inflected forms), and was said to be general
+# knowledge. Codes of letters and digits the passages write are no general knowledge.
+DRAWN_MIN_CODES = 2
+_CODE = re.compile(r"[^\W_](?:[\w./-]*[^\W_])?")
+_CODE_MIN_LEN = 4
+
+
+def _is_code(token):
+    # the letters lead ("hv2026-08814", "bt-5521"): a date's ending ("22-én") is no code
+    return len(token) >= _CODE_MIN_LEN and re.search(r"\d", token) is not None and \
+        re.search(r"[^\W\d_]", token.split("-")[0]) is not None
+
+
+def _codes(text, prefixes=False):
+    """The codes of `text` (folded): tokens of letters and digits ("hv2026-08814"); with
+    `prefixes`, also each one's part before an ending ("hv2026-08814-es": "hv2026-08814")."""
+    out = set()
+    for token in _CODE.findall(fold(text)):
+        parts = token.split("-")
+        for end in range(1, len(parts) + 1) if prefixes else (len(parts),):
+            code = "-".join(parts[:end])
+            if _is_code(code):
+                out.add(code)
+    return out
+
+
+def held_codes(answer, passages, question=""):
+    """The codes the answer writes that a passage writes as a whole and the question does
+    not (sorted)."""
+    held = set()
+    for text in passages or ():
+        held |= _codes(text)
+    return sorted((_codes(answer, prefixes=True) & held) - _codes(question, prefixes=True))
+
+
 def drawn_from(answer, passages, question=""):
     """Is an uncited answer drawn from the passages' texts? Of its content words not in
     the question, at least _DRAWN_SHARE (and _DRAWN_MIN_WORDS) are written in a passage
     (the same word, or the same first _DRAWN_STEM letters: "leadvédelmet" and
-    "leadvédelem")."""
+    "leadvédelem"); or (41/2) it writes DRAWN_MIN_CODES of the passages' own codes
+    (held_codes)."""
+    if len(held_codes(answer, passages, question)) >= DRAWN_MIN_CODES:
+        return True
     asked = _content_words(question)
     asked_stems = {a[:_DRAWN_STEM] for a in asked}
     own = {w for w in _content_words(answer) if w not in asked and w[:_DRAWN_STEM] not in asked_stems}
@@ -567,3 +705,55 @@ def figures_note(lang, figures, button):
     """The line under an uncited hybrid Office answer with figures of its own."""
     template = _FIGURES_NOTE.get(lang or "", _FIGURES_NOTE["English"])
     return template % (", ".join(figures), button)
+
+
+# Test 10 (Z6, UC07): the 341 Ft of a hybrid answer came from the October invoice lines,
+# but the model marked only the September ones; the cards and the saved document's
+# source list left the file the figure came from out.
+_FIGURE_MIN_DIGITS = 3
+_FIGURE_MAX_HOLDERS = 2
+
+
+def _whole(digits_of, text):
+    """The digits of a number and of its whole part ("341,00" -> "34100", "341")."""
+    match = re.match(r"(.*?)[.,]\d{1,2}$", text.strip())
+    return {digits_of(text)} | ({digits_of(match.group(1))} if match else set())
+
+
+def _numbers_of(texts, pattern):
+    out = []
+    for text in texts:
+        numbers = set()
+        for match in pattern.finditer(text or ""):
+            number = re.search(_NUMBER, match.group(0))
+            if number:
+                numbers |= _whole(_digits, number.group(0))
+        out.append(numbers)
+    return out
+
+
+def figure_refs(answer, passages, cited):
+    """The refs (1-based positions in `passages`, as strings) of the passages holding an
+    amount or a percentage of `answer` that no `cited` passage holds: those writing it as
+    an amount or a percentage, else those writing its number (a table cell). A figure of
+    fewer than _FIGURE_MIN_DIGITS digits ("5%") or held by more than _FIGURE_MAX_HOLDERS
+    passages names no source."""
+    passages = list(passages or ())
+    held = _numbers_of(passages, re.compile(_NUMBER))
+    as_figure = _numbers_of(passages, _FIGURE)
+    out = []
+    for match in _FIGURE.finditer(answer or ""):
+        number = re.search(_NUMBER, match.group(0))
+        if not number:
+            continue
+        figure = {d for d in _whole(_digits, number.group(0)) if len(d) >= _FIGURE_MIN_DIGITS}
+        if not figure or any(figure & held[int(ref) - 1] for ref in cited
+                             if ref.isdigit() and 0 < int(ref) <= len(held)):
+            continue
+        holders = [str(position) for position, numbers in enumerate(as_figure, 1)
+                   if figure & numbers] or [str(position) for position, numbers
+                                            in enumerate(held, 1) if figure & numbers]
+        if len(holders) > _FIGURE_MAX_HOLDERS:
+            continue
+        out += [ref for ref in holders if ref not in cited and ref not in out]
+    return out

@@ -44,6 +44,7 @@ TOTAL = "total"
 GROUP = "group"
 
 MAX_TRIES = 200          # earlier group starts tried per candidate, besides the table start
+MAX_SCAN = 5000          # rows looked back for the label that opens a candidate's group
 NUMBER_SHARE = 0.8       # a figure column: this share of its cells (at least) are numbers
 ROUNDS = 3               # rejected candidates rejoin the data; the rest is checked again
 
@@ -118,6 +119,35 @@ def fold(text):
     return text.strip(" :*").strip()
 
 
+def _plain(text):
+    """Folded and without accents: "Évérték arány" -> "évérték arány" -> "ertek arany"."""
+    return "".join(ch for ch in unicodedata.normalize("NFKD", fold(text))
+                   if not unicodedata.combining(ch))
+
+
+# 44/3: the header words of a column that is not a sum of its records: a ratio, a share,
+# an average, a unit price (accents dropped; a word starting with a stem counts)
+RATIO_STEMS = ("arany", "szazalek", "atlag", "egysegar", "ratio", "percent", "prozent",
+               "procent", "durchschnitt", "gennemsnit", "average", "anteil", "andel")
+RATIO_WORDS = frozenset(("rate", "share", "pct", "avg", "mean", "index", "quote",
+                         "stuckpreis", "enhedspris", "einzelpreis"))
+
+
+def not_additive(header):
+    """Whether a column's header names a ratio, share, average or unit price ("2023/2022
+    évérték arány", "Változás %", "Átlagár", "Anteil"): a result row holds the figure
+    of its sums there, not their sum."""
+    if header is None:
+        return False
+    raw = " ".join(str(header).split())
+    if not raw:
+        return False
+    if "%" in raw:
+        return True
+    words = re.findall(r"[a-z0-9]+", _plain(raw))
+    return any(word in RATIO_WORDS or word.startswith(RATIO_STEMS) for word in words)
+
+
 def label_kind(text):
     """(strength, grand, name) of a label: strength "strong" (an exact summary
     word), "named" (a summary word with a group's name, which `name` holds), "weak"
@@ -144,33 +174,41 @@ class Detection:
     """`kinds`: data, subtotal, total or group per row; `verified`: per row, True
     when the figures of a summary row add up to its group; `rows`: the rows with
     the filled-down labels; `filled`: {column index: cells filled}; `blanks`: the
-    pivot blank items emptied; `figures`: the figure columns' indexes."""
+    pivot blank items emptied; `figures`: the figure columns' indexes; `suspects`:
+    the rows that carry a summary word outside the label columns but whose figures do
+    not add up to a group (kept as data, to be reported); `ratios`: the figure columns
+    a ratio, share or average fills (not_additive), left out of the sums."""
 
-    def __init__(self, kinds, verified, rows, filled, blanks, figures):
+    def __init__(self, kinds, verified, rows, filled, blanks, figures, suspects=(),
+                 ratios=()):
         self.kinds = kinds
         self.verified = verified
         self.rows = rows
         self.filled = filled
         self.blanks = blanks
         self.figures = figures
+        self.suspects = list(suspects)
+        self.ratios = list(ratios)
 
     def count(self, kind):
         return sum(1 for item in self.kinds if item == kind)
 
     @property
     def found(self):
-        return any(kind != DATA for kind in self.kinds)
+        return bool(self.suspects) or any(kind != DATA for kind in self.kinds)
 
 
 class _Candidate:
-    __slots__ = ("strength", "grand", "name", "label_col", "node_end")
+    __slots__ = ("strength", "grand", "name", "label_col", "node_end", "extra")
 
-    def __init__(self, strength, grand=False, name=None, label_col=None, node_end=None):
+    def __init__(self, strength, grand=False, name=None, label_col=None, node_end=None,
+                 extra=False):
         self.strength = strength
         self.grand = grand
         self.name = name
         self.label_col = label_col
         self.node_end = node_end
+        self.extra = extra
 
 
 def _tolerance(value):
@@ -214,11 +252,26 @@ def detect(header, rows, levels=None):
             figures.append(c)
     if not figures:
         return Detection(kinds, verified, rows, {}, 0, [])
+    keys = _key_columns(rows, numbers, figures, width)
+    if keys and len(keys) < len(figures):
+        figures = [c for c in figures if c not in keys]
     first_figure = figures[0]
     labels = [c for c in range(width) if c not in figures and c < first_figure] or \
         [c for c in range(width) if c not in figures]
     if levels is not None and len(levels) != n:
         levels = None
+    # 42/5: a summary word in a text column outside the labels (right of the figures)
+    # makes a row a summary row only when its figures add up; otherwise it stays data
+    # and is reported as a suspect, never added twice in silence
+    others = [c for c in range(width) if c not in figures and c not in labels]
+    # 44/3 (AF4): a ratio column ("2023/2022 évérték arány", "Változás %") holds the
+    # ratio of the sums on a result row, never their sum: it would fail every result row
+    # and the file-total control, so the additive figures alone decide
+    ratios = [c for c in figures if not_additive(header[c])]
+    if ratios and len(ratios) < len(figures):
+        figures = [c for c in figures if c not in ratios]
+    else:
+        ratios = []
 
     candidates, groups = {}, set()
     for i, row in enumerate(rows):
@@ -230,6 +283,13 @@ def detect(header, rows, levels=None):
             if strength and (best is None or ("strong", "named", "weak").index(strength) <
                              ("strong", "named", "weak").index(best.strength)):
                 best = _Candidate(strength, grand, name, c)
+        if best is None and has_figure:
+            for c in others:
+                text = _text(row[c])
+                strength, grand, name = label_kind(text) if text else (None, False, None)
+                if strength in ("strong", "named"):
+                    best = _Candidate(strength, grand, name, c, extra=True)
+                    break
         if best is None and any(isinstance(row[c], str) and _STARS.match(row[c].strip())
                                 for c in range(width) if row[c] is not None):
             best = _Candidate("weak")
@@ -260,7 +320,7 @@ def detect(header, rows, levels=None):
                 groups.add(i)
 
     if not candidates and not groups:
-        return Detection(kinds, verified, rows, {}, 0, figures)
+        return Detection(kinds, verified, rows, {}, 0, figures, ratios=ratios)
 
     def group_names(i, c, skip):
         """The nearest label of column c above and below row i on a row that is not a
@@ -306,21 +366,29 @@ def detect(header, rows, levels=None):
             position = bisect.bisect_left(live, i)
             after = live[position + 1:] if position < len(live) and live[position] == i \
                 else live[position:]
+            level = _level_start(candidate, live[:position], candidates, rows, labels, i)
             span = _verify(i, candidate, live[:position], after, numbers, figures, sums, n,
-                           minimum, signs)
+                           minimum, signs, level)
             if span is not None:
                 accepted[i] = (span, True)
-            elif candidate.strength == "strong" or named:
+            elif (candidate.strength == "strong" or named) and not candidate.extra:
                 accepted[i] = (None, False)
             else:
                 now_rejected.add(i)
         if now_rejected == rejected:
             break
         rejected = now_rejected
+    suspects = sorted(i for i, candidate in candidates.items()
+                      if candidate.extra and i not in accepted)
 
     data_rows = [i for i in range(n) if i not in accepted and i not in groups]
     first_data = data_rows[0] if data_rows else n
     last_data = data_rows[-1] if data_rows else -1
+    # a grand word or a verified total over every record: a plain "Eredmény" after the
+    # last record is then the last group's subtotal, not a second file total
+    grand_found = any(candidates[i].grand or (
+        span is not None and span[0] <= first_data and span[1] > last_data)
+        for i, (span, _) in accepted.items())
     for i, (span, ok) in accepted.items():
         candidate = candidates[i]
         verified[i] = ok
@@ -333,23 +401,101 @@ def detect(header, rows, levels=None):
         elif candidate.grand:
             kinds[i] = TOTAL
         else:
-            kinds[i] = TOTAL if i > last_data or i < first_data else SUBTOTAL
+            kinds[i] = TOTAL if (i > last_data or i < first_data) and not grand_found \
+                else SUBTOTAL
     for i in groups:
         kinds[i] = GROUP
 
     if not any(kind != DATA for kind in kinds):
-        return Detection(kinds, verified, rows, {}, 0, figures)
+        return Detection(kinds, verified, rows, {}, 0, figures, suspects, ratios)
     filled, blanks = _fill_down(rows, kinds, labels, candidates)
-    return Detection(kinds, verified, rows, filled, blanks, figures)
+    return Detection(kinds, verified, rows, filled, blanks, figures, suspects, ratios)
 
 
-def _verify(i, candidate, before, after, numbers, figures, sums, n, minimum, signs):
+def _level_start(candidate, before, candidates, rows, labels, i):
+    """Where a nested group's records start, tried before the other group bounds:
+    after the nearest summary row above of the same or an outer level (a label column
+    as far left or further), and the nearest row above that shows a label left of the
+    candidate's (the pivot's group opens with it; a group of one record may have no
+    result row of its own)."""
+    if candidate.label_col is None:
+        return ()
+    starts = []
+    for j in reversed(before):
+        other = candidates.get(j)
+        if other is not None and other.label_col is not None and \
+                other.label_col <= candidate.label_col:
+            starts.append(j + 1)
+            break
+    else:
+        starts.append(0)
+    outer = [c for c in labels if c < candidate.label_col]
+    if outer:
+        j, stop = i - 1, max(-1, i - 1 - MAX_SCAN)
+        while j > stop and (j in candidates or not any(_filled(rows[j][c]) for c in outer)):
+            j -= 1
+        if j > stop and j not in starts:
+            starts.append(j)
+    return starts
+
+
+def _filled(value):
+    return value is not None and not (isinstance(value, str) and not value.strip())
+
+
+def _key_columns(rows, numbers, figures, width):
+    """42/5 (AE10): the number columns that are labels, not figures. An SAP pivot
+    export puts its row dimensions left of the key figures: a numeric customer key, a
+    calendar year. Read as figures they hid the label columns right of them (the
+    customer's name, the "Eredmény" in the key or year column), so the result rows
+    stayed data and a key shown only on a customer's first row was never filled down.
+    A key column is a figure column
+    - that holds a summary label ("Eredmény", "Bramac Összeg") in a text cell, or
+    - of whole numbers left of a text column that is itself left of the figures at the
+      right end of the table (the row dimensions before the measures), or
+    - of years only (1900-2100) at the start of that right-end block, with a figure
+      column after it."""
+    present = [c for c in range(width) if any(_filled(row[c]) for row in rows)]
+    keys = set()
+    for c in figures:
+        if any(isinstance(row[c], str) and label_kind(row[c])[0] in ("strong", "named")
+               for row in rows):
+            keys.add(c)
+    block = []
+    for c in reversed(present):
+        if c not in figures or c in keys:
+            break
+        block.insert(0, c)
+    if not block:
+        return keys
+
+    def whole(c):
+        values = [value for value in numbers[c] if value is not None]
+        return bool(values) and all(value.is_integer() for value in values)
+
+    texts = [c for c in present if c not in figures and c < block[0]]
+    if texts:
+        for c in figures:
+            if c < texts[-1] and whole(c):
+                keys.add(c)
+    while len(block) > 1 and whole(block[0]) and all(
+            1900 <= value <= 2100 for value in numbers[block[0]] if value is not None):
+        keys.add(block.pop(0))
+    return keys
+
+
+def _verify(i, candidate, before, after, numbers, figures, sums, n, minimum, signs,
+            level=()):
     """(start, end) of the data rows whose figures the candidate's are the sums of,
     or None. A total below its rows is tried first, then one above them. `before` and
-    `after`: the other summary rows above and below it, the groups' bounds."""
+    `after`: the other summary rows above and below it, the groups' bounds; `level`:
+    the starts of its group by the label columns, tried first."""
     if candidate.node_end is not None:
         return (i + 1, candidate.node_end) \
             if _adds_up(i, i + 1, candidate.node_end, numbers, figures, sums, minimum) else None
+    for start in level:
+        if start < i and _adds_up(i, start, i, numbers, figures, sums, minimum):
+            return start, i
     bound = next((c for c in figures if signs[c] and numbers[c][i] is not None), None)
 
     def past(start, end):

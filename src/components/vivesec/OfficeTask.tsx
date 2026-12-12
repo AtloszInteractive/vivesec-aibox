@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   Briefcase,
   Check,
+  ChevronLeft,
   ChevronRight,
   CircleDashed,
   Download,
@@ -23,6 +24,7 @@ import {
   MessageSquare,
   MinusCircle,
   Plus,
+  Presentation,
   Square,
   X,
   XCircle,
@@ -33,11 +35,10 @@ import { formatDateTime } from "./date-format";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 import { DriveTag } from "./drive-scope";
 import {
-  ProposalSchedule,
+  RunAndScheduleButton,
   ScheduleButton,
   announceApprovedSchedules,
-  schedulesChanged,
-  scheduleErrorText,
+  announceProposalSchedule,
 } from "./OfficeSchedule";
 import { lateText, scheduleOutcomeText } from "./schedule-text";
 import {
@@ -66,6 +67,7 @@ import {
   listDriveChildren,
   listScope,
   openDriveDocument,
+  previewOfficeTask,
   refineOfficeTask,
   saveOfficeTask,
   startOfficeProposal,
@@ -182,7 +184,7 @@ const NO_ROOM = "No rooms are assigned to you yet. Ask the administrator for acc
 export function isPurposeError(err: unknown) {
   const code = err instanceof AdapterError ? err.code : undefined;
   const message = err instanceof Error ? err.message : String(err ?? "");
-  return /purpose_(required|invalid)/.test(`${code ?? ""} ${message}`);
+  return /purpose_(required|invalid)|case_numbering_off/.test(`${code ?? ""} ${message}`);
 }
 
 /** The text of an error code of a task (refusal or a failed job). */
@@ -213,6 +215,8 @@ function codeText(code: string, status: number | undefined, tm: Tm): string | nu
       return tm("Some of the chosen files or folders do not exist or could not be fetched.");
     case "queue_full":
       return tm("Too many of your tasks are waiting. Try again when one has finished.");
+    case "box_shutting_down":
+      return tm("The AI Box is shutting down and takes no new tasks. Try again after it is back.");
     case "source_unavailable":
       return tm("The files cannot be reached right now. Try again later.");
     case "too_many_files":
@@ -287,6 +291,7 @@ const REASONS: Record<string, string> = {
   out_of_scope: "outside your rooms",
   hidden: "hidden or temporary file",
   result_folder: "in the result folder",
+  excluded: "left out of search by its name",
   count: "too many files",
   size: "too large",
 };
@@ -301,6 +306,10 @@ const UNREADABLE_CODES: Record<string, string> = {
 export function officeErrorText(err: unknown, tm: Tm, drive = ""): string {
   const message = err instanceof Error ? err.message : String(err ?? "");
   if (/Missing VVS-Drive header/i.test(message)) return tm(NO_ROOM);
+  // a frame socket that rejects the answer keeps only the code in the message
+  if (!(err instanceof AdapterError) && /\bbox_shutting_down\b/.test(message)) {
+    return tm("The AI Box is shutting down and takes no new tasks. Try again after it is back.");
+  }
   if (/unknown proposal_id/i.test(message)) {
     return tm("This proposal has expired or has already been started.");
   }
@@ -526,10 +535,27 @@ function percentScale(values: number[]): "fraction" | "points" | null {
   return null;
 }
 
+/** 40/5 (AC6): a column named a year whose values are whole years, as
+ *  task_report._year_column: shown without thousands grouping ("2020", not "2 020"). */
+const YEAR_HEADER = /(?:^|[\W_])(?:év|éve|ev|evszam|évszám|year|jahr|år|årstal)(?:$|[\W_])/i;
+
+function yearColumn(name: string | undefined, values: number[]) {
+  return (
+    !!values.length &&
+    YEAR_HEADER.test(name ?? "") &&
+    values.every((v) => Number.isInteger(v) && v >= 1000 && v <= 2999)
+  );
+}
+
 /** The display formats of a table's columns, as task_report.column_formats: an "auto"
  *  number column gets the decimals its values need (at most 4); a percent column holding
  *  percentage points (8 for 8%) is shown as it is (points:N), never multiplied again. */
-export function columnFormats(formats: string[], rows: unknown[][], width: number): string[] {
+export function columnFormats(
+  formats: string[],
+  rows: unknown[][],
+  width: number,
+  columns: string[] = [],
+): string[] {
   return Array.from({ length: width }, (_, i) => {
     let fmt = formats[i] || "auto";
     const values = rows.map((row) => row[i]).filter(isNumber);
@@ -539,6 +565,7 @@ export function columnFormats(formats: string[], rows: unknown[][], width: numbe
       if (scale === "points") return `points:${percent[1]}`;
       if (scale === null) fmt = "auto";
     }
+    if ((fmt === "auto" || fmt === "number:0") && yearColumn(columns[i], values)) return "year";
     if (fmt === "auto" && values.length) {
       return `number:${Math.max(...values.map(decimalsOf))}`;
     }
@@ -890,6 +917,14 @@ export function officeOutcomeText(
   }
 }
 
+/** An interrupted job's state: the box's restart or shutdown when it says so
+ *  (the adapter's `error` of the job), else the plain "Interrupted". */
+export function interruptedText(error: string | null | undefined, tm: Tm): string {
+  if (error === "box_restart") return tm("Interrupted by a restart");
+  if (error === "box_shutdown") return tm("Interrupted by a shutdown");
+  return tm("Interrupted");
+}
+
 /** R-M13: a refinement is named after the task it refines. */
 export function refinementTitle(title: string, tm: Tm): string {
   return tm("{title} – refinement").replace("{title}", title);
@@ -950,7 +985,7 @@ function taskStatusText(view: OfficeTaskView, tm: Tm): string {
     return `${batch}${tm(phase ?? "Working on the task")}…${steps}`;
   }
   if (view.status === "cancelled") return tm("The task was stopped.");
-  if (view.status === "interrupted") return tm("The task was interrupted (the box restarted).");
+  if (view.status === "interrupted") return interruptedText(view.error, tm);
   if (view.status !== "done") return jobErrorText(view, tm);
   if (view.answeredBy) return tm("Answered: the task continues as a new run.");
   switch (view.taskStatus) {
@@ -1789,6 +1824,132 @@ function SaveLine({ save, drive }: { save: OfficeTaskSave | OfficeSaveResult; dr
   );
 }
 
+/** The slides of a task's deck as the box draws them, before anything is saved. The
+ *  pictures are fetched only when asked: drawing a deck takes a few seconds. */
+function DeckPreview({
+  jobId,
+  drive,
+  output,
+  label,
+}: {
+  jobId: string;
+  drive: string;
+  output: "template" | "report" | undefined;
+  label: string;
+}) {
+  const { tm } = useLang();
+  const [pages, setPages] = useState<string[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState("");
+  const [open, setOpen] = useState<number | null>(null);
+
+  async function load() {
+    setLoading(true);
+    setFailed("");
+    try {
+      const res = await previewOfficeTask(
+        jobId,
+        output,
+        drive || undefined,
+        -new Date().getTimezoneOffset(),
+      );
+      setPages(res.pages);
+      setOpen(res.pages.length ? 0 : null);
+    } catch (err) {
+      const code = err instanceof AdapterError ? err.code : undefined;
+      setFailed(
+        code === "preview_unavailable" || code === "preview_off"
+          ? tm("The slide preview is not available now. The file can still be saved.")
+          : officeErrorText(err, tm, drive),
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (pages === null) {
+    return (
+      <div className="space-y-1.5">
+        <button type="button" onClick={() => void load()} disabled={loading} className={BUTTON}>
+          {loading ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Presentation className="h-3.5 w-3.5" />
+          )}
+          {loading ? tm("Drawing the slides…") : label}
+        </button>
+        {failed && <div className={NOTE_AMBER}>{failed}</div>}
+      </div>
+    );
+  }
+  if (!pages.length) {
+    return <div className={NOTE_AMBER}>{tm("The deck has no slides to show.")}</div>;
+  }
+  const current = open ?? 0;
+  const slideOf = (n: number) =>
+    tm("Slide {n} of {total}")
+      .replace("{n}", String(n + 1))
+      .replace("{total}", String(pages.length));
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 text-[11.5px] text-ink/60">
+        <Presentation className="h-3.5 w-3.5" />
+        <span className="min-w-0 flex-1">
+          {tm("Slide preview: this is how the saved file will look.")}
+        </span>
+        <button type="button" onClick={() => setPages(null)} className={BUTTON}>
+          <X className="h-3 w-3" />
+          {tm("Close the preview")}
+        </button>
+      </div>
+      <figure className="space-y-1.5">
+        <img
+          src={pages[current]}
+          alt={slideOf(current)}
+          className="w-full rounded-md border border-ink/15 bg-white"
+        />
+        <figcaption className="flex items-center gap-2 text-[11.5px] text-ink/60">
+          <button
+            type="button"
+            onClick={() => setOpen(Math.max(0, current - 1))}
+            disabled={current === 0}
+            className={BUTTON}
+            aria-label={tm("Previous slide")}
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          <span className="min-w-0 flex-1 text-center">{slideOf(current)}</span>
+          <button
+            type="button"
+            onClick={() => setOpen(Math.min(pages.length - 1, current + 1))}
+            disabled={current === pages.length - 1}
+            className={BUTTON}
+            aria-label={tm("Next slide")}
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </figcaption>
+      </figure>
+      <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
+        {pages.map((src, index) => (
+          <button
+            key={index}
+            type="button"
+            onClick={() => setOpen(index)}
+            aria-label={slideOf(index)}
+            aria-current={index === current}
+            className={`overflow-hidden rounded border bg-white ${
+              index === current ? "border-ink/60 ring-1 ring-ink/40" : "border-ink/15"
+            }`}
+          >
+            <img src={src} alt="" className="block w-full" loading="lazy" />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function OfficeTaskPanel({ jobId }: { jobId: string }) {
   const { tm, lang } = useLang();
   const ctx = useOffice();
@@ -2097,6 +2258,24 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
 
       {approvable && (
         <div className="space-y-2 rounded-xl border border-ink/10 bg-ink/[0.04] p-3">
+          {view.deckPreview && filledSample && view.template?.format === "pptx" && (
+            <DeckPreview
+              key={`${jobId}-template`}
+              jobId={jobId}
+              drive={ctx.drive}
+              output="template"
+              label={tm("Preview the slides of the filled sample")}
+            />
+          )}
+          {view.deckPreview && reportSave && (
+            <DeckPreview
+              key={`${jobId}-report`}
+              jobId={jobId}
+              drive={ctx.drive}
+              output={view.outputs.length ? "report" : undefined}
+              label={tm("Preview the slides (PPTX)")}
+            />
+          )}
           {!view.approved ? (
             <>
               <div className="text-[12px] text-ink/70">
@@ -2309,6 +2488,7 @@ function PreviewTable({
     Array.isArray(table.formats) ? table.formats.map(text) : [],
     rows,
     columns.length,
+    columns,
   );
   const shown = rows.slice(0, PREVIEW_ROWS);
   const numeric = formats.map((fmt) => /^(number|percent|points):/.test(fmt));
@@ -2393,6 +2573,19 @@ function controlText(control: Rec, tm: Tm) {
   if (status === "skipped") return tm("skipped: the method's own checks cover it");
   if (status === "vacuous") return tm("not checked: its query tested no row of the result");
   return tm("not checked");
+}
+
+function controlSummary(controls: Rec[], tm: Tm) {
+  const passed = controls.filter((c) => text(c.status) === "passed").length;
+  const failed = controls.filter((c) => text(c.status) === "failed").length;
+  const n = String(controls.length);
+  if (passed === controls.length)
+    return tm("{n} checks of the result, all passed.").replace("{n}", n);
+  return tm("{n} checks of the result: {passed} passed, {failed} not met, {other} not checked.")
+    .replace("{n}", n)
+    .replace("{passed}", String(passed))
+    .replace("{failed}", String(failed))
+    .replace("{other}", String(controls.length - passed - failed));
 }
 
 export function TaskPreview({
@@ -2493,28 +2686,35 @@ export function TaskPreview({
 
       {controls.length > 0 && (
         <PreviewSection title={tm("Controls")}>
-          <ul className="space-y-1 text-[12px]">
-            {controls.map((c, i) => (
-              <li key={i} className="flex items-start gap-2">
-                <span className="mt-0.5">
-                  {stepIcon(
-                    text(c.status) === "passed"
-                      ? "done"
-                      : text(c.status) === "failed"
-                        ? "failed"
-                        : "skipped",
-                  )}
-                </span>
-                <span className="min-w-0">
-                  <span className="text-ink/85">{text(c.rule)}</span>{" "}
-                  <span className="text-ink/50">
-                    ({tm(text(c.kind) === "method" ? "method check" : "task control")}:{" "}
-                    {controlText(c, tm)})
+          {/* 42/7 (AE6): one summary line; the raw control rows only on demand */}
+          <p className="text-[12px] text-ink/75">{controlSummary(controls, tm)}</p>
+          <details className="rounded-lg border border-ink/10 p-2">
+            <summary className="cursor-pointer text-[11px] text-ink/55">
+              {tm("Show the checks")}
+            </summary>
+            <ul className="mt-2 space-y-1 text-[12px]">
+              {controls.map((c, i) => (
+                <li key={i} className="flex items-start gap-2">
+                  <span className="mt-0.5">
+                    {stepIcon(
+                      text(c.status) === "passed"
+                        ? "done"
+                        : text(c.status) === "failed"
+                          ? "failed"
+                          : "skipped",
+                    )}
                   </span>
-                </span>
-              </li>
-            ))}
-          </ul>
+                  <span className="min-w-0">
+                    <span className="text-ink/85">{text(c.rule)}</span>{" "}
+                    <span className="text-ink/50">
+                      ({tm(text(c.kind) === "method" ? "method check" : "task control")}:{" "}
+                      {controlText(c, tm)})
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </details>
         </PreviewSection>
       )}
 
@@ -2712,8 +2912,6 @@ export function ProposalCard({
     : picked.length;
   const overLimit = !!coverage && !coverage.inventory && counted > coverage.maxFiles;
   const run = coverage && overLimit ? effectiveRun(coverage, counted, chosenRun) : undefined;
-  // F2 "Run and schedule": the rule it repeats by once its first result is approved.
-  const [repeat, setRepeat] = useState<OfficeScheduleChoice | null>(null);
 
   function toggle(path: string) {
     setSelected((current) => {
@@ -2736,7 +2934,9 @@ export function ProposalCard({
     });
   }
 
-  async function start() {
+  /** `repeat` (F2 "Run and schedule"): the rule the task repeats by once its first
+   *  result is approved. Whether it started. */
+  async function start(repeat?: OfficeScheduleChoice): Promise<boolean> {
     const { folders, files } = proposalPick(proposal, selected);
     setState("busy");
     setError("");
@@ -2754,24 +2954,17 @@ export function ProposalCard({
         withReport: sample ? withReport : undefined,
         run,
         types: types.length ? types : undefined,
-        schedule: repeat ?? undefined,
+        schedule: repeat,
       });
       setState("started");
-      if (sub.scheduleError) {
-        toast.error(tm("The task started, but the schedule was not kept"), {
-          description: scheduleErrorText(sub.scheduleError, tm),
-        });
-      } else if (sub.schedule) {
-        toast.success(tm("Task started and scheduled"), {
-          description: tm("The schedule switches on when you approve the first result."),
-        });
-        schedulesChanged();
-      }
+      announceProposalSchedule(sub, tm);
       ctx.onStarted(sub, proposal.query);
+      return true;
     } catch (err) {
       if (isPurposeError(err)) ctx.onPurpose();
       setError(officeErrorText(err, tm, ctx.drive));
       setState("open");
+      return false;
     }
   }
 
@@ -2960,15 +3153,6 @@ export function ProposalCard({
             disabled={closed || state === "busy"}
             dataMissing={dataMissing}
           />
-          {!closed && (
-            <ProposalSchedule
-              proposalId={proposal.proposalId}
-              drive={ctx.drive}
-              sample={!!sample}
-              onChange={setRepeat}
-              disabled={state === "busy"}
-            />
-          )}
         </div>
       )}
 
@@ -2986,13 +3170,23 @@ export function ProposalCard({
       ) : (
         <div className="flex flex-wrap gap-2">
           {!empty && (
-            <PrimaryButton
-              onClick={() => void start()}
-              disabled={state === "busy" || selected.size === 0 || dataMissing || counted === 0}
-            >
-              {state === "busy" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {repeat ? tm("Run and schedule") : tm("Start the task")}
-            </PrimaryButton>
+            <>
+              <PrimaryButton
+                onClick={() => void start()}
+                disabled={state === "busy" || selected.size === 0 || dataMissing || counted === 0}
+              >
+                {state === "busy" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {tm("Start the task")}
+              </PrimaryButton>
+              <RunAndScheduleButton
+                proposalId={proposal.proposalId}
+                drive={ctx.drive}
+                sample={!!sample}
+                disabled={state === "busy" || selected.size === 0 || dataMissing || counted === 0}
+                error={error}
+                onRun={start}
+              />
+            </>
           )}
           <button
             type="button"
@@ -3053,7 +3247,7 @@ export function OfficeOffer({
     }
   }
 
-  async function start(ready: OfficeProposal) {
+  async function start(ready: OfficeProposal, repeat?: OfficeScheduleChoice): Promise<boolean> {
     const { folders, files } = proposalPick(ready, new Set(ready.files));
     setState("busy");
     setError("");
@@ -3068,13 +3262,17 @@ export function OfficeOffer({
         drives: ctx.drives,
         profile: ctx.profile,
         sample: sample ? { path: sample } : undefined,
+        schedule: repeat,
       });
       setState("started");
+      announceProposalSchedule(sub, tm);
       ctx.onStarted(sub, ready.query || query);
+      return true;
     } catch (err) {
       if (isPurposeError(err)) ctx.onPurpose();
       setError(officeErrorText(err, tm, ctx.drive));
       setState("idle");
+      return false;
     }
   }
 
@@ -3118,10 +3316,20 @@ export function OfficeOffer({
         ) : (
           <>
             {names.length > 0 && !overLimit ? (
-              <PrimaryButton onClick={() => void start(proposal)} disabled={busy}>
-                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {tm("Start the task")}
-              </PrimaryButton>
+              <>
+                <PrimaryButton onClick={() => void start(proposal)} disabled={busy}>
+                  {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {tm("Start the task")}
+                </PrimaryButton>
+                <RunAndScheduleButton
+                  proposalId={proposal.proposalId}
+                  drive={ctx.drive}
+                  sample={!!sample}
+                  disabled={busy}
+                  error={error}
+                  onRun={(choice) => start(proposal, choice)}
+                />
+              </>
             ) : names.length > 0 ? null : (
               <button
                 type="button"

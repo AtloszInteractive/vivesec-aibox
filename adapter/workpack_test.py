@@ -91,6 +91,22 @@ class LocalTreeTest(unittest.TestCase):
         self.assertEqual(states["prices.csv"], ("ready", None))
         self.assertEqual(pack.rows, 5)
 
+    def test_the_fingerprint_changes_with_what_the_engine_reads_and_nothing_else(self):
+        """36/1 (Z1): two runs on the same files get the same hashes; a changed file
+        changes its own hash and the pack's. Hashes only, no text."""
+        first = self.build([ALPHA + "/task"]).fingerprint()
+        self.assertEqual(self.build([ALPHA + "/task"]).fingerprint(), first)
+        self.assertEqual([path for path, _ in first["files"]], [
+            ALPHA + "/task/notes.txt", ALPHA + "/task/photo.png", ALPHA + "/task/prices.csv",
+            ALPHA + "/task/scan.pdf", ALPHA + "/task/sub/old.csv"])
+        self.assertNotIn("Reference", str(first))
+        self.write("alpha/task/prices.csv", "item,discount\nA-1,0.25\nA-2,0.2\n")
+        second = self.build([ALPHA + "/task"]).fingerprint()
+        self.assertNotEqual(second["pack"], first["pack"])
+        changed = [path for (path, old), (_, new) in zip(first["files"], second["files"])
+                   if old != new]
+        self.assertEqual(changed, [ALPHA + "/task/prices.csv"])
+
     def test_scans_take_the_recognised_text_of_the_index(self):
         """O3: a scanned PDF and an image get the index's OCR pages (the image is
         never fetched); a scan the index still reads is unreadable for now, with a
@@ -204,6 +220,28 @@ class LocalTreeTest(unittest.TestCase):
                           (ALPHA + "/ViveSec/Archiv/2026-12/x.docx", False),
                           (ALPHA + "/ViveSec/2026-12", False)):
             self.assertEqual(workpack.in_box_save_folder(path, [ALPHA]), own, path)
+
+    def test_a_folder_or_file_marked_on_the_drive_is_left_out_unless_named(self):
+        # AC9: the demo description with the expected answers sat beside the data.
+        self.write("alpha/task/_kizart/use_case.txt", "expected answers")
+        self.write("alpha/task/_Kizárt_bemutato.txt", "expected answers")
+        wide = self.build([ALPHA + "/task"])
+        paths = [f.path for f in wide.files]
+        self.assertNotIn(ALPHA + "/task/_kizart/use_case.txt", paths)
+        self.assertNotIn(ALPHA + "/task/_Kizárt_bemutato.txt", paths)
+        self.assertIn(ALPHA + "/task/notes.txt", paths)
+        self.assertIn({"path": ALPHA + "/task/_kizart/use_case.txt", "reason": "excluded"},
+                      wide.skipped)
+        self.assertIn({"path": ALPHA + "/task/_Kizárt_bemutato.txt", "reason": "excluded"},
+                      wide.skipped)
+        for item in (ALPHA + "/task/_kizart", ALPHA + "/task/_kizart/use_case.txt"):
+            pack = self.build([item])
+            self.assertEqual([f.path for f in pack.files],
+                             [ALPHA + "/task/_kizart/use_case.txt"], item)
+        # Naming a marked folder never reaches past the scope.
+        with self.assertRaises(WorkPackError) as ctx:
+            self.build([ALPHA + "/task/_kizart/../../../beta/task"])
+        self.assertEqual(ctx.exception.status, 400)
 
     def test_other_drive_and_dot_dot_are_refused(self):
         with self.assertRaises(WorkPackError) as ctx:
@@ -320,6 +358,22 @@ class LocalTreeTest(unittest.TestCase):
         self.assertIn("file total (row 8, \"Összeredmény\"): netto = 200.0", text)
         self.assertIn("TABLE forgalom_totals (3 rows; forgalom.csv): _row number (source row), "
                       "_row_kind text, partner text, netto number", text)
+        self.assertNotIn("do NOT add up", text)
+
+    def test_the_planner_takes_a_sheets_figure_from_a_total_row_its_rows_miss(self):
+        # 45/2 (AG2): .62 Bramac 2023 5 608 205 087 summed from the rows, 5 608 497 733 in
+        # the sheet's Összeredmény row
+        self.write("alpha/sap/forgalom.csv", "partner,netto\nAlfa,100\nBeta,50\n"
+                   "Összeredmény,180\n")
+        pack = self.build([ALPHA + "/sap"])
+        store = TableStore()
+        self.addCleanup(store.close)
+        pack.load(store)
+        self.assertIn("the data rows do NOT add up to this file total: netto: the rows give 150, "
+                      "the total row 180 (difference 30). The file total row is the figure of "
+                      "the whole table: take every whole-table (sheet) figure from it "
+                      "(forgalom_totals, _row_kind = 'total'), never from a SUM over forgalom",
+                      pack.describe(store))
 
 
 class StoreSourceTest(unittest.TestCase):

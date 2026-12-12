@@ -149,6 +149,7 @@ class SavedAnswerTest(unittest.TestCase):
             "Total: 5 [#1].": "Total: 5.",
             "x [#1][#2], y": "x, y",
             "x [#1, #2] y": "x y",
+            "x [#1]-[#3]. y [#2] – [#4] z [#5-#6]": "x. y z",
             "a [#1] [#2] b": "a b",
             "[#1] Start": "Start",
             "  - item [#3]": "  - item",
@@ -232,6 +233,21 @@ class SavedAnswerTest(unittest.TestCase):
         self.assertIn("Ajanlat_v2*.pdf", texts)
         no_marks(texts, "pptx")
 
+    def test_a_file_cited_in_several_passages_is_listed_once(self):
+        # test 10 (Z6): "ViVeSec_02_Certifications_EN.md" four times, one per passage card
+        sources = [{"rank": 1, "label": "Cert.md", "where": "Docs", "page": 1},
+                   {"rank": 2, "label": "Args.md", "where": "Docs", "page": 1},
+                   {"rank": 3, "label": "Cert.md", "where": "Docs", "page": 1},
+                   {"rank": 4, "label": "Cert.md", "where": "Docs", "page": 3},
+                   {"rank": 5, "label": "Cert.md", "where": "Other"},
+                   {"rank": 6, "label": "Args.md", "where": "Docs"}]
+        self.assertEqual(docgen.sources_section(sources, "hu", plain=True),
+                         "Forr\u00e1sok\n\n- Cert.md (Docs, 1., 3. o.)\n- Args.md (Docs, 1. o.)\n"
+                         "- Cert.md (Other)\n")
+        self.assertIn("- Cert.md (Docs, pp. 1, 3)\n",
+                      docgen.sources_section(sources, "en", plain=True))
+        self.assertIn("- Cert.md (Docs, S. 1, 3)\n",
+                      docgen.sources_section(sources, "de", plain=True))
 class ChartParsingTest(unittest.TestCase):
     def test_data_line_becomes_points_and_unit(self):
         chart = docgen.parse_chart(
@@ -570,28 +586,30 @@ class PptxTest(unittest.TestCase):
                 resolved = posixpath.normpath(posixpath.join(base, target))
                 self.assertIn(resolved, names, "%s -> %s" % (part, target))
 
-    def test_chart_line_is_drawn_as_bars(self):
+    def test_a_chart_line_is_a_native_chart(self):
         z = self._open(docgen.render_pptx(
             "## Revenue\n- Chart: Q1 = 13.2 | Q2 = 14.7 | unit: EUR million"))
         slide = z.read("ppt/slides/slide1.xml").decode()
-        self.assertEqual(2, slide.count('name="Bar '))
-        self.assertIn("A6E22E", slide)
-        self.assertIn("<a:t>13.2</a:t>", slide)
-        self.assertIn("<a:t>Q2</a:t>", slide)
-        self.assertIn("<a:t>EUR million</a:t>", slide)
+        rels = z.read("ppt/slides/_rels/slide1.xml.rels").decode()
+        self.assertIn('uri="http://schemas.openxmlformats.org/drawingml/2006/chart"', slide)
+        self.assertIn('Target="../charts/chart1.xml"', rels)
+        self.assertIn('/ppt/charts/chart1.xml', z.read("[Content_Types].xml").decode())
+        chart = z.read("ppt/charts/chart1.xml").decode()
+        self.assertIn("<c:barChart>", chart)
+        self.assertIn("<a:t>13.2</a:t>", chart)
+        self.assertIn("<c:v>Q2</c:v>", chart)
+        self.assertIn("<a:t>EUR million</a:t>", chart)
         self.assertNotIn("<a:t>Chart:", slide)
 
     def test_a_narrow_band_far_from_zero_crops_the_axis(self):
         z = self._open(docgen.render_pptx(
             "## Availability\n- Chart: Q1 = 99.8 | Q2 = 99.87 | Q3 = 99.79 | unit: %"))
-        slide = z.read("ppt/slides/slide1.xml").decode()
-        self.assertIn("axis starts at", slide)
+        self.assertIn('<c:min val="99.74"/>', z.read("ppt/charts/chart1.xml").decode())
 
     def test_a_zero_based_range_keeps_the_zero_axis(self):
         z = self._open(docgen.render_pptx(
             "## Interventions\n- Chart: Q1 = 17 | Q2 = 20 | Q3 = 42"))
-        self.assertNotIn("axis starts at",
-                         z.read("ppt/slides/slide1.xml").decode())
+        self.assertNotIn("<c:min ", z.read("ppt/charts/chart1.xml").decode())
 
 
 class PptxAnswerTest(unittest.TestCase):
@@ -665,7 +683,8 @@ class PptxMasterRenderTest(unittest.TestCase):
 
     def test_a_master_that_cannot_carry_slides_leaves_the_builtin_look(self):
         import ooxml_guard
-        builtin = ooxml_guard.check(docgen.render_pptx("## A\n- b"), "pptx", name="a.pptx")
+        builtin = ooxml_guard.check(docgen.builtin_template(layouts=("titleOnly",)), "pptx",
+                                    name="a.pptx")
         plain, _ = docgen.render(self.ANSWER, "pptx", answer=True)
         blob, _ = docgen.render(self.ANSWER, "pptx", answer=True, master=builtin)
         self.assertEqual(plain, blob)

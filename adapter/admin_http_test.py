@@ -3,6 +3,8 @@ rooms, the ACL rules file, the virus definitions and the event log. The RAG
 and clamd are fakes."""
 import json
 import os
+import shutil
+import tempfile
 import time
 import unittest
 from types import SimpleNamespace
@@ -10,6 +12,7 @@ from unittest.mock import patch
 
 import acl
 import acl_admin
+import box_power
 import clamd
 import integration
 from store_http_test import NOW, OTHER, ROOM, FakeScanner, StandaloneHttpCase
@@ -112,6 +115,59 @@ class AdminHttpTest(StandaloneHttpCase):
             with patch.object(self.service, "GRAPH_IMPORT_ROLES", frozenset()):
                 self.assertFalse(leader._can_import("vvs-1"))
 
+    # -- shutting the box down (E70) -----------------------------------------------
+    def test_power_from_the_admin_page(self):
+        boot = "a1cae9ab-cefd-428a-8947-163eb5088a23"
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+
+        def put(name, data):
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+
+        put("host.json", {"at": int(time.time()), "boot_id": boot, "enabled": True, "uptime_seconds": 60})
+        channel = box_power.PowerChannel(folder, boot_id=boot)
+        with patch.object(self.service, "POWER", box_power.PowerChannel(None)):
+            status, body = self.admin("GET", "/api/v1/ui/admin/power")
+            self.assertEqual((status, body["enabled"]), (200, False))
+        with patch.object(self.service, "POWER", channel):
+            status, body = self.admin("GET", "/api/v1/ui/admin/power", roles=("analyst",))
+            self.assertEqual(status, 403)
+            status, body = self.admin("POST", "/api/v1/ui/admin/power/request",
+                                      {"action": "poweroff", "mode": "wait"}, roles=("analyst",))
+            self.assertEqual(status, 403)
+            self.assertFalse(os.path.exists(os.path.join(folder, "request.json")))
+            status, body = self.admin("GET", "/api/v1/ui/admin/power")
+            self.assertEqual((status, body["host_current"], body["jobs"], body["power"]["phase"]),
+                             (200, True, {"running": 0, "queued": 0}, "idle"))
+            status, body = self.admin("POST", "/api/v1/ui/admin/power/request", {"action": "reboot", "mode": "wait"})
+            self.assertEqual(status, 202, body)
+            with open(os.path.join(folder, "request.json"), encoding="utf-8") as handle:
+                written = json.load(handle)
+            self.assertEqual((written["action"], written["mode"], written["boot_id"]), ("reboot", "wait", boot))
+            self.assertEqual(body["pending"]["action"], "reboot")
+            os.remove(os.path.join(folder, "request.json"))  # the host took it
+            put("state.json", {"phase": "draining", "boot_id": boot, "action": "reboot", "mode": "wait"})
+            try:
+                self.assertTrue(self.service._power_tick())
+                with self.assertRaises(self.service.scheduler.Draining):
+                    self.service.HEAVY_SCHEDULER.submit("j", "u", "/d", ("j",))
+                with self.assertRaises(self.service.scheduler.Draining):
+                    self.service.TASKS.submit("t", "u", "/d", ("t",))
+                with open(os.path.join(folder, "jobs.json"), encoding="utf-8") as handle:
+                    self.assertEqual(json.load(handle)["running"], 0)
+                status, body = self.admin("POST", "/api/v1/ui/admin/update/install", {"version": "26.12.1"})
+                self.assertEqual((status, body["error"]), (409, "box_shutting_down"))
+                status, body = self.admin("POST", "/api/v1/ui/admin/power/request",
+                                          {"action": "poweroff", "mode": "now"})
+                self.assertEqual((status, body["error"]), (409, "already_shutting_down"))
+            finally:
+                put("state.json", {"phase": "cancelled", "boot_id": boot})
+                self.assertFalse(self.service._power_tick())
+        with open(os.path.join(self.service.STORE.root, "events.jsonl"), encoding="utf-8") as handle:
+            events = [json.loads(line)["action"] for line in handle if line.strip()]
+        self.assertIn("power_reboot", events)
+
     # -- system ------------------------------------------------------------------
     def test_system_reports_definition_age(self):
         database_time = 1794119032  # Sun Nov  8 06:23:52 2026 UTC
@@ -129,6 +185,37 @@ class AdminHttpTest(StandaloneHttpCase):
         self.scanner.down = True
         status, body = self.admin("GET", "/api/v1/ui/admin/system")
         self.assertEqual((body["clamd"]["reachable"], body["clamd"]["age_days"]), (False, None))
+
+    # -- virus definitions (Y1) -----------------------------------------------------
+    def test_virus_definitions_upload_and_install_request(self):
+        import base64
+        import clamav_defs
+        folder = os.path.join(self.dir.name, "updates")
+        os.makedirs(folder)
+        channel = clamav_defs.DefsChannel(folder)
+        with patch.object(self.service, "CLAMAV_DEFS", channel):
+            status, body = self.admin("GET", "/api/v1/ui/admin/clamav")
+            self.assertEqual((status, body), (200, {"ok": True, "available": False}))
+            with open(os.path.join(folder, clamav_defs.STATE), "w") as handle:
+                json.dump({"status": "updated", "online": False, "files": {"daily.cvd": 28188}}, handle)
+            data = b"ClamAV-VDB:06 Dec 2026 07-11 +0000:28203:1:90:m:d:b:1".ljust(700, b"\0")
+            chunk = {"name": "daily.cvd", "offset": 0, "total": len(data),
+                     "data": base64.b64encode(data).decode("ascii")}
+            status, body = self.admin("POST", "/api/v1/ui/admin/clamav/upload", chunk, roles=("analyst",))
+            self.assertEqual(status, 403)
+            status, body = self.admin("POST", "/api/v1/ui/admin/clamav/upload", dict(chunk, data="%%"))
+            self.assertEqual((status, body["error"]), (400, "invalid_chunk"))
+            status, body = self.admin("POST", "/api/v1/ui/admin/clamav/upload", chunk)
+            self.assertEqual((status, body["upload"]["version"]), (200, 28203))
+            status, body = self.admin("POST", "/api/v1/ui/admin/clamav/download", {})
+            self.assertEqual((status, body["error"]), (403, "online_off"))
+            status, body = self.admin("POST", "/api/v1/ui/admin/clamav/install", {})
+            self.assertEqual((status, body["request"]["action"], body["pending"]["action"]), (202, "upload", "upload"))
+            status, body = self.admin("POST", "/api/v1/ui/admin/clamav/install", {})
+            self.assertEqual((status, body["error"]), (409, "request_pending"))
+        actions = [e["action"] for e in self.store.tail_events()]
+        self.assertIn("clamav_upload", actions)
+        self.assertIn("clamav_install", actions)
 
     # -- rooms -------------------------------------------------------------------
     def test_create_list_and_delete_rooms(self):
@@ -163,6 +250,27 @@ class AdminHttpTest(StandaloneHttpCase):
         self.assertEqual(status, 404)
         actions = [e["action"] for e in reversed(self.store.tail_events())]
         self.assertEqual(actions, ["room_create", "room_delete"])
+
+    def test_default_rooms_are_created_on_start_once(self):
+        locked, waits = [True], []
+
+        def wait(seconds):
+            waits.append(seconds)
+            locked[0] = False
+
+        with patch.object(self.service, "DEFAULT_ROOMS", ["common"]), \
+                patch.object(self.service.STORAGE, "is_locked", lambda: locked[0]):
+            # A locked volume is waited for; nothing is created on it.
+            self.assertEqual(self.service._ensure_default_rooms(sleep=wait), [PREFIX + "/common"])
+            self.assertEqual(len(waits), 1)
+            self.assertEqual(self.store.kind(PREFIX + "/common"), "folder")
+            self.assertIn(PREFIX + "/common", self.rag.paths("/index/upsert/directory"))
+            self.assertEqual(self.store.tail_events()[0]["user"], "system")
+            status, body = self.admin("POST", "/api/v1/ui/admin/rooms/delete", {"path": PREFIX + "/common"})
+            self.assertEqual(status, 200, body)
+            # The next start does not bring the deleted room back.
+            self.assertEqual(self.service._ensure_default_rooms(sleep=wait), [])
+        self.assertIsNone(self.store.kind(PREFIX + "/common"))
 
     def test_a_room_with_files_or_pending_uploads_is_kept(self):
         self.admin("POST", "/api/v1/ui/admin/rooms/create", {"name": "cases"})
@@ -260,6 +368,17 @@ class AdminHttpTest(StandaloneHttpCase):
         status, body = self.admin("GET", "/api/v1/ui/admin/events?limit=2")
         self.assertEqual([e["path"] for e in body["events"]], [PREFIX + "/c", PREFIX + "/b"])
         self.assertEqual(body["events"][0]["user"], "anna")
+
+    def test_events_limit_in_a_post_body(self):
+        for name in ("a", "b", "c"):
+            self.admin("POST", "/api/v1/ui/admin/rooms/create", {"name": name})
+        status, body = self.admin("POST", "/api/v1/ui/admin/events", {"limit": 2})
+        self.assertEqual(status, 200, body)
+        self.assertEqual([e["path"] for e in body["events"]], [PREFIX + "/c", PREFIX + "/b"])
+        status, body = self.admin("POST", "/api/v1/ui/admin/events", {"limit": "x"})
+        self.assertEqual(status, 200)
+        status, body = self.admin("POST", "/api/v1/ui/admin/events", {}, roles=("analyst",))
+        self.assertEqual(status, 403)
 
 
 class AclAdminTest(unittest.TestCase):

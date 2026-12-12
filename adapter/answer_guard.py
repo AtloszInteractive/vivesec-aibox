@@ -21,6 +21,7 @@ import difflib
 import json
 import os
 import re
+import sys
 
 LATIN_LANGS = ("Hungarian", "English", "Danish", "German")
 
@@ -490,10 +491,13 @@ _ENGLISH_WORDS = frozenset("""
     usually generally probably mainly
     further furthermore moreover nevertheless nonetheless meanwhile whereas hence
     instead besides nearly almost exactly safely need needs based
+    completely entirely partially clearly particularly
+    information
 """.split()) | _ENGLISH_TERMS
 # Test 9 (X40): "physically" -- an English adverb no ASCII-only Hungarian word ends like.
+# 41/5 (AD9, UC29 "completely hiányoznak"): "-etely", "-utely", "-irely", "-arly" too.
 _ENGLISH_ADVERB = re.compile(r"[a-z]{3,}(?:ically|ously|ively|fully|ingly|ately|ently|antly"
-                             r"|ally)")
+                             r"|ally|etely|utely|irely|arly)")
 
 
 def _is_english(word):
@@ -644,6 +648,7 @@ _LONE_WORDS = frozenset("""
     however therefore although because thus otherwise further furthermore moreover
     nevertheless nonetheless meanwhile whereas hence instead besides nearly almost exactly
     safely necessary need needs needed duplicate duplicates duplicated evidence
+    information
 """.split())
 
 
@@ -939,7 +944,12 @@ _ENGLISH_FIX = {"Hungarian": {
     # test 10 (33/6, CP-5 "Egy further megállapítás")
     "further": "további", "furthermore": "továbbá", "moreover": "ráadásul",
     "nevertheless": "ennek ellenére", "nonetheless": "ennek ellenére",
-    "meanwhile": "eközben", "whereas": "míg", "hence": "ezért"}}
+    "meanwhile": "eközben", "whereas": "míg", "hence": "ezért",
+    # 41/5 (AD9, UC29 "completely hiányoznak")
+    "completely": "teljesen", "entirely": "teljesen", "fully": "teljesen",
+    "partially": "részben", "clearly": "egyértelműen", "particularly": "különösen",
+    # 42/7 (AE6, UC39 chat)
+    "information": "információ"}}
 _SENTENCE_GAP = re.compile(r"((?<=[.!?;])\s+)")
 
 
@@ -1362,7 +1372,13 @@ SMOOTH_SYSTEM = (
     "You proofread Hungarian sentences a language model wrote. Most are correct. A few may "
     "be ungrammatical or make no sense: a wrong or missing word, a wrongly formed word (a "
     "wrong conjugation, ending or compound), a broken construction, a word of another "
-    "language, a garbled phrase. For each such sentence give the corrected "
+    "language, a word mixing an English stem with a Hungarian ending (\"observationlódik\"), "
+    "a garbled phrase, a phrase that repeats itself or trails off in repeated punctuation "
+    "(\"közvetít,,,,\"), a wrong conjunction (\"hol\" where \"holott\" is meant). "
+    "A text addresses its reader one way throughout: when most of its sentences use the "
+    "formal address (\"Önök\", \"tekintsék\"), a sentence in the informal one "
+    "(\"tekintsétek\", \"nektek\") is wrong, and the other way round. For each such sentence "
+    "give the corrected "
     "sentence with the smallest change that makes it correct, natural Hungarian with the "
     "meaning the writer intended. Keep every number, date, code, name, file name, quoted "
     "text and [#n] marker exactly as written; never add or leave out information. Leave a "
@@ -1380,6 +1396,25 @@ MIN_SMOOTH_SIMILARITY = 0.5
 SMOOTH_LENGTH = (0.6, 1.5)
 SMOOTH_TIMEOUT = 60
 SMOOTH_PREDICT = 1200
+SMOOTH_BUDGET = 30
+
+
+def smooth_budget():
+    """ADAPTER_SMOOTH_BUDGET: seconds the smoothing call may take, its wait for the GPU
+    included (35/5: 46-139 s on a busy GPU); one that does not fit leaves the text as the
+    guards made it. Unset or invalid: SMOOTH_BUDGET (logged)."""
+    raw = (os.environ.get("ADAPTER_SMOOTH_BUDGET") or "").strip()
+    if not raw:
+        return SMOOTH_BUDGET
+    try:
+        value = int(raw)
+    except ValueError:
+        value = None
+    if value is None or not 5 <= value <= 600:
+        sys.stderr.write("[adapter] ADAPTER_SMOOTH_BUDGET=%r is not 5-600 seconds: %d\n"
+                         % (raw, SMOOTH_BUDGET))
+        return SMOOTH_BUDGET
+    return value
 
 
 def smooth_on():
@@ -1634,3 +1669,63 @@ def trim_cut(text, lang):
         body += "\n```"
     note = "_%s_" % _CUT_NOTE[_lang(lang)]
     return (body + "\n\n" + note) if body else note
+
+
+# -- a degenerate run -------------------------------------------------------------------------
+
+# 42/7 (AE18, the .59 chat: "... nem árajánlat jellegű tartalmat közvetít,,,,,,,"): a run of
+# three or more of the same mark (one mark is kept, a full stop at the end of a line), and a
+# group of one to four words the model wrote three times or more in a row (once is kept).
+_MARK_RUN = re.compile(r"[ \t]*([,;:])(?:[ \t]*\1){2,}")
+# a list may name one value a few times ("magas, magas, magas"): with commas only a long run
+_WORD_LOOP = re.compile(r"(?<![\w-])([^\W\d_]{2,}(?:[ \t]+[^\W\d_]{2,}){0,3})"
+                        r"(?:(?:[ \t]+\1(?![\w-])){2,}|(?:[ \t]*,[ \t]*\1(?![\w-])){5,})",
+                        re.IGNORECASE)
+
+
+def _collapse_line(line):
+    count = 0
+
+    def mark(match):
+        nonlocal count
+        count += 1
+        rest = match.string[match.end():]
+        return "." if not rest.strip() else match.group(1) + ("" if rest[:1].isspace() else " ")
+
+    def loop(match):
+        nonlocal count
+        count += 1
+        return match.group(1)
+
+    parts, last = [], 0
+    for match in _QUOTED.finditer(line):
+        parts += [line[last:match.start()], match.group(0)]
+        last = match.end()
+    parts.append(line[last:])
+    out = []
+    for index, part in enumerate(parts):
+        if index % 2 == 0:
+            part = _WORD_LOOP.sub(loop, _MARK_RUN.sub(mark, part))
+        out.append(part)
+    return "".join(out), count
+
+
+def collapse_degenerate(text):
+    """(text, count): the degenerate runs above collapsed in the running text of an answer
+    or a report (any language); code, quotations, quotes and table rows stay as written."""
+    if not text:
+        return text, 0
+    out, fenced, total = [], False, 0
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            fenced = not fenced
+            out.append(line)
+            continue
+        if fenced or stripped.startswith(("|", ">")):
+            out.append(line)
+            continue
+        line, count = _collapse_line(line)
+        total += count
+        out.append(line)
+    return "\n".join(out), total

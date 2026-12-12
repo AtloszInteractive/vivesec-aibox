@@ -278,6 +278,37 @@ class SuggestEndpointTest(SuggestHttpCase):
             paths = [h.get("source_path") or h.get("path") for h in body.get("hits") or []]
             self.assertIn(saved, paths)
 
+    def test_files_marked_on_the_drive_are_left_out_of_proposals_and_chat(self):
+        # AC9: a demo description with the expected answers beside the data.
+        marked = ROOM + "/_kizart/koltseg_bemutato.csv"
+        self.assertEqual(self.upload(marked, CSV)[0], 202)
+        self.worker.drain()
+        proposal = self.proposed(query="koltseg bemutato", force=True)
+        self.assertNotIn(marked, proposal["files"])
+        self.assertIn(ROOM + "/q3/koltseg.csv", proposal["files"])
+        real = self.service.rag_post_json
+        self.classifier.kind = office_suggest.QUESTION
+
+        def rag(path, body):
+            if path == "/rag/search_context":
+                return {"contexts": [
+                    {"source_path": marked, "text": "expected", "title": "t", "chunk_id": "a",
+                     "corpus_id": body["corpus_id"], "score": 1.0},
+                    {"source_path": ROOM + "/q3/koltseg.csv", "text": "data", "title": "t",
+                     "chunk_id": "b", "corpus_id": body["corpus_id"], "score": 0.9}]}
+            return real(path, body)
+
+        with patch.object(self.service, "rag_post_json", rag):
+            status, body = self.chat("Mennyi a koltseg a harmadik negyedevben?")
+            self.assertEqual(status, 200, body)
+            paths = [h.get("source_path") or h.get("path") for h in body.get("hits") or []]
+            self.assertNotIn(marked, paths)
+            self.assertIn(ROOM + "/q3/koltseg.csv", paths, body)
+            status, body = self.chat("Mennyi a koltseg?", files=[marked])
+            self.assertEqual(status, 200, body)
+            paths = [h.get("source_path") or h.get("path") for h in body.get("hits") or []]
+            self.assertIn(marked, paths)
+
     def test_content_hits_outside_the_scope_or_hidden_are_dropped(self):
         real = self.service.rag_post_json
 

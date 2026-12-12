@@ -102,9 +102,10 @@ def _found(value, texts):
     needle = norm(value)
     pattern = re.escape(needle)
     if re.fullmatch(r"\d{4,}", needle):
-        # a whole number is as good written grouped by thousands: 1939 = 1 939
-        grouped = re.sub(r"(?<=\d)(?=(?:\d{3})+$)", " ", needle)
-        pattern = "(?:%s|%s)" % (pattern, re.escape(grouped))
+        # a whole number is as good written grouped by thousands: 1939 = 1 939 = 1,939
+        pattern = "(?:%s)" % "|".join(
+            [pattern] + [re.escape(re.sub(r"(?<=\d)(?=(?:\d{3})+$)", sep, needle))
+                         for sep in (" ", ",")])
     pattern = re.compile(r"(?<!\w)" + pattern + r"(?!\w)")
     return any(pattern.search(t) for t in texts)
 
@@ -340,9 +341,12 @@ def score(case_dir, output_path, etalon_path=None):
     case = load_case(case_dir)
     fmt = case["format"]
     read = READERS[fmt]
-    sample = read(_files(os.path.join(case_dir, *case["sample"].split("/"))))
+    sample = read(_files(os.path.join(case_dir, *case["sample"].split("/")))) \
+        if case.get("sample") else None
     output = read(_files(output_path))
-    result = {"case": case["id"], "format": fmt, "structure": _structure(fmt, sample, output),
+    # no sample (the box's own deck): no structure to keep
+    result = {"case": case["id"], "format": fmt,
+              "structure": _structure(fmt, sample, output) if sample else 100.0,
               "leaks": _leaks(case.get("old_values") or [], output, fmt),
               "constants": _present(case.get("constants") or [], output),
               "new_values": _present(case.get("new_values") or [], output),

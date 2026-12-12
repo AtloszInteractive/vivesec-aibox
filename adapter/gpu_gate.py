@@ -29,14 +29,29 @@ batch with another one gets slightly different logits, so at temperature 0 and
 a fixed seed the same task could still take another plan or ask other
 questions. ADAPTER_TASK_EXCLUSIVE=off sends no such header (the calls share the
 model server again, as before).
+
+35/5 (M1-4): while a chat question waits for its turn at the machine gate, the
+gate sends nothing back. A job worker that runs under report_wait(callback) has
+its model calls name themselves (X-GPU-Ticket, watch_call) and a small thread
+asks the gate where the call is (GET /ticket/<ticket>); the callback gets its
+place, so the UI's poll can say "the model is busy, position N". Where there is
+no gate (Ollama: 404) the thread stops at once.
+
+35/5 (X38/X40): within(seconds) gives the model calls of this thread a time
+budget, their wait for the GPU included: background() gives up instead of
+waiting on, and _chat_call's time-out is what is left (time_left). bounded()
+wraps an ask with it and logs a call that did not fit.
 """
+import http.client
 import json
 import os
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -44,8 +59,18 @@ PROXIED = frozenset(("/api/chat", "/api/generate", "/v1/chat/completions"))
 MAX_BODY = 16 * 1024 * 1024
 CLASS_HEADER = "X-GPU-Class"
 EXCLUSIVE_HEADER = "X-GPU-Exclusive"
+TICKET_HEADER = "X-GPU-Ticket"
 CLASSES = ("chat", "task", "background")
+# the first look after this long (most calls get their slot at once), then every WAIT_POLL
+WAIT_FIRST_POLL = 1.0
+WAIT_POLL = 2.0
+# a call with less time left than this is not started
+MIN_CALL_SECONDS = 1.0
 _work = threading.local()
+
+
+class OutOfTime(TimeoutError):
+    """The time budget of within() ran out before the model call could start."""
 
 
 def parse_exclusive(raw):
@@ -114,6 +139,149 @@ def work_class(name):
             _work.name = previous
 
 
+# -- a time budget -----------------------------------------------------------------------
+
+@contextmanager
+def within(seconds):
+    """The model calls of this thread inside the block must be done within `seconds`
+    (an outer, earlier deadline stays)."""
+    previous = getattr(_work, "until", None)
+    until = time.monotonic() + float(seconds)
+    _work.until = until if previous is None else min(previous, until)
+    try:
+        yield
+    finally:
+        if previous is None:
+            del _work.until
+        else:
+            _work.until = previous
+
+
+def remaining():
+    """Seconds left of this thread's within() budget, None without one."""
+    until = getattr(_work, "until", None)
+    return None if until is None else until - time.monotonic()
+
+
+def time_left(timeout):
+    """The time-out of a model call made now: `timeout`, or less when the budget ends sooner;
+    OutOfTime when too little is left to start one."""
+    left = remaining()
+    if left is None:
+        return timeout
+    if left < MIN_CALL_SECONDS:
+        raise OutOfTime("no time left of the budget")
+    return min(timeout, left) if timeout else left
+
+
+def bounded(ask, seconds, what):
+    """`ask(system, user)` within a budget of `seconds`; a call that did not fit raises on
+    (the caller keeps its text) and is logged with `what`."""
+    def call(system, user):
+        started = time.monotonic()
+        try:
+            with within(seconds):
+                return ask(system, user)
+        except Exception as e:  # noqa: BLE001 -- logged and raised on
+            if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError):
+                sys.stderr.write("[adapter] %s skipped: not done within its %ss budget "
+                                 "(%.1f s, %s)\n" % (what, seconds, time.monotonic() - started,
+                                                    type(e).__name__))
+            raise
+    return call
+
+
+# -- where a waiting call is (M1-4) ------------------------------------------------------
+
+@contextmanager
+def report_wait(callback):
+    """While the block runs, `callback(state)` hears where this thread's model calls wait at
+    the machine gate: {"position", "waiting", "waited"} while one waits, None once it runs
+    or is done."""
+    previous = getattr(_work, "report", None)
+    _work.report = callback
+    try:
+        yield
+    finally:
+        if previous is None:
+            del _work.report
+        else:
+            _work.report = previous
+
+
+def _ticket_state(base_url, ticket):
+    """The gate's answer for `ticket` (a dict), or None when nobody there can tell."""
+    target = urllib.parse.urlsplit(base_url)
+    if target.scheme != "http" or not target.hostname:
+        return None
+    conn = http.client.HTTPConnection(target.hostname, target.port or 80, timeout=WAIT_POLL)
+    try:
+        conn.request("GET", target.path.rstrip("/") + "/ticket/" + ticket)
+        resp = conn.getresponse()
+        data = resp.read()
+        if resp.status != 200:
+            return None
+        state = json.loads(data.decode("utf-8"))
+        return state if isinstance(state, dict) else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    finally:
+        conn.close()
+
+
+@contextmanager
+def watch_call(base_url):
+    """Around one model call to `base_url`: the extra headers it sends. Under report_wait()
+    the call gets a ticket and a thread reports its place while it waits."""
+    callback = getattr(_work, "report", None)
+    if callback is None:
+        yield {}
+        return
+    ticket = uuid.uuid4().hex
+    lock = threading.Lock()
+    status = {"stopped": False, "told": None}
+
+    def tell(state):
+        with lock:
+            if status["stopped"] or state == status["told"]:
+                return
+            status["told"] = state
+        try:
+            callback(state)
+        except Exception:  # noqa: BLE001 -- a lost report changes nothing in the call
+            pass
+
+    stop = threading.Event()
+
+    def watch():
+        if stop.wait(WAIT_FIRST_POLL):
+            return
+        while not stop.is_set():
+            state = _ticket_state(base_url, ticket)
+            if state is None or state.get("state") == "running":
+                tell(None)
+                return
+            if state.get("state") == "waiting":
+                tell({"position": state.get("position"), "waiting": state.get("waiting"),
+                      "waited": state.get("waited")})
+            if stop.wait(WAIT_POLL):
+                return
+
+    threading.Thread(target=watch, daemon=True, name="gpu-wait-watch").start()
+    try:
+        yield {TICKET_HEADER: ticket}
+    finally:
+        stop.set()
+        with lock:
+            told = status["told"]
+            status["stopped"] = True
+        if told is not None:
+            try:
+                callback(None)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _whole(raw, default, low, high, name):
     """An integer setting in range; anything else is the default (logged)."""
     try:
@@ -176,7 +344,11 @@ class GpuGate:
 
     @contextmanager
     def background(self):
+        """Wait for a background turn. Under within(): OutOfTime when the budget ends first
+        (instead of the forced start after max_wait)."""
         deadline = self.clock() + self.max_wait
+        left = remaining()
+        until = None if left is None else time.monotonic() + left
         forced = False
         with self.cond:
             self.waiting += 1
@@ -184,6 +356,8 @@ class GpuGate:
                 while True:
                     if self._free():
                         break
+                    if until is not None and time.monotonic() >= until:
+                        raise OutOfTime("no GPU turn within the budget")
                     if self.background_active < self.max_background and self.clock() >= deadline:
                         forced = True
                         break

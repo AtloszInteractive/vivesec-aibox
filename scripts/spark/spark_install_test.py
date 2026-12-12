@@ -82,6 +82,65 @@ class SettingsTest(unittest.TestCase):
                       units["vivesec-matrix-updater-check.service"])
         self.assertIn("/usr/bin/python3 -S ", units["vivesec-matrix-updater-request.service"])
 
+    def test_virus_definition_requests_are_watched_whatever_the_updater(self):
+        conf, _ = si.settings("", env={})
+        self.assertEqual(conf["MATRIX_CLAMAV_ONLINE"], "on")
+        conf, warnings = si.settings("MATRIX_CLAMAV_ONLINE=sometimes\n", env={})
+        self.assertEqual((conf["MATRIX_CLAMAV_ONLINE"], len(warnings)), ("off", 1))
+        office = si.settings("MATRIX_INSTANCES=office\n", env={}, read_instance={"office": OFFICE}.get)[0]
+        units = si.clamav_defs_units(office)
+        self.assertIn("PathExists=/var/lib/vivesec-matrix/adapter/updates/clamav-request.json\n"
+                      "PathExists=/var/lib/vivesec-matrix/instances/office/adapter/updates/clamav-request.json\n",
+                      units[si.CLAMAV_DEFS_PATH])
+        self.assertIn("ExecStart=/usr/bin/python3 -S -B /opt/vivesec-matrix-kit/src/matrix_updater/clamav_defs.py "
+                      "request", units["vivesec-matrix-clamav-defs.service"])
+        self.assertIn(si.CLAMAV_DEFS_PATH, si.VAULT_REARM)
+        self.assertIn("vivesec-matrix-clamav-defs.service", si.VAULT_DEPENDENTS)
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+            fake_run = lambda *args, **_: calls.append(args)  # noqa: E731
+            with mock.patch.multiple(si, ROOT=Path(tmp), UNIT_DIR=Path(tmp), run=fake_run,
+                                     prepare_update_share=lambda share: None):
+                si.phase_updater(conf)  # MATRIX_UPDATE=off
+                self.assertTrue((Path(tmp) / si.CLAMAV_DEFS_PATH).is_file())
+                self.assertIn(("systemctl", "enable", si.CLAMAV_DEFS_PATH), calls)
+                self.assertTrue(any(call[-1] == "publish" for call in calls))
+                calls.clear()
+                si.watch_instance_updates(office)  # the updater is off, the definitions' unit is there
+            self.assertIn("instances/office/adapter/updates/clamav-request.json",
+                          (Path(tmp) / si.CLAMAV_DEFS_PATH).read_text())
+            self.assertEqual(calls[-1], ("systemctl", "restart", si.CLAMAV_DEFS_PATH))
+
+    def test_power_control_is_on_unless_turned_off_and_unclear_values_stop(self):
+        conf, _ = si.settings("", env={})
+        self.assertEqual((conf["MATRIX_POWER_CONTROL"], conf["MATRIX_POWER_DRAIN_MINUTES"],
+                          conf["MATRIX_POWER_BUTTON"]), ("on", 60, "on"))
+        conf, _ = si.settings("MATRIX_POWER_CONTROL=Off\nMATRIX_POWER_DRAIN_MINUTES=15\nMATRIX_POWER_BUTTON=OFF\n",
+                              env={})
+        self.assertEqual((conf["MATRIX_POWER_CONTROL"], conf["MATRIX_POWER_DRAIN_MINUTES"],
+                          conf["MATRIX_POWER_BUTTON"]), ("off", 15, "off"))
+        for text in ("MATRIX_POWER_CONTROL=yes", "MATRIX_POWER_DRAIN_MINUTES=0", "MATRIX_POWER_DRAIN_MINUTES=1441",
+                     "MATRIX_POWER_DRAIN_MINUTES=soon", "MATRIX_POWER_BUTTON=1"):
+            self.assertRaises(si.InstallError, si.settings, text, {})
+        office = si.settings("MATRIX_INSTANCES=office\n", env={}, read_instance={"office": OFFICE}.get)[0]
+        units = si.power_units(office)
+        self.assertIn("PathExists=/var/lib/vivesec-matrix/adapter/power/request.json\n"
+                      "PathExists=/var/lib/vivesec-matrix/instances/office/adapter/power/request.json\n",
+                      units[si.POWER_REQUEST_PATH])
+        self.assertIn("/usr/bin/python3 -S -B /opt/vivesec-matrix-kit/src/matrix_updater/power.py request",
+                      units["vivesec-matrix-power-request.service"])
+        self.assertNotIn("PYTHONPATH", units["vivesec-matrix-power-status.service"])  # no updater libraries
+        # Every power unit waits for the encrypted volume, but the button: closed, a press must still power off.
+        self.assertEqual(set(units) - {si.POWER_BUTTON_UNIT},
+                         {unit for unit in si.VAULT_DEPENDENTS + si.VAULT_TRIGGERS if "-power-" in unit})
+        self.assertIn("ExecStart=/usr/bin/systemd-inhibit --what=handle-power-key --mode=block ",
+                      units[si.POWER_BUTTON_UNIT])
+        self.assertTrue(units[si.POWER_BUTTON_UNIT].split("ExecStart=")[1].split("\n")[0].endswith("power.py button"))
+        self.assertIn("After=docker.service", units[si.POWER_WATCH_UNIT])
+        self.assertIn("power.py stopping\n", units[si.POWER_WATCH_UNIT])
+        self.assertIn("ADAPTER_POWER_DIR=/data/power", si.adapter_args(office, "k"))
+        self.assertLess(si.PHASES.index("updater"), si.PHASES.index("power"))
+
     def test_vault_is_off_unless_asked_and_unclear_values_stop(self):
         conf, _ = si.settings("", env={})
         self.assertEqual((conf["MATRIX_VAULT"], conf["MATRIX_VAULT_UNLOCK"]), ("off", "keyfile"))
@@ -102,7 +161,8 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(text.count("AIBOX_VAULT_SIZE="), 1)
         self.assertIn("AIBOX_VAULT_SIZE=1T\n", text)
         self.assertIn("AIBOX_VAULT_LINKS=/var/lib/vivesec-matrix\n", text)
-        self.assertIn("AIBOX_VAULT_REARM=vivesec-matrix-updater-request.path\n", text)
+        self.assertIn("AIBOX_VAULT_REARM=vivesec-matrix-updater-request.path vivesec-matrix-clamav-defs.path "
+                      "vivesec-matrix-power-request.path\n", text)
         self.assertIn("Requires=aibox-vault.service", si.vault_dropin_text())
 
     def test_graph_is_off_unless_asked_and_unknown_values_fall_back(self):
@@ -268,6 +328,37 @@ class ContainerArgsTest(unittest.TestCase):
                             if key.endswith(("_DIR", "_PATH"))
                             and key not in ("ADAPTER_DRIVE_PREFIX", "ADAPTER_COMPANY_DIR")))
 
+    def test_the_deck_renderer_is_on_in_its_own_locked_container_and_off_takes_it_away(self):
+        env = self.env_of(si.adapter_args(self.conf, "k" * 64))
+        self.assertEqual(env["ADAPTER_DECK_RENDER_URL"], "http://127.0.0.1:8086")
+        args = si.deck_render_args(self.conf)
+        self.assertIn("127.0.0.1:8086:8086", args)
+        for flag in ("--read-only", "--cap-drop", "no-new-privileges", "--memory", "--pids-limit"):
+            self.assertIn(flag, args)
+        self.assertNotIn("host", args)
+        calls = []
+
+        def fake_run(*args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with mock.patch.object(si, "kit_info", return_value={"images": [
+                {"name": "vivesec-deck-render", "id": "sha256:" + "c" * 64}]}), \
+                mock.patch.object(si, "run", side_effect=fake_run), \
+                mock.patch.object(si, "wait_for"):
+            si.phase_render(self.conf)
+        started = [call for call in calls if call[:2] == ("docker", "run")][0]
+        self.assertEqual(started[started.index("--network") + 1], "bridge")
+        self.assertEqual(started[-1], "vivesec-deck-render:latest")
+        conf, warnings = si.settings("MATRIX_DECK_RENDER=maybe\n", env={})
+        self.assertEqual((conf["MATRIX_DECK_RENDER"], len(warnings)), ("off", 1))
+        self.assertNotIn("ADAPTER_DECK_RENDER_URL", self.env_of(si.adapter_args(conf, "k" * 64)))
+        calls.clear()
+        with mock.patch.object(si, "run", side_effect=fake_run):
+            si.phase_render(conf)
+        self.assertIn(("docker", "rm", "-f", "vivesec-deck-render"), calls)
+        self.assertRaises(si.InstallError, si.settings, "ADAPTER_DECK_RENDER_URL=http://x", {})
+
     def test_ui_listens_on_loopback_only(self):
         env = self.env_of(si.ui_args(self.conf))
         self.assertEqual((env["HOST"], env["NITRO_HOST"], env["ADAPTER_INTEGRATION"]),
@@ -361,6 +452,14 @@ class InstancesTest(unittest.TestCase):
         conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE + "ADAPTER_OFFICE_AGENT=off\n")
         self.assertEqual(self.env_of(si.adapter_args(conf, "k", conf["INSTANCES"][0]))["ADAPTER_OFFICE_AGENT"], "off")
 
+    def test_the_matrix_creates_the_rooms_new_tunnel_users_start_in(self):
+        conf = self.settings("MATRIX_INSTANCES=office\n", office=OFFICE)
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_DEFAULT_ROOMS"],
+                         "/storage/drives/common/")
+        self.assertNotIn("ADAPTER_DEFAULT_ROOMS", self.env_of(si.adapter_args(conf, "k", conf["INSTANCES"][0])))
+        conf = self.settings("MATRIX_TUNNEL_DEFAULT_DRIVES=\n")
+        self.assertEqual(self.env_of(si.adapter_args(conf, "k"))["ADAPTER_DEFAULT_ROOMS"], "")
+
     def test_ports_collide_with_nothing(self):
         own = "MATRIX_OLLAMA=own\nMATRIX_OLLAMA_URL=http://127.0.0.1:11435\n"
         for conf, port_line in (("", "MATRIX_UI_PORT=8088"), ("", "MATRIX_UI_PORT=7476"),
@@ -437,10 +536,17 @@ class InstancesTest(unittest.TestCase):
     def test_every_instance_is_an_app_of_the_sign_in_service(self):
         legal = "MATRIX_RAG_PORT=8290\nMATRIX_ADAPTER_PORT=8288\nMATRIX_UI_PORT=8280\n"
         self.assertEqual(si.auth_app_env(self.settings()),
-                         {"AUTH_APPS": "main", "AUTH_PAIRED_APPS": "", "AUTH_LINK_KEY_FILE": ""})
+                         {"AUTH_APPS": "main", "AUTH_PAIRED_APPS": "", "AUTH_LINK_KEY_FILE": "",
+                          "AUTH_TUNNEL_PAIRED_BOX": "off", "AUTH_PRINCIPAL_APPS": "main",
+                          "AUTH_PRINCIPAL_KEY_FILE": "/data/auth/principal.key"})
         conf = self.settings("MATRIX_INSTANCES=office legal\n", office=OFFICE + PAIRED, legal=legal)
         self.assertEqual(si.auth_app_env(conf), {"AUTH_APPS": "main,office,legal", "AUTH_PAIRED_APPS": "office",
-                                                 "AUTH_LINK_KEY_FILE": "/data/auth/link.key"})
+                                                 "AUTH_LINK_KEY_FILE": "/data/auth/link.key",
+                                                 "AUTH_TUNNEL_PAIRED_BOX": "off", "AUTH_PRINCIPAL_APPS": "main",
+                                                 "AUTH_PRINCIPAL_KEY_FILE": "/data/auth/principal.key"})
+        # The tunnel front checks the paired ViVeSecBox: its users are that box's (Y2).
+        self.assertEqual(si.auth_app_env(self.settings("MATRIX_INSTANCES=office\nMATRIX_TUNNEL_PKI=paired\n",
+                                                       office=OFFICE + PAIRED))["AUTH_TUNNEL_PAIRED_BOX"], "on")
         main, office, legal = (self.env_of(si.ui_args(conf, instance)) for instance in si.all_instances(conf))
         self.assertNotIn("AUTH_APP", main)
         self.assertNotIn("AUTH_GATE", main)
@@ -450,6 +556,19 @@ class InstancesTest(unittest.TestCase):
         legal = self.env_of(si.adapter_args(conf, "k", conf["INSTANCES"][1]))
         self.assertEqual((legal["ADAPTER_IDENTITY_APP"], legal["ADAPTER_IDENTITY_MODE"]), ("legal", "require"))
         self.assertNotIn("ADAPTER_ENTITLEMENTS", legal)
+
+    def test_the_matrix_adapter_asks_its_accounts_with_the_principal_key_once_it_exists(self):
+        conf = self.settings()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(si, "ROOT", Path(tmp)):
+            self.assertNotIn("ADAPTER_AUTH_URL", self.env_of(si.adapter_args(conf, "k")))
+            (Path(tmp) / "auth").mkdir()
+            (Path(tmp) / "auth" / "principal.key").write_text("k" * 64)
+            adapter = si.adapter_args(conf, "k")
+            env = self.env_of(adapter)
+            self.assertEqual((env["ADAPTER_AUTH_URL"], env["ADAPTER_LINK_KEY_FILE"]),
+                             ("http://127.0.0.1:8097", "/run/aibox-auth/principal.key"))
+            self.assertNotIn("ADAPTER_IDENTITY_APP", env)
+            self.assertIn("%s/principal.key:/run/aibox-auth/principal.key:ro" % (si.ROOT / "auth"), adapter)
 
     def core_root(self, tmp, keys=("identity-hs256.key", "service.key", "link.key")):
         root = Path(tmp)

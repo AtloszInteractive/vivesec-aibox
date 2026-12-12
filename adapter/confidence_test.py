@@ -2,6 +2,8 @@
 
   Push-Location adapter; python -m unittest confidence_test; Pop-Location
 """
+import json
+import os
 import time
 import unittest
 
@@ -17,6 +19,21 @@ def ctx(text="Revenue was 42. The contract was signed by Kiss Anna."):
 
 def score(answer):
     return confidence.score([ctx()], answer, question="revenue?", now=NOW)
+
+
+_REAL = {}
+
+
+def real_answer(key):
+    """A raw answer of the real model with its passages (testdata/ac2_real_answers.json)."""
+    if not _REAL:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata",
+                            "ac2_real_answers.json")
+        with open(path, encoding="utf-8") as handle:
+            _REAL.update(json.load(handle))
+    case = _REAL[key]
+    return dict(case, contexts=[dict(ctx(c["text"]), source_path=c["source_path"])
+                                for c in case["contexts"]])
 
 
 class UnfilledFieldsTest(unittest.TestCase):
@@ -239,6 +256,27 @@ class DerivedFigureScoreTest(unittest.TestCase):
             self.assertEqual(confidence.unchecked_figures(c["components"]), figures, answer)
             self.assertEqual(c["band"], confidence.AMBER, answer)
 
+    def test_the_result_put_first_is_marked_with_its_calculation(self):
+        # 39/3 (AB3, .56 retest, UC24): the result first, its calculation under it, was
+        # withheld ("99,57%" above the equation read as a fabricated figure)
+        for answer, unchecked in (
+                ("Augusztusban a rendelkezésre állás 99,57%, a 99,8%-os vállalás nem "
+                 "teljesült.\n\nSzámolás: 120 + 73 = 193 perc kiesés [#1]; "
+                 "(44 640 − 193) / 44 640 = 99,57%. A riport 99,92%-ot közöl [#2].",
+                 ["44640", "9957"]),
+                ("Augusztus 31 napos, azaz 44 640 perces hónap; a kiesés 193 perc [#1].",
+                 ["31"])):
+            c = self.score(self.LOG, answer)
+            self.assertFalse(c["suppress"], answer)
+            adherence = c["components"]["context_adherence"]
+            self.assertEqual((adherence["points"], adherence["unchecked"]), (10, unchecked),
+                             answer)
+            self.assertNotIn("ungrounded", adherence, answer)
+        # a result put first that no calculation of the answer gives is still withheld
+        c = self.score(self.LOG, "Augusztusban 31 napos hónapban 99,61% [#2].")
+        self.assertTrue(c["suppress"])
+        self.assertEqual(c["components"]["context_adherence"]["ungrounded"], ["31", "9961"])
+
     def test_a_figure_the_sources_give_no_way_is_still_suppressed(self):
         for contexts, answer, bad in (
                 (self.LOG, "A rendelkezésre állás 99,95% [#2].", ["9995"]),
@@ -311,8 +349,9 @@ class PercentFactorScoreTest(unittest.TestCase):
 
 
 class WithheldTest(unittest.TestCase):
-    """X48 (test 9, UC13 Q2): a withheld answer leaves the lines of its sources that hold
-    its checked figures, verbatim, with no result."""
+    """40/2 (AC2, .57 UC24/UC39): a withheld answer leaves a short explanation and the task
+    suggestion, never the source rows (X48 gave them, the report's wrong 99,92% among
+    them, read as the answer)."""
 
     FEE = [ctx("KH-2026/0412 kérelem\nTerület: 24 m², időszak: 90 nap.\n"
                "Díjtétel: 450 Ft/m²/nap.\nMegjegyzés: nincs."),
@@ -320,39 +359,42 @@ class WithheldTest(unittest.TestCase):
     ANSWER = ("A díj 24 m² × 90 nap × 450 Ft = 1 134 000 Ft [#1]; befizetve 864 000 Ft "
               "[#2], különbözet 270 000 Ft.")
 
-    def test_the_lines_holding_the_checked_figures_in_four_languages(self):
-        for lang, head in (("Hungarian", "A válasz egyes számait"), ("English", "The box could"),
-                           ("Danish", "Boksen kunne"), ("German", "Die Box konnte")):
+    def test_an_explanation_and_the_task_suggestion_in_four_languages(self):
+        for lang, head, task in (("Hungarian", "A válasz egyes számait", "feladatként"),
+                                 ("English", "The box could", "as a task"),
+                                 ("Danish", "Boksen kunne", "som en opgave"),
+                                 ("German", "Die Box konnte", "als Aufgabe")):
             text = confidence.withheld(lang, self.ANSWER, self.FEE, ["1134000", "270000"])
             self.assertTrue(text.startswith(head), text)
-            self.assertTrue(text.endswith(
-                "- Terület: 24 m², időszak: 90 nap. [#1]\n"
-                "- Díjtétel: 450 Ft/m²/nap. [#1]\n"
-                "- Befizetés: 864 000 Ft (2026-05-20) [#2]"), text)
-            self.assertNotIn("1 134 000", text)
+            self.assertIn(task, text)
+            for raw in ("864 000", "450", "Befizetés", "[#", "\n- ", "1 134 000"):
+                self.assertNotIn(raw, text)
         text = confidence.withheld("Hungarian", self.ANSWER, self.FEE, ["1134000"],
                                    "Futtatás feladatként")
-        self.assertIn("„Futtatás feladatként”", text)
+        self.assertTrue(text.endswith("használja a „Futtatás feladatként” gombot."), text)
 
-    def test_shown_rows_long_lines_notes_and_the_cap(self):
-        pinned = dict(ctx("instruction for the model: 864 000"),
-                      display="| KH-2026/0412 | 864 000 Ft |")
-        note = dict(ctx("Graph: 24 m², 90 nap"), origin="graph-note")
-        long_line = "Előzmény szöveg. " * 20 + "A díjtétel 450 Ft/m²/nap. Vége."
-        text = confidence.withheld("Hungarian", self.ANSWER, [note, pinned, ctx(long_line)],
-                                   ["1134000", "270000"])
-        self.assertIn("- KH-2026/0412 | 864 000 Ft [#2]", text)
-        self.assertIn("- A díjtétel 450 Ft/m²/nap. [#3]", text)
-        self.assertNotIn("Graph", text)
-        self.assertNotIn("instruction", text)
-        many = [ctx("Tétel %d: %d Ft" % (i, 1000 + i)) for i in range(12)]
-        answer = " ".join("%d Ft" % (1000 + i) for i in range(12)) + " = 99 999 Ft"
-        text = confidence.withheld("English", answer, many, ["99999"])
-        self.assertEqual(text.count("\n- "), 8)
+    def test_no_source_row_of_the_real_uc24_answer(self):
+        case = real_answer("UC24_Q2")
+        text = confidence.withheld("Hungarian", case["answer"], case["contexts"], ["44640"],
+                                   "Futtatás feladatként")
+        self.assertNotIn("99,92", text)
+        self.assertNotIn("INC-2026", text)
+        self.assertEqual(text.count("\n"), 0)
 
-    def test_none_when_no_source_line_holds_a_checked_figure(self):
-        self.assertIsNone(confidence.withheld("Hungarian", "AES-256 [#1].", self.FEE, ["256"]))
-        self.assertIsNone(confidence.withheld("Hungarian", "2026-ban 99 Ft.", self.FEE, ["99"]))
+
+class RealAnswerTest(unittest.TestCase):
+    """40/2 (AC2): raw answers of the real model (.57, x402 measurement) with the passages
+    it was given (testdata/ac2_real_answers.json)."""
+
+    def test_uc24_month_minutes_with_its_label_figure_are_not_withheld(self):
+        # "**Augusztus 31 nap = 31 × 24 × 60 = 44 640 perc**": the label's 31 was read as
+        # a side of the chain, 31 ≠ 44 640, the answer withheld (.57, 3/3 at the tester)
+        case = real_answer("UC24_Q2")
+        self.assertIn("Augusztus 31 nap = 31 × 24 × 60 = 44 640 perc", case["answer"])
+        c = confidence.score(case["contexts"], case["answer"], question=case["question"],
+                             now=NOW)
+        self.assertFalse(c["suppress"], c["components"]["context_adherence"])
+        self.assertEqual(c["components"]["context_adherence"], {"points": 25, "max": 25})
 
 
 if __name__ == "__main__":

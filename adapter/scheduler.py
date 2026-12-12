@@ -18,6 +18,13 @@ class QueueFull(Exception):
     pass
 
 
+class Draining(QueueFull):
+    """The box is shutting down (box_power.py): no new job is taken."""
+
+    def __init__(self):
+        super().__init__("box_shutting_down")
+
+
 class QueueCancelled(Exception):
     """A slot() wait ended by a cancel before the slot was granted."""
 
@@ -33,6 +40,7 @@ class HeavyScheduler:
         self._condition = threading.Condition()
         self._running = []
         self._stopped = False
+        self._draining = False
         self._threads = []
         if autostart:
             self.start()
@@ -54,6 +62,8 @@ class HeavyScheduler:
                 "args": tuple(args), "cancel_event": threading.Event(),
                 "worker": worker or self.worker}
         with self._condition:
+            if self._draining:
+                raise Draining()
             queued = sum(1 for current in self._queue
                          if current["user"] == item["user"])
             if queued >= self.max_queued_per_user:
@@ -134,6 +144,28 @@ class HeavyScheduler:
             if any(item["job_id"] == job_id for item in self._running):
                 return 0
             return None
+
+    def set_draining(self, draining):
+        """While the box shuts down submit() refuses new jobs; the queued and running
+        ones go on (a slot() of a chat turn under way is still granted)."""
+        with self._condition:
+            self._draining = bool(draining)
+
+    def counts(self):
+        """(running, queued): what a shutdown that waits for the jobs waits for."""
+        with self._condition:
+            return len(self._running), len(self._queue)
+
+    def job_ids(self):
+        """(running, queued) job ids. A task holds a place here for each model call
+        while it runs in its own queue, so the same id may be on both sides."""
+        with self._condition:
+            return ([item["job_id"] for item in self._running],
+                    [item["job_id"] for item in self._queue])
+
+    def draining(self):
+        with self._condition:
+            return self._draining
 
     def stop(self):
         with self._condition:

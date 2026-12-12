@@ -9,6 +9,7 @@ import uuid
 from unittest.mock import patch
 
 import chat_focus as cf
+import gpu_gate
 import jobstore
 import llm
 import office_task
@@ -278,6 +279,101 @@ class RetrieveTest(unittest.TestCase):
                                        files, found, lambda p: True, [D]), found)
 
 
+HU_CLAUSES = [
+    "%s pont: A Szállító a hibát %d napon belül köteles kijavítani, és a késedelmi kötbér "
+    "naponta %d 000 Ft, amelyet a Megrendelő a számlából levonhat." % (n, 10 + i, 100 + i)
+    for i, n in enumerate(("3.1", "5.4", "7.3", "9.2", "11.2", "14.2"))]
+EN_CLAUSES = [
+    "Clause %s: The Supplier shall fix the defect within %d days, and the penalty for delay "
+    "is HUF %d,000 per day, which the Customer may deduct from the invoice." % (n, 10 + i, 100 + i)
+    for i, n in enumerate(("3.1", "5.4", "7.3", "9.2", "11.2", "14.2"))]
+
+
+class TranslationTest(unittest.TestCase):
+    """AA9 (test 11, .54 demo 08): a Hungarian question on a drive holding the demo's
+    contract in Hungarian and in English. The ranking is a fake: the English passages
+    rank between the Hungarian ones, as a multilingual embedding ranks a translation."""
+
+    DEMO = D + "/Demo_08"
+    HU = DEMO + "/ViVeSec_08_Szerzodes_HU.md"
+    EN = DEMO + "/ViVeSec_08_Contract_EN.md"
+    Q = "Demo_08: mik a szerződés főbb pontjai?"
+
+    def ranked(self, en_path=None):
+        out = []
+        for i, (hu, en) in enumerate(zip(HU_CLAUSES, EN_CLAUSES)):
+            out.append(ctx(self.HU, 0.9 - i / 10.0, hu, chunk=i))
+            out.append(ctx(en_path or self.EN, 0.89 - i / 10.0, en, chunk=i))
+        return out
+
+    def clauses(self, contexts):
+        return [c["text"].split(" ", 1)[0] if c["source_path"] == self.HU else
+                "EN " + c["text"].split(" ")[1].rstrip(":") for c in contexts]
+
+    def test_a_translation_gives_way_to_the_question_language(self):
+        files = [self.HU, self.EN]
+        contexts, info = cf.retrieve(self.Q, FakeSearch(self.ranked()), 6, 4000, files, [D],
+                                     lang="Hungarian", lang_of=llm.detect_lang)
+        self.assertEqual(self.clauses(contexts),
+                         ["3.1", "5.4", "7.3", "9.2", "11.2", "14.2"])
+        self.assertGreater(info["translations"], 0)
+        self.assertEqual(info["basis"], cf.BASIS_FOLDER)
+        # Without the language (the old call) the two share top_k: 9.2 and later go.
+        contexts, info = cf.retrieve(self.Q, FakeSearch(self.ranked()), 6, 4000, files, [D])
+        self.assertEqual(self.clauses(contexts),
+                         ["3.1", "EN 3.1", "5.4", "EN 5.4", "7.3", "EN 7.3"])
+        self.assertNotIn("translations", info)
+
+    def test_the_figures_tell_a_translation_under_another_name(self):
+        en = self.DEMO + "/Supply_agreement.md"
+        contexts, _ = cf.widen(self.Q, FakeSearch(self.ranked(en)), 6, 4000,
+                               lang="Hungarian", lang_of=llm.detect_lang)
+        self.assertEqual({c["source_path"] for c in contexts}, {self.HU})
+        # A clause the Hungarian text lacks (a figure of its own) stays.
+        extra = ctx(en, 0.95, "Clause 15.1: The warranty is 36 months from handover, "
+                    "HUF 500,000 cap per claim.", chunk=9)
+        contexts, _ = cf.widen(self.Q, FakeSearch(self.ranked(en) + [extra]), 6, 4000,
+                               lang="Hungarian", lang_of=llm.detect_lang)
+        self.assertEqual(contexts[0]["text"], extra["text"])
+
+    def test_a_document_only_another_language_holds_stays(self):
+        ranked = [c for c in self.ranked() if c["source_path"] == self.EN]
+        contexts, info = cf.widen(self.Q, FakeSearch(ranked), 5, 4000,
+                                  lang="Hungarian", lang_of=llm.detect_lang)
+        self.assertEqual(len(contexts), 5)
+        self.assertNotIn("translations", info)
+
+    def test_an_english_question_keeps_the_english_and_drops_the_hungarian(self):
+        contexts, _ = cf.widen("What are the main clauses?", FakeSearch(self.ranked()), 6,
+                               4000, lang="English", lang_of=llm.detect_lang)
+        self.assertEqual({c["source_path"] for c in contexts}, {self.EN})
+        self.assertEqual(len(contexts), 6)
+
+    def test_another_version_of_the_document_is_not_a_translation(self):
+        en = self.DEMO + "/ViVeSec_08_Szerzodes_v2_EN.md"
+        hu = self.DEMO + "/ViVeSec_08_Szerzodes_v1_HU.md"
+        ranked = [dict(c, source_path=hu if c["source_path"] == self.HU else en)
+                  for c in self.ranked()]
+        contexts, info = cf.widen(self.Q, FakeSearch(ranked), 6, 4000,
+                                  lang="Hungarian", lang_of=llm.detect_lang)
+        self.assertEqual(len({c["source_path"] for c in contexts}), 2)
+        self.assertNotIn("translations", info)
+
+    def test_named_files_are_never_touched(self):
+        contexts, _ = cf.retrieve(self.Q, FakeSearch(self.ranked()), 6, 4000, [], [D],
+                                  named=[self.HU, self.EN], lang="Hungarian",
+                                  lang_of=llm.detect_lang)
+        self.assertIn(self.EN, {c["source_path"] for c in contexts})
+
+    def test_the_figures_of_a_text(self):
+        self.assertEqual(cf.figures("9.2 pont: 15 napon belül, 1 200 000 Ft, 2026-ban, 3 fő"),
+                         {"9.2", "15", "1200000"})
+        self.assertEqual(cf.figures("Clause 9.2: within 15 days, HUF 1,200,000, in 2026"),
+                         {"9.2", "15", "1200000"})
+        self.assertEqual(cf._name_key(D + "/ViVeSec_08_Contract_EN.md"),
+                         cf._name_key(D + "/vivesec-08-contract.pdf"))
+
+
 class UploadFilterTest(unittest.TestCase):
     def test_requests_go_in_four_languages(self):
         for text in ("A fájl tartalma nincs meg, másold be.",
@@ -342,6 +438,7 @@ class ServiceTest(StandaloneHttpCase):
     def setUp(self):
         super().setUp()
         self.calls = []
+        self.timeouts = []
         self.ranked = [MED + "/UC01__szervizlapok.pdf", UC + "/UC11__karbantartasi_lapok.xlsx",
                        UC + "/UC11__kezikonyv.pdf"]
         self.seen = {}
@@ -349,8 +446,12 @@ class ServiceTest(StandaloneHttpCase):
         for path in list(TEXTS) + [SAVED + "/2026-12-04 2041 valasz.docx"]:
             self.mirror.upsert(path, file=True, mtime=1, size=1)
 
-    def post(self, path, body):
+    def post(self, path, body, timeout=None):
         self.calls.append((path, body))
+        if timeout is not None:
+            self.timeouts.append(timeout)
+            if getattr(self, "slow_wide", False) and not body.get("source_paths"):
+                raise TimeoutError("timed out")
         if path == "/rag/search_context":
             allowed = set(body.get("source_paths") or [])
             hits = [p for p in self.ranked if not allowed or p in allowed][:body["top_k"]]
@@ -404,6 +505,26 @@ class ServiceTest(StandaloneHttpCase):
         self.assertEqual(self.seen["office"]["folders"], ["05_Gyartas"])
         self.assertEqual(result["office_focus"]["basis"], "code")
         self.assertNotIn("office_weak", result)
+        self.assertNotIn("folder_reading", result)
+
+    def test_a_typo_d_folder_name_narrows_and_is_said(self):
+        # 42/6 (AE13): "Árajánaltok" searched the whole drive; now its folder, said.
+        offer = ROOM + "/Arak/Arajanlatok/ajanlat_01.pdf"
+        self.mirror.upsert(offer, file=True, mtime=1, size=1)
+        self.ranked = [offer] + self.ranked
+        self.reply = "Az ajánlat nettó összege 100 000 Ft [#1]."
+        result = self.ask("mi a nettó az Arajanaltok mappában lévő ajánlatban?")
+        self.assertTrue(self.searched())
+        self.assertTrue(all(body["source_paths"] == [offer] for body in self.searched()))
+        self.assertEqual(result["folder_reading"],
+                         {"typos": [{"typed": "Arajanaltok", "folder": ROOM + "/Arak/Arajanlatok"}]})
+        self.assertIn("„Arajanaltok” mappanevet a(z) „Arak/Arajanlatok” mappaként",
+                      result["answer"])
+
+    def test_a_folder_name_found_nowhere_is_said(self):
+        result = self.ask("mi a nettó a Szerzodesek mappában lévő ajánlatban?")
+        self.assertEqual(result["folder_reading"], {"unknown": "Szerzodesek"})
+        self.assertIn("„Szerzodesek” mappát nem találtam", result["answer"])
 
     def test_a_saved_answer_does_not_empty_the_context(self):
         # J45: saved answers to the same question rank first; the old cut of 5 then
@@ -470,9 +591,12 @@ class ServiceTest(StandaloneHttpCase):
                 self.assertIn("unchecked calculation noted", result["backend"])
                 self.reply = "Árhatás: 650 000 Ft [#1]."
                 result = self.ask("UC11 árhatás", office=office)
+                # 40/2: the Office chat says why and suggests a task, no figure
                 self.assertTrue(result["answer"].startswith(
+                    "A válasz egyes számait (számolását) a box nem tudta" if office else
                     "A megadott vállalati dokumentumok alapján a kérdés nem válaszolható meg"),
                     result["answer"])
+                self.assertNotIn("650 000", result["answer"])
                 self.assertNotIn("számolt értékét", result["answer"])
 
     def test_an_upload_request_is_taken_out_and_the_box_says_what_to_do(self):
@@ -533,6 +657,26 @@ class ServiceTest(StandaloneHttpCase):
         self.assertIn("A keresés nem hozott a kérdéshez releváns részletet", result["answer"])
         self.assertNotIn("(mappa:", result["answer"])
 
+    def test_no_second_answer_once_the_first_used_the_checks_budget(self):
+        # 40/3 (AC3): the widened answer is a whole second one; after a first answer that
+        # took the checks' budget (llm.check_budget) it is not asked, the focus's stays.
+        calls = []
+
+        def generate(question, contexts, **kwargs):
+            calls.append(1)
+            office = kwargs["office"]
+            return llm.office_not_found("Hungarian", office["drives"],
+                                        office.get("folders")), "fake"
+
+        self.generate = generate
+        self.ranked = [UC + "/UC11__karbantartasi_lapok.xlsx", MED + "/UC01__szervizlapok.pdf",
+                       UC + "/UC11__kezikonyv.pdf"]
+        with patch.object(llm, "check_budget", lambda: 0):
+            result = self.ask("túlmelegedés karbantartási lapok")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("focus widened", result["backend"])
+        self.assertIn("A keresés nem hozott a kérdéshez releváns részletet", result["answer"])
+
     def test_the_model_s_own_searched_in_the_folder_is_asked_again(self):
         # X39: the model wrote its own not-found naming the folder ("A keresés a …
         # 05_Gyartas mappában futott"), uncited: no answer from the focus.
@@ -559,6 +703,66 @@ class ServiceTest(StandaloneHttpCase):
         result = self.ask("túlmelegedés karbantartási lapok")
         self.assertEqual(len(calls), 1)
         self.assertEqual(result["office_focus"]["basis"], "focus")
+
+    def test_an_uncited_answer_with_the_focus_s_codes_is_not_asked_again(self):
+        # 41/2 (AD2, .58 demo 01): an uncited reply letter naming the folder but writing
+        # the focus passages' serial and job numbers used the focus: no second answer
+        calls = []
+        self.generate = lambda question, contexts, **kwargs: (calls.append(1) or (
+            "Tisztelt Partnerünk! A 05_Gyartas lapjai szerint a HX2026-0412 sorozatszámú "
+            "gépet a KJ-2026-17 munkalapon javítottuk.", "fake"))
+        self.ranked = [UC + "/UC11__karbantartasi_lapok.xlsx", MED + "/UC01__szervizlapok.pdf",
+                       UC + "/UC11__kezikonyv.pdf"]
+        with patch.dict(TEXTS, {UC + "/UC11__karbantartasi_lapok.xlsx":
+                                "Gépcsalád HX; sorozatszám HX2026-0412; munkalap KJ-2026-17; "
+                                "tünet: túlmelegedés; javítás."}):
+            result = self.ask("túlmelegedés karbantartási lapok")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("focus widened", result["backend"])
+        self.assertEqual(result["office_focus"]["basis"], "focus")
+        # 42/1 (AE1, .59 demo 01): its "a részletes … nem szerepel" reads as no not-found
+        # once it writes the focus's codes
+        calls.clear()
+        self.generate = lambda question, contexts, **kwargs: (calls.append(1) or (
+            "Tisztelt Partnerünk! A HX2026-0412 sorozatszámú gépet a KJ-2026-17 munkalapon "
+            "javítottuk; a részletes mérési jegyzőkönyv a levélben nem szerepel.", "fake"))
+        with patch.dict(TEXTS, {UC + "/UC11__karbantartasi_lapok.xlsx":
+                                "Gépcsalád HX; sorozatszám HX2026-0412; munkalap KJ-2026-17; "
+                                "tünet: túlmelegedés; javítás."}):
+            result = self.ask("túlmelegedés karbantartási lapok")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("focus widened", result["backend"])
+
+    def test_a_widening_that_does_not_fit_keeps_the_focus_s_answer(self):
+        # 42/1 (AE1): the wide search and the second answer share what is left of the
+        # checks' budget; a search past it or a failed second answer keeps the first one
+        first = llm.office_not_found("Hungarian", ["room"], ["05_Gyartas"])
+        calls = []
+
+        def generate(question, contexts, **kwargs):
+            calls.append(gpu_gate.remaining())
+            if len(calls) == 1:
+                return first, "fake"
+            return None, "error: timed out"
+
+        self.generate = generate
+        self.ranked = [UC + "/UC11__karbantartasi_lapok.xlsx", MED + "/UC01__szervizlapok.pdf",
+                       UC + "/UC11__kezikonyv.pdf"]
+        with patch.object(llm, "check_budget", lambda: 100):
+            result = self.ask("túlmelegedés karbantartási lapok")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(0 < calls[1] <= 100, calls)
+        self.assertTrue(self.timeouts and all(0 < t <= 100 for t in self.timeouts),
+                        self.timeouts)
+        self.assertEqual(result["answer"].split("\n")[0], first.split("\n")[0])
+        self.assertNotIn("focus widened", result["backend"])
+        self.assertEqual(result["office_focus"]["basis"], "focus")
+        calls.clear()
+        self.slow_wide = True
+        result = self.ask("túlmelegedés karbantartási lapok")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("focus widened", result["backend"])
+        self.assertEqual(result["answer"].split("\n")[0], first.split("\n")[0])
 
     def test_a_not_found_the_whole_scope_confirms_names_the_drive(self):
         # X39: the wide search brought the same passages: it was searched over the

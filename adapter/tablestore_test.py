@@ -96,6 +96,16 @@ class TableStoreTest(unittest.TestCase):
         with self.assertRaisesRegex(TableError, "no such table"):
             self.store.column_labels("nincs")
 
+    def test_a_header_row_the_model_wrote_as_data_is_left_out(self):
+        # 40/5 (UC14 .57): a raw, quoted header row in the table of risks
+        result = self.store.query(
+            "SELECT '\"Kód\"' AS \"Kód\", '\"Állapot\"' AS \"Állapot\", NULL AS megjegyzes "
+            "UNION ALL SELECT 'KOV-12', 'teljesül', 'Kód' "
+            "UNION ALL SELECT 'Kód', 'Kód', NULL", name="kockazat")
+        self.assertEqual(result["rows"], [["KOV-12", "teljesül", "Kód"], ["Kód", "Kód", None]])
+        self.assertEqual(self.store.table("kockazat")["rows"],
+                         [["KOV-12", "teljesül", "Kód"], ["Kód", "Kód", None]])
+
     def test_a_result_nothing_derives_from_can_be_dropped_and_redone(self):
         self.store.query("SELECT cikk FROM szamlaexport_2026_10", name="cikkek")
         self.store.query("SELECT count(*) AS n FROM cikkek", name="darab")
@@ -123,6 +133,26 @@ class TableStoreTest(unittest.TestCase):
             self.store.set_cells("matrix", "nincs", {0: "x"})
         with self.assertRaisesRegex(TableError, "no row 3"):
             self.store.set_cells("matrix", "allapot", {3: "x"})
+        # 38/2: the engine completes a result with rows; the model's queries still only read
+        self.store.append_rows("matrix", [["K07", "eltérés"]])
+        self.assertEqual(self.store.table("matrix")["rows"][-1], ["K07", "eltérés"])
+        self.assertEqual(self.store.query("SELECT count(*) AS n FROM matrix")["rows"], [[4]])
+        with self.assertRaisesRegex(TableError, "only a result"):
+            self.store.append_rows("szamlaexport_2026_10", [["x"]])
+        with self.assertRaisesRegex(TableError, "needs 2 values"):
+            self.store.append_rows("matrix", [["K08"]])
+        with self.assertRaises(TableError):
+            self.store.query("INSERT INTO matrix VALUES ('K09', 'x')")
+        # 42/3: the engine takes rows off a result
+        self.store.delete_rows("matrix", [0, 3])
+        self.assertEqual(self.store.table("matrix")["rows"], [
+            ["KAR-008", "nem igazolt"], ["GYÁ-001", "teljesül"]])
+        with self.assertRaisesRegex(TableError, "only a result"):
+            self.store.delete_rows("szamlaexport_2026_10", [0])
+        with self.assertRaisesRegex(TableError, "no such row"):
+            self.store.delete_rows("matrix", [2])
+        with self.assertRaises(TableError):
+            self.store.query("DELETE FROM matrix")
 
     def test_a_probe_sees_one_cell_replaced_and_leaves_no_trace(self):
         self.store.query("SELECT cikk, koltseghely, NULL AS megjegyzes FROM "
@@ -269,6 +299,22 @@ class SummaryRowsTest(unittest.TestCase):
         self.assertEqual(catalog["forgalom_totals"]["source"],
                          {"file": "f.xlsx", "sheet": "2023", "summary_of": "forgalom"})
         self.assertEqual(self.store.origins("forgalom_totals"), ["forgalom_totals"])
+
+    def test_the_total_row_keeps_its_ratios_apart(self):
+        entry = self.store.load("lapok", ["Lap", "2022", "2023", "Változás %"],
+                                [["Bramac", 200, 100, -50], ["Villas", 100, 80, -20],
+                                 ["Összeredmény", 300, 180, -40]], summaries=True)
+        self.assertEqual(entry["summary"]["totals"], [{
+            "row": 4, "label": "Összeredmény", "values": {"c_2022": 300, "c_2023": 180},
+            "verified": True, "ratios": {"valtozas": -40}}])
+
+    def test_a_total_row_its_rows_do_not_add_up_to_keeps_their_sum(self):
+        # 45/2 (AG2): the file's Összeredmény holds more than its rows; the planner is told
+        entry = self.store.load("lapok", ["Lap", "2022", "2023"],
+                                [["Bramac", 200, 100], ["Villas", 100, 80],
+                                 ["Összeredmény", 300, 185]], summaries=True)
+        self.assertEqual(entry["summary"]["totals"][0]["rows_sum"], {"c_2023": 180})
+        self.assertEqual(entry["summary"]["totals"][0]["values"], {"c_2022": 300, "c_2023": 185})
 
     def test_without_summaries_or_summary_rows_nothing_changes(self):
         entry = self.store.load("nyers", self.HEADER, self.ROWS)

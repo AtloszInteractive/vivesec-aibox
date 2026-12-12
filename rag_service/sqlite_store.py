@@ -39,6 +39,7 @@ import ocr  # noqa: E402
 import query_split  # noqa: E402
 import reaccent  # noqa: E402
 import retrieval
+import source_kind  # noqa: E402
 
 # Shared helpers / constants / exception, single source of truth in store.py.
 from store import (  # noqa: E402
@@ -49,6 +50,8 @@ from store import (  # noqa: E402
     MIN_SCORE_ACTIVE,
     REACCENT_ACTIVE,
     REACCENT_MAX_CHUNKS,
+    SECONDARY_ACTIVE,
+    SECONDARY_MARGIN,
     SPREAD_MARGIN,
     TABLE_HEADER_LIMIT,
     TOKEN_TTL_SECONDS,
@@ -73,6 +76,8 @@ OCR_QUEUE_BYTES = max(1, int(os.environ.get("RAG_OCR_QUEUE_MB", "512") or 512)) 
 # documents.ocr_state -> skip_reason of a document that has no text (yet).
 _OCR_SKIP = {"pending": "ocr_pending", "deferred": "ocr_deferred", "failed": "ocr_failed",
              "interrupted": "ocr_interrupted", "done": "ocr_no_text"}
+# The documents whose source_kind is remembered (by version) between searches.
+SOURCE_KINDS_MAX = 4096
 
 
 def _like_escape(value):
@@ -115,9 +120,11 @@ class SqliteVecStore:
         self._pending = {}  # token -> {corpus_id, tenant_id, source_path, ...} (ephemeral)
         self._use_ollama = embeddings.use_ollama_embed()
         self._backend = embeddings.backend_name(self._use_ollama)
+        self._query_vectors = retrieval.QueryVectors()
         self._dim = None
         self._vec_ready = False
         self._vocabularies = {}  # corpus_id -> (chunk signature, Vocabulary)
+        self._source_kinds = {}  # doc_id -> ((path, mtime, size), source_kind.kind)
 
         db_path = persist_path if persist_path else ":memory:"
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
@@ -278,6 +285,10 @@ class SqliteVecStore:
         """Embed texts. Safe to call without the store lock: this only talks to
         the model server and touches no shared state."""
         return embeddings.embed_many(texts, self._use_ollama)
+
+    def _embed_queries(self, texts):
+        """The questions' vectors, each computed once (retrieval.QueryVectors)."""
+        return self._query_vectors.get(self._backend, texts, self._embed)
 
     def _note_dim(self, vectors):
         """Record the embedding width the first time we see it (lock held)."""
@@ -904,6 +915,26 @@ class SqliteVecStore:
         self._vocabularies[key] = (signature, vocabulary)
         return vocabulary
 
+    def _source_kind(self, context):
+        """source_kind.kind of a hit's document (40/7): its name, else the word counts
+        of its pages, kept per document version. Called under the store lock."""
+        doc_id = context.get("doc_id")
+        meta = context.get("metadata") or {}
+        version = (context.get("source_path"), meta.get("mtime"), meta.get("size"))
+        cached = self._source_kinds.get(doc_id)
+        if cached is not None and cached[0] == version:
+            return cached[1]
+
+        def page_words():
+            return source_kind.page_word_counts(self._conn.execute(
+                "SELECT page_number, text FROM chunks WHERE doc_id=? ORDER BY rowid",
+                (doc_id,)).fetchall())
+        found = source_kind.kind(context.get("source_path"), page_words)
+        if len(self._source_kinds) >= SOURCE_KINDS_MAX:
+            self._source_kinds.clear()
+        self._source_kinds[doc_id] = (version, found)
+        return found
+
     def search_context(self, corpus_id, question, top_k=3, max_context_tokens=4000,
                        corpus_ids=None, source_paths=None, evidence_chunk_ids=None,
                        access=None, lexical_stems=False):
@@ -950,8 +981,9 @@ class SqliteVecStore:
                     vocabulary = self._vocabulary(scope)
                 queries = [vocabulary.repair(q) for q in queries]
             # The question is embedded ONCE for the whole scope: the embedding
-            # is the expensive step, the per-partition scan is not.
-            qvecs = [v for v in self._embed(queries) if v]
+            # is the expensive step, the per-partition scan is not. 36/1: and once per
+            # process, so the same question finds the same passages.
+            qvecs = [v for v in self._embed_queries(queries) if v]
             if not qvecs:
                 return [], {"chunk_hits_count": total, "estimated_tokens": 0}
 
@@ -989,7 +1021,7 @@ class SqliteVecStore:
                             "SELECT c.chunk_id, vec_distance_cosine(v.embedding, ?) AS distance "
                             "FROM chunks c JOIN documents d ON d.doc_id=c.doc_id "
                             "JOIN chunk_vectors v ON v.rowid=c.vec_rowid WHERE " + clause +
-                            " AND c.corpus_id=? ORDER BY distance LIMIT ?",
+                            " AND c.corpus_id=? ORDER BY distance, c.chunk_id LIMIT ?",
                             [blob] + bindings + [cid, wide_size]).fetchall()
                     else:
                         rows = self._conn.execute(
@@ -1007,14 +1039,14 @@ class SqliteVecStore:
                 # Corpora compete on one cosine scale per sub-question; the
                 # sub-questions themselves are interleaved afterwards, so a
                 # strong corpus cannot take every slot from a sub-question.
-                kept.sort(key=lambda hit: hit[1], reverse=True)
+                kept.sort(key=lambda hit: retrieval.rank_key(hit[1], hit[0]))
                 runs.append(kept[:wide_size])
             dense = query_split.interleave([run[:pool_size] for run in runs], pool_size)
             ranked_ids = {chunk_id for chunk_id, _ in dense}
             further = [hit for hit in query_split.interleave(runs, wide_size)
                        if hit[0] not in ranked_ids]
             dense_scores = dict(dense + further)
-            query_terms = retrieval.terms(question)
+            query_terms = retrieval.lexical_terms(question, queries)
             lexical = []
             if query_terms:
                 scope_expression = " OR ".join('"' + cid.replace('"', '""') + '"' for cid in scope)
@@ -1022,7 +1054,7 @@ class SqliteVecStore:
                     # R-K11: an inflected word finds its stem's other forms.
                     text_expression = " OR ".join(
                         '"%s"%s' % (text, "*" if prefix else "")
-                        for text, prefix in retrieval.stems(question))
+                        for text, prefix in retrieval.lexical_terms(question, queries, True))
                 else:
                     text_expression = " OR ".join('"' + term + '"' for term in query_terms)
                 expression = "corpus_id:(" + scope_expression + ") AND text:(" + text_expression + ")"
@@ -1103,6 +1135,11 @@ class SqliteVecStore:
                 })
             pool = retrieval.spread(pool, k, SPREAD_MARGIN,
                                     lexical_rank=lambda c: lexical_rank.get(c["chunk_id"]))
+            if SECONDARY_ACTIVE:
+                source_kind.mark(pool, self._source_kind)
+                source_kind.mark_guides(pool, question)
+                source_kind.mark_descriptions(pool)
+                pool = source_kind.primary_first(pool, k, SECONDARY_MARGIN)
 
             contexts = []
             used_tokens = 0

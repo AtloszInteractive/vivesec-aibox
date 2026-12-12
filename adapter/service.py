@@ -59,14 +59,22 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/task/schedule/create      {job_id,recurrence:{freq,time,...}[,output,
                                               format,target]} (F2: an approved task runs
                                               again; ViVeSecBox users only; target: a drive
-                                              the caller is granted)
+                                              the caller is granted). Both kinds also take
+                                              folder, name_template, notify, case_run
+                                              (schedule_output.py). In the Matrix
+                                              (standalone, no office agent) job_id names a
+                                              finished background task of the list; its
+                                              answer is saved into a room (format: docx,
+                                              pdf, pptx, md)
     POST /api/v1/ui/task/schedule/list        {} -> {supported,timezone,schedules}
     POST /api/v1/ui/task/schedule/update      {schedule_id[,state: active|paused,recurrence,
                                               output,format,target]}
     POST /api/v1/ui/task/schedule/run         {schedule_id} -> {job_id}: run now, by the
                                               same rules; the next deadline stays
-    POST /api/v1/ui/task/schedule/preview     {job_id|schedule_id|proposal_id[,recurrence]}
-                                              -> the next run's request, periods moved
+    POST /api/v1/ui/task/schedule/preview     {job_id|schedule_id|proposal_id[,recurrence]} or
+                                              {recurrence} alone -> the next run's request,
+                                              periods moved, and `runs`: the next 5 runs
+                                              (rest days: `moved_from`)
     POST /api/v1/ui/task/schedule/delete      {schedule_id}
     A plain /ui/ask chat message (office_mode: chat, the default) gets the chat
     answer, with an offer (office_offer, a task's proposal in it) when it may be a
@@ -84,9 +92,13 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     GET  /api/v1/ui/admin/rooms               (rooms on disk and in the index)
     POST /api/v1/ui/admin/rooms/create        {name}
     POST /api/v1/ui/admin/rooms/delete        {path}  (an empty room only)
+    POST /api/v1/ui/admin/reindex/list        (the drives one may reindex, with the latest run of each)
+    POST /api/v1/ui/admin/reindex/start       {drive}  (AG8, reindex.py: its files through the index
+                                              again in a heavy slot; one run per drive)
     GET  /api/v1/ui/admin/acl                 (ADAPTER_ACL_RULES content and version)
     POST /api/v1/ui/admin/acl                 {rules, base}
     GET  /api/v1/ui/admin/events?limit=N      (the file store's event log)
+    POST /api/v1/ui/admin/events              {limit} (the same; the tile drops a GET's query)
     GET  /api/v1/ui/admin/templates           (E18 templates.py: DOCX frames, layout, card)
     POST /api/v1/ui/admin/templates/docx      raw .docx/.dotx body, X-Template-Name;
                                               or JSON {name, content_b64}
@@ -100,6 +112,15 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/admin/templates/xlsx      {columns|null}
     GET  /api/v1/ui/admin/company             (E12 company_profile.py: facts, schema, reading)
     POST /api/v1/ui/admin/company/fact | state | delete | restore   {base, ...}
+    POST /api/v1/ui/admin/company/settings    {base, case_ref_required}  (AB8, this app)
+    GET|POST /api/v1/ui/admin/case-numbers    (casenum.py: this app's case-number mode,
+                                              numbering, the next number)
+    POST /api/v1/ui/admin/case-numbers/save   {base, mode?, numbering?}  (400 with `field`)
+    POST /api/v1/ui/admin/case-numbers/preview {template, prefix?, start?, reset?} -> next
+    POST /api/v1/ui/case-numbers/next         {} the next number of a new case (not taken)
+    POST /api/v1/ui/case-numbers/list         {q?, offset?, limit?} the caller's earlier cases
+    POST /api/v1/ui/case-numbers/validate     {case_ref} -> {valid, code}
+    (a question or task with case_mode "new" is issued its number: case_ref_issued)
     GET  /api/v1/ui/admin/company/history?id= | documents?q=
     POST /api/v1/ui/admin/company/extract {paths} | extract/cancel  (proposals from documents)
     POST /api/v1/ui/admin/company/logo        {content_b64}  (R-A2 company_logo.py: PNG/JPEG)
@@ -111,6 +132,20 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/admin/update/install      {version}  (approve the offered release; 202)
     POST /api/v1/ui/admin/update/rollback     {restore_data}  (back to the previous release; 202)
     POST /api/v1/ui/admin/update/check        (check the channel now, at most once a minute; 202)
+    GET  /api/v1/ui/admin/clamav              (Y1 clamav_defs.py: the host's definition state, uploads)
+    POST /api/v1/ui/admin/clamav/upload       {name, offset, total, data}  a .cvd chunk (base64, <= 4 MiB)
+    POST /api/v1/ui/admin/clamav/discard      {}  (drop the uploaded files)
+    GET|POST /api/v1/ui/admin/workcalendar    (the calendar of working days the schedules use)
+    POST /api/v1/ui/admin/workcalendar/save   {years:{"2028":{holidays:[...],workdays:[...]}}}
+    GET|POST /api/v1/ui/admin/schedules       every schedule of this app (owner, next run, state,
+                                              last outcome)
+    POST /api/v1/ui/admin/schedules/pause | resume  {schedule_id}  (audited; an administrator's
+                                              pause holds against its owner)
+    POST /api/v1/ui/admin/clamav/download | install   {}  (freshclam / the uploaded files; 202)
+    GET  /api/v1/ui/admin/power               (E70 box_power.py: the machine's status, a shutdown
+                                              under way and the last one; the caller's instance jobs)
+    POST /api/v1/ui/admin/power/request       {action: poweroff|reboot, mode: wait|now}, while
+                                              draining {action: cancel|now}  (202; the host acts)
     POST /api/v1/ui/profile/get               (F1 user_profile.py: the caller's own profile)
     POST /api/v1/ui/profile/save              {profile, base}  (409 profile_changed)
 The VVS-Drive header is urlsafe base64 of the UTF-8 drive path (corpus.py).
@@ -185,15 +220,23 @@ import acl  # noqa: E402
 import acl_admin  # noqa: E402
 import aggregate  # noqa: E402
 import analysis_checkpoint  # noqa: E402
+import asked_amounts  # noqa: E402
 import authlink  # noqa: E402
 import build_info  # noqa: E402
 import clamd  # noqa: E402
+import clamav_defs  # noqa: E402
 import confidence  # noqa: E402
+import cost_margin  # noqa: E402
+import unbilled_fees  # noqa: E402
+import answer_guard  # noqa: E402
 import conversations  # noqa: E402
 import corpus  # noqa: E402
 import deck_outline  # noqa: E402
+import deck_render_client  # noqa: E402
+import deck_vision  # noqa: E402
 import directory  # noqa: E402
 import discovery  # noqa: E402
+import doc_amounts  # noqa: E402
 import doc_questions  # noqa: E402
 import docgen  # noqa: E402
 import dossier  # noqa: E402
@@ -215,6 +258,7 @@ import jobstore  # noqa: E402
 import lifecycle  # noqa: E402
 import llm  # noqa: E402
 import matrix_relay  # noqa: E402
+import model_warmup  # noqa: E402
 import named_files  # noqa: E402
 import negative_claim  # noqa: E402
 import chat_focus  # noqa: E402
@@ -234,9 +278,12 @@ import proactive  # noqa: E402
 import prose_task  # noqa: E402
 import person_summary  # noqa: E402
 import purpose  # noqa: E402
+import casenum  # noqa: E402
 import querylog  # noqa: E402
 import reprocess  # noqa: E402
 import recurrence  # noqa: E402
+import reindex  # noqa: E402
+import workcalendar  # noqa: E402
 import reread  # noqa: E402
 import record_access  # noqa: E402
 import record_rag  # noqa: E402
@@ -245,9 +292,11 @@ import register_tally  # noqa: E402
 import record_pin  # noqa: E402
 import provision  # noqa: E402
 import sample_fill  # noqa: E402
+import source_exclude  # noqa: E402
 import source_instruction  # noqa: E402
 import spelling  # noqa: E402
 import schedstore  # noqa: E402
+import schedule_output  # noqa: E402
 import scheduler  # noqa: E402
 import scope  # noqa: E402
 import session  # noqa: E402
@@ -256,6 +305,7 @@ import chat_policy
 import storage  # noqa: E402
 import task_checks  # noqa: E402
 import task_context  # noqa: E402
+import task_figures  # noqa: E402
 import task_report  # noqa: E402
 import task_estimate  # noqa: E402
 import task_schedule  # noqa: E402
@@ -264,9 +314,11 @@ import templates  # noqa: E402
 import thread_scopes  # noqa: E402
 import ui_app  # noqa: E402
 import updates  # noqa: E402
+import box_power  # noqa: E402
 import user_profile  # noqa: E402
 import voice  # noqa: E402
 import watch  # noqa: E402
+import whole_table  # noqa: E402
 import workpack  # noqa: E402
 import wsfs  # noqa: E402
 from meta import MetaMirror, under as _under_path  # noqa: E402
@@ -539,21 +591,30 @@ def _granted_drives(headers, user, caller=None):
 def _web_drives(caller):
     """Every drive a local (web-channel) caller may read: the box's own rooms
     its token grants, and -- once linked to a ViVeSecBox user -- that user's
-    drives from the entitlements file, read on every request (never cached)."""
+    drives from the entitlements file, read on every request (never cached).
+    A Matrix tunnel caller whose token names its ViVeSecBox user (the app
+    switcher of a paired box, AUTH_TUNNEL_PAIRED_BOX) also gets the drives that
+    box confirms for that user (the box probe, as a tile request without a
+    drive list gets them; Y2). A web sign-in never does."""
     drives = []
     for raw in caller.drives or ():
         root = corpus.norm(str(raw or ""))
         if corpus.is_local(root) and root not in drives:
             drives.append(root)
+    box = []
     if caller.vvs_user and ENTITLEMENTS is not None:
-        for raw in ENTITLEMENTS.drives_for(caller.vvs_user):
-            root = corpus.norm(str(raw or ""))
-            try:
-                corpus.corpus_id_of_drive(root)
-            except ValueError:
-                continue
-            if not corpus.is_local(root) and root not in drives:
-                drives.append(root)
+        box.extend(ENTITLEMENTS.drives_for(caller.vvs_user))
+    if caller.vvs_user and getattr(caller, "tunnel", False) and SCOPE_BOX_PROBE \
+            and integration.vivesecbox_surfaces(INTEGRATION):
+        box.extend(DRIVE_PROBE.drives_for(caller.vvs_user))
+    for raw in box:
+        root = corpus.norm(str(raw or ""))
+        try:
+            corpus.corpus_id_of_drive(root)
+        except ValueError:
+            continue
+        if not corpus.is_local(root) and root not in drives:
+            drives.append(root)
     return drives
 
 
@@ -1112,6 +1173,13 @@ TEMPLATES = templates.TemplateStore.from_env()
 # The template library (E32 S2, template_library.py): Word, Excel and PowerPoint
 # templates for the tasks, per instance under ADAPTER_TEMPLATES_DIR/library.
 TEMPLATE_LIBRARY = template_library.TemplateLibrary.from_env()
+# The deck renderer (deck_render/, deck_render_client.py): the slide pictures of a
+# task's deck before it is saved. Without ADAPTER_DECK_RENDER_URL: no previews.
+DECK_RENDER = deck_render_client.DeckRenderer.from_env()
+DECK_PREVIEW_WIDTH = 960
+DECK_PREVIEW_CACHE = 6
+_DECK_PREVIEWS = {}
+_DECK_PREVIEW_LOCK = threading.Lock()
 
 
 def library_rooms(scope_drives, access):
@@ -1284,10 +1352,78 @@ PURPOSE = purpose.settings()
 QUERY_LOG = querylog.QueryLog.from_env()
 
 
+def _purpose():
+    """PURPOSE with this app's company-profile choice applied (AB8; the case-number
+    mode, and the form of a case number its numbering template gives)."""
+    config = purpose.effective(PURPOSE, COMPANY.case_ref_choice())
+    numbering = _case_numbering()
+    if numbering is None:
+        return config
+    register = _case_register()
+    app = COMPANY.app_key
+    known = (lambda ref: register.known(ref, app)) if register is not None else None
+    return purpose.with_numbering(config, numbering, known,
+                                  numbering.render(numbering.start, _case_day()))
+
+
+# Case numbers (casenum.py): the app's template in the company profile, the
+# counter and the register next to it.
+def _case_numbering():
+    """This app's casenum.Numbering, or None (none set, or no company folder)."""
+    if not COMPANY.configured:
+        return None
+    return casenum.stored_numbering(COMPANY.case_numbering())
+
+
+def _case_register():
+    folder = COMPANY.folder
+    return casenum.register(folder) if folder else None
+
+
+def _case_day():
+    """Today in the box's zone: the year and month of a case number."""
+    return datetime.datetime.now(BOX_TZ).date()
+
+
+def case_ref_for_run(user, policy, previous=None):
+    """The case number of one scheduled run of `user` (HTTP-free, for the
+    scheduler): policy "same" keeps `previous` (a new one when there is none),
+    "new" issues a new one each run (casenum.case_ref_for_run). The caller
+    puts it into the run's request `purpose` like a typed one. Raises
+    casenum.CaseNumberError (numbering_off, exhausted, unavailable), OSError
+    when the register cannot be written, ValueError for an unknown policy."""
+    return casenum.case_ref_for_run(COMPANY.folder, _case_numbering(), COMPANY.app_key, user,
+                                    policy, previous, _case_day())
+
+
+def _case_on_thread(user, req_scope, profile, conversation_id, thread_scope, bound):
+    """A chat thread keeps the case number its latest request named."""
+    if not (bound or {}).get("case_ref"):
+        return
+    SESSIONS.set_case_ref(user, thread_scope or chat_policy.history_scope(
+        req_scope.session_scope, profile), conversation_id, bound["case_ref"])
+
+
+def _case_file_name(name, bound):
+    """`<case number> <name>`: a saved file names the case it belongs to ('/'
+    and other characters a file name cannot hold become '-')."""
+    case_ref = str((bound or {}).get("case_ref") or "").strip()
+    if not case_ref or not name:
+        return name
+    safe = re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", "-", case_ref).strip(" .-")
+    if not safe or name.startswith(safe):
+        return name
+    candidate = "%s %s" % (safe, name)
+    try:
+        return drivestore.check_segment(candidate)
+    except drivestore.StoreError:
+        return name
+
+
 def app_settings():
     analyst = APP_MODE == APP_ANALYST
     return {"mode": APP_MODE, "drive_browser": not analyst, "quick_actions": not analyst,
-            "orchestrator": analyst and GRAPH.enabled, "purpose": purpose.public(PURPOSE),
+            "orchestrator": analyst and GRAPH.enabled, "purpose": purpose.public(_purpose()),
             # E33: relationship analysis exists here (GRAPH_URL); the UI hides its
             # view and the questions that need it otherwise.
             "graph": GRAPH.enabled,
@@ -1310,7 +1446,8 @@ def _answer_summary(result):
 def _log_query(user, drive, req_scope, kind, bound, question, result, access=None):
     """Record one bound query (purpose on). False only when the log is required
     and could not be written -- the caller then withholds the answer."""
-    if PURPOSE["mode"] == "off":
+    mode = _purpose()["mode"]
+    if mode == "off":
         return True
     entry = {"user": user, "drive": corpus.norm(drive),
              "drives": list(req_scope.drive_roots) if req_scope is not None else [],
@@ -1323,7 +1460,7 @@ def _log_query(user, drive, req_scope, kind, bound, question, result, access=Non
         return True
     except OSError as e:
         sys.stderr.write("[adapter] query log: %s\n" % e)
-        return PURPOSE["mode"] != "required"
+        return mode != "required"
 
 
 def _protected_path(path):
@@ -1397,6 +1534,10 @@ if INTEGRATION != integration.MODE_STANDALONE and not corpus.LOCAL_PREFIX:
     STORE.root = None
 # Update approval (E07): state and requests of the host updater, nothing is installed here.
 UPDATES = updates.UpdateChannel.from_env()
+# Virus definitions (Y1 clamav_defs.py): uploads and requests for the host, nothing is installed here.
+CLAMAV_DEFS = clamav_defs.DefsChannel.from_env()
+# Shutting the machine down (E70): state and requests of the host side, nothing is done here.
+POWER = box_power.PowerChannel.from_env()
 STORE_WRITERS = drivestore.parse_writers(os.environ.get("ADAPTER_STORE_WRITERS"))
 UPLOAD_SCAN = drivestore.parse_scan_mode(os.environ.get("ADAPTER_UPLOAD_SCAN"))
 CLAMD = clamd.Clamd.from_env()
@@ -1455,6 +1596,12 @@ def _store_index(path):
     if info is None or data is None:
         raise RuntimeError("stored file missing")
     size, mtime = info
+    return _index_content(path, data, size, mtime)
+
+
+def _index_content(path, data, size, mtime):
+    """The sync's file/check and content steps for bytes the box holds or has
+    fetched, then the graph; the same path a ViVeSecBox sync takes."""
     corpus_id = corpus.corpus_id_of_path(path)
     head = base64.b64encode(data[:256]).decode("ascii")
     flat = _flat_acl(path)
@@ -1489,6 +1636,33 @@ def _store_unindex(path):
 
 
 UPLOADS = drivestore.UploadWorker(STORE, CLAMD, UPLOAD_SCAN, _store_index, _store_unindex)
+# Rooms the box starts with (the installer: the rooms new tunnel users get), each created once.
+DEFAULT_ROOMS = drivestore.parse_default_rooms(os.environ.get("ADAPTER_DEFAULT_ROOMS"), STORE.prefix)
+DEFAULT_ROOMS_RETRY = 30.0
+
+
+def _ensure_default_rooms(sleep=time.sleep):
+    """Create the default rooms once the store is usable (a locked volume is
+    mounted later), then index them; a room the index missed is indexed by
+    its first upload or import."""
+    while True:
+        if not (STORAGE.is_locked() or _PRESENCE_LOST[0]):
+            try:
+                created = STORE.ensure_default_rooms(
+                    DEFAULT_ROOMS,
+                    known=lambda root: MIRROR.get(root) is not None or bool(MIRROR.paths_under(root)))
+                break
+            except (drivestore.StoreError, OSError) as e:
+                sys.stderr.write("[adapter] default rooms not created yet: %s\n" % e)
+        sleep(DEFAULT_ROOMS_RETRY)
+    for root in created:
+        sys.stderr.write("[adapter] default room %s created\n" % root)
+        STORE.event("room_create", "system", root)
+        try:
+            _store_index_dir(root)
+        except Exception as e:  # noqa: BLE001 - the first upload indexes the folder again
+            sys.stderr.write("[adapter] room %s not indexed yet: %s\n" % (root, e))
+    return created
 # A store writer sends unreadable stored documents through extraction again (E10b).
 
 
@@ -1530,6 +1704,75 @@ def _store_scanning(path):
         return STORE.kind(path) is None and bool(STORE.pending_for(path))
     except drivestore.StoreError:
         return False
+
+
+# Reindexing a drive on an administrator's request (AG8, reindex.py): the drive's
+# files go through the sync's own index path again, one drive at a time, in a
+# heavy slot of the scheduler.
+REINDEX = reindex.Runs()
+REINDEX_USER = "~reindex"
+
+
+def _box_index(path, box_user):
+    """Index one file of a ViVeSecBox drive again: fetched over ws-fs as
+    `box_user` (the box applies its own access rules), then the sync's check
+    and content steps. A file the box says it no longer has is dropped."""
+    if STORAGE.is_locked() or _PRESENCE_LOST[0]:
+        raise reindex.Abort("storage_locked")
+    meta = MIRROR.get(path)
+    if meta is None or not meta.get("file"):
+        return {"status": "gone"}
+    try:
+        header, data = WSFS.get_file(box_user, path, timeout=GETFILE_TIMEOUT)
+    except wsfs.ChannelError:
+        raise reindex.Abort("no_channel")
+    error = (header or {}).get("error")
+    if error in ("not-found", "missing"):
+        _store_unindex(path)
+        return {"status": "gone"}
+    if error:
+        raise RuntimeError(str(error))
+    if not data:
+        raise RuntimeError("the box returned no file content")
+    size = meta.get("size")
+    return _index_content(path, data, len(data) if size is None else size, meta.get("mtime"))
+
+
+def _reindex_plan(drive):
+    """[(action, path)] for one drive. The box's own rooms: every stored file is
+    indexed again and what the index holds but the disk no longer does is
+    dropped. A ViVeSecBox drive: every file the box announced; the box answers
+    for the ones it no longer has."""
+    files = sorted(p for p in MIRROR.paths_under(drive) if (MIRROR.get(p) or {}).get("file"))
+    if not _store_holds(drive):
+        return [(reindex.INDEX, p) for p in files]
+    stored = sorted(p for p in STORE.walk(drive) if STORE.kind(p) == "file")
+    held = set(stored)
+    return ([(reindex.INDEX, p) for p in stored]
+            + [(reindex.DROP, p) for p in files if p not in held])
+
+
+def _reindex_drop(path):
+    """Drop a file the disk lacked when the plan was made, unless it arrived since."""
+    if STORE.kind(path) == "file" or _store_scanning(path):
+        return
+    _store_unindex(path)
+
+
+def _store_reindex_file(path):
+    if STORAGE.is_locked() or _PRESENCE_LOST[0]:
+        raise reindex.Abort("storage_locked")
+    return _store_index(path)
+
+
+def _reindex_worker(drive, box_user, user, cancel_event=None):
+    index = _store_reindex_file if _store_holds(drive) else (lambda path: _box_index(path, box_user))
+    with gpu_gate.work_class("background"):
+        reindex.run(REINDEX, drive, _reindex_plan, index, _reindex_drop, cancel_event)
+    state = REINDEX.get(drive) or {}
+    STORE.event("reindex_" + str(state.get("status")), user, drive,
+                **{key: state.get(key) for key in ("total", "indexed", "skipped", "removed",
+                                                   "failed", "error")})
 
 
 # The viewer's simplified preview of office documents (/ui/file/preview): what the
@@ -1640,11 +1883,16 @@ _INLINE_TYPES = {
 # proxies/tunnels do not time out; finished-but-unpolled jobs are reaped.
 LONGPOLL_SECONDS = float(os.environ.get("ADAPTER_LONGPOLL_SECONDS", "25") or 25)
 LONGPOLL_MAX = float(os.environ.get("ADAPTER_LONGPOLL_MAX", "55") or 55)
-JOBS = jobstore.JobStore.from_env()
+JOBS = jobstore.JobStore.from_env(interrupt_cause=POWER.interrupt_cause)
 JOB_QUEUE_MAX = int(os.environ.get("ADAPTER_JOB_QUEUE_MAX", "5") or 5)
 # Heavy jobs (and office tasks, in their own queue) running at once; each model call
 # of theirs is still a "task" call of the machine's GPU gate, which bounds them.
 HEAVY_WORKERS = _bounded_int("ADAPTER_HEAVY_WORKERS", 1, 1, 8)
+# 36/4 (M1-4): the generation model is loaded when the UI opens or a question comes in
+# and the model server has unloaded it, not by the first answer call.
+WARMUP = model_warmup.Warmup(llm.OLLAMA_URL, llm.GEN_MODEL, llm.NUM_CTX,
+                             enabled=model_warmup.enabled_from_env(),
+                             available=lambda: llm.GENERATE != "off")
 # E10a: the parts of a whole-document analysis read so far, so that one that
 # stopped before its end continues where it stopped.
 ANALYSIS_CHECKPOINTS = analysis_checkpoint.CheckpointStore.from_env()
@@ -2187,6 +2435,8 @@ def _review_plan(query, req_scope, access, source_paths, question=None):
         files = [f for f in scope_files if any(workpack.under(f, d) for d in folders)] \
             if folders else scope_files
         basis = full_review.BASIS_FOLDER if folders else full_review.BASIS_SCOPE
+        if len(folders) > 1:
+            files = _review_folders(query, req_scope, access, scope_files, folders, files)
     if not files:
         return None
     anchored_from = None
@@ -2196,6 +2446,51 @@ def _review_plan(query, req_scope, access, source_paths, question=None):
             return None
     return {"kind": kind, "files": files, "basis": basis, "anchored_from": anchored_from,
             "question": question}
+
+
+def _review_folders(query, req_scope, access, scope_files, folders, files):
+    """The files of a review whose question names several folders (AE15): the
+    folders the task proposal takes whole among them (office_suggest.propose with
+    the same `within` and limits as _suggest), so the chat counts the files the
+    proposal card does ("Árajánlatok ... 2021" named every Árajánlatok and 2021
+    folder: 824 files against the card's 292). A proposal of single files, or
+    none, leaves every file of the named folders."""
+    max_files = min(OFFICE_TASK["max_files"], office_task.MAX_ITEMS)
+    try:
+        proposal = office_suggest.propose(
+            query, req_scope.drive_roots, scope_files,
+            _suggest_content(query, req_scope, access), max_files=max_files,
+            within=folders, max_total=OFFICE_TASK["max_files"] * OFFICE_TASK["max_batches"],
+            headers=_suggest_headers(req_scope, access, scope_files),
+            identified=_suggest_identified(query, req_scope, access))
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] review folders: proposal failed: %s\n" % e)
+        return files
+    groups = proposal.get("groups") or []
+    if not groups or not all(group.get("whole") for group in groups):
+        return files
+    chosen = set(proposal.get("files") or ())
+    narrowed = [f for f in files if f in chosen]
+    return narrowed or files
+
+
+def _folder_notice(query, req_scope, access, narrowed, lang):
+    """42/6 (AE13): what an Office chat says about the folder its question names:
+    a one-letter typo read as a folder that narrowed the search, or a folder name
+    found nowhere on the drive (the name narrowed nothing). (note, info); ("", None)
+    when there is nothing to say. Never changes the scope."""
+    readings = named_files.folder_readings(query, req_scope.drive_roots,
+                                           _suggest_files(req_scope, access))
+    if readings["folders"]:
+        typos = readings["typos"] if narrowed else []
+        if not typos:
+            return "", None
+        return (named_files.typo_note(lang, typos, req_scope.drive_roots),
+                {"typos": [{"typed": typed, "folder": folder} for folder, typed in typos]})
+    unknown = named_files.unnamed_folder(query)
+    if unknown is None:
+        return "", None
+    return named_files.unknown_note(lang, unknown), {"unknown": unknown}
 
 
 def _review_anchor(question, req_scope, access, files):
@@ -2304,6 +2599,131 @@ def _register_compare(query, files, req_scope, access, fetched=None):
     except (RagError, OSError, ValueError) as e:
         sys.stderr.write("[adapter] register comparison unavailable: %s\n" % e)
         return None
+
+
+def _whole_tables(contexts, req_scope, access, reads=None):
+    """whole_table.whole over the passages, each table file read whole from the RAG
+    (its document_context response kept in `reads`, {path: response}, for the register
+    comparison after it); the passages unchanged when the RAG cannot be read."""
+    check = _visible(access)
+
+    def read(path):
+        if not (req_scope.contains_path(path) and check(path)):
+            return [], None
+        try:
+            corpus_id = req_scope.corpus_id_for_path(path)
+        except ValueError:
+            return [], None
+        res = rag_post_json("/rag/document_context",
+                            {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                             "source_path": corpus.norm(path),
+                             "max_context_tokens": ANALYZE_DOC_MAX_TOKENS,
+                             "access": access.as_rag()})
+        if reads is not None:
+            reads[path] = res
+        document = res.get("document") or {}
+        # The RAG falls back to a same-named file elsewhere: only this one counts.
+        if corpus.norm(document.get("source_path") or path) != corpus.norm(path):
+            return [], None
+        return [c for c in _visible_contexts(res.get("contexts") or [], access)
+                if corpus.norm(c.get("source_path") or "") == corpus.norm(path)], document
+
+    try:
+        return whole_table.whole(contexts, read)
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] whole table unavailable: %s\n" % e)
+        return contexts, []
+
+
+def _cost_margin(query, contexts, files, req_scope, access, fetched):
+    """unbilled_fees.precompute and cost_margin.precompute over the table files among the
+    passages and `files` (the focus or the review's files), each read whole from the RAG
+    or taken from `fetched` ({path: document_context response}, extended here); the cost
+    rate from the passages, else from the other `files`; the fee items from the whole
+    text files among both. [(debug key, result)] of what was worked out; [] when nothing
+    is or the RAG cannot be read (43/1, 43/2, AE2)."""
+    if not (cost_margin.asks(query) or unbilled_fees.asks(query)):
+        return []
+    check = _visible(access)
+    paths = [c.get("source_path") for c in contexts if c.get("source_path")]
+    paths = [p for p in dict.fromkeys(paths + list(files or ())) if p]
+
+    def read(path):
+        if not (req_scope.contains_path(path) and check(path)):
+            return [], None
+        try:
+            corpus_id = req_scope.corpus_id_for_path(path)
+        except ValueError:
+            return [], None
+        res = fetched.get(path)
+        if res is None:
+            res = rag_post_json("/rag/document_context",
+                                {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                                 "source_path": corpus.norm(path),
+                                 "max_context_tokens": ANALYZE_DOC_MAX_TOKENS,
+                                 "access": access.as_rag()})
+            fetched[path] = res
+        document = res.get("document") or {}
+        # The RAG falls back to a same-named file elsewhere: only this one counts.
+        if corpus.norm(document.get("source_path") or path) != corpus.norm(path):
+            return [], None
+        return [c for c in _visible_contexts(res.get("contexts") or [], access)
+                if corpus.norm(c.get("source_path") or "") == corpus.norm(path)], document
+
+    tables = [p for p in paths if workpack.extension(p) in office_suggest.TABLE_EXTENSIONS]
+    others = [p for p in dict.fromkeys(files or ()) if p not in tables]
+    texts = [(c.get("source_path") or "", c.get("text") or "") for c in contexts
+             if c.get("origin") not in answer_guard.MODEL_ORIGINS]
+
+    def more_texts():
+        out = []
+        for path in others[:cost_margin.MAX_TEXT_FILES]:
+            chunks, _ = read(path)
+            out.extend((path, c.get("text") or "") for c in chunks)
+        return out
+
+    out = []
+    try:
+        read_tables = []
+        for path in tables[:cost_margin.MAX_TABLE_FILES]:
+            chunks, document = read(path)
+            if chunks and document is not None:
+                read_tables.append((path, chunks, document))
+                texts.extend((path, c.get("text") or "") for c in chunks)
+        surplus = None
+        if unbilled_fees.asks(query):
+            documents = []
+            for path in [p for p in paths if p not in tables][:cost_margin.MAX_TEXT_FILES]:
+                chunks, document = read(path)
+                if chunks and document is not None:
+                    documents.append((path, chunks, document))
+            surplus = unbilled_fees.precompute(query, read_tables, documents)
+            if surplus is not None:
+                out.append(("unbilled_fees", surplus))
+        costed = cost_margin.precompute(
+            query, read_tables, texts, more_texts,
+            surplus=bool(surplus and surplus["contexts"][0].get("surpluses")))
+        if costed is not None:
+            out.append(("cost_margin", costed))
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] cost pre-calculation unavailable: %s\n" % e)
+    return out
+
+
+def _task_figures(query, built, req_scope, access):
+    """44/7: the box's own pre-calculation of a task's figures (_cost_margin) over the
+    files of its work pack, read from the index like the chat's; [] when the request
+    asks for none or nothing is worked out (the engine plans as before)."""
+    if not task_figures.asks(query):
+        return []
+    paths = [pack_file.path for pack_file in built.ready()]
+    if not paths:
+        return []
+    try:
+        return _cost_margin(query, [], paths, req_scope, access, {})
+    except Exception as e:  # noqa: BLE001 -- no pre-calculation: the plan computes alone
+        sys.stderr.write("[adapter] task pre-calculation unavailable: %s\n" % e)
+        return []
 
 
 def _focus_tables(contexts, req_scope, access, source_paths):
@@ -2444,7 +2864,7 @@ def _answer(*args, **kwargs):
     with llm.organisation_for(query, _clearance_of(kwargs["access"])), \
             llm.user_background(user_profile.prompt_block(mine),
                                 user_profile.clean_or_empty(mine)["address"]), \
-            llm.recorded_calls():
+            llm.recorded_calls(), llm.traced_calls():
         return _answer_turn(*args, **kwargs)
 
 
@@ -2686,6 +3106,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     review_plan = None
     review_info = None
     pin_info = None
+    table_reads = {}
     if (action is None and not analysing and chat_sample is None and not chat_only
             and reshape is None
             and planned is None and FULL_REVIEW["enabled"] and llm.GENERATE != "off"
@@ -2757,7 +3178,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     else:
         if action is None and not evidence_ids and _office_agent_on():
             contexts, office_focus = _office_chat_contexts(
-                query, retrieval_query, top_k, req_scope, access, source_paths)
+                query, retrieval_query, top_k, req_scope, access, source_paths, lang)
             res = {"debug": {"retrieval": "office-focus", **office_focus}}
         else:
             res = rag_post_json("/rag/search_context",
@@ -2775,11 +3196,18 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             naming = query if retrieval_query == query else "%s\n%s" % (query, retrieval_query)
             contexts, pin_info = _record_pin(naming, contexts, req_scope, access,
                                              source_paths, office_focus)
+        if action is None and not evidence_ids:
+            # 42/2 (AE2): a small table's passages overlap and miss rows; it is given
+            # whole, every row once.
+            contexts, given = _whole_tables(contexts, req_scope, access, table_reads)
+            if given:
+                res.setdefault("debug", {})["whole_tables"] = given
     contexts = _visible_contexts(contexts, access)
     if action is None and not source_paths and doc_target is None:
-        # Our own earlier outputs are not sources of a new question, unless the
-        # user named or selected one (then `source_paths` is set).
-        contexts = [c for c in contexts if not workpack.is_ai_output(
+        # Our own earlier outputs and what the drive marks as not a source (AC9)
+        # are not sources of a new question, unless the user named or selected
+        # one (then `source_paths` is set).
+        contexts = [c for c in contexts if not workpack.not_a_source(
             c.get("source_path") or "", OFFICE_TASK["result_folder"], req_scope.drive_roots)
             and not docgen.has_audit(c.get("text"))]
     # X17: the passages of a weighed focus, swapped for the wide search's when the
@@ -2795,10 +3223,33 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             query if retrieval_query == query else "%s\n%s" % (query, retrieval_query),
             review_plan["files"] if review_plan is not None
             else _focus_tables(contexts, req_scope, access, source_paths),
-            req_scope, access, (review_plan or {}).get("fetched"))
+            req_scope, access,
+            dict(table_reads, **((review_plan or {}).get("fetched") or {})))
         if compared is not None:
             contexts = compared["contexts"] + contexts
             res.setdefault("debug", {})["register_compare"] = compared["info"]
+            # 42/2 (AE4): a file reading's "not in the excerpts" gives way to the
+            # comparison over every row
+            contexts, settled = register_compare.settle(contexts)
+            if settled:
+                res["debug"]["register_compare"]["settled"] = settled
+    if (action is None and reshape is None and not chat_only and not analysing
+            and chat_sample is None and deep_call is None
+            and (cost_margin.asks(query) or unbilled_fees.asks(query))):
+        # 43/1 (AE2): the cost of a client's hours and its margin, worked out by the box
+        # over every row of the time sheet, after the passages: first, it drew the answer
+        # away from the other figures the question asks for (the cap overruns of UC39).
+        # 43/2 (AE2): the unbilled surplus too (its hourly items and the quota overruns).
+        focus_files = review_plan["files"] if review_plan is not None else \
+            _focus_tables(contexts, req_scope, access, source_paths) \
+            if office_focus is not None else []
+        # The client comes from the question itself: the planned search adds words of its
+        # own that can name every client of the time sheet.
+        for key, costed in _cost_margin(
+                query, contexts, focus_files, req_scope, access,
+                dict(table_reads, **((review_plan or {}).get("fetched") or {}))):
+            contexts = contexts + costed["contexts"]
+            res.setdefault("debug", {})[key] = costed["info"]
     if chat_sample is not None:
         # E32 S7: the approved company fields this caller may see, a source the
         # answer cites (not the background), on this path only.
@@ -2860,6 +3311,18 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                  for r in req_scope.drive_roots]}
         if office_focus and office_focus.get("folders"):
             office_arg["folders"] = list(office_focus["folders"])
+    folder_note, folder_info = "", None
+    if (office_arg is not None and action is None and not chat_only and reshape is None
+            and not analysing and chat_sample is None and not source_paths):
+        narrowed = (office_focus or {}).get("basis") == chat_focus.BASIS_FOLDER or (
+            review_plan or {}).get("basis") == full_review.BASIS_FOLDER
+        try:
+            folder_note, folder_info = _folder_notice(
+                query, req_scope, access, narrowed,
+                lang if lang is not None else llm.ANSWER_LANG)
+        except (OSError, ValueError) as e:
+            sys.stderr.write("[adapter] folder notice unavailable: %s\n" % e)
+            folder_note, folder_info = "", None
     # R-K11: on the hybrid profile, a question about the box, its products, the
     # company or its documents (or a security or product attribute) is answered
     # from the documents only, never filled in from general knowledge.
@@ -2908,28 +3371,55 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                             **({"profile": gen_profile} if gen_profile == "hybrid" else {}))
         # X41: "[#1, #3]" counts as the two sources it names in every check below;
         # X45: a marker never splits a number from its ending or sticks to its digits;
-        # 34/6: "([#1], [#2])" reads "(, )" on the screen.
-        return office_grounding.place_citations(office_grounding.bare_citations(
-            office_grounding.split_citations(text))), label
+        # 34/6: "([#1], [#2])" reads "(, )" on the screen; test 10 (Z8): "a [#2] csak"
+        # reads "a csak" once the marker is a superscript or dropped.
+        return office_grounding.place_citations(office_grounding.noun_citations(
+            office_grounding.bare_citations(office_grounding.split_citations(text)),
+            lang)), label
     answer, backend = generate_answer(contexts)
+    # 40/3 (AC3): a second whole answer only while the first left room for it; the
+    # first one's time (its checks included) past the checks' budget keeps its answer.
+    # 42/1 (AE1): the wide search and the second answer share what is left of that
+    # budget; one that does not fit or fails keeps the first answer
+    widen_until = time.monotonic() + llm.check_budget() - (time.time() - generating)
     if (focused is not None and office_arg is not None
+            and widen_until - time.monotonic() > gpu_gate.MIN_CALL_SECONDS
             and _focus_unanswered(answer, contexts, lang, office_arg)):
         # X17: the weighed focus is a guess; its "not found" is asked once more over
         # the caller's whole scope (the same search, ACL and access), and the box then
         # says it searched there, not in the guessed folders.
-        wide, wide_info = _office_widened(retrieval_query, top_k, req_scope, access)
+        try:
+            wide, wide_info = _office_widened(retrieval_query, top_k, req_scope, access, lang,
+                                              deadline=widen_until)
+        except Exception as e:  # noqa: BLE001 -- the focus's answer stays
+            sys.stderr.write("[adapter] office chat: wide search skipped, the focus's answer "
+                             "stays (%s: %s)\n" % (type(e).__name__, e))
+            wide, wide_info = [], None
         narrowed = list(office_focus.get("folders") or [])
         if wide and [c.get("chunk_id") for c in wide] != [c.get("chunk_id") for c in focused]:
-            sys.stderr.write("[adapter] office chat: focus %s not found, widened to the scope\n"
-                             % (narrowed,))
-            contexts = _swap_contexts(contexts, focused, wide)
-            hits = _context_hits(contexts)
-            office_focus = dict(wide_info, narrowed=narrowed)
-            res = {"debug": {"retrieval": "office-focus", **office_focus}}
-            office_arg.pop("folders", None)
-            spelling.reset()
-            answer, backend = generate_answer(contexts)
-            backend = (backend or "") + " (focus widened)"
+            left = widen_until - time.monotonic()
+            folders = office_arg.pop("folders", None)
+            second, second_backend = None, "skipped"
+            if left > gpu_gate.MIN_CALL_SECONDS:
+                wide_contexts = _swap_contexts(contexts, focused, wide)
+                spelling.reset()
+                with gpu_gate.within(left):
+                    second, second_backend = generate_answer(wide_contexts)
+            if (second or "").strip() and not str(second_backend or "").startswith(
+                    ("error", "unavailable")):
+                sys.stderr.write("[adapter] office chat: focus %s not found, widened to the "
+                                 "scope\n" % (narrowed,))
+                contexts = wide_contexts
+                hits = _context_hits(contexts)
+                office_focus = dict(wide_info, narrowed=narrowed)
+                res = {"debug": {"retrieval": "office-focus", **office_focus}}
+                answer, backend = second, (second_backend or "") + " (focus widened)"
+            else:
+                sys.stderr.write("[adapter] office chat: focus %s not found, the widened "
+                                 "answer did not fit its %.0f s (%s); the focus's answer "
+                                 "stays\n" % (narrowed, max(left, 0), second_backend))
+                if folders is not None:
+                    office_arg["folders"] = folders
         elif wide:
             # X39: the whole scope's search holds the same passages: it was searched
             # there, so the box's not-found text names the drive, not the folder.
@@ -2978,6 +3468,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     office_figures = []
     calc_figures = []
     withheld_text = None
+    withheld_refs = set()
     if office_arg is not None and action is None and gen_profile == "hybrid" and answer:
         cited = set(re.findall(r"\[#(\d+)\]", answer)) & {
             str(position) for position in range(1, len(contexts) + 1)}
@@ -3011,8 +3502,10 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                 bad = (check["components"].get("context_adherence") or {}).get("ungrounded")
                 sys.stderr.write("[adapter] suppress (hybrid): ungrounded=%s answer=%r\n"
                                  % (bad, answer[:400]))
-                # X48 (UC13): the data the passages hold, verbatim and with no result,
-                # rather than a bare refusal with no source
+                # X48 (UC13), 40/2 (AC2): why, and the task suggestion -- never a bare
+                # refusal, nor source rows in the answer's place; the passages the
+                # withheld answer cited stay among the sources
+                withheld_refs = set(re.findall(r"\[#(\d+)\]", answer))
                 answer = confidence.withheld(
                     office_lang, answer, contexts, bad or (),
                     llm.task_button(office_lang)) or confidence.standard_refusal(lang)
@@ -3143,6 +3636,11 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             r"[ \t]*\[#(\d+)\]", lambda match: match.group(0)
             if match.group(1) in valid_refs else "", answer))
         used_refs = set(re.findall(r"\[#(\d+)\]", answer))
+        if withheld_text and answer == withheld_text:
+            used_refs = withheld_refs & valid_refs
+        if used_refs:
+            used_refs |= set(office_grounding.figure_refs(
+                answer, [context.get("text") for context in contexts or []], used_refs))
         citations = [citation for citation in citations if str(citation["ref"]) in used_refs]
     # Only completed exchanges go into the conversation memory (an empty answer
     # from a disabled/unreachable model is not a turn worth remembering). The
@@ -3194,6 +3692,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             llm.task_button(office_lang) if office_arg is not None else None)
     if display and office_hint:
         display = display + "\n\n> " + office_hint
+    if display and folder_note:
+        display = display + "\n\n> " + folder_note
     if display and office_general and (answer or "").strip() != (office_text or "").strip():
         # R-K11: general knowledge, said as such under the answer.
         display = display + "\n\n> " + office_grounding.general_note(office_lang)
@@ -3261,10 +3761,17 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         timings["review_calls"] = review_info.get("calls")
     timings["total"] = round(time.time() - started, 1)
     result["timings"] = timings
+    result["run_trace"] = _chat_trace(hits)
     sys.stderr.write("[adapter] turn timings: %s; %s\n" % (
         " ".join("%s=%s" % item for item in sorted(timings.items())), backend))
+    sys.stderr.write("[adapter] turn trace %s: run=%s hits=%s(%d) calls=%s\n" % (
+        aid, result["run_trace"]["run"], result["run_trace"]["hits"], len(hits),
+        " ".join("%s>%s" % (call[0], call[1] or "-") for call in result["run_trace"]["calls"])
+        or "-"))
     if office_focus is not None:
         result["office_focus"] = office_focus
+    if folder_info:
+        result["folder_reading"] = folder_info
     if office_bound:
         # R-K11: why a hybrid chat question was answered from the documents only.
         result["office_source_bound"] = office_bound
@@ -3346,9 +3853,18 @@ def _title_thread(user, session_scope, conversation_id, question, answer, lang):
     threading.Thread(target=work, daemon=True).start()
 
 
-def _job_worker(job_id, user, drive, query, top_k, lang, action=None, mode=None,
-                files=None, params=None, agent=None, history_snapshot=None,
-                cancel_event=None):
+def _job_worker(job_id, user, drive, *args, **kwargs):
+    """Run one job; while its model calls wait for their turn at the machine GPU gate, the job
+    record says where (gpu_wait, 35/5 M1-4), so the UI's poll can show it."""
+    def report(state):
+        JOBS.update(user, drive, job_id, gpu_wait=state)
+    with gpu_gate.report_wait(report):
+        return _run_job(job_id, user, drive, *args, **kwargs)
+
+
+def _run_job(job_id, user, drive, query, top_k, lang, action=None, mode=None,
+             files=None, params=None, agent=None, history_snapshot=None,
+             cancel_event=None):
     # A lifecycle lock may arrive while the job waits in the queue.
     if _user_locked(user):
         JOBS.finish(user, drive, job_id, 499, {"ok": False, "error": "user access locked"})
@@ -3519,7 +4035,8 @@ def _doc_questions_docs(drive):
     cache = {}
     metas = [m for m in MIRROR.find(drive, "", files_only=True, limit=5000,
                                     visible=lambda p: _open_to_drive(p, cache))
-             if not workpack.is_hidden(m.get("path") or "")]
+             if not workpack.is_hidden(m.get("path") or "")
+             and not source_exclude.is_excluded(m.get("path") or "")]
     metas.sort(key=lambda m: (-(m.get("mtime") or 0), m.get("path") or ""))
     baseline = ACL.access_for(None, None, None)
     corpus_id = corpus.corpus_id_of_path(drive)
@@ -4004,6 +4521,43 @@ def _letter_sender(profile, access):
 
 
 def _task_worker(job_id, user, drive, cancel_event=None):
+    """One office agent task (_task_job), its model calls traced (36/1: run_trace)."""
+    with llm.traced_calls():
+        return _task_job(job_id, user, drive, cancel_event)
+
+
+def _run_trace(pack, result):
+    """36/1 (Z1): where two runs of the same task part: the hash of the work pack (and
+    of each file), and of each model call's input and output, in order, with the role
+    and step of the engine's calls (the report's, the deck's and the sample's have
+    none). Hashes and names only, never a text or a figure."""
+    named = {}
+    for call in (result or {}).get("model_calls") or []:
+        if call.get("input_sha"):
+            named.setdefault(call["input_sha"], (call.get("role"), call.get("step")))
+    calls = []
+    for call in llm.traced() or []:
+        role, step = named.get(call.get("in"), (None, None))
+        calls.append({"role": role, "step": step, "in": call.get("in"), "out": call.get("out"),
+                      "tokens": call.get("tokens"), "done": call.get("done")})
+    out = {"run": llm.run_digest(calls), "calls": calls}
+    if pack is not None:
+        out.update(pack.fingerprint())
+    return out
+
+
+def _log_run_trace(job_id, trace):
+    for number, call in enumerate(trace["calls"], 1):
+        sys.stderr.write("[adapter] task %s call %d %s/%s in=%s out=%s tokens=%s done=%s\n" % (
+            job_id, number, call["role"] or "-", call["step"] or "-", call["in"],
+            call["out"] or "-", call["tokens"], call["done"] or "-"))
+    # the files by their place in the pack (sorted by path), not by name
+    sys.stderr.write("[adapter] task %s trace run=%s pack=%s files=%s\n" % (
+        job_id, trace["run"], trace.get("pack") or "-",
+        ",".join(sha for _path, sha in trace.get("files") or []) or "-"))
+
+
+def _task_job(job_id, user, drive, cancel_event=None):
     """One office agent task: the work pack is built again, inside the scope of
     the request, the engine runs on it and a finished task gets its report
     description (the draft). Nothing is saved here (see /ui/task/save), except
@@ -4130,7 +4684,8 @@ def _task_worker(job_id, user, drive, cancel_event=None):
                 answered=request.get("answered"), sample=bool(sample),
                 ask=ask or (office_agent.ASK_ASSUME if capped else stop),
                 background=background, prose=bool(_prose_kind(request, query, sample)),
-                before=_refined_tables(user, drive, request) if groups is None else None)
+                before=_refined_tables(user, drive, request) if groups is None else None,
+                figures=_task_figures(query, built, req_scope, access))
             running[:] = [task]
             return built, opened, task.run(), found
 
@@ -4149,6 +4704,9 @@ def _task_worker(job_id, user, drive, cancel_event=None):
             pack, store, result, texts = run_pack(items)
         else:
             runs, packs, texts, shape = [], [], [], None
+            # AE9: the amounts the documents write, read by the code batch after batch
+            amounts = None
+            count_asked = mode == office_batch.RUN_BATCHES and aggregate.asks_for_count(query)
             total = len(groups)
             done = 0
             for index, group in enumerate(groups, 1):
@@ -4174,6 +4732,9 @@ def _task_worker(job_id, user, drive, cancel_event=None):
                 runs.append({"result": found, "files": paths})
                 packs.append(built)
                 texts += read
+                if count_asked:
+                    amounts = doc_amounts.add(amounts, doc_amounts.collect(
+                        doc_amounts.of_pack(built)))
                 if mode == office_batch.RUN_BATCHES:
                     # Only the batch's result tables are kept (unified memory).
                     opened.close()
@@ -4187,7 +4748,7 @@ def _task_worker(job_id, user, drive, cancel_event=None):
                     list(listed[1]) + [item for built in packs for item in built.skipped])
                 pack.seconds = sum(built.seconds for built in packs)
                 if mode == office_batch.RUN_BATCHES:
-                    result = office_batch.merge(runs, selected, conf["max_files"])
+                    result = office_batch.merge(runs, selected, conf["max_files"], amounts)
                     for opened in stores:
                         opened.close()
                     stores.clear()
@@ -4203,6 +4764,9 @@ def _task_worker(job_id, user, drive, cancel_event=None):
                                               "max_files": conf["max_files"]}
         if types and result is not None and result.get("status") != office_agent.QUESTION:
             result.setdefault("batching", {})["types"] = types
+        if mode != "inventory" and result is not None:
+            # AG1: a net or gross amount the request names is in the result, else not done
+            asked_amounts.settle(result)
         if capped and any(question.get("status") in ("open", "assumed")
                           for question in result.get("questions") or []):
             result["question_limit"] = int(request.get("question_round") or 0)
@@ -4219,6 +4783,16 @@ def _task_worker(job_id, user, drive, cancel_event=None):
                 store=store, sample=sample)
             if deck:
                 report["deck"] = deck
+            if deck and DECK_RENDER.enabled and deck_vision.applies(report) and \
+                    not cancel_event.is_set():
+                # item 7: the model looks at the drawn slides; the code fixes what it names
+                JOBS.stage(user, drive, job_id, "deck_check", 0, 0)
+                deck_vision.check(
+                    report,
+                    lambda checked: office_task.render(
+                        checked, "pptx", master=_schedule_master(req_scope, access),
+                        logo=_company_logo()),
+                    DECK_RENDER.render, office_task.SlotModel(slot, cancel_event, inner))
 
         if mode == "inventory" and not cancel_event.is_set():
             # The inventory's tables and texts are worded by the code: no editor call.
@@ -4285,6 +4859,10 @@ def _task_worker(job_id, user, drive, cancel_event=None):
         if store is not None and store not in stores:
             store.close()
     summary = office_task.log_summary(payload, code, pack, office_task.sample_label(request))
+    trace = _run_trace(pack, result)
+    if code == 200:
+        payload["run_trace"] = trace
+    summary["run"] = trace["run"]
     # Whether the task read the conversation, never what it read; the files of
     # the results it followed count among its sources.
     summary.update(follow_up=bool(request.get("context")), refines=request.get("refines"))
@@ -4299,6 +4877,7 @@ def _task_worker(job_id, user, drive, cancel_event=None):
         job_id, user, code, payload.get("task_status") or payload.get("error"),
         len(pack.files) if pack is not None else 0,
         len((result or {}).get("model_calls") or [])))
+    _log_run_trace(job_id, trace)
     extra = {}
     if request.get("schedule_id"):
         extra = _schedule_finished(user, drive, job_id, request, code, payload, req_scope,
@@ -4310,6 +4889,58 @@ TASKS = scheduler.HeavyScheduler(_task_worker, max_queued_per_user=OFFICE_TASK["
                                  workers=HEAVY_WORKERS)
 
 
+# -- shutting the box down (E70, box_power.py) ------------------------------------------
+# While the host shuts the machine down after the jobs, both heavy queues refuse new
+# jobs, and the adapter tells the host how many of its own still run or wait.
+POWER_TICK = 2
+# A new job is refused with 409 (like the power endpoints), before any job exists.
+_DRAINING_REFUSAL = (409, {"ok": False, "error": "box_shutting_down",
+                           "message": "the box is shutting down and takes no new job"})
+
+
+def _drop_refused(user, drive, job_id):
+    """A job created a moment before its queue refused it never reaches the list."""
+    JOBS.cancel_queued(user, drive, job_id)
+    JOBS.delete(user, drive, job_id)
+
+
+def _power_job_counts():
+    """(running, queued) jobs, each counted once: a running task also holds a heavy
+    slot for its model calls, which is the same job, not a second one."""
+    running, queued = set(), set()
+    for queue in (HEAVY_SCHEDULER, TASKS):
+        r, q = queue.job_ids()
+        running.update(r)
+        queued.update(q)
+    return len(running), len(queued - running)
+
+
+def _power_tick():
+    draining = POWER.draining()
+    for queue in (HEAVY_SCHEDULER, TASKS):
+        queue.set_draining(draining)
+    if draining:
+        POWER.report_jobs(*_power_job_counts())
+        code = POWER.stopping_code()
+        if code:
+            JOBS.interrupt_active(code)
+    return draining
+
+
+def _power_loop():
+    was = False
+    while True:
+        try:
+            draining = _power_tick()
+            if draining != was:
+                sys.stderr.write("[adapter] power: %s\n" % (
+                    "the box shuts down, new jobs are refused" if draining else "jobs accepted again"))
+                was = draining
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("[adapter] power tick failed: %s\n" % e)
+        time.sleep(POWER_TICK)
+
+
 # -- scheduled tasks (F2, R-M12) ------------------------------------------------------
 # A finished and approved task runs again by a rule (task_schedule.py), in the name
 # of its user, as an ordinary task of the queue above (one at a time, the GPU gate's
@@ -4318,6 +4949,10 @@ TASKS = scheduler.HeavyScheduler(_task_worker, max_queued_per_user=OFFICE_TASK["
 # a partial one waits for it, a question or a failure only shows in the list.
 SCHEDULE = task_schedule.settings()
 SCHEDULES = schedstore.ScheduleStore.from_env()
+# The Hungarian calendar of working days the rules' `holiday` handling uses: the
+# kit's data plus the administrator's file (workcalendar.py).
+WORK_CALENDAR = workcalendar.AdminStore.from_env()
+workcalendar.reload(WORK_CALENDAR)
 BOX_TZ, BOX_TZ_NAME = recurrence.box_zone()
 _ADDED_INSTRUCTIONS = {"Hungarian": "Kiegészítő utasítások:", "Danish": "Yderligere instruktioner:",
                        "German": "Zusätzliche Anweisungen:"}
@@ -4327,9 +4962,27 @@ _SCHEDULE_KEEP = ("kind", "items", "params", "lang", "purpose", "run", "types", 
                   "with_report", "answered", "box_user", "scope_drives", "added_items")
 
 
-def _schedule_on():
+def _office_schedule_on():
     return _office_agent_on() and SCHEDULE["enabled"] and SCHEDULES.enabled() and \
         JOBS.enabled()
+
+
+def _matrix_schedule_on():
+    """The Matrix's schedules (standalone mode without the office agent): a finished
+    background task of the task list runs again (the Matrix schedules section below)."""
+    return INTEGRATION == integration.MODE_STANDALONE and not _office_agent_on() and \
+        SCHEDULE["enabled"] and SCHEDULES.enabled() and JOBS.enabled()
+
+
+def _schedule_on():
+    return _office_schedule_on() or _matrix_schedule_on()
+
+
+def _matrix_caller_ok(caller):
+    """Who may schedule in the Matrix: a signed-in user, when the box can ask the
+    auth service for the account's state and rooms at every run (/auth/link/principal
+    with the principal key); without it no run could be checked, so none is made."""
+    return caller is not None and bool(caller.user) and LINK.enabled
 
 
 def _schedule_caller_ok(caller):
@@ -4388,6 +5041,11 @@ def _schedule_roots(record, target=True):
     """The drives a run needs: its folders' and files', its sample's, its target
     (`target=False`: only the drives it reads)."""
     request = record.get("request") or {}
+    if _is_matrix_schedule(record):
+        roots = [corpus.norm(root) for root in request.get("scope_drives") or []]
+        if target:
+            roots.append(_schedule_target(record))
+        return [root for root in dict.fromkeys(roots) if root]
     paths = list(request.get("items") or []) + [office_task.sample_path(request) or ""]
     roots = [corpus.drive_root_of_path(corpus.norm(path)) for path in paths if path]
     if target:
@@ -4529,14 +5187,21 @@ def _schedule_launch(record, due, catchup, manual=False):
                                                 if office_task.sample_path(request) else [])
     if not _task_source(request, named).available():
         return task_schedule.RETRY, task_schedule.SOURCE_UNAVAILABLE
+    if TASKS.draining():
+        return task_schedule.RETRY, task_schedule.SHUTTING_DOWN
+    # after the drain check: a "new" case run issues its number here
+    refused = _schedule_case_purpose(record, request)
+    if refused is not None:
+        return refused
     job_id = uuid.uuid4().hex
     JOBS.create(job_id, user, drive, request)
     try:
         TASKS.submit(job_id, user, drive, (job_id, user, drive))
-    except scheduler.QueueFull:
-        JOBS.cancel_queued(user, drive, job_id)
-        JOBS.delete(user, drive, job_id)
-        return task_schedule.RETRY, task_schedule.QUEUE_FULL
+    except scheduler.QueueFull as e:
+        _drop_refused(user, drive, job_id)
+        return task_schedule.RETRY, (task_schedule.SHUTTING_DOWN
+                                     if isinstance(e, scheduler.Draining)
+                                     else task_schedule.QUEUE_FULL)
     sys.stderr.write("[adapter] schedule %s of %s: run %s queued (due %s%s)\n" % (
         sid, user, job_id, recurrence.local_text(due, BOX_TZ), ", catch-up" if catchup else ""))
     return task_schedule.LAUNCHED, job_id
@@ -4549,15 +5214,26 @@ def _schedule_skipped(record, due, reason, count=1):
     job_id = uuid.uuid4().hex
     info = {"schedule_id": sid, "due": due, "outcome": "skipped", "reason": reason,
             "count": int(count or 1)}
-    JOBS.create(job_id, user, drive, {
-        "kind": office_task.KIND, "origin": "background", "query": template.get("query") or "",
-        "task_title": record.get("title"), "items": list(template.get("items") or []),
-        "scope_drives": list(template.get("scope_drives") or []), "schedule_id": sid,
-        "schedule_due": due})
-    JOBS.finish(user, drive, job_id, 409, {"ok": False, "kind": office_task.KIND,
+    if _is_matrix_schedule(record):
+        # a Matrix task of the list, not an office task (its panel opens the result)
+        JOBS.create(job_id, user, drive, {
+            "origin": "background", "query": template.get("query") or "",
+            "action": template.get("action"), "task_title": record.get("title"),
+            "scope_drives": list(template.get("scope_drives") or []), "schedule_id": sid,
+            "schedule_due": due, "purpose": template.get("purpose") or {}})
+        kind = None
+    else:
+        JOBS.create(job_id, user, drive, {
+            "kind": office_task.KIND, "origin": "background",
+            "query": template.get("query") or "",
+            "task_title": record.get("title"), "items": list(template.get("items") or []),
+            "scope_drives": list(template.get("scope_drives") or []), "schedule_id": sid,
+            "schedule_due": due})
+        kind = office_task.KIND
+    JOBS.finish(user, drive, job_id, 409, {"ok": False, "kind": kind,
                                            "error": "schedule_skipped", "reason": reason,
                                            "count": info["count"], "due": due},
-                schedule_run=info)
+                schedule_run=info, **_schedule_notice(record, "skipped"))
     sys.stderr.write("[adapter] schedule %s of %s: %d run(s) skipped: %s\n"
                      % (sid, user, info["count"], reason))
 
@@ -4576,6 +5252,8 @@ class _ScheduleHooks:
 
     @staticmethod
     def launch(record, due, catchup, manual=False):
+        if _is_matrix_schedule(record):
+            return _matrix_launch(record, due, catchup, manual)
         return _schedule_launch(record, due, catchup, manual)
 
     @staticmethod
@@ -4708,6 +5386,26 @@ def _schedule_redelivered(record, item, kind, value):
 
 
 _SCHEDULE_LOCK = threading.RLock()
+
+
+def _schedule_recalculate():
+    """The calendar of working days changed: the next deadline of every waiting
+    schedule whose rule depends on it (`holiday`, a first / last working day) is taken
+    again. How many moved."""
+    now, moved = time.time(), 0
+    with _SCHEDULE_LOCK:
+        for record in SCHEDULES.all():
+            rule = record.get("recurrence") or {}
+            current = record.get("next_due")
+            if record.get("state") != task_schedule.STATE_ACTIVE or not current \
+                    or current <= now or not (rule.get("holiday") or rule.get("workday")):
+                continue
+            due = recurrence.next_due(rule, now, BOX_TZ, runs=int(record.get("runs") or 0))
+            if due is not None and due != current:
+                SCHEDULES.update(record["user"], record["drive"], record["schedule_id"],
+                                 next_due=due)
+                moved += 1
+    return moved
 # A stored result's first try to its drive again: after the run's job is written.
 REDELIVER_FIRST_DELAY = 60.0
 
@@ -4821,7 +5519,11 @@ def _schedule_save(user, drive, job, record, req_scope, access):
     box_user = request.get("box_user")
     content = _task_content(job, output, fmt, None, req_scope, access, box_user,
                             lambda: _schedule_master(req_scope, access), notice=notice)
-    name = office_task.result_name(report.get("title"), fmt, offset=_box_offset(now))
+    name = _case_file_name(office_task.result_name(report.get("title"), fmt,
+                                                   offset=_box_offset(now)),
+                           request.get("purpose"))
+    name = _schedule_file_name(record, name, now, request.get("purpose"),
+                               report.get("title") or record.get("title"))
     digest = hashlib.sha256(content).hexdigest()
     if not _schedule_log(user, drive, job, "task:approve", {"ok": True}, access) or \
             not _schedule_log(user, drive, job, "task:save",
@@ -4834,7 +5536,7 @@ def _schedule_save(user, drive, job, record, req_scope, access):
         save_scope = req_scope if req_scope.contains_root(target) else \
             scope.rebuild(drive, list(req_scope.drive_roots) + [target])
         out = _store_save(user, drive, target, name, content, fmt, writer,
-                          save_scope, access)
+                          save_scope, access, folder=record.get("folder"))
     else:
         out = _deliver_file(user, drive, name, content, fmt, box_user, False, target)
     entry = _save_entry(user, out, fmt, output, digest, schedule_id=sid)
@@ -4886,7 +5588,10 @@ def _schedule_finished(user, drive, job_id, request, code, payload, req_scope, a
         info["outcome"] = "question"
     else:
         info.update(outcome="failed", reason=status)
+    if (request.get("purpose") or {}).get("case_ref"):
+        info["case_ref"] = request["purpose"]["case_ref"]
     extra["schedule_run"] = info
+    extra.update(_schedule_notice(record, info.get("outcome")))
     if record is not None:
         started = (JOBS.get(user, drive, job_id) or {}).get("started")
         durations = list(record.get("durations") or [])
@@ -4959,6 +5664,19 @@ def _task_lineage(user, drive, job):
     return ids
 
 
+PREVIEW_RUNS = 5
+
+
+def _schedule_rule(raw, runs=0):
+    """(rule, first deadline from now) of a request's recurrence; RuleError when it is
+    not a valid rule, or no run of it lies ahead (a date in the past, an end passed)."""
+    rule = recurrence.parse(raw)
+    due = recurrence.next_due(rule, time.time(), BOX_TZ, runs=runs)
+    if due is None:
+        raise recurrence.RuleError("recurrence", "the rule has no run ahead")
+    return rule, due
+
+
 def _schedule_preview(record, due):
     """What the run due at `due` asks (its periods moved) and when it starts."""
     query, _, _, shifts = _schedule_shift(record, due)
@@ -4988,9 +5706,391 @@ def _schedule_view(record, lang=None):
             "timezone": BOX_TZ_NAME, "output": record.get("output"),
             "format": record.get("format"), "target": record.get("target"),
             "job_id": record.get("job_id"), "created": record.get("created"),
-            "last": record.get("last"),
+            "last": record.get("last"), "runs": int(record.get("runs") or 0),
+            "ended_reason": record.get("ended_reason"),
             "pending_job": (record.get("pending") or {}).get("job_id"),
-            "retry_reason": record.get("retry_reason")}
+            "retry_reason": record.get("retry_reason"),
+            "kind": "matrix" if _is_matrix_schedule(record) else "office",
+            "folder": record.get("folder") or "",
+            "name_template": record.get("name_template") or "",
+            "notify": _schedule_notify(record),
+            "case_run": record.get("case_run"), "case_ref": record.get("case_ref"),
+            "paused_by": record.get("paused_by")}
+
+
+# -- the output, the case number and the notice of a run (Office and Matrix) --------
+MATRIX_KIND = "matrix"
+# The answer formats a Matrix schedule saves (docgen renders them from the text).
+MATRIX_FORMATS = ("docx", "pdf", "pptx", "md")
+# A scheduled Matrix run reads no conversation and writes none: its turn goes to a
+# thread that does not exist (conversations.record keeps nothing for it).
+MATRIX_RUN_THREAD = "~schedule"
+
+
+def _is_matrix_schedule(record):
+    return (record or {}).get("kind") == MATRIX_KIND
+
+
+def _schedule_notify(record):
+    """The outcomes a schedule notifies about; all of them for a record without a
+    valid list (an older one)."""
+    try:
+        return schedule_output.clean_notify((record or {}).get("notify"))
+    except schedule_output.OutputError:
+        return list(schedule_output.NOTIFY)
+
+
+def _schedule_notice(record, outcome):
+    """The job fields of a run's end: a run whose kind of outcome the schedule does
+    not notify about (`notify`, schedule_output.py) is marked seen, so it raises no
+    "new" mark nor a browser notice."""
+    wanted = _schedule_notify(record)
+    if schedule_output.notify_kind(outcome) in wanted:
+        return {}
+    return {"seen_ts": time.time()}
+
+
+def _schedule_file_name(record, name, now, bound, title):
+    """A run's file name by the schedule's template (schedule_output.render_name),
+    else `name` (the box's own)."""
+    made = schedule_output.render_name(
+        record.get("name_template") or "", schedule_output.extension(name),
+        datetime.datetime.fromtimestamp(now, BOX_TZ), (bound or {}).get("case_ref"), title)
+    return made or name
+
+
+def _schedule_case_ref(record):
+    """The case number of one run by the schedule's `case_run` (None: the request's
+    own): "same" keeps the schedule's number (issued at the first run when it has
+    none, then kept in the record), "new" issues one for this run. Raises
+    casenum.CaseNumberError / OSError."""
+    policy = record.get("case_run")
+    if not policy:
+        return None
+    previous = record.get("case_ref") if policy == "same" else None
+    ref = case_ref_for_run(record["user"], policy, previous)
+    if policy == "same" and ref and ref != previous:
+        SCHEDULES.update(record["user"], record["drive"], record["schedule_id"], case_ref=ref)
+        record["case_ref"] = ref
+    return ref
+
+
+def _schedule_case_purpose(record, request):
+    """Put the run's case number into its request's purpose (issued now, when the
+    run starts); None, or the runner's (kind, reason) when it cannot be had: a box
+    without numbering skips the run, a register that cannot be written tries again."""
+    if not record.get("case_run"):
+        return None
+    try:
+        ref = _schedule_case_ref(record)
+    except casenum.CaseNumberError as e:
+        sys.stderr.write("[adapter] schedule %s: no case number: %s\n"
+                         % (record["schedule_id"], e))
+        if e.code == "numbering_off":
+            return task_schedule.SKIP, "case_number_unavailable"
+        return task_schedule.RETRY, "case_number_unavailable"
+    except OSError as e:
+        sys.stderr.write("[adapter] schedule %s: case register: %s\n" % (record["schedule_id"], e))
+        return task_schedule.RETRY, "case_number_unavailable"
+    if not ref:
+        return task_schedule.SKIP, "case_number_unavailable"
+    request["purpose"] = dict(request.get("purpose") or {}, case_ref=ref)
+    return None
+
+
+def _schedule_case_check(case_run):
+    """None when `case_run` can be used on this app, else the refusal's body: case
+    numbers must be asked (purpose mode, the case field) and "new" needs numbering."""
+    if not case_run:
+        return None
+    config = _purpose()
+    if config["mode"] == "off" or "case_ref" not in purpose.offered(config):
+        return {"ok": False, "error": "case_numbers_off", "field": "case_run"}
+    if case_run == "new" and (_case_numbering() is None or _case_register() is None):
+        return {"ok": False, "error": "case_numbering_off", "field": "case_run"}
+    return None
+
+
+def _schedule_case_offered():
+    """Whether the dialog may offer the case-number rule ("same" / "new")."""
+    config = _purpose()
+    if config["mode"] == "off" or "case_ref" not in purpose.offered(config):
+        return []
+    return ["same", "new"] if _case_numbering() is not None and _case_register() is not None \
+        else ["same"]
+
+
+# -- Matrix schedules ------------------------------------------------------------------
+# In the Matrix (standalone mode) a finished background task of the task list (a quick
+# action, a full analysis, a question run as a task) runs again by a rule. Its "drive"
+# is the room of the task (the store key, as for its jobs), its saving the room's own
+# file store (_store_save): the answer as a document in a folder of a room. The user
+# is a local account of the auth service: at every run the box asks its state and
+# rooms (/auth/link/principal, the principal key) -- a locked account or a room no
+# longer granted pauses the schedule, an auth service that cannot answer tries again,
+# never a grant (fail closed). The run waits in the heavy queue (the GPU gate's "task"
+# class) and reads no conversation.
+
+def _matrix_principal(record):
+    """The account as the auth service knows it now; authlink.LinkError otherwise."""
+    if not LINK.enabled:
+        raise authlink.LinkError(503, "link_unavailable")
+    return LINK.principal(str(record["user"]))
+
+
+def _matrix_caller(record, principal):
+    """Whom a Matrix run acts as: the account's roles, groups and rooms now."""
+    account = principal if (principal or {}).get("state") == "active" else {}
+    return identity.Identity(record["user"], identity.SOURCE_TOKEN,
+                             groups=account.get("groups"), roles=account.get("roles"),
+                             drives=tuple(account.get("drives") or ()),
+                             vvs_user=account.get("vvs_user"))
+
+
+def _matrix_granted(caller):
+    """The rooms the account may read now (its token's drives, as a request has them)."""
+    roots = scope.granted_drives(**_scope_sources({}, caller.user, caller))[0]
+    return {corpus.norm(root) for root in roots or ()}
+
+
+def _matrix_check(record):
+    """(caller, granted rooms) of a run, or the runner's (kind, reason): the account
+    locked or gone pauses, a room of the task or the target no longer granted
+    pauses, an unanswered check tries again."""
+    try:
+        principal = _matrix_principal(record)
+    except authlink.LinkError:
+        return None, (task_schedule.RETRY, "lifecycle_unavailable")
+    if principal.get("state") != "active":
+        sys.stderr.write("[adapter] schedule %s of %s: the account is %s -> paused\n"
+                         % (record["schedule_id"], record["user"], principal.get("state")))
+        return None, (task_schedule.PAUSE, task_schedule.USER_LOCKED)
+    caller = _matrix_caller(record, principal)
+    state = _user_locked(record["user"])
+    if state == "unavailable":
+        return None, (task_schedule.RETRY, "lifecycle_unavailable")
+    if state:
+        return None, (task_schedule.PAUSE, task_schedule.USER_LOCKED)
+    granted = _matrix_granted(caller)
+    roots = [corpus.norm(root) for root in (record.get("request") or {}).get("scope_drives") or []]
+    target = corpus.norm(record.get("target") or "")
+    if not roots or not target or any(root not in granted for root in roots + [target]):
+        sys.stderr.write("[adapter] schedule %s of %s: a room is no longer granted -> paused\n"
+                         % (record["schedule_id"], record["user"]))
+        return None, (task_schedule.PAUSE, task_schedule.OUT_OF_SCOPE)
+    return (caller, granted), None
+
+
+def _matrix_launch(record, due, catchup, manual=False):
+    """Queue one run of a Matrix schedule: (task_schedule.LAUNCHED, job_id), or why not."""
+    user, drive, sid = record["user"], record["drive"], record["schedule_id"]
+    checked, refused = _matrix_check(record)
+    if refused is not None:
+        return refused
+    caller, _ = checked
+    template = record.get("request") or {}
+    roots = [corpus.norm(root) for root in template.get("scope_drives") or []]
+    req_scope = scope.rebuild(drive, roots)
+    files = [str(path) for path in template.get("files") or []]
+    if any(not req_scope.contains_path(corpus.norm(path)) for path in files):
+        return task_schedule.PAUSE, task_schedule.OUT_OF_SCOPE
+    request = {key: template.get(key) for key in ("query", "top_k", "lang", "action", "mode",
+                                                   "params", "agent", "profile")}
+    request.update(files=files, scope_drives=roots, origin="background",
+                   access=_access_of(caller).to_dict(), purpose=dict(template.get("purpose") or {}),
+                   conversation_id=None, task_title=record.get("title"), schedule_id=sid,
+                   schedule_due=due, schedule_catchup=bool(catchup),
+                   schedule_manual=bool(manual), schedule_target=record.get("target"))
+    refused = _schedule_case_purpose(record, request)
+    if refused is not None:
+        return refused
+    job_id = uuid.uuid4().hex
+    JOBS.create(job_id, user, drive, request)
+    try:
+        HEAVY_SCHEDULER.submit(job_id, user, drive, (job_id, user, drive),
+                               worker=_matrix_run_worker)
+    except scheduler.QueueFull:
+        JOBS.cancel_queued(user, drive, job_id)
+        JOBS.delete(user, drive, job_id)
+        return task_schedule.RETRY, task_schedule.QUEUE_FULL
+    sys.stderr.write("[adapter] schedule %s of %s: run %s queued (due %s%s)\n" % (
+        sid, user, job_id, recurrence.local_text(due, BOX_TZ), ", catch-up" if catchup else ""))
+    return task_schedule.LAUNCHED, job_id
+
+
+def _matrix_run_worker(job_id, user, drive, cancel_event=None):
+    def report(state):
+        JOBS.update(user, drive, job_id, gpu_wait=state)
+    with gpu_gate.report_wait(report):
+        _matrix_run(job_id, user, drive, cancel_event)
+
+
+def _matrix_run(job_id, user, drive, cancel_event=None):
+    """One run of a Matrix schedule: the answer to the stored request, without a
+    conversation; logged with the run's purpose (its case number); a complete answer
+    is saved to the schedule's room (_matrix_finished)."""
+    if _user_locked(user):
+        JOBS.finish(user, drive, job_id, 499, {"ok": False, "error": "user access locked"})
+        return
+    if JOBS.start(user, drive, job_id) is None:
+        return
+    job = JOBS.get(user, drive, job_id) or {}
+    request = job.get("request") or {}
+    req_scope = scope.rebuild(drive, request.get("scope_drives"))
+    access = acl.Access.from_dict(request.get("access")) or ACL.access_for(user, None, None)
+    query = request.get("query") or ""
+    action = request.get("action")
+    try:
+        payload = _answer(user, drive, query, request.get("top_k") or 4, request.get("lang"),
+                          action, request.get("mode"), request.get("files") or [],
+                          request.get("params") or {}, request.get("agent"), [], cancel_event,
+                          lambda chars, tokens: JOBS.progress(user, drive, job_id, chars, tokens),
+                          req_scope, request.get("profile") or "grounded",
+                          MATRIX_RUN_THREAD + "-" + str(request.get("schedule_id") or ""),
+                          access=access, job_id=job_id,
+                          stage_callback=lambda phase, done, total: JOBS.stage(
+                              user, drive, job_id, phase, done, total),
+                          thread_scope=MATRIX_RUN_THREAD)
+        code = 200
+    except llm.GenerationCancelled as e:
+        code, payload = 499, {"ok": False, "error": str(e)}
+    except RagError as e:
+        code, payload = e.status, e.body
+    except Exception as e:  # noqa: BLE001
+        code, payload = 500, {"ok": False, "error": str(e)}
+    payload = payload if isinstance(payload, dict) else {"ok": False, "error": "no answer"}
+    bound = request.get("purpose") or {}
+    summary = dict(_answer_summary(payload), status=code,
+                   schedule_id=request.get("schedule_id"))
+    if not _log_query(user, drive, req_scope, action or "ask", bound, query, summary,
+                      access=access) and code == 200:
+        code, payload = 503, {"ok": False, "error": "query log unavailable"}
+    extra = _matrix_finished(user, drive, job_id, request, code, payload, req_scope, access)
+    JOBS.finish(user, drive, job_id, code, payload, **extra)
+
+
+def _answer_sources(payload):
+    """The source list of a saved answer (docgen.clean_sources) from its citations."""
+    out = []
+    for citation in payload.get("citations") or []:
+        ref, path = citation.get("ref"), citation.get("path") or ""
+        label = citation.get("title") or path.rstrip("/").rsplit("/", 1)[-1]
+        if isinstance(ref, int) and label:
+            source = {"rank": ref, "label": label}
+            if path:
+                source["where"] = path
+            if isinstance(citation.get("page_number"), int):
+                source["page"] = citation["page_number"]
+            out.append(source)
+    return docgen.clean_sources(out)
+
+
+def _matrix_save(user, drive, job_id, request, payload, record, req_scope):
+    """Save a complete answer of a Matrix run into the schedule's room: the account
+    checked again now (a locked one or a room no longer granted saves nothing, the
+    run's result stays in the list), the folder and the name of the schedule. The
+    outcome fields of the run."""
+    checked, refused = _matrix_check(record)
+    if refused is not None:
+        raise _SaveRefused(403, {"ok": False, "error": refused[1]})
+    caller, _ = checked
+    access = _access_of(caller)
+    sid = record["schedule_id"]
+    target = corpus.norm(record.get("target") or "")
+    fmt = record.get("format") if record.get("format") in MATRIX_FORMATS else "docx"
+    bound = request.get("purpose") or {}
+    title = record.get("title") or ""
+    now = time.time()
+    lang = payload.get("lang") or request.get("lang") or llm.detect_lang(title)
+    # the document says it was made by a schedule, without a person reviewing it
+    notice = task_report.phrase("scheduled_notice", task_report.report_lang(lang),
+                                date=recurrence.local_text(now, BOX_TZ))
+    text = "> *%s*\n\n%s" % (notice, docgen.drop_preamble(payload.get("answer") or ""))
+    content, fmt = docgen.render(text, fmt, title=title,
+                                 frame=TEMPLATES.docx_frame(),
+                                 lang=docgen.normalize_lang(lang), answer=True,
+                                 master=_schedule_master(req_scope, access) if fmt == "pptx"
+                                 else None,
+                                 logo=_company_logo(), sources=_answer_sources(payload))
+    name = _case_file_name(office_task.result_name(title, fmt, offset=_box_offset(now)), bound)
+    name = _schedule_file_name(record, name, now, bound, title)
+    digest = hashlib.sha256(content).hexdigest()
+    save_scope = req_scope if req_scope.contains_root(target) else \
+        scope.rebuild(drive, list(req_scope.drive_roots) + [target])
+    if not _log_query(user, drive, save_scope, "task:save", bound, request.get("query") or "",
+                      {"ok": True, "format": fmt, "sha256": digest, "size": len(content),
+                       "job_id": job_id, "schedule_id": sid}, access=access):
+        raise _SaveRefused(503, {"ok": False, "error": "query log unavailable"})
+    writer = drivestore.may_write(STORE_WRITERS, _app_access(caller))
+    out = _store_save(user, drive, target, name, content, fmt, writer, save_scope, access,
+                      folder=record.get("folder"))
+    STORE.event("schedule_result", user, out.get("path") or target, job=job_id, schedule=sid,
+                format=fmt, sha256=digest, transferred=bool(out.get("transferred")),
+                reason=out.get("reason"))
+    return {"outcome": "saved" if out.get("transferred") else "stored",
+            "path": out.get("path"), "reason": out.get("reason"), "format": fmt,
+            "name": out.get("name"), "download": out.get("download")}
+
+
+def _matrix_finished(user, drive, job_id, request, code, payload, req_scope, access):
+    """A Matrix run ended: save a complete answer, keep the outcome with the job and
+    the schedule, mark it seen when its kind is not notified. The extra job fields."""
+    sid = request.get("schedule_id")
+    due = request.get("schedule_due")
+    now = time.time()
+    info = {"schedule_id": sid, "due": due, "finished": now,
+            "late": bool(due and now > due and not request.get("schedule_manual"))}
+    if request.get("schedule_manual"):
+        info["manual"] = True
+    if (request.get("purpose") or {}).get("case_ref"):
+        info["case_ref"] = request["purpose"]["case_ref"]
+    record = SCHEDULES.get(user, drive, sid)
+    if code != 200 or not payload.get("ok"):
+        info.update(outcome="failed", reason=payload.get("error"))
+    elif payload.get("clarify") or not str(payload.get("answer") or "").strip():
+        # a question back, or no answer: nothing is saved without the user
+        info["outcome"] = "partial"
+    elif record is None:
+        info.update(outcome="not_saved", reason="schedule_deleted")
+    else:
+        try:
+            info.update(_matrix_save(user, drive, job_id, request, payload, record, req_scope))
+        except _SaveRefused as e:
+            info.update(outcome="not_saved", reason=e.body.get("error"))
+        except Exception as e:  # noqa: BLE001 -- the run's answer stays in the list
+            sys.stderr.write("[adapter] schedule %s: the result was not saved: %s\n" % (sid, e))
+            info.update(outcome="not_saved", reason="error")
+    extra = {"schedule_run": info}
+    extra.update(_schedule_notice(record, info["outcome"]))
+    if record is not None:
+        started = (JOBS.get(user, drive, job_id) or {}).get("started")
+        durations = list(record.get("durations") or [])
+        if code == 200 and isinstance(started, (int, float)) and now > started:
+            durations = (durations + [round(now - started, 1)])[-task_schedule.HISTORY:]
+        with _SCHEDULE_LOCK:
+            SCHEDULES.update(user, drive, sid, durations=durations,
+                             last=dict(info, job_id=job_id, at=now))
+    sys.stderr.write("[adapter] schedule %s of %s: run %s %s\n"
+                     % (sid, user, job_id, info["outcome"]))
+    return extra
+
+
+def _matrix_template(job):
+    """The request a Matrix schedule repeats, from a finished background task of the
+    list; None when the job is not one (an office task, a person summary, a chat
+    question, an unfinished or failed one)."""
+    request = job.get("request") or {}
+    result = job.get("result") or {}
+    if request.get("kind") or (request.get("origin") or "chat") != "background" \
+            or job.get("status") != "done" or not result.get("ok") \
+            or not str(request.get("query") or "").strip():
+        return None
+    template = {key: request.get(key) for key in ("query", "top_k", "lang", "action", "mode",
+                                                   "params", "agent", "profile")}
+    template.update(files=list(request.get("files") or []),
+                    scope_drives=list(request.get("scope_drives") or []),
+                    purpose=dict(request.get("purpose") or {}))
+    return template
 
 
 # -- a task without a named folder (E30 A8b) -----------------------------------------
@@ -5023,7 +6123,8 @@ SUGGEST_MODEL = _suggest_chat
 def _suggest_files(req_scope, access, named=()):
     """Every file of the scope the caller may see, without hidden and lock
     files and our own earlier outputs (the tasks' result folder, the box's
-    save folder) unless the user named them: what a proposal can name."""
+    save folder) and what the drive marks as not a source (AC9) unless the
+    user named them: what a proposal can name."""
     check = _visible(access)
     result_folder = OFFICE_TASK["result_folder"]
     named = [corpus.norm(path).rstrip("/") for path in named]
@@ -5034,7 +6135,7 @@ def _suggest_files(req_scope, access, named=()):
             path = meta.get("path") or ""
             if (req_scope.contains_path(path) and not workpack.invalid(path)
                     and not workpack.is_hidden(path)
-                    and (not workpack.is_ai_output(path, result_folder, req_scope.drive_roots)
+                    and (not workpack.not_a_source(path, result_folder, req_scope.drive_roots)
                          or any(workpack.under(path, item) for item in named))):
                 out.add(path)
     return sorted(out)
@@ -5121,54 +6222,79 @@ def _scope_readable(req_scope, access):
                for path in _suggest_files(req_scope, access))
 
 
-def _office_search(req_scope, access):
+def _office_search(req_scope, access, deadline=None):
     """The Office chat's RAG search for the caller: search(question, top_k,
     max_tokens, source_paths) inside its scope and access (empty source_paths:
-    the whole scope)."""
+    the whole scope). `deadline` (time.monotonic()): every search must end by
+    then (TimeoutError once it passed)."""
     def search(text, k, tokens, paths):
+        bound = {}
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("no time left for the search")
+            bound = {"timeout": left}
         res = rag_post_json("/rag/search_context",
                             {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
                              "corpus_ids": list(req_scope.corpus_ids),
                              "question": text, "top_k": k, "max_context_tokens": tokens,
                              "source_paths": list(paths or []), "evidence_chunk_ids": [],
-                             "access": access.as_rag(), **chat_focus.SEARCH_OPTIONS})
+                             "access": access.as_rag(), **chat_focus.SEARCH_OPTIONS},
+                            **bound)
         return _visible_contexts(res.get("contexts") or [], access)
     return search
 
 
-def _office_chat_contexts(query, question, top_k, req_scope, access, source_paths):
+def _office_chat_contexts(query, question, top_k, req_scope, access, source_paths,
+                          lang=None):
     """The passages of an Office chat question (R-K9, chat_focus.retrieve): the
     named or selected files; else the files the question points to by a code
     ("UC11") or a folder name; else the files the proposal's weighing picks from
     a wider search, our own outputs taken out before the cut. Everything inside
-    the caller's scope and access. ADAPTER_CHAT_TOP_K, when set, replaces the
-    request's top_k. Returns (contexts, info)."""
+    the caller's scope and access; a translation of a file in the answer's
+    language `lang` gives way to it (AA9). ADAPTER_CHAT_TOP_K, when set, replaces
+    the request's top_k. Returns (contexts, info)."""
     top_k = OFFICE_CHAT_TOP_K or top_k
     result_folder = OFFICE_TASK["result_folder"]
     roots = list(req_scope.drive_roots)
     search = _office_search(req_scope, access)
     named = [str(path) for path in source_paths or () if path]
     files = [] if named else _suggest_files(req_scope, access)
-    keep = (lambda path: True) if named else (lambda path: not workpack.is_ai_output(
+    keep = (lambda path: True) if named else (lambda path: not workpack.not_a_source(
         path or "", result_folder, roots))
     naming = query if question == query else "%s\n%s" % (query, question)
     return chat_focus.retrieve(question, search, top_k, MAX_CONTEXT_TOKENS, files, roots,
                                named=named, keep=keep,
                                headers=lambda: _suggest_headers(req_scope, access, files),
-                               naming=naming)
+                               naming=naming, lang=lang, lang_of=llm.detect_lang)
 
 
-def _office_widened(question, top_k, req_scope, access):
+def _office_widened(question, top_k, req_scope, access, lang=None, deadline=None):
     """X17: the wide search's passages over the caller's whole scope (its ACL and
     access, never wider), our own outputs left out as on the first search:
-    (contexts, info) of chat_focus.widen."""
+    (contexts, info) of chat_focus.widen; done by `deadline` (_office_search)."""
     top_k = OFFICE_CHAT_TOP_K or top_k
     result_folder = OFFICE_TASK["result_folder"]
     roots = list(req_scope.drive_roots)
     contexts, info = chat_focus.widen(
-        question, _office_search(req_scope, access), top_k, MAX_CONTEXT_TOKENS,
-        keep=lambda path: not workpack.is_ai_output(path or "", result_folder, roots))
+        question, _office_search(req_scope, access, deadline), top_k, MAX_CONTEXT_TOKENS,
+        keep=lambda path: not workpack.not_a_source(path or "", result_folder, roots),
+        lang=lang, lang_of=llm.detect_lang)
     return [c for c in contexts if not docgen.has_audit(c.get("text"))], info
+
+
+def _office_boxed(text, lang, office_arg):
+    """Is `text` the box's own not-found text or the refusal?"""
+    office_lang = lang if lang is not None else llm.ANSWER_LANG
+    return text in {llm.office_not_found(code, office_arg["drives"], office_arg.get("folders"))
+                    for code in (lang, office_lang)} | {llm.refusal(lang),
+                                                        confidence.standard_refusal(lang)}
+
+
+def _cited(text, contexts):
+    """The passage numbers `text` cites ([#n] of one of `contexts`)."""
+    return set(re.findall(r"\[#(\d+)\]", text)) & {
+        str(position) for position in range(1, len(contexts) + 1)}
 
 
 def _office_missing(answer, contexts, lang, office_arg):
@@ -5177,14 +6303,10 @@ def _office_missing(answer, contexts, lang, office_arg):
     text = (answer or "").strip()
     if not text:
         return False
-    office_lang = lang if lang is not None else llm.ANSWER_LANG
-    if text in {llm.office_not_found(code, office_arg["drives"], office_arg.get("folders"))
-                for code in (lang, office_lang)} | {llm.refusal(lang),
-                                                    confidence.standard_refusal(lang)}:
+    if _office_boxed(text, lang, office_arg):
         return True
-    cited = set(re.findall(r"\[#(\d+)\]", text)) & {
-        str(position) for position in range(1, len(contexts) + 1)}
-    return not cited and office_grounding.admits_missing(_without_places(text, office_arg))
+    return not _cited(text, contexts) and office_grounding.admits_missing(
+        _without_places(text, office_arg))
 
 
 def _without_places(text, office_arg):
@@ -5202,15 +6324,22 @@ def _focus_unanswered(answer, contexts, lang, office_arg):
     """Is the answer from a weighed focus no answer (X17, X39)? It says the passages do
     not cover the question (_office_missing), or, uncited, it names a focus folder (the
     model's own "I searched in <folder>"). A cited answer stays: it used the focus."""
-    if _office_missing(answer, contexts, lang, office_arg):
-        return True
     text = (answer or "").strip()
     if not text:
         return False
-    cited = set(re.findall(r"\[#(\d+)\]", text)) & {
-        str(position) for position in range(1, len(contexts) + 1)}
-    if cited:
+    if _office_boxed(text, lang, office_arg):
+        return True
+    if _cited(text, contexts):
         return False
+    # 41/2 (AD2): an uncited answer that writes the focus passages' own codes (a reply
+    # letter with the serial and lot numbers) used the focus; asked again over the whole
+    # scope, it took a second whole answer's time. 42/1 (AE1): before its "not in the
+    # documents" too: a letter's "a részletes … nem szerepel" is no not-found
+    if len(office_grounding.held_codes(text, [c.get("text") for c in contexts])) >= \
+            office_grounding.DRAWN_MIN_CODES:
+        return False
+    if office_grounding.admits_missing(_without_places(text, office_arg)):
+        return True
     folded = office_grounding.fold(text)
     return any(office_grounding.fold(name) in folded
                for folder in office_arg.get("folders") or []
@@ -5231,6 +6360,16 @@ def _swap_contexts(contexts, old, new):
         else:
             out.append(context)
     return out if placed else list(new) + out
+
+
+def _chat_trace(hits):
+    """36/1 (Z1): where two answers to the same question part: the hash of the passages
+    retrieved (their chunk ids, in order) and of each model call's input and output.
+    Hashes only, never a text."""
+    calls = [[call.get("in"), call.get("out")] for call in llm.traced() or []]
+    return {"run": llm.digest([[hit.get("chunk_id") for hit in hits or []], calls]),
+            "hits": llm.digest([hit.get("chunk_id") for hit in hits or []]),
+            "calls": calls}
 
 
 def _context_hits(contexts):
@@ -5626,6 +6765,25 @@ def _task_content(job, output, fmt, offset, current, access, box_user, master, n
                               logo=_company_logo())
 
 
+def _deck_pictures(content):
+    """[PNG bytes] of each slide of the deck `content`, or None. The last few decks are
+    kept by their digest: a user who opens the preview again does not wait twice."""
+    key = hashlib.sha256(content).hexdigest()
+    with _DECK_PREVIEW_LOCK:
+        pages = _DECK_PREVIEWS.pop(key, None)
+        if pages is not None:
+            _DECK_PREVIEWS[key] = pages
+            return pages
+    pages = DECK_RENDER.render(content, DECK_PREVIEW_WIDTH)
+    if pages is None:
+        return None
+    with _DECK_PREVIEW_LOCK:
+        _DECK_PREVIEWS[key] = pages
+        while len(_DECK_PREVIEWS) > DECK_PREVIEW_CACHE:
+            _DECK_PREVIEWS.pop(next(iter(_DECK_PREVIEWS)))
+    return pages
+
+
 def _task_filled(job, fill, current, access, box_user, offset=None):
     """The filled sample of a task (bytes). The sample is read again with the scope
     `current` and the ACL now (a sample that can no longer be seen is not used,
@@ -5715,8 +6873,9 @@ def _put_to_drive(box_user, target, name, content):
                          timeout=PUTFILE_TIMEOUT) or {}
 
 
-def _store_save(user, drive, target, name, content, fmt, writer, req_scope, access):
-    """A result into the local room `target`, `<room>/<result folder>/`, as an upload
+def _store_save(user, drive, target, name, content, fmt, writer, req_scope, access, folder=None):
+    """A result into the local room `target`, `<room>/<result folder>/` (or `<room>/<folder>/`,
+    a schedule's folder, schedule_output.clean_folder), as an upload
     of the user's (scanned, then indexed). The copy is stored first under (user,
     drive); it stays for download when the room cannot take the file."""
     stored = FILES.save(user, drive, name, content)
@@ -5732,7 +6891,7 @@ def _store_save(user, drive, target, name, content, fmt, writer, req_scope, acce
     visible = _visible(access)
     try:
         folder = STORE.canonical("%s/%s" % (STORE.room_root(corpus.norm(target)),
-                                            OFFICE_TASK["result_folder"]))
+                                            folder or OFFICE_TASK["result_folder"]))
         if not req_scope.contains_path(folder):
             return dict(kept, reason="out_of_scope")
         path = None
@@ -5805,11 +6964,11 @@ def _rag_headers(extra=None):
     return h
 
 
-def rag_post_json(path, obj):
+def rag_post_json(path, obj, timeout=600):
     data = json.dumps(obj).encode("utf-8")
     req = urllib.request.Request(RAG_URL + path, data=data, method="POST",
                                  headers=_rag_headers({"Content-Type": "application/json"}))
-    return _rag_call(req)
+    return _rag_call(req, timeout)
 
 
 def rag_post_raw(path, raw):
@@ -5840,6 +6999,11 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- io helpers ----------------------------------------------------------
     def _send(self, code, obj):
+        issued = getattr(self, "_case_issued", None)
+        if issued and isinstance(obj, dict) and "case_ref_issued" not in obj:
+            # The number a new case was given (casenum.py) goes back with any
+            # reply, a refusal after it included: the next request then names it.
+            obj = dict(obj, case_ref_issued=issued)
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -6087,6 +7251,7 @@ class Handler(BaseHTTPRequestHandler):
         path = path.rstrip("/")
         self._caller = None
         self._access_ctx = None
+        self._case_issued = None
         if self._http_scope_guard("GET", path):
             return
         if self._integration_guard(path):
@@ -6158,10 +7323,15 @@ class Handler(BaseHTTPRequestHandler):
                        "/api/v1/ui/admin/rooms": self._admin_rooms,
                        "/api/v1/ui/admin/acl": self._admin_acl_get,
                        "/api/v1/ui/admin/events": self._admin_events,
+                       "/api/v1/ui/admin/workcalendar": self._admin_workcalendar,
+                       "/api/v1/ui/admin/schedules": self._admin_schedules,
                        "/api/v1/ui/admin/templates": self._admin_templates,
                        "/api/v1/ui/admin/company": self._admin_company,
                        "/api/v1/ui/admin/company/history": self._admin_company_history,
+                       "/api/v1/ui/admin/case-numbers": self._admin_case_numbers,
                        "/api/v1/ui/admin/update": self._admin_update,
+                       "/api/v1/ui/admin/clamav": self._admin_clamav,
+                       "/api/v1/ui/admin/power": self._admin_power,
                        "/api/v1/ui/admin/company/documents": self._admin_company_documents}.get(path)
         if admin_route is not None:
             try:
@@ -6181,6 +7351,7 @@ class Handler(BaseHTTPRequestHandler):
         path, _, self._post_query = self.path.partition("?")
         self._caller = None
         self._access_ctx = None
+        self._case_issued = None
         if self._http_scope_guard("POST", path.rstrip("/")):
             return
         if self._integration_guard(path):
@@ -6222,6 +7393,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/task/refine": self._task_refine,
                 "/api/v1/ui/task/approve": self._task_approve,
                 "/api/v1/ui/task/save": self._task_save,
+                "/api/v1/ui/task/preview": self._task_preview,
                 "/api/v1/ui/task/suggest": self._task_suggest,
                 "/api/v1/ui/task/proposal": self._task_proposal,
                 "/api/v1/ui/task/dismiss": self._task_dismiss,
@@ -6286,6 +7458,13 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/rooms/create": self._admin_room_create,
                 "/api/v1/ui/admin/rooms/delete": self._admin_room_delete,
                 "/api/v1/ui/admin/acl": self._admin_acl_save,
+                "/api/v1/ui/admin/events": self._admin_events_post,
+                # POST read too: the tile drops a GET's query string
+                "/api/v1/ui/admin/workcalendar": self._admin_workcalendar,
+                "/api/v1/ui/admin/workcalendar/save": self._admin_workcalendar_save,
+                "/api/v1/ui/admin/schedules": self._admin_schedules,
+                "/api/v1/ui/admin/schedules/pause": self._admin_schedule_pause,
+                "/api/v1/ui/admin/schedules/resume": self._admin_schedule_resume,
                 "/api/v1/ui/admin/templates/docx": self._admin_template_docx,
                 "/api/v1/ui/admin/templates/docx/activate": self._admin_template_activate,
                 "/api/v1/ui/admin/templates/docx/preview": self._admin_template_preview,
@@ -6302,6 +7481,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/company/state": self._admin_company_state,
                 "/api/v1/ui/admin/company/delete": self._admin_company_delete,
                 "/api/v1/ui/admin/company/restore": self._admin_company_restore,
+                "/api/v1/ui/admin/company/settings": self._admin_company_settings,
                 "/api/v1/ui/admin/company/extract": self._admin_company_extract,
                 "/api/v1/ui/admin/company/extract/cancel": self._admin_company_extract_cancel,
                 # The tile and the Matrix bootloader drop a GET's query string.
@@ -6315,10 +7495,25 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/update/install": self._admin_update_install,
                 "/api/v1/ui/admin/update/rollback": self._admin_update_rollback,
                 "/api/v1/ui/admin/update/check": self._admin_update_check,
+                "/api/v1/ui/admin/clamav": self._admin_clamav,
+                "/api/v1/ui/admin/clamav/upload": self._admin_clamav_upload,
+                "/api/v1/ui/admin/clamav/discard": self._admin_clamav_discard,
+                "/api/v1/ui/admin/clamav/download": self._admin_clamav_download,
+                "/api/v1/ui/admin/clamav/install": self._admin_clamav_install,
+                "/api/v1/ui/admin/power/request": self._admin_power_request,
                 "/api/v1/ui/admin/questions/list": self._admin_questions_list,
                 "/api/v1/ui/admin/questions/hide": self._admin_questions_hide,
                 "/api/v1/ui/admin/questions/regenerate": self._admin_questions_regenerate,
+                "/api/v1/ui/admin/reindex/list": self._admin_reindex_list,
+                "/api/v1/ui/admin/reindex/start": self._admin_reindex_start,
                 "/api/v1/ui/querylog": self._ui_querylog,
+                "/api/v1/ui/jobs/list": self._jobs_list,
+                "/api/v1/ui/case-numbers/next": self._case_numbers_next,
+                "/api/v1/ui/case-numbers/list": self._case_numbers_list,
+                "/api/v1/ui/case-numbers/validate": self._case_numbers_validate,
+                "/api/v1/ui/admin/case-numbers": self._admin_case_numbers,
+                "/api/v1/ui/admin/case-numbers/save": self._admin_case_numbers_save,
+                "/api/v1/ui/admin/case-numbers/preview": self._admin_case_numbers_preview,
                 "/api/v1/ui/link/preview": self._link_preview,
                 "/api/v1/ui/link/confirm": self._link_confirm,
                 "/api/v1/ui/link/status": self._link_status,
@@ -6356,6 +7551,7 @@ class Handler(BaseHTTPRequestHandler):
         """The UI's readiness probe on the tile: the ViVeSecBox frame relays only
         /api/v1/ui/*. The user's view of /api/v1/status, never a presence poll."""
         self._read_json()
+        WARMUP.nudge()
         self._send(200, status_payload(trusted=False, presence=False))
 
     def _ui_app(self, path):
@@ -6673,20 +7869,85 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, {"ok": False, "error": str(e)})
             return None
 
-    def _purpose_for(self, payload):
+    def _purpose_for(self, payload, issue=True):
         """The request's purpose ({} when none is needed), or None after the
         refusal: 428 when one is required but missing, 400 when it is not
-        acceptable, 503 when it is required and the query log cannot be written."""
-        try:
-            bound = purpose.parse(payload, PURPOSE)
-        except purpose.PurposeError as e:
-            self._send(428 if e.code == "purpose_required" else 400,
-                       {"ok": False, "error": e.code, "message": str(e),
-                        "purpose": purpose.public(PURPOSE)})
+        acceptable, 503 when it is required and the query log cannot be written.
+
+        `case_mode` (casenum.py): "new" -- the box issues the next number of
+        the app's numbering now, at the first question or task of the case (a
+        `case_ref` sent with it is ignored; the number goes back as
+        `case_ref_issued`); "existing" -- the `case_ref` sent is checked
+        against the template (or the register: a number issued earlier);
+        absent -- as "existing" when a `case_ref` is sent. `issue` False (a
+        request that only proposes, nothing runs): "new" is accepted, no
+        number is taken yet."""
+        config = _purpose()
+        case_mode = payload.get("case_mode")
+        if case_mode in (None, ""):
+            case_mode = None
+        elif case_mode not in ("new", "existing"):
+            self._send(400, {"ok": False, "error": "case_mode_invalid",
+                             "message": "case_mode must be new or existing"})
             return None
-        if PURPOSE["mode"] == "required" and not QUERY_LOG.available():
+        new_case = False
+        asks_case = config["mode"] != "off" and "case_ref" in purpose.offered(config)
+        user = getattr(getattr(self, "_caller", None), "user", None) or ""
+        if asks_case and config.get("numbering") is not None:
+            register = _case_register()
+            app = COMPANY.app_key
+
+            def known(ref):
+                # A number issued earlier passes only when it is the caller's to name.
+                return register.known(ref, app, None if self._is_leader() else user)
+            config = dict(config, known=known if register is not None else None)
+        if case_mode == "new" and asks_case:
+            if config.get("numbering") is None or _case_register() is None:
+                self._send(400, {"ok": False, "error": "case_numbering_off",
+                                 "message": "this app issues no case numbers",
+                                 "purpose": purpose.public(config)})
+                return None
+            new_case = True
+            payload = dict(payload, case_ref=config.get("example") or "")
+        elif case_mode == "existing" and asks_case and \
+                not " ".join(str(payload.get("case_ref") or "").split()):
+            self._send(400, {"ok": False, "error": "purpose_invalid", "reason": "case_ref_empty",
+                             "field": "case_ref", "message": "an existing case needs its number",
+                             "purpose": purpose.public(config)})
+            return None
+        try:
+            bound = purpose.parse(payload, config)
+        except purpose.PurposeError as e:
+            body = {"ok": False, "error": e.code, "message": str(e),
+                    "purpose": purpose.public(config)}
+            if e.reason:
+                body.update(reason=e.reason, field="legal_basis"
+                            if e.reason.startswith("legal_basis") else "case_ref")
+            self._send(428 if e.code == "purpose_required" else 400, body)
+            return None
+        if config["mode"] == "required" and not QUERY_LOG.available():
             self._send(503, {"ok": False, "error": "query log unavailable"})
             return None
+        if new_case:
+            bound.pop("case_ref", None)
+            if not issue:
+                return bound
+            try:
+                bound["case_ref"] = _case_register().issue(
+                    config["numbering"], COMPANY.app_key, user, _case_day())
+            except (casenum.CaseNumberError, OSError) as e:
+                sys.stderr.write("[adapter] case number not issued: %s\n" % e)
+                self._send(503, {"ok": False, "error": "case_number_unavailable"})
+                return None
+            self._case_issued = bound["case_ref"]
+        elif bound.get("case_ref") and issue:
+            register = _case_register()
+            if register is not None:
+                try:
+                    register.note(bound["case_ref"], COMPANY.app_key, user)
+                except OSError as e:
+                    # The list of earlier cases misses it; the request goes on.
+                    sys.stderr.write("[adapter] case register: %s\n" % e)
         return bound
 
     def _profile_for(self, payload, action):
@@ -6819,6 +8080,7 @@ class Handler(BaseHTTPRequestHandler):
         bound = self._purpose_for(payload)
         if bound is None:
             return
+        _case_on_thread(parsed[0], req_scope, profile, conversation_id, thread_scope, bound)
         result = _answer(*parsed, req_scope=req_scope, profile=profile,
                          conversation_id=conversation_id, access=self._access(),
                          thread_scope=thread_scope)
@@ -6854,6 +8116,7 @@ class Handler(BaseHTTPRequestHandler):
         bound = self._purpose_for(payload)
         if bound is None:
             return
+        _case_on_thread(user, req_scope, profile, conversation_id, thread_scope, bound)
         history_snapshot = SESSIONS.history(
             user, thread_scope or chat_policy.history_scope(req_scope.session_scope, profile),
             conversation_id)
@@ -6877,17 +8140,24 @@ class Handler(BaseHTTPRequestHandler):
             request["suggest"] = True
             request["office_mode"] = (OFFICE_MODE_TASK if payload.get("office_mode")
                                       == OFFICE_MODE_TASK else OFFICE_MODE_CHAT)
-        JOBS.create(job_id, user, drive, request)
         action, mode = parsed[5], parsed[6]
         heavy = action is not None and not (action == "search" and mode == "files")
+        if heavy and HEAVY_SCHEDULER.draining():
+            self._send(*_DRAINING_REFUSAL)
+            return
+        JOBS.create(job_id, user, drive, request)
+        WARMUP.nudge()
         queue_position = None
         if heavy:
             try:
                 queue_position = HEAVY_SCHEDULER.submit(
                     job_id, user, drive, (job_id,) + parsed + (history_snapshot,))
             except scheduler.QueueFull as e:
-                JOBS.cancel_queued(user, drive, job_id)
-                self._send(429, {"ok": False, "error": str(e)})
+                _drop_refused(user, drive, job_id)
+                if isinstance(e, scheduler.Draining):
+                    self._send(*_DRAINING_REFUSAL)
+                else:
+                    self._send(429, {"ok": False, "error": str(e)})
                 return
         else:
             threading.Thread(target=_job_worker,
@@ -6919,10 +8189,12 @@ class Handler(BaseHTTPRequestHandler):
                              "job_status": job.get("status"),
                              "progress_chars": job.get("progress_chars", 0),
                              "progress_tokens": job.get("progress_tokens", 0),
-                             "progress_phase": job.get("progress_phase"),
+                             "progress_phase": job.get("progress_phase") or (
+                                 "model_loading" if WARMUP.loading() else None),
                              "progress_done": job.get("progress_done", 0),
                              "progress_total": job.get("progress_total", 0),
-                             "queue_position": _task_position(job, user, drive)})
+                             "queue_position": _task_position(job, user, drive),
+                             "gpu_wait": job.get("gpu_wait")})
             return
         code = job.get("code") or (200 if job.get("status") in
                        ("done", "cancelled", "interrupted") else 500)
@@ -6935,13 +8207,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def _jobs_list(self, query=None):
         """The caller's background jobs; with ?origin=chat their chat questions
-        instead, so a reloaded page can follow a long answer still running."""
+        instead, so a reloaded page can follow a long answer still running.
+        `case_ref` keeps the jobs of that case (casenum.py; exact, any case).
+        POST /ui/jobs/list takes both in its JSON body (the tile drops a GET's
+        query string)."""
         identity = self._read_vvs()
         if identity is None:
             return
         user, drive = identity
-        origin = (urllib.parse.parse_qs(query or "").get("origin") or ["background"])[0]
+        if self.command == "POST":
+            payload = self._read_json()
+            payload = payload if isinstance(payload, dict) else {}
+            origin, case_ref = payload.get("origin"), payload.get("case_ref")
+        else:
+            params = urllib.parse.parse_qs(query or "")
+            origin = (params.get("origin") or ["background"])[0]
+            case_ref = (params.get("case_ref") or [None])[0]
         origin = "chat" if origin == "chat" else "background"
+        case_key = " ".join(str(case_ref or "").split()).casefold()
         jobs = []
         listed = JOBS.list(user, drive)
         past = task_estimate.durations(listed) if origin == "background" else []
@@ -6950,11 +8233,14 @@ class Handler(BaseHTTPRequestHandler):
             request = job.get("request") or {}
             if (request.get("origin") or "chat") != origin:
                 continue
+            job_case = (request.get("purpose") or {}).get("case_ref")
+            if case_key and str(job_case or "").casefold() != case_key:
+                continue
             position = _task_position(job, user, drive)
             jobs.append({"estimate": task_estimate.estimate(job, position, past, now)
                          if request.get("kind") == office_task.KIND else None,
                          "job_id": job.get("job_id"), "status": job.get("status"),
-                         "kind": request.get("kind"),
+                         "kind": request.get("kind"), "case_ref": job_case,
                          "task_status": (job.get("result") or {}).get("task_status"),
                          "action": request.get("action"), "query": request.get("query"),
                          # R-M13: a task answered goes on in `answered_by` (one row
@@ -7311,6 +8597,15 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(400, {"ok": False, "error": "Missing 'content_b64' or 'text'"})
             return
+        case_ref = payload.get("case_ref")
+        if case_ref not in (None, ""):
+            problem = casenum.check(case_ref)
+            if problem:
+                self._send(400, {"ok": False, "error": "purpose_invalid", "reason": problem,
+                                 "field": "case_ref"})
+                return
+            # The file names the case it belongs to (casenum.py).
+            name = _case_file_name(name, {"case_ref": " ".join(str(case_ref).split())})
         self._send(200, self._deliver(user, drive, name, content, fmt))
 
     def _drive_unnamed(self):
@@ -7453,7 +8748,7 @@ class Handler(BaseHTTPRequestHandler):
         req_scope = self._scope_for(user, drive, payload)
         if req_scope is None:
             return
-        bound = self._purpose_for(payload)
+        bound = self._purpose_for(payload, issue=False)
         if bound is None:
             return
         access = self._access()
@@ -7635,12 +8930,16 @@ class Handler(BaseHTTPRequestHandler):
         if not sample:
             request["suggested_sample"] = sample_fill.suggest([entry["path"]
                                                                for entry in entries])
+        if TASKS.draining():
+            return 409, dict(_DRAINING_REFUSAL[1])
         job_id = uuid.uuid4().hex
         JOBS.create(job_id, user, drive, request)
         try:
             position = TASKS.submit(job_id, user, drive, (job_id, user, drive))
         except scheduler.QueueFull as e:
-            JOBS.cancel_queued(user, drive, job_id)
+            _drop_refused(user, drive, job_id)
+            if isinstance(e, scheduler.Draining):
+                return _DRAINING_REFUSAL
             return 429, {"ok": False, "error": "queue_full", "message": str(e)}
         return 202, {"ok": True, "kind": office_task.KIND, "job_id": job_id,
                      "status": "pending", "job_status": "queued", "queue_position": position,
@@ -7678,6 +8977,7 @@ class Handler(BaseHTTPRequestHandler):
         view = office_task.view(job, position)
         view["estimate"] = task_estimate.estimate(
             job, position, task_estimate.durations(JOBS.list(user, drive)), time.time())
+        view["deck_preview"] = DECK_RENDER.enabled
         self._send(200, view)
 
     def _task_answer(self):
@@ -7734,7 +9034,7 @@ class Handler(BaseHTTPRequestHandler):
             if root not in kept and root not in extra:
                 extra.append(root)
         req_scope = current.narrow(kept + extra)
-        if PURPOSE["mode"] == "required" and not QUERY_LOG.available():
+        if _purpose()["mode"] == "required" and not QUERY_LOG.available():
             self._send(503, {"ok": False, "error": "query log unavailable"})
             return
         items = list(dict.fromkeys(list(original.get("items") or []) + added))
@@ -7918,7 +9218,8 @@ class Handler(BaseHTTPRequestHandler):
         except _SaveRefused as e:
             self._send(e.status, e.body)
             return
-        name = office_task.result_name(report.get("title"), fmt, offset=offset)
+        name = _case_file_name(office_task.result_name(report.get("title"), fmt, offset=offset),
+                               (job.get("request") or {}).get("purpose"))
         digest = hashlib.sha256(content).hexdigest()
         if not self._task_log(user, drive, job, "task:save",
                               {"ok": True, "format": fmt, "output": output, "sha256": digest,
@@ -7938,6 +9239,53 @@ class Handler(BaseHTTPRequestHandler):
         _save_event(user, drive, job, out, entry)
         self._send(200, out)
 
+    def _task_preview(self):
+        """The slide pictures of a task's deck (PPTX) before it is saved: built as the
+        save would build it (the same output, master, scope and ACL now), drawn by the
+        deck renderer. It needs no approval: it is what the user checks before it.
+        404 `preview_off` without a renderer, 400 for a format that is not a deck,
+        503 `preview_unavailable` when the renderer could not draw it."""
+        payload = self._read_json()
+        found = self._task_job(payload)
+        if found is None:
+            return
+        user, drive, job = found
+        if not DECK_RENDER.enabled:
+            self._send(404, {"ok": False, "error": "preview_off"})
+            return
+        result = job.get("result") or {}
+        if job.get("status") != "done" or not result.get("report") or \
+                result.get("task_status") not in (office_agent.DONE, office_agent.PARTIAL):
+            self._send(409, {"ok": False, "error": "no_draft", "status": job.get("status")})
+            return
+        try:
+            output, fmt = _task_output_choice(job, payload.get("output"),
+                                              payload.get("format") or "pptx")
+        except _SaveRefused as e:
+            self._send(e.status, e.body)
+            return
+        available = office_task.outputs(job)
+        if fmt != "pptx" or (available and output not in available):
+            self._send(400, {"ok": False, "error": "preview_unsupported", "output": output,
+                             "format": fmt})
+            return
+        current = _resolve_scope(self.headers, user, drive, self._caller)
+        try:
+            content = _task_content(job, output, fmt,
+                                    office_task.parse_offset(payload.get("utc_offset")),
+                                    current, self._access(), self._box_user(),
+                                    lambda: self._default_master(user, drive))
+        except _SaveRefused as e:
+            self._send(e.status, e.body)
+            return
+        pages = _deck_pictures(content)
+        if pages is None:
+            self._send(503, {"ok": False, "error": "preview_unavailable"})
+            return
+        self._send(200, {"ok": True, "job_id": job["job_id"], "output": output,
+                         "format": fmt, "count": len(pages), "width": DECK_PREVIEW_WIDTH,
+                         "pages": [base64.b64encode(page).decode("ascii") for page in pages]})
+
     # -- scheduled tasks (F2, R-M12) --------------------------------------------
     def _schedule_refused(self):
         """True after the refusal when the caller may not schedule: 403 `schedule_off`
@@ -7946,7 +9294,9 @@ class Handler(BaseHTTPRequestHandler):
         if not _schedule_on():
             self._send(403, {"ok": False, "error": "schedule_off"})
             return True
-        if not _schedule_caller_ok(getattr(self, "_caller", None)):
+        caller = getattr(self, "_caller", None)
+        if not (_matrix_caller_ok(caller) if _matrix_schedule_on()
+                else _schedule_caller_ok(caller)):
             self._send(403, {"ok": False, "error": "schedule_unsupported",
                              "message": "only a ViVeSecBox user can schedule a task yet"})
             return True
@@ -7955,9 +9305,30 @@ class Handler(BaseHTTPRequestHandler):
     def _schedule_guard(self):
         """(user, drive) of a caller who may schedule, or None after the refusal."""
         vvs = self._read_vvs()
-        if vvs is None or self._task_guard() or self._schedule_refused():
+        if vvs is None or (not _matrix_schedule_on() and self._task_guard()) or \
+                self._schedule_refused():
             return None
         return vvs
+
+    def _schedule_extras(self, payload, target, current=None):
+        """The output fields of a request (schedule_output.fields), checked: the folder
+        only in a room the box holds (a ViVeSecBox drive decides its own folder),
+        the case-number rule only where case numbers are asked. None after the 400."""
+        try:
+            extras = schedule_output.fields(payload)
+        except schedule_output.OutputError as e:
+            self._send(400, {"ok": False, "error": e.code, "field": e.field, "message": str(e)})
+            return None
+        folder = extras.get("folder", (current or {}).get("folder"))
+        if folder and target and not _store_holds(corpus.norm(target)):
+            self._send(400, {"ok": False, "error": "folder_unsupported", "field": "folder",
+                             "message": "a folder can be named in the box's own rooms only"})
+            return None
+        refusal = _schedule_case_check(extras.get("case_run"))
+        if refusal is not None:
+            self._send(400, refusal)
+            return None
+        return extras
 
     def _schedule_logged(self, user, drive, record, kind, bound, summary):
         """Log a change of a schedule; False after the 503."""
@@ -7978,8 +9349,12 @@ class Handler(BaseHTTPRequestHandler):
     def _schedule_create(self):
         """Schedule an approved task: it runs again by the rule, its complete result
         is saved to `target` (a drive the caller is granted; default: where it was
-        last saved) as `output`/`format` (default: what was last saved)."""
+        last saved) as `output`/`format` (default: what was last saved). In the Matrix
+        a finished background task instead (_matrix_schedule_create)."""
         if self._locked_guard():
+            return
+        if _matrix_schedule_on():
+            self._matrix_schedule_create()
             return
         payload = self._read_json()
         found = self._task_job(payload)
@@ -7994,7 +9369,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(409, {"ok": False, "error": "not_approved"})
             return
         try:
-            rule = recurrence.parse(payload.get("recurrence"))
+            rule, first_due = _schedule_rule(payload.get("recurrence"))
         except recurrence.RuleError as e:
             self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
                              "message": str(e)})
@@ -8006,11 +9381,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send(e.status, e.body)
             return
         now = time.time()
+        extras = self._schedule_extras(payload, fields["target"])
+        if extras is None:
+            return
         record = dict(fields, schedule_id=SCHEDULES.new_id(), created=now, recurrence=rule,
-                      state=task_schedule.STATE_ACTIVE,
-                      next_due=recurrence.next_due(rule, now, BOX_TZ),
+                      state=task_schedule.STATE_ACTIVE, runs=0, next_due=first_due,
                       upn=getattr(self._caller, "upn", None), durations=[], last=None,
-                      pending=None)
+                      pending=None, **extras)
         if not self._schedule_in_scope(user, drive, record):
             self._send(403, {"ok": False, "error": "out_of_scope",
                              "message": "a drive of the task or the target is not in your "
@@ -8025,10 +9402,88 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._schedule_logged(user, drive, record, "task:schedule:create", bound,
                                      {"recurrence": rule, "output": record["output"],
-                                      "format": record["format"], "target": record["target"]}):
+                                      "format": record["format"], "target": record["target"],
+                                      **extras}):
             return
         record = SCHEDULES.create(user, drive, record)
         sys.stderr.write("[adapter] schedule %s created by %s for task %s: %s\n"
+                         % (record["schedule_id"], user, job["job_id"], rule))
+        self._send(200, {"ok": True, "schedule": _schedule_view(record)})
+
+    def _matrix_schedule_create(self):
+        """Schedule a finished background task of the Matrix's list: it runs again by
+        the rule, its complete answer is saved as `format` (docx, pdf, pptx, md) into
+        the room `target` (default: the task's room), `folder`, `name_template`;
+        `case_run` the case number of each run, `notify` the outcomes marked new."""
+        payload = self._read_json()
+        vvs = self._schedule_guard()
+        if vvs is None:
+            return
+        user, drive = vvs
+        try:
+            job = JOBS.get(user, drive, str(payload.get("job_id") or ""))
+        except ValueError:
+            job = None
+        if job is None:
+            self._send(404, {"ok": False, "error": "unknown job_id"})
+            return
+        template = _matrix_template(job)
+        if template is None:
+            self._send(409, {"ok": False, "error": "not_schedulable",
+                             "message": "only a finished task of the task list can be "
+                                        "scheduled"})
+            return
+        try:
+            rule, first_due = _schedule_rule(payload.get("recurrence"))
+        except recurrence.RuleError as e:
+            self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
+                             "message": str(e)})
+            return
+        fmt = str(payload.get("format") or "docx").strip().lower()
+        if fmt not in MATRIX_FORMATS:
+            self._send(400, {"ok": False, "error": "unsupported format: %s" % fmt,
+                             "field": "format", "formats": list(MATRIX_FORMATS)})
+            return
+        target = corpus.norm(str(payload.get("target") or "")) or \
+            corpus.norm((template["scope_drives"] or [drive])[0])
+        if not _store_holds(target):
+            self._send(400, {"ok": False, "error": "target_unsupported", "field": "target"})
+            return
+        extras = self._schedule_extras(payload, target)
+        if extras is None:
+            return
+        now = time.time()
+        title = str(job.get("request", {}).get("task_title") or template["query"])
+        record = dict(extras, kind=MATRIX_KIND, job_id=job["job_id"],
+                      title=title[:office_task.MAX_QUERY_CHARS], request=template,
+                      template_created=job.get("created"),
+                      template_seconds=max(0.0, float(job.get("finished") or 0)
+                                           - float(job.get("started") or 0)),
+                      output=office_task.OUTPUT_REPORT, format=fmt, target=target,
+                      schedule_id=SCHEDULES.new_id(), created=now, recurrence=rule,
+                      state=task_schedule.STATE_ACTIVE, runs=0, next_due=first_due, upn=None,
+                      durations=[], last=None, pending=None)
+        if record.get("case_run") == "same" and template["purpose"].get("case_ref"):
+            # every run goes on with the task's own case
+            record["case_ref"] = template["purpose"]["case_ref"]
+        if not self._schedule_in_scope(user, drive, record):
+            self._send(403, {"ok": False, "error": "out_of_scope",
+                             "message": "a room of the task or the target is not in your "
+                                        "scope"})
+            return
+        limit = SCHEDULE["max_per_user"]
+        if limit and SCHEDULES.count_for(user) >= limit:
+            self._send(429, {"ok": False, "error": "schedule_limit", "limit": limit})
+            return
+        bound = self._purpose_for(payload, issue=False)
+        if bound is None:
+            return
+        if not self._schedule_logged(user, drive, record, "task:schedule:create", bound,
+                                     {"recurrence": rule, "format": fmt, "target": target,
+                                      **extras}):
+            return
+        record = SCHEDULES.create(user, drive, record)
+        sys.stderr.write("[adapter] schedule %s (Matrix) created by %s for task %s: %s\n"
                          % (record["schedule_id"], user, job["job_id"], rule))
         self._send(200, {"ok": True, "schedule": _schedule_view(record)})
 
@@ -8045,7 +9500,7 @@ class Handler(BaseHTTPRequestHandler):
         if self._schedule_refused():
             return None, True
         try:
-            rule = recurrence.parse(asked.get("recurrence"))
+            rule, _ = _schedule_rule(asked.get("recurrence"))
         except recurrence.RuleError as e:
             self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
                              "message": str(e)})
@@ -8066,10 +9521,14 @@ class Handler(BaseHTTPRequestHandler):
         if limit and SCHEDULES.count_for(user) >= limit:
             self._send(429, {"ok": False, "error": "schedule_limit", "limit": limit})
             return None, True
-        return {"schedule_id": SCHEDULES.new_id(), "created": time.time(), "recurrence": rule,
-                "state": task_schedule.STATE_AWAITING, "next_due": None, "output": output,
-                "format": fmt, "target": target, "upn": getattr(self._caller, "upn", None),
-                "durations": [], "last": None, "pending": None}, None
+        extras = self._schedule_extras(asked, target or drive)
+        if extras is None:
+            return None, True
+        return dict({"schedule_id": SCHEDULES.new_id(), "created": time.time(),
+                     "recurrence": rule,
+                     "state": task_schedule.STATE_AWAITING, "next_due": None, "output": output,
+                     "format": fmt, "target": target, "upn": getattr(self._caller, "upn", None),
+                     "durations": [], "last": None, "pending": None}, **extras), None
 
     def _schedule_awaiting(self, user, drive, record, job_id, title, bound, req_scope):
         """Keep the schedule of a started proposal until its first result is approved:
@@ -8111,8 +9570,12 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             now = time.time()
             updated = dict(record, **fields)
-            updated.update(state=task_schedule.STATE_ACTIVE, activated=now,
-                           next_due=recurrence.next_due(record["recurrence"], now, BOX_TZ))
+            first = recurrence.next_due(record["recurrence"], now, BOX_TZ)
+            updated.update(state=task_schedule.STATE_ACTIVE if first is not None
+                           else task_schedule.STATE_ENDED, activated=now, next_due=first,
+                           runs=0)
+            if first is None:
+                updated["ended_reason"] = recurrence.ended_reason(record["recurrence"], 0)
             if not self._schedule_in_scope(user, drive, updated):
                 out.append((_schedule_view(record), "out_of_scope"))
                 continue
@@ -8136,15 +9599,22 @@ class Handler(BaseHTTPRequestHandler):
         """The caller's schedules; `supported` tells the UI whether it may offer
         scheduling at all (and why not)."""
         vvs = self._read_vvs()
-        if vvs is None or self._task_guard():
+        if vvs is None or (not _matrix_schedule_on() and self._task_guard()):
             return
         user, drive = vvs
         body = {"ok": True, "supported": True, "reason": None, "timezone": BOX_TZ_NAME,
                 "max_per_user": SCHEDULE["max_per_user"],
-                "catchup_hours": SCHEDULE["catchup_hours"], "schedules": []}
+                "catchup_hours": SCHEDULE["catchup_hours"], "schedules": [],
+                "kind": MATRIX_KIND if _matrix_schedule_on() else "office",
+                "case_runs": _schedule_case_offered(),
+                "formats": list(MATRIX_FORMATS) if _matrix_schedule_on() else None,
+                "name_tokens": schedule_output.TOKEN_HELP}
         if not _schedule_on():
             body.update(supported=False, reason="off")
-        elif not _schedule_caller_ok(getattr(self, "_caller", None)):
+        elif _matrix_schedule_on() and not _matrix_caller_ok(getattr(self, "_caller", None)):
+            body.update(supported=False, reason="no_principal")
+        elif not _matrix_schedule_on() and \
+                not _schedule_caller_ok(getattr(self, "_caller", None)):
             body.update(supported=False, reason="web_account")
         body["schedules"] = [_schedule_view(record) for record in SCHEDULES.list(user, drive)]
         self._send(200, body)
@@ -8177,6 +9647,7 @@ class Handler(BaseHTTPRequestHandler):
         user, drive, record = found
         changes, summary = {}, {}
         awaiting = record.get("state") == task_schedule.STATE_AWAITING
+        ended = record.get("state") == task_schedule.STATE_ENDED
         if "state" in payload:
             state = str(payload.get("state") or "").strip().lower()
             if state not in (task_schedule.STATE_ACTIVE, task_schedule.STATE_PAUSED):
@@ -8185,6 +9656,18 @@ class Handler(BaseHTTPRequestHandler):
             if awaiting:
                 self._send(409, {"ok": False, "error": "awaiting_approval"})
                 return
+            if state == task_schedule.STATE_ACTIVE and ended and payload.get(
+                    "recurrence") is None:
+                # nothing to resume: its rule has no run left (a new rule revives it)
+                self._send(409, {"ok": False, "error": "ended",
+                                 "reason": record.get("ended_reason")})
+                return
+            if state == task_schedule.STATE_ACTIVE and \
+                    record.get("state") == task_schedule.STATE_PAUSED and \
+                    record.get("paused_reason") == "admin":
+                # an administrator's pause holds until an administrator resumes it
+                self._send(403, {"ok": False, "error": "paused_by_admin"})
+                return
             changes["state"] = summary["state"] = state
             if state == task_schedule.STATE_PAUSED:
                 changes["paused_reason"] = "user"
@@ -8192,15 +9675,26 @@ class Handler(BaseHTTPRequestHandler):
                 changes.update(paused_reason=None, retry_reason=None, retry_at=None)
         if payload.get("recurrence") is not None:
             try:
-                rule = recurrence.parse(payload.get("recurrence"))
+                rule, _ = _schedule_rule(payload.get("recurrence"))
             except recurrence.RuleError as e:
                 self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
                                  "message": str(e)})
                 return
             if rule != record.get("recurrence"):
-                changes.update(recurrence=rule, retry_reason=None, retry_at=None)
+                # a new rule starts its count again, and revives an ended schedule
+                changes.update(recurrence=rule, retry_reason=None, retry_at=None, runs=0,
+                               ended_reason=None, ended_at=None)
+                if ended and changes.get("state") != task_schedule.STATE_PAUSED:
+                    changes["state"] = task_schedule.STATE_ACTIVE
                 summary["recurrence"] = rule
-        if payload.get("output") or payload.get("format"):
+        if _is_matrix_schedule(record) and (payload.get("output") or payload.get("format")):
+            fmt = str(payload.get("format") or record.get("format") or "docx").strip().lower()
+            if fmt not in MATRIX_FORMATS:
+                self._send(400, {"ok": False, "error": "unsupported format: %s" % fmt,
+                                 "field": "format", "formats": list(MATRIX_FORMATS)})
+                return
+            changes["format"] = summary["format"] = fmt
+        elif payload.get("output") or payload.get("format"):
             output, fmt = self._schedule_output(user, drive, record, payload)
             if output is None:
                 return
@@ -8208,6 +9702,15 @@ class Handler(BaseHTTPRequestHandler):
             summary.update(output=output, format=fmt)
         if payload.get("target"):
             changes["target"] = summary["target"] = corpus.norm(str(payload["target"]))
+            if _is_matrix_schedule(record) and not _store_holds(changes["target"]):
+                self._send(400, {"ok": False, "error": "target_unsupported", "field": "target"})
+                return
+        extras = self._schedule_extras(payload, changes.get("target") or record.get("target"),
+                                       record)
+        if extras is None:
+            return
+        changes.update(extras)
+        summary.update(extras)
         if not changes:
             self._send(400, {"ok": False, "error": "empty", "message": "nothing to change"})
             return
@@ -8216,7 +9719,7 @@ class Handler(BaseHTTPRequestHandler):
             record.get("state") != task_schedule.STATE_ACTIVE
         if not awaiting and (resumed or "recurrence" in changes):
             changes["next_due"] = recurrence.next_due(updated["recurrence"], time.time(),
-                                                      BOX_TZ)
+                                                      BOX_TZ, runs=int(updated.get("runs") or 0))
         if resumed and not self._schedule_in_scope(user, drive, updated) or (
                 "target" in changes and not _resolve_scope(
                     self.headers, user, drive, self._caller).contains_root(changes["target"])):
@@ -8276,6 +9779,10 @@ class Handler(BaseHTTPRequestHandler):
         if record.get("state") == task_schedule.STATE_AWAITING:
             self._send(409, {"ok": False, "error": "awaiting_approval"})
             return
+        if record.get("state") == task_schedule.STATE_PAUSED and \
+                record.get("paused_reason") == "admin":
+            self._send(403, {"ok": False, "error": "paused_by_admin"})
+            return
         if not self._schedule_in_scope(user, drive, record):
             self._send(403, {"ok": False, "error": "out_of_scope",
                              "message": "a drive of the task or the target is not in your "
@@ -8302,6 +9809,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, {"ok": False, "error": value, "paused": True, "schedule": view})
         elif value == task_schedule.QUEUE_FULL:
             self._send(429, {"ok": False, "error": "queue_full", "schedule": view})
+        elif value == task_schedule.SHUTTING_DOWN:
+            self._send(409, {"ok": False, "error": "box_shutting_down", "schedule": view})
         else:
             self._send(503, {"ok": False, "error": value or "source_unavailable",
                              "schedule": view})
@@ -8317,6 +9826,25 @@ class Handler(BaseHTTPRequestHandler):
             if found is None:
                 return
             user, drive, record = found
+        elif payload.get("job_id") and _matrix_schedule_on():
+            vvs = self._schedule_guard()
+            if vvs is None:
+                return
+            user, drive = vvs
+            try:
+                job = JOBS.get(user, drive, str(payload.get("job_id")))
+            except ValueError:
+                job = None
+            template = _matrix_template(job) if job else None
+            if template is None:
+                self._send(404 if job is None else 409,
+                           {"ok": False, "error": "unknown job_id" if job is None
+                            else "not_schedulable"})
+                return
+            record = {"request": template, "template_created": job.get("created"),
+                      "created": time.time(),
+                      "template_seconds": max(0.0, float(job.get("finished") or 0)
+                                              - float(job.get("started") or 0))}
         elif payload.get("job_id"):
             found = self._task_job(payload)
             if found is None or self._schedule_refused():
@@ -8334,22 +9862,48 @@ class Handler(BaseHTTPRequestHandler):
                 return
             record = {"request": {"query": found[2].get("query") or ""},
                       "created": time.time()}
+        elif payload.get("recurrence") is not None:
+            # a rule alone: the dates of its next runs (the dialog before any task exists)
+            if self._locked_guard() or self._schedule_guard() is None:
+                return
+            record = None
         else:
             self._send(400, {"ok": False, "error": "Missing 'job_id'"})
             return
-        rule = record.get("recurrence")
+        rule = record.get("recurrence") if record else None
+        runs_done = int(record.get("runs") or 0) if record else 0
         if payload.get("recurrence") is not None:
             try:
-                rule = recurrence.parse(payload.get("recurrence"))
+                parsed = recurrence.parse(payload.get("recurrence"))
             except recurrence.RuleError as e:
                 self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
                                  "message": str(e)})
                 return
+            if parsed != rule:
+                rule, runs_done = parsed, 0
         if not rule:
             self._send(400, {"ok": False, "error": "invalid_recurrence", "field": "freq"})
             return
-        self._send(200, _schedule_preview(record, recurrence.next_due(rule, time.time(),
-                                                                      BOX_TZ)))
+        runs = recurrence.preview(rule, time.time(), BOX_TZ, n=PREVIEW_RUNS, runs=runs_done)
+        body = _schedule_preview(record, runs[0]["due"]) if record and runs \
+            else {"ok": True, "timezone": BOX_TZ_NAME}
+        body.update(recurrence=rule, runs=runs)
+        if payload.get("name_template"):
+            # the dialog's preview of the first run's file name (the next case number
+            # stands for the case: none is taken)
+            try:
+                template = schedule_output.clean_template(payload.get("name_template"))
+            except schedule_output.OutputError as e:
+                body["name_error"] = {"code": e.code, "message": str(e)}
+            else:
+                due = runs[0]["due"] if runs else time.time()
+                ext = "." + str(payload.get("format") or "docx").strip().lower()[:5]
+                body["name_preview"] = schedule_output.render_name(
+                    template, ext, datetime.datetime.fromtimestamp(due, BOX_TZ),
+                    (record or {}).get("case_ref") or _purpose().get("example"),
+                    (record or {}).get("title") or ((record or {}).get("request") or {}).get(
+                        "query"))
+        self._send(200, body)
 
     def _schedule_delete(self):
         """Delete a schedule; a run already queued goes on as an ordinary task, its
@@ -8459,7 +10013,10 @@ class Handler(BaseHTTPRequestHandler):
             # The caller's last "Search in" choice (POST /ui/scope/search) within
             # the drives above; null: none (the active drive alone).
             "search": drive_choice.visible(
-                SCOPE_CHOICES.get(drive_choice.key_of(self._caller)), roots)})
+                SCOPE_CHOICES.get(drive_choice.key_of(self._caller)), roots),
+            # AC9: a folder or file whose name starts with one of these is left
+            # out of the search (source_exclude); the file panel marks them.
+            "exclude_markers": list(source_exclude.MARKERS)})
 
     def _scope_search(self):
         """{mode: active|all|pick, drives}: the caller's "Search in" choice, kept
@@ -8649,7 +10206,8 @@ class Handler(BaseHTTPRequestHandler):
         out = {"records": [], "total": 0, "as_of": before or "00000000:0"}
         if QUERY_LOG.enabled:
             out = QUERY_LOG.read(since, until, wanted or None, case_ref or None, offset,
-                                 limit or 50, before=before)
+                                 limit or 50, before=before,
+                                 exact=payload.get("case_ref_exact") is True)
         visible = _visible(self._access())
         # E29: a protected member's records and the protected records they read are
         # shown to anyone else only by fingerprint (question_sha256) and counts.
@@ -8668,13 +10226,15 @@ class Handler(BaseHTTPRequestHandler):
                 result["hidden_sources"] = len(cited) - len(result["sources"])
         view = {"from": since.isoformat(), "to": until.isoformat(), "user": wanted or None,
                 "case_ref": case_ref or None, "offset": offset}
+        if case_ref and payload.get("case_ref_exact") is True:
+            view["case_ref_exact"] = True
         if not _log_query(user, drive, req_scope, "querylog:view", {},
                           json.dumps(view, ensure_ascii=False, sort_keys=True),
                           {"ok": True, "records": len(out["records"]),
                            "total": out["total"], "leader": leader}, access=self._access()):
             self._send(503, {"ok": False, "error": "query log unavailable"})
             return
-        self._send(200, {"ok": True, "enabled": PURPOSE["mode"] != "off" and QUERY_LOG.enabled,
+        self._send(200, {"ok": True, "enabled": _purpose()["mode"] != "off" and QUERY_LOG.enabled,
                          "role": "leader" if leader else "analyst",
                          "retention_days": QUERY_LOG.retention_days,
                          "keeps_text": QUERY_LOG.keep_text, "from": view["from"],
@@ -8815,6 +10375,7 @@ class Handler(BaseHTTPRequestHandler):
         if vvs is None:
             return
         user, drive = vvs
+        WARMUP.nudge()
         payload = self._read_json()
         req_scope = self._scope_for(user, drive, payload)
         if req_scope is None:
@@ -9640,6 +11201,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"ok": False, "error": "none of these people is in the investigation"})
             return
         drive = self._bound_drive
+        if HEAVY_SCHEDULER.draining():
+            self._send(*_DRAINING_REFUSAL)
+            return
         job_id = uuid.uuid4().hex
         request = {"kind": "person_summaries",
                    "query": person_summary.title(_LANG_NAMES.get(built["lang"]), built["start"]),
@@ -9653,8 +11217,11 @@ class Handler(BaseHTTPRequestHandler):
             position = HEAVY_SCHEDULER.submit(job_id, user, drive, (job_id, user, drive),
                                               worker=_summary_worker)
         except scheduler.QueueFull as e:
-            JOBS.cancel_queued(user, drive, job_id)
-            self._send(429, {"ok": False, "error": str(e)})
+            _drop_refused(user, drive, job_id)
+            if isinstance(e, scheduler.Draining):
+                self._send(*_DRAINING_REFUSAL)
+            else:
+                self._send(429, {"ok": False, "error": str(e)})
             return
         sys.stderr.write("[adapter] graph: person summaries queued (%d people) by %s\n"
                          % (min(len(persons), PERSON_SUMMARY["max_persons"]), user))
@@ -10475,6 +12042,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         payload = self._read_json()
         payload = payload if isinstance(payload, dict) else {}
+        if action in ("install", "rollback") and POWER.draining():
+            self._send(409, {"ok": False, "error": "box_shutting_down"})
+            return
         try:
             body = UPDATES.request(action, caller.user, version=payload.get("version"),
                                    restore_data=payload.get("restore_data") is True)
@@ -10497,6 +12067,116 @@ class Handler(BaseHTTPRequestHandler):
 
     def _admin_update_check(self):
         self._admin_update_request("check")
+
+    def _admin_clamav(self, _query=""):
+        """Virus definitions: the host's state, the uploaded files, what may be asked (Y1)."""
+        if self._admin_caller() is None:
+            return
+        self._send(200, dict(CLAMAV_DEFS.state(), ok=True))
+
+    def _clamav_refused(self, e):
+        self._send(e.status, dict(e.detail, ok=False, error=e.code))
+
+    def _admin_clamav_upload(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json_within(clamav_defs.BODY_MAX)
+        if payload is None:
+            return
+        payload = payload if isinstance(payload, dict) else {}
+        data = clamav_defs.decode_chunk(payload.get("data"))
+        if data is None:
+            self._send(400, {"ok": False, "error": "invalid_chunk"})
+            return
+        try:
+            entry = CLAMAV_DEFS.upload(payload.get("name"), payload.get("offset"), payload.get("total"), data)
+        except clamav_defs.DefsRefused as e:
+            self._clamav_refused(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] clamav upload not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "defs_unavailable"})
+            return
+        if entry["complete"]:
+            self._admin_event("clamav_upload", caller, entry["name"], version=entry["version"], size=entry["size"])
+        self._send(200, {"ok": True, "upload": entry})
+
+    def _admin_clamav_discard(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        self._read_json()
+        try:
+            CLAMAV_DEFS.discard()
+        except clamav_defs.DefsRefused as e:
+            self._clamav_refused(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] clamav uploads not removed: %s\n" % e)
+            self._send(503, {"ok": False, "error": "defs_unavailable"})
+            return
+        self._admin_event("clamav_discard", caller, "-")
+        self._send(200, dict(CLAMAV_DEFS.state(), ok=True))
+
+    def _admin_clamav_request(self, action):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        self._read_json()
+        try:
+            body = CLAMAV_DEFS.request(action, caller.user)
+        except clamav_defs.DefsRefused as e:
+            self._clamav_refused(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] clamav request not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "defs_unavailable"})
+            return
+        self._admin_event("clamav_" + ("download" if action == "download" else "install"), caller, "-")
+        self._send(202, dict(CLAMAV_DEFS.state(), ok=True, request=body))
+
+    def _admin_clamav_download(self):
+        self._admin_clamav_request("download")
+
+    def _admin_clamav_install(self):
+        self._admin_clamav_request("upload")
+
+    def _power_view(self):
+        update = UPDATES.state() if UPDATES.enabled else None
+        view = POWER.view(update)
+        running, queued = _power_job_counts()
+        view["jobs"] = {"running": running, "queued": queued}
+        return view
+
+    def _admin_power(self, _query=""):
+        """The machine's status and its shutdown (E70 box_power.py)."""
+        if self._admin_caller() is None:
+            return
+        if not POWER.enabled:
+            self._send(200, {"ok": True, "enabled": False})
+            return
+        self._send(200, dict(self._power_view(), ok=True, enabled=True))
+
+    def _admin_power_request(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json()
+        payload = payload if isinstance(payload, dict) else {}
+        action, mode = payload.get("action"), payload.get("mode")
+        try:
+            body = POWER.request(action, caller.user, mode=mode,
+                                 update_state=UPDATES.state() if UPDATES.enabled else None)
+        except box_power.PowerRefused as e:
+            self._send(e.status, {"ok": False, "error": e.code})
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] power request not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "power_unavailable"})
+            return
+        self._admin_event("power_" + body["action"], caller, body.get("mode") or "-")
+        self._send(202, dict(self._power_view(), ok=True, enabled=True, request=body))
 
     def _admin_system(self, _query=""):
         """Virus scanner and definitions, the rules file, the box time."""
@@ -10679,6 +12359,139 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"ok": True, "version": version, "rules": rules,
                          "settings": ACL.settings()})
 
+    # -- the calendar of working days (F2, workcalendar.py) ----------------------
+    def _workcalendar_view(self):
+        data, meta = WORK_CALENDAR.read()
+        calendar_ = workcalendar.current()
+        return {"ok": True, "configured": WORK_CALENDAR.enabled(),
+                "updated": meta.get("updated"), "updated_by": meta.get("updated_by"),
+                "admin": data, "timezone": BOX_TZ_NAME,
+                "years": [calendar_.year_view(year) for year in calendar_.years()]}
+
+    def _admin_workcalendar(self, _query=""):
+        """The rest days and working days the schedules use: per year the status of
+        the kit's data (`verified`, `unverified`, `computed`), its source, the rest days
+        on weekdays and the working weekend days, and the administrator's own days."""
+        if self._admin_caller() is None:
+            return
+        self._send(200, self._workcalendar_view())
+
+    def _admin_workcalendar_save(self):
+        """Replace the administrator's days: {years: {"2028": {holidays: [dates],
+        workdays: [dates]}}}; an empty `years` removes them. Invalid data is refused
+        whole, never half saved."""
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        if not WORK_CALENDAR.enabled():
+            self._send(409, {"ok": False, "error": "workcalendar_not_configured"})
+            return
+        payload = self._read_json()
+        try:
+            data = workcalendar.validate_admin(payload)
+        except workcalendar.AdminDataError as e:
+            self._send(400, {"ok": False, "error": "invalid_workcalendar", "field": e.field,
+                             "message": str(e)[:300]})
+            return
+        try:
+            WORK_CALENDAR.write(data, caller.user, time.time())
+        except OSError as e:
+            sys.stderr.write("[adapter] work calendar not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "workcalendar_unwritable"})
+            return
+        workcalendar.reload(WORK_CALENDAR)
+        moved = _schedule_recalculate()
+        self._admin_event("workcalendar_update", caller, corpus.norm(corpus.DRIVE_PREFIX),
+                          years=len(data["years"]))
+        view = self._workcalendar_view()
+        view["schedules_moved"] = moved
+        self._send(200, view)
+
+    # -- every schedule of the box (the administrator) -----------------------------
+    @staticmethod
+    def _admin_schedule_view(record):
+        view = _schedule_view(record)
+        last = record.get("last") or {}
+        return {"schedule_id": view["schedule_id"], "owner": record.get("user"),
+                "drive": record.get("drive"), "kind": view["kind"], "title": view["title"],
+                "recurrence": view["recurrence"], "state": view["state"],
+                "paused_reason": view["paused_reason"], "paused_by": view["paused_by"],
+                "ended_reason": view["ended_reason"], "next_due": view["next_due"],
+                "next_due_local": view["next_due_local"], "runs": view["runs"],
+                "target": view["target"], "created": view["created"],
+                "last": {"outcome": last.get("outcome"), "reason": last.get("reason"),
+                         "at": last.get("at"), "due": last.get("due"),
+                         "at_local": recurrence.local_text(last["at"], BOX_TZ)
+                         if isinstance(last.get("at"), (int, float)) else None}
+                if last else None}
+
+    def _admin_schedules(self, _query=""):
+        """Every schedule of this app (owner, next run, state, last outcome)."""
+        if self._admin_caller() is None:
+            return
+        self._send(200, {"ok": True, "enabled": _schedule_on(), "timezone": BOX_TZ_NAME,
+                         "schedules": [self._admin_schedule_view(record)
+                                       for record in SCHEDULES.all()]})
+
+    def _admin_schedule_state(self, state):
+        """Pause or resume any schedule: {schedule_id}. An administrator's pause holds
+        against its owner (`paused_by_admin`); a resume takes the next deadline from
+        now, and the run checks its owner's rights as always. Audited in the file
+        store's event log and the query log."""
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json()
+        payload = payload if isinstance(payload, dict) else {}
+        with _SCHEDULE_LOCK:
+            record = SCHEDULES.find(str(payload.get("schedule_id") or ""))
+            if record is None:
+                self._send(404, {"ok": False, "error": "unknown schedule_id"})
+                return
+            current = record.get("state")
+            if state == task_schedule.STATE_PAUSED:
+                if current != task_schedule.STATE_ACTIVE:
+                    self._send(409, {"ok": False, "error": "not_active", "state": current})
+                    return
+                changes = {"state": state, "paused_reason": "admin", "paused_by": caller.user,
+                           "paused_at": time.time()}
+            else:
+                if current != task_schedule.STATE_PAUSED:
+                    self._send(409, {"ok": False, "error": "not_paused", "state": current})
+                    return
+                due = recurrence.next_due(record["recurrence"], time.time(), BOX_TZ,
+                                          runs=int(record.get("runs") or 0))
+                if due is None:
+                    self._send(409, {"ok": False, "error": "ended"})
+                    return
+                changes = {"state": state, "paused_reason": None, "paused_by": None,
+                           "paused_at": None, "retry_reason": None, "retry_at": None,
+                           "next_due": due}
+            request = record.get("request") or {}
+            if not _log_query(caller.user, record["drive"],
+                              scope.rebuild(record["drive"], request.get("scope_drives")),
+                              "admin:schedule:" + ("pause" if state == task_schedule.STATE_PAUSED
+                                                   else "resume"),
+                              {}, record.get("title") or "",
+                              {"ok": True, "schedule_id": record["schedule_id"],
+                               "owner": record.get("user"), "state": state},
+                              access=self._access()):
+                self._send(503, {"ok": False, "error": "query log unavailable"})
+                return
+            updated = SCHEDULES.update(record["user"], record["drive"], record["schedule_id"],
+                                       **changes)
+        self._admin_event("schedule_" + ("pause" if state == task_schedule.STATE_PAUSED
+                                         else "resume"),
+                          caller, corpus.norm(record.get("drive") or ""),
+                          schedule=record["schedule_id"], owner=record.get("user"))
+        self._send(200, {"ok": True, "schedule": self._admin_schedule_view(updated or record)})
+
+    def _admin_schedule_pause(self):
+        self._admin_schedule_state(task_schedule.STATE_PAUSED)
+
+    def _admin_schedule_resume(self):
+        self._admin_schedule_state(task_schedule.STATE_ACTIVE)
+
     def _admin_events(self, query=""):
         """The newest entries of the file store's event log (uploads, scans,
         deletes, room and permission changes)."""
@@ -10688,6 +12501,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             limit = int((params.get("limit") or ["200"])[0])
         except ValueError:
+            limit = 200
+        events = STORE.tail_events(limit) if STORE.enabled else []
+        self._send(200, {"ok": True, "events": events})
+
+    def _admin_events_post(self):
+        """The same, with the limit in the body (`{limit}`): the tile drops a GET's
+        query string."""
+        if self._admin_caller() is None:
+            return
+        payload = self._read_json()
+        try:
+            limit = int(payload.get("limit") or 200) if isinstance(payload, dict) else 200
+        except (TypeError, ValueError):
             limit = 200
         events = STORE.tail_events(limit) if STORE.enabled else []
         self._send(200, {"ok": True, "events": events})
@@ -11161,6 +12987,9 @@ class Handler(BaseHTTPRequestHandler):
                            "max_value": company_profile.MAX_VALUE,
                            "max_documents": company_extract.MAX_DOCUMENTS},
                 "logo": self._logo_meta(),
+                # AB8: whether a question or a task of this app needs a case reference.
+                "case_ref_required": _purpose()["mode"] == "required",
+                "case_ref_mode": _purpose()["mode"],
                 "logo_limits": {"max_bytes": company_logo.MAX_BYTES,
                                 "max_side": company_logo.MAX_SIDE,
                                 "max_pixels": company_logo.MAX_PIXELS,
@@ -11290,6 +13119,9 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write("[adapter] company profile: not written: %s\n" % e)
             self._send(503, {"ok": False, "error": "templates_unwritable"})
             return
+        if isinstance(fact_id, tuple):
+            fact_id, extra = fact_id
+            detail = dict(detail, **extra)
         self._admin_event(event, caller, "company", fact=fact_id, **detail)
         self._send(200, self._company_view())
 
@@ -11383,6 +13215,70 @@ class Handler(BaseHTTPRequestHandler):
         self._admin_event("questions_regenerate", caller, drive)
         self._send(202, {"ok": True, "queued": True})
 
+    # -- reindexing a drive (AG8, reindex.py) --------------------------------------
+    def _admin_reindex_drives(self, caller):
+        """The drives this administrator may reindex: those of the questions
+        list plus the rooms on disk, within the administrator's reach."""
+        roots = set(self._admin_question_drives(caller))
+        if STORE.enabled:
+            reach = self._admin_reach(caller)
+            roots.update(r for r in STORE.rooms()
+                         if corpus.drive_root_of_path(r) == r and reach(r))
+        return sorted(roots)
+
+    def _admin_reindex_list(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        drives = []
+        for root in self._admin_reindex_drives(caller):
+            drives.append({"drive": root, "name": root.rsplit("/", 1)[-1],
+                           "kind": "store" if _store_holds(root) else "box",
+                           "files": sum(1 for p in MIRROR.paths_under(root)
+                                        if (MIRROR.get(p) or {}).get("file")),
+                           "run": REINDEX.get(root)})
+        self._send(200, {"ok": True, "drives": drives,
+                         "channel": WSFS.connected() if TWO_CHANNEL else None})
+
+    def _admin_reindex_start(self):
+        """Send one drive's files through the index again, in the background.
+        The drive is decided here, never by the page: only one this administrator
+        reaches, one run at a time."""
+        caller = self._admin_caller()
+        if caller is None or self._locked_guard():
+            return
+        if POWER.draining():
+            self._send(409, {"ok": False, "error": "box_shutting_down"})
+            return
+        payload = self._read_json()
+        drive = corpus.norm(str((payload if isinstance(payload, dict) else {}).get("drive")
+                                or "").strip())
+        if not drive or drive not in self._admin_reindex_drives(caller):
+            self._send(404, {"ok": False, "error": "unknown drive"})
+            return
+        box_user = self._box_user()
+        if not _store_holds(drive):
+            if not box_user:
+                self._send(409, {"ok": False, "error": "no_box_user"})
+                return
+            if not WSFS.connected():
+                self._send(503, {"ok": False, "error": "no_channel"})
+                return
+        try:
+            REINDEX.begin(drive, caller.user)
+        except reindex.Busy:
+            self._send(409, {"ok": False, "error": "already_running", "run": REINDEX.get(drive)})
+            return
+        try:
+            HEAVY_SCHEDULER.submit(uuid.uuid4().hex, REINDEX_USER, drive,
+                                   (drive, box_user, caller.user), worker=_reindex_worker)
+        except scheduler.QueueFull:
+            REINDEX.finish(drive, reindex.FAILED, "busy")
+            self._send(503, {"ok": False, "error": "busy"})
+            return
+        self._admin_event("reindex_start", caller, drive)
+        self._send(202, {"ok": True, "run": REINDEX.get(drive)})
+
     def _admin_company_fact(self):
         def work(payload, user, base):
             fact = payload.get("fact")
@@ -11411,6 +13307,207 @@ class Handler(BaseHTTPRequestHandler):
             COMPANY.restore(str(payload.get("id") or ""), seq, user, base)
             return payload.get("id")
         self._company_change(work, "company_restore")
+
+    def _admin_company_settings(self):
+        """{base, case_ref_required}: this app's choice whether a question or a
+        task needs a case reference (AB8)."""
+        def work(payload, user, base):
+            COMPANY.set_case_ref_required(payload.get("case_ref_required"), user, base)
+            return None, {"case_ref_required": payload.get("case_ref_required")}
+        self._company_change(work, "company_settings")
+
+    # -- case numbers (casenum.py) ------------------------------------------------
+    @staticmethod
+    def _case_peek(numbering):
+        """(the next number, None) or (None, why not): nothing is taken."""
+        register = _case_register()
+        if numbering is None:
+            return None, None
+        if register is None:
+            return None, "not_configured"
+        try:
+            return register.peek(numbering, _case_day()), None
+        except casenum.CaseNumberError as e:
+            return None, e.code
+        except OSError as e:
+            sys.stderr.write("[adapter] case numbers: %s\n" % e)
+            return None, "unavailable"
+
+    def _case_numbers_view(self):
+        state = COMPANY.state()
+        config = _purpose()
+        choice = COMPANY.case_ref_choice()
+        stored = COMPANY.case_numbering()
+        numbering = _case_numbering()
+        upcoming, problem = self._case_peek(numbering)
+        return {"ok": True, "configured": COMPANY.configured, "shared": COMPANY.shared,
+                "app": COMPANY.app_key, "revision": state["revision"],
+                "mode": choice if isinstance(choice, str) else None,
+                "case_ref_required": choice if isinstance(choice, bool) else None,
+                "effective_mode": config["mode"],
+                "asks_case_ref": config["mode"] != "off"
+                and "case_ref" in purpose.offered(config),
+                "numbering": stored, "numbering_valid": stored is None or numbering is not None,
+                "pattern": config["pattern_text"] or None,
+                "example": config.get("example") or None,
+                "next": upcoming, "next_error": problem,
+                "modes": list(purpose.MODES), "resets": list(casenum.RESETS),
+                "tokens": casenum.TOKEN_HELP,
+                "limits": {"max_template": casenum.MAX_TEMPLATE,
+                           "max_prefix": casenum.MAX_PREFIX, "max_width": casenum.MAX_PAD,
+                           "max_start": casenum.MAX_START,
+                           "max_case_ref": casenum.MAX_CASE_REF}}
+
+    def _admin_case_numbers(self, _query=""):
+        """This app's case-number mode and numbering, with the next number."""
+        if self._admin_caller() is None:
+            return
+        self._send(200, self._case_numbers_view())
+
+    def _admin_case_numbers_save(self):
+        """{base, mode?, numbering?}: this app's case-number mode (off | optional |
+        required) and numbering ({template, prefix, start, reset}; null or an
+        empty template: none). Kept in the company profile (its history) and
+        in the admin events; numbers already issued stay as they are."""
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json()
+        if not isinstance(payload, dict):
+            raise ValueError("expected a JSON object")
+        base = payload.get("base")
+        if not isinstance(base, int) or isinstance(base, bool):
+            self._send(400, {"ok": False, "error": "invalid_profile",
+                             "message": "base (the revision read) is required"})
+            return
+        mode = payload.get("mode")
+        if mode is not None and mode not in purpose.MODES:
+            self._send(400, casenum.SettingsInvalid(
+                "mode", "mode_unknown", "mode must be off, optional or required").as_dict())
+            return
+        numbering, clear = None, False
+        if "numbering" in payload:
+            try:
+                numbering = casenum.clean_settings(payload["numbering"])
+            except casenum.SettingsInvalid as e:
+                self._send(400, e.as_dict())
+                return
+            clear = numbering is None
+        try:
+            COMPANY.set_case_settings(_actor_label(caller), base, mode=mode,
+                                      numbering=numbering.stored() if numbering else None,
+                                      clear_numbering=clear)
+        except company_profile.ProfileConflict:
+            self._send(409, {"ok": False, "error": "profile_changed"})
+            return
+        except company_profile.ProfileInvalid as e:
+            self._send(400, {"ok": False, "error": "invalid_profile", "message": str(e)[:300]})
+            return
+        except templates.TemplateInvalid as e:
+            self._template_refusal(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] case numbers: not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "templates_unwritable"})
+            return
+        self._admin_event("case_numbers_settings", caller, "company", app=COMPANY.app_key,
+                          mode=mode, numbering=numbering.stored() if numbering else None,
+                          cleared=clear)
+        self._send(200, self._case_numbers_view())
+
+    def _admin_case_numbers_preview(self):
+        """{template, prefix?, start?, reset?} -> the number the next new case
+        would get with these settings (the counter and the register as they
+        are now), the first number of a period and the form; nothing is kept."""
+        if self._admin_caller() is None:
+            return
+        payload = self._read_json()
+        try:
+            numbering = casenum.clean_settings(payload if isinstance(payload, dict) else None)
+            if numbering is None:
+                raise casenum.SettingsInvalid("template", "template_empty", "the template is empty")
+        except casenum.SettingsInvalid as e:
+            self._send(400, e.as_dict())
+            return
+        upcoming, problem = self._case_peek(numbering)
+        first = numbering.render(numbering.start, _case_day())
+        self._send(200, {"ok": True, "next": upcoming or first, "next_error": problem,
+                         "first": first, "pattern": numbering.pattern_text(),
+                         "canonical": casenum.canonical(numbering.parts)})
+
+    def _case_identity(self):
+        """(user, leader) of a case-number request, or None after the refusal."""
+        if self._locked_guard():
+            return None
+        identity = self._read_vvs(need_drive=False)
+        if identity is None:
+            return None
+        return identity[0] or "", self._is_leader()
+
+    def _case_numbers_next(self):
+        """The number a new case would get now (not taken: it is issued when the
+        first question or task is sent), and the form a typed one must have."""
+        if self._case_identity() is None:
+            return
+        self._read_json()
+        config = _purpose()
+        asks = config["mode"] != "off" and "case_ref" in purpose.offered(config)
+        numbering = config.get("numbering") if asks else None
+        upcoming, problem = self._case_peek(numbering)
+        self._send(200, {"ok": True, "mode": config["mode"], "asks_case_ref": asks,
+                         "case_numbering": numbering is not None, "next": upcoming,
+                         "next_error": problem,
+                         "pattern": config["pattern_text"] or None if asks else None,
+                         "example": config.get("example") or None if asks else None})
+
+    def _case_numbers_list(self):
+        """{q?, offset?, limit?}: the case numbers of this app the caller may
+        continue: their own (issued to them, or named in a request of theirs);
+        a leader (as for the query log) everyone's. Without a user name: 403."""
+        who = self._case_identity()
+        if who is None:
+            return
+        user, leader = who
+        payload = self._read_json()
+        payload = payload if isinstance(payload, dict) else {}
+        if not leader and not user.strip():
+            self._send(403, {"ok": False, "error": "the case list needs a known user"})
+            return
+        register = _case_register()
+        out = {"cases": [], "total": 0}
+        if register is not None:
+            out = register.entries(COMPANY.app_key, None if leader else user,
+                                   str(payload.get("q") or "")[:casenum.MAX_CASE_REF],
+                                   _review_int(payload, "offset", 0),
+                                   _review_int(payload, "limit", 50) or 50)
+        self._send(200, {"ok": True, "configured": register is not None,
+                         "scope": "all" if leader else "own", **out})
+
+    def _case_numbers_validate(self):
+        """{case_ref}: does a typed number have the form (the template's, else the
+        configured pattern)? A number issued earlier under another template
+        passes when the caller may see it. `code` names the problem."""
+        who = self._case_identity()
+        if who is None:
+            return
+        user, leader = who
+        payload = self._read_json()
+        payload = payload if isinstance(payload, dict) else {}
+        config = _purpose()
+        register = _case_register()
+        visible_to = None if leader else user
+        app = COMPANY.app_key
+
+        def known(ref):
+            return register is not None and bool(visible_to is None or visible_to) \
+                and register.known(ref, app, visible_to)
+        value = " ".join(str(payload.get("case_ref") or "").split())
+        code = casenum.check(value, config.get("numbering"), config.get("pattern"), known)
+        self._send(200, {"ok": True, "valid": code is None, "code": code,
+                         "message": casenum.MESSAGES.get(code), "case_ref": value,
+                         "known": bool(value) and code is None and known(value),
+                         "mode": config["mode"], "pattern": config["pattern_text"] or None,
+                         "example": config.get("example") or None})
 
     def _company_param(self, query, key):
         """`key` of the query string, or of the JSON body of a POST."""
@@ -11721,6 +13818,9 @@ def main():
             print("  File store  : ADAPTER_CLAMD refused (%s); uploads wait in quarantine"
                   % CLAMD.config_error)
         UPLOADS.start()
+        if DEFAULT_ROOMS:
+            print("  Rooms       : default %s (created once)" % ", ".join(DEFAULT_ROOMS))
+            threading.Thread(target=_ensure_default_rooms, name="default-rooms", daemon=True).start()
     else:
         print("  File store  :", "off (no ADAPTER_LOCAL_PREFIX)" if vivesecbox
               else "(disabled: ADAPTER_STORE_DIR empty)")
@@ -11756,6 +13856,10 @@ def main():
     threading.Thread(target=_maintenance_loop, daemon=True).start()
     threading.Thread(target=_schedule_loop, name="task-schedule", daemon=True).start()
     threading.Thread(target=_acl_loop, daemon=True).start()
+    if POWER.enabled:
+        threading.Thread(target=_power_loop, name="box-power", daemon=True).start()
+    print("  Power       :", "shutdown from the admin page via %s" % POWER.directory
+          if POWER.enabled else "off (no ADAPTER_POWER_DIR)")
     if DOC_QUESTIONS_SETTINGS["enabled"]:
         threading.Thread(target=_doc_questions_loop, daemon=True).start()
     print("  Questions   :", "from documents on (quiet %ds, %s)" % (

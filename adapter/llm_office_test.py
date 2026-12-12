@@ -3,7 +3,16 @@ import os
 import unittest
 from unittest import mock
 
+import absence_check
+import asked_figures
+import billed_offset
+import figure_owner
+import gpu_gate
 import llm
+import net_gross
+import record_twice
+import register_claims
+import register_claims_test as rct
 import self_correction
 import spelling
 
@@ -323,6 +332,253 @@ class AnswerGuardTest(unittest.TestCase):
         _, _, calls = self.generate([fixed], lang="Hungarian")
         self.assertEqual(len(calls), 1)
 
+    def test_an_answer_asked_again_that_drops_its_sources_does_not_win(self):
+        # 41/2 (AD7): the second answer lost every [#n]: it would read as general
+        # knowledge, so the sourced first one stays, with the box's note
+        first = ("Az árhatás 309 400 Ft [#1].\n\n"
+                 "Várjon – az októberi egységár is 312 Ft, így az árhatás 0 Ft [#2].")
+        answer, backend, calls = self.generate([first, "Az árhatás 553 900 Ft."],
+                                               lang="Hungarian", office=OFFICE)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(answer.startswith("Az árhatás 309 400 Ft [#1]."), answer)
+        self.assertIn(self_correction.NOTED_LABEL, backend)
+        # unmarked from the start: the better second answer is kept
+        answer, _, _ = self.generate(["Az árhatás 309 400 Ft.\n\nVárjon – így 0 Ft.",
+                                      "Az árhatás 553 900 Ft."], lang="Hungarian")
+        self.assertEqual(answer, "Az árhatás 553 900 Ft.")
+
+    def test_a_correction_line_of_the_result_first_format_is_asked_again(self):
+        # 39/3 (AB4, .56 retest, UC39): "162 500 Ft" first, "Javítás: ... 302 500 Ft, nem
+        # 162 500 Ft" under it
+        first = ("A felülvizsgálandó többlet 162 500 Ft [#1].\n\n"
+                 "Javítás: a felülvizsgálandó többlet 302 500 Ft, nem 162 500 Ft.")
+        fixed = "A felülvizsgálandó többlet 302 500 Ft [#1]."
+        answer, backend, calls = self.generate([first, fixed], lang="Hungarian")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("\u201cJavítás\u201d", calls[1])
+        self.assertEqual(answer, fixed)
+        self.assertIn(self_correction.LABEL, backend)
+
+    def test_the_amount_of_another_person_is_asked_again_then_noted(self):
+        # 39/3 (AB5, .56 retest, UC38): Héder Bálint got Lakatos Imre's 50 000 Ft
+        ctx = [dict(CTX[0], text="„Lakatos Imre ... kérem neki 50 000 Ft prémium "
+                                 "számfejtését.”\n„Héder Bálint prémiumát (80 000 Ft) is "
+                                 "kérem.”")]
+        first = "Héder Bálint prémiuma 50 000 Ft, HR-jóváhagyás nélkül [#1]."
+        fixed = "Héder Bálint prémiuma 80 000 Ft, HR-jóváhagyás nélkül [#1]."
+        answer, backend, calls = self.generate([first, fixed], lang="Hungarian",
+                                               contexts=ctx)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("AMOUNT OF ANOTHER PERSON", calls[0])
+        self.assertIn("AMOUNT OF ANOTHER PERSON", calls[1])
+        self.assertEqual(answer, fixed)
+        self.assertIn(figure_owner.LABEL, backend)
+        self.assertNotIn(figure_owner.NOTED_LABEL, backend)
+        # still the other person's amount: the answer stays, the box says it under it
+        answer, backend, _ = self.generate([first, first], lang="Hungarian", contexts=ctx)
+        self.assertTrue(answer.startswith(first), answer)
+        self.assertIn("Héder Bálint mellett 50 000 Ft szerepel", answer)
+        self.assertIn(figure_owner.NOTED_LABEL, backend)
+        # the right amount asks nothing
+        _, _, calls = self.generate([fixed], lang="Hungarian", contexts=ctx)
+        self.assertEqual(len(calls), 1)
+
+    def test_the_real_answer_giving_the_requested_amount_is_asked_again(self):
+        # 40/2 (AC2, .57 UC38 3/3): the real model's answer and passages (x402); under
+        # Héder Bálint's heading the requester's name stands before Lakatos Imre's 50 000 Ft
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata",
+                            "ac2_real_answers.json")
+        with open(path, encoding="utf-8") as handle:
+            case = json.load(handle)["UC38_Q3"]
+        ctx = [dict(CTX[0], chunk_id=str(n), text=c["text"], source_path=c["source_path"])
+               for n, c in enumerate(case["contexts"], 1)]
+        answer, backend, calls = self.generate([case["answer"], case["answer_right"]],
+                                               lang="Hungarian", contexts=ctx)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("50 000 Ft to Héder Bálint", calls[1])
+        self.assertIn("80 000 Ft", answer)
+        self.assertIn(figure_owner.LABEL, backend)
+        self.assertNotIn(figure_owner.NOTED_LABEL, backend)
+
+    @staticmethod
+    def _ad(name):
+        # 41/3 (AD3, AD6): the real model's answers and passages (x413, the .58 image)
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata",
+                            "ad3_ad6_real_answers.json")
+        with open(path, encoding="utf-8") as handle:
+            case = json.load(handle)[name]
+        return case, [dict(c, chunk_id=str(n)) for n, c in enumerate(case["contexts"], 1)]
+
+    def test_a_row_counted_twice_and_a_missing_margin_are_asked_again(self):
+        # 41/3 (AD3, .58 UC39): T-200's row of two overlapping passages added twice
+        # (393 500 Ft for 302 500 Ft), and no figure for the margin the question asks
+        case, ctx = self._ad("UC39_Q2")
+        fixed = ("A nem számlázott, felülvizsgálandó többlet: 54 000 + 22 500 + 91 000 + "
+                 "135 000 = 302 500 Ft [#1][#5].\n\nAz ügyfél fedezete: 140 000 − 256 200 = "
+                 "−116 200 Ft [#2][#3].")
+        answer, backend, calls = self.generate([case["answer"], fixed], lang="Hungarian",
+                                               contexts=ctx, question=case["question"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("SAME ROW TWICE", calls[1])
+        self.assertIn("ASKED FIGURE MISSING", calls[1])
+        self.assertIn("'ügyfél fedezete'", calls[1])
+        self.assertEqual(answer, fixed)
+        self.assertIn(record_twice.LABEL, backend)
+        self.assertIn(asked_figures.LABEL, backend)
+        self.assertNotIn(asked_figures.NOTED_LABEL, backend)
+        # still so: the answer stays, the box says both under it
+        answer, backend, _ = self.generate([case["answer"], case["answer"]],
+                                           lang="Hungarian", contexts=ctx,
+                                           question=case["question"])
+        # (the opening 189 000 Ft is set to the calculation's 393 500 Ft: fix_lead)
+        self.assertIn("**Összesen:** 54 000 + 22 500 + 182 000 + 135 000", answer)
+        self.assertIn("kétszer számolja", answer)
+        self.assertIn("„ügyfél fedezete”", answer)
+        self.assertIn(record_twice.NOTED_LABEL, backend)
+        self.assertIn(asked_figures.NOTED_LABEL, backend)
+        # the right answer asks nothing
+        _, _, calls = self.generate([fixed], lang="Hungarian", contexts=ctx,
+                                    question=case["question"])
+        self.assertEqual(len(calls), 1)
+
+    def test_a_margin_other_than_the_box_s_is_asked_again_with_it(self):
+        # 43/1 (AE2, x431): beside the box's cost and margin note, "fedezet" read as the
+        # fees billable over the client's quota
+        case, ctx = self._ad("UC39_Q2")
+        note = {"origin": "cost-margin", "source_path": ctx[0]["source_path"],
+                "chunk_id": None, "margins": ["\u2212116 200 Ft"],
+                "text": "COST AND MARGIN PRE-CALCULATION ... margin = 140 000 \u2212 256 200 "
+                        "= \u2212116 200 Ft."}
+        quota = ("A nem számlázott, felülvizsgálandó többlet: 91 000 + 135 000 = 226 000 Ft "
+                 "[#2].\n\nAz ügyfél fedezete (keretek túllépése): 54 000 + 22 500 = "
+                 "76 500 Ft [#3].")
+        fixed = ("A nem számlázott, felülvizsgálandó többlet: 226 000 Ft [#2].\n\nAz ügyfél "
+                 "fedezete: 140 000 − 256 200 = −116 200 Ft [#1].")
+        answer, backend, calls = self.generate([quota, fixed], lang="Hungarian",
+                                               contexts=[note] + ctx,
+                                               question=case["question"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("COST AND MARGIN PRE-CALCULATION passage", calls[1])
+        self.assertIn("\u2212116 200 Ft", calls[1])
+        self.assertEqual(answer, fixed)
+        self.assertIn(asked_figures.LABEL, backend)
+        # without the box's note the quota reading passes this check
+        _, _, calls = self.generate([quota], lang="Hungarian", contexts=ctx,
+                                    question=case["question"])
+        self.assertNotIn("PRE-CALCULATION", "".join(calls[1:]))
+
+    def test_the_billed_flat_fee_taken_off_the_surplus_is_asked_again(self):
+        # 41/3 (AD3, .58 retest UC39 runs 2-3): 302 500 − 140 000 = 162 500 Ft
+        case, ctx = self._ad("UC39_Q2")
+        first = ("A nem számlázott többlet: 302 500 − 140 000 = 162 500 Ft [#3].\n\n"
+                 "Az ügyfél fedezete: 162 500 Ft.")
+        # the retry keeps its source marker: one that drops every marker weighs as a
+        # fault (41/2) and would tie with the first
+        fixed = ("A nem számlázott többlet: 302 500 Ft [#3].\n\nAz ügyfél fedezete: 140 000 − "
+                 "256 200 = −116 200 Ft.")
+        answer, backend, calls = self.generate([first, fixed], lang="Hungarian",
+                                               contexts=ctx, question=case["question"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("BILLED AMOUNT SUBTRACTED", calls[1])
+        self.assertEqual(answer, fixed)
+        self.assertIn(billed_offset.LABEL, backend)
+
+    def test_net_and_gross_swapped_and_blamed_on_the_source(self):
+        # 42/6 (AE11): unaccented question, three rows with net and gross swapped, "the
+        # labels seem swapped"; asked again, then set back from the sources and noted
+        ctx = [{"text": "Árajánlat 2021/014\nNettó összesen: 1 250 000 Ft\nÁFA (27%): "
+                        "337 500 Ft\nBruttó összesen: 1 587 500 Ft", "chunk_id": "1"},
+               {"text": "Árajánlat 2021/015\nNettó összesen: 480 000 Ft\nÁFA (27%): "
+                        "129 600 Ft\nBruttó összesen: 609 600 Ft", "chunk_id": "2"}]
+        question = "mennyi az arajanlatok netto es brutto osszege?"
+        table = ("| Ajánlat | Nettó (Ft) | Bruttó (Ft) |\n|---|---|---|\n"
+                 "| 2021/014 | %s | %s |\n| 2021/015 | 480 000 | 609 600 |")
+        first = (table % ("1 587 500 [#1]", "1 250 000 [#1]") + "\n\nA forrásban a nettó "
+                 "és bruttó feliratok felcseréltnek tűnnek.")
+        good = table % ("1 250 000 [#1]", "1 587 500 [#1]")
+        answer, backend, calls = self.generate([first, good], lang="Hungarian",
+                                               contexts=ctx, question=question)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("NET AND GROSS", calls[1])
+        self.assertEqual(answer, good)
+        self.assertIn(net_gross.LABEL, backend)
+        answer, backend, _ = self.generate([first, first], lang="Hungarian",
+                                           contexts=ctx, question=question)
+        self.assertIn("| 2021/014 | 1 250 000 [#1] | 1 587 500 [#1] |", answer)
+        self.assertNotIn("felcseréltnek", answer)
+        self.assertIn(net_gross.FIXED_LABEL, backend)
+        _, _, calls = self.generate([good], lang="Hungarian", contexts=ctx, question=question)
+        self.assertEqual(len(calls), 1)
+
+    def test_a_logged_sample_called_missing_is_asked_again_then_corrected(self):
+        # 41/3 (AD6, .58 UC29): "no entry in the event log" for samples the log holds;
+        # 42/2 (AE4): still so after the second call, the box takes those claims out
+        case, ctx = self._ad("UC29_Q3")
+        fixed = ("Az eseménynaplóból csak az M-26-04425 minta hiányzik [#1]. Az M-26-04423 "
+                 "beérkezése a LIMS-ben 09:12, az eseménynaplóban 10:20 [#1].")
+        answer, backend, calls = self.generate([case["answer_r3"], fixed], lang="Hungarian",
+                                               contexts=ctx, question=case["question"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("MISSING RECORD THE SOURCE HOLDS", calls[1])
+        self.assertIn("M-26-04423", calls[1])
+        self.assertEqual(answer, fixed)
+        self.assertIn(absence_check.LABEL, backend)
+        answer, backend, _ = self.generate([case["answer_r3"], case["answer_r3"]],
+                                           lang="Hungarian", contexts=ctx,
+                                           question=case["question"])
+        self.assertNotIn("pedig a forrás tartalmazza", answer)
+        self.assertIn("**A doboz összevetése**", answer)
+        self.assertIn("hiányzik: M-26-04425.", answer)
+        self.assertEqual(absence_check.found(answer, ctx), [])
+        self.assertIn(absence_check.FIXED_LABEL, backend)
+        self.assertNotIn(absence_check.NOTED_LABEL, backend)
+        _, _, calls = self.generate([fixed], lang="Hungarian", contexts=ctx,
+                                    question=case["question"])
+        self.assertEqual(len(calls), 1)
+
+    def test_a_contradiction_the_rows_do_not_bear_out_is_asked_again_then_taken_out(self):
+        # 44/4 (AF5, .60 UC29): "M-26-04420: the report ties it to H-3, the LIMS to KA-01"
+        # (the log holds both: two fields, no contradiction)
+        ctx = rct.contexts()
+        good = ("Az eseménynaplóból az M-26-04425 hiányzik [#1].\n\n"
+                "| Minta | Eltérés |\n|---|---|\n"
+                "| M-26-04423 | Beérkezés: LIMS 09:12, napló 10:20 [#1] |")
+        first = good + "\n| M-26-04420 | Eszköz-ellentmondás: bejelentés H-3 hűtő, LIMS KA-01 [#1] |"
+        answer, backend, calls = self.generate([first, good], lang="Hungarian", contexts=ctx,
+                                               question=rct.QUESTION)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("CLAIMS THE TABLES' ROWS DO NOT BEAR OUT", calls[1])
+        self.assertEqual(answer, good)
+        self.assertIn(register_claims.LABEL, backend)
+        answer, backend, _ = self.generate([first, first], lang="Hungarian", contexts=ctx,
+                                           question=rct.QUESTION)
+        self.assertNotIn("| M-26-04420 |", answer)
+        self.assertIn("| M-26-04423 | Beérkezés: LIMS 09:12, napló 10:20 [#1] |", answer)
+        self.assertIn("A doboz a két tábla soraival nem igazolt állítást javított: M-26-04420",
+                      answer)
+        self.assertIn(register_claims.FIXED_LABEL, backend)
+        _, _, calls = self.generate([good], lang="Hungarian", contexts=ctx,
+                                    question=rct.QUESTION)
+        self.assertEqual(len(calls), 1)
+
+    def test_a_section_naming_a_record_goes_whole_before_the_missing_claims(self):
+        # 44/4 (fix run 2, the real model twice): "### 3. M-26-04420 – hiányzó … +
+        # ellentmondó eszközbesorolás" left a bare "### 3." and its H-3 bullet once the
+        # missing claim was cut first; "### 7. M-26-04414 – hiányzó események" the same
+        ctx = rct.contexts()
+        first = rct.real_answer("uc29_fixb_r2_first_call")
+        answer, backend, _ = self.generate([first, first], lang="Hungarian", contexts=ctx,
+                                           question=rct.QUESTION)
+        self.assertNotIn("H-3 hűtőhöz társítja", answer)
+        self.assertNotIn("Vesefunkció panel", answer)
+        self.assertIn("(M-26-04419, M-26-04414) a doboz törölte", answer)
+        self.assertNotRegex(answer, r"(?m)^#+ \d+\.\s*$")
+        self.assertNotIn("csak a beérkezés szerepel (07:44)", answer)
+        self.assertIn("### 2. M-26-04423 – ellentmondó beérkezési időpont", answer)
+        self.assertIn("**A doboz összevetése**", answer)
+        self.assertIn(register_claims.FIXED_LABEL, backend)
+        self.assertIn(absence_check.FIXED_LABEL, backend)
+
     def test_an_opening_figure_against_its_calculation_is_asked_again_then_set(self):
         # 34/4 (UC07 Q2b, the real model): "40 000 Ft" first, then 16 500 × 3 = 49 500 Ft
         first = ("**A KRT-0310 árhatása októberre: 40 000 Ft.**\n\n"
@@ -407,6 +663,37 @@ class AnswerGuardTest(unittest.TestCase):
             answer, backend, calls = self.generate(replies, **kwargs)
         return answer, backend, calls, asked
 
+    def test_the_calls_after_the_first_share_one_time_budget(self):
+        # 40/3 (AC3, .57 demo 01/02): a letter asked again for its wording took the
+        # time the accent call then also took; past the UI's 420 s. The calls after the
+        # first one share check_budget(): one that does not fit is skipped, noted.
+        clock = [1000.0]
+        spent = {1: 40.0, 2: llm.CHECK_BUDGET + 10.0}
+        calls, ran = [], []
+
+        def fake(system, user, **kw):
+            calls.append(system)
+            gpu_gate.time_left(600)
+            clock[0] += spent.get(len(calls), 0.0)
+            llm._LAST_CALL.done_reason = None
+            return UC37_BARE, 10, 10 ** 9
+
+        def chat_call(system, user, *args, **kw):
+            gpu_gate.time_left(kw.get("timeout") or 600)
+            ran.append(system)
+            return "{}", 5, 10 ** 9
+        with mock.patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "fix", "ADAPTER_SMOOTH": "off"}), \
+                mock.patch("time.monotonic", lambda: clock[0]), \
+                mock.patch.object(llm, "_chat", fake), \
+                mock.patch.object(llm, "_chat_call", chat_call), \
+                mock.patch.object(llm, "GENERATE", "on"), \
+                mock.patch.object(spelling, "check", lambda text, *a, **k: (text, None)), \
+                mock.patch.object(spelling, "foreign_words", lambda *a, **k: []):
+            answer, backend = llm.generate(UC37_QUESTION, CTX, lang="Hungarian", office=OFFICE)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(ran, [])
+        self.assertTrue(answer)
+
     def test_an_answer_still_without_accents_gets_them_for_its_words(self):
         # test 9 (X38, UC37 Q2): the second call wrote it without accents again
         words = {"zaras": "zárás", "napjan": "napján", "szerzodes": "szerződés",
@@ -473,6 +760,17 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertIn(llm.ENGLISH_FIXED_LABEL, backend)
         self.assertIn(llm.GROUPING_FIXED_LABEL, backend)
 
+    def test_a_broken_figure_no_reading_restores_is_noted(self):
+        # 35/4 (X45, UC39 Q2): "226 00 Ft" went out unmarked
+        contexts = [{"text": "T-200 többlet: 100 000 Ft. T-220 többlet: 125 000 Ft.",
+                     "source_path": "/d/a.txt"}]
+        first = "A két tétel többlete összesen 226 00 Ft [#1]."
+        answer, backend, _ = self.generate([first], lang="Hungarian", office=OFFICE,
+                                           contexts=contexts)
+        self.assertTrue(answer.startswith(first), answer)
+        self.assertIn("hibásan tagolt szám szerepel (226 00)", answer)
+        self.assertIn(llm.GROUPING_NOTED_LABEL, backend)
+        self.assertNotIn(llm.GROUPING_FIXED_LABEL, backend)
     def test_the_rules_name_organisations_only_as_the_sources_do(self):
         # test 9 (X32, Matrix M5-4): a made-up authority name
         self.assertIn("only as CONTEXT writes its name", llm._build_guard("Hungarian"))
@@ -566,7 +864,7 @@ class AnswerGuardTest(unittest.TestCase):
                    "consumption": "en", "record": "en"}
         rag = []
 
-        def rag_call(code, words, accept=()):
+        def rag_call(code, words, accept=(), hyphen=False):
             rag.append((code, list(words), tuple(accept)))
             return {"available": True, "unknown": {},
                     "foreign": {w: foreign[w] for w in words if w in foreign}}
@@ -922,6 +1220,48 @@ class SamplingTest(unittest.TestCase):
                 mock.patch.object(llm, "TEMPERATURE", 0.2):
             self.assertEqual(llm.sampling_line(llm.sampling_summary([])),
                              "Sampling: temperature 0.2, seed off; model calls: 0")
+
+    def test_a_traced_call_is_known_by_the_hash_of_its_input_and_output(self):
+        # 36/1 (Z1): the same request gets the same input hash, another reply another
+        # output hash; the hashes hold no text and a call outside the block is not kept
+        import io
+        import json
+        replies = iter(["kint", "egy", "egy", "kettő"])
+
+        def urlopen(request, timeout=None):
+            return io.BytesIO(json.dumps({"message": {"content": next(replies)},
+                                          "eval_count": 3, "done_reason": "stop"})
+                              .encode("utf-8"))
+
+        with mock.patch.object(llm.urllib.request, "urlopen", urlopen), \
+                mock.patch.object(llm, "SAMPLING", {}), \
+                mock.patch.object(llm, "TEMPERATURE", 0.0), mock.patch.object(llm, "SEED", 4242):
+            llm._chat_call("sys", "outside", stream=False)
+            self.assertIsNone(llm.traced())
+            with llm.traced_calls() as calls:
+                llm._chat_call("sys", "titkos kérdés", stream=False)
+                llm._chat_call("sys", "titkos kérdés", stream=False)
+                llm._chat_call("sys", "titkos kérdés", stream=False)
+                self.assertEqual(llm.last_digests(), (calls[-1]["in"], calls[-1]["out"]))
+            self.assertIsNone(llm.traced())
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len({call["in"] for call in calls}), 1)
+        self.assertEqual(calls[0]["out"], calls[1]["out"])
+        self.assertNotEqual(calls[1]["out"], calls[2]["out"])
+        self.assertEqual((calls[0]["tokens"], calls[0]["done"]), (3, "stop"))
+        self.assertNotIn("titkos", json.dumps(calls))
+        self.assertEqual(llm.run_digest(calls[:2]), llm.run_digest(calls[:2]))
+        self.assertNotEqual(llm.run_digest(calls[:2]), llm.run_digest(calls[1:]))
+
+    def test_the_input_hash_changes_with_what_decides_the_reply(self):
+        base = {"model": "m", "messages": [{"role": "user", "content": "x"}],
+                "options": {"temperature": 0, "seed": 4242}, "stream": False}
+        same = dict(base, stream=True, options={"seed": 4242, "temperature": 0})
+        self.assertEqual(llm.request_digest(base), llm.request_digest(same))
+        for other in (dict(base, options={"temperature": 0, "seed": 1}),
+                      dict(base, messages=[{"role": "user", "content": "y"}]),
+                      dict(base, model="n"), dict(base, think=False)):
+            self.assertNotEqual(llm.request_digest(base), llm.request_digest(other))
 
 
 if __name__ == "__main__":

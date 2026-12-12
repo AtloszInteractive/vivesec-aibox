@@ -57,6 +57,9 @@ Phases:
     images     vivesec-adapter, -rag, -ui built from the kit (10-build-images.sh),
                or the release kit's loaded images tagged :latest
     clamav     upload scanner (clamav_deploy.py), loopback :3310
+    render     MATRIX_DECK_RENDER=on (default): the deck renderer (deck_render/, LibreOffice in a
+               read-only container of its own, loopback MATRIX_DECK_RENDER_PORT): the slide pictures
+               of the decks the adapters write (previews, visual check); off removes it
     auth       sign-in service (auth_deploy.py) with the tunnel sign-in on
     graph      relationship analysis (E26): Neo4j (loopback) + vivesec-graph, built
                and tested from the kit; MATRIX_GRAPH=off leaves it out
@@ -69,6 +72,11 @@ Phases:
                the box's own CA (MATRIX_WEB_PKI=own) or from /etc/vivesec-matrix/web-pki (files)
     updater    signed updates (matrix_updater, MATRIX_UPDATE): its libraries from the
                kit's wheels, a check timer and the approval path unit
+    power      the box status for the administration pages (every minute) and, with
+               MATRIX_POWER_CONTROL=on (default), shutting down or restarting from them
+               (matrix_updater/power.py: waits for every instance's jobs, then systemctl);
+               MATRIX_POWER_BUTTON=on (default): the power button waits for the jobs too;
+               any other shutdown is shown on the pages as well
     verify     every service answers; the gateway refuses what it must refuse
 """
 import argparse
@@ -98,8 +106,8 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 KIT = SRC.parent
 
-PHASES = ("preflight", "firewall", "vault", "ollama", "gate", "dirs", "images", "clamav", "auth", "graph", "core",
-          "tunnel", "web", "updater", "verify")
+PHASES = ("preflight", "firewall", "vault", "ollama", "gate", "dirs", "images", "clamav", "render", "auth", "graph",
+          "core", "tunnel", "web", "updater", "power", "verify")
 CONF_FILE = Path("/etc/vivesec-matrix/matrix.conf")
 ROOT = Path("/var/lib/vivesec-matrix")
 STATE_FILE = ROOT / "install-state"
@@ -135,17 +143,21 @@ VAULT_UNIT = "aibox-vault.service"
 # Every service that reads or writes ROOT starts only once the volume is open.
 VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service", WEB_UNIT,
                     "vivesec-matrix-pki-sync.service", "vivesec-matrix-updater-check.service",
-                    "vivesec-matrix-updater-request.service")
+                    "vivesec-matrix-updater-request.service", "vivesec-matrix-clamav-defs.service",
+                    "vivesec-matrix-power-request.service", "vivesec-matrix-power-status.service",
+                    "vivesec-matrix-power-boot.service", "vivesec-matrix-power-watch.service")
 # Their timers and path unit only start those services, so they need no drop-in, and must not get
 # one: timers.target and paths.target come before basic.target, every service (aibox-vault too)
 # after it, so ordering a timer or path unit after aibox-vault is a cycle. systemd breaks it by
 # dropping a job of its own choice: paths.target at boot, docker's stop at shutdown (the
 # Dokumentum AI's containers then die uncleanly). They are only stopped while the data moves.
 VAULT_TRIGGERS = ("vivesec-matrix-pki-sync.timer", "vivesec-matrix-updater-check.timer",
-                  "vivesec-matrix-updater-request.path")
+                  "vivesec-matrix-updater-request.path", "vivesec-matrix-clamav-defs.path",
+                  "vivesec-matrix-power-status.timer", "vivesec-matrix-power-request.path")
 # A path unit started at boot, before the volume opened, watches the folder below the mount point
 # and never sees the requests written on the volume: vault.py restarts it once mounted.
-VAULT_REARM = ("vivesec-matrix-updater-request.path",)
+VAULT_REARM = ("vivesec-matrix-updater-request.path", "vivesec-matrix-clamav-defs.path",
+               "vivesec-matrix-power-request.path")
 VAULT_DROPIN = "vivesec-matrix-vault.conf"
 PARTNER_PKI = Path("/run/vivetech-vivesec-adapter/pki")
 PARTNER_ADAPTER_UNIT = "vivetech-vivesec-adapter.service"
@@ -216,6 +228,10 @@ DEFAULTS = {
     "MATRIX_UI_PORT": "8080",
     "MATRIX_AUTH_PORT": "8097",
     "MATRIX_CLAMAV_PORT": "3310",
+    # Y1: an administrator may download virus definitions (freshclam, database.clamav.net) from the admin page.
+    "MATRIX_CLAMAV_ONLINE": "on",
+    "MATRIX_DECK_RENDER": "on",
+    "MATRIX_DECK_RENDER_PORT": "8086",
     "MATRIX_GATEWAY_PORT": "18476",
     "MATRIX_TUNNEL_PORT": "7476",
     "MATRIX_TUNNEL_PKI": "off",
@@ -245,9 +261,12 @@ DEFAULTS = {
     "MATRIX_UPDATE": "off",
     "MATRIX_UPDATE_URL": "",
     "MATRIX_UPDATE_CHANNEL": "stable",
+    "MATRIX_POWER_CONTROL": "on",
+    "MATRIX_POWER_DRAIN_MINUTES": "60",
+    "MATRIX_POWER_BUTTON": "on",
     "MATRIX_TUNNEL_AUTOCREATE": "analyst",
     "MATRIX_TUNNEL_OWNER_ADMIN": "on",
-    "MATRIX_TUNNEL_DEFAULT_DRIVES": "/storage/drives/kozos/",
+    "MATRIX_TUNNEL_DEFAULT_DRIVES": "/storage/drives/common/",
     "MATRIX_TUNNEL_ROOM_CHOICE": "off",
     "MATRIX_APP_LABELS": "",
     "MATRIX_VAULT": "off",
@@ -298,6 +317,9 @@ VAULT_UNLOCK_MODES = ("keyfile", "usb")
 PKI_MODES = ("off", "files", "partner-dev", "paired")
 FIREWALL_MODES = ("off", "dropin-dev")
 GRAPH_MODES = ("on", "off")
+DECK_RENDER_MODES = ("on", "off")
+DECK_RENDER_CONTAINER = "vivesec-deck-render"
+DECK_RENDER_IMAGE = "vivesec-deck-render"
 UPDATE_MODES = ("on", "off")
 AUTOCREATE_MODES = ("analyst", "off")
 OWNER_ADMIN_MODES = ("on", "off")
@@ -308,7 +330,8 @@ APP_LABEL = re.compile(r"^[^\x00-\x1f\x7f,=%\"'\\$;`<>]{1,40}$")
 UPDATE_CHANNELS = ("stable", "pilot", "labor")
 PORT_KEYS = ("MATRIX_RAG_PORT", "MATRIX_ADAPTER_PORT", "MATRIX_UI_PORT", "MATRIX_AUTH_PORT",
              "MATRIX_CLAMAV_PORT", "MATRIX_GATEWAY_PORT", "MATRIX_TUNNEL_PORT",
-             "MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT", "MATRIX_GPU_GATE_PORT")
+             "MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT", "MATRIX_GPU_GATE_PORT",
+             "MATRIX_DECK_RENDER_PORT")
 GRAPH_PORT_KEYS = ("MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT")
 # Who may hold each port when it is already in use: our container or our unit.
 PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec-adapter",
@@ -316,14 +339,15 @@ PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec
                "MATRIX_CLAMAV_PORT": "vivesec-clamav", "MATRIX_GATEWAY_PORT": "unit:vivesec-matrix-tunnel",
                "MATRIX_TUNNEL_PORT": "unit:vivesec-matrix-front", "MATRIX_GRAPH_PORT": "vivesec-graph",
                "MATRIX_BROKER_PORT": "vivesec-adapter", "MATRIX_NEO4J_PORT": "vivesec-neo4j",
-               "MATRIX_GPU_GATE_PORT": "unit:vivesec-matrix-gpu-gate"}
+               "MATRIX_GPU_GATE_PORT": "unit:vivesec-matrix-gpu-gate",
+               "MATRIX_DECK_RENDER_PORT": DECK_RENDER_CONTAINER}
 # matrix.conf may set adapter behaviour (ADAPTER_APP_MODE, ADAPTER_PURPOSE, ...),
 # but not what the installer owns: where it listens, how identity, storage and
 # the services it talks to are wired.
 ADAPTER_OWNED = re.compile(
     r"^ADAPTER_(HOST|PORT|TLS[A-Z_]*|DISCOVERY[A-Z_]*|HTTP_SCOPE|INTEGRATION|IDENTITY_[A-Z_]+|DIRECTORY|"
     r"WEB_IDENTITY_MODE|AUTH_URL|LINK_KEY_FILE|LOCAL_PREFIX|ENTITLEMENTS|UI_VERSION|MATRIX_RELAY_[A-Z_]+|"
-    r"STORAGE_MODE|CLAMD|GPU_BROKER_PORT|GRAPH_ADMINS|TENANT_ID|DRIVE_PREFIX|ACL_RULES|"
+    r"STORAGE_MODE|CLAMD|DECK_RENDER_URL|GPU_BROKER_PORT|GRAPH_ADMINS|TENANT_ID|DRIVE_PREFIX|ACL_RULES|"
     r"[A-Z_]*_DIR|[A-Z_]*_PATH|NUM_CTX|ANALYZE_NUM_CTX|GEN_MODEL)$")
 # Extra instances (MATRIX_INSTANCES): another app (e.g. the Office AI) with its own rag, adapter and ui
 # next to the first one, the Matrix. The machine's services (Ollama, auth, ClamAV, tunnel, updater) are shared.
@@ -527,7 +551,8 @@ def settings(conf_text="", env=None, read_instance=None):
                          ("MATRIX_GRAPH", GRAPH_MODES), ("MATRIX_UPDATE", UPDATE_MODES),
                          ("MATRIX_TUNNEL_AUTOCREATE", AUTOCREATE_MODES),
                          ("MATRIX_TUNNEL_OWNER_ADMIN", OWNER_ADMIN_MODES),
-                         ("MATRIX_TUNNEL_ROOM_CHOICE", ROOM_CHOICE_MODES)):
+                         ("MATRIX_TUNNEL_ROOM_CHOICE", ROOM_CHOICE_MODES),
+                         ("MATRIX_CLAMAV_ONLINE", UPDATE_MODES), ("MATRIX_DECK_RENDER", DECK_RENDER_MODES)):
         values[key] = values[key].strip().lower()
         if values[key] not in allowed:
             warnings.append("unknown %s=%r -> off" % (key, values[key]))
@@ -541,6 +566,17 @@ def settings(conf_text="", env=None, read_instance=None):
     if values["MATRIX_UPDATE"] == "on" and not re.match(
             r"^https://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?$", values["MATRIX_UPDATE_URL"]):
         raise InstallError("MATRIX_UPDATE=on needs MATRIX_UPDATE_URL, an https:// URL")
+    # An unclear answer stops: the page must not get (or lose) the power over the machine by a typo.
+    values["MATRIX_POWER_CONTROL"] = values["MATRIX_POWER_CONTROL"].strip().lower()
+    if values["MATRIX_POWER_CONTROL"] not in ("on", "off"):
+        raise InstallError("MATRIX_POWER_CONTROL must be on or off, not %r" % values["MATRIX_POWER_CONTROL"])
+    drain = str(values["MATRIX_POWER_DRAIN_MINUTES"]).strip()
+    if not drain.isdigit() or not 1 <= int(drain) <= 1440:
+        raise InstallError("MATRIX_POWER_DRAIN_MINUTES must be 1-1440 minutes, not %r" % drain)
+    values["MATRIX_POWER_DRAIN_MINUTES"] = int(drain)
+    values["MATRIX_POWER_BUTTON"] = values["MATRIX_POWER_BUTTON"].strip().lower()
+    if values["MATRIX_POWER_BUTTON"] not in ("on", "off"):
+        raise InstallError("MATRIX_POWER_BUTTON must be on or off, not %r" % values["MATRIX_POWER_BUTTON"])
     values["MATRIX_VAULT"] = values["MATRIX_VAULT"].strip().lower()
     values["MATRIX_VAULT_UNLOCK"] = values["MATRIX_VAULT_UNLOCK"].strip().lower()
     values["MATRIX_VAULT_SIZE"] = values["MATRIX_VAULT_SIZE"].strip().upper()
@@ -1412,6 +1448,9 @@ def phase_preflight(conf):
                             % ", ".join(missing))
         if conf["MATRIX_GRAPH"] == "on" and images and "vivesec-graph" not in images:
             problems.append("MATRIX_GRAPH=on but this release kit has no vivesec-graph image")
+        if conf["MATRIX_DECK_RENDER"] == "on" and images and DECK_RENDER_IMAGE not in images:
+            problems.append("MATRIX_DECK_RENDER=on but this release kit has no %s image (set it off)"
+                            % DECK_RENDER_IMAGE)
     own = conf["MATRIX_OLLAMA"] == "own"
     if own and not ollama_cdi_ready():
         problems.append("MATRIX_OLLAMA=own needs the GPU as a CDI device (nvidia.com/gpu=all): "
@@ -1457,6 +1496,8 @@ def phase_preflight(conf):
         if key == "MATRIX_TUNNEL_PORT" and conf["MATRIX_TUNNEL_PKI"] == "off":
             continue
         if key in GRAPH_PORT_KEYS and conf["MATRIX_GRAPH"] == "off":
+            continue
+        if key == "MATRIX_DECK_RENDER_PORT" and conf["MATRIX_DECK_RENDER"] == "off":
             continue
         port, owner = conf[key], PORT_OWNERS[key]
         if port not in busy:
@@ -1743,6 +1784,7 @@ def phase_dirs(conf):
         log("DIRS_OK instance %s %s" % (instance["id"], root))
     if not any(instance["id"] == MAIN for instance in selected):
         watch_instance_updates(conf)
+        watch_instance_power(conf)
 
 
 def machine_dirs(conf):
@@ -1793,9 +1835,56 @@ def phase_clamav(conf):
     log("CLAMAV_OK")
 
 
+def deck_render_url(conf):
+    return "http://127.0.0.1:%d" % conf["MATRIX_DECK_RENDER_PORT"]
+
+
+def deck_render_args(conf):
+    """The renderer's own network namespace (not the host's: the loopback services, the Ollama and the
+    gate among them, are out of its reach), its port on the host's loopback, a read-only root with /tmp
+    as its only writable place, no capabilities, bounded memory and processes."""
+    return ["-p", "127.0.0.1:%d:8086" % conf["MATRIX_DECK_RENDER_PORT"],
+            "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--memory", "2g", "--pids-limit", "256"]
+
+
+def build_render_image():
+    """Build vivesec-deck-render from the kit, run its tests and its self-test (a real LibreOffice
+    render) inside the image without a network."""
+    label = kit_info().get("label", "kit")
+    image = "%s:%s" % (DECK_RENDER_IMAGE, re.sub(r"[^A-Za-z0-9_.-]", "_", label))
+    run("docker", "build", "-q", "-f", str(SRC / "deck_render" / "Dockerfile"), "-t", image, str(SRC))
+    tests = run("docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c",
+                "python3 -m unittest server_test 2>&1 && python3 server.py selftest 2>&1", check=False)
+    if tests.returncode:
+        raise InstallError("deck renderer tests failed in %s; nothing changed:\n%s" % (image, tests.stdout[-2000:]))
+    log("DECK_RENDER_TESTS_OK " + (tests.stdout.strip().splitlines() or [""])[-1])
+    run("docker", "tag", image, DECK_RENDER_IMAGE + ":latest")
+    return image
+
+
+def phase_render(conf):
+    if conf["MATRIX_DECK_RENDER"] == "off":
+        if run("docker", "container", "inspect", DECK_RENDER_CONTAINER, check=False).returncode == 0:
+            run("docker", "rm", "-f", DECK_RENDER_CONTAINER)
+        log("DECK_RENDER_SKIPPED (MATRIX_DECK_RENDER=off)")
+        return
+    if DECK_RENDER_IMAGE in kit_images(kit_info()):
+        # Built and tested when the release was packed; the images phase tagged it.
+        image = DECK_RENDER_IMAGE + ":latest"
+    else:
+        image = build_render_image()
+    replace_container(DECK_RENDER_CONTAINER, DECK_RENDER_IMAGE + ":latest", deck_render_args(conf),
+                      deck_render_url(conf) + "/health", network="bridge")
+    log("DECK_RENDER_OK %s 127.0.0.1:%d" % (image, conf["MATRIX_DECK_RENDER_PORT"]))
+
+
 AUTH_UID = (10001, 10001)
 IDENTITY_AUDIENCE = "vivesec-aibox-adapter"
 LINK_KEY = "link.key"
+# The Matrix adapter's key for /auth/link/principal (its scheduled runs; AUTH_PRINCIPAL_APPS=main).
+PRINCIPAL_KEY = "principal.key"
 LOCAL_PREFIX = "/storage/local"
 ENTITLEMENTS_MOUNT = "/run/aibox-entitlements"
 RELAY_KEY_MOUNT = "/run/aibox-matrix/relay.key"
@@ -1818,7 +1907,13 @@ def auth_app_env(conf):
     return {"AUTH_APPS": ",".join(instance["id"] for instance in all_instances(conf)),
             # Empty overrides what an older container had (auth_deploy.py keeps unset AUTH_* lines).
             "AUTH_PAIRED_APPS": paired["id"] if paired else "",
-            "AUTH_LINK_KEY_FILE": "/data/auth/" + LINK_KEY if paired else ""}
+            "AUTH_LINK_KEY_FILE": "/data/auth/" + LINK_KEY if paired else "",
+            # The tunnel front checks the paired ViVeSecBox: its users reach their drives in the
+            # paired app through the Matrix app switcher too (Y2).
+            "AUTH_TUNNEL_PAIRED_BOX": "on" if paired and matrix_relay_on(conf, paired) else "off",
+            # The Matrix's scheduled runs ask its accounts' state and rooms without a session.
+            "AUTH_PRINCIPAL_APPS": MAIN,
+            "AUTH_PRINCIPAL_KEY_FILE": "/data/auth/" + PRINCIPAL_KEY}
 
 
 def phase_auth(conf):
@@ -1831,6 +1926,7 @@ def phase_auth(conf):
     apps = auth_app_env(conf)
     if apps["AUTH_LINK_KEY_FILE"]:
         ensure_key(auth_dir / LINK_KEY, AUTH_UID)
+    ensure_key(auth_dir / PRINCIPAL_KEY, AUTH_UID)
     env = dict(os.environ, AIBOX_AUTH_DIR=str(auth_dir), AIBOX_AUTH_PORT=str(conf["MATRIX_AUTH_PORT"]),
                AUTH_TUNNEL_KEY_FILE="/data/auth/tunnel.key", **apps,
                # A ViVeSecBox user's first visit creates its own analyst in the default rooms.
@@ -1915,6 +2011,7 @@ def adapter_args(conf, rag_key, instance=None):
         "ADAPTER_FEEDBACK_DIR": "/data/feedback", "ADAPTER_STORE_DIR": "/data/files",
         "ADAPTER_TEMPLATES_DIR": "/data/templates", "ADAPTER_ACL_RULES": "/data/acl-rules.json",
         "ADAPTER_QUERY_LOG_DIR": "/data/querylog", "ADAPTER_UPDATES_DIR": "/data/updates",
+        "ADAPTER_POWER_DIR": "/data/power",
         "ADAPTER_CLAMD": "127.0.0.1:%d" % conf["MATRIX_CLAMAV_PORT"],
         "ADAPTER_CHAT_POLICY": "locked_hybrid", "ADAPTER_GEN_MODEL": conf["MATRIX_GEN_MODEL"],
         "ADAPTER_GENERATE": "auto", "ADAPTER_THINK": profile["think"],
@@ -1928,6 +2025,9 @@ def adapter_args(conf, rag_key, instance=None):
         # One company profile for every instance; editable on each one's administration page.
         "ADAPTER_COMPANY_DIR": COMPANY_MOUNT,
     }
+    if conf["MATRIX_DECK_RENDER"] == "on":
+        # The slide pictures of the decks it writes: previews and the visual check (empty: off).
+        env["ADAPTER_DECK_RENDER_URL"] = deck_render_url(conf)
     if profile["think_level"]:
         env["ADAPTER_THINK_LEVEL"] = profile["think_level"]
     if profile["chat_top_k"]:
@@ -1982,6 +2082,15 @@ def adapter_args(conf, rag_key, instance=None):
         # The Office AI (a further instance in workspace mode) runs its office agent (E30); an explicit
         # ADAPTER_OFFICE_AGENT=off in its configuration still turns it off. The Matrix is never touched.
         env["ADAPTER_OFFICE_AGENT"] = "on"
+    if instance["id"] == MAIN:
+        # The rooms new tunnel users start in exist from the first start (created once).
+        env["ADAPTER_DEFAULT_ROOMS"] = conf["MATRIX_TUNNEL_DEFAULT_DRIVES"]
+        if (auth / PRINCIPAL_KEY).is_file():
+            # Scheduled runs: the account's state and rooms at every run (/auth/link/principal with the
+            # principal key only). Without the key (an older sign-in service) the Matrix does not schedule.
+            env.update({"ADAPTER_AUTH_URL": "http://127.0.0.1:%d" % conf["MATRIX_AUTH_PORT"],
+                        "ADAPTER_LINK_KEY_FILE": "/run/aibox-auth/" + PRINCIPAL_KEY})
+            mounts += ["-v", "%s/%s:/run/aibox-auth/%s:ro" % (auth, PRINCIPAL_KEY, PRINCIPAL_KEY)]
     # P9: the heavy workers, and the graph broker's slots like the machine's GPU gate (which still bounds all).
     env.update({"ADAPTER_HEAVY_WORKERS": str(conf["MATRIX_HEAVY_WORKERS"]),
                 "ADAPTER_GPU_SLOTS": str(conf["MATRIX_GPU_GATE_SLOTS"]),
@@ -2032,7 +2141,7 @@ def ui_args(conf, instance=None):
     return args
 
 
-def replace_container(name, image, args, ready_url, wait=120):
+def replace_container(name, image, args, ready_url, wait=120, network="host"):
     """Start `name` anew; the running one is parked and comes back if the new one fails."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     parked = None
@@ -2041,7 +2150,7 @@ def replace_container(name, image, args, ready_url, wait=120):
         run("docker", "rename", name, parked)
         run("docker", "stop", "-t", "30", parked, check=False)
     try:
-        run("docker", "run", "-d", "--name", name, "--network", "host", "--restart", "unless-stopped",
+        run("docker", "run", "-d", "--name", name, "--network", network, "--restart", "unless-stopped",
             *args, image)
         wait_for(lambda: http_status(ready_url)[0] == 200, wait, name)
     except BaseException:
@@ -3368,22 +3477,73 @@ def prepare_update_share(share):
 
 
 def watch_instance_updates(conf):
-    """After `--instance`: the path unit watches the new instance's update folder too (else its
-    page's request would wait for the next full installation). Nothing when the updater is not set up."""
-    path_unit = UNIT_DIR / "vivesec-matrix-updater-request.path"
-    if conf["MATRIX_UPDATE"] == "off" or not path_unit.is_file():
+    """After `--instance`: the path units watch the new instance's update folder too (else its
+    page's request would wait for the next full installation). Nothing for a unit not set up."""
+    texts = {}
+    if conf["MATRIX_UPDATE"] != "off" and (UNIT_DIR / "vivesec-matrix-updater-request.path").is_file():
+        texts["vivesec-matrix-updater-request.path"] = updater_units(conf)["vivesec-matrix-updater-request.path"]
+    if (UNIT_DIR / CLAMAV_DEFS_PATH).is_file():
+        texts[CLAMAV_DEFS_PATH] = clamav_defs_units(conf)[CLAMAV_DEFS_PATH]
+    if not texts:
         return
     for share in updater_shares(conf):
         prepare_update_share(share)
-    write_file(path_unit, updater_units(conf)["vivesec-matrix-updater-request.path"])
+    for name, text in texts.items():
+        write_file(UNIT_DIR / name, text)
     run("systemctl", "daemon-reload")
-    run("systemctl", "restart", "vivesec-matrix-updater-request.path")
+    for name in texts:
+        run("systemctl", "restart", name)
     log("UPDATER_WATCH %s" % " ".join(share.as_posix() for share in updater_shares(conf)))
+
+
+CLAMAV_DEFS_PATH = "vivesec-matrix-clamav-defs.path"
+
+
+def clamav_defs_units(conf):
+    """Y1: virus definitions on an administrator's request (download or uploaded .cvd files),
+    matrix_updater/clamav_defs.py as root. Set up whether or not MATRIX_UPDATE is on."""
+    command = "/usr/bin/python3 -S -B %s/src/matrix_updater/clamav_defs.py" % INSTALLED_KIT.as_posix()
+    return {
+        "vivesec-matrix-clamav-defs.service": """[Unit]
+Description=Matrix AI virus definitions on an administrator's request
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=%s request
+TimeoutStartSec=1h
+Nice=10
+""" % command,
+        CLAMAV_DEFS_PATH: """[Unit]
+Description=Matrix AI virus definition requests from the administration pages
+
+[Path]
+%sMakeDirectory=yes
+DirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target
+""" % "".join("PathExists=%s/clamav-request.json\n" % share.as_posix() for share in updater_shares(conf)),
+    }
+
+
+def install_clamav_defs(conf):
+    for name, text in clamav_defs_units(conf).items():
+        write_file(UNIT_DIR / name, text)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", CLAMAV_DEFS_PATH)
+    # restart: a new instance's folder is watched at once.
+    run("systemctl", "restart", CLAMAV_DEFS_PATH)
+    # Every page learns at once whether it may offer a download (MATRIX_CLAMAV_ONLINE).
+    run(sys.executable, "-S", "-B", str(SRC / "matrix_updater" / "clamav_defs.py"), "publish", check=False)
+    log("CLAMAV_DEFS_OK online=%s" % conf["MATRIX_CLAMAV_ONLINE"])
 
 
 def phase_updater(conf):
     for share in updater_shares(conf):
         prepare_update_share(share)
+    install_clamav_defs(conf)
     if conf["MATRIX_UPDATE"] == "off":
         for unit in UPDATER_UNITS:
             run("systemctl", "disable", "--now", unit, check=False)
@@ -3419,6 +3579,148 @@ def phase_updater(conf):
         run("systemctl", "enable", "--now", unit)
     log("UPDATER_OK tuf %s channel=%s %s" % (probe.stdout.strip(), conf["MATRIX_UPDATE_CHANNEL"],
                                              conf["MATRIX_UPDATE_URL"]))
+
+
+POWER_STATUS_TIMER = "vivesec-matrix-power-status.timer"
+POWER_REQUEST_PATH = "vivesec-matrix-power-request.path"
+POWER_BOOT_UNIT = "vivesec-matrix-power-boot.service"
+POWER_WATCH_UNIT = "vivesec-matrix-power-watch.service"
+POWER_BUTTON_UNIT = "vivesec-matrix-power-button.service"
+POWER_UNITS = (POWER_STATUS_TIMER, POWER_BOOT_UNIT, POWER_REQUEST_PATH, POWER_WATCH_UNIT, POWER_BUTTON_UNIT)
+
+
+def power_shares(conf):
+    """Every instance's power folder: its adapter's /data/power (ADAPTER_POWER_DIR)."""
+    return [instance_root(instance) / "adapter" / "power" for instance in all_instances(conf)]
+
+
+def power_units(conf):
+    """The host side of shutting the box down from an administration page (matrix_updater/power.py).
+    Needs no library of the updater: it runs with MATRIX_UPDATE=off too."""
+    command = "/usr/bin/python3 -S -B %s/src/matrix_updater/power.py" % INSTALLED_KIT.as_posix()
+    return {
+        "vivesec-matrix-power-status.service": """[Unit]
+Description=Matrix AI box status for the administration pages
+
+[Service]
+Type=oneshot
+ExecStart=%s status
+TimeoutStartSec=2min
+Nice=10
+""" % command,
+        POWER_STATUS_TIMER: """[Unit]
+Description=Matrix AI box status every minute
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+""",
+        POWER_BOOT_UNIT: """[Unit]
+Description=Matrix AI power state after a start (how long the last shutdown took)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=%s boot
+TimeoutStartSec=5min
+
+[Install]
+WantedBy=multi-user.target
+""" % command,
+        "vivesec-matrix-power-request.service": """[Unit]
+Description=Matrix AI shutdown or restart of an administrator (waits for the jobs, then systemctl)
+
+[Service]
+Type=oneshot
+ExecStart=%s request
+# The longest wait for the jobs (MATRIX_POWER_DRAIN_MINUTES, at most 24 hours) and some.
+TimeoutStartSec=25h
+""" % command,
+        POWER_REQUEST_PATH: """[Unit]
+Description=Matrix AI shutdown requests from the administration pages
+
+[Path]
+%sMakeDirectory=yes
+DirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target
+""" % "".join("PathExists=%s/request.json\n" % share.as_posix() for share in power_shares(conf)),
+        # Started after docker, so stopped before it: the adapters still answer the pages.
+        POWER_WATCH_UNIT: """[Unit]
+Description=Matrix AI: the administration pages see any shutdown of the machine
+After=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=%s stopping
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target
+""" % command,
+        # Not bound to the encrypted volume: with it closed, a press still powers the box off (power.py press).
+        POWER_BUTTON_UNIT: """[Unit]
+Description=Matrix AI power button: waits for the jobs of every instance, like the administration pages
+After=systemd-logind.service
+
+[Service]
+# The lock keeps logind from powering off at once; it goes with this process, and logind takes the button back.
+ExecStart=/usr/bin/systemd-inhibit --what=handle-power-key --mode=block --who=vivesec-matrix-power "--why=The power button waits for the running jobs" %s button
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+""" % command,
+    }
+
+
+def watch_instance_power(conf):
+    """After `--instance`: the new instance's page gets the status and may shut the box down too."""
+    path_unit = UNIT_DIR / POWER_REQUEST_PATH
+    if not (UNIT_DIR / POWER_STATUS_TIMER).is_file():
+        return
+    for share in power_shares(conf):
+        prepare_update_share(share)
+    write_file(path_unit, power_units(conf)[POWER_REQUEST_PATH])
+    run("systemctl", "daemon-reload")
+    if conf["MATRIX_POWER_CONTROL"] == "on":
+        run("systemctl", "restart", POWER_REQUEST_PATH)
+    run("systemctl", "start", "vivesec-matrix-power-status.service", check=False)
+    log("POWER_WATCH %s" % " ".join(share.as_posix() for share in power_shares(conf)))
+
+
+def phase_power(conf):
+    for share in power_shares(conf):
+        prepare_update_share(share)
+    for name, text in power_units(conf).items():
+        write_file(UNIT_DIR / name, text)
+    run("systemctl", "daemon-reload")
+    # The status always: with MATRIX_POWER_CONTROL=off the page shows it and says shutting down is off.
+    for unit in (POWER_STATUS_TIMER, POWER_BOOT_UNIT):
+        run("systemctl", "enable", unit)
+    run("systemctl", "start", POWER_STATUS_TIMER)
+    run("systemctl", "enable", "--now", POWER_WATCH_UNIT)
+    if conf["MATRIX_POWER_BUTTON"] == "off":
+        run("systemctl", "disable", "--now", POWER_BUTTON_UNIT, check=False)
+    else:
+        run("systemctl", "enable", POWER_BUTTON_UNIT)
+        # A new power.py is read by the running watcher only after a restart.
+        run("systemctl", "restart", POWER_BUTTON_UNIT)
+    if conf["MATRIX_POWER_CONTROL"] == "off":
+        run("systemctl", "disable", "--now", POWER_REQUEST_PATH, check=False)
+    else:
+        run("systemctl", "enable", "--now", POWER_REQUEST_PATH)
+    run("systemctl", "start", "vivesec-matrix-power-status.service", check=False)
+    log("POWER_OK control=%s drain=%dmin button=%s" % (conf["MATRIX_POWER_CONTROL"], conf["MATRIX_POWER_DRAIN_MINUTES"],
+                                                        conf["MATRIX_POWER_BUTTON"]))
 
 
 def phase_verify(conf):
@@ -3501,6 +3803,9 @@ def phase_verify(conf):
         check("graph /health", status == 200, status)
         status = http_status("http://127.0.0.1:%d/health" % conf["MATRIX_BROKER_PORT"], timeout=10)[0]
         check("adapter GPU broker /health", status == 200, status)
+    if conf["MATRIX_DECK_RENDER"] == "on":
+        status = http_status(deck_render_url(conf) + "/health", timeout=10)[0]
+        check("deck renderer /health", status == 200, status)
     models = ollama_models(conf["MATRIX_OLLAMA_URL"])
     if conf["MATRIX_OLLAMA"] == "own":
         check("own Ollama %s running" % OLLAMA_CONTAINER, container_running(OLLAMA_CONTAINER))
@@ -3546,9 +3851,18 @@ def phase_verify(conf):
     if conf.get("MATRIX_WEB_PORT"):
         verify_web(conf, check)
     verify_firewall(conf, check)
+    if (UNIT_DIR / CLAMAV_DEFS_PATH).is_file():
+        check("%s active" % CLAMAV_DEFS_PATH, unit_active(CLAMAV_DEFS_PATH))
     if conf["MATRIX_UPDATE"] == "on":
         for unit in UPDATER_UNITS:
             check("%s active" % unit, unit_active(unit))
+    check("%s active" % POWER_STATUS_TIMER, unit_active(POWER_STATUS_TIMER))
+    check("%s enabled" % POWER_BOOT_UNIT, unit_enabled(POWER_BOOT_UNIT))
+    check("%s active" % POWER_WATCH_UNIT, unit_active(POWER_WATCH_UNIT))
+    if conf["MATRIX_POWER_BUTTON"] == "on":
+        check("%s active" % POWER_BUTTON_UNIT, unit_active(POWER_BUTTON_UNIT))
+    if conf["MATRIX_POWER_CONTROL"] == "on":
+        check("%s active" % POWER_REQUEST_PATH, unit_active(POWER_REQUEST_PATH))
     if conf["MATRIX_VAULT"] == "on":
         check("%s is on the encrypted volume" % ROOT,
               ROOT.is_symlink() and os.path.ismount(VAULT_MOUNT)
@@ -3571,8 +3885,10 @@ PHASE_FUNCTIONS = {"preflight": phase_preflight, "firewall": phase_firewall, "va
                    "ollama": phase_ollama, "gate": phase_gate,
                    "dirs": phase_dirs,
                    "images": phase_images,
-                   "clamav": phase_clamav, "auth": phase_auth, "graph": phase_graph, "core": phase_core,
-                   "tunnel": phase_tunnel, "web": phase_web, "updater": phase_updater, "verify": phase_verify}
+                   "clamav": phase_clamav, "render": phase_render, "auth": phase_auth, "graph": phase_graph,
+                   "core": phase_core,
+                   "tunnel": phase_tunnel, "web": phase_web, "updater": phase_updater, "power": phase_power,
+                   "verify": phase_verify}
 
 
 def done_phases():
@@ -3587,12 +3903,12 @@ def mark_done(phase):
 def status(conf):
     names = [container_name(instance, service) for instance in conf["INSTANCES"] for service in INSTANCE_SERVICES]
     for name in ("vivesec-rag", "vivesec-adapter", "vivesec-ui", "vivesec-auth", "vivesec-clamav",
-                 "vivesec-neo4j", "vivesec-graph", OLLAMA_CONTAINER, *names):
+                 "vivesec-neo4j", "vivesec-graph", DECK_RENDER_CONTAINER, OLLAMA_CONTAINER, *names):
         result = run("docker", "container", "inspect", "-f", "{{.State.Status}} {{.Config.Image}}", name, check=False)
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
     for unit in (GATE_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
                  "vivesec-matrix-pki-sync.timer", WEB_UNIT, WEB_REFRESH_TIMER, HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER,
-                 *UPDATER_UNITS):
+                 *UPDATER_UNITS, *POWER_UNITS):
         print("%-34s %s" % (unit, run("systemctl", "is-active", unit, check=False).stdout.strip()))
     print("phases done: %s" % " ".join(phase for phase in PHASES if phase in done_phases()))
     print("tunnel: pki=%s firewall=%s port=%d" % (conf["MATRIX_TUNNEL_PKI"], conf["MATRIX_TUNNEL_FIREWALL"],

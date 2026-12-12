@@ -1,7 +1,7 @@
 // Administration page of a standalone box (E27 S7): users, AD group mapping,
 // rooms and permissions, two-factor resets, the clock and virus definitions,
 // the company profile (E12), the organisation's templates (E18), the event
-// logs and the updates of a Matrix box (E07). Only for users with
+// logs, the updates and the shutdown (E70) of a Matrix box (E07). Only for users with
 // the admin role; the login gate and both backends check that again on every
 // call. Inside the Matrix app in the ViVeSecBox (E07b) the same page opens over
 // the app (EmbeddedAdmin) and its calls go through the tunnel gateway.
@@ -10,6 +10,8 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
   Building2,
+  CalendarClock,
+  CalendarDays,
   DoorOpen,
   Download,
   FileText,
@@ -17,6 +19,7 @@ import {
   Loader2,
   MessageSquareText,
   Network,
+  Power,
   ScrollText,
   Users,
 } from "lucide-react";
@@ -46,12 +49,15 @@ import { CompanyTab } from "./CompanyTab";
 import { DirectoryTab } from "./DirectoryTab";
 import { EventsTab } from "./EventsTab";
 import { OverviewTab } from "./OverviewTab";
+import { PowerTab } from "./PowerTab";
 import { QuestionsTab } from "./QuestionsTab";
 import { RoomsTab } from "./RoomsTab";
+import { SchedulesTab } from "./SchedulesTab";
 import { needsAttention } from "./status";
 import { TemplatesTab } from "./TemplatesTab";
 import { UpdatesTab } from "./UpdatesTab";
 import { UsersTab } from "./UsersTab";
+import { WorkCalendarTab } from "./WorkCalendarTab";
 import { errorText } from "./ui";
 
 type Tab =
@@ -62,8 +68,11 @@ type Tab =
   | "company"
   | "templates"
   | "questions"
+  | "schedules"
+  | "calendar"
   | "events"
-  | "updates";
+  | "updates"
+  | "power";
 
 type Gate =
   | { state: "loading" }
@@ -203,8 +212,11 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
       label: tm("Questions from the documents"),
       icon: <MessageSquareText className="h-4 w-4" />,
     },
+    { id: "schedules", label: tm("Schedules"), icon: <CalendarClock className="h-4 w-4" /> },
+    { id: "calendar", label: tm("Work calendar"), icon: <CalendarDays className="h-4 w-4" /> },
     { id: "events", label: tm("Event log"), icon: <ScrollText className="h-4 w-4" /> },
     { id: "updates", label: tm("Updates"), icon: <Download className="h-4 w-4" /> },
+    { id: "power", label: tm("Shut down and restart"), icon: <Power className="h-4 w-4" /> },
   ];
 
   return (
@@ -319,8 +331,11 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
           {tab === "company" && <CompanyTab />}
           {tab === "templates" && <TemplatesTab rooms={rooms} />}
           {tab === "questions" && <QuestionsTab />}
+          {tab === "schedules" && <SchedulesTab />}
+          {tab === "calendar" && <WorkCalendarTab />}
           {tab === "events" && <EventsTab />}
           {tab === "updates" && <UpdatesTab />}
+          {tab === "power" && <PowerTab />}
         </main>
       )}
     </div>

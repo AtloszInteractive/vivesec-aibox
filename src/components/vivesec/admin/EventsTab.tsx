@@ -58,12 +58,17 @@ const EVENT_TEXT: Record<string, string> = {
   company_delete: "Company profile fact deleted",
   company_restore: "Company profile fact restored",
   company_extract: "Company profile reading started",
+  company_settings: "Case reference setting changed",
   update_install: "Update approved",
   update_rollback: "Rollback requested",
   update_check: "Update check requested",
   questions_hide: "Generated question hidden",
   questions_show: "Generated question shown again",
   questions_regenerate: "Questions of a room made again",
+  reindex_start: "Reindexing of a drive started",
+  reindex_done: "Reindexing of a drive finished",
+  reindex_failed: "Reindexing of a drive failed",
+  reindex_cancelled: "Reindexing of a drive cancelled",
 };
 
 const FAILURES = new Set([

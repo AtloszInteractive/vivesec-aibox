@@ -107,6 +107,19 @@ def _table_name(hint, fallback):
     return "t_" + name if name.startswith("sqlite_") else name
 
 
+def _repeats_header(row, columns):
+    """A result row that only repeats its own column names ('"Kód"', '"Állapot"'): a header
+    row the model wrote as data (40/5, UC14 .57: the table of risks), no row of the result."""
+    matched = 0
+    for value, column in zip(row, columns):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        if not isinstance(value, str) or clean_name(value, "") != clean_name(column, ""):
+            return False
+        matched += 1
+    return matched >= 2
+
+
 def _unique(name, taken):
     if name not in taken:
         return name
@@ -523,12 +536,13 @@ class TableStore:
             if any(_classify(cell)[0] for cell in row):
                 kept.append((int(number), row))
                 kept_levels.append(levels[index] if levels else None)
-        moved = []
+        moved, suspects = [], []
         detection = None
         if summaries and kept:
             detection = summary_rows.detect(header, [row for _, row in kept],
                                             kept_levels if levels else None)
             if detection.found:
+                suspects = [kept[i][0] for i in detection.suspects]
                 pairs = list(zip([number for number, _ in kept], detection.rows,
                                  detection.kinds, detection.verified))
                 kept = [(number, row) for number, row, kind, _ in pairs
@@ -558,7 +572,8 @@ class TableStore:
                      "rows": len(data)}
             summary_entry = None
             if detection is not None:
-                summary_entry = self._summary_entry(table, entry, columns, moved, detection)
+                summary_entry = self._summary_entry(table, entry, columns, moved, detection,
+                                                     suspects, kept)
                 entry["summary"] = summary_entry.pop("summary")
             self._create(table, [ROW_COLUMN] + [column["name"] for column in columns], data)
             self._register(entry)
@@ -572,7 +587,7 @@ class TableStore:
                 self._total_rows += len(values)
             return self._public(entry)
 
-    def _summary_entry(self, table, entry, columns, moved, detection):
+    def _summary_entry(self, table, entry, columns, moved, detection, suspects=(), kept=()):
         """The catalog entry of a table's summary rows (with its rows under "data"
         and the main table's `summary` under "summary")."""
         # Q6: the suffix must survive the length cut, and the main table is not
@@ -595,8 +610,31 @@ class TableStore:
             label = next((str(cell).strip() for cell in row
                           if isinstance(cell, str) and cell.strip()), "")
             if values:
-                totals.append({"row": number, "label": label, "values": values,
-                               "verified": bool(ok)})
+                total = {"row": number, "label": label, "values": values,
+                         "verified": bool(ok)}
+                # 45/2 (AG2): the columns where the data rows do not add up to the total
+                # row (the file's total holds rows the export left out, or a row was
+                # taken for a summary row): the total row is the sheet's figure
+                gaps = {}
+                for index in detection.figures:
+                    column = columns[index]["name"]
+                    if column not in values:
+                        continue
+                    rows_sum = sum(value for value in (
+                        summary_rows._number(row[index]) for _, row in kept)
+                        if value is not None)
+                    if abs(rows_sum - values[column]) > max(0.011,
+                                                            abs(values[column]) * 1e-9):
+                        gaps[column] = rows_sum
+                if gaps:
+                    total["rows_sum"] = gaps
+                # 44/3: the ratio columns' figures of the total row, shown, never summed
+                ratios = {columns[index]["name"]: summary_rows._number(row[index])
+                          for index in detection.ratios
+                          if summary_rows._number(row[index]) is not None}
+                if ratios:
+                    total["ratios"] = ratios
+                totals.append(total)
         summary = {
             "table": name,
             "subtotal": sum(1 for _, _, kind, _ in moved if kind == summary_rows.SUBTOTAL),
@@ -609,6 +647,10 @@ class TableStore:
             "blanks": detection.blanks,
             "totals": totals,
         }
+        if suspects:
+            # 42/5: rows with a summary word whose figures do not add up stay data
+            summary["suspect"] = suspects[:MAX_LISTED_SUMMARY]
+            summary["suspect_count"] = len(suspects)
         source = {key: value for key, value in entry["source"].items()
                   if key in ("file", "sheet", "path", "format")}
         source["summary_of"] = table
@@ -732,6 +774,7 @@ class TableStore:
             taken.add(cleaned)
             names.append(cleaned)
         rows = [list(row) for row in rows]
+        rows = [row for row in rows if not _repeats_header(row, columns)]
         self._create(table, names, rows)
         self._register({"name": table, "kind": "result", "sql": sql, "sources": sources,
                         "columns": [{"name": column, "original": original,
@@ -787,6 +830,59 @@ class TableStore:
                 updates.append((value, rowids[index]))
             self._con.set_authorizer(None)
             self._con.executemany("UPDATE %s SET %s = ? WHERE rowid = ?" % (name, column), updates)
+
+    def append_rows(self, name, rows):
+        """Appends rows to a result table ([value per column], the table's column order):
+        the engine's own completion of a result (38/2: a list of exceptions takes the rows
+        its matrix holds and it left out). Raises TableError."""
+        with self._lock:
+            entry = self._tables.get(name)
+            if entry is None:
+                raise TableError("no such table: %s" % name)
+            if entry["kind"] != "result":
+                raise TableError("only a result table can be completed: %s" % name)
+            columns = [item["name"] for item in entry["columns"]]
+            rows = [list(row) for row in rows]
+            if not rows:
+                return
+            for row in rows:
+                if len(row) != len(columns):
+                    raise TableError("a row of %s needs %d values" % (name, len(columns)))
+                if any(isinstance(value, (bytes, bytearray)) for value in row):
+                    raise TableError("binary values are not supported in a result")
+            if entry["rows"] + len(rows) > self.max_result_rows:
+                raise TableError("result too large: more than %d rows" % self.max_result_rows)
+            if self._total_rows + len(rows) > self.max_total_rows:
+                raise TableError("tables too large: more than %d rows in total"
+                                 % self.max_total_rows)
+            self._con.set_authorizer(None)
+            self._con.executemany("INSERT INTO %s (%s) VALUES (%s)" % (
+                name, ", ".join(columns), ", ".join("?" for _ in columns)), rows)
+            entry["rows"] += len(rows)
+            self._total_rows += len(rows)
+
+    def delete_rows(self, name, indexes):
+        """Deletes rows of a result table by their index in the stored order (table()): the
+        engine's own correction of a result (42/3: a list of exceptions loses an item the
+        engine computes kept). Raises TableError."""
+        with self._lock:
+            entry = self._tables.get(name)
+            if entry is None:
+                raise TableError("no such table: %s" % name)
+            if entry["kind"] != "result":
+                raise TableError("only a result table can be corrected: %s" % name)
+            rowids = [row[0] for row in
+                      self._con.execute("SELECT rowid FROM %s ORDER BY rowid" % name)]
+            gone = sorted(set(indexes))
+            if any(not 0 <= index < len(rowids) for index in gone):
+                raise TableError("no such row in %s" % name)
+            if not gone:
+                return
+            self._con.set_authorizer(None)
+            self._con.executemany("DELETE FROM %s WHERE rowid = ?" % name,
+                                  [(rowids[index],) for index in gone])
+            entry["rows"] -= len(gone)
+            self._total_rows -= len(gone)
 
     def probe(self, sql, name, column, index, value):
         """The number of rows (at most max_result_rows + 1) a read-only query returns when

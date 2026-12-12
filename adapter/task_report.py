@@ -86,10 +86,15 @@ from xml.sax.saxutils import escape
 import answer_guard
 import arith_check
 import docgen
+import gpu_gate
+import letter_findings
+import period_checks
 import pptx_master
+import rank_claims
 import report_layout
 import source_instruction
 import spelling
+import task_figures
 import templates
 import xlsx
 
@@ -120,9 +125,10 @@ FULL, EXTRACT, WORKBOOK, EMPTY = "full", "extract", "workbook", "empty"
 ROLE_DETAIL = "detail"
 
 DONE, PARTIAL, FAILED, QUESTION = "done", "partial", "failed", "question"
-STOP_CODES = ("model_error", "cancelled", "model_call_limit", "time_limit", "data_missing",
-              "plan_invalid", "check_failed", "incomplete", "unverified", "refine_unverified",
-              "refine_dropped", "no_text", "assumed", "letter_template")
+STOP_CODES = ("model_error", "model_timeout", "model_context", "cancelled", "model_call_limit",
+              "time_limit",
+              "data_missing", "plan_invalid", "check_failed", "incomplete", "unverified",
+              "refine_unverified", "refine_dropped", "no_text", "assumed", "letter_template")
 
 
 class ReportError(Exception):
@@ -158,6 +164,22 @@ TEXT = {
                          "A nyelvi modell nem volt elérhető.",
                          "Sprogmodellen kunne ikke nås.",
                          "Das Sprachmodell war nicht erreichbar."),
+    "stop_model_timeout": ("The language model did not answer in time (it was busy, or the "
+                           "answer grew too long).",
+                           "A nyelvi modell nem válaszolt időben (foglalt volt, vagy a válasz "
+                           "túl hosszú lett).",
+                           "Sprogmodellen svarede ikke i tide (den var optaget, eller svaret "
+                           "blev for langt).",
+                           "Das Sprachmodell hat nicht rechtzeitig geantwortet (es war "
+                           "ausgelastet, oder die Antwort wurde zu lang)."),
+    "stop_model_context": ("The material given to the language model at once was more than it "
+                           "can read in one go; select fewer files.",
+                           "A nyelvi modellnek egyszerre átadott anyag több volt, mint amennyit "
+                           "egyben el tud olvasni; válasszon kevesebb fájlt.",
+                           "Materialet, der blev givet til sprogmodellen på én gang, var mere, "
+                           "end den kan læse i ét stykke; vælg færre filer.",
+                           "Das dem Sprachmodell auf einmal übergebene Material war mehr, als "
+                           "es in einem Durchgang lesen kann; wählen Sie weniger Dateien aus."),
     "stop_cancelled": ("The task was cancelled.", "A feladatot megszakították.",
                        "Opgaven blev annulleret.", "Die Aufgabe wurde abgebrochen."),
     "stop_model_call_limit": ("The task reached its limit of model calls.",
@@ -290,6 +312,34 @@ TEXT = {
                                 "Mit freundlichen Grüßen"),
     "letter_template_signer": ("[signer]", "[aláíró]", "[underskriver]", "[Unterzeichner]"),
     "letter_template_company": ("[company]", "[cég]", "[virksomhed]", "[Firma]"),
+    "letter_findings_rule": (
+        "The letter states every finding of the task ({n} checked by their identifiers)",
+        "A levél a feladat minden megállapítását tartalmazza ({n} ellenőrizve az "
+        "azonosítóik alapján)",
+        "Brevet nævner alle opgavens konstateringer ({n} kontrolleret ud fra deres "
+        "identifikatorer)",
+        "Der Brief nennt alle Feststellungen der Aufgabe ({n} anhand ihrer Kennungen "
+        "geprüft)"),
+    "letter_findings_added": (
+        "The letter writer left out findings of the task even when asked again; the code "
+        "added them from the findings list (check the wording): {items}",
+        "A levélíró újrakérésre is kihagyta a feladat egyes megállapításait; ezeket a kód "
+        "a megállapításlistából pótolta (a megfogalmazást ellenőrizze): {items}",
+        "Brevskriveren udelod nogle af opgavens konstateringer, også efter en ny "
+        "anmodning; koden tilføjede dem fra listen over konstateringer (kontrollér "
+        "formuleringen): {items}",
+        "Der Briefschreiber hat Feststellungen der Aufgabe auch auf erneute Anfrage "
+        "ausgelassen; der Code hat sie aus der Liste der Feststellungen ergänzt (bitte "
+        "die Formulierung prüfen): {items}"),
+    "letter_findings_missing": (
+        "To check: the letter does not state these findings of the task: {items}. "
+        "Complete it before sending.",
+        "Ellenőrizendő: a levél nem tartalmazza a feladat ezen megállapításait: {items}. "
+        "Küldés előtt egészítse ki.",
+        "Skal kontrolleres: brevet nævner ikke disse konstateringer fra opgaven: {items}. "
+        "Udfyld det, før det sendes.",
+        "Zu prüfen: der Brief nennt diese Feststellungen der Aufgabe nicht: {items}. "
+        "Ergänzen Sie ihn vor dem Versand."),
     "status_prose": ("Written from the text of the selected files; nothing was calculated.",
                      "A kiválasztott fájlok szövegéből készült; számítás nem történt.",
                      "Skrevet ud fra teksten i de valgte filer; intet blev beregnet.",
@@ -539,7 +589,56 @@ TEXT = {
         "{where}: az adatsorok összege megegyezik a fájl saját végösszegsorával",
         "{where}: datarækkerne summerer til filens egen totalrække",
         "{where}: die Datenzeilen ergeben die eigene Summenzeile der Datei"),
+    # 41/1 (UC14 .58: the 380 000 Ft of the price list): a failed total names its figures
+    "control_file_total_off": (
+        "{where}: the data rows add up to the file's own total row (the rows give {rows}, "
+        "the total row {total}, difference {difference})",
+        "{where}: az adatsorok összege megegyezik a fájl saját végösszegsorával (a sorok "
+        "összege {rows}, a végösszegsor {total}, eltérés {difference})",
+        "{where}: datarækkerne summerer til filens egen totalrække (rækkerne giver {rows}, "
+        "totalrækken {total}, forskel {difference})",
+        "{where}: die Datenzeilen ergeben die eigene Summenzeile der Datei (die Zeilen "
+        "ergeben {rows}, die Summenzeile {total}, Differenz {difference})"),
     # R-K6: the engine's checks of what the result holds
+    # 42/5 (AE10): rows with a summary word that the figures did not confirm
+    "control_summary_suspect": (
+        "{where}: no row that looks like a subtotal or total (source rows {rows}) is "
+        "counted as a record",
+        "{where}: egyetlen rész- vagy végösszegnek látszó sor (forrássorok: {rows}) sem "
+        "számít adatsornak",
+        "{where}: ingen række, der ligner en subtotal eller total (kilderækker {rows}), "
+        "tælles som en post",
+        "{where}: keine Zeile, die wie eine Zwischen- oder Gesamtsumme aussieht "
+        "(Quellzeilen {rows}), wird als Datensatz gezählt"),
+    # 44/3 (AF4): a sheet's row of the result against the sheet's own total row
+    "control_period_total": (
+        "{table}: the rows that stand for a sheet give the figures of the sheet's own "
+        "total row (differing: {items})",
+        "{table}: a lapokat képviselő sorok a lap saját végösszegsorának (Összeredmény) "
+        "számait adják (eltér: {items})",
+        "{table}: rækkerne, der står for et ark, giver tallene fra arkets egen totalrække "
+        "(afviger: {items})",
+        "{table}: die Zeilen, die für ein Blatt stehen, geben die Zahlen der eigenen "
+        "Summenzeile des Blatts wieder (abweichend: {items})"),
+    "control_period_base": (
+        "{table}: a change of the current part year is computed against the same period "
+        "of the earlier year, not its full year (against the full year: {items})",
+        "{table}: a tárgyév változását az előző év azonos időszakához méri, nem a teljes "
+        "évhez (a teljes évhez mérve: {items})",
+        "{table}: ændringen i det løbende delår beregnes mod samme periode året før, ikke "
+        "hele året (mod hele året: {items})",
+        "{table}: die Veränderung des laufenden Teiljahres wird am gleichen Zeitraum des "
+        "Vorjahres gemessen, nicht am ganzen Jahr (am ganzen Jahr: {items})"),
+    # 45/2 (AG2): figure columns sharing one header, no year or period named
+    "control_period_unsure": (
+        "{table}: the year and period of each figure column of the sheets the rows stand "
+        "for can be read from the file (columns without a year: {items})",
+        "{table}: a lapok számoszlopainak éve és időszaka kiolvasható a fájlból (év nélküli "
+        "oszlopok: {items})",
+        "{table}: året og perioden for hver talkolonne i arkene kan læses i filen "
+        "(kolonner uden år: {items})",
+        "{table}: Jahr und Zeitraum jeder Zahlenspalte der Blätter sind aus der Datei "
+        "ablesbar (Spalten ohne Jahr: {items})"),
     "control_period": (
         "The selected files hold data of the period the request names ({period}; their "
         "dates: {found})",
@@ -554,6 +653,35 @@ TEXT = {
         "{table}: a(z) \u201e{column}\u201d oszlop minden sorban ki van töltve",
         "{table}: kolonnen \u00bb{column}\u00ab er udfyldt i alle rækker",
         "{table}: die Spalte \u201e{column}\u201c ist in jeder Zeile ausgefüllt"),
+    # AG1 (asked_amounts.py): a net or gross amount the request names
+    "control_asked_gross": (
+        "The result gives the gross amount the request asks for",
+        "Az eredmény megadja a kérésben kért bruttó összeget",
+        "Resultatet angiver det bruttobeløb, som anmodningen beder om",
+        "Das Ergebnis nennt den in der Anfrage verlangten Bruttobetrag"),
+    "control_asked_net": (
+        "The result gives the net amount the request asks for",
+        "Az eredmény megadja a kérésben kért nettó összeget",
+        "Resultatet angiver det nettobeløb, som anmodningen beder om",
+        "Das Ergebnis nennt den in der Anfrage verlangten Nettobetrag"),
+    "control_asked_gross_part": (
+        "The result gives the gross amount the request asks for of every document ({n} of "
+        "{of} documents without it)",
+        "Az eredmény minden dokumentumra megadja a kérésben kért bruttó összeget ({of} "
+        "dokumentumból {n} nélküle)",
+        "Resultatet angiver det bruttobeløb, som anmodningen beder om, for hvert dokument "
+        "({n} af {of} dokumenter uden det)",
+        "Das Ergebnis nennt den in der Anfrage verlangten Bruttobetrag für jedes Dokument "
+        "({n} von {of} Dokumenten ohne ihn)"),
+    "control_asked_net_part": (
+        "The result gives the net amount the request asks for of every document ({n} of "
+        "{of} documents without it)",
+        "Az eredmény minden dokumentumra megadja a kérésben kért nettó összeget ({of} "
+        "dokumentumból {n} nélküle)",
+        "Resultatet angiver det nettobeløb, som anmodningen beder om, for hvert dokument "
+        "({n} af {of} dokumenter uden det)",
+        "Das Ergebnis nennt den in der Anfrage verlangten Nettobetrag für jedes Dokument "
+        "({n} von {of} Dokumenten ohne ihn)"),
     # W2: a ranking, breakdown or summary left without a row
     "control_empty_result": (
         "{table}: the table has rows (the source tables have data, yet every row was "
@@ -641,6 +769,33 @@ TEXT = {
         "{items})",
         "{table}: jedes Element der nummerierten Liste der Quellen hat seine Zeile (fehlt: "
         "{items})"),
+    "control_item_codes": (
+        "{table}: every item the request lists has exactly one row (missing: {missing}; "
+        "more than once: {repeated})",
+        "{table}: a kérésben felsorolt minden tételhez pontosan egy sor tartozik (hiányzik: "
+        "{missing}; többször szerepel: {repeated})",
+        "{table}: hvert element, som anmodningen nævner, har præcis én række (mangler: "
+        "{missing}; mere end én gang: {repeated})",
+        "{table}: jedes Element, das die Anfrage nennt, hat genau eine Zeile (fehlt: "
+        "{missing}; mehrfach: {repeated})"),
+    "control_item_listed": (
+        "{table}: the list holds every item of its kind that the matrix \u201c{main}\u201d "
+        "does not hold met (missing: {items})",
+        "{table}: a lista tartalmazza a(z) \u201e{main}\u201d mátrix minden, nem teljesülő "
+        "és a listához illő tételét (hiányzik: {items})",
+        "{table}: listen indeholder alle elementer af sin art, som matricen "
+        "\u00bb{main}\u00ab ikke anser for opfyldt (mangler: {items})",
+        "{table}: die Liste enthält jedes Element ihrer Art, das die Matrix \u201e{main}\u201c "
+        "nicht als erfüllt führt (fehlt: {items})"),
+    "control_item_against": (
+        "{table}: holds no item open that the matrix \u201c{main}\u201d holds met "
+        "(contradicted: {items})",
+        "{table}: nem tart nyitottnak olyan tételt, amely a(z) \u201e{main}\u201d mátrix "
+        "szerint teljesül (ellentmond: {items})",
+        "{table}: angiver intet element som åbent, som matricen \u00bb{main}\u00ab anser for "
+        "opfyldt (modstrid: {items})",
+        "{table}: führt kein Element als offen, das die Matrix \u201e{main}\u201c als erfüllt "
+        "führt (Widerspruch: {items})"),
     "control_item_shortfall": (
         "{table}: every figure beyond the threshold the sources set for its item is marked "
         "as not met (unmarked: {items})",
@@ -650,6 +805,35 @@ TEXT = {
         "markeret som ikke opfyldt (umarkeret: {items})",
         "{table}: jeder Wert, der den in den Quellen festgelegten Schwellenwert seines "
         "Elements nicht einhält, ist als nicht erfüllt markiert (nicht markiert: {items})"),
+    # 40/4 (UC16 .57): facts the engine computed from the source tables
+    "control_item_unregistered": (
+        "{table}: every record the evidence refers to that its register does not hold is "
+        "marked as missing (unmarked: {items})",
+        "{table}: minden olyan igazolás, amelyre a bizonyíték hivatkozik, de a "
+        "nyilvántartásban nem szerepel, hiányzóként van jelölve (jelöletlen: {items})",
+        "{table}: hver post, som dokumentationen henviser til, men som ikke findes i "
+        "registret, er markeret som manglende (umarkeret: {items})",
+        "{table}: jeder Nachweis, auf den sich der Beleg bezieht, der aber im Register "
+        "fehlt, ist als fehlend markiert (nicht markiert: {items})"),
+    "control_item_availability": (
+        "{table}: every month whose availability, computed from the capacity plan, is "
+        "below the item's threshold is marked as not met (unmarked: {items})",
+        "{table}: minden hónap, amelyben a kapacitástervből számolt rendelkezésre állás a "
+        "tétel küszöbe alatt van, nem teljesülőként van jelölve (jelöletlen: {items})",
+        "{table}: hver måned, hvor rådigheden beregnet ud fra kapacitetsplanen ligger under "
+        "elementets tærskel, er markeret som ikke opfyldt (umarkeret: {items})",
+        "{table}: jeder Monat, in dem die aus dem Kapazitätsplan berechnete Verfügbarkeit "
+        "unter dem Schwellenwert des Elements liegt, ist als nicht erfüllt markiert (nicht "
+        "markiert: {items})"),
+    "control_item_state": (
+        "{table}: the status of every row agrees with its own finding (contradicted: "
+        "{items})",
+        "{table}: minden sor állapota összhangban van a saját megállapításával "
+        "(ellentmond: {items})",
+        "{table}: hver rækkes status stemmer med dens egen konstatering (modstrid: "
+        "{items})",
+        "{table}: der Status jeder Zeile stimmt mit ihrem eigenen Befund überein "
+        "(Widerspruch: {items})"),
     # X26: a compliance matrix's "met" without a commitment of its own requirement
     "control_compliance": (
         "{table}: every \u201cmet\u201d status of the column \u201c{column}\u201d rests on a "
@@ -662,6 +846,104 @@ TEXT = {
         "{table}: jeder Status \u201eerfüllt\u201c der Spalte \u201e{column}\u201c beruht auf "
         "einer Zusage zur eigenen Anforderung ({n} Zeilen korrigiert, nicht belegt: "
         "{items})"),
+    # 36/2: a status whose reasoning states a figure the requirement's row does not, opens
+    # with the opposite verdict, quotes another requirement, or counts too few records
+    "control_reasoning": (
+        "{table}: every status of the column \u201c{column}\u201d follows from the "
+        "requirement's own row and the commitment (corrected in {n} rows: {items})",
+        "{table}: a(z) \u201e{column}\u201d oszlop minden állapota a követelmény saját "
+        "sorából és a vállalásból következik ({n} sor javítva: {items})",
+        "{table}: hver status i kolonnen \u00bb{column}\u00ab følger af kravets egen række og "
+        "tilsagnet ({n} rækker rettet: {items})",
+        "{table}: jeder Status der Spalte \u201e{column}\u201c folgt aus der eigenen Zeile der "
+        "Anforderung und der Zusage ({n} Zeilen korrigiert: {items})"),
+    "control_item_aligned": (
+        "{table}: each row holds its own item's content, by its code, as in the matrix "
+        "\u201c{main}\u201d (other or no content: {items})",
+        "{table}: minden sora a saját tételének tartalmát tartalmazza, kód szerint, a(z) "
+        "\u201e{main}\u201d mátrix szerint (más vagy hiányzó tartalom: {items})",
+        "{table}: hver række indeholder sit eget elements indhold efter kode, som i matricen "
+        "\u00bb{main}\u00ab (andet eller intet indhold: {items})",
+        "{table}: jede Zeile enthält den Inhalt ihres eigenen Elements, nach Code, wie in der "
+        "Matrix \u201e{main}\u201c (anderer oder kein Inhalt: {items})"),
+    "control_cell_table": (
+        "{table}: every cell of the column \u201c{column}\u201d holds one value, not a "
+        "table row (table rows: {items})",
+        "{table}: a(z) \u201e{column}\u201d oszlop minden cellája egy értéket tartalmaz, nem "
+        "táblázatsort (táblázatsor: {items})",
+        "{table}: hver celle i kolonnen \u00bb{column}\u00ab indeholder én værdi, ikke en "
+        "tabelrække (tabelrækker: {items})",
+        "{table}: jede Zelle der Spalte \u201e{column}\u201c enthält einen Wert, keine "
+        "Tabellenzeile (Tabellenzeilen: {items})"),
+    # 35/3: the tables of one result agree with its matrix
+    "control_sync": (
+        "{table}: its statuses agree with the matrix \u201c{main}\u201d (set to the matrix's "
+        "status in {n} rows: {items})",
+        "{table}: az állapotai egyeznek a(z) \u201e{main}\u201d mátrixéval ({n} sorban a "
+        "mátrix ítélete került be: {items})",
+        "{table}: dens statusser stemmer overens med matricen \u00bb{main}\u00ab (sat til "
+        "matricens status i {n} rækker: {items})",
+        "{table}: ihre Status stimmen mit der Matrix \u201e{main}\u201c überein (in {n} "
+        "Zeilen auf den Status der Matrix gesetzt: {items})"),
+    # 38/2: a list of exceptions completed from its matrix
+    "control_completed": (
+        "{table}: it lists every item the matrix \u201c{main}\u201d does not hold met "
+        "({n} missing rows added from the matrix: {items})",
+        "{table}: felsorol minden tételt, amelyet a(z) \u201e{main}\u201d mátrix nem tekint "
+        "teljesültnek ({n} hiányzó sor került be a mátrixból: {items})",
+        "{table}: den oplister alle elementer, som matricen \u00bb{main}\u00ab ikke anser for "
+        "opfyldt ({n} manglende rækker tilføjet fra matricen: {items})",
+        "{table}: sie führt jedes Element auf, das die Matrix \u201e{main}\u201c nicht als "
+        "erfüllt ansieht ({n} fehlende Zeilen aus der Matrix ergänzt: {items})"),
+    # 41/1: a list completed by rule from the table listing all the items
+    "control_completed_items": (
+        "{table}: it holds every item of \u201c{main}\u201d it should by the rules of the "
+        "documents ({n} missing rows added: {items})",
+        "{table}: tartalmazza a(z) \u201e{main}\u201d minden tételét, amelyet a dokumentumok "
+        "szabályai szerint tartalmaznia kell ({n} hiányzó sor került be: {items})",
+        "{table}: den indeholder alle elementer i \u00bb{main}\u00ab, som den ifølge "
+        "dokumenternes regler skal indeholde ({n} manglende rækker tilføjet: {items})",
+        "{table}: sie enthält jedes Element von \u201e{main}\u201c, das sie nach den Regeln "
+        "der Dokumente enthalten muss ({n} fehlende Zeilen ergänzt: {items})"),
+    # 46/3 (AG5): a checklist the request asks for, built by rule after its step failed
+    "control_checklist_built": (
+        "{table}: the checklist the request asks for was not made by the model; it was "
+        "built by the rules of the documents from \u201c{main}\u201d ({n} items: {items})",
+        "{table}: a kért ellenőrzőlistát nem a modell készítette; a dokumentumok szabályai "
+        "szerint a(z) \u201e{main}\u201d tételeiből épült ({n} tétel: {items})",
+        "{table}: den ønskede tjekliste blev ikke lavet af modellen; den er bygget efter "
+        "dokumenternes regler ud fra \u00bb{main}\u00ab ({n} punkter: {items})",
+        "{table}: die verlangte Checkliste stammt nicht vom Modell; sie wurde nach den "
+        "Regeln der Dokumente aus \u201e{main}\u201c aufgebaut ({n} Positionen: {items})"),
+    # 42/3: a list of exceptions without the items the engine computes kept
+    "control_cleared": (
+        "{table}: it lists no item whose commitment keeps the requirement by the system's "
+        "computation ({n} rows taken off: {items})",
+        "{table}: nem szerepel benne olyan tétel, amelynek a vállalása a rendszer számítása "
+        "szerint teljesíti a követelményt ({n} sor került ki: {items})",
+        "{table}: den indeholder ingen elementer, hvis tilsagn opfylder kravet ifølge "
+        "systemets beregning ({n} rækker fjernet: {items})",
+        "{table}: sie enthält kein Element, dessen Zusage die Anforderung nach der "
+        "Berechnung des Systems erfüllt ({n} Zeilen entfernt: {items})"),
+    # 44/7: the figures the box computes itself over every row of the files
+    "control_box_surplus": (
+        "The result states the unbilled surplus of {client} the system computed over every "
+        "row of the files: {value}",
+        "Az eredmény tartalmazza a(z) {client} nem számlázott többletét, ahogy a rendszer a "
+        "fájlok minden sorából kiszámította: {value}",
+        "Resultatet angiver det ufakturerede merbeløb for {client}, som systemet har "
+        "beregnet ud fra alle filernes rækker: {value}",
+        "Das Ergebnis nennt den nicht abgerechneten Mehrbetrag von {client}, wie ihn das "
+        "System aus allen Zeilen der Dateien berechnet hat: {value}"),
+    "control_box_margin": (
+        "The result states the margin of {client} the system computed over every row of "
+        "the files: {value}",
+        "Az eredmény tartalmazza a(z) {client} fedezetét, ahogy a rendszer a fájlok minden "
+        "sorából kiszámította: {value}",
+        "Resultatet angiver dækningsbidraget for {client}, som systemet har beregnet ud fra "
+        "alle filernes rækker: {value}",
+        "Das Ergebnis nennt den Deckungsbeitrag von {client}, wie ihn das System aus allen "
+        "Zeilen der Dateien berechnet hat: {value}"),
     # R-M9: a refinement's correction, compared with the result it refines
     "control_refine_column": (
         "{table}: the requested correction changed the column \u201c{column}\u201d (its values "
@@ -761,6 +1043,24 @@ TEXT = {
         "Diese Tabellen ließen sich nicht über die Stapel zusammenführen (ein Durchschnitt, "
         "ein Anteil oder eine Rangfolge, oder nicht jeder Stapel hat sie berechnet) und "
         "stehen je Stapel da: {names}."),
+    "batch_amounts": (
+        "The count and the totals of the documents were computed by the code from the "
+        "amounts their texts write (first tables), not by the language model.",
+        "A dokumentumok darabszámát és összegeit a rendszer számolta ki a szövegükben "
+        "szereplő összegekből (első táblák), nem a nyelvi modell.",
+        "Dokumenternes antal og summer blev beregnet af systemet ud fra de beløb, deres "
+        "tekster angiver (første tabeller), ikke af sprogmodellen.",
+        "Anzahl und Summen der Dokumente hat das System aus den Beträgen in ihren Texten "
+        "berechnet (erste Tabellen), nicht das Sprachmodell."),
+    "batch_left_out": (
+        "Left out, as they cover only their batch's files (or their batch did not finish) "
+        "and the tables above count every document: {names}.",
+        "Kimaradtak, mert csak a kötegük fájljaira vonatkoznak (vagy a kötegük nem "
+        "fejeződött be), a fenti táblák pedig minden dokumentumot számba vesznek: {names}.",
+        "Udeladt, da de kun dækker deres portions filer (eller deres portion ikke blev "
+        "færdig), og tabellerne ovenfor tæller alle dokumenter: {names}.",
+        "Weggelassen, da sie nur die Dateien ihres Stapels erfassen (oder ihr Stapel nicht "
+        "fertig wurde) und die Tabellen oben jedes Dokument zählen: {names}."),
     "first_files": (
         "The selection has {files} files; only the first {read} of them (in path order) were "
         "read, the limit of one run.",
@@ -775,6 +1075,25 @@ TEXT = {
         "A kijelölésből csak ezeket a fájltípusokat olvasta: {types}.",
         "Kun disse filtyper i udvalget blev læst: {types}.",
         "Nur diese Dateitypen der Auswahl wurden gelesen: {types}."),
+    # 42/7 (AE6): office_agent's JUDGED_NOTE and BEYOND_NOTE, worded by the code
+    "judged_deviation": (
+        "A commitment that differs from its requirement is shown as a deviation, not asked "
+        "as a question; whether to accept it is among the questions to clarify.",
+        "A követelménytől eltérő vállalás eltérésként szerepel, nem kérdésként; az "
+        "elfogadásáról a tisztázandó kérdések között lehet dönteni.",
+        "Et tilsagn, der afviger fra sit krav, vises som en afvigelse, ikke som et "
+        "spørgsmål; om det kan accepteres, hører til de spørgsmål, der skal afklares.",
+        "Eine Zusage, die von ihrer Anforderung abweicht, steht als Abweichung da, nicht als "
+        "Frage; ob sie akzeptiert wird, gehört zu den zu klärenden Fragen."),
+    "beyond_list": (
+        "The source list has no item {codes}; the list is taken as the selected files hold "
+        "it.",
+        "A forráslistában nincs {codes} tétel; a lista úgy szerepel, ahogy a kijelölt "
+        "fájlok tartalmazzák.",
+        "Kildelisten har ingen post {codes}; listen er taget, som de valgte filer indeholder "
+        "den.",
+        "Die Quellliste hat keinen Eintrag {codes}; die Liste gilt so, wie die ausgewählten "
+        "Dateien sie enthalten."),
     "table": ("table {table}", "{table} tábla", "tabel {table}", "Tabelle {table}"),
     "document": ("document", "dokumentum", "dokument", "Dokument"),
     # F2 (R-M12): a scheduled run, and the mark of a file saved without approval
@@ -910,6 +1229,8 @@ def display(value, fmt, lang, codes=None):
             return body + ("%" if lang in ("en", "hu") else "\u00a0%")
         if fmt == "auto":
             return _auto_text(value, lang)
+        if fmt == "year":
+            return str(int(value))
     return str(value)
 
 
@@ -1095,6 +1416,25 @@ def ungrounded(text, grounding):
 
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])[ \t]+|\n")
+# 40/5 (UC14 .57): "az árrészlet konzisztens" in the summary of a run whose control of the
+# price list failed. Beside a failed control, the editor's words that the result is
+# consistent, flawless or passed every control are left out.
+_CLEAN_CLAIM = re.compile(
+    r"(?<![\w-])(?:konzisztens\w*|ellentmondásmentes\w*|hibátlan\w*|consistent|"
+    r"konsistent\w*|konsistens|flawless|fehlerfrei\w*|fejlfri\w*|"
+    r"minden (?:ellenőrzés|kontroll)\w* (?:teljesült|rendben|sikeres)\w*|"
+    r"all (?:the )?(?:controls|checks) (?:passed|were met)|"
+    r"alle (?:Kontrollen|Prüfungen) (?:bestanden|erfüllt)|"
+    r"alle kontroller (?:bestået|opfyldt|er opfyldt))", re.IGNORECASE)
+_NEGATED = re.compile(r"(?<![\w-])(?:nem|not|nicht|ikke|kein\w*|never|soha)\s+$", re.IGNORECASE)
+
+
+def clean_claims(text):
+    """The spans of `text` that call the result consistent or every control passed (40/5),
+    not negated ("nem konzisztens")."""
+    return [(match.start(), match.end(), match.group(0))
+            for match in _CLEAN_CLAIM.finditer(text or "")
+            if not _NEGATED.search(text[max(0, match.start() - 12):match.start()])]
 
 
 def remove_sentences(text, spans):
@@ -1232,12 +1572,22 @@ def _spec_fields(table, origin, keys, specs):
     return fields
 
 
-def _tables(result):
+def _tables(result, lang="en"):
     tables = []
     specs = _specs(result)
+    labels = task_figures.LABELS.get(lang) or task_figures.LABELS["en"]
     for index, table in enumerate(result.get("tables") or [], 1):
         rows = [list(row) for row in table.get("rows") or []]
         columns = [str(label) for label in table.get("columns") or []]
+        # 47/2 (AG7, UC39): the box's figure codes in the task language, also in a plan's
+        # table taken from it (a "figure" column of nothing but those codes)
+        if "figure" in columns:
+            at = columns.index("figure")
+            values = {row[at] for row in rows if at < len(row) and row[at] not in (None, "")}
+            if values and all(isinstance(v, str) and v in labels for v in values):
+                for row in rows:
+                    if at < len(row) and row[at] in labels:
+                        row[at] = labels[row[at]]
         formats = resolve_formats(table.get("formats"), rows)[:len(columns)] or \
             ["auto"] * len(columns)
         formats += ["auto"] * (len(columns) - len(formats))
@@ -1328,6 +1678,29 @@ def _code_values(tables):
     return values
 
 
+def _total_figures(sample, lang):
+    """{rows, total, difference} of a failed file total control's rows (41/1), each
+    measure's figures joined; None without them."""
+    sample = sample or {}
+    columns = sample.get("columns") or []
+    wanted = ("engine_total", "file_total", "difference")
+    if not all(name in columns for name in wanted):
+        return None
+    found = {name: [] for name in wanted}
+    for row in sample.get("rows") or []:
+        values = [row[columns.index(name)] if columns.index(name) < len(row) else None
+                  for name in wanted]
+        if not all(_is_number(value) for value in values):
+            continue
+        for name, value in zip(wanted, values):
+            decimals = 0 if float(value) == int(value) else 2
+            found[name].append(number_text(value, decimals, lang))
+    if not found["difference"]:
+        return None
+    return {"rows": "; ".join(found["engine_total"]), "total": "; ".join(found["file_total"]),
+            "difference": "; ".join(found["difference"])}
+
+
 def _controls(result, lang="en"):
     controls = []
     for record in result.get("recipes") or []:
@@ -1340,11 +1713,16 @@ def _controls(result, lang="en"):
         wording = control.get("wording") or {}
         if wording.get("key") in TEXT:
             # the engine's own control is worded by the code, not by the editor
-            controls.append({"kind": "task", "rule": phrase(
-                wording["key"], lang, **{key: value for key, value in wording.items()
-                                         if key != "key"}),
-                "status": control.get("status"), "rows": control.get("rows"),
-                "worded": True})
+            key, values = wording["key"], {key: value for key, value in wording.items()
+                                           if key != "key"}
+            if key == "control_file_total" and control.get("status") == "failed":
+                figures = _total_figures(control.get("sample"), lang)
+                if figures:
+                    key = "control_file_total_off"
+                    values.update(figures)
+            controls.append({"kind": "task", "rule": phrase(key, lang, **values),
+                             "status": control.get("status"), "rows": control.get("rows"),
+                             "worded": True})
             continue
         controls.append({"kind": "task", "rule": str(control.get("rule") or ""),
                          "status": control.get("status"), "rows": control.get("rows")})
@@ -1422,6 +1800,16 @@ def _step_label(item):
 # office_agent.UNVERIFIED_NOTE, as the engine writes it into the plan's assumptions
 _UNVERIFIED = re.compile(r"^\w+: the value could not be found in the request or the "
                          r"documents$")
+# office_agent.JUDGED_NOTE and BEYOND_NOTE: an internal question name and English words
+# (42/7, AE6, UC14 "kov_13_kovetelmeny: the source list ends before KOV-13"), worded by
+# the code instead (engine_notes)
+_JUDGED = re.compile(r"^\w+: a commitment that differs from its requirement is a finding\b")
+_BEYOND = re.compile(r"^\w+: the source list ends before (.+?); the list is taken as the "
+                     r"selected files hold it$")
+# 42/7 (AE6, UC14 "no commitment"): the English placeholders office_agent's prompt has the
+# model write into a matrix cell, as a report in another language shows them
+_PLACEHOLDERS = {"no commitment": ("nincs vállalás", "intet tilsagn", "keine Zusage"),
+                 "missing": ("hiányzik", "mangler", "fehlt")}
 # Units that are a value's type rather than its unit, and the unit of a share.
 _TYPE_UNITS = frozenset(("date", "text", "string", "number", "integer", "int", "float",
                          "bool", "boolean", "flag", "code", "none", "null"))
@@ -1457,7 +1845,7 @@ def param_value(row, lang):
 def _base(result, lang):
     plan = result.get("plan") or {}
     stop = result.get("error") or None
-    tables = _tables(result)
+    tables = _tables(result, lang)
     return {
         "version": VERSION, "lang": lang, "status": result.get("status"),
         "request": result.get("request"), "title": "", "summary": "", "sections": [],
@@ -1474,6 +1862,7 @@ def _base(result, lang):
         # an AI in a source (_mark_instructions())
         "assumptions": [str(item) for item in plan.get("assumptions") or []
                         if not _UNVERIFIED.match(str(item)) and
+                        not _JUDGED.match(str(item)) and not _BEYOND.match(str(item)) and
                         not answer_guard.is_foreign_note(str(item)) and
                         not source_instruction.is_note(str(item))],
         "not_covered": [str(item) for item in plan.get("not_covered") or []],
@@ -1661,14 +2050,20 @@ def translation_ok(source, translated):
 
 
 def _apply_translations(report, items, refs, translations):
-    def pick(key, fallback):
+    """Puts the editor's translations in place; [(holder, key, index)] of the labels it
+    took from the editor (41/5: spelling-checked by _spell, never a source's header)."""
+    edited = []
+
+    def pick(key, fallback, where=None):
         value = translations.get(key) if key else None
         if key and translation_ok(items.items[key], value):
+            if where is not None:
+                edited.append(where)
             return value.strip()
         return fallback
 
-    def column(key, label, origin):
-        picked = pick(key, label)
+    def column(key, label, origin, where):
+        picked = pick(key, label, where)
         # a task query's alias, even one the editor gave back as it was, reads as a label
         return pretty_label(picked) if origin == "plan" else picked
 
@@ -1678,17 +2073,18 @@ def _apply_translations(report, items, refs, translations):
         own = wording.get("labels") or []
         sourced = table.get("sourced") or []
         table["name"] = (wording.get("title") or {}).get(lang) or (
-            pick(title, table["name"]) if table["origin"] == "recipe"
-            else pretty_label(pick(title, table["name"])))
+            pick(title, table["name"], (table, "name", None)) if table["origin"] == "recipe"
+            else pretty_label(pick(title, table["name"], (table, "name", None))))
         table["columns"] = [
             (own[index].get(lang) if index < len(own) else None) or
             (label if _kept_header(sourced, index, label) else
-             column(key, label, "plan" if _identifier(label) else table["origin"]))
+             column(key, label, "plan" if _identifier(label) else table["origin"],
+                    (table, "columns", index)))
             for index, (key, label) in enumerate(zip(labels, table["columns"]))]
-    report["codes"] = {value: pick(key, value.replace("_", " "))
+    report["codes"] = {value: pick(key, value.replace("_", " "), (report, "codes", value))
                        for value, key in refs["codes"].items()}
     for control, key in zip(report["controls"], refs["controls"]):
-        control["rule"] = pick(key, control["rule"])
+        control["rule"] = pick(key, control["rule"], (control, "rule", None))
     report["assumptions"] = [pick(key, item) for key, item in
                              zip(refs["assumptions"], report["assumptions"])]
     report["not_covered"] = [pick(key, item) for key, item in
@@ -1696,10 +2092,11 @@ def _apply_translations(report, items, refs, translations):
     for question, key in zip(report["open_questions"], refs["questions"]):
         question["question"] = pick(key, question["question"])
     for method, key in zip(report["methods"], refs["methods"]):
-        method["title"] = pick(key, method["title"])
+        method["title"] = pick(key, method["title"], (method, "title", None))
     for row, (name_key, unit_key) in zip(report["parameters"], refs["parameters"]):
-        row["label"] = pretty_label(pick(name_key, row["label"]))
-        row["unit_label"] = pick(unit_key, param_unit(row))
+        row["label"] = pretty_label(pick(name_key, row["label"], (row, "label", None)))
+        row["unit_label"] = pick(unit_key, param_unit(row), (row, "unit_label", None))
+    return edited
 
 
 # -- the editor ------------------------------------------------------------------------
@@ -1898,13 +2295,88 @@ def _check(found, grounding):
     return total, bad
 
 
+def _written_figures(text):
+    """(value, tolerance) of every number a text writes, each way it reads."""
+    out = []
+    for _, _, _, body, scale in numbers_in(text):
+        for value, decimals in _readings(body):
+            out.append((value * scale, 0.5 * 10 ** -decimals * scale * (1 + 1e-9)))
+    return out
+
+
+def _written_groups(text):
+    """[(value, tolerance), ...] of each number a text writes, every way it reads."""
+    out = []
+    for _, _, _, body, scale in numbers_in(text):
+        out.append([(value * scale, 0.5 * 10 ** -decimals * scale * (1 + 1e-9))
+                    for value, decimals in _readings(body)])
+    return out
+
+
+def _periods(found, refs):
+    """45/2 (AG2): {where: [finding]} of the sentences that measure the part year against
+    the earlier full year, or give a sheet an amount its total row does not hold
+    (period_checks.claims)."""
+    out = {}
+    if not refs:
+        return out
+    for where, value in _texts(found):
+        wrong = period_checks.claims(value, refs, _written_groups)
+        if wrong:
+            out[where] = wrong
+    return out
+
+
+def _period_asks(periods):
+    asks = []
+    for wrong in [item for items in periods.values() for item in items][:4]:
+        name = wrong["name"] or "all sheets together"
+        if wrong["kind"] == "base":
+            asks.append("Your text gives %s for %s: that is the change against the full year "
+                        "%s, but the current year runs only to the end of its period. Compare "
+                        "the same periods: against the same period of %s it is %s." % (
+                            wrong["said"], name, wrong["year"], wrong["year"], wrong["want"]))
+        elif wrong["kind"] == "rows":
+            asks.append("Your text gives %s for %s: that is computed from the sums of the "
+                        "sheet's rows, which do not add up to its own total row. Compute it "
+                        "from the total row's figures: against the same period of %s it is "
+                        "%s." % (wrong["said"], name, wrong["year"], wrong["want"]))
+        else:
+            asks.append("Your text gives %s for %s, but the sheet's own total row gives %s "
+                        "(%s): write the total row's figure." % (
+                            wrong["said"], name, wrong["want"], wrong["column"]))
+    return asks
+
+
+def _ranks(found, report):
+    """44/3 (AF4): {where: [finding]} of the sentences that rank a table's rows otherwise
+    than the table does (rank_claims.misranked)."""
+    out = {}
+    for where, value in _texts(found):
+        wrong = rank_claims.misranked(value, report["tables"], _written_figures)
+        if wrong:
+            out[where] = wrong
+    return out
+
+
+def _remove_from(found, where, spans):
+    kind, _, index = where.partition(":")
+    if kind in ("title", "summary"):
+        found[kind], removed = remove_sentences(found[kind], spans)
+    else:
+        section = found["sections"][int(index)]
+        field = "heading" if kind == "heading" else "text"
+        section[field], removed = remove_sentences(section[field], spans)
+    return removed
+
+
 def _call(model, system, user, history=None):
     reply = model(system, user, history=history, num_predict=EDITOR_NUM_PREDICT,
                   timeout=EDITOR_TIMEOUT)
     return reply.get("content") if isinstance(reply, dict) else reply
 
 
-def _edit(report, result, model, grounding, items, background=""):
+def _edit(report, result, model, grounding, items, background="", periods=()):
     editor = report["editor"]
     system = editor_system(report["lang"]) + ("\n\n" + background if background else "")
     user = editor_prompt(report, result, items)
@@ -1933,9 +2405,18 @@ def _edit(report, result, model, grounding, items, background=""):
                 "numbers": total, "grounded": total - sum(len(v) for v in bad.values())}
         missing = _missing_translations(report, items, translations)
         english = _english_words(report, found, user)
-        if not bad and not missing and not english:
+        ranks = _ranks(found, report)
+        wrong_periods = _periods(found, periods)
+        if not bad and not missing and not english and not ranks and not wrong_periods:
             break
-        asks = []
+        asks = _period_asks(wrong_periods)
+        for wrong in [item for found_ranks in ranks.values() for item in found_ranks][:4]:
+            asks.append("Your text names %s as the %s rows of the table \"%s\" by \"%s\", but "
+                        "the table's own order gives %s: name the rows in the table's order "
+                        "(read them off the table, never pick them)." % (
+                            ", ".join(wrong["named"]),
+                            "largest" if wrong["largest_first"] else "smallest (most negative)",
+                            wrong["table"], wrong["column"], ", ".join(wrong["expected"])))
         if bad:
             written = []
             for spans in bad.values():
@@ -2038,6 +2519,41 @@ def replace_names(text, names):
     return pattern.sub(lambda match: names[match.group(1)], text)
 
 
+def engine_notes(result, lang):
+    """42/7 (AE6): office_agent's notes on the questions it dropped (JUDGED_NOTE,
+    BEYOND_NOTE: an internal question name and English words), worded by the code in the
+    report's language, each once."""
+    notes = []
+    for item in (result.get("plan") or {}).get("assumptions") or []:
+        beyond = _BEYOND.match(str(item))
+        note = phrase("judged_deviation", lang) if _JUDGED.match(str(item)) else \
+            phrase("beyond_list", lang, codes=beyond.group(1)) if beyond else None
+        if note and note not in notes:
+            notes.append(note)
+    return notes
+
+
+def _placeholder_cells(report):
+    """42/7 (AE6, UC14 "no commitment"): a text cell that is only one of the English
+    placeholders the engine's prompt asks for, in the report's language; the result keeps
+    the English one (compliance_guard and offer_lookup read it)."""
+    if report["lang"] == "en":
+        return
+    index = LANGS.index(report["lang"]) - 1
+    for table in report["tables"]:
+        formats = table.get("formats") or []
+        texts = [column for column, fmt in enumerate(formats) if fmt in ("auto", "text")]
+        for row in table["rows"]:
+            for column in texts:
+                cell = row[column] if column < len(row) else None
+                words = _PLACEHOLDERS.get(cell.strip().lower()) \
+                    if isinstance(cell, str) else None
+                if words:
+                    word = words[index]
+                    row[column] = word[:1].upper() + word[1:] if cell.strip()[:1].isupper() \
+                        else word
+
+
 def coverage_notes(result, lang):
     """What a task over a large selection read (R-K3), worded by the code: the batches
     and what was combined, the first files only, the file types only."""
@@ -2050,6 +2566,11 @@ def coverage_notes(result, lang):
         if batching.get("per_batch"):
             notes.append(phrase("per_batch", lang, names=", ".join(
                 str(name) for name in batching["per_batch"])))
+        if batching.get("amounts"):
+            notes.append(phrase("batch_amounts", lang))
+        if batching.get("left_out"):
+            notes.append(phrase("batch_left_out", lang, names=", ".join(
+                str(name) for name in batching["left_out"])))
     elif batching.get("mode") == "first":
         notes.append(phrase("first_files", lang, files=batching.get("files") or 0,
                             read=batching.get("read") or 0))
@@ -2070,7 +2591,9 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     found, translations = None, {}
     if model is not None and result.get("status") != QUESTION:
         grounding = grounding_of(result, store, texts)
-        found, translations = _edit(report, result, model, grounding, items, background)
+        periods = period_checks.text_refs(store) if store is not None else []
+        found, translations = _edit(report, result, model, grounding, items, background,
+                                    periods)
         if found is not None:
             total, bad = _check(found, grounding)
             check = report["number_check"]
@@ -2084,9 +2607,38 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
                     field = "heading" if kind == "heading" else "text"
                     section[field], removed = remove_sentences(section[field], spans)
                 check["removed"] += removed
+            # 44/3 (AF4): a ranking the editor did not set right goes, as a figure would
+            for where, wrong in _ranks(found, report).items():
+                text = dict(_texts(found))[where]
+                spans = [(at, at + 1, "") for item in wrong
+                         for at in [item["start"]] + [i + 1 for i in range(item["start"],
+                                                                           item["end"] - 1)
+                                                      if text[i] == "\n"]]
+                removed = _remove_from(found, where, spans)
+                report["editor"].setdefault("misranked", []).extend(removed)
+            # 45/2 (AG2): a sentence still measuring against the full year, or still giving
+            # a sheet a figure its total row does not hold, goes
+            for where, wrong in _periods(found, periods).items():
+                spans = [(item["start"], item["start"] + 1, "") for item in wrong]
+                removed = _remove_from(found, where, spans)
+                report["editor"].setdefault("period_claims", []).extend(removed)
+            if any(control.get("status") == "failed" for control in report["controls"]):
+                # 40/5: no "consistent" beside a failed control
+                for where, value in _texts(found):
+                    spans = clean_claims(value)
+                    if not spans:
+                        continue
+                    kind, _, index = where.partition(":")
+                    if kind in ("title", "summary"):
+                        found[kind], removed = remove_sentences(found[kind], spans)
+                    else:
+                        section = found["sections"][int(index)]
+                        field = "heading" if kind == "heading" else "text"
+                        section[field], removed = remove_sentences(section[field], spans)
+                    report["editor"].setdefault("contradicted", []).extend(removed)
     report["editor"]["status"] = "written" if found is not None else \
         ("failed" if model is not None and result.get("status") != QUESTION else "none")
-    _apply_translations(report, items, refs, translations)
+    edited = _apply_translations(report, items, refs, translations)
     _readable_headers(report, _source_headers(store), lang)
     _accented_headers(report, store, texts, result.get("request"), lang)
     names = plain_names(report, result)
@@ -2104,6 +2656,8 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
                               for row in report["parameters"]
                               if row.get("source") == "unverified"]
     report["assumptions"] += summary_notes(report["sources"], lang)
+    report["assumptions"] += engine_notes(result, lang)
+    _placeholder_cells(report)
     report["assumptions"] += [phrase("refine_restored", lang, table=table["name"])
                               for table in report["tables"] if table.get("restored")]
     if found is not None:
@@ -2122,8 +2676,11 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     if rest:
         report["sections"].append({"heading": phrase("tables", lang), "text": "",
                                    "tables": rest})
+    _collapse(report)
     _fix_english(report, result, store, texts, model)
-    _spell(report, result, model, store, texts)
+    planned = _plan_labels(report, edited, store)
+    _near_source_labels(report, result, store, texts, planned)
+    _spell(report, result, model, store, texts, labels=list(edited) + planned)
     _mark_scripts(report, result, store, texts, engine=True)
     _mark_instructions(report, result, store, texts)
     _screen_texts(report)
@@ -2163,12 +2720,15 @@ PROSE_TABLE_ROWS = 40   # the rows of a table given to the writer of a letter
 _LIST_MARK = re.compile(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+")
 
 
-def prose_prompt(result, texts, context=None):
+def prose_prompt(result, texts, context=None, findings=()):
     import office_agent
     lines = ["REQUEST:", str(result.get("request") or "")[:3000]]
     if context:
         # W5: a refinement rewrites the result it refines (task_context.build)
         lines += ["", str(context)]
+    if findings:
+        # 36/3 (Z4): the letter is written from the task's findings
+        lines += ["", letter_findings.prompt_block(findings)]
     filled = [table for table in result.get("tables") or [] if table.get("rows")]
     if filled:
         # X47: a letter's points the steps put in a table are material for its text
@@ -2186,7 +2746,8 @@ def prose_prompt(result, texts, context=None):
 
 
 def describe_prose(result, model, lang=None, store=None, texts=(), background="",
-                   context=None, letter=False, stands_for=()):
+                   context=None, letter=False, stands_for=(), findings=None,
+                   findings_error=None):
     """R-M16: the report of a task that calculates nothing: its text written from the
     documents (`texts`, [(path, text)]) by one model call and one correction, every
     number checked against the sources and the request (a sentence holding one they do
@@ -2196,7 +2757,12 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     (X47): the text is a running letter (PROSE_LETTER), its parts without headings and
     the .docx without the summary. `stands_for` (34/3): the names of the steps the text
     itself stands for (a letter the planner planned as a step): they are not listed as
-    not computed."""
+    not computed. `findings` (36/3, Z4): a letter's findings (letter_findings_of): the
+    writer gets them, a finding its letter leaves out is asked for in the correction,
+    then added by the code or flagged (_settle_findings); `findings_error`: why the list
+    could not be made."""
+    checking = bool(letter) and findings is not None
+    findings = list(findings or []) if checking else []
     lang = report_lang(lang or result.get("lang"))
     report = _base(result, lang)
     report["not_computed"] = [item for item in report["not_computed"]
@@ -2214,7 +2780,7 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     system = PROSE_SYSTEM.replace("LANGUAGE", LANG_NAMES[lang]) + \
         (PROSE_LETTER.replace("LANGUAGE", LANG_NAMES[lang]) if letter else "") + \
         ("\n\n" + background if background else "")
-    user = prose_prompt(result, texts, context)
+    user = prose_prompt(result, texts, context, findings)
     editor = report["editor"]
     found, prompt, history = None, user, None
     for attempt in range(1, EDITOR_ATTEMPTS + 1):
@@ -2240,7 +2806,8 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
             report["number_check"]["first"] = {
                 "numbers": total, "grounded": total - sum(len(v) for v in bad.values())}
         english = _english_words(report, found, user)
-        if not bad and not english:
+        left = letter_findings.missing(findings, found["sections"])
+        if not bad and not english and not left:
             break
         asks = []
         if bad:
@@ -2254,6 +2821,10 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
             editor["english"] = list(english)
             asks.append("Your %s text carries English words (%s): write them in %s."
                         % (LANG_NAMES[lang], ", ".join(english[:8]), LANG_NAMES[lang]))
+        if left:
+            # 36/3 (Z4): a finding of the task the letter left out
+            editor["findings_asked"] = len(left)
+            asks.append(letter_findings.ask_again(left))
         prompt = " ".join(asks) + " Reply with the whole JSON object again."
     if found is None:
         return None
@@ -2282,7 +2853,14 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     if not (report["summary"] or any(section["text"] for section in report["sections"])):
         return None
     report["assumptions"] = coverage_notes(result, lang)
+    if letter and findings:
+        _add_findings(report, findings, grounding)
+    _collapse(report)
     _fix_english(report, result, store, texts, model)
+    if checking:
+        # 39/4 (AB7): before the spelling check, so the notes naming the findings (the
+        # model's own words) are checked too
+        _settle_findings(report, findings, findings_error)
     _spell(report, result, model, store, texts)
     _mark_scripts(report, result, store, texts, engine=False)
     _mark_instructions(report, result, store, texts)
@@ -2290,14 +2868,89 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     return report
 
 
-def letter_template(result, lang=None, stands_for=(), sender=None):
+def letter_findings_of(result, model, texts, context=None, store=None):
+    """36/3 (Z4): (findings, error) of a letter (letter_findings.collect: the model's
+    list from the writer's own prompt, then the tables' problem rows, then (39/4) the
+    problems the code finds in the sources' tables, `store`'s and the texts'), or
+    (None, None) when ADAPTER_LETTER_FINDINGS is off."""
+    if letter_findings.mode() == "off":
+        return None, None
+    lang = report_lang(result.get("lang"))
+    return letter_findings.collect(result, texts, model, LANG_NAMES[lang],
+                                   prose_prompt(result, texts, context), store=store,
+                                   code=lang)
+
+
+def _grounded_statements(findings, grounding):
+    """The model's findings whose statement, its sentences with a number the sources do
+    not write removed, still writes every identifier: [(finding, text)]. A table row's
+    finding is no sentence for a letter and is never added by the code."""
+    out = []
+    for finding in findings:
+        if finding.get("origin") != "model":
+            continue
+        text = remove_sentences(finding["statement"],
+                                ungrounded(finding["statement"], grounding))[0].strip()
+        if text and letter_findings.covered(finding, text):
+            out.append((finding, text))
+    return out
+
+
+def _add_findings(report, findings, grounding):
+    """36/3 (Z4): the findings the letter still leaves out after its correction, added
+    by the code as one paragraph before the closing (ADAPTER_LETTER_FINDINGS=on)."""
+    if letter_findings.mode() != "on":
+        return
+    left = letter_findings.missing(findings, report["sections"])
+    added = _grounded_statements(left, grounding)
+    if not added:
+        return
+    sections = report["sections"]
+    sections.insert(len(sections) - 1 if len(sections) >= 2 else len(sections), {
+        "heading": "", "tables": [], "findings_added": True,
+        "text": letter_findings.paragraph([text for _, text in added], report["lang"])})
+    report["editor"]["findings_added"] = [text for _, text in added]
+
+
+def _settle_findings(report, findings, error=None):
+    """36/3 (Z4): the control that the letter states every finding of the task: passed,
+    or failed with the findings it leaves out (the result is then partial,
+    prose_task.finish); skipped when the list could not be made. The findings the code
+    added and those left out are named among the notes."""
+    lang = report["lang"]
+    left = letter_findings.missing(findings, report["sections"])
+    added = report["editor"].get("findings_added") or []
+    report["findings"] = {"items": [dict(finding) for finding in findings], "added": added,
+                          "missing": [finding["statement"] for finding in left],
+                          "error": error}
+    if findings:
+        report["controls"].append({
+            "kind": "task", "rule": phrase("letter_findings_rule", lang, n=len(findings)),
+            "status": "failed" if left else "passed", "rows": len(left) or None,
+            "worded": True})
+    elif error:
+        report["controls"].append({"kind": "task", "rule": phrase(
+            "letter_findings_rule", lang, n=0), "status": "skipped", "rows": None,
+            "worded": True})
+    if added:
+        report["assumptions"].append(phrase("letter_findings_added", lang,
+                                            items="; ".join(added)))
+    if left:
+        report["assumptions"].append(phrase("letter_findings_missing", lang, items="; ".join(
+            finding["statement"] for finding in left)))
+
+
+def letter_template(result, lang=None, stands_for=(), sender=None, findings=None,
+                    texts=()):
     """34/3: the letter worded by the code when the model wrote none (describe_prose gave
     None twice): salutation, what goes with it (the names of the computed tables with
     rows), the closing signed by `sender` ({"name", "role", "company"}: the requester's
     own profile and the company profile; a part not known stays a placeholder). The
     tables stay with it as its material; the result is partial with the stop
     letter_template, which says why, and its status line says it is a template to
-    complete."""
+    complete. 36/3 (Z4): the model's `findings` whose statements the sources (`texts`)
+    ground follow the body as one paragraph; the control says whether every finding is
+    in it."""
     lang = report_lang(lang or result.get("lang"))
     report = _base(result, lang)
     report["not_computed"] = [item for item in report["not_computed"]
@@ -2323,6 +2976,14 @@ def letter_template(result, lang=None, stands_for=(), sender=None):
     report["sections"] = [{"heading": "", "text": text, "tables": []} for text in (
         phrase("letter_template_salutation", lang), body,
         phrase("letter_template_contact", lang), "\n".join(signature))]
+    if findings is not None:
+        added = _grounded_statements(findings, grounding_of(result, None, texts)) \
+            if letter_findings.mode() == "on" else []
+        if added:
+            report["sections"].insert(2, {
+                "heading": "", "tables": [], "findings_added": True,
+                "text": letter_findings.paragraph([text for _, text in added], lang)})
+        _settle_findings(report, findings)
     if report["tables"]:
         report["sections"].append({"heading": phrase("tables", lang), "text": "",
                                    "tables": [table["id"] for table in report["tables"]]})
@@ -2393,12 +3054,145 @@ def _script_sources(result, store, texts):
     return "\n".join(str(part) for part in parts if part)
 
 
+_IDENTIFIER = re.compile(r"[a-z0-9_]+")
+
+
+def _spelling_sources(result, store, texts):
+    """_script_sources without the words the planner wrote itself: a plan table's name and
+    the labels of its columns no source holds (42/7, AE8 UC04 .59 "Összoglaló" 5/5: the
+    plan's table name counted as a source's word, so the spelling check passed it in the
+    name and in every heading that repeats it). A column's identifier ("difference",
+    "tervezett_uzemido_min") stays: the report's text names the column by it."""
+    tables = []
+    for table in result.get("tables") or []:
+        if (table.get("origin") or "plan") == "plan":
+            sourced = table.get("sourced") or []
+            table = dict(table, name="", columns=[
+                column for index, column in enumerate(table.get("columns") or [])
+                if (index < len(sourced) and sourced[index]) or
+                _IDENTIFIER.fullmatch(str(column))])
+        tables.append(table)
+    return _script_sources(dict(result, tables=tables), store, texts)
+
+
 def _model_ask(model, num_predict, timeout, sampling):
     def ask(system, user):
         reply = model(system, user, num_predict=num_predict, timeout=timeout,
                       sampling=dict(sampling))
         return reply.get("content") if isinstance(reply, dict) else reply
     return ask
+
+
+def _plan_labels(report, edited, store=None):
+    """42/7 (AE8, UC04 .59 "Összoglaló" 5/5): [(holder, key, index)] of the table names and
+    column labels the planner wrote in the report's language itself, so the editor had
+    nothing to translate (_apply_translations gave them back as they were): the model's
+    words too, checked by _spell like the translated ones. Never a source's header, the
+    box's own wording or a recipe's name."""
+    if report["lang"] == "en":
+        return []
+    lang = report["lang"]
+    have = {(id(holder), key, index) for holder, key, index in edited or ()}
+    headers = set(_source_headers(store).values())
+    found = []
+    for table in report["tables"]:
+        wording = table.get("wording") or {}
+        own = wording.get("labels") or []
+        sourced = table.get("sourced") or []
+        heads = table.get("columns_source") or table["columns"]
+        if table.get("origin") != "recipe" and not (wording.get("title") or {}).get(lang) \
+                and (id(table), "name", None) not in have and table.get("name"):
+            found.append((table, "name", None))
+        for index, label in enumerate(table["columns"]):
+            head = heads[index] if index < len(heads) else label
+            if (id(table), "columns", index) in have or not isinstance(label, str) or \
+                    (index < len(own) and own[index].get(lang)) or \
+                    _kept_header(sourced, index, head) or table.get("origin") == "recipe" or \
+                    label in headers:
+                continue
+            found.append((table, "columns", index))
+    return found
+
+
+NEAR_LABEL_LETTERS = 6
+
+
+def _term_words(result, store, texts):
+    """The words (lower case) of the request, the documents and the source headers."""
+    words = set()
+    left = MAX_ACCENT_TEXT
+    for item in [result.get("request")] + list(texts or ()):
+        text = item[1] if isinstance(item, (list, tuple)) and len(item) > 1 else item
+        text = str(text or "")[:left]
+        words.update(word.lower() for word in _WORD.findall(text))
+        left -= len(text)
+        if left <= 0:
+            break
+    for table in (store.catalog() if store is not None else ()):
+        if table.get("kind") == "source":
+            for column in table.get("columns") or []:
+                words.update(word.lower() for word in
+                             _WORD.findall(str(column.get("original") or "")))
+    return words
+
+
+def _near_source_labels(report, result, store, texts, labels):
+    """42/7 (AE8, UC20 .59 "Elérés" for "Eltérés"): a word of a label the model wrote
+    (`labels`, _plan_labels) that is no word of the request, the documents or the source
+    headers, but one of their words of NEAR_LABEL_LETTERS letters or more without one
+    inner letter (not its first, not one of its last three: an ending stays, "teljesítések"
+    is no slip of "teljesítésnek"), and only one such word, takes that word. Both are real
+    words, so the dictionary cannot tell them apart."""
+    if report["lang"] == "en" or not labels:
+        return
+    terms = _term_words(result, store, texts)
+    if not terms:
+        return
+    shorter = {}
+    for term in terms:
+        if len(term) <= NEAR_LABEL_LETTERS:
+            continue
+        for position in range(1, len(term) - 3):
+            shorter.setdefault(term[:position] + term[position + 1:], set()).add(term)
+
+    def swap(match):
+        word = match.group(0)
+        lower = word.lower()
+        if len(lower) < NEAR_LABEL_LETTERS or lower in terms:
+            return word
+        found = shorter.get(lower) or ()
+        if len(found) != 1:
+            return word
+        term = next(iter(found))
+        if word.isupper():
+            return term.upper()
+        return term[:1].upper() + term[1:] if word[:1].isupper() else term
+
+    for holder, key, index in labels:
+        value = holder.get(key) if index is None else holder[key][index]
+        if not isinstance(value, str):
+            continue
+        value = _WORD.sub(swap, value)
+        if index is None:
+            holder[key] = value
+        else:
+            holder[key][index] = value
+
+
+def _collapse(report):
+    """42/7 (AE18): the degenerate runs of the editor's own text (answer_guard.
+    collapse_degenerate): its title, summary, sections, notes and questions."""
+    def one(text):
+        return answer_guard.collapse_degenerate(text)[0] if isinstance(text, str) else text
+    report["title"] = one(report["title"])
+    report["summary"] = one(report["summary"])
+    for section in report["sections"]:
+        section["heading"] = one(section.get("heading"))
+        section["text"] = one(section.get("text"))
+    for key in ("assumptions", "not_covered"):
+        report[key] = [one(item) for item in report[key]]
+    for question in report["open_questions"]:
+        question["question"] = one(question.get("question"))
 
 
 def _fix_english(report, result, store=None, texts=(), model=None):
@@ -2435,9 +3229,12 @@ def _fix_english(report, result, store=None, texts=(), model=None):
         question["question"] = fix(question.get("question"))
 
 
-def _spell(report, result, model, store=None, texts=()):
+def _spell(report, result, model, store=None, texts=(), labels=()):
     """Tests 6-7 (V4): the misspelt words of the editor's own text (title, summary, section
-    headings and texts; never a table, a cell or a source's words) corrected by one short
+    headings and texts; test 10, Z8: the notes and open questions too; 41/5, AD9 UC04
+    "Elterési szint": the table names, column labels, codes, control rules and parameter
+    labels it translated, `labels` [(holder, key, index)] of _apply_translations; never a
+    source's header, the box's own wording, a cell or a source's words) corrected by one short
     model call (spelling.py, ADAPTER_SPELLCHECK); `editor.spelling` says what it did. Test
     10 (33/6): then the broken sentences of a Hungarian report smoothed by one more short
     call (answer_guard.smooth_texts, ADAPTER_SMOOTH); `editor.smoothed` counts them."""
@@ -2446,24 +3243,57 @@ def _spell(report, result, model, store=None, texts=()):
         return
     fields = [("title", None), ("summary", None)] + [
         (key, index) for index in range(len(report["sections"])) for key in ("heading", "text")]
+    # Test 10 (Z8): the notes and the questions the user reads are the model's words too
+    notes = [(report[key], index) for key in ("assumptions", "not_covered")
+             for index, item in enumerate(report.get(key) or []) if isinstance(item, str)] + [
+        (question, "question") for question in report.get("open_questions") or []
+        if isinstance(question.get("question"), str)]
+
+    def label_of(holder, key, index):
+        try:
+            value = holder.get(key) if index is None else holder[key][index]
+        except (KeyError, IndexError, TypeError):
+            return ""
+        return value if isinstance(value, str) else ""
+
+    labels = [where for where in labels or () if label_of(*where)]
 
     def get(key, index):
         return report[key] if index is None else report["sections"][index].get(key) or ""
 
-    allowed = "\n".join([_script_sources(result, store, texts)] + [
+    # a translated label is the editor's word, not the sources'
+    translated = {(id(holder), key, index) for holder, key, index in labels}
+    allowed = "\n".join([_spelling_sources(result, store, texts)] + [
         part for table in report["tables"]
-        for part in [table.get("name") or ""] + list(table.get("columns") or [])])
+        for part in ([table.get("name") or ""] if (id(table), "name", None) not in translated
+                     else []) + [
+            column for index, column in enumerate(table.get("columns") or [])
+            if (id(table), "columns", index) not in translated]])
 
     ask = _model_ask(model, spelling.NUM_PREDICT, spelling.MODEL_TIMEOUT, spelling.SAMPLING)
-    out, stats = spelling.check_texts([get(key, index) for key, index in fields],
+    out, stats = spelling.check_texts([get(key, index) for key, index in fields] +
+                                      [holder[key] for holder, key in notes] +
+                                      [label_of(*where) for where in labels],
                                       report["lang"], allowed, ask=ask)
+    for (holder, key, index), value in zip(labels, out[len(fields) + len(notes):]):
+        if value == label_of(holder, key, index):
+            continue
+        if index is None:
+            holder[key] = value
+        else:
+            holder[key][index] = value
+    for (holder, key), value in zip(notes, out[len(fields):len(fields) + len(notes)]):
+        holder[key] = value
+    out = out[:len(fields)]
     smoothed = 0
     if spelling.mode() == "fix" and answer_guard.smooth_on() and report["lang"] == "hu":
         # Test 10 (33/6, CP-5 "Jelen leveled … kísérlem meg"): the broken sentences
         out, smoothed = answer_guard.smooth_texts(
             out, LANG_NAMES[report["lang"]], allowed,
-            ask=_model_ask(model, answer_guard.SMOOTH_PREDICT, answer_guard.SMOOTH_TIMEOUT,
+            ask=gpu_gate.bounded(
+                _model_ask(model, answer_guard.SMOOTH_PREDICT, answer_guard.SMOOTH_TIMEOUT,
                            {"temperature": 0}),
+                answer_guard.smooth_budget(), "report smoothing"),
             unknown=lambda words: spelling.unknown_words(words, report["lang"]),
             doubtful=(stats or {}).get("kept") or ())
     if not stats and not smoothed:
@@ -2708,6 +3538,18 @@ def percent_format(fmt, values):
     return fmt if scale == "fraction" else "auto"
 
 
+# 40/5 (AC6, UC20): a reference's year read "2 020": a column named a year whose values
+# are whole years is shown without thousands grouping
+_YEAR_HEADER = re.compile(r"(?:^|[\W_])(?:év|éve|ev|evszam|évszám|year|jahr|år|årstal)"
+                          r"(?:$|[\W_])", re.I)
+
+
+def _year_column(column, values):
+    name = column.get("name") if isinstance(column, dict) else column
+    return bool(values) and bool(_YEAR_HEADER.search(str(name or ""))) and all(
+        float(value).is_integer() and 1000 <= value <= 2999 for value in values)
+
+
 def column_formats(table, codes=None):
     """The display formats of a table, an "auto" number column given one number of
     decimals: as many as its values need, at most AUTO_DECIMALS, so a value never
@@ -2718,12 +3560,16 @@ def column_formats(table, codes=None):
     coded = set(_code_columns(table, codes)) if codes and table.get("origin") != "recipe" \
         else set()
     found = []
+    columns = table.get("columns") or []
     for index, fmt in enumerate(table["formats"]):
         values = [row[index] for row in table["rows"]
                   if index < len(row) and _is_number(row[index])]
         if fmt.startswith("percent:"):
             fmt = percent_format(fmt, values)
-        if fmt == "auto" and values:
+        if fmt in ("auto", "number:0") and index < len(columns) \
+                and _year_column(columns[index], values):
+            fmt = "year"
+        elif fmt == "auto" and values:
             fmt = "number:%d" % max(_decimals(value) for value in values)
         elif index in coded:
             fmt = "code"
@@ -2811,16 +3657,35 @@ def _bullets(items, styles):
     return "".join(docgen.docx_paragraph("", "- " + item, styles) for item in items if item)
 
 
-def _source_lines(report):
+def _source_lines(report, short=False):
+    """The sources as lines ("path, sheet: N rows"); `short`: the file names only (a slide;
+    the full paths go to its notes)."""
     lang = report["lang"]
     lines = []
+
+    def name(path):
+        return str(path).replace("\\", "/").rsplit("/", 1)[-1] if short and path else path
+
     for entry in (report["sources"] or {}).get("tables") or []:
-        where = ", ".join(str(part) for part in (entry.get("path"), entry.get("sheet")) if part)
+        where = ", ".join(str(part) for part in (name(entry.get("path")), entry.get("sheet"))
+                          if part)
         lines.append("%s: %s" % (where or phrase("table", lang, table=entry.get("table")),
                                  phrase("rows", lang, n=entry.get("rows") or 0)))
     for path in (report["sources"] or {}).get("documents") or []:
-        lines.append("%s (%s)" % (path, phrase("document", lang)))
+        lines.append("%s (%s)" % (name(path), phrase("document", lang)))
     return lines
+
+
+def _sources_slide(report):
+    """The deck's last slide: the source files by name, their full paths in its notes."""
+    lines = _source_lines(report, short=True)
+    if not lines:
+        return None
+    slide = {"title": phrase("sources", report["lang"]), "bullets": lines, "final": True}
+    full = _source_lines(report)
+    if full != lines:
+        slide["notes"] = "\n".join(full)
+    return slide
 
 
 def _extract_note(table, spec, shown, lang):
@@ -3140,19 +4005,124 @@ DECK_COLUMNS = pptx_master.TABLE_COLUMNS
 DECK_OUTLINE_ROWS = 60      # a table the outline names goes on over slides up to this many rows
 
 
+_LEAD_BOLD = re.compile(r"^\*\*([^*\n]{1,60}?)\*\*\s*(?:[:\u2013\u2014-]\s*)?(\S.*)$")
+
+
 def _deck_lines(value):
     """The lines of an editor's text as slide lines: the markers, the list dashes and
-    the heading hashes off."""
+    the heading hashes off; a line's bold opening ("**Risk** late delivery") stays its
+    key words ("Risk: late delivery"), which the slide shows bold."""
     lines = []
     for raw in docgen.break_lines(str(value or "")).replace("\r\n", "\n").split("\n"):
-        line = docgen.strip_markers(raw.strip())
+        line = raw.strip()
         if line.startswith(("- ", "* ")):
             line = line[2:].strip()
-        elif line.startswith("#"):
+        lead = _LEAD_BOLD.match(line)
+        if lead:
+            line = "%s: %s" % (lead.group(1).strip().rstrip(":"), lead.group(2))
+        line = docgen.strip_markers(line)
+        if line.startswith("#"):
             line = line.lstrip("#").strip()
         if line:
             lines.append(line)
     return lines
+
+
+DECK_BULLETS = 5            # bullets a slide of a designed or the report's own deck shows
+DECK_BULLET_CHARS = 120     # a longer bullet shows its first sentence when that is shorter
+_DECK_NUMBER = re.compile(r"(?<![^\W\d_])\d+(?:[ \u00a0\u202f]\d{3})*(?:[.,]\d+)?")
+_BULLET_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
+
+
+def _deck_numbers(text):
+    """The figures of a text, written alike ("1 042" and "1042", "84,6" and "84.6"):
+    the ones with a decimal or of three digits or more (a count such as "2 machines"
+    is not a figure a table repeats)."""
+    found = set()
+    for number in _DECK_NUMBER.findall(str(text or "")):
+        number = re.sub(r"[ \u00a0\u202f]", "", number).replace(",", ".")
+        if "." in number or len(number) >= 3:
+            found.add(number)
+    return found
+
+
+_ABBREVIATIONS = frozenset((
+    "kft", "zrt", "nyrt", "bt", "rt", "dr", "stb", "pl", "ill", "ld", "kb", "vö", "u", "sz",
+    "inc", "ltd", "co", "corp", "mr", "mrs", "ms", "no", "nr", "vs", "etc", "e.g", "i.e",
+    "gmbh", "ag", "bzw", "usw", "evtl", "ca", "z.b", "ggf", "mio", "mrd", "aps", "a/s"))
+
+
+def _sentences(line):
+    """The sentences of a line ("A. B." -> ["A.", "B."]): a break after . ! ? or ; before
+    a capital, not after a known abbreviation ("Kft.", "dr.") or a single letter."""
+    parts, start = [], 0
+    for match in _BULLET_SENTENCE_END.finditer(line):
+        before = line[start:match.start()]
+        word = before.split()[-1] if before.split() else ""
+        if not line[match.end():][:1].isupper():
+            continue
+        stem = word.rstrip(".!?;").lower()
+        if word.endswith(".") and (stem in _ABBREVIATIONS or len(stem) <= 1):
+            continue
+        parts.append(before.strip())
+        start = match.end()
+    parts.append(line[start:].strip())
+    return [part for part in parts if part]
+
+
+def _first_sentence(line):
+    """The first sentence of a long bullet when it is short enough, else None."""
+    sentences = _sentences(line)
+    if len(sentences) < 2:
+        return None
+    head = sentences[0].rstrip(";").rstrip()
+    return head if len(head) <= DECK_BULLET_CHARS else None
+
+
+def _add_notes(slide, lines):
+    lines = [str(line) for line in lines if line]
+    if lines:
+        slide["notes"] = "\n".join(filter(None, [slide.get("notes") or ""] + lines))
+
+
+def _fit_slide(slide):
+    """A slide that reads as a presentation slide: a bullet whose figures are all in the
+    slide's table goes, a long one (a paragraph of the report) shows its sentences as
+    bullets of their own when each is short enough, else its first sentence; at most
+    DECK_BULLETS show; what is not shown goes to the presenter's notes, word for word."""
+    bullets = list(slide.get("bullets") or [])
+    if not bullets or slide.get("cover") or slide.get("final"):
+        return slide
+    slide, notes, shown = dict(slide), [], []
+    table = slide.get("table")
+    cells = set()
+    if table:
+        for row in [table["header"]] + list(table["rows"]):
+            for cell in row:
+                cells |= _deck_numbers(cell)
+    for line in bullets:
+        numbers = _deck_numbers(line)
+        if numbers and cells and numbers <= cells:
+            notes.append(line)
+            continue
+        if len(line) > DECK_BULLET_CHARS:
+            sentences = [part.rstrip(";").rstrip() for part in _sentences(line)]
+            if len(sentences) > 1 and all(len(part) <= DECK_BULLET_CHARS
+                                          for part in sentences):
+                room = max(DECK_BULLETS - len(shown), 1)
+                if len(sentences) > room:
+                    notes.append(line)
+                shown += [(part, len(sentences) <= room) for part in sentences[:room]]
+                continue
+            head = _first_sentence(line)
+            if head:
+                notes.append(line)
+                line = head
+        shown.append((line, True))
+    notes += [line for line, whole in shown[DECK_BULLETS:] if whole]
+    slide["bullets"] = [line for line, _ in shown[:DECK_BULLETS]]
+    _add_notes(slide, notes)
+    return slide
 
 
 def _deck_table(table, report, place, sheet, whole=False):
@@ -3185,7 +4155,7 @@ def _deck_table(table, report, place, sheet, whole=False):
                             sheet=sheet))
     elif len(indexes) < len(rows):
         notes.append(phrase("every_row", lang, sheet=sheet))
-    return {"header": [table["columns"][c] for c in columns], "rows": shown,
+    return {"header": [pretty_label(table["columns"][c]) for c in columns], "rows": shown,
             "align": ["r" if formats[c].startswith(("number:", "percent:", "points:")) else None
                       for c in columns]}, " ".join(notes)
 
@@ -3197,11 +4167,59 @@ def _bullet_notes(report):
         list(report["not_covered"])
 
 
+def _deck_chart(table, spec, report):
+    """The chart of a designed slide from the stored rows (the model only names the
+    columns): {"type", "unit", "categories", "series": [{"name", "values", "display"}],
+    "points"} ("points": the first series, as a chat answer's chart has it), or None when fewer than
+    two rows carry every value."""
+    lang, codes = report["lang"], report["codes"]
+    columns = list(table["columns"])
+    if spec.get("label") not in columns or not spec.get("values") or not all(
+            name in columns for name in spec["values"]):
+        return None
+    formats = column_formats(table, codes)
+    label = columns.index(spec["label"])
+    indexes = [columns.index(name) for name in spec["values"]]
+    rows = [row for row in table["rows"] if all(
+        index < len(row) and isinstance(row[index], (int, float))
+        and not isinstance(row[index], bool) for index in indexes)]
+    if len(rows) < 2:
+        return None
+    categories = [display(row[label] if label < len(row) else None, formats[label], lang, codes)
+                  for row in rows]
+    series = [{"name": pretty_label(columns[index]),
+               "values": [float(row[index]) for row in rows],
+               "display": [display(row[index], formats[index], lang, codes) for row in rows]}
+              for index in indexes]
+    first = series[0]
+    return {"type": spec.get("type") or "bar",
+            "unit": first["name"] if len(series) == 1 else "",
+            "categories": categories, "series": series,
+            "points": [{"label": category, "value": value, "display": shown}
+                       for category, value, shown in zip(categories, first["values"],
+                                                         first["display"])]}
+
+
+def _designed_lines(item, kind, deck):
+    """The text lines of a designed slide: its bullets, an empty agenda the titles of the
+    parts (else of the content slides). Key figures and the columns stay on the slide
+    ("kpis", "columns"); pptx_master draws them, or makes lines of them."""
+    lines = [str(line) for line in item.get("bullets") or []]
+    if kind == "agenda" and not lines:
+        slides = deck.get("slides") or []
+        sections = [s["title"] for s in slides if s.get("kind") == "section" and s.get("title")]
+        lines = sections or [s["title"] for s in slides if s.get("title") and s.get("kind")
+                             not in ("cover", "agenda", "closing")][:6]
+    return lines
+
+
 def _outline_slides(report):
     """The slides of the report's `deck` record: a slide that names a table is one slide
     with its text above the table (pptx_master puts the rows on over more slides, the
     same title "(2/3)" and the header on each, when they do not fit); a figure's words
-    are the model's, the rows the stored ones."""
+    are the model's, the rows the stored ones. A designed deck (version 2, deck_outline)
+    carries each slide's "kind" and "notes", and a chart drawn from the rows of the table
+    it names; its sources go on a last slide."""
     lang = report["lang"]
     deck = report["deck"]
     tables = {table["id"]: table for table in report["tables"]}
@@ -3216,8 +4234,25 @@ def _outline_slides(report):
                 body.append(report["status_line"])
             slides.append({"cover": True, "title": title or report["title"], "body": body})
             continue
+        kind = item.get("kind")
+        extra = {"kind": kind} if kind else {}
+        if item.get("notes"):
+            extra["notes"] = str(item["notes"])
+        if kind == "kpi" and item.get("kpis"):
+            extra["kpis"] = [dict(kpi) for kpi in item["kpis"]]
+        if kind in ("comparison", "columns") and item.get("columns"):
+            extra["columns"] = [dict(column) for column in item["columns"]]
+        if kind == "section":
+            slides.append(dict(extra, title=title))
+            continue
+        lines = _designed_lines(item, kind, deck)
+        spec = item.get("chart")
+        if isinstance(spec, dict) and spec.get("table") in tables:
+            chart = _deck_chart(tables[spec["table"]], spec, report)
+            if chart:
+                slides.append(dict(extra, title=title, bullets=lines, chart=chart))
+                continue
         key = item.get("table") if item.get("table") in tables else None
-        lines = [str(line) for line in item.get("bullets") or []]
         if key and place[key] == WORKBOOK:
             lines.append(phrase("in_workbook", lang, title=tables[key]["name"],
                                 sheet=sheets[key],
@@ -3227,25 +4262,34 @@ def _outline_slides(report):
             key = None
         if key:
             grid, note = _deck_table(tables[key], report, place[key], sheets[key], whole=True)
-            slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
+            slides.append(dict(extra, title=title, bullets=lines, table=grid, note=note))
         else:
-            slides.append({"title": title, "bullets": lines})
+            slides.append(dict(extra, title=title, bullets=lines))
+    if deck.get("source") == "design" and slides:
+        sources = _sources_slide(report)
+        if sources:
+            slides.append(sources)
     return slides
 
 
 def deck_slides(report):
     """The report as slides (pptx_master's dicts): the cover, the summary, a slide per
     section (its text with its first table below it, its other tables on a slide each
-    under their names; a table at most DECK_COLUMNS columns and the rows the DOCX shows,
-    an extract saying "every row is on the sheet of the workbook"; pptx_master carries
-    rows that do not fit over to continuation slides), the notes and the sources, which
-    stay last. The words are the report's (the editor's, the checked
+    under their names; a table at most DECK_COLUMNS columns, once in the deck, and the rows
+    the DOCX shows, an extract saying "every row is on the sheet of the workbook";
+    pptx_master carries rows that do not fit over to continuation slides) and the sources,
+    which stay last. A slide shows at most DECK_BULLETS short bullets (_fit_slide); the
+    rest, and the notes (assumptions, open questions), are the presenter's notes. The
+    words are the report's (the editor's, the checked
     ones), the figures the stored rows' own; the cover has no date (the writer adds it).
     A report with a `deck` (deck_outline: the slides the request or its outline file asked
-    for) gets those slides instead, in their order and under their titles."""
+    for, or the deck the model designed) gets those slides instead, in their order and
+    under their titles; a designed deck's bullets are fitted the same way."""
     if report.get("deck"):
         slides = _outline_slides(report)
         if slides:
+            if report["deck"].get("source") == "design":
+                slides = [_fit_slide(slide) for slide in slides]
             return slides
     lang = report["lang"]
     tables = {table["id"]: table for table in report["tables"]}
@@ -3257,8 +4301,10 @@ def deck_slides(report):
     if report["summary"]:
         slides.append({"title": phrase("summary", lang),
                        "bullets": _deck_lines(report["summary"])})
+    seen = set()
     for section in report["sections"]:
-        keys = [key for key in section["tables"] if key in tables]
+        keys = [key for key in section["tables"] if key in tables and key not in seen]
+        seen.update(keys)
         shown = [key for key in keys if place[key] not in (WORKBOOK, EMPTY)]
         lines = _deck_lines(section["text"]) + [phrase(
             "in_workbook", lang, title=tables[key]["name"], sheet=sheets[key],
@@ -3276,12 +4322,13 @@ def deck_slides(report):
                 continue
             title = heading or (phrase("result", lang) if lines else tables[key]["name"])
             slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
-    notes = _bullet_notes(report)
-    if notes:
-        slides.append({"title": phrase("notes", lang), "bullets": notes})
-    sources = _source_lines(report)
+    slides = [_fit_slide(slide) for slide in slides]
+    # the assumptions and open questions are the presenter's, on the summary (else the
+    # first slide after the cover)
+    _add_notes(slides[1 if len(slides) > 1 else 0], _bullet_notes(report))
+    sources = _sources_slide(report)
     if sources:
-        slides.append({"title": phrase("sources", lang), "bullets": sources, "final": True})
+        slides.append(sources)
     return slides
 
 
@@ -3299,4 +4346,5 @@ def render_pptx(report, master=None, now=None, offset=None, logo=None):
         except pptx_master.FillError as e:
             sys.stderr.write("[adapter] slide master not used: %s\n" % e)
     return docgen.render_pptx("", report["title"], slides=pptx_master.cap(
-        pptx_master.split_slides(slides), lang=report["lang"])[0], logo=logo)
+        pptx_master.split_slides(slides), lang=report["lang"])[0], logo=logo,
+        lang=report["lang"])

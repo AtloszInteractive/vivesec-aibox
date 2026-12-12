@@ -366,6 +366,7 @@ export const graphApi = {
       to?: string;
       user?: string;
       caseRef?: string;
+      caseRefExact?: boolean;
       offset?: number;
       before?: string;
     },

@@ -50,6 +50,47 @@ class FoundTest(unittest.TestCase):
         self.assertEqual(sc.found("Az árhatás 0 Ft.\nElnézést, az árhatás 553 900 Ft.",
                                   allowed=letter), ["Elnézést"])
 
+    def test_a_field_label_is_none(self):
+        # 41/2 (AD2, .58 demo 01): the service report's "Elvégzett javítás:" (repair) field
+        report = ("Elvégzett javítás: a nyomásérzékelő modul cseréje (új modul tétele: BT-5590), "
+                  "24 órás terheléses próba hiba nélkül.")
+        for text in ("| HV2026-08814 | BT-5521 | javítva |\n"
+                     "**Elvégzett javítás:** Modulcsere (BT-5590), 24 órás próba.",
+                     "A pumpa 2026. 11. 15-én érkezett.\nElvégzett javítás: modulcsere, 24 órás próba.",
+                     "Sorozatszám: HV2026-08814\n**Javítás:** modulcsere, 24 órás próba."):
+            self.assertEqual(sc.found(text, allowed=report), [], text)
+        # a bold one the sources do not write, and one at the start of a line, stay
+        self.assertEqual(sc.found("Az összeg 48 nap.\n**Pontosítás:** 49 nap.", allowed=report),
+                         ["Pontosítás"])
+        self.assertEqual(sc.found("Az összeg 48 nap.\nJavítás: 49 nap.", allowed=report),
+                         ["Javítás"])
+        # 42/1 (AE1, .59 demo 01): a field of the record at the start of a line, its
+        # figures the sources' own, is no correction either; with no sources it stays one
+        for text in ("A pumpa 2026. 11. 15-én érkezett.\nJavítás: modulcsere, 24 órás próba.",
+                     "Az átvétel 2026. 11. 15.\n- Javítás: a modul cseréje (BT-5590)."):
+            self.assertEqual(sc.found(text, allowed=report), [], text)
+            self.assertEqual(sc.found(text), ["Javítás"], text)
+
+    def test_a_correction_line_of_the_result_first_format(self):
+        # 39/3 (AB4, .56 retest, UC39): the result first, then "Javítás: ..., nem ..."
+        text = ("A Kőröshegyi Asztalosüzem Kft. októberi többlete 162 500 Ft [#1].\n\n"
+                "- T-200: 6,5 óra × 14 000 = 91 000 Ft\n\n"
+                "Javítás: a felülvizsgálandó többlet 302 500 Ft, nem 162 500 Ft.")
+        self.assertEqual(sc.found(text), ["Javítás", "302 500 Ft, nem 162 500"])
+        self.assertEqual(sc.found("Az összeg 48 nap.\nPontosítás: 49 nap."), ["Pontosítás"])
+        for text in ("The total is 302 500 Ft, not 162 500 Ft.",
+                     "Summe 302 500 Ft, nicht 162 500 Ft.",
+                     "Summen er 302 500 kr., ikke 162 500 kr."):
+            self.assertEqual(len(sc.found("First 162 500 Ft.\n" + text)), 1, text)
+
+    def test_a_contrast_the_sources_or_the_answer_did_not_write_before_is_none(self):
+        # the report's own figure set against the computed one is no self-correction
+        self.assertEqual(sc.found("A rendelkezésre állás 99,57%, nem 99,92%.",
+                                  allowed="Rendelkezésre állás: 99,92%"), [])
+        self.assertEqual(sc.found("A díj 302 500 Ft, nem 162 500 Ft.\n",
+                                  allowed="egyeztetett keret: 162 500 Ft"), [])
+        self.assertEqual(sc.found("A díj 302 500 Ft, nem 162 500 Ft."), [])
+
     def test_rule_and_note_name_what_was_found(self):
         self.assertIn("\u201cVárjon\u201d", sc.rule(["Várjon"]))
         self.assertIn("\u201eVárjon\u201d", sc.note(["Várjon"], "Hungarian"))

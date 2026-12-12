@@ -15,7 +15,7 @@
 // Both check the admin role themselves; this module only shapes the calls.
 
 import { appTunnelPrefix } from "@/lib/app-switch";
-import { channelFetch } from "@/lib/rag/frame-channel";
+import { channelFetch, isChannelDown } from "@/lib/rag/frame-channel";
 import { frameRejection } from "@/lib/rag/frame-rejection";
 import { isEmbedded, isMatrixEmbed, tunnelPath } from "@/lib/rag/adapter-client";
 import { followAuthSignal, gatePath, withCsrf } from "./client";
@@ -25,6 +25,8 @@ export class AdminError extends Error {
     readonly code: string,
     readonly status: number,
     readonly detail?: string,
+    /** The rest of the refusal (e.g. the `field` and `code` of a bad numbering). */
+    readonly info?: Record<string, unknown>,
   ) {
     super(code);
     this.name = "AdminError";
@@ -43,8 +45,8 @@ async function call<T>(url: string, init: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await send(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  } catch {
-    throw new AdminError("network", 0);
+  } catch (reason) {
+    throw new AdminError(isChannelDown(reason) ? "channel_lost" : "network", 0);
   }
   followAuthSignal(res);
   let data: Record<string, unknown> = {};
@@ -58,6 +60,7 @@ async function call<T>(url: string, init: RequestInit): Promise<T> {
       typeof data.error === "string" ? data.error : `http_${res.status}`,
       res.status,
       typeof data.message === "string" ? data.message : undefined,
+      data,
     );
   }
   return data as T;
@@ -121,6 +124,38 @@ export const hideDocQuestion = (drive: string, id: string, hidden: boolean) =>
 
 export const regenerateDocQuestions = (drive: string) =>
   adapterAdmin<{ ok: boolean }>("questions/regenerate", { drive });
+
+/* ------------------------------------------- every schedule of the app */
+
+export type AdminSchedule = {
+  schedule_id: string;
+  owner: string;
+  drive: string;
+  kind: "matrix" | "office";
+  title: string | null;
+  recurrence: Record<string, unknown> | null;
+  state: "active" | "paused" | "ended" | "awaiting_approval";
+  paused_reason: string | null;
+  paused_by: string | null;
+  ended_reason: string | null;
+  next_due: number | null;
+  next_due_local: string | null;
+  runs: number;
+  target: string | null;
+  created: number | null;
+  last: { outcome?: string; reason?: string | null; at?: number; at_local?: string | null } | null;
+};
+
+export type AdminSchedules = { enabled: boolean; timezone: string; schedules: AdminSchedule[] };
+
+// POST read: the tile and the Matrix bootloader drop a GET's query string.
+export const listAdminSchedules = () => adapterAdmin<AdminSchedules>("schedules", {});
+
+export const setAdminScheduleState = (scheduleId: string, pause: boolean) =>
+  adapterAdmin<{ ok: boolean; schedule: AdminSchedule }>(
+    pause ? "schedules/pause" : "schedules/resume",
+    { schedule_id: scheduleId },
+  );
 
 /* ------------------------------------------------------------------ types */
 
@@ -350,13 +385,79 @@ export const readAcl = () => adapterAdmin<AclState>("acl");
 export const saveAcl = (rules: AclRules, base: string) =>
   adapterAdmin<{ version: string; rules: AclRules }>("acl", { rules, base });
 
+/* ------------------------------------------------------------------ reindexing a drive (AG8) */
+
+export type ReindexRun = {
+  drive: string;
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  by: string;
+  started_at: number | null;
+  finished_at: number | null;
+  total: number;
+  processed: number;
+  indexed: number;
+  skipped: number;
+  removed: number;
+  failed: number;
+  errors: { path: string; error: string }[];
+  error: string | null;
+};
+
+export type ReindexDrive = {
+  drive: string;
+  name: string;
+  /** "store": a room the box holds; "box": a ViVeSecBox drive read over the file channel. */
+  kind: "store" | "box";
+  files: number;
+  run: ReindexRun | null;
+};
+
+export const listReindexDrives = () =>
+  adapterAdmin<{ drives: ReindexDrive[]; channel: boolean | null }>("reindex/list", {});
+
+export const startReindex = (drive: string) =>
+  adapterAdmin<{ run: ReindexRun }>("reindex/start", { drive }).then((r) => r.run);
+
 /* ------------------------------------------------------------------ events */
 
 export const listAuthEvents = (options: { limit?: number; username?: string; before?: number }) =>
   authAdmin<{ events: AuthEvent[] }>("events", options).then((r) => r.events);
 
 export const listStoreEvents = (limit: number) =>
-  adapterAdmin<{ events: StoreEvent[] }>(`events?limit=${limit}`).then((r) => r.events);
+  adapterAdmin<{ events: StoreEvent[] }>("events", { limit }).then((r) => r.events);
+
+/* ------------------------------------------------------------------ work calendar (F2) */
+
+export type WorkCalendarYear = {
+  year: number;
+  /** verified: the decree is in the kit; unverified: not published yet; computed: no data. */
+  status: "verified" | "unverified" | "computed";
+  source?: string | null;
+  checked?: string | null;
+  note?: string | null;
+  rest_days: { date: string; kind?: string }[];
+  working_weekend_days: { date: string; kind?: string }[];
+  /** The administrator's own days of the year. */
+  admin?: { holidays: string[]; workdays: string[] };
+};
+
+/** The administrator's own days: rest days (`holidays`) and working days, per year. */
+export type WorkCalendarAdmin = Record<string, { holidays?: string[]; workdays?: string[] }>;
+
+export type WorkCalendar = {
+  configured: boolean;
+  timezone?: string;
+  years: WorkCalendarYear[];
+  admin: { years?: WorkCalendarAdmin } | null;
+  updated?: number | null;
+  updated_by?: string | null;
+  schedules_moved?: number;
+};
+
+export const readWorkCalendar = () => adapterAdmin<WorkCalendar>("workcalendar", {});
+
+export const saveWorkCalendar = (years: WorkCalendarAdmin) =>
+  adapterAdmin<WorkCalendar>("workcalendar/save", { years });
 
 /* ------------------------------------------------------------------ templates (E18) */
 
@@ -427,7 +528,7 @@ async function adapterUpload<T>(endpoint: string, file: File): Promise<T> {
 export type TemplateNotice = { code: string; detail?: string };
 
 /** The file as base64, read in the browser (no call stack limit on big files). */
-function fileBase64(file: File): Promise<string> {
+function fileBase64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error);
@@ -576,6 +677,8 @@ export type CompanyState = {
   /** The organisation's logo (R-A2), in the built-in look of every written file. */
   logo?: CompanyLogo | null;
   logo_limits?: { max_bytes: number; max_side: number; max_pixels: number; formats: string[] };
+  /** AB8: this app asks for a case reference before every question and task. */
+  case_ref_required?: boolean;
 };
 
 export type CompanyLogo = {
@@ -592,7 +695,7 @@ export type FactHistoryEntry = {
   seq: number;
   ts: number;
   user: string;
-  action: "create" | "edit" | "state" | "delete" | "propose" | "import";
+  action: "create" | "edit" | "state" | "delete" | "propose" | "import" | "setting";
   fact: string;
   before: CompanyFact | null;
   after: CompanyFact | null;
@@ -615,6 +718,79 @@ export const deleteFact = (base: number, id: string) =>
 
 export const restoreFact = (base: number, id: string, seq: number) =>
   adapterAdmin<CompanyState>("company/restore", { base, id, seq });
+
+/** AB8: whether this app asks for a case reference before every question and task.
+ *  The earlier switch; the case-number mode below replaces it (the latest word wins). */
+export const setCaseRefRequired = (base: number, required: boolean) =>
+  adapterAdmin<CompanyState>("company/settings", { base, case_ref_required: required });
+
+export type CaseRefMode = "off" | "optional" | "required";
+export type CaseReset = "never" | "yearly" | "monthly";
+export type CaseNumbering = { template: string; prefix: string; start: number; reset: CaseReset };
+export type CaseTokenHelp = {
+  token: string;
+  aliases: string[];
+  /** year4 | year2 | month2 | sequence | sequence_padded | prefix */
+  meaning: string;
+  example: string;
+};
+
+/** This app's case-number settings with the next number (casenum.py). */
+export type CaseNumbersView = {
+  configured: boolean;
+  shared: boolean;
+  app: string;
+  revision: number;
+  /** The mode chosen here, or null when the configuration decides. */
+  mode: CaseRefMode | null;
+  effective_mode: CaseRefMode;
+  asks_case_ref: boolean;
+  numbering: CaseNumbering | null;
+  numbering_valid: boolean;
+  pattern: string | null;
+  example: string | null;
+  next: string | null;
+  next_error: string | null;
+  modes: CaseRefMode[];
+  resets: CaseReset[];
+  tokens: CaseTokenHelp[];
+  limits: {
+    max_template: number;
+    max_prefix: number;
+    max_width: number;
+    max_start: number;
+    max_case_ref: number;
+  };
+};
+
+export type CaseNumberPreview = {
+  next: string | null;
+  next_error: string | null;
+  first: string;
+  pattern: string;
+  canonical: string;
+};
+
+/** The field and code a refused numbering names (`invalid_case_numbering`). */
+export type CaseNumberingProblem = { field: string; code: string; message: string };
+
+export function caseNumberingProblem(error: unknown): CaseNumberingProblem | null {
+  if (!(error instanceof AdminError) || error.code !== "invalid_case_numbering") return null;
+  const { field, code } = error.info ?? {};
+  if (typeof field !== "string" || typeof code !== "string") return null;
+  return { field, code, message: error.detail ?? "" };
+}
+
+// POST for every call, also the read: the tile drops a GET's query string.
+export const readCaseNumbers = () => adapterAdmin<CaseNumbersView>("case-numbers", {});
+
+export const saveCaseNumbers = (
+  base: number,
+  settings: { mode: CaseRefMode; numbering: CaseNumbering | null },
+) => adapterAdmin<CaseNumbersView>("case-numbers/save", { base, ...settings });
+
+export const previewCaseNumbering = (numbering: CaseNumbering) =>
+  adapterAdmin<CaseNumberPreview>("case-numbers/preview", { ...numbering });
 
 // POST, not GET: inside the ViVeSecBox (tile, Matrix bootloader) the tunnel
 // drops the query string of a GET.
@@ -718,3 +894,169 @@ export const rollbackUpdate = (restoreData: boolean) =>
 
 /** Asks the host updater to check the update server now instead of at its next timer run. */
 export const checkUpdate = () => adapterAdmin<{ update: UpdateState }>("update/check", {});
+
+/* ------------------------------------------------------------------ virus definitions (Y1) */
+
+export const CLAMAV_FILES = ["main.cvd", "daily.cvd", "bytecode.cvd"] as const;
+export type ClamavFile = (typeof CLAMAV_FILES)[number];
+
+/** The host's definition state as the adapter passes it on (adapter/clamav_defs.py clean_state). */
+export type ClamavHostState = {
+  status: "running" | "updated" | "up_to_date" | "failed" | null;
+  action: "download" | "upload" | null;
+  by: string | null;
+  at: string | null;
+  finished_at: string | null;
+  error: string | null;
+  detail: string | null;
+  files: Partial<Record<ClamavFile, number>>;
+  clamd: string | null;
+  online: boolean;
+  last_download_at: string | null;
+  download_every_seconds: number;
+};
+
+/** An uploaded file; version and build are what its header claims, checked only on installation. */
+export type ClamavUpload = {
+  name: ClamavFile;
+  size: number;
+  complete: boolean;
+  version: number | null;
+  build: string | null;
+};
+
+export type ClamavDefs =
+  | { available: false }
+  | {
+      available: true;
+      host: ClamavHostState;
+      pending: { since_seconds: number; stuck: boolean; action: string | null } | null;
+      uploads: ClamavUpload[];
+      file_max: number;
+      chunk_max: number;
+    };
+
+export const readClamavDefs = () => adapterAdmin<ClamavDefs>("clamav");
+
+// Raw bytes per call: its base64 JSON stays far below the relays' body limits.
+const CLAMAV_CHUNK = 2 * 1024 * 1024;
+
+/** Uploads a .cvd file in chunks; `onProgress` gets the bytes sent so far. */
+export async function uploadClamavFile(
+  file: File,
+  name: ClamavFile,
+  onProgress: (sent: number) => void,
+): Promise<ClamavUpload> {
+  let offset = 0;
+  for (;;) {
+    const end = Math.min(file.size, offset + CLAMAV_CHUNK);
+    const data = await fileBase64(file.slice(offset, end));
+    const { upload } = await adapterAdmin<{ upload: ClamavUpload }>("clamav/upload", {
+      name,
+      offset,
+      total: file.size,
+      data,
+    });
+    onProgress(end);
+    if (end >= file.size) return upload;
+    offset = end;
+  }
+}
+
+export const discardClamavUploads = () => adapterAdmin<ClamavDefs>("clamav/discard", {});
+
+export const downloadClamavDefs = () => adapterAdmin<ClamavDefs>("clamav/download", {});
+
+export const installClamavUploads = () => adapterAdmin<ClamavDefs>("clamav/install", {});
+
+/* ------------------------------------------------------------------ box power (E70) */
+
+export type PowerAction = "poweroff" | "reboot";
+export type PowerMode = "wait" | "now";
+
+/** The machine's status the host writes every minute (adapter/box_power.py clean_host). */
+export type PowerHost = {
+  at: number | null;
+  boot_id: string | null;
+  booted_at: number | null;
+  uptime_seconds: number | null;
+  load: [number, number, number] | null;
+  cpus: number | null;
+  cpu_temp_c: number | null;
+  memory: { total: number | null; available: number | null };
+  disks: { name: "system" | "data" | "models"; total: number | null; free: number | null }[];
+  gpu: {
+    name: string | null;
+    util: number | null;
+    temp_c: number | null;
+    power_w: number | null;
+  } | null;
+  vault: { configured: boolean; open: boolean };
+  enabled: boolean;
+  update_busy: boolean;
+  drain_minutes: number | null;
+  /** The power button waits for the tasks too (MATRIX_POWER_BUTTON). */
+  button: boolean;
+};
+
+export type PowerPhase = "idle" | "refused" | "draining" | "stopping" | "cancelled" | "failed";
+/** An administration page, the power button, or the machine itself (a shell). */
+export type PowerSource = "page" | "button" | "system";
+
+/** The shutdown under way and the last one (adapter/box_power.py clean_state). */
+export type PowerState = {
+  phase: PowerPhase;
+  action: PowerAction | null;
+  mode: PowerMode | null;
+  by: string | null;
+  instance: string | null;
+  source: PowerSource;
+  /** Draining after the power button: it waits for an update to finish. */
+  update_busy: boolean;
+  at: number | null;
+  requested_at: number | null;
+  deadline: number | null;
+  reason:
+    | "update_running"
+    | "power_off"
+    | "jobs_done"
+    | "timeout"
+    | "now"
+    | "cancelled"
+    | "stale_request"
+    | "failed"
+    | "system"
+    | "other"
+    | null;
+  error: string | null;
+  instances: { name: string; running: number | null; queued: number | null; reported: boolean }[];
+  last: {
+    action: PowerAction;
+    by: string | null;
+    source: PowerSource;
+    issued_at: number | null;
+    booted_at: number | null;
+    services_stopped_seconds: number | null;
+  } | null;
+};
+
+export type PowerView = {
+  enabled: boolean;
+  host?: PowerHost | null;
+  host_current?: boolean;
+  power?: PowerState;
+  pending?: {
+    action: PowerAction | "cancel" | "now" | null;
+    since_seconds: number;
+    stuck: boolean;
+  } | null;
+  update_busy?: boolean;
+  /** This instance's own heavy jobs. */
+  jobs?: { running: number; queued: number };
+};
+
+export const readPower = () => adapterAdmin<PowerView>("power");
+
+/** Shut down or restart the machine (every instance), or cancel / hurry a shutdown that waits. */
+export const requestPower = (action: PowerAction | "cancel" | "now", mode?: PowerMode) =>
+  adapterAdmin<PowerView>("power/request", mode ? { action, mode } : { action });
