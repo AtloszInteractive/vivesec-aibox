@@ -811,6 +811,8 @@ export type SaveResult = {
   size?: number;
   reason?: string;
   canDownload: boolean;
+  drive?: string;
+  drive_name?: string;
   error?: string;
 };
 
@@ -859,6 +861,8 @@ export async function saveToDrive({
       size: res.size,
       reason: res.reason,
       canDownload: Boolean(res.download),
+      drive: res.drive,
+      drive_name: res.drive_name,
       error: res.error,
     };
   } catch (err) {

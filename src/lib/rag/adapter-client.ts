@@ -2104,6 +2104,9 @@ export type AdapterSaveResult = {
   reason?: string;
   /** Adapter download endpoint (tunnel fallback) when stored. */
   download?: string;
+  /** The drive the result went to (root, display name): the box decides. */
+  drive?: string;
+  drive_name?: string;
   error?: string;
 };
 
@@ -2145,6 +2148,8 @@ export async function adapterSave(input: AdapterSaveInput): Promise<AdapterSaveR
     size: typeof j.size === "number" ? j.size : undefined,
     reason: j.reason as string | undefined,
     download: j.download as string | undefined,
+    drive: j.drive as string | undefined,
+    drive_name: j.drive_name as string | undefined,
     error: j.error as string | undefined,
   };
 }
@@ -2827,6 +2832,9 @@ export type OfficeTaskSave = {
   path?: string | null;
   transferred?: boolean;
   reason?: string | null;
+  /** The drive the result went to (root, display name), decided by the box. */
+  drive?: string | null;
+  drive_name?: string | null;
   /** E32: "template" (the filled sample) or "report" (the own report). */
   output?: string;
 };
@@ -3089,6 +3097,8 @@ export type OfficeSaveResult = {
   download?: string;
   stored?: boolean;
   sha256?: string;
+  drive?: string;
+  drive_name?: string;
   /** E32: which output was saved: the filled sample or the own report. */
   output?: string;
 };
@@ -3655,6 +3665,8 @@ export async function adapterTaskSave(
     download: str(body.download) || undefined,
     stored: body.stored === true,
     sha256: str(body.sha256) || undefined,
+    drive: str(body.drive) || undefined,
+    drive_name: str(body.drive_name) || undefined,
     output: str(body.output) || output,
   };
 }

@@ -236,6 +236,7 @@ import {
   paramsDict,
   refusedCoverage,
   saveReasonText,
+  savedWhere,
   type OfficeContextValue,
   type ParamRow,
   type WorkPack,
@@ -7702,9 +7703,12 @@ function SaveToDriveButton({
   const [name, setName] = useState(defaultName);
   const [fmt, setFmt] = useState<SaveFormat>(defaultFormat ?? formats[0]);
   const [saving, setSaving] = useState(false);
-  const [result, setResult] = useState<{ path?: string; name: string; downloaded: boolean } | null>(
-    null,
-  );
+  const [result, setResult] = useState<{
+    path?: string;
+    where?: string;
+    name: string;
+    downloaded: boolean;
+  } | null>(null);
 
   async function handleSave() {
     setSaving(true);
@@ -7723,8 +7727,9 @@ function SaveToDriveButton({
       });
       if (!res.ok) throw new Error(res.error || "save failed");
       if (res.transferred) {
-        toast.success(`${tm("Saved to drive")}: ${res.path}`);
-        setResult({ path: res.path, name: res.name, downloaded: false });
+        const where = savedWhere(res.path ?? res.name, res, drive);
+        toast.success(tm("Saved to {path}.").replace("{path}", where));
+        setResult({ path: res.path, where, name: res.name, downloaded: false });
       } else if (res.canDownload) {
         toast.info(
           res.reason === "permission"
@@ -7783,7 +7788,7 @@ function SaveToDriveButton({
           <span className="truncate">
             {result.downloaded
               ? `${tm("Downloaded from the AI Box")}: ${result.name}`
-              : `${tm("Saved to drive")}: ${result.path ?? result.name}`}
+              : tm("Saved to {path}.").replace("{path}", result.where ?? result.name)}
           </span>
           {result.path && reveal && (
             <button
@@ -8650,7 +8655,9 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
         a.click();
         URL.revokeObjectURL(url);
       } else if (res.transferred) {
-        toast.success(`${tm("Saved to drive")}: ${res.path}`);
+        toast.success(
+          tm("Saved to {path}.").replace("{path}", savedWhere(res.path ?? "", undefined, drive)),
+        );
       } else if (res.stored) {
         toast.info(
           res.reason === "permission"

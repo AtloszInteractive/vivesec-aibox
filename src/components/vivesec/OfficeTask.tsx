@@ -353,6 +353,28 @@ function baseName(path: string) {
   return path.replace(/\/+$/, "").split("/").pop() ?? path;
 }
 
+/** Where a saved result is, for people: "<drive> › <folder> › <file>". The box
+ *  names the drive (`drive`, `drive_name` of the save reply); without it the
+ *  active drive stands in. Either a drive-absolute or a drive-relative path. */
+export function savedWhere(
+  path: string,
+  save: { drive?: string | null; drive_name?: string | null } | undefined,
+  activeDrive: string,
+): string {
+  const root = (save?.drive || activeDrive || "").replace(/\/+$/, "");
+  const clean = path.replace(/\/+$/, "");
+  const name = save?.drive_name || baseName(root);
+  let rest: string[];
+  if (root && clean.startsWith(root + "/")) {
+    rest = clean.slice(root.length + 1).split("/");
+  } else {
+    rest = clean.split("/").filter(Boolean);
+    if (rest[0] === "storage" && rest.length > 3) rest = rest.slice(3);
+    else if (name && rest[0]?.toLowerCase() === name.toLowerCase()) rest = rest.slice(1);
+  }
+  return [name, ...rest.filter(Boolean)].filter(Boolean).join(" › ");
+}
+
 /* ---------- One shared poll per task ----------
    The chat card and the results panel show the same job; one poll serves
    both, and it stops once the job is no longer queued or running. */
@@ -1791,7 +1813,7 @@ function SaveLine({ save, drive }: { save: OfficeTaskSave | OfficeSaveResult; dr
   const fmt = (save.format || "").toUpperCase();
   const where =
     save.transferred && save.path
-      ? tm("Saved to {path}.").replace("{path}", relPath(save.path, drive))
+      ? tm("Saved to {path}.").replace("{path}", savedWhere(save.path, save, drive))
       : `${saveReasonText(save.reason || "", tm)} ${tm("The file can be downloaded here.")}`;
   return (
     <div className="flex flex-wrap items-center gap-2 text-[12px]">
@@ -2071,7 +2093,7 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
       );
       toast.success(
         res.transferred && res.path
-          ? tm("Saved to {path}.").replace("{path}", relPath(res.path, ctx.drive))
+          ? tm("Saved to {path}.").replace("{path}", savedWhere(res.path, res, ctx.drive))
           : tm("The file is ready to download."),
       );
     } catch (err) {
