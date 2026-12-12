@@ -28,7 +28,7 @@ import unicodedata
 
 import orchestrator
 import xlsx
-
+import xlsx_look
 COLUMNS = ("level", "name", "role", "registry_number", "birth_date", "mother_name",
            "id_number", "phone", "address", "email", "other", "path", "also", "more", "source",
            "page", "joined")
@@ -40,6 +40,8 @@ LANGS = ("en", "hu", "da", "de")
 MAX_START = 120
 MAX_LAYOUT_COLUMNS = 40
 MAX_LABEL = 80
+MAX_KIND_COLUMNS = 8
+KEPT_COLUMNS = ("level", "name", "source")
 # Header texts of a sample spreadsheet that name a column besides its own
 # labels (TEXT) and id; compared casefolded, without punctuation.
 ALIASES = {
@@ -221,7 +223,8 @@ def settings(env=None):
         birth_except = []
     else:
         birth_except = list(dict.fromkeys(k.strip() for k in raw.split(",") if k.strip()))
-    return {"columns": columns, "sheets": sheets, "birth_except": birth_except}
+    return {"columns": columns, "sheets": sheets, "birth_except": birth_except,
+            "columns_set": bool((env.get("ADAPTER_INVESTIGATION_XLSX_COLUMNS") or "").strip())}
 
 
 def _key(text):
@@ -361,7 +364,10 @@ def _joined(values, sep="; "):
     return sep.join(str(v) for v in values or [] if v not in (None, ""))
 
 
-def cell(row, col, lang):
+def cell(row, col, lang, skip=()):
+    """`skip`: the kinds of "other identifiers" that have a column of their own."""
+    if col.startswith("other:"):
+        return _joined((row.get("other") or {}).get(col[len("other:"):]))
     if col in ("level", "page", "joined"):
         value = row.get(col)
         return value if isinstance(value, int) and not isinstance(value, bool) else None
@@ -375,9 +381,40 @@ def cell(row, col, lang):
         return _joined(row.get("also"), ", ")
     if col == "other":
         return " | ".join("%s: %s" % (kind, ", ".join(vals))
-                          for kind, vals in sorted((row.get("other") or {}).items()) if vals)
+                          for kind, vals in sorted((row.get("other") or {}).items())
+                          if vals and kind not in skip)
     value = row.get(col)
     return _joined(value) if isinstance(value, list) else value
+
+
+def is_tailored(conf, meta):
+    """Whether the table is arranged from the rows' own data (48/5, AH3): the profile is
+    not BV's, and neither an organisation's layout nor an administrator's column setting
+    fixed the columns. BV's table keeps its columns (the profile columns, empty or not)."""
+    prof = (meta or {}).get("prof")
+    return isinstance(prof, dict) and prof.get("id") not in (None, "bv") \
+        and not conf.get("layout") and not conf.get("columns_set")
+
+
+def tailor(entries, rows):
+    """`entries` (column, label, width) arranged from the data of `rows`: each kind of
+    other identifier (bank account, plate number...) with its own column, up to
+    MAX_KIND_COLUMNS of them, and no column that is empty in every row except the name,
+    the level and the source. Returns (entries, kinds with a column of their own)."""
+    kinds = sorted({kind for row in rows for kind, vals in (row.get("other") or {}).items()
+                    if vals})
+    own = kinds[:MAX_KIND_COLUMNS]
+    out = []
+    for entry in entries:
+        if entry["column"] == "other" and own:
+            out += [{"column": "other:" + kind, "label": kind, "width": None} for kind in own]
+            if len(kinds) > len(own):
+                out.append(entry)
+        else:
+            out.append(entry)
+    kept = [entry for entry in out if entry["column"] in KEPT_COLUMNS or any(
+        cell(row, entry["column"], "en", own) not in (None, "") for row in rows)]
+    return kept, own
 
 
 def _follows(prof, cfg, lang):
@@ -411,6 +448,10 @@ def build(inv, lang="en", conf=None, meta=None):
     meta = meta or {}
     entries = [dict(e) for e in conf.get("layout") or ()] or [
         {"column": col, "label": None, "width": None} for col in conf["columns"]]
+    rows = inv.get("rows") or []
+    own = ()
+    if is_tailored(conf, meta):
+        entries, own = tailor(entries, rows)
     cols = [e["column"] for e in entries]
     if inv.get("truncated") and "more" not in cols:
         # A cut table always says where it was cut.
@@ -421,8 +462,7 @@ def build(inv, lang="en", conf=None, meta=None):
                                  or TEXT["columns"][e["column"]]["en"] if e["column"] else "")
               for e in entries]
     widths = [e.get("width") for e in entries]
-    rows = inv.get("rows") or []
-    table = [[cell(row, col, lang) if col else None for col in cols] for row in rows]
+    table = [[cell(row, col, lang, own) if col else None for col in cols] for row in rows]
     if conf["sheets"] == "per_level":
         sheets = []
         for level in sorted({row.get("level", 0) for row in rows}):
@@ -457,7 +497,12 @@ def build(inv, lang="en", conf=None, meta=None):
     sheets.append({"name": _t("sheet_info", lang), "rows": info, "filter": False,
                    "widths": [28, 100]})
     title = "%s \u2013 %s" % (_t("title", lang), inv.get("start") or "")
-    content = xlsx.workbook(sheets, title=title, now=now)
+    logo, brand = meta.get("logo"), xlsx_look.from_frame(meta.get("frame"))
+    if logo is not None or brand:
+        # AH3 (M8): the organisation's logo, colours and font, as in its other files
+        sheets = [xlsx.with_band(sheet, title, logo) for sheet in sheets[:-1]] + [
+            dict(sheets[-1], look=True)]
+    content = xlsx.workbook(sheets, title=title, now=now, logo=logo, brand=brand)
     safe = re.sub(r"[^\w\- ]+", "", str(inv.get("start") or ""), flags=re.UNICODE).strip()
     name = "%s_%s_%s" % (_t("file", lang), safe.replace(" ", "_")[:60] or "table",
                          time.strftime("%Y-%m-%d", time.localtime(now)))

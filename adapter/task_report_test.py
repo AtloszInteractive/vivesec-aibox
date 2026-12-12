@@ -706,13 +706,13 @@ class RenderTest(unittest.TestCase):
         self.assertIn("xl/worksheets/sheet4.xml", names)
         self.assertIn('formatCode="0.0%"', sheets["xl/styles.xml"])
         self.assertIn('formatCode="#,##0.00"', sheets["xl/styles.xml"])
-        self.assertIn("<v>0.84645</v>", sheets["xl/worksheets/sheet2.xml"])
-        self.assertIn('state="frozen"', sheets["xl/worksheets/sheet2.xml"])
-        self.assertIn("<autoFilter", sheets["xl/worksheets/sheet2.xml"])
+        self.assertIn("<v>0.84645</v>", sheets["xl/worksheets/sheet1.xml"])
+        self.assertIn('state="frozen"', sheets["xl/worksheets/sheet1.xml"])
+        self.assertIn("<autoFilter", sheets["xl/worksheets/sheet1.xml"])
         workbook = sheets["xl/workbook.xml"]
-        self.assertLess(workbook.index('name="Áttekintés"'), workbook.index('name="OEE by machine"'))
-        self.assertIn('name="Nyomvonal"', workbook)
-        overview = sheets["xl/worksheets/sheet1.xml"]
+        self.assertLess(workbook.index('name="OEE by machine"'), workbook.index('name="Áttekintés"'))
+        self.assertLess(workbook.index('name="Áttekintés"'), workbook.index('name="Nyomvonal"'))
+        overview = sheets["xl/worksheets/sheet3.xml"]
         for text in ("OEE 2025", "Az L1 sor OEE-je 84,6%, a cél 85%.", "Munkalap", "teljes",
                      "nem teljesült: 2 sor sérti"):
             self.assertIn(text, overview)
@@ -723,14 +723,19 @@ class RenderTest(unittest.TestCase):
         except ImportError:
             return
         book = openpyxl.load_workbook(io.BytesIO(data))
-        self.assertEqual(book.sheetnames[0], "Áttekintés")
+        self.assertEqual(book.sheetnames[-2], "Áttekintés")
         first = book["OEE by machine"]
-        self.assertEqual([cell.value for cell in first[1]], COLUMNS)
-        self.assertEqual(first.max_row, 3)
-        self.assertEqual(first["A2"].value, "over limit")
-        self.assertEqual(first["H2"].value, 0.84645)
-        self.assertEqual(first["H2"].number_format, "0.0%")
-        self.assertEqual(first["K2"].value, "igen")
+        # the title and an empty row sit above the first sheet's header
+        self.assertEqual(first["A1"].value, "OEE 2025")
+        self.assertEqual([cell.value for cell in first[3]], COLUMNS)
+        self.assertEqual(first.max_row, 5)
+        self.assertEqual(first.freeze_panes, "A4")
+        self.assertEqual(first.auto_filter.ref, "A3:K5")
+        self.assertEqual(first["A4"].value, "over limit")
+        self.assertEqual(first["H4"].value, 0.84645)
+        self.assertEqual(first["H4"].number_format, "0.0%")
+        self.assertEqual(first["K4"].value, "igen")
+        self.assertEqual([cell.value for cell in book["Lines"][1]], ["Line", "Count"])
         trace = [[cell.value for cell in row] for row in book["Nyomvonal"].iter_rows()]
         self.assertEqual(trace[0], ["Fajta", "Név", "Leírás", "Sorok", "Állapot", "Lekérdezés"])
         self.assertEqual([row[0] for row in trace[1:]],
@@ -803,7 +808,7 @@ class CustomerTextTest(unittest.TestCase):
         for text in ("time limit", "no such column", "calc_daily_totals"):
             self.assertNotIn(text, rest, text)
         with zipfile.ZipFile(io.BytesIO(tr.render_xlsx(report, now=0))) as package:
-            overview = package.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            overview = package.read("xl/worksheets/sheet3.xml").decode("utf-8")
             trace = package.read("xl/worksheets/sheet4.xml").decode("utf-8")
         self.assertNotIn("time limit", overview)
         self.assertNotIn("időkorlát", overview)
@@ -826,7 +831,66 @@ class CustomerTextTest(unittest.TestCase):
         self.assertNotIn("oszlopból", document)
         self.assertNotIn('w:orient="landscape"', document)
         with zipfile.ZipFile(io.BytesIO(tr.render_xlsx(report))) as package:
-            self.assertIn("Üres 9", package.read("xl/worksheets/sheet2.xml").decode("utf-8"))
+            self.assertIn("Üres 9", package.read("xl/worksheets/sheet1.xml").decode("utf-8"))
+
+
+class LetterWorkbookTest(unittest.TestCase):
+    """48/5 (AH3): the workbook of a result that is a letter has its tables on the first
+    sheet, never an empty "Result tables" part, and the trace last."""
+
+    def letter(self, result=None):
+        reply = json.dumps({"title": "Eltérések", "summary": "Az L1 OEE-je 84,6%.",
+                            "sections": [{"heading": "", "text": "- Az L1 sor jó.\n"
+                                                                 "- A cél 85%."}]},
+                           ensure_ascii=False)
+        writer = agent_test.ScriptedModel(reply, reply)
+        report = tr.describe_prose(result or fake_result(), writer, lang="hu", letter=True,
+                                   texts=[("/d/a.txt", "Az L1 OEE-je 84,6%, a cél 85%.")])
+        self.assertEqual(report["tables"], [])
+        return report
+
+    def sheets(self, data):
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            return {name: package.read(name).decode("utf-8") for name in package.namelist()
+                    if name.endswith(".xml")}
+
+    def test_the_calculated_tables_are_the_first_sheets_and_the_trace_the_last(self):
+        report = self.letter()
+        files = self.sheets(tr.render_xlsx(report, now=0))
+        book = files["xl/workbook.xml"]
+        order = [book.index(name) for name in ('name="OEE by machine"', 'name="Lines"',
+                                               'name="Áttekintés"', 'name="Nyomvonal"')]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("<v>0.84645</v>", files["xl/worksheets/sheet1.xml"])
+        # the title band above the header, which the filter and the frozen pane follow
+        self.assertIn("Eltérések", files["xl/worksheets/sheet1.xml"])
+        self.assertIn('ySplit="3"', files["xl/worksheets/sheet1.xml"])
+        self.assertNotIn("A dokumentumban", files["xl/worksheets/sheet3.xml"])
+        self.assertIn("SELECT 3", files["xl/worksheets/sheet4.xml"])
+
+    def test_without_a_table_the_items_of_the_text_make_the_first_sheet(self):
+        report = self.letter(fake_result(tables=[]))
+        files = self.sheets(tr.render_xlsx(report, now=0))
+        book = files["xl/workbook.xml"]
+        self.assertLess(book.index('name="Megállapítások"'), book.index('name="Áttekintés"'))
+        self.assertIn("Az L1 sor jó.", files["xl/worksheets/sheet1.xml"])
+        self.assertIn("A cél 85%.", files["xl/worksheets/sheet1.xml"])
+        self.assertNotIn("A dokumentumban", files["xl/worksheets/sheet2.xml"])
+
+    def test_the_first_sheet_has_the_logo_and_the_frames_colour(self):
+        import company_logo
+        import investigation_export_test as kit
+        report = self.letter()
+        data = tr.render_xlsx(report, now=0, logo=company_logo.read(kit.small_png()),
+                              frame=kit.FakeFrame("C00000", "Arial"))
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            names = package.namelist()
+            sheet1 = package.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            styles = package.read("xl/styles.xml").decode("utf-8")
+        self.assertIn("xl/media/logo.png", names)
+        self.assertIn('<drawing r:id="rId1"/>', sheet1)
+        self.assertIn('rgb="FFC00000"', styles)
+        self.assertIn('<name val="Arial"/>', styles)
 
 
 class SecondRetestTest(unittest.TestCase):

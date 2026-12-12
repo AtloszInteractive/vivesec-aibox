@@ -97,7 +97,7 @@ import spelling
 import task_figures
 import templates
 import xlsx
-
+import xlsx_look
 VERSION = 1
 LANGS = ("en", "hu", "da", "de")
 LANG_NAMES = {"en": "English", "hu": "Hungarian", "da": "Danish", "de": "German"}
@@ -501,6 +501,9 @@ TEXT = {
     "page": ("Page {page} of {pages}", "Oldal {page} / {pages}", "Side {page} af {pages}",
              "Seite {page} von {pages}"),
     "overview": ("Overview", "Áttekintés", "Oversigt", "Übersicht"),
+    "findings": ("Findings", "Megállapítások", "Konklusioner", "Feststellungen"),
+    "finding": ("Finding", "Megállapítás", "Konklusion", "Feststellung"),
+    "section": ("Section", "Szakasz", "Afsnit", "Abschnitt"),
     "request": ("Request", "Kérés", "Anmodning", "Anfrage"),
     "created": ("Created", "Készült", "Oprettet", "Erstellt"),
     "sheet": ("Sheet", "Munkalap", "Ark", "Blatt"),
@@ -2771,6 +2774,10 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     if letter:
         report["letter"] = True
     report["tables"] = []
+    # AH3: the workbook has no letter: it takes the tables the task calculated
+    report["data_tables"] = [dict(table, name=pretty_label(table["name"]),
+                                  columns=[pretty_label(c) for c in table["columns"]])
+                             for table in _tables(result, lang) if table["rows"]]
     report["status_line"] = phrase("status_prose", lang)
     # the planner's words are about a calculation that did not take place
     report["assumptions"], report["not_covered"] = [], []
@@ -3882,11 +3889,12 @@ def _origin_kind(table, lang, report=None):
     return kind
 
 
-def _overview(report, sheets, now, offset=None):
+def _overview(report, sheets, now, offset=None, listed=True):
     """The overview sheet: the title, status, request, summary, the tables (where they
-    are), the parameters and the controls."""
+    are; `listed` false: the tables are not in the document, only the sheets), the
+    parameters and the controls."""
     lang = report["lang"]
-    place = placements(report)
+    place = placements(report) if listed else {}
     rows, styles, cells, heights, merges = [], {}, {}, {}, []
     wide = sum(_OVERVIEW_WIDTHS[1:]) - 4
 
@@ -3916,12 +3924,14 @@ def _overview(report, sheets, now, offset=None):
     if report["summary"]:
         labelled(phrase("summary", lang), report["summary"])
     labelled(phrase("created", lang), time.strftime("%Y-%m-%d %H:%M", local_time(now, offset)))
-    line([])
-    line([phrase("tables", lang)], "label")
-    line([phrase(key, lang) for key in ("name", "sheet", "row_count", "in_document")], "head")
-    for table in report["tables"]:
-        line([table["name"], sheets[table["id"]], len(table["rows"]),
-              phrase("shown_" + place[table["id"]], lang)])
+    if report["tables"]:
+        line([])
+        line([phrase("tables", lang)], "label")
+        keys = ("name", "sheet", "row_count") + (("in_document",) if listed else ())
+        line([phrase(key, lang) for key in keys], "head")
+        for table in report["tables"]:
+            line([table["name"], sheets[table["id"]], len(table["rows"])] +
+                 ([phrase("shown_" + place[table["id"]], lang)] if listed else []))
     if report["parameters"]:
         line([])
         line([phrase("parameters", lang)], "label")
@@ -3952,31 +3962,66 @@ def _overview(report, sheets, now, offset=None):
             "print": {"landscape": False, "fit_width": True}}
 
 
-def render_xlsx(report, now=None, offset=None):
-    """The report as an .xlsx (bytes): the overview, one sheet per table (every row,
-    number formats, a frozen and filtered header), then the trace with every query."""
+def _text_tables(report):
+    """The items of a report's text as one table (AH3: a result with no table of its own,
+    a letter, still gives the workbook a first sheet): a row per paragraph or list item of
+    each section (or of the summary), with the section's heading when any has one."""
     lang = report["lang"]
+    parts = [(section.get("heading") or "", section.get("text") or "")
+             for section in report.get("sections") or []] or [("", report.get("summary") or "")]
+    rows = [[heading, _LIST_MARK.sub("", line).strip()]
+            for heading, text in parts for line in str(text).splitlines() if line.strip()]
+    if not rows:
+        return []
+    headed = any(row[0] for row in rows)
+    columns = [phrase("section", lang), phrase("finding", lang)] if headed \
+        else [phrase("finding", lang)]
+    return [{"id": "t1", "name": phrase("findings", lang), "origin": "plan", "working": False,
+             "restored": False, "columns": columns, "formats": ["text"] * len(columns),
+             "rows": rows if headed else [[row[1]] for row in rows]}]
+
+
+def xlsx_tables(report):
+    """(tables, listed) a workbook shows: the report's result tables (`listed`: they are
+    in the document too), else the tables the task calculated behind a prose report,
+    else the items of its text."""
+    if report["tables"]:
+        return report["tables"], True
+    return report.get("data_tables") or _text_tables(report), False
+
+
+def render_xlsx(report, now=None, offset=None, frame=None, logo=None):
+    """The report as an .xlsx (bytes): the result tables first (the first on a sheet with
+    the title, the organisation's `logo` and the colours and font of its Word `frame`; every
+    row, number formats, a frozen and filtered header), the overview, then the trace with
+    every query last."""
+    lang = report["lang"]
+    tables, listed = xlsx_tables(report)
+    report = dict(report, tables=tables)
     names = sheet_names(report)
-    place = placements(report)
-    sheets = [_overview(report, names, now, offset)]
-    for table in report["tables"]:
+    place = placements(report) if listed else {}
+    sheets = []
+    for table in tables:
         formats = column_formats(table, report["codes"])
-        sheets.append({"name": names[table["id"]], "look": True,
-                       "formats": [excel_format(fmt) for fmt in formats],
-                       "print": {"landscape": len(table["columns"]) > 8, "fit_width": True},
-                       "rows": [list(table["columns"])] + [
-                           [_xlsx_cell(value, fmt, report)
-                            for value, fmt in zip(row, formats)]
-                           for row in table["rows"]]})
+        sheet = {"name": names[table["id"]], "look": True,
+                 "formats": [excel_format(fmt) for fmt in formats],
+                 "print": {"landscape": len(table["columns"]) > 8, "fit_width": True},
+                 "rows": [list(table["columns"])] + [
+                     [_xlsx_cell(value, fmt, report)
+                      for value, fmt in zip(row, formats)]
+                     for row in table["rows"]]}
+        sheets.append(xlsx.with_band(sheet, report["title"] or table["name"], logo)
+                      if not sheets else sheet)
+    sheets.append(_overview(report, names, now, offset, listed))
     trace = [[phrase(key, lang) for key in ("kind", "name", "description", "row_count", "status",
                                           "query")]]
     if report["stopped"] or report.get("stop_code"):
         trace.append([phrase("stop", lang), report.get("stop_code"), _stop_reason(report), None,
                       report["stopped"], None])
-    for table in report["tables"]:
+    for table in tables:
         trace.append([phrase("result_table", lang), table["name"],
                       _origin_kind(table, lang, report), len(table["rows"]),
-                      phrase("shown_" + place[table["id"]], lang), None])
+                      phrase("shown_" + place[table["id"]], lang) if listed else None, None])
     for record in report["trace"]["recipes"]:
         for step in record["steps"]:
             trace.append([phrase("method_step", lang), step.get("name"),
@@ -3993,10 +4038,11 @@ def render_xlsx(report, now=None, offset=None):
         trace.append([phrase("task_control", lang), control.get("name"), control.get("rule"),
                       control.get("rows"), control.get("error") or control.get("status"),
                       control.get("sql")])
-    sheets.append({"name": names["trace"], "rows": trace, "look": True,
+    sheets.append({"name": names["trace"], "rows": trace, "look": True, "tab": "A6A6A6",
                    "widths": [16, 28, 50, 8, 16, 100],
                    "print": {"landscape": True, "fit_width": True}})
-    return xlsx.workbook(sheets, title=report["title"], now=now)
+    return xlsx.workbook(sheets, title=report["title"], now=now, logo=logo,
+                         brand=xlsx_look.from_frame(frame))
 
 
 # -- PPTX --------------------------------------------------------------------------------
