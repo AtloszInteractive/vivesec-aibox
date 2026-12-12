@@ -324,6 +324,57 @@ class RedeliverTest(RunnerCase):
         self.assertIsNone(self.record())
 
 
+class EndTest(RunnerCase):
+    def test_a_schedule_stops_cleanly_after_its_count(self):
+        self.add({"freq": "daily", "time": "07:00", "end": {"type": "count", "count": 2}})
+        self.at("2026-12-07 06:50")
+        self.hooks.status["job1"] = "done"
+        self.assertEqual(self.record()["runs"], 1)
+        self.at("2026-12-08 06:50")
+        record = self.record()
+        # the second run was the last: ended, with its reason, no next deadline
+        self.assertEqual((record["state"], record["runs"], record["next_due"],
+                          record["ended_reason"]), ("ended", 2, None, "count"))
+        self.assertEqual(record["pending"]["job_id"], "job2")
+        self.hooks.status["job2"] = "done"
+        self.assertEqual(self.at("2026-12-09 06:50"), [])
+        self.assertEqual(len(self.hooks.launched), 2)
+        self.assertIsNone(self.record()["pending"])
+
+    def test_a_run_a_restart_interrupted_is_not_counted_twice(self):
+        self.add({"freq": "daily", "time": "07:00", "end": {"type": "count", "count": 1}})
+        self.at("2026-12-07 06:50")
+        self.assertEqual(self.record()["state"], "ended")
+        self.hooks.status["job1"] = "interrupted"
+        # the same round revives the schedule and runs the lost run once more
+        self.at("2026-12-07 06:55")
+        record = self.record()
+        self.assertEqual((len(self.hooks.launched), record["runs"], record["state"]),
+                         (2, 1, "ended"))
+
+    def test_the_end_date_stops_a_schedule_after_its_last_run(self):
+        self.add({"freq": "daily", "time": "07:00", "end": {"type": "until",
+                                                              "date": "2026-12-08"}})
+        self.at("2026-12-07 06:50")
+        self.at("2026-12-08 06:50")
+        record = self.record()
+        self.assertEqual((record["state"], record["ended_reason"]), ("ended", "until"))
+
+    def test_a_missed_last_run_ends_the_schedule_too(self):
+        self.add({"freq": "once", "date": "2026-12-07", "time": "07:00"})
+        self.assertEqual(self.at("2026-12-07 20:00"), [("a" * 32, "missed")])
+        self.assertEqual((self.record()["state"], self.record()["ended_reason"]),
+                         ("ended", "no_more"))
+
+    def test_a_rest_day_run_moves_with_the_calendar(self):
+        # Friday 2026-12-25 and Thursday the 24th are holidays: the run moves to the 23rd
+        record = self.add({"freq": "monthly", "time": "07:00", "day": 25, "holiday": "previous"})
+        self.assertEqual(local(record["next_due"]), "2026-12-23 07:00")
+        self.at("2026-12-23 06:50")
+        self.assertEqual(self.hooks.launched, [("a" * 32, "2026-12-23 07:00", False)])
+        self.assertEqual(local(self.record()["next_due"]), "2027-01-25 07:00")
+
+
 class SettingsTest(unittest.TestCase):
     def test_invalid_values_fall_back(self):
         self.assertEqual(task_schedule.settings({}), CONF)

@@ -22,7 +22,9 @@ What the runner decides here, with the box's work behind `hooks`:
 - a run the adapter's restart interrupted runs once more while its deadline is
   within the catch-up window;
 - a complete result the file channel could not take (kept for download) is sent
-  to its drive again once the channel is back (`redeliver`), for at most 24 hours.
+  to its drive again once the channel is back (`redeliver`), for at most 24 hours;
+- a rule with no run left (its end by date or count) ends the schedule (`ended`,
+  with its reason); the runs started are counted in the record (`runs`).
 
 The decisions are written to the store before the next one is taken, so a
 restarted adapter goes on from the records. Nothing here runs a task, reads a
@@ -40,6 +42,9 @@ import recurrence
 
 STATE_ACTIVE = "active"
 STATE_PAUSED = "paused"
+# The rule has no further run (its end by date or count, or no day left): the
+# schedule stays listed with `ended_reason` and is not run again.
+STATE_ENDED = "ended"
 # Asked with a proposal's start ("Run and schedule"): it switches on when the
 # first result is approved; the runner leaves it alone until then.
 STATE_AWAITING = "awaiting_approval"
@@ -159,8 +164,17 @@ class Runner:
     def _catchup(self):
         return float(self.conf["catchup_hours"]) * 3600
 
-    def _next(self, record, after):
-        return recurrence.next_due(record["recurrence"], after, self.tz)
+    def _advance(self, record, after, runs=None, now=None):
+        """The changes that move a schedule to its next deadline after `after`; with
+        none left, to the ended state with its reason. `runs`: the runs made, counting
+        the one just launched."""
+        runs = int(record.get("runs") or 0) if runs is None else runs
+        due = recurrence.next_due(record["recurrence"], after, self.tz, runs=runs)
+        if due is not None:
+            return {"next_due": due}
+        return {"next_due": None, "state": STATE_ENDED,
+                "ended_reason": recurrence.ended_reason(record["recurrence"], runs),
+                "ended_at": now if now is not None else self.clock()}
 
     def _update(self, record, **changes):
         updated = self.store.update(record["user"], record["drive"], record["schedule_id"],
@@ -240,7 +254,10 @@ class Runner:
         if status in (None, INTERRUPTED):
             due = float(pending.get("due") or 0)
             if not pending.get("again") and (now <= due or now - due <= self._catchup()):
-                self._update(record, pending=None, next_due=due, rerun=True)
+                # the interrupted run was the last one of a schedule that ended with it
+                revive = {"state": STATE_ACTIVE, "ended_reason": None, "ended_at": None} \
+                    if record.get("state") == STATE_ENDED else {}
+                self._update(record, pending=None, next_due=due, rerun=True, **revive)
                 return
             self._update(record, pending=None, last={
                 "outcome": INTERRUPTED, "job_id": pending.get("job_id"), "due": due, "at": now})
@@ -264,9 +281,10 @@ class Runner:
                     self.hooks.skipped(record, missed[0], MISSED, len(missed) - 1)
                 return self._launch(record, latest, now, catchup=True)
             self.hooks.skipped(record, missed[0], MISSED, len(missed))
-            self._update(record, next_due=self._next(record, now), retry_reason=None,
-                         retry_at=None, last={"outcome": "skipped", "reason": MISSED,
-                                              "due": latest, "at": now, "count": len(missed)})
+            self._update(record, retry_reason=None, retry_at=None,
+                         last={"outcome": "skipped", "reason": MISSED, "due": latest,
+                               "at": now, "count": len(missed)},
+                         **self._advance(record, now))
             return MISSED
         if now >= start:
             return self._launch(record, due, now, catchup=False)
@@ -274,8 +292,9 @@ class Runner:
 
     def _skip(self, record, due, reason, now):
         self.hooks.skipped(record, due, reason, 1)
-        self._update(record, next_due=self._next(record, due), retry_reason=None, retry_at=None,
-                     last={"outcome": "skipped", "reason": reason, "due": due, "at": now})
+        self._update(record, retry_reason=None, retry_at=None,
+                     last={"outcome": "skipped", "reason": reason, "due": due, "at": now},
+                     **self._advance(record, due))
         return reason
 
     def _launch(self, record, due, now, catchup):
@@ -284,20 +303,23 @@ class Runner:
             return None
         kind, value = self.hooks.launch(fresh, due, catchup)
         if kind == LAUNCHED:
+            # a run made again after a restart is the same run: not counted twice
+            runs = int(fresh.get("runs") or 0) + (0 if fresh.get("rerun") else 1)
             self._update(record, pending={"job_id": value, "due": due,
                                           "again": bool(fresh.get("rerun"))},
-                         rerun=False, next_due=self._next(record, due), retry_reason=None,
-                         retry_at=None, launched=now)
+                         rerun=False, retry_reason=None, retry_at=None, launched=now,
+                         runs=runs, **self._advance(record, due, runs=runs))
             return LAUNCHED
         if kind == RETRY and not catchup and now < due:
             self._update(record, retry_reason=value, retry_at=now + RETRY_SECONDS)
             return RETRY
         if kind == PAUSE:
             self.hooks.skipped(record, due, value, 1)
-            self._update(record, state=STATE_PAUSED, paused_reason=value,
-                         next_due=self._next(record, due), retry_reason=None, retry_at=None,
+            advance = self._advance(record, due)
+            advance.setdefault("state", STATE_PAUSED)
+            self._update(record, paused_reason=value, retry_reason=None, retry_at=None,
                          pending=None, last={"outcome": "skipped", "reason": value,
-                                             "due": due, "at": now})
+                                             "due": due, "at": now}, **advance)
             return PAUSE
         return self._skip(record, due, value, now)
 

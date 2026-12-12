@@ -681,6 +681,8 @@ not grant is still refused.
 | `GET /api/v1/ui/admin/acl` | `ADAPTER_ACL_RULES`: `configured`, `exists`, the content, its `version` (SHA-256, `none` when missing), the levels and the defaults. A broken file is shown with its error (it hides everything until replaced). |
 | `POST /api/v1/ui/admin/acl {rules, base}` | Validates (`acl_admin.py`), writes atomically and owner-only (0600), and makes the policy re-read the file at once; the RAG copy is resynced in the background (meanwhile every answer is re-checked, as after any rules change). `400 invalid_rules` with a `message`, `409 rules_changed` when the file changed since `base`, `409 rules_not_configured` without `ADAPTER_ACL_RULES`. |
 | `GET /api/v1/ui/admin/events?limit=N` | The newest entries of the store's `events.jsonl` (at most 1000). |
+| `GET` or `POST /api/v1/ui/admin/workcalendar` | The Hungarian calendar of working days the schedules use ([Schedule rules](#schedule-rules-f2)): `configured`, `years` (each year: `status` `verified` / `unverified` / `computed`, `source`, `checked`, `note`, `rest_days` and `working_weekend_days` with their `kind`, the administrator's own `admin` days), `admin`, `updated`, `updated_by`. Same access as the rest of this table. |
+| `POST /api/v1/ui/admin/workcalendar/save {years}` | Replaces the administrator's days: `{"years": {"2028": {"holidays": ["2028-05-02"], "workdays": ["2028-05-06"]}}}` (`{"years": {}}` removes them). Refused as a whole (`400 invalid_workcalendar` with `field` and `message`) for a date that is not `YYYY-MM-DD` of its year (2000..2100), one listed as both, or more than 400 a year; `409 workcalendar_not_configured` without `ADAPTER_WORK_CALENDAR_FILE`; `503 workcalendar_unwritable`. Takes effect at once; the next deadline of every waiting schedule that depends on the calendar is taken again (`schedules_moved`). Audited (`workcalendar_update`). |
 
 The editor is stricter than the reader: where `acl.py` would drop a bad entry
 or deny a subtree, the save is refused as a whole. Every path must be a
@@ -3322,10 +3324,9 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 A finished and **approved** task can run again by itself (`recurrence.py`,
 `schedstore.py`, `task_schedule.py`, `service._schedule_*`):
 
-- **Rule** (`POST /api/v1/ui/task/schedule/create` `{job_id, recurrence:{freq, time,
-  weekdays_only | days | day}, output?, format?, target?}`): daily (every day or
-  Monday to Friday), weekly (days 0..6, Monday = 0) or monthly (day 1..31, a day past
-  the month's end is its last day, or `"last"`); `time` (HH:MM, steps of 5 minutes) is
+- **Rule** (`POST /api/v1/ui/task/schedule/create` `{job_id, recurrence: <rule>, output?,
+  format?, target?}`): the rule is described under [Schedule rules](#schedule-rules-f2);
+  `time` (HH:MM, steps of 5 minutes) is
   when the result must be **ready**, in the box's zone (`TZ`, zoneinfo; UTC without
   one; a time in the spring gap is the next valid minute, a doubled autumn time the
   first). The runner starts earlier by its estimate (75th percentile of its own runs
@@ -3348,8 +3349,10 @@ A finished and **approved** task can run again by itself (`recurrence.py`,
   due skips that one (`overlap`), as for any run. A round and a "Run now" share one
   lock (`task_schedule.Runner(lock=)`).
 - **Preview** (`POST /api/v1/ui/task/schedule/preview` `{job_id | schedule_id |
-  proposal_id, recurrence?}`): the next run's request with its periods moved, the
-  moves, the run date, when it is ready and starts. Read-only.
+  proposal_id, recurrence?}` or `{recurrence}` alone): the next run's request with its
+  periods moved, the moves, the run date, when it is ready and starts (these only
+  with a task), and `runs`, the next five runs of the rule (see [Schedule
+  rules](#schedule-rules-f2)). Read-only.
 - **Run and schedule** (`POST /api/v1/ui/task/start` with `schedule: {recurrence,
   output?, format?, target?}`): the proposal starts as today; the schedule is kept
   `awaiting_approval` (not run, not resumable, editable) and switches on when the
@@ -3408,15 +3411,89 @@ A finished and **approved** task can run again by itself (`recurrence.py`,
   deadline missed while the box was off runs once within
   `ADAPTER_SCHEDULE_CATCHUP_HOURS`, older ones are listed as missed; a run still
   going skips the next one (`overlap`); a run the restart interrupted runs once
-  more. A locked or deleted user's schedules pause (lifecycle).
+  more. A locked or deleted user's schedules pause (lifecycle). A schedule whose rule
+  has no run left is `ended` (see [Schedule rules](#schedule-rules-f2)).
 
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `ADAPTER_TASK_SCHEDULE` | `on` | `off` (or an unknown value) turns scheduling off; off anyway without the office agent, the job store or the schedule store. |
 | `ADAPTER_SCHEDULES_DIR` | `schedules` beside `ADAPTER_JOBS_DIR` | One JSON file per schedule, written atomically; `off` keeps none. |
+| `ADAPTER_WORK_CALENDAR_FILE` | `work_calendar.json` beside `ADAPTER_JOBS_DIR` | The administrator's rest days and working days (written by `/api/v1/ui/admin/workcalendar/save`); `off`, or no job store, keeps none (the kit's calendar alone). An unreadable file or an invalid entry is dropped, never read as "everything works". |
 | `ADAPTER_SCHEDULE_MAX_PER_USER` | `0` | Schedules one user may have (0: no limit). |
 | `ADAPTER_SCHEDULE_CATCHUP_HOURS` | `12` | How long after a missed deadline it still runs once (0..72; 0: never). |
 | `ADAPTER_SCHEDULE_MIN_LEAD_MINUTES` | `15` | The least time a run starts before its ready-by time (0..360). |
+
+### Schedule rules (F2)
+
+The `recurrence` of `schedule/create`, `schedule/update`, `task/start` (`schedule`) and
+`schedule/preview` is one JSON object (`recurrence.parse`; `400 invalid_recurrence`
+with `field` and `message` for anything else; unknown keys are dropped, a default is
+not written back, so a rule stored before a field existed reads and runs unchanged).
+Dates are `YYYY-MM-DD` (2000..2100), weekdays 0 (Monday) .. 6 (Sunday), a "day" is
+1..31 or `"last"` (a day past the month's end is its last day, so `31` in February is
+the 28th or 29th).
+
+```json
+{"freq": "...", "time": "07:00", "<fields of the frequency>": "...",
+ "holiday": "none | previous | next | skip",
+ "end": {"type": "never"} | {"type": "until", "date": "2027-12-31"} | {"type": "count", "count": 12}}
+```
+
+| `freq` | Fields | Days it selects |
+| --- | --- | --- |
+| `once` | `date` | that date, once |
+| `daily` | `weekdays_only` (bool, default false) | every day, or Monday to Friday |
+| `weekly` | `days` (list of weekdays) | those weekdays |
+| `monthly` | **one of** `day`; `nth` (1..4 or `"last"`) with `weekday`; `workday` (`"first"` / `"last"`) | the day of the month (as before); the first / second / third / fourth / last given weekday of the month ("first Monday", "last Friday"); the first / last working day of the month |
+| `quarterly` | **one of** `day_of_quarter` (1..92 or `"last"`); `month` (1..3) with `day`; `workday` (`"first"` / `"last"`) | the N-th day of the quarter counted from its first day (past its end: its last day; `"last"` = the quarter's last day); a day of the quarter's 1st, 2nd or 3rd month (Jan/Apr/Jul/Oct = 1, ...; a day past the month's end is its last day); the first / last working day of the quarter. Quarters are calendar quarters (Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec). |
+| `yearly` | `month` (1..12), `day` | that day of that month every year (`{"month": 2, "day": 29}` runs on the 28th in a common year) |
+| `custom` | `every` (1..366 days, 1..104 weeks, 1..24 months, 1..8 quarters), `unit` (`day` / `week` / `month` / `quarter`), `start` | `start` and every N units after it (months and quarters keep the start's day of the month, clamped to short months); nothing before `start` |
+| `dates` | `dates` (1..366 dates) | those dates |
+
+Every frequency also takes `time` (HH:MM, steps of 5 minutes, the box's zone), `holiday` and `end`.
+Exactly one selector group of `monthly` / `quarterly` is allowed (`field: "day"` otherwise).
+A "first / last working day" is a working day of the calendar below, so `holiday`
+never moves it.
+
+- **`holiday`** (default `none`, and not written for it, as before): what to do when
+  the selected day is a rest day (a weekend day, a statutory or administrator's
+  holiday, a rest day the decree moved; a working Saturday of the decree is a working
+  day). `none` runs on it anyway, `previous` / `next` move the run to the nearest
+  working day before / after it (at most 10 days; with none nearby it stays), `skip`
+  drops it. Two runs on one day make one; the one that was not moved is kept.
+- **`end`** (default never, not written): `until` ends the schedule after that date
+  (the day the run takes place on, after any move); `count` after that many runs. A
+  run counts when it is started (a catch-up run too; "Run now", a skipped or missed
+  one and the re-run after a restart do not). The schedule's `runs` is the number so
+  far; a new rule resets it. When no run is left the schedule's `state` is `ended`
+  (`ended_reason`: `count`, `until` or `no_more`, `next_due: null`): it stays listed, is
+  never run, `state: active` on it is `409 ended`, and a new `recurrence` revives it.
+  `create` / `update` / `task/start` refuse a rule with no run ahead (a past date, a
+  passed end): `400 invalid_recurrence`, `field: "recurrence"`.
+- **Preview** (`POST /api/v1/ui/task/schedule/preview {recurrence}`, or with a
+  `job_id` / `schedule_id` / `proposal_id`; a body, because the tile drops a GET's
+  query): `{ok, timezone, recurrence, runs: [{due, local, date, weekday, moved_from}]}`.
+  `runs` are the next five (fewer when the end leaves fewer, none when none follow),
+  `due` a UTC timestamp, `local` the `YYYY-MM-DD HH:MM` deadline in the box's zone,
+  `date` the day it takes place on, `moved_from` the day the rule selected when `holiday`
+  moved the run, else `null`. For a `schedule_id` the count so far applies; a `recurrence`
+  given with it replaces the stored rule (and its count). The search looks about five
+  years ahead.
+- **Calendar of working days** (`workcalendar.py`): weekends; the statutory holidays
+  (1 Jan, 15 Mar, Good Friday, Easter Monday, 1 May, Whit Monday, 20 Aug, 23 Oct, 1 Nov,
+  25 and 26 Dec, and 24 Dec from 2026), computed; and the days the yearly NGM decree
+  moves (rest days on weekdays, working Saturdays), as data in
+  `workcalendar_hu.json` with the decree each year comes from and its `status`:
+  `verified` (2026: 10/2025. (IV. 30.) NGM rendelet, in force version: 2 Jan and
+  21 Aug rest days, 10 Jan and 8 Aug working Saturdays; its December pair was repealed),
+  `unverified` (2027: the decree was not published when this was written, nothing is
+  invented, no moved day is listed) or `computed` (a year without data: statutory days
+  and weekends only). The administrator adds rest days and working days per year
+  (`/api/v1/ui/admin/workcalendar`, stored in `ADAPTER_WORK_CALENDAR_FILE`); order of
+  decision for a date: administrator's working day, administrator's rest day, the
+  decree's working Saturday, any rest day, else working.
+- **Times**: a time in the spring gap is the next valid minute (02:30 -> 03:00), a
+  doubled autumn time the first; the clock time stays when the offset changes.
 
 ### Full review of a chat question (R-M5)
 

@@ -297,6 +297,103 @@ class ScheduleScopeTest(ScheduleHttpCase):
         self.assertEqual(self.service.SCHEDULES.get("anna", ROOM, sid2)["state"], "paused")
 
 
+class ScheduleRuleTest(ScheduleHttpCase):
+    """The new rules over HTTP: validation, the preview of the next five runs, the end
+    of a schedule. The dates depend on today, so the checks are about what must hold
+    for every run."""
+
+    def preview(self, rule, **body):
+        return self.schedule("preview", recurrence=rule, **body)
+
+    def test_a_rule_alone_is_previewed_with_five_runs(self):
+        rule = {"freq": "quarterly", "time": "07:00", "workday": "last"}
+        status, body = self.preview(rule)
+        self.assertEqual(status, 200, body)
+        self.assertEqual((len(body["runs"]), body["timezone"], body["recurrence"]),
+                         (5, self.service.BOX_TZ_NAME, rule))
+        days = [datetime.date.fromisoformat(run["date"]) for run in body["runs"]]
+        self.assertEqual(days, sorted(days))
+        for run in body["runs"]:
+            self.assertTrue(run["local"].endswith(" 07:00"))
+            self.assertIsNone(run["moved_from"])
+            self.assertLess(datetime.date.fromisoformat(run["date"]).weekday(), 5)
+            self.assertIn(run["date"][5:], ("03-31", "06-30", "09-30", "12-31",
+                                            "03-30", "06-29", "09-29", "12-30", "03-29",
+                                            "06-28", "09-28", "12-29"))
+
+    def test_a_run_moved_off_a_holiday_names_the_asked_day(self):
+        status, body = self.preview({"freq": "yearly", "time": "07:00", "month": 1, "day": 1,
+                                     "holiday": "next"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(len(body["runs"]), 5)
+        for run in body["runs"]:
+            self.assertTrue(run["moved_from"].endswith("-01-01"))
+            self.assertGreater(run["date"], run["moved_from"])
+        status, body = self.preview({"freq": "daily", "time": "07:00",
+                                     "end": {"type": "count", "count": 2}})
+        self.assertEqual((status, len(body["runs"])), (200, 2))
+
+    def test_what_is_not_a_rule_is_refused_before_anything_is_stored(self):
+        status, body = self.preview({"freq": "quarterly", "time": "07:00", "month": 4,
+                                     "day": 1})
+        self.assertEqual((status, body["error"], body["field"]), (400, "invalid_recurrence",
+                                                                   "month"))
+        self.assertEqual(self.schedule("preview")[0], 400)
+        job_id = self.approved()
+        for rule, field in (({"freq": "once", "time": "07:00", "date": "2020-01-01"},
+                             "recurrence"),
+                            ({"freq": "daily", "time": "07:00",
+                              "end": {"type": "until", "date": "2020-01-01"}}, "recurrence"),
+                            ({"freq": "daily", "time": "07:00", "holiday": "later"}, "holiday")):
+            status, body = self.task("schedule/create", job_id, recurrence=rule)
+            self.assertEqual((status, body["error"], body["field"]), (400, "invalid_recurrence",
+                                                                       field), rule)
+        self.assertEqual(self.schedule("list")[1]["schedules"], [])
+
+    def test_a_new_rule_is_created_and_kept_as_given(self):
+        job_id = self.approved()
+        rule = {"freq": "monthly", "time": "07:00", "nth": "last", "weekday": 4,
+                "holiday": "previous", "end": {"type": "count", "count": 3}}
+        view = self.create(job_id, rule)
+        self.assertEqual((view["recurrence"], view["runs"], view["ended_reason"]), (rule, 0, None))
+        due = datetime.datetime.fromtimestamp(view["next_due"], self.service.BOX_TZ)
+        self.assertLess(due.weekday(), 5)
+        status, body = self.schedule("preview", schedule_id=view["schedule_id"])
+        self.assertEqual((status, len(body["runs"])), (200, 3))
+        self.assertEqual(body["runs"][0]["due"], view["next_due"])
+
+    def test_an_ended_schedule_stays_listed_and_a_new_rule_revives_it(self):
+        job_id = self.approved()
+        sid = self.create(job_id)["schedule_id"]
+        self.service.SCHEDULES.update("anna", ROOM, sid, state="ended", next_due=None, runs=1,
+                                      ended_reason="count")
+        view = self.schedule("list")[1]["schedules"][0]
+        self.assertEqual((view["state"], view["next_due"], view["ended_reason"], view["runs"]),
+                         ("ended", None, "count", 1))
+        status, body = self.schedule("update", schedule_id=sid, state="active")
+        self.assertEqual((status, body["error"], body["reason"]), (409, "ended", "count"))
+        status, body = self.schedule("update", schedule_id=sid,
+                                     recurrence={"freq": "daily", "time": "08:00",
+                                                 "end": {"type": "count", "count": 2}})
+        self.assertEqual(status, 200, body)
+        view = body["schedule"]
+        self.assertEqual((view["state"], view["runs"], view["ended_reason"]), ("active", 0, None))
+        self.assertIsNotNone(view["next_due"])
+
+    def test_a_schedule_stored_before_the_new_fields_still_lists(self):
+        job_id = self.approved()
+        sid = self.create(job_id, {"freq": "monthly", "time": "06:00", "day": "last"}
+                          )["schedule_id"]
+        record = dict(self.service.SCHEDULES.get("anna", ROOM, sid))
+        self.service.SCHEDULES.delete("anna", ROOM, sid)
+        for key in ("runs", "ended_reason", "user", "drive"):
+            record.pop(key, None)
+        self.service.SCHEDULES.create("anna", ROOM, record)
+        view = self.schedule("list")[1]["schedules"][0]
+        self.assertEqual((view["runs"], view["recurrence"], view["state"]),
+                         (0, {"freq": "monthly", "time": "06:00", "day": "last"}, "active"))
+
+
 class ScheduleRequestTest(ScheduleHttpCase):
     def test_the_periods_move_and_the_run_has_its_date(self):
         status, body = self.call("POST", "/api/v1/ui/ask", {
