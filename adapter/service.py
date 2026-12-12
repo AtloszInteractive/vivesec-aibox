@@ -270,6 +270,7 @@ import office_inventory  # noqa: E402
 import office_task  # noqa: E402
 import office_suggest  # noqa: E402
 import orchestrator  # noqa: E402
+import own_outputs  # noqa: E402
 import company_extract  # noqa: E402
 import client_log  # noqa: E402
 import company_logo  # noqa: E402
@@ -1018,6 +1019,8 @@ def _graph_absent(known, req_scope, visible, prefix=""):
             continue
         if os.path.splitext(path)[1].lower() not in graph.GRAPH_EXTS:
             continue
+        if _own_output(path):
+            continue
         size = item.get("size")
         if size is not None and (size <= 0 or size > GRAPH_FORWARD.max_file_bytes):
             continue
@@ -1603,6 +1606,14 @@ def _index_content(path, data, size, mtime):
     """The sync's file/check and content steps for bytes the box holds or has
     fetched, then the graph; the same path a ViVeSecBox sync takes."""
     corpus_id = corpus.corpus_id_of_path(path)
+    if _own_output(path) and not _own_outputs_indexed():
+        # AH6: listed and readable as before, but neither searched nor in the
+        # graph; a copy indexed before is dropped from both.
+        rag_post_json("/index/drop/tree", {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                                           "path": path, "keep_exact": False})
+        MIRROR.upsert(path, file=True, mtime=mtime, size=size)
+        GRAPH_FORWARD.drop_tree(path, corpus_id, False)
+        return {"status": drivestore.STORED, "reason": OWN_OUTPUT_REASON}
     head = base64.b64encode(data[:256]).decode("ascii")
     flat = _flat_acl(path)
     res = rag_post_json("/index/upsert/file/check",
@@ -4036,7 +4047,8 @@ def _doc_questions_docs(drive):
     metas = [m for m in MIRROR.find(drive, "", files_only=True, limit=5000,
                                     visible=lambda p: _open_to_drive(p, cache))
              if not workpack.is_hidden(m.get("path") or "")
-             and not source_exclude.is_excluded(m.get("path") or "")]
+             and not source_exclude.is_excluded(m.get("path") or "")
+             and not _own_output(m.get("path") or "")]
     metas.sort(key=lambda m: (-(m.get("mtime") or 0), m.get("path") or ""))
     baseline = ACL.access_for(None, None, None)
     corpus_id = corpus.corpus_id_of_path(drive)
@@ -4253,6 +4265,64 @@ def _summary_worker(job_id, user, drive, cancel_event=None):
 # (one task at a time). Each model call waits for the heavy slot and holds it only
 # for that call (office_task.SlotModel). Workspace mode only, off by default.
 OFFICE_TASK = office_task.settings()
+# AH6 (own_outputs.py): the box's own outputs are never a source. The graph never
+# gets one; a standalone box (Matrix) keeps them out of the RAG too and saves each
+# user's into a folder only they and the administrators read. A paired box (Office)
+# still indexes them: a user may name or select one (R-M8), every other retrieval
+# leaves them out (workpack.not_a_source).
+OWN_OUTPUT_REASON = "own_output"
+
+
+def _own_outputs_private():
+    return INTEGRATION == integration.MODE_STANDALONE
+
+
+def _own_outputs_indexed():
+    return not _own_outputs_private()
+
+
+def _own_output(path):
+    return own_outputs.is_own_output(path, OFFICE_TASK["result_folder"])
+
+
+GRAPH_FORWARD.exclude = _own_output
+ACL.private_rule = own_outputs.private_rule(OFFICE_TASK["result_folder"],
+                                            holds=lambda root: _own_outputs_private())
+OWN_OUTPUTS_RETRY = 30.0
+
+
+def _own_outputs_sweep():
+    """AH6, once at start-up: the box's own outputs the index knows are dropped
+    from the graph and, where they are not indexed (standalone), from the RAG --
+    those an earlier version sent there. Only the index entries go: the files
+    stay on the disk, in the listing and in the mirror. The number of paths."""
+    paths = sorted({corpus.norm(item.get("path") or "") for item in MIRROR.files()
+                    if item.get("path") and _own_output(item["path"])})
+    for path in paths:
+        try:
+            corpus_id = corpus.corpus_id_of_path(path)
+        except ValueError:
+            continue
+        GRAPH_FORWARD.drop_tree(path, corpus_id, False)
+        if not _own_outputs_indexed():
+            rag_post_json("/index/drop/tree", {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                                               "path": path, "keep_exact": False})
+    return len(paths)
+
+
+def _own_outputs_loop(sleep=time.sleep):
+    """Retry the sweep until the RAG is reachable."""
+    while True:
+        if not (STORAGE.is_locked() or _PRESENCE_LOST[0]):
+            try:
+                count = _own_outputs_sweep()
+                if count:
+                    sys.stderr.write("[adapter] own outputs: %d kept out of the %s\n" % (
+                        count, "graph" if _own_outputs_indexed() else "index and the graph"))
+                return count
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write("[adapter] own outputs sweep failed: %s\n" % e)
+        sleep(OWN_OUTPUTS_RETRY)
 # E32: the filling of a task's sample (ADAPTER_TEMPLATE_FILL, ADAPTER_TEMPLATE_MAX_ROWS).
 TEMPLATE_FILL = sample_fill.settings()
 # The model of the tasks (the tests replace it).
@@ -6886,8 +6956,10 @@ def _put_to_drive(box_user, target, name, content):
 def _store_save(user, drive, target, name, content, fmt, writer, req_scope, access, folder=None):
     """A result into the local room `target`, `<room>/<result folder>/` (or `<room>/<folder>/`,
     a schedule's folder, schedule_output.clean_folder), as an upload
-    of the user's (scanned, then indexed). The copy is stored first under (user,
-    drive); it stays for download when the room cannot take the file."""
+    of the user's (scanned, then indexed). On a standalone box the result folder
+    is the user's own, `<room>/<result folder>/<owner key>/` (AH6). The copy is
+    stored first under (user, drive); it stays for download when the room cannot
+    take the file."""
     stored = FILES.save(user, drive, name, content)
     kept = {"ok": True, "transferred": False, "stored": True, "name": stored,
             "format": fmt, "size": len(content),
@@ -6899,6 +6971,12 @@ def _store_save(user, drive, target, name, content, fmt, writer, req_scope, acce
             drivestore.extension_of(stored) not in STORE.extensions:
         return dict(kept, reason="type_not_allowed")
     visible = _visible(access)
+    if not folder and _own_outputs_private():
+        # AH6: a user's outputs go into their own folder, which only they and the
+        # administrators read (own_outputs.private_rule).
+        folder = own_outputs.user_folder(OFFICE_TASK["result_folder"], user)
+        if folder is None:
+            return dict(kept, reason="invalid_path")
     try:
         folder = STORE.canonical("%s/%s" % (STORE.room_root(corpus.norm(target)),
                                             folder or OFFICE_TASK["result_folder"]))
@@ -10784,7 +10862,8 @@ class Handler(BaseHTTPRequestHandler):
         docs = _graph_absent(known, req_scope, visible, prefix) + [
             d for d in res.get("stale") or []
             if req_scope.contains_path(d.get("source_path") or "")
-            and visible(d.get("source_path") or "")]
+            and visible(d.get("source_path") or "")
+            and not _own_output(d.get("source_path") or "")]
         try:
             run = REPROCESS.start(user, docs, res.get("current"), prefix)
         except reprocess.ReprocessError as e:
@@ -11637,7 +11716,9 @@ class Handler(BaseHTTPRequestHandler):
             if not visible(entry["path"]):
                 continue
             entry["stored"] = True
-            entry["indexed"] = entry["path"] in indexed
+            entry["own_output"] = bool(entry.get("file")) and _own_output(entry["path"])
+            entry["indexed"] = entry["path"] in indexed and not (
+                entry["own_output"] and not _own_outputs_indexed())
             entries.append(entry)
         on_disk = {entry["path"] for entry in entries}
         # Indexed but not held here (a corpus synced before standalone mode):
@@ -13876,6 +13957,7 @@ def main():
     threading.Thread(target=_maintenance_loop, daemon=True).start()
     threading.Thread(target=_schedule_loop, name="task-schedule", daemon=True).start()
     threading.Thread(target=_acl_loop, daemon=True).start()
+    threading.Thread(target=_own_outputs_loop, name="own-outputs", daemon=True).start()
     if POWER.enabled:
         threading.Thread(target=_power_loop, name="box-power", daemon=True).start()
     print("  Power       :", "shutdown from the admin page via %s" % POWER.directory

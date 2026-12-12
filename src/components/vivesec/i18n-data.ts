@@ -4324,6 +4324,11 @@ const M: Record<string, Tri> = {
   "Remove from the list": ["Eltávolítás a listáról", "Fjern fra listen", "Aus der Liste entfernen"],
   Searchable: ["Kereshető", "Søgbar", "Durchsuchbar"],
   "Not searchable yet": ["Még nem kereshető", "Endnu ikke søgbar", "Noch nicht durchsuchbar"],
+  "Saved by the box, not a source": [
+    "A doboz mentése, nem forrás",
+    "Gemt af boksen, ikke en kilde",
+    "Von der Box gespeichert, keine Quelle",
+  ],
   "Indexed only, original not on the box": [
     "Csak indexelve, az eredeti nincs a boxon",
     "Kun indekseret, originalen er ikke på boksen",

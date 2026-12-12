@@ -131,6 +131,24 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("id:phone:+36301234567", store.entities)
         self.assertEqual(2, stats["relations"])
 
+    def test_the_box_requester_and_audit_ids_are_never_entities(self):
+        """AH6 (c): a document the box wrote names its requester and its audit id."""
+        text = ("Vizsgálat: Kovács János és Nagy Éva találkozott. Kérte vvs-ca36bf52e9.\n"
+                "Audit ID: d69c73bea11f")
+        llm = FakeLLM(answer(
+            [{"ref": "a", "type": "person", "names": ["Kovács János"]},
+             {"ref": "b", "type": "person", "names": ["Nagy Éva"]},
+             {"ref": "u", "type": "person", "names": ["vvs-ca36bf52e9"]},
+             {"ref": "x", "type": "identifier", "names": ["d69c73bea11f"]}],
+            [{"type": "MET", "from": "a", "to": "u", "quote": "Kérte vvs-ca36bf52e9."}]))
+        meta = {"doc_id": "d1", "corpus_id": "c1", "source_path": "/s/vizsgalat.txt"}
+        payload, _ = pipeline.extract_document(text.encode("utf-8"), meta, PROFILE, llm,
+                                               Resolver(PROFILE))
+        labels = sorted(e["label"] for e in payload["entities"])
+        self.assertEqual(["Kovács János", "Nagy Éva"], labels)
+        ids = {e["id"] for e in payload["entities"]}
+        self.assertTrue(all(r["a"] in ids and r["b"] in ids for r in payload["relations"]))
+
 
 def person(names, **attrs):
     return LocalEntity("r", "person", "", names, {k: (v, 1) for k, v in attrs.items()})

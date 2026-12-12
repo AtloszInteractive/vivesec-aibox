@@ -163,6 +163,23 @@ def _generic(e: LocalEntity) -> bool:
         not any(c.isupper() for c in name) for name in e.names)
 
 
+# AH6: the box's own ids are never data, even when a document the box wrote got
+# here: the account a ViVeSecBox user signs in with (`vvs-` and 10 hex,
+# auth_service/tunnel.py) and an audit id the page labels as one.
+_BOX_ACCOUNT = re.compile(r"vvs-[0-9a-f]{10}")
+_AUDIT_LABEL = re.compile(r"audit[\s_-]*(?:id|azonos[ií]t[oó])\W{0,6}([0-9a-f]{12})(?![0-9a-z])",
+                          re.IGNORECASE)
+
+
+def _labelled_audit_ids(pages) -> set[str]:
+    return {m.group(1).casefold() for _, text in pages for m in _AUDIT_LABEL.finditer(text)}
+
+
+def _box_internal(e: LocalEntity, audit_ids: set[str]) -> bool:
+    names = [n.strip().casefold() for n in e.names if n.strip()]
+    return bool(names) and all(_BOX_ACCOUNT.fullmatch(n) or n in audit_ids for n in names)
+
+
 # How far apart (characters, same page) a place and its container may be named
 # for the text between them to serve as the evidence that one is inside the other.
 CONTAINER_WINDOW = 300
@@ -281,7 +298,9 @@ def extract_document(raw: bytes, meta: dict, profile: dict, llm, resolver, table
         results += _read_chunk(chunk, profile, llm, meta.get("title", ""), stats)
     ents, rels = _consolidate(results, id_hits)
     spans = _spans(pages, ents)
-    ents = {ref: e for ref, e in ents.items() if ref in spans}
+    internal = _labelled_audit_ids(pages)
+    ents = {ref: e for ref, e in ents.items() if ref in spans and not _box_internal(e, internal)}
+    spans = {ref: v for ref, v in spans.items() if ref in ents}
     rels = [r for r in rels if r.a in ents and r.b in ents]
     rels += co_mentions(pages, {ref: [(p, s, e) for p, s, e, _ in v] for ref, v in spans.items()
                                 if ents[ref].type != "event"},

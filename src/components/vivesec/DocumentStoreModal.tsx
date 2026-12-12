@@ -101,7 +101,9 @@ function statusText(upload: StoreUpload, tm: (s: string) => string): string {
     case "stored":
       return upload.reason === "too_large"
         ? tm("Stored, but too large to index")
-        : tm("Stored, but not searchable");
+        : upload.reason === "own_output"
+          ? tm("Saved by the box, not a source")
+          : tm("Stored, but not searchable");
     case "infected":
       return tm("Virus found, the file was deleted");
     case "rejected":
@@ -671,6 +673,8 @@ export function DocumentStoreModal({
                           <span className="text-ink/50">
                             {tm("Indexed only, original not on the box")}
                           </span>
+                        ) : entry.own_output && !entry.indexed ? (
+                          <span className="text-ink/60">{tm("Saved by the box, not a source")}</span>
                         ) : entry.indexed ? (
                           <span className="text-emerald-700 dark:text-emerald-300">
                             {tm("Searchable")}

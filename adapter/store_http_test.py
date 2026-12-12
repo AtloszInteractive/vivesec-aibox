@@ -509,7 +509,7 @@ class StoreHttpTest(StandaloneHttpCase):
     def test_a_saved_answer_goes_into_the_room_and_opens_from_there(self):
         status, body = self.call("POST", "/api/v1/ui/save",
                                  {"name": "valasz", "text": "# Cim\n\nSzoveg.", "format": "md"})
-        path = ROOM + "/agent_outputs/valasz.md"
+        path = ROOM + "/agent_outputs/anna/valasz.md"
         self.assertEqual((status, body["transferred"], body["path"]), (200, True, path), body)
         status, raw, _ = self.request("POST", "/api/v1/ui/file",
                                       json.dumps({"path": path}).encode("utf-8"), self.headers())
