@@ -139,7 +139,37 @@ def _series(kind, index, item, categories, labelled, lang):
             % (head, _fill(accent), labels, _literals(categories, item["values"])))
 
 
-def _axes(floor, lang):
+def _shown_number(text):
+    text = str(text).replace("\u2212", "-").replace("\u00a0", "").replace(" ", "")
+    text = text.rstrip("%").replace(",", ".")
+    try:
+        return float(text), len(text.split(".")[1]) if "." in text else 0
+    except ValueError:
+        return None, 0
+
+
+def axis_format(series, zoomed=False):
+    """The value axis's number format: a percent when every label shows one (0.609 shown
+    "60,9%" reads 0%, a percentage point 8 shown "8%" reads 0"%"), else General, so the
+    axis does not read 0,6 under a bar labelled 60,9%. Whole percents, but the labels'
+    decimals on an axis zoomed to the data (scale)."""
+    pairs = [(value, shown) for item in series
+             for value, shown in zip(item["values"], item["display"])]
+    if not pairs or not all(str(shown).strip().endswith("%") for _, shown in pairs):
+        return "General"
+    read = [(value,) + _shown_number(shown) for value, shown in pairs]
+    if any(number is None for _, number, _ in read):
+        return "General"
+    decimals = max(places for _, _, places in read)
+    tail = "." + "0" * decimals if decimals and zoomed else ""
+    if all(abs(number - value * 100) <= 0.6 * 10 ** -decimals for value, number, _ in read):
+        return "0%s%%" % tail
+    if all(abs(number - value) <= 0.6 * 10 ** -decimals for value, number, _ in read):
+        return '0%s"%%"' % tail
+    return "General"
+
+
+def _axes(floor, lang, fmt="General"):
     scaling = '<c:orientation val="minMax"/>'
     if floor is not None:
         scaling += '<c:min val="%s"/>' % _number(floor)
@@ -152,11 +182,12 @@ def _axes(floor, lang):
             '<c:valAx><c:axId val="501"/><c:scaling>%s</c:scaling><c:delete val="0"/>'
             '<c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill>'
             '<a:srgbClr val="%s"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>'
-            '<c:numFmt formatCode="General" sourceLinked="0"/><c:majorTickMark val="none"/>'
+            '<c:numFmt formatCode="%s" sourceLinked="0"/><c:majorTickMark val="none"/>'
             '<c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:ln><a:noFill/>'
             '</a:ln></c:spPr>%s<c:crossAx val="500"/><c:crosses val="autoZero"/>'
             '<c:crossBetween val="between"/></c:valAx>'
-            % (line, _text_props(AXIS_SIZE, lang), scaling, GRID, _text_props(AXIS_SIZE, lang)))
+            % (line, _text_props(AXIS_SIZE, lang), scaling, GRID, _text(fmt),
+               _text_props(AXIS_SIZE, lang)))
 
 
 def part(chart, lang="en-US"):
@@ -186,7 +217,7 @@ def part(chart, lang="en-US"):
                     % (body, '<c:overlap val="-10"/>' if len(series) > 1 else ""))
         values = [v for item in series for v in item["values"]]
         floor, zoomed = scale(values)
-        plot += _axes(floor if zoomed else None, lang)
+        plot += _axes(floor if zoomed else None, lang, axis_format(series, zoomed))
     unit = str((chart or {}).get("unit") or "")
     title = ('<c:title>%s<c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>'
              % _rich(unit, LABEL_SIZE, lang) if unit and kind != "pie"

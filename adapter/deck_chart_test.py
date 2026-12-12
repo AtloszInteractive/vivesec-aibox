@@ -55,6 +55,21 @@ class DeckChartTest(unittest.TestCase):
         negative = dict(pie, series=[dict(pie["series"][0], values=[3.0, -1.0, 4.0])])
         self.assertIn("<c:barChart>", deck_chart.part(negative).decode("utf-8"))
 
+    def test_the_value_axis_reads_percent_when_the_labels_do(self):
+        """.161 deck run: bars labelled 60,9% and -15,6% stood on an axis of 0,8 and -0,4."""
+        def axis(values, shown, zoomed=False):
+            return deck_chart.axis_format([{"values": values, "display": shown}], zoomed)
+        self.assertEqual(axis([0.609, -0.156], ["60,9%", "\u221215,6%"]), "0%")
+        self.assertEqual(axis([8.0, 12.5], ["8%", "12,5%"]), '0"%"')
+        self.assertEqual(axis([0.9979, 0.9987], ["99,79%", "99,87%"], zoomed=True), "0.00%")
+        self.assertEqual(axis([1.5, 2.0], ["1,5", "2,0"]), "General")
+        self.assertEqual(axis([0.5, 2.0], ["50%", "7%"]), "General")    # neither reading
+        chart = dict(SALES, type="bar", series=[
+            {"name": "Growth", "values": [0.609, -0.156], "display": ["60,9%", "-15,6%"]}],
+            categories=["Budapest", "North"])
+        self.assertIn('<c:numFmt formatCode="0%" sourceLinked="0"/>',
+                      deck_chart.part(chart).decode("utf-8"))
+
     def test_a_single_point_draws_no_chart(self):
         one = {"points": [{"label": "Q1", "value": 5.0, "display": "5"}]}
         self.assertIsNone(deck_chart.part(one))
