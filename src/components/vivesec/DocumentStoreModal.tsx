@@ -633,29 +633,29 @@ export function DocumentStoreModal({
               <tbody>
                 {entries.map((entry) => (
                   <tr key={entry.path} className="border-t border-ink/[0.05] hover:bg-ink/[0.03]">
-                    <td className="max-w-0 px-3 py-2">
+                    <td className="max-w-0 overflow-hidden px-3 py-2">
                       {entry.file ? (
                         entry.stored ? (
                           <button
                             onClick={() => onOpen(entry.path)}
-                            className="flex min-w-0 items-center gap-2 text-left hover:text-brand-soft"
+                            className="flex min-w-0 max-w-full items-center gap-2 text-left hover:text-brand-soft"
                           >
                             <FileText className="h-4 w-4 shrink-0 text-ink/45" />
-                            <span className="truncate">{entry.name}</span>
+                            <span className="truncate" title={entry.name}>{entry.name}</span>
                           </button>
                         ) : (
-                          <span className="flex min-w-0 items-center gap-2">
+                          <span className="flex min-w-0 max-w-full items-center gap-2">
                             <FileText className="h-4 w-4 shrink-0 text-ink/45" />
-                            <span className="truncate">{entry.name}</span>
+                            <span className="truncate" title={entry.name}>{entry.name}</span>
                           </span>
                         )
                       ) : (
                         <button
                           onClick={() => void load(entry.path)}
-                          className="flex min-w-0 items-center gap-2 text-left hover:text-brand-soft"
+                          className="flex min-w-0 max-w-full items-center gap-2 text-left hover:text-brand-soft"
                         >
                           <Folder className="h-4 w-4 shrink-0" style={{ color: ACCENT_TEXT }} />
-                          <span className="truncate">{entry.name}</span>
+                          <span className="truncate" title={entry.name}>{entry.name}</span>
                         </button>
                       )}
                     </td>

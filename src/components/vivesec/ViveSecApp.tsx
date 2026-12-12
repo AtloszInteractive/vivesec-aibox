@@ -4040,7 +4040,7 @@ function ViveSecAppInner() {
               {/* Pinned chat header strip */}
               <div className="relative flex flex-wrap items-center gap-2 border-b border-ink/5 px-4 py-2.5">
                 <div className="hidden xl:block text-xs text-ink/55">
-                  Encrypted channel · Edge inference only
+                  {tm("Encrypted channel · Edge inference only")}
                 </div>
                 {purposeConfig.mode !== "off" && (
                   <button
@@ -8230,7 +8230,7 @@ function SearchCard({
         <SaveToDriveButton
           text={msg.answer}
           defaultName={saveName("ai-answer", msg.question, conversationTitle)}
-          formats={office.enabled ? ["pdf", "docx", "pptx", "md"] : undefined}
+          formats={["pdf", "docx", "pptx", "md"]}
           answer
           sources={saveSources}
         />
