@@ -6,8 +6,9 @@ deck_set.py, and optionally its PDF (LibreOffice) for what only a drawing shows.
 What it measures, by slide and for the deck (deck_score.score):
 
     slides        the count, against the case's [min, max]
-    bullets       the text lines of a slide outside its title (KPI values and short
-                  headings of fewer than 3 words left out): max and mean
+    bullets       the points of a slide outside its title: a body paragraph, or a free
+                  shape of up to CARD_LINES lines (a KPI card) as one; points of fewer
+                  than 3 words left out: max and mean
     long_bullets  lines over LONG_BULLET characters
     charts, tables, pictures   native charts, tables and pictures by slide
     kpi           the deck shows key figures: a slide the plan made kind "kpi" (the
@@ -15,7 +16,7 @@ What it measures, by slide and for the deck (deck_score.score):
     notes         slides with presenter notes
     empty         content slides (not the first, not a section header) with no line,
                   table, chart or picture
-    crowded       slides over MAX_BULLETS lines or MAX_CHARS characters of text, or
+    crowded       slides over MAX_BULLETS points or MAX_CHARS characters of text, or
                   with text drawn outside the slide (the PDF: `overflow`)
     duplicates    repeated titles (a continuation "(2/3)" aside) and repeated tables
     foreign       words of the other language (the case's deck.lang): English words on a
@@ -46,6 +47,7 @@ C_CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 TABLE_URI = "http://schemas.openxmlformats.org/drawingml/2006/table"
 
 MAX_BULLETS = 6
+CARD_LINES = 3
 MAX_CHARS = 650
 LONG_BULLET = 120
 MIN_WORDS = 3
@@ -134,7 +136,7 @@ def read_deck(data):
         root = tsc._xml(files, part)
         part_rels = tsc._rels(files, part).values()
         layout = next((t for k, t in part_rels if k == "slideLayout"), None)
-        title, lines = "", []
+        title, lines, items = "", [], []
         for shape in root.iter(P + "sp"):
             ph = _ph(shape)
             if ph in SKIP_TYPES:
@@ -145,6 +147,11 @@ def read_deck(data):
                 title = " ".join(texts)
             else:
                 lines.extend(texts)
+                # a free shape of a few lines (a KPI card: value and label) is one point
+                if ph is None and 0 < len(texts) <= CARD_LINES:
+                    items.append(" ".join(texts))
+                else:
+                    items.extend(texts)
         tables = []
         for frame in root.iter(P + "graphicFrame"):
             for tbl in frame.iter(A + "tbl"):
@@ -152,6 +159,7 @@ def read_deck(data):
                                 for tc in tr.iter(A + "tc")] for tr in tbl.iter(A + "tr")])
         charts = sum(1 for g in root.iter(A + "graphicData") if g.get("uri") == C_CHART)
         slides.append({"title": title, "layout": layouts.get(layout, ""), "lines": lines,
+                       "items": items,
                        "chars": sum(len(t) for t in lines), "tables": tables, "charts": charts,
                        "pictures": sum(1 for _ in root.iter(P + "pic")),
                        "notes": any(k == "notesSlide" for k, _ in part_rels)})
@@ -237,7 +245,7 @@ def score(case, data, pdf=None, known=(), plan=None):
     raw = [c for c in want.get("raw_columns") or []]
     per, titles, tables, foreign = [], {}, {}, []
     for number, slide in enumerate(slides):
-        lines = [t for t in slide["lines"] if len(_WORD.findall(t)) >= MIN_WORDS]
+        lines = [t for t in slide["items"] if len(_WORD.findall(t)) >= MIN_WORDS]
         overflow = (pages[number]["overflow"] if pages and number < len(pages) else [])
         row = {"slide": number + 1, "title": slide["title"], "bullets": len(lines),
                "long": sum(1 for t in lines if len(t) > LONG_BULLET),

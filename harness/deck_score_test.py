@@ -20,18 +20,29 @@ CHART = ('<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Chart"/><p:c
          '2006/chart"/></a:graphic></p:graphicFrame>')
 
 
-def deck(slides, chart_on=()):
-    """A .pptx of template_set's slides; a native chart frame on the slides `chart_on`."""
+def card(lines):
+    paras = "".join("<a:p><a:r><a:t>%s</a:t></a:r></a:p>" % t for t in lines)
+    return ('<p:sp><p:nvSpPr><p:cNvPr id="20" name="Card"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
+            '<p:spPr/><p:txBody><a:bodyPr/>%s</p:txBody></p:sp>' % paras)
+
+
+def deck(slides, chart_on=(), shapes=None):
+    """A .pptx of template_set's slides; a native chart frame on the slides `chart_on`,
+    the XML `shapes` {slide number: xml} added."""
     data = ts.pptx(slides, "Test")
-    if not chart_on:
+    extra = {n: CHART for n in chart_on}
+    for n, xml in (shapes or {}).items():
+        extra[n] = extra.get(n, "") + xml
+    if not extra:
         return data
     src = zipfile.ZipFile(io.BytesIO(data))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as out:
         for name in src.namelist():
             body = src.read(name)
-            if name in ["ppt/slides/slide%d.xml" % n for n in chart_on]:
-                body = body.replace(b"</p:spTree>", CHART.encode() + b"</p:spTree>")
+            for n, xml in extra.items():
+                if name == "ppt/slides/slide%d.xml" % n:
+                    body = body.replace(b"</p:spTree>", xml.encode() + b"</p:spTree>")
             out.writestr(name, body)
     return buf.getvalue()
 
@@ -94,6 +105,17 @@ class ReadAndScoreTest(unittest.TestCase):
                       "lines": ["Győr and Debrecen missed the target", "Orders összesen 10560"]}])
         result = ds.score(case("en_mixed_request"), data, known=known("en_mixed_request"))
         self.assertEqual(result["foreign"], ["összesen"])
+
+    def test_kpi_cards_are_one_point_each_but_a_long_text_box_is_not(self):
+        cards = "".join(card(["%d millió Ft" % (100 * n), "Régió %d negyedéves árbevétele" % n])
+                        for n in range(5))
+        box = card(["A %d. megállapítás a negyedévről szól" % n for n in range(8)])
+        data = deck([COVER, {"layout": "titleOnly", "title": "Mutatók"},
+                     {"layout": "titleOnly", "title": "Megállapítások"}],
+                    shapes={2: cards, 3: box})
+        result = ds.score(case("hu_tabla_terv"), data)
+        self.assertEqual([r["bullets"] for r in result["per_slide"]][1:], [5, 8])
+        self.assertEqual(result["crowded"], [3])
 
     def test_the_plan_tells_the_kpis(self):
         data = deck([COVER, {"layout": "content", "title": "Mutatók", "lines": ["1939 millió Ft"]}])
