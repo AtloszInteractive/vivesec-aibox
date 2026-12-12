@@ -32,6 +32,7 @@ import {
   type StoreInfo,
   type StoreUpload,
 } from "@/lib/rag/adapter-client";
+import { CHANNEL_LOST_TEXT } from "@/lib/rag/frame-channel";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 import { useLang } from "./i18n";
 import { formatDateTime } from "./date-format";
@@ -77,6 +78,7 @@ function errorText(code: string, tm: (s: string) => string): string {
     "storage locked": "The storage is locked.",
     busy: "The file is being indexed; try again in a moment.",
     network: "The AI Box could not be reached.",
+    channel_lost: CHANNEL_LOST_TEXT,
     aborted: "The upload was cancelled.",
     deleted: "Deleted before it was indexed.",
     lost: "The upload was lost; upload it again.",

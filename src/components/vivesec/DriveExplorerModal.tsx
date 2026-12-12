@@ -31,6 +31,7 @@ import {
   X,
 } from "lucide-react";
 import { useLang } from "./i18n";
+import { CHANNEL_LOST_TEXT, isChannelDown } from "@/lib/rag/frame-channel";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 import { DriveTag } from "./drive-scope";
 
@@ -314,7 +315,7 @@ export function DriveExplorerModal({
           <main className="min-w-0 flex-1 overflow-y-auto p-2 sm:p-3">
             {searching && <div className="mb-2 px-1 text-[11px] text-ink/45">{files.length} {multi ? tm("matching files in the selected drives") : tm("matching files in this drive")}{searchTruncated ? ` · ${tm("first results only")}` : ""}</div>}
             {loading && !files.length && <div className="grid h-full place-items-center text-xs text-ink/45"><div className="text-center"><Loader2 className="mx-auto mb-2 h-6 w-6 animate-spin" />{tm("Loading files from the box…")}</div></div>}
-            {!loading && error && <div className="grid h-full place-items-center px-4 text-center text-xs text-rose-800/80 dark:text-rose-200/80"><div>{tm("Could not read the drive from the box.")}<div className="mt-1 text-[11px] text-ink/40">{error}</div><button onClick={onRefresh} className="mt-3 rounded-md border border-ink/15 px-3 py-1.5 text-ink/80">{tm("Retry")}</button></div></div>}
+            {!loading && error && <div className="grid h-full place-items-center px-4 text-center text-xs text-rose-800/80 dark:text-rose-200/80"><div>{tm(isChannelDown(error) ? CHANNEL_LOST_TEXT : "Could not read the drive from the box.")}{!isChannelDown(error) && <div className="mt-1 text-[11px] text-ink/40">{error}</div>}<button onClick={onRefresh} className="mt-3 rounded-md border border-ink/15 px-3 py-1.5 text-ink/80">{tm("Retry")}</button></div></div>}
             {!loading && !error && !searching && folders.length === 0 && files.length === 0 && <div className="grid h-full place-items-center text-xs text-ink/40">{tm("This folder is empty.")}</div>}
             {!loading && !error && searching && files.length === 0 && <div className="grid h-full place-items-center text-xs text-ink/40">{tm("No files match your search.")}</div>}
 

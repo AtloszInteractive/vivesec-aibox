@@ -5,6 +5,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { Loader2, X } from "lucide-react";
 
 import { AdminError } from "@/lib/auth/admin-client";
+import { CHANNEL_LOST_TEXT } from "@/lib/rag/frame-channel";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "../brand";
 import type { Lang } from "../i18n";
 import { formatDateTime } from "../date-format";
@@ -59,6 +60,7 @@ export function levelLabel(level: string | null | undefined, tm: Tm): string {
 // to the English source text of the i18n table.
 const ERROR_TEXT: Record<string, string> = {
   network: "The AI Box could not be reached.",
+  channel_lost: CHANNEL_LOST_TEXT,
   auth_unavailable: "The sign-in service is not available. Try again in a minute.",
   csrf: "The page has expired. Reload it and try again.",
   forbidden: "This needs the administrator role.",

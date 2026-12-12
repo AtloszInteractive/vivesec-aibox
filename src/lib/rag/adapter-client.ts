@@ -18,7 +18,7 @@ import { appTunnelPrefix } from "../app-switch";
 import { followAuthSignal, withCsrf } from "../auth/client";
 import { AUTH_SIGNAL_HEADER } from "../auth/protocol";
 import { readBoxVersion, type BoxVersion } from "../build-info";
-import { channelFetch } from "./frame-channel";
+import { channelFetch, isChannelDown } from "./frame-channel";
 import { frameRejection } from "./frame-rejection";
 
 export type ChatProfile = "grounded" | "hybrid";
@@ -2349,8 +2349,8 @@ async function storeCall(
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(STORE_TIMEOUT_MS),
     });
-  } catch {
-    throw new StoreError("network", 0);
+  } catch (reason) {
+    throw new StoreError(isChannelDown(reason) ? "channel_lost" : "network", 0);
   }
   const j = await safeJson(res);
   if (!res.ok) throw new StoreError(String(j.error ?? `http_${res.status}`), res.status);
@@ -2483,8 +2483,11 @@ async function storeUploadEmbedded(input: {
       }),
       signal: input.signal,
     });
-  } catch {
-    throw new StoreError(input.signal?.aborted ? "aborted" : "network", 0);
+  } catch (reason) {
+    throw new StoreError(
+      input.signal?.aborted ? "aborted" : isChannelDown(reason) ? "channel_lost" : "network",
+      0,
+    );
   }
   const j = await safeJson(res);
   if (res.status === 202 && j.upload) {

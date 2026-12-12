@@ -126,7 +126,9 @@ import {
   type SaveSource,
 } from "@/lib/rag/adapter-client";
 import {
+  CHANNEL_LOST_TEXT,
   channelState,
+  isChannelDown,
   noteChannel,
   onChannelState,
   takeChannelTrouble,
@@ -1231,6 +1233,10 @@ function ViveSecAppInner() {
   useEffect(() => onChannelState(setChannel), []);
   const channelLost = channel === "lost";
   const boxOk = boxState === "online" && !channelLost;
+  // What a blocked composer or a refused action says: a lost channel is not the box's fault.
+  const noAnswerText = channelLost
+    ? tm(CHANNEL_LOST_TEXT)
+    : tm("AI Box unreachable — no answer can be produced.");
   useEffect(() => {
     if (!isEmbedded()) return;
     // A drop on the last page goes to the box's log; then this page starts its own.
@@ -2638,7 +2644,9 @@ function ViveSecAppInner() {
           text:
             detail === null
               ? tm("The question was stopped.")
-              : `${tm("The AI Box did not answer this question.")} (${detail})`,
+              : isChannelDown(detail)
+                ? tm(CHANNEL_LOST_TEXT)
+                : `${tm("The AI Box did not answer this question.")} (${detail})`,
         });
         // Already on screen (this tab asked it): nothing to put back.
         const shown = (all: Message[]) =>
@@ -3282,6 +3290,8 @@ function ViveSecAppInner() {
       // No room: the box gets no drive for this user, which is not a box fault.
       const noRoomError = NO_ROOM_ERROR.test(detail);
       const noDriveError = NO_DRIVE_ERROR.test(detail);
+      // The frame socket's channel is gone: the call never reached the box.
+      const channelError = isChannelDown(detail);
       const roomText = tm(noDriveError ? NO_DRIVE_TEXT : NO_ROOM_TEXT);
       setMessages((all) =>
         all.map((m) =>
@@ -3295,7 +3305,9 @@ function ViveSecAppInner() {
                 tone: stopped ? ("normal" as const) : ("error" as const),
                 text: stopped
                   ? tm("The question was stopped.")
-                  : noRoomError || noDriveError
+                  : channelError
+                    ? tm(CHANNEL_LOST_TEXT)
+                    : noRoomError || noDriveError
                     ? roomText
                     : /\bbox_shutting_down\b/.test(detail)
                       ? tm(SHUTTING_DOWN_TEXT)
@@ -3313,7 +3325,7 @@ function ViveSecAppInner() {
       } else if (noRoomError) {
         setNoRoom(true);
       } else if (!stopped) {
-        toast.error(tm("The AI Box did not answer this question."));
+        toast.error(tm(channelError ? CHANNEL_LOST_TEXT : "The AI Box did not answer this question."));
         void probeBox();
       }
     } finally {
@@ -3369,7 +3381,7 @@ function ViveSecAppInner() {
       return;
     }
     if (boxState !== "online") {
-      toast.error(tm("AI Box unreachable — no answer can be produced."));
+      toast.error(noAnswerText);
       return;
     }
     if (liveBusy) return;
@@ -3387,7 +3399,7 @@ function ViveSecAppInner() {
       return;
     }
     if (boxState !== "online") {
-      toast.error(tm("AI Box unreachable — no answer can be produced."));
+      toast.error(noAnswerText);
       return;
     }
     setInput("");
@@ -3571,7 +3583,7 @@ function ViveSecAppInner() {
      results column instead of the conversation. */
   function launchAction(cmd: SlashCmd) {
     if (boxState !== "online") {
-      toast.error(tm("AI Box unreachable — no answer can be produced."));
+      toast.error(noAnswerText);
       return;
     }
     if (liveBusy || wizard) return;
@@ -3791,7 +3803,7 @@ function ViveSecAppInner() {
    *  document end to end instead of the passages a search happened to rank. */
   function analyzeDocument(f: DriveFile) {
     if (boxState !== "online") {
-      toast.error(tm("AI Box unreachable — no answer can be produced."));
+      toast.error(noAnswerText);
       return;
     }
     if (liveBusy || wizard) return;
@@ -4324,9 +4336,7 @@ function ViveSecAppInner() {
                   <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-xl border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-800 dark:text-rose-100">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
                     <span className="flex-1">
-                      {tm(
-                        "The connection to the ViVeSec page was interrupted. Reload this window to continue.",
-                      )}
+                      {tm(CHANNEL_LOST_TEXT)}
                       {input.trim() ? ` ${tm("Unsent text is kept.")}` : ""}
                     </span>
                     <button
@@ -4502,7 +4512,7 @@ function ViveSecAppInner() {
                     }}
                     placeholder={
                       boxState !== "online"
-                        ? tm("AI Box unreachable — no answer can be produced.")
+                        ? noAnswerText
                         : voice.micState === "recording"
                           ? tm("Listening… press the square to send.")
                           : voice.micState === "transcribing"
@@ -9757,8 +9767,8 @@ function DrivePanel(props: {
             <div className="grid h-full place-items-center px-4 text-center text-xs text-rose-800/80 dark:text-rose-200/80">
               <div>
                 <AlertTriangle className="mx-auto mb-2 h-6 w-6" />
-                {tm("Could not read the drive from the box.")}
-                <div className="mt-1 text-[11px] text-ink/40">{error}</div>
+                {tm(isChannelDown(error) ? CHANNEL_LOST_TEXT : "Could not read the drive from the box.")}
+                {!isChannelDown(error) && <div className="mt-1 text-[11px] text-ink/40">{error}</div>}
                 <button
                   onClick={onRefresh}
                   className="mt-3 rounded-lg border border-ink/15 px-2.5 py-1 text-[11px] font-semibold text-ink/80 hover:bg-ink/10"
