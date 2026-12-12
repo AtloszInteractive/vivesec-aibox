@@ -5579,6 +5579,19 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_WORK_CALENDAR_FILE",
+      "component": "adapter",
+      "category": "jobs",
+      "type": "path",
+      "default": "",
+      "allowed": "file path, off, or empty",
+      "fail_safe": "Empty uses \"work_calendar.json\" beside ADAPTER_JOBS_DIR (/data/work_calendar.json on the box); off, or no ADAPTER_JOBS_DIR, keeps no administrator's days (the admin save answers 409 workcalendar_not_configured) and the schedules use the kit's calendar alone. A file that cannot be read, a date that is not valid or not of its year, or one listed as both a rest day and a working day is dropped (with a warning for an unreadable file), never taken as \"everything works\".",
+      "impact": "Where the administrator's additions to the Hungarian calendar of working days are kept (rest days and working days per year, written atomically by /api/v1/ui/admin/workcalendar/save). A schedule's `holiday` handling (previous / next working day, skip) and the first / last working day selectors use it on top of the kit's data (adapter/workcalendar_hu.json: statutory holidays computed, the decree's moved days per year).",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_SCHEDULE_MAX_PER_USER",
       "component": "adapter",
       "category": "limits",

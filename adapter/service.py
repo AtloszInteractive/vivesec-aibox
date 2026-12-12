@@ -65,8 +65,10 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
                                               output,format,target]}
     POST /api/v1/ui/task/schedule/run         {schedule_id} -> {job_id}: run now, by the
                                               same rules; the next deadline stays
-    POST /api/v1/ui/task/schedule/preview     {job_id|schedule_id|proposal_id[,recurrence]}
-                                              -> the next run's request, periods moved
+    POST /api/v1/ui/task/schedule/preview     {job_id|schedule_id|proposal_id[,recurrence]} or
+                                              {recurrence} alone -> the next run's request,
+                                              periods moved, and `runs`: the next 5 runs
+                                              (rest days: `moved_from`)
     POST /api/v1/ui/task/schedule/delete      {schedule_id}
     A plain /ui/ask chat message (office_mode: chat, the default) gets the chat
     answer, with an offer (office_offer, a task's proposal in it) when it may be a
@@ -115,6 +117,8 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     GET  /api/v1/ui/admin/clamav              (Y1 clamav_defs.py: the host's definition state, uploads)
     POST /api/v1/ui/admin/clamav/upload       {name, offset, total, data}  a .cvd chunk (base64, <= 4 MiB)
     POST /api/v1/ui/admin/clamav/discard      {}  (drop the uploaded files)
+    GET|POST /api/v1/ui/admin/workcalendar    (the calendar of working days the schedules use)
+    POST /api/v1/ui/admin/workcalendar/save   {years:{"2028":{holidays:[...],workdays:[...]}}}
     POST /api/v1/ui/admin/clamav/download | install   {}  (freshclam / the uploaded files; 202)
     GET  /api/v1/ui/admin/power               (E70 box_power.py: the machine's status, a shutdown
                                               under way and the last one; the caller's instance jobs)
@@ -254,6 +258,7 @@ import purpose  # noqa: E402
 import querylog  # noqa: E402
 import reprocess  # noqa: E402
 import recurrence  # noqa: E402
+import workcalendar  # noqa: E402
 import reread  # noqa: E402
 import record_access  # noqa: E402
 import record_rag  # noqa: E402
@@ -4762,6 +4767,10 @@ def _power_loop():
 # a partial one waits for it, a question or a failure only shows in the list.
 SCHEDULE = task_schedule.settings()
 SCHEDULES = schedstore.ScheduleStore.from_env()
+# The Hungarian calendar of working days the rules' `holiday` handling uses: the
+# kit's data plus the administrator's file (workcalendar.py).
+WORK_CALENDAR = workcalendar.AdminStore.from_env()
+workcalendar.reload(WORK_CALENDAR)
 BOX_TZ, BOX_TZ_NAME = recurrence.box_zone()
 _ADDED_INSTRUCTIONS = {"Hungarian": "Kiegészítő utasítások:", "Danish": "Yderligere instruktioner:",
                        "German": "Zusätzliche Anweisungen:"}
@@ -5152,6 +5161,26 @@ def _schedule_redelivered(record, item, kind, value):
 
 
 _SCHEDULE_LOCK = threading.RLock()
+
+
+def _schedule_recalculate():
+    """The calendar of working days changed: the next deadline of every waiting
+    schedule whose rule depends on it (`holiday`, a first / last working day) is taken
+    again. How many moved."""
+    now, moved = time.time(), 0
+    with _SCHEDULE_LOCK:
+        for record in SCHEDULES.all():
+            rule = record.get("recurrence") or {}
+            current = record.get("next_due")
+            if record.get("state") != task_schedule.STATE_ACTIVE or not current \
+                    or current <= now or not (rule.get("holiday") or rule.get("workday")):
+                continue
+            due = recurrence.next_due(rule, now, BOX_TZ, runs=int(record.get("runs") or 0))
+            if due is not None and due != current:
+                SCHEDULES.update(record["user"], record["drive"], record["schedule_id"],
+                                 next_due=due)
+                moved += 1
+    return moved
 # A stored result's first try to its drive again: after the run's job is written.
 REDELIVER_FIRST_DELAY = 60.0
 
@@ -5403,6 +5432,19 @@ def _task_lineage(user, drive, job):
     return ids
 
 
+PREVIEW_RUNS = 5
+
+
+def _schedule_rule(raw, runs=0):
+    """(rule, first deadline from now) of a request's recurrence; RuleError when it is
+    not a valid rule, or no run of it lies ahead (a date in the past, an end passed)."""
+    rule = recurrence.parse(raw)
+    due = recurrence.next_due(rule, time.time(), BOX_TZ, runs=runs)
+    if due is None:
+        raise recurrence.RuleError("recurrence", "the rule has no run ahead")
+    return rule, due
+
+
 def _schedule_preview(record, due):
     """What the run due at `due` asks (its periods moved) and when it starts."""
     query, _, _, shifts = _schedule_shift(record, due)
@@ -5432,7 +5474,8 @@ def _schedule_view(record, lang=None):
             "timezone": BOX_TZ_NAME, "output": record.get("output"),
             "format": record.get("format"), "target": record.get("target"),
             "job_id": record.get("job_id"), "created": record.get("created"),
-            "last": record.get("last"),
+            "last": record.get("last"), "runs": int(record.get("runs") or 0),
+            "ended_reason": record.get("ended_reason"),
             "pending_job": (record.get("pending") or {}).get("job_id"),
             "retry_reason": record.get("retry_reason")}
 
@@ -6660,6 +6703,7 @@ class Handler(BaseHTTPRequestHandler):
                        "/api/v1/ui/admin/rooms": self._admin_rooms,
                        "/api/v1/ui/admin/acl": self._admin_acl_get,
                        "/api/v1/ui/admin/events": self._admin_events,
+                       "/api/v1/ui/admin/workcalendar": self._admin_workcalendar,
                        "/api/v1/ui/admin/templates": self._admin_templates,
                        "/api/v1/ui/admin/company": self._admin_company,
                        "/api/v1/ui/admin/company/history": self._admin_company_history,
@@ -6791,6 +6835,9 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/rooms/create": self._admin_room_create,
                 "/api/v1/ui/admin/rooms/delete": self._admin_room_delete,
                 "/api/v1/ui/admin/acl": self._admin_acl_save,
+                # POST read too: the tile drops a GET's query string
+                "/api/v1/ui/admin/workcalendar": self._admin_workcalendar,
+                "/api/v1/ui/admin/workcalendar/save": self._admin_workcalendar_save,
                 "/api/v1/ui/admin/templates/docx": self._admin_template_docx,
                 "/api/v1/ui/admin/templates/docx/activate": self._admin_template_activate,
                 "/api/v1/ui/admin/templates/docx/preview": self._admin_template_preview,
@@ -8562,7 +8609,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(409, {"ok": False, "error": "not_approved"})
             return
         try:
-            rule = recurrence.parse(payload.get("recurrence"))
+            rule, first_due = _schedule_rule(payload.get("recurrence"))
         except recurrence.RuleError as e:
             self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
                              "message": str(e)})
@@ -8575,8 +8622,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         now = time.time()
         record = dict(fields, schedule_id=SCHEDULES.new_id(), created=now, recurrence=rule,
-                      state=task_schedule.STATE_ACTIVE,
-                      next_due=recurrence.next_due(rule, now, BOX_TZ),
+                      state=task_schedule.STATE_ACTIVE, runs=0, next_due=first_due,
                       upn=getattr(self._caller, "upn", None), durations=[], last=None,
                       pending=None)
         if not self._schedule_in_scope(user, drive, record):
@@ -8613,7 +8659,7 @@ class Handler(BaseHTTPRequestHandler):
         if self._schedule_refused():
             return None, True
         try:
-            rule = recurrence.parse(asked.get("recurrence"))
+            rule, _ = _schedule_rule(asked.get("recurrence"))
         except recurrence.RuleError as e:
             self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
                              "message": str(e)})
@@ -8679,8 +8725,12 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             now = time.time()
             updated = dict(record, **fields)
-            updated.update(state=task_schedule.STATE_ACTIVE, activated=now,
-                           next_due=recurrence.next_due(record["recurrence"], now, BOX_TZ))
+            first = recurrence.next_due(record["recurrence"], now, BOX_TZ)
+            updated.update(state=task_schedule.STATE_ACTIVE if first is not None
+                           else task_schedule.STATE_ENDED, activated=now, next_due=first,
+                           runs=0)
+            if first is None:
+                updated["ended_reason"] = recurrence.ended_reason(record["recurrence"], 0)
             if not self._schedule_in_scope(user, drive, updated):
                 out.append((_schedule_view(record), "out_of_scope"))
                 continue
@@ -8745,6 +8795,7 @@ class Handler(BaseHTTPRequestHandler):
         user, drive, record = found
         changes, summary = {}, {}
         awaiting = record.get("state") == task_schedule.STATE_AWAITING
+        ended = record.get("state") == task_schedule.STATE_ENDED
         if "state" in payload:
             state = str(payload.get("state") or "").strip().lower()
             if state not in (task_schedule.STATE_ACTIVE, task_schedule.STATE_PAUSED):
@@ -8753,6 +8804,12 @@ class Handler(BaseHTTPRequestHandler):
             if awaiting:
                 self._send(409, {"ok": False, "error": "awaiting_approval"})
                 return
+            if state == task_schedule.STATE_ACTIVE and ended and payload.get(
+                    "recurrence") is None:
+                # nothing to resume: its rule has no run left (a new rule revives it)
+                self._send(409, {"ok": False, "error": "ended",
+                                 "reason": record.get("ended_reason")})
+                return
             changes["state"] = summary["state"] = state
             if state == task_schedule.STATE_PAUSED:
                 changes["paused_reason"] = "user"
@@ -8760,13 +8817,17 @@ class Handler(BaseHTTPRequestHandler):
                 changes.update(paused_reason=None, retry_reason=None, retry_at=None)
         if payload.get("recurrence") is not None:
             try:
-                rule = recurrence.parse(payload.get("recurrence"))
+                rule, _ = _schedule_rule(payload.get("recurrence"))
             except recurrence.RuleError as e:
                 self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
                                  "message": str(e)})
                 return
             if rule != record.get("recurrence"):
-                changes.update(recurrence=rule, retry_reason=None, retry_at=None)
+                # a new rule starts its count again, and revives an ended schedule
+                changes.update(recurrence=rule, retry_reason=None, retry_at=None, runs=0,
+                               ended_reason=None, ended_at=None)
+                if ended and changes.get("state") != task_schedule.STATE_PAUSED:
+                    changes["state"] = task_schedule.STATE_ACTIVE
                 summary["recurrence"] = rule
         if payload.get("output") or payload.get("format"):
             output, fmt = self._schedule_output(user, drive, record, payload)
@@ -8784,7 +8845,7 @@ class Handler(BaseHTTPRequestHandler):
             record.get("state") != task_schedule.STATE_ACTIVE
         if not awaiting and (resumed or "recurrence" in changes):
             changes["next_due"] = recurrence.next_due(updated["recurrence"], time.time(),
-                                                      BOX_TZ)
+                                                      BOX_TZ, runs=int(updated.get("runs") or 0))
         if resumed and not self._schedule_in_scope(user, drive, updated) or (
                 "target" in changes and not _resolve_scope(
                     self.headers, user, drive, self._caller).contains_root(changes["target"])):
@@ -8902,22 +8963,33 @@ class Handler(BaseHTTPRequestHandler):
                 return
             record = {"request": {"query": found[2].get("query") or ""},
                       "created": time.time()}
+        elif payload.get("recurrence") is not None:
+            # a rule alone: the dates of its next runs (the dialog before any task exists)
+            if self._locked_guard() or self._schedule_guard() is None:
+                return
+            record = None
         else:
             self._send(400, {"ok": False, "error": "Missing 'job_id'"})
             return
-        rule = record.get("recurrence")
+        rule = record.get("recurrence") if record else None
+        runs_done = int(record.get("runs") or 0) if record else 0
         if payload.get("recurrence") is not None:
             try:
-                rule = recurrence.parse(payload.get("recurrence"))
+                parsed = recurrence.parse(payload.get("recurrence"))
             except recurrence.RuleError as e:
                 self._send(400, {"ok": False, "error": "invalid_recurrence", "field": e.code,
                                  "message": str(e)})
                 return
+            if parsed != rule:
+                rule, runs_done = parsed, 0
         if not rule:
             self._send(400, {"ok": False, "error": "invalid_recurrence", "field": "freq"})
             return
-        self._send(200, _schedule_preview(record, recurrence.next_due(rule, time.time(),
-                                                                      BOX_TZ)))
+        runs = recurrence.preview(rule, time.time(), BOX_TZ, n=PREVIEW_RUNS, runs=runs_done)
+        body = _schedule_preview(record, runs[0]["due"]) if record and runs \
+            else {"ok": True, "timezone": BOX_TZ_NAME}
+        body.update(recurrence=rule, runs=runs)
+        self._send(200, body)
 
     def _schedule_delete(self):
         """Delete a schedule; a run already queued goes on as an ordinary task, its
@@ -11364,6 +11436,54 @@ class Handler(BaseHTTPRequestHandler):
                           rules=len(rules["paths"]))
         self._send(200, {"ok": True, "version": version, "rules": rules,
                          "settings": ACL.settings()})
+
+    # -- the calendar of working days (F2, workcalendar.py) ----------------------
+    def _workcalendar_view(self):
+        data, meta = WORK_CALENDAR.read()
+        calendar_ = workcalendar.current()
+        return {"ok": True, "configured": WORK_CALENDAR.enabled(),
+                "updated": meta.get("updated"), "updated_by": meta.get("updated_by"),
+                "admin": data, "timezone": BOX_TZ_NAME,
+                "years": [calendar_.year_view(year) for year in calendar_.years()]}
+
+    def _admin_workcalendar(self, _query=""):
+        """The rest days and working days the schedules use: per year the status of
+        the kit's data (`verified`, `unverified`, `computed`), its source, the rest days
+        on weekdays and the working weekend days, and the administrator's own days."""
+        if self._admin_caller() is None:
+            return
+        self._send(200, self._workcalendar_view())
+
+    def _admin_workcalendar_save(self):
+        """Replace the administrator's days: {years: {"2028": {holidays: [dates],
+        workdays: [dates]}}}; an empty `years` removes them. Invalid data is refused
+        whole, never half saved."""
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        if not WORK_CALENDAR.enabled():
+            self._send(409, {"ok": False, "error": "workcalendar_not_configured"})
+            return
+        payload = self._read_json()
+        try:
+            data = workcalendar.validate_admin(payload)
+        except workcalendar.AdminDataError as e:
+            self._send(400, {"ok": False, "error": "invalid_workcalendar", "field": e.field,
+                             "message": str(e)[:300]})
+            return
+        try:
+            WORK_CALENDAR.write(data, caller.user, time.time())
+        except OSError as e:
+            sys.stderr.write("[adapter] work calendar not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "workcalendar_unwritable"})
+            return
+        workcalendar.reload(WORK_CALENDAR)
+        moved = _schedule_recalculate()
+        self._admin_event("workcalendar_update", caller, corpus.norm(corpus.DRIVE_PREFIX),
+                          years=len(data["years"]))
+        view = self._workcalendar_view()
+        view["schedules_moved"] = moved
+        self._send(200, view)
 
     def _admin_events(self, query=""):
         """The newest entries of the file store's event log (uploads, scans,
