@@ -154,8 +154,9 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(merged["status"], "partial")
         self.assertEqual(merged["error"]["code"], "model_timeout")
         summary, detail, missing = merged["tables"]
-        self.assertEqual(summary["rows"], [["HUF", 3, 2, 0, 1, 2000, 540, 2550, 1, 0, None,
-                                            None, None]])
+        # AG1: the documents are compared on their amounts: none repeats another
+        self.assertEqual(summary["rows"], [["HUF", 3, 2, 0, 1, 2000, 540, 2550, 1, 0, 0,
+                                            2000, 2550]])
         self.assertEqual(len(detail["rows"]), 3)
         self.assertEqual(missing["rows"], [["a/2.pdf", "nincs szöveg (szkennelt?)"]])
         self.assertEqual(merged["batching"]["amounts"], [t["name"] for t in merged["tables"]])
@@ -168,7 +169,8 @@ class MergeTest(unittest.TestCase):
         import doc_amounts
         quote = "Nettó összesen: 1 000 Ft\nÁFA (27%): 270 Ft\nBruttó összesen: 1 270 Ft"
         amounts = doc_amounts.collect([("a/1.pdf", quote, None),
-                                       ("b/2.pdf", quote + "\nMásik ajánlat.", None)])
+                                       ("b/2.pdf", "Nettó összesen: 2 000 Ft\nÁFA (27%): 540 Ft"
+                                        "\nBruttó összesen: 2 540 Ft\nMásik ajánlat.", None)])
         done = result([table("Lista", "l", ["fajl"], [["a/1.pdf"]])],
                       [step("l", "SELECT fajl FROM a")])
         unfinished = result([table("Darab", "d", ["db"], [[0]])],
@@ -187,6 +189,21 @@ class MergeTest(unittest.TestCase):
         plain = b.merge(self.runs(done, unfinished), 2, 100)
         self.assertEqual(len(plain["tables"]), 2)
         self.assertEqual(plain["batching"]["left_out"], [])
+
+    def test_ag1_the_duplicates_table_whenever_the_request_asks_about_them(self):
+        import doc_amounts
+        amounts = doc_amounts.collect([
+            ("a/1.pdf", "Nettó összesen: 1 000 Ft\nFizetendő (bruttó): 1 270 Ft", None),
+            ("b/2.pdf", "Nettó összesen: 2 000 Ft\nFizetendő (bruttó): 2 540 Ft", None)])
+        first, second = result([], []), result([], [])
+        first["request"] = "Mennyi a bruttó összegük, és van-e ami kétszer szerepel?"
+        merged = b.merge(self.runs(first, second), 2, 100, amounts)
+        listed = merged["tables"][2]
+        self.assertEqual((listed["step"], listed["rows"][0][1]),
+                         ("document_duplicates", doc_amounts.label("no_duplicates", "hu")))
+        first["request"] = "Mennyi a bruttó összegük?"
+        merged = b.merge(self.runs(first, second), 2, 100, amounts)
+        self.assertNotIn("document_duplicates", [t["step"] for t in merged["tables"]])
 
     def test_af3_a_batch_s_note_on_its_own_share_is_not_the_result_s(self):
         first = result([], [])

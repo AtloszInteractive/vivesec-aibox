@@ -4798,21 +4798,37 @@ silently (`office_batch.py`):
   amounts (EN, HU, DA, DE labels; a total line wins; a percentage is never an
   amount; net + VAT = gross checked). A value written below its label (pdfminer
   puts a right-aligned value column after the labels, with a column header or a
-  table column between them; AF3) is paired with it. The gross is the
-  document's own gross line ("Fizetendő (bruttó)", "Bruttó végösszeg", …); only
-  without one is it computed, from the document's net + VAT, else from its net
-  and the single VAT rate it writes, never from an assumed rate (`gross_from`).
-  The documents' number, customer and date are read too, and a document is a
-  duplicate of another (AF3) with the same number, the same customer, date and
-  amount, or the same text; a file named as a copy ("x (1).pdf") is the
+  table column between them; AF3) is paired with it. AG1 (the real layout is
+  unknown; measured on 15 synthetic layouts, x451): a label broken over two lines
+  ("Fizetendő" / "(bruttó):") is one, a label without a colon ("ÁFA tartalom",
+  "ÁFA (27%)") pairs only with exactly its values or where they add up, of a
+  block's amount lines (a table column, a column of "Ft" around them) the last
+  window whose net + VAT = gross is the labels', and a soft hyphen ("1 270,- Ft")
+  or a part of an identifier or a date ("10530417-2-19") is no amount. The gross is
+  the document's own gross line ("Fizetendő (bruttó)", "Bruttó végösszeg", …);
+  where no label could be paired with it, the amount the document writes that is
+  its net + a VAT it writes or its net × a VAT rate (the rate it writes, else 27,
+  25, 19, 18, 7 or 5%), and without a net label its largest amount when that is
+  the sum of a net and a VAT it writes (`document_amount`: an amount of the
+  document, whatever the layout; a mispaired net or gross gives way to written
+  amounts that agree). Only without any of these is it computed, from the
+  document's net + VAT, else from its net and the single VAT rate it writes, at
+  last from its net and the rate every other document with a net and a gross
+  agrees on (`common_rate`, at least two, one rate), never from an assumed rate
+  (`gross_from`). A document without a currency counts in the single one the
+  others write. The documents' number, customer and date are read too, and a
+  document is a duplicate of another (AF3) with the same number, the same
+  customer, date and amount, the same text, or (AG1: a calculation issued again
+  under a new number or date) the same net and gross, at least 1000, unless the
+  two name different customers; a file named as a copy ("x (1).pdf") is the
   duplicate, not its original. When at least two documents and half of
   those with text write one, the merged result starts with the tables computed
   by the code: the count and totals per currency (also how many grosses were
-  computed, the duplicates, and the totals without them; unknown when fewer than
-  half of the documents write a number or a customer and a date), every
-  document's amounts with the line they stand on, the duplicate documents
-  (`document_duplicates`, when there are some), and the files without a text or a
-  labelled amount. A run
+  computed, the duplicates, and the totals without them), every document's
+  amounts with the line they stand on, the duplicate documents
+  (`document_duplicates`, when there are some, and whenever the request asks
+  about repeated documents: then a row says when none repeats another), and the
+  files without a text or a labelled amount. A run
   whose batches all stopped (a model call past its time-out) is then `partial`
   with these tables instead of `failed` without any. Beside them, the tables of a
   batch that did not finish are left out (`left_out`; measured: an unfinished
@@ -4833,6 +4849,14 @@ silently (`office_batch.py`):
   assumptions; beside the code's tables, so are its notes on the amounts or the
   duplicates and those counting other than the selection's files (44/2: "there
   are 4 PDF files in the folder, gross not computed" from the last batch).
+- **An amount the request names** (AG1, `asked_amounts.py`). When a task's request
+  names a net or gross amount (EN, HU, DA, DE; "brutó", "netó" too), its finished
+  result gives it: a numeric column so labelled with a value (not a count, a source
+  or a check of it), and in the code's amount tables a value for every document
+  with an amount. Otherwise a failed control of the engine names the missing amount
+  (`control_asked_gross` / `_net`, `…_part` with the documents without it) and a
+  `done` result becomes `partial` (`incomplete`); a result without tables (a prose
+  task) is left alone. The chat's check of asked figures is `asked_figures.py`.
 - **The file inventory** (`office_inventory.py`). A question about the files
   themselves ("how many PDFs are there", "how many files in which folder", "list
   the files"; EN, HU, DA, DE), not about their content (an amount, a value, what

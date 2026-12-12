@@ -194,6 +194,7 @@ import acl  # noqa: E402
 import acl_admin  # noqa: E402
 import aggregate  # noqa: E402
 import analysis_checkpoint  # noqa: E402
+import asked_amounts  # noqa: E402
 import authlink  # noqa: E402
 import build_info  # noqa: E402
 import clamd  # noqa: E402
@@ -4595,6 +4596,9 @@ def _task_job(job_id, user, drive, cancel_event=None):
                                               "max_files": conf["max_files"]}
         if types and result is not None and result.get("status") != office_agent.QUESTION:
             result.setdefault("batching", {})["types"] = types
+        if mode != "inventory" and result is not None:
+            # AG1: a net or gross amount the request names is in the result, else not done
+            asked_amounts.settle(result)
         if capped and any(question.get("status") in ("open", "assumed")
                           for question in result.get("questions") or []):
             result["question_limit"] = int(request.get("question_round") or 0)

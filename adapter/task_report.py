@@ -641,6 +641,35 @@ TEXT = {
         "{table}: a(z) \u201e{column}\u201d oszlop minden sorban ki van töltve",
         "{table}: kolonnen \u00bb{column}\u00ab er udfyldt i alle rækker",
         "{table}: die Spalte \u201e{column}\u201c ist in jeder Zeile ausgefüllt"),
+    # AG1 (asked_amounts.py): a net or gross amount the request names
+    "control_asked_gross": (
+        "The result gives the gross amount the request asks for",
+        "Az eredmény megadja a kérésben kért bruttó összeget",
+        "Resultatet angiver det bruttobeløb, som anmodningen beder om",
+        "Das Ergebnis nennt den in der Anfrage verlangten Bruttobetrag"),
+    "control_asked_net": (
+        "The result gives the net amount the request asks for",
+        "Az eredmény megadja a kérésben kért nettó összeget",
+        "Resultatet angiver det nettobeløb, som anmodningen beder om",
+        "Das Ergebnis nennt den in der Anfrage verlangten Nettobetrag"),
+    "control_asked_gross_part": (
+        "The result gives the gross amount the request asks for of every document ({n} of "
+        "{of} documents without it)",
+        "Az eredmény minden dokumentumra megadja a kérésben kért bruttó összeget ({of} "
+        "dokumentumból {n} nélküle)",
+        "Resultatet angiver det bruttobeløb, som anmodningen beder om, for hvert dokument "
+        "({n} af {of} dokumenter uden det)",
+        "Das Ergebnis nennt den in der Anfrage verlangten Bruttobetrag für jedes Dokument "
+        "({n} von {of} Dokumenten ohne ihn)"),
+    "control_asked_net_part": (
+        "The result gives the net amount the request asks for of every document ({n} of "
+        "{of} documents without it)",
+        "Az eredmény minden dokumentumra megadja a kérésben kért nettó összeget ({of} "
+        "dokumentumból {n} nélküle)",
+        "Resultatet angiver det nettobeløb, som anmodningen beder om, for hvert dokument "
+        "({n} af {of} dokumenter uden det)",
+        "Das Ergebnis nennt den in der Anfrage verlangten Nettobetrag für jedes Dokument "
+        "({n} von {of} Dokumenten ohne ihn)"),
     # W2: a ranking, breakdown or summary left without a row
     "control_empty_result": (
         "{table}: the table has rows (the source tables have data, yet every row was "
