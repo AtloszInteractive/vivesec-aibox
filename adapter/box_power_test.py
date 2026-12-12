@@ -94,6 +94,12 @@ class PowerChannelTest(unittest.TestCase):
         self.write("state.json", {"phase": "draining", "boot_id": BOOT})
         self.assertFalse(channel.draining())
 
+    def test_draining_while_waiting_for_tasks_phase(self):
+        self.write("state.json", {"phase": "draining", "boot_id": BOOT, "action": "reboot", "mode": "wait"})
+        self.assertTrue(self.channel.draining())
+        self.write("state.json", {"phase": "draining", "boot_id": BOOT, "action": "poweroff", "mode": "wait"})
+        self.assertTrue(self.channel.draining())
+
     def test_jobs_are_reported_for_the_host(self):
         self.channel.report_jobs(1, 2)
         self.assertEqual(self.read("jobs.json"), {"running": 1, "queued": 2, "at": self.now[0], "boot_id": BOOT})

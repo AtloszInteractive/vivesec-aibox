@@ -7407,7 +7407,7 @@ class Handler(BaseHTTPRequestHandler):
             except scheduler.QueueFull as e:
                 JOBS.cancel_queued(user, drive, job_id)
                 self._send(503 if isinstance(e, scheduler.Draining) else 429,
-                           {"ok": False, "error": str(e)})
+                           {"ok": False, "error": "box_draining" if isinstance(e, scheduler.Draining) else str(e)})
                 return
         else:
             threading.Thread(target=_job_worker,
@@ -10231,7 +10231,7 @@ class Handler(BaseHTTPRequestHandler):
         except scheduler.QueueFull as e:
             JOBS.cancel_queued(user, drive, job_id)
             self._send(503 if isinstance(e, scheduler.Draining) else 429,
-                       {"ok": False, "error": str(e)})
+                       {"ok": False, "error": "box_draining" if isinstance(e, scheduler.Draining) else str(e)})
             return
         sys.stderr.write("[adapter] graph: person summaries queued (%d people) by %s\n"
                          % (min(len(persons), PERSON_SUMMARY["max_persons"]), user))

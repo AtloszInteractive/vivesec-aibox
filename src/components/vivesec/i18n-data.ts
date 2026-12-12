@@ -6282,6 +6282,16 @@ const M: Record<string, Tri> = {
     "Nedlukningen blev stoppet {time}; AI Box kører videre.",
     "Das Herunterfahren wurde um {time} gestoppt; die AI Box läuft weiter.",
   ],
+  "The restart was cancelled at {time}; the AI Box runs on.": [
+    "Az újraindítást {time}-kor visszavonták; az AI Box tovább fut.",
+    "Genstarten blev annulleret {time}; AI Box kører videre.",
+    "Der Neustart wurde um {time} abgebrochen; die AI Box läuft weiter.",
+  ],
+  "The restart was stopped at {time}; the AI Box runs on.": [
+    "Az újraindítás {time}-kor megszakadt; az AI Box tovább fut.",
+    "Genstarten blev stoppet {time}; AI Box kører videre.",
+    "Der Neustart wurde um {time} gestoppt; die AI Box läuft weiter.",
+  ],
   "Last shut down at {time} by {user}; its services stopped in {took}.": [
     "Utoljára {time}-kor állította le {user}; a szolgáltatásai {took} alatt álltak le.",
     "Sidst lukket ned {time} af {user}; tjenesterne stoppede på {took}.",
@@ -6377,6 +6387,11 @@ const M: Record<string, Tri> = {
     "Az AI Box leáll, és nem fogad új feladatot. Próbálja újra, amikor ismét fut.",
     "AI Box lukker ned og modtager ingen nye opgaver. Prøv igen, når den kører igen.",
     "Die AI Box fährt herunter und nimmt keine neuen Aufgaben an. Versuchen Sie es erneut, wenn sie wieder läuft.",
+  ],
+  "A restart or shutdown is waiting for the running tasks to finish. No new task starts until it is done.": [
+    "Újraindítás vagy leállítás vár a futó feladatokra. Amíg ez nem történik meg, új feladat nem indul.",
+    "En genstart eller nedlukning venter på, at de kørende opgaver er færdige. Ingen ny opgave starter, før det er færdigt.",
+    "Ein Neustart oder Herunterfahren wartet darauf, dass die laufenden Aufgaben beendet sind. Bis daher können keine neuen Aufgaben gestartet werden.",
   ],
   "The AI Box is already shutting down.": [
     "Az AI Box már leállóban van.",

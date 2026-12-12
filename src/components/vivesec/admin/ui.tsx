@@ -148,6 +148,8 @@ const ERROR_TEXT: Record<string, string> = {
   not_cvd: "The file is not a ClamAV database (.cvd).",
   box_shutting_down:
     "The AI Box is shutting down and takes no new tasks. Try again after it is back.",
+  box_draining:
+    "A restart or shutdown is waiting for the running tasks to finish. No new task starts until it is done.",
   power_unavailable: "This AI Box cannot be shut down from the administration page.",
   host_unavailable:
     "The status service of the AI Box does not answer, so it cannot be shut down from here.",
