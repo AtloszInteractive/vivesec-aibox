@@ -2637,6 +2637,47 @@ class ComplianceGuardTest(unittest.TestCase):
             key: value for key, value in control["wording"].items() if key != "key"})
         self.assertIn("1 sorban a mátrix ítélete került be: K02 (kész -> Nem igazolt)", rule)
 
+    def test_a_checklist_whose_step_failed_is_built_by_rule(self):
+        # 46/3 (AG5, UC20 .62 run 2): "Beadási ellenőrzőlista: nem készült el"
+        matrix = ("SELECT 'K01' AS \"Azonosító\", 'Jótállás legalább 24 hónap' AS "
+                  "\"Követelmény\", '24 hónap jótállás' AS \"Ajánlati vállalás\", 'teljesül' AS "
+                  "\"Megfelelés\" UNION ALL SELECT 'K02', 'MID tanúsítvány', 'nincs', "
+                  "'Nem igazolt' UNION ALL SELECT 'K03', 'IP68 védettség', 'IP68 védettség', "
+                  "'teljesül'")
+        broken = sql("SELECT nincs_ilyen FROM nincs_ilyen_tabla")
+        model = ScriptedModel(
+            plan(step("matrix", "compliance matrix", uses=["kov"], output=True,
+                      title="Megfelelési mátrix"),
+                 step("lista", "submission checklist", uses=["matrix"], output=True,
+                      title="Beadási ellenőrzőlista")),
+            sql(matrix), broken, broken, broken, broken)
+        result = office_agent.run("Megfelelési mátrix és beadási ellenőrzőlista.", self.store,
+                                  "WORK PACK: kovetelmenyek.xlsx", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual([step["status"] for step in result["steps"]],
+                         ["done", "done"])
+        main, listed = result["tables"]
+        self.assertEqual(listed["name"], "Beadási ellenőrzőlista")
+        self.assertEqual([row[0] for row in listed["rows"]], ["K01", "K02", "K03"])
+        # every item judged as the matrix judges it (as it stands after the review)
+        self.assertEqual([row[3] == "Teljesül" for row in listed["rows"]],
+                         [row[3] == "teljesül" for row in main["rows"]])
+        self.assertEqual(listed["rows"][1][3], "Nem igazolt")
+        self.assertEqual([row[3] for row in listed["rows"]],
+                         ["Teljesül", "Nem igazolt", "Teljesül"])
+        control = next(control for control in result["controls"]
+                       if control["wording"]["key"] == "control_checklist_built")
+        self.assertEqual(control["wording"]["items"], "K01, K02, K03")
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        # a request that does not ask for a checklist builds none
+        other = office_agent.run("Megfelelési mátrix.", self.store, "WORK PACK: k.xlsx", (),
+                                 model=ScriptedModel(
+                                     plan(step("matrix", "compliance matrix", uses=["kov"],
+                                               output=True, title="Megfelelési mátrix")),
+                                     sql(matrix)),
+                                 lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(len(other["tables"]), 1)
+
     def test_a_list_of_deviations_out_of_step_goes_to_the_reviewer(self):
         # 36/2 (UC20 .53): the list's K05 row empty, K12's holding the references' "300 db"
         matrix = ("SELECT 'K01' AS \"Azonosító\", 'Jótállás legalább 24 hónap' AS "

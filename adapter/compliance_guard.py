@@ -295,7 +295,10 @@ TEXT = {
          "met": "Met",
          "computed": "The commitment ({said}) keeps the requirement ({asked}), computed by "
                      "the system",
-         "tally": "The verdicts of the matrix \"{table}\", counted from its rows: {items}"},
+         "tally": "The verdicts of the matrix \"{table}\", counted from its rows: {items}",
+         "cols": ("item", "requirement", "commitment", "status", "reasoning"),
+         "listed": "Listed as a deviation in {table}",
+         "checklist": "Submission checklist"},
     "hu": {"missing": "Nincs vállalás", "unverified": "Nem igazolt", "deviation": "Eltérés",
            "no_match": "Nincs a követelményhez tartalmilag illő vállalás; ellenőrizendő",
            "moved": "A vállalás tartalom szerint párosítva; ellenőrizendő",
@@ -326,7 +329,10 @@ TEXT = {
            "met": "Teljesül",
            "computed": "A vállalás ({said}) teljesíti a követelményt ({asked}), a rendszer "
                        "számolta",
-           "tally": "A(z) „{table}” mátrix ítéletei a sorai alapján: {items}"},
+           "tally": "A(z) „{table}” mátrix ítéletei a sorai alapján: {items}",
+           "cols": ("tetel", "kovetelmeny", "vallalas", "allapot", "indoklas"),
+           "listed": "Eltérésként szerepel a(z) „{table}” táblában",
+           "checklist": "Beadási ellenőrzőlista"},
     "de": {"missing": "Keine Zusage", "unverified": "Nicht belegt", "deviation": "Abweichung",
            "no_match": "Keine inhaltlich passende Zusage zu dieser Anforderung; zu prüfen",
            "moved": "Zusage nach ihrem Inhalt zugeordnet; zu prüfen",
@@ -357,7 +363,10 @@ TEXT = {
            "met": "Erfüllt",
            "computed": "Die Zusage ({said}) erfüllt die Anforderung ({asked}), vom System "
                        "berechnet",
-           "tally": "Die Bewertungen der Matrix „{table}“, aus ihren Zeilen gezählt: {items}"},
+           "tally": "Die Bewertungen der Matrix „{table}“, aus ihren Zeilen gezählt: {items}",
+           "cols": ("position", "anforderung", "zusage", "status", "begruendung"),
+           "listed": "Als Abweichung in „{table}“ aufgeführt",
+           "checklist": "Einreichungs-Checkliste"},
     "da": {"missing": "Intet tilsagn", "unverified": "Ikke dokumenteret",
            "deviation": "Afvigelse",
            "no_match": "Intet tilsagn om dette krav; skal kontrolleres",
@@ -386,7 +395,10 @@ TEXT = {
            "answer": "{status}; skal kontrolleres",
            "met": "Opfyldt",
            "computed": "Tilsagnet ({said}) opfylder kravet ({asked}), beregnet af systemet",
-           "tally": "Vurderingerne i matricen »{table}«, talt ud fra dens rækker: {items}"},
+           "tally": "Vurderingerne i matricen »{table}«, talt ud fra dens rækker: {items}",
+           "cols": ("punkt", "krav", "tilsagn", "status", "begrundelse"),
+           "listed": "Opført som afvigelse i »{table}«",
+           "checklist": "Indsendelses-tjekliste"},
 }
 _LANG_NAMES = {"hungarian": "hu", "german": "de", "danish": "da"}
 
@@ -2342,6 +2354,12 @@ def _asked(register, code, records):
     holding the code (the questionnaire); {} otherwise."""
     if register is None or register[4]["requirement"]:
         return {}
+    return _question_of(code, records)
+
+
+def _question_of(code, records):
+    """{"requirement": text} the question cell of the source register's row holding the
+    code; {} when none."""
     for record in records or []:
         headers = [_header(name, "") for name in record.get("headers") or []]
         asked = [index for index, header in enumerate(headers)
@@ -2504,6 +2522,12 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
             rows[:] = kept_rows
             codes.clear()
             codes.update(shifted)
+    # 46/3 (AG5): what a list of deviations holds is a deviation in every table of states too
+    deviated = {}
+    for table, rows, codes, key_column in others:
+        if "deviation" in _list_kinds(table["name"]):
+            for number, key in sorted(codes.items()):
+                deviated.setdefault(key, (table, rows[number]))
     for table, rows, codes, key_column in others:
         kinds = _list_kinds(table["name"])
         found = _check_column(table["columns"], table.get("labels") or {}, rows,
@@ -2634,6 +2658,13 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
                          next((record["name"] for record in records
                                if any(first in row for row in record["rows"])),
                               table["name"]))
+            elif key in deviated and state == "met" and verdict != "met" and \
+                    deviated[key][0] is not table:
+                # 46/3 (AG5): the list of deviations names it, the table's state says met
+                new = _list_wording(rows, position, column_yes).get("open") or \
+                    words["deviation"]
+                freed = (words["listed"].format(table=deviated[key][0]["name"]),
+                         deviated[key][0]["name"])
             else:
                 continue
             changes.append({"table": table["name"], "row": number, "column": column,
@@ -2663,6 +2694,28 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
                        for number, code in codes.items())]
         if against:
             contradicted.append((table["name"], against))
+        # 46/3 (AG5, UC20 .62 run 3: K13 in the list of deviations, not in the state
+        # table): a table of states that holds most of the listed items takes the rest
+        held = set(codes.values())
+        absent = sorted(key for key in deviated if key not in held and deviated[key][0]
+                        is not table)
+        if absent and (found or checklist) and len(held) >= KEY_SHARE * len(
+                held | set(deviated)):
+            wording = _list_wording(rows, position, column_yes) if found else {}
+            for key in absent:
+                source, source_row = deviated[key]
+                row = _completion(
+                    source, source_row, _register_roles(source["columns"],
+                                                        source.get("labels") or {}),
+                    table, rows, key_column, key, found, sparse=checklist,
+                    given={"status": wording.get("open") or words["deviation"],
+                           "reasons": words["listed"].format(table=source["name"])})
+                if row is None:
+                    continue
+                additions.append({"table": table["name"], "code": key, "row": row,
+                                  "against": source["name"], "register": True})
+                rows.append(row)
+                codes[len(rows) - 1] = key
         # 40/5 (AC6, UC20 .57): a checklist keyed by most of the matrix's codes takes the
         # rows it left out (K14 of the submission checklist), like a list of exceptions;
         # 41/1: most of all the items' codes, when the matrix judges only some of them
@@ -2740,6 +2793,133 @@ def cross_check(tables, records=None, texts=None, lang="", wanted=()):
     if removals:
         found["removals"] = removals
     return found
+
+
+def is_checklist(name):
+    """Whether a table's or a step's name says it is a checklist."""
+    return _has(" ".join(_WORD.findall(fold(_CAMEL.sub(" ", str(name or ""))))),
+                _CHECKLIST_NAMES)
+
+
+def asks_checklist(request):
+    """46/3 (AG5): whether the request asks for a checklist ("adj beadási ellenőrzőlistát")."""
+    text = " ".join(_WORD.findall(fold(str(request or ""))))
+    return is_checklist(text) or bool(re.search(r"ellenorzo lista|check list", text))
+
+
+def checklist_title(lang):
+    return TEXT[_lang(lang)]["checklist"]
+
+
+def built_checklist(tables, records=None, texts=None, lang="", wanted=()):
+    """46/3 (AG5, UC20 .62: "Beadási ellenőrzőlista: nem készült el"): the checklist the
+    request asks for, built by rule when its step failed or the plan left it out: a row for
+    every item of the matrix (else of the table listing all the items, _register), the
+    state the matrix judges (met, or its open status word), a rule's deviation (K13 without
+    its approved price calculation), an item a list of exceptions names a deviation too.
+    {"columns", "rows", "against", "codes"} (the columns' names in the result's language),
+    None when no table holds the items."""
+    keyed = []
+    for table in tables:
+        rows = [list(row) for row in table.get("rows") or []]
+        found = _keys(table["columns"], rows)
+        if found:
+            keyed.append((table, rows, found[1], found[0]))
+    matrices = [(len(set(codes.values())), position)
+                for position, (table, rows, codes, _) in enumerate(keyed)
+                if not is_checklist(table["name"])
+                and _roles(table["columns"], table.get("labels") or {}, rows) is not None
+                and not _split_verdicts(table["columns"], table.get("labels") or {}, rows)]
+    main = roles = status = None
+    main_rows, main_codes, verdicts = [], {}, {}
+    if matrices:
+        main, main_rows, main_codes, _ = keyed[max(matrices, key=lambda item: (
+            item[0], -item[1]))[1]]
+        roles = _roles(main["columns"], main.get("labels") or {}, main_rows)
+        status = main["columns"].index(roles["status"])
+        for number, key in main_codes.items():
+            state = _state(main_rows[number][status], roles["yes"])
+            if state is None:
+                continue
+            held = verdicts.get(key)
+            if held is None or (held[0] == "met" and state == "open"):
+                verdicts[key] = (state, number)
+    register, extra = _register([item for item in keyed if not is_checklist(item[0]["name"])],
+                                main, verdicts, records, texts, wanted)
+    if main is None and register is None:
+        return None
+    words = TEXT[_lang(lang)]
+    excepted = {code for other, _, other_codes, _ in keyed
+                if _list_kinds(other["name"]) for code in other_codes.values()}
+    order = []
+    for codes in ([register[2]] if register else []) + [main_codes]:
+        for number in sorted(codes):
+            if codes[number] not in order:
+                order.append(codes[number])
+    if not order:
+        return None
+    asked_columns = {}
+    if register:
+        taken = register[0]["columns"]
+        asked_columns = {"table": register, "columns": [
+            taken.index(name) for name in register[4]["requirement"]]}
+    rows = []
+    for code in order:
+        said = _question_of(code, records).get("requirement", "")
+        if register and code in register[2].values() and not said:
+            number = next(number for number, key in sorted(register[2].items())
+                          if key == code)
+            said = " ".join(str(register[1][number][position])
+                            for position in asked_columns["columns"]
+                            if not _empty(register[1][number][position]))
+        if not said and code in verdicts and roles["requirement"]:
+            row = main_rows[verdicts[code][1]]
+            said = " ".join(str(row[main["columns"].index(name)])
+                            for name in roles["requirement"]
+                            if not _empty(row[main["columns"].index(name)]))
+        if not said:
+            said = _asked(register, code, records).get("requirement", "")
+        promised = ""
+        if code in verdicts and roles["commitment"]:
+            row = main_rows[verdicts[code][1]]
+            promised = " ".join(str(row[main["columns"].index(name)])
+                                for name in roles["commitment"]
+                                if not _empty(row[main["columns"].index(name)]))
+        if not promised and register and code in register[2].values():
+            number = next(number for number, key in sorted(register[2].items())
+                          if key == code)
+            promised = " ".join(
+                str(register[1][number][register[0]["columns"].index(name)])
+                for name in register[4]["commitment"] or register[4]["source"]
+                if not _empty(register[1][number][register[0]["columns"].index(name)]))
+        reasons = ""
+        if code in extra and extra[code][3] is not None:
+            state, kind, reasons = "open", "deviation", _rule_note(words, extra[code][3])
+        elif code in verdicts:
+            state, number = verdicts[code]
+            kind = _kind(main_rows[number][status])
+            if state == "open":
+                reasons = " ".join(str(main_rows[number][main["columns"].index(name)])
+                                   for name in roles["reasons"]
+                                   if not _empty(main_rows[number][main["columns"].index(name)]))
+        elif code in extra:
+            state, kind = extra[code][0], extra[code][1]
+        else:
+            state, kind = "open", "unverified"
+            reasons = words["left_out"]
+        if state == "met" and code in excepted:
+            state, kind = "open", "deviation"
+        word = words["met"] if state == "met" else words[kind]
+        rows.append([code, said, promised, word, reasons])
+    columns = list(words["cols"])
+    # the commitment is what the guard sets a "met" against; a column no row fills is out
+    for position in (4, 2):
+        if all(_empty(row[position]) for row in rows):
+            columns.pop(position)
+            for row in rows:
+                row.pop(position)
+    return {"columns": columns, "rows": rows,
+            "against": (register[0] if register else main)["name"], "codes": order}
 
 
 def _list_wording(rows, position, yes):

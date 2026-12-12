@@ -331,6 +331,9 @@ STEP_PENDING = "pending"
 STEP_DONE = "done"
 STEP_FAILED = "failed"
 STEP_SKIPPED = "skipped"
+# 46/3: a stop after which the engine builds nothing more (the run was cut, not judged)
+_HARD_STOPS = ("cancelled", "model_call_limit", "model_error", "model_timeout", "model_context",
+               "model_off", "plan_invalid", "time_limit")
 
 CHECK_PASSED = "passed"
 CHECK_FAILED = "failed"
@@ -1588,6 +1591,7 @@ class Task:
         self._registers = None      # the source tables, for the compliance guard
         self._synced = {}           # 35/3: the cells the cross-check set, by (table, row, column)
         self._completed = {}        # 38/2: the rows it added to a list, by (table, code)
+        self._rebuilt = []          # 46/3: the checklists the engine built by rule
         self._cleared = {}          # 42/3: the rows it took off a list, by (table, code)
         self._tally = None          # 38/2: (matrix title, [(status, [codes])]) of its lists
 
@@ -3259,9 +3263,71 @@ class Task:
             self.stop = {"code": "data_missing", "message": "the work pack lacks inputs the "
                          "request needs, computed without them: %s" % "; ".join(self.missing)}
         self._file_totals()
+        self._restore_checklist(steps)
         self._item_checks(steps)
         self._content_checks(steps)
         return self.result(steps)
+
+    def _restore_checklist(self, steps):
+        """46/3 (AG5, UC20 .62 run 2: "Beadási ellenőrzőlista: nem készült el"): a checklist
+        the request asks for is an output the task may not lack. When its step failed (or
+        the plan left it out), the engine builds it from the matrix and the table listing
+        all the items by the rules of the documents (compliance_guard.built_checklist);
+        the cross-check then sets its states right, and the result says it was built."""
+        if self.plan is None or self._waiting() or not compliance_guard.asks_checklist(
+                self.request) or (self.stop or {}).get("code") in _HARD_STOPS:
+            return
+        held = [step for step in steps if step["status"] == STEP_DONE and step["table"]]
+        if not any(step["output"] for step in held) or any(
+                step["output"] and compliance_guard.is_checklist(step["title"] or step["name"])
+                for step in held):
+            return
+        tables = []
+        for step in held:
+            table = self.store.table(step["table"])
+            labels = {label["name"]: label["label"]
+                      for label in self.store.column_labels(step["table"])}
+            tables.append({"name": step["title"] or step["name"], "columns": table["columns"],
+                           "labels": labels, "rows": table["rows"]})
+        if self._registers is None:
+            self._registers = [
+                {"name": name, "headers": headers, "rows": rows}
+                for name, headers, rows in item_checks._source_tables(
+                    self.store, self._own_tables())]
+        wanted = {item_checks._spell(family, number)
+                  for family, numbers in item_checks.requested_codes(self.request).items()
+                  for number in numbers}
+        built = compliance_guard.built_checklist(
+            tables, records=self._registers, texts=self.sources, lang=self.lang,
+            wanted=wanted)
+        if not built or not built["rows"]:
+            return
+        step = next((step for step in steps if step["output"] and step["status"] in (
+            STEP_FAILED, STEP_SKIPPED) and compliance_guard.is_checklist(
+                step["title"] or step["name"])), None)
+        if step is None:
+            step = {"name": "checklist_by_rule", "uses": [], "output": True,
+                    "title": compliance_guard.checklist_title(self.lang),
+                    "status": STEP_PENDING, "sql": None, "table": None, "rows": None,
+                    "attempts": 0, "respelt": [], "error": None, "percent": [], "guarded": [],
+                    "piped": [], "restored": []}
+            steps.append(step)
+
+        def literal(value):
+            return "'%s'" % str(value).replace("'", "''")
+        names = built["columns"]
+        sql = " UNION ALL ".join(
+            "SELECT %s" % ", ".join("%s AS %s" % (literal(value), name)
+                                    for value, name in zip(row, names))
+            for row in built["rows"])
+        try:
+            result = self._query(step, sql)
+        except TableError:
+            return
+        step.update(table=result["name"], rows=result["row_count"], error=None,
+                    status=STEP_DONE)
+        self._rebuilt.append({"table": step["title"] or step["name"],
+                              "main": built["against"], "codes": built["codes"]})
 
     def _item_checks(self, steps):
         """X43, X44: the engine's checks of the output rows' items (item_checks.py): a row
@@ -3808,6 +3874,15 @@ class Task:
                 "%s: %d rows of items the matrix %s does not hold met were missing and were "
                 "added from the matrix: %s" % (title, len(codes), main, items),
                 rows=len(codes), table=title, main=main, n=len(codes), items=items)
+        # 46/3: a checklist the request asks for, built by rule: its step failed
+        for built in self._rebuilt:
+            items = ", ".join(sorted(built["codes"]))
+            add("content_checklist_" + built["table"], "control_checklist_built",
+                "%s: the checklist the request asks for was not made by the model and was "
+                "built by rule from %s (%d items: %s)" % (
+                    built["table"], built["main"], len(built["codes"]), items),
+                rows=len(built["codes"]), table=built["table"], main=built["main"],
+                n=len(built["codes"]), items=items)
         # 42/3: a list of exceptions without the items the engine computes kept
         cleared = {}
         for item in self._cleared.values():
