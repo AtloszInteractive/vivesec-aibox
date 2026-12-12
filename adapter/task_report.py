@@ -539,6 +539,15 @@ TEXT = {
     "control": ("Control", "Kontroll", "Kontrol", "Kontrolle"),
     "kind": ("Kind", "Fajta", "Type", "Art"),
     "result": ("Result", "Eredmény", "Resultat", "Ergebnis"),
+    # AH2: the report's own deck
+    "deck_items": ("{title}: {n} items", "{title}: {n} tétel", "{title}: {n} punkter",
+                   "{title}: {n} Punkte"),
+    "deck_point": ("Item", "Pont", "Punkt", "Punkt"),
+    "deck_details": ("Details", "Részletek", "Detaljer", "Details"),
+    "chart_highest": ("Highest: {label} ({value})", "Legnagyobb: {label} ({value})",
+                      "Højest: {label} ({value})", "Höchster Wert: {label} ({value})"),
+    "chart_lowest": ("Lowest: {label} ({value})", "Legkisebb: {label} ({value})",
+                     "Lavest: {label} ({value})", "Niedrigster Wert: {label} ({value})"),
     "description": ("Description", "Leírás", "Beskrivelse", "Beschreibung"),
     "status": ("Status", "Állapot", "Status", "Status"),
     "query": ("Query", "Lekérdezés", "Forespørgsel", "Abfrage"),
@@ -4339,6 +4348,162 @@ def _outline_slides(report):
     return slides
 
 
+DECK_CHARTS = 1             # AH2: charts the report's own deck adds (on a master with a chart layout)
+LEAD_CHARS = 48             # AH2: a paragraph's opening sentence this short is its slide's title
+LEAD_WORDS = 6
+FURNITURE_CHARS = 300
+_FURNITURE = re.compile(
+    r"(?i)(?:\br\u00e9sz\u00e9re\b|\bt\u00e1rgy\s*:|\btisztelt\b|\bkedves\b|"
+    r"\b\u00fcdv\u00f6zlettel\b|\btisztelettel\b|\bdear\b|\bsincerely\b|\bregards\b|"
+    r"\bsubject\s*:|\bsehr geehrte|\bmit freundlichen\b|\bbetreff\s*:|\bk\u00e6re\b|"
+    r"\bmed venlig\b|\bvenlig hilsen\b|\bemne\s*:)")
+_FOLLOWING = re.compile(r"\s*(?:a k\u00f6vetkez\u0151k?|az al\u00e1bbiak?|the following|"
+                        r"as follows|f\u00f8lgende|folgende|wie folgt)\s*$", re.I)
+_REFERENCE = re.compile(
+    r"(?<![\w.])(\d{1,3}(?:\.\d{1,3})+)\.?(?=\s+(?:pont|point|section|clause|article|cikk|"
+    r"punkt|abschnitt|ziffer|afsnit|paragraf|bekezd))|"
+    r"(?:\b(?:section|clause|article|punkt|abschnitt|ziffer|afsnit|paragraf|pont)\s+|\u00a7\s*)"
+    r"(\d{1,3}(?:\.\d{1,3})*)", re.I)
+
+
+def _reference(text):
+    """The point a sentence is about ("Az 1.4 pontban", "Section 6.2", "§ 7"), or ""."""
+    match = _REFERENCE.search(str(text or ""))
+    return (match.group(1) or match.group(2)) if match else ""
+
+
+def _lead(sentence):
+    """A paragraph's opening sentence as its title ("Piros szintű eltérések."), or None:
+    a few words without a colon, a dash or a comma inside."""
+    lead = sentence.strip().rstrip(".:").strip()
+    if sentence.strip().endswith((".", ":")) and 0 < len(sentence) <= LEAD_CHARS and \
+            len(lead.split()) <= LEAD_WORDS and lead and not re.search(r"[:;,\u2013\u2014]", lead):
+        return lead
+    return None
+
+
+def _capital(text):
+    text = str(text or "").strip()
+    return text[:1].upper() + text[1:]
+
+
+_STOP = re.compile(r"(?<=[.!?])\s+")
+LONG_POINT = 2 * DECK_BULLET_CHARS     # a point longer than this shows its opening clauses
+POINT_CHARS = 200
+
+
+def _plain_sentences(text):
+    """The sentences of a paragraph: a break after . ! ? before a capital, outside
+    brackets, not after a known abbreviation or a single letter (a ";" is no break)."""
+    parts, start = [], 0
+    for match in _STOP.finditer(text):
+        before = text[start:match.start()]
+        word = before.split()[-1] if before.split() else ""
+        stem = word.rstrip(".!?").lower()
+        if not text[match.end():][:1].isupper() or before.count("(") > before.count(")") or (
+                word.endswith(".") and (stem in _ABBREVIATIONS or len(stem) <= 1)):
+            continue
+        parts.append(before.strip())
+        start = match.end()
+    parts.append(text[start:].strip())
+    return [part for part in parts if part]
+
+
+def _short_point(text):
+    """A point of at most POINT_CHARS: its opening clauses up to a comma, else words ("…")."""
+    if len(text) <= LONG_POINT:
+        return text
+    cut = text[:POINT_CHARS]
+    at = max(cut.rfind(", "), cut.rfind("; "))
+    cut = cut[:at] if at >= POINT_CHARS // 2 else cut.rsplit(" ", 1)[0]
+    return cut.rstrip(",;:\u2013- ") + "\u2026"
+
+
+def _paragraph_slides(text, lang, letter=False):
+    """AH2 (H4): (slides, notes) of a section without a heading or a table (a letter's
+    paragraph): a slide that says one thing. Its title is the paragraph's own: a short
+    opening sentence ("Red deviations."), the key words before a colon ("In summary: ..")
+    or the intro of a list ("The levels are the following: red ..; yellow ..") whose
+    parts are the bullets; the points it goes through one by one ("In point 1.4 ..")
+    are a table of the point and its sentence, word for word, and the title says how many
+    ("Red deviations: 4 items"). A letter's address, salutation or closing is no slide
+    (`notes`: the presenter's). Without such a title the paragraph's lines are the
+    bullets of a "Result" slide, as before."""
+    lines = _deck_lines(text)
+    if not lines:
+        return [], []
+    result = phrase("result", lang)
+    paragraph = " ".join(lines)
+    sentences = _plain_sentences(paragraph)
+    if letter and len(paragraph) <= FURNITURE_CHARS and len(sentences) <= 3 and (
+            _FURNITURE.search(paragraph) or paragraph.endswith(("!", ","))):
+        return [], [paragraph]
+    title, items, notes, listed = None, [], [], False
+    if len(lines) > 1:
+        title = _lead(lines[0])
+        items = lines[1:]
+    else:
+        for index, sentence in enumerate(sentences):
+            intro, colon, rest = sentence.partition(": ")
+            parts = [part.strip().rstrip(".").strip() for part in rest.split(";")]
+            intro = _FOLLOWING.sub("", intro).strip()
+            if colon and len(parts) >= 2 and all(parts) and 0 < len(intro) <= 100 and \
+                    intro.count("(") == intro.count(")"):
+                title, listed = _capital(intro), True
+                items = [_capital(part) for part in parts]
+                notes = sentences[:index] + sentences[index + 1:]
+                break
+        if not title:
+            head = pptx_master.split_head(paragraph)
+            if head and len(head[0]) <= LEAD_CHARS and ". " not in head[0]:
+                title, items = _capital(head[0]), _plain_sentences(_capital(head[2]))
+        if not title and len(sentences) > 1:
+            title = _lead(sentences[0])
+            items = sentences[1:]
+    if not title:
+        return [{"title": result, "bullets": lines}], []
+    keyed = [(_reference(item), item) for item in items]
+    rows = [[key, item] for key, item in keyed if key]
+    if len(rows) >= 2 and any(len(item) > DECK_BULLET_CHARS for _, item in rows):
+        others = [item for key, item in keyed if not key]
+        slide = {"title": phrase("deck_items", lang, title=title, n=len(rows)),
+                 "bullets": [item for item in others if len(item) <= DECK_BULLET_CHARS],
+                 "table": {"header": [phrase("deck_point", lang), phrase("deck_details", lang)],
+                           "rows": rows, "align": [None, None], "weights": [1, 7]},
+                 "note": ""}
+        notes += [item for item in others if len(item) > DECK_BULLET_CHARS]
+    else:
+        slide = {"title": title, "bullets": [_short_point(item) for item in items]}
+        notes += [item for item in items if _short_point(item) != item]
+        if listed:
+            slide["list"] = True
+    if notes:
+        _add_notes(slide, notes)
+    return [slide], []
+
+
+def _auto_chart_slide(table, report):
+    """AH2 (H3): a chart of a table's figures after its slide, with the highest and the
+    lowest value beside it (deck_outline._auto_chart picks the columns); only on a master
+    with a chart layout ("needs"), None when the table has no such figures."""
+    import deck_outline
+    spec = deck_outline._auto_chart(table, report["codes"])
+    chart = _deck_chart(table, spec, report) if spec else None
+    if not chart:
+        return None
+    lang = report["lang"]
+    series = chart["series"][0]
+    values = series["values"]
+    high, low = values.index(max(values)), values.index(min(values))
+    bullets = [phrase("chart_highest", lang, label=chart["categories"][high],
+                      value=series["display"][high])]
+    if low != high:
+        bullets.append(phrase("chart_lowest", lang, label=chart["categories"][low],
+                              value=series["display"][low]))
+    return {"title": pretty_label(table.get("name") or series["name"]), "chart": chart,
+            "bullets": bullets, "needs": "chart_layout"}
+
+
 def deck_slides(report):
     """The report as slides (pptx_master's dicts): the cover, the summary, a slide per
     section (its text with its first table below it, its other tables on a slide each
@@ -4346,7 +4511,11 @@ def deck_slides(report):
     the DOCX shows, an extract saying "every row is on the sheet of the workbook";
     pptx_master carries rows that do not fit over to continuation slides) and the sources,
     which stay last. A slide shows at most DECK_BULLETS short bullets (_fit_slide); the
-    rest, and the notes (assumptions, open questions), are the presenter's notes. The
+    rest, and the notes (assumptions, open questions), are the presenter's notes. AH2: a
+    section without a heading or a table (a letter's paragraph) is a slide of its own
+    title (_paragraph_slides), a letter's address and salutation the notes; the first
+    table with figures to draw gets a chart slide after it, for a master with a chart
+    layout. The
     words are the report's (the editor's, the checked
     ones), the figures the stored rows' own; the cover has no date (the writer adds it).
     A report with a `deck` (deck_outline: the slides the request or its outline file asked
@@ -4369,6 +4538,7 @@ def deck_slides(report):
         slides.append({"title": phrase("summary", lang),
                        "bullets": _deck_lines(report["summary"])})
     seen = set()
+    furniture, charts = [], 0
     for section in report["sections"]:
         keys = [key for key in section["tables"] if key in tables and key not in seen]
         seen.update(keys)
@@ -4380,19 +4550,29 @@ def deck_slides(report):
         if not (lines or shown):
             continue
         heading = section["heading"] or ""
+        if not heading and not keys:
+            made, aside = _paragraph_slides(section["text"], lang, report.get("letter"))
+            slides.extend(made)
+            furniture += aside
+            continue
         if not shown:
             slides.append({"title": heading or phrase("result", lang), "bullets": lines})
         for number, key in enumerate(shown):
             grid, note = _deck_table(tables[key], report, place[key], sheets[key])
             if number:
                 slides.append({"title": tables[key]["name"], "table": grid, "note": note})
-                continue
-            title = heading or (phrase("result", lang) if lines else tables[key]["name"])
-            slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
+            else:
+                title = heading or (phrase("result", lang) if lines else tables[key]["name"])
+                slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
+            if charts < DECK_CHARTS:
+                chart = _auto_chart_slide(tables[key], report)
+                if chart:
+                    slides.append(chart)
+                    charts += 1
     slides = [_fit_slide(slide) for slide in slides]
     # the assumptions and open questions are the presenter's, on the summary (else the
-    # first slide after the cover)
-    _add_notes(slides[1 if len(slides) > 1 else 0], _bullet_notes(report))
+    # first slide after the cover); so are a letter's address, salutation and closing
+    _add_notes(slides[1 if len(slides) > 1 else 0], furniture + _bullet_notes(report))
     sources = _sources_slide(report)
     if sources:
         slides.append(sources)
@@ -4412,6 +4592,8 @@ def render_pptx(report, master=None, now=None, offset=None, logo=None):
             return pptx_master.build(master, slides, report["title"], lang=report["lang"])
         except pptx_master.FillError as e:
             sys.stderr.write("[adapter] slide master not used: %s\n" % e)
+    # the built-in look has no chart layout: the slides that need one stay out
+    slides = [slide for slide in slides if not slide.get("needs")]
     return docgen.render_pptx("", report["title"], slides=pptx_master.cap(
         pptx_master.split_slides(slides), lang=report["lang"])[0], logo=logo,
         lang=report["lang"])

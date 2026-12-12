@@ -19,9 +19,18 @@ fonts, colours and the logo come from the master:
                  in the body's place (heading, accent rule, bullets) with
                  vertical accent dividers, on the title-only layout
 
+AH2: a master's own layouts of these shapes (of any type, e.g. "obj") are used by the
+content: three short parallel bullets (or three designed columns) go on a layout of
+three bodies side by side (cards); a short list of TEXT_COLUMNS_MIN lines or more on
+the two-content layout in two halves (on a body of text columns, numCol, without one);
+a chart with its bullets on a layout of a chart placeholder and a body (its highlights).
+A master without such a layout keeps the look above; a slide that "needs" one
+("chart_layout") is left out there (offered()).
+
 A slide is a dict: {"title", "bullets": [..], "body": [..], "chart": {...},
-"table": {"header", "rows", "align"}, "note", "notes", "cover": bool, "final": bool}
-(docgen.parse_slides makes the first four). "notes" (lines) are the presenter's: the
+"table": {"header", "rows", "align", "weights"?}, "note", "notes", "cover": bool,
+"final": bool, "list": bool, "needs"} (docgen.parse_slides makes the first five; "weights" the
+columns' relative widths). "notes" (lines) are the presenter's: the
 slide's notes page, on the master's notes master, else on a plain one added with a
 theme of its own; a slide cut over more slides has them on its first. A text of too many lines goes on
 over more slides ("Title (2/3)"); at most ADAPTER_PPTX_MAX_SLIDES (default 30)
@@ -172,12 +181,12 @@ def _chunks(lines):
     return out
 
 
-def _paginate(header, rows, width, size, first_room, full_room, with_text):
+def _paginate(header, rows, width, size, first_room, full_room, with_text, weights=None):
     """The row slices of a table's slides at `size`: [slice | None, ..] where None is a
     slide of the text alone (the first, when the text leaves room for fewer than
     MIN_ROWS rows); a slice is what fits a slide of `full_room` EMU (`first_room` under
     the text)."""
-    heights = docgen.table_row_heights(header, rows, width, size)
+    heights = docgen.table_row_heights(header, rows, width, size, weights)
     head, data = heights[0], heights[1:]
 
     def take(start, room):
@@ -223,12 +232,14 @@ def _table_slides(slide, chunks, area, chain):
         top = next((size for columns, size in GROW_SIZES if len(header) <= columns), base)
         sizes = list(range(top, base, -200)) + sizes
     for size in sizes:
-        pages = _paginate(header, rows, width, size, first_room, full_room, bool(last))
+        pages = _paginate(header, rows, width, size, first_room, full_room, bool(last),
+                          table.get("weights"))
         if len(pages) == 1 and pages[0] is not None:
             break
     else:
         size = largest
-        pages = _paginate(header, rows, width, size, first_room, full_room, bool(last))
+        pages = _paginate(header, rows, width, size, first_room, full_room, bool(last),
+                          table.get("weights"))
     specs = [(chunk, None) for chunk in lead]
     if last and pages[0] is None:
         specs.append((last, None))
@@ -314,8 +325,13 @@ def _placeholders(root):
     for shape in root.iter("{%s}sp" % P):
         ph = shape.find("{%s}nvSpPr/{%s}nvPr/{%s}ph" % (P, P, P))
         if ph is not None:
+            body = shape.find("{%s}txBody/{%s}bodyPr" % (P, A))
+            try:
+                columns = int(body.get("numCol") or 1) if body is not None else 1
+            except ValueError:
+                columns = 1
             found.append({"type": ph.get("type"), "kind": ph.get("type") or "obj",
-                          "idx": ph.get("idx"), "frame": _frame(shape)})
+                          "idx": ph.get("idx"), "frame": _frame(shape), "columns": columns})
     return found
 
 
@@ -334,6 +350,7 @@ class Layout:
         self.subtitle = _first(placeholders, ("subTitle",))
         self.body = _first(placeholders, _BODY_KINDS)
         self.bodies = [ph for ph in placeholders if ph["kind"] in _BODY_KINDS]
+        self.chart = _first(placeholders, ("chart",))
         master_title = _first(master_placeholders, _TITLE_KINDS)
         master_body = _first(master_placeholders, _BODY_KINDS)
         self.title_frame = ((self.title or self.ctr or {}).get("frame")
@@ -434,6 +451,44 @@ def _section(layouts):
               and layout.title is not None and _named(layout, _SECTION_NAMES)), None)
 
 
+def _plain(layout):
+    """A content layout of one single-column body (the usual "Title and Content")."""
+    return layout.kind == "content" and layout.chart is None and len(layout.bodies) == 1 \
+        and layout.bodies[0]["columns"] < 2
+
+
+def _text_columns(layouts):
+    """AH2: a layout of a title and one body set in two or more text columns (numCol)."""
+    return next((layout for layout in layouts if layout.ctr is None and layout.title is not None
+                 and layout.chart is None and len(layout.bodies) == 1
+                 and layout.bodies[0]["columns"] >= 2), None)
+
+
+def _chart_layout(layouts):
+    """AH2: a layout of a title, a chart placeholder and a body beside it (the highlights)."""
+    return next((layout for layout in layouts if layout.ctr is None and layout.title is not None
+                 and layout.chart is not None and layout.chart["frame"]
+                 and len(layout.bodies) == 1), None)
+
+
+def _cards(layouts):
+    """AH2: a layout of a title and three bodies side by side (cards): (layout, the bodies
+    from the left), else None."""
+    for layout in layouts:
+        if layout.ctr is not None or layout.title is None or layout.chart is not None or \
+                len(layout.bodies) != 3 or not all(ph["frame"] for ph in layout.bodies):
+            continue
+        cards = sorted(layout.bodies, key=lambda ph: ph["frame"][0])
+        frames = [ph["frame"] for ph in cards]
+        apart = all(a[0] + a[2] <= b[0] + _COLUMN_SLACK for a, b in zip(frames, frames[1:]))
+        widths = [frame[2] for frame in frames]
+        level = max(frame[1] for frame in frames) - min(frame[1] for frame in frames) <= \
+            max(frame[3] for frame in frames) // 5
+        if apart and level and min(widths) >= 0.6 * max(widths):
+            return layout, cards
+    return None
+
+
 class Template:
     """The layouts a package's first usable master offers."""
 
@@ -452,7 +507,8 @@ class Template:
             for part in package.related(master, "slideLayout"):
                 root = package.xml(part)
                 layouts.append(Layout(part, root, _placeholders(root), master_placeholders))
-            self.content = _pick(layouts, "content", "obj")
+            self.content = _pick([layout for layout in layouts if _plain(layout)], "content",
+                                 "obj") or _pick(layouts, "content", "obj")
             if self.content is not None:
                 self.master = master
                 self.cover = _pick(layouts, "cover", "title")
@@ -460,6 +516,9 @@ class Template:
                 self.section = _section(layouts)
                 self.two = _two(layouts)
                 self.compare = _compare(layouts)
+                self.text_columns = _text_columns(layouts)
+                self.chart_layout = _chart_layout(layouts)
+                self.cards = _cards(layouts)
                 self.layouts = layouts
                 return
         raise FillError("no_layout", "no layout with a title and a body")
@@ -511,7 +570,8 @@ def split_head(text):
         return None
     head = match.group("head").strip()
     if (len(head.split()) > HEAD_WORDS or not re.search(r"[^\W\d_]", head)
-            or head.endswith((".", ",", ";")) or len(match.group("rest")) < 3):
+            or head.endswith((".", ",", ";")) or len(match.group("rest")) < 3
+            or head.count("(") > head.count(")")):
         return None
     return head, match.group("sep"), match.group("rest")
 
@@ -676,6 +736,49 @@ def _drawn_columns(next_id, area, columns, lead, lang):
     return shapes, next_id
 
 
+CARD_CHARS = 220            # AH2: the longest bullet a card of a three-card layout takes
+TEXT_COLUMNS_MIN = 4        # AH2: lines a slide needs for a two-column text layout
+TEXT_COLUMN_CHARS = 140     # .. each at most this long
+TEXT_COLUMNS_CHARS = 900    # .. together at most this long
+
+
+def _capital(text):
+    text = str(text or "").strip()
+    return text[:1].upper() + text[1:]
+
+
+def _card_texts(slide, template, bullets, body, columns):
+    """AH2: the paragraphs [(text, bold)] of the three cards of the master's card layout:
+    three designed columns (heading, bullets) without other text, or exactly three short
+    bullets that are parallel items (each opening with its key words, split_head, its
+    card's heading; or a slide marked "list"); else None."""
+    if template.cards is None or slide.get("final") or slide.get("cover"):
+        return None
+    if len(columns) == 3 and not (bullets or body):
+        return [([(str(column["heading"]), True)] if column.get("heading") else []) +
+                [(str(text), False) for text in column.get("bullets") or []]
+                for column in columns]
+    if columns or body or len(bullets) != 3 or any(len(str(t)) > CARD_CHARS for t in bullets):
+        return None
+    heads = [split_head(text) for text in bullets]
+    if not (slide.get("list") or all(heads)):
+        return None     # the sentences of one paragraph are no three parallel cards
+    out = []
+    for text, parts in zip(bullets, heads):
+        out.append([(parts[0], True), (_capital(parts[2]), False)] if parts
+                   else [(str(text), False)])
+    return out
+
+
+def _in_columns(slide, bullets, body):
+    """AH2: whether a slide's text reads as a list for two text columns: TEXT_COLUMNS_MIN
+    short lines or more."""
+    lines = [str(text) for text in bullets + body]
+    return not (slide.get("final") or slide.get("cover")) and \
+        len(lines) >= TEXT_COLUMNS_MIN and all(len(t) <= TEXT_COLUMN_CHARS for t in lines) \
+        and sum(len(t) for t in lines) <= TEXT_COLUMNS_CHARS
+
+
 def _slide_xml(slide, template, lang):
     """(xml, layout) of one slide on the master's layouts. A designed slide's "kind"
     section takes the master's section layout, its two "columns" the two-content
@@ -689,6 +792,15 @@ def _slide_xml(slide, template, lang):
     bullets, body = list(slide.get("bullets") or []), list(slide.get("body") or [])
     kpis, columns = list(slide.get("kpis") or []), list(slide.get("columns") or [])
     plain = not (cover or table or chart)
+    if plain and not (kpis or columns) and slide.get("kind") != "section" and \
+            template.text_columns is not None and template.two is not None and \
+            _in_columns(slide, bullets, body):
+        # AH2: a short list in two halves side by side (a text column fills from the left)
+        listed = bullets + body
+        half = (len(listed) + 1) // 2
+        columns = [{"heading": "", "bullets": listed[:half]},
+                   {"heading": "", "bullets": listed[half:]}]
+        bullets, body = [], []
     section = (plain and slide.get("kind") == "section" and template.section is not None
                and not (kpis or columns))
     two = plain and len(columns) == 2 and not kpis and (template.two or template.compare)
@@ -696,22 +808,36 @@ def _slide_xml(slide, template, lang):
             template.two is None or all(str(c.get("heading") or "").strip() for c in columns)):
         two = template.compare
     drawn = plain and not two and not kpis and 2 <= len(columns) <= MAX_COLUMNS
-    if columns and not (two or drawn):
+    cards = _card_texts(slide, template, bullets, body, columns) \
+        if plain and not two and not kpis and not section else None
+    if cards:
+        drawn = False
+    if columns and not (two or drawn or cards):
         bullets = _flat_columns(columns) + bullets
-    cards = kpis if plain else []
-    if kpis and not cards:
+    figures = kpis if plain else []
+    if kpis and not figures:
         bullets = _flat_kpis(kpis) + bullets
+    text_columns = (plain and not (section or two or drawn or cards or figures or columns)
+                    and template.text_columns is not None and _in_columns(slide, bullets, body))
+    beside = bool(chart and template.chart_layout is not None and (bullets or body)
+                  and not table)
     if cover:
         layout = template.cover
     elif section:
         layout = template.section
     elif two:
         layout = two
+    elif cards:
+        layout = template.cards[0]
     elif drawn:
         layout = template.title_only or template.content
     elif table:
         layout = template.content if (bullets or body) else (template.title_only or template.content)
-    elif not (bullets or body or chart or cards):
+    elif beside:
+        layout = template.chart_layout
+    elif text_columns:
+        layout = template.text_columns
+    elif not (bullets or body or chart or figures):
         layout = template.title_only or template.content
     else:
         layout = template.content
@@ -723,7 +849,10 @@ def _slide_xml(slide, template, lang):
     size = docgen.TABLE_TEXT_SIZE if table else None
     lines = [_para(text, lang, size=size) for text in bullets] + \
         [_para(text, lang, bullet=False, size=size) for text in body]
-    area = template.area(layout) if (table or chart or cards) else None
+    if beside:
+        area = layout.chart["frame"]
+    else:
+        area = template.area(layout) if (table or chart or figures) else None
     text_h = 0
     if cover:
         if lines and layout.subtitle is not None:
@@ -757,7 +886,7 @@ def _slide_xml(slide, template, lang):
                 shapes.append(_placeholder(next_id, ("Left heading", "Right heading")[number],
                                            head, [heading]))
                 next_id += 1
-            else:
+            elif str(column.get("heading") or "").strip():
                 paragraphs.insert(0, heading)
             if number == 1 and extra and not below:
                 paragraphs += [_para(text, lang) for text in extra]
@@ -783,9 +912,15 @@ def _slide_xml(slide, template, lang):
         shapes_drawn, next_id = _drawn_columns(next_id, template.area(template.content),
                                                columns, bullets + body, lang)
         shapes += shapes_drawn
+    elif cards:
+        for number, (ph, paragraphs) in enumerate(zip(template.cards[1], cards)):
+            shapes.append(_placeholder(next_id, "Card %d" % (number + 1), ph,
+                                       [_para(text, lang, bullet=False, bold=strong)
+                                        for text, strong in paragraphs]))
+            next_id += 1
     elif lines and layout.body is not None:
         frame = None
-        if chart and area:
+        if chart and area and not beside:
             text_h = min(docgen.text_height([(text, True) for text in bullets] +
                                             [(text, False) for text in body], area[2],
                                             CHART_TEXT_SIZE), int(area[3] * CHART_TEXT))
@@ -794,18 +929,18 @@ def _slide_xml(slide, template, lang):
             text_h = docgen.text_height([(text, True) for text in bullets] +
                                         [(text, False) for text in body], area[2], size)
             frame = (area[0], area[1], area[2], text_h)
-        elif cards and area:
+        elif figures and area:
             top = area[1] + _card_height(area) + CARD_GAP
             frame = (area[0], top, area[2], area[1] + area[3] - top)
         shapes.append(_placeholder(next_id, "Content", layout.body, lines, frame))
         next_id += 1
-    if cards and area:
-        count = len(cards)
+    if figures and area:
+        count = len(figures)
         width = (area[2] - CARD_GAP * (count - 1)) // count
         alone = not lines
         height = _card_height(area, alone)
         top = area[1] + (area[3] - height) // 2 if alone else area[1]
-        for number, kpi in enumerate(cards):
+        for number, kpi in enumerate(figures):
             shapes.append(_card(next_id, number + 1, (area[0] + number * (width + CARD_GAP), top,
                                                       width, height), kpi, lang, alone))
             next_id += 2
@@ -827,7 +962,8 @@ def _slide_xml(slide, template, lang):
                                          table["rows"], table.get("align"),
                                          table.get("size") or (1200 if len(table["header"]) <= 4
                                                                else 1000),
-                                         head_text=template.head_text())
+                                         head_text=template.head_text(),
+                                         weights=table.get("weights"))
         shapes.append(xml)
         next_id += 1
         if slide.get("note"):
@@ -1011,12 +1147,21 @@ def _rels_xml(rels):
                 for rid, kind, target in rels))).encode("utf-8")
 
 
+def offered(slides, template):
+    """AH2: the slides the master can show: a slide that needs a layout of its own
+    ("needs": "chart_layout", the chart the report's own deck adds) is left out on a master
+    without one (the look stays as it was)."""
+    return [slide for slide in slides
+            if slide.get("needs") != "chart_layout" or template.chart_layout is not None]
+
+
 def build(package, slides, title="", lang="en", max_slides=None):
     """The deck `slides` on the master of `package` (an ooxml_guard.OoxmlPackage
     of a .pptx/.potx): the .pptx bytes. FillError(reason), see the module."""
     template = Template(package)
     tag = LANG_TAGS.get(lang, "en-US")
-    slides, _ = cap(split_slides(slides, template.area(template.content)), max_slides, lang)
+    slides, _ = cap(split_slides(offered(slides, template), template.area(template.content)),
+                    max_slides, lang)
     main = package.main
     slides_dir = posixpath.join(posixpath.dirname(main), "slides")
     keep = _reachable(package)
@@ -1127,7 +1272,7 @@ def prepare(package, inputs, model, conf):
         raise FillError("nothing_to_fill")
     template = Template(package)
     lang = report.get("lang") or "en"
-    slides, cut = cap(split_slides(task_report.deck_slides(report),
+    slides, cut = cap(split_slides(offered(task_report.deck_slides(report), template),
                                    template.area(template.content)), lang=lang)
     plan = {"slides": slides, "title": report.get("title") or "", "lang": lang}
     write(package, plan, conf)      # the deck passes the closed check now, not at the save

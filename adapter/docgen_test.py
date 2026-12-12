@@ -628,8 +628,10 @@ class PptxAnswerTest(unittest.TestCase):
         blob, fmt = docgen.render(self.ANSWER, "pptx", title="ai-answer", answer=True)
         self.assertEqual("pptx", fmt)
         z, slides = self._slides(blob)
-        self.assertEqual(2, len(slides))
-        first = z.read(slides[0]).decode("utf-8")
+        # AH2: the cover (the title) first
+        self.assertEqual(3, len(slides))
+        self.assertIn("<a:t>ai-answer</a:t>", z.read(slides[0]).decode("utf-8"))
+        first = z.read(slides[1]).decode("utf-8")
         self.assertIn("<a:t>\u00dczleti helyzet</a:t>", first)
         self.assertIn("<a:t>A bev\u00e9tel 12 M Ft</a:t>", first)
 
@@ -644,6 +646,48 @@ class PptxAnswerTest(unittest.TestCase):
         blob, _ = docgen.render(self.ANSWER, "pptx")
         z, slides = self._slides(blob)
         self.assertIn("Audit ID", "".join(z.read(n).decode("utf-8") for n in slides))
+
+    def test_a_markdown_table_is_a_native_table(self):
+        # AH2 (H2): the table was the raw "| Pont | .. |---|" text on the slides
+        text = ("## Pontok\n\n| Pont | V2 | V3 |\n|---|---|---:|\n| 1.4 | a | 10 |\n"
+                "| 6.2 | b | 20 |\n\nA t\u00e1bla ut\u00e1n.\n\n## Wide\n\n| %s |\n|%s\n| %s |"
+                % (" | ".join("H%d" % i for i in range(8)), "---|" * 8,
+                   " | ".join("c%d" % i for i in range(8))))
+        _, slides = docgen.parse_slides(text, "hu")
+        self.assertEqual([s["title"] for s in slides], ["Pontok", "Pontok", "Wide"])
+        self.assertEqual(slides[0]["table"], {"header": ["Pont", "V2", "V3"],
+                                              "rows": [["1.4", "a", "10"], ["6.2", "b", "20"]],
+                                              "align": [None, None, "r"]})
+        self.assertEqual(slides[1]["body"], ["A t\u00e1bla ut\u00e1n."])
+        self.assertEqual(slides[2]["table"]["header"], ["H0", "H1", "H2", "H5", "H6", "H7"])
+        self.assertEqual(slides[2]["note"], "A t\u00e1bl\u00e1zat 8 oszlop\u00e1b\u00f3l 6 "
+                                            "l\u00e1that\u00f3.")
+        blob, _ = docgen.render(text, "pptx", title="T", answer=True, lang="hu")
+        z, names = self._slides(blob)
+        xml = "".join(z.read(n).decode("utf-8") for n in names)
+        self.assertNotIn("|---", xml)
+        self.assertNotIn("| Pont", xml)
+        self.assertEqual(xml.count("<a:tbl>"), 2)
+
+    def test_the_deck_has_a_cover_a_summary_and_the_sources_last(self):
+        # AH2 (H3): the saved answer had no cover and no summary
+        text = ("## Szintek\n\nA piros szint\u0171 elt\u00e9r\u00e9s partneri. M\u00e1sodik "
+                "mondat.\n\n## Pontok\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n## Kock\u00e1zat\n\n"
+                "- Nincs j\u00f3v\u00e1hagy\u00e1s.")
+        deck = docgen.answer_deck(docgen.parse_slides(text, "hu")[1] + [
+            {"title": "Forr\u00e1sok", "bullets": ["a.pdf"], "body": []}], "Elt\u00e9r\u00e9sek",
+            "hu")
+        self.assertEqual([s["title"] for s in deck],
+                         ["Elt\u00e9r\u00e9sek", "\u00d6sszefoglal\u00f3", "Szintek", "Pontok",
+                          "Kock\u00e1zat", "Forr\u00e1sok"])
+        self.assertTrue(deck[0]["cover"])
+        self.assertTrue(deck[-1]["final"])
+        self.assertEqual(deck[1]["bullets"], [
+            "Szintek: A piros szint\u0171 elt\u00e9r\u00e9s partneri.",
+            "Pontok: 1 sor a t\u00e1bl\u00e1zatban", "Kock\u00e1zat: Nincs j\u00f3v\u00e1hagy\u00e1s."])
+        # two content slides: no summary; no title: no cover
+        two = docgen.parse_slides("## A\n- a\n\n## B\n- b")[1]
+        self.assertEqual([s["title"] for s in docgen.answer_deck(two, "", "en")], ["A", "B"])
 
 
 class PptxMasterRenderTest(unittest.TestCase):

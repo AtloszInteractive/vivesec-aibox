@@ -1023,18 +1023,87 @@ def parse_chart(line):
     return {"unit": unit, "points": points[:8]}
 
 
-def parse_slides(text):
-    """Markdown -> [{'title', 'bullets': [...], 'body': [...], 'chart': ...}].
+SLIDE_COLUMNS = 6       # pptx_master.TABLE_COLUMNS: the columns a slide's table shows
+_COLUMNS_CUT = {
+    "en": "{shown} of {total} columns are shown.",
+    "hu": "A táblázat {total} oszlopából {shown} látható.",
+    "da": "{shown} af {total} kolonner vises.",
+    "de": "{shown} von {total} Spalten werden angezeigt.",
+}
+
+
+def _slide_table(block, lang):
+    """A markdown table (_table_block) as a slide's table {"header", "rows", "align",
+    "note"}: at most SLIDE_COLUMNS columns (the first and the last ones stay, the note
+    says so), the rows as long as the header; None for a table without a data row."""
+    header, rows = block.get("header"), [list(row) for row in block.get("rows") or []
+                                         if any(cell.strip() for cell in row)]
+    align = list(block.get("align") or [])
+    if header is None:
+        if len(rows) < 2:
+            return None
+        header, rows = rows[0], rows[1:]
+    if not rows or not any(cell.strip() for cell in header):
+        return None
+    width = len(header)
+    rows = [(row + [""] * width)[:width] for row in rows]
+    align = [("r" if value == "right" else None) for value in (align + [None] * width)[:width]]
+    keep = list(range(width))
+    note = ""
+    if width > SLIDE_COLUMNS:
+        head = (SLIDE_COLUMNS + 1) // 2
+        keep = keep[:head] + keep[width - (SLIDE_COLUMNS - head):]
+        note = _COLUMNS_CUT.get(lang, _COLUMNS_CUT["en"]).format(shown=SLIDE_COLUMNS,
+                                                                  total=width)
+    return {"header": [header[i] for i in keep], "rows": [[row[i] for i in keep] for row in rows],
+            "align": [align[i] for i in keep], "note": note}
+
+
+def parse_slides(text, lang="en"):
+    """Markdown -> [{'title', 'bullets': [...], 'body': [...], 'chart': ..., 'table'?}].
 
     A '## ' heading starts a slide (the deck writes '## Slide N: Title'); the
     leading '# ' title becomes the cover slide. Text without any heading ends
-    up as a single slide so nothing is lost.
+    up as a single slide so nothing is lost. A pipe table (AH2) is the slide's native
+    table ("table", with a "note" in `lang` when columns are left out), its text above
+    it; a second table, or text after a table, goes on a slide of the same title.
     """
     title = ""
     slides = []
     current = None
+    pending = []
+
+    def follow(slide):
+        nxt = {"title": slide["title"], "bullets": [], "body": [], "chart": None}
+        slides.append(nxt)
+        return nxt
+
+    def flush():
+        nonlocal current
+        if not pending:
+            return
+        lines = list(pending)
+        del pending[:]
+        table = _slide_table(_table_block(lines)[1], lang)
+        if current is None:
+            current = {"title": title or "Slide 1", "bullets": [], "body": [], "chart": None}
+            slides.append(current)
+        if table is None:
+            current["body"].extend(strip_markers(line) for line in lines)
+            return
+        if current.get("table") or current.get("chart"):
+            current = follow(current)
+        note = table.pop("note")
+        current["table"] = table
+        if note:
+            current["note"] = note
+
     for raw in (text or "").replace("\r\n", "\n").split("\n"):
         line = raw.strip()
+        if line.startswith("|") and line.endswith("|") and len(line) > 1:
+            pending.append(line)
+            continue
+        flush()
         if line.startswith("## "):
             head = strip_markers(line[3:]).strip()
             head = re.sub(r"^Slide\s+\d+\s*[:.\-]\s*", "", head)
@@ -1051,23 +1120,20 @@ def parse_slides(text):
             current = {"title": title or "Slide 1", "bullets": [], "body": [],
                        "chart": None}
             slides.append(current)
-        if clean.startswith(("- ", "* ")):
+        bullet = clean.startswith(("- ", "* "))
+        if bullet:
             clean = clean[2:].strip()
-            if _CHART_HEADER_RE.match(clean):
-                continue
-            chart = parse_chart(clean)
-            if chart and not current["chart"]:
-                current["chart"] = chart
-            else:
-                current["bullets"].append(clean)
+        if _CHART_HEADER_RE.match(clean):
+            continue
+        chart = parse_chart(clean)
+        if current.get("table"):
+            # the text after a table (or a chart beside it) goes on a slide of its own
+            current = follow(current)
+        if chart and not current["chart"]:
+            current["chart"] = chart
         else:
-            if _CHART_HEADER_RE.match(clean):
-                continue
-            chart = parse_chart(clean)
-            if chart and not current["chart"]:
-                current["chart"] = chart
-            else:
-                current["body"].append(clean)
+            current["bullets" if bullet else "body"].append(clean)
+    flush()
     if not slides:
         slides = [{"title": title or "Slide 1", "bullets": [], "body": [],
                    "chart": None}]
@@ -1553,14 +1619,25 @@ def text_height(paragraphs, width, size):
     return total
 
 
-def table_row_heights(header, rows, width, size):
+def column_widths(width, columns, weights=None):
+    """EMU of each of `columns` columns sharing `width`: by the relative `weights` (one a
+    column), else alike."""
+    columns = max(columns, 1)
+    if not weights or len(weights) != columns or any(
+            not isinstance(w, (int, float)) or w <= 0 for w in weights):
+        return [width // columns] * columns
+    total = float(sum(weights))
+    return [int(width * w / total) for w in weights]
+
+
+def table_row_heights(header, rows, width, size, weights=None):
     """EMU of the header and of each row of a table `width` EMU wide at `size`: a cell
-    that wraps makes its row taller."""
+    that wraps makes its row taller. `weights`: the columns' relative widths."""
     columns = max(len(header), 1)
-    usable = width // columns - _CELL_SIDES
+    usable = [w - _CELL_SIDES for w in column_widths(width, columns, weights)]
     heights = []
     for index, row in enumerate([header] + list(rows)):
-        lines = max((wrapped_lines(row[c] if c < len(row) else "", usable,
+        lines = max((wrapped_lines(row[c] if c < len(row) else "", usable[c],
                                    size * (1.1 if index == 0 else 1.0))
                      for c in range(columns)), default=1)
         heights.append(int(lines * size / 100.0 * _LINE * _PT) + _CELL_MARGIN)
@@ -1829,11 +1906,12 @@ def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None):
 
 
 def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
-                head_fill="accent1", head_text="tx1"):
+                head_fill="accent1", head_text="tx1", weights=None):
     """A native table (a:tbl) of a header row and the rows -> (xml, its height).
-    `align[i]` "r" right-aligns column i; the header takes the theme's accent."""
+    `align[i]` "r" right-aligns column i; the header takes the theme's accent; `weights`
+    the columns' relative widths (column_widths)."""
     columns = len(header)
-    width = cx // max(columns, 1)
+    widths = column_widths(cx, columns, weights)
     line = ('<a:lnB w="6350"><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="25000"/>'
             '<a:lumOff val="75000"/></a:schemeClr></a:solidFill></a:lnB>')
 
@@ -1848,7 +1926,7 @@ def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
                 % (right, size, ' b="1"' if head else "", color, escape(_xml_clean(text)),
                    "" if head else line, fill))
 
-    heights = table_row_heights(header, rows, width * columns, size)
+    heights = table_row_heights(header, rows, sum(widths), size, weights)
     body = ['<a:tr h="%d">%s</a:tr>' % (heights[0], "".join(
         cell(text, i, True) for i, text in enumerate(header)))]
     for row, row_h in zip(rows, heights[1:]):
@@ -1861,8 +1939,8 @@ def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">'
            '<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>%s</a:tblGrid>%s</a:tbl>'
            '</a:graphicData></a:graphic></p:graphicFrame>'
-           % (shape_id, escape(name), x, y, width * columns, height,
-              '<a:gridCol w="%d"/>' % width * columns, "".join(body)))
+           % (shape_id, escape(name), x, y, sum(widths), height,
+              "".join('<a:gridCol w="%d"/>' % w for w in widths), "".join(body)))
     return xml, height
 
 
@@ -1895,6 +1973,61 @@ def render_pptx(text, title="", slides=None, logo=None, lang="en"):
     return pptx_master.build(package, parsed, title, lang=lang)
 
 
+SUMMARY_TITLE = {"en": "Summary", "hu": "Összefoglaló", "da": "Resumé", "de": "Zusammenfassung"}
+_TABLE_ROWS = {"en": "{n} rows in the table", "hu": "{n} sor a táblázatban",
+               "da": "{n} rækker i tabellen", "de": "{n} Zeilen in der Tabelle"}
+SUMMARY_MIN = 3             # content slides a deck needs for its summary slide
+SUMMARY_LINES = 6
+SUMMARY_CHARS = 140
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÖŐÚÜŰÆØÅÄ])")
+
+
+def gist(text, limit=SUMMARY_CHARS):
+    """The first sentence of `text`, cut at a word ("…") when longer than `limit`."""
+    first = _SENTENCE_END.split(str(text or "").strip(), 1)[0].strip()
+    if len(first) <= limit:
+        return first
+    return first[:limit].rsplit(" ", 1)[0].rstrip(",;:\u2013- ") + "\u2026"
+
+
+def answer_deck(slides, title, lang="en"):
+    """AH2: the deck of a saved answer: a cover with `title` first, a summary slide after
+    it when there are SUMMARY_MIN content slides or more (each slide's title and the first
+    sentence of its text, or its table's row count), the sources slide last ("final")."""
+    lang = normalize_lang(lang)
+    slides = [dict(slide) for slide in slides]
+    if slides and slides[-1].get("title") == SOURCES_TITLE[lang] and len(slides) > 1:
+        slides[-1]["final"] = True
+    content, seen = [], set()
+    for slide in slides:
+        name = str(slide.get("title") or "")
+        if slide.get("final") or slide.get("cover") or name in seen:
+            continue
+        seen.add(name)
+        content.append(slide)
+    out = []
+    if title and not (slides and slides[0].get("cover")):
+        out.append({"cover": True, "title": title, "bullets": [], "body": []})
+    lines = []
+    for slide in content:
+        name = str(slide.get("title") or "")
+        text = next((line for line in list(slide.get("bullets") or []) +
+                     list(slide.get("body") or []) if str(line).strip()), "")
+        if text:
+            line = gist(text)
+        elif slide.get("table"):
+            line = _TABLE_ROWS[lang].format(n=len(slide["table"].get("rows") or []))
+        else:
+            continue
+        lines.append("%s: %s" % (name, line) if name else line)
+    if len(content) >= SUMMARY_MIN and lines and not any(
+            str(slide.get("title") or "").strip().lower() == SUMMARY_TITLE[lang].lower()
+            for slide in content):
+        out.append({"title": SUMMARY_TITLE[lang], "bullets": lines[:SUMMARY_LINES], "body": [],
+                    "summary": True})
+    return out + slides
+
+
 def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None, logo=None,
            sources=None):
     """Text + format name -> (bytes, format). Unknown format falls back to md.
@@ -1924,14 +2057,16 @@ def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None
         return render_docx(text, title=title, frame=frame, lang=lang, logo=logo), fmt
     if fmt == "pptx":
         text = break_lines(text)
+        parsed_title, slides = parse_slides(text, lang)
+        title = title or parsed_title
+        slides = answer_deck(slides, title, lang)
         if master is not None:
             import pptx_master
-            parsed_title, slides = parse_slides(text)
             try:
-                return pptx_master.build(master, slides, title or parsed_title, lang=lang), fmt
+                return pptx_master.build(master, slides, title, lang=lang), fmt
             except pptx_master.FillError as e:
                 sys.stderr.write("[adapter] slide master not used: %s\n" % e)
-        return render_pptx(text, title=title, logo=logo, lang=lang), fmt
+        return render_pptx("", title=title, slides=slides, logo=logo, lang=lang), fmt
     if fmt == "txt":
         # a table row's <br> has no line to break in plain text
         body = strip_markers(_BR.sub(" ", break_lines(text or "")))
