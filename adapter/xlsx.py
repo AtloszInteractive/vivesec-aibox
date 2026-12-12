@@ -35,28 +35,46 @@ ROW_HEIGHT = 15
 _LOOK_KEYS = ("look", "row_styles", "cells")
 
 
-def _styles(codes, look=False):
+_COLOR = re.compile(r"^[0-9A-Fa-f]{6}$")
+_FONT_NAME = re.compile(r"^[^\x00-\x1f<>&\"']{1,60}$")
+
+
+def _brand(brand):
+    """(accent, fill, rule, font) of an organisation's look ({accent, fill, rule, font}
+    from its Word frame); what is missing or not valid keeps the built-in look."""
+    brand = brand or {}
+    pick = lambda key, default: (brand[key].upper() if isinstance(  # noqa: E731
+        brand.get(key), str) and _COLOR.match(brand[key]) else default)
+    font = brand.get("font")
+    return (pick("accent", LOOK_ACCENT), pick("fill", LOOK_FILL), pick("rule", LOOK_RULE),
+            font.strip() if isinstance(font, str) and _FONT_NAME.match(font.strip())
+            else "Calibri")
+
+
+def _styles(codes, look=False, brand=None):
     """The stylesheet: xf 0 normal, xf 1 the bold header, xf 2+i number format codes[i];
     with `look` then the shaded header, the title, the bold label and the wrapped text
-    (see _look_xfs)."""
+    (see _look_xfs); `brand` the organisation's colours and font for them."""
+    accent, fill, rule, font = _brand(brand)
+    name = escape(font, {'"': "&quot;"})
     numfmts = "".join('<numFmt numFmtId="%d" formatCode="%s"/>' % (
         _FIRST_CUSTOM_FORMAT + i, escape(code, {'"': "&quot;"})) for i, code in enumerate(codes))
     xfs = "".join('<xf numFmtId="%d" fontId="0" fillId="0" borderId="0" xfId="0" '
                   'applyNumberFormat="1"/>' % (_FIRST_CUSTOM_FORMAT + i)
                   for i in range(len(codes)))
-    fonts = ('<font><sz val="11"/><name val="Calibri"/></font>'
-             '<font><b/><sz val="11"/><name val="Calibri"/></font>')
+    fonts = ('<font><sz val="11"/><name val="%s"/></font>'
+             '<font><b/><sz val="11"/><name val="%s"/></font>') % (name, name)
     fills = '<fill><patternFill patternType="none"/></fill><fill><patternFill ' \
             'patternType="gray125"/></fill>'
     borders = '<border><left/><right/><top/><bottom/><diagonal/></border>'
     extra = 0
     if look:
-        fonts += '<font><b/><sz val="18"/><color rgb="FF%s"/><name val="Calibri"/></font>' % (
-            LOOK_ACCENT)
+        fonts += '<font><b/><sz val="18"/><color rgb="FF%s"/><name val="%s"/></font>' % (
+            accent, name)
         fills += '<fill><patternFill patternType="solid"><fgColor rgb="FF%s"/><bgColor ' \
-                 'indexed="64"/></patternFill></fill>' % LOOK_FILL
+                 'indexed="64"/></patternFill></fill>' % fill
         borders += '<border><left/><right/><top/><bottom style="thin"><color rgb="FF%s"/>' \
-                   '</bottom><diagonal/></border>' % LOOK_RULE
+                   '</bottom><diagonal/></border>' % rule
         xfs += ('<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" '
                 'applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" '
                 'wrapText="1"/></xf>'
@@ -188,12 +206,25 @@ def format_codes(sheets):
     return codes
 
 
-def _sheet_xml(sheet, codes=(), look=None):
-    """`look` holds the xf ids of the look's styles when the workbook has them."""
+def _header_row(sheet, rows):
+    """The 1-based row of a sheet's header: row 1, or `header_row` when a band (logo, title)
+    sits above the table."""
+    if not (bool(sheet.get("header", True)) and rows):
+        return 0
+    try:
+        return min(max(int(sheet.get("header_row") or 1), 1), len(rows))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _sheet_xml(sheet, codes=(), look=None, drawing=False):
+    """`look` holds the xf ids of the look's styles when the workbook has them;
+    `drawing`: the sheet carries the logo (relationship rId1)."""
     rows = [list(r) for r in sheet.get("rows") or []]
     formats = [2 + codes.index(code) if code in codes else 0
                for code in sheet.get("formats") or []]
-    header = bool(sheet.get("header", True)) and bool(rows)
+    hr = _header_row(sheet, rows)
+    header = bool(hr)
     ncols = max((len(r) for r in rows), default=1) or 1
     last = "%s%d" % (column_letter(ncols - 1), max(len(rows), 1))
     look = look or {}
@@ -203,24 +234,29 @@ def _sheet_xml(sheet, codes=(), look=None):
     cell_styles = {ref: look.get(name) for ref, name in (sheet.get("cells") or {}).items()
                    if look.get(name)}
     heights = {int(r): float(h) for r, h in (sheet.get("heights") or {}).items()}
-    widths = [_width(sheet, c, rows) for c in range(ncols)]
-    if styled and header and 1 not in heights:
-        heights[1] = _header_height(sheet, rows, widths)
+    table = rows[hr - 1:] if header else rows
+    widths = [_width(sheet, c, table) for c in range(ncols)]
+    if styled and header and hr not in heights:
+        heights[hr] = _header_height(sheet, table, widths)
     setup = sheet.get("print") or {}
     parts = [_HEAD, '<worksheet xmlns="%s" xmlns:r="%s">' % (_NS, _NS_R)]
-    if setup.get("fit_width"):
-        parts.append('<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>')
+    tab = sheet.get("tab")
+    tab = tab.upper() if isinstance(tab, str) and _COLOR.match(tab) else None
+    if tab or setup.get("fit_width"):
+        parts.append('<sheetPr>%s%s</sheetPr>' % (
+            '<tabColor rgb="FF%s"/>' % tab if tab else "",
+            '<pageSetUpPr fitToPage="1"/>' if setup.get("fit_width") else ""))
     parts += ['<dimension ref="A1:%s"/>' % last, '<sheetViews><sheetView%s workbookViewId="0">'
               % (' showGridLines="0"' if sheet.get("gridlines") is False else "")]
     if header:
-        parts.append('<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" '
-                     'state="frozen"/><selection pane="bottomLeft"/>')
+        parts.append('<pane ySplit="%d" topLeftCell="A%d" activePane="bottomLeft" '
+                     'state="frozen"/><selection pane="bottomLeft"/>' % (hr, hr + 1))
     parts.append('</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>')
     parts += ['<col min="%d" max="%d" width="%s" customWidth="1"/>'
               % (c + 1, c + 1, widths[c]) for c in range(ncols)]
     parts.append("</cols><sheetData>")
     for r, row in enumerate(rows, 1):
-        head = header and r == 1
+        head = header and r == hr
         xf = (look["head"] if styled and head else 0) or row_styles.get(r, 0)
         cells = "".join(_cell(ref, v, head, formats[c] if c < len(formats) else 0,
                               cell_styles.get(ref) or xf)
@@ -230,8 +266,9 @@ def _sheet_xml(sheet, codes=(), look=None):
         height = (' ht="%s" customHeight="1"' % heights[r]) if r in heights else ""
         parts.append('<row r="%d"%s>%s</row>' % (r, height, cells))
     parts.append("</sheetData>")
-    if header and sheet.get("filter", True):
-        parts.append('<autoFilter ref="A1:%s"/>' % last)
+    filter_ref = "A%d:%s" % (hr, last) if header and sheet.get("filter", True) else None
+    if filter_ref:
+        parts.append('<autoFilter ref="%s"/>' % filter_ref)
     merges = [ref for ref in sheet.get("merges") or []
               if re.match(r"^[A-Z]{1,3}\d+:[A-Z]{1,3}\d+$", str(ref))]
     if merges:
@@ -242,15 +279,53 @@ def _sheet_xml(sheet, codes=(), look=None):
                      'footer="0.3"/><pageSetup paperSize="9" orientation="%s"%s/>' % (
                          "landscape" if setup.get("landscape") else "portrait",
                          ' fitToWidth="1" fitToHeight="0"' if setup.get("fit_width") else ""))
+    if drawing:
+        parts.append('<drawing r:id="rId1"/>')
     parts.append("</worksheet>")
-    return "".join(parts), (last if header and sheet.get("filter", True) else None)
+    return "".join(parts), filter_ref
 
 
 def _quote_sheet(name):
     return "'%s'" % name.replace("'", "''")
 
 
-def workbook(sheets, title="", creator="ViVeSec AI", now=None):
+LOGO_BOX = (int(4.5 * 360000), int(1.3 * 360000))     # EMU: at most 4.5 cm wide, 1.3 cm high
+LOGO_ROW_HEIGHT = 42
+_XDR = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+_DRAWING_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+
+def _drawing_xml(logo, row):
+    """The drawing of a sheet: the logo at the left of its 1-based `row`, in LOGO_BOX."""
+    cx, cy = logo.fit(*LOGO_BOX)
+    return (_HEAD + '<xdr:wsDr xmlns:xdr="%s" xmlns:a="%s"><xdr:oneCellAnchor><xdr:from>'
+            '<xdr:col>0</xdr:col><xdr:colOff>38100</xdr:colOff><xdr:row>%d</xdr:row>'
+            '<xdr:rowOff>38100</xdr:rowOff></xdr:from><xdr:ext cx="%d" cy="%d"/><xdr:pic>'
+            '<xdr:nvPicPr><xdr:cNvPr id="2" name="Logo"/><xdr:cNvPicPr><a:picLocks '
+            'noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip '
+            'xmlns:r="%s" r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>'
+            '<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="%d" cy="%d"/></a:xfrm>'
+            '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>'
+            '<xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>') % (
+        _XDR, _DRAWING_A, row - 1, cx, cy, _NS_R, cx, cy)
+
+
+def with_band(sheet, title, logo=None):
+    """A copy of a table `sheet` with a band above its header: a row for the logo (when
+    given), the title and an empty row; `header_row` then names the header. For a sheet
+    without row styles, heights or merges of its own (they would not move)."""
+    band = ([[]] if logo is not None else []) + [[title], []]
+    out = dict(sheet, rows=band + [list(r) for r in sheet.get("rows") or []],
+               header_row=len(band) + 1, look=True,
+               row_styles={len(band) - 1: "title"},
+               heights={len(band) - 1: 30})
+    if logo is not None:
+        out["heights"][1] = LOGO_ROW_HEIGHT
+        out["logo"] = True
+    return out
+
+
+def workbook(sheets, title="", creator="ViVeSec AI", now=None, logo=None, brand=None):
     """[{name, rows: [[cell]], header=True, filter=True, widths=[...], formats=[...]}]
     -> .xlsx bytes. A cell is str, int, float or None (empty). `formats` gives an
     Excel number format code per column ("#,##0.00", "0.0%"; None for none); it
@@ -260,22 +335,29 @@ def workbook(sheets, title="", creator="ViVeSec AI", now=None):
     look (a shaded, wrapped header row sized to fit, widths from the formatted
     numbers, the header repeated on printed pages), row_styles {row: style} and
     cells {"B4": style} with the styles "head", "title", "label" (bold, wrapped)
-    and "wrap"; heights {row: points}, merges ["B4:E4"], gridlines False and
-    print {"landscape", "fit_width"}."""
+    and "wrap"; heights {row: points}, merges ["B4:E4"], gridlines False,
+    print {"landscape", "fit_width"}, header_row (the header's row when a band sits
+    above it, see with_band), tab (the tab colour, RRGGBB) and logo (the sheet carries
+    `logo`, a company_logo.Logo, at the top left of its first row). `brand`
+    {accent, fill, rule, font}: the organisation's colours and font for the look."""
     sheets = list(sheets) or [{"name": "Sheet1", "rows": []}]
     names = sheet_names([s.get("name") for s in sheets])
     codes = format_codes(sheets)
     look = _look_xfs(codes) if any(s.get(key) for s in sheets for key in _LOOK_KEYS) else None
-    built = [_sheet_xml(s, codes, look) for s in sheets]
+    pictured = [i for i, s in enumerate(sheets, 1) if logo is not None and s.get("logo")]
+    built = [_sheet_xml(s, codes, look, drawing=i in pictured)
+             for i, s in enumerate(sheets, 1)]
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
     defined = "".join(
-        '<definedName name="_xlnm._FilterDatabase" localSheetId="%d" hidden="1">%s!$A$1:$%s'
+        '<definedName name="_xlnm._FilterDatabase" localSheetId="%d" hidden="1">%s!%s'
         '</definedName>' % (i, escape(_quote_sheet(names[i])),
-                           "$".join(re.match(r"([A-Z]+)(\d+)", ref).groups()))
+                           ":".join("$%s$%s" % re.match(r"([A-Z]+)(\d+)", end).groups()
+                                    for end in ref.split(":")))
         for i, (_, ref) in enumerate(built) if ref)
     defined += "".join(
-        '<definedName name="_xlnm.Print_Titles" localSheetId="%d">%s!$1:$1</definedName>' % (
-            i, escape(_quote_sheet(names[i])))
+        '<definedName name="_xlnm.Print_Titles" localSheetId="%d">%s!$%d:$%d</definedName>' % (
+            i, escape(_quote_sheet(names[i])), _header_row(sheet, sheet["rows"]),
+            _header_row(sheet, sheet["rows"]))
         for i, sheet in enumerate(sheets)
         if sheet.get("look") and sheet.get("header", True) and sheet.get("rows"))
     book = (_HEAD + '<workbook xmlns="%s" xmlns:r="%s"><bookViews><workbookView/></bookViews>'
@@ -293,17 +375,21 @@ def workbook(sheets, title="", creator="ViVeSec AI", now=None):
     types = (_HEAD + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
              '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.'
              'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
-             '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-'
-             'officedocument.spreadsheetml.sheet.main+xml"/>%s'
+             '%s<Override PartName="/xl/workbook.xml" ContentType="application/vnd.'
+             'openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>%s'
              '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-'
              'officedocument.spreadsheetml.styles+xml"/>'
              '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-'
              'package.core-properties+xml"/>'
              '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-'
-             'officedocument.extended-properties+xml"/></Types>') % "".join(
-        '<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.'
-        'openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' % i
-        for i in range(1, len(names) + 1))
+             'officedocument.extended-properties+xml"/></Types>') % (
+        '<Default Extension="%s" ContentType="%s"/>' % (logo.extension, logo.content_type)
+        if pictured else "",
+        "".join('<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.'
+                'openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' % i
+                for i in range(1, len(names) + 1)) +
+        "".join('<Override PartName="/xl/drawings/drawing%d.xml" ContentType="application/vnd.'
+                'openxmlformats-officedocument.drawing+xml"/>' % i for i in pictured))
     root_rels = (_HEAD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
                  'relationships"><Relationship Id="rId1" Type="%sofficeDocument" '
                  'Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.'
@@ -328,7 +414,18 @@ def workbook(sheets, title="", creator="ViVeSec AI", now=None):
         z.writestr("docProps/app.xml", app)
         z.writestr("xl/workbook.xml", book)
         z.writestr("xl/_rels/workbook.xml.rels", book_rels)
-        z.writestr("xl/styles.xml", _styles(codes, look=bool(look)))
+        z.writestr("xl/styles.xml", _styles(codes, look=bool(look), brand=brand))
         for i, (xml, _) in enumerate(built, 1):
             z.writestr("xl/worksheets/sheet%d.xml" % i, xml)
+        rels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' \
+               'relationships"><Relationship Id="rId1" Type="%s%%s" Target="%%s"/>' \
+               '</Relationships>' % _REL
+        for i in pictured:
+            z.writestr("xl/worksheets/_rels/sheet%d.xml.rels" % i,
+                       _HEAD + rels % ("drawing", "../drawings/drawing%d.xml" % i))
+            z.writestr("xl/drawings/drawing%d.xml" % i, _drawing_xml(logo, 1))
+            z.writestr("xl/drawings/_rels/drawing%d.xml.rels" % i,
+                       _HEAD + rels % ("image", "../media/logo.%s" % logo.extension))
+        if pictured:
+            z.writestr("xl/media/logo.%s" % logo.extension, logo.data)
     return buf.getvalue()

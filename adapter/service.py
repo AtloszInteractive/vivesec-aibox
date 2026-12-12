@@ -6830,7 +6830,8 @@ def _task_content(job, output, fmt, offset, current, access, box_user, master, n
     report = result.get("report") or {}
     if notice:
         report = dict(report, notice=notice)
-    return office_task.render(report, fmt, TEMPLATES.docx_frame() if fmt == "docx" else None,
+    return office_task.render(report, fmt,
+                              TEMPLATES.docx_frame() if fmt in ("docx", "xlsx") else None,
                               offset=offset, master=master() if fmt == "pptx" else None,
                               logo=_company_logo())
 
@@ -11354,7 +11355,8 @@ class Handler(BaseHTTPRequestHandler):
                                      for r in req_scope.drive_roots],
             "case_ref": self._bound.get("case_ref"),
             "legal_basis": self._bound.get("legal_basis"), "audit_id": audit_id,
-            "prof": domain, "config": cfg, "name_join": GRAPH_NAME_JOIN})
+            "prof": domain, "config": cfg, "name_join": GRAPH_NAME_JOIN,
+            "logo": _company_logo(), "frame": TEMPLATES.docx_frame()})
         name = docgen.with_extension(name, "xlsx")
         summary = {"rows": len(inv["rows"]), "truncated": bool(inv.get("truncated")),
                    "levels": levels}

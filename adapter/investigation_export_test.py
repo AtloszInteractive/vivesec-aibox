@@ -13,7 +13,8 @@ from orchestrator_test import InvestigationGraph, person
 
 NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 CONFIG = {"relations": ["RELATIVE_OF"], "via": ["INVOLVED_IN"], "branch": 10, "max_rows": 80}
-DEFAULT = {"columns": list(ie.COLUMNS), "sheets": "single", "birth_except": ["inmate"]}
+DEFAULT = {"columns": list(ie.COLUMNS), "sheets": "single", "birth_except": ["inmate"],
+           "columns_set": False}
 
 try:
     import openpyxl  # noqa: F401 -- dev-only independent reader; the adapter never imports it
@@ -24,7 +25,8 @@ except ImportError:
 
 def parts(content):
     z = zipfile.ZipFile(io.BytesIO(content))
-    return {name: z.read(name).decode("utf-8") for name in z.namelist()}
+    return {name: z.read(name).decode("utf-8") if not name.startswith("xl/media/")
+            else "(binary)" for name in z.namelist()}
 
 
 def sheet_rows(xml):
@@ -267,7 +269,7 @@ class InvestigationExportTest(unittest.TestCase):
                                 "ADAPTER_INVESTIGATION_XLSX_SHEETS": "tabs"})
         # The name and the source of a row are always there.
         self.assertEqual({"columns": ["level", "name", "phone", "source"], "sheets": "single",
-                          "birth_except": ["inmate"]}, conf)
+                          "birth_except": ["inmate"], "columns_set": True}, conf)
         self.assertEqual(DEFAULT, ie.settings({}))
         with patch("sys.stderr"):
             self.assertEqual(list(ie.COLUMNS), ie.settings(
@@ -322,6 +324,141 @@ class InvestigationExportTest(unittest.TestCase):
                 ie.parse_request(bad)
         self.assertEqual(("hu", "en", "en"), (ie.lang_code("HU"), ie.lang_code("xx"),
                                               ie.lang_code(None)))
+
+
+class FakeFrame:
+    """What xlsx_look reads of a templates.DocxFrame: its theme part and its fonts."""
+
+    def __init__(self, accent="C00000", font="Arial"):
+        theme = ('<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                 '<a:themeElements><a:clrScheme name="x"><a:accent1><a:srgbClr val="%s"/>'
+                 '</a:accent1></a:clrScheme></a:themeElements></a:theme>' % accent)
+        self.parts = {"word/theme/theme1.xml": (theme.encode(), "x")}
+        self.doc_parts = [("theme", "word/theme/theme1.xml")]
+        self.summary = {"fonts": {"body": font}}
+
+
+def small_png():
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+    raw = b"".join(b"\x00" + b"\xff\x00\x00\xff" * 16 for _ in range(16))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+class BrandedWorkbookTest(unittest.TestCase):
+    """48/5 (AH3): the organisation's logo, colours and font in a written workbook."""
+
+    def logo(self):
+        import company_logo
+        return company_logo.read(small_png())
+
+    def test_a_band_with_the_logo_sits_above_the_header(self):
+        sheet = xlsx.with_band({"name": "A", "rows": [["k", "v"], ["x", 1]]}, "Cím", self.logo())
+        files = parts(xlsx.workbook([sheet, {"name": "B", "rows": [["q"]]}], logo=self.logo(),
+                                    brand={"accent": "c00000", "fill": "F2CCCC",
+                                           "rule": "E09999", "font": "Arial"}))
+        for name, text in files.items():
+            if name.endswith((".xml", ".rels")):
+                ET.fromstring(text)
+        self.assertIn("xl/media/logo.png", parts_names(files))
+        self.assertIn("xdr:oneCellAnchor", files["xl/drawings/drawing1.xml"])
+        self.assertIn("../drawings/drawing1.xml", files["xl/worksheets/_rels/sheet1.xml.rels"])
+        self.assertNotIn("sheet2.xml.rels", " ".join(files))
+        self.assertIn('Extension="png"', files["[Content_Types].xml"])
+        self.assertIn("drawing+xml", files["[Content_Types].xml"])
+        first = files["xl/worksheets/sheet1.xml"]
+        self.assertIn('<drawing r:id="rId1"/>', first)
+        self.assertIn('ySplit="4" topLeftCell="A5"', first)
+        self.assertIn('<autoFilter ref="A4:B5"/>', first)
+        rows = sheet_rows(first)
+        self.assertEqual([None, ["Cím"], [], ["k", "v"], ["x", "1"]],
+                         [r if any(r) else (None if i == 0 else []) for i, r in
+                          enumerate(rows)])
+        styles = files["xl/styles.xml"]
+        self.assertIn('rgb="FFC00000"', styles)
+        self.assertIn('rgb="FFF2CCCC"', styles)
+        self.assertIn('<name val="Arial"/>', styles)
+        self.assertNotIn("Calibri", styles)
+        self.assertIn("$A$4:$B$5", files["xl/workbook.xml"])
+        self.assertIn("$4:$4", files["xl/workbook.xml"])
+
+    def test_the_colour_and_font_come_from_the_word_frame(self):
+        import xlsx_look
+        brand = xlsx_look.from_frame(FakeFrame("1F3864", "Arial"))
+        self.assertEqual(("1F3864", "Arial"), (brand["accent"], brand["font"]))
+        self.assertEqual({}, xlsx_look.from_frame(None))
+        # a theme without a usable accent, or too light a one, keeps the built-in colours
+        self.assertNotIn("accent", xlsx_look.from_frame(FakeFrame("FFFFCC")))
+        self.assertNotIn("accent", xlsx_look.from_frame(FakeFrame("not-a-colour")))
+        # an unusable brand never reaches the stylesheet
+        sheet = {"name": "A", "rows": [["k"]], "look": True}
+        styles = parts(xlsx.workbook([sheet], brand={"accent": "zz", "font": "A<b>"}))[
+            "xl/styles.xml"]
+        self.assertIn('FF1F3864', styles)
+        self.assertIn("Calibri", styles)
+
+
+def parts_names(files):
+    return list(files)
+
+
+class TailoredExportTest(unittest.TestCase):
+    """48/5 (AH3, M8): a generic profile's table has the columns its rows fill."""
+
+    def rows(self):
+        return [{"level": 0, "id": "p", "name": "+36 30 555 0147", "role": "Telefonszám",
+                 "type": "phone", "registry_number": [], "id_number": [], "phone": [],
+                 "address": [], "email": [], "other": {}, "path": "x", "also": [],
+                 "source": "/storage/drives/kozos/a.csv", "page": None, "more": 0},
+                {"level": 1, "id": "q", "name": "Németh Márk", "role": "Személy",
+                 "type": "person", "registry_number": [], "id_number": [], "phone": [],
+                 "address": ["1139 Budapest, Béke tér 14."], "email": [],
+                 "other": {"Bankszámlaszám": ["1177-3016"], "Rendszám": ["ABC-123"]},
+                 "path": "x \u2014[Használja]\u2014 q", "also": [],
+                 "source": "/storage/drives/kozos/a.csv", "page": 3, "more": 0}]
+
+    def build(self, prof, conf=None, **meta):
+        inv = {"start": "+36 30 555 0147", "levels": 2, "truncated": False, "rows": self.rows(),
+               "birth_except": ["inmate"]}
+        content, _, _ = ie.build(inv, "hu", conf or DEFAULT, dict(
+            {"config": CONFIG, "now": 1793000000, "prof": prof}, **meta))
+        return parts(content), content
+
+    def test_a_generic_profile_gets_its_own_columns_and_no_empty_ones(self):
+        files, _ = self.build({"id": "generic"})
+        rows = sheet_rows(files["xl/worksheets/sheet1.xml"])
+        self.assertEqual([
+            "Szint", "Név", "Szerep", "Lakcím", "Bankszámlaszám", "Rendszám", "Kapcsolódás útja",
+            "Forrás", "Oldal"], rows[0])
+        self.assertEqual(["1", "Németh Márk", "Személy", "1139 Budapest, Béke tér 14.",
+                          "1177-3016", "ABC-123"], rows[2][:6])
+
+    def test_bv_and_a_fixed_column_setting_keep_their_columns(self):
+        files, _ = self.build({"id": "bv"})
+        self.assertEqual(17, len(sheet_rows(files["xl/worksheets/sheet1.xml"])[0]))
+        files, _ = self.build({"id": "generic"}, dict(DEFAULT, columns_set=True))
+        self.assertEqual(17, len(sheet_rows(files["xl/worksheets/sheet1.xml"])[0]))
+        files, _ = self.build(None)
+        self.assertEqual(17, len(sheet_rows(files["xl/worksheets/sheet1.xml"])[0]))
+
+    def test_the_table_has_the_logo_and_the_frames_colours(self):
+        import company_logo
+        files, _ = self.build({"id": "generic"}, logo=company_logo.read(small_png()),
+                              frame=FakeFrame("C00000", "Arial"))
+        self.assertIn("xl/media/logo.png", files)
+        first = files["xl/worksheets/sheet1.xml"]
+        self.assertIn('<drawing r:id="rId1"/>', first)
+        self.assertEqual("Szint", sheet_rows(first)[3][0])
+        self.assertIn('rgb="FFC00000"', files["xl/styles.xml"])
+        self.assertIn("Vizsgálati tábla", first)
+        plain, _ = self.build({"id": "generic"})
+        self.assertNotIn("xl/drawings/drawing1.xml", plain)
+        self.assertEqual("Szint", sheet_rows(plain["xl/worksheets/sheet1.xml"])[0][0])
 
 
 class StoredFormatTest(unittest.TestCase):

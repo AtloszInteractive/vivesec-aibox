@@ -549,12 +549,13 @@ def local_time(now=None, offset=None):
 
 def render(report, fmt, frame=None, offset=None, master=None, logo=None):
     """The report as a file: DOCX on the organisation's frame, PPTX on the slide
-    master (the built-in look without one, with the organisation's `logo`), else XLSX."""
+    master (the built-in look without one, with the organisation's `logo`), else XLSX
+    (the colours and font of the Word `frame`, with the `logo`)."""
     if fmt == "docx":
         return task_report.render_docx(report, frame=frame, offset=offset, logo=logo)
     if fmt == "pptx":
         return task_report.render_pptx(report, master=master, offset=offset, logo=logo)
-    return task_report.render_xlsx(report, offset=offset)
+    return task_report.render_xlsx(report, offset=offset, frame=frame, logo=logo)
 
 
 # Words a cut title must not end on: they lead into the word that was cut off (articles,
