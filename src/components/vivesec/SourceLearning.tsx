@@ -26,6 +26,7 @@ import {
   type GraphSourceRole,
 } from "@/lib/api/graph.functions";
 import { AdapterGraphError } from "@/lib/rag/adapter-client";
+import { FRAME_REFUSED_TEXT } from "@/lib/rag/frame-rejection";
 import { ACCENT, ON_ACCENT } from "./brand";
 import { useLang } from "./i18n";
 
@@ -40,6 +41,9 @@ const ROLE_TEXT: Record<GraphSourceRole, string> = {
   phone: "Phone number",
   email: "E-mail address",
   address: "Postal address",
+  vehicle: "Vehicle (licence plate)",
+  bank_account: "Bank account",
+  other_identifier: "Other identifier",
   start_date: "Start date",
   end_date: "End date",
   relation_label: "Nature of the relation",
@@ -62,20 +66,77 @@ const ATTRIBUTE_ROLES = new Set<GraphSourceRole>([
   "id_number",
   "registry_number",
 ]);
+// A node of its own linked to the persons of the row (every one, unless one is
+// chosen); never a key that joins two persons (AH12).
+const IDENTIFIER_ROLES = new Set<GraphSourceRole>(["vehicle", "bank_account", "other_identifier"]);
 const OWNED: Partial<Record<GraphSourceRole, GraphEntityType>> = {
   phone: "identifier",
   email: "identifier",
   address: "place",
+  vehicle: "identifier",
+  bank_account: "identifier",
+  other_identifier: "identifier",
 };
 const GENERIC = new Set(["RELATED_TO", "CO_MENTIONED"]);
+
+/** What a refused draft got wrong (graph source_learning.DraftError codes):
+ *  English source texts, {column} is the column. */
+const DRAFT_ERROR_TEXT: Record<string, string> = {
+  choose_person: "Choose the person “{column}” belongs to.",
+  attribute_twice:
+    "“{column}”: the person already has a column in this role. A licence plate, a bank account or another number several people may share is an identifier of its own: choose Vehicle, Bank account or Other identifier.",
+  owner_not_person: "“{column}” must belong to a person column.",
+  bad_link: "“{column}”: this relation cannot link a person to it.",
+  bad_relation: "A relation in every row does not fit its columns. Check its type and columns.",
+  record_id: "Choose 1 to 5 record id columns.",
+  no_entity: "Choose at least one person, phone, e-mail, address or identifier column.",
+  deleted_twice: "Choose at most one deleted mark column.",
+  bad_name: "Give the source a name of at most 60 characters.",
+};
+
+type DraftProblem = { code: string; column: string };
+
+/** The draft mistakes the box would refuse, found before sending it. */
+function draftProblem(columns: GraphDraftColumn[]): DraftProblem | null {
+  const persons = columns.filter((c) => c.role === "person").map((c) => c.column);
+  const ids = columns.filter((c) => c.role === "record_id");
+  if (ids.length < 1 || ids.length > 5) return { code: "record_id", column: "" };
+  const taken = new Map<string, string>();
+  for (const c of columns) {
+    const attribute = ATTRIBUTE_ROLES.has(c.role);
+    const linked = OWNED[c.role] && !IDENTIFIER_ROLES.has(c.role) && !!c.relation;
+    if (!attribute && !linked) continue;
+    if (c.of && !persons.includes(c.of)) return { code: "owner_not_person", column: c.column };
+    const owner = c.of || (persons.length === 1 ? persons[0] : "");
+    if (!owner && persons.length > 1) return { code: "choose_person", column: c.column };
+    if (attribute) {
+      const key = `${owner}\u0000${c.role}`;
+      if (taken.has(key)) return { code: "attribute_twice", column: c.column };
+      taken.set(key, c.column);
+    }
+  }
+  if (columns.filter((c) => c.role === "deleted").length > 1)
+    return { code: "deleted_twice", column: "" };
+  if (!columns.some((c) => c.role === "person" || OWNED[c.role] || ATTRIBUTE_ROLES.has(c.role)))
+    return { code: "no_entity", column: "" };
+  return null;
+}
 
 const input =
   "min-w-0 rounded-lg border border-ink/15 bg-shade/30 px-2 py-1 text-xs text-ink outline-none focus:border-ink/30 disabled:opacity-50";
 const button =
   "inline-flex items-center gap-1.5 rounded-lg border border-ink/15 px-3 py-1 text-xs hover:bg-ink/10 disabled:opacity-50";
 
-function errorText(err: unknown): string {
-  return err instanceof AdapterGraphError || err instanceof Error ? err.message : String(err);
+function errorText(err: unknown, tm: (s: string) => string): string {
+  if (err instanceof AdapterGraphError && err.code && DRAFT_ERROR_TEXT[err.code]) {
+    return problemText({ code: err.code, column: err.column ?? "" }, tm);
+  }
+  if (err instanceof Error && err.message === FRAME_REFUSED_TEXT) return tm(FRAME_REFUSED_TEXT);
+  return err instanceof Error ? err.message : String(err);
+}
+
+function problemText(problem: DraftProblem, tm: (s: string) => string): string {
+  return tm(DRAFT_ERROR_TEXT[problem.code]).replace("{column}", problem.column);
 }
 
 type Relation = GraphProfile["relation_types"][number];
@@ -132,11 +193,12 @@ export function LearnSource({
         setDraft(res);
         setName(res.name);
       })
-      .catch((err) => live && setReadError(errorText(err)))
+      .catch((err) => live && setReadError(errorText(err, tm)))
       .finally(() => live && setBusy(null));
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- tm only words the error
   }, [drive, file]);
 
   if (!draft) {
@@ -181,7 +243,12 @@ export function LearnSource({
         const entity = after.role === "person" || !!OWNED[after.role];
         Object.assign(after, {
           subtype: "",
-          of: ATTRIBUTE_ROLES.has(after.role) || OWNED[after.role] ? (people[0] ?? "") : "",
+          // An identifier of its own is linked to every person of the row by default.
+          of:
+            (ATTRIBUTE_ROLES.has(after.role) || OWNED[after.role]) &&
+            !IDENTIFIER_ROLES.has(after.role)
+              ? (people[0] ?? "")
+              : "",
           relation: OWNED[after.role] ? defaultLink(relations, after.role) : undefined,
         });
         // What pointed at the column in its old role no longer can.
@@ -238,6 +305,11 @@ export function LearnSource({
       setError(tm("Choose at least one record id column."));
       return;
     }
+    const problem = draftProblem(draft.columns);
+    if (problem) {
+      setError(`${tm("The source was not saved.")} ${problemText(problem, tm)}`);
+      return;
+    }
     setBusy("save");
     setError("");
     try {
@@ -245,7 +317,7 @@ export function LearnSource({
       const saved = await graphApi.saveProfile(drive, applied.profile);
       await onSaved(applied.source.id, saved.profile.version);
     } catch (err) {
-      setError(`${tm("The source was not saved.")} ${errorText(err)}`);
+      setError(`${tm("The source was not saved.")} ${errorText(err, tm)}`);
     } finally {
       setBusy(null);
     }
@@ -354,7 +426,12 @@ export function LearnSource({
                     disabled={!!busy}
                     className={input}
                   >
-                    {options(persons, tm("Choose a person"))}
+                    {options(
+                      persons,
+                      IDENTIFIER_ROLES.has(c.role)
+                        ? tm("Every person of the row")
+                        : tm("Choose a person"),
+                    )}
                   </select>
                 </label>
               )}
@@ -540,7 +617,7 @@ export function AssignColumns({
       const saved = await graphApi.saveProfile(drive, applied.profile);
       await onSaved(saved.profile.version);
     } catch (err) {
-      setError(`${tm("The column names were not saved.")} ${errorText(err)}`);
+      setError(`${tm("The column names were not saved.")} ${errorText(err, tm)}`);
     } finally {
       setBusy(false);
     }

@@ -1776,6 +1776,9 @@ export class AdapterGraphError extends Error {
     readonly status: number,
     /** E33: the profile field a refused profile is wrong at ("relation_types[3].label"). */
     readonly field?: string,
+    /** AH12: what a refused source draft got wrong ("choose_person"), and its column. */
+    readonly code?: string,
+    readonly column?: string,
   ) {
     super(message);
     this.name = "AdapterGraphError";
@@ -1832,6 +1835,8 @@ export async function adapterGraph<T>(
       (j.error as string) ?? `ui/graph/${endpoint} HTTP ${res.status}`,
       res.status,
       typeof j.field === "string" && j.field ? j.field : undefined,
+      typeof j.code === "string" && j.code ? j.code : undefined,
+      typeof j.column === "string" && j.column ? j.column : undefined,
     );
   }
   // A body cut off on the way (e.g. a dropped HTTP/2 connection) reads as {}:

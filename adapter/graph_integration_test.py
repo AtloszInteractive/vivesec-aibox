@@ -1287,6 +1287,14 @@ class GraphIntegrationTest(unittest.TestCase):
         status, out = self.call("/api/v1/ui/graph/import/learn/apply",
                                 {"draft": {}, "name": "x"}, user="hanna")
         self.assertEqual(400, status, out)
+        # AH12: the refusal's code and column reach the UI, which words them.
+        refused = json.loads(json.dumps(draft))
+        next(c for c in refused["columns"] if c["column"] == "Látogatás napja").update(
+            role="registry_number", of="")
+        status, out = self.call("/api/v1/ui/graph/import/learn/apply",
+                                {"draft": refused, "name": "x"}, user="hanna")
+        self.assertEqual((400, "choose_person", "Látogatás napja"),
+                         (status, out.get("code"), out.get("column")), out)
 
     def test_a_profile_change_is_reprocessed_from_the_file_source(self):
         import reprocess
