@@ -537,11 +537,13 @@ class InstancesTest(unittest.TestCase):
         legal = "MATRIX_RAG_PORT=8290\nMATRIX_ADAPTER_PORT=8288\nMATRIX_UI_PORT=8280\n"
         self.assertEqual(si.auth_app_env(self.settings()),
                          {"AUTH_APPS": "main", "AUTH_PAIRED_APPS": "", "AUTH_LINK_KEY_FILE": "",
-                          "AUTH_TUNNEL_PAIRED_BOX": "off"})
+                          "AUTH_TUNNEL_PAIRED_BOX": "off", "AUTH_PRINCIPAL_APPS": "main",
+                          "AUTH_PRINCIPAL_KEY_FILE": "/data/auth/principal.key"})
         conf = self.settings("MATRIX_INSTANCES=office legal\n", office=OFFICE + PAIRED, legal=legal)
         self.assertEqual(si.auth_app_env(conf), {"AUTH_APPS": "main,office,legal", "AUTH_PAIRED_APPS": "office",
                                                  "AUTH_LINK_KEY_FILE": "/data/auth/link.key",
-                                                 "AUTH_TUNNEL_PAIRED_BOX": "off"})
+                                                 "AUTH_TUNNEL_PAIRED_BOX": "off", "AUTH_PRINCIPAL_APPS": "main",
+                                                 "AUTH_PRINCIPAL_KEY_FILE": "/data/auth/principal.key"})
         # The tunnel front checks the paired ViVeSecBox: its users are that box's (Y2).
         self.assertEqual(si.auth_app_env(self.settings("MATRIX_INSTANCES=office\nMATRIX_TUNNEL_PKI=paired\n",
                                                        office=OFFICE + PAIRED))["AUTH_TUNNEL_PAIRED_BOX"], "on")
@@ -554,6 +556,19 @@ class InstancesTest(unittest.TestCase):
         legal = self.env_of(si.adapter_args(conf, "k", conf["INSTANCES"][1]))
         self.assertEqual((legal["ADAPTER_IDENTITY_APP"], legal["ADAPTER_IDENTITY_MODE"]), ("legal", "require"))
         self.assertNotIn("ADAPTER_ENTITLEMENTS", legal)
+
+    def test_the_matrix_adapter_asks_its_accounts_with_the_principal_key_once_it_exists(self):
+        conf = self.settings()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(si, "ROOT", Path(tmp)):
+            self.assertNotIn("ADAPTER_AUTH_URL", self.env_of(si.adapter_args(conf, "k")))
+            (Path(tmp) / "auth").mkdir()
+            (Path(tmp) / "auth" / "principal.key").write_text("k" * 64)
+            adapter = si.adapter_args(conf, "k")
+            env = self.env_of(adapter)
+            self.assertEqual((env["ADAPTER_AUTH_URL"], env["ADAPTER_LINK_KEY_FILE"]),
+                             ("http://127.0.0.1:8097", "/run/aibox-auth/principal.key"))
+            self.assertNotIn("ADAPTER_IDENTITY_APP", env)
+            self.assertIn("%s/principal.key:/run/aibox-auth/principal.key:ro" % (si.ROOT / "auth"), adapter)
 
     def core_root(self, tmp, keys=("identity-hs256.key", "service.key", "link.key")):
         root = Path(tmp)

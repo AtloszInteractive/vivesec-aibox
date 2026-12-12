@@ -1,8 +1,9 @@
 import type { Lang } from "./i18n";
+import { SCHEDULE_TEXT } from "./schedule-i18n";
 
 /* Exact full-string translations for agents, quick actions, sub-actions
    and AI agent output text. Keyed by the English source string. */
-type Tri = [hu: string, da: string, de: string];
+export type Tri = [hu: string, da: string, de: string];
 const M: Record<string, Tri> = {
   // ---- F2 (R-M12): scheduled tasks ----
   "Weekly on {days}, ready by {time}": [
@@ -8735,10 +8736,410 @@ const M: Record<string, Tri> = {
     "Filen er ikke en ClamAV-database (.cvd).",
     "Die Datei ist keine ClamAV-Datenbank (.cvd).",
   ],
+  complete: ["kész", "færdig", "fertig"],
+  "partial result": ["részeredmény", "delresultat", "Teilergebnis"],
+  "error or skipped run": [
+    "hiba vagy kimaradt futás",
+    "fejl eller sprunget kørsel over",
+    "Fehler oder ausgelassener Lauf",
+  ],
+  "e.g. Reports/Monthly": [
+    "pl. Riportok/Havi",
+    "fx Rapporter/Månedlige",
+    "z. B. Berichte/Monatlich",
+  ],
+  "A folder under the target, in the box's own rooms; empty: the result folder. Its access is checked at each run.":
+    [
+      "Mappa a cél alatt, a box saját szobáiban; üresen: az eredménymappa. A jogosultságot minden futás ellenőrzi.",
+      "En mappe under målet, i boksens egne rum; tom: resultatmappen. Adgangen kontrolleres ved hver kørsel.",
+      "Ein Ordner unter dem Ziel, in den eigenen Räumen der Box; leer: der Ergebnisordner. Der Zugriff wird bei jedem Lauf geprüft.",
+    ],
+  "Tokens: {tokens}. Empty: the box's own name.": [
+    "Helyettesítők: {tokens}. Üresen: a box saját neve.",
+    "Pladsholdere: {tokens}. Tom: boksens eget navn.",
+    "Platzhalter: {tokens}. Leer: der eigene Name der Box.",
+  ],
+  "First file: {name}": ["Első fájl: {name}", "Første fil: {name}", "Erste Datei: {name}"],
+  "as in the task": ["ahogy a feladatban", "som i opgaven", "wie in der Aufgabe"],
+  "every run on the same case number": [
+    "minden futás ugyanazon az ügyszámon",
+    "hver kørsel på samme sagsnummer",
+    "jeder Lauf unter demselben Aktenzeichen",
+  ],
+  "a new case number for each run": [
+    "minden futás új ügyszámot kap",
+    "et nyt sagsnummer for hver kørsel",
+    "für jeden Lauf ein neues Aktenzeichen",
+  ],
+  "Notify me": ["Értesítés", "Giv mig besked", "Benachrichtigen"],
+  Paused: ["Szünetel", "Sat på pause", "Pausiert"],
+  Ended: ["Befejeződött", "Afsluttet", "Beendet"],
+  "Every scheduled task of this app. A schedule you pause here stays paused until an administrator resumes it; each run checks its owner's access again.":
+    [
+      "Az alkalmazás összes ütemezett feladata. Az itt szüneteltetett ütemezés addig szünetel, amíg egy adminisztrátor nem folytatja; minden futás újra ellenőrzi a tulajdonos jogosultságát.",
+      "Alle planlagte opgaver i denne app. En plan, du sætter på pause her, forbliver på pause, indtil en administrator genoptager den; hver kørsel kontrollerer ejerens adgang igen.",
+      "Alle geplanten Aufgaben dieser App. Ein hier pausierter Zeitplan bleibt pausiert, bis ein Administrator ihn fortsetzt; jeder Lauf prüft den Zugriff des Eigentümers erneut.",
+    ],
+  "Times of the box ({zone}).": [
+    "A box ideje ({zone}).",
+    "Boksens tid ({zone}).",
+    "Zeit der Box ({zone}).",
+  ],
+  "No schedules yet.": ["Még nincs ütemezés.", "Ingen planer endnu.", "Noch keine Zeitpläne."],
+  "Schedule owner": ["Tulajdonos", "Ejer", "Eigentümer"],
+  "Next run": ["Következő futás", "Næste kørsel", "Nächster Lauf"],
+  "Last result": ["Utolsó eredmény", "Seneste resultat", "Letztes Ergebnis"],
+  "paused by an administrator": [
+    "egy adminisztrátor szüneteltette",
+    "sat på pause af en administrator",
+    "von einem Administrator pausiert",
+  ],
+  "no case number could be issued": [
+    "nem sikerült ügyszámot kiadni",
+    "der kunne ikke udstedes et sagsnummer",
+    "es konnte kein Aktenzeichen vergeben werden",
+  ],
+  "Only a finished task of the task list can be scheduled.": [
+    "Csak a feladatlista egy befejezett feladata ütemezhető.",
+    "Kun en færdig opgave i opgavelisten kan planlægges.",
+    "Nur eine abgeschlossene Aufgabe der Aufgabenliste kann geplant werden.",
+  ],
+  "An administrator paused this schedule: only an administrator can resume it.": [
+    "Ezt az ütemezést egy adminisztrátor szüneteltette: csak adminisztrátor folytathatja.",
+    "En administrator har sat denne plan på pause: kun en administrator kan genoptage den.",
+    "Ein Administrator hat diesen Zeitplan pausiert: Nur ein Administrator kann ihn fortsetzen.",
+  ],
+  "A target folder can be set only in the box's own rooms.": [
+    "Célmappa csak a box saját szobáiban adható meg.",
+    "En målmappe kan kun angives i boksens egne rum.",
+    "Ein Zielordner kann nur in den eigenen Räumen der Box angegeben werden.",
+  ],
+  "The target folder is not valid: use folder names separated by '/', without '..'.": [
+    "A célmappa érvénytelen: '/' jellel elválasztott mappaneveket adjon meg, '..' nélkül.",
+    "Målmappen er ugyldig: brug mappenavne adskilt af '/', uden '..'.",
+    "Der Zielordner ist ungültig: Verwenden Sie durch '/' getrennte Ordnernamen, ohne '..'.",
+  ],
+  "The file name template is not valid: check the tokens and the characters.": [
+    "A fájlnév-sablon érvénytelen: ellenőrizze a helyettesítőket és a karaktereket.",
+    "Filnavnsskabelonen er ugyldig: kontroller pladsholderne og tegnene.",
+    "Die Dateinamenvorlage ist ungültig: Prüfen Sie die Platzhalter und die Zeichen.",
+  ],
+  "Case numbers are not asked in this app.": [
+    "Ebben az alkalmazásban nincs ügyszám.",
+    "Denne app beder ikke om sagsnumre.",
+    "Diese App fragt keine Aktenzeichen ab.",
+  ],
+  "This app issues no case numbers: a new number for each run cannot be set.": [
+    "Ez az alkalmazás nem ad ki ügyszámot: futásonként új szám nem állítható be.",
+    "Denne app udsteder ingen sagsnumre: et nyt nummer for hver kørsel kan ikke vælges.",
+    "Diese App vergibt keine Aktenzeichen: Ein neues Aktenzeichen je Lauf ist nicht möglich.",
+  ],
+  "The result can be saved only into a room of the box.": [
+    "Az eredmény csak a box egy szobájába menthető.",
+    "Resultatet kan kun gemmes i et rum i boksen.",
+    "Das Ergebnis kann nur in einem Raum der Box gespeichert werden.",
+  ],
+  "This format cannot be made for the task: choose another one.": [
+    "Ez a formátum nem készíthető el a feladathoz: válasszon másikat.",
+    "Dette format kan ikke laves for opgaven: vælg et andet.",
+    "Dieses Format kann für die Aufgabe nicht erstellt werden: Wählen Sie ein anderes.",
+  ],
+  // ---- Case numbers: administration card ----
+  "Off: no case number is asked for": [
+    "Ki: nem kér ügyszámot",
+    "Fra: der bedes ikke om et sagsnummer",
+    "Aus: es wird kein Aktenzeichen verlangt",
+  ],
+  "Optional: a case number may be given": [
+    "Opcionális: ügyszám megadható",
+    "Valgfrit: et sagsnummer kan angives",
+    "Optional: ein Aktenzeichen kann angegeben werden",
+  ],
+  "Required: a case number is asked for before every question and task": [
+    "Kötelező: minden kérdés és feladat előtt ügyszámot kér",
+    "Påkrævet: der bedes om et sagsnummer før hvert spørgsmål og hver opgave",
+    "Erforderlich: vor jeder Frage und Aufgabe wird ein Aktenzeichen verlangt",
+  ],
+  Never: ["Soha", "Aldrig", "Nie"],
+  "Every year": ["Évente", "Hvert år", "Jedes Jahr"],
+  "Every month": ["Havonta", "Hver måned", "Jeden Monat"],
+  "Year, 4 digits": ["Év, 4 számjegy", "År, 4 cifre", "Jahr, 4 Ziffern"],
+  "Year, 2 digits": ["Év, 2 számjegy", "År, 2 cifre", "Jahr, 2 Ziffern"],
+  "Month, 2 digits": ["Hónap, 2 számjegy", "Måned, 2 cifre", "Monat, 2 Ziffern"],
+  "Sequence number": ["Sorszám", "Løbenummer", "Laufende Nummer"],
+  "Sequence number, padded with zeros to n digits (1 to 12)": [
+    "Sorszám, n számjegyre nullákkal kiegészítve (1–12)",
+    "Løbenummer, udfyldt med nuller til n cifre (1 til 12)",
+    "Laufende Nummer, mit Nullen auf n Ziffern aufgefüllt (1 bis 12)",
+  ],
+  "The prefix set here": [
+    "Az itt megadott előtag",
+    "Præfikset, der er angivet her",
+    "Das hier festgelegte Präfix",
+  ],
+  "The template must be text.": [
+    "A sablon csak szöveg lehet.",
+    "Skabelonen skal være tekst.",
+    "Die Vorlage muss Text sein.",
+  ],
+  "The template is empty.": ["A sablon üres.", "Skabelonen er tom.", "Die Vorlage ist leer."],
+  "The template, or a number made from it, is too long (at most {max} characters).": [
+    "A sablon vagy a belőle készült szám túl hosszú (legfeljebb {max} karakter).",
+    "Skabelonen eller et nummer lavet efter den er for langt (højst {max} tegn).",
+    "Die Vorlage oder eine daraus gebildete Nummer ist zu lang (höchstens {max} Zeichen).",
+  ],
+  "The template has control characters.": [
+    "A sablon vezérlőkaraktereket tartalmaz.",
+    "Skabelonen indeholder kontroltegn.",
+    "Die Vorlage enthält Steuerzeichen.",
+  ],
+  "A curly bracket in the template is not part of a token or is not closed.": [
+    "A sablonban egy kapcsos zárójel nem tartozik tokenhez, vagy nincs lezárva.",
+    "En tuborgparentes i skabelonen hører ikke til et token eller er ikke lukket.",
+    "Eine geschweifte Klammer in der Vorlage gehört zu keinem Token oder ist nicht geschlossen.",
+  ],
+  "The template has an unknown token, or a width on a token that takes none. See the tokens below.":
+    [
+      "A sablonban ismeretlen token van, vagy olyan tokenen van szélesség, amely nem fogad el ilyet. Lásd lent a tokeneket.",
+      "Skabelonen har et ukendt token, eller en bredde på et token, der ikke tager en. Se tokens nedenfor.",
+      "Die Vorlage enthält ein unbekanntes Token oder eine Breite an einem Token, das keine hat. Siehe die Token unten.",
+    ],
+  "The width of the sequence number is 1 to {max} digits.": [
+    "A sorszám szélessége 1–{max} számjegy.",
+    "Løbenummerets bredde er 1 til {max} cifre.",
+    "Die Breite der laufenden Nummer beträgt 1 bis {max} Ziffern.",
+  ],
+  "The template needs exactly one sequence token, for example {SORSZÁM:4}.": [
+    "A sablonban pontosan egy sorszám-token kell, például {SORSZÁM:4}.",
+    "Skabelonen skal have præcis ét løbenummer-token, for eksempel {SORSZÁM:4}.",
+    "Die Vorlage braucht genau ein Token für die laufende Nummer, zum Beispiel {SORSZÁM:4}.",
+  ],
+  "The prefix must be text.": [
+    "Az előtag csak szöveg lehet.",
+    "Præfikset skal være tekst.",
+    "Das Präfix muss Text sein.",
+  ],
+  "The prefix is too long (at most {max} characters).": [
+    "Az előtag túl hosszú (legfeljebb {max} karakter).",
+    "Præfikset er for langt (højst {max} tegn).",
+    "Das Präfix ist zu lang (höchstens {max} Zeichen).",
+  ],
+  "The prefix takes no spaces, curly brackets or control characters.": [
+    "Az előtagban nem lehet szóköz, kapcsos zárójel vagy vezérlőkarakter.",
+    "Præfikset må ikke indeholde mellemrum, tuborgparenteser eller kontroltegn.",
+    "Das Präfix darf keine Leerzeichen, geschweiften Klammern oder Steuerzeichen enthalten.",
+  ],
+  "The template uses the prefix token, so a prefix is needed.": [
+    "A sablon az előtag-tokent használja, ezért előtag megadása kötelező.",
+    "Skabelonen bruger præfiks-tokenet, så et præfiks er påkrævet.",
+    "Die Vorlage verwendet das Präfix-Token, daher ist ein Präfix nötig.",
+  ],
+  "The first number must be a whole number.": [
+    "A kezdőérték egész szám kell legyen.",
+    "Det første nummer skal være et heltal.",
+    "Die erste Nummer muss eine ganze Zahl sein.",
+  ],
+  "The first number is out of range (0 to {max}).": [
+    "A kezdőérték kívül esik a megengedett tartományon (0–{max}).",
+    "Det første nummer er uden for intervallet (0 til {max}).",
+    "Die erste Nummer liegt außerhalb des Bereichs (0 bis {max}).",
+  ],
+  "Choose when the count starts again.": [
+    "Válassza ki, mikor induljon újra a számozás.",
+    "Vælg, hvornår nummereringen starter forfra.",
+    "Wählen Sie, wann die Zählung neu beginnt.",
+  ],
+  "Starting again every year needs the year in the template.": [
+    "Az éves nullázáshoz az évnek szerepelnie kell a sablonban.",
+    "Genstart hvert år kræver året i skabelonen.",
+    "Ein jährlicher Neubeginn braucht das Jahr in der Vorlage.",
+  ],
+  "Starting again every month needs the year and the month in the template.": [
+    "A havi nullázáshoz az évnek és a hónapnak is szerepelnie kell a sablonban.",
+    "Genstart hver måned kræver året og måneden i skabelonen.",
+    "Ein monatlicher Neubeginn braucht das Jahr und den Monat in der Vorlage.",
+  ],
+  "The box does not accept this value.": [
+    "A box nem fogadja el ezt az értéket.",
+    "Boksen accepterer ikke denne værdi.",
+    "Die Box akzeptiert diesen Wert nicht.",
+  ],
+  "Case numbers of the {app}: whether users give one before a question or task, and how the box numbers new cases. The settings apply to this app only.":
+    [
+      "{app} ügyszámai: kell-e ügyszámot megadni kérdés vagy feladat előtt, és hogyan számozza a box az új ügyeket. A beállítások csak erre az alkalmazásra vonatkoznak.",
+      "Sagsnumre i {app}: om brugerne angiver et før et spørgsmål eller en opgave, og hvordan boksen nummererer nye sager. Indstillingerne gælder kun for denne app.",
+      "Aktenzeichen der {app}: ob Benutzer vor einer Frage oder Aufgabe eines angeben und wie die Box neue Fälle nummeriert. Die Einstellungen gelten nur für diese App.",
+    ],
+  "Case number mode": ["Ügyszám-mód", "Sagsnummertilstand", "Aktenzeichen-Modus"],
+  "No mode was chosen here yet: the box configuration decides. Saving fixes the mode shown.": [
+    "Itt még nem választottak módot: a box beállítása dönt. A mentés rögzíti a mutatott módot.",
+    "Der er endnu ikke valgt en tilstand her: boksens konfiguration afgør. Når du gemmer, fastlægges den viste tilstand.",
+    "Hier wurde noch kein Modus gewählt: die Konfiguration der Box entscheidet. Beim Speichern wird der angezeigte Modus festgelegt.",
+  ],
+  Template: ["Sablon", "Skabelon", "Vorlage"],
+  "Text and tokens, with any separator between them. Leave it empty for free-form case numbers.": [
+    "Szöveg és tokenek, tetszőleges elválasztóval. Hagyja üresen, ha az ügyszám szabad szöveg legyen.",
+    "Tekst og tokens med vilkårlige skilletegn imellem. Lad den være tom for frie sagsnumre.",
+    "Text und Token mit beliebigen Trennzeichen. Leer lassen für frei eingegebene Aktenzeichen.",
+  ],
+  Prefix: ["Előtag", "Præfiks", "Präfix"],
+  "Used for the prefix token of the template.": [
+    "A sablon előtag-tokenjéhez használatos.",
+    "Bruges til skabelonens præfiks-token.",
+    "Wird für das Präfix-Token der Vorlage verwendet.",
+  ],
+  "First number": ["Kezdőérték", "Første nummer", "Erste Nummer"],
+  "The first sequence number of a period. Raising it moves the count forward.": [
+    "Egy időszak első sorszáma. Növelése előreugrasztja a számozást.",
+    "Det første løbenummer i en periode. Hvis det hæves, rykker nummereringen frem.",
+    "Die erste laufende Nummer eines Zeitraums. Eine Erhöhung setzt die Zählung vor.",
+  ],
+  "The count starts again": [
+    "A számozás újraindul",
+    "Nummereringen starter forfra",
+    "Die Zählung beginnt neu",
+  ],
+  "Starting again needs the year (and for every month, the month) in the template.": [
+    "Az újraindításhoz az évnek (havi nullázásnál a hónapnak is) szerepelnie kell a sablonban.",
+    "Genstart kræver året (og ved hver måned også måneden) i skabelonen.",
+    "Ein Neubeginn braucht das Jahr (bei monatlichem Neubeginn auch den Monat) in der Vorlage.",
+  ],
+  "Next case number": ["Következő ügyszám", "Næste sagsnummer", "Nächstes Aktenzeichen"],
+  "The next number cannot be worked out now.": [
+    "A következő szám most nem állapítható meg.",
+    "Det næste nummer kan ikke beregnes nu.",
+    "Die nächste Nummer kann jetzt nicht ermittelt werden.",
+  ],
+  "Without a template, case numbers must have the form the box configuration sets.": [
+    "Sablon nélkül az ügyszámnak a box beállításában megadott formájúnak kell lennie.",
+    "Uden skabelon skal sagsnumre have den form, som boksens konfiguration angiver.",
+    "Ohne Vorlage müssen Aktenzeichen die in der Konfiguration der Box festgelegte Form haben.",
+  ],
+  "Without a template, a case number is free text and the box issues none.": [
+    "Sablon nélkül az ügyszám szabad szöveg, és a box nem ad ki számot.",
+    "Uden skabelon er et sagsnummer frit tekst, og boksen udsteder ingen.",
+    "Ohne Vorlage ist ein Aktenzeichen freier Text, und die Box vergibt keine.",
+  ],
+  "The saved numbering is not valid any more, so the box issues no numbers.": [
+    "A mentett számozás már nem érvényes, ezért a box nem ad ki számokat.",
+    "Den gemte nummerering er ikke længere gyldig, så boksen udsteder ingen numre.",
+    "Die gespeicherte Nummerierung ist nicht mehr gültig, daher vergibt die Box keine Nummern.",
+  ],
+  "Tokens for the template": [
+    "A sablon tokenjei",
+    "Tokens til skabelonen",
+    "Token für die Vorlage",
+  ],
+  "Changing the settings never rewrites a number already issued. A new template or prefix starts a new count.":
+    [
+      "A beállítások módosítása a már kiadott számokat nem írja át. Új sablon vagy előtag új számlálót indít.",
+      "Ændring af indstillingerne omskriver aldrig et nummer, der allerede er udstedt. En ny skabelon eller et nyt præfiks starter en ny tæller.",
+      "Eine Änderung der Einstellungen schreibt bereits vergebene Nummern nie um. Eine neue Vorlage oder ein neues Präfix beginnt eine neue Zählung.",
+    ],
+  "The case number settings were saved.": [
+    "Az ügyszám-beállítások mentve.",
+    "Sagsnummerindstillingerne er gemt.",
+    "Die Aktenzeichen-Einstellungen wurden gespeichert.",
+  ],
+  // ---- Case numbers: choosing the case of a conversation or task ----
+  "Case number": ["Ügyszám", "Sagsnummer", "Aktenzeichen"],
+  "Choose the case this conversation or task belongs to. It is logged with every question.": [
+    "Válassza ki az ügyet, amelyhez ez a beszélgetés vagy feladat tartozik. Minden kérdésnél naplózzuk.",
+    "Vælg den sag, som denne samtale eller opgave hører til. Det logges ved hvert spørgsmål.",
+    "Wählen Sie den Fall, zu dem diese Unterhaltung oder Aufgabe gehört. Er wird bei jeder Frage protokolliert.",
+  ],
+  "You may choose the case this conversation or task belongs to. It is logged with every question.":
+    [
+      "Megadhatja az ügyet, amelyhez ez a beszélgetés vagy feladat tartozik. Minden kérdésnél naplózzuk.",
+      "Du kan vælge den sag, som denne samtale eller opgave hører til. Det logges ved hvert spørgsmål.",
+      "Sie können den Fall wählen, zu dem diese Unterhaltung oder Aufgabe gehört. Er wird bei jeder Frage protokolliert.",
+    ],
+  "New case": ["Új ügy", "Ny sag", "Neuer Fall"],
+  "The box gives the next case number.": [
+    "A box a következő ügyszámot adja.",
+    "Boksen giver det næste sagsnummer.",
+    "Die Box vergibt das nächste Aktenzeichen.",
+  ],
+  "Continue an existing case": [
+    "Meglévő ügy folytatása",
+    "Fortsæt en eksisterende sag",
+    "Bestehenden Fall fortsetzen",
+  ],
+  "Pick an earlier case number or type one.": [
+    "Válasszon egy korábbi ügyszámot, vagy írjon be egyet.",
+    "Vælg et tidligere sagsnummer, eller skriv et.",
+    "Wählen Sie ein früheres Aktenzeichen oder geben Sie eines ein.",
+  ],
+  "Next case number: {number}": [
+    "Következő ügyszám: {number}",
+    "Næste sagsnummer: {number}",
+    "Nächstes Aktenzeichen: {number}",
+  ],
+  "The next case number cannot be shown now. The box issues it when you send.": [
+    "A következő ügyszám most nem mutatható. A box az elküldéskor adja ki.",
+    "Det næste sagsnummer kan ikke vises nu. Boksen udsteder det, når du sender.",
+    "Das nächste Aktenzeichen kann jetzt nicht angezeigt werden. Die Box vergibt es beim Senden.",
+  ],
+  "The number is taken when you send the first question or task, not now.": [
+    "A számot az első kérdés vagy feladat elküldésekor foglalja le a rendszer, nem most.",
+    "Nummeret tages, når du sender det første spørgsmål eller den første opgave, ikke nu.",
+    "Die Nummer wird beim Senden der ersten Frage oder Aufgabe vergeben, nicht jetzt.",
+  ],
+  "Search or type a case number": [
+    "Keresés vagy ügyszám beírása",
+    "Søg eller skriv et sagsnummer",
+    "Aktenzeichen suchen oder eingeben",
+  ],
+  "The case number could not be checked.": [
+    "Az ügyszám nem ellenőrizhető.",
+    "Sagsnummeret kunne ikke kontrolleres.",
+    "Das Aktenzeichen konnte nicht geprüft werden.",
+  ],
+  "Enter or choose a case number.": [
+    "Írjon be vagy válasszon egy ügyszámot.",
+    "Skriv eller vælg et sagsnummer.",
+    "Geben Sie ein Aktenzeichen ein oder wählen Sie eines.",
+  ],
+  "The case number is too long.": [
+    "Az ügyszám túl hosszú.",
+    "Sagsnummeret er for langt.",
+    "Das Aktenzeichen ist zu lang.",
+  ],
+  "The case number has characters that are not allowed.": [
+    "Az ügyszám nem megengedett karaktereket tartalmaz.",
+    "Sagsnummeret indeholder ikke-tilladte tegn.",
+    "Das Aktenzeichen enthält nicht erlaubte Zeichen.",
+  ],
+  "This number is not in the list yet. It is added when you use it.": [
+    "Ez a szám még nincs a listában. Használatkor bekerül.",
+    "Dette nummer er ikke på listen endnu. Det tilføjes, når du bruger det.",
+    "Diese Nummer steht noch nicht in der Liste. Sie wird beim Verwenden aufgenommen.",
+  ],
+  "The earlier case numbers could not be loaded.": [
+    "A korábbi ügyszámok nem tölthetők be.",
+    "De tidligere sagsnumre kunne ikke indlæses.",
+    "Die früheren Aktenzeichen konnten nicht geladen werden.",
+  ],
+  "No earlier case number matches.": [
+    "Nincs találat a korábbi ügyszámok között.",
+    "Intet tidligere sagsnummer matcher.",
+    "Kein früheres Aktenzeichen passt.",
+  ],
+  "Continue without a case number": [
+    "Folytatás ügyszám nélkül",
+    "Fortsæt uden sagsnummer",
+    "Ohne Aktenzeichen fortfahren",
+  ],
+  "Filter by case number": [
+    "Szűrés ügyszámra",
+    "Filtrer efter sagsnummer",
+    "Nach Aktenzeichen filtern",
+  ],
+  "All case numbers": ["Minden ügyszám", "Alle sagsnumre", "Alle Aktenzeichen"],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {
-  const hit = M[text];
+  const hit = M[text] ?? SCHEDULE_TEXT[text];
   if (!hit) return null;
   if (lang === "HU") return hit[0];
   if (lang === "DA") return hit[1];

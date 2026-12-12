@@ -682,7 +682,9 @@ not grant is still refused.
 | `POST /api/v1/ui/admin/reindex/start {drive}` | Sends the drive's files through the index again, in a heavy slot of the scheduler (background GPU class, one file at a time, the same embedding model): a room's stored files through `_store_index`, what the index holds but the disk lacks dropped; a ViVeSecBox drive's announced files fetched over ws-fs as the administrator's box user and sent through the sync's check/content steps (a file the box reports as `not-found` is dropped, a refusal fails only that file). Files in an excluded folder (`ADAPTER_SOURCE_EXCLUDE`) are indexed too; the exclusion applies at query time. `202`; `404 unknown drive` (outside the administrator's reach), `409 already_running` (one run per drive), `409 no_box_user`, `503 no_channel`, `503 busy`, `503 storage locked`. Audit events `reindex_start` and `reindex_done`/`reindex_failed`/`reindex_cancelled` in the store's event log. The state is in memory: a restart ends a run. |
 | `GET /api/v1/ui/admin/acl` | `ADAPTER_ACL_RULES`: `configured`, `exists`, the content, its `version` (SHA-256, `none` when missing), the levels and the defaults. A broken file is shown with its error (it hides everything until replaced). |
 | `POST /api/v1/ui/admin/acl {rules, base}` | Validates (`acl_admin.py`), writes atomically and owner-only (0600), and makes the policy re-read the file at once; the RAG copy is resynced in the background (meanwhile every answer is re-checked, as after any rules change). `400 invalid_rules` with a `message`, `409 rules_changed` when the file changed since `base`, `409 rules_not_configured` without `ADAPTER_ACL_RULES`. |
-| `GET /api/v1/ui/admin/events?limit=N` | The newest entries of the store's `events.jsonl` (at most 1000). |
+| `GET /api/v1/ui/admin/events?limit=N`, `POST /api/v1/ui/admin/events {limit}` | The newest entries of the store's `events.jsonl` (at most 1000). The POST form is for the tile, which drops a GET's query string (the UI uses it). |
+| `GET` or `POST /api/v1/ui/admin/workcalendar` | The Hungarian calendar of working days the schedules use ([Schedule rules](#schedule-rules-f2)): `configured`, `years` (each year: `status` `verified` / `unverified` / `computed`, `source`, `checked`, `note`, `rest_days` and `working_weekend_days` with their `kind`, the administrator's own `admin` days), `admin`, `updated`, `updated_by`. Same access as the rest of this table. |
+| `POST /api/v1/ui/admin/workcalendar/save {years}` | Replaces the administrator's days: `{"years": {"2028": {"holidays": ["2028-05-02"], "workdays": ["2028-05-06"]}}}` (`{"years": {}}` removes them). Refused as a whole (`400 invalid_workcalendar` with `field` and `message`) for a date that is not `YYYY-MM-DD` of its year (2000..2100), one listed as both, or more than 400 a year; `409 workcalendar_not_configured` without `ADAPTER_WORK_CALENDAR_FILE`; `503 workcalendar_unwritable`. Takes effect at once; the next deadline of every waiting schedule that depends on the calendar is taken again (`schedules_moved`). Audited (`workcalendar_update`). |
 
 The editor is stricter than the reader: where `acl.py` would drop a bad entry
 or deny a subtree, the save is refused as a whole. Every path must be a
@@ -962,7 +964,7 @@ the own folders are not touched).
 | `POST /api/v1/ui/admin/company/state {base, id, state}` | Approve (`effective`), expire, archive or reopen (`draft`). |
 | `POST /api/v1/ui/admin/company/delete {base, id}` | Drops a fact not in effect; its history stays. |
 | `POST /api/v1/ui/admin/company/restore {base, id, seq}` | A draft with the content of a history entry. |
-| `POST /api/v1/ui/admin/company/settings {base, case_ref_required}` | AB8: whether a question or a task of **this app** needs a case reference (the **Questions and tasks** card). Kept in `profile.json` under `settings.case_ref_required.<app>` and in the history (`action: setting`); `GET .../company` reports the app's current state as `case_ref_required`. See "Purpose-bound queries" below. |
+| `POST /api/v1/ui/admin/company/settings {base, case_ref_required}` | AB8: whether a question or a task of **this app** needs a case reference (the **Questions and tasks** card). Kept in `profile.json` under `settings.case_ref_required.<app>` and in the history (`action: setting`); `GET .../company` reports the app's current state as `case_ref_required` (and the effective mode as `case_ref_mode`). The finer mode (off / optional / required) and the numbering template: `/api/v1/ui/admin/case-numbers` (see "Case numbers" below); using this switch drops a mode chosen there. See "Purpose-bound queries" below. |
 | `GET /api/v1/ui/admin/company/history?id=` | The history of a fact, newest first. Also `POST {id}`: the ViVeSecBox tunnel drops a GET's query string. |
 | `GET /api/v1/ui/admin/company/documents?q=` | Indexed files of this adapter the administrator may read, filtered by name, sorted, at most 300 (`truncated` says when a search should narrow it). Also `POST {q}`. |
 | `POST /api/v1/ui/admin/company/extract {paths}` | Starts a reading (`409 busy` while one runs, `404` for a file the administrator cannot see). |
@@ -2656,7 +2658,8 @@ value keeps all too, since removal cannot be undone). Each day file is its own
 chain, so the remaining files still verify. BV (2026-11-13): five years, `1827`.
 
 **Viewing the log** (`POST /api/v1/ui/querylog` `{from?, to?, user?, case_ref?,
-offset?, limit?, before?}`; UI: Relationships › Query log): an analyst gets their
+case_ref_exact?, offset?, limit?, before?}`; `case_ref` matches a part of the case
+reference, with `case_ref_exact: true` the whole of it; UI: Relationships › Query log): an analyst gets their
 own records, a **leader** everyone's (and may filter by `user`). A leader is a
 user named in `ADAPTER_LEADERS` or a caller holding a role of
 `ADAPTER_LEADER_ROLES` (default `leader`; `off`: none) from a directory lookup
@@ -2696,6 +2699,131 @@ is marked protected (the safer side).
 
 Tests: `purpose_test`, `graph_integration_test`
 (`test_graph_queries_and_exports_carry_their_purpose`).
+
+#### Case numbers: mode, template, automatic numbering (`casenum.py`)
+
+Per app (the Matrix AI and the Office AI separately, `ADAPTER_IDENTITY_APP` in
+a shared company folder) the administrator sets the **case-number mode** and a
+**numbering**; the box then offers the next case number, issues it when the
+first question or task of a new case is sent, checks a typed number against the
+template, and lists the earlier case numbers for "continue an existing case".
+No environment variable: the settings live in the company profile
+(`profile.json` `settings.case_ref_mode.<app>` and
+`settings.case_numbering.<app>`, recorded in its history), the counter and the
+register next to it (`case_counters.json`, `case_register.jsonl`,
+`cases.lock`). Without a company folder (no `ADAPTER_TEMPLATES_DIR` /
+`ADAPTER_COMPANY_DIR`) there is no numbering.
+
+**Mode** (`off | optional | required`) over the configuration
+(`purpose.effective`): never chosen -- the configuration as before (a BV box
+with `ADAPTER_PURPOSE=required` stays required after the update); `required` --
+as the earlier switch on; `optional` -- may be given, every query is logged;
+`off` -- no case number is asked (a legal basis the configuration asks for too
+stays, optional where either was enough, so the log keeps recording). The
+earlier switch (`/admin/company/settings {case_ref_required}`) still works and
+drops a chosen mode when used (the latest word wins).
+
+**Template**: literal text and tokens, any separator between them.
+
+| Token | Aliases | Meaning | Example |
+| --- | --- | --- | --- |
+| `{ÉÉÉÉ}` | `{EEEE}`, `{YYYY}` | year, 4 digits | 2026 |
+| `{ÉÉ}` | `{EE}`, `{YY}` | year, 2 digits | 26 |
+| `{HH}` | `{MM}` | month, 2 digits | 12 |
+| `{SORSZÁM}` | `{SORSZAM}`, `{SEQ}` | sequence number | 1 |
+| `{SORSZÁM:n}` | `{SORSZAM:n}`, `{SEQ:n}` | padded to n digits (1-12) | 0001 |
+| `{ELŐTAG}` | `{ELOTAG}`, `{PREFIX}` | the prefix of the settings | BV |
+
+Token names are case-insensitive. Exactly one sequence token. `start` (0 to
+999999999, default 1) is the first number of a period; `reset` is `never`
+(default), `yearly` (needs a year token) or `monthly` (needs a year and a month
+token). The time is the box's (`TZ`). A number has at most 64 characters. The
+validating regex follows from the template (literals and the prefix verbatim,
+case-insensitive; `\d{4}`, `\d{2}`, `0[1-9]|1[0-2]`, `\d{n,}` / `\d+` for the
+tokens); with a template `ADAPTER_CASE_REF_PATTERN` no longer applies. Without
+a template the configuration decides as before (`ADAPTER_CASE_REF_PATTERN`).
+Examples: `BV-{ÉÉÉÉ}-{SORSZÁM:4}` → `BV-2026-0001`; `{ÉÉÉÉ}/{HH}/{SORSZÁM:3}` →
+`2026/12/001`; `VIZSG-{ÉÉ}-{SORSZÁM:5}` → `VIZSG-26-00001`.
+
+**Counter and changes.** The counter belongs to a *series*: the template (its
+ASCII spelling) and the prefix; the period follows `reset`. Issuing holds this
+process's lock and a file lock (`cases.lock`) across processes, reads the
+counter and the register afresh, appends the number to the register (fsync)
+and writes the counter atomically: two parallel requests never get the same
+number. A change of the settings never rewrites an issued number. A new
+template or prefix starts a new series at `start`; any number the register
+already holds (issued under any template, or typed in as an existing case) is
+skipped, so no number is issued twice. Raising `start` jumps the series forward
+(e.g. to continue a paper register); lowering it does not go back. The series
+are shared by the apps of one folder: the same template in two apps draws from
+one count. A number issued earlier under another template is still accepted as
+an existing case by those who may see it (see the list). A request refused
+after its number was issued (e.g. 429 queue full) leaves a gap; its reply still
+carries `case_ref_issued`, and the client continues with that number.
+
+**On a question or task.** Every request that takes a purpose (`/ui/query`,
+`/ui/ask`, a task, `/ui/task/start`, `/ui/task/refine`,
+`/ui/task/schedule/create`, the graph queries and exports) takes `case_mode`:
+
+| `case_mode` | Behaviour |
+| --- | --- |
+| `"new"` | The box issues the next number now (a sent `case_ref` is ignored) and returns it as `case_ref_issued` in the reply (any status after the issue). 400 `case_numbering_off` when the app has no numbering. `/ui/task/suggest` takes no number yet (nothing runs). |
+| `"existing"` | The sent `case_ref` must match the template, or be a number of this app the caller may see in the list; 400 `purpose_invalid` with `reason: case_ref_empty` without one. |
+| absent | As before: a sent `case_ref` is checked like `"existing"`. |
+
+The client sends `"new"` only with the first request of the case and
+`"existing"` with `case_ref_issued` afterwards. A refused case number answers
+400 `{error: "purpose_invalid", reason, field: "case_ref", message, purpose}`
+(`reason`: `case_ref_format`, `case_ref_too_long`, `case_ref_control`); a
+missing required one 428 `purpose_required` as before; an unknown `case_mode`
+400 `case_mode_invalid`; a number that could not be issued 503
+`case_number_unavailable`.
+
+The number then travels with the request: the query log record (`case_ref`),
+the job (`request.purpose.case_ref`; the job list rows carry `case_ref`), the
+chat thread (`case_ref` of the conversation in `/ui/conversations/list|get`:
+the latest one its requests named), a saved task result (file name
+`<case number> <date> <title>.<ext>`, `/` and other characters a file name
+cannot hold become `-`), `/ui/save` with an optional `case_ref` (same file name
+prefix; 400 with `reason` for an unusable one), and the exports that carry the
+purpose (the investigation export's `case_ref`). The first use of a number by a
+user is added to the register.
+
+**Endpoints** (POST with a JSON body; the tile drops a GET's query string):
+
+| Endpoint | Who | Body → reply |
+| --- | --- | --- |
+| `/api/v1/ui/admin/case-numbers` (also GET) | admin | `{}` → the view: `{configured, shared, app, revision, mode (chosen or null), case_ref_required (the earlier switch or null), effective_mode, asks_case_ref, numbering ({template, prefix, start, reset} or null), numbering_valid, pattern, example, next, next_error, modes, resets, tokens, limits}` |
+| `/api/v1/ui/admin/case-numbers/save` | admin | `{base, mode?, numbering?}` (`numbering: null` or an empty template removes it; an omitted key leaves it) → the view. 400 `{error: "invalid_case_numbering", field, code, message}` (`field`: `template`, `prefix`, `start`, `reset`, `mode`; codes: `template_empty`, `template_token`, `template_sequence`, `template_brace`, `template_width`, `template_too_long`, `template_control`, `prefix_required`, `prefix_chars`, `prefix_too_long`, `start_type`, `start_range`, `reset_unknown`, `reset_needs_year`, `reset_needs_month`, `mode_unknown`); 400 `invalid_profile` without `base`; 409 `profile_changed`. Kept in the profile history (`action: setting`, `setting: case_ref_mode / case_numbering`, before/after) and the admin events (`case_numbers_settings`). |
+| `/api/v1/ui/admin/case-numbers/preview` | admin | `{template, prefix?, start?, reset?}` → `{next, next_error, first, pattern, canonical}`: the number the next new case would get with these settings (the counter and register as they are), nothing kept; 400 as for save. |
+| `/api/v1/ui/case-numbers/next` | user | `{}` → `{mode, asks_case_ref, case_numbering, next, next_error, pattern, example}`; `next` is not reserved (it is issued at the first send, possibly another number when someone else was first). |
+| `/api/v1/ui/case-numbers/list` | user | `{q?, offset?, limit? (≤200)}` → `{configured, scope: "own" \| "all", cases: [{case_ref, issued, first_ts, last_ts, mine}], total}`, newest first, `q` a case-insensitive part. |
+| `/api/v1/ui/case-numbers/validate` | user | `{case_ref}` → `{valid, code, message, case_ref (normalised), known, mode, pattern, example}`; `code`: `case_ref_empty`, `case_ref_too_long`, `case_ref_control`, `case_ref_format`. |
+| `/api/v1/ui/jobs/list` | user | `{origin?: "background" \| "chat", case_ref?}` → as `GET /ui/jobs` (also `?case_ref=`), only the jobs of that case (exact, case-insensitive). |
+| `/api/v1/ui/querylog` | user | `case_ref_exact: true` makes `case_ref` an exact (case-insensitive) match: every question and task of one case. |
+
+**Who sees which case number** (list, `known`, existing check of an old-form
+number): an analyst only the numbers of this app issued to them or named in a
+request of theirs; a leader (as for the query log: `ADAPTER_LEADERS`,
+`ADAPTER_LEADER_ROLES`) every number of the app; a caller without a user name
+gets 403 from the list and no "known" number. Reason: a case number tells that
+a case exists and who works on it; the query log already draws this line, and
+the narrower side is the safe one when in doubt. A number that matches the
+template is accepted from anyone (format check only): it grants no access to
+anything, the drive scope and the ACL decide what a question may read.
+
+**Scheduled runs** (the Matrix scheduler): `service.case_ref_for_run(user,
+policy, previous=None)` (and `casenum.case_ref_for_run(folder, numbering, app,
+user, policy, previous, day)` without the service) gives one run its number:
+`policy "same"` keeps `previous` (issues one when there is none; the caller
+stores it as the schedule's number), `"new"` issues a new one each run. Errors:
+`casenum.CaseNumberError` (`numbering_off`, `exhausted`, `unavailable`),
+`OSError`, `ValueError` for an unknown policy. The caller puts the number into
+the run's `request.purpose.case_ref`, so the run is logged and saved under it.
+
+Tests: `casenum_test` (the template and regex, consecutive numbers, the resets,
+settings changes, 8 threads on two registers never sharing a number, the list's
+scope, the endpoints and the acceptance criteria).
 
 #### Whole-document analysis of large files (E10a)
 
@@ -3358,10 +3486,9 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 A finished and **approved** task can run again by itself (`recurrence.py`,
 `schedstore.py`, `task_schedule.py`, `service._schedule_*`):
 
-- **Rule** (`POST /api/v1/ui/task/schedule/create` `{job_id, recurrence:{freq, time,
-  weekdays_only | days | day}, output?, format?, target?}`): daily (every day or
-  Monday to Friday), weekly (days 0..6, Monday = 0) or monthly (day 1..31, a day past
-  the month's end is its last day, or `"last"`); `time` (HH:MM, steps of 5 minutes) is
+- **Rule** (`POST /api/v1/ui/task/schedule/create` `{job_id, recurrence: <rule>, output?,
+  format?, target?}`): the rule is described under [Schedule rules](#schedule-rules-f2);
+  `time` (HH:MM, steps of 5 minutes) is
   when the result must be **ready**, in the box's zone (`TZ`, zoneinfo; UTC without
   one; a time in the spring gap is the next valid minute, a doubled autumn time the
   first). The runner starts earlier by its estimate (75th percentile of its own runs
@@ -3384,8 +3511,10 @@ A finished and **approved** task can run again by itself (`recurrence.py`,
   due skips that one (`overlap`), as for any run. A round and a "Run now" share one
   lock (`task_schedule.Runner(lock=)`).
 - **Preview** (`POST /api/v1/ui/task/schedule/preview` `{job_id | schedule_id |
-  proposal_id, recurrence?}`): the next run's request with its periods moved, the
-  moves, the run date, when it is ready and starts. Read-only.
+  proposal_id, recurrence?}` or `{recurrence}` alone): the next run's request with its
+  periods moved, the moves, the run date, when it is ready and starts (these only
+  with a task), and `runs`, the next five runs of the rule (see [Schedule
+  rules](#schedule-rules-f2)). Read-only.
 - **Run and schedule** (`POST /api/v1/ui/task/start` with `schedule: {recurrence,
   output?, format?, target?}`): the proposal starts as today; the schedule is kept
   `awaiting_approval` (not run, not resumable, editable) and switches on when the
@@ -3420,8 +3549,8 @@ A finished and **approved** task can run again by itself (`recurrence.py`,
   the box probe granted is paused at its run (the drive counts as no longer granted).
   A suspended, revoked or deleted account pauses the schedule
   (`user_locked`); an auth service that cannot answer is tried again
-  (`lifecycle_unavailable`). Without the link (or in standalone mode) a web
-  account gets 403 `schedule_unsupported`.
+  (`lifecycle_unavailable`). Without the link a web account of a paired box gets
+  403 `schedule_unsupported`; in standalone mode see [Matrix schedules](#matrix-schedules).
 - **Save rule** (D1): only a complete result (`done`, no open question) is saved,
   as the schedule's output and format (default: the last manual save), to its
   target (default: where it was last saved), as `/ui/task/save` does; the run
@@ -3444,15 +3573,159 @@ A finished and **approved** task can run again by itself (`recurrence.py`,
   deadline missed while the box was off runs once within
   `ADAPTER_SCHEDULE_CATCHUP_HOURS`, older ones are listed as missed; a run still
   going skips the next one (`overlap`); a run the restart interrupted runs once
-  more. A locked or deleted user's schedules pause (lifecycle).
+  more. A locked or deleted user's schedules pause (lifecycle). A schedule whose rule
+  has no run left is `ended` (see [Schedule rules](#schedule-rules-f2)).
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `ADAPTER_TASK_SCHEDULE` | `on` | `off` (or an unknown value) turns scheduling off; off anyway without the office agent, the job store or the schedule store. |
+| `ADAPTER_TASK_SCHEDULE` | `on` | `off` (or an unknown value) turns scheduling off; off anyway without the job store or the schedule store, and without the office agent outside standalone mode. |
 | `ADAPTER_SCHEDULES_DIR` | `schedules` beside `ADAPTER_JOBS_DIR` | One JSON file per schedule, written atomically; `off` keeps none. |
+| `ADAPTER_WORK_CALENDAR_FILE` | `work_calendar.json` beside `ADAPTER_JOBS_DIR` | The administrator's rest days and working days (written by `/api/v1/ui/admin/workcalendar/save`); `off`, or no job store, keeps none (the kit's calendar alone). An unreadable file or an invalid entry is dropped, never read as "everything works". |
 | `ADAPTER_SCHEDULE_MAX_PER_USER` | `0` | Schedules one user may have (0: no limit). |
 | `ADAPTER_SCHEDULE_CATCHUP_HOURS` | `12` | How long after a missed deadline it still runs once (0..72; 0: never). |
 | `ADAPTER_SCHEDULE_MIN_LEAD_MINUTES` | `15` | The least time a run starts before its ready-by time (0..360). |
+
+### Matrix schedules
+
+In standalone mode without the office agent (the Matrix AI) the same endpoints
+schedule a **finished background task of the task list** (a quick action, a full
+analysis, a question run as a task: `origin: background`, no `kind`, `status: done`;
+anything else is 409 `not_schedulable`). The record is `kind: "matrix"` under the
+task's `(user, drive)` key, like its jobs; the Runner, the rules, the preview,
+"Run now", pause/resume and delete are the Office's.
+
+- **The drive and the saving**: the task's rooms are the run's scope; `target` is a
+  room of the box's own store (default: the task's first room; another is 400
+  `target_unsupported`), the answer is saved there as `format` (`docx` default,
+  `pdf`, `pptx`, `md`; others 400) through `_store_save` (scanned, then indexed),
+  the document opening with "Scheduled run, without human approval (date)".
+  Only a complete answer is saved; a question back or an empty answer is
+  `partial`, an error `failed`.
+- **Rights at every run** (`_matrix_check`, fail closed): the account's state,
+  roles, groups and rooms come from the auth service without a session
+  (`POST /auth/link/principal` with the **principal key**: `ADAPTER_AUTH_URL` +
+  `ADAPTER_LINK_KEY_FILE`, the auth service's `AUTH_PRINCIPAL_KEY_FILE` /
+  `AUTH_PRINCIPAL_APPS`; `ADAPTER_IDENTITY_APP` unset is `main`). Suspended,
+  revoked or deleted, or locked by a lifecycle event: paused `user_locked`; a room
+  of the task or the target no longer granted: paused `out_of_scope`; an auth
+  service that cannot answer: tried again (`lifecycle_unavailable`). The save
+  checks the account again; the store writer right is the account's roles now.
+  Without the principal call the list answers `supported: false, reason:
+  "no_principal"` and create is 403 `schedule_unsupported`.
+- **GPU**: the run is a job of the heavy queue (`HEAVY_SCHEDULER`, the GPU gate's
+  `task` class), never a chat; it reads no conversation and writes none
+  (`MATRIX_RUN_THREAD`), and is logged with its purpose like `/ui/ask`
+  (`kind` = the action or `ask`, `result.schedule_id`), plus `task:save`.
+
+### The output of a run, its case number and its notice (Office and Matrix)
+
+`schedule/create` and `schedule/update` (both kinds) also take
+(`schedule_output.py`; 400 with `field` for an invalid one):
+
+- `folder`: a folder under the target ("Reports/Monthly"); each segment a file-store
+  name (no `..`, `.`, leading dot or separator), at most 5 levels. Only in a room
+  the box holds; on a ViVeSecBox drive (the ws-fs `put-file` carries no folder) 400
+  `folder_unsupported`. Empty: the result folder.
+- `name_template`: the file name without the extension, with `{DATE}` `{TIME}`
+  `{YYYY}` `{MM}` `{DD}` `{CASE}` `{TITLE}` (Hungarian aliases `{DÁTUM}`, `{IDŐ}`,
+  `{ÉÉÉÉ}`, `{HH}` month, `{NN}` day, `{ÜGYSZÁM}`, `{CÍM}`); a value's separators
+  become `-`, a name that is no single file name falls back to the box's own.
+  `schedule/preview` with `name_template` (and `format`) answers `name_preview`.
+- `case_run` (when the app asks case numbers; else 400 `case_numbers_off`):
+  `same` (every run on the schedule's number: the task's, else the first run's,
+  kept as `case_ref`) or `new` (a number per run; needs numbering, else 400
+  `case_numbering_off`). The number is taken when the run is queued
+  (`case_ref_for_run`) and goes into the run's purpose, so the query log and the
+  job list carry it; a box without numbering skips the run
+  (`case_number_unavailable`), an unwritable register tries again.
+- `notify`: the outcomes that raise the task list's "new" mark and the browser
+  notice (`done`, `partial`, `failed`; default all). A run whose outcome is not
+  listed is marked seen when it ends. There is no channel towards the ViVeSecBox:
+  the notice is the UI's (task list, toast, browser notification).
+
+### Every schedule (administrator)
+
+`GET|POST /api/v1/ui/admin/schedules` lists every schedule of this app (owner,
+kind, rule, state, why paused and by whom, next run, last outcome);
+`POST /api/v1/ui/admin/schedules/pause | resume` `{schedule_id}` pauses an active or
+resumes a paused one (409 otherwise; a resume takes the next deadline from now and
+the run checks the owner's rights as always). Both are written to the file store's
+event log (`schedule_pause|resume`, with the owner) and the query log
+(`admin:schedule:pause|resume`). An administrator's pause (`paused_reason: admin`,
+`paused_by`) holds against the owner: their resume and "Run now" are 403
+`paused_by_admin`.
+
+### Schedule rules (F2)
+
+The `recurrence` of `schedule/create`, `schedule/update`, `task/start` (`schedule`) and
+`schedule/preview` is one JSON object (`recurrence.parse`; `400 invalid_recurrence`
+with `field` and `message` for anything else; unknown keys are dropped, a default is
+not written back, so a rule stored before a field existed reads and runs unchanged).
+Dates are `YYYY-MM-DD` (2000..2100), weekdays 0 (Monday) .. 6 (Sunday), a "day" is
+1..31 or `"last"` (a day past the month's end is its last day, so `31` in February is
+the 28th or 29th).
+
+```json
+{"freq": "...", "time": "07:00", "<fields of the frequency>": "...",
+ "holiday": "none | previous | next | skip",
+ "end": {"type": "never"} | {"type": "until", "date": "2027-12-31"} | {"type": "count", "count": 12}}
+```
+
+| `freq` | Fields | Days it selects |
+| --- | --- | --- |
+| `once` | `date` | that date, once |
+| `daily` | `weekdays_only` (bool, default false) | every day, or Monday to Friday |
+| `weekly` | `days` (list of weekdays) | those weekdays |
+| `monthly` | **one of** `day`; `nth` (1..4 or `"last"`) with `weekday`; `workday` (`"first"` / `"last"`) | the day of the month (as before); the first / second / third / fourth / last given weekday of the month ("first Monday", "last Friday"); the first / last working day of the month |
+| `quarterly` | **one of** `day_of_quarter` (1..92 or `"last"`); `month` (1..3) with `day`; `workday` (`"first"` / `"last"`) | the N-th day of the quarter counted from its first day (past its end: its last day; `"last"` = the quarter's last day); a day of the quarter's 1st, 2nd or 3rd month (Jan/Apr/Jul/Oct = 1, ...; a day past the month's end is its last day); the first / last working day of the quarter. Quarters are calendar quarters (Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec). |
+| `yearly` | `month` (1..12), `day` | that day of that month every year (`{"month": 2, "day": 29}` runs on the 28th in a common year) |
+| `custom` | `every` (1..366 days, 1..104 weeks, 1..24 months, 1..8 quarters), `unit` (`day` / `week` / `month` / `quarter`), `start` | `start` and every N units after it (months and quarters keep the start's day of the month, clamped to short months); nothing before `start` |
+| `dates` | `dates` (1..366 dates) | those dates |
+
+Every frequency also takes `time` (HH:MM, steps of 5 minutes, the box's zone), `holiday` and `end`.
+Exactly one selector group of `monthly` / `quarterly` is allowed (`field: "day"` otherwise).
+A "first / last working day" is a working day of the calendar below, so `holiday`
+never moves it.
+
+- **`holiday`** (default `none`, and not written for it, as before): what to do when
+  the selected day is a rest day (a weekend day, a statutory or administrator's
+  holiday, a rest day the decree moved; a working Saturday of the decree is a working
+  day). `none` runs on it anyway, `previous` / `next` move the run to the nearest
+  working day before / after it (at most 10 days; with none nearby it stays), `skip`
+  drops it. Two runs on one day make one; the one that was not moved is kept.
+- **`end`** (default never, not written): `until` ends the schedule after that date
+  (the day the run takes place on, after any move); `count` after that many runs. A
+  run counts when it is started (a catch-up run too; "Run now", a skipped or missed
+  one and the re-run after a restart do not). The schedule's `runs` is the number so
+  far; a new rule resets it. When no run is left the schedule's `state` is `ended`
+  (`ended_reason`: `count`, `until` or `no_more`, `next_due: null`): it stays listed, is
+  never run, `state: active` on it is `409 ended`, and a new `recurrence` revives it.
+  `create` / `update` / `task/start` refuse a rule with no run ahead (a past date, a
+  passed end): `400 invalid_recurrence`, `field: "recurrence"`.
+- **Preview** (`POST /api/v1/ui/task/schedule/preview {recurrence}`, or with a
+  `job_id` / `schedule_id` / `proposal_id`; a body, because the tile drops a GET's
+  query): `{ok, timezone, recurrence, runs: [{due, local, date, weekday, moved_from}]}`.
+  `runs` are the next five (fewer when the end leaves fewer, none when none follow),
+  `due` a UTC timestamp, `local` the `YYYY-MM-DD HH:MM` deadline in the box's zone,
+  `date` the day it takes place on, `moved_from` the day the rule selected when `holiday`
+  moved the run, else `null`. For a `schedule_id` the count so far applies; a `recurrence`
+  given with it replaces the stored rule (and its count). The search looks about five
+  years ahead.
+- **Calendar of working days** (`workcalendar.py`): weekends; the statutory holidays
+  (1 Jan, 15 Mar, Good Friday, Easter Monday, 1 May, Whit Monday, 20 Aug, 23 Oct, 1 Nov,
+  25 and 26 Dec, and 24 Dec from 2026), computed; and the days the yearly NGM decree
+  moves (rest days on weekdays, working Saturdays), as data in
+  `workcalendar_hu.json` with the decree each year comes from and its `status`:
+  `verified` (2026: 10/2025. (IV. 30.) NGM rendelet, in force version: 2 Jan and
+  21 Aug rest days, 10 Jan and 8 Aug working Saturdays; its December pair was repealed),
+  `unverified` (2027: the decree was not published when this was written, nothing is
+  invented, no moved day is listed) or `computed` (a year without data: statutory days
+  and weekends only). The administrator adds rest days and working days per year
+  (`/api/v1/ui/admin/workcalendar`, stored in `ADAPTER_WORK_CALENDAR_FILE`); order of
+  decision for a date: administrator's working day, administrator's rest day, the
+  decree's working Saturday, any rest day, else working.
+- **Times**: a time in the spring gap is the next valid minute (02:30 -> 03:00), a
+  doubled autumn time the first; the clock time stays when the offset changes.
 
 ### Full review of a chat question (R-M5)
 

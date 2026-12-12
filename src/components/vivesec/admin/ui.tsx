@@ -2,6 +2,7 @@
 // and the texts of the error codes. Every visible string goes through tm().
 
 import { useEffect, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Loader2, X } from "lucide-react";
 
 import { AdminError } from "@/lib/auth/admin-client";
@@ -64,6 +65,10 @@ const ERROR_TEXT: Record<string, string> = {
   auth_unavailable: "The sign-in service is not available. Try again in a minute.",
   csrf: "The page has expired. Reload it and try again.",
   forbidden: "This needs the administrator role.",
+  invalid_workcalendar:
+    "The days were not saved: a date is not a date of its year, or it is both a rest day and a working day.",
+  workcalendar_not_configured: "The work calendar is not set up on this box.",
+  workcalendar_unwritable: "The work calendar could not be saved. Try again.",
   login_required: "Your session has ended. Sign in again.",
   user_exists: "A user with this name already exists.",
   user_not_found: "The user no longer exists. Reload the list.",
@@ -252,16 +257,29 @@ export function Button({
 export function TextField({
   label,
   hint,
+  error,
   ...input
-}: { label: string; hint?: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+}: {
+  label: string;
+  hint?: string;
+  /** A problem with this field's value, shown under it. */
+  error?: string;
+} & React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <label className="block">
       <span className="mb-1 block text-[11px] font-medium text-ink/65">{label}</span>
       <input
         {...input}
-        className="w-full rounded-lg border border-ink/15 bg-ink/5 px-2.5 py-1.5 text-sm text-ink outline-none transition placeholder:text-ink/30 focus:border-brand-soft focus:ring-2 focus:ring-[#8C49E9]/40 disabled:opacity-60"
+        aria-invalid={error ? true : undefined}
+        className={`w-full rounded-lg border bg-ink/5 px-2.5 py-1.5 text-sm text-ink outline-none transition placeholder:text-ink/30 focus:border-brand-soft focus:ring-2 focus:ring-[#8C49E9]/40 disabled:opacity-60 ${error ? "border-rose-400/60" : "border-ink/15"}`}
       />
-      {hint && <span className="mt-1 block text-[11px] text-ink/45">{hint}</span>}
+      {error ? (
+        <span role="alert" className="mt-1 block text-[11px] text-rose-700 dark:text-rose-300">
+          {error}
+        </span>
+      ) : (
+        hint && <span className="mt-1 block text-[11px] text-ink/45">{hint}</span>
+      )}
     </label>
   );
 }
@@ -410,7 +428,9 @@ export function Dialog({
     ref.current?.querySelector<HTMLElement>("input, select, textarea")?.focus();
     return () => document.removeEventListener("keydown", onKey);
   }, []);
-  return (
+  // On document.body: inside a panel (the task list) the panel's stacking context
+  // would let the drive side panel paint over the dialog.
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 py-6"
       role="presentation"
@@ -435,7 +455,8 @@ export function Dialog({
         <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">{children}</div>
         <div className="flex justify-end gap-2 border-t border-ink/10 px-4 py-3">{footer}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

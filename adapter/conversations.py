@@ -178,6 +178,8 @@ class ConversationStore:
                   "created_ts": float(data.get("created_ts") or mtime),
                   "updated_ts": float(data.get("updated_ts") or mtime),
                   "turns": list(data.get("turns", [])), "_ts": self._clock()}
+        if data.get("case_ref"):
+            record["case_ref"] = str(data["case_ref"])
         self._mem[(key, conversation_id)] = record
         return record
 
@@ -202,6 +204,8 @@ class ConversationStore:
                    ("id", "user", "drive", "title", "title_source",
                     "created_ts", "updated_ts", "turns")}
         payload["drives"] = record.get("drives") or []
+        if record.get("case_ref"):
+            payload["case_ref"] = record["case_ref"]
         self._write_json(path, payload)
         self._index_put(key, record)
 
@@ -212,7 +216,8 @@ class ConversationStore:
                 "title_source": record.get("title_source") or "",
                 "drives": list(record.get("drives") or []),
                 "created_ts": record.get("created_ts"), "updated_ts": record.get("updated_ts"),
-                "turn_count": len(record.get("turns") or []) // 2}
+                "turn_count": len(record.get("turns") or []) // 2,
+                "case_ref": record.get("case_ref")}
 
     def _index_read(self, key):
         return self._read_json(self._index_path(key)) or {}
@@ -401,6 +406,22 @@ class ConversationStore:
             self._persist(key, record)
             return self._public(record)
 
+    def set_case_ref(self, user, scope, conversation_id, case_ref):
+        """The case number the thread is about (the latest one a request in it
+        named); the default thread is made on demand. None for an unknown thread."""
+        case_ref = " ".join(str(case_ref or "").split())
+        if not case_ref:
+            return None
+        with self._lock:
+            key, record = self._get(user, scope, conversation_id, create=True)
+            if record is None:
+                return None
+            if record.get("case_ref") != case_ref:
+                record["case_ref"] = case_ref
+                record["_ts"] = self._clock()
+                self._persist(key, record)
+            return case_ref
+
     def delete(self, user, scope, conversation_id):
         """Physically remove one thread (the default thread's file included).
         Returns True when something was removed, False for an unknown id."""
@@ -418,6 +439,7 @@ class ConversationStore:
                 "drives": list(record.get("drives") or []),
                 "created_ts": record.get("created_ts"), "updated_ts": record.get("updated_ts"),
                 "turn_count": len(record.get("turns") or []) // 2,
+                "case_ref": record.get("case_ref"),
                 "turns": copy.deepcopy(record.get("turns") or [])}
 
     # -- namespaces (R-K10) ------------------------------------------------------------

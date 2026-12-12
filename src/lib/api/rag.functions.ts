@@ -101,7 +101,11 @@ import {
   type OfficeScheduleChoice,
   type OfficeScheduleList,
   type OfficeSchedulePreview,
+  type OfficeSchedulePreviewRun,
   type OfficeScheduleRule,
+  type ScheduleExtras,
+  type ScheduleDay,
+  type ScheduleEnd,
   type OfficeTaskSubmission,
   type OfficeTaskView,
   type TaskSample,
@@ -129,8 +133,13 @@ export type {
   OfficeScheduleChoice,
   OfficeScheduleList,
   OfficeSchedulePreview,
+  OfficeSchedulePreviewRun,
   OfficeScheduleRule,
   OfficeScheduleRun,
+  ScheduleExtras,
+  ScheduleNotify,
+  ScheduleDay,
+  ScheduleEnd,
   OfficeTaskParam,
   OfficeTaskQuestion,
   OfficeTaskSave,
@@ -463,8 +472,9 @@ export type TasksElsewhere = AdapterTasksElsewhere;
  *  null when the box has no job store. */
 export function listRagJobs(
   drive?: string,
+  caseRef?: string,
 ): Promise<{ jobs: BackgroundJob[]; elsewhere: TasksElsewhere } | null> {
-  return adapterJobsPage({ drive });
+  return adapterJobsPage({ drive }, "background", caseRef);
 }
 
 /** The caller's chat questions on the box (running ones are followed again
@@ -648,14 +658,16 @@ export function dismissOfficeProposal(proposalId: string, drive?: string): Promi
 
 // F2 (R-M12): schedules of approved tasks. Every call is a POST with a JSON body
 // (the tile's frame socket drops a GET's query string).
-export function createOfficeSchedule(input: {
-  jobId: string;
-  recurrence: OfficeScheduleRule;
-  output?: "template" | "report";
-  format?: string;
-  target?: string;
-  drive?: string;
-}): Promise<OfficeSchedule> {
+export function createOfficeSchedule(
+  input: ScheduleExtras & {
+    jobId: string;
+    recurrence: OfficeScheduleRule;
+    output?: "template" | "report";
+    format?: string;
+    target?: string;
+    drive?: string;
+  },
+): Promise<OfficeSchedule> {
   return adapterScheduleCreate(input);
 }
 
@@ -692,6 +704,8 @@ export function previewOfficeSchedule(input: {
   scheduleId?: string;
   proposalId?: string;
   recurrence?: OfficeScheduleRule;
+  nameTemplate?: string;
+  format?: string;
   drive?: string;
 }): Promise<OfficeSchedulePreview> {
   return adapterSchedulePreview(input);

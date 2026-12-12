@@ -308,6 +308,12 @@ it in as, without a code:
   while active, its `roles`, `groups`, `drives` and linked `vvs_user` -- what
   its next token would carry. An unknown name answers `404 user_not_found`;
   an unreachable directory past its grace answers 503 (the run waits).
+  With the **principal key** instead (`AUTH_PRINCIPAL_KEY_FILE`, sent in the same
+  `X-Auth-Link-Key` header) it answers the accounts of an app of
+  `AUTH_PRINCIPAL_APPS` (the Matrix, `main`: its scheduled runs); another app is
+  `404 not_principal_app`. The principal key opens no other call; the Spark
+  installer creates `principal.key`, sets `AUTH_PRINCIPAL_APPS=main` and mounts
+  the key into the Matrix adapter only.
 - An automatic `vvs-` account joins each app it reaches once (main: with the
   default rooms), also when the other app created it; `auto_grants` remembers
   this, so an app an administrator revoked is not given back. Accounts made
