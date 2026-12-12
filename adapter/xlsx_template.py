@@ -9,7 +9,9 @@ compute from those.
    per cell), the defined names, the tables (ListObject) and every reference
    of the formulas, names, conditional formats, validations and chart series:
    - a data range is a block of rows the formulas read as ranges (a header
-     row above, its columns widened to the header's neighbours) or a table;
+     row above, its columns widened to the header's neighbours) or a table; a
+     formatted range of blank rows right under a header row counts too (a
+     template of empty rows);
    - an input cell is a constant a formula reads one by one.
 2. Mapping (one model call, one correction): every data range gets an engine
    table and a column for each of its columns, every input cell a value (an
@@ -78,6 +80,8 @@ MAP_TIMEOUT = 600.0
 MAX_INPUTS = 200
 MAX_FORMULAS_SHOWN = 60
 MAX_TEXT = 200
+MAX_TEXT_CELLS = 10
+MAX_TITLE_CELLS = 30
 LABEL_LEFT = 6
 LABEL_UP = 10
 _ISO_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$")
@@ -99,8 +103,12 @@ from them. Reply with one JSON object only:
 or {"cell": "<Sheet!A1>", "text": "<short text>"} or {"cell": "<Sheet!A1>", "keep": true} \
 or {"cell": "<Sheet!A1>", "clear": true}],
  "checks": [{"cell": "<Sheet!A1 of a formula>", "table": "<engine table id>", \
-"column": "<engine column name>", "row": <row number>}]}
+"column": "<engine column name>", "row": <row number>}],
+ "texts": [{"cell": "<Sheet!A1 of a TEXT CELL>", "text": "<the wording the request asks for>"}]}
 Rules:
+- "texts" is optional: only when the request itself words a title, subtitle or heading of the \
+workbook ("the subtitle is the two versions and today's date"); today's date is given as TODAY. \
+Leave a text cell out when the request says nothing about it.
 - Every data range: the engine table whose rows replace the range's rows (one template row \
 per table row) and, for each template column, the engine column holding the same quantity. \
 Leave out a template column no engine column matches: it is emptied.
@@ -654,7 +662,7 @@ def _blocks(found):
         cells = [sheet.cell(c, r) for c in range(c1, c2 + 1) for r in range(r1, r2 + 1)]
         constants = sum(1 for cell in cells if cell is not None and cell.constant)
         formulas = sum(1 for cell in cells if cell is not None and cell.ftype is not None)
-        if not constants or formulas:
+        if formulas or (not constants and not _empty_data_rows(sheet, c1, c2, r1, r2)):
             continue
         candidates.setdefault(sheet.index, []).append((r1, r2, c1, c2))
     for index, spans in sorted(candidates.items()):
@@ -679,6 +687,18 @@ def _blocks(found):
     for number, block in enumerate(found.blocks, 1):
         block.id = "r%d" % number
         _describe_block(book, block)
+
+
+def _empty_data_rows(sheet, c1, c2, r1, r2):
+    """A formatted, empty range under a header row (a template of blank rows): its
+    rows are the variable place the formulas read."""
+    cells = [sheet.cell(c, r) for c in range(c1, c2 + 1) for r in range(r1, r2 + 1)]
+    if sum(1 for cell in cells if cell is not None and cell.style) < 2:
+        return False
+    if r1 < 2:
+        return False
+    return any((cell := sheet.cell(c, r1 - 1)) is not None and cell.constant and
+               isinstance(cell.value, str) and cell.value.strip() for c in range(c1, c2 + 1))
 
 
 def _block(found, sheet, r1, r2, c1, c2):
@@ -732,7 +752,14 @@ def _describe_block(book, block):
             if kind != "empty":
                 kinds[kind] = kinds.get(kind, 0) + 1
         block.kinds[col] = "formula" if col in block.formula_cols else \
-            (max(kinds, key=kinds.get) if kinds else "empty")
+            (max(kinds, key=kinds.get) if kinds else _blank_kind(book, sheet, block, col))
+
+
+def _blank_kind(book, sheet, block, col):
+    """An empty column: the kind its number format asks for (a date, a percent)."""
+    cell = sheet.cell(col, block.bottom)
+    kind = book.style_kind(cell.style) if cell is not None else "number"
+    return kind if kind in ("date", "percent") else "empty"
 
 
 def _inputs(found):
@@ -782,6 +809,16 @@ def _shown(value):
     return json.dumps(value, ensure_ascii=False) if isinstance(value, str) else repr(value)
 
 
+def _text_cells(found, taken):
+    """(key, sheet, cell) of the constant texts outside the data ranges and the input cells."""
+    for sheet in found.book.sheets:
+        for (col, row), cell in sorted(sheet.cells.items(), key=lambda item: item[0][::-1]):
+            if cell.constant and isinstance(cell.value, str) and cell.value.strip() and \
+                    (sheet.index, col, row) not in taken and \
+                    not any(block.holds(sheet, col, row) for block in found.blocks):
+                yield _key(sheet.name, col, row), sheet, cell
+
+
 def prompt(found, inputs):
     book = found.book
     lines = ["REQUEST: %s" % (inputs.query or "").strip()[:2000], "",
@@ -811,6 +848,14 @@ def prompt(found, inputs):
             key, " / ".join('"%s"' % label for label in labels) or "(no label)",
             cell_kind(book, cell), _shown(cell.value)))
     if not found.inputs:
+        lines.append("(none)")
+    lines += ["", "TODAY: %s" % datetime.date.today().isoformat(),
+              "", "TEXT CELLS (titles and other texts outside the data ranges; \"texts\" may "
+              "reword one the request words):"]
+    titles = [(key, cell) for key, sheet, cell in _text_cells(found, places)]
+    for key, cell in titles[:MAX_TITLE_CELLS]:
+        lines.append("%s %s" % (key, _shown(cell.value[:MAX_TEXT])))
+    if not titles:
         lines.append("(none)")
     lines += ["", "FORMULAS (what the template computes):"]
     for key, sheet, cell in found.formulas[:MAX_FORMULAS_SHOWN]:
@@ -898,6 +943,7 @@ class Mapping:
         self.blocks = {}        # block id -> (table, {col: index})
         self.cells = {}         # key -> ("value", v) | ("keep",) | ("clear",)
         self.checks = []        # (key, value, source)
+        self.texts = {}         # key -> text the request words for a title cell
         self.sources = {}       # key -> where the value came from
 
 
@@ -1005,7 +1051,38 @@ def check_reply(data, found, inputs, conf):
             continue
         source.pop("points", None)
         mapping.checks.append((_key(where[0].name, where[1], where[2]), value, source))
+    _check_texts(data, found, inputs, mapping)
     return mapping, errors
+
+
+_SERIAL_LABEL = re.compile(r"^\s*(#|n[or]\.?|nr\.?|sl\.?\s*no\.?|ssz\.?|sorsz[aá]m|sor\s*sz[aá]m|"
+                           r"lfd\.?\s*nr\.?|l[oø]b\.?\s*nr\.?|serial(\s+(no|number))?|"
+                           r"sz[aá]m|number|nummer)\s*$", re.I)
+
+
+def _check_texts(data, found, inputs, mapping):
+    """The texts the request itself words for a title or subtitle cell (outside the data
+    ranges and the input cells); one that does not fit is left out, never an error."""
+    book = found.book
+    items = data.get("texts") if isinstance(data.get("texts"), list) else []
+    taken = {(sheet.index, cell.col, cell.row) for _, sheet, cell in found.inputs}
+    today = datetime.date.today()
+    allowed = {str(int(n)) for n in re.findall(r"\d+", "%s %s" % (inputs.query, today.isoformat()))}
+    for item in items[:MAX_TEXT_CELLS]:
+        where = parse_key(book, item.get("cell")) if isinstance(item, dict) else None
+        cell = where[0].cell(where[1], where[2]) if where else None
+        text = item.get("text") if isinstance(item, dict) else None
+        if cell is None or not cell.constant or not isinstance(cell.value, str) or \
+                (where[0].index, where[1], where[2]) in taken or \
+                any(block.holds(where[0], where[1], where[2]) for block in found.blocks):
+            continue
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
+            continue
+        text = " ".join(text.split())
+        if any(str(int(n)) not in allowed for n in re.findall(r"\d+", text)) and \
+                inputs.ungrounded(text):
+            continue
+        mapping.texts[_key(where[0].name, where[1], where[2])] = text
 
 
 def _engine_value(item, inputs):
@@ -1105,13 +1182,21 @@ def map_template(found, inputs, model, conf):
 
 
 def build_plan(found, mapping):
-    plan = {"version": 1, "blocks": [], "cells": {}, "checks": []}
+    plan = {"version": 1, "blocks": [], "cells": {}, "checks": [], "texts": dict(mapping.texts)}
     for block in found.blocks:
         table, columns = mapping.blocks[block.id]
         values = {}
         for col, (index, points) in columns.items():
             values[xf.col_letters(col)] = [_convert(value, block.kinds.get(col), points)
                                            for value in table.values(index)]
+        for col in block.cols:
+            letters = xf.col_letters(col)
+            if col in block.formula_cols or block.kinds.get(col) not in ("number", "empty") or \
+                    not _SERIAL_LABEL.match(block.labels.get(col, "")):
+                continue
+            if any(value is not None for value in values.get(letters, ())):
+                continue
+            values[letters] = list(range(1, len(table.rows) + 1))
         plan["blocks"].append(dict(block.geometry(), id=block.id, table=table.id,
                                    rows=len(table.rows), values=values))
     for key, spec in mapping.cells.items():
@@ -1922,7 +2007,7 @@ def period_texts(found, plan, inputs):
                               llm.FILL_MARKS["English"])
     period = period_text.Period.of(inputs.query, _plan_dates(found, plan) or
                                    _table_dates(inputs), lang)
-    texts, updated, unfilled = {}, [], []
+    texts, updated, unfilled = dict(plan.get("texts") or {}), [], []
 
     def rewrite(key, value):
         new, seen = period_text.rewrite(value, period, lang)
@@ -1939,6 +2024,8 @@ def period_texts(found, plan, inputs):
             if any(block.holds(sheet, col, row) and row >= block.top for block in found.blocks):
                 continue
             key = _key(sheet.name, col, row)
+            if key in texts:
+                continue
             spec = places.get(key)
             if spec is not None and not spec.get("keep"):
                 continue
