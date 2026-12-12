@@ -350,6 +350,39 @@ export const readAcl = () => adapterAdmin<AclState>("acl");
 export const saveAcl = (rules: AclRules, base: string) =>
   adapterAdmin<{ version: string; rules: AclRules }>("acl", { rules, base });
 
+/* ------------------------------------------------------------------ reindexing a drive (AG8) */
+
+export type ReindexRun = {
+  drive: string;
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  by: string;
+  started_at: number | null;
+  finished_at: number | null;
+  total: number;
+  processed: number;
+  indexed: number;
+  skipped: number;
+  removed: number;
+  failed: number;
+  errors: { path: string; error: string }[];
+  error: string | null;
+};
+
+export type ReindexDrive = {
+  drive: string;
+  name: string;
+  /** "store": a room the box holds; "box": a ViVeSecBox drive read over the file channel. */
+  kind: "store" | "box";
+  files: number;
+  run: ReindexRun | null;
+};
+
+export const listReindexDrives = () =>
+  adapterAdmin<{ drives: ReindexDrive[]; channel: boolean | null }>("reindex/list", {});
+
+export const startReindex = (drive: string) =>
+  adapterAdmin<{ run: ReindexRun }>("reindex/start", { drive }).then((r) => r.run);
+
 /* ------------------------------------------------------------------ events */
 
 export const listAuthEvents = (options: { limit?: number; username?: string; before?: number }) =>

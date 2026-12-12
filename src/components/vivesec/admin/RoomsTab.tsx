@@ -13,6 +13,7 @@ import {
   type Room,
 } from "@/lib/auth/admin-client";
 import { useLang } from "../i18n";
+import { ReindexCard } from "./ReindexCard";
 import {
   Badge,
   Button,
@@ -364,6 +365,8 @@ export function RoomsTab({
           ))}
         </div>
       </Card>
+
+      <ReindexCard />
 
       {room && (
         <Card
