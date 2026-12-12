@@ -666,11 +666,11 @@ class GraphIntegrationTest(unittest.TestCase):
         self.assertIn("Nagy Éva", xml)
         self.assertIn("Kapcsolatok", xml)
         self.assertNotIn("Titkos", out["text"] + xml)
-        self.assertIn("[1] " + PUBLIC, out["text"])
+        self.assertIn("[1] ops \u203a reports \u203a note.txt", out["text"])
         self.assertNotIn(HIDDEN, out["text"])
         hanna = " ".join(o["text"] for o in dossier("hanna", lang="en"))
         self.assertIn("Titkos Tamás", hanna)
-        self.assertIn(HIDDEN, hanna)
+        self.assertIn("ops \u203a hr \u203a secret.txt", hanna)
         [pdf] = dossier("lars", fmt="pdf")
         self.assertTrue(base64.b64decode(pdf["content_b64"]).startswith(b"%PDF"))
         status, out = self.call("/api/v1/ui/graph/dossier", {"id": "nope"}, user="lars")
@@ -780,7 +780,8 @@ class GraphIntegrationTest(unittest.TestCase):
             self.assertTrue(out["name"].endswith(".xlsx"))
             files = sheet(out)
             table = files["xl/worksheets/sheet1.xml"]
-            for text in ("Kapcsolódás útja", "Nagy Éva", PUBLIC, "aud-1"):
+            for text in ("Kapcsolódás útja", "Nagy Éva", "ops \u203a reports \u203a note.txt",
+                         "aud-1"):
                 self.assertIn(text, table + files["xl/worksheets/sheet2.xml"])
             blob = "".join(files.values())
             self.assertNotIn("Titkos", blob)
@@ -788,7 +789,7 @@ class GraphIntegrationTest(unittest.TestCase):
             status, out = self.export_investigation("hanna", {"lang": "en"})
             self.assertEqual(200, status, out)
             self.assertIn("Titkos Tamás", "".join(sheet(out).values()))
-            self.assertIn(HIDDEN, "".join(sheet(out).values()))
+            self.assertIn("ops \u203a hr \u203a secret.txt", "".join(sheet(out).values()))
 
             # Purpose binding: no purpose, no export; with one, a query-log entry.
             with patch.object(service, "PURPOSE",

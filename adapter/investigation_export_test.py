@@ -180,7 +180,7 @@ class InvestigationExportTest(unittest.TestCase):
         self.assertEqual(("+36 30 111 1111", "Fő utca 5.", None),
                          (kende[7], kende[8], kende[9]))
         self.assertEqual("Sas Tibor \u2014[Rokona]\u2014 Kende Anna", kende[11])
-        self.assertEqual("/storage/drives/ops/a.txt", kende[14])
+        self.assertEqual("ops \u203a a.txt", kende[14])
         self.assertIn("Érintett: verekedés (2025-03-01)", rows[3][11])
         self.assertTrue(name.startswith("vizsgalat_Sas_Tibor_"))
         self.assertEqual("Vizsgálati tábla \u2013 Sas Tibor", title)

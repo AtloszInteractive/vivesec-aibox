@@ -9,6 +9,7 @@ out; a relation left without evidence is left out.
 import re
 import time
 
+import source_label
 TEXT = {
     "title": {"en": "Dossier", "hu": "Dosszié", "da": "Dossier", "de": "Dossier"},
     "generated": {"en": "Generated", "hu": "Készült", "da": "Udarbejdet", "de": "Erstellt"},
@@ -18,6 +19,15 @@ TEXT = {
                 "de": "Fachprofil"},
     "basics": {"en": "Basic data", "hu": "Alapadatok", "da": "Grunddata", "de": "Grunddaten"},
     "kind": {"en": "Kind", "hu": "Fajta", "da": "Type", "de": "Art"},
+    # The graph's core entity types, named for a reader (never the raw type code).
+    "types": {"person": {"en": "person", "hu": "személy", "da": "person", "de": "Person"},
+              "organization": {"en": "organization", "hu": "szervezet", "da": "organisation",
+                               "de": "Organisation"},
+              "place": {"en": "place", "hu": "hely", "da": "sted", "de": "Ort"},
+              "identifier": {"en": "identifier", "hu": "azonosító", "da": "identifikator",
+                             "de": "Kennung"},
+              "event": {"en": "event", "hu": "esemény", "da": "begivenhed", "de": "Ereignis"},
+              "object": {"en": "object", "hu": "tárgy", "da": "genstand", "de": "Gegenstand"}},
     "aliases": {"en": "Also known as", "hu": "Más néven", "da": "Også kendt som",
                 "de": "Auch bekannt als"},
     "seen": {"en": "Mentioned", "hu": "Említve", "da": "Nævnt", "de": "Erwähnt"},
@@ -105,7 +115,10 @@ def build(client, scope_body, visible, entity_id, lang="en", user="", scope_name
         lines.append("%s: %s v%s" % (_t("profile", lang), profile.get("id"),
                                      profile.get("version")))
     lines += ["", "## " + _t("basics", lang)]
-    kind = label(sub_labels, node["subtype"]) if node.get("subtype") else node["type"]
+    if node.get("subtype"):
+        kind = label(sub_labels, node["subtype"])
+    else:
+        kind = TEXT["types"].get(node["type"], {}).get(lang) or node["type"]
     lines.append("- %s: %s" % (_t("kind", lang), kind))
     others = [a for a in node.get("aliases") or [] if a != node["label"]]
     if others:
@@ -168,7 +181,7 @@ def build(client, scope_body, visible, entity_id, lang="en", user="", scope_name
     lines += ["", "## " + _t("sources", lang)]
     for n, (doc_id, page, quote) in enumerate(sources, 1):
         doc = documents.get(doc_id) or {}
-        where = doc.get("source_path") or doc_id
+        where = source_label.readable(doc.get("source_path")) or doc_id
         if page:
             where += " (%s %s)" % (_t("page", lang), page)
         text = " ".join(quote.split())
