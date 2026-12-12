@@ -1269,7 +1269,7 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertIsNone(deck)
         self.assertEqual(model.calls, [])
         self.assertEqual([s["title"] for s in tr.deck_slides(report)],
-                         ["OEE 2025", "Összefoglaló", "Gépek",
+                         ["OEE 2025", "Összefoglaló", "Gépek", "OEE by machine",
                           "Eredménytáblák", "Források"])
         _, deck, model = self.plan("OEE gépenként 2025-ben.")                  # not a deck task
         self.assertIsNone(deck)
@@ -1547,9 +1547,11 @@ class PptxReportTest(unittest.TestCase):
 
     def test_the_deck_has_a_cover_a_summary_the_sections_and_the_sources_last(self):
         slides = tr.deck_slides(self.report())
+        # AH2 (H3): the table's chart after it, for a master with a chart layout only
         self.assertEqual([s["title"] for s in slides],
-                         ["OEE 2025", "Összefoglaló", "Gépek", "Eredménytáblák",
-                          "Források"])
+                         ["OEE 2025", "Összefoglaló", "Gépek", "OEE by machine",
+                          "Eredménytáblák", "Források"])
+        self.assertEqual(slides[3]["needs"], "chart_layout")
         self.assertTrue(slides[0]["cover"])
         self.assertTrue(slides[-1]["final"])
         self.assertEqual(slides[1]["bullets"], ["Az L1 sor OEE-je 84,6%, a cél 85%."])
@@ -1572,6 +1574,44 @@ class PptxReportTest(unittest.TestCase):
         last = tr.deck_slides(report)[-1]
         self.assertEqual(last["bullets"][0], "oee.xlsx, Data: 40 sor")
         self.assertIn("/storage/drives/d1/adat/oee.xlsx, Data: 40 sor", last["notes"])
+
+    def test_a_letters_paragraphs_are_slides_of_one_message_each(self):
+        # AH2 (H4, .62 08_feladat.pptx): 9 "Eredmény" slides, each a ~900 character paragraph
+        red = ("Az 1.4 pontban a \"Díj\" definíciójából kiesett a licencdíj, ami piros szintű "
+               "eltérés, mert ellentétes a JK-01 álláspontjával (tartalékpozíció nincs; EGT-n "
+               "kívül sem), és a kísérőlevél nem említi ezt a változást. A 7.1 pontban a "
+               "felelősségkorlát 12 havi Díjról 3 havi Díjra csökkent, ami piros szintű "
+               "eltérés, mert ellentétes a JK-07 álláspontjával, és a levél nem említi.")
+        report = self.report(tables=[], steps=[], controls=[], recipes=[])
+        report.update(letter=True, summary="Két piros eltérés.", sections=[
+            {"heading": "", "tables": [], "text": text} for text in (
+            "Tisztelt Kovács Asszony!",
+            "Piros szintű eltérések. " + red,
+            "Az alábbiakban összehasonlítjuk a két változatot. Az eltérési szintek a "
+            "következő: piros – felelősségkorlát, csak partner engedhet; sárga – fizetési "
+            "határidő, ügyvezető jogász engedhet; zöld – adminisztratív változás.",
+            "Összefoglalva: a 3. változat két ponton tér el. A partner jóváhagyása kell.")])
+        slides = tr.deck_slides(report)
+        self.assertEqual([s["title"] for s in slides[2:-1]],
+                         ["Piros szintű eltérések: 2 tétel", "Az eltérési szintek",
+                          "Összefoglalva"])
+        self.assertIn("Tisztelt Kovács Asszony!", slides[1]["notes"])
+        table = slides[2]["table"]
+        self.assertEqual(table["header"], ["Pont", "Részletek"])
+        self.assertEqual([row[0] for row in table["rows"]], ["1.4", "7.1"])
+        self.assertTrue(table["rows"][0][1].endswith("nem említi ezt a változást."))
+        self.assertEqual(slides[3]["bullets"], [
+            "Piros – felelősségkorlát, csak partner engedhet",
+            "Sárga – fizetési határidő, ügyvezető jogász engedhet",
+            "Zöld – adminisztratív változás"])
+        self.assertTrue(slides[3]["list"])
+        self.assertIn("összehasonlítjuk", slides[3]["notes"])
+        self.assertEqual(slides[4]["bullets"], ["A 3. változat két ponton tér el.",
+                                                "A partner jóváhagyása kell."])
+        # a paragraph without a title of its own stays a "Result" slide, as before
+        report["sections"] = [{"heading": "", "tables": [], "text": "A gépek kihasználtsága "
+                               "nőtt az előző évhez képest. A selejt csökkent."}]
+        self.assertEqual(tr.deck_slides(report)[2]["title"], "Eredmény")
 
     @staticmethod
     def machines(count):
@@ -1607,7 +1647,7 @@ class PptxReportTest(unittest.TestCase):
         sections = [{"heading": "Gépek", "text": "A tábla 2 gépet mutat.",
                      "tables": ["t1", "t2"]}]
         report = tr.describe(fake_result(), agent_test.ScriptedModel(editor(sections=sections)))
-        slides = tr.deck_slides(report)
+        slides = [s for s in tr.deck_slides(report) if not s.get("needs")]
         self.assertEqual([s["title"] for s in slides],
                          ["OEE 2025", "Összefoglaló", "Gépek", "Lines",
                           "Források"])
