@@ -466,21 +466,47 @@ Everything that follows the clock runs in the box's own zone: the schedules and 
 working-day rule, case-number resets, the dates in saved file names and the stamps of
 dossiers and generated documents ("2026-12-13 04:33 (Europe/Budapest)"); the screens
 write the zone next to each time and add the viewer's time when the browser's zone differs.
-There is **no default zone**: boxes are sold in many countries.
+There is **no default zone**: boxes are sold in many countries, and they are installed in
+one place and shipped elsewhere, so **the customer sets the zone on the administration
+page**; what the installation sets is only where the box starts.
 
+- On the administration page (any instance's, AI26): *Overview → Time* shows the box's zone
+  and lets an administrator confirm it or choose another (the list of `timedatectl
+  list-timezones`). Until an administrator has confirmed the zone, the pages warn (the
+  dot of the account menu, the *Time* card) and, after an administrator signs in, offer
+  the browser's zone; nothing is set without the administrator's click. Unset, the box
+  keeps running in its zone (the schedules do not stop). One zone per machine: every
+  instance shows and sets the same.
+  The adapter only writes `timezone-request.json` into its updates folder;
+  `vivesec-matrix-timezone.path` starts the root service (`matrix_updater/box_timezone.py
+  request`, set up by the `updater` phase whatever `MATRIX_UPDATE`), which treats the
+  request as hostile (taken without following links, at most 4 KiB; the zone must be in
+  `timedatectl list-timezones` and a `TZif` file inside `/usr/share/zoneinfo`; the
+  administrator's name is checked), writes `MATRIX_TIMEZONE=<zone>` into `matrix.conf`
+  (the one source: a later installation or update keeps it) and runs the installed kit's
+  `--only core`, which sets the host and recreates every instance's containers with the
+  new `TZ` (about a minute; running tasks may be interrupted). When that fails, the
+  previous `matrix.conf` comes back and `core` runs again. Asking for the zone the box
+  already runs in only records the confirmation. It does not run while an update is
+  being installed (`busy`). The state is `timezone-state.json` in every updates folder
+  and `/var/lib/vivesec-matrix/updater/timezone-state.json` (with who confirmed it);
+  `python3 box_timezone.py status` prints it, the log of the core run is
+  `/var/lib/vivesec-matrix/updater/timezone-apply.log`. A confirmation holds while
+  `matrix.conf` names that zone: an installation that brings another one undoes it.
 - `MATRIX_TIMEZONE=Europe/Berlin` (an IANA name, checked against `/usr/share/zoneinfo`;
-  an unknown name stops the installation, it never falls back to UTC). The `core` phase
-  sets the host (`timedatectl set-timezone`) and every adapter's `TZ` to it.
+  an unknown name stops the installation, it never falls back to UTC) overrides it at
+  installation: the `core` phase sets the host (`timedatectl set-timezone`) and every
+  adapter's `TZ` to it.
 - Empty (the default): nothing is set, the host's zone is used as before. A factory-fresh
   DGX OS runs in `Etc/UTC`.
 - The `verify` phase warns (it does not fail) when the box runs in UTC without
   `MATRIX_TIMEZONE`, when the host's zone is not `MATRIX_TIMEZONE`, or when an adapter's
   `TZ` differs from the host's; `status` prints the zone.
-- On an installed box: `MATRIX_TIMEZONE=<zone>` in `matrix.conf`, then
+- By hand on an installed box: `MATRIX_TIMEZONE=<zone>` in `matrix.conf`, then
   `sudo python3 /opt/vivesec-matrix-kit/src/scripts/spark/spark_install.py --only core`
   (and `--instance office` for each further instance). The first installation from a
-  stick asks for it (see "What `install` does"). Changing it from the administration page
-  and the country's working-day calendar are later items.
+  stick asks for it (see "What `install` does"). The country's working-day calendar is a
+  later item.
 
 ### Relationship analysis and product behaviour
 

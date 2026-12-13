@@ -256,6 +256,8 @@ export type AdapterSystem = {
   clamd: ScannerState;
   max_age_days: number;
   store: boolean;
+  /** AI26: absent from an older adapter. */
+  timezone?: TimezoneSummary;
   acl: {
     mode: string;
     configured: boolean;
@@ -972,6 +974,48 @@ export const discardClamavUploads = () => adapterAdmin<ClamavDefs>("clamav/disca
 export const downloadClamavDefs = () => adapterAdmin<ClamavDefs>("clamav/download", {});
 
 export const installClamavUploads = () => adapterAdmin<ClamavDefs>("clamav/install", {});
+
+/* ------------------------------------------------------------ box time zone (AI26) */
+
+/** The machine's zone as the adapter passes on the host's state (adapter/box_timezone.py). */
+export type TimezoneSummary = {
+  /** False: no host side (Jetson, an older kit); only `zone` (the adapter's own) is known. */
+  available: boolean;
+  zone: string | null;
+  running_zone: string | null;
+  /** An administrator confirmed the zone matrix.conf holds (else the pages warn). */
+  confirmed: boolean;
+  confirmed_by?: string | null;
+  confirmed_at?: string | null;
+  conf_zone?: string | null;
+  host_zone?: string | null;
+  status?: "running" | "applied" | "failed" | null;
+  requested?: string | null;
+  by?: string | null;
+  at?: string | null;
+  finished_at?: string | null;
+  error?: string | null;
+  restarted?: boolean;
+  pending?: { since_seconds: number; stuck: boolean; zone: string | null } | null;
+};
+
+export type TimezoneView = TimezoneSummary & {
+  /** The zones the host accepts (timedatectl list-timezones); empty when it did not tell. */
+  zones: string[];
+};
+
+export const readTimezone = () => adapterAdmin<TimezoneView>("timezone");
+
+export const setTimezone = (zone: string) => adapterAdmin<TimezoneView>("timezone/set", { zone });
+
+/** The browser's IANA zone, or null. */
+export function browserTimezone(): string | null {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
+}
 
 /* ------------------------------------------------------------------ box power (E70) */
 

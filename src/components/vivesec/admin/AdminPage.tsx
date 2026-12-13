@@ -57,6 +57,7 @@ import { RoomsTab } from "./RoomsTab";
 import { SchedulesTab } from "./SchedulesTab";
 import { needsAttention } from "./status";
 import { TemplatesTab } from "./TemplatesTab";
+import { offersTimezone, TimezoneOffer } from "./TimezoneOffer";
 import { UpdatesTab } from "./UpdatesTab";
 import { UsersTab } from "./UsersTab";
 import { WorkCalendarTab } from "./WorkCalendarTab";
@@ -267,6 +268,17 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
         </main>
       ) : (
         <main className="mx-auto max-w-6xl px-4 py-5">
+          {tab !== "overview" &&
+            adapterSystem?.timezone &&
+            offersTimezone(adapterSystem.timezone) && (
+              <div className="mb-4">
+                <TimezoneOffer
+                  zone={adapterSystem.timezone}
+                  onDone={() => void loadSystem()}
+                  onOther={() => setTab("overview")}
+                />
+              </div>
+            )}
           <nav className="mb-4 flex flex-wrap gap-1.5" aria-label={tm("Administration")}>
             {tabs.map((t) => (
               <button

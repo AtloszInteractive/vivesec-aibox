@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, KeyRound, Link2, LogOut, Settings2, UserRound } from "lucide-react";
 
-import { readAdapterSystem, readAuthSystem } from "@/lib/auth/admin-client";
+import { readAdapterSystem, readAuthSystem, type TimezoneSummary } from "@/lib/auth/admin-client";
 import { fetchGateSession, gateLogout, gatePath } from "@/lib/auth/client";
 import {
   ADMIN_PATH,
@@ -21,6 +21,7 @@ import {
 } from "@/lib/rag/adapter-client";
 import { EmbeddedAdmin } from "./admin/AdminPage";
 import { needsAttention } from "./admin/status";
+import { offersTimezone, TimezoneOffer } from "./admin/TimezoneOffer";
 import { ACCENT_TEXT } from "./brand";
 import { useLang } from "./i18n";
 import { BoxLinkDialog, WebLinkDialog } from "./LinkDialogs";
@@ -29,6 +30,17 @@ import { BoxLinkDialog, WebLinkDialog } from "./LinkDialogs";
 // the box's own web page is used only where there is no ViVeSecBox to link to.
 // An existing link keeps working; set to true to offer the dialogs again.
 const SHOW_ACCOUNT_LINKS = false;
+
+// "Later" on the time zone offer holds for this browser session.
+const ZONE_LATER_KEY = "vivesec.timezone-offer-later";
+
+function zoneOfferPostponed(): boolean {
+  try {
+    return window.sessionStorage.getItem(ZONE_LATER_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The signed-in user of a standalone box, with password change and sign-out.
@@ -47,6 +59,8 @@ export function AccountMenu() {
   const [adminOpen, setAdminOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const [attention, setAttention] = useState(false);
+  const [zone, setZone] = useState<TimezoneSummary | null>(null);
+  const [zoneLater, setZoneLater] = useState(false);
   const [paired, setPaired] = useState(false);
   const [vvsLink, setVvsLink] = useState<string | null>(null);
   const [boxLink, setBoxLink] = useState<LinkedAccount | null>(null);
@@ -77,7 +91,11 @@ export function AccountMenu() {
         readAuthSystem().catch(() => null),
         readAdapterSystem().catch(() => null),
       ]);
-      if (!cancelled) setAttention(needsAttention(auth, adapter));
+      if (!cancelled) {
+        setAttention(needsAttention(auth, adapter));
+        setZone(adapter?.timezone ?? null);
+        setZoneLater(zoneOfferPostponed());
+      }
     };
     if (isEmbedded()) {
       if (!isMatrixEmbed() && SHOW_ACCOUNT_LINKS) {
@@ -294,6 +312,34 @@ export function AccountMenu() {
             style={{ backgroundColor: "var(--surface-0)" }}
           >
             <EmbeddedAdmin onClose={() => setAdminOpen(false)} />
+          </div>,
+          document.body,
+        )}
+      {!adminOpen &&
+        !zoneLater &&
+        zone &&
+        offersTimezone(zone) &&
+        user.roles.includes(ADMIN_ROLE) &&
+        createPortal(
+          <div className="fixed bottom-4 right-4 z-[90] w-[min(26rem,calc(100vw-2rem))] shadow-2xl shadow-shade/60">
+            <div className="rounded-xl bg-surface-3">
+              <TimezoneOffer
+                zone={zone}
+                onDone={() => window.setTimeout(() => setZone(null), 8000)}
+                onOther={() => {
+                  if (embedded) setAdminOpen(true);
+                  else window.location.assign(gatePath(ADMIN_PATH));
+                }}
+                onLater={() => {
+                  try {
+                    window.sessionStorage.setItem(ZONE_LATER_KEY, "1");
+                  } catch {
+                    // without storage the offer only hides until the next page load
+                  }
+                  setZoneLater(true);
+                }}
+              />
+            </div>
           </div>,
           document.body,
         )}

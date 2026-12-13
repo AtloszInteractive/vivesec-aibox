@@ -143,6 +143,8 @@ const ERROR_TEXT: Record<string, string> = {
   checked_recently: "The AI Box checked for updates a moment ago. Try again in a minute.",
   check_unavailable: "No update check can run now.",
   defs_unavailable: "Virus definitions cannot be updated from here on this AI Box.",
+  timezone_unavailable: "The time zone cannot be set from here on this AI Box.",
+  unknown_zone: "The AI Box does not know this time zone.",
   running: "The AI Box is still working on the previous request.",
   online_off: "Downloading definitions is switched off on this AI Box (MATRIX_CLAMAV_ONLINE).",
   downloaded_recently: "The definitions were downloaded less than an hour ago. Try again later.",

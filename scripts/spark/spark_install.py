@@ -144,7 +144,7 @@ VAULT_UNIT = "aibox-vault.service"
 VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service", WEB_UNIT,
                     "vivesec-matrix-pki-sync.service", "vivesec-matrix-updater-check.service",
                     "vivesec-matrix-updater-request.service", "vivesec-matrix-clamav-defs.service",
-                    "vivesec-matrix-power-request.service", "vivesec-matrix-power-status.service",
+                    "vivesec-matrix-timezone.service", "vivesec-matrix-power-request.service", "vivesec-matrix-power-status.service",
                     "vivesec-matrix-power-boot.service", "vivesec-matrix-power-watch.service")
 # Their timers and path unit only start those services, so they need no drop-in, and must not get
 # one: timers.target and paths.target come before basic.target, every service (aibox-vault too)
@@ -153,11 +153,12 @@ VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.servi
 # Dokumentum AI's containers then die uncleanly). They are only stopped while the data moves.
 VAULT_TRIGGERS = ("vivesec-matrix-pki-sync.timer", "vivesec-matrix-updater-check.timer",
                   "vivesec-matrix-updater-request.path", "vivesec-matrix-clamav-defs.path",
-                  "vivesec-matrix-power-status.timer", "vivesec-matrix-power-request.path")
+                  "vivesec-matrix-timezone.path", "vivesec-matrix-power-status.timer",
+                  "vivesec-matrix-power-request.path")
 # A path unit started at boot, before the volume opened, watches the folder below the mount point
 # and never sees the requests written on the volume: vault.py restarts it once mounted.
 VAULT_REARM = ("vivesec-matrix-updater-request.path", "vivesec-matrix-clamav-defs.path",
-               "vivesec-matrix-power-request.path")
+               "vivesec-matrix-power-request.path", "vivesec-matrix-timezone.path")
 VAULT_DROPIN = "vivesec-matrix-vault.conf"
 PARTNER_PKI = Path("/run/vivetech-vivesec-adapter/pki")
 PARTNER_ADAPTER_UNIT = "vivetech-vivesec-adapter.service"
@@ -2440,6 +2441,9 @@ def phase_core(conf):
         log("CORE_OK %srag=:%d adapter=:%d ui=127.0.0.1:%d%s" % (
             "" if instance["id"] == MAIN else "instance %s " % instance["id"], instance["MATRIX_RAG_PORT"],
             instance["MATRIX_ADAPTER_PORT"], instance["MATRIX_UI_PORT"], paired))
+    if (UNIT_DIR / TIMEZONE_PATH).is_file():
+        # MATRIX_TIMEZONE may have changed by hand: the pages show the zone the containers now run in.
+        publish_timezone()
 
 
 def prepare_company(conf):
@@ -3541,6 +3545,8 @@ def watch_instance_updates(conf):
         texts["vivesec-matrix-updater-request.path"] = updater_units(conf)["vivesec-matrix-updater-request.path"]
     if (UNIT_DIR / CLAMAV_DEFS_PATH).is_file():
         texts[CLAMAV_DEFS_PATH] = clamav_defs_units(conf)[CLAMAV_DEFS_PATH]
+    if (UNIT_DIR / TIMEZONE_PATH).is_file():
+        texts[TIMEZONE_PATH] = timezone_units(conf)[TIMEZONE_PATH]
     if not texts:
         return
     for share in updater_shares(conf):
@@ -3550,6 +3556,8 @@ def watch_instance_updates(conf):
     run("systemctl", "daemon-reload")
     for name in texts:
         run("systemctl", "restart", name)
+    if TIMEZONE_PATH in texts:
+        publish_timezone()
     log("UPDATER_WATCH %s" % " ".join(share.as_posix() for share in updater_shares(conf)))
 
 
@@ -3597,10 +3605,60 @@ def install_clamav_defs(conf):
     log("CLAMAV_DEFS_OK online=%s" % conf["MATRIX_CLAMAV_ONLINE"])
 
 
+TIMEZONE_PATH = "vivesec-matrix-timezone.path"
+TIMEZONE_TOOL = "matrix_updater/box_timezone.py"
+
+
+def timezone_units(conf):
+    """AI26: the box's time zone on an administrator's request (any instance's page),
+    matrix_updater/box_timezone.py as root: matrix.conf MATRIX_TIMEZONE, then this kit's core phase.
+    Set up whether or not MATRIX_UPDATE is on."""
+    command = "/usr/bin/python3 -S -B %s/src/%s" % (INSTALLED_KIT.as_posix(), TIMEZONE_TOOL)
+    return {
+        "vivesec-matrix-timezone.service": """[Unit]
+Description=Matrix AI time zone of the box on an administrator's request
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=%s request
+# The core phase twice (the new zone, and back when it failed).
+TimeoutStartSec=2h
+""" % command,
+        TIMEZONE_PATH: """[Unit]
+Description=Matrix AI time zone requests from the administration pages
+
+[Path]
+%sMakeDirectory=yes
+DirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target
+""" % "".join("PathExists=%s/timezone-request.json\n" % share.as_posix() for share in updater_shares(conf)),
+    }
+
+
+def publish_timezone():
+    """Every page learns the box's zone and whether an administrator confirmed it."""
+    run(sys.executable, "-S", "-B", str(SRC / TIMEZONE_TOOL), "publish", check=False)
+
+
+def install_timezone(conf):
+    for name, text in timezone_units(conf).items():
+        write_file(UNIT_DIR / name, text)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", TIMEZONE_PATH)
+    run("systemctl", "restart", TIMEZONE_PATH)
+    publish_timezone()
+    log("TIMEZONE_REQUESTS_OK (the administration pages may set the box's zone)")
+
+
 def phase_updater(conf):
     for share in updater_shares(conf):
         prepare_update_share(share)
     install_clamav_defs(conf)
+    install_timezone(conf)
     if conf["MATRIX_UPDATE"] == "off":
         for unit in UPDATER_UNITS:
             run("systemctl", "disable", "--now", unit, check=False)
@@ -3914,6 +3972,8 @@ def phase_verify(conf):
     verify_firewall(conf, check)
     if (UNIT_DIR / CLAMAV_DEFS_PATH).is_file():
         check("%s active" % CLAMAV_DEFS_PATH, unit_active(CLAMAV_DEFS_PATH))
+    if (UNIT_DIR / TIMEZONE_PATH).is_file():
+        check("%s active" % TIMEZONE_PATH, unit_active(TIMEZONE_PATH))
     if conf["MATRIX_UPDATE"] == "on":
         for unit in UPDATER_UNITS:
             check("%s active" % unit, unit_active(unit))
