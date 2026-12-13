@@ -811,6 +811,15 @@ TEXT = {
         "ens (modstridende rækker: {items})",
         "{table}: die Spalte \u201e{column}\u201c stimmt mit den einheitlich geschriebenen "
         "verglichenen Werten überein (widersprüchliche Zeilen: {items})"),
+    "control_compare_source": (
+        "{table}: the column \u201c{column}\u201d holds what the documents write on the "
+        "line of each row (other value: {items})",
+        "{table}: a(z) \u201e{column}\u201d oszlopban az áll, amit a dokumentum a sor "
+        "sorában ír (eltérő érték: {items})",
+        "{table}: kolonnen \u00bb{column}\u00ab indeholder det, dokumenterne skriver på "
+        "rækkens linje (anden værdi: {items})",
+        "{table}: die Spalte \u201e{column}\u201c enthält, was die Dokumente in der Zeile "
+        "jeder Reihe schreiben (anderer Wert: {items})"),
     "control_compare_all_differ": (
         "{table}: a difference marked in every row of the column \u201c{column}\u201d "
         "({n} rows) is backed by comparable values",

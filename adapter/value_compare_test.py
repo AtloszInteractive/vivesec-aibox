@@ -104,6 +104,37 @@ class HeaderCellsTest(unittest.TestCase):
         self.assertEqual(value_compare.header_cells([table]), [])
 
 
+class TranscribedTest(unittest.TestCase):
+    TEXTS = [("/d/tajekoztato_01.docx", "Belgyógyászat szakrendelés\nRendelési idő:\n"
+                                        "Hétfő: 8–12\nKedd: 13–17"),
+             ("/d/tajekoztato_03.docx", "Fül-orr-gégészet szakrendelés\nRendelési idő:\n"
+                                        "Hétfő: 08:00 - 12:00\nKedd: 13:00 - 17:00")]
+
+    def table(self, ent_tuesday):
+        return {"name": "T", "columns": HEADERS, "rows": [
+            ["Belgyógyászat", "Hétfő", "8:00-12:00", "9:00-12:00", "igen"],
+            ["Belgyógyászat", "Kedd", "13:00-17:00", "13:00-17:00", "nem"],
+            ["Fül-orr-gégészet", "Hétfő", "8:00-12:00", "8:00-12:00", "nem"],
+            ["Fül-orr-gégészet", "Kedd", ent_tuesday, "13:00-16:00",
+             "nem" if ent_tuesday == "13:00-16:00" else "igen"]]}
+
+    def test_a_document_value_typed_as_the_other_side(self):
+        self.assertEqual(value_compare.transcribed([self.table("13:00-16:00")], self.TEXTS),
+                         [("T", "Tájékoztató szerint",
+                           [("Fül-orr-gégészet / Kedd", "13:00-16:00", "13:00 - 17:00",
+                             "/d/tajekoztato_03.docx")])])
+        # no true difference elsewhere: both columns agree with the documents as often
+        tie = self.table("13:00-16:00")
+        tie["rows"][0][3:] = ["8:00-12:00", "nem"]
+        self.assertEqual(value_compare.transcribed([tie], self.TEXTS),
+                         [("T", "Tájékoztató szerint / Nyilvántartás szerint",
+                           [("Fül-orr-gégészet / Kedd", "13:00-16:00", "13:00 - 17:00",
+                             "/d/tajekoztato_03.docx")])])
+
+    def test_the_documents_values_in_another_form_pass(self):
+        self.assertEqual(value_compare.transcribed([self.table("13–17")], self.TEXTS), [])
+
+
 class AgentTest(unittest.TestCase):
     """AJ8 (.64): every consulting hour marked different, the forms compared as text."""
 

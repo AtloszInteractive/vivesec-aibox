@@ -15,6 +15,10 @@ without hours, "-", "zárva", "closed"), dates, numbers.
     all_differ(outputs)        [(title, column, rows)]: a comparison table of at least
                                MIN_ROWS rows, every one "differs", whose values the code
                                cannot compare: a result that suspicious is not done
+    transcribed(outputs, texts)  [(title, column, [(row label, cell, written, path)])]:
+                               the compared column that holds the documents' values, rows
+                               of which hold another value than the document's line of
+                               the row writes
     header_cells(outputs, texts)  [(title, [(column, value)])]: cells holding a column
                                header of their own table or a heading of the documents
                                ("Consulting hours:") instead of a value
@@ -279,6 +283,95 @@ def all_differ(outputs):
         if _pair(headers, rows, {verdict}) is not None:
             continue    # verdicts() checks each row on its values
         out.append((title, headers[verdict], len(rows)))
+    return out
+
+
+def _named_in(label, line):
+    return re.search(r"(?<!\w)%s(?!\w)" % re.escape(label), line)
+
+
+def _written(row, skip, documents):
+    """(path, text) of what the documents [(path, folded lines, lines)] write for a row:
+    the one document that names a text cell of the row ("Fül-orr-gégészet"), its one line
+    that names another ("Csütörtök: 13:00 - 17:00"), read after that cell; None."""
+    labels = []
+    for index, value in enumerate(row):
+        if index not in skip and isinstance(value, str) and normalized(value) is None:
+            text = fold(value)
+            if len(text) > 1 and text not in labels:
+                labels.append(text)
+    for first in labels:
+        holders = [(path, lines, originals) for path, lines, originals in documents
+                   if any(_named_in(first, line) for line in lines)]
+        if len(holders) != 1:
+            continue
+        path, lines, originals = holders[0]
+        for other in labels:
+            if other == first:
+                continue
+            found = [(number, line) for number, line in enumerate(lines)
+                     if _named_in(other, line)]
+            if len(found) == 1:
+                number, line = found[0]
+                rest = line[_named_in(other, line).end():].lstrip(" :\t")
+                if normalized(rest):
+                    # the document's own words, when they read the same
+                    original = originals[number].split(":", 1)[-1].strip()
+                    return path, original if normalized(original) == normalized(rest) \
+                        else rest
+    return None
+
+
+def transcribed(outputs, texts=()):
+    """[(title, column, [(row label, cell, written, path)])]: a compared column of a
+    comparison table that holds what the documents write (the column agreeing with them
+    in the most rows) and rows of which hold another value than the document's line of
+    the row (.64-like run: the leaflet's "13:00 - 17:00" copied as the register's
+    "13:00-16:00", so a difference was lost)."""
+    documents = []
+    for path, text in texts or ():
+        originals = str(text or "").splitlines()
+        documents.append((path, [fold(line) for line in originals], originals))
+    out = []
+    if not documents:
+        return out
+    for title, headers, rows in _tables(outputs):
+        verdict, _ = _verdict_column(headers, rows)
+        if verdict is None:
+            continue
+        pair = _pair(headers, rows, {verdict})
+        if pair is None:
+            continue
+        skip = {verdict} | set(pair)
+        written = [_written(row, skip, documents) for row in rows]
+        results = {}
+        for column in pair:
+            agree, wrong = 0, []
+            for row, found in zip(rows, written):
+                if not found:
+                    continue
+                cell, said = normalized(row[column]), normalized(found[1])
+                if not _comparable(cell, said):
+                    continue
+                if cell == said:
+                    agree += 1
+                else:
+                    wrong.append((_label(row, skip), row[column], found[1], found[0]))
+            results[column] = (agree, wrong)
+        (best, (agree, wrong)), (second, (other, wrong_too)) = sorted(
+            results.items(), key=lambda item: -item[1][0])
+        if agree < max(2, PAIR_SHARE * len(rows)) or not wrong:
+            continue
+        column = headers[best]
+        if agree == other:
+            # both sides agree with the documents as often: the rows both hold another
+            # value than the document (the document's side typed as the other's)
+            both = {item[0] for item in wrong_too}
+            wrong = [item for item in wrong if item[0] in both]
+            column = "%s / %s" % (headers[min(best, second)], headers[max(best, second)])
+            if not wrong:
+                continue
+        out.append((title, column, wrong[:MAX_ITEMS]))
     return out
 
 

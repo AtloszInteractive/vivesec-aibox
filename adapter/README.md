@@ -3399,6 +3399,10 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   value columns the code reads in one form: time ranges, "8–12" = "8:00-12:00" =
   "08.00–12.00 óra", a day without hours "-" = "zárva" = "closed", dates, numbers)
   whose verdict contradicts the normalized values fails (`control_compare_verdict`);
+  a compared column holding what the documents write (the one agreeing with them in
+  most rows) fails on a row whose value is not the one the document writes on the
+  row's line (the document naming a text cell of the row, its line naming another:
+  "Csütörtök: 13:00 - 17:00"; `control_compare_source`);
   one of at least three rows that differs in every row while the code cannot compare
   its values (no list of exceptions) fails as suspicious
   (`control_compare_all_differ`); a cell holding its own column's header or a

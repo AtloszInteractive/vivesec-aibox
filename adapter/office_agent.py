@@ -3863,6 +3863,18 @@ class Task:
                 "a number written otherwise is the same value. Normalize both sides before " \
                 "comparing (or judge each row from its two values), and set these rows' " \
                 "verdict right."
+        # AJ8 (live run of the fix): the leaflet's "13:00 - 17:00" typed as "13:00-16:00"
+        for title, column, wrong in value_compare.transcribed(outputs, self.sources):
+            items = "; ".join("%s: %s, %s: %s" % (label, _shown(cell), _file_name(path),
+                                                  written)
+                              for label, cell, written, path in wrong)
+            add("item_written_" + title, "control_compare_source",
+                "%s: cells of the column %s hold another value than the document's line of "
+                "their row writes: %s" % (title, column, items), len(wrong),
+                table=title, column=column, items=items)
+            findings[-1]["hint"] = "Take each of these values as the document writes it on " \
+                "the line of its row (its own document, the line naming the row), never " \
+                "from the other side of the comparison, and judge the row again."
         for title, column, rows in value_compare.all_differ(outputs):
             add("item_differ_" + title, "control_compare_all_differ",
                 "%s: every one of its %d rows is marked as different in the column %s, and "
