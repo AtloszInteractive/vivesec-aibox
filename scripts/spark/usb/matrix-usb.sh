@@ -11,6 +11,7 @@
 #   sudo bash /media/<user>/<stick>/matrix-usb.sh install    everything: tools, models, installation, admin
 #        [--yes]                  overwrite an installed version without asking
 #        [--keep-os-password]     leave the OS user's password (else: a new one, in the report)
+#        [--timezone Area/City]   MATRIX_TIMEZONE of the box (else asked on a new matrix.conf; empty: the host's)
 #        [--report-dir DIR]       where the log and the report go (else /var/log/vivesec-matrix-usb/install-<time>)
 #   sudo bash .../matrix-usb.sh models                       only the models (stick or download; then: Updates tab)
 #   sudo bash .../matrix-usb.sh own-ollama                   switch an installed box to its own Ollama
@@ -194,6 +195,35 @@ confirm_overwrite() {
   esac
 }
 
+zone_known() {
+  [ -f "/usr/share/zoneinfo/$1" ] && [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$ ]]
+}
+
+choose_timezone() {
+  # MATRIX_TIMEZONE: the zone the box's schedules, dates and document stamps run in. A box
+  # abroad must not stay on the factory's UTC, and no zone is guessed: --timezone names it, else
+  # a person is asked once (an empty answer keeps the host's zone, UTC with a warning from the
+  # verify phase). The installer sets the host to it (timedatectl) and the containers' TZ.
+  local zone=$TIMEZONE answer
+  if [ -z "$zone" ]; then
+    zone=$(conf_value MATRIX_TIMEZONE)
+    [ -z "$zone" ] || { echo "MATRIX_TIMEZONE=$zone (matrix.conf)"; return 0; }
+    if [ "$NEW_CONF" != 1 ] || [ ! -t 0 ]; then
+      echo "MATRIX_TIMEZONE is not set: the host's zone ($(timedatectl show -p Timezone --value 2>/dev/null || echo '?')) stays; set it with install --timezone <Area/City>"
+      return 0
+    fi
+    while :; do
+      read -r -p "Time zone of this box, e.g. Europe/Berlin (Enter: keep the host's, now $(timedatectl show -p Timezone --value 2>/dev/null || echo '?')): " answer
+      [ -n "$answer" ] || { echo "MATRIX_TIMEZONE left empty"; return 0; }
+      if zone_known "$answer"; then zone=$answer; break; fi
+      echo "'$answer' is not an IANA time zone name (timedatectl list-timezones)"
+    done
+  fi
+  zone_known "$zone" || die "--timezone $zone is not an IANA time zone name (timedatectl list-timezones)"
+  set_conf MATRIX_TIMEZONE "$zone"
+  echo "MATRIX_TIMEZONE=$zone written to $CONF"
+}
+
 to_stick() {
   # The files into the stick's folder $1, each compared after the copy. No cp -p: a FAT or exFAT
   # stick takes no owner or mode, and cp -p then fails although the file is written.
@@ -272,11 +302,12 @@ finish() {
 }
 
 install_all() {
-  YES=0 KEEP_OS_PASSWORD=0 REPORT_DIR=
+  YES=0 KEEP_OS_PASSWORD=0 REPORT_DIR= TIMEZONE= NEW_CONF=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --yes) YES=1 ;;
       --keep-os-password) KEEP_OS_PASSWORD=1 ;;
+      --timezone) TIMEZONE=${2:?--timezone Area/City}; shift ;;
       --report-dir) REPORT_DIR=${2:?--report-dir DIR}; shift ;;
       *) die "install: unknown option $1" ;;
     esac
@@ -312,8 +343,10 @@ install_all() {
   else
     [ -f "$HERE/matrix.conf" ] || die "matrix.conf missing next to this script"
     install -D -m 600 "$HERE/matrix.conf" "$CONF"
+    NEW_CONF=1
     echo "$CONF installed from the stick"
   fi
+  choose_timezone
   local instance
   for instance in "$HERE"/instances/*.conf; do
     [ -f "$instance" ] || continue

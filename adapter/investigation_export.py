@@ -27,6 +27,7 @@ import time
 import unicodedata
 
 import orchestrator
+import recurrence
 import source_label
 import xlsx
 import xlsx_look
@@ -493,8 +494,8 @@ def build(inv, lang="en", conf=None, meta=None):
                        ("audit_id", "info_audit")):
         if meta.get(key):
             info.append([_t(field, lang), str(meta[key])])
-    info += [[_t("info_generated", lang), time.strftime("%Y-%m-%d %H:%M:%S %z",
-                                                        time.localtime(now))],
+    info += [[_t("info_generated", lang), "%s (%s)" % (
+                 time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(now)), recurrence.box_zone()[1])],
              [_t("info_by", lang), meta.get("user") or ""],
              [_t("info_note", lang), _t("note", lang)]]
     sheets.append({"name": _t("sheet_info", lang), "rows": info, "filter": False,

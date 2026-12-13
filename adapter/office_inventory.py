@@ -303,7 +303,7 @@ def _date(mtime):
     if not isinstance(mtime, (int, float)) or mtime <= 0:
         return None
     seconds = mtime / 1000.0 if mtime > 1e11 else float(mtime)
-    return time.strftime("%Y-%m-%d", time.gmtime(seconds))
+    return time.strftime("%Y-%m-%d", time.localtime(seconds))
 
 
 def tables(entries, roots, lang):

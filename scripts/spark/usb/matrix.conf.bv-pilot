@@ -14,6 +14,8 @@ MATRIX_MODEL_SOURCE=registry
 MATRIX_GEN_MODEL=qwen3.6:35b
 MATRIX_EMBED_MODEL=bge-m3
 MATRIX_NUM_CTX=65536
+# Time zone of the box (IANA name; README "Time zone"). Unset: the host's zone.
+#MATRIX_TIMEZONE=Europe/Berlin
 
 MATRIX_TUNNEL_PKI=partner-dev
 MATRIX_TUNNEL_PORT=7476

@@ -165,10 +165,15 @@ const M: Record<string, Tri> = {
     "Der Zeitplan wurde nicht gefunden: Er wurde möglicherweise gelöscht.",
   ],
   "Task scheduled": ["Feladat ütemezve", "Opgave planlagt", "Aufgabe geplant"],
-  "The next result is ready by {time} (time of the box).": [
-    "A következő eredmény elkészül: {time} (a box ideje).",
-    "Næste resultat er klar kl. {time} (boksens tid).",
-    "Das nächste Ergebnis ist fertig um {time} (Zeit der Box).",
+  "The next result is ready by {time}.": [
+    "A következő eredmény elkészül: {time}.",
+    "Næste resultat er klar kl. {time}.",
+    "Das nächste Ergebnis ist fertig um {time}.",
+  ],
+  "{time} (your time: {local})": [
+    "{time} (az Ön ideje: {local})",
+    "{time} (din tid: {local})",
+    "{time} (Ihre Zeit: {local})",
   ],
   "Schedule…": ["Ütemezés…", "Planlæg…", "Planen…"],
   "Schedule the task": ["A feladat ütemezése", "Planlæg opgaven", "Aufgabe planen"],
@@ -192,6 +197,11 @@ const M: Record<string, Tri> = {
     "a box ideje ({zone})",
     "boksens tid ({zone})",
     "Zeit der Box ({zone})",
+  ],
+  "Your browser is in {zone}: enter the time in the box's time zone.": [
+    "A böngészője időzónája: {zone}. Az időt a box időzónájában adja meg.",
+    "Din browser er i {zone}: angiv tidspunktet i boksens tidszone.",
+    "Ihr Browser steht auf {zone}: Geben Sie die Zeit in der Zeitzone der Box ein.",
   ],
   "The box starts the task earlier, at about {time}.": [
     "A box korábban, kb. {time}-kor indítja a feladatot.",

@@ -232,6 +232,8 @@ DEFAULTS = {
     "MATRIX_CLAMAV_ONLINE": "on",
     "MATRIX_DECK_RENDER": "on",
     "MATRIX_DECK_RENDER_PORT": "8086",
+    # IANA zone of the box ("Europe/Berlin"). Empty: the host's zone stays (no guess; UTC is warned about).
+    "MATRIX_TIMEZONE": "",
     "MATRIX_GATEWAY_PORT": "18476",
     "MATRIX_TUNNEL_PORT": "7476",
     "MATRIX_TUNNEL_PKI": "off",
@@ -600,6 +602,11 @@ def settings(conf_text="", env=None, read_instance=None):
     values.update(ports)
     if not values["MATRIX_NUM_CTX"].isdigit():
         raise InstallError("MATRIX_NUM_CTX must be a number")
+    # No fallback to UTC for a typo: a wrong zone would run every schedule at the wrong hour.
+    values["MATRIX_TIMEZONE"] = values["MATRIX_TIMEZONE"].strip()
+    if values["MATRIX_TIMEZONE"] and not zone_known(values["MATRIX_TIMEZONE"]):
+        raise InstallError("MATRIX_TIMEZONE must be an IANA time zone name such as Europe/Berlin "
+                           "(timedatectl list-timezones), not %r" % values["MATRIX_TIMEZONE"])
     # The GPU gate has no safe fallback: a wrong limit stops the installation (P5).
     for key, low in (("MATRIX_GPU_GATE_GRACE", 0), ("MATRIX_GPU_GATE_MAX_WAIT", 1)):
         raw = str(values[key]).strip()
@@ -1971,6 +1978,55 @@ def is_workspace(instance):
 
 
 _ZONE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2}$")
+ZONEINFO = Path("/usr/share/zoneinfo")
+
+
+def zone_known(name, zoneinfo=None):
+    """Is `name` an IANA zone name this machine knows? Where there is no zone database (a build
+    machine) only the form is checked; the Spark checks it against /usr/share/zoneinfo."""
+    zoneinfo = zoneinfo or ZONEINFO
+    if len(name) > 64 or not _ZONE_NAME.match(name):
+        return False
+    return not zoneinfo.is_dir() or (zoneinfo / name).is_file()
+
+
+def box_timezone(conf, etc=Path("/etc")):
+    """The zone the containers (TZ) and the host run in: MATRIX_TIMEZONE, else the host's own."""
+    return conf.get("MATRIX_TIMEZONE") or host_timezone(etc)
+
+
+UTC_ZONES = frozenset(("UTC", "Etc/UTC", "UCT", "Etc/UCT", "Zulu", "Etc/Zulu", "Universal", "Etc/Universal"))
+
+
+def timezone_warnings(conf, instances, host=None, container_zone=None):
+    """What the verify phase says about the box's time zone (never a failure: a box may be
+    meant for UTC). `host`: the host's zone (None: not known); `container_zone(instance)`: the TZ of
+    the instance's adapter container (None: unset)."""
+    asked = conf.get("MATRIX_TIMEZONE")
+    warnings = []
+    if asked and host and host != asked:
+        warnings.append("the host runs in %s but MATRIX_TIMEZONE=%s (rerun the core phase)" % (host, asked))
+    shown = host or asked
+    if shown in UTC_ZONES and not asked:
+        warnings.append("the box runs in UTC: schedules, case numbers and document stamps follow UTC, not "
+                        "the customer's clock; set MATRIX_TIMEZONE=<Area/City> in matrix.conf and rerun "
+                        "--only core")
+    for instance in instances:
+        zone = container_zone(instance) if container_zone else None
+        if host and (zone or "UTC") != host and not ({zone or "UTC", host} <= UTC_ZONES):
+            warnings.append("%s runs in %s but the host in %s (rerun --only core)"
+                            % (container_name(instance, "adapter"), zone or "UTC", host))
+    return warnings
+
+
+def phase_timezone(conf):
+    """MATRIX_TIMEZONE on the host as well, so a shell on the box and the containers read the
+    same clock. Empty: the host is left as it is."""
+    zone = conf.get("MATRIX_TIMEZONE")
+    if not zone or host_timezone() == zone:
+        return
+    run("timedatectl", "set-timezone", zone)
+    log("TIMEZONE_SET host %s" % zone)
 
 
 def host_timezone(etc=Path("/etc")):
@@ -2036,9 +2092,9 @@ def adapter_args(conf, rag_key, instance=None):
         env["ADAPTER_MAX_CONTEXT_TOKENS"] = profile["max_context_tokens"]
     if profile["spellcheck"]:
         env["ADAPTER_SPELLCHECK"] = profile["spellcheck"]
-    zone = host_timezone()
+    zone = box_timezone(conf)
     if zone:
-        # Saved file names and the office agent's result names carry the host's local time.
+        # Schedules, work calendar, case numbers and document stamps run in the box's zone.
         env["TZ"] = zone
     if instance["id"] != MAIN:
         # Its own update folder in its own data folder (/data/updates); the updater watches every
@@ -2352,6 +2408,7 @@ def phase_core(conf):
             raise InstallError("the sign-in service does not serve %s yet: run the auth phase first (--only auth)"
                                % ", ".join(missing or extra))
     prepare_company(conf)
+    phase_timezone(conf)
     for instance in selected_instances(conf):
         root = instance_root(instance)
         if not (root / "secrets" / "rag-api-key").is_file():
@@ -3731,6 +3788,10 @@ def phase_verify(conf):
         log("%s %s%s" % ("PASS" if ok else "FAIL", name, (" (%s)" % detail) if detail else ""))
 
     selected = selected_instances(conf)
+    for warning in timezone_warnings(
+            conf, selected, host_timezone(),
+            lambda instance: container_env(container_name(instance, "adapter"), "TZ")):
+        log("WARNING time zone: " + warning)
     if conf["MATRIX_PARTNER"] == "absent":
         left = partner_units_left()
         check("no Dokumentum AI unit runs or starts at boot (MATRIX_PARTNER=absent)", not left, ", ".join(left))
@@ -3926,6 +3987,8 @@ def status(conf):
         conf["MATRIX_GPU_GATE_MAX_BACKGROUND"], conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"],
         conf["MATRIX_HEAVY_WORKERS"]))
     print("dokumentum ai: %s" % conf["MATRIX_PARTNER"])
+    print("time zone: %s (MATRIX_TIMEZONE=%s, host %s)" % (
+        box_timezone(conf) or "UTC", conf.get("MATRIX_TIMEZONE") or "-", host_timezone() or "?"))
     for instance in all_instances(conf):
         paired = ""
         if instance["integration"] == PAIRED:

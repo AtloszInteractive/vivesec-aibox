@@ -14,7 +14,7 @@ import {
 } from "@/lib/auth/admin-client";
 import type { OfficeScheduleRule } from "@/lib/api/rag.functions";
 import { useLang } from "../i18n";
-import { ruleText, scheduleOutcomeText, skipReasonText } from "../schedule-text";
+import { boxTimeText, ruleText, scheduleOutcomeText, skipReasonText } from "../schedule-text";
 import { Badge, Button, Card, Notice, errorText, roomName } from "./ui";
 
 function stateBadge(schedule: AdminSchedule, tm: (text: string) => string) {
@@ -112,14 +112,21 @@ export function SchedulesTab() {
                         </div>
                         <div className="text-ink/50">
                           {s.recurrence
-                            ? ruleText(s.recurrence as unknown as OfficeScheduleRule, lang, tm)
+                            ? ruleText(
+                                s.recurrence as unknown as OfficeScheduleRule,
+                                lang,
+                                tm,
+                                data?.timezone,
+                              )
                             : ""}
                           {s.target ? ` · ${roomName(s.target)}` : ""}
                         </div>
                       </td>
                       <td className="py-2 pr-3">{s.owner.replace(/^local:/, "")}</td>
                       <td className="py-2 pr-3">
-                        {s.state === "active" ? (s.next_due_local ?? "—") : "—"}
+                        {s.state === "active" && s.next_due_local
+                          ? boxTimeText(s.next_due_local, data?.timezone ?? "", s.next_due, tm)
+                          : "—"}
                       </td>
                       <td className="py-2 pr-3">
                         {stateBadge(s, tm)}
@@ -132,7 +139,11 @@ export function SchedulesTab() {
                       </td>
                       <td className="py-2 pr-3 text-ink/70">
                         {last ?? "—"}
-                        {s.last?.at_local && <div className="text-ink/45">{s.last.at_local}</div>}
+                        {s.last?.at_local && (
+                          <div className="text-ink/45">
+                            {boxTimeText(s.last.at_local, data?.timezone ?? "", s.last.at, tm)}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2 text-right">
                         {(s.state === "active" || s.state === "paused") && (
