@@ -78,6 +78,20 @@ def with_extension(name, fmt):
     return base + _EXT.get(fmt, ".md")
 
 
+_NAME_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[ T_]\d{2}[-:.]\d{2}(?:[-:.]\d{2})?)?[ _-]+")
+
+
+def name_title(name):
+    """A saved file's name as the title of its document: no extension, no date stamp in
+    front ("2026-12-13 04-01 Contract review.pptx" -> "Contract review")."""
+    base = (name or "").strip()
+    for ext in _EXT.values():
+        if base.lower().endswith(ext):
+            base = base[: -len(ext)]
+            break
+    return _NAME_STAMP.sub("", base).replace("_", " ").strip()
+
+
 # ---------------------------------------------------------------------------
 # markdown -> blocks
 # ---------------------------------------------------------------------------
@@ -1070,6 +1084,12 @@ def _slide_table(block, lang):
             "align": [align[i] for i in keep], "note": note}
 
 
+_SLIDE_HEADING = re.compile(r"^(#{1,6})\s+(\S.*)$")
+_RULE_LINE = re.compile(r"^(?:-{3,}|\*{3,}|_{3,})$")
+_QUOTE_MARK = re.compile(r"^>\s?")
+_NUMBERED = re.compile(r"^\d{1,2}[.)]\s+")
+
+
 def parse_slides(text, lang="en"):
     """Markdown -> [{'title', 'bullets': [...], 'body': [...], 'chart': ..., 'table'?}].
 
@@ -1115,25 +1135,27 @@ def parse_slides(text, lang="en"):
             pending.append(line)
             continue
         flush()
-        if line.startswith("## "):
-            head = strip_markers(line[3:]).strip()
+        heading = _SLIDE_HEADING.match(line)
+        if heading and heading.group(1) == "#" and current is None:
+            title = strip_markers(heading.group(2)).strip()
+            continue
+        if heading:
+            head = strip_markers(heading.group(2)).strip().rstrip("#").strip()
             head = re.sub(r"^Slide\s+\d+\s*[:.\-]\s*", "", head)
             current = {"title": head, "bullets": [], "body": [], "chart": None}
             slides.append(current)
             continue
-        if line.startswith("# ") and current is None:
-            title = strip_markers(line[2:]).strip()
+        if not line or _RULE_LINE.match(line):
             continue
-        if not line:
-            continue
+        line = _QUOTE_MARK.sub("", line)
         clean = strip_markers(line)
         if current is None:
             current = {"title": title or "Slide 1", "bullets": [], "body": [],
                        "chart": None}
             slides.append(current)
-        bullet = clean.startswith(("- ", "* "))
+        bullet = clean.startswith(("- ", "* ")) or bool(_NUMBERED.match(clean))
         if bullet:
-            clean = clean[2:].strip()
+            clean = _NUMBERED.sub("", clean) if _NUMBERED.match(clean) else clean[2:].strip()
         if _CHART_HEADER_RE.match(clean):
             continue
         chart = parse_chart(clean)
@@ -2004,7 +2026,7 @@ def _pptx_core(title):
     )
 
 
-def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None):
+def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None, lang="en-US"):
     body = []
     for text, size, bold, bullet in paragraphs:
         props = ['<a:pPr marL="%d" indent="%d"%s>'
@@ -2013,10 +2035,10 @@ def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None):
         props.append('<a:buChar char="\u2022"/>' if bullet else "<a:buNone/>")
         props.append("</a:pPr>")
         body.append(
-            "<a:p>%s<a:r><a:rPr lang=\"en-US\" sz=\"%d\"%s dirty=\"0\">"
+            "<a:p>%s<a:r><a:rPr lang=\"%s\" sz=\"%d\"%s dirty=\"0\">"
             "<a:latin typeface=\"+mn-lt\"/></a:rPr>"
             "<a:t>%s</a:t></a:r></a:p>"
-            % ("".join(props), size, ' b="1"' if bold else "", escape(_xml_clean(text))))
+            % ("".join(props), lang, size, ' b="1"' if bold else "", escape(_xml_clean(text))))
     if not body:
         body.append("<a:p/>")
     return (
@@ -2030,7 +2052,7 @@ def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None):
 
 
 def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
-                head_fill="accent1", head_text="tx1", weights=None):
+                head_fill="accent1", head_text="tx1", weights=None, lang="en-US"):
     """A native table (a:tbl) of a header row and the rows -> (xml, its height).
     `align[i]` "r" right-aligns column i; the header takes the theme's accent; `weights`
     the columns' relative widths (column_widths)."""
@@ -2043,11 +2065,11 @@ def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
         right = ' algn="r"' if align and column < len(align) and align[column] == "r" else ""
         color = ('<a:solidFill><a:schemeClr val="%s"/></a:solidFill>' % head_text) if head else ""
         fill = ('<a:solidFill><a:schemeClr val="%s"/></a:solidFill>' % head_fill) if head else ""
-        return ('<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr%s/><a:r><a:rPr lang="en-US" '
+        return ('<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr%s/><a:r><a:rPr lang="%s" '
                 'sz="%d"%s dirty="0">%s<a:latin typeface="+mn-lt"/></a:rPr><a:t>%s</a:t></a:r>'
                 '</a:p></a:txBody>'
                 '<a:tcPr>%s%s</a:tcPr></a:tc>'
-                % (right, size, ' b="1"' if head else "", color, escape(_xml_clean(text)),
+                % (right, lang, size, ' b="1"' if head else "", color, escape(_xml_clean(text)),
                    "" if head else line, fill))
 
     heights = table_row_heights(header, rows, sum(widths), size, weights)
@@ -2100,28 +2122,103 @@ def render_pptx(text, title="", slides=None, logo=None, lang="en"):
 SUMMARY_TITLE = {"en": "Summary", "hu": "Összefoglaló", "da": "Resumé", "de": "Zusammenfassung"}
 _TABLE_ROWS = {"en": "{n} rows in the table", "hu": "{n} sor a táblázatban",
                "da": "{n} rækker i tabellen", "de": "{n} Zeilen in der Tabelle"}
+_ROWS_COUNT = {"en": "{n} rows", "hu": "{n} sor", "da": "{n} rækker", "de": "{n} Zeilen"}
 SUMMARY_MIN = 3             # content slides a deck needs for its summary slide
 SUMMARY_LINES = 6
-SUMMARY_CHARS = 140
+SUMMARY_CHARS = 170
+CARD_LINE = 220             # pptx_master.CARD_CHARS: a summary line longer than this fills no card
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÖŐÚÜŰÆØÅÄ])")
+_TABLE_GIST_ITEMS = 3
+_TABLE_GIST_ITEM_CHARS = 40
+_OVERVIEW = {"en": "Overview", "hu": "Áttekintés", "da": "Overblik", "de": "Überblick"}
+_HIGHEST = {"en": "Highest: {label} ({value})", "hu": "Legnagyobb: {label} ({value})",
+            "da": "Højest: {label} ({value})", "de": "Höchster Wert: {label} ({value})"}
+_LOWEST = {"en": "Lowest: {label} ({value})", "hu": "Legkisebb: {label} ({value})",
+           "da": "Lavest: {label} ({value})", "de": "Niedrigster Wert: {label} ({value})"}
+# a cell that is only a figure with its unit ("4 850 000 Ft", "12,5%"), not a clause number
+_FIGURE_CELL = re.compile(
+    r"^[-+]?\d{1,3}(?:[ \u00a0\u202f.]\d{3})*(?:,\d+)?(?:\s*%|(?:\s*[^\W\d_]{1,6}\.?){0,2})$|"
+    r"^[-+]?\d+(?:[.,]\d+)?(?:\s*%|(?:\s*[^\W\d_]{1,6}\.?){0,2})$")
+_CLAUSE_NUMBER = re.compile(r"^\d{1,2}\.\d{1,2}$")
+CHART_ROWS = (3, 8)         # rows a table needs (at most) for the chart of its figures
 
 
 def gist(text, limit=SUMMARY_CHARS):
-    """The first sentence of `text`, cut at a word ("…") when longer than `limit`."""
+    """The first sentence of `text`; when longer than `limit`, the part after its colon when
+    that is a sentence of its own, else cut at a word ("…")."""
     first = _SENTENCE_END.split(str(text or "").strip(), 1)[0].strip()
     if len(first) <= limit:
         return first
+    tail = first.partition(": ")[2].strip()
+    if 20 <= len(tail) <= limit:
+        return tail[:1].upper() + tail[1:]
     return first[:limit].rsplit(" ", 1)[0].rstrip(",;:\u2013- ") + "\u2026"
+
+
+def _table_gist(table, lang):
+    """What a slide of a table alone says: its row count and the first items of its first
+    column ("7 rows: 1.4 Fee, 6.2 Payment term, 6.3 Interest (+4)")."""
+    rows = table.get("rows") or []
+    items = [str(row[0]).strip() for row in rows[:_TABLE_GIST_ITEMS] if row and str(row[0]).strip()]
+    count = _TABLE_ROWS[lang].format(n=len(rows))
+    if not items or any(len(item) > _TABLE_GIST_ITEM_CHARS or _figure(item) for item in items):
+        return count
+    more = len(rows) - len(items)
+    return "%s: %s%s" % (_ROWS_COUNT[lang].format(n=len(rows)), ", ".join(items),
+                         " (+%d)" % more if more > 0 else "")
+
+
+def _figure(cell):
+    cell = str(cell).strip()
+    return bool(_FIGURE_CELL.match(cell)) and not _CLAUSE_NUMBER.match(cell)
+
+
+def _table_chart(slide, lang):
+    """The chart slide of a table's first column of figures (the labels in its first
+    column), or None: CHART_ROWS rows, every cell of the column a figure with its unit,
+    only the ones the answer's own table shows. It follows the table's slide; a master
+    without a chart layout leaves it out ("needs")."""
+    table = slide.get("table") or {}
+    header, rows = table.get("header") or [], table.get("rows") or []
+    if len(header) < 2 or not CHART_ROWS[0] <= len(rows) <= CHART_ROWS[1] or \
+            len({str(row[0]).strip() for row in rows if row}) != len(rows) or \
+            any(not row or _figure(row[0]) for row in rows):
+        return None
+    for column in range(1, len(header)):
+        cells = [row[column] if column < len(row) else "" for row in rows]
+        # one unit down the column: "290 000 Ft", "15 nap" and "12 %" are no scale
+        if not all(_figure(cell) for cell in cells) or len(
+                {re.sub(r"[-+\d\s.,\u00a0\u202f]", "", str(cell)).lower() for cell in cells}) > 1:
+            continue
+        values = [_chart_value(str(cell)) for cell in cells]
+        if any(value is None for value in values) or len(set(values)) < 2:
+            continue
+        points = [{"label": str(row[0]).strip(), "display": str(cell).strip(), "value": value}
+                  for row, cell, value in zip(rows, cells, values)]
+        high = max(points, key=lambda p: p["value"])
+        low = min(points, key=lambda p: p["value"])
+        return {"title": str(header[column]).strip() or str(slide.get("title") or ""),
+                "chart": {"unit": str(header[column]).strip(), "points": points},
+                "bullets": [_HIGHEST[lang].format(label=high["label"], value=high["display"]),
+                            _LOWEST[lang].format(label=low["label"], value=low["display"])],
+                "body": [], "needs": "chart_layout"}
+    return None
 
 
 def answer_deck(slides, title, lang="en"):
     """AH2: the deck of a saved answer: a cover with `title` first, a summary slide after
     it when there are SUMMARY_MIN content slides or more (each slide's title and the first
-    sentence of its text, or its table's row count), the sources slide last ("final")."""
+    sentence of its text, or what its table holds), the sources slide last ("final"). A
+    table of figures gets a chart slide after it (the first one only); a first slide that
+    carries the title of the cover is the "overview"."""
     lang = normalize_lang(lang)
     slides = [dict(slide) for slide in slides]
     if slides and slides[-1].get("title") == SOURCES_TITLE[lang] and len(slides) > 1:
         slides[-1]["final"] = True
+    covered = bool(title) and not (slides and slides[0].get("cover"))
+    if covered and slides and str(slides[0].get("title") or "").strip().lower() == \
+            title.strip().lower():
+        slides[0]["title"] = _OVERVIEW[lang]
     content, seen = [], set()
     for slide in slides:
         name = str(slide.get("title") or "")
@@ -2130,7 +2227,7 @@ def answer_deck(slides, title, lang="en"):
         seen.add(name)
         content.append(slide)
     out = []
-    if title and not (slides and slides[0].get("cover")):
+    if covered:
         out.append({"cover": True, "title": title, "bullets": [], "body": []})
     lines = []
     for slide in content:
@@ -2138,9 +2235,9 @@ def answer_deck(slides, title, lang="en"):
         text = next((line for line in list(slide.get("bullets") or []) +
                      list(slide.get("body") or []) if str(line).strip()), "")
         if text:
-            line = gist(text)
+            line = gist(text, max(40, min(SUMMARY_CHARS, CARD_LINE - len(name) - 2)))
         elif slide.get("table"):
-            line = _TABLE_ROWS[lang].format(n=len(slide["table"].get("rows") or []))
+            line = _table_gist(slide["table"], lang)
         else:
             continue
         lines.append("%s: %s" % (name, line) if name else line)
@@ -2149,7 +2246,15 @@ def answer_deck(slides, title, lang="en"):
             for slide in content):
         out.append({"title": SUMMARY_TITLE[lang], "bullets": lines[:SUMMARY_LINES], "body": [],
                     "summary": True})
-    return out + slides
+    drawn = any(slide.get("chart") for slide in slides)
+    for slide in slides:
+        out.append(slide)
+        if not drawn and slide.get("table") and not slide.get("final"):
+            chart = _table_chart(slide, lang)
+            if chart:
+                out.append(chart)
+                drawn = True
+    return out
 
 
 def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None, logo=None,

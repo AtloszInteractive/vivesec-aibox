@@ -4656,6 +4656,22 @@ sample's old one.
   engine's). A master without a layout with a title and a body, or one whose XML
   prefixes cannot be kept, falls back to the own report
   (`template_fallback`, `no_layout` / `master_unsupported` / `master_invalid`).
+- **The deck of a letter or another text result, and of a saved chat answer** (50/5,
+  AI6). A letter's address block and salutation are the presenter's notes, not a slide;
+  a paragraph without a title of its own gets "Background" (then "Details"), never
+  "Result", and its sentences are whole bullets that go on over `Title (2/2)` slides, not
+  into the notes; a first sentence that is a noun phrase and a relative clause ("Red
+  deviations, which only the partner may allow.") titles the slide. The tables the task
+  calculated behind a text (`report.data_tables`, the workbook's sheets) follow the text
+  as native tables under their names (at most 6, a repeated one once, the columns as wide
+  as their text; the first with figures gets a chart slide). A saved chat answer always has
+  a cover (its title, else the file's name without the date stamp, `docgen.name_title`);
+  `###`..`######` headings start slides like `##`, numbered points are bullets, no
+  Markdown mark stays on a slide; the summary slide's lines are whole sentences (a table
+  alone: its row count and first items), a first slide with the cover's title is the
+  "overview", and a table whose first column of figures shares one unit gets a chart slide
+  (a master with a chart layout). Table cells and text boxes carry the deck's language
+  (`hu-HU`), not `en-US`.
 - **A deck on the requested outline** (E32b, `deck_outline.py`). When the request
   lists the slides (`1. dia: ..., 2. dia: ...`, `Slide 1: ...`, `Folie 1: ...`,
   `Dias 1: ...`, or a numbered/bulleted list after a word about slides), or a
