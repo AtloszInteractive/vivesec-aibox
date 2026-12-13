@@ -787,6 +787,29 @@ TEXT = {
         "med {items})",
         "{table}: keine Zeile wiederholt eine andere in allen Spalten (wiederholte Zeilen: "
         "{n}, mit {items})"),
+    # 52/3 (AJ3): the rows with no key are no group of their own (group_checks.py)
+    "control_empty_group": (
+        "{table}: the rows with no \u201c{column}\u201d form no group of their own ({n} rows of "
+        "the file have none; the engine marked their row as not given)",
+        "{table}: a(z) \u201e{column}\u201d nélküli sorok nem alkotnak külön csoportot (a fájl "
+        "{n} sorában nincs megadva; a rendszer a sorukat \u201enincs megadva\u201d jelöléssel "
+        "látta el)",
+        "{table}: rækkerne uden \u00bb{column}\u00ab danner ikke en egen gruppe ({n} rækker i "
+        "filen mangler den; systemet har markeret deres række som ikke angivet)",
+        "{table}: die Zeilen ohne \u201e{column}\u201c bilden keine eigene Gruppe ({n} Zeilen "
+        "der Datei haben keinen Wert; das System hat ihre Zeile als nicht angegeben "
+        "markiert)"),
+    "control_group_inherited": (
+        "{table}: the group of the rows with no \u201c{group}\u201d takes no value of another "
+        "group in the column \u201c{column}\u201d (taken: {items}; the engine emptied it)",
+        "{table}: a(z) \u201e{group}\u201d nélküli sorok csoportja nem kapja meg egy másik "
+        "csoport értékét a(z) \u201e{column}\u201d oszlopban (átvett érték: {items}; a "
+        "rendszer törölte)",
+        "{table}: gruppen af rækker uden \u00bb{group}\u00ab får ingen værdi fra en anden gruppe "
+        "i kolonnen \u00bb{column}\u00ab (overtaget: {items}; systemet har fjernet den)",
+        "{table}: die Gruppe der Zeilen ohne \u201e{group}\u201c übernimmt keinen Wert einer "
+        "anderen Gruppe in der Spalte \u201e{column}\u201c (übernommen: {items}; das System hat "
+        "ihn entfernt)"),
     "control_item_mislabel": (
         "{table}: an item that expires within the period is not called expired ({items})",
         "{table}: a projekt alatt lejáró tétel nem szerepel lejártként ({items})",
