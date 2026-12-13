@@ -3108,7 +3108,9 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   commitment is empty or says there is none becomes "missing" (the column's own
   wording, or "No commitment"); a marketing claim becomes "Not verified". A
   commitment must match its requirement in content: a subject word (stems, acronyms
-  such as SMS or WCAG, the synonym groups of `SYNONYMS`: availability / uptime,
+  such as SMS or WCAG, designations of capitals and digits such as IP68 or DN400,
+  which match only themselves (51/3: UC20 K04 "IP68" fell as off-subject), the
+  synonym groups of `SYNONYMS`: availability / uptime,
   repair / fix, WCAG / accessibility…) and its figures (a figure below "at least",
   above "at most" or "within" is a deviation, "Eltérés"). A commitment of another
   subject (the .49 run: the technical description's points laid next to the
@@ -3296,7 +3298,9 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   "met" brings its "computed by the system" note there, and its at-hand yes/no column
   ("igazolás előkészítve") turns "nem" for an open item and "igen" for a met one whose
   source the matrix names.
-  A commitment column headed only "állítás" (statement) is a commitment too; a
+  A commitment column headed only "állítás" (statement) is a commitment too, but not
+  one that names the person answering for the row ("Felelős (nem igazolható
+  állítás)", empty on the met rows; 51/3); a
   commitment naming no subject but the requirement itself ("standard 6 hét (100 db-ig),
   a kérdés 8 hétben 85 db-ot kér") is its own requirement's when its figures cover the
   requirement's units, and an inline verdict made met takes the column's own yes word

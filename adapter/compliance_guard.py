@@ -13,7 +13,8 @@ such a matrix and keeps a "met" only when the row's own commitment backs it by c
 - marketing: the row is classed as a marketing claim (a cell starting so, or a
   "marketing?" column saying yes): "Not verified".
 - off_subject: the commitment shares no subject word with its requirement (a word stem,
-  an acronym such as SMS or WCAG, or a word of the same SYNONYMS group: WCAG /
+  an acronym such as SMS or WCAG, a designation such as IP68 (only itself, not IP65), or
+  a word of the same SYNONYMS group: WCAG /
   accessibility): it is another requirement's. Its text leaves the row (a note takes its
   place in the commitment, source and reasoning cells) and the status becomes "Not
   verified". A bare figure or reference ("4", "1.7") names no subject: the row's
@@ -89,6 +90,9 @@ EPSILON = 1e-9
 
 _WORD = re.compile(r"[a-z0-9]+")
 _LETTERS = re.compile(r"[^\W\d_]+")
+# 51/3 (AI22, UC20 K04): a designation of capitals and digits ("IP68", "DN400", "EN54")
+# names its subject; a code of one letter ("K04", "Q2") does not
+_DESIGNATION = re.compile(r"(?<!\w)[A-Z]{2,5}\d{1,5}(?!\w)")
 _NUMBER = re.compile(r"(?<![\w.,])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,](\d+))?(?!\d)"
                      r"\s*(%|[a-z]+)?")
 _BOUND_TOKEN = re.compile(r"[a-z]+|\u2265|\u2264|>=|<=")
@@ -121,6 +125,9 @@ _COMMITMENT_HEADERS = ("vallal", "ajanlat", "ajanlott", "commitment", "offer", "
 _COMMITMENT_WEAK = ("megold", "muszak", "modja", "proposal", "proposed", "solution", "losung",
                     "losning", "vendor", "supplier", "szallit")
 _SOURCE_HEADERS = ("forras", "hivatkoz", "source", "reference", "quelle", "kilde", "fundst")
+# 51/3 (AI22, UC20 K04): the person who answers for a row ("Felelős (nem igazolható
+# állítás)") is no commitment, though its header names a statement
+_OWNER_HEADERS = ("felelos", "responsib", "owner", "verantwort", "zustandig", "ansvar")
 # words a commitment names the requirement itself by ("a kérdés 8 hetet kér"), no subject
 _REQUIREMENT_WORDS = ("kerdes", "kovetelm", "kert", "elvar", "question", "requir", "asked",
                       "frage", "anforder", "geforder", "sporgsmal", "krav")
@@ -484,10 +491,12 @@ def _empty(value):
 
 
 def _subjects(text):
-    """The words of a cell that name its subject: content words and acronyms."""
+    """The words of a cell that name its subject: content words, acronyms and
+    designations ("IP68")."""
     raw = str(text if text is not None else "")
     found = {fold(token) for token in _LETTERS.findall(raw)
              if 3 <= len(token) <= 6 and token.isupper()}
+    found |= {fold(token) for token in _DESIGNATION.findall(raw)}
     for word in _WORD.findall(fold(raw)):
         if (len(word) < MIN_WORD or not word.isalpha() or word.startswith(_GENERIC)
                 or word in _UNIT_OF or word in _NUMBER_WORDS):
@@ -1154,6 +1163,8 @@ def _excepted(asked_text, texts):
 def _same(a, b):
     if a == b:
         return True
+    if not (a.isalpha() and b.isalpha()):
+        return False    # a designation matches only itself (IP68, not IP65)
     group = _group(a)
     if group is not None and group == _group(b):
         return True
@@ -1291,7 +1302,7 @@ def _roles(columns, labels, rows):
                   if (has(column, _COMMITMENT_HEADERS) or has(column, _COMMITMENT_WEAK)
                       or valued(column, _STANDARD_HEADERS))
                   and column not in requirement and not has(column, _ID_HEADERS)
-                  and not has(column, _SOURCE_HEADERS)]
+                  and not has(column, _SOURCE_HEADERS) and not has(column, _OWNER_HEADERS)]
     if inline:
         commitment = [status_column] + commitment
     source = [column for column in others
@@ -3225,7 +3236,8 @@ def _register_roles(columns, labels):
              "source": [], "reasons": []}
     for column in columns:
         header = _header(column, labels.get(column))
-        if _has(header, _COMMITMENT_HEADERS + ("valal",)):
+        if _has(header, _COMMITMENT_HEADERS + ("valal",)) and \
+                not _has(header, _OWNER_HEADERS):
             roles["commitment"].append(column)
         elif _has(header, _SOURCE_HEADERS):
             roles["source"].append(column)
