@@ -39,6 +39,7 @@ import unicodedata
 
 import llm
 import pptx_master
+import spelling
 import task_report
 
 VERSION = 2
@@ -100,6 +101,116 @@ def mark_text(lang):
     """The placeholder of a figure no source holds, in the report's language."""
     return llm.FILL_MARKS.get(task_report.LANG_NAMES.get(lang, "English"),
                               llm.FILL_MARKS["English"])
+
+
+# -- the words the model may bring ----------------------------------------------------------
+
+_WORD = re.compile(r"[^\W\d_]+")
+_STEM = 5
+MIN_VETTED = 4          # shorter words are not asked about
+MIN_SHARED_STEMS = 2    # stems a slide line shares with the sentence that replaces it
+
+
+def _clip(text, limit):
+    """`text` cut at a word boundary to at most `limit` characters."""
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    if not text[limit].isspace():
+        head = cut.rsplit(None, 1)
+        cut = head[0] if len(head) == 2 else cut
+    return cut.rstrip(",;:\u2013- ")
+
+
+class Vocabulary:
+    """AJ13 (52/13): the words a slide may hold. A model that shortens or rewords the
+    report's text for a slide can bring a word nobody wrote ("thassalasság"). A word of the
+    report, the request, the outline or the sources (or one that begins like one of them:
+    "visszaküldés" for "visszaküldések") stays; any other word is asked of the dictionary of
+    the language (spelling.rejected); a dictionary that cannot answer keeps the text. A line
+    with such a word is replaced by the report's own sentence it says, cut at a word
+    boundary, else left out. Only for the languages with a dictionary."""
+
+    def __init__(self, lang, texts, sentences=()):
+        self.lang = lang
+        self.name = task_report.LANG_NAMES.get(lang, "")
+        self.active = bool(spelling.lang_code(self.name))
+        self.words, self.stems = set(), set()
+        for text in texts:
+            for word in _WORD.findall(str(text or "")):
+                word = word.casefold()
+                self.words.add(word)
+                if len(word) > _STEM:
+                    self.stems.add(word[:_STEM])
+        self.sentences = [sentence for sentence in sentences if sentence]
+        self.asked = {}
+        self.blind = False
+
+    def _known(self, word):
+        return word in self.words or (len(word) > _STEM and word[:_STEM] in self.stems)
+
+    def invented(self, text):
+        """The words of `text` that no source holds and the dictionary rejects. A dictionary
+        that cannot tell (rag_service unavailable) rejects nothing: the text stays."""
+        if not self.active or self.blind:
+            return []
+        suspects = [word.casefold() for word in _WORD.findall(str(text or ""))
+                    if len(word) >= MIN_VETTED and not word.isupper()]
+        suspects = list(dict.fromkeys(word for word in suspects if not self._known(word)))
+        fresh = [word for word in suspects if word not in self.asked]
+        if fresh:
+            found = spelling.rejected(fresh, self.name)
+            if found is None:
+                self.blind = True
+                return []
+            for word in fresh:
+                self.asked[word] = word in found
+        return [word for word in suspects if self.asked[word]]
+
+    def _stems(self, text):
+        return {word.casefold()[:_STEM] for word in _WORD.findall(text)
+                if len(word) >= MIN_VETTED}
+
+    def own(self, text, limit):
+        """The report's sentence `text` says most of, cut to `limit`, or "" when none."""
+        mine = self._stems(text)
+        best, share = "", 0
+        for sentence in self.sentences:
+            shared = len(mine & self._stems(sentence))
+            if shared > share:
+                best, share = sentence, shared
+        return _clip(best, limit) if share >= min(MIN_SHARED_STEMS, len(mine)) else ""
+
+    def vet(self, text, limit):
+        """`text` when every word is a known one, else the report's own sentence, else ""."""
+        if not text or not self.invented(text):
+            return text
+        replaced = self.own(text, limit)
+        return replaced if replaced and not self.invented(replaced) else ""
+
+
+def vocabulary_of(report, result, query, outline_text, texts, store, company=""):
+    """The Vocabulary of a deck: the report's own text and tables, the request, the outline,
+    the company and the sources."""
+    parts = [report.get("title"), report.get("summary"), query, outline_text, company,
+             task_report._script_sources(result, store, texts)]
+    sentences = []
+    for section in report.get("sections") or []:
+        parts += [section.get("heading"), section.get("text")]
+        for line in task_report._deck_lines(section.get("text")):
+            sentences += task_report._plain_sentences(line)
+    for line in task_report._deck_lines(report.get("summary")):
+        sentences += task_report._plain_sentences(line)
+    for key in ("assumptions", "not_covered"):
+        parts += list(report.get(key) or [])
+    parts += [question.get("question") for question in report.get("open_questions") or []]
+    for table in report.get("tables") or []:
+        parts += [table.get("name")] + [str(column) for column in table.get("columns") or []]
+        parts += [cell for row in table.get("rows") or [] for cell in row
+                  if isinstance(cell, str)]
+    parts += [mark_text(report.get("lang"))]
+    return Vocabulary(report.get("lang"), parts, sentences)
 
 
 # -- the outline ----------------------------------------------------------------------------
@@ -416,6 +527,13 @@ def _scale_stated(scale, units):
                if factor == scale for word in words)
 
 
+def _vetted(text, grounding, limit):
+    """`text` with the words of the report's vocabulary only (Vocabulary.vet), cut at a word
+    boundary to `limit`; `grounding` carries the vocabulary of the deck being planned."""
+    vocabulary = getattr(grounding, "vocabulary", None)
+    return _clip(vocabulary.vet(text, limit) if vocabulary is not None else text, limit)
+
+
 def _bullets(value, grounding, mark, units=""):
     """The bullets with every ungrounded figure replaced by the placeholder. "2 117 millió
     Ft" is grounded when the table holds 2 117 and the request, the outline or a table
@@ -429,7 +547,9 @@ def _bullets(value, grounding, mark, units=""):
                             and _scale_stated(scale, units))]
             for start, end in reversed(bad):
                 line = line[:start] + mark + line[end:]
-            out.append(line[:MAX_BULLET])
+            line = _vetted(line, grounding, MAX_BULLET)
+            if line:
+                out.append(line)
     return out[:MAX_BULLETS]
 
 
@@ -455,12 +575,14 @@ def _fill(report, query, outline, outline_text, company, texts, grounding, model
             entry = entry if isinstance(entry, dict) else {}
             table = entry.get("table")
             slides.append({
-                "title": task_report._plain(entry.get("title"), MAX_TITLE).replace("\n", " "),
+                "title": _vetted(task_report._plain(entry.get("title"), MAX_TITLE).replace(
+                    "\n", " "), grounding, MAX_TITLE),
                 "bullets": _bullets(entry.get("bullets"), grounding, mark, units),
                 "table": table if isinstance(table, str) and table in tables else None})
         if not outline and not any(slide["title"] for slide in slides):
             return None, ["the slides have no titles"]
-        head = task_report._plain(data.get("title"), MAX_TITLE).replace("\n", " ")
+        head = _vetted(task_report._plain(data.get("title"), MAX_TITLE).replace("\n", " "),
+                       grounding, MAX_TITLE)
         name = data.get("company")
         return {"slides": slides, "title": head,
                 "company": name.strip()[:MAX_TITLE] if isinstance(name, str) else ""}, []
@@ -529,7 +651,7 @@ MAX_NOTES = 1200
 def _ground(text, grounding, mark, units, limit=MAX_BULLET):
     """One line of text with every ungrounded figure replaced by the placeholder."""
     lines = _bullets([" ".join(str(text or "").split())], grounding, mark, units)
-    return (lines[0] if lines else "")[:limit]
+    return _clip(lines[0] if lines else "", limit)
 
 
 def _chart_spec(value, tables):
@@ -784,6 +906,7 @@ def _plan(report, result, query, texts, model, company, store, sample):
     grounding.add_text(query)
     grounding.add_text(outline_text)
     name = company_name(company)
+    grounding.vocabulary = vocabulary_of(report, result, query, outline_text, texts, store, name)
     if not outline and not outline_text:
         found = _design(report, query, name, texts, grounding, model)
         return _designed(report, found, query, name) if found else None
