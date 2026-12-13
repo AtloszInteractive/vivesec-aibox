@@ -3267,6 +3267,16 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   a kérdés 8 hétben 85 db-ot kér") is its own requirement's when its figures cover the
   requirement's units, and an inline verdict made met takes the column's own yes word
   ("Igen: ...").
+  50/9 (AI10): the tables of the items' own states (the matrix, a checklist, a table
+  whose rows hold the item's requirement) follow the list of deviations, the one source
+  of the deviations: an item it holds is open there even when the matrix said met (the
+  list named as the reason), an open state whose own row's source or value keeps the
+  requirement by the engine's comparison ("Standard vállalás: 100 db-ig 6 hét" for
+  "85 db 8 héten belül") turns met with the "computed by the system" note and leaves the
+  lists of exceptions, and no row stays without a state (the matrix's or a rule's
+  verdict, else "not verified"; the cell's own words such as "nem kötelező" stay beside
+  it). A short deviation word ("ELTÉR") is an open state, and a leading "szintén" /
+  "also" does not hide a verdict ("szintén teljesül").
   The planner's question about a code past the last one of a list the
   documents hold ("Van-e KOV-13?" beside KOV-01..KOV-12, `item_checks.beyond_lists`) is
   dropped with a note; a gap inside the list is still asked. A question whether to
