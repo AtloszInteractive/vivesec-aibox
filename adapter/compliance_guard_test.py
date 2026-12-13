@@ -457,6 +457,68 @@ class RowConsistencyTest(unittest.TestCase):
                              for fix in fixes.values() for cell in fix["cells"]))
 
 
+class MetKeptTest(unittest.TestCase):
+    """51/3 (AI22, UC20 K04): the step's review let a met IP68 fall. "IP68" was no subject
+    word (the digits cut it to "IP"), so "IP68, belső akkreditált laborvizsgálat, érvényes"
+    shared nothing with "IP68 védettség": off_subject, "nem igazolható", and K04 on the
+    list of deviations. And a responsible person's column was read as the commitment."""
+    COLUMNS = ["Kerdesazon", "Kategoriak", "kerdes", "kotelezo", "Elvartigazolas",
+               "Tenylegesertek", "Ertekeles", "Forras"]
+
+    def review(self, data):
+        return {data[fix["row"]][0]: fix for fix in guard.review(self.COLUMNS, {}, data,
+                                                                 "Hungarian")}
+
+    def test_a_designation_names_its_subject(self):
+        data = rows(
+            ("K01", "Minőségirányítás", "Rendelkezik-e az ajánlattevő ISO 9001 "
+             "tanúsítvánnyal?", "igen", "tanúsítvány másolat",
+             "ISO 9001:2015, érvényes 2028-04-30-ig", "teljesít", "TAN-ISO-01"),
+            ("K04", "Műszaki", "IP68 védettség", "igen", "vizsgálati jegyzőkönyv",
+             "IP68, belső akkreditált laborvizsgálat, érvényes", "teljesít", "TAN-IP-02"),
+            ("K08", "Műszaki", "EN54 szerinti kivitel", "igen", "termékleírás",
+             "EN54-es kivitel", "teljesít", "TL-DFM400"))
+        self.assertEqual(self.review(data), {})
+
+    def test_another_designation_is_another_subject(self):
+        # a figure in a designation matches only itself: IP65 does not keep IP68, and
+        # a one-letter code ("K04") names no subject
+        data = rows(
+            ("K04", "Műszaki", "IP68 védettség", "igen", "vizsgálati jegyzőkönyv",
+             "IP65, laborvizsgálat", "teljesít", "TAN-IP-02"),
+            ("K05", "Műszaki", "IP68 védettség", "igen", "vizsgálati jegyzőkönyv",
+             "K05 laborvizsgálat", "teljesít", "TAN-IP-02"))
+        fixes = self.review(data)
+        self.assertEqual({code: fix["reason"] for code, fix in fixes.items()},
+                         {"K04": "off_subject", "K05": "off_subject"})
+        self.assertFalse(guard._same("ip68", "ip65"))
+        self.assertFalse(guard._same("en5412", "en5413"))
+
+    def test_the_owner_of_a_row_is_no_commitment(self):
+        # after run 3: the status in "Vállalás", the source cells beside it, and a
+        # "Felelős (nem igazolható állítás)" column empty on the met rows: every met row
+        # fell to "nincs vállalás" (no_commitment)
+        columns = ["kerdes_azon", "kategoria", "kerdes", "kotelezo", "vallalas",
+                   "forrasdokumentum", "forrasreszlet", "allasertek",
+                   "felelos_nem_igazolhato_allitas"]
+        labels = dict(zip(columns, ["kerdes_azon", "kategoria", "kerdes", "kotelezo",
+                                    "Vállalás", "Forrásdokumentum", "Forrásrészlet",
+                                    "Álláserték", "Felelős (nem igazolható állítás)"]))
+        data = rows(
+            ("K04", "Műszaki", "IP68 védettség", "igen", "teljesül",
+             "uc20_tanusitvany_nyilvantartas", "TAN-IP-02, IP68 vizsgálati jegyzőkönyv, "
+             "érvényes", "IP68, érvényes", ""),
+            ("K09", "Kereskedelmi", "Jótállás legalább 24 hónap", "igen", "teljesül",
+             "UC20__ajanlati_sablon_AS-05.md", "AS-05 standard vállalás: Jótállás 24 hónap",
+             "24 hónap", ""),
+            ("K03", "Műszaki", "Mérési pontosság legalább ±0,3% a névleges tartományban",
+             "igen", "nem teljesül", "UC20__termekleiras_DFM-400_v3.2.md",
+             "TL-DFM400: Pontosság = ±0,5%", "±0,5%", "Hajdú Bálint műszaki vezető"))
+        self.assertNotIn("felelos_nem_igazolhato_allitas",
+                         guard.row_roles(columns, labels, data)["commitment"])
+        self.assertEqual(guard.review(columns, labels, data, "Hungarian"), [])
+
+
 class DeviationListTest(unittest.TestCase):
     """34/2: the .52 runs. UC20: a deviation list against the house's standard values
     ("Standard érték", "Eltérés": "nincs eltérés") said "no deviation" for a 48-hour SLA
