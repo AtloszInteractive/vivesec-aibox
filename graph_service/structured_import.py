@@ -61,7 +61,7 @@ from domain_profile import normalize_value
 from extraction import LocalEntity, fold
 from resolution import _attr_value
 from ingest import parse_document_payload
-from model import KEY_ONLY_ATTR, PERSON_KEY_ATTR, PROTECTED_DIR, RECORD_KIND
+from model import KEY_ONLY_ATTR, PERSON_KEY_ATTR, PROTECTED_DIR, RECORD_KIND, is_protected
 import table_formats
 from person_key import iso_date, person_key
 
@@ -173,6 +173,9 @@ class Record:
         self.relations: list[dict] = []
         self.acl_value = ""
         self.title_value = ""
+        # The whole open row, [[column, value], ...] (Document.values); None
+        # unless the source keeps it (`table`).
+        self.values: list[list[str]] | None = None
 
     def has_protected(self) -> bool:
         return any(item.get("protected") for item in self.entities.values()) \
@@ -335,6 +338,11 @@ def plan_import(profile: dict, source: dict, header: list[str], rows, salt: byte
     hidden.discard(None)
     shown = (shown - {None}) | hidden
     codelists = source["codelists"]
+    # 52/10: the row as the export gives it, every open column (the ones no mapping
+    # reads too: a fault code, a downtime), for the questions computed on the rows;
+    # only for a source that asks for it (`table`).
+    row_cols = [k for k, h in enumerate(header) if str(h or "").strip() and k not in hidden] \
+        if source.get("table") else None
 
     def decode(value, name, row):
         if not name or not value:
@@ -359,6 +367,8 @@ def plan_import(profile: dict, source: dict, header: list[str], rows, salt: byte
         rec.deleted = del_col is not None and fold(cell(del_col)) in del_values
         rec.acl_value = cell(acl_col)
         rec.title_value = cell(title_col)[:80]
+        if row_cols is not None:
+            rec.values = [[str(shown_header[k]).strip(), cell(k)] for k in row_cols]
         # The record's text: every used column but the record id and the delete mark,
         # a code with its meaning; offsets of each value for the mentions.
         decoded: dict[int, str] = {}
@@ -693,6 +703,7 @@ def parse_record_payload(payload: dict, profile: dict, source: dict, as_of: str,
     doc.record_acl = protected_acl(profile, source) if protected \
         else record_acl(source, rec.acl_value)
     doc.text = rag_text(source, rec, protected)
+    doc.values = None if protected or rec.values is None else [list(p) for p in rec.values]
     return doc, entities, mentions, relations
 
 
@@ -711,6 +722,94 @@ def rag_text(source: dict, rec: Record, protected: bool = False) -> str:
     """What of a record goes into the RAG (E29): the open text of a source the
     profile marks `rag`; never anything of a protected part."""
     return rec.text if source.get("rag") and not protected else ""
+
+
+# -- the rows of the visible records (52/10, AJ10) -------------------------------------
+# "Which maintainer's repair is followed by the same fault within 7 days?" is computed
+# on the rows of a register, not read off the graph (the mapping makes people and
+# identifiers of a row; a fault code, a date or a downtime may be no entity at all).
+# The adapter loads these rows into its table engine and queries them.
+
+MAX_RECORD_ROWS = 20000
+
+
+def _source_of_tag(tag: str) -> str:
+    if not tag.startswith(TAG_PREFIX) or tag.endswith(REMOVED_SUFFIX):
+        return ""
+    return tag[len(TAG_PREFIX):].rsplit("@", 1)[0]
+
+
+def _quote_values(quote: str) -> list[list[str]]:
+    """[[column, value], ...] read back from a record's text ("Column: value; ...")."""
+    out = []
+    for part in (quote or "").split("; "):
+        column, sep, value = part.partition(": ")
+        if sep and column.strip():
+            out.append([column.strip(), value.strip()])
+        elif out:
+            out[-1][1] += "; " + part  # a value holding "; " itself
+    return out
+
+
+def record_rows(view, profile: dict, source: str | None = None, limit: int = 5000,
+                with_rows: bool = True) -> dict:
+    """The open records the caller may see, per structured source that keeps its
+    rows (`table`; never a protected part): its columns and
+    rows, each with the record's document, path and title. A record kept before its
+    row was (an import of an earlier version) is read back from its text: only its
+    mapped columns (`from_text` counts them); a re-import gives the whole row."""
+    specs = {s["id"]: s for s in profile.get("structured_sources") or [] if s.get("table")}
+    docs = []
+    for doc in view.record_documents():
+        sid = _source_of_tag(doc.profile or "")
+        if sid not in specs or is_protected_path(doc.source_path) or is_protected(doc):
+            continue
+        if source and sid != source:
+            continue
+        docs.append((sid, doc))
+    quotes = view.record_quotes([d.doc_id for _, d in docs if d.values is None])
+    groups: dict[str, dict] = {}
+    left = max(0, int(limit))
+    truncated = False
+    for sid, doc in docs:
+        values = doc.values
+        from_text = values is None
+        if from_text:
+            values = _quote_values(quotes.get(doc.doc_id, ""))
+            if not values:
+                continue
+        spec = specs[sid]
+        group = groups.setdefault(sid, {
+            "id": sid, "title": spec.get("title") or sid, "label": spec.get("label") or {},
+            "key_columns": list(spec.get("record_id") or []), "columns": [], "count": 0,
+            "from_text": 0, "folders": [], "rows": []})
+        group["from_text"] += int(from_text)
+        group["count"] += 1
+        folder = doc.source_path.split("/%s/" % RECORDS_DIR, 1)[0]
+        if folder not in group["folders"]:
+            group["folders"].append(folder)
+        for column, _ in values:
+            if column not in group["columns"]:
+                group["columns"].append(column)
+        if not with_rows:
+            continue
+        if left <= 0:
+            truncated = True
+            continue
+        left -= 1
+        group["rows"].append({"record": doc.doc_id, "path": doc.source_path,
+                              "corpus_id": doc.corpus_id, "title": doc.title,
+                              "cells": dict(values)})
+    out = []
+    for group in groups.values():
+        cols = group["columns"]
+        group["rows"] = [{"record": r["record"], "path": r["path"], "corpus_id": r["corpus_id"],
+                          "title": r["title"], "values": [r["cells"].get(c, "") for c in cols]}
+                         for r in group["rows"]]
+        if not with_rows:
+            del group["rows"]
+        out.append(group)
+    return {"sources": sorted(out, key=lambda g: g["id"]), "truncated": truncated}
 
 
 # -- the RAG copy of the open records (E29) -------------------------------------------

@@ -2,7 +2,7 @@
 
 Layout (Neo4j Community 5):
   (:Document {doc_id, corpus_id, source_path, title, kind, pages, profile, sha256,
-              acl_json, record_acl_json, rel_ids, attr_entities, text})
+              acl_json, record_acl_json, rel_ids, attr_entities, text, values_json})
   (:Entity {id, type, subtype, label, status, merged_into})
   (:Mention {id, doc_id, text, page, start, end, method, confidence})-[:OF]->(:Entity)
   (:Attr {doc_id, name, value, page})-[:OF]->(:Entity)
@@ -18,7 +18,8 @@ from __future__ import annotations
 import json
 
 from graph_store import GraphView, StoreError, _rel_key, with_subtype_attribute
-from model import AttributeValue, Document, Entity, Evidence, Mention, Relation
+from model import (RECORD_KIND, AttributeValue, Document, Entity, Evidence, Mention,
+                   Relation)
 
 SCHEMA = [
     "CREATE CONSTRAINT graph_doc_id IF NOT EXISTS FOR (d:Document) REQUIRE d.doc_id IS UNIQUE",
@@ -59,7 +60,8 @@ def _document(d: dict) -> Document:
                     d.get("kind") or "", d.get("pages") or 0, d.get("profile") or "",
                     d.get("sha256") or "",
                     json.loads(d["record_acl_json"]) if d.get("record_acl_json") else None,
-                    d.get("text") or "")
+                    d.get("text") or "",
+                    json.loads(d["values_json"]) if d.get("values_json") else None)
 
 
 class Neo4jGraphStore:
@@ -142,14 +144,16 @@ class Neo4jGraphStore:
                "source_path: $source_path, title: $title, kind: $kind, pages: $pages, "
                "profile: $profile, sha256: $sha256, acl_json: $acl, "
                "record_acl_json: $record_acl, rel_ids: $rel_ids, "
-               "attr_entities: $attr_entities, text: $text})",
+               "attr_entities: $attr_entities, text: $text, values_json: $values})",
                doc_id=doc.doc_id, corpus_id=doc.corpus_id, source_path=doc.source_path,
                title=doc.title, kind=doc.kind, pages=doc.pages, profile=doc.profile,
                sha256=doc.content_sha256,
                acl=json.dumps(doc.acl) if doc.acl is not None else None,
                record_acl=json.dumps(doc.record_acl) if doc.record_acl is not None else None,
                rel_ids=sorted(set(rel_ids.values())),
-               attr_entities=sorted({a["eid"] for a in attrs}), text=doc.text or None)
+               attr_entities=sorted({a["eid"] for a in attrs}), text=doc.text or None,
+               values=json.dumps(doc.values, ensure_ascii=False)
+               if doc.values is not None else None)
 
     def _add_relations_tx(self, tx, relations: list[Relation]) -> dict[str, str]:
         """Create or extend relationships; returns key -> id now carrying the evidence."""
@@ -445,6 +449,26 @@ class Neo4jView(GraphView):
                          types=sorted(types) if types is not None else None,
                          subtypes=sorted(subtypes) if subtypes is not None else None)
         return [r["id"] for r in rows]
+
+    def _iter_record_docs(self, corpus_ids):
+        return [_document(r["d"]) for r in self._run(
+            "MATCH (d:Document {kind: $kind}) WHERE d.corpus_id IN $c RETURN d {.*} AS d",
+            kind=RECORD_KIND, c=list(corpus_ids))]
+
+    def _load_record_quotes(self, doc_ids):
+        out = {}
+        for row in self._run("MATCH (d:Document) WHERE d.doc_id IN $ids "
+                             "UNWIND coalesce(d.rel_ids, []) AS rid "
+                             "MATCH ()-[r:REL {id: rid}]->() "
+                             "RETURN d.doc_id AS doc_id, r.ev AS ev ORDER BY rid",
+                             ids=list(doc_ids)):
+            if row["doc_id"] in out:
+                continue
+            quote = next((ev.quote for ev in _ev_load(row["ev"])
+                          if ev.doc_id == row["doc_id"] and ev.quote), "")
+            if quote:
+                out[row["doc_id"]] = quote
+        return out
 
     def _iter_relations(self, types=None):
         rows = self._run("MATCH (a:Entity)-[r:REL]->(b:Entity) "

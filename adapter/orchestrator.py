@@ -22,11 +22,12 @@ import time
 import unicodedata
 
 import llm
+import record_table
 from dossier import TEXT as DOSSIER_TEXT
 
 TOOLS = ("relations", "connection", "common", "timeline", "copresence",
          "shared_identifiers", "most_connected", "find_pattern", "count", "sequence",
-         "investigate", "read_all", "analyze_document")
+         "investigate", "records", "read_all", "analyze_document")
 # The document side of a plan: the caller runs these, not the graph.
 DOCUMENT_TOOLS = ("read_all", "analyze_document")
 GRAPH_TOOLS = tuple(t for t in TOOLS if t not in DOCUMENT_TOOLS)
@@ -107,6 +108,7 @@ PLANNER = (
     "(first and then are relation ids; kind is the entity both relations belong to), "
     "e.g. {ex:sequence}\n"
     "{investigate}"
+    "{table}"
     "{deep}"
     "Relations: pick the one whose label or [also] words fit the user's word "
     "({ex:relation_words}); a generic relation is never the answer to a named kind of link. "
@@ -230,7 +232,7 @@ NEUTRAL_EXAMPLES = {
                           "event with the person = 2; their contacts = 3; the further people "
                           "linked to those = 4",
 }
-_PLACEHOLDER = re.compile(r"\{(ex:[a-z_]+|vocabulary|investigate|person_chain|chain_rule|"
+_PLACEHOLDER = re.compile(r"\{(ex:[a-z_]+|vocabulary|investigate|table|person_chain|chain_rule|"
                           r"deep|links)\}")
 
 
@@ -903,6 +905,9 @@ def _clean_args(tool, args):
             return None
         return {"terms": terms[:MAX_READ_TERMS],
                 "mode": "all" if args.get("mode") == "all" else "any"}
+    if tool == "records":
+        return {k: v for k, v in (("source", _text(args.get("source"))),
+                                  ("question", _text(args.get("question"), 500))) if v}
     if tool == "investigate":
         start = args.get("start")
         if isinstance(start, dict):
@@ -994,17 +999,18 @@ def parse_plan(text):
 
 
 def plan(question, history, lang=None, vocab="", results="", deep=False, investigate="",
-         examples=None):
+         examples=None, table=""):
     """One planning call; None when the model is off, fails or answers nonsense
     (the caller then keeps the plain document + graph-facts path). `deep` offers
     the full-reading tool (first round only); `investigate` is the planner's line
-    for the investigation tool (investigate_tool), "" when it is not offered.
-    `examples`: planner_examples(profile); None: the neutral ones."""
+    for the investigation tool (investigate_tool), "" when it is not offered;
+    `table` the line of the register tool (record_table.planner_line), "" when no
+    register is visible. `examples`: planner_examples(profile); None: the neutral ones."""
     if llm.GENERATE == "off":
         return None
     values = _example_values(examples)
     system = _fill(PLANNER, dict(
-        values, vocabulary=vocab, investigate=investigate or "",
+        values, vocabulary=vocab, investigate=investigate or "", table=table or "",
         person_chain="" if investigate else _fill(PERSON_CHAIN_EXAMPLE, values),
         chain_rule=_fill(INVESTIGATE_CHAIN_RULE, values) if investigate else "",
         deep=DEEP_TOOL if deep else "")) + (
@@ -1078,16 +1084,32 @@ class Clarify(Exception):
         self.question = question
 
 
+def _table_model(system, user):
+    """The table tool's query writer: one JSON call of the chat model."""
+    content, _, _ = llm._chat(system, user, timeout=PLAN_TIMEOUT, stream=False,
+                              num_predict=record_table.NUM_PREDICT, response_format="json")
+    return content
+
+
 class Run:
     """Executes plans against the graph within one caller's scope."""
 
     def __init__(self, client, scope_body, visible, lang=None, max_facts=40, prof=None,
-                 name_join=False, message="", investigate=None, doc_refs=()):
+                 name_join=False, message="", investigate=None, doc_refs=(),
+                 record_sources=None, table_model=None, table_rows=None, followup=False):
         self.client = client
         self.scope = scope_body
         self.visible = visible
         self.code = LANG_CODES.get(lang or "", "en")
         self.max_facts = max_facts
+        # 52/10: the registers whose rows the table tool computes on (/query/records,
+        # rows: false); empty: no tool. `table_model(system, user)` writes its query.
+        self.record_sources = list(record_sources or [])
+        self.table_model = table_model or _table_model
+        self.table_rows = table_rows or record_table.DEFAULT_MAX_ROWS
+        self.record_tables = []
+        # A message that continues the conversation (the planner's wording resolves it).
+        self.followup = bool(followup)
         # The identifier subtypes a source document states as its own file or
         # case number ("case_number"): shown beside the facts it backs.
         self.doc_refs = [s for s in doc_refs or () if s]
@@ -2117,6 +2139,30 @@ class Run:
             return False
         return any(rid in cfg.get("relations", ()) for rid in self._stated_terms())
 
+    def records(self, args):
+        """52/10: the answer computed over every visible row of a register
+        (record_table.py); its result and the records it rests on go to the
+        answer outside the facts cap (a cut result would read as complete)."""
+        if not self.record_sources:
+            self.notes.append("No imported register is visible here: the table tool has "
+                              "nothing to compute on.")
+            return 0
+        sources, truncated = [], False
+        for chosen in record_table.pick(self.record_sources, args.get("source")):
+            res = self.query("records", source=chosen["id"], limit=self.table_rows)
+            sources += res.get("sources") or []
+            truncated = truncated or bool(res.get("truncated"))
+        question = self.message or args.get("question") or ""
+        # The planner's standalone wording resolves a follow-up; on a first question it
+        # only adds its own reading ("több gyártósoron (különböző gépeken)").
+        out = record_table.compute(question, (args.get("question") or "") if self.followup
+                                   else "", sources, self.visible, self.table_model, truncated)
+        self.record_tables.append(out["info"])
+        self.notes.extend(out["notes"])
+        self.table.extend(out["contexts"])
+        self._call_labels = set(out["labels"])
+        return len(out["contexts"])
+
     def investigate(self, args):
         """The level-by-level investigation table of one starting point: one row
         per person, each its own fact, and a note on what the table covers. The
@@ -2490,4 +2536,6 @@ class Run:
         if self.investigations:
             # The table as data: the base of the spreadsheet export and subgraph view.
             out["investigations"] = self.investigations
+        if self.record_tables:
+            out["record_tables"] = self.record_tables
         return out

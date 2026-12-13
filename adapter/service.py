@@ -298,6 +298,7 @@ import workcalendar  # noqa: E402
 import reread  # noqa: E402
 import record_access  # noqa: E402
 import record_rag  # noqa: E402
+import record_table  # noqa: E402
 import register_compare  # noqa: E402
 import register_tally  # noqa: E402
 import record_pin  # noqa: E402
@@ -1144,6 +1145,11 @@ REGISTER_TALLY = (os.environ.get("ADAPTER_REGISTER_TALLY", "on") or "on").strip(
 # ("ML-2026-0456") go into its context by exact match (record_pin.py), the record's row
 # first. Only "off" switches it off.
 RECORD_PIN = (os.environ.get("ADAPTER_RECORD_PIN", "on") or "on").strip().lower() != "off"
+# 52/10 (AJ10): an analyst question over an imported register whose source keeps its
+# rows (`table`) is computed on every visible row (record_table.py): grouping, time
+# windows, distinct counts. Only "off" switches it off.
+RECORD_TABLE = record_table.enabled(os.environ.get("ADAPTER_RECORD_TABLE"))
+RECORD_TABLE_ROWS = record_table.max_rows(os.environ.get("ADAPTER_RECORD_TABLE_ROWS"))
 # R-M5: an Office chat question that needs every file (a list, a count, a total,
 # what is missing) reads its files whole (full_review.py), within these limits.
 FULL_REVIEW = full_review.settings()
@@ -2581,6 +2587,23 @@ def _review_anchor(question, req_scope, access, files):
     return chosen
 
 
+def _record_sources(req_scope, access):
+    """52/10: the imported registers that keep their rows and have a folder this
+    caller may see (graph /query/records, rows: false); [] when the route is off or
+    the graph cannot be asked (the plan then has no records tool)."""
+    if not RECORD_TABLE:
+        return []
+    check = _visible(access)
+    try:
+        res = GRAPH.post("/query/records", {"corpus_ids": list(req_scope.corpus_ids),
+                                            "access": access.as_rag(), "rows": False})
+    except graph.GraphError as e:
+        sys.stderr.write("[adapter] records: graph unavailable: %s\n" % e)
+        return []
+    return record_table.visible_sources(
+        res, lambda path: req_scope.contains_path(path) and check(path))
+
+
 def _register_tally(query, lang, req_scope, access, source_paths):
     """register_tally.tally over the tables of the scope the caller may see; None
     when the question asks for no count or total, or the RAG cannot be read (the
@@ -3069,8 +3092,11 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                                       INVESTIGATE_SHARED_CONTACT)
         investigate_line = orchestrator.investigate_tool(domain, investigate, lang)
         examples = orchestrator.planner_examples(domain)
+        record_sources = _record_sources(req_scope, access)
+        table_line = record_table.planner_line(record_sources)
         planned = orchestrator.plan(query, history, lang, vocab, deep=DEEP_READ,
-                                    investigate=investigate_line, examples=examples)
+                                    investigate=investigate_line, examples=examples,
+                                    table=table_line)
     deep_call = None
     doc_call = None
     if planned is not None and planned["action"] == "tools":
@@ -3088,7 +3114,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             GRAPH, {"corpus_ids": list(req_scope.corpus_ids), "access": access.as_rag()},
             lambda path: req_scope.contains_path(path) and check(path), lang,
             ORCHESTRATOR_MAX_FACTS, domain, name_join=GRAPH_NAME_JOIN, message=query,
-            investigate=investigate, doc_refs=DOCUMENT_REFS)
+            investigate=investigate, doc_refs=DOCUMENT_REFS, record_sources=record_sources,
+            table_rows=RECORD_TABLE_ROWS, followup=bool(history))
         if planned["action"] == "clarify":
             question = planned["question"]
             try:
@@ -3109,7 +3136,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                     lambda results: orchestrator.plan(query, history, lang, vocab, results,
                                                       deep=False,
                                                       investigate=investigate_line,
-                                                      examples=examples))
+                                                      examples=examples, table=table_line))
             except orchestrator.Clarify as e:
                 return _clarify_result(user, drive, query, e.question, req_scope,
                                        session_scope, profile, conversation_id, agent, lang)

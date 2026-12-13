@@ -699,7 +699,9 @@ def build_source(profile: dict, draft: dict, name: str) -> dict:
     out = {"id": _source_id(name, {s["id"] for s in profile.get("structured_sources") or []}),
            "label": {lang: name for lang in LANGS}, "title": name, "record_id": ids,
            "mode": draft.get("mode") if draft.get("mode") in domain_profile.SOURCE_MODES
-           else "delta", "entities": entities, "relations": relations}
+           else "delta", "entities": entities, "relations": relations,
+           # 52/10: a learnt register is answered on its rows (count, window, distinct).
+           "table": True}
     if deleted:
         out["deleted"] = {"column": deleted[0], "values": list(DELETED_VALUES)}
     if texts:

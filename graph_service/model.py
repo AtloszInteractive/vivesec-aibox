@@ -73,6 +73,11 @@ class Document:
     # (E29: the free text of an intelligence log or ODIN entry); never of a
     # protected part. The adapter copies it to the RAG (/import/rag/*).
     text: str = ""
+    # A structured record's whole row, [[column, value], ...] in the file's order:
+    # every column of the export but the protected ones (52/10, AJ10), so a question
+    # over the records is computed on the rows (/query/records), not guessed from
+    # the graph. None: not a record, its protected part, or imported before this.
+    values: list | None = None
 
 
 @dataclass

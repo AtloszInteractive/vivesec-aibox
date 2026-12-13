@@ -535,7 +535,7 @@ def _structured_sources(raw, profile: dict) -> list[dict]:
         where = "structured_sources[%d]" % i
         _keys(s, ("id", "label", "title", "record_id", "mode", "deleted", "sheet", "codelists",
                   "entities", "relations", "acl", "full_max_delete", "text_columns",
-                  "protected", "rag", "title_column", "column_aliases"), where)
+                  "protected", "rag", "table", "title_column", "column_aliases"), where)
         if not isinstance(s.get("id"), str) or not _ID.match(s["id"]) or s["id"] in seen:
             raise ProfileError("%s.id must be a unique lowercase identifier" % where)
         seen.add(s["id"])
@@ -707,6 +707,11 @@ def _structured_sources(raw, profile: dict) -> list[dict]:
         # E29: the record's open text goes into the RAG as well (the free text
         # of a log or ODIN entry, citable); `title_column` names it there.
         src["rag"] = _flag(s, "rag", where)
+        # 52/10 (AJ10): the records keep their whole open row and questions over
+        # them are computed on the rows (/query/records, the adapter's table tool).
+        # Off unless set: the source wizard sets it for a learnt source; a template
+        # source (bv) keeps the graph-only behaviour and data it was accepted with.
+        src["table"] = _flag(s, "table", where)
         if s.get("title_column") is not None:
             column = _column(s["title_column"], where + ".title_column")
             hidden = set((src.get("protected") or {}).get("entities") or [])

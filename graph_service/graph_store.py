@@ -448,6 +448,32 @@ class GraphView:
         """Entity ids that may carry one of these name words; None: unknown, scan all."""
         return None
 
+    def _iter_record_docs(self, corpus_ids) -> list[Document]:
+        """Every structured record document of these corpora (visibility unchecked)."""
+        raise NotImplementedError
+
+    def _load_record_quotes(self, doc_ids) -> dict[str, str]:
+        """{doc_id: the quote of one relation the record states}: its text."""
+        raise NotImplementedError
+
+    def record_documents(self) -> list[Document]:
+        """The visible structured record documents (one export row each), by path."""
+        out = []
+        for doc in self._iter_record_docs(sorted(self.scope.corpus_ids)):
+            ok = self._doc_ok.get(doc.doc_id)
+            if ok is None:
+                ok = self._doc_ok[doc.doc_id] = self.scope.allows(doc)
+                if ok:
+                    self._docs[doc.doc_id] = doc
+            if ok:
+                out.append(doc)
+        return sorted(out, key=lambda d: d.source_path)
+
+    def record_quotes(self, doc_ids) -> dict[str, str]:
+        """The text of visible records kept before their row was (52/10)."""
+        ids = [d for d in doc_ids if self._doc_ok.get(d)]
+        return self._load_record_quotes(ids) if ids else {}
+
     def _edge(self, r: Relation) -> dict | None:
         if r.type in getattr(self.scope, "hidden_relations", ()):
             return None
@@ -528,6 +554,25 @@ class MemoryView(GraphView):
 
     def name_candidates(self, words) -> set[str] | None:
         return self.s.entities_with_words(words)
+
+    def _iter_record_docs(self, corpus_ids):
+        corpora = set(corpus_ids)
+        with self.s._lock:
+            return [d for d in self.s.documents.values()
+                    if d.kind == RECORD_KIND and d.corpus_id in corpora]
+
+    def _load_record_quotes(self, doc_ids):
+        out = {}
+        with self.s._lock:
+            for doc_id in doc_ids:
+                for rid in sorted(self.s._doc_rels.get(doc_id, ())):
+                    r = self.s.relations.get(rid)
+                    quote = next((ev.quote for ev in (r.evidence if r else ())
+                                  if ev.doc_id == doc_id and ev.quote), "")
+                    if quote:
+                        out[doc_id] = quote
+                        break
+        return out
 
     def _load_documents(self, doc_ids):
         return {d: self.s.documents[d] for d in doc_ids if d in self.s.documents}
