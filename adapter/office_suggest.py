@@ -979,6 +979,13 @@ UNIT_CLOSE = 0.9
 # BEST_MARGIN more distinct pieces of evidence (X27).
 BEST_FLOOR = 0.4
 BEST_MARGIN = 2
+# AJ11: of the units the request's words fit equally (a mentor's notes named
+# "visszatero_vasarlok", a return log whose columns write "Termék" and "Visszaküldés
+# oka"), the content search decides: a unit holding CONTENT_LEAD of its passages and
+# CONTENT_TIMES those of any other unit near it is the best one, and a unit of no more
+# words that far behind it in the passages is only shown beside it, unselected.
+CONTENT_LEAD = 0.5
+CONTENT_TIMES = 2
 # The evidence that only resembles the request: a passage of the content search, a
 # date of the period.
 _LOOSE = frozenset(("content", "period"))
@@ -1241,11 +1248,13 @@ def _within(path, folder):
     return path == folder or path.startswith(folder + "/")
 
 
-def _units(weight, evidence, files, ided):
-    """(by_unit, found, named, top, order) of the units the weight falls on: a unit
-    weighs its files' weight over the root of its size, so a matter of many files
-    brushing the request does not outweigh a few that fit it (W1); `found` is what
-    each stands on, `order` puts the best unit first."""
+def _units(weight, evidence, files, ided, passages=None):
+    """(by_unit, found, named, top, order, led, by_content) of the units the weight
+    falls on: a unit weighs its files' weight over the root of its size, so a matter
+    of many files brushing the request does not outweigh a few that fit it (W1);
+    `found` is what each stands on, `order` puts the best unit first; `passages`
+    ({unit: count}) are the content search's passages by unit, and `by_content` says
+    that they chose the best unit (AJ11)."""
     by_unit, size = {}, {}
     for path, value in weight.items():
         by_unit[unit(path)] = by_unit.get(unit(path), 0.0) + value
@@ -1279,8 +1288,39 @@ def _units(weight, evidence, files, ided):
              if len(found.get(u, ())) >= len(found.get(heaviest, ())) + BEST_MARGIN]
     best = max(broad, key=lambda u: (len(found.get(u, ())), by_unit[u], -order.index(u))) \
         if broad else heaviest
+    lead = None if pointed else _content_lead(best, pool, found, by_unit, passages or {})
+    if lead is not None:
+        best = lead
     order.remove(best)
-    return by_unit, found, named, top, [best] + order, bool(pointed or broad)
+    return (by_unit, found, named, top, [best] + order, bool(pointed or broad or lead),
+            lead is not None)
+
+
+def _named_by(found):
+    """What a unit stands on besides the content search's passages: the request's
+    words in its names, folder or headers, its period, an identifier, an anchor."""
+    return set(found or ()) - {"content"}
+
+
+def _content_lead(best, pool, found, by_unit, passages):
+    """The unit of `pool` the content search points to, or None: no unit of `pool`
+    stands on more evidence besides the passages (_named_by), and it holds
+    CONTENT_LEAD of the passages and CONTENT_TIMES those of any other unit of `pool`
+    (AJ11). More words or the period decide over the passages; equal ones, the
+    passages do."""
+    total = sum(passages.values())
+    if not total or not pool:
+        return None
+    lead = max(pool, key=lambda u: (passages.get(u, 0), u == best, by_unit[u], u[0],
+                                    u[1] or ""))
+    held = passages.get(lead, 0)
+    others = [u for u in pool if u != lead]
+    if (held >= CONTENT_LEAD * total
+            and held >= CONTENT_TIMES * max([1] + [passages.get(u, 0) for u in others])
+            and all(len(_named_by(found.get(lead))) >= len(_named_by(found.get(u)))
+                    for u in others)):
+        return lead
+    return None
 
 
 def _choose(query, roots, files, content_paths, anchors, max_files, bases, max_total,
@@ -1295,11 +1335,18 @@ def _choose(query, roots, files, content_paths, anchors, max_files, bases, max_t
             return explicit(query, bases, files, max_files, FROM_FOLDER, max_total)
         return out
     best = max(weight.values())
-    by_unit, found, named, top, order, led = _units(weight, evidence, files, ided)
+    known = set(files)
+    passages = {}
+    for path in content_paths:
+        if path in known and _readable(path):
+            passages[unit(path)] = passages.get(unit(path), 0) + 1
+    by_unit, found, named, top, order, led, by_content = _units(weight, evidence, files, ided,
+                                                                passages)
 
     def leads(folder):
-        # A best unit an identifier or its breadth chose leads: a folder goes whole
-        # only with it and without a heavier unit of another matter (X27).
+        # A best unit an identifier, its breadth or the passages (AJ11) chose leads: a
+        # folder goes whole only with it and without a heavier unit of another matter
+        # (X27).
         return not led or (_within(order[0][0], folder) and not any(
             _within(u[0], folder) and not _within(u[0], order[0][0])
             and by_unit[u] > by_unit[order[0]] for u in by_unit))
@@ -1338,9 +1385,17 @@ def _choose(query, roots, files, content_paths, anchors, max_files, bases, max_t
     # A heavier unit than the best one is narrower than it (_units): offered
     # unselected, not proposed beside it (X27).
     heavy = by_unit[order[0]] >= top
+
+    def behind(u):
+        # A best unit the passages chose (AJ11): a unit of no more words far behind
+        # it in the passages is offered unselected.
+        return (by_content
+                and len(_named_by(found.get(u))) <= len(_named_by(found.get(order[0])))
+                and CONTENT_TIMES * passages.get(u, 0) < passages.get(order[0], 0))
     kept = {u for u in order if (u in named or not named)
-            and (u == order[0] or (heavy and by_unit[u] >= UNIT_CLOSE * top)
-                 or (by_unit[u] >= UNIT_KEEP * top and len(found.get(u, ())) >= need))}
+            and (u == order[0] or (not behind(u) and (
+                (heavy and by_unit[u] >= UNIT_CLOSE * top)
+                or (by_unit[u] >= UNIT_KEEP * top and len(found.get(u, ())) >= need))))}
     ranked = [p for p in ranked if unit(p) in kept]
     for each in (u for u in order if u in kept):
         siblings = sorted(p for p in files if unit(p) == each and _readable(p))

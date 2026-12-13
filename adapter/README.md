@@ -5265,7 +5265,15 @@ writes two or three words of the request does not push aside the matter whose fi
 fit it in several; the heavier, narrower unit is then listed unselected, and no
 folder holding it is proposed whole (X27). When the request writes a record identifier,
 the best unit is one in the folder of a file that writes it, so the identified
-file comes with its matter, not alone beside a heavier look-alike (X27). A unit that only the content search brings is listed
+file comes with its matter, not alone beside a heavier look-alike (X27). Of units the
+request's words fit alike, the content search decides (AJ11: "Miért küldik vissza a
+termékeinket?" proposed a mentor's notes named "visszatérő vásárlók" and "termékeink"
+over the return log whose columns write "Termék" and "Visszaküldés oka"): a unit that
+no other unit near it outnumbers in the request's words (in its names, folder or
+headers) and that holds at least half of the content search's passages and twice those
+of any other is the best unit, no folder without it goes whole, and a unit of no more
+words with less than half of its passages is listed unselected. An identifier still
+decides over the passages, and more words do. A unit that only the content search brings is listed
 unselected when another unit fits by name, headers or an identifier. A keyword several
 files of one unit write counts whole once there, a quarter on the others (a folder of
 "ft_teszt.*" files does not win on repetition); a short file name word does not match a
