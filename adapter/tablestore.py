@@ -31,6 +31,7 @@ import threading
 import time
 import unicodedata
 
+import company_names
 import summary_rows
 
 
@@ -437,6 +438,7 @@ FUNCTIONS = {
     "iso_year": [(1, iso_year)],
     "iso_strftime": [(-1, iso_strftime)],
     "fold": [(1, fold)],
+    "company_key": [(1, company_names.key)],
     "in_period": [(2, in_period)],
 }
 
@@ -444,6 +446,9 @@ FUNCTION_HELP = (
     "round_half_up(x[, digits]) rounds like Excel ROUND; days_between(start, end) = end - start "
     "in days; add_days(date, n); add_months(date, n) like Excel EDATE; iso_week(date), "
     "iso_year(date) (a week is always the ISO week, strftime's %W too); fold(text) drops case, accents and extra spaces, for comparing names; "
+    "company_key(name) is a company's name without its legal form, accents, case, spaces and "
+    "punctuation ('Példa Kft.' and 'Pelda Korlátolt Felelősségű Társaság' give 'pelda'), for "
+    "matching and grouping companies whose tables spell them differently; "
     "in_period(value, period) is 1 when a date or label falls in a period such as '2026-09'. "
     "Dates are ISO text (YYYY-MM-DD).")
 

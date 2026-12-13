@@ -141,6 +141,7 @@ import unicodedata
 import urllib.error
 
 import answer_guard
+import company_names
 import compliance_guard
 import document_points
 import gpu_gate
@@ -577,6 +578,10 @@ ANALYST = (
     "row): keep it in a result that lists source rows. _row is unique, so never look for "
     "duplicates by it.\n"
     "- Compare text values exactly as the sample rows show them (case, accents, spaces).\n"
+    "- A company or organisation two tables both name may be spelt differently in them (the "
+    "legal form written out or abbreviated: Kft. / Korlátolt Felelősségű Társaság, Ltd / "
+    "Limited; accents, hyphens): match, group and look up such names with company_key(...) "
+    "on both sides, never by the text as written, and show the name as a table writes it.\n"
     "- SQLite divides integers as integers (7/2 = 3): multiply by 1.0 first. Convert units "
     "before comparing (seconds and minutes, thousands and units).\n"
     "- Dates are ISO text (YYYY-MM-DD). Extra functions: {functions} A week is an ISO week: "
@@ -3316,6 +3321,13 @@ class Task:
             if step["name"] in fixed and step["table"]:
                 shapes[step["name"]] = self._table_shape(step["table"])
         for step in reversed(affected):
+            # a control's table built on a step redone (a vacuous control is not rerun) goes
+            # first, or the step's table cannot be dropped (AJ9)
+            for control in self.controls:
+                if control.get("table") and step["table"] in (
+                        catalog.get(control["table"], {}).get("sources") or ()):
+                    self.store.drop(control["table"])
+                    control["table"] = None
             self.store.drop(step["table"])
         tables = {step["name"]: step["table"] for step in affected}
         for step in affected:
@@ -3911,7 +3923,47 @@ class Task:
                 "matches nothing. Compare the forms of the keys on both sides (a code with " \
                 "its name, 'R04 Name', against the bare code 'R04'; case, spaces) and match " \
                 "them, or fill it from the column that holds it."
+        # AJ9: a company the compared tables spell differently came back as two
+        split = {}
+        for item in self._name_variants(steps):
+            if item["relation"] == "same":
+                for title in item["tables"]:
+                    split.setdefault(title, []).append(item)
+        for title, items in split.items():
+            names = "; ".join("\u201c%s\u201d / \u201c%s\u201d" % item["names"]
+                              for item in items)
+            add("item_name_variant_" + title, "control_name_variant",
+                "%s: the tables compared write the same company in two ways, and the result "
+                "keeps them apart as two companies: %s" % (title, names), len(items),
+                table=title, items=names)
+            findings[-1]["hint"] = "Two tables spell the same company differently (its " \
+                "legal form written out or abbreviated, accents, hyphens). Match, group and " \
+                "look up the names with company_key() on both sides (company_key(a.name) = " \
+                "company_key(b.name)), so each company is one row; show the name as one " \
+                "table writes it."
         return findings
+
+    def _name_variants(self, steps):
+        """AJ9: the companies the output tables write under two names
+        (company_names.variants) against the source tables and the records read from the
+        documents; [] when there is nothing to compare."""
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            outputs.append({"name": step["title"] or step["name"],
+                            "rows": self.store.table(step["table"])["rows"],
+                            "reads": set(self.store.origins(step["table"]))})
+        if not outputs:
+            return []
+        origins = [(name, rows) for name, _, rows in item_checks._source_tables(
+            self.store, self._own_tables())]
+        if self.rules_table:
+            origins.append((self.rules_table, self.store.table(self.rules_table)["rows"]))
+        try:
+            return company_names.variants(outputs, origins)
+        except Exception:  # noqa: BLE001 -- a check the engine cannot make: none
+            return []
 
     def _file_totals(self):
         """R-K2: the engine's own control of every source table with a file total row:
@@ -4707,6 +4759,9 @@ class Task:
             lang = spelling.lang_code(self.lang) or "en"
             note += list(dict.fromkeys(group_checks.note(group, lang)
                                        for group in self._groups))
+        # AJ9: a short name the result keeps apart from a full one may be the same company
+        if tables and not waiting:
+            note += company_names.maybe_notes(self.lang, self._name_variants(steps))
         result["plan"]["assumptions"] += note
         result["foreign_marked"] = mark.count if mark else 0
         text = self._text(steps, note)

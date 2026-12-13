@@ -810,6 +810,16 @@ TEXT = {
         "{table}: die Gruppe der Zeilen ohne \u201e{group}\u201c übernimmt keinen Wert einer "
         "anderen Gruppe in der Spalte \u201e{column}\u201c (übernommen: {items}; das System hat "
         "ihn entfernt)"),
+    # AJ9: one company under two spellings of the tables compared (company_names.py)
+    "control_name_variant": (
+        "{table}: a company the compared tables spell differently is one company in the "
+        "result (shown as two: {items})",
+        "{table}: az összevetett táblákban eltérően írt cég az eredményben egy cégként "
+        "szerepel (két cégként szerepel: {items})",
+        "{table}: en virksomhed, som de sammenholdte tabeller staver forskelligt, er én "
+        "virksomhed i resultatet (vist som to: {items})",
+        "{table}: ein Unternehmen, das die verglichenen Tabellen unterschiedlich schreiben, "
+        "ist im Ergebnis ein Unternehmen (als zwei geführt: {items})"),
     "control_item_mislabel": (
         "{table}: an item that expires within the period is not called expired ({items})",
         "{table}: a projekt alatt lejáró tétel nem szerepel lejártként ({items})",
