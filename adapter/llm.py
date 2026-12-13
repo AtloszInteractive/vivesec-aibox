@@ -1396,11 +1396,41 @@ TITLES = (os.environ.get("ADAPTER_CONVERSATION_TITLES", "on") or "on").strip().l
 TITLE_TIMEOUT = float(os.environ.get("ADAPTER_TITLE_TIMEOUT", "30") or 30)
 _TITLE_INSTRUCTION = (
     "Give this conversation a title of 3 to 7 words in the language of the "
-    "user's message. Name the topic, not the answer. No quotes, no trailing "
-    "punctuation, no explanation -- reply with the title only."
+    "user's message. Name the topic, not the answer. Use the words as the "
+    "user's message and the answer spell them; do not coin a new word form. "
+    "No quotes, no trailing punctuation, no explanation -- reply with the "
+    "title only."
 )
 _TITLE_MAX_WORDS = 10
 _TITLE_SOURCE_CHARS = 600
+_TITLE_WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
+
+
+def _title_in_words_of(line, text):
+    """The title with each word of 6 or more letters the user's message and the answer
+    do not write replaced by the one word of theirs that shares its stem and is about as
+    long ("Szerződő" -> "Szerződés"); a word with no such twin stays: a title may name
+    a topic in new words."""
+    seen = {}
+    for word in _TITLE_WORD.findall(text):
+        seen.setdefault(word.casefold(), word)
+    out = line
+    for word in dict.fromkeys(_TITLE_WORD.findall(line)):
+        folded = word.casefold()
+        if len(folded) < 6 or folded in seen:
+            continue
+        twins = []
+        for other, spelled in seen.items():
+            if abs(len(other) - len(folded)) > 1:
+                continue
+            common = len(os.path.commonprefix([other, folded]))
+            if common >= len(folded) - 1:
+                twins.append(spelled)
+        if len(set(twin.casefold() for twin in twins)) == 1:
+            twin = twins[0]
+            twin = twin[:1].upper() + twin[1:] if word[:1].isupper() else twin[:1].lower() + twin[1:]
+            out = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(word), twin, out)
+    return out
 
 
 def title(question, answer=None, lang=None):
@@ -1425,7 +1455,7 @@ def title(question, answer=None, lang=None):
     line = line.strip('"\'`*#').rstrip(".!;:,").strip()
     if not line or len(line.split()) > _TITLE_MAX_WORDS:
         return None
-    return line
+    return _title_in_words_of(line, body)
 
 
 def card_snippet(context):

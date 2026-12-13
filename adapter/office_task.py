@@ -566,10 +566,15 @@ _DANGLING = frozenset((
     "der die das ein eine und oder von für mit zu im am "
     "og eller af til med på en et").split())
 _ADJECTIVE_END = re.compile(r"(?:\w{4,}i|\w{3,}[úűóő])$", re.IGNORECASE)
+# a Hungarian dative/genitive ("változatának") and an ordinal ("3.") lead into their noun
+_LEADS_ON = re.compile(r"(?:\w{4,}n[ae]k|\d+\.)$", re.IGNORECASE)
 
 
 def _dangling(word):
-    bare = word.strip(".,;:()").casefold()
+    bare = word.strip(",;:()").casefold()
+    if _LEADS_ON.match(bare):
+        return True
+    bare = bare.strip(".")
     return bool(bare) and (bare in _DANGLING or (
         len(bare) >= 6 and not bare[-1].isdigit() and bool(_ADJECTIVE_END.match(bare))))
 
