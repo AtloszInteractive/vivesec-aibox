@@ -357,7 +357,8 @@ class OutputTest(Case):
         model = ScriptedModel(plan(step("lista", output=True, title="Panaszok")), sql(query))
         result = self.run_task(model)
         self.assertEqual(result["status"], office_agent.PARTIAL)
-        self.assertEqual(result["controls"][-1]["wording"]["key"], "control_fan_out")
+        self.assertIn("control_fan_out",
+                      [control["wording"]["key"] for control in result["controls"]])
 
     def test_the_task_parameters_are_no_source_a_join_could_multiply(self):
         """UC04 (.51): a four-row matrix written from the documents' text failed 'at

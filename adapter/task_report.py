@@ -85,6 +85,7 @@ from xml.sax.saxutils import escape
 
 import answer_guard
 import arith_check
+import count_claims
 import docgen
 import gpu_gate
 import letter_findings
@@ -733,6 +734,26 @@ TEXT = {
         "{source} tilsammen)",
         "{table}: keine Quellzeile zählt mehrfach ({n} Zeilen, die Quelltabellen zusammen "
         "{source})"),
+    # AJ2 (repeated_rows.py): the rows a query repeated, taken out by the box; the same
+    # item held by two files
+    "control_repeats_removed": (
+        "{table}: every item is one row (the box took out {n} rows the calculation had "
+        "repeated: {items})",
+        "{table}: minden tétel egy sorban szerepel (a doboz kivett {n} sort, amelyet a "
+        "számítás megismételt: {items})",
+        "{table}: hver post står i én række (boksen fjernede {n} rækker, som beregningen "
+        "havde gentaget: {items})",
+        "{table}: jeder Posten steht in einer Zeile (die Box hat {n} Zeilen entfernt, die "
+        "die Berechnung wiederholt hatte: {items})"),
+    "control_repeats_files": (
+        "{table}: no item is listed twice ({n} rows are the same item in two files, one may "
+        "restate the other: {items})",
+        "{table}: egyik tétel sem szerepel kétszer ({n} sor ugyanaz a tétel két fájlban, az "
+        "egyik megismételheti a másikat: {items})",
+        "{table}: ingen post står to gange ({n} rækker er den samme post i to filer, den ene "
+        "kan gentage den anden: {items})",
+        "{table}: kein Posten steht doppelt ({n} Zeilen sind derselbe Posten in zwei "
+        "Dateien, die eine kann die andere wiederholen: {items})"),
     "control_source_gaps": (
         "{table}: every row of the column \u201c{column}\u201d names its source ({n} of {of} "
         "rows are empty)",
@@ -2302,6 +2323,21 @@ def value_counts(table, max_values=6, max_columns=6):
     return out[:max_columns]
 
 
+def distinct_counts(table, max_columns=6):
+    """[(column label, different values)] of the text columns of a result table whose values
+    repeat over its rows (an employee with a row per item): AJ2, the number of things the
+    editor may write ("seven employees") though it sees only the first rows."""
+    out = []
+    rows = table["rows"]
+    for index, label in enumerate(table["columns"]):
+        if not count_claims._text_column(rows, index):
+            continue
+        found = count_claims._distinct(rows, index)
+        if 2 <= len(found) < len(rows):
+            out.append((label, len(found)))
+    return out[:max_columns]
+
+
 def editor_prompt(report, result, items):
     lang = report["lang"]
     lines = ["REQUEST:", str(report["request"] or ""), ""]
@@ -2375,6 +2411,11 @@ def editor_prompt(report, result, items):
             lines.append("  counts of all rows by value (the only counts to write): " + "; ".join(
                 "%s: %s" % (label, ", ".join("%s %d" % item for item in found))
                 for label, found in counts))
+        distinct = distinct_counts(table)
+        if distinct:
+            # AJ2: the count of each thing over all rows, not over the rows shown
+            lines.append("  different values in all rows (how many of each there are): " +
+                         "; ".join("%s: %d" % item for item in distinct))
     if not report["tables"]:
         lines.append("(none)")
     if lang != "en" and items.items:
@@ -2523,6 +2564,17 @@ def _ranks(found, report):
     return out
 
 
+def _counts(found, report):
+    """AJ2: {where: [finding]} of the counts the text gives of a thing the tables count
+    otherwise ("hat munkavállaló" over seven, count_claims.wrong)."""
+    out = {}
+    for where, value in _texts(found):
+        wrong = count_claims.wrong(value, report["tables"], report.get("request"))
+        if wrong:
+            out[where] = wrong
+    return out
+
+
 def _remove_from(found, where, spans):
     kind, _, index = where.partition(":")
     if kind in ("title", "summary"):
@@ -2571,9 +2623,14 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
         english = _english_words(report, found, user)
         ranks = _ranks(found, report)
         wrong_periods = _periods(found, periods)
-        if not bad and not missing and not english and not ranks and not wrong_periods:
+        counted = _counts(found, report)
+        if not bad and not missing and not english and not ranks and not wrong_periods \
+                and not counted:
             break
         asks = _period_asks(wrong_periods)
+        if counted:
+            asks.append(count_claims.ask([item for items in counted.values()
+                                          for item in items][:4]))
         for wrong in [item for found_ranks in ranks.values() for item in found_ranks][:4]:
             asks.append("Your text names %s as the %s rows of the table \"%s\" by \"%s\", but "
                         "the table's own order gives %s: name the rows in the table's order "
@@ -2859,6 +2916,11 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
                 spans = [(item["start"], item["start"] + 1, "") for item in wrong]
                 removed = _remove_from(found, where, spans)
                 report["editor"].setdefault("period_claims", []).extend(removed)
+            # AJ2: a count the tables do not give, still there after the second call, goes
+            for where, wrong in _counts(found, report).items():
+                spans = [(item["start"], item["start"] + 1, "") for item in wrong]
+                removed = _remove_from(found, where, spans)
+                report["editor"].setdefault("count_claims", []).extend(removed)
             if any(control.get("status") == "failed" for control in report["controls"]):
                 # 40/5: no "consistent" beside a failed control
                 for where, value in _texts(found):
