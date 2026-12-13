@@ -166,6 +166,31 @@ class RetrieveTest(unittest.TestCase):
         again, _ = cf.retrieve("UC11", FakeSearch(list(reversed(ranked))), 3, 4000, files, [D])
         self.assertEqual(again, contexts)
 
+    def test_a_general_question_is_searched_where_its_passages_are(self):
+        # AJ11: "Miért küldik vissza a termékeinket?" The return log's rows hold the
+        # wide search's best passages; a mentor's notes fit the same words by name. The
+        # notes took the focus and the log was never searched.
+        shop, mentor = D + "/AI Use Case Teszt/11_Webshop", D + "/Mentori jegyzetek"
+        log, money = shop + "/naplo_2026Q3.xlsx", D + "/Penzugy/havi_forgalom_2026.xlsx"
+        files = [log, shop + "/panaszok_Q3.docx", shop + "/termekleirasok.docx",
+                 mentor + "/termekeink_pozicionalasa.docx", mentor + "/visszatero_vasarlok.docx",
+                 D + "/Marketing/kampanyterv_2026.docx", money]
+        head = "Sheet: Napló\nColumns: Rendelésszám | Dátum | Termék | Visszaküldés oka"
+        headers = {log: head, money: "Sheet: Forgalom\nColumns: Hónap | Bruttó forgalom (Ft) "
+                                     "| Rendelések | Visszatérítés (Ft)"}
+        rows = [ctx(log, 0.63 - i / 200.0, head + "\nRendelésszám: WS-%d; Termék: Lina "
+                    "ruha; Visszaküldés oka: Méret nem megfelelő" % i, chunk=i)
+                for i in range(10)]
+        ranked = rows[:2] + [ctx(files[4], 0.621, "Miért nem térnek vissza a vásárlók? A "
+                                 "termékeinket erősebb történettel kell eladni.")]
+        ranked += rows[2:] + [ctx(money, 0.46), ctx(files[3], 0.45), ctx(files[1], 0.44),
+                              ctx(files[2], 0.43), ctx(files[5], 0.42)]
+        contexts, info = cf.retrieve("Miért küldik vissza a termékeinket?", FakeSearch(ranked),
+                                     5, 4000, files, [D], headers=headers)
+        self.assertEqual((info["basis"], info["folders"]),
+                         (cf.BASIS_FOCUS, ["AI Use Case Teszt/11_Webshop"]))
+        self.assertEqual({c["source_path"] for c in contexts}, {log})
+
     def test_the_budget_is_the_rag_s(self):
         long = " ".join(["szó"] * 3000)
         search = FakeSearch([ctx(self.GY + "/UC11__karbantartasi_lapok.xlsx", 0.9, long),
