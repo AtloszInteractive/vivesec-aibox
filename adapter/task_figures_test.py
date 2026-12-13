@@ -34,17 +34,16 @@ class TaskFiguresTest(unittest.TestCase):
 
     def test_the_rows_hold_the_items_only_when_they_add_up_to_the_surplus(self):
         rows = task_figures.rows(RESULTS)
-        self.assertEqual([r[1:4] for r in rows if r[1] == "unbilled_surplus_item"],
-                         [["unbilled_surplus_item", "T-100", 54000.0],
-                          ["unbilled_surplus_item", "T-110", 22500.0],
-                          ["unbilled_surplus_item", "T-200", 91000.0],
-                          ["unbilled_surplus_item", "T-220", 135000.0]])
-        self.assertIn(["EF-02", "margin", None, -116200.0, "Ft"], rows)
+        item = "Unbilled surplus item"
+        self.assertEqual([r[1:4] for r in rows if r[1] == item],
+                         [[item, "T-100", 54000.0], [item, "T-110", 22500.0],
+                          [item, "T-200", 91000.0], [item, "T-220", 135000.0]])
+        self.assertIn(["EF-02", "Margin", None, -116200.0, "Ft"], rows)
         billed = {"EF-02": {"surplus": 200000.0, "unpriced": 0,
                             "items": {"T-100": 54000.0, "T-220": 175000.0}}}
         partly = [("unbilled_fees", dict(RESULTS[0][1], info={"clients": billed}))]
         self.assertEqual(task_figures.rows(partly),
-                         [["EF-02", "unbilled_surplus", None, 200000.0, "Ft"]])
+                         [["EF-02", "Unbilled surplus", None, 200000.0, "Ft"]])
 
     def test_the_prompt_names_the_table_and_the_figures_the_result_must_state(self):
         text = "\n".join(task_figures.prompt_lines(RESULTS, "box_precalculation"))
@@ -63,6 +62,20 @@ class TaskFiguresTest(unittest.TestCase):
         self.assertEqual([h["figure"] for h in task_figures.missing(heads, wrong)],
                          ["unbilled_surplus", "margin"])
         self.assertEqual(task_figures.value_text(heads[1]), "\u2212116 200 Ft")
+
+    def test_the_figure_and_unit_cells_are_in_the_task_language(self):
+        # 50/10 (UC39 "unbilled_surplus", "cost", "margin" in a Hungarian task's table)
+        rows = task_figures.rows(RESULTS, "hu")
+        self.assertIn(["EF-02", "Nem számlázott többlet", None, 302500.0, "Ft"], rows)
+        self.assertIn(["EF-02", "Órák", None, 30.5, "óra"], rows)
+        self.assertEqual({"Költség", "Számlázott bevétel", "Fedezet"},
+                         {r[1] for r in rows if r[1] in ("Költség", "Számlázott bevétel", "Fedezet")})
+        self.assertFalse({"cost", "margin", "unbilled_surplus", "hours"} & {r[1] for r in rows})
+        text = "\n".join(task_figures.prompt_lines(RESULTS, "box_precalculation", "hu"))
+        self.assertIn('"Fedezet"', text)
+        self.assertNotIn('"margin"', text)
+        self.assertEqual(task_figures.rows(RESULTS, "xx"), task_figures.rows(RESULTS))
+        self.assertEqual(set(task_figures.LABELS["hu"]), set(task_figures.LABELS["en"]))
 
 
 if __name__ == "__main__":

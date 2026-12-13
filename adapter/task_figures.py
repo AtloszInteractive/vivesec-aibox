@@ -38,6 +38,7 @@ LABELS = {
         "cost": "Cost",
         "billed": "Billed revenue",
         "margin": "Margin",
+        "hour": "hour",
     },
     "hu": {
         "unbilled_surplus": "Nem számlázott többlet",
@@ -46,6 +47,7 @@ LABELS = {
         "cost": "Költség",
         "billed": "Számlázott bevétel",
         "margin": "Fedezet",
+        "hour": "óra",
     },
     "da": {
         "unbilled_surplus": "Ufaktureret merbeløb",
@@ -54,6 +56,7 @@ LABELS = {
         "cost": "Omkostning",
         "billed": "Faktureret indtægt",
         "margin": "Dækningsbidrag",
+        "hour": "time",
     },
     "de": {
         "unbilled_surplus": "Nicht abgerechneter Mehrbetrag",
@@ -62,8 +65,14 @@ LABELS = {
         "cost": "Kosten",
         "billed": "Abgerechnete Einnahmen",
         "margin": "Deckungsbeitrag",
+        "hour": "Std.",
     },
 }
+
+
+def label(key, lang="en"):
+    """The task-language label of a figure key; English for an unknown language."""
+    return LABELS.get(lang, LABELS["en"])[key]
 
 
 def asks(request):
@@ -115,9 +124,10 @@ def _value(number):
     return Decimal(repr(float(number))).quantize(Decimal("0.01")).normalize()
 
 
-def rows(results):
+def rows(results, lang="en"):
     """The task table's rows: per client its surplus (with the items when no invoice took
-    anything off them), hours, cost, billed revenue and margin."""
+    anything off them), hours, cost, billed revenue and margin. The figure and unit cells
+    are in the task language: the plan selects them into the result as they are."""
     parts = _parts(results)
     out = []
     if "unbilled_fees" in parts:
@@ -128,24 +138,24 @@ def rows(results):
                 continue
             items = item.get("items") or {}
             if items and abs(sum(items.values()) - item["surplus"]) < float(TOLERANCE):
-                out += [[client, SURPLUS + "_item", code, float(due), currency]
+                out += [[client, label(SURPLUS + "_item", lang), code, float(due), currency]
                         for code, due in sorted(items.items())]
-            out.append([client, SURPLUS, None, float(item["surplus"]), currency])
+            out.append([client, label(SURPLUS, lang), None, float(item["surplus"]), currency])
     if "cost_margin" in parts:
         info, context = parts["cost_margin"]
         currency = _currency(context.get("margins"))
         for client, item in sorted((info.get("clients") or {}).items()):
             if not item:
                 continue
-            out.append([client, "hours", None, float(item["hours"]), "hour"])
-            out.append([client, "cost", None, float(item["cost"]), currency])
+            out.append([client, label("hours", lang), None, float(item["hours"]), label("hour", lang)])
+            out.append([client, label("cost", lang), None, float(item["cost"]), currency])
             if item.get("margin") is not None:
-                out.append([client, "billed", None, float(item["billed"]), currency])
-                out.append([client, MARGIN, None, float(item["margin"]), currency])
+                out.append([client, label("billed", lang), None, float(item["billed"]), currency])
+                out.append([client, label(MARGIN, lang), None, float(item["margin"]), currency])
     return out
 
 
-def prompt_lines(results, table):
+def prompt_lines(results, table, lang="en"):
     """The pre-calculation for every prompt of the task: where its figures are and that
     they are not to be computed again."""
     parts = _parts(results)
@@ -154,15 +164,18 @@ def prompt_lines(results, table):
     named = ", ".join("%s of %s: %s" % ("unbilled surplus" if h["figure"] == SURPLUS
                                          else "margin", h["client"], value_text(h))
                       for h in headlines(results))
+    names = {key: "\"%s\"" % label(key, lang) for key in LABELS["en"]}
     lines = ["", "BOX PRE-CALCULATION (computed by the box's code over every row of the work "
              "pack's files, not by a model; authoritative). Its figures are the rows of the "
-             "task table %s (figure: %s = the unbilled surplus, %s_item = one fee item of it, "
-             "hours, cost, billed, %s = billed revenue - cost). Take these figures from that "
-             "table as they are (SELECT them); never work them out again from the source "
-             "tables and never change them. The box checks that table itself: a control of "
-             "the plan reads a step of the result (e.g. that its figure equals the row of "
-             "%s), never only %s. The result must state them%s." % (
-                 table, SURPLUS, SURPLUS, MARGIN, table, table,
+             "task table %s (figure: %s = the unbilled surplus, %s = one fee item of it, "
+             "%s, %s, %s, %s = billed revenue - cost; the figure and unit cells are already "
+             "in the task language: select them as they are, never translate or rename them). "
+             "Take these figures from that table as they are (SELECT them); never work them "
+             "out again from the source tables and never change them. The box checks that "
+             "table itself: a control of the plan reads a step of the result (e.g. that its "
+             "figure equals the row of %s), never only %s. The result must state them%s." % (
+                 table, names[SURPLUS], names[SURPLUS + "_item"], names["hours"],
+                 names["cost"], names["billed"], names[MARGIN], table, table,
                  ": " + named if named else "")]
     for key in ("unbilled_fees", "cost_margin"):
         if key in parts:

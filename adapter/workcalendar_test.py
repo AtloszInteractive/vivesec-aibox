@@ -59,6 +59,11 @@ class KitDataTest(unittest.TestCase):
         view = self.cal.year_view(2027)
         self.assertEqual(view["working_weekend_days"], [])
         self.assertTrue(view["note"])
+        # 50/10: the notes and the decree's span come in the four UI languages
+        self.assertEqual(set(view["note"]), {"en", "hu", "da", "de"})
+        self.assertTrue(all(view["note"].values()))
+        self.assertEqual(self.cal.year_view(2026)["in_force"], "2026-11-14..2026-12-31")
+        self.assertNotIn("in force", self.cal.year_view(2026)["source"])
         self.assertEqual(self.cal.kind(D(2027, 12, 24)), (False, "christmas_eve"))
         self.assertEqual(self.cal.kind(D(2027, 3, 26)), (False, "good_friday"))
         # a year without data has the computed days only

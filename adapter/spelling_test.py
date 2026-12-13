@@ -539,6 +539,13 @@ class CheckTest(Base):
         self.assertEqual(out, text)
         self.assertIn("Az ", stats["unknown"])
 
+    def test_a_capitalised_word_run_on_to_a_hungarian_word_takes_its_space(self):
+        # 50/10 (Matrix "készítettSuspicious"); an identifier or a name stays
+        text = "A jelentést készítettSuspicious Activity néven, a isActive mező és a `készítettSuspicious` marad."
+        out, _ = spelling.check(text, "Hungarian", ask=self.ask({}))
+        self.assertEqual(out, "A jelentést készített Suspicious Activity néven, a isActive "
+                              "mező és a `készítettSuspicious` marad.")
+
     def test_a_foreign_slip_takes_the_model_s_translation(self):
         # 40/5 (AC8, UC35 "bisa"): no Hungarian word, far from its translation
         text = "A riport alapján a csapat bisa teljesíteni a határidőt."

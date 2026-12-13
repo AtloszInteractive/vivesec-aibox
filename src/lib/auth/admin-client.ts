@@ -433,8 +433,11 @@ export type WorkCalendarYear = {
   /** verified: the decree is in the kit; unverified: not published yet; computed: no data. */
   status: "verified" | "unverified" | "computed";
   source?: string | null;
+  /** The span the decree version in the kit is in force (ISO dates). */
+  in_force?: string | null;
   checked?: string | null;
-  note?: string | null;
+  /** One text, or the texts per UI language. */
+  note?: string | Partial<Record<"en" | "hu" | "da" | "de", string>> | null;
   rest_days: { date: string; kind?: string }[];
   working_weekend_days: { date: string; kind?: string }[];
   /** The administrator's own days of the year. */

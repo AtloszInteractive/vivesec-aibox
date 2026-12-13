@@ -4105,7 +4105,8 @@ def _doc_questions_worker(drive, cancel_event=None):
             DOC_QUESTIONS.put(drive, [], "empty")
             return
         system, user = doc_questions.prompt(docs, titles, _doc_questions_vocabulary())
-        questions = doc_questions.parse(DOC_QUESTIONS_MODEL(system, user), docs)
+        questions = doc_questions.parse(DOC_QUESTIONS_MODEL(system, user), docs,
+                                        spelling.rejected)
         DOC_QUESTIONS.put(drive, questions, "ok" if questions else "empty")
         sys.stderr.write("[adapter] doc questions: %d for a drive from %d documents\n"
                          % (len(questions), len(docs)))

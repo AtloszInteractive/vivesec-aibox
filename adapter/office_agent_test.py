@@ -2838,16 +2838,18 @@ class BoxFiguresTest(StoreCase):
         model = ScriptedModel(
             plan(step("tobblet", output=True, uses=["box_precalculation"], title="Többlet")),
             sql("SELECT client, figure, amount FROM box_precalculation "
-                "WHERE figure IN ('unbilled_surplus', 'margin')"))
+                "WHERE figure IN ('Nem számlázott többlet', 'Fedezet')"))
         result = self.run_task(model, figures=self.FIGURES)
         self.assertEqual(result["status"], office_agent.DONE)
         self.assertEqual(result["tables"][0]["rows"],
-                         [["EF-02", "unbilled_surplus", 302500], ["EF-02", "margin", -116200]])
+                         [["EF-02", "Nem számlázott többlet", 302500], ["EF-02", "Fedezet", -116200]])
         self.assertFalse([c for c in result["controls"] if c["name"].startswith("content_box")])
         planner = model.calls[0]["user"]
         self.assertIn("BOX PRE-CALCULATION", planner)
         self.assertIn("box_precalculation", planner)
         self.assertIn("unbilled surplus of EF-02: 302 500 Ft", planner)
+        # 50/10: the figure cells are in the task language, so is the prompt's naming of them
+        self.assertIn('"Fedezet"', planner)
 
     def test_a_result_with_another_surplus_than_the_boxs_is_not_done(self):
         # the .60 run 2: 31 500 Ft closed as "every step of the task is done"

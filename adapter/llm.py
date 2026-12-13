@@ -1696,7 +1696,11 @@ GROUPING_NOTES = {
 }
 
 
-def grouping_note(left, lang):
+def grouping_note(left, lang, content=""):
+    """The note in the language the answer is written in (a mail whose request is in
+    another language), else `lang`."""
+    written = detect_lang(answer_guard.prose(content)) if content else ""
+    lang = written if written in GROUPING_NOTES else lang
     return GROUPING_NOTES.get(lang, GROUPING_NOTES["English"]) % ", ".join(left)
 
 
@@ -2170,7 +2174,7 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
         if unfixed:
             sys.stderr.write("[adapter] answer: number grouping noted %s\n" % unfixed)
             labels.append(GROUPING_NOTED_LABEL)
-            notes.append(grouping_note(unfixed, script_lang))
+            notes.append(grouping_note(unfixed, script_lang, content))
         # also one only the second call wrote (UC07 Q2: asked again for its "Várjunk")
         if arith_check.wrong_equations(content):
             content, set_right = arith_check.fix_wrong(content, sources)
