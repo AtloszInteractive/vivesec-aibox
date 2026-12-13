@@ -4438,6 +4438,34 @@ the accents of the sources as the report's tables do. `xlsx.sheet_names` shorten
 over 31 characters where it reads well: a trailing note in brackets first, else at a word
 boundary with "…".
 
+51/5 (AI24, the rest of 50/3): the matrix's approved position was typed by the model
+(1.4 "no approved position", 6.1 the payment's), its negotiation question was "Igen" or
+the clause again, and its rows came sorted by the point number as text ("14.2" before
+"6.3"). `point_matrix.py` links the points to the rows of the other documents' tables
+(a Markdown table of a document's text, a Word table or a sheet of the pack): `number`
+when a cell of the row is the point's number, `code` when the row's code carries the
+point's chapter ("JK-06" for 6.1–6.3), the table's codes are the compared documents'
+chapters (most codes hit one, most of those rows share words with their chapter) and the
+point is its chapter's only one or shares two informative words with the row, `chapter`
+for the chapter's other points (the model judges), `content` for a row with no such link
+that shares two words with the point (a guess). The links are the task table
+`point_references` (point_no, document_name, row_key, heading, value, link; every prompt
+shows a few rows). The guard reviews every step's result that has a column of point
+numbers: a column named as a heading of a linked table ("Jóváhagyott álláspont") gets
+the point's `number`/`code` rows verbatim ("JK-06: legalább 30 nap …": the key in the
+first column the table fills, none when the table's key column is shown); under a `chapter` link the
+model's cell stays when it says there is none or quotes a row of that table (written
+whole), else the chapter's row is written. An output's question column (kérdés,
+question, Frage, spørgsmål) needs a real question for every changed point: not empty,
+no bare yes/no, with a "?", not the clause text again; those that fail are written by one
+model call (role `question`, at most 12 points) and one still failing is the code's own,
+in the request's language ("Elfogadható-e az 1.4 pont módosítása (JK-01), vagy …?").
+The rows go in the documents' order (`document_point_pairs` now lists the new version's
+order, a dropped point where it stood); a grouping by a column the table's title names
+stays ("… szint szerint": the "Piros" rows, then the "Sárga" ones), the model's own
+grouping does not. The step's `points` log names the cells written,
+the questions (`written` or `template`) and the reordering.
+
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its
 request (messages, model, options, format; not the `stream` flag) and of its reply

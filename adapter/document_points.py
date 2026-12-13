@@ -116,11 +116,25 @@ def _same(a, b):
     return a is not None and b is not None and " ".join(a.split()) == " ".join(b.split())
 
 
+def merged_order(order_a, order_b):
+    """The point numbers of two versions in the second one's order, a number only the
+    first has right after the one it followed there (51/5: a dropped point stays where
+    it stood, a new one where it comes)."""
+    out = list(dict.fromkeys(order_b))
+    for index, number in enumerate(order_a):
+        if number in out:
+            continue
+        before = order_a[index - 1] if index else None
+        out.insert(out.index(before) + 1 if before in out else 0, number)
+    return out
+
+
 def pair_rows(texts):
     """The rows of PAIR_TABLE: for every ordered pair of documents sharing MIN_SHARED
-    point numbers, each number of either (the first document's order, then the second's
-    own points): [document_a, document_b, point_no, text_a, text_b, same_text]. A number
-    a document writes twice keeps its first point."""
+    point numbers, each number of either in the documents' order (merged_order: the
+    second document's, a number only the first has where it stood there):
+    [document_a, document_b, point_no, text_a, text_b, same_text]. A number a document
+    writes twice keeps its first point."""
     documents = []
     for path, listed in _documents(texts):
         by_number = {}
@@ -132,7 +146,7 @@ def pair_rows(texts):
         for path_b, order_b, b in documents:
             if path_a == path_b or len(set(a) & set(b)) < MIN_SHARED:
                 continue
-            numbers = list(dict.fromkeys(order_a + [n for n in order_b if n not in a]))
+            numbers = merged_order(order_a, order_b)
             out += [[path_a, path_b, number, a.get(number), b.get(number),
                      1 if _same(a.get(number), b.get(number)) else 0] for number in numbers]
     return out[:MAX_ROWS]

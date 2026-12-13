@@ -78,6 +78,16 @@ class PointsTest(unittest.TestCase):
         same = document_points.pair_rows([("a", V2), ("b", V2.replace("ÁFA.", "ÁFA.  "))])
         self.assertEqual([row[5] for row in same if row[0] == "a"], [1, 1, 1, 1])
 
+    def test_a_new_point_stands_in_the_new_versions_order(self):
+        # 51/5: a point only one version has is no row at the end of the pairs
+        old = "**5.1** Díjfizetés: 30 nap.\n**8.2** Felelősség: éves díj.\n**9.1** Kötbér: 20%.\n"
+        new = ("**5.1** Díjfizetés: 15 nap.\n**8.2** Felelősség: 3 havi díj.\n"
+               "**8.4** Adatvesztés kizárva.\n**9.1** Kötbér: 5%.\n")
+        pairs = document_points.pair_rows([("v1", old), ("v2", new)])
+        self.assertEqual([row[2] for row in pairs if row[0] == "v1"], ["5.1", "8.2", "8.4", "9.1"])
+        self.assertEqual(document_points.merged_order(["1", "2", "3"], ["1", "3", "4"]),
+                         ["1", "2", "3", "4"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -151,6 +151,7 @@ import office_methods
 import office_recipes
 import offer_lookup
 import period_checks
+import point_matrix
 import reasoning_regen
 import requirement_register
 import source_instruction
@@ -1588,6 +1589,9 @@ class Task:
         self.rules_table = None
         self.points_table = None    # 50/3: the documents' numbered points (document_points)
         self.pairs_table = None     # 50/3: the points of two versions, paired by number
+        self.references_table = None    # 51/5: the points' rows in the other tables
+        self._points = None         # 51/5: point_matrix.Points, the review of point tables
+        self._point_questions = {}  # 51/5: point -> (question, how), once a task
         self.params_table = None
         self._quote_lines = {}      # source table -> normalized lines (_table_lines)
         self.parameters = []
@@ -1730,6 +1734,8 @@ class Task:
                                               self._figures_lang())
         if self.points_table:
             lines += document_points.prompt_lines(self.points_table, self.pairs_table)
+            if self.references_table:
+                lines += point_matrix.prompt_lines(self.references_table)
             lines.append(self.store.schema_text(self._point_tables(),
                                                 sample_rows=document_points.SAMPLE_ROWS))
         texts = self.plan_texts if planner else self.texts
@@ -1764,12 +1770,16 @@ class Task:
                 if name]
 
     def _point_tables(self):
-        """50/3: the documents' numbered points and their pairs, a few rows in a prompt."""
-        return [name for name in (self.points_table, self.pairs_table) if name]
+        """50/3: the documents' numbered points and their pairs, a few rows in a prompt;
+        51/5: the points' rows in the other documents' tables."""
+        return [name for name in (self.points_table, self.pairs_table, self.references_table)
+                if name]
 
     def _load_points(self):
         """50/3 (AI3): the documents' numbered points, read by the code, as task tables:
-        each point, and the points of two versions paired by number, the texts verbatim."""
+        each point, and the points of two versions paired by number, the texts verbatim.
+        51/5 (AI24): the rows of the other documents' tables linked to the points
+        (point_matrix.references), a task table, and the review of the point tables."""
         found = document_points.rows(self.sources)
         if not found:
             return
@@ -1785,8 +1795,34 @@ class Task:
                                         source={"file": "documents", "sheet": "paired points"},
                                         as_text=document_points.PAIR_COLUMNS[:5])
                 self.pairs_table = entry["name"]
+                self._load_references(pairs)
         except TableError:
             pass
+
+    def _reference_sources(self):
+        """[{document, headers, rows}] of the documents' tables: the Markdown tables of
+        their text and the pack's source tables (a Word table, a sheet)."""
+        found = [table for path, text in self.sources
+                 for table in point_matrix.text_tables(path, text)]
+        files = {entry["name"]: (entry.get("source") or {}).get("path") or
+                 (entry.get("source") or {}).get("file") for entry in self.store.catalog()}
+        for name, headers, rows in item_checks._source_tables(self.store, self._own_tables()):
+            found.append({"document": files.get(name) or name, "headers": list(headers),
+                          "rows": [["" if value is None else value for value in row]
+                                   for row in rows]})
+        return found
+
+    def _load_references(self, pairs):
+        compared = {row[0] for row in pairs}
+        tables = point_matrix.reference_tables(self._reference_sources(), compared)
+        links = point_matrix.references(pairs, tables, compared)
+        self._points = point_matrix.Points(pairs, links, tables)
+        found = point_matrix.rows(links)
+        if found:
+            entry = self.store.load(point_matrix.TABLE, point_matrix.COLUMNS, found,
+                                    source={"file": "documents", "sheet": "point references"},
+                                    as_text=point_matrix.COLUMNS)
+            self.references_table = entry["name"]
 
     def _figures_lang(self):
         return spelling.lang_code(self.lang) or "en"
@@ -2726,7 +2762,81 @@ class Task:
                     cell["new"]
         for column, values in changes.items():
             self.store.set_cells(result["name"], column, values)
+        self._review_points(step, result, labels)
         return result
+
+    def _review_points(self, step, result, labels):
+        """51/5 (AI24): a result keyed by the documents' points (point_matrix.Points):
+        a column named as a heading of a linked reference table takes the point's row
+        from it, the negotiation questions of an output's changed points are real ones
+        (written by one call, else the code's), and the rows go in the documents' order.
+        Stored before any later step reads the table; the log is the step's "points"."""
+        step["points"] = None
+        if not self._points:
+            return
+        found = self._points.review(result["columns"], labels, result["rows"],
+                                    step.get("title") or step["name"])
+        if not found:
+            return
+        log = {"pair": found["pair"], "filled": [], "questions": [], "reordered": False}
+        changes = {}
+        for fill in found["fills"]:
+            changes.setdefault(fill["column"], {})[fill["row"]] = fill["new"]
+            log["filled"].append(dict(fill))
+        if step["output"] and found["asks"]:
+            for ask, question, how in self._questions_for(step, found["asks"]):
+                changes.setdefault(ask["column"], {})[ask["row"]] = question
+                log["questions"].append({
+                    "row": ask["row"], "column": ask["column"], "point": ask["point"],
+                    "problem": ask["problem"],
+                    "old": result["rows"][ask["row"]][result["columns"].index(ask["column"])],
+                    "new": question, "how": how})
+        for column, values in changes.items():
+            position = result["columns"].index(column)
+            for row, value in values.items():
+                result["rows"][row][position] = value
+            self.store.set_cells(result["name"], column, values)
+        if found["order"]:
+            result["rows"] = [result["rows"][index] for index in found["order"]]
+            for position, column in enumerate(result["columns"]):
+                self.store.set_cells(result["name"], column, {
+                    number: row[position] for number, row in enumerate(result["rows"])})
+            log["reordered"] = True
+        if log["filled"] or log["questions"] or log["reordered"]:
+            step["points"] = log
+
+    def _questions_for(self, step, asks):
+        """[(ask, question, how)]: the model writes the questions of the points not asked
+        yet in this task in one call (point_matrix.question_prompt); one it leaves out, or
+        that is still no question for its point, is the code's own ("template")."""
+        lang = spelling.lang_code(self.lang) or "en"
+        todo = list(dict.fromkeys(ask["point"] for ask in asks
+                                  if ask["point"] not in self._point_questions))
+        first = {}
+        for ask in asks:
+            first.setdefault(ask["point"], ask)
+        written = {}
+        if todo:
+            system, user = point_matrix.question_prompt(
+                [first[point] for point in todo[:point_matrix.MAX_QUESTIONS]], self.lang)
+            try:
+                written = point_matrix.parse_questions(self._call(
+                    "question", step["name"], system, user, None,
+                    point_matrix.QUESTION_NUM_PREDICT))
+            except Exception as e:  # noqa: BLE001 -- the code's own questions stand in
+                if getattr(e, "code", None) == "cancelled":
+                    raise
+                written = {}
+        for point in todo:
+            ask = first[point]
+            question, how = written.get(point), "written"
+            if not question or point_matrix.question_problem(question, ask["old_text"],
+                                                             ask["new_text"]):
+                keys = [key for key in self._points.keys(point)
+                        if any(key in reference for reference in ask["references"])]
+                question, how = point_matrix.template_question(point, keys, lang), "template"
+            self._point_questions[point] = (question, how)
+        return [(ask,) + self._point_questions[ask["point"]] for ask in asks]
 
     def _regenerate(self, step, result, labels, fixes):
         """({row: new row}, log) of reasoning_regen for the guard's reasoning corrections:
@@ -4512,7 +4622,7 @@ class Task:
             "steps": [{key: step.get(key) for key in
                        ("name", "title", "task", "uses", "output", "status", "sql", "table",
                         "rows", "attempts", "respelt", "percent", "guarded", "regenerated",
-                        "restored", "overlooked", "piped", "error")}
+                        "restored", "overlooked", "piped", "points", "error")}
                       for step in steps],
             "trace": self.store.trace(),
             "sources": self._source_list(),
