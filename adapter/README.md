@@ -4343,7 +4343,21 @@ numbered or bullet line with its sub-lines and continuation lines, or a paragrap
 by a bold code) naming one such record with the two codes in any of its sentences; the
 footnote only it carried goes too, the numbered items and headings after it count on
 without a gap, and a count of the list's items elsewhere ("4 eltérés") is set to what
-is left. This runs before `absence_check.repair`, which now
+is left. 50/8 (AI9, .63/.64: the item stayed in the text): a value of another record
+does not stop the check any more: in a sentence naming another record that holds it
+("M-26-04414 (KA-02)"), or in one naming neither the record nor any of its values ("Más
+minták H-2-t használnak"), it is about them; a list item whose body names other records
+takes its subject from its first line; an item that is only a bold title takes the
+paragraphs under it up to the next item; and a summary-table row naming only the record
+of a section or item taken out and calling it a contradiction goes with it. A third
+value given for the record itself still leaves the claim alone. Two of the record's
+values set against each other without the word ("a bejelentés H-3 hűtőhöz kapcsolja, de
+a LIMS KA-01-et jelez": an adversative, a source named after it) count as such a claim.
+Once a record's claim is out, what still calls it a contradiction with nothing of its
+own (no number, no value but the record's) goes too: a list item, a bold title left
+with nothing under it, the clause ("…, de ellentmond a LIMS-adatnak") or the piece of an
+enumeration ("M-26-04420 (műszer-azonosítási ellentmondás)"). This runs before
+`absence_check.repair`, which now
 takes a heading's whole section out when the heading named the record it wrongly called
 missing (it used to leave a bare "### 3." and the section's sentences). A claim the
 rows cannot decide (reasoning without two codes or times) stays.

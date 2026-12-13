@@ -176,6 +176,112 @@ class RegisterClaimsTest(unittest.TestCase):
         text, _ = rcl.fix(answer, contexts(), "Hungarian")
         self.assertEqual(text, "- **M-26-04425** – Teljes hiány.\n\n**M-26-04423** – x.")
 
+    def test_a_section_naming_other_samples_values_goes_with_its_summary_row(self):
+        # 50/8 (AI9, local run 0): the 04420 section also says "Más minták H-2-t
+        # használnak", a value of other samples; the summary row has no code at all
+        answer = real_answer("uc29_t508_r0")
+        self.assertEqual([i[1] for i in rcl.found(answer, contexts())], ["M-26-04420"])
+        text, note = rcl.fix(answer, contexts(), "Hungarian")
+        self.assertNotIn("04420", text)
+        self.assertIn("### 1. M-26-04423", text)
+        self.assertIn("\n### 2. M-26-04417", text)
+        self.assertIn("\n### 3. M-26-04424", text)
+        self.assertIn("| M-26-04417 | SOP-sértés", text)
+        self.assertIn("M-26-04420", note)
+        self.assertEqual(rcl.found(text, contexts()), [])
+
+    def test_an_item_quoting_another_record_goes_and_the_numbering_goes_on(self):
+        # 50/8 (AI9, .63/.64): "3. Hivatkozási és besorolási ellentmondás (M-26-04420)",
+        # its body quoting the report's other sample
+        answer = "\n".join([
+            "1. **Hiányzó bejegyzés (M-26-04425)** – nincs az eseménynaplóban.",
+            "2. **Időpont-ellentmondás (M-26-04423)** – LIMS 09:12, napló 10:20.",
+            "3. **Hivatkozási és besorolási ellentmondás (M-26-04420)**",
+            "   A bejelentés M-26-04414 (KA-02) mellett ezt a mintát a H-3 hűtőhöz köti, "
+            "a LIMS viszont KA-01-et ír.",
+            "4. **Státusz (M-26-04424)** – felszabadítva.", "",
+            "| Minta | Eltérés |", "|---|---|",
+            "| M-26-04420 | Besorolási ellentmondás |",
+            "| M-26-04423 | Időpont |"])
+        self.assertEqual([i[1] for i in rcl.found(answer, contexts())], ["M-26-04420"])
+        text, _ = rcl.fix(answer, contexts(), "Hungarian")
+        self.assertNotIn("04420", text)
+        self.assertIn("\n3. **Státusz (M-26-04424)**", text)
+        self.assertIn("| M-26-04423 | Időpont |", text)
+
+    def test_a_title_only_item_takes_its_paragraph_along(self):
+        # 50/8: the item's text in a paragraph under its bold title, not indented
+        answer = "\n".join([
+            "1. **Hiányzó bejegyzés (M-26-04425)**", "",
+            "Nincs az eseménynaplóban.", "",
+            "2. **Hivatkozási és besorolási ellentmondás (M-26-04420)**", "",
+            "A bejelentés a H-3 hűtőhöz köti.", "A LIMS KA-01 analizátort ír.", "",
+            "3. **Időpont-ellentmondás (M-26-04423)**", "",
+            "LIMS 09:12, napló 10:20.", "",
+            "## Összegzés", "", "Összesen 3 eltérés van."])
+        text, _ = rcl.fix(answer, contexts(), "Hungarian")
+        self.assertNotIn("04420", text)
+        self.assertNotIn("H-3", text)
+        self.assertIn("Nincs az eseménynaplóban.\n\n2. **Időpont-ellentmondás (M-26-04423)**",
+                      text)
+        self.assertIn("Összesen 2 eltérés van.", text)
+        last = "\n".join([
+            "1. **Hiányzó bejegyzés (M-26-04425)**", "",
+            "Nincs az eseménynaplóban.", "",
+            "2. **Hivatkozási és besorolási ellentmondás (M-26-04420)**", "",
+            "A bejelentés a H-3 hűtőhöz köti, a LIMS KA-01 analizátort ír.", "",
+            "## Összegzés"])
+        text, _ = rcl.fix(last, contexts(), "Hungarian")
+        self.assertEqual(text, "1. **Hiányzó bejegyzés (M-26-04425)**\n\n"
+                               "Nincs az eseménynaplóban.\n\n## Összegzés")
+
+    def test_two_values_set_against_each_other_without_the_word(self):
+        # 50/8 (local fix run 1, the second call): no "ellentmondás", only "…, de a LIMS …"
+        answer = ("Az eltérésjelentés két mintát jelöl meg érintettként: M-26-04414 (KA-02) és "
+                  "M-26-04420 (H-3 hűtő) [#3]. Az M-26-04420 esetében az eltérésjelentés H-3 "
+                  "hűtőhöz kapcsolja a mintát, de a LIMS KA-01 analizátort jelez [#3] [#5].")
+        self.assertEqual([i[1] for i in rcl.found(answer, contexts())], ["M-26-04420"])
+        text, _ = rcl.fix(answer, contexts(), "Hungarian")
+        self.assertEqual(text, "Az eltérésjelentés két mintát jelöl meg érintettként: "
+                               "M-26-04414 (KA-02) és M-26-04420 (H-3 hűtő) [#3].")
+        # the record's own course, no source set against another
+        told = "Az M-26-04420 a H-3 hűtőben állt, de a KA-01 analizátoron mérték."
+        self.assertEqual(rcl.found(told, contexts()), [])
+
+    def test_echoes_of_a_claim_taken_out_go_too(self):
+        # 50/8 (local final runs 2 and 4): after the claim went, a bold title over it, a
+        # clause and the summary's enumeration still called M-26-04420 a contradiction
+        answer = "\n".join([
+            "**M-26-04423 – időrendi ellentmondás:**", "- LIMS 09:12, napló 10:20 [#1].", "",
+            "**M-26-04420 – analizátor/hűtő ellentmondás:**",
+            "- M-26-04420: a bejelentés a H-3 hűtőhöz köti, de a LIMS KA-01 analizátort ír "
+            "[#3].", "",
+            "**M-26-04424 – státusz:**", "- felszabadítva [#5].", "",
+            "## Visszatartott minták", "",
+            "- M-26-04414 (KA-02) – a bejelentés említi [#3]",
+            "- M-26-04420 (KA-01) – a bejelentés említi, de ellentmond a LIMS-adatnak [#3]",
+            "- M-26-04420 tárolási hőmérséklete 11,2 °C, ez eltér az SOP-tól [#6].", "",
+            "## Összegzés", "",
+            "- **Ellentmondó bejegyzések:** M-26-04423 (időrendi ellentmondás) [#1], "
+            "M-26-04420 (műszer-azonosítási ellentmondás) [#3] [#5]"])
+        text, _ = rcl.fix(answer, contexts(), "Hungarian")
+        self.assertNotIn("analizátor/hűtő", text)
+        self.assertNotIn("ellentmond a LIMS", text)
+        self.assertNotIn("műszer-azonosítási", text)
+        self.assertIn("- LIMS 09:12, napló 10:20 [#1].\n\n**M-26-04424 – státusz:**", text)
+        self.assertIn("\n- M-26-04420 (KA-01) – a bejelentés említi\n", text)
+        # a finding with something of its own stays
+        self.assertIn("- M-26-04420 tárolási hőmérséklete 11,2 °C, ez eltér az SOP-tól", text)
+        self.assertTrue(text.endswith(
+            "- **Ellentmondó bejegyzések:** M-26-04423 (időrendi ellentmondás) [#1]"))
+
+    def test_a_third_value_given_for_the_record_itself_keeps_it(self):
+        # H-2 set against the record's own values (not other samples'): the rows cannot
+        # tell, so it stays
+        answer = ("### M-26-04420 – eszköz-ellentmondás\n\nA bejelentés H-3 hűtőt ír, a "
+                  "LIMS KA-01-et. Az eseménynapló szerint H-2 hűtőben állt, nem a H-3-ban.")
+        self.assertEqual(rcl.found(answer, contexts()), [])
+
     def test_an_incomplete_comparison_settles_nothing(self):
         partial = contexts(note="(12 further rows of this sheet were not indexed)")
         self.assertEqual(rcl.found(real_answer(), partial), [])

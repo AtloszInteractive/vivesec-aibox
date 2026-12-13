@@ -15,7 +15,8 @@ complete comparison, with its "rows"):
 - a contradiction claimed for one record the comparison found agreeing (in both
   tables, no contradiction, no missing event) is not borne out when
   - two values it names (codes, "H-3", "KA-01") are both whole cells of that record's
-    rows and one table holds both of them (two fields or two events), or
+    rows and one table holds both of them (two fields or two events), values of other
+    records it names in passing aside, or
   - its times are the same ("09:54 vs. 09:54"), or it is about the time of an event the
     comparison checked for every record ("beérkezés") and writes the export's time for
     it (an order within the log, "átadás before beérkezés", is kept);
@@ -42,6 +43,13 @@ _CONFLICT = re.compile(
     r"|\bvs\.?(?=\s)|\bversus\b|contradict\w*|conflict\w*|mismatch\w*|discrepan\w*"
     r"|inconsisten\w*|widerspr\w*|abweich\w*|modstrid\w*|afvig\w*|uoverensstem\w*"
     r"|stemmer\s+ikke|stimm\w*\s+nicht", re.IGNORECASE)
+# two values set against each other without a word for it: "a bejelentés H-3 hűtőhöz
+# kapcsolja, de a LIMS KA-01-et jelez" (50/8, after the second call)
+_CONTRAST = re.compile(r"[,;]?\s+(?:de|viszont|azonban|ám|míg|but|while|whereas|however|aber"
+                       r"|jedoch|während|men|mens)\s+", re.IGNORECASE)
+_SIDE = re.compile(r"szerint|lims|napl[oó]|jelent[eé]s|bejelent|export|t[aá]bl[aá]|according"
+                   r"|report|\blog\b|register|laut|bericht|protokoll|if[oø]lge|rapport",
+                   re.IGNORECASE)
 _ORDER = re.compile(r"el[oő]tt|megel[oő]z|k[eé]s[oő]bb|id[oő]rend|before|after|preced\w*"
                     r"|chronolog\w*|\bvor\b|\bnach\b|reihenfolge|\bf[oø]r\b|\befter\b"
                     r"|r[aæ]kkef[oø]lge", re.IGNORECASE)
@@ -54,6 +62,8 @@ _ITEM = re.compile(r"^\s*(?:[-*+\u2022]|\d{1,3}[.)])\s+")
 _NUMBERED = re.compile(r"^(\s*)(\d{1,3})([.)])(\s+)")
 _NUMBERED_HEADING = re.compile(r"^(\s*#{1,6}\s+)(\d{1,3})([.)])(\s)")
 _BOLD_START = re.compile(r"^\s*\*\*\S")
+_TITLE = re.compile(r"^\s*(?:(?:[-*+\u2022]|\d{1,3}[.)])\s+)?\*\*[^*\n]+\*\*[:.]?"
+                    r"(?:\s*\[#?\d+\])*\s*$")
 _FOOTNOTE = re.compile(r"^\s*(?:[\u00b9\u00b2\u00b3\u2070-\u2079\u2020\u2021]|\[\^?\d+\]|"
                        r"\(?(?:megjegyz[eé]s|jegyzet|l[aá]bjegyzet|note|hinweis|anmerkung|"
                        r"bem[aæ]rkning)\b)", re.IGNORECASE)
@@ -233,7 +243,9 @@ def _starts_item(line):
 def _item_end(lines, i):
     """The line after the list item (or bold-led paragraph) starting at i: its
     continuation lines, sub-items and loose-list blank lines, up to the next item of its
-    own level, a heading, a ruler, a table or a footnote."""
+    own level, a heading, a ruler, a table or a footnote. An item that is only a bold
+    title takes the paragraphs under it too, up to the next item (50/8: "3. **Hivatkozási
+    ellentmondás (M-26-04420)**", its text below it unindented)."""
     base, j = _indent(lines[i]), i + 1
     while j < len(lines):
         line = lines[j]
@@ -248,6 +260,17 @@ def _item_end(lines, i):
         if _stops_item(line) or (_starts_item(line) and _indent(line) <= base):
             break
         j += 1
+    if j == i + 1 and _TITLE.match(lines[i]):
+        while True:
+            k = j
+            while k < len(lines) and not lines[k].strip():
+                k += 1
+            if k == len(lines) or _stops_item(lines[k]) or _starts_item(lines[k]):
+                return j
+            while k < len(lines) and lines[k].strip() and not _stops_item(lines[k]) and \
+                    not _starts_item(lines[k]):
+                k += 1
+            j = k
     return j
 
 
@@ -307,35 +330,82 @@ def _codes(text, register):
     return records, codes
 
 
+def _claimed(text, ident, register, own):
+    """The codes (normalised) a text gives for the record `ident`: its own values
+    (`own`), and any other value but one of another record the same sentence names, or
+    one in a sentence naming neither the record nor any of its values. "Más minták H-2-t
+    használnak" or "M-26-04414 (KA-02)" in a section on M-26-04420 are about other
+    records, not values set against its own (50/8, AI9)."""
+    out = []
+    domain = register.domain()
+    for line in _nfc(text).split("\n"):
+        for sentence in _SENTENCES.split(line):
+            found = absence_check.identifiers(sentence)
+            others = [i for i in found if i in register.known and i != ident]
+            codes = [_norm(i) for i in found if i not in register.known and _norm(i) in domain]
+            beside = ident in found or any(c in own for c in codes)
+            for code in codes:
+                if code not in own and (not beside or any(
+                        code == value for other in others for path in register.tables
+                        for _, _, value in register.cells(path, other))):
+                    continue
+                out.append(code)
+    return list(dict.fromkeys(out))
+
+
+def _subject(unit, register):
+    """The record(s) a unit is about: a section's heading; an item's or a sentence's text,
+    or an item's first line when its body names other records too (50/8: "3. Hivatkozási
+    ellentmondás (M-26-04420)" quoting the report's M-26-04414 under it)."""
+    if unit["kind"] == "section":
+        return _codes(unit["context"], register)[0], unit["context"]
+    records, _ = _codes(unit["text"], register)
+    if unit["kind"] == "item" and len(set(records)) > 1:
+        first = unit["text"].split("\n", 1)[0]
+        return _codes(first, register)[0], first + "\n" + unit["context"]
+    return records, unit["text"] + "\n" + unit["context"]
+
+
+def _set_against(text, codes):
+    """Whether a sentence of the text has one of `codes` before an adversative and
+    another after it, that side naming a source."""
+    for line in _nfc(text).split("\n"):
+        for sentence in _SENTENCES.split(line):
+            for match in _CONTRAST.finditer(sentence):
+                left, right = sentence[:match.start()], sentence[match.end():]
+                ahead = {_norm(i) for i in absence_check.identifiers(left)} & set(codes)
+                after = {_norm(i) for i in absence_check.identifiers(right)} & set(codes)
+                if ahead and after - ahead and _SIDE.search(right):
+                    return True
+    return False
+
+
 def _conflict(unit, register):
     """(reason, record, detail) when the unit claims a contradiction the rows do not bear
     out, else None."""
     text = unit["text"]
     claim_place = unit["context"] if unit["kind"] == "section" else text
-    if unit["kind"] == "section":
-        records, _ = _codes(unit["context"], register)
-        if not _CONFLICT.search(unit["context"]):
-            return None
-    else:
-        records, _ = _codes(text, register)
-        if not (_CONFLICT.search(text) or _CONFLICT.search(unit["context"])):
-            return None
+    records, claiming = _subject(unit, register)
+    worded = bool(_CONFLICT.search(claiming))
+    if not worded and unit["kind"] not in ("item", "sentence"):
+        return None
     if len(set(records)) != 1:
         return None
     ident = records[0]
     if ident not in register.records or ident in register.flagged:
         return None
-    _, codes = _codes(text, register)
-    codes = list(dict.fromkeys(_norm(c) for c in codes))
-    if len(codes) >= 2:
-        held = {path: {value for _, _, value in register.cells(path, ident)}
-                for path in register.tables}
+    held = {path: {value for _, _, value in register.cells(path, ident)}
+            for path in register.tables}
+    codes = _claimed(text, ident, register, set().union(*held.values()))
+    if len(codes) >= 2 and (worded or _set_against(text, codes)):
         if all(any(c in values for values in held.values()) for c in codes):
             for path in register.tables:
                 both = [c for c in codes if c in held[path]]
                 if len(both) >= 2:
                     shown = [c.upper() for c in codes]
                     return "fields", ident, (register.name(path), ", ".join(shown))
+    if not worded:
+        return None
     for first, second in _VERSUS.findall(text):
         if _times(first) == _times(second):
             return "same", ident, first
@@ -551,6 +621,131 @@ def _emptied_headings(lines, drop, cut):
     return out
 
 
+def _summary_rows(lines, drop, verdicts):
+    """Table rows left behind by a section or list item taken out: naming only its record
+    and calling it a contradiction (the summary's "| M-26-04420 | … ellentmondás |"; 50/8)."""
+    whole = {}
+    for kind, unit, register, verdict in verdicts:
+        if kind == "conflict" and unit["kind"] in ("section", "item"):
+            whole[verdict[1]] = register
+    out = set()
+    for n, line in enumerate(lines):
+        if n in drop or not line.lstrip().startswith("|") or _SEPARATOR.fullmatch(line):
+            continue
+        for ident, register in whole.items():
+            if set(_codes(line, register)[0]) == {ident} and \
+                    _CONFLICT.search(" ".join(_row_cells(line)[1:])):
+                out.add(n)
+    return out
+
+
+_CONJUNCTION = (r"(?:de|viszont|azonban|ám|pedig|noha|bár|but|while|whereas|however|aber|jedoch"
+                r"|während|men|mens)\b")
+_JOINED = re.compile(r"(,\s+(?=%s)|;\s+|\s+[\u2013\u2014]\s+)" % _CONJUNCTION, re.IGNORECASE)
+_LEADS = re.compile(_CONJUNCTION, re.IGNORECASE)
+
+
+def _bare(text, ident, own):
+    """Whether the text gives nothing of its own beyond the record: no number left once
+    the record, its own values, citations and a list marker are taken out."""
+    rest = _ITEM.sub("", text, count=1)
+    for code in absence_check.identifiers(rest):
+        if code == ident or _norm(code) in own:
+            rest = rest.replace(code, " ")
+    return not re.search(r"\d", re.sub(r"\[\^?#?\d+\]", " ", rest))
+
+
+def _top_split(text):
+    """[separator, segment, separator, segment, …] of the text cut at its commas and
+    semicolons outside brackets, not before a conjunction ("" before the first)."""
+    out, depth, start, i = [""], 0, 0, 0
+    while i < len(text):
+        ch = text[i]
+        depth += 1 if ch in "([" else -1 if ch in ")]" and depth else 0
+        if ch in ",;" and not depth and text[i + 1:i + 2] == " " and \
+                not _LEADS.match(text, i + 2):
+            out += [text[start:i], text[i:i + 2]]
+            start = i = i + 2
+            continue
+        i += 1
+    return out + [text[start:]]
+
+
+def _echo_piece(piece, ident, own, register):
+    """The piece without its echo of a contradiction taken out for `ident`: the clause
+    saying it ("…, de ellentmond a LIMS-adatnak"), or "" when the claim names the record
+    itself ("M-26-04420 (műszer-azonosítási ellentmondás)"); the piece as it was when it
+    names another record too, or gives something of its own."""
+    if set(_codes(piece, register)[0]) != {ident} or not _CONFLICT.search(piece):
+        return piece
+    parts = _JOINED.split(piece)
+    clauses = parts[0::2]
+    hits = [k for k, c in enumerate(clauses) if _CONFLICT.search(c)]
+    if not all(_bare(clauses[k], ident, own) for k in hits):
+        return piece
+    if 0 in hits or any(ident in absence_check.identifiers(clauses[k]) for k in hits):
+        return "" if _bare(piece, ident, own) else piece
+    out = clauses[0]
+    for k in range(1, len(clauses)):
+        if k not in hits:
+            out += parts[2 * k - 1] + clauses[k]
+    return out
+
+
+def _echoes(lines, drop, verdicts):
+    """(lines to drop, list items among them, lines cut) for what still calls a record a
+    contradiction after its claim was taken out, with nothing of its own (no number, no
+    value but the record's): a list item, a bold title left with nothing under it, a
+    clause or an enumerated piece (50/8: "**M-26-04420 – analizátor/hűtő ellentmondás:**"
+    over taken-out lines, "…, de ellentmond a LIMS-adatnak", the summary's "M-26-04423
+    (…), M-26-04420 (műszer-azonosítási ellentmondás)")."""
+    idents = {}
+    for kind, _, register, verdict in verdicts:
+        if kind == "conflict":
+            idents.setdefault(verdict[1], register)
+    out, items, cut = set(), [], set()
+    for n, line in enumerate(lines):
+        if n in drop or n in out or not line.strip() or _level(line) or _FOOTNOTE.match(line) \
+                or line.lstrip().startswith("|"):
+            continue
+        named = absence_check.identifiers(line)
+        for ident, register in idents.items():
+            if ident not in named:
+                continue
+            own = {value for path in register.tables for _, _, value in register.cells(path, ident)}
+            if _ITEM.match(line) or _TITLE.match(line):
+                end = _item_end(lines, n)
+                whole = "\n".join(lines[n:end])
+                after = next((k for k in range(end, len(lines))
+                              if lines[k].strip() and k not in drop), None)
+                alone = _ITEM.match(line) or after is None or _stops_item(lines[after]) or \
+                    _BOLD_START.match(lines[after])
+                head = _ITEM.sub("", line, count=1)
+                if alone and set(_codes(whole, register)[0]) == {ident} and \
+                        _CONFLICT.search(line) and _bare(whole, ident, own) and \
+                        (_TITLE.match(line) or _echo_piece(head, ident, own, register) == ""):
+                    out |= set(range(n, end))
+                    if _ITEM.match(line):
+                        items.append({"start": n})
+                    break
+            pieces, changed = [], False
+            for sentence in _SENTENCES.split(line):
+                parts = _top_split(sentence)
+                for k in range(1, len(parts), 2):
+                    piece = _echo_piece(parts[k], ident, own, register)
+                    changed = changed or piece != parts[k]
+                    parts[k] = piece
+                text = parts[1]
+                for k in range(3, len(parts), 2):
+                    if parts[k].strip():
+                        text += (parts[k - 1] if text.strip() else "") + parts[k]
+                pieces.append(text)
+            if changed:
+                line = lines[n] = " ".join(p for p in pieces if p.strip())
+                cut.add(n)
+    return out, items, cut
+
+
 def _single_rulers(lines):
     """One ruler where taking a section out left two in a row (blank lines between)."""
     out = []
@@ -597,12 +792,19 @@ def _siblings(lines, start):
     while j >= 0:
         line = lines[j]
         if line.strip():
-            if _stops_item(line) or (_indent(line) <= base and not same(line)):
+            if _stops_item(line):
                 break
+            if not same(line) and _indent(line) <= base:
+                # the paragraph under an earlier title-only item
+                owner = next((s for s in range(j - 1, -1, -1) if same(lines[s])), None)
+                if owner is None or _item_end(lines, owner) <= j:
+                    break
+                j = owner
+                continue
             if same(line):
                 before.append(j)
         j -= 1
-    after, j, blank = [], start + 1, False
+    after, j, blank = [], _item_end(lines, start), False
     while j < len(lines):
         line = lines[j]
         if not line.strip():
@@ -612,6 +814,8 @@ def _siblings(lines, start):
                 break
             if same(line):
                 after.append(j)
+                j, blank = _item_end(lines, j), False
+                continue
             elif _indent(line) <= base and blank:
                 break
             blank = False
@@ -718,6 +922,11 @@ def fix(answer, contexts, lang):
         if item not in said:
             said.append(item)
     original = answer.split("\n")
+    drop |= _summary_rows(lines, drop, verdicts)
+    echoed, echo_items, echo_cut = _echoes(lines, drop, verdicts)
+    drop |= echoed
+    items += echo_items
+    cut |= echo_cut
     for n in cut:
         line = lines[n]
         if not re.sub(r"[\s*_>\-#|.:]+", "", line):
