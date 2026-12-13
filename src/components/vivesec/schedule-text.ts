@@ -82,9 +82,52 @@ const EVERY: Record<string, [one: string, many: string]> = {
   ],
 };
 
-/** The sentence of the rule's frequency and time ("Every day, ready by 07:00"). */
-function mainText(rule: OfficeScheduleRule, lang: Lang, tm: Tm): string {
-  const time = rule.time || "";
+/** The time zone of this browser ("Europe/Budapest"), "" when it does not tell. */
+export function browserZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** `epoch` (seconds) as "YYYY-MM-DD HH:MM" in this browser's time zone. */
+function browserLocalText(epoch: number): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(epoch * 1000));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}`;
+}
+
+/** A time the box wrote in its own zone ("2026-12-14 07:00"), always with that zone
+ *  ("2026-12-14 07:00, Europe/Berlin"), and the viewer's own time next to it when the
+ *  browser's clock reads differently at that moment (`epoch`: seconds, when known). */
+export function boxTimeText(
+  local: string,
+  zone: string,
+  epoch: number | null | undefined,
+  tm: Tm,
+): string {
+  const box = zone ? `${local}, ${zone}` : local;
+  if (typeof epoch !== "number" || !Number.isFinite(epoch)) return box;
+  const mine = browserLocalText(epoch);
+  if (!mine || mine === local) return box;
+  const zoneName = browserZone();
+  return fill(tm("{time} (your time: {local})"), {
+    time: box,
+    local: zoneName ? `${mine}, ${zoneName}` : mine,
+  });
+}
+
+/** The sentence of the rule's frequency and time ("Every day, ready by 07:00, Europe/Berlin"). */
+function mainText(rule: OfficeScheduleRule, lang: Lang, tm: Tm, zone?: string): string {
+  const time = rule.time && zone ? `${rule.time}, ${zone}` : rule.time || "";
   const names = weekdayNames(lang);
   const long = weekdayNames(lang, "long");
   switch (rule.freq) {
@@ -206,9 +249,9 @@ function extraTexts(rule: OfficeScheduleRule, tm: Tm): string[] {
 
 /** "Every day, ready by 07:00" and its kin: the frequency, then a sentence for a
  *  rest-day rule and one for the end. A rule stored before those existed reads as before. */
-export function ruleText(rule: OfficeScheduleRule, lang: Lang, tm: Tm): string {
+export function ruleText(rule: OfficeScheduleRule, lang: Lang, tm: Tm, zone?: string): string {
   const extras = extraTexts(rule, tm);
-  const main = mainText(rule, lang, tm);
+  const main = mainText(rule, lang, tm, zone);
   return extras.length ? `${main}. ${extras.join(" ")}` : main;
 }
 

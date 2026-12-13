@@ -13,7 +13,7 @@ import { CalendarClock, Loader2, Pause, Pencil, Play, Trash2, Zap } from "lucide
 import { toast } from "sonner";
 import { useLang } from "./i18n";
 import { ACCENT } from "./brand";
-import { ruleText, scheduleOutcomeText, skipReasonText } from "./schedule-text";
+import { boxTimeText, ruleText, scheduleOutcomeText, skipReasonText } from "./schedule-text";
 import { ScheduleDialog } from "./ScheduleDialog";
 import { draftOf, ruleOf, type Draft } from "./schedule-draft";
 import { ScheduleExtrasFields } from "./ScheduleExtras";
@@ -260,9 +260,9 @@ export function ScheduleButton({ view, drive }: { view: OfficeTaskView; drive: s
       });
       toast.success(tm("Task scheduled"), {
         description: made.nextDueLocal
-          ? tm("The next result is ready by {time} (time of the box).").replace(
+          ? tm("The next result is ready by {time}.").replace(
               "{time}",
-              made.nextDueLocal,
+              boxTimeText(made.nextDueLocal, made.timezone, made.nextDue, tm),
             )
           : undefined,
       });
@@ -443,9 +443,9 @@ export function announceApprovedSchedules(
     } else {
       toast.success(tm("Schedule switched on"), {
         description: schedule.nextDueLocal
-          ? tm("The next result is ready by {time} (time of the box).").replace(
+          ? tm("The next result is ready by {time}.").replace(
               "{time}",
-              schedule.nextDueLocal,
+              boxTimeText(schedule.nextDueLocal, schedule.timezone, schedule.nextDue, tm),
             )
           : undefined,
       });
@@ -584,7 +584,9 @@ function ScheduleRow({
           >
             {schedule.title}
           </button>
-          <div className="text-[10.5px] text-ink/50">{ruleText(schedule.recurrence, lang, tm)}</div>
+          <div className="text-[10.5px] text-ink/50">
+            {ruleText(schedule.recurrence, lang, tm, timezone)}
+          </div>
           {awaiting ? (
             <div className="text-[10.5px] text-amber-800 dark:text-amber-200">
               {tm("Waiting: it switches on when you approve the first result.")}
@@ -600,7 +602,10 @@ function ScheduleRow({
             schedule.nextDueLocal && (
               <div className="text-[10.5px] text-ink/45">
                 {tm("Next result ready by {time}, starts at about {start}")
-                  .replace("{time}", schedule.nextDueLocal)
+                  .replace(
+                    "{time}",
+                    boxTimeText(schedule.nextDueLocal, timezone, schedule.nextDue, tm),
+                  )
                   .replace("{start}", (schedule.nextStartLocal ?? "").slice(11))}
               </div>
             )
