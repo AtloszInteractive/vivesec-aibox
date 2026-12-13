@@ -155,7 +155,7 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(merged["error"]["code"], "model_timeout")
         summary, detail, missing = merged["tables"]
         # AG1: the documents are compared on their amounts: none repeats another
-        self.assertEqual(summary["rows"], [["HUF", 3, 2, 0, 1, 2000, 540, 2550, 1, 0, 0,
+        self.assertEqual(summary["rows"], [["HUF", 3, 2, 0, 1, 2000, 540, 2550, 1, 0, 0, 0,
                                             2000, 2550]])
         self.assertEqual(len(detail["rows"]), 3)
         self.assertEqual(missing["rows"], [["a/2.pdf", "nincs szöveg (szkennelt?)"]])

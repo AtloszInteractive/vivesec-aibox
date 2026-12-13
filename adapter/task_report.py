@@ -696,6 +696,24 @@ TEXT = {
         "({n} af {of} dokumenter uden det)",
         "Das Ergebnis nennt den in der Anfrage verlangten Nettobetrag für jedes Dokument "
         "({n} von {of} Dokumenten ohne ihn)"),
+    # AI1 (asked_amounts.py): the code's amounts agree, and the ones added at their minimum
+    "control_amounts_agree": (
+        "Every document's net + VAT = gross ({n} of {of} documents differ)",
+        "Minden dokumentumnál nettó + ÁFA = bruttó ({of} dokumentumból {n} eltér)",
+        "For hvert dokument er netto + moms = brutto ({n} af {of} dokumenter afviger)",
+        "Bei jedem Dokument ist Netto + MwSt. = Brutto ({n} von {of} Dokumenten weichen "
+        "ab)"),
+    "control_amounts_minimum": (
+        "{n} document(s) write an amount as a minimum (\u201cfrom\u201d): the totals add it "
+        "at its minimum, so they are at least these (column \u201cOf it, at least\u201d)",
+        "{n} dokumentum minimumként (\u201e-tól\u201d) ír összeget: az összesítés a "
+        "minimummal számol, a végösszeg tehát legalább ennyi (\u201eEbből legalább\u201d "
+        "oszlop)",
+        "{n} dokument(er) angiver et beløb som minimum (\u00bbfra\u00ab): summerne medregner "
+        "det med minimum, de er altså mindst disse (kolonnen \u00bbHeraf mindst\u00ab)",
+        "{n} Dokument(e) nennen einen Betrag als Mindestbetrag (\u201eab\u201c): die Summen "
+        "zählen ihn mit dem Mindestbetrag, sie sind also mindestens so hoch (Spalte "
+        "\u201eDavon mindestens\u201c)"),
     # W2: a ranking, breakdown or summary left without a row
     "control_empty_result": (
         "{table}: the table has rows (the source tables have data, yet every row was "

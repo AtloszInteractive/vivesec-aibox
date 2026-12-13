@@ -5238,7 +5238,19 @@ silently (`office_batch.py`):
   document's net + VAT, else from its net and the single VAT rate it writes, at
   last from its net and the rate every other document with a net and a gross
   agrees on (`common_rate`, at least two, one rate), never from an assumed rate
-  (`gross_from`). A document without a currency counts in the single one the
+  (`gross_from`). AI1 (the real 292 PDFs): a VAT the document does not write is
+  its gross − net when both are its own and the difference is a VAT of the net (the
+  rate it writes, else a usual one; between its rates when it writes several; 0
+  when it writes none), `vat_from` says so (`document_vat` / `gross_minus_net`);
+  else the VAT stays empty, the row is marked as not agreeing, and the VAT total is
+  left empty rather than the VAT of a part of the documents. An amount written as
+  a minimum ("250 000 Ft -tól", "from 500 EUR", "ab 500 €", "fra 500 kr"), on its
+  label's line or in a block of values, is added to the document's net, VAT and
+  gross at its minimum (an offer's installation "from" after its product price);
+  the row's `minimum` column ("Of it, at least") holds the gross so added and the
+  totals count such documents (`open_totals`); minimum amounts that disagree leave
+  the row not agreeing. A date or a quantity "from" ("május 1-től", "min. 1 db")
+  is none. A document without a currency counts in the single one the
   others write. The documents' number, customer and date are read too, and a
   document is a duplicate of another (AF3) with the same number, the same
   customer, date and amount, the same text, or (AG1: a calculation issued again
@@ -5279,7 +5291,12 @@ silently (`office_batch.py`):
   with an amount. Otherwise a failed control of the engine names the missing amount
   (`control_asked_gross` / `_net`, `…_part` with the documents without it) and a
   `done` result becomes `partial` (`incomplete`); a result without tables (a prose
-  task) is left alone. The chat's check of asked figures is `asked_figures.py`.
+  task) is left alone. AI1: beside the code's amount table, a control says whether
+  every document's net + VAT = gross (`control_amounts_agree`); a document that does
+  not agree makes a `done` result `partial` too, so a total contradicting itself is
+  never "done". The documents whose amounts were added at their minimum are said by
+  a passed control (`control_amounts_minimum`: the totals are at least these). The
+  chat's check of asked figures is `asked_figures.py`.
 - **The file inventory** (`office_inventory.py`). A question about the files
   themselves ("how many PDFs are there", "how many files in which folder", "list
   the files"; EN, HU, DA, DE), not about their content (an amount, a value, what
