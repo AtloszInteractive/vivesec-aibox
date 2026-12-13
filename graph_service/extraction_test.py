@@ -269,6 +269,26 @@ class ResolverTest(unittest.TestCase):
         b = self.r.resolve("d9", person(["Nagy Béla"], registry_number="BV-0002"))
         self.assertNotEqual(a, b)
         self.assertEqual([], self.r.review)  # not even "may be the same"
+    def test_an_id_written_with_other_separators_is_the_same_number(self):
+        # One source holds the customer number as 123-456, the other as 123456.
+        a = self.r.resolve("d8", person(["Kiss Rita"], registry_number="UG 123-456"))
+        b = self.r.resolve("d9", person(["Kiss Rita"], registry_number="ug123456"))
+        self.assertEqual(a, b)
+        self.assertEqual([], self.r.review)
+
+    def test_a_shared_id_links_a_misspelt_name_but_a_bare_name_links_nobody(self):
+        a = self.r.resolve("d8", person(["Szabó Kinga"], id_number="123456AB"))
+        self.assertEqual(a, self.r.resolve("d9", person(["Szabo Kinga"], id_number="123 456-AB")))
+        c = self.r.resolve("d10", person(["Varga Imre"]))
+        d = self.r.resolve("d11", person(["Varga Imre"]))
+        self.assertNotEqual(c, d)  # the name alone only queues a review pair
+        self.assertEqual("same name", self.r.review[-1]["reason"])
+
+    def test_different_ids_after_normalising_still_rule_a_pair_out(self):
+        a = self.r.resolve("d8", person(["Nagy Béla"], id_number="123-456"))
+        b = self.r.resolve("d9", person(["Nagy Béla"], id_number="123-457"))
+        self.assertNotEqual(a, b)
+        self.assertEqual([], self.r.review)
 
 
 if __name__ == "__main__":
