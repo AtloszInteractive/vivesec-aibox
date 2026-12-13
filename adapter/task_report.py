@@ -1642,15 +1642,37 @@ def _tables(result, lang="en"):
 
 
 _ALIAS = re.compile(r"^[^\W\d_]\w*$")
+# 52/5 (AJ5): words of a query joined by slashes ("subject/name/value/unit")
+_SLASHED = re.compile(r"^[a-z][a-z0-9]*(?:[_/][a-z0-9]+)*/[a-z0-9]+(?:[_/][a-z0-9]+)*$")
+
+
+def technical_label(label):
+    """Whether a column label is the engine's technical name (unit_price,
+    subject/name/value/unit), not words."""
+    label = label or ""
+    return bool(_SLASHED.match(label)) or (bool(_ALIAS.match(label)) and "_" in label)
 
 
 def pretty_label(label):
     """A query's column alias as a label: "unit_price" -> "Unit price",
     "Új_érték" -> "Új érték"; "TotalAmount" stays as written."""
+    if _SLASHED.match(label or ""):
+        label = label.replace("/", "_")
     if not _ALIAS.match(label or "") or ("_" not in label and label != label.lower()):
         return label
     text = " ".join(label.replace("_", " ").split())
     return text[:1].upper() + text[1:]
+
+
+def _words_of(label):
+    return " ".join(re.findall(r"[^\W_]+", str(label or "").casefold()))
+
+
+def untranslated(source, translated):
+    """A technical source label the editor gave back as it was (or as its words)."""
+    return technical_label(source) and (
+        not isinstance(translated, str) or technical_label(translated) or
+        _words_of(translated) == _words_of(source))
 
 
 class _Items:
@@ -1945,7 +1967,7 @@ def _translatables(report):
 
 def _identifier(label):
     """Whether a header is written as an identifier (unit_price), not as words."""
-    return bool(_ALIAS.match(label or "")) and "_" in label
+    return bool(_ALIAS.match(label or "")) and "_" in label or technical_label(label)
 
 
 def _kept_header(sourced, index, label):
@@ -2523,7 +2545,10 @@ def _missing_translations(report, items, translations):
         return []
     missing = [key for key, source in items.items.items()
                if not translation_ok(source, translations.get(key))]
-    return missing if 2 * len(missing) > len(items.items) else []
+    # 52/5 (AJ5): a technical column name given back as it was is asked for again
+    technical = [key for key, source in items.items.items()
+                 if key not in missing and untranslated(source, translations.get(key))]
+    return (missing if 2 * len(missing) > len(items.items) else []) + technical
 
 
 def plain_names(report, result):
@@ -2647,6 +2672,75 @@ def coverage_notes(result, lang):
     return notes
 
 
+RELABEL_SYSTEM = """You write column headers of a table in LANGUAGE. Each item is the technical \\
+name of a column (words joined by underscores or slashes, in English). Reply with one JSON object \\
+only: {"labels": {"c1": "..."}}, one short header in LANGUAGE for every id: plain words, correct \\
+spelling with every accent, no underscores or slashes, no English words, a single line. Keep \\
+numbers, units and codes as they are."""
+RELABEL_NUM_PREDICT = 1024
+
+
+def _label_ok(source, label, lang):
+    """A fallback header: a short single line of words in the report's language."""
+    if not translation_ok(source, label) or technical_label(label.strip()) or \
+            "_" in label or "/" in label or len(label.strip()) > 80:
+        return False
+    if _words_of(label) == _words_of(source):
+        return False
+    return lang != "hu" or not answer_guard.english_words(label)
+
+
+def _relabel(report, originals, model):
+    """52/5 (AJ5): the columns whose label is still the engine's technical name after the
+    editor (it left it, gave it back as it was, or failed) get a header in the report's
+    language from one short model call, checked by code (_label_ok); without an answer the
+    name is shown as words. [(holder, key, index)] of the labels the model wrote, for the
+    spelling check."""
+    lang = report["lang"]
+    if lang == "en":
+        return []
+    wanted = {}
+    for table, columns in zip(report["tables"], originals):
+        own = (table.get("wording") or {}).get("labels") or []
+        for index, source in enumerate(columns):
+            if index < len(own) and own[index].get(lang):
+                continue
+            if untranslated(source, table["columns"][index]):
+                wanted.setdefault(source, []).append((table, index))
+    if not wanted:
+        return []
+    ids = {"c%d" % (number + 1): source for number, source in enumerate(wanted)}
+    written = {}
+    if model is not None:
+        try:
+            reply = _call(model, RELABEL_SYSTEM.replace("LANGUAGE", LANG_NAMES[lang]),
+                          json.dumps({"labels": ids}, ensure_ascii=False))
+            data = json.loads(_json_text(reply)) if isinstance(reply, str) else {}
+            labels = data.get("labels") if isinstance(data, dict) else None
+            for key, source in ids.items():
+                label = labels.get(key) if isinstance(labels, dict) else None
+                if isinstance(label, str) and _label_ok(source, label, lang):
+                    written[source] = " ".join(label.split())
+        except Exception as e:  # noqa: BLE001 -- the names are shown as words instead
+            if getattr(e, "code", None) == "cancelled":
+                raise
+    edited = []
+    for source, places in wanted.items():
+        for table, index in places:
+            if source in written:
+                table["columns"][index] = written[source]
+                edited.append((table, "columns", index))
+            else:
+                table["columns"][index] = pretty_label(source)
+    return edited
+
+
+def _json_text(reply):
+    text = reply.strip()
+    start, end = text.find("{"), text.rfind("}")
+    return text[start:end + 1] if 0 <= start < end else text
+
+
 def describe(result, model=None, lang=None, store=None, texts=(), background=""):
     """The report description of an office agent result (see the module doc).
     `store` (the task's tablestore) and `texts` ([(path, text)] of the documents) widen
@@ -2656,6 +2750,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     report = _base(result, lang)
     items, refs = _translatables(report)
     found, translations = None, {}
+    originals = [list(table["columns"]) for table in report["tables"]]
     if model is not None and result.get("status") != QUESTION:
         grounding = grounding_of(result, store, texts)
         periods = period_checks.text_refs(store) if store is not None else []
@@ -2708,6 +2803,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     edited = _apply_translations(report, items, refs, translations)
     _readable_headers(report, _source_headers(store), lang)
     _accented_headers(report, store, texts, result.get("request"), lang)
+    edited += _relabel(report, originals, model)
     names = plain_names(report, result)
     for control in report["controls"]:
         control["rule"] = replace_names(control["rule"], names)
