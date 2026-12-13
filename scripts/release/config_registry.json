@@ -3934,6 +3934,23 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_LINKED_RECORDS",
+      "component": "adapter",
+      "category": "chat",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "values": [
+        "on",
+        "off"
+      ],
+      "fail_safe": "Only off disables it; any other value keeps the linked rows in the context. A failed lookup leaves the passages unchanged.",
+      "impact": "Chat (both apps): the codes the context's documents write (record identifiers, a fault code HK-OKK, a lot L2408) are looked up by exact match in the user's scope; a table row of another file that writes them (a lot inside a range L2406–L2410 counts) and names no other record of the same kind goes into the context as a LINKED RECORD the answer names. off: a register row the documents point to only by their codes may be left out.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_FULL_REVIEW",
       "component": "adapter",
       "category": "chat",
