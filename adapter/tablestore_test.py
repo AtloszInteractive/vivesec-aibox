@@ -43,6 +43,14 @@ class TableStoreTest(unittest.TestCase):
         self.assertEqual(self.store.table("t")["rows"][0][1:4], ["007", "1,234", 5])
         self.assertAlmostEqual(self.store.table("t")["rows"][1][6], 0.075)
 
+    def test_a_column_loaded_as_text_keeps_clause_numbers_as_written(self):
+        entry = self.store.load("p", ["point_no", "n"], [["6.1", "6.1"], ["6.10", 2]],
+                                as_text=["point_no"])
+        self.assertEqual([c["type"] for c in entry["columns"]], ["text", "number"])
+        self.assertEqual(self.store.table("p")["rows"], [[2, "6.1", 6.1], [3, "6.10", 2]])
+        self.assertEqual(self.store.query("SELECT n FROM p WHERE point_no = '6.10'")["rows"],
+                         [[2]])
+
     def test_result_is_stored_as_a_table_with_its_sources(self):
         first = self.store.query("SELECT koltseghely, sum(netto_devizaban) AS netto "
                                  "FROM szamlaexport_2026_10 GROUP BY koltseghely ORDER BY 1",

@@ -499,14 +499,15 @@ class TableStore:
     # -- loading --
 
     def load(self, name, header, rows, source=None, row_numbers=None, header_row=1,
-             summaries=False, levels=None):
+             summaries=False, levels=None, as_text=()):
         """Loads one source table and returns its catalog entry.
 
         `header` gives the column names (as in the file), `rows` the cells.
         `row_numbers` gives each row's number in the source; by default the
         rows follow `header_row` directly. Rows with no value are skipped
         (their numbers are not reused). `source` is free metadata for the
-        catalog (file, sheet, notes).
+        catalog (file, sheet, notes). The columns named in `as_text` keep their
+        cells as text, never read as numbers or dates (a clause number "6.10").
 
         `summaries` (R-K2): the subtotal, total and group heading rows of the
         file (summary_rows.detect; `levels` gives each row's indent) are not
@@ -562,6 +563,11 @@ class TableStore:
                 column = _unique(clean_name(original, "col_%d" % (index + 1)), taken)
                 taken.add(column)
                 kind, values = _type_column([row[index] for _, row in kept])
+                if original in as_text and kind != "empty":
+                    kind = "text"
+                    values = [_classify(row[index])[1] if row[index] is None or
+                              isinstance(row[index], str) else str(row[index])
+                              for _, row in kept]
                 columns.append({"name": column, "original": "" if original is None
                                 else str(original), "type": kind, "values": values})
             data = [[number] + [column["values"][i] for column in columns]

@@ -122,17 +122,48 @@ def clean_text(value):
     return text[:MAX_CELL]
 
 
+_TRAILING_NOTE = re.compile(r"\s*\([^()]*\)\s*$")
+_CUT_END = " ,;:.-\u2013\u2014(&+/"
+ELLIPSIS = "\u2026"
+
+
+def short_name(name, limit=MAX_SHEET_NAME):
+    """`name` within `limit` characters, cut where it reads well (50/3, AI3): a trailing
+    note in brackets goes first ("Piros szintű eltérések (partneri engedély szükséges)"
+    -> "Piros szintű eltérések"); otherwise the name is cut at a word boundary, without a
+    dangling short word or punctuation, and ends with an ellipsis. A first word longer
+    than the limit is cut inside."""
+    name = " ".join(str(name or "").split())
+    if len(name) <= limit:
+        return name
+    bare = _TRAILING_NOTE.sub("", name)
+    if bare and bare != name and len(bare) <= limit:
+        return bare
+    room = limit - len(ELLIPSIS)
+    words = name[:room + 1].split(" ")
+    if len(words) > 1:
+        words = words[:-1]      # the last one is cut, or the room ends before it
+        while len(words) > 1 and len(words[-1].strip(_CUT_END)) <= 3 and \
+                not any(ch.isdigit() for ch in words[-1]):
+            words = words[:-1]
+        kept = " ".join(words).rstrip(_CUT_END)
+    else:
+        kept = name[:room].rstrip(_CUT_END)
+    return (kept or name[:room]) + ELLIPSIS
+
+
 def sheet_names(names):
     """Valid, unique sheet names in order (Excel: at most 31 characters, none of
-    []:*?/\\, no apostrophe at either end, unique regardless of case)."""
+    []:*?/\\, no apostrophe at either end, unique regardless of case). A longer name is
+    shortened where it reads well (short_name)."""
     out, seen = [], set()
     for i, name in enumerate(names, 1):
-        base = _BAD_SHEET_CHARS.sub("_", clean_text(name or "")).strip().strip("'").strip()
-        base = base[:MAX_SHEET_NAME] or "Sheet%d" % i
+        full = _BAD_SHEET_CHARS.sub("_", clean_text(name or "")).strip().strip("'").strip()
+        base = short_name(full).strip("'").strip() or "Sheet%d" % i
         candidate, n = base, 2
         while candidate.casefold() in seen or candidate.casefold() == "history":
             suffix = " (%d)" % n
-            candidate = base[:MAX_SHEET_NAME - len(suffix)] + suffix
+            candidate = short_name(full or base, MAX_SHEET_NAME - len(suffix)) + suffix
             n += 1
         seen.add(candidate.casefold())
         out.append(candidate)

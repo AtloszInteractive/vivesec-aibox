@@ -892,6 +892,26 @@ class LetterWorkbookTest(unittest.TestCase):
         self.assertIn('rgb="FFC00000"', styles)
         self.assertIn('<name val="Arial"/>', styles)
 
+    def test_the_headers_get_the_sources_accents_and_long_titles_a_readable_sheet(self):
+        # 50/3 (AI3, .64): "Regi szoveg", "Targyalasi kerdes"; the sheet "Piros szintű
+        # eltérések (partner" cut at 31 characters
+        matrix = {"name": "Piros szintű eltérések (partneri engedély szükséges)",
+                  "table": "piros", "origin": "plan", "step": "piros",
+                  "columns": ["Pont", "Regi_szoveg", "Targyalasi_kerdes"],
+                  "keys": ["pont", "regi_szoveg", "targyalasi_kerdes"], "formats": None,
+                  "rows": [["14.2", "A jogvitákra a rendes bíróság illetékes.", "Elfogadjuk?"]]}
+        reply = json.dumps({"title": "Eltérések", "summary": "A 14.2 pont eltér.",
+                            "sections": [{"heading": "", "text": "A 14.2 pont eltér."}]},
+                           ensure_ascii=False)
+        report = tr.describe_prose(
+            fake_result(tables=[matrix]), agent_test.ScriptedModel(reply, reply), lang="hu",
+            letter=True, texts=[("/d/szabalyzat.md", "Az eltérésmátrix tartalmazza: pont, "
+                                 "régi szöveg, új szöveg, tárgyalási kérdés.")])
+        self.assertEqual(report["data_tables"][0]["columns"],
+                         ["Pont", "Régi szöveg", "Tárgyalási kérdés"])
+        book = self.sheets(tr.render_xlsx(report, now=0))["xl/workbook.xml"]
+        self.assertIn('name="Piros szintű eltérések"', book)
+
 
 class SecondRetestTest(unittest.TestCase):
     """R-M4, 2nd part (retest 2026-12-03, E07, E23, E30, E34, E55, E57): no tested/untested
