@@ -3919,7 +3919,13 @@ function ViveSecAppInner() {
       }}
       office={officeContext}
       conversationTitle={
-        conversationId ? conversations.find((c) => c.id === conversationId)?.title : undefined
+        (() => {
+          const current = conversationId
+            ? conversations.find((c) => c.id === conversationId)
+            : undefined;
+          // The fallback title is the question's own start: not a name for a file.
+          return current?.title_source === "fallback" ? undefined : current?.title;
+        })()
       }
       reveal={revealFile}
     >
@@ -8003,39 +8009,38 @@ function notifyGeneratedFilesChanged() {
 
 /** Date-stamped default filename for a saved output (the adapter appends the
  *  extension of the chosen format). The date is the local one: the ISO date of
- *  the UTC clock was the day before between midnight and 1-2 am. With a
- *  `subject` (the question of an answer) the name starts with its first words
- *  and carries the time, so two answers of a day do not meet under one name
- *  (the ViVeSecBox would add a random suffix to the second). */
-function saveName(prefix: string, subject?: string, title?: string) {
+ *  the UTC clock was the day before between midnight and 1-2 am. The name is
+ *  `YYYY-MM-DD HH-MM <title>` (the time keeps two answers of a day apart: the
+ *  ViVeSecBox would add a random suffix to the second). The title is the
+ *  conversation's, else the answer's own first heading; never the question's
+ *  words. With neither, a generic name. */
+function saveName(prefix: string, answer?: string, title?: string) {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const time = `${pad(now.getHours())}-${pad(now.getMinutes())}`;
-  // The conversation's title names it like a task result (office_task.result_name):
-  // `YYYY-MM-DD HH-MM <title>` (a bare "2023" would read as a year), the title cut
-  // at a word end and free of forbidden characters.
-  const cleaned = (title ?? "")
+  const heading = (answer ?? "").match(/^\s{0,3}#{1,3}\s+(.+?)\s*#*\s*$/m)?.[1] ?? "";
+  const short = nameTitle(title) || nameTitle(heading.replace(/[*_`]+/g, ""));
+  return short ? `${day} ${time} ${short}` : `${prefix}-${day}-${time}`;
+}
+
+/** A title as a file-name part: free of forbidden characters and of a cut-off
+ *  ellipsis, at most 60 characters, cut at a word end. */
+function nameTitle(raw?: string) {
+  const cleaned = (raw ?? "")
     // eslint-disable-next-line no-control-regex
-    .replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, " ")
+    .replace(/[\\/:*?"<>|\x00-\x1f\x7f]+|…|\.{3,}/g, " ")
     .split(/\s+/)
     .filter(Boolean)
     .join(" ");
   const space = cleaned.slice(0, 60).lastIndexOf(" ");
-  const short = (
+  return (
     cleaned.length <= 60 || cleaned[60] === " " || space < 30
       ? cleaned.slice(0, 60)
       : cleaned.slice(0, space)
   )
     .replace(/[ .]+$/, "")
     .replace(/^[ .]+/, "");
-  if (short) return `${day} ${time} ${short}`;
-  const words = (subject ?? "")
-    .match(/[\p{L}\p{N}]+/gu)
-    ?.slice(0, 6)
-    .join("-")
-    .slice(0, 48);
-  return words ? `${words}-${day}-${time}` : `${prefix}-${day}`;
 }
 function SearchCard({
   msg,
@@ -8285,7 +8290,7 @@ function SearchCard({
         </span>
         <SaveToDriveButton
           text={msg.answer}
-          defaultName={saveName("ai-answer", msg.question, conversationTitle)}
+          defaultName={saveName("ai-answer", msg.answer, conversationTitle)}
           formats={["pdf", "docx", "pptx", "md"]}
           answer
           sources={saveSources}
