@@ -28,6 +28,7 @@ request and sends it with every query (corpus_ids + access).
            POST /query/neighborhood  /query/communities  /query/ranking
            POST /query/match  /query/aggregate  /query/sequence
            POST /query/investigate (level by level from a person or identifier)
+           POST /query/records (the rows of the visible structured records, per source)
 
 Env: GRAPH_HOST (127.0.0.1), GRAPH_PORT (8095), GRAPH_API_KEY (unset = open,
 loopback only), GRAPH_PROFILE (template id or file, default "generic"),
@@ -61,6 +62,7 @@ import review_cards  # noqa: E402
 from graph_store import MemoryGraphStore, StoreError  # noqa: E402
 from ingest import IngestError, parse_document_payload  # noqa: E402
 from model import CORE_TYPES, RECORD_KIND  # noqa: E402
+import structured_import  # noqa: E402
 from structured_import import RECORDS_DIR  # noqa: E402
 from visibility import Scope, ScopeError, parse_doc_acl  # noqa: E402
 
@@ -329,6 +331,16 @@ def _run_query(state: State, view, name: str, body: dict) -> dict:
         return _analytic(state, view, name, body)
     if name == "investigate":
         return _investigate(state, view, body)
+    if name == "records":
+        source = body.get("source")
+        if source is not None and (not isinstance(source, str) or len(source) > 200):
+            raise HttpError(400, "source must be a source id")
+        rows = body.get("rows", True)
+        if not isinstance(rows, bool):
+            raise HttpError(400, "rows must be true or false")
+        return structured_import.record_rows(
+            view, state.profile, source or None,
+            _int(body, "limit", 5000, 1, structured_import.MAX_RECORD_ROWS), rows)
     if name == "find":
         text = body.get("text")
         if not isinstance(text, str) or not text.strip():

@@ -72,7 +72,7 @@ def drop_note(text):
     kept = [line for line in lines if not _NOTE_LINE.match(line)]
     return "\n".join(kept).rstrip() if len(kept) != len(lines) else text
 # Graph tools whose figures are counted over every visible document.
-COUNTING_TOOLS = ("count", "most_connected")
+COUNTING_TOOLS = ("count", "most_connected", "records")
 
 
 def asks_for_count(question):

@@ -819,7 +819,7 @@ class TaskSaveTest(TaskHttpCase):
         job_id = self.finished()
         status, body = self.task("save", job_id, format="docx")
         self.assertEqual((status, body["error"]), (409, "not_approved"))
-        self.assertEqual(self.task("save", job_id, format="pdf")[0], 400)
+        self.assertEqual(self.task("save", job_id, format="txt")[0], 400)
         self.assertEqual(self.saved_events(), [])
 
     def test_the_saved_name_has_the_callers_local_time(self):
@@ -832,6 +832,16 @@ class TaskSaveTest(TaskHttpCase):
         stamps = {time.strftime("%Y-%m-%d %H-%M", time.gmtime(moment - 600 * 60))
                   for moment in (before, time.time())}
         self.assertIn(local["name"][:16], stamps, local)
+
+    def test_an_approved_result_can_be_saved_as_pdf(self):
+        job_id = self.finished()
+        self.task("approve", job_id)
+        status, pdf = self.task("save", job_id, format="pdf")
+        self.assertEqual(status, 200, pdf)
+        self.assertTrue(pdf["transferred"] and pdf["path"].endswith("Koltseg csoportonkent.pdf"))
+        self.assertEqual(pdf["format"], "pdf")
+        self.worker.drain()
+        self.assertTrue(self.store.read_bytes(pdf["path"]).startswith(b"%PDF"))
 
     def test_an_approved_result_goes_into_the_room_and_is_indexed(self):
         job_id = self.finished()

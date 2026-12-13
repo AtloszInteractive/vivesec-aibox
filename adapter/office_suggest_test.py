@@ -209,6 +209,30 @@ class ProposeTest(unittest.TestCase):
         out = s.propose("szamla", [ROOT], files, content_paths=[ROOT + "/tipusok/szamla.png"])
         self.assertEqual(out["files"], [ROOT + "/szamlak/szamla.xlsx"])
 
+    def test_of_folders_the_words_fit_alike_the_content_search_decides(self):
+        # AJ11: a mentor's notes write "visszatérő" and "termékeink" in their names, the
+        # return log "Termék" and "Visszaküldés oka" in its columns; the log holds nearly
+        # every passage of the content search (bge-m3's ranking, measured). The notes
+        # went whole before.
+        shop, mentor = ROOT + "/AI Use Case Teszt/11_Webshop", ROOT + "/Mentori jegyzetek"
+        log, money = shop + "/naplo_2026Q3.xlsx", ROOT + "/Penzugy/havi_forgalom_2026.xlsx"
+        files = [log, shop + "/panaszok_Q3.docx", shop + "/termekleirasok.docx",
+                 mentor + "/termekeink_pozicionalasa.docx", mentor + "/visszatero_vasarlok.docx",
+                 ROOT + "/Marketing/kampanyterv_2026.docx", money]
+        headers = {log: "Sheet: Napló\nColumns: Rendelésszám | Dátum | Termék | "
+                        "Visszaküldés oka | Megjegyzés",
+                   money: "Sheet: Forgalom\nColumns: Hónap | Bruttó forgalom (Ft) | "
+                          "Rendelések | Visszatérítés (Ft)"}
+        content = [log, log, files[4]] + [log] * 8 + [money, files[3], files[1], files[2],
+                                                      files[5]]
+        out = s.propose("Miért küldik vissza a termékeinket?", [ROOT], files,
+                        content_paths=content, headers=headers)
+        self.assertEqual(out["files"], sorted(files[:3]))
+        # More words still decide over the passages: the request names the notes.
+        out = s.propose("A mentori jegyzetek szerint miért küldik vissza a termékeinket?",
+                        [ROOT], files, content_paths=content, headers=headers)
+        self.assertEqual(out["files"], sorted(files[3:5]))
+
 
 class ExplicitTest(unittest.TestCase):
     FOLDER = ROOT + "/tudaslap"

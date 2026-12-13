@@ -1864,6 +1864,33 @@ const M: Record<string, Tri> = {
     "Vælg højst én sletmarkeringskolonne.",
     "Wählen Sie höchstens eine Löschmarkierungsspalte.",
   ],
+  "Confirm that the rows marked deleted are left out, or choose another role.": [
+    "Erősítse meg, hogy a törlésre jelölt sorok kimaradnak, vagy válasszon másik szerepet.",
+    "Bekræft, at rækkerne markeret som slettet udelades, eller vælg en anden rolle.",
+    "Bestätigen Sie, dass die als gelöscht markierten Zeilen ausgelassen werden, oder wählen Sie eine andere Rolle.",
+  ],
+  "Warning: a large part of the file would be left out. Is this really a delete mark, not a yes/no column such as “closed”?":
+    [
+      "Figyelem: a fájl nagy része kimaradna. Biztosan törlésjelölés ez, nem egy igen/nem oszlop, például a „Lezárva”?",
+      "Advarsel: en stor del af filen ville blive udeladt. Er det virkelig en sletmarkering og ikke en ja/nej-kolonne som „Lukket“?",
+      "Warnung: ein großer Teil der Datei würde ausgelassen. Ist das wirklich eine Löschmarkierung und keine Ja/Nein-Spalte wie „Abgeschlossen“?",
+    ],
+  "{percent}% of the rows ({n} rows) are marked deleted in “{column}” and will not be imported.":
+    [
+      "A sorok {percent}%-a ({n} sor) törlésre jelölt a(z) „{column}” oszlopban, nem kerül be.",
+      "{percent}% af rækkerne ({n} rækker) er markeret som slettet i „{column}“ og importeres ikke.",
+      "{percent}% der Zeilen ({n} Zeilen) sind in „{column}“ als gelöscht markiert und werden nicht importiert.",
+    ],
+  "Yes, leave these rows out.": [
+    "Igen, ezek a sorok maradjanak ki.",
+    "Ja, udelad disse rækker.",
+    "Ja, diese Zeilen auslassen.",
+  ],
+  "{n} of {rows} rows were left out because they are marked deleted.": [
+    "{rows} sorból {n} kimaradt, mert törlésre jelölt.",
+    "{n} af {rows} rækker blev udeladt, fordi de er markeret som slettet.",
+    "{n} von {rows} Zeilen wurden ausgelassen, weil sie als gelöscht markiert sind.",
+  ],
   "Give the source a name of at most 60 characters.": [
     "Adjon a forrásnak legfeljebb 60 karakteres nevet.",
     "Giv kilden et navn på højst 60 tegn.",
@@ -6049,6 +6076,13 @@ const M: Record<string, Tri> = {
   "Value proposition": ["Értékajánlat", "Værditilbud", "Wertversprechen"],
   "Short description": ["Rövid leírás", "Kort beskrivelse", "Kurzbeschreibung"],
   "Long description": ["Részletes leírás", "Lang beskrivelse", "Ausführliche Beschreibung"],
+  Slogan: ["Szlogen", "Slogan", "Slogan"],
+  "Language of the slogan": ["A szlogen nyelve", "Sloganets sprog", "Sprache des Slogans"],
+  "The slogan appears in the header of files written in this language. A file in a language without a slogan has none.": [
+    "A szlogen az ezen a nyelven írt fájlok fejlécében jelenik meg. Az a nyelv, amelyhez nincs szlogen megadva, szlogen nélkül marad.",
+    "Sloganet vises i overskriften på filer skrevet på dette sprog. En fil på et sprog uden slogan har ikke noget.",
+    "Der Slogan erscheint in der Kopfzeile von Dateien in dieser Sprache. Eine Datei in einer Sprache ohne Slogan hat keinen.",
+  ],
   "Organisational unit": ["Szervezeti egység", "Organisatorisk enhed", "Organisationseinheit"],
   Role: ["Szerepkör", "Rolle", "Rolle"],
   Policies: ["Szabályzatok", "Politikker", "Richtlinien"],
@@ -7248,6 +7282,17 @@ const M: Record<string, Tri> = {
   "Approved.": ["Jóváhagyva.", "Godkendt.", "Freigegeben."],
   "Save as DOCX": ["Mentés DOCX-ként", "Gem som DOCX", "Als DOCX speichern"],
   "Save as XLSX": ["Mentés XLSX-ként", "Gem som XLSX", "Als XLSX speichern"],
+  "Save as PDF": ["Mentés PDF-ként", "Gem som PDF", "Als PDF speichern"],
+  "Saved to {path} as {format}.": [
+    "Mentve ide: {path}, {format} formátumban.",
+    "Gemt i {path} som {format}.",
+    "Gespeichert unter {path} als {format}.",
+  ],
+  "Asked for in the request: {format}": [
+    "A kérésben kért formátum: {format}",
+    "Format, der er bedt om i forespørgslen: {format}",
+    "In der Anfrage gewünschtes Format: {format}",
+  ],
   "Not read by the task": [
     "A feladat nem olvasta be",
     "Ikke læst af opgaven",
@@ -7546,6 +7591,7 @@ const M: Record<string, Tri> = {
   default: ["alapértelmezett", "standard", "Standardwert"],
   assumed: ["feltételezett", "antaget", "angenommen"],
   "not verified": ["nem ellenőrzött", "ikke verificeret", "nicht überprüft"],
+  "the box's date": ["a box dátuma", "boksens dato", "Datum der Box"],
   "Working on the task": ["A feladat fut", "Opgaven er i gang", "Die Aufgabe läuft"],
   "method check": ["módszerkontroll", "metodekontrol", "Methodenprüfung"],
   "task control": ["feladatkontroll", "opgavekontrol", "Aufgabenkontrolle"],

@@ -99,6 +99,15 @@ plan is empty in every row, no output has twice the rows of all the sources; a
 failure leaves the result partial (incomplete). A plan whose needs the pack seems to
 lack is shown back to the planner once before they count as missing.
 
+Repeated rows (AJ2, repeated_rows.py). Every query's result is compared with the rows
+of the base tables it was derived from: identical rows the sources hold fewer times
+than the result (a UNION ALL over overlapping tables, the same list twice) are taken
+out by the engine before a later step reads the table, on every path (a retry, a
+correction); the result says so in a control of its own. Rows that repeat one source
+row but differ in a column (a join matching two rules) are shown to the analyst once;
+the same item held once by each of two files is a failed control (one file may
+restate the other), never removed by the code.
+
 Partial results (K1). When no output step could be computed, the steps that were
 (intermediate tables) are the result's tables, marked `working`, so the user sees what
 the engine computed and why the rest is missing; with none the result is failed and
@@ -130,6 +139,7 @@ replies. A call may also get `sampling` (a retry of a looping reply) and `think`
 
 Stdlib only.
 """
+import datetime
 import difflib
 import json
 import os
@@ -141,10 +151,13 @@ import unicodedata
 import urllib.error
 
 import answer_guard
+import company_names
 import compliance_guard
 import document_points
 import gpu_gate
+import group_checks
 import item_checks
+import latest_records
 import llm
 import office_extract
 import office_methods
@@ -153,6 +166,7 @@ import offer_lookup
 import period_checks
 import point_matrix
 import reasoning_regen
+import repeated_rows
 import requirement_register
 import source_instruction
 import secondary_source
@@ -161,8 +175,10 @@ import sql_repair
 import task_checks
 import task_figures
 import task_report
+import value_compare
 import verdict_checks
 from tablestore import FUNCTION_HELP, ROW_COLUMN, TableError, clean_name
+from tablestore import to_date as tablestore_date
 
 DEFAULT_MAX_MODEL_CALLS = 40
 DEFAULT_MAX_SECONDS = 1800.0
@@ -226,6 +242,51 @@ SOURCE_GAP_AGAIN = (
     "anything about it, and leave its source empty then. Do not give many rows one shared "
     "wording. Reply with the whole query as {\"sql\": \"...\"}; if every row is right as it "
     "is, reply with the same query.")
+# AJ7 (test 20, 36 documents of 12 data sheets): the analyst rebuilt the sheets' dates
+# (10/03/2027, 2027.03.10., "2027. március 10.") with substr() and CASE; the ones it got
+# wrong were no date, and their rows fell out of the 90-day filter without a word. A
+# query that passes a date the engine cannot read, or writes one that is none, is asked
+# once more with the values.
+UNREAD_DATES_AGAIN = (
+    "The query ran, but these values are no date the engine can read: %s. A row whose "
+    "date is unread drops out of every date filter and calculation, so the result misses "
+    "it. Read each date written as text with to_date(column) (it reads 2027-03-10, "
+    "2027.03.10., 10/03/2027, 10.03.2027, '2027. március 10.' and '10 March 2027'), and "
+    "never rebuild a date with substr(), replace() or CASE. Keep every row of the inputs "
+    "whose date can be read. Reply with the whole query as {\"sql\": \"...\"}.")
+# AJ7: a step's row count against the source tables it reads, asked once; the same query
+# back confirms it.
+ROWS_REPEATED_AGAIN = (
+    "The query ran, but it returns %d rows, more than its %d source tables hold together "
+    "(%d rows): a join repeats rows (each row of one table joined to every row of another "
+    "with the same key). Join on a key that pairs one row with one row (for items written "
+    "as label/value rows, pair each item's rows by the item's name in the label), or read "
+    "each item from one row. If every row is right, reply with the same query; otherwise "
+    "reply with the corrected one, as {\"sql\": \"...\"}.")
+ROW_PER_FILE_AGAIN = (
+    "The query ran, but it returns %d rows, one for each of its %d files, though the files' "
+    "tables hold %d rows: a file (a data sheet, a form) may hold several items (documents, "
+    "lines, entries), and each item is a row of its own. Keep one row per item unless the "
+    "task asks for one row per file. If one row per file is right, reply with the same "
+    "query; otherwise reply with the corrected one, as {\"sql\": \"...\"}.")
+# The box's date (AJ7: "which documents expire within 90 days" counted from the date a
+# form was filled in): every prompt names it, as the day relative periods count from.
+TODAY_LINE = (
+    "TODAY: %s (the box's date). A period the request counts from now (the next 90 "
+    "days, within a month, expired, overdue, this year) counts from today, unless the "
+    "request names another date. A date the documents write (when a form was filled in, "
+    "printed or signed) is not today. A step that needs today reads it from the "
+    "parameters: list it there as today, with source \"box\" and the date as its value.")
+# AJ2: a query that repeats rows of its sources (a UNION ALL over tables that hold the
+# same rows, a join matching two rules of one item); identical repeats the engine takes
+# out itself (repeated_rows.py), these differ in a column and are asked about once
+REPEATED_AGAIN = (
+    "The query ran, but it repeats rows of the tables it reads: %s. Each row of a source "
+    "is one item and is one row of the result: a UNION ALL over tables that hold the same "
+    "rows, or a join that matches an item more than once (two rules, rates or limits of "
+    "the same kind), repeats it. Correct the query so that each item is one row (join on "
+    "the key that picks the one matching rule). If one row for each match is what the step "
+    "asks for, reply with the same query. Reply as {\"sql\": \"...\"}.")
 # With the model's thinking on (ADAPTER_THINK=on) the reasoning comes out of the
 # same num_predict: it gets a budget of its own on top of the answer's. A SQL step
 # often reasons for 10k tokens: 8192 left about one call in five with no answer.
@@ -311,7 +372,8 @@ NEED_CONDITION = re.compile(r"\s+(?:where|when|like|between|is\s+(?:not\s+)?null
 FILE_SUFFIXES = frozenset(("xlsx", "xlsm", "xls", "csv", "docx", "doc", "pdf", "txt", "md"))
 PARAMS_TABLE = "task_parameters"
 PARAM_COLUMNS = ["name", "value", "value_text", "unit", "source", "quote"]
-PARAM_SOURCES = ("request", "document", "method", "answer", "user", "default", "assumption")
+PARAM_SOURCES = ("request", "document", "method", "answer", "user", "default", "assumption",
+                 "box")
 # A plan output column the analyst lists under "percent" holds a fraction (0.08 = 8%);
 # one whose values do not read as one kind of share is not formatted (Q7).
 PERCENT_FORMAT = "percent:1"
@@ -407,6 +469,10 @@ PLANNER = (
     "that lists them with their source row (_row), their identifying columns and the "
     "reason, and compute from the remaining rows. _row is unique: a duplicate is a row whose "
     "other values repeat another row's.\n"
+    "- A breakdown, ranking or total per key (a lot, a code, a partner, a category) has no "
+    "group of the rows whose key is empty: they belong to no key, so the groups leave them "
+    "out (the engine reports how many they are), and they never take the name or the "
+    "attributes of another key.\n"
     "- An output table that lists items or source rows carries their identifying and "
     "descriptive columns (codes, names, dates, partner, currency) and the input values its "
     "figures come from (e.g. both periods' amounts next to their difference), so every row "
@@ -572,6 +638,10 @@ ANALYST = (
     "row): keep it in a result that lists source rows. _row is unique, so never look for "
     "duplicates by it.\n"
     "- Compare text values exactly as the sample rows show them (case, accents, spaces).\n"
+    "- A company or organisation two tables both name may be spelt differently in them (the "
+    "legal form written out or abbreviated: Kft. / Korlátolt Felelősségű Társaság, Ltd / "
+    "Limited; accents, hyphens): match, group and look up such names with company_key(...) "
+    "on both sides, never by the text as written, and show the name as a table writes it.\n"
     "- SQLite divides integers as integers (7/2 = 3): multiply by 1.0 first. Convert units "
     "before comparing (seconds and minutes, thousands and units).\n"
     "- Dates are ISO text (YYYY-MM-DD). Extra functions: {functions} A week is an ISO week: "
@@ -596,6 +666,10 @@ ANALYST = (
     "step reads such a column by its plain name as the tables list it (net_amount).\n"
     "- Keep the identifying and descriptive columns (code, name, date, partner, currency) in "
     "every row, so each row can be traced.\n"
+    "- A GROUP BY over a key column leaves out the rows whose key is empty (WHERE key IS NOT "
+    "NULL AND trim(key) <> ''), unless the task asks for them; a group's descriptive values "
+    "(a name, a partner) come from its own rows, never MAX() or MIN() over rows that hold "
+    "different ones.\n"
     'Reply with one JSON object only: {"sql": "<the query>", "percent": ["<alias of a '
     'column holding a fraction to show as a percentage>"]}'
 )
@@ -891,6 +965,11 @@ def _cell_text(value):
     if isinstance(value, float):
         return "%.12g" % value
     return str(value)
+
+
+def _file_name(source):
+    """The file name of a source ("/storage/.../KT-2026-0133.docx" -> "KT-2026-0133.docx")."""
+    return str(source or "").rsplit("/", 1)[-1]
 
 
 # 36/2: the guard's corrections of a reasoning, reported apart from an unbacked "met";
@@ -1524,8 +1603,11 @@ class Task:
                  lang=None, params=None, cancel=None, clock=time.monotonic, methods=None,
                  rules=True, ask=ASK_STOP, recipes=True, context=None, origin=None,
                  answered=None, sample=False, background=None, prose=False, before=None,
-                 figures=None):
+                 figures=None, today=None):
         self.request = str(request or "").strip()
+        # AJ7: the box's date (service: today in the box's zone), the day the request's
+        # relative periods count from
+        self.today = today if isinstance(today, datetime.date) else datetime.date.today()
         # 44/7: the box's own pre-calculation of the request's figures over the task's
         # files ([(key, result)] of service._task_figures, task_figures.py): a task table,
         # every prompt's data, and the figures the result must state
@@ -1601,12 +1683,14 @@ class Task:
         self.validity = False       # X43: the dated validity of the sources' items, once
         self.registered = False     # 40/4: references missing from their register, once
         self.available = False      # 40/4: months below an availability threshold, once
+        self.histories = False      # AJ8: the items with an earlier and a latest record, once
         self._registers = None      # the source tables, for the compliance guard
         self._synced = {}           # 35/3: the cells the cross-check set, by (table, row, column)
         self._completed = {}        # 38/2: the rows it added to a list, by (table, code)
         self._rebuilt = []          # 46/3: the checklists the engine built by rule
         self._cleared = {}          # 42/3: the rows it took off a list, by (table, code)
         self._tally = None          # 38/2: (matrix title, [(status, [codes])]) of its lists
+        self._groups = []           # 52/3: the outputs grouped by a key some rows lack
 
     # -- model calls --
 
@@ -1708,7 +1792,7 @@ class Task:
     def _context(self, planner=False):
         """What every prompt starts with; the planner's with its own, larger
         document text budget."""
-        lines = ["REQUEST: %s" % self.request]
+        lines = ["REQUEST: %s" % self.request, TODAY_LINE % self.today.isoformat()]
         if self.params:
             lines.append("PARAMETERS: %s" % json.dumps(self.params, ensure_ascii=False))
         unset = sorted(({clean_name(str(name), "") for name, value in self.params.items()
@@ -1871,6 +1955,17 @@ class Task:
                 self.available = None
         return self.available
 
+    def _histories(self):
+        """AJ8: the items with more dated records, the latest of them their current one
+        (latest_records.histories), computed once."""
+        if self.histories is False:
+            try:
+                self.histories = latest_records.histories(
+                    self.store, self.sources, skip=self._own_tables())
+            except Exception:  # noqa: BLE001 -- a fact the engine cannot compute: none
+                self.histories = {}
+        return self.histories
+
     # -- rule sources --
 
     def _extract(self):
@@ -1902,6 +1997,12 @@ class Task:
     def _check_parameter(self, item):
         """The planner's parameter with its quote checked in the request or the documents;
         one that cannot be checked is kept as unverified."""
+        if item["source"] == "box":
+            # AJ7: the box's date is the one the prompts name, never another one
+            day = tablestore_date(item.get("value_text") or item.get("value"))
+            if day != self.today.isoformat():
+                return dict(item, source="unverified")
+            return dict(item, value=None, value_text=day, quote=None)
         if item["source"] not in ("request", "document", "answer"):
             return item
         quote = office_extract.normalize(item["quote"] or "")
@@ -2675,8 +2776,7 @@ class Task:
         for _ in range(RESPELL_ROUNDS + 1):
             step["sql"] = sql
             try:
-                return self._guard(step, self._shaped(self.store.query(sql, name=step["name"]),
-                                                      shape))
+                return self._repeats(step, self._guarded(step, sql, shape))
             except TableError as e:
                 respelt = self._respell(sql, e)
                 if respelt:
@@ -2690,7 +2790,35 @@ class Task:
                 repaired, sql = True, fixed[0]
                 step["respelt"].append("syntax: %s" % "; ".join(fixed[1]))
         step["sql"] = sql
-        return self._guard(step, self._shaped(self.store.query(sql, name=step["name"]), shape))
+        return self._repeats(step, self._guarded(step, sql, shape))
+
+    def _guarded(self, step, sql, shape):
+        found = self.store.query(sql, name=step["name"])
+        result = self._guard(step, self._shaped(found, shape))
+        if found.get("unread_dates") and isinstance(result, dict):
+            result.setdefault("unread_dates", found["unread_dates"])
+        return result
+
+    def _repeats(self, step, result):
+        """AJ2: the rows the query repeated, against the base tables it was derived from and
+        the documents' text (repeated_rows.find): identical surplus copies go from the
+        stored table before any later step reads it; what was found is the step's
+        "repeated" (the groups removed, the same item of two files, a join's repeats)."""
+        step["repeated"] = None
+        try:
+            bases = repeated_rows.base_tables(self.store, result.get("sources") or ())
+        except TableError:
+            return result
+        found = repeated_rows.find(result["rows"], bases, self.sources)
+        if found["surplus"]:
+            self.store.delete_rows(result["name"], found["surplus"])
+            gone = set(found["surplus"])
+            result["rows"] = [row for index, row in enumerate(result["rows"])
+                              if index not in gone]
+            result["row_count"] = len(result["rows"])
+        if found["groups"] or found["files"] or found["joined"]:
+            step["repeated"] = {key: found[key] for key in ("groups", "files", "joined")}
+        return result
 
     def _shaped(self, result, shape):
         problem = shape(result) if shape else None
@@ -2861,13 +2989,36 @@ class Task:
         rows = {entry["name"]: entry["rows"] for entry in self.store.catalog()}
         return any(rows.get(name) for name in sources)
 
+    def _row_shape(self, result):
+        """AJ7: what the result's row count says against the source tables the query
+        reads (none of them an earlier result): a prompt asking once more, or None.
+        More rows than all of them hold is a join that repeats rows (a date row joined
+        to every number row of its sheet: 122 rows of 36 documents); one row per file
+        of files that hold several rows each is an item list cut to one item a file
+        (12 rows of 36 documents)."""
+        entries = {entry["name"]: entry for entry in self.store.catalog()}
+        own = {self.params_table, self.rules_table, self.figures_table} - {None}
+        read = [entries[name] for name in result.get("sources") or () if name in entries]
+        if not read or any(entry["kind"] != "source" for entry in read):
+            return None
+        read = [entry for entry in read if entry["name"] not in own]
+        total = sum(entry["rows"] or 0 for entry in read)
+        files = {(entry.get("source") or {}).get("file") for entry in read} - {None}
+        count = result["row_count"]
+        if total and count > total:
+            return ROWS_REPEATED_AGAIN % (count, len(read), total)
+        if len(files) >= 3 and count == len(files) and total >= 2 * count:
+            return ROW_PER_FILE_AGAIN % (count, len(files), total)
+        return None
+
     def _run_step(self, step, done):
         system = ANALYST.replace("{lang}", self.lang).replace("{functions}", FUNCTION_HELP)
         if llm.strict():
             system += STRICT_LABEL_RULE.replace("{lang}", self.lang)
         user = self._analyst_prompt(step, done)
         history, prompt, shown_empty, last = [], user, False, None
-        budget, asked_sources, kept = SQL_NUM_PREDICT, False, None
+        budget, asked_sources, kept, asked_repeats = SQL_NUM_PREDICT, False, None, False
+        asked_dates = asked_shape = False
         for attempt in range(1, self.limits.sql_attempts + 1):
             reply = self._call("sql", step["name"], system, prompt, history or None,
                                budget, retry=attempt > 1)
@@ -2907,6 +3058,19 @@ class Task:
             step["rows"] = result["row_count"]
             step["error"] = None
             step["percent"] = parse_percent(reply)
+            unread = result.get("unread_dates")
+            if unread and not asked_dates and attempt < self.limits.sql_attempts:
+                asked_dates = True
+                kept = kept or (step["sql"], step["percent"])
+                prompt = UNREAD_DATES_AGAIN % ", ".join("'%s'" % value for value in unread)
+                continue
+            shape = None if asked_shape or attempt >= self.limits.sql_attempts \
+                else self._row_shape(result)
+            if shape:
+                asked_shape = True
+                kept = kept or (step["sql"], step["percent"])
+                prompt = shape
+                continue
             if not shown_empty and self._empty_inputs(step, result):
                 shown_empty = True
                 prompt = ("The query ran but returned no rows, although the tables it reads "
@@ -2914,6 +3078,14 @@ class Task:
                           "compares (seconds and minutes), the join keys, and the text values "
                           "against the sample rows. If no rows is right, reply with the same "
                           'query; otherwise reply with the corrected one, as {"sql": "..."}.')
+                continue
+            joined = (step.get("repeated") or {}).get("joined")
+            if joined and not asked_repeats:
+                asked_repeats = True
+                prompt = REPEATED_AGAIN % "; ".join(
+                    "%s (%d rows, the sources hold it %d times)" % (
+                        repeated_rows.shown(item["row"]), item["copies"], item["held"])
+                    for item in joined[:repeated_rows.MAX_SHOWN])
                 continue
             gaps = None if asked_sources else self._source_gaps(step, result)
             if gaps:
@@ -3306,6 +3478,13 @@ class Task:
             if step["name"] in fixed and step["table"]:
                 shapes[step["name"]] = self._table_shape(step["table"])
         for step in reversed(affected):
+            # a control's table built on a step redone (a vacuous control is not rerun) goes
+            # first, or the step's table cannot be dropped (AJ9)
+            for control in self.controls:
+                if control.get("table") and step["table"] in (
+                        catalog.get(control["table"], {}).get("sources") or ()):
+                    self.store.drop(control["table"])
+                    control["table"] = None
             self.store.drop(step["table"])
         tables = {step["name"]: step["table"] for step in affected}
         for step in affected:
@@ -3374,7 +3553,7 @@ class Task:
                     self.plan["methods"].append(record["method"])
             steps = [dict(step, status=STEP_PENDING, sql=None, table=None, rows=None,
                           attempts=0, respelt=[], error=None, percent=[], guarded=[], piped=[],
-                          restored=[])
+                          restored=[], repeated=None)
                      for step in self.plan["steps"]]
             self.plan["steps"] = steps
             missing = self._missing_inputs()
@@ -3500,6 +3679,7 @@ class Task:
         findings = self._item_findings(steps)
         if findings and not self.stop:
             findings = self._item_fix(steps, findings)
+        self._mend_groups(steps, findings)
         # what remains of the content checks the reviewer got, _content_checks reports
         findings = [finding for finding in findings
                     if not finding["name"].startswith("content_")]
@@ -3513,6 +3693,24 @@ class Task:
             self.stop = {"code": "incomplete", "message": "the result does not hold what the "
                          "request asks for: %s" % "; ".join(finding["rule"]
                                                            for finding in findings)}
+
+    def _grouped_outputs(self, steps):
+        return [{"title": step["title"] or step["name"], "table": step["table"]}
+                for step in steps
+                if step["output"] and step["status"] == STEP_DONE and step["table"]]
+
+    def _mend_groups(self, steps, findings):
+        """52/3 (AJ3): a group of the rows with no key that the reviewer left is set right
+        by the engine (group_checks.mend): its key says "not given", a value it took from
+        another group is emptied. Its control stays failed (the result is not done); the
+        groups are kept for the result's sentence on the rows with no key."""
+        found = group_checks.groups(self.store, self._grouped_outputs(steps))
+        if any(finding["name"].startswith(("item_group_", "item_inherited_"))
+               for finding in findings):
+            lang = spelling.lang_code(self.lang) or "en"
+            if group_checks.mend(self.store, found, lang):
+                found = group_checks.groups(self.store, self._grouped_outputs(steps))
+        self._groups = found
 
     def _item_fix(self, steps, findings):
         """The reviewer on the failed item checks, a few rounds at most (CHECK_ROUNDS) while
@@ -3645,6 +3843,34 @@ class Task:
                 [(title, codes, found["main"]) for title, codes in found["contradicted"]],
                 [(title, codes, found["main"]) for title, codes in found["misaligned"]])
 
+    def _unbacked(self, outputs):
+        """AJ2: the outputs with the repeats the files hold kept once (repeated_rows.backed):
+        a voucher a claim lists twice is the data, not a join's copy, whether the claim is a
+        table or only a PDF's text (item_checks.repeats judges the rest)."""
+        out = []
+        for output in outputs:
+            try:
+                sources = self.store.catalog()
+                entry = next(item for item in sources if item["name"] == output["table"])
+                bases = repeated_rows.base_tables(self.store, entry.get("sources") or (),
+                                                  sources_only=True)
+            except (StopIteration, TableError, KeyError):
+                out.append(output)
+                continue
+            keep = repeated_rows.backed(output["rows"], bases, self.sources)
+            if not keep:
+                out.append(output)
+                continue
+            seen, rows = set(), []
+            for row in output["rows"]:
+                key = tuple(repeated_rows.norm(value) for value in row)
+                if key in keep and key in seen:
+                    continue
+                seen.add(key)
+                rows.append(row)
+            out.append(dict(output, rows=rows))
+        return out
+
     def _item_findings(self, steps):
         omitted, contradicted, misaligned = self._cross_check(steps)
         outputs = []
@@ -3655,7 +3881,8 @@ class Task:
             labels = [label["label"] for label in self.store.column_labels(step["table"])]
             outputs.append({"name": step["title"] or step["name"], "keys": table["columns"],
                             "columns": labels if len(labels) == len(table["columns"])
-                            else table["columns"], "rows": table["rows"]})
+                            else table["columns"], "rows": table["rows"],
+                            "table": step["table"]})
         findings = []
 
         def add(name, key, rule, rows, **wording):
@@ -3686,7 +3913,7 @@ class Task:
                     title, column, items), len(groups), table=title, column=column,
                 items=items)
         for title, extra, labels, row in item_checks.repeats(
-                self.store, outputs, skip=self._own_tables()):
+                self.store, self._unbacked(outputs), skip=self._own_tables()):
             items = ", ".join(labels)
             add("item_repeat_" + title, "control_item_repeat",
                 "%s: %d rows repeat another row in every column (%s): a join matched a row "
@@ -3817,6 +4044,63 @@ class Task:
             findings[-1]["hint"] = "A row's status follows its findings: a gap, an expired " \
                 "or missing record makes it not met, and a row with no gap is not 'not met'; " \
                 "set the status (or the finding) of these rows right."
+        # AJ8 (.64, calibration): a device calibrated again judged by its earlier certificate
+        for title, wrong in latest_records.stale(self._histories(), outputs):
+            items = "; ".join("%s: %s (%s) instead of %s (%s)" % (
+                token, day.isoformat(), _file_name(source), now.isoformat(),
+                _file_name(now_source)) for token, day, source, now, now_source in wrong)
+            add("item_latest_" + title, "control_item_latest",
+                "%s: rows take an item's dates from an earlier record of it, though a later "
+                "one exists: %s" % (title, items), len(wrong), table=title, items=items)
+            findings[-1]["hint"] = "An item with more dated records (a device calibrated " \
+                "again, a renewed certificate) is judged by its latest record only: take its " \
+                "dates from the record with the latest dates (MAX of the date per item id), " \
+                "never from an earlier one, and judge the row again from them."
+        # AJ8 (.64, patient leaflets): "8–12" against "8:00-12:00" marked as different
+        for title, column, wrong in value_compare.verdicts(outputs):
+            items = "; ".join("%s: %s / %s -> %s" % (label, _shown(left), _shown(right),
+                                                    _shown(said))
+                              for label, left, right, said in wrong)
+            add("item_compare_" + title, "control_compare_verdict",
+                "%s: the verdict of the column %s contradicts the compared values once they "
+                "are written in one form: %s" % (title, column, items), len(wrong),
+                table=title, column=column, items=items)
+            findings[-1]["hint"] = "Compare the values in one form, not as text: a time " \
+                "range 8–12 = 8:00-12:00 = 08.00–12.00 óra, a day without hours ('-', " \
+                "'closed', 'zárva', 'nincs rendelés') is the same on both sides, a date or " \
+                "a number written otherwise is the same value. Use the engine's " \
+                "same_value(a, b) (1 when the same) for the verdict, never your own string " \
+                "handling, and set these rows' verdict right."
+        # AJ8 (live run of the fix): the leaflet's "13:00 - 17:00" typed as "13:00-16:00"
+        for title, column, wrong in value_compare.transcribed(outputs, self.sources):
+            items = "; ".join("%s: %s, %s: %s" % (label, _shown(cell), _file_name(path),
+                                                  written)
+                              for label, cell, written, path in wrong)
+            add("item_written_" + title, "control_compare_source",
+                "%s: cells of the column %s hold another value than the document's line of "
+                "their row writes: %s" % (title, column, items), len(wrong),
+                table=title, column=column, items=items)
+            findings[-1]["hint"] = "Take each of these values as the document writes it on " \
+                "the line of its row (its own document, the line naming the row), never " \
+                "from the other side of the comparison, and judge the row again."
+        for title, column, rows in value_compare.all_differ(outputs):
+            add("item_differ_" + title, "control_compare_all_differ",
+                "%s: every one of its %d rows is marked as different in the column %s, and "
+                "the code cannot compare its values: a comparison that differs everywhere is "
+                "most likely a comparison of forms, not of values" % (title, rows, column),
+                rows, table=title, column=column, n=rows)
+            findings[-1]["hint"] = "Compare the values in one form, not as text (a time " \
+                "range 8–12 = 8:00-12:00, a date or a number written otherwise): put the two " \
+                "compared values in columns of their own and mark a row as different only " \
+                "when the engine's same_value(a, b) is 0."
+        for title, cells in value_compare.header_cells(outputs, self.sources):
+            items = "; ".join("%s: %s" % (column, _shown(value)) for column, value in cells)
+            add("item_header_" + title, "control_header_cells",
+                "%s: cells hold a header or a heading instead of a value: %s" % (
+                    title, items), len(cells), table=title, items=items)
+            findings[-1]["hint"] = "These cells hold the text of a column header or of a " \
+                "document's heading ('Consulting hours:'), not a value: take the value that " \
+                "stands under or after that heading in the source."
         # 44/3 (AF4): a sheet's row of the result agrees with the sheet's own total row,
         # and a change of the part year is computed against the same period
         for found in period_checks.findings(self.store, outputs):
@@ -3838,6 +4122,39 @@ class Task:
                     "earlier year instead of its same period: %s" % (found["title"], items),
                     found["count"], table=found["title"], items=items)
             findings[-1]["hint"] = found["hint"]
+        # 52/3 (AJ3): the tickets with no lot made a "lot" of their own, with another
+        # lot's supplier
+        for group in group_checks.groups(self.store, self._grouped_outputs(steps)):
+            title = group["title"]
+            if group["unmarked"]:
+                add("item_group_" + title, "control_empty_group",
+                    "%s: the rows whose %s is empty (%d rows of %s) form a group of their own "
+                    "with no %s" % (title, group["source_label"], group["blank"],
+                                    group["file"], group["label"]),
+                    len(group["unmarked"]), table=title, column=group["label"],
+                    n=group["blank"])
+                findings[-1]["hint"] = (
+                    "The %d source rows whose %s is empty belong to no %s: leave them out of "
+                    "the groups (WHERE %s IS NOT NULL AND trim(%s) <> ''); the engine states "
+                    "their count in the result. Only when the request asks for them, show them "
+                    "in a row of their own whose key says that it is not given." % (
+                        group["blank"], group["source_column"], group["source_column"],
+                        group["source_column"], group["source_column"]))
+            if group["inherited"]:
+                items = ", ".join(dict.fromkeys(str(cell["value"])
+                                                for cell in group["inherited"]))
+                column = group["inherited"][0]["label"]
+                add("item_inherited_" + title, "control_group_inherited",
+                    "%s: the group of the rows with no %s holds %s in the column %s, though "
+                    "those rows hold other values there" % (
+                        title, group["source_label"], items, column),
+                    len(group["inherited"]), table=title, column=column,
+                    group=group["label"], items=items)
+                findings[-1]["hint"] = (
+                    "A value of another group (MAX, MIN or a bare column over rows of "
+                    "different values) was given to the rows with no %s: leave those rows out "
+                    "of the groups, or leave that column empty in their row." %
+                    group["source_column"])
         # X44b: a column no row fills is mostly a join matching nothing (UC16 .51: the
         # role "R04 Munkavédelmi koordinátor" against the bare "R04", every role "no
         # candidate"); the reviewer gets it too, _content_checks reports what remains
@@ -3849,7 +4166,47 @@ class Task:
                 "matches nothing. Compare the forms of the keys on both sides (a code with " \
                 "its name, 'R04 Name', against the bare code 'R04'; case, spaces) and match " \
                 "them, or fill it from the column that holds it."
+        # AJ9: a company the compared tables spell differently came back as two
+        split = {}
+        for item in self._name_variants(steps):
+            if item["relation"] == "same":
+                for title in item["tables"]:
+                    split.setdefault(title, []).append(item)
+        for title, items in split.items():
+            names = "; ".join("\u201c%s\u201d / \u201c%s\u201d" % item["names"]
+                              for item in items)
+            add("item_name_variant_" + title, "control_name_variant",
+                "%s: the tables compared write the same company in two ways, and the result "
+                "keeps them apart as two companies: %s" % (title, names), len(items),
+                table=title, items=names)
+            findings[-1]["hint"] = "Two tables spell the same company differently (its " \
+                "legal form written out or abbreviated, accents, hyphens). Match, group and " \
+                "look up the names with company_key() on both sides (company_key(a.name) = " \
+                "company_key(b.name)), so each company is one row; show the name as one " \
+                "table writes it."
         return findings
+
+    def _name_variants(self, steps):
+        """AJ9: the companies the output tables write under two names
+        (company_names.variants) against the source tables and the records read from the
+        documents; [] when there is nothing to compare."""
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            outputs.append({"name": step["title"] or step["name"],
+                            "rows": self.store.table(step["table"])["rows"],
+                            "reads": set(self.store.origins(step["table"]))})
+        if not outputs:
+            return []
+        origins = [(name, rows) for name, _, rows in item_checks._source_tables(
+            self.store, self._own_tables())]
+        if self.rules_table:
+            origins.append((self.rules_table, self.store.table(self.rules_table)["rows"]))
+        try:
+            return company_names.variants(outputs, origins)
+        except Exception:  # noqa: BLE001 -- a check the engine cannot make: none
+            return []
 
     def _file_totals(self):
         """R-K2: the engine's own control of every source table with a file total row:
@@ -3963,6 +4320,35 @@ class Task:
                 "%s: %d rows, at least twice as many as all the source tables together "
                 "(%d): a join counted rows more than once" % (title, rows, source),
                 table=title, n=rows, source=source)
+        for step in steps:
+            # AJ2: the rows the query repeated: the copies the engine took out (a passed
+            # control saying so), the same item of two files (failed: one may restate the
+            # other)
+            repeated = step.get("repeated") if step["status"] == STEP_DONE else None
+            if not repeated:
+                continue
+            title = step["title"] or step["name"]
+            if repeated["groups"]:
+                removed = sum(group["copies"] - group["kept"] for group in repeated["groups"])
+                items = "; ".join(repeated_rows.shown(group["row"], 4)
+                                  for group in repeated["groups"][:repeated_rows.MAX_SHOWN])
+                self.controls.append({
+                    "name": clean_name("content_repeats_" + step["name"]),
+                    "rule": "%s: every item is one row (the box took out %d rows the query "
+                            "repeated: %s)" % (title, removed, items),
+                    "uses": [step["name"]], "engine": True,
+                    "wording": {"key": "control_repeats_removed", "table": title,
+                                "n": removed, "items": items},
+                    "sql": None, "table": None, "rows": 0, "sample": None,
+                    "status": CHECK_PASSED, "error": None, "unchecked": None})
+            if repeated["files"]:
+                items = "; ".join("%s (%s)" % (repeated_rows.shown(item["row"], 4),
+                                               ", ".join(item["files"]))
+                                  for item in repeated["files"][:repeated_rows.MAX_SHOWN])
+                add("content_repeats_files_" + step["name"], "control_repeats_files",
+                    "%s: no item is listed twice (%d rows are the same item in two files: %s)"
+                    % (title, len(repeated["files"]), items), rows=len(repeated["files"]),
+                    table=title, n=len(repeated["files"]), items=items)
         for step in steps:
             # X26: the engine downgraded a "met" nothing backed; the result shows the
             # corrected status, and is not done: the pairing of the step was wrong
@@ -4622,7 +5008,7 @@ class Task:
             "steps": [{key: step.get(key) for key in
                        ("name", "title", "task", "uses", "output", "status", "sql", "table",
                         "rows", "attempts", "respelt", "percent", "guarded", "regenerated",
-                        "restored", "overlooked", "piped", "points", "error")}
+                        "restored", "overlooked", "piped", "points", "repeated", "error")}
                       for step in steps],
             "trace": self.store.trace(),
             "sources": self._source_list(),
@@ -4640,6 +5026,14 @@ class Task:
         tally = compliance_guard.tally_note(self.lang, *self._tally) \
             if self._tally and tables and not waiting else ""
         note += [tally] if tally else []
+        # 52/3 (AJ3): how many rows have no key, for every output grouped by it
+        if tables and not waiting:
+            lang = spelling.lang_code(self.lang) or "en"
+            note += list(dict.fromkeys(group_checks.note(group, lang)
+                                       for group in self._groups))
+        # AJ9: a short name the result keeps apart from a full one may be the same company
+        if tables and not waiting:
+            note += company_names.maybe_notes(self.lang, self._name_variants(steps))
         result["plan"]["assumptions"] += note
         result["foreign_marked"] = mark.count if mark else 0
         text = self._text(steps, note)

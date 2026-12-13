@@ -726,6 +726,8 @@ export type GraphDraftColumn = {
   /** phone, e-mail, address, identifiers: the relation linking the person to it. */
   relation?: string;
   kind: "empty" | "date" | "number" | "email" | "phone" | "text";
+  /** Rows this column would mark deleted, were it the delete mark (a count). */
+  deleted_rows?: number;
   source: "model" | "rule";
 };
 
@@ -764,6 +766,8 @@ export type GraphImportStats = {
   problems: number;
   problem_rows: { row: number; reason: string }[];
   duplicates: number;
+  /** Rows the source's delete mark took out (they are not in the records). */
+  deleted_rows?: number;
   missing_columns: string[];
   unknown_codes: Record<string, string[]>;
   person_key: "on" | "off";

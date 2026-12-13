@@ -19,6 +19,8 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/ask                       {query,top_k}  -> {job_id}  (async)
     POST /api/v1/ui/poll                      {job_id,timeout}  (long-poll result)
     POST /api/v1/ui/save                      {name,text|content_b64[,format,sources]}
+                                              (format xlsx from text: the tables of the answer,
+                                              answer_xlsx.py)
     POST /api/v1/ui/feedback                  {audit_id,rating[,reason,comment]}
     POST /api/v1/ui/client-log                {kind: frame-channel, app, events}  (one log line)
     GET  /api/v1/ui/files                     (session-stored generated files)
@@ -47,7 +49,7 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/task/refine               {job_id,query[,profile]} -> {job_id}: the
                                               result refined, read with the conversation
                                               (R-M9)
-    POST /api/v1/ui/task/save                 {job_id,format: docx|xlsx}
+    POST /api/v1/ui/task/save                 {job_id,format: docx|xlsx|pptx|pdf}
     POST /api/v1/ui/task/suggest              {query[,conversation_id,force,drives]} (A8b:
                                               recognition and a stored file proposal)
     POST /api/v1/ui/task/proposal | dismiss   {proposal_id}
@@ -224,6 +226,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import acl  # noqa: E402
 import acl_admin  # noqa: E402
 import aggregate  # noqa: E402
+import answer_xlsx  # noqa: E402
 import analysis_checkpoint  # noqa: E402
 import asked_amounts  # noqa: E402
 import authlink  # noqa: E402
@@ -269,6 +272,7 @@ import named_files  # noqa: E402
 import negative_claim  # noqa: E402
 import chat_focus  # noqa: E402
 import chat_followup  # noqa: E402
+import cross_lingual  # noqa: E402
 import office_grounding  # noqa: E402
 import office_agent  # noqa: E402
 import office_batch  # noqa: E402
@@ -295,9 +299,11 @@ import workcalendar  # noqa: E402
 import reread  # noqa: E402
 import record_access  # noqa: E402
 import record_rag  # noqa: E402
+import record_table  # noqa: E402
 import register_compare  # noqa: E402
 import register_tally  # noqa: E402
 import record_pin  # noqa: E402
+import linked_records  # noqa: E402
 import provision  # noqa: E402
 import sample_fill  # noqa: E402
 import source_exclude  # noqa: E402
@@ -362,6 +368,9 @@ def _chat_top_k(value):
 
 
 OFFICE_CHAT_TOP_K = _chat_top_k(os.environ.get("ADAPTER_CHAT_TOP_K"))
+# AJ16: an Office chat question in another language than its passages is searched in
+# theirs too (cross_lingual.py); ADAPTER_CROSS_LINGUAL=off turns it off.
+CROSS_LINGUAL = cross_lingual.enabled()
 # Whole-document analysis (#analyze) feeds the ENTIRE file to the model, so it
 # needs both a wider context budget and a matching model context window —
 # without the latter Ollama truncates the prompt and the tail of the document
@@ -1141,6 +1150,16 @@ REGISTER_TALLY = (os.environ.get("ADAPTER_REGISTER_TALLY", "on") or "on").strip(
 # ("ML-2026-0456") go into its context by exact match (record_pin.py), the record's row
 # first. Only "off" switches it off.
 RECORD_PIN = (os.environ.get("ADAPTER_RECORD_PIN", "on") or "on").strip().lower() != "off"
+# 52/10 (AJ10): an analyst question over an imported register whose source keeps its
+# rows (`table`) is computed on every visible row (record_table.py): grouping, time
+# windows, distinct counts. Only "off" switches it off.
+RECORD_TABLE = record_table.enabled(os.environ.get("ADAPTER_RECORD_TABLE"))
+RECORD_TABLE_ROWS = record_table.max_rows(os.environ.get("ADAPTER_RECORD_TABLE_ROWS"))
+# AJ12 (test 20): the register rows the codes of the chat's documents point to (a fault
+# code, a lot inside a lot range) go into its context (linked_records.py). Only "off"
+# switches it off.
+LINKED_RECORDS = (os.environ.get("ADAPTER_LINKED_RECORDS", "on") or "on").strip().lower() \
+    != "off"
 # R-M5: an Office chat question that needs every file (a list, a count, a total,
 # what is missing) reads its files whole (full_review.py), within these limits.
 FULL_REVIEW = full_review.settings()
@@ -1251,6 +1270,17 @@ def _company_logo():
     except Exception as e:  # noqa: BLE001
         sys.stderr.write("[adapter] company logo not used: %s\n" % e)
         return None
+
+
+def _company_slogan(lang):
+    """The company profile's slogan in `lang` for the header of a written file, or "":
+    none in that language, none shown. Public facts only, like the logo. A profile that
+    cannot be read never stops a file from being written."""
+    try:
+        return company_profile.slogan(COMPANY.facts(), lang)
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[adapter] company slogan not used: %s\n" % e)
+        return ""
 
 
 def _take_over_card():
@@ -2567,6 +2597,23 @@ def _review_anchor(question, req_scope, access, files):
     return chosen
 
 
+def _record_sources(req_scope, access):
+    """52/10: the imported registers that keep their rows and have a folder this
+    caller may see (graph /query/records, rows: false); [] when the route is off or
+    the graph cannot be asked (the plan then has no records tool)."""
+    if not RECORD_TABLE:
+        return []
+    check = _visible(access)
+    try:
+        res = GRAPH.post("/query/records", {"corpus_ids": list(req_scope.corpus_ids),
+                                            "access": access.as_rag(), "rows": False})
+    except graph.GraphError as e:
+        sys.stderr.write("[adapter] records: graph unavailable: %s\n" % e)
+        return []
+    return record_table.visible_sources(
+        res, lambda path: req_scope.contains_path(path) and check(path))
+
+
 def _register_tally(query, lang, req_scope, access, source_paths):
     """register_tally.tally over the tables of the scope the caller may see; None
     when the question asks for no count or total, or the RAG cannot be read (the
@@ -2797,6 +2844,24 @@ def _record_pin(naming, contexts, req_scope, access, source_paths, office_focus)
     the question names no identifier, and a failed lookup leaves the search's."""
     if not record_pin.identifiers(naming):
         return contexts, None
+    allowed = _pin_allowed(naming, req_scope, access, source_paths, office_focus)
+
+    def match(term):
+        res = rag_post_json("/rag/match_chunks",
+                            {"corpus_ids": list(req_scope.corpus_ids), "terms": [term],
+                             "limit": record_pin.MATCH_LIMIT, "access": access.as_rag()})
+        return _visible_contexts(res.get("chunks") or [], access)
+
+    try:
+        return record_pin.pin(naming, match, contexts, MAX_CONTEXT_TOKENS, allowed=allowed)
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] named record lookup unavailable: %s\n" % e)
+        return contexts, None
+
+
+def _pin_allowed(naming, req_scope, access, source_paths, office_focus):
+    """Where a record lookup may take its rows from: the caller's scope and ACL, inside the
+    named files, or the files an Office chat focused on by a code or a folder."""
     check = _visible(access)
     named = [corpus.norm(str(path)).rstrip("/") for path in source_paths or () if path]
     narrowed = None
@@ -2812,17 +2877,24 @@ def _record_pin(naming, contexts, req_scope, access, source_paths, office_focus)
     def allowed(path):
         return (bool(path) and req_scope.contains_path(path) and check(path)
                 and (narrowed is None or narrowed(path)))
+    return allowed
 
-    def match(term):
+
+def _linked_records(naming, contexts, req_scope, access, source_paths, office_focus):
+    """linked_records.link over the caller's scope (AJ12): the register rows the codes of
+    the passages' documents point to, inside the same files a record lookup of `naming`
+    may use (_pin_allowed). (contexts, info); a failed lookup leaves the passages."""
+    def match(terms):
         res = rag_post_json("/rag/match_chunks",
-                            {"corpus_ids": list(req_scope.corpus_ids), "terms": [term],
-                             "limit": record_pin.MATCH_LIMIT, "access": access.as_rag()})
+                            {"corpus_ids": list(req_scope.corpus_ids), "terms": list(terms),
+                             "limit": linked_records.MATCH_LIMIT, "access": access.as_rag()})
         return _visible_contexts(res.get("chunks") or [], access)
 
     try:
-        return record_pin.pin(naming, match, contexts, MAX_CONTEXT_TOKENS, allowed=allowed)
+        allowed = _pin_allowed(naming, req_scope, access, source_paths, office_focus)
+        return linked_records.link(contexts, match, MAX_CONTEXT_TOKENS, allowed=allowed)
     except (RagError, OSError, ValueError) as e:
-        sys.stderr.write("[adapter] named record lookup unavailable: %s\n" % e)
+        sys.stderr.write("[adapter] linked record lookup unavailable: %s\n" % e)
         return contexts, None
 
 
@@ -3055,8 +3127,11 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                                                       INVESTIGATE_SHARED_CONTACT)
         investigate_line = orchestrator.investigate_tool(domain, investigate, lang)
         examples = orchestrator.planner_examples(domain)
+        record_sources = _record_sources(req_scope, access)
+        table_line = record_table.planner_line(record_sources)
         planned = orchestrator.plan(query, history, lang, vocab, deep=DEEP_READ,
-                                    investigate=investigate_line, examples=examples)
+                                    investigate=investigate_line, examples=examples,
+                                    table=table_line)
     deep_call = None
     doc_call = None
     if planned is not None and planned["action"] == "tools":
@@ -3074,7 +3149,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             GRAPH, {"corpus_ids": list(req_scope.corpus_ids), "access": access.as_rag()},
             lambda path: req_scope.contains_path(path) and check(path), lang,
             ORCHESTRATOR_MAX_FACTS, domain, name_join=GRAPH_NAME_JOIN, message=query,
-            investigate=investigate, doc_refs=DOCUMENT_REFS)
+            investigate=investigate, doc_refs=DOCUMENT_REFS, record_sources=record_sources,
+            table_rows=RECORD_TABLE_ROWS, followup=bool(history))
         if planned["action"] == "clarify":
             question = planned["question"]
             try:
@@ -3095,7 +3171,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                     lambda results: orchestrator.plan(query, history, lang, vocab, results,
                                                       deep=False,
                                                       investigate=investigate_line,
-                                                      examples=examples))
+                                                      examples=examples, table=table_line))
             except orchestrator.Clarify as e:
                 return _clarify_result(user, drive, query, e.question, req_scope,
                                        session_scope, profile, conversation_id, agent, lang)
@@ -3252,6 +3328,12 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             contexts, given = _whole_tables(contexts, req_scope, access, table_reads)
             if given:
                 res.setdefault("debug", {})["whole_tables"] = given
+        if action is None and not evidence_ids and LINKED_RECORDS:
+            naming = query if retrieval_query == query else "%s\n%s" % (query, retrieval_query)
+            contexts, linked_info = _linked_records(naming, contexts, req_scope, access,
+                                                    source_paths, office_focus)
+            if linked_info and linked_info.get("rows"):
+                res.setdefault("debug", {})["linked_records"] = linked_info
     contexts = _visible_contexts(contexts, access)
     if action is None and not source_paths and doc_target is None:
         # Our own earlier outputs and what the drive marks as not a source (AC9)
@@ -3439,8 +3521,9 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         # the caller's whole scope (the same search, ACL and access), and the box then
         # says it searched there, not in the guessed folders.
         try:
-            wide, wide_info = _office_widened(retrieval_query, top_k, req_scope, access, lang,
-                                              deadline=widen_until)
+            wide, wide_info = _office_widened(
+                retrieval_query, top_k, req_scope, access, lang, deadline=widen_until,
+                alternates=(office_focus.get("cross_lingual") or {}).get("alternates"))
         except Exception as e:  # noqa: BLE001 -- the focus's answer stays
             sys.stderr.write("[adapter] office chat: wide search skipped, the focus's answer "
                              "stays (%s: %s)\n" % (type(e).__name__, e))
@@ -4800,7 +4883,7 @@ def _task_job(job_id, user, drive, cancel_event=None):
                 ask=ask or (office_agent.ASK_ASSUME if capped else stop),
                 background=background, prose=bool(_prose_kind(request, query, sample)),
                 before=_refined_tables(user, drive, request) if groups is None else None,
-                figures=_task_figures(query, built, req_scope, access))
+                figures=_task_figures(query, built, req_scope, access), today=_case_day())
             running[:] = [task]
             return built, opened, task.run(), found
 
@@ -6128,7 +6211,8 @@ def _matrix_save(user, drive, job_id, request, payload, record, req_scope):
                                  lang=docgen.normalize_lang(lang), answer=True,
                                  master=_schedule_master(req_scope, access) if fmt == "pptx"
                                  else None,
-                                 logo=_company_logo(), sources=_answer_sources(payload))
+                                 logo=_company_logo(), sources=_answer_sources(payload),
+                                 slogan=_company_slogan(docgen.normalize_lang(lang)))
     name = _case_file_name(office_task.result_name(title, fmt, offset=_box_offset(now)), bound)
     name = _schedule_file_name(record, name, now, bound, title)
     digest = hashlib.sha256(content).hexdigest()
@@ -6339,11 +6423,14 @@ def _scope_readable(req_scope, access):
                for path in _suggest_files(req_scope, access))
 
 
-def _office_search(req_scope, access, deadline=None):
+def _office_search(req_scope, access, deadline=None, alternates=None):
     """The Office chat's RAG search for the caller: search(question, top_k,
     max_tokens, source_paths) inside its scope and access (empty source_paths:
     the whole scope). `deadline` (time.monotonic()): every search must end by
-    then (TimeoutError once it passed)."""
+    then (TimeoutError once it passed). `alternates`: the question in the
+    documents' language too (AJ16, cross_lingual.py)."""
+    extra = {"alternates": list(alternates)} if alternates else {}
+
     def search(text, k, tokens, paths):
         bound = {}
         if deadline is not None:
@@ -6356,10 +6443,31 @@ def _office_search(req_scope, access, deadline=None):
                              "corpus_ids": list(req_scope.corpus_ids),
                              "question": text, "top_k": k, "max_context_tokens": tokens,
                              "source_paths": list(paths or []), "evidence_chunk_ids": [],
-                             "access": access.as_rag(), **chat_focus.SEARCH_OPTIONS},
+                             "access": access.as_rag(), **chat_focus.SEARCH_OPTIONS,
+                             **extra},
                             **bound)
         return _visible_contexts(res.get("contexts") or [], access)
     return search
+
+
+def _cross_lingual(question, req_scope, access):
+    """AJ16: (retarget, cross) of an Office chat question for chat_focus.retrieve:
+    given the passages of its first search, the search that sends the question
+    translated into their language too when they are written in another language
+    than it (cross_lingual.prepare), else None; `cross` gets {lang, alternates}
+    (or {lang, alternates: [], failed} when the translation failed)."""
+    cross = {}
+    if not CROSS_LINGUAL:
+        return None, cross
+
+    def retarget(contexts):
+        cross.update(cross_lingual.prepare(question, contexts, llm.detect_lang(question),
+                                           llm.detect_lang, llm.translate_query))
+        if not cross.get("alternates"):
+            return None
+        return (_office_search(req_scope, access, alternates=cross["alternates"]),
+                cross["alternates"][0])
+    return retarget, cross
 
 
 def _office_chat_contexts(query, question, top_k, req_scope, access, source_paths,
@@ -6369,34 +6477,43 @@ def _office_chat_contexts(query, question, top_k, req_scope, access, source_path
     ("UC11") or a folder name; else the files the proposal's weighing picks from
     a wider search, our own outputs taken out before the cut. Everything inside
     the caller's scope and access; a translation of a file in the answer's
-    language `lang` gives way to it (AA9). ADAPTER_CHAT_TOP_K, when set, replaces
+    language `lang` gives way to it (AA9). A question written in another language
+    than the passages is searched in theirs too, and a folder's single weak passage
+    beside the main folders' gives way (AJ16). ADAPTER_CHAT_TOP_K, when set, replaces
     the request's top_k. Returns (contexts, info)."""
     top_k = OFFICE_CHAT_TOP_K or top_k
     result_folder = OFFICE_TASK["result_folder"]
     roots = list(req_scope.drive_roots)
-    search = _office_search(req_scope, access)
     named = [str(path) for path in source_paths or () if path]
     files = [] if named else _suggest_files(req_scope, access)
     keep = (lambda path: True) if named else (lambda path: not workpack.not_a_source(
         path or "", result_folder, roots))
+    retarget, cross = _cross_lingual(question, req_scope, access)
     naming = query if question == query else "%s\n%s" % (query, question)
-    return chat_focus.retrieve(question, search, top_k, MAX_CONTEXT_TOKENS, files, roots,
-                               named=named, keep=keep,
-                               headers=lambda: _suggest_headers(req_scope, access, files),
-                               naming=naming, lang=lang, lang_of=llm.detect_lang)
+    contexts, info = chat_focus.retrieve(
+        question, _office_search(req_scope, access), top_k, MAX_CONTEXT_TOKENS, files, roots,
+        named=named, keep=keep, headers=lambda: _suggest_headers(req_scope, access, files),
+        naming=naming, lang=lang, lang_of=llm.detect_lang, retarget=retarget)
+    if cross:
+        info["cross_lingual"] = cross
+    return contexts, info
 
 
-def _office_widened(question, top_k, req_scope, access, lang=None, deadline=None):
+def _office_widened(question, top_k, req_scope, access, lang=None, deadline=None,
+                    alternates=None):
     """X17: the wide search's passages over the caller's whole scope (its ACL and
-    access, never wider), our own outputs left out as on the first search:
-    (contexts, info) of chat_focus.widen; done by `deadline` (_office_search)."""
+    access, never wider), our own outputs left out as on the first search, with the
+    first search's `alternates` (AJ16): (contexts, info) of chat_focus.widen; done by
+    `deadline` (_office_search)."""
     top_k = OFFICE_CHAT_TOP_K or top_k
     result_folder = OFFICE_TASK["result_folder"]
     roots = list(req_scope.drive_roots)
     contexts, info = chat_focus.widen(
-        question, _office_search(req_scope, access, deadline), top_k, MAX_CONTEXT_TOKENS,
+        question, _office_search(req_scope, access, deadline, alternates), top_k,
+        MAX_CONTEXT_TOKENS,
         keep=lambda path: not workpack.not_a_source(path or "", result_folder, roots),
-        lang=lang, lang_of=llm.detect_lang)
+        lang=lang, lang_of=llm.detect_lang, files=_suggest_files(req_scope, access),
+        roots=roots)
     return [c for c in contexts if not docgen.has_audit(c.get("text"))], info
 
 
@@ -6878,9 +6995,9 @@ def _task_content(job, output, fmt, offset, current, access, box_user, master, n
     if notice:
         report = dict(report, notice=notice)
     return office_task.render(report, fmt,
-                              TEMPLATES.docx_frame() if fmt in ("docx", "xlsx") else None,
+                              TEMPLATES.docx_frame() if fmt in ("docx", "xlsx", "pdf") else None,
                               offset=offset, master=master() if fmt == "pptx" else None,
-                              logo=_company_logo())
+                              logo=_company_logo(), slogan=_company_slogan(report.get("lang")))
 
 
 def _deck_pictures(content):
@@ -8722,6 +8839,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"ok": False, "error": "invalid content_b64"})
                 return
             fmt = docgen.stored_format(requested) or ""
+        elif payload.get("text") is not None and docgen.stored_format(requested) == "xlsx":
+            # AJ6: the answer's tables as a workbook (a plain sheet when it has none)
+            fmt = "xlsx"
+            content = answer_xlsx.render(
+                str(payload["text"]),
+                title=str(payload.get("title") or "") or docgen.name_title(name),
+                lang=docgen.normalize_lang(payload.get("lang")), logo=_company_logo(),
+                frame=TEMPLATES.docx_frame(), answer=payload.get("kind") == "answer")
+            name = docgen.with_extension(name, fmt)
         elif payload.get("text") is not None:
             if requested and docgen.normalize_format(requested) is None:
                 self._send(400, {"ok": False, "error": "format %s needs content_b64"
@@ -8739,6 +8865,8 @@ class Handler(BaseHTTPRequestHandler):
                                          if docgen.normalize_format(requested) == "pptx"
                                          else None,
                                          logo=_company_logo(),
+                                         slogan=_company_slogan(docgen.normalize_lang(
+                                             payload.get("lang"))),
                                          sources=docgen.clean_sources(payload.get("sources")))
             name = docgen.with_extension(name, fmt)
         else:
@@ -11270,7 +11398,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         content, fmt = docgen.render(text, fmt, title=title, frame=TEMPLATES.docx_frame(),
                                      lang=docgen.normalize_lang(payload.get("lang")),
-                                     logo=_company_logo())
+                                     logo=_company_logo(),
+                                     slogan=_company_slogan(docgen.normalize_lang(
+                                         payload.get("lang"))))
         safe = re.sub(r"[^\w\- ]+", "", title, flags=re.UNICODE).strip().replace(" ", "_")
         sys.stderr.write("[adapter] graph: dossier (%s) by %s\n" % (fmt, user))
         self._send(200, {"ok": True, "name": docgen.with_extension(safe or "dossier", fmt),

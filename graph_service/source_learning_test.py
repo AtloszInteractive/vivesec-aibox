@@ -84,7 +84,7 @@ class LearnTest(unittest.TestCase):
         self.assertEqual(("phone", "", "Kapcsolattartó neve", "USES"), got["Mobil"])
         self.assertEqual(("email", "", "Kapcsolattartó neve", "USES"), got["Email cím"])
         self.assertEqual(("address", "", "Kapcsolattartó neve", "RESIDES_AT"), got["Lakcím"])
-        self.assertEqual(("deleted", "text"), (got["Törölve"][0], got["Megjegyzés"][0]))
+        self.assertEqual(("ignore", "text"), (got["Törölve"][0], got["Megjegyzés"][0]))
         self.assertEqual([{"type": "CONTACT_OF", "from": "Kapcsolattartó neve",
                            "to": "Fogvatartott neve", "start": "Engedély kezdete",
                            "end": "Engedély vége", "label": "Kapcsolat jellege"}],
@@ -151,7 +151,41 @@ class ApplyTest(unittest.TestCase):
         self.raw = csv_bytes(HEADER, ROWS)
         self.draft = sl.learn(self.profile, self.raw, "k.csv")
 
+    def test_a_yes_no_column_is_never_suggested_as_the_delete_mark(self):
+        header = ["Azonosító", "Név", "Lezárva"]
+        rows = [["T-%d" % n, "Sas Tibor", "igen" if n else "nem"] for n in range(120)]
+        raw = csv_bytes(header, rows)
+        answer = {"columns": [{"column": "Azonosító", "role": "record_id"},
+                              {"column": "Név", "role": "person"},
+                              {"column": "Lezárva", "role": "deleted"}], "relations": []}
+        llm = ScriptedLLM(answer)
+        for model in (None, llm):
+            draft = sl.learn(self.profile, raw, "t.csv", llm=model)
+            self.assertNotIn("deleted", {c["role"] for c in draft["columns"]})
+            closed = next(c for c in draft["columns"] if c["column"] == "Lezárva")
+            self.assertEqual(119, closed["deleted_rows"])
+        self.assertNotIn("deleted", json.dumps(sl._learn_schema(self.profile)["properties"]
+                                               ["columns"]["items"]["properties"]["role"]))
+        for role in ("Törölve", "Deleted", "Gelöscht", "Slettet"):
+            self.assertNotEqual("deleted", sl.rule_roles([role], ["text"])[0])
+
+    def test_the_user_may_still_choose_the_delete_mark(self):
+        header = ["Azonosító", "Név", "Lezárva"]
+        rows = [["T-%d" % n, "Sas Tibor", "igen" if n else "nem"] for n in range(120)]
+        draft = sl.learn(self.profile, csv_bytes(header, rows), "t.csv")
+        for c in draft["columns"]:
+            if c["column"] == "Lezárva":
+                c["role"] = "deleted"
+        _, source = sl.apply_draft(self.profile, draft, "Tickets")
+        self.assertEqual("Lezárva", source["deleted"]["column"])
+        head, body = structured_import.read_table(csv_bytes(header, rows), "t.csv")
+        plan = structured_import.plan_import(self.profile, source, head, body, None)
+        self.assertEqual((120, 119), (plan.rows, plan.deleted_rows))
+
     def test_the_accepted_draft_is_a_validated_source_that_imports(self):
+        for c in self.draft["columns"]:
+            if c["column"] == "Törölve":
+                c["role"] = "deleted"  # chosen by hand: it is never suggested
         profile, source = sl.apply_draft(self.profile, self.draft, "Kapcsolattartók 2026")
         self.assertEqual(self.profile["version"] + 1, profile["version"])
         self.assertEqual(profile, domain_profile.validate(copy.deepcopy(profile)))
@@ -413,6 +447,110 @@ class IdentifierRoleTest(unittest.TestCase):
         self.assertEqual((400, {"code": "attribute_twice", "column": "Bankszámlaszám"}), refused(
             Rendszám={"role": "registry_number", "of": "Károsult neve"},
             Bankszámlaszám={"role": "registry_number", "of": "Károsult neve"}))
+
+
+# 52/10 (AJ10): a made-up fault ticket register; the model maps the maintainer as the
+# person and leaves the fault code and the downtime out of the mapping.
+TICKET_HEADER = ["Jegy", "Dátum", "Gép", "Hibakód", "Karbantartó", "Beszállító", "Lot",
+                 "Állásidő (perc)"]
+TICKET_ROWS = [
+    ["HJ-001", "2026-09-01", "Sor 1 / G01", "E12", "Kovács Béla", "Alfa Kft.", "L001", "45"],
+    ["HJ-002", "2026-09-05", "Sor 1 / G01", "E12", "Szabó Ede", "Alfa Kft.", "L002", "30"],
+    ["HJ-003", "2026-09-06", "Sor 2 / G04", "E07", "Kovács Béla", "", "", "15"],
+]
+TICKET_ROLES = {"Jegy": "record_id", "Dátum": "start_date", "Gép": "other_identifier",
+                "Hibakód": "ignore", "Karbantartó": "person", "Beszállító": "other_identifier",
+                "Lot": "other_identifier", "Állásidő (perc)": "ignore"}
+
+
+class RecordRowsTest(unittest.TestCase):
+    """The records keep their whole open row; /query/records lists them for the
+    caller, so a question over the register is computed on the rows (52/10)."""
+
+    def setUp(self):
+        from ingest_jobs import IngestWorker
+        from ingest_jobs_test import FakeLLM
+
+        self.state = service.State(MemoryGraphStore(), domain_profile.load("generic"))
+        self.state.worker = IngestWorker(self.state, FakeLLM())
+        self.file = {"filename": "hibajegyek.csv", "content_b64": base64.b64encode(
+            csv_bytes(TICKET_HEADER, TICKET_ROWS)).decode("ascii")}
+        draft = service.handle_post(self.state, "/import/learn", dict(self.file, model=False))
+        for c in draft["columns"]:
+            c.update(role=TICKET_ROLES[c["column"]], of="")
+            if c["role"] == "other_identifier":
+                c["relation"] = "USES"
+        draft["relations"] = []
+        applied = service.handle_post(self.state, "/import/learn/apply",
+                                      {"draft": draft, "name": "Hibajegyek"})
+        service.handle_post(self.state, "/profile/set", {"profile": applied["profile"]})
+        self.source = applied["source"]["id"]
+
+    def run_import(self, acl=None):
+        body = dict(self.file, source=self.source, as_of="2026-12-13", folder="/d/gyartas",
+                    corpus_id="c1", wait=30)
+        if acl is not None:
+            body["acl"] = acl
+        res = service.handle_post(self.state, "/import/records", body)["import"]
+        self.assertEqual("done", res["status"])
+        return res["stats"]
+
+    def records(self, who=None, **body):
+        who = who or {"principals": ["user:x"], "clearance": 0, "membership_known": True,
+                      "default_classification": 0}
+        return service.handle_post(self.state, "/query/records",
+                                   dict(body, corpus_ids=["c1"], access=who))
+
+    def test_every_open_column_of_the_row_is_kept_and_listed(self):
+        self.run_import()
+        [src] = self.records()["sources"]
+        self.assertEqual((self.source, "Hibajegyek", ["Jegy"], 3, 0),
+                         (src["id"], src["title"], src["key_columns"], src["count"],
+                          src["from_text"]))
+        self.assertEqual(TICKET_HEADER, src["columns"])
+        rows = sorted(r["values"] for r in src["rows"])
+        self.assertEqual(sorted(TICKET_ROWS), rows)
+        self.assertTrue(all(r["path"].startswith("/d/gyartas/~records/") for r in src["rows"]))
+        self.assertEqual(["/d/gyartas"], src["folders"])
+        names = self.records(rows=False)["sources"][0]
+        self.assertNotIn("rows", names)
+        self.assertEqual((3, TICKET_HEADER), (names["count"], names["columns"]))
+
+    def test_a_caller_the_folder_rule_does_not_admit_sees_no_row(self):
+        self.run_import(acl={"allow": ["group:gyartas"], "restricted": True,
+                             "classification": 0})
+        self.assertEqual([], self.records()["sources"])
+        member = {"principals": ["user:x", "group:gyartas"], "clearance": 0,
+                  "membership_known": True, "default_classification": 0}
+        self.assertEqual(3, self.records(member)["sources"][0]["count"])
+        self.assertEqual([], service.handle_post(self.state, "/query/records", dict(
+            corpus_ids=[], access=member))["sources"])
+
+    def test_a_source_without_the_table_switch_keeps_no_row_and_lists_none(self):
+        profile = copy.deepcopy(self.state.profile)
+        profile["version"] += 1
+        next(s for s in profile["structured_sources"] if s["id"] == self.source)["table"] = False
+        service.handle_post(self.state, "/profile/set", {"profile": profile})
+        self.assertEqual(3, self.run_import()["created"])
+        self.assertTrue(all(d.values is None for d in self.state.store.documents.values()))
+        self.assertEqual([], self.records()["sources"])
+        self.assertEqual(3, self.run_import()["unchanged"])
+
+    def test_a_record_kept_before_its_row_is_read_from_its_text_until_imported_again(self):
+        self.run_import()
+        for doc in self.state.store.documents.values():
+            doc.values = None  # as an import of an earlier version left it
+        [src] = self.records()["sources"]
+        self.assertEqual(3, src["from_text"])
+        self.assertNotIn("Hibakód", src["columns"])  # not mapped: not in the text
+        self.assertIn(["2026-09-01", "Sor 1 / G01", "Kovács Béla", "Alfa Kft.", "L001"],
+                      [r["values"] for r in src["rows"]])
+        self.assertEqual(["Dátum", "Gép", "Karbantartó", "Beszállító", "Lot"], src["columns"])
+        stats = self.run_import()
+        self.assertEqual(3, stats["updated"])
+        [src] = self.records()["sources"]
+        self.assertEqual((0, TICKET_HEADER), (src["from_text"], src["columns"]))
+        self.assertEqual(0, self.run_import()["updated"])
 
 
 if __name__ == "__main__":

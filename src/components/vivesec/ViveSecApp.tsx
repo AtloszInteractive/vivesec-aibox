@@ -143,6 +143,7 @@ import { useVoice } from "./use-voice";
 import { AccountMenu } from "./AccountMenu";
 import { AppSwitcher } from "./AppSwitcher";
 import { appKey, currentApp } from "@/lib/app-switch";
+import { hasMarkdownTable, requestedFormat } from "@/lib/requested-format";
 import { MatrixMark } from "./MatrixMark";
 import { DocumentStoreModal } from "./DocumentStoreModal";
 import { CaseDialog } from "./CaseDialog";
@@ -3919,7 +3920,13 @@ function ViveSecAppInner() {
       }}
       office={officeContext}
       conversationTitle={
-        conversationId ? conversations.find((c) => c.id === conversationId)?.title : undefined
+        (() => {
+          const current = conversationId
+            ? conversations.find((c) => c.id === conversationId)
+            : undefined;
+          // The fallback title is the question's own start: not a name for a file.
+          return current?.title_source === "fallback" ? undefined : current?.title;
+        })()
       }
       reveal={revealFile}
     >
@@ -7722,6 +7729,7 @@ function SaveToDriveButton({
   variant = "subtle",
   formats = ["pdf", "docx", "md"],
   defaultFormat,
+  requested,
   title,
   answer = false,
   sources,
@@ -7732,6 +7740,8 @@ function SaveToDriveButton({
   /** Offered output formats; the adapter (docgen.py) renders them. */
   formats?: SaveFormat[];
   defaultFormat?: SaveFormat;
+  /** The format the request names: preselected, and said so in the dialog. */
+  requested?: SaveFormat;
   title?: string;
   /** A chat answer: the adapter drops its opening courtesy line. */
   answer?: boolean;
@@ -7749,6 +7759,7 @@ function SaveToDriveButton({
     where?: string;
     name: string;
     downloaded: boolean;
+    format: SaveFormat;
   } | null>(null);
 
   async function handleSave() {
@@ -7769,8 +7780,12 @@ function SaveToDriveButton({
       if (!res.ok) throw new Error(res.error || "save failed");
       if (res.transferred) {
         const where = savedWhere(res.path ?? res.name, res, drive);
-        toast.success(tm("Saved to {path}.").replace("{path}", where));
-        setResult({ path: res.path, where, name: res.name, downloaded: false });
+        toast.success(
+          tm("Saved to {path} as {format}.")
+            .replace("{path}", where)
+            .replace("{format}", FORMAT_NAME[fmt]),
+        );
+        setResult({ path: res.path, where, name: res.name, downloaded: false, format: fmt });
       } else if (res.canDownload) {
         toast.info(
           res.reason === "permission"
@@ -7784,7 +7799,7 @@ function SaveToDriveButton({
                 : `${saveReasonText(res.reason || "", tm)} ${tm("The file can be downloaded here.")}`,
         );
         await downloadStoredFile(res.name, drive);
-        setResult({ name: res.name, downloaded: true });
+        setResult({ name: res.name, downloaded: true, format: fmt });
       } else {
         toast.error(`${tm("Save failed")}: ${res.reason || res.error || "?"}`);
       }
@@ -7806,7 +7821,8 @@ function SaveToDriveButton({
     <>
       <button
         onClick={() => {
-          const initial = defaultFormat ?? formats[0];
+          const initial =
+            requested && formats.includes(requested) ? requested : (defaultFormat ?? formats[0]);
           setFmt(initial);
           setName(withExtension(defaultName, initial));
           setOpen(true);
@@ -7829,7 +7845,9 @@ function SaveToDriveButton({
           <span className="truncate">
             {result.downloaded
               ? `${tm("Downloaded from the AI Box")}: ${result.name}`
-              : tm("Saved to {path}.").replace("{path}", result.where ?? result.name)}
+              : tm("Saved to {path} as {format}.")
+                  .replace("{path}", result.where ?? result.name)
+                  .replace("{format}", FORMAT_NAME[result.format])}
           </span>
           {result.path && reveal && (
             <button
@@ -7853,6 +7871,7 @@ function SaveToDriveButton({
             setName((n) => withExtension(n, f));
           }}
           formats={formats}
+          requested={requested && formats.includes(requested) ? requested : undefined}
           saving={saving}
           onCancel={() => setOpen(false)}
           onSave={() => void handleSave()}
@@ -7866,14 +7885,26 @@ const FORMAT_LABEL: Record<SaveFormat, string> = {
   pdf: "PDF",
   docx: "Word (.docx)",
   pptx: "PowerPoint (.pptx)",
+  xlsx: "Excel (.xlsx)",
   md: "Markdown (.md)",
   txt: "Plain text (.txt)",
+};
+
+/** The short name of a format, for the confirmation of a save. */
+const FORMAT_NAME: Record<SaveFormat, string> = {
+  pdf: "PDF",
+  docx: "DOCX",
+  pptx: "PPTX",
+  xlsx: "XLSX",
+  md: "MD",
+  txt: "TXT",
 };
 
 const FORMAT_EXT: Record<SaveFormat, string> = {
   pdf: ".pdf",
   docx: ".docx",
   pptx: ".pptx",
+  xlsx: ".xlsx",
   md: ".md",
   txt: ".txt",
 };
@@ -7897,6 +7928,7 @@ function SaveDialog({
   fmt,
   setFmt,
   formats,
+  requested,
   saving,
   onCancel,
   onSave,
@@ -7906,6 +7938,7 @@ function SaveDialog({
   fmt: SaveFormat;
   setFmt: (f: SaveFormat) => void;
   formats: SaveFormat[];
+  requested?: SaveFormat;
   saving: boolean;
   onCancel: () => void;
   onSave: () => void;
@@ -7941,6 +7974,11 @@ function SaveDialog({
         />
 
         <div className="mb-1 text-[11px] uppercase tracking-wider text-ink/45">{tm("Format")}</div>
+        {requested && (
+          <div className="mb-1.5 text-[11.5px] text-ink/60">
+            {tm("Asked for in the request: {format}").replace("{format}", FORMAT_NAME[requested])}
+          </div>
+        )}
         <div className="mb-4 flex flex-wrap gap-1.5">
           {formats.map((f) => (
             <button
@@ -8003,39 +8041,38 @@ function notifyGeneratedFilesChanged() {
 
 /** Date-stamped default filename for a saved output (the adapter appends the
  *  extension of the chosen format). The date is the local one: the ISO date of
- *  the UTC clock was the day before between midnight and 1-2 am. With a
- *  `subject` (the question of an answer) the name starts with its first words
- *  and carries the time, so two answers of a day do not meet under one name
- *  (the ViVeSecBox would add a random suffix to the second). */
-function saveName(prefix: string, subject?: string, title?: string) {
+ *  the UTC clock was the day before between midnight and 1-2 am. The name is
+ *  `YYYY-MM-DD HH-MM <title>` (the time keeps two answers of a day apart: the
+ *  ViVeSecBox would add a random suffix to the second). The title is the
+ *  conversation's, else the answer's own first heading; never the question's
+ *  words. With neither, a generic name. */
+function saveName(prefix: string, answer?: string, title?: string) {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const time = `${pad(now.getHours())}-${pad(now.getMinutes())}`;
-  // The conversation's title names it like a task result (office_task.result_name):
-  // `YYYY-MM-DD HH-MM <title>` (a bare "2023" would read as a year), the title cut
-  // at a word end and free of forbidden characters.
-  const cleaned = (title ?? "")
+  const heading = (answer ?? "").match(/^\s{0,3}#{1,3}\s+(.+?)\s*#*\s*$/m)?.[1] ?? "";
+  const short = nameTitle(title) || nameTitle(heading.replace(/[*_`]+/g, ""));
+  return short ? `${day} ${time} ${short}` : `${prefix}-${day}-${time}`;
+}
+
+/** A title as a file-name part: free of forbidden characters and of a cut-off
+ *  ellipsis, at most 60 characters, cut at a word end. */
+function nameTitle(raw?: string) {
+  const cleaned = (raw ?? "")
     // eslint-disable-next-line no-control-regex
-    .replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, " ")
+    .replace(/[\\/:*?"<>|\x00-\x1f\x7f]+|…|\.{3,}/g, " ")
     .split(/\s+/)
     .filter(Boolean)
     .join(" ");
   const space = cleaned.slice(0, 60).lastIndexOf(" ");
-  const short = (
+  return (
     cleaned.length <= 60 || cleaned[60] === " " || space < 30
       ? cleaned.slice(0, 60)
       : cleaned.slice(0, space)
   )
     .replace(/[ .]+$/, "")
     .replace(/^[ .]+/, "");
-  if (short) return `${day} ${time} ${short}`;
-  const words = (subject ?? "")
-    .match(/[\p{L}\p{N}]+/gu)
-    ?.slice(0, 6)
-    .join("-")
-    .slice(0, 48);
-  return words ? `${words}-${day}-${time}` : `${prefix}-${day}`;
 }
 function SearchCard({
   msg,
@@ -8285,8 +8322,13 @@ function SearchCard({
         </span>
         <SaveToDriveButton
           text={msg.answer}
-          defaultName={saveName("ai-answer", msg.question, conversationTitle)}
-          formats={["pdf", "docx", "pptx", "md"]}
+          defaultName={saveName("ai-answer", msg.answer, conversationTitle)}
+          formats={
+            hasMarkdownTable(msg.answer)
+              ? ["pdf", "docx", "xlsx", "pptx", "md"]
+              : ["pdf", "docx", "pptx", "md"]
+          }
+          requested={requestedFormat(msg.question) ?? undefined}
           answer
           sources={saveSources}
         />

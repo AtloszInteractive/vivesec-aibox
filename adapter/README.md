@@ -62,6 +62,8 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_WATCHDOG_SECONDS`   | `90`                    | status watchdog window           |
 | `ADAPTER_MAX_CONTEXT_TOKENS` | `4000`                  | query context budget             |
 | `ADAPTER_CHAT_TOP_K`         | *(unset: the request's)* | passages of an Office chat question (1..20; Spark qwen4: `10`) |
+| `ADAPTER_CROSS_LINGUAL`      | `on`                    | `off`: an Office chat question in another language than its passages is not searched in theirs too (AJ16, below) |
+| `ADAPTER_TRANSLATE_TIMEOUT`  | `60`                    | seconds of that translation call, its GPU wait included |
 | `ADAPTER_SECONDARY_SOURCES`  | `on`                    | `off`: presentations, summaries and guides are not set apart from the primary documents (40/7, 41/4, below) |
 | `ADAPTER_INTEGRATION`        | `vivesecbox`            | `vivesecbox` or `standalone` (E27) |
 | `ADAPTER_THINK` / `ADAPTER_THINK_LEVEL` | *(unset)*  | `think: false/true`, or a named level (`think: "low"`) in place of it |
@@ -1015,6 +1017,7 @@ the own folders are not touched).
 | `POST /api/v1/ui/admin/company/extract/cancel` | Stops it; the proposals found so far stay. |
 | `POST /api/v1/ui/admin/company/logo {content_b64}` | R-A2: the organisation's logo, a PNG or JPEG (at most 1 MB, 8–4000 pixels a side, 1 000 000 pixels). clamd checks it as any template upload; the box keeps a cleaned copy (metadata chunks and segments dropped; 8-bit PNG or 1/2/4-bit palette, not interlaced; JPEG baseline/progressive, grey or RGB). Refusals: `not_image`, `too_large` (413), `too_small`, `too_many_pixels`, `unsupported_image`, `broken`, `infected` (422). |
 | `POST /api/v1/ui/admin/company/logo/delete {}` | Removes it. |
+| Company slogan (`intro/slogan` fact) | One fact per language, its `label` being `en`, `hu`, `da` or `de`; a fact without a label is the profile's original single-language slogan and counts for the language of its primary-language fact. A written file (Word and PDF of the built-in look, the task workbook's first sheet) carries the slogan of its own language in the header or band; with none in that language it carries none, never one of another language. Only public facts. Slides and an organisation's own Word frame keep their text as it is. |
 | `POST /api/v1/ui/company/view {}` | Every signed-in user: the facts in effect up to the caller's clearance (group, field, label, value only), the schema, the logo's description and `editable` (the caller administers the profile). The read-only **Company details** entry of the settings menu. |
 | `POST /api/v1/ui/company/logo {}` | Every signed-in user: the logo (`content_b64`, `content_type`); `404 no_logo` without one. |
 
@@ -1900,6 +1903,33 @@ below) carry `display`, the verbatim rows of their file: the source card's snipp
 (`citations`, `hits`, the export) shows those rows, never the English instructions
 (X31); the card still cites the table's path.
 
+**Questions over an imported register** (`record_table.py`, `ADAPTER_RECORD_TABLE`,
+default `on`, `ADAPTER_RECORD_TABLE_ROWS`, default 5000; 52/10, AJ10): "Melyik
+karbantartó javítása után tér vissza ugyanaz a hiba 7 napon belül?" over 120 fault
+tickets imported into the Matrix named the trap or said there was none: the import
+(E28) makes people and identifiers of a row, so a time window between two tickets of
+one machine and fault, or the lines of one supplier, cannot be read off the graph.
+A structured source with `table` (every source the source wizard creates; a
+template source such as bv's does not have it) keeps each record's whole open row
+(every column of the export but the protected ones), and the analyst planner gets
+the `records {source?, question}` tool, listing the visible registers and their
+columns (graph `/query/records`, `rows: false`). The tool reads every visible row of
+the register (graph `/query/records`, the caller's scope, the folder's and the
+record's own rule applied there, each row's path checked here again), loads them
+into the table engine (`tablestore.py`, `_row` numbering them), and the model writes
+one read-only SELECT (grouping, `COUNT(DISTINCT)`, a self-join with `days_between`
+for a time window); an error is sent back to it (at most 3 calls), an empty result
+once. The question goes to it as the user wrote it; the planner's standalone wording
+only in a follow-up (on a first question it added its own reading). A result row
+whose group is an empty value is left out, and the result says so. The result is
+the first context (origin `record-table`: computed over every
+row, each result row with the ids of the records it rests on), followed by those
+records verbatim (up to 30), all outside the facts cap; `record_tables` in the
+graph info carries the query. A query that never runs gives a note instead (no
+count, ranking or "none" as if every record had been checked). Records imported
+before their row was kept are read back from their text (their mapped columns only,
+said in the result) until the source is imported again. Only `off` switches it off.
+
 **A named record in the context** (`record_pin.py`, `ADAPTER_RECORD_PIN`, default
 `on`; test 8, X16): "Hány óra telt el az ML-2026-0456 munkalap bejelentése és a
 kiszállás között?" was answered from another work order's row, because the
@@ -1930,6 +1960,29 @@ contract), then the search's passages, deduplicated and cut to the token budget 
 named ones are never cut). An identifier no visible passage writes gets a search
 note: say it was not found, take no other record's figures. `record_pin` in the
 response; a failed lookup leaves the search's passages. Only `off` switches it off.
+
+**Linked register rows** (`linked_records.py`, `ADAPTER_LINKED_RECORDS`, default
+`on`; test 20, AJ12): a complaint and its service report were answered without the
+CAPA register's row of the case, which writes the report's fault code (`HK-OKK`)
+and the complaint's lot only inside a range (`VF-300: L2406–L2410` for `L2408`).
+In the same chat answers as the named record (after the whole tables), the codes
+of the context's document passages (not tables nor the box's own; the first 4
+files that write one) are taken: record identifiers as above, codes in capitals
+(`HK-OKK`) and compact codes (`L2408`), at most 8, those more documents write
+first. One `/rag/match_chunks` (any of them, the same scope and narrowing as the
+named record) and the table passages already in the context give the candidate
+rows of other table files. A row ties a key when it writes it, or, for a compact
+code, a range holding it (`L2406–L2410`, `L2406-2410`, `L2406 to L2410`: the same
+letters and digit count); another code of a key's shape it writes instead (lot
+`L2405`, fault code `HK-KIJ`, another serial) speaks against it. A row is linked
+when its ties outnumber what speaks against it by two, or it ties one key no other
+candidate writes and nothing speaks against it; at most 3, best first. Each goes
+in after the documents' last passage as a `LINKED RECORD` context (origin
+`record-pin`, `display` the row): the file, its columns, the row verbatim, the
+keys that tie it, and the rule to name it in the answer where it bears on the
+question. A row already pinned is not repeated; the weakest search passages give
+way when the budget is short. `linked_records` in the response's debug; a failed
+lookup leaves the passages. Only `off` switches it off.
 
 **Proactive chat** (`proactive.py`, `ADAPTER_PROACTIVE`, default `on`): an
 answer the planner built with graph tools also carries `suggestions` (at most 4
@@ -3078,6 +3131,20 @@ total row's figures could be it, is unchecked and stays partial too. A report se
 writing after a sheet's year the figure of its other year (the years swapped) goes back
 to the editor like the other claims (`kind` `year`).
 
+Rows with no key (52/3, AJ3). A breakdown per key (per lot, per partner) where some
+source rows leave the key empty must not show those rows as a group of their own, nor
+give them another group's attribute (a lot's supplier through `MAX()` or a bare
+column). The planner and the analyst are told so; `group_checks.py` (no model) then
+reads every output whose `GROUP BY` names a source column with empty cells: an output
+row with an empty key (`control_empty_group`), or a keyless row holding one value of
+the key's attribute column while the keyless source rows hold others
+(`control_group_inherited`), goes to the reviewer. What it leaves is set right by the
+engine: the key says "not given" in the task's language, the inherited cell is emptied,
+and the result stays partial. A row whose key says it is missing ("nincs megadva",
+"No lot") is a marked group and passes. Every such output gets a sentence among the
+notes: how many rows of which file have no key, and whether the table leaves them out
+or shows them apart.
+
 What "done" means (R-K6): `done` is a result whose every step ran, whose plan
 controls passed and whose content the engine's own checks (`task_checks.py`, no
 model) found complete; anything else is `partial`, with the reason in the report's
@@ -3328,6 +3395,17 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   (`_placeholder_cells`); the result keeps the English word its guards read. A failed file-total
   control names its figures (row, engine total, file total, difference: UC14's
   380 000 Ft);
+- AJ9: company names spelt differently by the tables compared ("Példa Kft." / "Példa
+  Korlátolt Felelősségű Társaság", "FelhőTár Zrt." / "Felhotar Zrt", Ltd / Limited,
+  GmbH, A/S, ApS...) are one company (`company_names.py`): the engine offers
+  `company_key(name)` to the model's SQL (legal form, accents, case, spaces and
+  punctuation dropped) and the analyst is told to match and group names with it. An
+  output computed from two tables that writes one company under both spellings in
+  different rows fails `item_name_variant_<table>` (to the reviewer, then partial,
+  `control_name_variant`); a short name without a legal form beside a full one
+  ("Adatpark" / "Adatpark Informatikai Kft.") is never merged: a note among the
+  assumptions says they may be the same company. Two names that both write a legal form
+  ("Példa Kft." / "Példa Plusz Kft.") stay two companies;
 - an output step whose source column is empty in some rows while the request asks for
   sources (X26: UC14's KOV-04..12 written as "no commitment" from one template) is
   asked once, naming those rows, to look each up in the documents; a row that stays
@@ -3379,7 +3457,9 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   "2026-W46" or "46. hét", a month, a quarter) and no source table has a date in it
   (another week's data stood in for it); an output column of the plan is empty in
   every row; an output has at least twice the rows of all the source tables
-  together (a join that multiplied rows); the request asks for sources or evidence
+  together (a join that multiplied rows; AJ8: not when one of its columns holds a
+  source table's column headers as values, "Hétfő" .. "Péntek" of a register with a
+  column per day, up to the source rows times those headers); the request asks for sources or evidence
   and an output column holding them (a source, evidence column; not one of what is
   missing, nor a note) is empty in some rows (UC31: half the questions without a
   source); an output whose title names a ranking, a breakdown or a summary
@@ -3387,6 +3467,28 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   "összesítő") has no row while the source tables have rows: every row was filtered
   out (W2, UC10). A list of exceptions (its title names missing, excluded, expired
   items, deviations, anomalies, errors ...) may rightly be empty and stays `done`;
+- AJ8 (the .64 test, no model; the reviewer sees each first, what remains is
+  `incomplete`): an item with more dated records (a device calibrated again: two
+  certificates, or two rows of a log) is judged by its latest one
+  (`latest_records.py`): an output with one row per item whose row gives a date of an
+  earlier record, not the latest record's date of the same label, fails
+  (`control_item_latest`); a document naming more items of one kind (a list) is no
+  record of any of them. `item_checks.validity` keeps an item's latest validity too (a
+  renewed certificate is not expired). A comparison table (`value_compare.py`: a
+  verdict column, "eltér" / "egyezik" or yes/no under a header asking it, and two
+  value columns the code reads in one form: time ranges, "8–12" = "8:00-12:00" =
+  "08.00–12.00 óra", a day without hours "-" = "zárva" = "closed", dates, numbers)
+  whose verdict contradicts the normalized values fails (`control_compare_verdict`);
+  a compared column holding what the documents write (the one agreeing with them in
+  most rows) fails on a row whose value is not the one the document writes on the
+  row's line (the document naming a text cell of the row, its line naming another:
+  "Csütörtök: 13:00 - 17:00"; `control_compare_source`). The table engine gives the
+  queries `same_value(a, b)` and `norm_value(x)` (`tablestore.py`, the same reading),
+  named in every SQL prompt and in the reviewer's hint;
+  one of at least three rows that differs in every row while the code cannot compare
+  its values (no list of exceptions) fails as suspicious
+  (`control_compare_all_differ`); a cell holding its own column's header or a
+  document's heading line ("Consulting hours:") fails (`control_header_cells`);
 - `refine_unverified` (partial): a refinement (R-M9) asks for a correction (fix,
   correct, convert, replace ... in the four languages) and the column its message
   names holds no value it did not hold in the result it refines (rows dropped or
@@ -3529,8 +3631,10 @@ reason.
   403 `out_of_scope` when the caller can no longer see its files.
 - **Approve and save**: nothing is saved without
   `POST /api/v1/ui/task/approve {job_id}` (409 `not_approved`). Then
-  `POST /api/v1/ui/task/save {job_id, format: "docx"|"xlsx"|"pptx", utc_offset?}` renders the draft
-  (DOCX in the organisation's frame, see `ADAPTER_TEMPLATES_DIR`; PPTX on the default slide
+  `POST /api/v1/ui/task/save {job_id, format: "docx"|"xlsx"|"pptx"|"pdf", utc_offset?}` renders the draft
+  (DOCX in the organisation's frame, see `ADAPTER_TEMPLATES_DIR`; PDF (AJ6) the same content
+  set in that frame as `docgen.render_pdf` does for a chat answer (AH1), a table the DOCX
+  leaves to the workbook as its extract; PPTX on the default slide
   master when the library has one, else the built-in look; a task with a filled sample
   saves that, see "The sample of a task" below). In a local room
   the file is uploaded as the caller's into `<room>/<ADAPTER_TASK_RESULT_FOLDER>/`
@@ -4060,7 +4164,7 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
   other language holds, stay; named or selected files are never touched. The
   reply's `office_focus.translations` counts the passages that gave way.
 - The reply carries `office_focus` `{basis (named|code|folder|focus|search),
-  folders, codes, units[, fallback, narrowed, translations]}` and `retrieval_debug.retrieval:
+  folders, codes, units[, fallback, narrowed, translations, strays, cross_lingual]}` and `retrieval_debug.retrieval:
   "office-focus"`.
 - **How many passages**: the request's `top_k` (the UI sends 5), or
   `ADAPTER_CHAT_TOP_K` when set (1..20, larger values capped at 20; empty,
@@ -4089,8 +4193,30 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
 - **Word stems** (R-K11): every search of the Office chat asks the RAG for the
   keyword search by word stems (`lexical_stems`, `chat_focus.SEARCH_OPTIONS`):
   "titkosítással" and "vivesecboxon" find "titkosítást" and "ViVeSecBox".
+- **Another language** (AJ16, `cross_lingual.py`): when most passages of the
+  question's first search (at least 2, at least half of those of a known language)
+  are written in another language than the question (an English question on a
+  Hungarian knowledge pack), the question is translated into theirs once
+  (`llm.translate_query`, ADAPTER_TRANSLATE_TIMEOUT) and every search of the
+  request sends it to the RAG as `alternates` (one more vector run, its words in
+  the keyword search, which cannot match across languages); the first search is
+  made again with it. The weighed focus is checked (`uncertain`, `weak`) with the
+  question's terms and, apart, with the translation's: a focus doubtful in either
+  gives way. A failed or untrusted translation (empty, unchanged, far longer)
+  leaves the search as it was. `office_focus.cross_lingual` says `{lang,
+  alternates[, failed]}`. `ADAPTER_CROSS_LINGUAL=off` turns it off.
+- **One or two folders** (AJ16, `chat_focus.coherent`): the passages of the wide
+  search and of a weighed focus come from the main folders: the one most of them
+  come from and the one of the passage nearest the question by score. A folder
+  with a single passage that stands `STRAY_MARGIN` (0.05) or more below their best
+  and writes no more of the question's terms than their passages gives its place
+  to the next passage of a main folder. The folders are the first ones below the
+  deepest folder holding every file of the scope on the drive, so the sub-folders
+  of one pack count as one. Named files, a code and a named folder are not
+  touched. `office_focus.strays` counts the passages that gave way.
 
-No new variable. The Matrix AI is unchanged. Measured without a box by
+No new variable for R-K9 (AJ16 added `ADAPTER_CROSS_LINGUAL` and
+`ADAPTER_TRANSLATE_TIMEOUT`). The Matrix AI is unchanged. Measured without a box by
 `harness/usecase_eval.py chat` (fallback embedding; the real embedding's ranking
 decides the absolute figures).
 
@@ -5210,7 +5336,15 @@ writes two or three words of the request does not push aside the matter whose fi
 fit it in several; the heavier, narrower unit is then listed unselected, and no
 folder holding it is proposed whole (X27). When the request writes a record identifier,
 the best unit is one in the folder of a file that writes it, so the identified
-file comes with its matter, not alone beside a heavier look-alike (X27). A unit that only the content search brings is listed
+file comes with its matter, not alone beside a heavier look-alike (X27). Of units the
+request's words fit alike, the content search decides (AJ11: "Miért küldik vissza a
+termékeinket?" proposed a mentor's notes named "visszatérő vásárlók" and "termékeink"
+over the return log whose columns write "Termék" and "Visszaküldés oka"): a unit that
+no other unit near it outnumbers in the request's words (in its names, folder or
+headers) and that holds at least half of the content search's passages and twice those
+of any other is the best unit, no folder without it goes whole, and a unit of no more
+words with less than half of its passages is listed unselected. An identifier still
+decides over the passages, and more words do. A unit that only the content search brings is listed
 unselected when another unit fits by name, headers or an identifier. A keyword several
 files of one unit write counts whole once there, a quarter on the others (a folder of
 "ft_teszt.*" files does not win on repetition); a short file name word does not match a
@@ -5479,7 +5613,8 @@ column that follows the verdict; 34/2: a deviation list against standard values,
 questionnaire's own register row, a reasoning-only matrix and a shared commitment),
 `workpack_test`, `tablestore_test`, `summary_rows_test`, `period_columns_test`,
 `period_checks_test`, `rank_claims_test` (R-K2, 44/3; generated exports
-end to end: `rag_service/document_extract_test.py` `EngineContractTest`).
+end to end: `rag_service/document_extract_test.py` `EngineContractTest`),
+`group_checks_test` (52/3: a group of rows with no key, another group's attribute).
 
 ## Test
 

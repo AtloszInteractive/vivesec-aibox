@@ -13,7 +13,9 @@ quote that states it. The code keeps an item only when
 
 The kept items are loaded into the task's engine as one table, so the steps
 read the constants from it rather than typing them; the rejected ones are
-reported with the reason.
+reported with the reason. An item is kept once: the same words of the same
+document with the same value are one item, whatever name or kind the
+extractor gave each copy (AJ2).
 
 Tables of documents are loaded by the work pack (workpack.py) already; the
 extractor works on the prose.
@@ -208,9 +210,13 @@ def verify(items, texts):
                "valid_from": valid_from if _DATE.match(valid_from) else None,
                "quote": quote, "document": document[0]}
         key = tuple(row[column] for column in ("kind", "subject", "name", "value", "value_text"))
-        if key in seen:
+        # AJ2: the same words of the same document with the same value are one item, however
+        # the extractor named or kinded it (a record listed again as a parameter)
+        stated = (row["document"], folded, normalize(row["subject"] or ""), row["value"],
+                  row["value_text"])
+        if key in seen or stated in seen:
             continue
-        seen.add(key)
+        seen.update((key, stated))
         kept.append(row)
     return kept, rejected
 

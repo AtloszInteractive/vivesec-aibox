@@ -30,7 +30,7 @@ import task_report
 import workpack
 
 KIND = "office_task"
-FORMATS = ("docx", "xlsx", "pptx")
+FORMATS = ("docx", "xlsx", "pptx", "pdf")
 DEFAULT_RESULT_FOLDER = "agent_outputs"
 DEFAULT_QUEUE_MAX = 3
 DEFAULT_SUGGEST_SECONDS = 60.0
@@ -547,15 +547,21 @@ def local_time(now=None, offset=None):
     return task_report.local_time(now, offset)
 
 
-def render(report, fmt, frame=None, offset=None, master=None, logo=None):
+def render(report, fmt, frame=None, offset=None, master=None, logo=None, slogan=""):
     """The report as a file: DOCX on the organisation's frame, PPTX on the slide
     master (the built-in look without one, with the organisation's `logo`), else XLSX
-    (the colours and font of the Word `frame`, with the `logo`)."""
+    (the colours and font of the Word `frame`, with the `logo`). The `slogan`, in the
+    report's language, goes in the header of a DOCX or PDF without a frame and the band of
+    the XLSX."""
     if fmt == "docx":
-        return task_report.render_docx(report, frame=frame, offset=offset, logo=logo)
+        return task_report.render_docx(report, frame=frame, offset=offset, logo=logo,
+                                       slogan=slogan)
+    if fmt == "pdf":
+        return task_report.render_pdf(report, frame=frame, offset=offset, logo=logo,
+                                      slogan=slogan)
     if fmt == "pptx":
         return task_report.render_pptx(report, master=master, offset=offset, logo=logo)
-    return task_report.render_xlsx(report, offset=offset, frame=frame, logo=logo)
+    return task_report.render_xlsx(report, offset=offset, frame=frame, logo=logo, slogan=slogan)
 
 
 # Words a cut title must not end on: they lead into the word that was cut off (articles,

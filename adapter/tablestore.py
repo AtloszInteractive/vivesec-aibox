@@ -31,6 +31,7 @@ import threading
 import time
 import unicodedata
 
+import company_names
 import summary_rows
 
 
@@ -77,6 +78,31 @@ _DENIED_FUNCTIONS = frozenset(("load_extension",))
 
 _ISO_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 _DOTTED_DATE = re.compile(r"^(\d{4})\.\s?(\d{1,2})\.\s?(\d{1,2})\.?$")
+_SLASHED_YMD = re.compile(r"^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$")
+_NUMERIC_DMY = re.compile(r"^(\d{1,2})\s?([./-])\s?(\d{1,2})\s?\2\s?(\d{4})\.?$")
+_WRITTEN_YMD = re.compile(r"^(\d{4})\.?\s*([^\W\d_]{3,}\.?)\s*(\d{1,2})\.?$")
+_WRITTEN_DMY = re.compile(r"^(\d{1,2})\.?\s*([^\W\d_]{3,}\.?),?\s*(\d{4})\.?$")
+_WRITTEN_MDY = re.compile(r"^([^\W\d_]{3,}\.?)\s*(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{4})$")
+# an ISO date the query wrote that is none (2026-20-12, 2027-03-10-)
+_BROKEN_ISO = re.compile(r"^\d{4}-\d{1,2}-\d{1,2}[-./\s]*$")
+# The months of the box's languages (HU, EN, DE, DA), folded, with their usual
+# abbreviations.
+_MONTHS = {}
+for _number, _names in enumerate((
+        "januar jan january janner jänner",
+        "februar febr feb february",
+        "marcius marc mar march marz maerz marts",
+        "aprilis apr april",
+        "majus maj may mai",
+        "junius jun june juni",
+        "julius jul july juli",
+        "augusztus aug august",
+        "szeptember szept sep sept september",
+        "oktober okt oct october",
+        "november nov",
+        "december dec dezember"), 1):
+    for _name in _names.split():
+        _MONTHS[unicodedata.normalize("NFKD", _name).encode("ascii", "ignore").decode()] = _number
 _ISO_DATETIME = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?$")
 _NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$")
 _GROUPED = re.compile(r"^[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d+)?$")
@@ -168,16 +194,111 @@ def _int(value):
     return value if -2 ** 63 <= value < 2 ** 63 else float(value)
 
 
-def _parse_date(text):
-    s = text.strip()
-    match = _ISO_DATE.match(s) or _DOTTED_DATE.match(s)
-    if not match:
-        return None
+def _date_of(year, month, day):
     try:
-        return datetime.date(int(match.group(1)), int(match.group(2)),
-                             int(match.group(3))).isoformat()
-    except ValueError:
+        return datetime.date(int(year), int(month), int(day)).isoformat()
+    except (ValueError, TypeError):
         return None
+
+
+def _month(word):
+    folded = unicodedata.normalize("NFKD", word)
+    folded = "".join(ch for ch in folded if not unicodedata.combining(ch)).casefold()
+    return _MONTHS.get(folded.rstrip("."))
+
+
+def _numeric_order(first, second, separator, order):
+    """'dmy' or 'mdy' for a day and month written as numbers (10/03/2027): a part
+    over 12 is the day; a dotted one is always day first (10.03.2027); else
+    `order` decides ('auto' reads day first, as the box's markets write)."""
+    if separator == "." or int(first) > 12:
+        return "dmy"
+    if int(second) > 12:
+        return "mdy"
+    return "dmy" if order == "auto" else order
+
+
+def _parse_date(text, order=None):
+    """ISO text of a date written as text, or None. `order` None reads only the
+    unambiguous year-first forms (2027-03-10, 2027.03.10.); 'auto', 'dmy' or 'mdy'
+    also the day and month written as numbers (10/03/2027, 10.03.2027: 'auto' reads
+    a part over 12 as the day, else the day first) and the written months of the
+    box's languages ('2027. március 10.', '10 March 2027', 'March 10, 2027',
+    '10. März 2027', '10. marts 2027')."""
+    s = text.strip()
+    match = _ISO_DATE.match(s) or _DOTTED_DATE.match(s) or _SLASHED_YMD.match(s)
+    if match:
+        return _date_of(match.group(1), match.group(2), match.group(3))
+    if order is None:
+        return None
+    match = _NUMERIC_DMY.match(s)
+    if match:
+        first, separator, second, year = match.groups()
+        found = _numeric_order(first, second, separator, order)
+        if found is None:
+            return None
+        day, month = (first, second) if found == "dmy" else (second, first)
+        return _date_of(year, month, day)
+    match = _WRITTEN_YMD.match(s)
+    if match and _month(match.group(2)):
+        return _date_of(match.group(1), _month(match.group(2)), match.group(3))
+    match = _WRITTEN_DMY.match(s)
+    if match and _month(match.group(2)):
+        return _date_of(match.group(3), _month(match.group(2)), match.group(1))
+    match = _WRITTEN_MDY.match(s)
+    if match and _month(match.group(1)):
+        return _date_of(match.group(3), _month(match.group(1)), match.group(2))
+    return None
+
+
+def _column_order(texts):
+    """How a column writes its numeric dates (10/03/2027): 'dmy' or 'mdy' when one of
+    its dates settles it (a part over 12) and none says otherwise; dotted ones are
+    day first. None when its slashed dates are all ambiguous or contradict."""
+    days_first = months_first = ambiguous = False
+    for text in texts:
+        match = _NUMERIC_DMY.match(text.strip())
+        if not match:
+            continue
+        first, separator, second, _ = match.groups()
+        if separator == "." or int(first) > 12:
+            days_first = True
+        elif int(second) > 12:
+            months_first = True
+        else:
+            ambiguous = True
+    if days_first and months_first:
+        return None
+    if months_first:
+        return "mdy"
+    if days_first or not ambiguous:
+        return "dmy"
+    return None
+
+
+_UNREAD = threading.local()
+MAX_UNREAD = 20
+
+
+_DATE_WORDS = re.compile(r"[^\W\d_]+\.?")
+
+
+def _note_unread(text):
+    """Remembers a date a date function of the running query could not read: text of
+    a year and numbers or a month's name (a code such as INV-2027-0001 is none)."""
+    found = getattr(_UNREAD, "found", None)
+    if found is None or len(found) >= MAX_UNREAD or len(text) > 40 or \
+            not re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", text):
+        return
+    rest = _DATE_WORDS.sub(lambda m: "" if _month(m.group(0)) else "#", text)
+    if re.fullmatch(r"[\d\s./,-]+", rest) and re.search(r"\d[\s./-]+\d", rest):
+        found.add(text)
+
+
+def to_date(value):
+    """The ISO date (YYYY-MM-DD) of a date written in any common form, else NULL."""
+    day = _date_arg(value)
+    return None if day is None else day.isoformat()
 
 
 def _iso(value):
@@ -233,7 +354,9 @@ def _type_column(cells):
                for number, (kind, _) in zip(numbers, classified)):
             return "number", numbers
     if kinds <= {"date", "text"}:
-        dates = [value if kind != "text" else _parse_date(value) for kind, value in classified]
+        order = _column_order([value for kind, value in classified if kind == "text"])
+        dates = [value if kind != "text" else _parse_date(value, order)
+                 for kind, value in classified]
         if all(date is not None or kind is None for date, (kind, _) in zip(dates, classified)):
             return "date", dates
     values = [value for _, value in classified]
@@ -292,7 +415,9 @@ def _date_arg(value):
     try:
         return datetime.date.fromisoformat(text)
     except ValueError:
-        parsed = _parse_date(text)
+        parsed = _parse_date(text, "auto")
+        if parsed is None:
+            _note_unread(text)
         return datetime.date.fromisoformat(parsed) if parsed else None
 
 
@@ -428,24 +553,65 @@ def in_period(value, period):
                                     not value[len(period)].isalnum()) else 0
 
 
+def norm_value(value):
+    """AJ8: a value in one form, for comparing two sources: time ranges as
+    '08:00-12:00, 14:00-16:00' ('8–12', '08.00–12.00 óra'), a day without hours as
+    'closed' ('-', 'zárva'), a date as ISO text, a number as its figure; other text as
+    fold() gives it."""
+    import value_compare  # noqa: PLC0415 -- it reads tablestore's helpers in turn
+    if value is None:
+        return None
+    found = value_compare.normalized(value)
+    if not found:
+        return fold(value)
+    kind, read = found
+    if kind == "time":
+        return "closed" if read == value_compare.CLOSED else ", ".join(
+            "%02d:%02d-%02d:%02d" % (a // 60, a % 60, b // 60, b % 60) for a, b in read)
+    if kind == "date":
+        return ", ".join(day.isoformat() for day in read)
+    return "%.12g" % read
+
+
+def same_value(a, b):
+    """1 when two values are the same in one form (norm_value), else 0."""
+    if a is None or b is None:
+        return None
+    return 1 if norm_value(a) == norm_value(b) else 0
+
+
 FUNCTIONS = {
     "round_half_up": [(1, round_half_up), (2, round_half_up)],
     "days_between": [(2, days_between)],
     "add_days": [(2, add_days)],
+    "to_date": [(1, to_date)],
     "add_months": [(2, add_months)],
     "iso_week": [(1, iso_week)],
     "iso_year": [(1, iso_year)],
     "iso_strftime": [(-1, iso_strftime)],
     "fold": [(1, fold)],
+    "company_key": [(1, company_names.key)],
     "in_period": [(2, in_period)],
+    "norm_value": [(1, norm_value)],
+    "same_value": [(2, same_value)],
 }
 
 FUNCTION_HELP = (
     "round_half_up(x[, digits]) rounds like Excel ROUND; days_between(start, end) = end - start "
     "in days; add_days(date, n); add_months(date, n) like Excel EDATE; iso_week(date), "
     "iso_year(date) (a week is always the ISO week, strftime's %W too); fold(text) drops case, accents and extra spaces, for comparing names; "
-    "in_period(value, period) is 1 when a date or label falls in a period such as '2026-09'. "
-    "Dates are ISO text (YYYY-MM-DD).")
+    "company_key(name) is a company's name without its legal form, accents, case, spaces and "
+    "punctuation ('Példa Kft.' and 'Pelda Korlátolt Felelősségű Társaság' give 'pelda'), for "
+    "matching and grouping companies whose tables spell them differently; "
+    "in_period(value, period) is 1 when a date or label falls in a period such as '2026-09'; "
+    "same_value(a, b) is 1 when two values are the same once written in one form (time "
+    "ranges '8–12' = '8:00-12:00' = '08.00–12.00 óra', '-' = 'closed', dates, numbers), "
+    "norm_value(x) gives that form: compare values of two sources with them, never as text. "
+    "Dates are ISO text (YYYY-MM-DD). to_date(text) reads a date written as text in any "
+    "common form (2027-03-10, 2027.03.10., 10/03/2027, 10.03.2027, '2027. március 10.', "
+    "'10 March 2027') as YYYY-MM-DD, NULL when it is none; days_between, add_days and "
+    "add_months read the same forms. Read a date column that is text with to_date(); never "
+    "rebuild a date with substr(), replace() or CASE.")
 
 
 # --- the store ---------------------------------------------------------------
@@ -733,6 +899,7 @@ class TableStore:
         self._deadline = time.monotonic() + self.sql_timeout
         self._con.set_authorizer(self._authorize)
         self._con.set_progress_handler(self._progress, 1000)
+        _UNREAD.found = set()
         try:
             cursor = self._con.execute(sql)
             columns = [column[0] for column in cursor.description or ()]
@@ -755,6 +922,7 @@ class TableStore:
             self._con.set_authorizer(None)
             self._deadline = None
             reads, self._reads = self._reads, None
+            unread, _UNREAD.found = _UNREAD.found, None
         sources = [table for table in self._order if table in reads]
         entry["sources"] = sources
         if not columns:
@@ -790,8 +958,19 @@ class TableStore:
         self._total_rows += len(rows)
         entry["name"] = table
         entry["rows"] = len(rows)
-        return {"name": table, "columns": names, "rows": rows, "row_count": len(rows),
-                "sources": sources}
+        for row in rows:
+            for value in row:
+                if len(unread) < MAX_UNREAD and isinstance(value, str) and \
+                        _BROKEN_ISO.match(value.strip()) and _parse_date(value) is None:
+                    unread.add(value.strip())
+        found = {"name": table, "columns": names, "rows": rows, "row_count": len(rows),
+                 "sources": sources}
+        if unread:
+            # AJ7: a date the query could not read (10/03/2027 rebuilt as 2027-10-03-
+            # by hand, or passed as it is written to a function that found no date):
+            # its rows drop out of a date filter without a word
+            found["unread_dates"] = entry["unread_dates"] = sorted(unread)
+        return found
 
     def drop(self, name):
         """Removes a result table no other result was derived from, so a step

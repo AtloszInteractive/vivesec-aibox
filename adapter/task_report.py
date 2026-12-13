@@ -85,6 +85,7 @@ from xml.sax.saxutils import escape
 
 import answer_guard
 import arith_check
+import count_claims
 import docgen
 import gpu_gate
 import letter_findings
@@ -733,6 +734,26 @@ TEXT = {
         "{source} tilsammen)",
         "{table}: keine Quellzeile zählt mehrfach ({n} Zeilen, die Quelltabellen zusammen "
         "{source})"),
+    # AJ2 (repeated_rows.py): the rows a query repeated, taken out by the box; the same
+    # item held by two files
+    "control_repeats_removed": (
+        "{table}: every item is one row (the box took out {n} rows the calculation had "
+        "repeated: {items})",
+        "{table}: minden tétel egy sorban szerepel (a doboz kivett {n} sort, amelyet a "
+        "számítás megismételt: {items})",
+        "{table}: hver post står i én række (boksen fjernede {n} rækker, som beregningen "
+        "havde gentaget: {items})",
+        "{table}: jeder Posten steht in einer Zeile (die Box hat {n} Zeilen entfernt, die "
+        "die Berechnung wiederholt hatte: {items})"),
+    "control_repeats_files": (
+        "{table}: no item is listed twice ({n} rows are the same item in two files, one may "
+        "restate the other: {items})",
+        "{table}: egyik tétel sem szerepel kétszer ({n} sor ugyanaz a tétel két fájlban, az "
+        "egyik megismételheti a másikat: {items})",
+        "{table}: ingen post står to gange ({n} rækker er den samme post i to filer, den ene "
+        "kan gentage den anden: {items})",
+        "{table}: kein Posten steht doppelt ({n} Zeilen sind derselbe Posten in zwei "
+        "Dateien, die eine kann die andere wiederholen: {items})"),
     "control_source_gaps": (
         "{table}: every row of the column \u201c{column}\u201d names its source ({n} of {of} "
         "rows are empty)",
@@ -787,12 +808,86 @@ TEXT = {
         "med {items})",
         "{table}: keine Zeile wiederholt eine andere in allen Spalten (wiederholte Zeilen: "
         "{n}, mit {items})"),
+    # 52/3 (AJ3): the rows with no key are no group of their own (group_checks.py)
+    "control_empty_group": (
+        "{table}: the rows with no \u201c{column}\u201d form no group of their own ({n} rows of "
+        "the file have none; the engine marked their row as not given)",
+        "{table}: a(z) \u201e{column}\u201d nélküli sorok nem alkotnak külön csoportot (a fájl "
+        "{n} sorában nincs megadva; a rendszer a sorukat \u201enincs megadva\u201d jelöléssel "
+        "látta el)",
+        "{table}: rækkerne uden \u00bb{column}\u00ab danner ikke en egen gruppe ({n} rækker i "
+        "filen mangler den; systemet har markeret deres række som ikke angivet)",
+        "{table}: die Zeilen ohne \u201e{column}\u201c bilden keine eigene Gruppe ({n} Zeilen "
+        "der Datei haben keinen Wert; das System hat ihre Zeile als nicht angegeben "
+        "markiert)"),
+    "control_group_inherited": (
+        "{table}: the group of the rows with no \u201c{group}\u201d takes no value of another "
+        "group in the column \u201c{column}\u201d (taken: {items}; the engine emptied it)",
+        "{table}: a(z) \u201e{group}\u201d nélküli sorok csoportja nem kapja meg egy másik "
+        "csoport értékét a(z) \u201e{column}\u201d oszlopban (átvett érték: {items}; a "
+        "rendszer törölte)",
+        "{table}: gruppen af rækker uden \u00bb{group}\u00ab får ingen værdi fra en anden gruppe "
+        "i kolonnen \u00bb{column}\u00ab (overtaget: {items}; systemet har fjernet den)",
+        "{table}: die Gruppe der Zeilen ohne \u201e{group}\u201c übernimmt keinen Wert einer "
+        "anderen Gruppe in der Spalte \u201e{column}\u201c (übernommen: {items}; das System hat "
+        "ihn entfernt)"),
+    # AJ9: one company under two spellings of the tables compared (company_names.py)
+    "control_name_variant": (
+        "{table}: a company the compared tables spell differently is one company in the "
+        "result (shown as two: {items})",
+        "{table}: az összevetett táblákban eltérően írt cég az eredményben egy cégként "
+        "szerepel (két cégként szerepel: {items})",
+        "{table}: en virksomhed, som de sammenholdte tabeller staver forskelligt, er én "
+        "virksomhed i resultatet (vist som to: {items})",
+        "{table}: ein Unternehmen, das die verglichenen Tabellen unterschiedlich schreiben, "
+        "ist im Ergebnis ein Unternehmen (als zwei geführt: {items})"),
     "control_item_mislabel": (
         "{table}: an item that expires within the period is not called expired ({items})",
         "{table}: a projekt alatt lejáró tétel nem szerepel lejártként ({items})",
         "{table}: et element, der udløber i perioden, kaldes ikke udløbet ({items})",
         "{table}: ein im Zeitraum ablaufendes Element wird nicht als abgelaufen bezeichnet "
         "({items})"),
+    "control_item_latest": (
+        "{table}: an item with more dated records is judged by its latest record "
+        "(taken from an earlier one: {items})",
+        "{table}: a több dátumozott irattal rendelkező tételt a legutolsó irata alapján "
+        "ítéli meg (korábbi iratból vett dátum: {items})",
+        "{table}: et element med flere daterede dokumenter vurderes efter det seneste "
+        "(taget fra et tidligere: {items})",
+        "{table}: ein Element mit mehreren datierten Unterlagen wird nach der neuesten "
+        "beurteilt (aus einer früheren übernommen: {items})"),
+    "control_compare_verdict": (
+        "{table}: the column \u201c{column}\u201d agrees with the compared values written "
+        "in one form (contradicting rows: {items})",
+        "{table}: a(z) \u201e{column}\u201d oszlop egyezik az egységes formára hozott "
+        "összevetett értékekkel (ellentmondó sorok: {items})",
+        "{table}: kolonnen \u00bb{column}\u00ab stemmer med de sammenlignede værdier skrevet "
+        "ens (modstridende rækker: {items})",
+        "{table}: die Spalte \u201e{column}\u201c stimmt mit den einheitlich geschriebenen "
+        "verglichenen Werten überein (widersprüchliche Zeilen: {items})"),
+    "control_compare_source": (
+        "{table}: the column \u201c{column}\u201d holds what the documents write on the "
+        "line of each row (other value: {items})",
+        "{table}: a(z) \u201e{column}\u201d oszlopban az áll, amit a dokumentum a sor "
+        "sorában ír (eltérő érték: {items})",
+        "{table}: kolonnen \u00bb{column}\u00ab indeholder det, dokumenterne skriver på "
+        "rækkens linje (anden værdi: {items})",
+        "{table}: die Spalte \u201e{column}\u201c enthält, was die Dokumente in der Zeile "
+        "jeder Reihe schreiben (anderer Wert: {items})"),
+    "control_compare_all_differ": (
+        "{table}: a difference marked in every row of the column \u201c{column}\u201d "
+        "({n} rows) is backed by comparable values",
+        "{table}: a(z) \u201e{column}\u201d oszlop minden sorában ({n} sor) jelölt eltérést "
+        "összevethető értékek támasztják alá",
+        "{table}: en forskel markeret i alle rækker i kolonnen \u00bb{column}\u00ab "
+        "({n} rækker) understøttes af sammenlignelige værdier",
+        "{table}: eine in jeder Zeile der Spalte \u201e{column}\u201c ({n} Zeilen) markierte "
+        "Abweichung ist durch vergleichbare Werte belegt"),
+    "control_header_cells": (
+        "{table}: the cells hold values, not a header or a heading ({items})",
+        "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",
+        "{table}: cellerne indeholder værdier, ikke en overskrift ({items})",
+        "{table}: die Zellen enthalten Werte, keine Überschrift ({items})"),
     "control_item_missing": (
         "{table}: every item of the sources' numbered list has its row (missing: {items})",
         "{table}: a források számozott listájának minden tételéhez van sor (hiányzik: "
@@ -1155,6 +1250,7 @@ PARAM_SOURCES = {
     "default": ("default", "alapértelmezés", "standard", "Standard"),
     "assumption": ("assumption", "feltételezés", "antagelse", "Annahme"),
     "unverified": ("not verified", "nem igazolt", "ikke bekræftet", "nicht bestätigt"),
+    "box": ("the box's date", "a box dátuma", "boksens dato", "Datum der Box"),
 }
 
 
@@ -1642,15 +1738,37 @@ def _tables(result, lang="en"):
 
 
 _ALIAS = re.compile(r"^[^\W\d_]\w*$")
+# 52/5 (AJ5): words of a query joined by slashes ("subject/name/value/unit")
+_SLASHED = re.compile(r"^[a-z][a-z0-9]*(?:[_/][a-z0-9]+)*/[a-z0-9]+(?:[_/][a-z0-9]+)*$")
+
+
+def technical_label(label):
+    """Whether a column label is the engine's technical name (unit_price,
+    subject/name/value/unit), not words."""
+    label = label or ""
+    return bool(_SLASHED.match(label)) or (bool(_ALIAS.match(label)) and "_" in label)
 
 
 def pretty_label(label):
     """A query's column alias as a label: "unit_price" -> "Unit price",
     "Új_érték" -> "Új érték"; "TotalAmount" stays as written."""
+    if _SLASHED.match(label or ""):
+        label = label.replace("/", "_")
     if not _ALIAS.match(label or "") or ("_" not in label and label != label.lower()):
         return label
     text = " ".join(label.replace("_", " ").split())
     return text[:1].upper() + text[1:]
+
+
+def _words_of(label):
+    return " ".join(re.findall(r"[^\W_]+", str(label or "").casefold()))
+
+
+def untranslated(source, translated):
+    """A technical source label the editor gave back as it was (or as its words)."""
+    return technical_label(source) and (
+        not isinstance(translated, str) or technical_label(translated) or
+        _words_of(translated) == _words_of(source))
 
 
 class _Items:
@@ -1945,7 +2063,7 @@ def _translatables(report):
 
 def _identifier(label):
     """Whether a header is written as an identifier (unit_price), not as words."""
-    return bool(_ALIAS.match(label or "")) and "_" in label
+    return bool(_ALIAS.match(label or "")) and "_" in label or technical_label(label)
 
 
 def _kept_header(sourced, index, label):
@@ -2205,6 +2323,21 @@ def value_counts(table, max_values=6, max_columns=6):
     return out[:max_columns]
 
 
+def distinct_counts(table, max_columns=6):
+    """[(column label, different values)] of the text columns of a result table whose values
+    repeat over its rows (an employee with a row per item): AJ2, the number of things the
+    editor may write ("seven employees") though it sees only the first rows."""
+    out = []
+    rows = table["rows"]
+    for index, label in enumerate(table["columns"]):
+        if not count_claims._text_column(rows, index):
+            continue
+        found = count_claims._distinct(rows, index)
+        if 2 <= len(found) < len(rows):
+            out.append((label, len(found)))
+    return out[:max_columns]
+
+
 def editor_prompt(report, result, items):
     lang = report["lang"]
     lines = ["REQUEST:", str(report["request"] or ""), ""]
@@ -2278,6 +2411,11 @@ def editor_prompt(report, result, items):
             lines.append("  counts of all rows by value (the only counts to write): " + "; ".join(
                 "%s: %s" % (label, ", ".join("%s %d" % item for item in found))
                 for label, found in counts))
+        distinct = distinct_counts(table)
+        if distinct:
+            # AJ2: the count of each thing over all rows, not over the rows shown
+            lines.append("  different values in all rows (how many of each there are): " +
+                         "; ".join("%s: %d" % item for item in distinct))
     if not report["tables"]:
         lines.append("(none)")
     if lang != "en" and items.items:
@@ -2426,6 +2564,17 @@ def _ranks(found, report):
     return out
 
 
+def _counts(found, report):
+    """AJ2: {where: [finding]} of the counts the text gives of a thing the tables count
+    otherwise ("hat munkavállaló" over seven, count_claims.wrong)."""
+    out = {}
+    for where, value in _texts(found):
+        wrong = count_claims.wrong(value, report["tables"], report.get("request"))
+        if wrong:
+            out[where] = wrong
+    return out
+
+
 def _remove_from(found, where, spans):
     kind, _, index = where.partition(":")
     if kind in ("title", "summary"):
@@ -2474,9 +2623,14 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
         english = _english_words(report, found, user)
         ranks = _ranks(found, report)
         wrong_periods = _periods(found, periods)
-        if not bad and not missing and not english and not ranks and not wrong_periods:
+        counted = _counts(found, report)
+        if not bad and not missing and not english and not ranks and not wrong_periods \
+                and not counted:
             break
         asks = _period_asks(wrong_periods)
+        if counted:
+            asks.append(count_claims.ask([item for items in counted.values()
+                                          for item in items][:4]))
         for wrong in [item for found_ranks in ranks.values() for item in found_ranks][:4]:
             asks.append("Your text names %s as the %s rows of the table \"%s\" by \"%s\", but "
                         "the table's own order gives %s: name the rows in the table's order "
@@ -2523,7 +2677,10 @@ def _missing_translations(report, items, translations):
         return []
     missing = [key for key, source in items.items.items()
                if not translation_ok(source, translations.get(key))]
-    return missing if 2 * len(missing) > len(items.items) else []
+    # 52/5 (AJ5): a technical column name given back as it was is asked for again
+    technical = [key for key, source in items.items.items()
+                 if key not in missing and untranslated(source, translations.get(key))]
+    return (missing if 2 * len(missing) > len(items.items) else []) + technical
 
 
 def plain_names(report, result):
@@ -2647,6 +2804,75 @@ def coverage_notes(result, lang):
     return notes
 
 
+RELABEL_SYSTEM = """You write column headers of a table in LANGUAGE. Each item is the technical \\
+name of a column (words joined by underscores or slashes, in English). Reply with one JSON object \\
+only: {"labels": {"c1": "..."}}, one short header in LANGUAGE for every id: plain words, correct \\
+spelling with every accent, no underscores or slashes, no English words, a single line. Keep \\
+numbers, units and codes as they are."""
+RELABEL_NUM_PREDICT = 1024
+
+
+def _label_ok(source, label, lang):
+    """A fallback header: a short single line of words in the report's language."""
+    if not translation_ok(source, label) or technical_label(label.strip()) or \
+            "_" in label or "/" in label or len(label.strip()) > 80:
+        return False
+    if _words_of(label) == _words_of(source):
+        return False
+    return lang != "hu" or not answer_guard.english_words(label)
+
+
+def _relabel(report, originals, model):
+    """52/5 (AJ5): the columns whose label is still the engine's technical name after the
+    editor (it left it, gave it back as it was, or failed) get a header in the report's
+    language from one short model call, checked by code (_label_ok); without an answer the
+    name is shown as words. [(holder, key, index)] of the labels the model wrote, for the
+    spelling check."""
+    lang = report["lang"]
+    if lang == "en":
+        return []
+    wanted = {}
+    for table, columns in zip(report["tables"], originals):
+        own = (table.get("wording") or {}).get("labels") or []
+        for index, source in enumerate(columns):
+            if index < len(own) and own[index].get(lang):
+                continue
+            if untranslated(source, table["columns"][index]):
+                wanted.setdefault(source, []).append((table, index))
+    if not wanted:
+        return []
+    ids = {"c%d" % (number + 1): source for number, source in enumerate(wanted)}
+    written = {}
+    if model is not None:
+        try:
+            reply = _call(model, RELABEL_SYSTEM.replace("LANGUAGE", LANG_NAMES[lang]),
+                          json.dumps({"labels": ids}, ensure_ascii=False))
+            data = json.loads(_json_text(reply)) if isinstance(reply, str) else {}
+            labels = data.get("labels") if isinstance(data, dict) else None
+            for key, source in ids.items():
+                label = labels.get(key) if isinstance(labels, dict) else None
+                if isinstance(label, str) and _label_ok(source, label, lang):
+                    written[source] = " ".join(label.split())
+        except Exception as e:  # noqa: BLE001 -- the names are shown as words instead
+            if getattr(e, "code", None) == "cancelled":
+                raise
+    edited = []
+    for source, places in wanted.items():
+        for table, index in places:
+            if source in written:
+                table["columns"][index] = written[source]
+                edited.append((table, "columns", index))
+            else:
+                table["columns"][index] = pretty_label(source)
+    return edited
+
+
+def _json_text(reply):
+    text = reply.strip()
+    start, end = text.find("{"), text.rfind("}")
+    return text[start:end + 1] if 0 <= start < end else text
+
+
 def describe(result, model=None, lang=None, store=None, texts=(), background=""):
     """The report description of an office agent result (see the module doc).
     `store` (the task's tablestore) and `texts` ([(path, text)] of the documents) widen
@@ -2656,6 +2882,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     report = _base(result, lang)
     items, refs = _translatables(report)
     found, translations = None, {}
+    originals = [list(table["columns"]) for table in report["tables"]]
     if model is not None and result.get("status") != QUESTION:
         grounding = grounding_of(result, store, texts)
         periods = period_checks.text_refs(store) if store is not None else []
@@ -2689,6 +2916,11 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
                 spans = [(item["start"], item["start"] + 1, "") for item in wrong]
                 removed = _remove_from(found, where, spans)
                 report["editor"].setdefault("period_claims", []).extend(removed)
+            # AJ2: a count the tables do not give, still there after the second call, goes
+            for where, wrong in _counts(found, report).items():
+                spans = [(item["start"], item["start"] + 1, "") for item in wrong]
+                removed = _remove_from(found, where, spans)
+                report["editor"].setdefault("count_claims", []).extend(removed)
             if any(control.get("status") == "failed" for control in report["controls"]):
                 # 40/5: no "consistent" beside a failed control
                 for where, value in _texts(found):
@@ -2708,6 +2940,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     edited = _apply_translations(report, items, refs, translations)
     _readable_headers(report, _source_headers(store), lang)
     _accented_headers(report, store, texts, result.get("request"), lang)
+    edited += _relabel(report, originals, model)
     names = plain_names(report, result)
     for control in report["controls"]:
         control["rule"] = replace_names(control["rule"], names)
@@ -3866,17 +4099,18 @@ def zone_label(offset=None):
     return "UTC%s%02d:%02d" % (sign, abs(offset) // 60, abs(offset) % 60)
 
 
-def render_docx(report, frame=None, now=None, offset=None, logo=None):
+def render_docx(report, frame=None, now=None, offset=None, logo=None, slogan=""):
     """The report as a short .docx (bytes): see the module doc. `frame` is an
     organisation's templates.DocxFrame or None for the built-in look, whose page
-    header carries the organisation's `logo` (company_logo.Logo) when given;
+    header carries the organisation's `logo` (company_logo.Logo) and `slogan` (in
+    the report's language) when given;
     `now` dates the footer, at the caller's UTC `offset` (minutes) when given."""
     lang = report["lang"]
     frame = report_layout.dress(
         frame if frame is not None else report_layout.builtin_frame(lang), report["title"],
         time.strftime("%Y-%m-%d", local_time(now, offset)),
         phrase("page", lang, page="{page}", pages="{pages}"),
-        logo=logo if frame is None else None)
+        logo=logo if frame is None else None, slogan=slogan if frame is None else "")
     styles = frame.styles
     tables = {table["id"]: table for table in report["tables"]}
     place = placements(report)
@@ -3977,6 +4211,129 @@ def render_docx(report, frame=None, now=None, offset=None, logo=None):
         on_new_page=docgen.docx_paragraph("h1", heading, styles) + rest)
     body, last = report_layout.body(blocks, frame)
     return frame.package(body, templates.frame_core(report["title"]), last=last)
+
+
+# -- PDF ---------------------------------------------------------------------------------
+
+def _md_cell(value):
+    return " ".join(str(value).replace("|", "/").split())
+
+
+def _md_table(header, rows, align=None):
+    """A markdown pipe table (cells without a pipe or a line break)."""
+    align = align or [None] * len(header)
+    lines = ["| " + " | ".join(_md_cell(cell) for cell in header) + " |",
+             "|" + "|".join(" ---: " if a == "right" else " --- " for a in align) + "|"]
+    lines += ["| " + " | ".join(_md_cell(cell) for cell in row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def _md_bullets(items):
+    return "\n".join("- " + _md_cell(item) for item in items if item)
+
+
+def _md_report_table(table, report, place, sheet):
+    """A result table of the PDF: as in the DOCX, but what a workbook would hold goes in
+    as far as the DOCX's own extract goes (a PDF has no workbook)."""
+    lang = report["lang"]
+    out = ["### " + _md_cell(table["name"]), ""]
+    if place == EMPTY:
+        return out + [phrase("no_rows", lang), ""]
+    formats = column_formats(table, report["codes"])
+    columns, _ = word_columns(table)
+    long = len(table["rows"]) > WORD_ROWS
+    indexes, spec = extract_rows(table) if long else (range(len(table["rows"])), None)
+    shown = [[display(row[c] if c < len(row) else None, formats[c], lang, report["codes"])
+              for c in columns] for row in (table["rows"][index] for index in indexes)]
+    align = ["right" if formats[c].startswith(("number:", "percent:", "points:")) else None
+             for c in columns]
+    out += [_md_table([table["columns"][c] for c in columns], shown, align), ""]
+    notes = []
+    if long:
+        notes.append(_extract_note(table, spec, len(shown), lang))
+    if len(columns) < len(filled_columns(table)):
+        notes.append(phrase("columns_cut", lang, shown=len(columns),
+                            n=len(table["columns"]), sheet=sheet))
+    return out + ["> *%s*" % " ".join(notes), ""] if notes else out
+
+
+def render_pdf(report, frame=None, now=None, offset=None, logo=None, slogan=""):
+    """The report as a .pdf (bytes) in the organisation's Word `frame` (AH1; the built-in
+    look without one, with the `logo` and the `slogan`): the DOCX's content as text, tables
+    and lists. A table the DOCX leaves to the workbook is shown here as its extract."""
+    lang = report["lang"]
+    tables = {table["id"]: table for table in report["tables"]}
+    place = placements(report)
+    sheets = sheet_names(report)
+    lines = ["# " + _md_cell(report["title"]), ""]
+    if report.get("notice"):
+        lines += ["> *%s*" % _md_cell(report["notice"]), ""]
+    if report["status"] != DONE:
+        lines += [_md_cell(report["status_line"]), ""]
+    if report["summary"] and not report.get("letter"):
+        lines += ["## " + phrase("summary", lang), "", report["summary"], ""]
+    shown_ids = set()
+    for section in report["sections"]:
+        keys = [key for key in section["tables"] if key in tables]
+        if not (section["text"] or keys):
+            continue
+        if section["heading"]:
+            lines += ["## " + _md_cell(section["heading"]), ""]
+        if section["text"]:
+            lines += [section["text"], ""]
+        for key in keys:
+            shown_ids.add(key)
+            lines += _md_report_table(tables[key], report, place[key], sheets[key])
+    rest = [table for table in report["tables"] if table["id"] not in shown_ids
+            and place[table["id"]] != EMPTY and table.get("role") == ROLE_DETAIL]
+    if rest:
+        lines += ["## " + phrase("details", lang), ""]
+        for table in rest:
+            lines += _md_report_table(table, report, place[table["id"]], sheets[table["id"]])
+    for key, items in (("assumptions", report["assumptions"]),
+                       ("open_questions", [question_line(item, lang)
+                                           for item in report["open_questions"]]),
+                       ("not_covered", report["not_covered"])):
+        if items:
+            lines += ["## " + phrase(key, lang), "", _md_bullets(items), ""]
+    lines += ["## " + phrase("appendix", lang), "", _md_cell(report["status_line"]), ""]
+    if report["stopped"] or report.get("stop_code"):
+        lines += ["### " + phrase("stop_reason", lang), "", _md_cell(_stop_reason(report)), ""]
+    if report["not_computed"]:
+        lines += ["### " + phrase("not_computed", lang), "",
+                  _md_bullets(_not_computed_lines(report)), ""]
+    if report["tables"]:
+        lines += ["### " + phrase("origins", lang), "", _md_bullets(
+            ["%s: %s" % (table["name"], _origin_note(
+                table, lang, phrase("rows", lang, n=len(table["rows"])), report))
+             for table in report["tables"]]), ""]
+    if report["parameters"]:
+        lines += ["### " + phrase("parameters", lang), "", _md_table(
+            [phrase(key, lang) for key in ("name", "value", "unit", "source")],
+            [[row.get("label") or row.get("name"), param_value(row, lang),
+              row.get("unit_label", param_unit(row)) or "",
+              PARAM_SOURCES.get(row.get("source"), (row.get("source") or "",) * 4)[
+                  LANGS.index(lang)]] for row in report["parameters"]],
+            [None, "right", None, None]), ""]
+    if report["controls"]:
+        lines += ["### " + phrase("controls", lang), "", _md_table(
+            [phrase(key, lang) for key in ("control", "kind", "result")],
+            [[control["rule"], phrase("method_check" if control["kind"] == "method"
+                                      else "task_control", lang), _control_state(control, lang)]
+             for control in report["controls"]]), ""]
+    for key, items in (("methods", [phrase("method_tested" if method["tested"] else
+                                           "method_guide", lang,
+                                           title=_method_title(report, method["id"]),
+                                           version=method["version"])
+                                    for method in report["methods"]]),
+                       ("sources", _source_lines(report))):
+        if items:
+            lines += ["### " + phrase(key, lang), "", _md_bullets(items), ""]
+    lines += ["> *%s*" % phrase("trace_note", lang)]
+    stamp = time.strftime("%Y-%m-%d", local_time(now, offset))
+    return docgen.render_pdf("\n".join(lines), title=report["title"],
+                             footer="%s, %s" % (report["title"], stamp), lang=lang,
+                             logo=logo, frame=frame, slogan=slogan)
 
 
 # -- XLSX --------------------------------------------------------------------------------
@@ -4108,9 +4465,9 @@ def xlsx_tables(report):
     return report.get("data_tables") or _text_tables(report), False
 
 
-def render_xlsx(report, now=None, offset=None, frame=None, logo=None):
+def render_xlsx(report, now=None, offset=None, frame=None, logo=None, slogan=""):
     """The report as an .xlsx (bytes): the result tables first (the first on a sheet with
-    the title, the organisation's `logo` and the colours and font of its Word `frame`; every
+    the title, the organisation's `logo` and `slogan` and the colours and font of its Word `frame`; every
     row, number formats, a frozen and filtered header), the overview, then the trace with
     every query last."""
     lang = report["lang"]
@@ -4128,7 +4485,7 @@ def render_xlsx(report, now=None, offset=None, frame=None, logo=None):
                      [_xlsx_cell(value, fmt, report)
                       for value, fmt in zip(row, formats)]
                      for row in table["rows"]]}
-        sheets.append(xlsx.with_band(sheet, report["title"] or table["name"], logo)
+        sheets.append(xlsx.with_band(sheet, report["title"] or table["name"], logo, slogan)
                       if not sheets else sheet)
     sheets.append(_overview(report, names, now, offset, listed))
     trace = [[phrase(key, lang) for key in ("kind", "name", "description", "row_count", "status",

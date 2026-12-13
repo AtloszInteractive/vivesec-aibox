@@ -10,8 +10,10 @@ from xml.dom import minidom
 
 import deck_outline
 import docgen
+import docgen_test
 import office_agent
 import office_agent_test as agent_test
+import office_task
 import ooxml_guard
 import pptx_master
 import report_layout
@@ -346,6 +348,45 @@ class DescribeTest(unittest.TestCase):
         report = tr.describe(result, model)
         self.assertEqual(report["tables"][1]["columns"], ["Line", "Darab szám"])
 
+    def _construction_result(self):
+        result = fake_result(tables=[{
+            "name": "Pótmunka", "origin": "plan", "step": "m",
+            "columns": ["subject/name/value/unit", "waterproofing_quantity", "Tétel"],
+            "keys": ["a", "b", "c"], "sourced": [False, False, True], "formats": None,
+            "rows": [["A", 1, "x"]]}])
+        result["controls"] = []
+        return result
+
+    def test_a_technical_column_name_gets_a_header_in_the_task_language(self):
+        # 52/5 (AJ5): the editor gives the technical names back as they were, twice
+        result = self._construction_result()
+        items, _ = tr._translatables(tr._base(result, "hu"))
+        same = editor(translations={items.ids["subject/name/value/unit"]: "subject/name/value/unit",
+                                    items.ids["waterproofing_quantity"]: "waterproofing_quantity"})
+        relabel = json.dumps({"labels": {"c1": "Tárgy, név, érték, egység",
+                                         "c2": "Vízszigetelés mennyisége"}}, ensure_ascii=False)
+        model = agent_test.ScriptedModel(same, same, relabel)
+        with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "off"}):
+            report = tr.describe(result, model)
+        self.assertEqual(report["tables"][0]["columns"],
+                         ["Tárgy, név, érték, egység", "Vízszigetelés mennyisége", "Tétel"])
+
+    def test_a_technical_column_name_without_an_answer_reads_as_words(self):
+        result = self._construction_result()
+        items, _ = tr._translatables(tr._base(result, "hu"))
+        same = editor(translations={items.ids["waterproofing_quantity"]: "waterproofing_quantity"})
+        bad = json.dumps({"labels": {"c1": "tárgy_név", "c2": "unit_price"}})
+        model = agent_test.ScriptedModel(same, same, bad)
+        with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "off"}):
+            report = tr.describe(result, model)
+        columns = report["tables"][0]["columns"]
+        self.assertEqual(columns[0], "Subject name value unit")
+        self.assertFalse(any(tr.technical_label(label) for label in columns))
+        report = tr.describe(self._construction_result(), None, lang="hu")
+        self.assertEqual(report["tables"][0]["columns"][1], "Waterproofing quantity")
+        self.assertEqual(tr.describe(self._construction_result(), None, lang="en")
+                         ["tables"][0]["columns"][0], "Subject name value unit")
+
     def test_a_reply_without_translations_gets_them_asked_for_in_the_correction(self):
         items, _ = tr._translatables(tr._base(fake_result(), "hu"))
         code = items.ids["over limit"]
@@ -402,6 +443,42 @@ class DescribeTest(unittest.TestCase):
         self.assertIn("carries English words (however)", writer.calls[1]["user"])
         self.assertEqual(report["summary"], "Az L1 OEE-je 84,6%, a sor azonban jó.")
         self.assertEqual(report["sections"][0]["text"], "A szabály azonban egyértelmű.")
+
+    def test_a_count_the_tables_do_not_give_is_asked_again_then_left_out(self):
+        # AJ2 (.64): "hat munkavállaló" over a check of seven, whose 28 rows the editor saw
+        # only the first 25 of
+        result = fake_result(controls=[])
+        names = ["Kovács Anna", "Nagy Péter", "Szabó Eszter", "Tóth Gábor", "Horváth Lilla",
+                 "Varga Bence", "Kiss Dóra"]
+        result["tables"].append({
+            "name": "Ellenőrzés", "table": "ellenorzes", "origin": "plan",
+            "step": "ellenorzes", "columns": ["Munkavállaló", "Tétel", "Eltérés"],
+            "keys": ["munkavallalo", "tetel", "elteres"], "formats": None,
+            "rows": [[name, item, 0 if name == "Kovács Anna" else 500]
+                     for name in names for item in ("Napidíj", "Szállás", "Parkolás",
+                                                    "Útdíj")]})
+        wrong = editor(summary="Hat munkavállaló elszámolását ellenőriztük. Hat "
+                               "munkavállalónál találtunk eltérést.",
+                       sections=[{"heading": "Eltérések", "text": "Lásd a táblát.",
+                                  "tables": ["t3"]}])
+        model = agent_test.ScriptedModel(wrong, wrong)
+        report = tr.describe(result, model)
+        self.assertIn("different values in all rows (how many of each there are): "
+                      "Munkavállaló: 7; Tétel: 4", model.calls[0]["user"])
+        self.assertIn("(3 more rows, not shown", model.calls[0]["user"])
+        self.assertIn("Your text gives counts the tables do not: \"Hat munkavállaló\" (the "
+                      "table \"Ellenőrzés\" holds 7 different values of \"Munkavállaló\" in "
+                      "28 rows)", model.calls[1]["user"])
+        # the part ("hat munkavállalónál ... eltérés") is a count the table gives
+        self.assertEqual(report["summary"], "Hat munkavállalónál találtunk eltérést.")
+        self.assertEqual(report["editor"]["count_claims"],
+                         ["Hat munkavállaló elszámolását ellenőriztük."])
+        right = editor(summary="Hét munkavállaló elszámolását ellenőriztük.")
+        model = agent_test.ScriptedModel(right, right)
+        self.assertEqual(tr.describe(result, model)["summary"],
+                         "Hét munkavállaló elszámolását ellenőriztük.")
+        self.assertFalse(any("counts the tables do not" in call["user"]
+                             for call in model.calls))
 
     def test_a_ranking_other_than_the_tables_own_is_asked_again_then_left_out(self):
         # 44/3 (AF4): the second of the table left out of "the largest decreases"
@@ -544,6 +621,15 @@ class RenderTest(unittest.TestCase):
         self.assertIn(" PAGE ", footer)
         self.assertIn(" NUMPAGES ", footer)
         self.assertIn("1970-01-01", footer)
+
+    def test_the_pdf_carries_the_report_in_the_frame(self):
+        data = tr.render_pdf(self.report(), now=0)
+        self.assertTrue(data.startswith(b"%PDF"))
+        if b"/ToUnicode" in data:      # an embedded Unicode font (not on every machine)
+            text = docgen_test.pdf_text(data)
+            for word in ("Összefoglaló", "Módszer és források", "480,50", "1970-01-01"):
+                self.assertIn(word, text)
+        self.assertEqual(office_task.render(self.report(), "pdf")[:4], b"%PDF")
 
     def test_a_heading_without_text_turns_the_page_with_its_landscape_table(self):
         report = tr.describe(fake_result(), agent_test.ScriptedModel(editor(sections=[
@@ -1193,6 +1279,11 @@ class AgentReportTest(unittest.TestCase):
 
 
 class DeckOutlineTest(unittest.TestCase):
+    def setUp(self):
+        # no rag_service here: the dictionary cannot tell (a test that needs it patches it again)
+        patcher = patch.object(tr.spelling, "rejected", lambda words, lang: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
     """E32b B3: the deck follows the slides the request or an outline file lists. The
     model is scripted: these tests say nothing about a real model's content."""
 
@@ -1419,6 +1510,44 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertIn("slideLayout4.xml", parts.read("ppt/slides/_rels/slide4.xml.rels")
                       .decode())                            # the two-content layout
         self.assertIn("stabil", parts.read("ppt/slides/slide4.xml").decode("utf-8"))
+
+    def test_a_word_nobody_wrote_is_replaced_by_the_reports_own_sentence(self):
+        # AJ13: "thassalasság", "vártpontelt" in a Hungarian deck
+        invented = {"thassalasság", "vártpontelt"}
+        asked = []
+
+        def rejected(words, lang):
+            asked.append((list(words), lang))
+            return {word for word in words if word in invented}
+
+        slides = (
+            {"kind": "cover", "title": "Az L1 sor hozza a célt"},
+            {"kind": "bullets", "title": "Gépek",
+             "bullets": ["A tábla 2 gépet vártpontelt mutat.", "stabil működés",
+                         "Teljesen thassalasság vártpontelt."],
+             "notes": "A cél 85%."},
+            {"kind": "closing", "title": "Következő lépés", "bullets": ["Mérjük újra."]})
+        with patch.object(tr.spelling, "rejected", rejected):
+            _, deck, _ = self.plan("Készíts prezentációt a Q4 értékesítésről.",
+                                   self.design(*slides))
+        shown = deck["slides"][1]
+        self.assertEqual(shown["bullets"], ["A tábla 2 gépet mutat.", "stabil működés"])
+        self.assertEqual(shown["title"], "Gépek")
+        self.assertEqual(shown["notes"], "A cél 85%.")
+        self.assertTrue(all(lang == "Hungarian" for _, lang in asked))
+        self.assertNotIn("a", [word for words, _ in asked for word in words])
+        text = json.dumps(deck, ensure_ascii=False)
+        self.assertNotIn("thassalasság", text)
+        self.assertNotIn("vártpontelt", text)
+
+    def test_a_dictionary_that_cannot_tell_leaves_the_text_and_cuts_stay_on_word_boundaries(self):
+        with patch.object(tr.spelling, "rejected", lambda words, lang: None):
+            _, deck, _ = self.plan("Készíts prezentációt a Q4 értékesítésről.",
+                                   self.design(*self.DESIGNED))
+        self.assertEqual(deck["slides"][3]["columns"][1]["bullets"], ["lassabb"])
+        self.assertEqual(deck_outline._clip("alma körte szilva", 12), "alma körte")
+        self.assertEqual(deck_outline._clip("alma körte", 10), "alma körte")
+        self.assertEqual(deck_outline._clip("almakörteszilva", 6), "almakö")
 
     def test_three_columns_of_a_designed_slide_are_kept_and_drawn(self):
         three = list(self.DESIGNED)

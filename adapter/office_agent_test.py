@@ -1,3 +1,4 @@
+import datetime
 import io
 import json
 import os
@@ -2818,6 +2819,75 @@ class ComplianceGuardTest(unittest.TestCase):
                       "K03, K07, K10; teljesül 1: K04", result["plan"]["assumptions"])
 
 
+class DatesTest(StoreCase):
+    """AJ7 (test 20: 36 documents of 12 driver data sheets): the analyst rebuilt the
+    sheets' dates by hand, the ones it got wrong fell out of the 90-day filter, and the
+    period counted from the date the sheets were filled in, not from the box's date."""
+
+    def setUp(self):
+        super().setUp()
+        self.store.load("adatlap", ["Okmány", "Érvényes"],
+                        [["Jogosítvány", "20/12/2026"], ["GKI-kártya", "15/01/2027"],
+                         ["Orvosi", "határozatlan"]], source={"file": "adatlap.docx"})
+
+    def test_a_step_passing_unread_dates_is_asked_again_with_them(self):
+        by_hand = ("SELECT okmany, substr(ervenyes, 7, 4) || '-' || substr(ervenyes, 1, 2) || "
+                   "'-' || substr(ervenyes, 4, 2) AS lejarat FROM adatlap WHERE "
+                   "days_between('2026-12-13', lejarat) BETWEEN 0 AND 90")
+        read = ("SELECT okmany, to_date(ervenyes) AS lejarat FROM adatlap WHERE "
+                "days_between('2026-12-13', to_date(ervenyes)) BETWEEN 0 AND 90")
+        model = ScriptedModel(plan(step("lejaro", uses=["adatlap"], output=True)),
+                              sql(by_hand), sql(read))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        done = result["steps"][0]
+        self.assertEqual((done["rows"], done["attempts"]), (2, 2))
+        again = model.calls[2]["user"]
+        self.assertIn("'2026-20-12', '2027-15-01'", again)
+        self.assertIn("to_date(column)", again)
+        self.assertEqual(result["tables"][0]["rows"],
+                         [["Jogosítvány", "2026-12-20"], ["GKI-kártya", "2027-01-15"]])
+
+    def test_the_box_date_is_in_the_prompts_and_checked_as_a_parameter(self):
+        parameters = [{"name": "today", "value": "2026-12-13", "source": "box"},
+                      {"name": "kitoltes", "value": "2026.11.30.", "source": "box"}]
+        model = ScriptedModel(
+            plan(step("lejaro", uses=["adatlap"], output=True), parameters=parameters),
+            sql("SELECT okmany FROM adatlap WHERE days_between((SELECT value_text FROM "
+                "task_parameters WHERE name = 'today'), ervenyes) BETWEEN 0 AND 90"))
+        result = self.run_task(model, today=datetime.date(2026, 12, 13))
+        self.assertIn("TODAY: 2026-12-13 (the box's date)", model.calls[0]["user"])
+        self.assertIn("TODAY: 2026-12-13", model.calls[1]["user"])
+        self.assertEqual([(p["name"], p["value_text"], p["source"])
+                          for p in result["parameters"]],
+                         [("today", "2026-12-13", "box"), ("kitoltes", "2026.11.30.",
+                                                           "unverified")])
+        self.assertEqual(result["tables"][0]["rows"], [["Jogosítvány"], ["GKI-kártya"]])
+    def test_a_join_repeating_rows_is_asked_again_and_a_confirmation_kept(self):
+        fanned = "SELECT a.okmany, b.ervenyes FROM adatlap a JOIN adatlap b ON 1 = 1"
+        model = ScriptedModel(plan(step("lista", uses=["adatlap"], output=True)),
+                              sql(fanned), sql(fanned))
+        result = self.run_task(model)
+        self.assertIn("returns 9 rows, more than its 1 source tables hold together (3 rows)",
+                      model.calls[2]["user"])
+        self.assertEqual((result["steps"][0]["rows"], result["steps"][0]["attempts"]), (9, 2))
+
+    def test_one_row_per_file_of_several_items_is_asked_again(self):
+        for code in ("KP-01", "NZ-02", "SG-03"):
+            self.store.load("lap_" + code, ["Okmány", "Érvényes"],
+                            [["Jogosítvány", "2027-01-20"], ["GKI", "2027-02-14"]],
+                            source={"file": "Sofor_%s.docx" % code})
+        first = " UNION ALL ".join("SELECT okmany, ervenyes FROM %s WHERE _row = 2" % name
+                                   for name in ("lap_kp_01", "lap_nz_02", "lap_sg_03"))
+        every = first.replace(" WHERE _row = 2", "")
+        model = ScriptedModel(plan(step("lista", uses=["lap_kp_01"], output=True)),
+                              sql(first), sql(every))
+        result = self.run_task(model)
+        self.assertIn("returns 3 rows, one for each of its 3 files, though the files' tables "
+                      "hold 6 rows", model.calls[2]["user"])
+        self.assertEqual(result["steps"][0]["rows"], 6)
+
+
 class BoxFiguresTest(StoreCase):
     """44/7 (UC39 .60, AF1): the box's own pre-calculation is the task's data and control."""
 
@@ -2872,6 +2942,149 @@ class BoxFiguresTest(StoreCase):
         result = self.run_task(model, figures=[])
         self.assertEqual(result["status"], office_agent.DONE)
         self.assertNotIn("BOX PRE-CALCULATION", model.calls[0]["user"])
+
+
+class RepeatedRowsTest(unittest.TestCase):
+    """AJ2 (.64): a travel expense check (claims, a policy) listed every item twice in one
+    run out of three; the same request and files gave a clean table in another."""
+
+    ITEMS = ["Tétel", "Dátum", "Bizonylatszám", "Összeg (Ft)"]
+    CLAIMS = {
+        "anna": [["Napidíj", "2026-10-06", "-", 6000],
+                 ["Szállás", "2026-10-06", "SZ-2026/0412", 23500]],
+        "lilla": [["Napidíj", "2026-10-20", "-", 6000],
+                  # the trap: one voucher claimed twice
+                  ["Szállás", "2026-10-20", "SZ-2026/1187", 19900],
+                  ["Szállás", "2026-10-20", "SZ-2026/1187", 19900]],
+        "bence": [["Saját gépkocsi", "2026-10-22", "UT-2026-118", 14420]],
+    }
+    UNION = " UNION ALL ".join(
+        "SELECT '%s' AS munkavallalo, tetel, datum, bizonylatszam, osszeg_ft FROM %s"
+        % pair for pair in (("Kovács Anna", "anna"), ("Horváth Lilla", "lilla"),
+                            ("Varga Bence", "bence")))
+    CHECK = ("SELECT munkavallalo AS \"Munkavállaló\", tetel AS \"Tétel\", osszeg_ft AS "
+             "\"Igényelt\", CASE WHEN tetel = 'Szállás' AND osszeg_ft > 25000 THEN 25000 ELSE "
+             "osszeg_ft END AS \"Elfogadható\" FROM tetelek")
+
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        for key, rows in self.CLAIMS.items():
+            self.store.load(key, self.ITEMS, rows, source={"file": "elszamolas_%s.docx" % key})
+
+    def run_task(self, model):
+        return office_agent.run("Ellenőrizd a kiküldetési elszámolásokat a szabályzat alapján.",
+                                self.store, "WORK PACK: 3 claims", (), model=model,
+                                lang="Hungarian", methods=False, rules=False)
+
+    def test_a_retried_step_reading_the_claims_twice_keeps_each_item_once(self):
+        steps = plan(step("tetelek", "every claimed item", uses=["anna", "lilla", "bence"]),
+                     step("ellenorzes", "check per item", uses=["tetelek"], output=True,
+                          title="Ellenőrzés"))
+        model = ScriptedModel(
+            steps,
+            sql(self.UNION.replace("osszeg_ft FROM bence", "osszeg FROM bence")),  # refused
+            sql(self.UNION + " UNION ALL " + self.UNION),
+            sql(self.CHECK))
+        result = self.run_task(model)
+        self.assertEqual([call["role"] for call in result["model_calls"]],
+                         ["plan", "sql", "sql", "sql"])
+        self.assertEqual(result["status"], office_agent.DONE)
+        rows = result["tables"][0]["rows"]
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(sum(1 for row in rows if row[0] == "Horváth Lilla" and
+                             row[1] == "Szállás"), 2)
+        self.assertEqual(result["steps"][0]["rows"], 6)
+        self.assertEqual([group["copies"] for group in result["steps"][0]["repeated"]["groups"]],
+                         [2, 2, 2, 4, 2])
+        control = [c for c in result["controls"] if c["wording"]["key"] ==
+                   "control_repeats_removed"]
+        self.assertEqual([(c["status"], c["wording"]["n"]) for c in control],
+                         [(office_agent.CHECK_PASSED, 6)])
+        rule = task_report.phrase("control_repeats_removed", "hu", **{
+            key: value for key, value in control[0]["wording"].items() if key != "key"})
+        self.assertIn("minden tétel egy sorban szerepel (a doboz kivett 6 sort", rule)
+
+    def test_a_join_repeating_an_item_is_asked_about_once(self):
+        steps = plan(step("tetelek", "every claimed item", uses=["anna", "lilla", "bence"]),
+                     step("limitek", "the policy's limits"),
+                     step("ellenorzes", "check per item", uses=["tetelek", "limitek"],
+                          output=True, title="Ellenőrzés"))
+        limits = ("SELECT 'Napidíj' AS tetel, 3000 AS limit_ft UNION ALL SELECT 'Napidíj', 6000 "
+                  "UNION ALL SELECT 'Szállás', 25000")
+        joined = ("SELECT t.munkavallalo, t.tetel, t.datum, t.osszeg_ft, l.limit_ft FROM "
+                  "tetelek t LEFT JOIN limitek l ON l.tetel = t.tetel")
+        model = ScriptedModel(steps, sql(self.UNION), sql(limits), sql(joined),
+                              sql(joined + " AND (l.tetel <> 'Napidíj' OR l.limit_ft = 6000)"))
+        result = self.run_task(model)
+        self.assertIn("it repeats rows of the tables it reads: Kovács Anna | Napidíj | "
+                      "2026-10-06 | 6000 | 3000 (2 rows, the sources hold it 1 times)",
+                      model.calls[4]["user"])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(len(result["tables"][0]["rows"]), 6)
+        self.assertIsNone(result["steps"][2]["repeated"])
+
+    def test_a_voucher_a_pdf_claim_lists_twice_is_data_not_a_join(self):
+        # AJ2 live (.64 code, PDF claims): the trap's two lines, written from the text,
+        # made the result partial as "a join matched a row more than once"
+        store = TableStore()
+        self.addCleanup(store.close)
+        texts = [("elszamolas_horvath_lilla.pdf", "Tétel Napidíj Szállás Szállás Dátum "
+                  "2026-10-20 SZ-2026/1187 2026-10-20 SZ-2026/1187 6 000 19 900 19 900"),
+                 ("elszamolas_toth_gabor.pdf", "Tétel Parkolás PK-77810 1 800")]
+        rows = [("Horváth Lilla", "Napidíj", "-", 6000), ("Horváth Lilla", "Szállás",
+                                                           "SZ-2026/1187", 19900),
+                ("Horváth Lilla", "Szállás", "SZ-2026/1187", 19900),
+                ("Tóth Gábor", "Parkolás", "PK-77810", 1800)]
+
+        def literal(rows):
+            return " UNION ALL ".join("SELECT '%s' AS munkavallalo, '%s' AS tetel, '%s' AS "
+                                      "bizonylat, %d AS osszeg" % row for row in rows)
+
+        def run(rows):
+            model = ScriptedModel(
+                plan(step("tetelek", "items of the claims", uses=[]),
+                     step("ellenorzes", uses=["tetelek"], output=True, title="Ellenőrzés")),
+                sql(literal(rows)), sql("SELECT * FROM tetelek"),
+                json.dumps({"cause": "-", "fixes": []}), json.dumps({"cause": "-", "fixes": []}))
+            return office_agent.run("Ellenőrizd az elszámolásokat.", store, "WORK PACK", texts,
+                                    model=model, lang="Hungarian", methods=False, rules=False)
+
+        result = run(rows)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(len(result["tables"][0]["rows"]), 4)
+        # a parking voucher the text writes once, listed twice: still a repeat
+        result = run(rows + rows[3:] + rows[3:])
+        self.assertEqual(len(result["tables"][0]["rows"]), 4)
+
+    def test_a_pdf_list_joined_to_itself_on_the_voucher_is_asked_about(self):
+        # AJ2 live (PDF run 3): the trap's two lines joined on their voucher, four rows of
+        # two verdicts; the text writes the voucher twice
+        store = TableStore()
+        self.addCleanup(store.close)
+        texts = [("elszamolas_horvath_lilla.pdf", "Szállás SZ-2026/1187 19 900\n"
+                  "Szállás SZ-2026/1187 19 900")]
+        items = " UNION ALL ".join(["SELECT 'Horváth Lilla' AS munkavallalo, 'Szállás' AS "
+                                    "tetel, 'SZ-2026/1187' AS bizonylat, 19900 AS osszeg"] * 2)
+        joined = ("SELECT t.munkavallalo, t.tetel, t.bizonylat, t.osszeg, v.itelet FROM tetelek "
+                  "t JOIN (SELECT 'rendben' AS itelet UNION ALL SELECT 'duplikált') v")
+        fixed = ("SELECT munkavallalo, tetel, bizonylat, osszeg, CASE WHEN _n = 1 THEN "
+                 "'rendben' ELSE 'duplikált' END AS itelet FROM (SELECT *, row_number() OVER "
+                 "(PARTITION BY bizonylat) AS _n FROM tetelek)")
+        model = ScriptedModel(
+            plan(step("tetelek", uses=[]), step("ellenorzes", uses=["tetelek"], output=True,
+                                                title="Ellenőrzés")),
+            sql(items), sql(joined), sql(fixed))
+        result = office_agent.run("Ellenőrizd az elszámolást.", store, "WORK PACK", texts,
+                                  model=model, lang="Hungarian", methods=False, rules=False)
+        self.assertIn("it repeats rows of the tables it reads: Horváth Lilla | Szállás | "
+                      "SZ-2026/1187 | 19900 | rendben (4 rows, the sources hold it 2 times)",
+                      model.calls[3]["user"])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([row[4] for row in result["tables"][0]["rows"]],
+                         ["rendben", "duplikált"])
+
+
 class DocumentPointsTest(StoreCase):
     """50/3 (AI3, .64): the documents' numbered points, read by the code, are a task table
     a point-by-point comparison pairs by number, the texts verbatim."""
@@ -2957,6 +3170,64 @@ class DocumentPointsTest(StoreCase):
         self.assertEqual([(item["point"], item["how"]) for item in log["questions"]],
                          [("1.4", "written"), ("14.2", "template"), ("6.1", "template"),
                           ("6.3", "template")])
+
+
+# 52/3 (AJ3): a breakdown per lot where the tickets with no lot made a "lot" of their own,
+# with another lot's supplier
+LOT_BAD = ("SELECT lot AS \"Lot\", MAX(beszallito) AS \"Beszállító\", "
+           "SUM(perc) AS \"Állásidő\" FROM jegyek GROUP BY lot ORDER BY 3 DESC")
+LOT_GOOD = ("SELECT lot AS \"Lot\", MAX(beszallito) AS \"Beszállító\", "
+            "SUM(perc) AS \"Állásidő\" FROM jegyek WHERE lot IS NOT NULL AND trim(lot) <> '' "
+            "GROUP BY lot ORDER BY 3 DESC")
+
+
+class EmptyGroupTest(unittest.TestCase):
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.store.load("jegyek", ["Jegy", "Beszállító", "Lot", "Perc"], [
+            ["J1", "Hanság", "L1", 10], ["J2", "Rába", "L2", 20], ["J3", "Hanság", None, 300],
+            ["J4", "Hanság", "L1", 40], ["J5", "Rába", "L2", 50], ["J6", "Rába", None, 200]],
+            source={"path": "/storage/drives/d/hibajegyek.csv"})
+
+    def run_task(self, *replies):
+        model = ScriptedModel(
+            plan(step("lotonkent", "downtime per lot", uses=["jegyek"], output=True,
+                      title="Állásidő lotonként"), summary="Állásidő lotonként."),
+            *replies)
+        result = office_agent.run("Melyik lothoz tartozik a legtöbb állásidő?", self.store,
+                                  "WORK PACK: hibajegyek.csv", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        return result, model
+
+    def test_the_reviewer_leaves_the_rows_with_no_lot_out(self):
+        fix = json.dumps({"cause": "the rows with no lot made a group",
+                          "fixes": [{"kind": "step", "name": "lotonkent", "sql": LOT_GOOD}]})
+        result, model = self.run_task(sql(LOT_BAD), fix)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], [["L2", "Rába", 70], ["L1", "Hanság", 50]])
+        reviewer = model.calls[-1]["user"]
+        self.assertIn("form a group of their own with no Lot", reviewer)
+        self.assertIn("WHERE lot IS NOT NULL AND trim(lot) <> ''", reviewer)
+        self.assertIn("holds Rába in the column Beszállító", reviewer)
+        self.assertIn("A(z) \u201eLot\u201d oszlop 2 sorban üres (hibajegyek.csv): ezek a sorok "
+                      "egyik csoporthoz sem tartoznak, és a(z) \u201eÁllásidő lotonként\u201d "
+                      "tábla nem számolja őket.", result["plan"]["assumptions"])
+
+    def test_a_group_the_reviewer_leaves_is_marked_and_the_result_is_not_done(self):
+        result, _ = self.run_task(sql(LOT_BAD), "not json")
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "incomplete")
+        self.assertEqual(result["tables"][0]["rows"][0], ["(nincs megadva)", None, 500])
+        failed = [control["wording"]["key"] for control in result["controls"]
+                  if control["status"] == "failed"]
+        self.assertEqual(failed, ["control_empty_group", "control_group_inherited"])
+        self.assertIn("a(z) \u201eÁllásidő lotonként\u201d tábla külön, \u201e(nincs "
+                      "megadva)\u201d sorként mutatja őket.", result["plan"]["assumptions"][-1])
+        report = task_report.phrase("control_empty_group", "hu",
+                                    **{key: value for key, value in
+                                       result["controls"][0]["wording"].items() if key != "key"})
+        self.assertIn("a fájl 2 sorában nincs megadva", report)
 
 
 if __name__ == "__main__":

@@ -108,7 +108,8 @@ SCHEMA = (
         ("target_markets", "Target markets", False),
         ("value_proposition", "Value proposition", False),
         ("short_description", "Short description", False),
-        ("long_description", "Long description", False))),
+        ("long_description", "Long description", False),
+        ("slogan", "Slogan", True))),
     ("organisation", "Organisation", (("unit", "Organisational unit", True),)),
     ("roles", "Roles", (("role", "Role", True),)),
     ("policies", "Policies", (("policy", "Policy", True),)),
@@ -127,7 +128,13 @@ SCHEMA = (
 FIELDS = {(group, field): {"group_label": glabel, "label": flabel, "repeatable": rep}
           for group, glabel, fields in SCHEMA for field, flabel, rep in fields}
 # Repeatable fields whose items need a name (a note may go without one).
-NAMED = {key for key, spec in FIELDS.items() if spec["repeatable"] and key != ("other", "note")}
+NAMED = {key for key, spec in FIELDS.items()
+         if spec["repeatable"] and key not in (("other", "note"), ("intro", "slogan"))}
+# The slogan is one item per language: its label is the language code (EN, HU, DA, DE). One
+# without a label is the profile's original single-language slogan: it counts as the
+# language of the profile's primary language.
+SLOGAN = ("intro", "slogan")
+SLOGAN_LANGS = ("en", "hu", "da", "de")
 # Always given to the model first when they fit: who it is and how it speaks.
 CORE = (("legal", "name"), ("legal", "short_name"), ("intro", "short_description"),
         ("intro", "activity"), ("style", "primary_language"), ("style", "tone"),
@@ -208,6 +215,10 @@ def clean_fact(raw, default_level="internal"):
     label = _line(raw.get("label"), MAX_LABEL, "label", required=key in NAMED)
     if label and not FIELDS[key]["repeatable"]:
         raise ProfileInvalid("%s/%s takes no label" % key)
+    if key == SLOGAN and label:
+        label = label.lower()
+        if label not in SLOGAN_LANGS:
+            raise ProfileInvalid("the slogan's label is a language: %s" % ", ".join(SLOGAN_LANGS))
     out = {"group": key[0], "field": key[1], "label": label,
            "value": _line(raw.get("value"), MAX_VALUE, "value", required=True),
            "classification": _level(raw.get("classification"), default_level),
@@ -394,6 +405,32 @@ def document_facts(facts, clearance=0, today=None):
                 str(fact.get("value") or "").strip():
             found.setdefault(key, []).append(" ".join(str(fact["value"]).split()))
     return {key: values[0] for key, values in found.items() if len(set(values)) == 1}
+
+
+def slogan(facts, lang, clearance=0, today=None):
+    """The slogan of the profile in `lang` (code or English name), or "" when none is
+    given in that language: a slogan of another language is never shown instead.
+    A slogan without a language is the profile's original one: it is taken for the
+    language of the primary-language fact. Effective, in force, up to the clearance
+    (None: public only)."""
+    clearance = 0 if clearance is None else clearance
+    today = today or datetime.date.today().isoformat()
+    code = str(lang or "").strip().lower()
+    code = code if code in SLOGAN_LANGS else _LANG_CODES.get(code, "")
+    if not code:
+        return ""
+    usable = [f for f in facts or () if (f.get("group"), f.get("field")) in
+              (SLOGAN, ("style", "primary_language")) and _usable(f, clearance, today)
+              and str(f.get("value") or "").strip()]
+    own = [" ".join(f["value"].split()) for f in usable
+           if (f["group"], f["field"]) == SLOGAN and (f.get("label") or "").lower() == code]
+    if not own:
+        primary = [str(f["value"]).strip().lower() for f in usable
+                   if f["field"] == "primary_language"]
+        if len(primary) == 1 and (primary[0] == code or _LANG_CODES.get(primary[0]) == code):
+            own = [" ".join(f["value"].split()) for f in usable
+                   if (f["group"], f["field"]) == SLOGAN and not f.get("label")]
+    return own[0] if len(set(own)) == 1 else ""
 
 
 SOURCE_TITLES = {"hu": "Cégprofil – adminisztrátor által jóváhagyva",

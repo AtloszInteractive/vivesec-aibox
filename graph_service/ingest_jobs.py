@@ -421,6 +421,7 @@ class IngestWorker:
                  "records": len(plan.records), "created": 0, "updated": 0, "unchanged": 0,
                  "older": 0, "removed": 0, "problems": plan.problem_count,
                  "problem_rows": plan.problems, "duplicates": plan.duplicates,
+                 "deleted_rows": plan.deleted_rows,
                  "missing_columns": plan.missing_columns,
                  "unknown_codes": {k: sorted(v)[:20] for k, v in plan.unknown_codes.items()},
                  "person_key": "on" if salt else "off", "person_keys": plan.person_keys,
@@ -451,7 +452,7 @@ class IngestWorker:
                 return gone(old) and gone(new)
             return old.content_sha256 == new.content_sha256 and old.acl == new.acl \
                 and old.record_acl == new.record_acl and old.title == new.title \
-                and old.text == new.text
+                and old.text == new.text and old.values == new.values
 
         protected_rule = structured_import.protected_acl(profile, source)
         twin_title = structured_import.protected_title(source)
@@ -469,15 +470,16 @@ class IngestWorker:
             if own_acl is not None and not own_acl["allow"]:
                 stats["acl_nobody"] += 1
 
-            def current(doc, text, rule, title, rag) -> bool:
+            def current(doc, text, rule, title, rag, values=None) -> bool:
                 return not gone(doc) and doc.content_sha256 == hashlib.sha256(
                     text.encode("utf-8")).hexdigest() and doc.acl == parse_doc_acl(acl) \
                     and doc.record_acl == rule and structured_import.as_of_of(doc.profile) >= as_of \
-                    and doc.title == title and doc.text == rag
+                    and doc.title == title and doc.text == rag and doc.values == values
             twin_current = current(twin, rec.ptext, protected_rule, twin_title, "") \
                 if rec.has_protected() else gone(twin)
+            # 52/10: a record imported before its row was kept gets it on the next import.
             if current(old, rec.text, own_acl, structured_import.record_title(source, rec),
-                       structured_import.rag_text(source, rec)) and twin_current:
+                       structured_import.rag_text(source, rec), rec.values) and twin_current:
                 stats["unchanged"] += 1
                 continue
             payload, protected = structured_import.build_payloads(

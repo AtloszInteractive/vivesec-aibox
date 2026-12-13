@@ -78,6 +78,8 @@ const OWNED: Partial<Record<GraphSourceRole, GraphEntityType>> = {
   other_identifier: "identifier",
 };
 const GENERIC = new Set(["RELATED_TO", "CO_MENTIONED"]);
+// Above this share of rows left out by the delete mark the warning is the strong one.
+const DELETED_WARN_PERCENT = 20;
 
 /** What a refused draft got wrong (graph source_learning.DraftError codes):
  *  English source texts, {column} is the column. */
@@ -176,6 +178,7 @@ export function LearnSource({
   const [busy, setBusy] = useState<"learn" | "save" | null>("learn");
   const [error, setError] = useState("");
   const [readError, setReadError] = useState("");
+  const [confirmMark, setConfirmMark] = useState(false);
 
   const label = (l: GraphLabel | undefined) => (l ? (l[code] ?? l.en ?? "") : "");
   const relations = useMemo(() => linkable(profile), [profile]);
@@ -223,6 +226,11 @@ export function LearnSource({
   }
 
   const persons = draft.columns.filter((c) => c.role === "person").map((c) => c.column);
+  // The delete mark is only ever chosen by hand; its effect is shown before saving.
+  const markColumn = draft.columns.find((c) => c.role === "deleted");
+  const markRows = markColumn?.deleted_rows ?? 0;
+  const markShare = draft.rows > 0 ? (markRows / draft.rows) * 100 : 0;
+  const markHeavy = markShare > DELETED_WARN_PERCENT;
   const entityColumns = draft.columns.filter((c) => c.role === "person" || OWNED[c.role]);
   const typeOf = (column: string): GraphEntityType | null => {
     const c = draft.columns.find((x) => x.column === column);
@@ -310,6 +318,10 @@ export function LearnSource({
       setError(`${tm("The source was not saved.")} ${problemText(problem, tm)}`);
       return;
     }
+    if (markColumn && !confirmMark) {
+      setError(tm("Confirm that the rows marked deleted are left out, or choose another role."));
+      return;
+    }
     setBusy("save");
     setError("");
     try {
@@ -386,9 +398,10 @@ export function LearnSource({
               </div>
               <select
                 value={c.role}
-                onChange={(e) =>
-                  setColumn(c.column, { role: e.target.value as GraphSourceRole, source: "rule" })
-                }
+                onChange={(e) => {
+                  setConfirmMark(false);
+                  setColumn(c.column, { role: e.target.value as GraphSourceRole, source: "rule" });
+                }}
                 disabled={!!busy}
                 className={input}
                 aria-label={tm("Role")}
@@ -559,6 +572,40 @@ export function LearnSource({
           />
           <span>{tm("Also put the free text into the search")}</span>
         </label>
+      )}
+      {markColumn && (
+        <div
+          className={`space-y-1.5 rounded-lg border p-2 ${
+            markHeavy
+              ? "border-red-400/50 bg-red-400/10 text-red-800 dark:text-red-200"
+              : "border-amber-300/30 bg-amber-300/10 text-amber-800 dark:text-amber-100"
+          }`}
+        >
+          {markHeavy && (
+            <div className="font-medium">
+              {tm(
+                "Warning: a large part of the file would be left out. Is this really a delete mark, not a yes/no column such as “closed”?",
+              )}
+            </div>
+          )}
+          <div>
+            {tm(
+              "{percent}% of the rows ({n} rows) are marked deleted in “{column}” and will not be imported.",
+            )
+              .replace("{percent}", markShare.toFixed(1))
+              .replace("{n}", String(markRows))
+              .replace("{column}", markColumn.column)}
+          </div>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={confirmMark}
+              onChange={(e) => setConfirmMark(e.target.checked)}
+              disabled={!!busy}
+            />
+            <span>{tm("Yes, leave these rows out.")}</span>
+          </label>
+        </div>
       )}
       {error && <div className="text-[11px] text-amber-700 dark:text-amber-300">{error}</div>}
       <div className="flex flex-wrap items-center gap-2">

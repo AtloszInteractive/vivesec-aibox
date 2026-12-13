@@ -845,10 +845,11 @@ class GraphIntegrationTest(unittest.TestCase):
             with patch.object(service, "INVESTIGATE_RELATIONS", ["NO_SUCH"]):
                 status, _ = self.export_investigation("lars", {})
                 self.assertEqual(409, status)
-            # A spreadsheet is never "rendered" from client text.
+            # AJ6: client text may be saved as a workbook (answer_xlsx.py); it carries
+            # only what the client sent, nothing of the investigation.
             status, _ = self.call("/api/v1/ui/save", {"name": "x", "text": "a",
                                                       "format": "xlsx"}, user="lars")
-            self.assertEqual(400, status)
+            self.assertEqual(200, status)
 
     def investigation_graph(self, user, body):
         payload = dict({"start": "Kovács János", "levels": 2}, **body)

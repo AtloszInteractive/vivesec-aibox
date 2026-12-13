@@ -296,7 +296,7 @@ def _make_room(contexts, top_k, budget, asked, kinds):
 
 
 def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=None,
-             headers=None, naming=None, lang=None, lang_of=None):
+             headers=None, naming=None, lang=None, lang_of=None, retarget=None):
     """The passages of an Office chat question: (contexts, info).
 
     `search(question, top_k, max_tokens, source_paths)` is the RAG's
@@ -308,14 +308,32 @@ def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=N
     them, called only when the proposal's weighing runs); `naming` the text the
     codes and folder names are looked for in (default: the question); `lang` the
     answer's language and `lang_of(text)` the language a text is written in (both
-    given: a translation of a file in `lang` gives way, see translations).
+    given: a translation of a file in `lang` gives way, see translations);
+    `retarget(contexts)`: given the passages of the first search, the search to
+    run instead (the question in their language too, AJ16), or (that search, the
+    question's text in their language), or None; when it gives one, the first search
+    is made again with it, and the text weighs the files and terms with the question.
     info: {basis, folders, codes, units}: `folders` (relative to the drive) say
     where the passages were searched when the search was narrowed; `translations`
-    how many passages of a translation gave way."""
+    how many passages of a translation gave way; `strays` how many passages of a
+    folder beside the main ones did (coherent)."""
     keep = keep or (lambda path: True)
+    also = []
+
+    def first(run):
+        """run(search) once more with the retargeted search, when there is one."""
+        nonlocal search
+        found = run(search)
+        other = retarget([c for c in found if keep(c.get("source_path"))]) if retarget else None
+        if other is None:
+            return found
+        search, text = other if isinstance(other, tuple) else (other, "")
+        if text:
+            also.append(text)
+        return run(search)
     named = [str(p) for p in named or () if p]
     if named:
-        contexts = search(question, top_k, max_tokens, named)
+        contexts = first(lambda s: s(question, top_k, max_tokens, named))
         return contexts, {"basis": BASIS_NAMED, "folders": [], "codes": [], "units": 0}
     naming = naming or question
     chosen, basis, folders = focus(naming, files, roots)
@@ -324,7 +342,7 @@ def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=N
     if chosen:
         # The named place only: nothing found there is said as such (where it was
         # searched), never answered from another case's files.
-        found = _within(search, question, top_k, max_tokens, chosen)
+        found = first(lambda s: _within(s, question, top_k, max_tokens, chosen))
         found = [c for c in found if keep(c.get("source_path"))]
         if found and translations(found, lang, lang_of):
             more = _within(search, question, min(POOL_K, 2 * top_k), max_tokens, chosen)
@@ -332,43 +350,56 @@ def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=N
                                   top_k, max_tokens, lang, lang_of, info)
         return _each_kind(naming, search, question, top_k, max_tokens, chosen, found,
                           keep, roots), info
-    wide = search(question, max(POOL_K, top_k), POOL_TOKENS, None)
+    wide = first(lambda s: s(question, max(POOL_K, top_k), POOL_TOKENS, None))
     pool = [c for c in wide if keep(c.get("source_path"))]
+    group_of = grouping(files, roots)
     if callable(headers):
         headers = headers()
+    # AJ16: the question's terms are weighed in the passages' language too (the
+    # retargeted search's text) when the weighed focus is checked: an English
+    # question's words match only the English folders' passages. Each text is
+    # checked on its own (a translation's function words would blur the question's
+    # terms), and a focus doubtful in either gives way. The pick itself stays the
+    # question's.
+    weighing = "\n".join([naming] + also)
     picked = proposed(naming, pool, files, roots, headers)
     if picked:
         found = [c for c in _within(search, question, top_k, max_tokens, picked, wide)
                  if keep(c.get("source_path"))]
-        if found and uncertain(naming, found, pool, picked):
+        if found and any(uncertain(text, found, pool, picked) for text in [naming] + also):
             info["fallback"] = FALLBACK_UNCERTAIN
-        elif found and weak(naming, found, pool, picked):
+        elif found and any(weak(text, found, pool, picked) for text in [naming] + also):
             info["fallback"] = FALLBACK_WEAK
         elif found:
             info.update(basis=BASIS_FOCUS, folders=folders_of(picked, roots),
                         units=len({office_suggest.unit(p) for p in picked}))
             gone = {id(c) for c in translations(found + pool, lang, lang_of)}
-            if any(id(c) in gone for c in found):
+            if any(id(c) in gone for c in found) or strays(found, group_of, weighing)[0]:
                 inside, seen = set(picked), {_passage_key(c) for c in found}
                 found = _one_language(
                     found + [c for c in pool if c.get("source_path") in inside
                              and _passage_key(c) not in seen],
-                    top_k, max_tokens, lang, lang_of, info)
+                    top_k, max_tokens, lang, lang_of, info, group_of, weighing)
             return _each_kind(naming, search, question, top_k, max_tokens, picked, found,
                               keep, roots), info
     info["basis"] = BASIS_SEARCH
-    return _one_language(pool, top_k, max_tokens, lang, lang_of, info), info
+    return _one_language(pool, top_k, max_tokens, lang, lang_of, info, group_of,
+                         weighing), info
 
 
-def widen(question, search, top_k, max_tokens, keep=None, lang=None, lang_of=None):
+def widen(question, search, top_k, max_tokens, keep=None, lang=None, lang_of=None,
+          files=None, roots=None):
     """The wide search's best passages over the caller's whole scope (`basis`
-    search): what a weighed focus falls back to when its answer is "not found"."""
+    search): what a weighed focus falls back to when its answer is "not found".
+    With the scope's `files` (and drive `roots`), its strays give way (coherent)."""
     keep = keep or (lambda path: True)
     wide = search(question, max(POOL_K, top_k), POOL_TOKENS, None)
     pool = [c for c in wide if keep(c.get("source_path"))]
     info = {"basis": BASIS_SEARCH, "folders": [], "codes": [], "units": 0,
             "fallback": FALLBACK_NOT_FOUND}
-    return _one_language(pool, top_k, max_tokens, lang, lang_of, info), info
+    group_of = grouping(files, roots) if files else None
+    return _one_language(pool, top_k, max_tokens, lang, lang_of, info, group_of,
+                         question), info
 
 
 # AA9 (test 11, .54 demo 08): the drive of a Hungarian partner holds the demo's
@@ -450,13 +481,101 @@ def translations(contexts, lang, lang_of):
     return out
 
 
-def _one_language(contexts, top_k, max_tokens, lang, lang_of, info):
+def _one_language(contexts, top_k, max_tokens, lang, lang_of, info, group_of=None,
+                  question=None):
     """_cut of `contexts` with the passages of a translation (translations) left out;
-    info["translations"] says how many when any."""
+    info["translations"] says how many when any. With `group_of`, the cut is
+    coherent()'s."""
     gone = {id(c) for c in translations(contexts, lang, lang_of)}
     if gone:
         info["translations"] = len(gone)
-    return _cut([c for c in contexts if id(c) not in gone], top_k, max_tokens)
+    kept = [c for c in contexts if id(c) not in gone]
+    if group_of is not None:
+        return coherent(kept, top_k, max_tokens, group_of, question, info)
+    return _cut(kept, top_k, max_tokens)
+
+
+# AJ16 (test 20, a reseller pack of 144 files on a drive of 470): a proxy question got
+# a test folder's program settings beside the pack's FAQ, a passage that wrote the
+# question's word many times (the keyword search) but stood far from it by meaning. The
+# passages of an answer come from one or two main folders: the one most of them come
+# from and the one of the passage nearest the question by meaning (its `score`). A
+# folder with a single passage that stands STRAY_MARGIN or more below the main folders'
+# best by score, and writes no more of the question's terms than their passages, is a
+# stray: it gives its place to the next passage of a main folder (none when there is
+# none). The folders are the first ones below the deepest folder holding every file of
+# the scope (grouping), so the sub-folders of one pack count as one.
+STRAY_MARGIN = 0.05
+
+
+def _segments(folder):
+    return [s for s in (folder or "").split("/") if s]
+
+
+def grouping(files, roots=()):
+    """group_of(path): the folder a passage counts for (see STRAY_MARGIN): the first
+    folder below the deepest one that holds every file of the scope's `files` on the
+    passage's drive (`roots`)."""
+    roots = sorted({str(r).rstrip("/") for r in roots or () if r}, key=len, reverse=True)
+
+    def root_of(path):
+        return next((r for r in roots if path == r or path.startswith(r + "/")), "")
+    held = {}
+    for path in files or ():
+        held.setdefault(root_of(str(path)), []).append(
+            _segments(office_suggest.parent(str(path))))
+    depth = {}
+    for root, folders in held.items():
+        shortest, level = min(len(f) for f in folders), 0
+        while level < shortest and all(f[level] == folders[0][level] for f in folders):
+            level += 1
+        depth[root] = level
+
+    def group_of(path):
+        path = path or ""
+        root = root_of(path)
+        level = depth.get(root, len(_segments(root)))
+        return "/".join(_segments(office_suggest.parent(path))[:level + 1])
+    return group_of
+
+
+def strays(contexts, group_of, question=None):
+    """The passages of `contexts` that are strays (STRAY_MARGIN), as a set of id()s,
+    and the main folders."""
+    groups = [group_of(c.get("source_path") or "") for c in contexts]
+    count = {}
+    for group in groups:
+        count[group] = count.get(group, 0) + 1
+    if len(count) < 2:
+        return set(), set(count)
+    score = [float(c.get("score") or 0.0) for c in contexts]
+    most = min(count, key=lambda g: (-count[g], groups.index(g)))
+    nearest = groups[max(range(len(contexts)), key=lambda i: (score[i], -i))]
+    main = {most, nearest}
+    best = max(s for s, g in zip(score, groups) if g in main)
+    terms = question_terms(question) if question else ([], [])
+    held = max(_shared(terms, c.get("text")) for c, g in zip(contexts, groups) if g in main) \
+        if terms[0] or terms[1] else 0
+    out = set()
+    for context, group, value in zip(contexts, groups, score):
+        if (group not in main and count[group] == 1 and value < best - STRAY_MARGIN
+                and (not (terms[0] or terms[1]) or _shared(terms, context.get("text")) <= held)):
+            out.add(id(context))
+    return out, main
+
+
+def coherent(contexts, top_k, max_tokens, group_of, question=None, info=None):
+    """_cut of `contexts` (best first) with its strays left out, their places going to
+    the next passages of the main folders; info["strays"] says how many when any."""
+    first = _cut(contexts, top_k, max_tokens)
+    gone, main = strays(first, group_of, question)
+    if not gone:
+        return first
+    if info is not None:
+        info["strays"] = len(gone)
+    chosen = {id(c) for c in first}
+    return _cut([c for c in contexts if id(c) not in gone and (
+        id(c) in chosen or group_of(c.get("source_path") or "") in main)], top_k, max_tokens)
 
 
 def question_terms(question):

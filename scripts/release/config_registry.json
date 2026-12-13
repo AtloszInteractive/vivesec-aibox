@@ -253,6 +253,33 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_CROSS_LINGUAL",
+      "component": "adapter",
+      "category": "chat",
+      "type": "enum",
+      "default": "on",
+      "values": ["on", "off"],
+      "allowed": "on, off",
+      "fail_safe": "Unset, empty or any value other than off/0/false/no: on. A failed, empty or untrusted translation leaves the search as it was.",
+      "impact": "AJ16: an Office chat question written in another language than most passages of its first search (e.g. English on a Hungarian knowledge pack) is translated into theirs once (one short model call, ADAPTER_TRANSLATE_TIMEOUT) and every search of the request sends the translation to the RAG as an alternate (one more vector run, its words in the keyword search); the weighed focus is checked in both languages. off: the question is searched as written only. Named files, quick actions, tasks and the Matrix AI are unchanged.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_TRANSLATE_TIMEOUT",
+      "component": "adapter",
+      "category": "chat",
+      "type": "float",
+      "default": "60",
+      "allowed": "positive seconds (not enforced)",
+      "fail_safe": "Unset or empty uses the code default; non-float values raise ValueError and abort startup/import. A call that times out leaves the search untranslated.",
+      "impact": "Timeout of the cross-language search's translation call (ADAPTER_CROSS_LINGUAL), its GPU gate wait included.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_CONF_ADHERENCE_MINOR",
       "component": "adapter",
       "category": "generation",
@@ -3887,6 +3914,36 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_RECORD_TABLE",
+      "component": "adapter",
+      "category": "chat",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "values": [
+        "on",
+        "off"
+      ],
+      "fail_safe": "Only off disables it; any other value keeps the records tool. A graph that cannot be asked leaves the plan without it; a query that never runs gives a note, never a 'none'.",
+      "impact": "Analyst app: a question over an imported register whose source keeps its rows (the source wizard's sources, profile key table) is computed on every visible row (grouping, time windows, distinct counts) by one read-only SQL query, and the result cites the records. Template sources (bv) do not keep rows. off: such questions go to the graph tools again.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_RECORD_TABLE_ROWS",
+      "component": "adapter",
+      "category": "chat",
+      "type": "int",
+      "default": "5000",
+      "allowed": "1..20000",
+      "fail_safe": "A value that is not a number gives 5000; outside the range it is clamped. A register with more rows is computed on the first ones and the answer says so.",
+      "impact": "The most rows of one register the records tool reads for one question.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_RECORD_PIN",
       "component": "adapter",
       "category": "chat",
@@ -3899,6 +3956,23 @@
       ],
       "fail_safe": "Only off disables it; any other value keeps the named record in the context. A failed lookup leaves the search's passages.",
       "impact": "Chat (both apps): a record identifier the question writes (ML-2026-0456, KÁR-2026-4117) is looked up by exact match in the user's scope; its row goes first in the context, with the hours or days between its dates computed by the box, then its passages and the records its row names (its contract); a missing identifier is said in a search note. off: only the search's ranking decides, and a register's row may be left out.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_LINKED_RECORDS",
+      "component": "adapter",
+      "category": "chat",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "values": [
+        "on",
+        "off"
+      ],
+      "fail_safe": "Only off disables it; any other value keeps the linked rows in the context. A failed lookup leaves the passages unchanged.",
+      "impact": "Chat (both apps): the codes the context's documents write (record identifiers, a fault code HK-OKK, a lot L2408) are looked up by exact match in the user's scope; a table row of another file that writes them (a lot inside a range L2406–L2410 counts) and names no other record of the same kind goes into the context as a LINKED RECORD the answer names. off: a register row the documents point to only by their codes may be left out.",
       "change": "restart",
       "secret": false,
       "internal": false

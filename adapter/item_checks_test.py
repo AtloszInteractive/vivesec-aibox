@@ -48,6 +48,15 @@ class ValidityTest(StoreCase):
         self.assertFalse(re.search(r"\b[A-Z]{4,}\b", "\n".join(lines)), lines)
         self.assertIn("never quoting this heading or its English words", lines[-1])
 
+    def test_a_renewed_certificate_decides(self):
+        # AJ8 (.64): the earlier of two validities of one item was taken as its expiry
+        texts = [("/d/regi.pdf", "TAN-0630 tanúsítvány, érvényes 2026-10-31-ig"),
+                 ("/d/uj.pdf", "TAN-0630 tanúsítvány, érvényes 2029-10-31-ig"),
+                 ("/d/masik.pdf", "TAN-0577 tanúsítvány, érvényes 2026-10-31-ig")]
+        found = item_checks.validity(self.store, texts, "Mátrix, beadás: 2026-11-25.")
+        self.assertEqual([(item["label"], item["status"]) for item in found["items"]],
+                         [("TAN-0577", "expired")])
+
     def test_a_standard_in_a_document_line_and_the_reference_date_of_the_request(self):
         texts = [("/d/tanusitvany.pdf",
                   "ISO 13485:2016 tanúsítvány, kiállítva 2023-11-01, hatály: 2026. 10. 31.\n"
@@ -741,22 +750,21 @@ class SourceQuestionTest(StoreCase):
             "t.ervenyes_ig = '2027-02-28' THEN 'lejár 2027-02-28' ELSE 'érvényes' END AS "
             "\"Állapot\" FROM kompetencia k JOIN tanusitvanyok t ON %s")
 
-    def test_rows_a_join_repeats_go_to_the_reviewer(self):
-        # .51: D-1055 has two R04 rows; joined on the person, each certificate came twice
+    def test_rows_a_join_repeats_are_taken_out_by_the_engine(self):
+        # .51: D-1055 has two R04 rows; joined on the person, each certificate came twice.
+        # AJ2: the sources hold each certificate once: the engine takes the copies out
+        # before any check reads the table, no reviewer call needed
         matrix = step("matrix", "role matrix", uses=["kompetencia", "tanusitvanyok"],
                       output=True, title="Mátrix")
-        fixed = self.JOIN % "t.tanusitvany_azon = k.igazolas_azon"
-        model = ScriptedModel(
-            plan(matrix), sql(self.JOIN % "t.dolgozo_azon = k.dolgozo_azon"),
-            json.dumps({"cause": "joined on the person",
-                        "fixes": [{"kind": "step", "name": "matrix", "sql": fixed}]}))
+        model = ScriptedModel(plan(matrix), sql(self.JOIN % "t.dolgozo_azon = k.dolgozo_azon"))
         result = self.run_task(model)
-        self.assertIn("- item_repeat_matrix: Mátrix: 2 rows repeat another row in every column "
-                      "(D-1055, R04, TAN-0628, TAN-0630)", model.calls[2]["user"])
-        self.assertIn("e.g. the row: R04 | D-1055 | TAN-0628 | Munkavédelmi technikus | "
-                      "érvényes", model.calls[2]["user"])
+        self.assertEqual(len(model.calls), 2)
         self.assertEqual(result["status"], office_agent.DONE)
-        self.assertEqual(len(result["tables"][0]["rows"]), 2)
+        self.assertEqual([row[2] for row in result["tables"][0]["rows"]],
+                         ["TAN-0628", "TAN-0630"])
+        control = result["controls"][-1]
+        self.assertEqual((control["wording"]["key"], control["status"], control["wording"]["n"]),
+                         ("control_repeats_removed", office_agent.CHECK_PASSED, 2))
 
     def test_an_expiring_item_called_expired_is_mended_in_a_second_round(self):
         # .51 retest: TAN-0630 (valid until 2027-02-28) listed as "lejárt igazolás"

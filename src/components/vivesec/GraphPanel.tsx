@@ -2439,6 +2439,7 @@ function mergeImportAnswers(
         problems: add("problems"),
         problem_rows: [...sum.problem_rows, ...shifted.problem_rows],
         duplicates: add("duplicates"),
+        deleted_rows: (sum.deleted_rows ?? 0) + (shifted.deleted_rows ?? 0),
         missing_columns: [...new Set([...sum.missing_columns, ...shifted.missing_columns])],
         unknown_codes: codes,
         person_keys: add("person_keys"),
@@ -3173,6 +3174,13 @@ function ImportSection({
             {!!stats.review_new && <div>{`${tm("New review pairs")}: ${stats.review_new}`}</div>}
             {stats.duplicates > 0 && (
               <div>{`${tm("Repeated record ids")}: ${stats.duplicates}`}</div>
+            )}
+            {!!stats.deleted_rows && (
+              <div className="text-amber-700 dark:text-amber-300">
+                {tm("{n} of {rows} rows were left out because they are marked deleted.")
+                  .replace("{n}", String(stats.deleted_rows))
+                  .replace("{rows}", String(stats.rows))}
+              </div>
             )}
             {stats.acl_nobody > 0 && (
               <div className="text-amber-700 dark:text-amber-300">
