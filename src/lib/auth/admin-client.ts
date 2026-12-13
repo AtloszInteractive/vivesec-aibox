@@ -130,6 +130,7 @@ export const regenerateDocQuestions = (drive: string) =>
 export type AdminSchedule = {
   schedule_id: string;
   owner: string;
+  owner_name?: string;
   drive: string;
   kind: "matrix" | "office";
   title: string | null;

@@ -1,12 +1,15 @@
 """AH6: the box's own outputs are never a source and are private to their owner."""
 import base64
 import json
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import acl
 import graph
 import own_outputs
+import people
 from store_http_test import ROOM, StandaloneHttpCase
 
 FOLDER = "agent_outputs"
@@ -152,6 +155,44 @@ class MatrixRunTest(StandaloneHttpCase):
                                  roles=("analyst",))
         own = [u for u in body["uploads"] if u["path"] in (first, second)]
         self.assertEqual({(u["status"], u["reason"]) for u in own}, {("stored", "own_output")})
+
+    def test_a_named_user_saves_into_a_folder_of_their_name(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        registry = people.People(os.path.join(directory.name, "people.json"))
+        registry.remember("anna", "Kiss Anna")
+        patcher = patch.object(self.service, "PEOPLE", registry)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.service.ACL.private_rule = own_outputs.private_rule(
+            FOLDER, assigned=registry.owner_of_folder)
+        path = self.export()
+        self.assertTrue(path.startswith(ROOM + "/agent_outputs/Kiss Anna/"), path)
+        self.assertTrue(own_outputs.is_own_output(path, FOLDER))
+        for user, roles, seen in (("anna", ("analyst",), True), ("root", ("admin",), True),
+                                  ("bela", ("analyst",), False)):
+            status, _ = self.call("POST", "/api/v1/ui/store/list",
+                                  {"path": path.rsplit("/", 1)[0]}, user=user, roles=roles)
+            self.assertEqual(status == 200, seen, (user, status))
+        self.assertEqual(self.export("bela").split("/")[-2], "bela")
+
+    def test_the_admin_lists_and_the_event_log_show_names(self):
+        registry = people.People(None)
+        registry.remember("anna", "Kiss Anna")
+        registry.remember("root", "Gazda Géza")
+        with patch.object(self.service, "PEOPLE", registry):
+            events = self.service._named_events(
+                [{"action": "upload", "user": "anna", "path": "/x"},
+                 {"action": "schedule_pause", "user": "root", "owner": "anna"},
+                 {"action": "upload", "user": "vvs-ca36bf52e9"}])
+            self.assertEqual([e["user"] for e in events],
+                             ["Kiss Anna", "Gazda Géza", "vvs-ca36bf52e9"])
+            self.assertEqual(events[1]["owner"], "Kiss Anna")
+            view = self.service.Handler._admin_schedule_view(
+                {"schedule_id": "s1", "user": "anna", "drive": ROOM, "state": "paused",
+                 "paused_by": "root", "request": {}, "recurrence": {"kind": "daily"}})
+            self.assertEqual((view["owner"], view["owner_name"], view["paused_by"]),
+                             ("anna", "Kiss Anna", "Gazda Géza"))
 
     def test_only_the_saver_and_an_administrator_see_a_saved_export(self):
         path = self.export()
