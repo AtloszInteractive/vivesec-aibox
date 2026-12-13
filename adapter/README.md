@@ -3078,6 +3078,20 @@ total row's figures could be it, is unchecked and stays partial too. A report se
 writing after a sheet's year the figure of its other year (the years swapped) goes back
 to the editor like the other claims (`kind` `year`).
 
+Rows with no key (52/3, AJ3). A breakdown per key (per lot, per partner) where some
+source rows leave the key empty must not show those rows as a group of their own, nor
+give them another group's attribute (a lot's supplier through `MAX()` or a bare
+column). The planner and the analyst are told so; `group_checks.py` (no model) then
+reads every output whose `GROUP BY` names a source column with empty cells: an output
+row with an empty key (`control_empty_group`), or a keyless row holding one value of
+the key's attribute column while the keyless source rows hold others
+(`control_group_inherited`), goes to the reviewer. What it leaves is set right by the
+engine: the key says "not given" in the task's language, the inherited cell is emptied,
+and the result stays partial. A row whose key says it is missing ("nincs megadva",
+"No lot") is a marked group and passes. Every such output gets a sentence among the
+notes: how many rows of which file have no key, and whether the table leaves them out
+or shows them apart.
+
 What "done" means (R-K6): `done` is a result whose every step ran, whose plan
 controls passed and whose content the engine's own checks (`task_checks.py`, no
 model) found complete; anything else is `partial`, with the reason in the report's
@@ -5479,7 +5493,8 @@ column that follows the verdict; 34/2: a deviation list against standard values,
 questionnaire's own register row, a reasoning-only matrix and a shared commitment),
 `workpack_test`, `tablestore_test`, `summary_rows_test`, `period_columns_test`,
 `period_checks_test`, `rank_claims_test` (R-K2, 44/3; generated exports
-end to end: `rag_service/document_extract_test.py` `EngineContractTest`).
+end to end: `rag_service/document_extract_test.py` `EngineContractTest`),
+`group_checks_test` (52/3: a group of rows with no key, another group's attribute).
 
 ## Test
 

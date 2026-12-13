@@ -2959,5 +2959,63 @@ class DocumentPointsTest(StoreCase):
                           ("6.3", "template")])
 
 
+# 52/3 (AJ3): a breakdown per lot where the tickets with no lot made a "lot" of their own,
+# with another lot's supplier
+LOT_BAD = ("SELECT lot AS \"Lot\", MAX(beszallito) AS \"Beszállító\", "
+           "SUM(perc) AS \"Állásidő\" FROM jegyek GROUP BY lot ORDER BY 3 DESC")
+LOT_GOOD = ("SELECT lot AS \"Lot\", MAX(beszallito) AS \"Beszállító\", "
+            "SUM(perc) AS \"Állásidő\" FROM jegyek WHERE lot IS NOT NULL AND trim(lot) <> '' "
+            "GROUP BY lot ORDER BY 3 DESC")
+
+
+class EmptyGroupTest(unittest.TestCase):
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.store.load("jegyek", ["Jegy", "Beszállító", "Lot", "Perc"], [
+            ["J1", "Hanság", "L1", 10], ["J2", "Rába", "L2", 20], ["J3", "Hanság", None, 300],
+            ["J4", "Hanság", "L1", 40], ["J5", "Rába", "L2", 50], ["J6", "Rába", None, 200]],
+            source={"path": "/storage/drives/d/hibajegyek.csv"})
+
+    def run_task(self, *replies):
+        model = ScriptedModel(
+            plan(step("lotonkent", "downtime per lot", uses=["jegyek"], output=True,
+                      title="Állásidő lotonként"), summary="Állásidő lotonként."),
+            *replies)
+        result = office_agent.run("Melyik lothoz tartozik a legtöbb állásidő?", self.store,
+                                  "WORK PACK: hibajegyek.csv", (), model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        return result, model
+
+    def test_the_reviewer_leaves_the_rows_with_no_lot_out(self):
+        fix = json.dumps({"cause": "the rows with no lot made a group",
+                          "fixes": [{"kind": "step", "name": "lotonkent", "sql": LOT_GOOD}]})
+        result, model = self.run_task(sql(LOT_BAD), fix)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], [["L2", "Rába", 70], ["L1", "Hanság", 50]])
+        reviewer = model.calls[-1]["user"]
+        self.assertIn("form a group of their own with no Lot", reviewer)
+        self.assertIn("WHERE lot IS NOT NULL AND trim(lot) <> ''", reviewer)
+        self.assertIn("holds Rába in the column Beszállító", reviewer)
+        self.assertIn("A(z) \u201eLot\u201d oszlop 2 sorban üres (hibajegyek.csv): ezek a sorok "
+                      "egyik csoporthoz sem tartoznak, és a(z) \u201eÁllásidő lotonként\u201d "
+                      "tábla nem számolja őket.", result["plan"]["assumptions"])
+
+    def test_a_group_the_reviewer_leaves_is_marked_and_the_result_is_not_done(self):
+        result, _ = self.run_task(sql(LOT_BAD), "not json")
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "incomplete")
+        self.assertEqual(result["tables"][0]["rows"][0], ["(nincs megadva)", None, 500])
+        failed = [control["wording"]["key"] for control in result["controls"]
+                  if control["status"] == "failed"]
+        self.assertEqual(failed, ["control_empty_group", "control_group_inherited"])
+        self.assertIn("a(z) \u201eÁllásidő lotonként\u201d tábla külön, \u201e(nincs "
+                      "megadva)\u201d sorként mutatja őket.", result["plan"]["assumptions"][-1])
+        report = task_report.phrase("control_empty_group", "hu",
+                                    **{key: value for key, value in
+                                       result["controls"][0]["wording"].items() if key != "key"})
+        self.assertIn("a fájl 2 sorában nincs megadva", report)
+
+
 if __name__ == "__main__":
     unittest.main()

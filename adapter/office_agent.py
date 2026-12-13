@@ -144,6 +144,7 @@ import answer_guard
 import compliance_guard
 import document_points
 import gpu_gate
+import group_checks
 import item_checks
 import llm
 import office_extract
@@ -407,6 +408,10 @@ PLANNER = (
     "that lists them with their source row (_row), their identifying columns and the "
     "reason, and compute from the remaining rows. _row is unique: a duplicate is a row whose "
     "other values repeat another row's.\n"
+    "- A breakdown, ranking or total per key (a lot, a code, a partner, a category) has no "
+    "group of the rows whose key is empty: they belong to no key, so the groups leave them "
+    "out (the engine reports how many they are), and they never take the name or the "
+    "attributes of another key.\n"
     "- An output table that lists items or source rows carries their identifying and "
     "descriptive columns (codes, names, dates, partner, currency) and the input values its "
     "figures come from (e.g. both periods' amounts next to their difference), so every row "
@@ -596,6 +601,10 @@ ANALYST = (
     "step reads such a column by its plain name as the tables list it (net_amount).\n"
     "- Keep the identifying and descriptive columns (code, name, date, partner, currency) in "
     "every row, so each row can be traced.\n"
+    "- A GROUP BY over a key column leaves out the rows whose key is empty (WHERE key IS NOT "
+    "NULL AND trim(key) <> ''), unless the task asks for them; a group's descriptive values "
+    "(a name, a partner) come from its own rows, never MAX() or MIN() over rows that hold "
+    "different ones.\n"
     'Reply with one JSON object only: {"sql": "<the query>", "percent": ["<alias of a '
     'column holding a fraction to show as a percentage>"]}'
 )
@@ -1607,6 +1616,7 @@ class Task:
         self._rebuilt = []          # 46/3: the checklists the engine built by rule
         self._cleared = {}          # 42/3: the rows it took off a list, by (table, code)
         self._tally = None          # 38/2: (matrix title, [(status, [codes])]) of its lists
+        self._groups = []           # 52/3: the outputs grouped by a key some rows lack
 
     # -- model calls --
 
@@ -3500,6 +3510,7 @@ class Task:
         findings = self._item_findings(steps)
         if findings and not self.stop:
             findings = self._item_fix(steps, findings)
+        self._mend_groups(steps, findings)
         # what remains of the content checks the reviewer got, _content_checks reports
         findings = [finding for finding in findings
                     if not finding["name"].startswith("content_")]
@@ -3513,6 +3524,24 @@ class Task:
             self.stop = {"code": "incomplete", "message": "the result does not hold what the "
                          "request asks for: %s" % "; ".join(finding["rule"]
                                                            for finding in findings)}
+
+    def _grouped_outputs(self, steps):
+        return [{"title": step["title"] or step["name"], "table": step["table"]}
+                for step in steps
+                if step["output"] and step["status"] == STEP_DONE and step["table"]]
+
+    def _mend_groups(self, steps, findings):
+        """52/3 (AJ3): a group of the rows with no key that the reviewer left is set right
+        by the engine (group_checks.mend): its key says "not given", a value it took from
+        another group is emptied. Its control stays failed (the result is not done); the
+        groups are kept for the result's sentence on the rows with no key."""
+        found = group_checks.groups(self.store, self._grouped_outputs(steps))
+        if any(finding["name"].startswith(("item_group_", "item_inherited_"))
+               for finding in findings):
+            lang = spelling.lang_code(self.lang) or "en"
+            if group_checks.mend(self.store, found, lang):
+                found = group_checks.groups(self.store, self._grouped_outputs(steps))
+        self._groups = found
 
     def _item_fix(self, steps, findings):
         """The reviewer on the failed item checks, a few rounds at most (CHECK_ROUNDS) while
@@ -3838,6 +3867,39 @@ class Task:
                     "earlier year instead of its same period: %s" % (found["title"], items),
                     found["count"], table=found["title"], items=items)
             findings[-1]["hint"] = found["hint"]
+        # 52/3 (AJ3): the tickets with no lot made a "lot" of their own, with another
+        # lot's supplier
+        for group in group_checks.groups(self.store, self._grouped_outputs(steps)):
+            title = group["title"]
+            if group["unmarked"]:
+                add("item_group_" + title, "control_empty_group",
+                    "%s: the rows whose %s is empty (%d rows of %s) form a group of their own "
+                    "with no %s" % (title, group["source_label"], group["blank"],
+                                    group["file"], group["label"]),
+                    len(group["unmarked"]), table=title, column=group["label"],
+                    n=group["blank"])
+                findings[-1]["hint"] = (
+                    "The %d source rows whose %s is empty belong to no %s: leave them out of "
+                    "the groups (WHERE %s IS NOT NULL AND trim(%s) <> ''); the engine states "
+                    "their count in the result. Only when the request asks for them, show them "
+                    "in a row of their own whose key says that it is not given." % (
+                        group["blank"], group["source_column"], group["source_column"],
+                        group["source_column"], group["source_column"]))
+            if group["inherited"]:
+                items = ", ".join(dict.fromkeys(str(cell["value"])
+                                                for cell in group["inherited"]))
+                column = group["inherited"][0]["label"]
+                add("item_inherited_" + title, "control_group_inherited",
+                    "%s: the group of the rows with no %s holds %s in the column %s, though "
+                    "those rows hold other values there" % (
+                        title, group["source_label"], items, column),
+                    len(group["inherited"]), table=title, column=column,
+                    group=group["label"], items=items)
+                findings[-1]["hint"] = (
+                    "A value of another group (MAX, MIN or a bare column over rows of "
+                    "different values) was given to the rows with no %s: leave those rows out "
+                    "of the groups, or leave that column empty in their row." %
+                    group["source_column"])
         # X44b: a column no row fills is mostly a join matching nothing (UC16 .51: the
         # role "R04 Munkavédelmi koordinátor" against the bare "R04", every role "no
         # candidate"); the reviewer gets it too, _content_checks reports what remains
@@ -4640,6 +4702,11 @@ class Task:
         tally = compliance_guard.tally_note(self.lang, *self._tally) \
             if self._tally and tables and not waiting else ""
         note += [tally] if tally else []
+        # 52/3 (AJ3): how many rows have no key, for every output grouped by it
+        if tables and not waiting:
+            lang = spelling.lang_code(self.lang) or "en"
+            note += list(dict.fromkeys(group_checks.note(group, lang)
+                                       for group in self._groups))
         result["plan"]["assumptions"] += note
         result["foreign_marked"] = mark.count if mark else 0
         text = self._text(steps, note)
