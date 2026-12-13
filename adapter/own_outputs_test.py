@@ -187,6 +187,13 @@ class MatrixRunTest(StandaloneHttpCase):
         self.assertNotIn(source, self.rag.paths("/index/drop/tree"))
         self.assertIsNotNone(self.mirror.get(old))
 
+    def test_an_old_upload_record_of_an_own_output_no_longer_reads_as_indexed(self):
+        old = ROOM + "/agent_outputs/vizsgalat_36_30_555_0147_2026-12-12.xlsx"
+        source = ROOM + "/DEMO/a.csv"
+        for path, shown in ((old, ("stored", "own_output")), (source, ("indexed", None))):
+            view = self.service._upload_view({"path": path, "status": "indexed", "chunks": 3})
+            self.assertEqual((view["status"], view["reason"]), shown, path)
+
 
 if __name__ == "__main__":
     unittest.main()
