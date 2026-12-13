@@ -1909,6 +1909,15 @@ WARMUP = model_warmup.Warmup(llm.OLLAMA_URL, llm.GEN_MODEL, llm.NUM_CTX,
 ANALYSIS_CHECKPOINTS = analysis_checkpoint.CheckpointStore.from_env()
 
 
+def shutdown_block():
+    """The shutdown or restart under way (E70), as the UI's header and refusals
+    need it: {phase, action}, or None. Nothing about who asked for it."""
+    if not POWER.draining():
+        return None
+    state = POWER.state()
+    return {"phase": state["phase"], "action": state["action"]}
+
+
 def status_payload(trusted=True, presence=True):
     """Build the ViVeSecBox readiness/status response.
 
@@ -1967,6 +1976,7 @@ def status_payload(trusted=True, presence=True):
             "identity": identity_settings(),
             "version": version_block(rag_build),
             "paired": PROVISIONER.is_initialized(),
+            "shutdown": shutdown_block(),
             "acl": ACL.settings(),
             **({"mirror": MIRROR.stats(), "index": index} if trusted else {})}
 

@@ -1155,6 +1155,8 @@ const M: Record<string, Tri> = {
     ],
   // ---- D1b: AI Box connection state (there is no offline answer mode) ----
   "AI Box connected": ["AI Box csatlakoztatva", "AI Box forbundet", "AI Box verbunden"],
+  "AI Box shutting down": ["AI Box leáll", "AI Box lukker ned", "AI Box fährt herunter"],
+  "AI Box restarting": ["AI Box újraindul", "AI Box genstarter", "AI Box startet neu"],
   "AI Box offline": ["AI Box offline", "AI Box offline", "AI Box offline"],
   "Connecting…": ["Kapcsolódás…", "Forbinder…", "Verbinden…"],
   "Connecting to the AI Box…": [
@@ -6482,6 +6484,11 @@ const M: Record<string, Tri> = {
     "Az AI Box leáll, és nem fogad új feladatot. Próbálja újra, amikor ismét fut.",
     "AI Box lukker ned og modtager ingen nye opgaver. Prøv igen, når den kører igen.",
     "Die AI Box fährt herunter und nimmt keine neuen Aufgaben an. Versuchen Sie es erneut, wenn sie wieder läuft.",
+  ],
+  "The AI Box is restarting and takes no new tasks. Try again after it is back.": [
+    "Az AI Box újraindul, és nem fogad új feladatot. Próbálja újra, amikor ismét fut.",
+    "AI Box genstarter og modtager ingen nye opgaver. Prøv igen, når den kører igen.",
+    "Die AI Box startet neu und nimmt keine neuen Aufgaben an. Versuchen Sie es erneut, wenn sie wieder läuft.",
   ],
   "The AI Box is already shutting down.": [
     "Az AI Box már leállóban van.",

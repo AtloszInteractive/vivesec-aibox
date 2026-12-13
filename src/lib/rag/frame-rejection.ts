@@ -1,3 +1,6 @@
+import { translateActive } from "@/components/vivesec/active-lang";
+import { getBoxShutdown, shutdownSourceText } from "./box-shutdown";
+
 /**
  * The ViVeSecBox frame socket (globalThis.frameSocketFetcher) is not bound to
  * fetch's contract: it may reject an HTTP error answer instead of resolving
@@ -22,12 +25,27 @@ export function frameRejection(reason: unknown): Response {
       headers: { "Content-Type": "application/json" },
     });
   }
-  throw new Error(describe(reason));
+  const text = describe(reason);
+  if (text === FRAME_REFUSED_TEXT) throw new FrameRefusedError();
+  throw new Error(text);
 }
 
 /** English source text (i18n key) of a refusal the frame socket gave no reason for. */
 export const FRAME_REFUSED_TEXT =
   "The AI Box refused the request, but the ViVeSecBox did not pass on the reason.";
+
+/**
+ * A refusal without a reason. Its message is already in the shown language,
+ * and says the box is shutting down or restarting when its status reports so
+ * (the frame socket drops the 409 box_shutting_down body).
+ */
+export class FrameRefusedError extends Error {
+  constructor() {
+    const shutdown = getBoxShutdown();
+    super(translateActive(shutdown ? shutdownSourceText(shutdown) : FRAME_REFUSED_TEXT));
+    this.name = "FrameRefusedError";
+  }
+}
 
 const BODY_KEYS = ["body", "data", "response", "responseText", "responseBody", "payload", "detail"];
 

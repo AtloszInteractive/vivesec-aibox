@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { translateExact } from "./i18n-data";
+import { setActiveLang } from "./active-lang";
 
 /* =========================================================================
    ViVeSec AI — lightweight i18n architecture
@@ -482,6 +483,7 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<Lang>("EN");
   // The user's own choice wins over the box's default and the browser's.
   const chosen = useRef(false);
+  setActiveLang(lang);
 
   useEffect(() => {
     if (typeof window === "undefined") return;

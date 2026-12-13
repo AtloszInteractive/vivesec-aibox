@@ -20,6 +20,7 @@ import { AUTH_SIGNAL_HEADER } from "../auth/protocol";
 import { readBoxVersion, type BoxVersion } from "../build-info";
 import { channelFetch, isChannelDown } from "./frame-channel";
 import { frameRejection } from "./frame-rejection";
+import { readBoxShutdown, type BoxShutdown } from "./box-shutdown";
 
 export type ChatProfile = "grounded" | "hybrid";
 export type ChatPolicy = {
@@ -299,6 +300,8 @@ export type AdapterStatus = {
   chatPolicy?: ChatPolicy;
   /** Release identity of the box (E01); null when the adapter predates it. */
   version?: BoxVersion | null;
+  /** The shutdown or restart under way, as the box's status reports it. */
+  shutdown?: BoxShutdown | null;
   error?: string;
 };
 
@@ -736,6 +739,7 @@ export async function adapterStatus(): Promise<AdapterStatus> {
       app: readApp(j.app),
       chatPolicy: j.chat_policy as ChatPolicy | undefined,
       version: readBoxVersion(j.version),
+      shutdown: readBoxShutdown(j.shutdown),
     };
   } catch (err) {
     return { ...offline, error: err instanceof Error ? err.message : "adapter unreachable" };

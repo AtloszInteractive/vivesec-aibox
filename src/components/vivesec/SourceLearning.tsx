@@ -26,7 +26,7 @@ import {
   type GraphSourceRole,
 } from "@/lib/api/graph.functions";
 import { AdapterGraphError } from "@/lib/rag/adapter-client";
-import { FRAME_REFUSED_TEXT } from "@/lib/rag/frame-rejection";
+import { FrameRefusedError } from "@/lib/rag/frame-rejection";
 import { ACCENT, ON_ACCENT } from "./brand";
 import { useLang } from "./i18n";
 
@@ -131,7 +131,7 @@ function errorText(err: unknown, tm: (s: string) => string): string {
   if (err instanceof AdapterGraphError && err.code && DRAFT_ERROR_TEXT[err.code]) {
     return problemText({ code: err.code, column: err.column ?? "" }, tm);
   }
-  if (err instanceof Error && err.message === FRAME_REFUSED_TEXT) return tm(FRAME_REFUSED_TEXT);
+  if (err instanceof FrameRefusedError) return err.message;
   return err instanceof Error ? err.message : String(err);
 }
 

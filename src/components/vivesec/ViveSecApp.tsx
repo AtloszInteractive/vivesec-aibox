@@ -138,6 +138,7 @@ import {
   takeChannelTrouble,
   type ChannelState,
 } from "@/lib/rag/frame-channel";
+import { setBoxShutdown, shutdownSourceText, type BoxShutdown } from "@/lib/rag/box-shutdown";
 import { useVoice } from "./use-voice";
 import { AccountMenu } from "./AccountMenu";
 import { AppSwitcher } from "./AppSwitcher";
@@ -537,9 +538,6 @@ const NO_ROOM_TEXT = "No rooms are assigned to you yet. Ask the administrator fo
 const NO_DRIVE_ERROR = /\bno_drive\b/;
 const NO_DRIVE_TEXT =
   "No drive is available to you. Open the AI Box from a ViVeSecBox room that has a drive, or ask the administrator to give you access to one.";
-/** E70: an administrator shuts the box down; it takes no new background work. */
-const SHUTTING_DOWN_TEXT =
-  "The AI Box is shutting down and takes no new tasks. Try again after it is back.";
 /** Test 7, B4: no record rule of the domain profile admits the user (no group). */
 const RECORDS_HIDDEN_TEXT =
   "You are in no group the protected records are shared with, so answers and searches leave them out. Ask an administrator to add you to a group.";
@@ -1235,11 +1233,13 @@ function ViveSecAppInner() {
      composer accepts input, so the user is never shown a fabricated answer. */
   const [boxState, setBoxState] = useState<"probing" | "online" | "offline">("probing");
   const [boxDetail, setBoxDetail] = useState<string>("");
+  // The shutdown or restart the box's status reports (E70): the header and the refusals say so.
+  const [boxShutdown, setBoxShutdownState] = useState<BoxShutdown | null>(null);
   // The ViVeSec frame socket's channel (34/5): "lost" offers a reload.
   const [channel, setChannel] = useState<ChannelState>(channelState);
   useEffect(() => onChannelState(setChannel), []);
   const channelLost = channel === "lost";
-  const boxOk = boxState === "online" && !channelLost;
+  const boxOk = boxState === "online" && !channelLost && !boxShutdown;
   // What a blocked composer or a refused action says: a lost channel is not the box's fault.
   const noAnswerText = channelLost
     ? tm(CHANNEL_LOST_TEXT)
@@ -1478,6 +1478,9 @@ function ViveSecAppInner() {
       const h = await ragHealth();
       setBoxState(h.ok ? "online" : "offline");
       setBoxDetail(h.ok ? (h.mode ?? "") : (h.error ?? ""));
+      const shutdown = h.ok ? (h.shutdown ?? null) : null;
+      setBoxShutdown(shutdown);
+      setBoxShutdownState(shutdown);
       setVoiceCaps({ stt: Boolean(h.voice?.stt), tts: Boolean(h.voice?.tts) });
       if (h.ok) setBoxVersion(h.version ?? null);
       if (h.ok) setAppMode(h.app?.mode === "analyst" ? "analyst" : "workspace");
@@ -1513,6 +1516,13 @@ function ViveSecAppInner() {
     }, 15_000);
     return () => window.clearInterval(id);
   }, [probeBox]);
+
+  // The shutdown comes and goes while the page is open: look again now and then.
+  useEffect(() => {
+    if (boxState !== "online") return;
+    const id = window.setInterval(() => void probeBox(), 20_000);
+    return () => window.clearInterval(id);
+  }, [boxState, probeBox]);
 
   // A box restart (release) brings it back online, possibly with a new UI bundle.
   const uiUpdateAvailable = useUiUpdateAvailable(
@@ -3380,7 +3390,7 @@ function ViveSecAppInner() {
                     : noRoomError || noDriveError
                     ? roomText
                     : /\bbox_shutting_down\b/.test(detail)
-                      ? tm(SHUTTING_DOWN_TEXT)
+                      ? tm(shutdownSourceText())
                       : `${tm("The AI Box did not answer this question.")} (${detail})`,
                 // The box kept the parts it read; running it again continues there.
                 ...(action === "analyze" && pane === "chat" && extras?.files?.[0]
@@ -3983,7 +3993,9 @@ function ViveSecAppInner() {
                   channelLost
                     ? tm("Connection to the ViVeSec page lost — click to reload")
                     : boxState === "online"
-                      ? `${tm("Connected to the AI Box")}${boxDetail ? ` · ${boxDetail}` : ""}`
+                      ? boxShutdown
+                        ? tm(shutdownSourceText(boxShutdown))
+                        : `${tm("Connected to the AI Box")}${boxDetail ? ` · ${boxDetail}` : ""}`
                       : `${tm("AI Box unreachable — click to retry")}${boxDetail ? ` · ${boxDetail}` : ""}`
                 }
                 className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs transition disabled:opacity-60 ${boxOk ? "text-ink" : "text-rose-800/90 dark:text-rose-200/90 hover:bg-rose-400/15"}`}
@@ -4004,7 +4016,13 @@ function ViveSecAppInner() {
                   {channelLost
                     ? tm("Connection lost")
                     : boxState === "online"
-                      ? tm("AI Box connected")
+                      ? boxShutdown
+                        ? tm(
+                            boxShutdown.action === "reboot"
+                              ? "AI Box restarting"
+                              : "AI Box shutting down",
+                          )
+                        : tm("AI Box connected")
                       : boxState === "probing"
                         ? tm("Connecting…")
                         : tm("AI Box offline")}
