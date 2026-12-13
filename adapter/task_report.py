@@ -544,6 +544,7 @@ TEXT = {
                    "{title}: {n} Punkte"),
     "deck_point": ("Item", "Pont", "Punkt", "Punkt"),
     "deck_details": ("Details", "Részletek", "Detaljer", "Details"),
+    "deck_context": ("Background", "Háttér", "Baggrund", "Hintergrund"),
     "chart_highest": ("Highest: {label} ({value})", "Legnagyobb: {label} ({value})",
                       "Højest: {label} ({value})", "Höchster Wert: {label} ({value})"),
     "chart_lowest": ("Lowest: {label} ({value})", "Legkisebb: {label} ({value})",
@@ -4196,7 +4197,7 @@ def _fit_slide(slide):
     bullets of their own when each is short enough, else its first sentence; at most
     DECK_BULLETS show; what is not shown goes to the presenter's notes, word for word."""
     bullets = list(slide.get("bullets") or [])
-    if not bullets or slide.get("cover") or slide.get("final"):
+    if not bullets or slide.get("cover") or slide.get("final") or slide.get("spread"):
         return slide
     slide, notes, shown = dict(slide), [], []
     table = slide.get("table")
@@ -4260,9 +4261,23 @@ def _deck_table(table, report, place, sheet, whole=False):
                             sheet=sheet))
     elif len(indexes) < len(rows):
         notes.append(phrase("every_row", lang, sheet=sheet))
-    return {"header": [pretty_label(table["columns"][c]) for c in columns], "rows": shown,
+    grid = {"header": [pretty_label(table["columns"][c]) for c in columns], "rows": shown,
             "align": ["r" if formats[c].startswith(("number:", "percent:", "points:")) else None
-                      for c in columns]}, " ".join(notes)
+                      for c in columns]}
+    weights = _column_weights(grid)
+    if weights:
+        grid["weights"] = weights
+    return grid, " ".join(notes)
+
+
+def _column_weights(grid):
+    """The columns' relative widths by the length of their text (a short column narrow, a
+    long text wide), or None when they are alike enough to share the width equally."""
+    cells = [grid["header"]] + list(grid["rows"])
+    weights = [max(len(str(grid["header"][c])) + 3,
+                   min(60, sum(len(str(row[c])) if c < len(row) else 0 for row in cells)
+                       // len(cells)), 10) for c in range(len(grid["header"]))]
+    return weights if max(weights) >= 2 * min(weights) else None
 
 
 def _bullet_notes(report):
@@ -4378,7 +4393,7 @@ def _outline_slides(report):
 
 
 DECK_CHARTS = 1             # AH2: charts the report's own deck adds (on a master with a chart layout)
-LEAD_CHARS = 48             # AH2: a paragraph's opening sentence this short is its slide's title
+LEAD_CHARS = 64             # AH2: a paragraph's opening sentence this short is its slide's title
 LEAD_WORDS = 6
 FURNITURE_CHARS = 300
 _FURNITURE = re.compile(
@@ -4417,8 +4432,11 @@ def _capital(text):
 
 
 _STOP = re.compile(r"(?<=[.!?])\s+")
-LONG_POINT = 2 * DECK_BULLET_CHARS     # a point longer than this shows its opening clauses
-POINT_CHARS = 200
+LONG_POINT = 400       # a point longer than this shows its opening clauses (else it stays whole)
+POINT_CHARS = 300
+_RELATIVE = re.compile(
+    r"(?i)^(?:amely\w*|ami\w*|akik\w*|which|that|who|where|welche\w*|die|der|das|som|hvilke\w*)\b")
+LEAD_CLAUSE_CHARS = 110
 
 
 def _plain_sentences(text):
@@ -4438,8 +4456,23 @@ def _plain_sentences(text):
     return [part for part in parts if part]
 
 
+def _lead_clause(sentence):
+    """The noun phrase a sentence opens with, when its comma continues with a relative
+    clause ("Red deviations, which only the partner may allow."): the paragraph's title; the
+    sentence itself stays its first bullet. None when the sentence is not such a one."""
+    text = sentence.strip()
+    if not text.endswith((".", ":")) or len(text) > LEAD_CLAUSE_CHARS:
+        return None
+    head, comma, rest = text.rstrip(".:").partition(", ")
+    if comma and _RELATIVE.match(rest.strip()) and 0 < len(head.split()) <= LEAD_WORDS and \
+            not re.search(r"[:;,()\u2013\u2014]", head):
+        return head.strip()
+    return None
+
+
 def _short_point(text):
-    """A point of at most POINT_CHARS: its opening clauses up to a comma, else words ("…")."""
+    """A point of at most LONG_POINT stays whole; a longer one shows its opening clauses up
+    to a comma, else words ("…")."""
     if len(text) <= LONG_POINT:
         return text
     cut = text[:POINT_CHARS]
@@ -4489,8 +4522,14 @@ def _paragraph_slides(text, lang, letter=False):
         if not title and len(sentences) > 1:
             title = _lead(sentences[0])
             items = sentences[1:]
+            clause = None if title else _lead_clause(sentences[0])
+            if clause:
+                title, items = _capital(clause), sentences
     if not title:
-        return [{"title": result, "bullets": lines}], []
+        # no title of its own: the deck gives it one (deck_slides), its sentences are the points
+        return [{"title": result, "spread": True, "untitled": True,
+                 "bullets": [_short_point(part) for line in lines
+                             for part in _plain_sentences(line)]}], []
     keyed = [(_reference(item), item) for item in items]
     rows = [[key, item] for key, item in keyed if key]
     if len(rows) >= 2 and any(len(item) > DECK_BULLET_CHARS for _, item in rows):
@@ -4502,7 +4541,8 @@ def _paragraph_slides(text, lang, letter=False):
                  "note": ""}
         notes += [item for item in others if len(item) > DECK_BULLET_CHARS]
     else:
-        slide = {"title": title, "bullets": [_short_point(item) for item in items]}
+        slide = {"title": title, "bullets": [_short_point(item) for item in items],
+                 "spread": True}
         notes += [item for item in items if _short_point(item) != item]
         if listed:
             slide["list"] = True
@@ -4531,6 +4571,44 @@ def _auto_chart_slide(table, report):
                               value=series["display"][low]))
     return {"title": pretty_label(table.get("name") or series["name"]), "chart": chart,
             "bullets": bullets, "needs": "chart_layout"}
+
+
+def _salutation_at(report):
+    """The index of a letter's salutation among its sections (the address block above it
+    is no slide either), -1 when the first sections hold none."""
+    for index, section in enumerate(report["sections"][:3]):
+        text = " ".join(_deck_lines(section["text"]))
+        if len(text) <= FURNITURE_CHARS and _FURNITURE.search(text) and \
+                text.endswith(("!", ",")):
+            return index
+    return -1
+
+
+DECK_DATA_TABLES = 6        # tables the task calculated that a deck of a text result shows
+
+
+def _data_table_slides(report, charts=0):
+    """The slides of the tables the task calculated behind a letter or another text result
+    (report["data_tables"]): a native table under its name each, after the text's slides
+    (pptx_master carries the rows over to continuation slides); a table that repeats another
+    is shown once; the first with figures to draw gets a chart slide when the deck has none."""
+    tables = [table for table in report.get("data_tables") or [] if table["rows"]]
+    sheets = sheet_names(dict(report, tables=tables))
+    slides, seen = [], set()
+    for table in tables:
+        signature = (tuple(table["columns"]),
+                     tuple(tuple(str(cell) for cell in row) for row in table["rows"]))
+        if signature in seen or len(seen) >= DECK_DATA_TABLES:
+            continue
+        seen.add(signature)
+        grid, note = _deck_table(table, report, FULL, sheets[table["id"]], whole=True)
+        slides.append({"title": table["name"], "table": grid, "note": note})
+        if charts < DECK_CHARTS:
+            chart = _auto_chart_slide(table, report)
+            if chart:
+                slides.append(chart)
+                charts += 1
+    return slides
 
 
 def deck_slides(report):
@@ -4564,11 +4642,18 @@ def deck_slides(report):
                "body": ([report["notice"]] if report.get("notice") else [])
                + ([report["status_line"]] if report["status"] != DONE else [])}]
     if report["summary"]:
-        slides.append({"title": phrase("summary", lang),
-                       "bullets": _deck_lines(report["summary"])})
+        summary = _deck_lines(report["summary"])
+        slides.append({"title": phrase("summary", lang), "spread": True,
+                       "bullets": [part for line in summary for part in _plain_sentences(line)]
+                       if report.get("letter") else summary})
     seen = set()
     furniture, charts = [], 0
-    for section in report["sections"]:
+    salutation = _salutation_at(report) if report.get("letter") else -1
+    for index, section in enumerate(report["sections"]):
+        if index <= salutation:
+            # a letter's address block and its salutation are no slide
+            furniture += _deck_lines(section["text"])
+            continue
         keys = [key for key in section["tables"] if key in tables and key not in seen]
         seen.update(keys)
         shown = [key for key in keys if place[key] not in (WORKBOOK, EMPTY)]
@@ -4598,6 +4683,14 @@ def deck_slides(report):
                 if chart:
                     slides.append(chart)
                     charts += 1
+    context = False
+    for slide in slides:
+        if slide.pop("untitled", False):
+            slide["title"] = phrase("deck_details" if context else "deck_context", lang)
+            context = True
+    if not report["tables"]:
+        # a letter or a text result: the tables the task calculated are the deck's too
+        slides.extend(_data_table_slides(report, charts))
     slides = [_fit_slide(slide) for slide in slides]
     # the assumptions and open questions are the presenter's, on the summary (else the
     # first slide after the cover); so are a letter's address, salutation and closing

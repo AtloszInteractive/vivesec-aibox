@@ -244,8 +244,10 @@ class ChatAnswerPptxSaveTest(TaskHttpCase):
         z = zipfile.ZipFile(io.BytesIO(kept["content"]))
         self.assertIsNone(z.testzip())
         slides = [n for n in z.namelist() if n.endswith(".xml") and n.startswith("ppt/slides/slide")]
-        self.assertEqual(2, len(slides))
+        # the cover is named by the file (50/5, AI6)
+        self.assertEqual(3, len(slides))
         text = "".join(z.read(n).decode("utf-8") for n in slides)
+        self.assertIn("<a:t>answer</a:t>", text)
         self.assertIn("<a:t>C\u00e9lok</a:t>", text)
         for gone in ("\u00cdme a k\u00e9rt", "Audit", "Adatkontroll"):
             self.assertNotIn(gone, text)

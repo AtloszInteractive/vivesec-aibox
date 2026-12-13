@@ -1672,10 +1672,49 @@ class PptxReportTest(unittest.TestCase):
         self.assertIn("összehasonlítjuk", slides[3]["notes"])
         self.assertEqual(slides[4]["bullets"], ["A 3. változat két ponton tér el.",
                                                 "A partner jóváhagyása kell."])
-        # a paragraph without a title of its own stays a "Result" slide, as before
+        # a paragraph without a title of its own gets a talking one (not "Result"), its
+        # sentences stay whole bullets
         report["sections"] = [{"heading": "", "tables": [], "text": "A gépek kihasználtsága "
                                "nőtt az előző évhez képest. A selejt csökkent."}]
-        self.assertEqual(tr.deck_slides(report)[2]["title"], "Eredmény")
+        slide = tr.deck_slides(report)[2]
+        self.assertEqual(slide["title"], "Háttér")
+        self.assertEqual(slide["bullets"], ["A gépek kihasználtsága nőtt az előző évhez képest.",
+                                            "A selejt csökkent."])
+        report["sections"] = report["sections"] * 2
+        self.assertEqual([s["title"] for s in tr.deck_slides(report)[2:4]],
+                         ["Háttér", "Részletek"])
+
+    def test_a_letters_address_block_and_the_calculated_tables_are_in_the_deck(self):
+        # 50/5 (AI6, .64 feladat.pptx): the address on slide 3, a lead sentence with a relative
+        # clause was no title, the five result tables were nowhere
+        report = self.report(tables=[], steps=[], controls=[], recipes=[])
+        report.update(letter=True, summary="Két piros eltérés. A levél nem említi őket.",
+                      sections=[{"heading": "", "tables": [], "text": text} for text in (
+                          "Kovács Zsuzsanna, Zöldmező Kft.", "Tisztelt Kovács Asszony!",
+                          "Piros szintű eltérések, amelyekhez csak partneri engedély kell. "
+                          "Az 1.4 pontban a 3. változat a díj fogalmát úgy szűkíti, hogy a licencdíj "
+                          "kiesik belőle, ami ellentmond a jóváhagyott álláspontnak (JK-01). "
+                          "A 7.1 pontban a felelősségkorlát 3 havi díjra csökken, ami "
+                          "ellentmond a jóváhagyott álláspontnak (JK-07), és a levél sem említi.")])
+        red = {"id": "t1", "name": "Piros eltérések", "columns": ["Pont", "Új szöveg"],
+               "formats": ["text", "text"], "rows": [["1.4", "Szűkebb díj"],
+                                                     ["7.1", "3 havi díj"]]}
+        report["data_tables"] = [red, dict(red, id="t2"), dict(red, id="t3", name="Üres", rows=[])]
+        slides = tr.deck_slides(report)
+        self.assertEqual([s["title"] for s in slides],
+                         ["OEE 2025", "Összefoglaló", "Piros szintű eltérések: 2 tétel",
+                          "Piros eltérések", "Források"])
+        self.assertEqual(slides[1]["bullets"], ["Két piros eltérés.", "A levél nem említi őket."])
+        self.assertIn("Kovács Zsuzsanna, Zöldmező Kft.", slides[1]["notes"])
+        self.assertEqual(slides[2]["bullets"],
+                         ["Piros szintű eltérések, amelyekhez csak partneri engedély kell."])
+        # the same table twice is one slide; the rows are the task's own
+        self.assertEqual(slides[3]["table"]["header"], ["Pont", "Új szöveg"])
+        self.assertEqual(slides[3]["table"]["rows"], [["1.4", "Szűkebb díj"], ["7.1", "3 havi díj"]])
+        raw = tr.render_pptx(report, now=0)
+        xml = zipfile.ZipFile(io.BytesIO(raw)).read("ppt/slides/slide4.xml").decode("utf-8")
+        self.assertIn("<a:tbl>", xml)
+        self.assertNotIn('lang="en-US"', xml)
 
     @staticmethod
     def machines(count):

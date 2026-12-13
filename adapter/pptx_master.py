@@ -864,7 +864,7 @@ def _slide_xml(slide, template, lang):
             frame = layout.title_frame or (0, 0, template.size[0], template.size[1] // 4)
             shapes.append(docgen._pptx_textbox(
                 next_id, "Subtitle", frame[0], frame[1] + frame[3], frame[2], 600000,
-                [(text, 2000, False, False) for text in bullets + body]))
+                [(text, 2000, False, False) for text in bullets + body], lang=lang))
             next_id += 1
     elif section:
         if lines and layout.body is not None:
@@ -897,7 +897,8 @@ def _slide_xml(slide, template, lang):
             (x, y, _, cy), right = frames[0], frames[1]
             shapes.append(docgen._pptx_textbox(
                 next_id, "Text", x, y + cy + CARD_GAP, right[0] + right[2] - x,
-                int(cy / 0.7 * 0.3) - CARD_GAP, [(text, 1600, False, True) for text in extra]))
+                int(cy / 0.7 * 0.3) - CARD_GAP, [(text, 1600, False, True) for text in extra],
+                lang=lang))
             next_id += 1
         bodies = [content.get("frame") for _, content in pairs]
         if all(bodies) and frames[0][0] + frames[0][2] < frames[1][0]:
@@ -963,12 +964,13 @@ def _slide_xml(slide, template, lang):
                                          table.get("size") or (1200 if len(table["header"]) <= 4
                                                                else 1000),
                                          head_text=template.head_text(),
-                                         weights=table.get("weights"))
+                                         weights=table.get("weights"), lang=lang)
         shapes.append(xml)
         next_id += 1
         if slide.get("note"):
             shapes.append(docgen._pptx_textbox(next_id, "Note", x, y + height + 120000, cx,
-                                               380000, [(slide["note"], 1000, False, False)]))
+                                               380000, [(slide["note"], 1000, False, False)],
+                                               lang=lang))
     xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
            '<p:sld xmlns:a="%s" xmlns:r="%s" xmlns:p="%s"><p:cSld><p:spTree><p:nvGrpSpPr>'
            '<p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>%s'

@@ -668,6 +668,46 @@ class PptxAnswerTest(unittest.TestCase):
         self.assertNotIn("|---", xml)
         self.assertNotIn("| Pont", xml)
         self.assertEqual(xml.count("<a:tbl>"), 2)
+        self.assertNotIn('lang="en-US"', xml)
+
+    def test_the_headings_of_every_level_and_the_numbered_points_are_no_markdown_on_a_slide(self):
+        # 50/5 (AI6, .64 Matrix pptx): a raw "### " line and "1." numbers stayed in the text
+        text = ("## Telefon\n\nA sz\u00e1mot h\u00e1rman haszn\u00e1lj\u00e1k.\n\n"
+                "### \u00d6sszek\u00f6t\u0151 elemek\n1. K\u00f6z\u00f6s sz\u00e1m \u2013 mind.\n"
+                "2. K\u00f6z\u00f6s tan\u00fa.\n\n---\n> Megjegyz\u00e9s")
+        _, slides = docgen.parse_slides(text, "hu")
+        self.assertEqual([s["title"] for s in slides], ["Telefon", "\u00d6sszek\u00f6t\u0151 elemek"])
+        self.assertEqual(slides[1]["bullets"], ["K\u00f6z\u00f6s sz\u00e1m \u2013 mind.",
+                                                "K\u00f6z\u00f6s tan\u00fa."])
+        self.assertEqual(slides[1]["body"], ["Megjegyz\u00e9s"])
+
+    def test_a_deck_without_a_title_is_named_by_its_file_and_a_table_of_figures_is_drawn(self):
+        self.assertEqual(docgen.name_title("2026-12-13 04-01 Szerz\u0151d\u00e9s \u00f6sszevet\u00e9s.pptx"),
+                         "Szerz\u0151d\u00e9s \u00f6sszevet\u00e9s")
+        text = ("## Bev\u00e9tel\n\n| R\u00e9gi\u00f3 | \u00d6sszeg | Pont |\n|---|---:|---|\n"
+                "| \u00c9szak | 12,5 M Ft | 1.4 |\n| D\u00e9l | 8 M Ft | 1.5 |\n"
+                "| Kelet | 20 M Ft | 1.6 |\n\n## A\n- a\n\n## B\n- b")
+        deck = docgen.answer_deck(docgen.parse_slides(text, "hu")[1], "T\u00e1bla", "hu")
+        self.assertEqual([s["title"] for s in deck],
+                         ["T\u00e1bla", "\u00d6sszefoglal\u00f3", "Bev\u00e9tel", "\u00d6sszeg", "A", "B"])
+        self.assertEqual(deck[1]["bullets"][0], "Bev\u00e9tel: 3 sor: \u00c9szak, D\u00e9l, Kelet")
+        chart = deck[3]
+        self.assertEqual([p["label"] for p in chart["chart"]["points"]], ["\u00c9szak", "D\u00e9l", "Kelet"])
+        self.assertEqual(chart["needs"], "chart_layout")
+        self.assertEqual(chart["bullets"][0], "Legnagyobb: Kelet (20 M Ft)")
+        # a column of clause numbers is no figure; a first slide with the cover's title is the overview
+        plain = docgen.parse_slides("## Pontok\n\n| A | B |\n|---|---|\n| x | 1.4 |\n| y | 1.5 |\n"
+                                    "| z | 1.6 |", "en")[1]
+        self.assertFalse(any(s.get("chart") for s in docgen.answer_deck(plain, "Pontok", "en")))
+        self.assertEqual(docgen.answer_deck([{"title": "Pontok", "bullets": ["a"], "body": []}],
+                                            "Pontok", "hu")[1]["title"], "\u00c1ttekint\u00e9s")
+
+    def test_a_long_first_sentence_is_not_cut_in_a_summary_line(self):
+        sentence = ("A felelősségkorlát, az adatkezelés, a joghatóság és jogvita, "
+                    "valamint ezeket érintő definíciók piros szintűek: csak partner "
+                    "engedhet, írásban.")
+        self.assertEqual(docgen.gist(sentence), sentence)
+        self.assertEqual(docgen.gist(sentence, 90), "Csak partner engedhet, írásban.")
 
     def test_the_deck_has_a_cover_a_summary_and_the_sources_last(self):
         # AH2 (H3): the saved answer had no cover and no summary

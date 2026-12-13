@@ -8674,7 +8674,10 @@ class Handler(BaseHTTPRequestHandler):
                                                        % requested})
                 return
             content, fmt = docgen.render(str(payload["text"]), requested,
-                                         title=str(payload.get("title") or ""),
+                                         title=str(payload.get("title") or "") or (
+                                             docgen.name_title(name)
+                                             if docgen.normalize_format(requested) == "pptx"
+                                             else ""),
                                          frame=TEMPLATES.docx_frame(),
                                          lang=docgen.normalize_lang(payload.get("lang")),
                                          answer=payload.get("kind") == "answer",
