@@ -371,6 +371,51 @@ class ContainerArgsTest(unittest.TestCase):
         with mock.patch.object(si, "host_timezone", return_value=None):
             self.assertNotIn("TZ", self.env_of(si.adapter_args(self.conf, "k" * 64)))
 
+    def test_matrix_timezone_wins_over_the_host_and_is_validated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            zones = Path(tmp)
+            (zones / "Europe").mkdir()
+            (zones / "Europe" / "Berlin").write_bytes(b"TZif")
+            with mock.patch.object(si, "ZONEINFO", zones):
+                conf, _ = si.settings("MATRIX_TIMEZONE=Europe/Berlin\n", env={})
+                self.assertEqual(conf["MATRIX_TIMEZONE"], "Europe/Berlin")
+                with mock.patch.object(si, "host_timezone", return_value="Etc/UTC"):
+                    self.assertEqual(self.env_of(si.adapter_args(conf, "k" * 64))["TZ"], "Europe/Berlin")
+                for bad in ("Europe/Berlín", "Mars/Base", "../etc/passwd", "UTC; reboot"):
+                    with self.assertRaises(si.InstallError, msg=bad):
+                        si.settings("MATRIX_TIMEZONE=%s\n" % bad, env={})
+        conf, _ = si.settings("", env={})
+        self.assertEqual(conf["MATRIX_TIMEZONE"], "")
+
+    def test_matrix_timezone_sets_the_host_only_when_it_differs(self):
+        calls = []
+        conf = dict(self.conf, MATRIX_TIMEZONE="Europe/Berlin")
+        with mock.patch.object(si, "run", side_effect=lambda *a, **k: calls.append(a)), \
+                mock.patch.object(si, "host_timezone", return_value="Etc/UTC"):
+            si.phase_timezone(conf)
+            si.phase_timezone(dict(conf, MATRIX_TIMEZONE=""))
+        self.assertEqual(calls, [("timedatectl", "set-timezone", "Europe/Berlin")])
+        calls.clear()
+        with mock.patch.object(si, "run", side_effect=lambda *a, **k: calls.append(a)), \
+                mock.patch.object(si, "host_timezone", return_value="Europe/Berlin"):
+            si.phase_timezone(conf)
+        self.assertEqual(calls, [])
+
+    def test_verify_warns_about_utc_and_about_a_container_that_differs(self):
+        instances = [{"id": "matrix"}]
+        with mock.patch.object(si, "container_name", return_value="vivesec-adapter"):
+            utc = si.timezone_warnings({"MATRIX_TIMEZONE": ""}, instances, "Etc/UTC", lambda i: "Etc/UTC")
+            self.assertEqual(len(utc), 1)
+            self.assertIn("UTC", utc[0])
+            self.assertEqual(si.timezone_warnings({"MATRIX_TIMEZONE": ""}, instances, "Europe/Berlin",
+                                                  lambda i: "Europe/Berlin"), [])
+            differs = si.timezone_warnings({"MATRIX_TIMEZONE": ""}, instances, "Europe/Berlin", lambda i: None)
+            self.assertEqual(len(differs), 1)
+            self.assertIn("vivesec-adapter", differs[0])
+            host = si.timezone_warnings({"MATRIX_TIMEZONE": "Europe/Berlin"}, instances, "Etc/UTC",
+                                        lambda i: "Europe/Berlin")
+            self.assertTrue(any("MATRIX_TIMEZONE" in line for line in host))
+
     def test_the_host_time_zone_is_read_from_etc_and_checked(self):
         with tempfile.TemporaryDirectory() as tmp:
             etc = Path(tmp)

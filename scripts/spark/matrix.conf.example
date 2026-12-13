@@ -38,6 +38,8 @@ MATRIX_EMBED_MODEL=bge-m3
 # Shared: keep equal to the Dokumentum AI's OLLAMA_CONTEXT_LENGTH: another size
 # reloads the 22 GB model on every switch between the two products.
 MATRIX_NUM_CTX=65536
+# Time zone of the box (IANA name; README "Time zone"). Unset: the host's zone.
+#MATRIX_TIMEZONE=Europe/Berlin
 # After the embedding model changed (the other product's or a new pull) and the index was rebuilt:
 #MATRIX_ACCEPT_EMBED_CHANGE=yes
 

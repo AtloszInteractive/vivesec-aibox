@@ -460,6 +460,28 @@ it on the Spark (Debian packages) and runs its tests and a real render inside th
 image first. `off` removes the container; the decks are then written as before,
 without pictures.
 
+### Time zone (`MATRIX_TIMEZONE`)
+
+Everything that follows the clock runs in the box's own zone: the schedules and their
+working-day rule, case-number resets, the dates in saved file names and the stamps of
+dossiers and generated documents ("2026-12-13 04:33 (Europe/Budapest)"); the screens
+write the zone next to each time and add the viewer's time when the browser's zone differs.
+There is **no default zone**: boxes are sold in many countries.
+
+- `MATRIX_TIMEZONE=Europe/Berlin` (an IANA name, checked against `/usr/share/zoneinfo`;
+  an unknown name stops the installation, it never falls back to UTC). The `core` phase
+  sets the host (`timedatectl set-timezone`) and every adapter's `TZ` to it.
+- Empty (the default): nothing is set, the host's zone is used as before. A factory-fresh
+  DGX OS runs in `Etc/UTC`.
+- The `verify` phase warns (it does not fail) when the box runs in UTC without
+  `MATRIX_TIMEZONE`, when the host's zone is not `MATRIX_TIMEZONE`, or when an adapter's
+  `TZ` differs from the host's; `status` prints the zone.
+- On an installed box: `MATRIX_TIMEZONE=<zone>` in `matrix.conf`, then
+  `sudo python3 /opt/vivesec-matrix-kit/src/scripts/spark/spark_install.py --only core`
+  (and `--instance office` for each further instance). The first installation from a
+  stick asks for it (see "What `install` does"). Changing it from the administration page
+  and the country's working-day calendar are later items.
+
 ### Relationship analysis and product behaviour
 
 `MATRIX_GRAPH=on` adds the `graph` phase: Neo4j (`vivesec-neo4j`, bolt on
@@ -871,7 +893,10 @@ Each step is logged with its time (`== [10:00:05] models`):
    here: the Updates tab has both.
 2. **tools**: nginx (binary only) and nftables when missing: from the Ubuntu mirror,
    offline from `matrix-offline/debs/`.
-3. **settings**: `/etc/vivesec-matrix/matrix.conf` from the stick unless the box has one.
+3. **settings**: `/etc/vivesec-matrix/matrix.conf` from the stick unless the box has one. A
+   new `matrix.conf` without `MATRIX_TIMEZONE` makes `install` ask for the box's time zone on
+   a terminal (Enter keeps the host's); `install --timezone Europe/Berlin` names it without
+   asking (`deploy.py` runs without a terminal: name it there or in the conf).
 4. **models**: `matrix-models/` to `/var/lib/vivesec-matrix-ollama.incoming` (blobs the
    box holds are skipped), or, without it, the kit's pinned models downloaded there
    (`spark_install.py models`, `MATRIX_MODEL_SOURCE`), before anything on the box
