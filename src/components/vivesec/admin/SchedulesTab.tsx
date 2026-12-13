@@ -122,7 +122,9 @@ export function SchedulesTab() {
                           {s.target ? ` · ${roomName(s.target)}` : ""}
                         </div>
                       </td>
-                      <td className="py-2 pr-3">{s.owner.replace(/^local:/, "")}</td>
+                      <td className="py-2 pr-3">
+                        {s.owner_name || s.owner.replace(/^local:/, "")}
+                      </td>
                       <td className="py-2 pr-3">
                         {s.state === "active" && s.next_due_local
                           ? boxTimeText(s.next_due_local, data?.timezone ?? "", s.next_due, tm)

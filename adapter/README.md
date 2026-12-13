@@ -765,9 +765,17 @@ standalone box (Matrix) it is not indexed in the RAG either: the upload ends as
 (Office) still indexes it, so a user can name or select one (R-M8); every other
 retrieval leaves it out. At start-up the adapter drops the own outputs the mirror
 knows from the graph (and, standalone, from the RAG); files are never deleted.
-On a standalone box each user's saves go to `<room>/<result folder>/<owner key>/`
-(the user id, case folded, other characters than `a-z 0-9 _ - @ .` as `~xx` per
-UTF-8 byte, e.g. `agent_outputs/vvs-ca36bf52e9/`). The ACL policy gives that folder
+On a standalone box each user's saves go to `<room>/<result folder>/<folder>/`, the
+folder being the user's display name made safe for a file name (`agent_outputs/Kiss Anna/`;
+AI13). Another user holding the name (or the name reading as another user's old id folder)
+gets it extended with the id (`Kiss Anna (vvs-ca36bf52e9)`); a user without a known name keeps
+the id-named folder (the user id, case folded, other characters than `a-z 0-9 _ - @ .` as `~xx`
+per UTF-8 byte, e.g. `agent_outputs/vvs-ca36bf52e9/`), and so do existing id-named folders,
+which stay readable by their owner. The folder given to a user is kept in `people.json`
+beside `ADAPTER_JOBS_DIR` and never changes (a rename moves nothing); without that file only
+id-named folders are used. The same file maps a user id to the last display name seen, which
+the schedule lists (owner, who paused it), the restart request ("Requested by") and the event
+log show instead of the id. The ACL policy gives that folder
 its own allow list -- the owner and `role:admin`, not inherited
 (`acl.Policy.private_rule`) -- so listing, download, search, the RAG and the graph
 all keep it from the other users of the room; a rules-file ACL on the same folder

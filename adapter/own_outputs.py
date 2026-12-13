@@ -12,7 +12,9 @@ to the graph, with the requester's id and the audit id as "entities".
     it either (service._index_content), and what got in earlier is dropped at
     start-up (service._own_outputs_sweep). Nothing is deleted from the disk.
   * On a standalone box (Matrix) each user saves into their own folder,
-    `<room>/<result folder>/<owner_key(user)>/`. `private_rule` gives that folder
+    `<room>/<result folder>/<folder>/` (the user's name, people.People.folder_for, AI13;
+    the id-named `owner_key(user)` for a user without a name and for older folders).
+    `private_rule` gives that folder
     an ACL of its own -- the owner and the administrators (`role:admin`), not
     inherited -- inside the one ACL policy (acl.Policy.private_rule), so the
     listing, the download, the search, the RAG and the graph all apply it.
@@ -91,12 +93,23 @@ def user_folder(result_folder, user):
     return "%s/%s" % (name, key)
 
 
-def private_rule(result_folder, holds=lambda root: True):
+def user_folder_named(result_folder, folder):
+    """`<result folder>/<folder>` for a folder name given to a user (people.People), or
+    None when it is not one plain name."""
+    name = str(result_folder or "").strip("/")
+    if not folder or not name or "/" in name or "/" in folder:
+        return None
+    return "%s/%s" % (name, folder)
+
+
+def private_rule(result_folder, holds=lambda root: True, assigned=lambda folder: None):
     """`node_path -> acl.NodeAcl or None` for acl.Policy.private_rule: the
     nodes directly in the top-level result folder of a room `holds(root)`
     accepts. A user's folder admits its owner and the administrators; any other
     name there (a file saved before AH6, a folder no user owns) only the
-    administrators. None when the result folder is not one plain name."""
+    administrators. `assigned(folder)` names the owner of a folder given by name
+    (people.People.owner_of_folder); it wins over the id-named folder reading.
+    None when the result folder is not one plain name."""
     name = str(result_folder or "").strip("/").casefold()
     if not name or "/" in name:
         return None
@@ -109,7 +122,7 @@ def private_rule(result_folder, holds=lambda root: True):
         if len(parts) != 2 or parts[0].casefold() != name or not holds(root):
             return None
         allow = [ADMIN_PRINCIPAL]
-        owner = owner_of(parts[1])
+        owner = assigned(parts[1]) or owner_of(parts[1])
         principal = acl.normalize_principal("user:%s" % owner) if owner else None
         if principal:
             allow.append(principal)

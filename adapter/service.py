@@ -271,6 +271,7 @@ import office_task  # noqa: E402
 import office_suggest  # noqa: E402
 import orchestrator  # noqa: E402
 import own_outputs  # noqa: E402
+import people  # noqa: E402
 import company_extract  # noqa: E402
 import client_log  # noqa: E402
 import company_logo  # noqa: E402
@@ -643,10 +644,24 @@ def _actor_label(caller):
     account = _vvs_account(caller)
     name = str((account or {}).get("display_name") or getattr(caller, "name", "") or "").strip()
     if name:
+        PEOPLE.remember(caller.user, name)
         return name[:120]
     user = str(caller.user or "")
     return user[len(identity.LOCAL_USER_PREFIX):] if user.startswith(identity.LOCAL_USER_PREFIX) \
         else user
+
+
+def _named_events(events):
+    """AI13: the event log shows people by name: the actor and the owner an entry names,
+    read-time, so older entries (written with the id) and a renamed person follow."""
+    out = []
+    for entry in events:
+        entry = dict(entry)
+        for key in ("user", "owner"):
+            if isinstance(entry.get(key), str):
+                entry[key] = PEOPLE.display(entry[key])
+        out.append(entry)
+    return out
 
 
 def _linked_rooms(caller):
@@ -1512,6 +1527,8 @@ WATCHES = watch.WatchStore.from_env()
 FILES = filestore.FileStore(
     (os.environ.get("ADAPTER_FILES_DIR", "/data/generated") or "").strip() or None)
 WSFS = wsfs.FsChannelHub()
+# AI13: the readable name of a user id, and the folder name of a user's outputs.
+PEOPLE = people.People.from_env()
 
 # Answer-rating capture (customer pilot testing): POST /api/v1/ui/feedback
 # appends the rating joined with the server-side answer trace to JSONL under
@@ -4288,7 +4305,8 @@ def _own_output(path):
 
 GRAPH_FORWARD.exclude = _own_output
 ACL.private_rule = own_outputs.private_rule(OFFICE_TASK["result_folder"],
-                                            holds=lambda root: _own_outputs_private())
+                                            holds=lambda root: _own_outputs_private(),
+                                            assigned=PEOPLE.owner_of_folder)
 OWN_OUTPUTS_RETRY = 30.0
 
 
@@ -5786,7 +5804,7 @@ def _schedule_view(record, lang=None):
             "name_template": record.get("name_template") or "",
             "notify": _schedule_notify(record),
             "case_run": record.get("case_run"), "case_ref": record.get("case_ref"),
-            "paused_by": record.get("paused_by")}
+            "paused_by": PEOPLE.display(record.get("paused_by"))}
 
 
 # -- the output, the case number and the notice of a run (Office and Matrix) --------
@@ -6975,8 +6993,10 @@ def _store_save(user, drive, target, name, content, fmt, writer, req_scope, acce
     visible = _visible(access)
     if not folder and _own_outputs_private():
         # AH6: a user's outputs go into their own folder, which only they and the
-        # administrators read (own_outputs.private_rule).
-        folder = own_outputs.user_folder(OFFICE_TASK["result_folder"], user)
+        # administrators read (own_outputs.private_rule). AI13: named after the user.
+        folder = own_outputs.user_folder_named(OFFICE_TASK["result_folder"],
+                                               PEOPLE.folder_for(user)) \
+            or own_outputs.user_folder(OFFICE_TASK["result_folder"], user)
         if folder is None:
             return dict(kept, reason="invalid_path")
     try:
@@ -7288,6 +7308,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, {"ok": False, "error": "user access locked"})
             return None
         self._caller = caller
+        PEOPLE.remember(caller.user, getattr(caller, "name", ""))
         return caller
 
     def _access(self):
@@ -12253,6 +12274,9 @@ class Handler(BaseHTTPRequestHandler):
     def _power_view(self):
         update = UPDATES.state() if UPDATES.enabled else None
         view = POWER.view(update)
+        view["by"] = PEOPLE.display(view.get("by"))
+        if isinstance(view.get("last"), dict):
+            view["last"] = dict(view["last"], by=PEOPLE.display(view["last"].get("by")))
         running, queued = _power_job_counts()
         view["jobs"] = {"running": running, "queued": queued}
         return view
@@ -12521,6 +12545,7 @@ class Handler(BaseHTTPRequestHandler):
         view = _schedule_view(record)
         last = record.get("last") or {}
         return {"schedule_id": view["schedule_id"], "owner": record.get("user"),
+                "owner_name": PEOPLE.name_of(record.get("user")),
                 "drive": record.get("drive"), "kind": view["kind"], "title": view["title"],
                 "recurrence": view["recurrence"], "state": view["state"],
                 "paused_reason": view["paused_reason"], "paused_by": view["paused_by"],
@@ -12610,7 +12635,7 @@ class Handler(BaseHTTPRequestHandler):
             limit = int((params.get("limit") or ["200"])[0])
         except ValueError:
             limit = 200
-        events = STORE.tail_events(limit) if STORE.enabled else []
+        events = _named_events(STORE.tail_events(limit) if STORE.enabled else [])
         self._send(200, {"ok": True, "events": events})
 
     def _admin_events_post(self):
@@ -12623,7 +12648,7 @@ class Handler(BaseHTTPRequestHandler):
             limit = int(payload.get("limit") or 200) if isinstance(payload, dict) else 200
         except (TypeError, ValueError):
             limit = 200
-        events = STORE.tail_events(limit) if STORE.enabled else []
+        events = _named_events(STORE.tail_events(limit) if STORE.enabled else [])
         self._send(200, {"ok": True, "events": events})
 
     # -- organisation templates (E18, templates.py) ------------------------------
