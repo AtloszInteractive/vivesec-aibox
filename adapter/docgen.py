@@ -2257,6 +2257,15 @@ def answer_deck(slides, title, lang="en"):
     return out
 
 
+def answer_body(text, answer=False):
+    """The text a saved file carries: for a chat `answer` without its courtesy line,
+    audit footer and aggregate note, and always without the "[#n]" source markers."""
+    if answer:
+        text = drop_audit(split_audit(aggregate.drop_note(
+            drop_preamble(text).replace("\r\n", "\n")))[0])
+    return drop_citations(text)
+
+
 def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None, logo=None,
            sources=None):
     """Text + format name -> (bytes, format). Unknown format falls back to md.
@@ -2273,10 +2282,7 @@ def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None
     markers are always left out (X12); `sources` ([{rank, label, where?,
     page?}], the answer's source cards) are listed at the end (34/5)."""
     fmt = normalize_format(fmt) or "md"
-    if answer:
-        text = drop_audit(split_audit(aggregate.drop_note(
-            drop_preamble(text).replace("\r\n", "\n")))[0])
-    text = drop_citations(text)
+    text = answer_body(text, answer)
     tail = sources_section(sources, lang, plain=fmt == "txt",
                            escape=fmt != "pptx") if sources else ""
     if tail and fmt != "txt":

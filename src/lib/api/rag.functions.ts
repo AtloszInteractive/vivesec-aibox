@@ -594,7 +594,7 @@ export function approveOfficeTask(jobId: string, drive?: string) {
 
 export function saveOfficeTask(
   jobId: string,
-  format: "docx" | "xlsx" | "pptx" | undefined,
+  format: "docx" | "xlsx" | "pptx" | "pdf" | undefined,
   drive?: string,
   utcOffset?: number,
   output?: "template" | "report",
@@ -807,7 +807,7 @@ function proposalOfTurn(turn: ConversationTurn): Partial<RagAskResult> {
 // UI offers a download instead.
 // ---------------------------------------------------------------------------
 
-export type SaveFormat = "md" | "txt" | "pdf" | "docx" | "pptx";
+export type SaveFormat = "md" | "txt" | "pdf" | "docx" | "pptx" | "xlsx";
 
 export type SaveResult = {
   ok: boolean;
@@ -826,7 +826,7 @@ export type SaveResult = {
 const saveInput = z.object({
   name: z.string().min(1),
   text: z.string().min(1),
-  format: z.enum(["md", "txt", "pdf", "docx", "pptx"]).optional(),
+  format: z.enum(["md", "txt", "pdf", "docx", "pptx", "xlsx"]).optional(),
   title: z.string().optional(),
   drive: z.string().optional(),
   lang: z.string().max(16).optional(),

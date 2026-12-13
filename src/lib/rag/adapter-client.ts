@@ -2093,7 +2093,7 @@ export const adapterCaseValidate = (caseRef: string) =>
 export type AdapterSaveInput = {
   name: string;
   text: string;
-  /** Rendered by the adapter (docgen.py): md | txt | pdf | docx | pptx. */
+  /** Rendered by the adapter (docgen.py): md | txt | pdf | docx | pptx; xlsx (answer_xlsx.py). */
   format?: string;
   title?: string;
   drive?: string;
@@ -3672,7 +3672,7 @@ const TASK_SAVE_TIMEOUT_MS = 120_000;
 
 export async function adapterTaskSave(
   jobId: string,
-  format: "docx" | "xlsx" | "pptx" | undefined,
+  format: "docx" | "xlsx" | "pptx" | "pdf" | undefined,
   scope: Scope = {},
   utcOffset?: number,
   output?: "template" | "report",

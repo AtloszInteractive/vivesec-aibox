@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { shutdownSourceText } from "@/lib/rag/box-shutdown";
+import { requestedFormat } from "@/lib/requested-format";
 import { useLang, type Lang } from "./i18n";
 import { formatDateTime } from "./date-format";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
@@ -659,6 +660,22 @@ function PrimaryButton({
       className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:cursor-default disabled:opacity-50"
       style={{ backgroundColor: ACCENT, color: ON_ACCENT }}
     >
+      {children}
+    </button>
+  );
+}
+
+function SecondaryButton({
+  children,
+  onClick,
+  disabled,
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button type="button" onClick={onClick} disabled={disabled} className={BUTTON}>
       {children}
     </button>
   );
@@ -2015,6 +2032,8 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
   // outputs (an older one) offers the report alone.
   const filledSample = view.outputs.includes("template") && view.template?.status === "filled";
   const reportSave = view.outputs.length === 0 || view.outputs.includes("report");
+  // the format the request names is the one to save, shown first and highlighted
+  const asked = requestedFormat(view.query) ?? requestedFormat(view.rootQuery);
 
   async function refine(
     text: string,
@@ -2079,7 +2098,7 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
     }
   }
 
-  async function save(output: "template" | "report", format?: "docx" | "xlsx" | "pptx") {
+  async function save(output: "template" | "report", format?: "docx" | "xlsx" | "pptx" | "pdf") {
     const busy = output === "template" ? "template" : (format ?? "docx");
     setSaving(busy);
     setActionError("");
@@ -2094,7 +2113,9 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
       );
       toast.success(
         res.transferred && res.path
-          ? tm("Saved to {path}.").replace("{path}", savedWhere(res.path, res, ctx.drive))
+          ? tm("Saved to {path} as {format}.")
+              .replace("{path}", savedWhere(res.path, res, ctx.drive))
+              .replace("{format}", (res.format || format || "").toUpperCase())
           : tm("The file is ready to download."),
       );
     } catch (err) {
@@ -2350,30 +2371,44 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
                         {tm("The task's own report, with the computation trail and the controls:")}
                       </div>
                     )}
+                    {asked && (
+                      <div className="text-[11.5px] text-ink/60">
+                        {tm("Asked for in the request: {format}").replace(
+                          "{format}",
+                          asked.toUpperCase(),
+                        )}
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-2">
-                      {(["docx", "xlsx", "pptx"] as const).map((format) => {
-                        const Icon = format === "xlsx" ? FileSpreadsheet : FileText;
-                        const label =
-                          format === "docx"
-                            ? tm("Save as DOCX")
-                            : format === "xlsx"
-                              ? tm("Save as XLSX")
-                              : tm("Save as PPTX");
-                        return (
-                          <PrimaryButton
-                            key={format}
-                            onClick={() => void save("report", format)}
-                            disabled={saving !== null}
-                          >
-                            {saving === format ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Icon className="h-3.5 w-3.5" />
-                            )}
-                            {label}
-                          </PrimaryButton>
-                        );
-                      })}
+                      {(["docx", "xlsx", "pptx", "pdf"] as ("docx" | "xlsx" | "pptx" | "pdf")[])
+                        .sort((a, b) => Number(b === asked) - Number(a === asked))
+                        .map((format) => {
+                          const Icon = format === "xlsx" ? FileSpreadsheet : FileText;
+                          const label =
+                            format === "docx"
+                              ? tm("Save as DOCX")
+                              : format === "xlsx"
+                                ? tm("Save as XLSX")
+                                : format === "pdf"
+                                  ? tm("Save as PDF")
+                                  : tm("Save as PPTX");
+                          const Button =
+                            !asked || format === asked ? PrimaryButton : SecondaryButton;
+                          return (
+                            <Button
+                              key={format}
+                              onClick={() => void save("report", format)}
+                              disabled={saving !== null}
+                            >
+                              {saving === format ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Icon className="h-3.5 w-3.5" />
+                              )}
+                              {label}
+                            </Button>
+                          );
+                        })}
                     </div>
                   </div>
                 )}

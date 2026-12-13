@@ -10,8 +10,10 @@ from xml.dom import minidom
 
 import deck_outline
 import docgen
+import docgen_test
 import office_agent
 import office_agent_test as agent_test
+import office_task
 import ooxml_guard
 import pptx_master
 import report_layout
@@ -583,6 +585,15 @@ class RenderTest(unittest.TestCase):
         self.assertIn(" PAGE ", footer)
         self.assertIn(" NUMPAGES ", footer)
         self.assertIn("1970-01-01", footer)
+
+    def test_the_pdf_carries_the_report_in_the_frame(self):
+        data = tr.render_pdf(self.report(), now=0)
+        self.assertTrue(data.startswith(b"%PDF"))
+        if b"/ToUnicode" in data:      # an embedded Unicode font (not on every machine)
+            text = docgen_test.pdf_text(data)
+            for word in ("Összefoglaló", "Módszer és források", "480,50", "1970-01-01"):
+                self.assertIn(word, text)
+        self.assertEqual(office_task.render(self.report(), "pdf")[:4], b"%PDF")
 
     def test_a_heading_without_text_turns_the_page_with_its_landscape_table(self):
         report = tr.describe(fake_result(), agent_test.ScriptedModel(editor(sections=[
